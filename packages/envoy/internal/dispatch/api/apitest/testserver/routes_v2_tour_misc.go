@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
-func init() { addTourSteps("misc", miscTourSteps) }
+func init() { AddTourSteps("misc", miscTourSteps) }
 
 func miscTourSteps() []TourStep {
 	alice := TourPerson("alice")
@@ -464,14 +464,14 @@ func CommandTourRun(ended bool) func(*testing.T) (*RouteTour, TourRequest) {
 
 func (tour *RouteTour) searchRecord(t *testing.T) (string, displaymodel.SearchResult) {
 	t.Helper()
-	tour.Issue(t)
-	response := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/search-results?q=toured+issue", nil, "alice")
+	issue := tour.Issue(t)
+	response := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/search-results?q="+issue.Key, nil, "alice")
 	if response.Code != http.StatusOK {
-		t.Fatalf("search the toured issues: %d %s", response.Code, response.Body.String())
+		t.Fatalf("search for the issue %s: %d %s", issue.Key, response.Code, response.Body.String())
 	}
 	answer := apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
-	if answer.SearchID == "" || len(answer.Items) == 0 {
-		t.Fatalf("the search of the toured issues answered search_id %q and %d hits, want an id and a hit", answer.SearchID, len(answer.Items))
+	if answer.SearchID == "" || len(answer.Items) == 0 || answer.Items[0].ID != issue.Key {
+		t.Fatalf("the search for the issue %s answered search_id %q and %d hits, want an id and the issue first: %.500s", issue.Key, answer.SearchID, len(answer.Items), response.Body.String())
 	}
 	AwaitBackgroundWrites(t, tour.Served)
 	return answer.SearchID, answer.Items[0]

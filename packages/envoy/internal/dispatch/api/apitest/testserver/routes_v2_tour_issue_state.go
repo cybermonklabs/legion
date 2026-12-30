@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-func init() { addTourSteps("issue-state", issueStateTourSteps) }
+func init() { AddTourSteps("issue-state", issueStateTourSteps) }
 
 func issueStateTourSteps() []TourStep {
 	return []TourStep{{

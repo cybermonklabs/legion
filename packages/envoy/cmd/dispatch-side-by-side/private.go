@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 )
 
 type privateStep struct {
@@ -118,7 +118,7 @@ func (b *both) privateSeeds(ctx context.Context, log *runLog) ([2]map[string][]p
 	for which, s := range b.sides {
 		var err error
 		if paths[which], err = privatePaths(ctx, s.pool); err != nil {
-			return paths, fmt.Errorf("the %s: %w", sidebyside.ComparisonSide(which), err)
+			return paths, fmt.Errorf("the %s: %w", comparison.Side(which), err)
 		}
 		for _, table := range b.tables {
 			path, ok := paths[which][table]
@@ -128,7 +128,7 @@ func (b *both) privateSeeds(ctx context.Context, log *runLog) ([2]map[string][]p
 			}
 			count, err := privateRows(ctx, s.pool, table, path)
 			if err != nil {
-				return paths, fmt.Errorf("the %s: %w", sidebyside.ComparisonSide(which), err)
+				return paths, fmt.Errorf("the %s: %w", comparison.Side(which), err)
 			}
 			private := log.Private[table]
 			private[which] = count > 0
@@ -138,7 +138,7 @@ func (b *both) privateSeeds(ctx context.Context, log *runLog) ([2]map[string][]p
 	return paths, nil
 }
 
-func (r *runner) privateTables(ctx context.Context, which sidebyside.ComparisonSide, written []sidebyside.ComparisonChange) ([]string, error) {
+func (r *runner) privateTables(ctx context.Context, which comparison.Side, written []comparison.Change) ([]string, error) {
 	var tables []string
 	for _, row := range written {
 		path, ok := r.private[which][row.Table]

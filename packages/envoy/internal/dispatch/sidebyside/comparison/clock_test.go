@@ -1,10 +1,7 @@
-package sidebyside
+package comparison
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"maps"
@@ -14,9 +11,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
-func namedOnly(t *testing.T, got []ComparisonDifference, want ...string) {
+func namedOnly(t *testing.T, got []Difference, want ...string) {
 	t.Helper()
 	var where []string
 	for _, found := range got {
@@ -48,7 +47,7 @@ func TestAFieldTheServersClockFillsIsLeftOutAndTheFieldsBesideItAreCompared(t *t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			namedOnly(t, onePlainRequest().answers(0, jsonAnswer(200, tc.left), jsonAnswer(200, tc.right)), tc.still)
+			namedOnly(t, answered(t, onePlainRequest(), 0, jsonAnswer(200, tc.left), jsonAnswer(200, tc.right)), tc.still)
 		})
 	}
 	t.Run("a header", func(t *testing.T) {
@@ -56,7 +55,7 @@ func TestAFieldTheServersClockFillsIsLeftOutAndTheFieldsBesideItAreCompared(t *t
 		left, right := jsonAnswer(200, `{}`), jsonAnswer(200, `{}`)
 		left.Header = http.Header{"X-Dispatch-Snippet-Validity-Ms": {"86399971"}, "Sec-Websocket-Accept": {"bLelCffYmGaYeNUDEG2VShNALhE="}, "X-Dispatch-Snippet-Source": {"a"}}
 		right.Header = http.Header{"X-Dispatch-Snippet-Validity-Ms": {"86399984"}, "Sec-Websocket-Accept": {"CkcV78qsDLKY454xNUs1I24I8ow="}, "X-Dispatch-Snippet-Source": {"b"}}
-		namedOnly(t, onePlainRequest().answers(0, left, right), "header X-Dispatch-Snippet-Source")
+		namedOnly(t, answered(t, onePlainRequest(), 0, left, right), "header X-Dispatch-Snippet-Source")
 	})
 	for _, tc := range []struct {
 		name, table string
@@ -73,10 +72,10 @@ func TestAFieldTheServersClockFillsIsLeftOutAndTheFieldsBesideItAreCompared(t *t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			shapes := map[string]ComparisonTable{tc.table: {Name: tc.table, Key: []string{"id"}}}
+			shapes := map[string]Table{tc.table: {Name: tc.table, Key: []string{"id"}}}
 			tc.left["id"], tc.right["id"] = "one", "one"
-			namedOnly(t, onePlainRequest().rows(0, shapes, []ComparisonChange{{Table: tc.table, Op: "INSERT", New: tc.left}},
-				[]ComparisonChange{{Table: tc.table, Op: "INSERT", New: tc.right}}), tc.still)
+			namedOnly(t, stored(onePlainRequest(), 0, shapes, []Change{{Table: tc.table, Op: "INSERT", New: tc.left}},
+				[]Change{{Table: tc.table, Op: "INSERT", New: tc.right}}), tc.still)
 		})
 	}
 }
@@ -90,16 +89,16 @@ func TestTheWindowAReadComputesFromNowMatchesByItsDistanceBeforeTheRequest(t *te
 	}
 	week := 7 * 24 * time.Hour
 	base, head := runStart.Add(100*time.Millisecond), runStart.Add(2*time.Second+300*time.Millisecond)
-	namedOnly(t, onePlainRequest().answers(0, jsonAnswer(200, board(base.Add(-week))), jsonAnswer(200, board(head.Add(-week)))))
-	namedOnly(t, onePlainRequest().answers(0, jsonAnswer(200, board(base.Add(-week))), jsonAnswer(200, board(head.Add(-week-time.Hour)))),
+	namedOnly(t, answered(t, onePlainRequest(), 0, jsonAnswer(200, board(base.Add(-week))), jsonAnswer(200, board(head.Add(-week)))))
+	namedOnly(t, answered(t, onePlainRequest(), 0, jsonAnswer(200, board(base.Add(-week))), jsonAnswer(200, board(head.Add(-week-time.Hour)))),
 		"body /telemetry/window/from")
-	starts := func(member string, at time.Time) answer {
+	starts := func(member string, at time.Time) Answer {
 		return jsonAnswer(200, `{"`+member+`":"`+at.Format(time.RFC3339Nano)+`"}`)
 	}
-	namedOnly(t, onePlainRequest().answers(0, starts("seeded", base.Add(-week)), starts("seeded", head.Add(-week))), "body /seeded")
+	namedOnly(t, answered(t, onePlainRequest(), 0, starts("seeded", base.Add(-week)), starts("seeded", head.Add(-week))), "body /seeded")
 	for _, member := range []string{"since", "from"} {
-		namedOnly(t, onePlainRequest().answers(0, starts(member, base.Add(-week)), starts(member, head.Add(-week))))
-		namedOnly(t, onePlainRequest().answers(0, starts(member, base.Add(-week)), starts(member, head.Add(-week-time.Hour))), "body /"+member)
+		namedOnly(t, answered(t, onePlainRequest(), 0, starts(member, base.Add(-week)), starts(member, head.Add(-week))))
+		namedOnly(t, answered(t, onePlainRequest(), 0, starts(member, base.Add(-week)), starts(member, head.Add(-week-time.Hour))), "body /"+member)
 	}
 }
 
@@ -108,27 +107,27 @@ func TestTheWindowAReadComputesFromNowMatchesByItsDistanceBeforeTheRequest(t *te
 func TestARowKeyedByItsMicrosecondIsFoundByItsTimeAndComparedInItsOtherColumns(t *testing.T) {
 	t.Parallel()
 	const table = "project_privacy_preparations"
-	shapes := map[string]ComparisonTable{table: {Name: table, Key: []string{"project_key", "revision"}}}
-	made := func(at time.Time, project, state, by string) ComparisonChange {
-		return ComparisonChange{Table: table, Op: "INSERT", New: row("project_key", project, "revision", json.Number(strconv.FormatInt(at.UnixMicro(), 10)), "state", state, "asked_by", by)}
+	shapes := map[string]Table{table: {Name: table, Key: []string{"project_key", "revision"}}}
+	made := func(at time.Time, project, state, by string) Change {
+		return Change{Table: table, Op: "INSERT", New: row("project_key", project, "revision", json.Number(strconv.FormatInt(at.UnixMicro(), 10)), "state", state, "asked_by", by)}
 	}
 	base, head := runStart.Add(100*time.Millisecond), runStart.Add(2*time.Second+300*time.Millisecond)
-	left := []ComparisonChange{made(base, "ACME", "preparing", "alice")}
+	left := []Change{made(base, "ACME", "preparing", "alice")}
 	for name, tc := range map[string]struct {
-		right []ComparisonChange
+		right []Change
 		want  []string
 	}{
-		"the same row":       {[]ComparisonChange{made(head, "ACME", "preparing", "alice")}, nil},
-		"another state":      {[]ComparisonChange{made(head, "ACME", "cancelled", "alice")}, []string{"table " + table + " column state"}},
-		"another person":     {[]ComparisonChange{made(head, "ACME", "preparing", "bob")}, []string{"table " + table + " column asked_by"}},
-		"another project":    {[]ComparisonChange{made(head, "OTHER", "preparing", "alice")}, []string{"table " + table, "table " + table}},
-		"another time":       {[]ComparisonChange{made(head.Add(-time.Hour), "ACME", "preparing", "alice")}, []string{"table " + table, "table " + table}},
-		"one row more":       {[]ComparisonChange{made(head, "ACME", "preparing", "alice"), made(head.Add(time.Millisecond), "ACME", "preparing", "alice")}, []string{"table " + table}},
+		"the same row":       {[]Change{made(head, "ACME", "preparing", "alice")}, nil},
+		"another state":      {[]Change{made(head, "ACME", "cancelled", "alice")}, []string{"table " + table + " column state"}},
+		"another person":     {[]Change{made(head, "ACME", "preparing", "bob")}, []string{"table " + table + " column asked_by"}},
+		"another project":    {[]Change{made(head, "OTHER", "preparing", "alice")}, []string{"table " + table, "table " + table}},
+		"another time":       {[]Change{made(head.Add(-time.Hour), "ACME", "preparing", "alice")}, []string{"table " + table, "table " + table}},
+		"one row more":       {[]Change{made(head, "ACME", "preparing", "alice"), made(head.Add(time.Millisecond), "ACME", "preparing", "alice")}, []string{"table " + table}},
 		"no row on the head": {nil, []string{"table " + table}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			namedOnly(t, onePlainRequest().rows(0, shapes, left, tc.right), tc.want...)
+			namedOnly(t, stored(onePlainRequest(), 0, shapes, left, tc.right), tc.want...)
 		})
 	}
 }
@@ -137,11 +136,11 @@ func TestARowKeyedByItsMicrosecondIsFoundByItsTimeAndComparedInItsOtherColumns(t
 // the server holds the state it stored does.
 func TestADocumentsEncodedStatesAreHeldToBeOneOrTwoOnBothSides(t *testing.T) {
 	t.Parallel()
-	states := func(live, stored string) answer { return jsonAnswer(200, `{"live":`+live+`,"stored":`+stored+`}`) }
+	states := func(live, stored string) Answer { return jsonAnswer(200, `{"live":`+live+`,"stored":`+stored+`}`) }
 	const whether = "body /live (whether it is /stored)"
-	for route := range LeftOutRouteMembers {
+	for route := range leftOutRouteMembers {
 		for name, tc := range map[string]struct {
-			right answer
+			right Answer
 			want  []string
 		}{
 			"one state":        {states(`"BB=="`, `"BB=="`), nil},
@@ -152,59 +151,79 @@ func TestADocumentsEncodedStatesAreHeldToBeOneOrTwoOnBothSides(t *testing.T) {
 			"a member besides": {jsonAnswer(200, `{"live":"BB==","stored":"BB==","seq":2}`), []string{"body /seq"}},
 		} {
 			run := onePlainRequest()
-			run.route = route
+			run.SetRequest(route, 0)
 			t.Log(route, name)
-			namedOnly(t, run.answers(0, states(`"AA=="`, `"AA=="`), tc.right), tc.want...)
+			namedOnly(t, answered(t, run, 0, states(`"AA=="`, `"AA=="`), tc.right), tc.want...)
 		}
 	}
 	run := onePlainRequest()
-	run.route = "GET /api/v2/asks"
-	namedOnly(t, run.answers(0, states(`"AA=="`, `"AA=="`), states(`"BB=="`, `"BB=="`)), "body /live", "body /stored")
+	run.SetRequest("GET /api/v2/asks", 0)
+	namedOnly(t, answered(t, run, 0, states(`"AA=="`, `"AA=="`), states(`"BB=="`, `"BB=="`)), "body /live", "body /stored")
 }
 
-// A server states the length of a body only where its write buffer holds the body whole. Two bodies alike but for an id
-// or a time can lie on either side of that size, and two of the same bytes cannot.
-func TestALengthOneSideDoesNotStateIsADifferenceOnlyWhereTheBodiesAreTheSameBytes(t *testing.T) {
+// A server states the length of a body only where its write buffer holds the body whole. So two bodies that
+// differ by an id or a time can lie on either side of that size, and a stated length moves with its body.
+func TestALengthIsHeldToTheBodyBesideIt(t *testing.T) {
 	t.Parallel()
-	of := func(at, length string) answer {
+	of := func(at string, size int, length string) Answer {
 		got := jsonAnswer(200, `{"made_at":"`+at+`"}`)
+		got.Size = size
 		if length != "" {
 			got.Header.Set("Content-Length", length)
 		}
 		return got
 	}
-	const base, head = "2026-12-27T10:00:00.5Z", "2026-12-27T10:00:02.51Z"
-	namedOnly(t, onePlainRequest().answers(0, of(base, "2048"), of(head, "")))
-	namedOnly(t, onePlainRequest().answers(0, of(base, "2048"), of(base, "")), "header Content-Length")
+	const onBase, onHead = "2026-12-27T10:00:00.5Z", "2026-12-27T10:00:02.51Z"
+	for _, tc := range []struct {
+		name        string
+		left, right Answer
+		alike       bool
+	}{
+		{"each states its own size", of(onBase, 34, "34"), of(onHead, 35, "35"), true},
+		{"the head states more than its body holds", of(onBase, 34, "34"), of(onHead, 35, "36"), false},
+		{"the head's body alone is past the buffer", of(onBase, 2048, "2048"), of(onHead, 2049, ""), true},
+		{"the head states none for a body the buffer holds", of(onBase, 2047, "2047"), of(onHead, 2048, ""), false},
+		{"the head states one for a body past the buffer", of(onBase, 2050, ""), of(onHead, 2049, "2049"), false},
+		{"the same bytes, and the head states none", of(onBase, 34, "34"), of(onBase, 34, ""), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var want []string
+			if !tc.alike {
+				want = []string{"header Content-Length"}
+			}
+			namedOnly(t, answered(t, onePlainRequest(), 0, tc.left, tc.right), want...)
+		})
+	}
 }
 
 // The test hook that ages a row counts its time back from the request, so it can lie before the run on both sides. In these
 // columns, and where the hook's read answers one, such a time matches by its distance before the request, and in no other.
 func TestATimeAHookCountsBackMatchesByItsDistanceBeforeTheRequest(t *testing.T) {
 	t.Parallel()
-	shapes := map[string]ComparisonTable{
+	shapes := map[string]Table{
 		"github_repository_visibility": {Name: "github_repository_visibility", Key: []string{"repository"}},
 		"github_pending_links":         {Name: "github_pending_links", Key: []string{"person"}},
 	}
 	base, head := runStart.Add(100*time.Millisecond), runStart.Add(2*time.Second+300*time.Millisecond)
-	aged := func(table, key, column string, at time.Time) []ComparisonChange {
+	aged := func(table, key, column string, at time.Time) []Change {
 		was := row(key, "acme/widgets", column, "2026-12-20T10:00:00Z", "seeded_at", "2026-12-20T10:00:00Z")
 		now := maps.Clone(was)
 		now[column] = at.Format(time.RFC3339Nano)
-		return []ComparisonChange{{Table: table, Op: "UPDATE", Old: was, New: now}}
+		return []Change{{Table: table, Op: "UPDATE", Old: was, New: now}}
 	}
 	for _, column := range [][3]string{{"github_repository_visibility", "repository", "validated_at"}, {"github_pending_links", "person", "created_at"}} {
 		left := aged(column[0], column[1], column[2], base.Add(-time.Hour))
-		namedOnly(t, onePlainRequest().rows(0, shapes, left, aged(column[0], column[1], column[2], head.Add(-time.Hour))))
-		namedOnly(t, onePlainRequest().rows(0, shapes, left, aged(column[0], column[1], column[2], head.Add(-2*time.Hour))), "table "+column[0]+" column "+column[2])
-		namedOnly(t, onePlainRequest().rows(0, shapes, aged(column[0], column[1], "seeded_at", base.Add(-time.Hour)), aged(column[0], column[1], "seeded_at", head.Add(-time.Hour))),
+		namedOnly(t, stored(onePlainRequest(), 0, shapes, left, aged(column[0], column[1], column[2], head.Add(-time.Hour))))
+		namedOnly(t, stored(onePlainRequest(), 0, shapes, left, aged(column[0], column[1], column[2], head.Add(-2*time.Hour))), "table "+column[0]+" column "+column[2])
+		namedOnly(t, stored(onePlainRequest(), 0, shapes, aged(column[0], column[1], "seeded_at", base.Add(-time.Hour)), aged(column[0], column[1], "seeded_at", head.Add(-time.Hour))),
 			"table "+column[0]+" column seeded_at")
 	}
-	answered := func(member string, at time.Time) answer {
+	millis := func(member string, at time.Time) Answer {
 		return jsonAnswer(200, `{"`+member+`":`+strconv.FormatInt(at.UnixMilli(), 10)+`}`)
 	}
-	namedOnly(t, onePlainRequest().answers(0, answered("validated_at_ms", base.Add(-time.Hour)), answered("validated_at_ms", head.Add(-time.Hour))))
-	namedOnly(t, onePlainRequest().answers(0, answered("validated_at_ms", base.Add(-time.Hour)), answered("validated_at_ms", head.Add(-2*time.Hour))), "body /validated_at_ms")
+	namedOnly(t, answered(t, onePlainRequest(), 0, millis("validated_at_ms", base.Add(-time.Hour)), millis("validated_at_ms", head.Add(-time.Hour))))
+	namedOnly(t, answered(t, onePlainRequest(), 0, millis("validated_at_ms", base.Add(-time.Hour)), millis("validated_at_ms", head.Add(-2*time.Hour))), "body /validated_at_ms")
 }
 
 // A refusal's text names a time to the whole second, so a time made just before a second's end on
@@ -212,23 +231,38 @@ func TestATimeAHookCountsBackMatchesByItsDistanceBeforeTheRequest(t *testing.T) 
 // the request that made it.
 func TestATimeNamedToTheWholeSecondMatchesWhereItsSecondHoldsTheRequest(t *testing.T) {
 	t.Parallel()
-	claimed := func(at string) answer { return jsonAnswer(409, `{"error":"alice claimed this issue at `+at+`"}`) }
-	run := NewComparisonContext()
+	claimed := func(at string) Answer { return jsonAnswer(409, `{"error":"alice claimed this issue at `+at+`"}`) }
+	run := New()
 	at := func(d time.Duration) time.Time { return runStart.Add(d) }
-	run.window(base, 0, at(0), at(500*time.Millisecond))
-	run.window(head, 0, at(20*time.Millisecond), at(520*time.Millisecond))
-	run.window(base, 1, at(5970*time.Millisecond), at(5990*time.Millisecond))
-	run.window(head, 1, at(5995*time.Millisecond), at(6015*time.Millisecond))
-	run.window(base, 2, at(6020*time.Millisecond), at(6040*time.Millisecond))
-	run.window(head, 2, at(6045*time.Millisecond), at(6060*time.Millisecond))
-	namedOnly(t, run.answers(2, claimed("2026-12-27T10:00:05Z"), claimed("2026-12-27T10:00:06Z")))
-	namedOnly(t, run.answers(2, claimed("2026-12-27T10:00:00Z"), claimed("2026-12-27T10:00:06Z")), "body /error")
-	namedOnly(t, run.answers(2, claimed("2026-12-27T09:00:05Z"), claimed("2026-12-27T09:00:06Z")), "body /error")
+	run.SetWindow(Base, 0, Window{at(0), at(500*time.Millisecond)})
+	run.SetWindow(Head, 0, Window{at(20*time.Millisecond), at(520*time.Millisecond)})
+	run.SetWindow(Base, 1, Window{at(5970*time.Millisecond), at(5990*time.Millisecond)})
+	run.SetWindow(Head, 1, Window{at(5995*time.Millisecond), at(6015*time.Millisecond)})
+	run.SetWindow(Base, 2, Window{at(6020*time.Millisecond), at(6040*time.Millisecond)})
+	run.SetWindow(Head, 2, Window{at(6045*time.Millisecond), at(6060*time.Millisecond)})
+	namedOnly(t, answered(t, run, 2, claimed("2026-12-27T10:00:05Z"), claimed("2026-12-27T10:00:06Z")))
+	namedOnly(t, answered(t, run, 2, claimed("2026-12-27T10:00:00Z"), claimed("2026-12-27T10:00:06Z")), "body /error")
+	namedOnly(t, answered(t, run, 2, claimed("2026-12-27T09:00:05Z"), claimed("2026-12-27T09:00:06Z")), "body /error")
 }
 
-func tokenRow(id, prefix, token string) ComparisonChange {
+// PostgreSQL and Go write a time without its fraction's last zeros, so one whose fraction is zero has
+// none. A side that cuts its times to the second names one from before the request that made it.
+func TestATimeWithNoFractionMatchesOnlyWhereItsSideMadeItThen(t *testing.T) {
+	t.Parallel()
+	saved := func(at string) Answer { return jsonAnswer(200, `{"updated_at":"`+at+`"}`) }
+	run := New()
+	at := func(d time.Duration) time.Time { return runStart.Add(d) }
+	run.SetWindow(Base, 0, Window{at(4990*time.Millisecond), at(5010*time.Millisecond)})
+	run.SetWindow(Head, 0, Window{at(5*time.Second), at(5020*time.Millisecond)})
+	run.SetWindow(Base, 1, Window{at(5400*time.Millisecond), at(5420*time.Millisecond)})
+	run.SetWindow(Head, 1, Window{at(5430*time.Millisecond), at(5450*time.Millisecond)})
+	namedOnly(t, answered(t, run, 0, saved("2026-12-27T10:00:05Z"), saved("2026-12-27T10:00:05.000834Z")))
+	namedOnly(t, answered(t, run, 1, saved("2026-12-27T10:00:05.410834Z"), saved("2026-12-27T10:00:05Z")), "body /updated_at")
+}
+
+func tokenRow(id, prefix, token string) Change {
 	sum := sha256.Sum256([]byte(token))
-	return ComparisonChange{Table: "agent_tokens", Op: "INSERT", New: row("id", id, "prefix", prefix, "token_hash", `\x`+hex.EncodeToString(sum[:]))}
+	return Change{Table: "agent_tokens", Op: "INSERT", New: row("id", id, "prefix", prefix, "token_hash", `\x`+hex.EncodeToString(sum[:]))}
 }
 
 // A personal token is random, and its prefix and its hash with it. The pair of tokens the two sides
@@ -238,69 +272,41 @@ func TestATokensPrefixAndHashMatchOnlyWhereTheTokenItselfDoes(t *testing.T) {
 	rest := strings.Repeat("r", 35)
 	baseToken, headToken, otherToken := "dsp_smo791x7"+rest, "dsp_JRWr2U_X"+rest, "dsp_c-mU3Jw5"+rest
 	const baseID, headID = "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", "9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"
-	shapes := map[string]ComparisonTable{"agent_tokens": {Name: "agent_tokens", Key: []string{"id"}}}
-	created := func(token string) answer {
+	shapes := map[string]Table{"agent_tokens": {Name: "agent_tokens", Key: []string{"id"}}}
+	created := func(token string) Answer {
 		return jsonAnswer(201, `{"prefix":"`+token[4:12]+`","token":"`+token+`"}`)
 	}
 	run := onePlainRequest()
-	run.pairTokens(created(baseToken), created(headToken))
-	namedOnly(t, run.rows(0, shapes, []ComparisonChange{tokenRow(baseID, baseToken[4:12], baseToken)}, []ComparisonChange{tokenRow(headID, headToken[4:12], headToken)}))
-	namedOnly(t, run.answers(0, created(baseToken), created(headToken)))
-	namedOnly(t, run.answers(0, jsonAnswer(200, `{"items":[{"prefix":"smo791x7"}]}`), jsonAnswer(200, `{"items":[{"prefix":"JRWr2U_X"}]}`)))
-	namedOnly(t, run.answers(0, jsonAnswer(200, `{"items":[{"prefix":"smo791x7"}]}`), jsonAnswer(200, `{"items":[{"prefix":"c-mU3Jw5"}]}`)), "body /items/0/prefix")
+	run.PairTokens(created(baseToken), created(headToken))
+	namedOnly(t, stored(run, 0, shapes, []Change{tokenRow(baseID, baseToken[4:12], baseToken)}, []Change{tokenRow(headID, headToken[4:12], headToken)}))
+	namedOnly(t, answered(t, run, 0, created(baseToken), created(headToken)))
+	namedOnly(t, answered(t, run, 0, jsonAnswer(200, `{"items":[{"prefix":"smo791x7"}]}`), jsonAnswer(200, `{"items":[{"prefix":"JRWr2U_X"}]}`)))
+	namedOnly(t, answered(t, run, 0, jsonAnswer(200, `{"items":[{"prefix":"smo791x7"}]}`), jsonAnswer(200, `{"items":[{"prefix":"c-mU3Jw5"}]}`)), "body /items/0/prefix")
 
 	wrong := onePlainRequest()
-	wrong.pairTokens(created(baseToken), created(headToken))
-	namedOnly(t, wrong.rows(0, shapes, []ComparisonChange{tokenRow(baseID, baseToken[4:12], baseToken)}, []ComparisonChange{tokenRow(headID, headToken[4:12], otherToken)}),
+	wrong.PairTokens(created(baseToken), created(headToken))
+	namedOnly(t, stored(wrong, 0, shapes, []Change{tokenRow(baseID, baseToken[4:12], baseToken)}, []Change{tokenRow(headID, headToken[4:12], otherToken)}),
 		"table agent_tokens column token_hash")
 	unseen := onePlainRequest()
-	namedOnly(t, unseen.rows(0, shapes, []ComparisonChange{tokenRow(baseID, baseToken[4:12], baseToken)}, []ComparisonChange{tokenRow(headID, headToken[4:12], headToken)}),
+	namedOnly(t, stored(unseen, 0, shapes, []Change{tokenRow(baseID, baseToken[4:12], baseToken)}, []Change{tokenRow(headID, headToken[4:12], headToken)}),
 		"table agent_tokens column prefix", "table agent_tokens column token_hash")
 }
 
-func sealedMap(t *testing.T, key, aad []byte, state string) string {
-	t.Helper()
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	aead, err := cipher.NewGCMWithRandomNonce(block)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return `"qm3.` + base64.RawURLEncoding.EncodeToString(aead.Seal(nil, nil, []byte(state), aad)) + `"`
-}
-
-// The question map's ETag seals what the answer was read at under a random nonce, so it differs on
-// every answer. The comparer compares the authenticated state the runner opened, and never treats
-// an unopened sealed tag as equal.
-func TestAQuestionMapsTagIsOpenedAndWhatItHoldsCompared(t *testing.T) {
+// The question map's ETag seals what the answer was read at under a random nonce, so it differs on every
+// answer: what it holds is compared, and the associated data it was sealed under.
+func TestAQuestionMapsTagIsComparedByWhatItHolds(t *testing.T) {
 	t.Parallel()
-	key := fixtureQuestionMapKey()
-	aad := []byte("trees=true\nkind=\"artifact\"\n")
-	const document = "b719d43c-110a-4abc-87b2-602d56cde614"
-	tagged := func(state string) answer {
-		answered := jsonAnswer(200, `{"questions":[]}`)
-		tag := sealedMap(t, key, aad, state)
-		plain, err := OpenQuestionMapTag(key, aad, tag)
-		if err != nil {
-			t.Fatal(err)
-		}
-		opened, err := decodeJSON(plain)
-		if err != nil {
-			t.Fatal(err)
-		}
-		answered.Header.Set("ETag", tag)
-		answered.questionMap = opened
-		return answered
+	tagged := func(tag, state, aad string) Answer {
+		got := jsonAnswer(200, `{"questions":[]}`)
+		got.Header.Set("ETag", `"qm3.`+tag+`"`)
+		got.QuestionMapState, got.QuestionMapAAD = json.RawMessage(state), []byte(aad)
+		return got
 	}
-	run := onePlainRequest()
-	namedOnly(t, run.answers(0, tagged(`{"d":"`+document+`","dr":4}`), tagged(`{"d":"`+document+`","dr":4}`)))
-	namedOnly(t, run.answers(0, tagged(`{"d":"`+document+`","dr":4}`), tagged(`{"d":"`+document+`","dr":5}`)), "header Etag")
-	unopened := jsonAnswer(200, `{"questions":[]}`)
-	unopened.Header.Set("ETag", `"qm3.AAAA"`)
-	namedOnly(t, run.answers(0, tagged(`{"d":"`+document+`","dr":4}`), unopened), "header Etag")
-	namedOnly(t, run.answers(0, unopened, unopened), "header Etag")
+	const state, aad = `{"d":"b719d43c-110a-4abc-87b2-602d56cde614","dr":4}`, "trees=true\n"
+	left := tagged("left", state, aad)
+	namedOnly(t, answered(t, onePlainRequest(), 0, left, tagged("right", state, aad)))
+	namedOnly(t, answered(t, onePlainRequest(), 0, left, tagged("right", strings.Replace(state, "4}", "5}", 1), aad)), "header Etag")
+	namedOnly(t, answered(t, onePlainRequest(), 0, left, tagged("right", state, "trees=false\n")), "header Etag")
 }
 
 // An event feed's ETag digests its issue's created_at, which the page need not show: two pages of
@@ -310,20 +316,20 @@ func TestATagThatDigestsMoreThanTheBodyShowsPairsOnlyOnTheRoutesThatDigestIt(t *
 	t.Parallel()
 	const first, second, third = `"d4f1e37a1035c27a45613e0ccb8e90bde5c2d66dcccbc5e2791399841fff5100"`,
 		`"fea1a82974fd58c8d68e570c4163d8ff6b416f98e35ab6bdd60dd2b487501a22"`, `"0011a82974fd58c8d68e570c4163d8ff6b416f98e35ab6bdd60dd2b487501a22"`
-	page := func(tag string) answer {
+	page := func(tag string) Answer {
 		answered := jsonAnswer(200, `{"items":[],"total":7}`)
 		answered.Header.Set("ETag", tag)
 		return answered
 	}
 	for route := range tagsPastTheBody {
 		run := onePlainRequest()
-		run.route = route
-		namedOnly(t, run.answers(0, page(first), page(second)))
-		namedOnly(t, run.answers(0, page(first), page(third)), "header Etag")
+		run.SetRequest(route, 0)
+		namedOnly(t, answered(t, run, 0, page(first), page(second)))
+		namedOnly(t, answered(t, run, 0, page(first), page(third)), "header Etag")
 	}
 	run := onePlainRequest()
-	run.route = "GET /api/v2/asks"
-	namedOnly(t, run.answers(0, page(`"1111e37a1035c27a45613e0ccb8e90bde5c2d66dcccbc5e2791399841fff5100"`),
+	run.SetRequest("GET /api/v2/asks", 0)
+	namedOnly(t, answered(t, run, 0, page(`"1111e37a1035c27a45613e0ccb8e90bde5c2d66dcccbc5e2791399841fff5100"`),
 		page(`"2222e37a1035c27a45613e0ccb8e90bde5c2d66dcccbc5e2791399841fff5100"`)), "header Etag")
 }
 
@@ -354,7 +360,7 @@ func TestALeftOutFieldIsStillHeldToItsPresenceItsCountAndItsKind(t *testing.T) {
 			t.Parallel()
 			left, right := jsonAnswer(200, `{}`), jsonAnswer(200, `{}`)
 			left.Header, right.Header = tc.left, tc.right
-			namedOnly(t, onePlainRequest().answers(0, left, right), tc.want...)
+			namedOnly(t, answered(t, onePlainRequest(), 0, left, right), tc.want...)
 		})
 	}
 	for _, tc := range []struct{ name, left, right, want string }{
@@ -365,16 +371,16 @@ func TestALeftOutFieldIsStillHeldToItsPresenceItsCountAndItsKind(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			namedOnly(t, onePlainRequest().answers(0, jsonAnswer(200, tc.left), jsonAnswer(200, tc.right)), tc.want)
+			namedOnly(t, answered(t, onePlainRequest(), 0, jsonAnswer(200, tc.left), jsonAnswer(200, tc.right)), tc.want)
 		})
 	}
 	t.Run("an envelope's publish moment", func(t *testing.T) {
 		t.Parallel()
-		envelope := func(text string) Published {
-			return Published{Outbox: []json.RawMessage{json.RawMessage(text)}}
+		envelope := func(text string) sidebyside.Published {
+			return sidebyside.Published{Outbox: []json.RawMessage{json.RawMessage(text)}}
 		}
-		namedOnly(t, onePlainRequest().published(0, envelope(`{"issued_at":1798365600000}`), envelope(`{}`)), "published outbox /0/issued_at")
-		namedOnly(t, onePlainRequest().published(0, envelope(`{"issued_at":1798365600000}`), envelope(`{"issued_at":null}`)), "published outbox /0/issued_at")
+		namedOnly(t, published(onePlainRequest(), 0, envelope(`{"issued_at":1798365600000}`), envelope(`{}`)), "published outbox /0/issued_at")
+		namedOnly(t, published(onePlainRequest(), 0, envelope(`{"issued_at":1798365600000}`), envelope(`{"issued_at":null}`)), "published outbox /0/issued_at")
 	})
 	call := func(fields ...any) []any { return []any{row(fields...)} }
 	for _, tc := range []struct {
@@ -391,19 +397,19 @@ func TestALeftOutFieldIsStillHeldToItsPresenceItsCountAndItsKind(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			shapes := map[string]ComparisonTable{tc.table: {Name: tc.table, Key: []string{"id"}}}
+			shapes := map[string]Table{tc.table: {Name: tc.table, Key: []string{"id"}}}
 			tc.left["id"], tc.right["id"] = "one", "one"
-			namedOnly(t, onePlainRequest().rows(0, shapes, []ComparisonChange{{Table: tc.table, Op: "INSERT", New: tc.left}},
-				[]ComparisonChange{{Table: tc.table, Op: "INSERT", New: tc.right}}), tc.want)
+			namedOnly(t, stored(onePlainRequest(), 0, shapes, []Change{{Table: tc.table, Op: "INSERT", New: tc.left}},
+				[]Change{{Table: tc.table, Op: "INSERT", New: tc.right}}), tc.want)
 		})
 	}
 	t.Run("a column an update turned null", func(t *testing.T) {
 		t.Parallel()
-		shapes := map[string]ComparisonTable{"search_term_totals": {Name: "search_term_totals", Key: []string{"project_key"}}}
+		shapes := map[string]Table{"search_term_totals": {Name: "search_term_totals", Key: []string{"project_key"}}}
 		was := row("project_key", "ACME", "snapshot", "700:701:")
-		namedOnly(t, onePlainRequest().rows(0, shapes,
-			[]ComparisonChange{{Table: "search_term_totals", Op: "UPDATE", Old: was, New: row("project_key", "ACME", "snapshot", "771:772:")}},
-			[]ComparisonChange{{Table: "search_term_totals", Op: "UPDATE", Old: was, New: row("project_key", "ACME", "snapshot", nil)}}),
+		namedOnly(t, stored(onePlainRequest(), 0, shapes,
+			[]Change{{Table: "search_term_totals", Op: "UPDATE", Old: was, New: row("project_key", "ACME", "snapshot", "771:772:")}},
+			[]Change{{Table: "search_term_totals", Op: "UPDATE", Old: was, New: row("project_key", "ACME", "snapshot", nil)}}),
 			"table search_term_totals column snapshot")
 	})
 }

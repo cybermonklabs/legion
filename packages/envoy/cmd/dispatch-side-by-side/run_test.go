@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg"
 )
@@ -169,7 +170,7 @@ func startNotes(t *testing.T, ctx context.Context, server notesServer) *sideServ
 		_, _ = w.Write([]byte(`{}`))
 	}))
 	testcleanup.Add(t, control.Close)
-	s := newSide(sidebyside.ComparisonBase)
+	s := newSide(comparison.Base)
 	s.servers, s.control, s.pool = map[string]string{"": served.URL}, control.URL, pool
 	return s
 }
@@ -220,8 +221,8 @@ func runRequests(t *testing.T, left, right notesServer, requests []sidebyside.Re
 func sendOn(t *testing.T, sides [2]*sideServers, requests []sidebyside.Request) *runLog {
 	t.Helper()
 	ctx := t.Context()
-	sides[sidebyside.ComparisonHead].which = sidebyside.ComparisonHead
-	shapes, err := tableShapes(ctx, sides[sidebyside.ComparisonBase].pool)
+	sides[comparison.Head].which = comparison.Head
+	shapes, err := tableShapes(ctx, sides[comparison.Base].pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,11 +267,14 @@ func TestASetupsStoreWriteIsReplayedOnEachSideWithThatSidesOwnIDs(t *testing.T) 
 		}
 		if marked != 1 || tagged != 1 || woken != 1 || events != 2 {
 			t.Fatalf("the %s holds %d marks of its own note, %d tag rows, %d woken rows and %d events, want one, one, one and two: "+
-				"the mark's trigger runs once and the replayed event takes the side's next number", sidebyside.ComparisonSide(which), marked, tagged, woken, events)
+				"the mark's trigger runs once and the replayed event takes the side's next number", comparison.Side(which), marked, tagged, woken, events)
 		}
 	}
 	if replayed := newReport(nil, nil, log, scope{}).Replayed; len(replayed) != 1 || replayed[0].What != "GET /notes/{id}" {
 		t.Fatalf("the report names %+v as replayed, want the drive of GET /notes/{id}", replayed)
+	}
+	if log.Changed["marks"] || !log.Changed["notes"] {
+		t.Fatalf("a request changed %v, want notes and not marks, which only the replay wrote", log.Changed)
 	}
 }
 
@@ -287,7 +291,7 @@ func TestWorkAReplayStartsIsChargedToTheReplay(t *testing.T) {
 		{World: "notes", Mount: "GET /health", Caller: "cookie", Method: http.MethodGet, Target: "/health"},
 	}
 	log := runRequests(t, alike, faulty, requests)
-	want := []sidebyside.ComparisonDifference{{Request: 0, Where: "table digests column words", Row: "note=5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", Base: "5", Head: "6"}}
+	want := []comparison.Difference{{Request: 0, Where: "table digests column words", Row: "note=5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", Base: "5", Head: "6"}}
 	if !slices.Equal(log.Differences, want) {
 		t.Fatalf("differences: %+v, want %+v", log.Differences, want)
 	}
@@ -370,9 +374,9 @@ func TestAnEventAWriteLeavesOutIsNamedByTheRequest(t *testing.T) {
 	faulty := alike
 	faulty.event = false
 	log := runNotes(t, alike, faulty)
-	want := []sidebyside.ComparisonDifference{
-		{Request: 0, Where: "event note.created #1 of issue ACME-1", Base: "written", Head: sidebyside.ComparisonAbsent},
-		{Request: 2, Where: "event note.created #2 of issue ACME-1", Base: "written", Head: sidebyside.ComparisonAbsent},
+	want := []comparison.Difference{
+		{Request: 0, Where: "event note.created #1 of issue ACME-1", Base: "written", Head: comparison.Absent},
+		{Request: 2, Where: "event note.created #2 of issue ACME-1", Base: "written", Head: comparison.Absent},
 	}
 	if !slices.Equal(log.Differences, want) {
 		t.Fatalf("differences: %+v, want %+v", log.Differences, want)
@@ -395,9 +399,9 @@ func TestAnAnswerFieldThatDiffersIsNamedByItsRequestAndPointer(t *testing.T) {
 	faulty := alike
 	faulty.answers = func(id, made string) any { return map[string]any{"id": id, "made": made, "draft": true} }
 	log := runNotes(t, alike, faulty)
-	want := []sidebyside.ComparisonDifference{
-		{Request: 0, Where: "body /draft", Base: sidebyside.ComparisonAbsent, Head: "true"},
-		{Request: 2, Where: "body /draft", Base: sidebyside.ComparisonAbsent, Head: "true"},
+	want := []comparison.Difference{
+		{Request: 0, Where: "body /draft", Base: comparison.Absent, Head: "true"},
+		{Request: 2, Where: "body /draft", Base: comparison.Absent, Head: "true"},
 	}
 	if !slices.Equal(log.Differences, want) {
 		t.Fatalf("differences: %+v, want %+v", log.Differences, want)

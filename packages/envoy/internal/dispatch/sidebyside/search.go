@@ -65,7 +65,8 @@ func orderSearchItems(ctx context.Context, q Querier) error {
 			cluster public.search_items using side_by_side_order;
 			drop index public.side_by_side_order;
 			analyze public.search_items;
-			commit`); err != nil {
+			commit;
+			select pg_stat_force_next_flush()`); err != nil {
 			return err
 		}
 		rows, err := q.Query(ctx, `select n_dead_tup from pg_stat_user_tables where relid = 'public.search_items'::regclass`)
