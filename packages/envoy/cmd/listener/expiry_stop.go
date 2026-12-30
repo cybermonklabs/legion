@@ -83,18 +83,6 @@ func (e *stopEvidence) heardNoAnswer() bool {
 	return len(e.answered) == 0
 }
 
-// A session can still be told that mail may be missing which it had answered, among others in these orders:
-// the relay ends between the question and the judgement, so the position proves nothing, and a set stays open behind
-// the answer that stood on the record;
-// it ends then, the record's own write for an answer had failed, and the relay had already let go of that answer;
-// a relay made the consumer again and carried the earlier start, a later relay started on that consumer and heard the
-// answers, and a set from before the new consumer stays open, since no one proof covers both parts;
-// another listener's relay took over before the last one here had finished, and the session answered a message there;
-// or a relay held 256 separate ranges of answers and so did not remember a later one, the record's own write for that
-// answer had failed, and no proof passes its message.
-// The judgement of a running session tells it so in the third and the fifth order too, and in the fourth as long as
-// that relay stands.
-// In the first two, its next judgement asks again.
 func (e *stopEvidence) judgement(look expiryLook) session.ExpiryRead {
 	read := e.relays.expiryReadOf(e.sessionID, look)
 	standing := read.Answered

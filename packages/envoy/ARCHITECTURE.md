@@ -738,6 +738,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   They say that the event names another session but not which one, since a set for each session would grow the record with every agent that writes, so the walk reads them again for a recipient that the message names.
   An earlier build writes no such part and drops it from each record that it rewrites: without it, the listener waits while it cannot read which projects are private, or while a project is private and nothing recorded the session's own, and otherwise tells as that build does.
   Where the walk has not seen each message after a session's position, as when messages left the stream before it read them, the stream's first sequence speaks after all: a notice that can be wrong is better than a loss that nobody hears of.
+  A session can still be told that mail may be missing which it had answered, among others in these orders:
+  the relay ends between the question and the judgement, so the position proves nothing, and a set stays open behind the answer that stood on the record;
+  it ends then, the record's own write for an answer had failed, and the relay had already let go of that answer;
+  a relay made the consumer again and carried the earlier start, a later relay started on that consumer and heard the answers, and a set from before the new consumer stays open, since no one proof covers both parts;
+  another listener's relay took over before the last one here had finished, and the session answered a message there;
+  or a relay held 256 separate ranges of answers and so did not remember a later one, the record's own write for that answer had failed, and no proof passes its message.
+  The judgement of a running session tells it so in the third and the fifth order too, and in the fourth as long as that relay stands.
+  In the first two, its next judgement asks again.
+  Three losses are not told, each of a message that the listener or the socket withheld.
+  In the first two, its relay still stands, and the message has not reached that relay again when the listener asks: a running session's next judgement owes the message once that relay waits for it again.
+  In the first, the acknowledgement was lost after `Ack()` returned no error.
+  In the second, the withholding's own write and its acknowledgement both failed, and the relay's own proof passes the message.
+  In the third, the withholding's own write landed, since it comes before the acknowledgement (`settleWithheld`), the acknowledgement failed, the session was then handed the message, and its relay ended before any judgement: nothing puts the message back on the record.
 
 - A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
   A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.
