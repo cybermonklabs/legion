@@ -121,7 +121,7 @@ func (s *server) readGoingLine(ctx context.Context, decider *Decider, catalogue 
 		shown = going.Page{Path: page.Path, Project: page.Project, Issue: page.Issue, Block: page.Block}
 		request.Path, request.Project, request.Issue, request.Block = page.Path, page.Project, page.Issue, page.Block
 	}
-	choosing, stop := context.WithCancel(ctx)
+	choosing, stop := context.WithTimeout(ctx, goingChangesTime)
 	defer stop()
 	chosen := make(chan *changeplan.Choice, 1)
 	go func() {
