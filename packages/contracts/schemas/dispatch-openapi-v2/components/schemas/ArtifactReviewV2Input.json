@@ -10,6 +10,13 @@
         }
       ]
     },
+    "query_revision": {
+      "description": "The revision of the issue's spec query the caller read, a guard on a review of the spec of an issue with requirement or check nodes: a review that would bind another revision, or none, is 409 SNAPSHOT_MOVED, naming the revision it would bind, with nothing written.",
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "reason": {
       "type": [
         "null",

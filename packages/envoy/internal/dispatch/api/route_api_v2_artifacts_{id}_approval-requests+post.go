@@ -13,10 +13,14 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Open an approval ask for a document's latest version, " +
 			"any authenticated caller: include_verification puts the issue's Verification document beside the spec, each " +
 			"at its own current version (409 NO_VERIFICATION_DOCUMENT when it has none, 409 NOT_SPEC_DOCUMENT on any document " +
-			"but the issue's spec). A document a person approved before carries that approval on the ask. An open request " +
+			"but the issue's spec). On the spec of an issue with requirement or check nodes the request stores a snapshot " +
+			"of the issue's spec query and names the spec alone, its entry's query_revision the snapshot's revision; " +
+			"include_verification adds no document there, since the one approval covers the requirements and the checks. " +
+			"A document a person approved before carries that approval on the ask. An open request " +
 			"over a document it names is renewed or handed back to its person rather than a second one opened, but one " +
-			"that waits on the person is 409 APPROVAL_WAITS_ON_HUMAN when this request gives another summary or another " +
-			"document; a document approved throughout at its current version needs none. Answers " +
+			"that waits on the person is 409 APPROVAL_WAITS_ON_HUMAN when this request gives another summary, another " +
+			"document or a newer revision of the spec query; a document approved throughout at its current version, or " +
+			"a spec whose approval binds a snapshot with the head's digest, needs none. Answers " +
 			"201 when the request opened, reworded or handed back the " +
 			"request, 200 when it stood as asked, a follow it added included (ask null when nothing is asked); coverage, " +
 			"on a request for the issue's spec, is one line per requirement with no check, or `the spec marks no " +

@@ -42,6 +42,7 @@ export const AskApprovalDocumentSchema = /* @__PURE__ */ lazySchema(
         name: z.string(),
         version: z.number().int(),
         requested_version: z.number().int(),
+        query_revision: z.number().int().optional(),
       })
       .readonly()
 );
@@ -66,6 +67,9 @@ export const ArtifactApprovalSchema = /* @__PURE__ */ lazySchema("ArtifactApprov
       kind: ArtifactReviewKindSchema.optional(),
       carries_version: z.number().int().nullable().optional(),
       documents: z.array(AskApprovalDocumentSchema).optional(),
+      query_revision: z.number().int().optional(),
+      current_sha256: z.string().optional(),
+      digest_owed: z.boolean().optional(),
     })
     .readonly()
 );

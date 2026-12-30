@@ -64,6 +64,12 @@ test("the artifact approval reader refuses an undeclared member", () => {
   }
 });
 
+test("the artifact approval reader takes the members of an approval bound to a snapshot", () => {
+  const approval = captured("v1-artifact.json").own?.approval as Json;
+  const bound = { ...approval, query_revision: 3, current_sha256: "a".repeat(64), digest_owed: false };
+  expect<unknown>(contract.ArtifactApprovalSchema.parse(bound)).toEqual(bound);
+});
+
 test("captured artifact creation and version payloads parse", () => {
   const created = payloadOf("draft_created");
   expect<unknown>(contract.WrittenArtifactCreatedEventPayloadSchema.parse(created)).toEqual(

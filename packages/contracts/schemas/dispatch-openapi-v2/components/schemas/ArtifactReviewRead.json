@@ -44,6 +44,9 @@
     "parent_issue_key": {
       "type": "string"
     },
+    "query_revision": {
+      "type": "integer"
+    },
     "reason": {
       "type": [
         "null",

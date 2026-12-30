@@ -159,6 +159,7 @@ api.artifactReviewV2Input actor.owner none
 api.artifactReviewV2Input actor.project none
 api.artifactReviewV2Input actor.proven none
 api.artifactReviewV2Input actor.service none
+api.artifactReviewV2Input query_revision none
 api.artifactReviewV2Input reason none
 api.artifactReviewV2Input state none
 api.artifactReviewV2Input version none

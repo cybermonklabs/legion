@@ -7,6 +7,9 @@
     "name": {
       "type": "string"
     },
+    "query_revision": {
+      "type": "integer"
+    },
     "requested_version": {
       "type": "integer"
     },
