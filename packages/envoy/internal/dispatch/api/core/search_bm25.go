@@ -283,7 +283,7 @@ func searchBM25BodyScan(kind, anyWord, filters string, path searchBM25Path, miss
    from search_items s
   where %[1]s and %[2]s%[3]s
   order by %[5]s <@> to_bm25query($1, %[4]s)
-  limit %[7]d`, kindTest, anyWord, filters, store.QuoteLiteral(index), ordered, columns, contracts.SearchKindDepth)
+  limit (case when jsonb_array_length($8::jsonb->'sees') > 1 then %[7]d else 100000 end)`, kindTest, anyWord, filters, store.QuoteLiteral(index), ordered, columns, contracts.SearchKindDepth)
 	}
 	if !searchBM25ReadsKindIndex(path, missing) {
 		return searchBM25RescoredScan(scan(searchBM25Index, "(s.text || '')", "bm25_get_current_score() as score, s.text",
