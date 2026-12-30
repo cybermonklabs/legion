@@ -8,14 +8,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/comments/{id}",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath,
 	Description: "Read one comment with its thread." +
 		" With delivery_session, delivery_target and delivery_attempt, a broker-authenticated session can read " +
 		"replaced_session for its confirmed role handover. Pending settlement returns a retryable 503. A principal " +
@@ -32,8 +33,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: apiMoveServer}).getComment(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/comments/{id}"),
-	ID:        &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},
-	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route reads the comment and its thread as they stood at the cut. " + core.AsOfDeletedCommentAtACut, WriteNote: "The comment's anchor block is read through the document service. " + core.DocsCompactionNote},
+	ID:        &routing.IDRoute{Kind: "comment", NotFound: apicode.NotFound},
+	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route reads the comment and its thread as they stood at the cut. " + core.AsOfDeletedCommentAtACut, WriteNote: "The comment's anchor block is read through the document service. " + core.DocsCompactionNote},
 	Shape:     core.RouteShape{Status: http.StatusOK, Response: core.CommentRead{}, Params: commentReadQuery{}},
 	AbsentFields: slices.Concat(asof.CommentFields("/comment"), asof.CommentFields("/replies/*"), []asof.AbsentField{
 		{Pointer: "/comment/anchor_block", Reason: asof.ReasonAnchorBlock},

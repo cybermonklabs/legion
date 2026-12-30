@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/asks/{id}/state", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/asks/{id}/state", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Move an ask to a state, its body by state. state: answered" +
 			" answers it, which needs the person scope, and the approve scope for an approval request: " +
 			"expected_edited_at is the edited_at of the wording answered, null for one never edited (absent is 400 " +
@@ -47,8 +48,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			(&server{Server: s}).askRoutes().PutStateV2(w, r, core.V2BodyArm(r))
 		},
-		Resource: "state", Kind: core.KindStateForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
+		Resource: "state", Kind: routing.KindState,
+		Body: routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]any{
 			"answered":  askroutes.AnswerAskStateInput{},
 			"resolved":  askroutes.ResolveAskStateInput{},
 			"retracted": askroutes.ResolveAskStateInput{},
@@ -56,10 +57,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: displaymodel.AskWriteV2{},
-			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
+			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
 		},
-		Authorities: []core.AuthorityRuleForAPI{askAnsweredAuthority, askDeclinedAuthority},
-		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
+		Authorities: []routing.AuthorityRule{askAnsweredAuthority, askDeclinedAuthority},
+		Scope:       routing.ScopeProject, ProjectOf: routing.ProjectPathAsk, HidesRow: missingAskV2,
 		IDs: v2AskIDs(),
 		Refusals: core.DocumentRefusals(
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.AskMissingRefusal, core.NotAuthorRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal,

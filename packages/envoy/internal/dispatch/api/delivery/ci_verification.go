@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -79,7 +80,7 @@ func (s *Server) getCIVerification(w http.ResponseWriter, r *http.Request) {
 		notFound()
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, ciVerificationResponse{
+	routing.WriteJSON(w, http.StatusOK, ciVerificationResponse{
 		VerifiedRev:    strconv.FormatUint(stamp.VerifiedRev, 10),
 		VerifiedStream: strconv.FormatInt(stamp.VerifiedStream, 10),
 	})

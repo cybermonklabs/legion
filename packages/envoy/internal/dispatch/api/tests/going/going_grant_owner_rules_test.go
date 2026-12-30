@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -53,7 +54,7 @@ func TestARunsGrantIsReadOnlyUnderItsOwnerRule(t *testing.T) {
 			closeRunCredentialsToRequests(t, database)
 			budgetEnds := time.Now().Add(time.Minute)
 			ctx := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true})
-			ctx = store.WithOwnerRules(ctx, "a route of this test", []store.OwnerRule{store.OwnerReadsGoingRunGrant})
+			ctx = store.WithOwnerRules(ctx, "a route of this test", []ownerrule.Rule{store.OwnerReadsGoingRunGrant})
 			tx, err := storetest.Request(t, database).Pool.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -87,7 +88,7 @@ func TestARunsGrantIsReadOnlyUnderItsOwnerRule(t *testing.T) {
 				t.Fatalf("a run with no grant answers %v, want no row", err)
 			}
 			requireWithheld("after a run with no grant")
-			undeclared := store.WithOwnerRules(ctx, "another route of this test", []store.OwnerRule{store.OwnerRecordsGoingRunGrant})
+			undeclared := store.WithOwnerRules(ctx, "another route of this test", []ownerrule.Rule{store.OwnerRecordsGoingRunGrant})
 			if _, err := api.ServerGoingGrantCallerOnForTest(served, undeclared, tx, run, budgetEnds, true); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 				t.Fatalf("a route that does not declare the rule reads the grant: %v", err)
 			}

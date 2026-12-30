@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/changes", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/artifacts/{id}/changes", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/artifacts/{id}/changes"),
 		Description: "What changed between two stored versions of one document, version_from=<n>&version_to=<m>: " +
 			artifactChangesText + " version_from and version_to are both required, each a version number from 1 to " +
@@ -23,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with a file store, or 503 FILE_STORE_UNCONFIGURED when no file store is configured " +
 			"(503 FILE_STORE_UNAVAILABLE on /api/v1). Neither non-Markdown row is compared as empty text.",
 		Handler:  (&Server{Server: s}).getArtifactChangesV2,
-		Resource: "changes", Kind: core.KindReportForAPI,
+		Resource: "changes", Kind: routing.KindReport,
 		Query: artifactChangesV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: artifactChanges{}},
 		IDs:   core.V2DocumentIDs(),

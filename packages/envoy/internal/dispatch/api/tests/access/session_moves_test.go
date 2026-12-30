@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -170,7 +171,7 @@ func TestSessionMoveReservationRequiresCurrentRegistrationProof(t *testing.T) {
 				if !row.keyless {
 					info["key_thumbprint"] = box.Jkt
 				}
-				core.WriteJSON(w, http.StatusOK, info)
+				routing.WriteJSON(w, http.StatusOK, info)
 			}))
 			testcleanup.Add(t, listener.Close)
 			issuer := apitest.NewServiceTokenIssuer(t)
@@ -250,7 +251,7 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 						http.NotFound(w, r)
 						return
 					}
-					core.WriteJSON(w, http.StatusOK, map[string]any{
+					routing.WriteJSON(w, http.StatusOK, map[string]any{
 						"session_id": apitest.BrokerTestSession, "person": tc.stoppedPerson, "non_person": tc.stoppedNonPerson,
 						"unsupported": tc.stoppedUnsupported,
 					})
@@ -269,7 +270,7 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 					http.NotFound(w, r)
 					return
 				}
-				core.WriteJSON(w, http.StatusOK, map[string]string{
+				routing.WriteJSON(w, http.StatusOK, map[string]string{
 					"session_id": apitest.BrokerTestSession, "registration_principal": tc.principal,
 				})
 			}))
@@ -359,7 +360,7 @@ func TestSessionMoveAssignmentRechecksOwnerAfterListenerLookup(t *testing.T) {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, map[string]string{
+		routing.WriteJSON(w, http.StatusOK, map[string]string{
 			"session_id": apitest.BrokerTestSession, "registration_principal": "person:marin@example.com",
 		})
 	})
@@ -596,7 +597,7 @@ func TestSessionMoveReservationRequiresConfiguredConsumers(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, map[string]string{
+		routing.WriteJSON(w, http.StatusOK, map[string]string{
 			"session_id": apitest.BrokerTestSession, "registration_principal": "person:" + apitest.BrokerTestPerson, "key_thumbprint": caller.Jkt,
 		})
 	}))
@@ -643,7 +644,7 @@ func TestASessionMoveReservationIsBoundToTheLiveRegistrationsKey(t *testing.T) {
 					http.NotFound(w, r)
 					return
 				}
-				core.WriteJSON(w, http.StatusOK, map[string]string{
+				routing.WriteJSON(w, http.StatusOK, map[string]string{
 					"session_id": apitest.BrokerTestSession, "registration_principal": "person:" + apitest.BrokerTestPerson, "key_thumbprint": row.registered,
 					"proof_hash": apitest.MoveProofHash(proof),
 				})
@@ -713,7 +714,7 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 			answer["registration_principal"] = "person:" + apitest.BrokerTestPerson
 			answer["key_thumbprint"], answer["proof_hash"] = thumbprint, apitest.MoveProofHash(proof)
 		}
-		core.WriteJSON(w, http.StatusOK, answer)
+		routing.WriteJSON(w, http.StatusOK, answer)
 	}))
 	testcleanup.Add(t, listener.Close)
 	issuer := apitest.NewServiceTokenIssuer(t)

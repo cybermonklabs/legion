@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (w CommandWitness) ApproveClose(t *testing.T, issue string) string {
@@ -109,7 +110,7 @@ func (w CommandWitness) AnswerFirstWrite(status int, body any) *atomic.Int32 {
 	first := http.NewServeMux()
 	first.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 		if writes.Add(1) == 1 {
-			core.WriteJSON(out, status, body)
+			routing.WriteJSON(out, status, body)
 			return
 		}
 		routes.ServeHTTP(out, r)
@@ -122,7 +123,7 @@ func (w CommandWitness) AnswerWritesTo(issue string, status int, body any) {
 	routes, refusing := *api.ServerGoingWritesForTest(w.Server), http.NewServeMux()
 	refusing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v2/issues/"+issue {
-			core.WriteJSON(out, status, body)
+			routing.WriteJSON(out, status, body)
 			return
 		}
 		routes.ServeHTTP(out, r)

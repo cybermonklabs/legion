@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 // TestANestedMountIsHeldToItsOwnPolicyInItsLayersScope: a route served from inside another route's
@@ -46,7 +47,7 @@ func TestANestedMountIsHeldToItsOwnPolicyInItsLayersScope(t *testing.T) {
 			t.Parallel()
 			var heard []apirefusal.Violation
 			nested := api.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV2ForTest, Policy: row.policy}), func(w http.ResponseWriter, r *http.Request) {
-				apirefusal.Write(w, r, apirefusal.V2, row.code, "m")
+				apirefusal.Write(w, r, refusalform.V2, row.code, "m")
 			})
 			served := api.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: core.ApiV2ForTest, Policy: outer}), api.WithinHandlerScopeForTest(func(w http.ResponseWriter, r *http.Request) {
 				nested(w, r.WithContext(apirefusal.WithViolationReport(r.Context(), func(v apirefusal.Violation) { heard = append(heard, v) })))

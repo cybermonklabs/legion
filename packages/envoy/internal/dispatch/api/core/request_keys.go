@@ -29,6 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"strconv"
 )
@@ -120,7 +122,7 @@ func (s *Server) WriteRefreshed(w http.ResponseWriter, r *http.Request, status i
 			current["write_recipients"], _ = json.Marshal(recipients)
 		}
 	}
-	WriteJSON(w, status, current)
+	routing.WriteJSON(w, status, current)
 }
 
 func KeyedMethod(route ApiRoute) bool {
@@ -230,19 +232,6 @@ func RequestKeyHeader(r *http.Request) (key ParsedRequestKey, present bool, err 
 }
 
 const ServiceLoginPrefix = "service:"
-
-func PatternWildcards(pattern string) []string {
-	var names []string
-	for segment := range strings.SplitSeq(pattern, "/") {
-		if len(segment) < 3 || segment[0] != '{' || segment[len(segment)-1] != '}' {
-			continue
-		}
-		if name := strings.TrimSuffix(segment[1:len(segment)-1], "..."); name != "$" {
-			names = append(names, name)
-		}
-	}
-	return names
-}
 
 type KeyedBody struct {
 	Head  []byte   `json:"-" dispatch:"private"`
@@ -394,7 +383,7 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		if problem {
 			headers = headers.Clone()
 			headers.Del("Content-Length")
-			headers.Set("Content-Type", apirefusal.ProblemContentType)
+			headers.Set("Content-Type", refusalform.ProblemContentType)
 		}
 		if problem || *held.Status/100 != 2 {
 			apirefusal.NoteBodyCode(w, body)

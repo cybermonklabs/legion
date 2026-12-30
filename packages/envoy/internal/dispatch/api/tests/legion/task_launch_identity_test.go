@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -160,13 +161,13 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 				case tc.renamed && !tc.githubOther:
 					http.Redirect(w, r, githubtest.URL(r, "/repos/"+renamedRepo), http.StatusMovedPermanently)
 				case tc.githubOther:
-					core.WriteJSON(w, http.StatusOK, map[string]any{"id": otherRepositoryID, "full_name": apitest.SettlementRepo, "default_branch": "main"})
+					routing.WriteJSON(w, http.StatusOK, map[string]any{"id": otherRepositoryID, "full_name": apitest.SettlementRepo, "default_branch": "main"})
 				default:
-					core.WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": apitest.SettlementRepo, "default_branch": "main"})
+					routing.WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": apitest.SettlementRepo, "default_branch": "main"})
 				}
 			})
 			f.Github.Answer(http.MethodGet, "/repos/"+renamedRepo, func(w http.ResponseWriter, _ *http.Request) {
-				core.WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": renamedRepo, "default_branch": "main"})
+				routing.WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": renamedRepo, "default_branch": "main"})
 			})
 			var concurrentWrites atomic.Int32
 			var concurrentFor atomic.Value
@@ -195,11 +196,11 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 				if tc.githubOther {
 					repository, pull = otherRepositoryID, otherPullID
 				}
-				core.WriteJSON(w, http.StatusOK, map[string]any{"id": pull, "number": apitest.SettlementPull,
+				routing.WriteJSON(w, http.StatusOK, map[string]any{"id": pull, "number": apitest.SettlementPull,
 					"base": map[string]any{"repo": map[string]any{"id": repository, "full_name": apitest.SettlementRepo}}})
 			})
 			f.Github.Answer(http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", renamedRepo, apitest.SettlementPull), func(w http.ResponseWriter, _ *http.Request) {
-				core.WriteJSON(w, http.StatusOK, map[string]any{"id": pullID, "number": apitest.SettlementPull,
+				routing.WriteJSON(w, http.StatusOK, map[string]any{"id": pullID, "number": apitest.SettlementPull,
 					"base": map[string]any{"repo": map[string]any{"id": repositoryID, "full_name": renamedRepo}}})
 			})
 			f.Github.Answer(http.MethodGet, fmt.Sprintf("%s/pulls/%d", repoPath, otherPullNumber), func(w http.ResponseWriter, _ *http.Request) {
@@ -207,7 +208,7 @@ func TestAReportConfirmsTheIdentityItsLaunchDidNotRecord(t *testing.T) {
 				if tc.githubOther {
 					repository = otherRepositoryID
 				}
-				core.WriteJSON(w, http.StatusOK, map[string]any{"id": apitest.TestPullID(repository, otherPullNumber), "number": otherPullNumber,
+				routing.WriteJSON(w, http.StatusOK, map[string]any{"id": apitest.TestPullID(repository, otherPullNumber), "number": otherPullNumber,
 					"base": map[string]any{"repo": map[string]any{"id": repository, "full_name": apitest.SettlementRepo}}})
 			})
 

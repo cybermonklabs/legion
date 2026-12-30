@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/rating", Caller: core.CallerRule{Kind: core.CallerLegionDaemonForAPI, Record: "a step record"}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/rating", Caller: routing.Caller{Kind: routing.CallerLegionDaemon, Record: "a step record"}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: fmt.Sprintf("Write the rating of a retro's run, a bearer naming its session in actor: rating, %d to %d, is how well "+
 			"the plan the issue ran fit its work in the view of the agent that did the retro, and rating_reason its "+
 			"reason, not blank and at most %d characters counted as Unicode code points. The Legion daemon writes it under the id of the "+
@@ -34,11 +35,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.",
 			contracts.PlanRatingLeast, contracts.PlanRatingMost, contracts.PlanReasonMax),
 		Handler:  (&Server{Server: s}).putIssueStepRatingV2,
-		Resource: "rating", Kind: core.KindSingletonForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: stepRatingInput{}},
+		Resource: "rating", Kind: routing.KindSingleton,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: stepRatingInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.StepRecord{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		IDs:      &core.IdRoute{Reason: "a step record id: the uuid the Legion daemon derives for the run of a retro"},
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
+		IDs:      &routing.IDRoute{Reason: "a step record id: the uuid the Legion daemon derives for the run of a retro"},
 		Refusals: stepWriteRefusals(),
 	}
 })

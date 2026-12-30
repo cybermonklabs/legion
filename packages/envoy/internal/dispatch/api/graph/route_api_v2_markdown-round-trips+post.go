@@ -6,12 +6,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/markdown-round-trips", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightDeploymentForAPI,
+		Method: http.MethodPost, Pattern: "/markdown-round-trips", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightDeployment,
 		Description: fmt.Sprintf("The markdown Dispatch would store for markdown, the text an inline upload sends "+
 			"as its content: the checks, the parse and the render an upload of a markdown document makes of the text "+
 			"alone, answered 200 markdown. The route writes nothing and reads no row. A caller compares the answer "+
@@ -41,10 +42,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"none of these refuses is answered with the empty markdown.",
 			contracts.TextRefusalHeader, core.TextRefusalMark, core.MarkdownRoundTripLimit),
 		Handler:  (&Server{Server: s}).postMarkdownRoundTripV2,
-		Resource: "markdown-round-trips", Kind: core.KindComputationForAPI,
-		Body:      core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.MarkdownRoundTripInput{}, TextChecked: true},
+		Resource: "markdown-round-trips", Kind: routing.KindComputation,
+		Body:      routing.RequestBody{Kind: routing.BodyJSON, Type: core.MarkdownRoundTripInput{}, TextChecked: true},
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: core.MarkdownRoundTripResponse{}},
-		Scope:     core.ScopeNoWriteForAPI,
+		Scope:     routing.ScopeNoWrite,
 		BodyLimit: core.MarkdownRoundTripBodyLimit,
 		Refusals:  core.MarkdownWriteRefusals(core.UndeclaredKeyRefusal),
 	}

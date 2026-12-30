@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *Server) getDocumentRead(w http.ResponseWriter, r *http.Request) {
@@ -37,7 +38,7 @@ func (s *Server) getDocumentRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	read.Version, read.ReadAt = version, at
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 type documentReadInput struct {
@@ -68,7 +69,7 @@ func (s *Server) putDocumentRead(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 func writeDocumentRead(ctx context.Context, q core.Queryer, login, artifactID string, version int) (model.DocumentRead, error) {

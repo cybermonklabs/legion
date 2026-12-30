@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/me", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:        core.SightOwnForAPI,
+		Method: http.MethodGet, Pattern: "/me", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight:        routing.SightOwn,
 		Read:         s.DeclaredRead(AsOfCallerRow),
 		DeploysScope: true,
 		Description: "Who the server takes the caller for. " +
@@ -53,7 +54,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"including a job's token, an exchange entry's token naming its account and every read-only credential. " +
 			"admin is true only when the caller's own browser sign-in is authorized to manage members.",
 		Handler:  (&Server{Server: s}).GetMeV2,
-		Resource: "me", Kind: core.KindSingletonForAPI,
+		Resource: "me", Kind: routing.KindSingleton,
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: MeV2{}},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 	}

@@ -8,16 +8,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster", Caller: core.CallerRule{Kind: core.CallerExclusionRosterReaderForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:       core.SightUntilPrivateForAPI,
+		Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster", Caller: routing.Caller{Kind: routing.CallerExclusionRosterReader}, Versions: routing.OnlyV2,
+		Sight:       routing.SightUntilPrivate,
 		Read:        core.ReadNoHistory,
 		Description: "Read a project's key, name and explicit member emails: its owner, directly listed people, and full members of listed groups. The array is empty when none are listed; public visibility does not add members. Only the read-only broker service configured for that project can read the roster. A restricted member gets 403 RESTRICTED_MEMBER, and every other authenticated caller 403 SERVICE_CALLER_REQUIRED, before any project lookup.",
 		Handler:     (&Server{Server: s}).getProjectExclusionRoster,
-		Resource:    "exclusion-roster", Kind: core.KindReportForAPI,
+		Resource:    "exclusion-roster", Kind: routing.KindReport,
 		CacheControl: "no-store",
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: projectExclusionRoster{}, NoETag: "Membership addresses are not cacheable."},
 		Refusals:     []apicode.Refusal{core.UndeclaredKeyRefusal, core.ServiceCallerRefusal, core.ActingSessionMismatchRefusal, core.ProjectMissingRefusal},
@@ -70,5 +71,5 @@ func (s *Server) getProjectExclusionRoster(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, roster)
+	routing.WriteJSON(w, http.StatusOK, roster)
 }

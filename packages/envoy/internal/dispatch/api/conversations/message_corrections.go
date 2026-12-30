@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -51,7 +52,7 @@ func (s *Server) beginMessageCorrection(
 }
 
 func (s *Server) requireMessageReads(w http.ResponseWriter, r *http.Request) bool {
-	return s.RequireCallerReads(w, r, pgx.ErrNoRows, core.ProjectPathMessageForAPI)
+	return s.RequireCallerReads(w, r, pgx.ErrNoRows, routing.ProjectPathMessage)
 }
 
 func MessageCorrectionRefusal(message model.Message, actor model.Actor, verb, past string) error {
@@ -154,7 +155,7 @@ func (s *Server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	s.Publish(r.Context(), event)
-	core.WriteJSON(w, http.StatusOK, message)
+	routing.WriteJSON(w, http.StatusOK, message)
 }
 
 func (s *Server) deleteMessage(w http.ResponseWriter, r *http.Request) {
@@ -248,7 +249,7 @@ func (s *Server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	s.Publish(r.Context(), appended...)
-	core.WriteJSON(w, http.StatusOK, message)
+	routing.WriteJSON(w, http.StatusOK, message)
 }
 
 func (s *Server) messageCorrectionEvent(

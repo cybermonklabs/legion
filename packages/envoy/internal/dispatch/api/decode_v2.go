@@ -22,7 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const uploadFilePart = "file"
@@ -45,11 +45,11 @@ type v2DecoderKey struct {
 	pattern     string
 	queryType   reflect.Type
 	bodyType    reflect.Type
-	bodyKind    bodyKind
+	bodyKind    routing.BodyKind
 	optional    bool
 	textChecked bool
-	list        core.ListBoundsForAPI
-	bodyLimit   core.RouteBodyLimit
+	list        routing.ListBounds
+	bodyLimit   routing.BodyLimit
 	noSession   bool
 	sensitive   bool
 }
@@ -57,7 +57,7 @@ type v2DecoderKey struct {
 type v2Decoder struct {
 	v2DecoderKey
 	arms     map[string]reflect.Type
-	query    core.QuerySchema
+	query    routing.QuerySchema
 	tooLarge *apicode.Refused
 }
 
@@ -66,7 +66,7 @@ var (
 	v2Decoders   = map[v2DecoderKey][]*v2Decoder{}
 )
 
-func cachedV2Decoder(key v2DecoderKey, body core.RequestBodyForAPI) (*v2Decoder, error) {
+func cachedV2Decoder(key v2DecoderKey, body routing.RequestBody) (*v2Decoder, error) {
 	v2DecodersMu.Lock()
 	defer v2DecodersMu.Unlock()
 	for _, decoder := range v2Decoders[key] {
@@ -94,12 +94,12 @@ func newV2Decoder(route core.ApiRoute) (*v2Decoder, error) {
 	}, route.Body)
 }
 
-func buildV2Decoder(key v2DecoderKey, body core.RequestBodyForAPI) (*v2Decoder, error) {
+func buildV2Decoder(key v2DecoderKey, body routing.RequestBody) (*v2Decoder, error) {
 	query, err := core.V2QuerySchemaFor(key.queryType)
 	if err != nil {
 		return nil, fmt.Errorf("its Query: %w", err)
 	}
-	if _, pages := query.Field("limit"); pages && !key.list.Whole && key.list != (core.ListBoundsForAPI{}) &&
+	if _, pages := query.Field("limit"); pages && !key.list.Whole && key.list != (routing.ListBounds{}) &&
 		(key.list.Default < 1 || key.list.Max < key.list.Default) {
 		return nil, fmt.Errorf("its List bounds %+v: a list's default limit is 1 or more, and its largest limit no smaller", key.list)
 	}
@@ -149,7 +149,7 @@ func (s *server) writeV2DecodeError(w http.ResponseWriter, r *http.Request, err 
 	var unknown *queryKeyUnknownError
 	if errors.As(err, &unknown) {
 		core.WriteBody(w, r, apicode.QueryKeyUnknown, 0, func(name string) any {
-			return core.QueryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.key, Declared: unknown.declared}
+			return routing.QueryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.key, Declared: unknown.declared}
 		})
 		return
 	}
@@ -169,7 +169,7 @@ func (s *server) readV2Query(decoder *v2Decoder, handler http.HandlerFunc) http.
 
 func (s *server) readV2Body(decoder *v2Decoder, handler http.HandlerFunc) http.HandlerFunc {
 	switch decoder.bodyKind {
-	case core.BodyJSONForAPI, core.BodyStateUnionForAPI, core.BodyKindUnionForAPI:
+	case routing.BodyJSON, routing.BodyStateUnion, routing.BodyKindUnion:
 	default:
 		return handler
 	}
@@ -188,7 +188,7 @@ func (s *server) readV2Body(decoder *v2Decoder, handler http.HandlerFunc) http.H
 }
 
 func (s *server) readV2Upload(decoder *v2Decoder, handler http.HandlerFunc) http.HandlerFunc {
-	if decoder.bodyKind != core.BodyUploadForAPI {
+	if decoder.bodyKind != routing.BodyUpload {
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -242,16 +242,16 @@ func (d *v2Decoder) readQuery(r *http.Request) (*http.Request, error) {
 	return withDecodedV2(r, decoded), nil
 }
 
-func checkV2Body(body core.RequestBodyForAPI) error {
+func checkV2Body(body routing.RequestBody) error {
 	switch body.Kind {
-	case core.BodyJSONForAPI, core.BodyUploadForAPI:
+	case routing.BodyJSON, routing.BodyUpload:
 		if body.Type == nil || reflect.TypeOf(body.Type).Kind() == reflect.Pointer {
 			return errors.New("a JSON body or an upload names the zero value of its type, never nil and never a pointer")
 		}
-		if body.Kind == core.BodyUploadForAPI && reflect.TypeOf(body.Type).Kind() != reflect.Struct {
+		if body.Kind == routing.BodyUpload && reflect.TypeOf(body.Type).Kind() != reflect.Struct {
 			return errors.New("an upload's type is a struct, whose members are the form's fields")
 		}
-	case core.BodyStateUnionForAPI, core.BodyKindUnionForAPI:
+	case routing.BodyStateUnion, routing.BodyKindUnion:
 		if len(body.Arms) == 0 {
 			return errors.New("a union names its arms")
 		}
@@ -273,11 +273,11 @@ func (d *v2Decoder) readBody(r *http.Request) (*http.Request, error) {
 		return r, nil
 	}
 	switch d.bodyKind {
-	case core.BodyJSONForAPI, core.BodyStateUnionForAPI, core.BodyKindUnionForAPI:
+	case routing.BodyJSON, routing.BodyStateUnion, routing.BodyKindUnion:
 		if err := d.readJSON(r, decoded); err != nil {
 			return r, err
 		}
-	case core.BodyUploadForAPI:
+	case routing.BodyUpload:
 		if err := d.readUpload(r, decoded); err != nil {
 			return r, err
 		}
@@ -383,14 +383,14 @@ func (e *bodyInputRefusal) Error() string { return e.refusal.Error() }
 func (e *bodyInputRefusal) Unwrap() error { return e.refusal }
 
 func (d *v2Decoder) armOf(path core.PathValues, data []byte) (reflect.Type, error) {
-	if d.bodyKind != core.BodyStateUnionForAPI && d.bodyKind != core.BodyKindUnionForAPI {
+	if d.bodyKind != routing.BodyStateUnion && d.bodyKind != routing.BodyKindUnion {
 		return d.bodyType, nil
 	}
 	if !json.Valid(data) {
 		return nil, core.Errorf(apicode.InvalidJSON, "invalid JSON body")
 	}
 	arms := slices.Sorted(maps.Keys(d.arms))
-	if d.bodyKind == core.BodyStateUnionForAPI {
+	if d.bodyKind == routing.BodyStateUnion {
 		var head struct {
 			State *string `json:"state"`
 		}
@@ -399,7 +399,7 @@ func (d *v2Decoder) armOf(path core.PathValues, data []byte) (reflect.Type, erro
 		}
 		return d.arms[*head.State], nil
 	}
-	kind, named := path.PathValue("kind"), core.PatternNames(d.pattern, "kind")
+	kind, named := path.PathValue("kind"), routing.PatternNames(d.pattern, "kind")
 	if !named {
 		var head struct {
 			Kind *string `json:"kind"`
@@ -482,7 +482,7 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	if err != nil {
 		return fmt.Errorf("read an upload's spooled file: %w", err)
 	}
-	decoded.File = &core.UploadFile{Name: files[0].Filename, ContentType: files[0].Header.Get("Content-Type"), Content: content}
+	decoded.File = &routing.UploadFile{Name: files[0].Filename, ContentType: files[0].Header.Get("Content-Type"), Content: content}
 	return nil
 }
 
@@ -509,7 +509,7 @@ func uploadFields(typ reflect.Type, values map[string][]string) ([]byte, error) 
 	for index := range typ.NumField() {
 		field := typ.Field(index)
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if !apiform.OnWire(field) || name == "-" {
+		if !routing.OnWire(field) || name == "-" {
 			continue
 		}
 		if name == "" {

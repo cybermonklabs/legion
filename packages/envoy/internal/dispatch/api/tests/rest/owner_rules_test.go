@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -24,19 +26,19 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 	t.Run("in a capability check", aJudgedRouteRunsUnderItsOwnOwnerRules)
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	requests := storetest.Request(t, database).Pool
-	const rule store.OwnerRule = "a rule of this test"
+	const rule ownerrule.Rule = "a rule of this test"
 	for _, row := range []struct {
 		pattern string
-		rules   []store.OwnerRule
+		rules   []ownerrule.Rule
 		want    error
 	}{
 		{"/owner-rule-undeclared", nil, store.ErrOwnerRuleNotDeclared},
-		{"/owner-rule-declared", []store.OwnerRule{rule}, nil},
+		{"/owner-rule-declared", []ownerrule.Rule{rule}, nil},
 	} {
 		var got error
 		var roles []string
 		made := testserver.MadeUpRow()
-		made.Versions, made.Pattern, made.OwnerRules = core.OnlyV2ForTest, row.pattern, row.rules
+		made.Versions, made.Pattern, made.OwnerRules = routing.OnlyV2, row.pattern, row.rules
 		made.Handler = func(w http.ResponseWriter, r *http.Request) {
 			ctx := store.WithViewer(r.Context(), store.Viewer{})
 			readRole := func(tx pgx.Tx) error {
@@ -78,16 +80,16 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 }
 
 func aJudgedRouteRunsUnderItsOwnOwnerRules(t *testing.T) {
-	const judgedRule, askingRule store.OwnerRule = "a rule of the judged route", "a rule of the asking route"
+	const judgedRule, askingRule ownerrule.Rule = "a rule of the judged route", "a rule of the asking route"
 	made := testserver.MadeUpRow()
-	made.Versions, made.Pattern, made.OwnerRules = core.OnlyV2ForTest, "/owner-rule-judged", []store.OwnerRule{judgedRule}
+	made.Versions, made.Pattern, made.OwnerRules = routing.OnlyV2, "/owner-rule-judged", []ownerrule.Rule{judgedRule}
 	route := api.MountRowForTest(made)[0]
 	table := api.RouteLayerTableForTest()
 	for name, ctx := range map[string]context.Context{
 		"no rules held":            t.Context(),
-		"the asking route's rules": store.WithOwnerRules(t.Context(), "POST /asking-route", []store.OwnerRule{askingRule}),
+		"the asking route's rules": store.WithOwnerRules(t.Context(), "POST /asking-route", []ownerrule.Rule{askingRule}),
 	} {
-		run := func(ctx context.Context, rule store.OwnerRule) error {
+		run := func(ctx context.Context, rule ownerrule.Rule) error {
 			return store.AsOwner(ctx, nil, rule, func(pgx.Tx) error { return nil })
 		}
 		judged := false
@@ -112,7 +114,7 @@ func aJudgedRouteRunsUnderItsOwnOwnerRules(t *testing.T) {
 func TestAModuleDefaultSetsNoOwnerRules(t *testing.T) {
 	t.Parallel()
 	registries := testserver.WithRouteRegistry(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()))
-	*core.RouteRegistryDefaultsForTest(core.RouteRegistriesV1LegacyForTest(&registries)) = core.Policy{OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree}}
+	*core.RouteRegistryDefaultsForTest(core.RouteRegistriesV1LegacyForTest(&registries)) = routing.Policy{OwnerRules: []ownerrule.Rule{store.OwnerWalksIssueTree}}
 	const want = "module v1legacy: its default policy sets OwnerRules, which only a route's own declaration states"
 	if refusal := testserver.RegisterRefusalOf(t, registries); !strings.Contains(refusal, want) {
 		t.Errorf("Register refused a default that sets OwnerRules with %q, want %q", refusal, want)

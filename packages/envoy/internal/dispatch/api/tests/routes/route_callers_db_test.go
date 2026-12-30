@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func init() {
@@ -121,7 +122,7 @@ func (mount callerMount) refusedByRule(reply callerReply, credential callerCrede
 		return "", false
 	}
 	switch {
-	case reply.code == mount.CodeName(apicode.OAuthScopeRequired) && api.CallerRuleAlternativeForTest(rule) == core.ControllerRuleForTest && credential.session:
+	case reply.code == mount.CodeName(apicode.OAuthScopeRequired) && api.CallerRuleAlternativeForTest(rule) == routing.ControllerRule && credential.session:
 		return "the caller rule's controller gate, 403 " + reply.code + " of a scope it needs", true
 	case reply.code == mount.CodeName(apicode.OAuthScopeRequired):
 		for _, scope := range api.CallerRuleScopesForTest(rule) {
@@ -129,7 +130,7 @@ func (mount callerMount) refusedByRule(reply callerReply, credential callerCrede
 				return "the caller rule, 403 " + reply.code + " of a scope it needs", false
 			}
 		}
-	case reply.code == mount.CodeName(apicode.SessionScope) && rule.Kind == core.CallerOwnSessionForTest:
+	case reply.code == mount.CodeName(apicode.SessionScope) && rule.Kind == routing.CallerOwnSession:
 		return "the caller rule, 403 " + reply.code, false
 	}
 	if code := core.CallerRuleRefusalCodeForTest(rule); !code.IsZero() && reply.code == mount.CodeName(code) {
@@ -138,11 +139,11 @@ func (mount callerMount) refusedByRule(reply callerReply, credential callerCrede
 		}
 		return "the caller rule, its own 403 " + reply.code, true
 	}
-	if reply.code == mount.CodeName(apicode.OAuthScopeRequired) && rule.Kind == core.CallerPersonalCredentialForTest &&
+	if reply.code == mount.CodeName(apicode.OAuthScopeRequired) && rule.Kind == routing.CallerPersonalCredential &&
 		reply.challenge == core.InsufficientScopeChallengeForTest(model.ScopePerson) && credential.admission != callerAdmits {
 		return "the caller rule, 403 " + reply.code + " of the person scope its late part needs", true
 	}
-	if reply.code == mount.CodeName(apicode.IssueCreateScopeRequired) && rule.Kind == core.CallerProjectDaemonForTest &&
+	if reply.code == mount.CodeName(apicode.IssueCreateScopeRequired) && rule.Kind == routing.CallerProjectDaemon &&
 		reply.challenge == core.InsufficientScopeChallengeForTest(model.ScopeIssueCreate) && credential.admission != callerAdmits {
 		return "the caller rule, 403 " + reply.code + " of the issue-create scope its late part needs", true
 	}
@@ -159,7 +160,7 @@ func (w *callerWorld) leavesTheCallerUnread(mount callerMount, asked *http.Reque
 			return "the document socket refuses the kind of token before it resolves one"
 		}
 	}
-	if mount.rule().Kind == core.CallerNoneForTest {
+	if mount.rule().Kind == routing.CallerNone {
 		return "a route that admits no credential reads no sign-in, shared token or service token"
 	}
 	return ""
@@ -201,7 +202,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		reply, ran, key := probe()
 		switch {
 		case key == "":
-		case rule.Kind == core.CallerResultSupersession && want.code == mount.CodeName(apicode.ResultSupersessionForbidden):
+		case rule.Kind == routing.CallerResultSupersession && want.code == mount.CodeName(apicode.ResultSupersessionForbidden):
 			if ran != 0 || !want.namesKey || !reply.namesKey || !w.noRequestKeyRow(t, built.sentKey) || !w.noRequestKeyRow(t, key) {
 				run.Fail(passGate, "%s: the supersession refusal ran its handler %d times or failed to echo the key without storing it. Router answered %s and route chain answered %s",
 					where, ran, want, reply)

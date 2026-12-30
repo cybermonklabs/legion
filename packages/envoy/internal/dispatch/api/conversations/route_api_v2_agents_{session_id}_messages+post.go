@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/agents/{session_id}/messages", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Method: http.MethodPost, Pattern: "/agents/{session_id}/messages", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightUntilPrivate,
 		Description: "Send an issue-less targeted message to a session" +
 			", which needs the person scope: delivery is btw, aside or steer, and a reply names a message " +
 			"of this session's conversation in in_reply_to. Answers 201 the message with its attempt " +
@@ -25,10 +26,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"message it refuses, the second for an in_reply_to outside this session's conversation among others. " +
 			core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  (&Server{Server: s}).createAgentMessageV2,
-		Resource: "messages", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: CreateAgentMessageInput{}},
+		Resource: "messages", Kind: routing.KindCollection, Key: "{id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: CreateAgentMessageInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.ShapedMessage{}},
-		Scope: core.ScopeSessionForAPI, SessionPath: "session_id",
+		Scope: routing.ScopeSession, SessionPath: "session_id",
 		Replay:   core.ReplayRecovered(s, (&Server{Server: s}).replayAgentMessage),
 		Refusals: core.MessageWriteRefusals(core.RecoveryUnreadableRefusal),
 	}

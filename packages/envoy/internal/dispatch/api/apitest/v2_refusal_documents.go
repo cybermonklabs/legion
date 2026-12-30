@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 type V2RefusalMismatch struct {
@@ -41,7 +41,7 @@ func (s *RefusalSeen) seen(code int) {
 		return
 	}
 	s.Code = code
-	if code >= http.StatusBadRequest || strings.HasPrefix(s.Header().Get("Content-Type"), apirefusal.ProblemContentType) {
+	if code >= http.StatusBadRequest || strings.HasPrefix(s.Header().Get("Content-Type"), refusalform.ProblemContentType) {
 		s.Refusal = &bytes.Buffer{}
 	}
 }

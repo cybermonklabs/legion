@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type handlerDoer struct {
@@ -209,7 +210,7 @@ func TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares(t *testing.T) {
 					}
 				}
 			}
-			if route == nil || !core.ApiRouteDecodedForTest(*route) || route.Body.Kind == core.BodyUploadForTest {
+			if route == nil || !core.ApiRouteDecodedForTest(*route) || route.Body.Kind == routing.BodyUpload {
 				continue
 			}
 			encoded, err := json.Marshal(core.GoingRequestBodyForTest(action, row, arguments))

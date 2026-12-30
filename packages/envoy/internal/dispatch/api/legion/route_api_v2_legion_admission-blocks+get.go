@@ -9,14 +9,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/legion/admission-blocks", Caller: core.CallerRule{Kind: core.CallerUnscopedForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:    core.SightUntilPrivateForAPI,
-		Resource: "admission-blocks", Kind: core.KindReportForAPI, Read: core.ReadNoHistory,
+		Method: http.MethodGet, Pattern: "/legion/admission-blocks", Caller: routing.Caller{Kind: routing.CallerUnscoped}, Versions: routing.OnlyV2,
+		Sight:    routing.SightUntilPrivate,
+		Resource: "admission-blocks", Kind: routing.KindReport, Read: core.ReadNoHistory,
 		Description: "List every project that has a Legion daemon setting, by project key. Each entry carries the newest admission block Dispatch stored and its observation time. Both are null if Dispatch has no block. A block carries the daemon's rank where the daemon supplied one. A project-scoped credential is refused 403 PROJECT_SCOPE.",
 		Handler:     (&Server{Server: s}).getLegionAdmissionBlocks,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: legionAdmissionBlocksResponse{}},
@@ -51,7 +52,7 @@ func (s *Server) getLegionAdmissionBlocks(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, legionAdmissionBlocksResponse{Projects: projects})
+	routing.WriteJSON(w, http.StatusOK, legionAdmissionBlocksResponse{Projects: projects})
 }
 
 func admissionBlocksSeen(ctx context.Context, q store.Queryer, reader model.Viewer, projects []legion.AdmissionBlock) ([]legion.AdmissionBlock, error) {

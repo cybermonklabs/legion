@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const preparedPlacementTask = "d"
@@ -480,11 +481,11 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 	failed := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }
 	redirected := func(id int64) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
-			core.WriteJSON(w, http.StatusOK, map[string]any{"id": id, "full_name": "acme/widgets-renamed", "default_branch": "main"})
+			routing.WriteJSON(w, http.StatusOK, map[string]any{"id": id, "full_name": "acme/widgets-renamed", "default_branch": "main"})
 		}
 	}
 	elsewhere := func(w http.ResponseWriter, _ *http.Request) {
-		core.WriteJSON(w, http.StatusOK, map[string]any{"id": pullID, "number": preparedPlacementNumber,
+		routing.WriteJSON(w, http.StatusOK, map[string]any{"id": pullID, "number": preparedPlacementNumber,
 			"base": map[string]any{"repo": map[string]any{"id": repositoryID + 1, "full_name": apitest.PreparedFixtureRepo}}})
 	}
 	const conflicting, unconfirmed = "RUN_REPORT_CONFLICT", "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"

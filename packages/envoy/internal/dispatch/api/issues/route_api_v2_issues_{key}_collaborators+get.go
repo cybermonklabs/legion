@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/collaborators", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/issues/{key}/collaborators", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/collaborators"),
 		Description: "Everyone who worked an issue, running or not, one row each: a person is the " +
 			"assignee or anyone who claimed it, posted a comment, message, ask or document version on it or its " +
@@ -21,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"legion_registry ok, since the route asks no listener (a server of an earlier release answers " +
 			"unavailable when its listener did not answer, the rest still answered). 404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).listIssueCollaboratorsV2,
-		Resource: "collaborators", Kind: core.KindCollectionForAPI,
+		Resource: "collaborators", Kind: routing.KindCollection,
 		Query:    issueCollaboratorsV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: issueCollaboratorsV2{}},
 		Refusals: core.ListRefusals(core.IssueMissingRefusal),

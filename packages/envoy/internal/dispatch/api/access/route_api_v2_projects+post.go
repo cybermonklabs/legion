@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/projects", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodPost, Pattern: "/projects", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Description: fmt.Sprintf("Create a project, a bearer naming its session in "+
 			"actor. Every project names a default assignee, %s. default_assignee is the email of a person who has "+
 			"signed in, and a call that names none takes the person creating the project, else the person its "+
@@ -28,10 +29,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and appends project.created.",
 			projectDefaultAssigneeText, contracts.ProjectNameMax),
 		Handler:  (&Server{Server: s}).createProjectV2,
-		Resource: "projects", Kind: core.KindCollectionForAPI, Key: "{key}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: CreateProjectInput{}},
+		Resource: "projects", Kind: routing.KindCollection, Key: "{key}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: CreateProjectInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: projectV2{}},
-		Scope: core.ScopeDeploymentForAPI,
+		Scope: routing.ScopeDeployment,
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectInputRefusal, defaultAssigneeRefusal,
 			core.ValuePastBoundRefusal, projectKeyHeldRefusal},
 	}

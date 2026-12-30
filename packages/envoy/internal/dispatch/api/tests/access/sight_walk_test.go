@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var sightKnownLeaks = map[string][]string{
@@ -303,7 +304,7 @@ func holdSightWalkPart(t *testing.T) {
 						t.Errorf("%s at %s as %s answered %d %.600s, want its caller rule's refusal, %s", name, call.Target, login,
 							response.Code, response.Body.String(), core.CallerRuleRefusalCodeForTest(route.Caller))
 					}
-					if route.Sight != core.SightPathForTest || call.Short {
+					if route.Sight != routing.SightPath || call.Short {
 						checkLeaks(route, call, login, response)
 						continue
 					}
@@ -322,7 +323,7 @@ func holdSightWalkPart(t *testing.T) {
 				}
 				response := f.Serve(route, call, login)
 				visits.Add(route)
-				if route.Sight == core.SightUntilPrivateForTest && !refused {
+				if route.Sight == routing.SightUntilPrivate && !refused {
 					if testserver.RefusedByTheGate(route, response) {
 						t.Errorf("%s (%s) at %s as %s answered %d %.600s, want the gate to admit a full member", name, route.Sight,
 							call.Target, login, response.Code, response.Body.String())
@@ -333,14 +334,14 @@ func holdSightWalkPart(t *testing.T) {
 				checkLeaks(route, call, login, response)
 				switch {
 				case !refused, call.Short:
-				case route.Sight == core.SightProjectSettingsForTest && login == apitest.SightRestricted:
+				case route.Sight == routing.SightProjectSettings && login == apitest.SightRestricted:
 					missing := f.Serve(route, f.MissingCall(route, call), login)
 					if response.Code != http.StatusForbidden || apitest.GateRefusalOf(response).Code != apicode.RestrictedMember.Name() ||
 						missing.Code != response.Code || missing.Body.String() != response.Body.String() {
 						t.Errorf("%s as the limited member: hidden project %d %s, missing project %d %s; want one RESTRICTED_MEMBER refusal",
 							name, response.Code, response.Body.String(), missing.Code, missing.Body.String())
 					}
-				case route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest:
+				case route.Sight == routing.SightPath || route.Sight == routing.SightProjectSettings:
 					// hidden-target check holds (withinSeenTarget), the route's own answer of a
 					missingCall := f.MissingCall(route, call)
 					missing := f.Serve(route, missingCall, login)
@@ -392,7 +393,7 @@ func holdSightWalkPart(t *testing.T) {
 			}
 			held := apitest.HeldMarkers(markers, call, response.Body.String())
 			switch route.Sight {
-			case core.SightOwnForTest, core.SightDeploymentForTest:
+			case routing.SightOwn, routing.SightDeployment:
 				if len(held) > 0 {
 					t.Errorf("%s (%s) at %s as %s answered %v of HIDDEN, which no %s row reads", name, route.Sight, call.Target,
 						apitest.SightControl, held, route.Sight)
@@ -430,14 +431,14 @@ func holdSightWalkPart(t *testing.T) {
 			workflowReads++
 		}
 		_, exempt := sightBlindExempt[name]
-		if !seen && !exempt && slices.Contains([]core.SightClassForTest{core.SightPathForTest, core.SightFilteredForTest, core.SightOpenOnlyForTest}, route.Sight) {
+		if !seen && !exempt && slices.Contains([]routing.SightClass{routing.SightPath, routing.SightFiltered, routing.SightOpenOnly}, route.Sight) {
 			blind++
 			t.Errorf("%s (%s) is blind: the control read did not answer for HIDDEN", name, route.Sight)
 		}
 		for _, of := range []apitest.ProjectFixture{f.Seen, waiting, child} {
 			for _, call := range f.Calls(route, of) {
 				for _, login := range []string{apitest.SightRestricted, apitest.SightOutsider} {
-					if route.Sight == core.SightUntilPrivateForTest && login == apitest.SightOutsider {
+					if route.Sight == routing.SightUntilPrivate && login == apitest.SightOutsider {
 						continue
 					}
 					checkLeaks(route, call, login, f.Serve(route, call, login))
