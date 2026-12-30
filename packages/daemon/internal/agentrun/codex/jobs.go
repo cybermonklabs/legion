@@ -58,6 +58,7 @@ type command struct {
 // child is a subagent, whose updates come on a session of its own, as codex-acp sends them to a
 // client that declares the capability subagents.
 type child struct {
+	title   string
 	task    string
 	running bool
 	turn    int
@@ -206,7 +207,7 @@ func (j *jobs) read(update acpclient.Update) []agentrun.Job {
 	case "usage_update":
 		j.unread = [2][]agentrun.Job{1: j.unread[0]}
 	case "subagent_update":
-		return j.subagent(u.Session, u.State)
+		return j.subagent(u.Session, u.Title, u.State)
 	case "session_message":
 		if c := j.children[u.Recipient]; c != nil && c.task == "" {
 			c.task = text(u.Content)
@@ -233,8 +234,9 @@ func (j *jobs) child(session acp.SessionId) *child {
 	return j.children[session]
 }
 
-func (j *jobs) subagent(session acp.SessionId, state *childState) []agentrun.Job {
+func (j *jobs) subagent(session acp.SessionId, title string, state *childState) []agentrun.Job {
 	c := j.child(session)
+	c.title = cmp.Or(title, c.title)
 	switch {
 	case state == nil:
 	case state.State == "running":
@@ -246,7 +248,7 @@ func (j *jobs) subagent(session acp.SessionId, state *childState) []agentrun.Job
 		// A person's stop also cancels each subagent. Codex does not count that as an end, and says nothing
 		// about it to the model.
 		stopped := state.StopReason == "cancelled"
-		said := stoppedSubagent + thread(session) + ", so it does not run any more and gives no result." + c.about()
+		said := stoppedSubagent + c.name(session) + ", so it does not run any more and gives no result." + c.about()
 		if !stopped {
 			c.ends++
 			said = c.result(session, *state)
@@ -304,9 +306,14 @@ func (c *command) result(end exit) string {
 	return said + told(&c.output, "It wrote no output.", "Its output")
 }
 
-// thread gives the ID that Codex told the model for this subagent, which codex-acp puts after the agent's own.
-func thread(session acp.SessionId) string {
-	return string(session[strings.LastIndexByte(string(session), ':')+1:])
+// name gives what the model knows this subagent by: the ID of its thread, which codex-acp puts after the
+// agent's own, and with the second version of subagents the name that the model gave it, as codex-acp shows it.
+func (c *child) name(session acp.SessionId) string {
+	thread := string(session[strings.LastIndexByte(string(session), ':')+1:])
+	if c.title == "" {
+		return thread
+	}
+	return fmt.Sprintf("%q (%s)", c.title, thread)
 }
 
 func (c *child) about() string {
@@ -317,7 +324,7 @@ func (c *child) about() string {
 }
 
 func (c *child) result(session acp.SessionId, end childState) string {
-	said := fmt.Sprintf("Your background subagent %s ended (%s", thread(session), end.StopReason)
+	said := fmt.Sprintf("Your background subagent %s ended (%s", c.name(session), end.StopReason)
 	if end.Error != nil {
 		said += ": " + end.Error.Message
 	}

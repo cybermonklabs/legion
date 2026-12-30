@@ -34,15 +34,15 @@ import (
 //	LEGION_TEST_CODEX_ACP          the directory of an install of @agentclientprotocol/codex-acp
 //	LEGION_TEST_MODEL_URL          the model gateway, which speaks OpenAI's responses API under /v1
 //	LEGION_TEST_MODEL_TOKEN_FILE   the file of the gateway's bearer token
-//	LEGION_TEST_MODEL              the model, openai/gpt-5.4-nano when it is empty
+//	LEGION_TEST_MODEL_ROUTE        what the gateway puts before the name of a model, openai when it is empty
 //
 // scripts/e2e/agent-view.sh --case own-turns runs them.
 
 // TestOwnTurnsOnCodex shows that the end of a background job of Codex reaches the agent once, and starts at
 // most one turn: the end of a command and of a subagent, while the agent is idle and in a later turn, and of
 // a command after a person stopped the turn that started it. Such a stop also ends a subagent, and that
-// starts no turn. The subagents run with both versions of Codex's tools for them, whatever the model's own
-// version is.
+// starts no turn. The subagents run with both versions of Codex's tools for them, each with a small model that
+// has that version by itself: another one does not always see the task of a subagent of the second version.
 //
 // A case says "the model did not" when the model did other things than it was asked. Such a run says
 // nothing about the launcher.
@@ -66,10 +66,10 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 		return liveJob{"a second task of a subagent", "Call your tool " + tool + " once, for the subagent that you started last, " + task}
 	}
 	for name, version := range map[string]struct {
-		config string
-		cases  []liveCase
+		model, config string
+		cases         []liveCase
 	}{
-		"the first version of subagents": {"", []liveCase{
+		"the first version of subagents": {"gpt-5.4-nano", "", []liveCase{
 			{command, whileIdle, notices{launcher: 1}},
 			{command, inLaterTurn, notices{launcher: 1}},
 			{command, afterStop, notices{launcher: 1}},
@@ -78,7 +78,7 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 			{secondTask("send_input"), inLaterTurn, notices{launcher: 1}},
 			{subagent, byStop, notices{}},
 		}},
-		"the second version of subagents": {"[features]\nmulti_agent_v2 = true\n", []liveCase{
+		"the second version of subagents": {"gpt-6-luna", "[features]\nmulti_agent_v2 = true\n", []liveCase{
 			{subagent, whileIdle, notices{launcher: 1, codex: 1}},
 			{subagent, inLaterTurn, notices{codex: 1}},
 			{secondTask("followup_task"), inLaterTurn, notices{codex: 1}},
@@ -86,7 +86,8 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r, seen := liveCodex(t, install, gateway, strings.TrimSpace(string(token)), version.config)
+			model := cmp.Or(os.Getenv("LEGION_TEST_MODEL_ROUTE"), "openai") + "/" + version.model
+			r, seen := liveCodex(t, install, gateway, strings.TrimSpace(string(token)), model, version.config)
 			for _, tc := range version.cases {
 				t.Run(tc.job.name+" that ends "+tc.ends, func(t *testing.T) { tc.run(t, r, seen) })
 			}
@@ -243,7 +244,7 @@ func marked(seconds int) (command, mark string) {
 	return fmt.Sprintf("sleep %d; echo BGW$((%d*%d))", seconds, a, b), fmt.Sprintf("BGW%d", a*b)
 }
 
-func liveCodex(t *testing.T, install, gateway, token, more string) (*rig, *recorder) {
+func liveCodex(t *testing.T, install, gateway, token, model, more string) (*rig, *recorder) {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "own-turns-")
 	if err != nil {
@@ -296,7 +297,7 @@ func liveCodex(t *testing.T, install, gateway, token, more string) (*rig, *recor
 		Home:        filepath.Join(dir, "codex"),
 		Socket:      r.settings.Socket,
 		RoleText:    filepath.Join(dir, "role.md"),
-		Model:       cmp.Or(os.Getenv("LEGION_TEST_MODEL"), "openai/gpt-5.4-nano"),
+		Model:       model,
 	})
 	if err != nil {
 		t.Fatal(err)

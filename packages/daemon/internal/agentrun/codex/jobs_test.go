@@ -315,7 +315,8 @@ func TestEachSubagentThatTheModelDidNotHearOfGivesItsResult(t *testing.T) {
 func TestASubagentThatAStopEndsIsAQuietJob(t *testing.T) {
 	t.Parallel()
 	const runs, cancelled, done = `{"state":"running"}`, `{"state":"idle","stopReason":"cancelled"}`, `{"state":"idle","stopReason":"end_turn"}`
-	quiet := []want{{"job:" + helper + "#msg_c1", []string{"The stop ended your background subagent 01a2c651-0368-7912-9598-5511a953b97f,", "Its task: Look."}}}
+	named := `{"sessionId":"` + root + `","update":{"sessionUpdate":"subagent_update","sessionId":"` + helper + `","title":"Bgw subagent 3"}}`
+	quiet := []want{{"job:" + helper + "#msg_c1", []string{`The stop ended your background subagent "Bgw subagent 3" (01a2c651-0368-7912-9598-5511a953b97f),`, "Its task: Look."}}}
 	for name, tc := range map[string]struct {
 		lines []string
 		want  []want
@@ -329,7 +330,7 @@ func TestASubagentThatAStopEndsIsAQuietJob(t *testing.T) {
 			program, _ := prepare(t)
 			task := `{"sessionId":"` + root + `","update":{"sessionUpdate":"session_message","messageId":"call_1","senderSessionId":"` + root +
 				`","recipientSessionId":"` + helper + `","content":[{"type":"text","text":"Look."}]}}`
-			got := ended(program, updates(t, append([]string{status("active"), subagent(helper, runs), task, says(helper, "msg_c1", "HALF7")}, tc.lines...)...))
+			got := ended(program, updates(t, append([]string{status("active"), subagent(helper, runs), named, task, says(helper, "msg_c1", "HALF7")}, tc.lines...)...))
 			check(t, got, tc.want, "HALF7")
 			for _, job := range got {
 				if !job.Quiet {
@@ -338,7 +339,7 @@ func TestASubagentThatAStopEndsIsAQuietJob(t *testing.T) {
 			}
 			again := []string{status("active"), subagent(helper, runs), says(helper, "msg_c2", "WHOLE8"), status("idle"), subagent(helper, done)}
 			got = ended(program, updates(t, again...))
-			check(t, got, []want{{"job:" + helper + "#msg_c2", []string{"WHOLE8"}}})
+			check(t, got, []want{{"job:" + helper + "#msg_c2", []string{`Your background subagent "Bgw subagent 3" (01a2c651-0368-7912-9598-5511a953b97f) ended`, "WHOLE8"}}})
 			if got[0].Quiet {
 				t.Error("the subagent ended by itself, and its result starts no turn")
 			}
