@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -383,7 +382,7 @@ func TestATokenLookupIsOneRoundTripOnAConnectionThatThePoolKeeps(t *testing.T) {
 	hash := sha256.Sum256([]byte(minted.Token))
 	look := func() {
 		t.Helper()
-		if token, found, err := api.ServerLookUpPersonalTokenForTest(served, ctx, hash, identity.Read{}); err != nil || !found || token.Owner != tokenExpiryLogin {
+		if token, found, err := core.ServerLookUpPersonalTokenForTest(served.Server, ctx, hash, identity.Read{}); err != nil || !found || token.Owner != tokenExpiryLogin {
 			t.Fatalf("look the token up: %+v, found %t, %v", token, found, err)
 		}
 	}

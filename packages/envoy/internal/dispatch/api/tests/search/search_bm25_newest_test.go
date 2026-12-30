@@ -124,7 +124,7 @@ func numberedNewestRead(tb testing.TB, parameters core.SearchParametersForTest, 
 	}
 	params := core.SearchBM25ReadParamsForTest(window)
 	filters := core.SearchBM25FiltersForTest(core.SearchParametersProjectScopeForTest(parameters), core.SearchKindsCandidateKindsForTest((*core.SearchParametersKindsForTest(&parameters))), params)
-	return bm25ReadText(tb, fmt.Sprintf(`select list, kind, id, written_at
+	return testserver.Bm25ReadText(tb, fmt.Sprintf(`select list, kind, id, written_at
   from (select %[1]s as list, s.kind, s.id, s.written_at,
                row_number() over (partition by s.kind order by s.written_at desc, s.id) as at
           from search_items s
