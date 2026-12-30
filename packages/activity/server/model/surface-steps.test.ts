@@ -1,8 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
 import { writerSetup, writerStores } from "../index";
+import type { StoreReader } from "../sources/store";
 import { refreshRetryDelaysMs, StoreResponseError, surfaceRetryDelaysMs } from "../sources/store";
 import type { Sources } from "../sources/types";
+import { loadSurfaceModules } from "../surface-modules";
+import { recordSurface } from "../surfaces/experiment/record";
+import { withSettings } from "../surfaces/experiment/settings.fixture";
 import {
   type Generation,
   openModel,
@@ -281,6 +285,19 @@ test("only a surface whose every step needs no store replica keeps its checkpoin
     errors.mockRestore();
     model.close();
   }
+});
+
+// No program can tell whether a surface's data comes from neither the store nor the core's store
+// data, so this pins the reviewed answer: a surface that opts out of the replica rules changes it.
+test("of every registered surface, only the Experiment record opts out of the store's replica rules", async () => {
+  const store: StoreReader = async function* <T>(): AsyncIterable<T> {};
+  // Building the steps reads only this setting of the change-effect surface; no file is opened.
+  const modules = await loadSurfaceModules();
+  const steps = withSettings({ ACTIVITY_DB_PATH: "fixture-data/activity.sqlite" }, () =>
+    modules.flatMap((surface) => surface.refresh?.(store) ?? [])
+  );
+  const optedOut = steps.filter((step) => step.needsStoreReplica === false);
+  expect([...new Set(optedOut.map(({ surface }) => surface))]).toEqual([recordSurface]);
 });
 
 test("a step that needs three refreshes fills three days in order, and a failure in the second keeps the first", async () => {

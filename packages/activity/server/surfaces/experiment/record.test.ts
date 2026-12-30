@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Model } from "../../model";
+import { migrate } from "../../model/schema";
 import {
   prepareSurfaces,
   surfaceGenerationRead,
@@ -13,6 +14,7 @@ import {
   type MlflowReader,
   type RunRecord,
 } from "../../sources/mlflow";
+import { migrations } from "./index";
 import { experimentIdOf, generationMembers } from "./merges";
 import { readExperimentRecord, recordRefresh, recordSurface } from "./record";
 import {
@@ -736,5 +738,60 @@ test("a read the budget ends keeps the last good record and says the read did no
       answer_reason: null,
       failed_record: "wren-one",
     },
+  ]);
+});
+
+/** The record's tables, each with its columns in order, as `pragma_table_info` gives them. */
+const recordTables = (db: Model["db"]) =>
+  Object.fromEntries(
+    db
+      .query<{ name: string }, []>(
+        "SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'experiment_record_%' ORDER BY name"
+      )
+      .all()
+      .map(({ name }) => [
+        name,
+        db.query(`SELECT * FROM pragma_table_info('${name}') ORDER BY cid`).all(),
+      ])
+  );
+
+test("a read model from before the record gains its tables in place, as a new model has them, and keeps its data", async () => {
+  using fresh = model([]);
+  using opened = model([wren]);
+  const members = opened.db.query("SELECT * FROM experiment_memberships").all();
+  // The model as it was before experiment.019: no record table, and neither migration recorded.
+  for (const table of Object.keys(recordTables(opened.db))) opened.db.run(`DROP TABLE ${table}`);
+  opened.db.run("DELETE FROM schema_migrations WHERE id IN ('experiment.019', 'experiment.020')");
+  expect(recordTables(opened.db)).toEqual({});
+
+  migrate(opened.db, migrations);
+  migrate(opened.db, migrations);
+
+  expect(recordTables(opened.db)).toEqual(recordTables(fresh.db));
+  expect(opened.db.query("SELECT * FROM experiment_memberships").all()).toEqual(members);
+  await refresh(opened, fakeReader({ "wren-one": wrenRecord }).reader);
+  expect(rows(opened).runs).toEqual([expect.objectContaining({ run_id: wrenRunId })]);
+});
+
+test("a read model whose experiment.019 ran before the failed read's ID was kept gains that column and keeps its record", async () => {
+  using fresh = model([]);
+  using opened = model([wren]);
+  await refresh(opened, fakeReader({ "wren-one": wrenRecord }).reader);
+  // The earlier experiment.019 made the status table without `failed_record`.
+  opened.db.run("ALTER TABLE experiment_record_status DROP COLUMN failed_record");
+  opened.db.run("DELETE FROM schema_migrations WHERE id = 'experiment.020'");
+  const before = rows(opened);
+
+  migrate(opened.db, migrations);
+
+  expect(recordTables(opened.db)).toEqual(recordTables(fresh.db));
+  expect(rows(opened)).toEqual({
+    ...before,
+    status: before.status.map((row) => ({ ...(row as object), failed_record: null })),
+  });
+  const failed = historyFailed({ runId: null, runName: null, repository: null });
+  await refresh(opened, fakeReader({ "wren-one": failed }).reader, { observedAt: secondRead });
+  expect(rows(opened).status).toEqual([
+    expect.objectContaining({ failure: "read", failed_record: "wren-one" }),
   ]);
 });

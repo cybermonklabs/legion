@@ -87,7 +87,11 @@ const recordRunSchema = z.strictObject({
   repository: z.string().min(1).nullable(),
   /** Each reading in the window, oldest first; empty while the run's readings are unknown. */
   readings: z.array(recordReadingSchema),
-  /** Why this run's readings are unknown; null when the readings are the record. */
+  /**
+   * Why this run's readings are unknown, or, beside readings, that the window runs past the last
+   * read of its record, whose time it names; null when the readings are the record for the whole
+   * window.
+   */
   reason: z.string().min(1).nullable(),
   /** The time of the newest reading in the window, null while they are unknown. */
   version: timestampSchema.nullable(),

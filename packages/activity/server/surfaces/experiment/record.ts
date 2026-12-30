@@ -41,6 +41,9 @@ import { experimentIdOf, generationMembers } from "./merges";
  * `observed_at` and `answer_reason` as they are, so the last good record stays; it stores the run
  * it names only where no run is stored. An `answer` failure is a good read: it replaces the
  * record, the run keeps what the search found and the readings go.
+ *
+ * `experiment.020` adds `failed_record` to a model whose `experiment.019` ran before that column
+ * was part of it; on every other model the column is already there and it changes nothing.
  */
 export const recordMigrations: readonly Migration[] = [
   {
@@ -63,6 +66,12 @@ export const recordMigrations: readonly Migration[] = [
         PRIMARY KEY (experiment)
       ) WITHOUT ROWID, STRICT;
     `,
+  },
+  {
+    id: "experiment.020",
+    sql: "ALTER TABLE experiment_record_status ADD COLUMN failed_record TEXT;",
+    presentWhen:
+      "SELECT 1 FROM pragma_table_info('experiment_record_status') WHERE name = 'failed_record'",
   },
 ];
 
@@ -464,7 +473,8 @@ export function readExperimentRecord(
     if (pastRead) notCurrent.push(`${recordExperiment}'s record was last read at ${iso(readAt)}`);
     // Past the read, the run's reason under its own heading says "its record". Its line in the
     // whole record's reason says "the record" where the answer it wraps names the experiment, so
-    // that line names it once.
+    // that line names it once. A run with readings has no line, but past the read its reason says
+    // that the window after the read is not read yet, so its readings do not read as complete.
     const named = shown.reason !== null && answerNamesExperiment(shown.reason, recordExperiment);
     let reason = shown.reason;
     let line = reason === null || named ? reason : `${recordExperiment}: ${reason}`;
@@ -478,6 +488,8 @@ export function readExperimentRecord(
         reason = asOf("its");
         line = named ? asOf("the") : `${recordExperiment}: ${reason}`;
       }
+    } else if (pastRead) {
+      reason = `its record was last read at ${iso(readAt)}, so the window after that read is not read yet`;
     }
     runs.push({
       experiment: recordExperiment,
@@ -496,9 +508,9 @@ export function readExperimentRecord(
     record: {
       metrics: [...recordMetrics],
       runs,
-      // A run has a line exactly when it has a reason, that is when the window shows it as
-      // unknown, for whatever cause. So the whole record has a reason only when every run has one:
-      // the one run's own reason, or the distinct lines of several runs.
+      // A run has a line exactly when the window shows no reading of it, for whatever cause. So
+      // the whole record has a reason only when no run has a reading: the one run's own reason, or
+      // the distinct lines of several runs.
       reason:
         lines.length < runs.length || runs.length === 0
           ? null

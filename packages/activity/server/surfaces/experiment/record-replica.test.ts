@@ -162,3 +162,23 @@ test("a record whose first refresh fails during a replica check still lets the r
     await writer.close();
   }
 });
+
+// Fails if a surface that needs no store replica counts its stored read as verified while its
+// history is marked unverified. The record has no history step; it stands in for such a surface.
+test("a record whose history is marked unverified keeps no verified read at a publication with a replica check", async () => {
+  const writer = recordWriter();
+  const verified = writer.db.query(
+    "SELECT generation_id FROM surface_replica_reads WHERE surface = ?"
+  );
+  try {
+    const first = await writer.refresh();
+    // That publication checked the replica and verified the record's read.
+    expect(verified.values(recordSurface)).toEqual([[first.id]]);
+
+    writer.db.run("INSERT INTO surface_history_unverified VALUES (?)", [recordSurface]);
+    await writer.refresh();
+    expect(verified.values(recordSurface)).toEqual([]);
+  } finally {
+    await writer.close();
+  }
+});

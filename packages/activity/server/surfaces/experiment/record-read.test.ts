@@ -77,6 +77,7 @@ test("a window that ends after the last read says what that read found and when,
   const across = readExperimentRecord(opened.db, [wren], afterReadings, firstRead + 3_600_000);
   const after = readExperimentRecord(opened.db, [wren], firstRead, firstRead + 3_600_000);
   const shown = readExperimentRecord(opened.db, [wren], span.from, firstRead + 3_600_000);
+  const shownToRead = readExperimentRecord(opened.db, [wren], span.from, firstRead);
 
   // Inside the read, the reason is the read's own finding, and the source has no note.
   expect(before.record.runs[0]?.reason).not.toContain(readAt);
@@ -91,6 +92,12 @@ test("a window that ends after the last read says what that read found and when,
     expect.stringMatching(new RegExp(`${readAt}.*not read yet`))
   );
   expect(shown.record.runs[0]?.readings).toHaveLength(wrenRecord.readings.length);
+  // Readings past the read: the run's reason names the read, so the readings do not read as the
+  // whole window's, and the record is not unknown. The same readings up to the read have no reason.
+  expect(shown.record.runs[0]?.reason).toContain(readAt);
+  expect(shown.record.reason).toBeNull();
+  expect(shownToRead.record.runs[0]?.readings).toEqual(shown.record.runs[0]?.readings);
+  expect(shownToRead.record.runs[0]?.reason).toBeNull();
   for (const { record, source } of [across, after, shown]) {
     expect(source.reason).toContain(readAt);
     expect(record.reason ?? source.reason).toContain(readAt);
