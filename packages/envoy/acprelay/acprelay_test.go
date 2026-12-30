@@ -125,7 +125,7 @@ func TestALostOrForeignPieceClosesOnlyItsViewer(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	agents, nc, other := serve(t, url), testnats.Connect(t, url), testnats.Connect(t, url)
-	ups, err := other.SubscribeSync(subject(session, "up.*"))
+	ups, err := other.SubscribeSync(Subject(session, "up.*"))
 	require.NoError(t, err)
 	require.NoError(t, other.Flush())
 
@@ -152,7 +152,7 @@ func TestASecondProgramOfTheSessionDoesNotTouchTheView(t *testing.T) {
 		return nil, errors.New("too late")
 	})
 	nc, other := testnats.Connect(t, url), testnats.Connect(t, url)
-	ups, err := other.SubscribeSync(subject(session, "up.*"))
+	ups, err := other.SubscribeSync(Subject(session, "up.*"))
 	require.NoError(t, err)
 	require.NoError(t, other.Flush())
 
@@ -174,10 +174,10 @@ func TestOnlyAReplySubjectOfTheSessionIsAnswered(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	agents, nc := serve(t, url), testnats.Connect(t, url)
-	for _, reply := range []string{"_INBOX.a.1", subject("session-2", "up.a"), subject(session, "up.a.b")} {
+	for _, reply := range []string{"_INBOX.a.1", Subject("session-2", "up.a"), Subject(session, "up.a.b")} {
 		in, err := nc.SubscribeSync(reply)
 		require.NoError(t, err)
-		require.NoError(t, nc.PublishMsg(&nats.Msg{Subject: subject(session, "open"), Reply: reply}))
+		require.NoError(t, nc.PublishMsg(&nats.Msg{Subject: Subject(session, "open"), Reply: reply}))
 		_, err = in.NextMsg(200 * time.Millisecond)
 		require.ErrorIs(t, err, nats.ErrTimeout, reply)
 	}
@@ -192,13 +192,13 @@ func TestASilentSideEndsAndAQuietOneStays(t *testing.T) {
 	nc := testnats.Connect(t, url)
 	const beat = 100 * time.Millisecond
 	ends := func(name string) *nats.Subscription {
-		in, err := listen(nc, subject(session, "up."+name))
+		in, err := listen(nc, Subject(session, "up."+name))
 		require.NoError(t, err)
 		return in
 	}
-	a, b := start(nc, ends("a"), subject(session, "up.b"), beat), start(nc, ends("b"), subject(session, "up.a"), beat)
+	a, b := start(nc, ends("a"), Subject(session, "up.b"), beat), start(nc, ends("b"), Subject(session, "up.a"), beat)
 	defer func() { _, _ = a.Close(), b.Close() }()
-	alone := start(nc, ends("alone"), subject(session, "up.nobody"), beat)
+	alone := start(nc, ends("alone"), Subject(session, "up.nobody"), beat)
 
 	_, err := alone.Read(make([]byte, 1))
 	require.ErrorContains(t, err, "silent")

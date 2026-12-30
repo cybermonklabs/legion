@@ -46,16 +46,18 @@ var (
 	ErrRefused = errors.New("acprelay: the program beside the agent refused")
 )
 
-func subject(session, part string) string { return "envoy.acp." + session + "." + part }
+// Subject is a subject of the relay for one session, or for each with "*". Dispatch sends "open" and
+// "down.*", and the session's own login sends "up.*".
+func Subject(session, part string) string { return "envoy.acp." + session + "." + part }
 
 // Dial opens a connection to the agent of a session.
 func Dial(ctx context.Context, nc *nats.Conn, session string) (io.ReadWriteCloser, error) {
-	up := subject(session, "up."+id.New())
+	up := Subject(session, "up."+id.New())
 	in, err := listen(nc, up)
 	if err != nil {
 		return nil, err
 	}
-	if err := nc.PublishMsg(&nats.Msg{Subject: subject(session, "open"), Reply: up}); err != nil {
+	if err := nc.PublishMsg(&nats.Msg{Subject: Subject(session, "open"), Reply: up}); err != nil {
 		return nil, errors.Join(err, in.Unsubscribe())
 	}
 	waiting, stop := context.WithTimeout(ctx, answerWait)
@@ -68,7 +70,7 @@ func Dial(ctx context.Context, nc *nats.Conn, session string) (io.ReadWriteClose
 		err = fmt.Errorf("acprelay: the program beside the agent did not answer: %w", err)
 	case answer.Header.Get(kind) == refused:
 		err = fmt.Errorf("%w: %s", ErrRefused, answer.Data)
-	case answer.Header.Get(kind) != opened || !under(string(answer.Data), subject(session, "down.")):
+	case answer.Header.Get(kind) != opened || !under(string(answer.Data), Subject(session, "down.")):
 		err = errors.New("acprelay: the program beside the agent gave no address")
 	}
 	if err != nil {
@@ -94,9 +96,9 @@ func listen(nc *nats.Conn, subject string) (*nats.Subscription, error) {
 // Serve answers the viewers of one session until ctx ends. Each gets a connection of its own from dial.
 func Serve(ctx context.Context, nc *nats.Conn, session string, dial func(context.Context) (io.ReadWriteCloser, error), log *slog.Logger) error {
 	free := make(chan struct{}, viewersMost)
-	in, err := nc.Subscribe(subject(session, "open"), func(asked *nats.Msg) {
+	in, err := nc.Subscribe(Subject(session, "open"), func(asked *nats.Msg) {
 		// NATS can be made to deliver a stored message here. It sets another reply subject then.
-		if !under(asked.Reply, subject(session, "up.")) {
+		if !under(asked.Reply, Subject(session, "up.")) {
 			return
 		}
 		refuse := func(why string) {
@@ -129,7 +131,7 @@ func view(ctx context.Context, nc *nats.Conn, session, up string, dial func(cont
 		return err
 	}
 	defer func() { _ = agent.Close() }()
-	down := subject(session, "down."+id.New())
+	down := Subject(session, "down."+id.New())
 	in, err := listen(nc, down)
 	if err != nil {
 		return err
