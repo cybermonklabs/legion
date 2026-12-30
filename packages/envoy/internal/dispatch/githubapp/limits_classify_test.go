@@ -134,9 +134,11 @@ const (
 // on githubrate.ClassifyLimit, and readRESTAnswer back on its 403/429 gate). They are a 404 and a
 // 422 with a Retry-After, a 404 and a 422 with no request remaining and a reset, a 422 with
 // GitHub's secondary wording (held now, none before); a 403 or a 429 with no request remaining and
-// no reset (secondary now, a primary limit before); a 403 with no request remaining, a reset and
-// GitHub's secondary or abuse wording (primary now, until the reset); and a 403 with no request
-// remaining, a reset and a shorter Retry-After (held until the reset now, the Retry-After before).
+// no reset (secondary now, a primary limit before); and a 403 with no request remaining, a reset
+// and a shorter Retry-After (held until the reset now, the Retry-After before). A 403 or a 429 with
+// no request remaining, a reset and GitHub's secondary or abuse wording is the secondary limit until
+// the reset, as before (githubrate.WordedKind): its hold holds every transport, not the REST calls
+// alone. No row holds as primary what Dispatch held as secondary before.
 func TestEachAnswerIsHeldAsTheSharedHoldRuleHoldsIt(t *testing.T) {
 	now := time.Date(2026, time.March, 1, 12, 0, 0, 0, time.UTC)
 	reset := strconv.FormatInt(now.Add(10*time.Minute).Unix(), 10)
@@ -183,7 +185,7 @@ func TestEachAnswerIsHeldAsTheSharedHoldRuleHoldsIt(t *testing.T) {
 			primary(10 * time.Minute), primary(10 * time.Minute), queryPrimary},
 		{"a 403 with no request remaining, a reset and GitHub's secondary wording", http.StatusForbidden,
 			headers("X-RateLimit-Remaining", "0", "X-RateLimit-Reset", reset), secondaryMessage,
-			secondary(10 * time.Minute), primary(10 * time.Minute), querySecondary},
+			secondary(10 * time.Minute), secondary(10 * time.Minute), querySecondary},
 		{"a 403 whose message names a repository's rate limit", http.StatusForbidden, nil, `{"message":"Repository rate limit reached for this integration"}`,
 			secondary(time.Minute), secondary(time.Minute), querySecondary},
 		{"a 403 GitHub answers for a blocked repository", http.StatusForbidden, nil, `{"message":"Repository access blocked"}`,
@@ -225,6 +227,9 @@ func TestEachAnswerIsHeldAsTheSharedHoldRuleHoldsIt(t *testing.T) {
 		{"a 429 with no request remaining and a reset", http.StatusTooManyRequests,
 			headers("X-RateLimit-Remaining", "0", "X-RateLimit-Reset", reset), primaryMessage,
 			primary(10 * time.Minute), primary(10 * time.Minute), queryUnread},
+		{"a 429 with no request remaining, a reset and GitHub's secondary wording", http.StatusTooManyRequests,
+			headers("X-RateLimit-Remaining", "0", "X-RateLimit-Reset", reset), secondaryMessage,
+			secondary(10 * time.Minute), secondary(10 * time.Minute), queryUnread},
 		{"a 403 with no request remaining and an hour's Retry-After", http.StatusForbidden,
 			headers("X-RateLimit-Remaining", "0", "Retry-After", "3600"), `{"message":"API rate limit exceeded"}`,
 			primary(time.Hour), secondary(time.Hour), querySecondary},
@@ -242,7 +247,7 @@ func TestEachAnswerIsHeldAsTheSharedHoldRuleHoldsIt(t *testing.T) {
 		{"a 403 with GitHub's abuse wording, no request remaining and a reset", http.StatusForbidden,
 			headers("X-RateLimit-Remaining", "0", "X-RateLimit-Reset", reset),
 			`{"message":"You have triggered an abuse detection mechanism. Please wait a few minutes before you try again."}`,
-			secondary(10 * time.Minute), primary(10 * time.Minute), querySecondary},
+			secondary(10 * time.Minute), secondary(10 * time.Minute), querySecondary},
 		{"a permission 403 with an empty Retry-After", http.StatusForbidden, headers("Retry-After", ""), permission,
 			none, none, queryNone},
 		{"a 403 GitHub's primary message names, with requests remaining", http.StatusForbidden,
@@ -254,6 +259,9 @@ func TestEachAnswerIsHeldAsTheSharedHoldRuleHoldsIt(t *testing.T) {
 			limited := rateLimitAt(row.status, row.header, []byte(row.body), now)
 			if row.today.kind != githubrate.NoLimit && (limited == nil || limited.Wait < row.today.wait) {
 				t.Errorf("RateLimit reads %v; want a hold at least as long as the %s Dispatch held before", limited, row.today.wait)
+			}
+			if row.today.kind == githubrate.SecondaryLimit && row.want.kind != githubrate.SecondaryLimit {
+				t.Errorf("the row wants %s where Dispatch held every transport before (%s)", describeHold(row.want), describeHold(row.today))
 			}
 			if (limited != nil) != held || limited != nil && limited.Wait != row.want.wait {
 				t.Errorf("RateLimit reads %v; want %s", limited, describeHold(row.want))

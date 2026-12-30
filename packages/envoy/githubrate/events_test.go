@@ -239,9 +239,11 @@ func (h counterHold) String() string {
 // (SecondaryUntil), since they read past a primary limit: a primary 403 with no request remaining
 // and a reset leaves it zero, and a secondary 403 with Retry-After sets it to the hold's end. Only a
 // 403 or a 429, the statuses GitHub documents a secondary limit with, holds as secondary: a 404 or a
-// 422 never holds the readings, as on main. No answer is held for less than it was
-// before this rule (today, in each row), and the rule's census of each answer is unchanged: a
-// permission's 403 is still counted as one, whatever its hold. The named reverts:
+// 422 whose hold is of the secondary limit is not held at all, as on main, so the floors above hold
+// a 404 or a 422 only where its hold ends at a reset. No answer is held for less than it was before
+// this rule (today, in each row, main's hold), and no answer main held as the secondary limit is
+// held as a primary one; the rule's census of each answer is unchanged: a permission's 403 is still
+// counted as one, whatever its hold. The named reverts:
 // githubrate-counter-hold-by-its-own-classifier, githubrate-counter-hold-ignores-retry-after,
 // githubrate-counter-hold-drops-the-reset-floor, githubrate-counter-hold-floors-take-401,
 // githubrate-counter-hold-drops-the-unclassified-floor,
@@ -291,6 +293,9 @@ func TestTheCountersHoldTakesTheRulesReading(t *testing.T) {
 		{"a 403 with none remaining and a reset in 600s, naming the secondary limit, with no Retry-After", http.StatusForbidden,
 			http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}, secondary,
 			counterHold{600 * time.Second, CauseSecondaryLimit}, counterHold{600 * time.Second, CauseSecondaryLimit}, []string{"class=primary"}, false},
+		{"a 429 with none remaining and a reset in 600s, naming the secondary limit", http.StatusTooManyRequests,
+			http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}, secondary,
+			counterHold{600 * time.Second, CauseSecondaryLimit}, counterHold{600 * time.Second, CauseSecondaryLimit}, []string{"class=primary"}, false},
 		{"a headerless 403 of an undocumented message that mentions a rate limit", http.StatusForbidden, http.Header{},
 			`{"message":"Repository rate limit reached for this integration"}`, secondaryFor(time.Minute), secondaryFor(time.Minute),
 			[]string{"class=unclassified"}, false},
@@ -337,8 +342,9 @@ func TestTheCountersHoldTakesTheRulesReading(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			if row.today.cause != "" && (row.after.cause == "" || row.after.wait < row.today.wait) {
-				t.Fatalf("the row holds %s after the change and %s before it; no answer may hold less than it did", row.after, row.today)
+			if row.today.cause != "" && (row.after.cause == "" || row.after.wait < row.today.wait) ||
+				row.today.cause == CauseSecondaryLimit && row.after.cause != CauseSecondaryLimit {
+				t.Fatalf("the row holds %s after the change and %s before it; no answer may hold less than it did, nor hold as primary what main held as secondary", row.after, row.today)
 			}
 			url := refusingServer(t, row.status, row.header, row.body)
 			counter := NewCounterWithClock(func() time.Time { return now })

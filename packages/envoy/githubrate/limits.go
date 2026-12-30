@@ -161,7 +161,8 @@ func resetWait(header http.Header, now time.Time) (time.Duration, bool) {
 // them, since its headers describe the caller's address rather than the credential. kind is
 // PrimaryLimit when the hold ends at a reset (2, or a reset LimitWait read), else SecondaryLimit,
 // and wait is the hold's end less now. An answer that holds nothing is NoLimit and 0. Only the
-// hold of a 403 or a 422 depends on its body (holdReadsBody).
+// hold of a 403 or a 422 depends on its body (holdReadsBody). A caller that records the hold by its
+// kind (the Counter, Dispatch's REST client) reads the kind through WordedKind first, as main does.
 func HoldOf(status int, header http.Header, body []byte, whole bool, now time.Time) (kind LimitKind, wait time.Duration) {
 	if !mayHold(status) {
 		return NoLimit, 0
@@ -201,6 +202,19 @@ func HoldOf(status int, header http.Header, body []byte, whole bool, now time.Ti
 		limitWait()
 	}
 	return kind, wait
+}
+
+// WordedKind is kind, HoldOf's kind of an answer of status whose body (its first bytes) is body, as
+// main reads it (limitWithRefusalWording): a 403 or a 429 whose body carries GitHub's secondary or
+// abuse wording is the secondary limit whatever its headers say. Its hold still ends where HoldOf
+// says, at the reset where no request remains, but as a secondary limit it holds every transport
+// of the installation and Dispatch's rate readings, not its REST calls alone. Any other kind, and
+// any other answer's, is kept.
+func WordedKind(status int, kind LimitKind, body []byte) LimitKind {
+	if kind == PrimaryLimit && (status == http.StatusForbidden || status == http.StatusTooManyRequests) && namesSecondaryLimit(body) {
+		return SecondaryLimit
+	}
+	return kind
 }
 
 // QueryHold is the hold of the installation whose token sent a GraphQL query, after GitHub answered

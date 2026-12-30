@@ -275,15 +275,20 @@ func rateLimitAt(status int, header http.Header, body []byte, now time.Time) *Ra
 func classifyLimitAt(status int, header http.Header, body []byte, whole bool, now time.Time) (*RateLimitError, githubrate.LimitKind) {
 	kind, wait := githubrate.HoldOf(status, header, body, whole, now)
 	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
+		text := limitText(body)
 		// The decoded text holds by its wording alone (HoldOf's wording floor). Read as a body cut
 		// short, the rule would class it by its headers alone and lose the non-rate exclusion: a
 		// permission 403 with an empty Retry-After would hold, where main holds nothing.
-		if text := limitText(body); !bytes.Equal(text, body) && githubrate.ReadBody(status, header, text, false).MentionsRateLimit {
+		if !bytes.Equal(text, body) && githubrate.ReadBody(status, header, text, false).MentionsRateLimit {
 			if decodedKind, decodedWait := githubrate.HoldOf(status, header, text, false, now); decodedKind != githubrate.NoLimit &&
 				(kind == githubrate.NoLimit || decodedWait > wait) {
 				kind, wait = decodedKind, decodedWait
 			}
 		}
+		// GitHub's secondary or abuse wording names the secondary limit whatever the headers say, as
+		// on main: the hold of such an answer, until its reset where no request remains, holds every
+		// transport of the installation (Record), not its REST calls alone (RecordRESTPrimary).
+		kind = githubrate.WordedKind(status, githubrate.WordedKind(status, kind, body), text)
 	}
 	if kind == githubrate.NoLimit {
 		return nil, kind
