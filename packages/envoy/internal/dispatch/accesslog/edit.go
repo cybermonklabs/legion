@@ -9,7 +9,7 @@ import (
 // Edit is a document edit's hand on its request's line, which StartEdit gives the edit. The line
 // names, after the fields a stream reports, what the edit reached and leaves out what it did not:
 // a 0 is a measured 0, and a refused edit's line shows how far it came. The load and the wait for
-// the other servers are also in edit_lock_held_ms where the edit makes them under its lock, so the
+// another server are also in edit_lock_held_ms where the edit makes them under its lock, so the
 // fields do not add up to elapsed_ms. What the document service does once the edit's commit is
 // through runs on a context of its own and shows in elapsed_ms alone. Each time is read on the clock
 // the request is timed on (HandlerOn). The zero Edit, which a context that carries no edit gets,
@@ -106,8 +106,8 @@ func (e Edit) Load() (loaded func()) {
 }
 
 // AskServers records that the edit asks the other servers about its document now, for
-// edit_servers_wait_ms. The caller calls answered once they answered or it goes on without them. A
-// second question adds to the first.
+// edit_servers_wait_ms. The caller calls answered once the server that owns the document answered or
+// the edit goes on without it. A second question adds to the first.
 func (e Edit) AskServers() (answered func()) {
 	return e.timed(func(facts *editFacts) **time.Duration { return &facts.serverWait })
 }

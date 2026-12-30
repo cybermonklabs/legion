@@ -15,13 +15,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -342,22 +346,34 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 	}
 }
 
+type silentRooms struct{ roombus.Transport }
+
+func (silentRooms) Request(ctx context.Context, _ string, _ []byte, _ envoybus.QueueBound, _ func(envoybus.RoomMessage) bool) (envoybus.Replies, error) {
+	<-ctx.Done()
+	return envoybus.Replies{}, ctx.Err()
+}
+
 func TestAnEditsRequestLineCountsItsWaitForASilentServer(t *testing.T) {
 	t.Parallel()
-	const answerWait = 500 * time.Millisecond
+	const (
+		answerWait = 500 * time.Millisecond
+		waited     = 300 * time.Millisecond
+	)
 	requests, documents := clocktest.New(time.Now()), clocktest.New(time.Now())
 	logged, logger := jsonServerLog()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 		Clock: requests, DocumentClock: documents, Logger: logger,
-		DocsTestOptions: apitest.DocsTestOptions{NoCompactionQueue: true},
+		DocsTestOptions: apitest.DocsTestOptions{NoCompactionQueue: true, Rooms: silentRooms{roombus.None()}},
 	})
 	_, artifactID := createEditedIssue(t, handler, "TEST")
-	apitest.RunDocumentRoomSync(t, database, deps.Docs.(*docs.Service))
-	silent, err := database.Pool.Dedicated(t.Context(), docs.ListenerApplicationPrefix+"silent")
-	if err != nil {
-		t.Fatalf("connect the silent server's listener: %v", err)
+	silent := roomowner.New(uuid.NewString(), func(context.Context, string) error { return roombus.ErrOwnerGone })
+	claim, err := silent.Judge(t.Context(), database.Pool, artifactID)
+	if err == nil {
+		_, err = silent.Take(t.Context(), database.Pool, claim)
 	}
-	testcleanup.Add(t, func() { _ = silent.Close(context.Background()) })
+	if err != nil {
+		t.Fatalf("make the silent server the document's owner: %v", err)
+	}
 	before := len(apitest.AccessLines(t, logged))
 	historyBytes := storedHistoryBytesOf(t, database, artifactID)
 
@@ -367,23 +383,14 @@ func TestAnEditsRequestLineCountsItsWaitForASilentServer(t *testing.T) {
 			"ops": []map[string]any{{"op": "replace", "find": "Second.", "with": "Changed."}},
 		})
 	}()
-	for _, question := range []struct {
-		what   string
-		waited time.Duration
-	}{
-		{"the flush before the edit reads the document", 400 * time.Millisecond},
-		{"the question for text the edit would lose", 300 * time.Millisecond},
-		{"the flush after the edit's commit", time.Second},
-	} {
-		documents.AwaitArmedAt(t, question.what+", its wait for the silent server", documents.Now().Add(answerWait))
-		requests.Advance(question.waited)
-		documents.Advance(answerWait)
-	}
+	documents.AwaitArmedAt(t, "the question for text the edit would lose, its wait for the silent server", documents.Now().Add(answerWait))
+	requests.Advance(waited)
+	documents.Advance(answerWait)
 	if response := apitest.AwaitResponse(t, answered); response.Code != http.StatusOK {
 		t.Fatalf("edit beside a silent server = %d: %s", response.Code, response.Body.String())
 	}
 	requireEditLineFields(t, apitest.OneAccessLogLine(t, logged, before), map[string]string{
-		"edit_lock_wait_ms": "0", "edit_lock_held_ms": "700", "edit_load_ms": "0", "edit_servers_wait_ms": "700",
+		"edit_lock_wait_ms": "0", "edit_lock_held_ms": "300", "edit_load_ms": "0", "edit_servers_wait_ms": "300",
 		"edit_document_open": "false", "edit_history_bytes": historyBytes,
 	})
 }
