@@ -695,10 +695,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		}
 		header, rawQuery, why = s.signAWS(r.Context(), r, hostHeaderOf(info.target), signing, again.Slots)
 		if why != "" {
-			if !maps.Equal(again.Slots, secret.Slots) {
-				refuseChanged()
-				return
-			}
+			// MUTANT: every key that cannot sign is answered as a call that cannot be signed.
 			refuse(http.StatusForbidden, codeAWSSignature, why)
 			return
 		}
