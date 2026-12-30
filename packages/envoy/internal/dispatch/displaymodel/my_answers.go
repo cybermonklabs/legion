@@ -24,7 +24,7 @@ type MyAnswerItem struct {
 	Question     string             `json:"question"`
 	QuestionTree DisplayTree        `json:"question_tree,omitempty"`
 	AskKind      string             `json:"ask_kind"`
-	AskState     string             `json:"ask_state"`
+	AskState     string             `json:"ask_state" closedset:"ask_state"`
 	EditedAt     *string            `json:"edited_at"`
 	Owner        model.OpenAskOwner `json:"owner"`
 	Answer       *AskAnswerWithTree `json:"answer,omitempty"`

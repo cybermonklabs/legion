@@ -183,6 +183,29 @@ To see a child's own children, focus its **Show the children of** button and pre
 When a child moves, the open branches it leaves and joins update their counts.
 The former parent's button disappears when its last child leaves.
 
+## Conversation tree
+
+These work while the focus is in an issue's conversation tree: the Conversation tab wherever it draws the tree.
+`Enter`, the digits, `a`, `e` and `r` act on the selected row.
+
+| Keys | Action |
+| --- | --- |
+| `j` or `↓` | Next row |
+| `k` or `↑` | Row above |
+| `Home` / `End` | First row / last row |
+| `←` | Fold the row, or go to the row above it |
+| `→` | Unfold the row, or go to the first row under it |
+| `Enter` | Answer the open question; on a post, write a new row beside it; on any other row, write a new row under it |
+| `Tab` / `Shift+Tab` | Put the row, or the row being written, one level in / one level out |
+| `.` / `,` | Zoom into the row / zoom back out one level |
+| `n` / `q` | Next proposal that waits for you / next open question |
+| `1` – `9`, `0` | Pick a numbered option of the question |
+| `a` | Accept the proposal |
+| `e` | Edit the proposal's words in place |
+| `r` | Reject the proposal; a requirement's own checks go with it |
+| `Ctrl+Z` or `u` | Undo your last accept, reject, edit or new row |
+| `Enter`, `Ctrl+Enter` or `Escape` | Save the proposal's words and stop editing |
+
 ## Document
 
 These work in an issue's documents and in a project's documents.

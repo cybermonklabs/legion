@@ -1473,6 +1473,8 @@ const crossProcessReleasedMs = 30_000;
 
 const storeProbeBuildSuffix = binaryB === undefined ? sameBuildStoreSuffix : "";
 
+const requiredStoreProbeScope = process.env.DISPATCH_E2E_STORE_PROBE_SCOPE;
+
 const capableSocket = {
   [WEB_CAPABILITIES_PARAM]: WEB_CAPABILITY_DOCUMENT_DELETE,
   delete_count: "0",
@@ -1485,16 +1487,22 @@ interface CrossProcessSample {
   readonly stored: boolean;
 }
 
-async function crossProcessDocument(title: string): Promise<string> {
+interface StoreProbeDocument {
+  readonly id: string;
+  readonly since: number;
+}
+
+async function crossProcessDocument(title: string): Promise<StoreProbeDocument> {
   const onA = { process: "a" } as const;
   await createProject({ key: "XP", name: "Cross process" }, onA);
   const issue = await createIssue({ project: "XP", title }, onA);
-  const { artifact } = await createIssueArtifact(
-    issue.key,
-    { content: `# ${title}\n\nWritten before the edit.\n`, name: title },
-    onA
+  const content = `# ${title}\n\nWritten before the edit.\n`;
+  const { artifact } = await createIssueArtifact(issue.key, { content, name: title }, onA);
+  const { markdown } = await getIssueArtifactText(issue.key, artifact.slug, onA);
+  expect(markdown.trimEnd(), "the stored fixture contains a heading and plain text").toBe(
+    content.trimEnd()
   );
-  return artifact.id;
+  return { id: artifact.id, since: 1 };
 }
 
 function schemaNumbers(
@@ -1518,17 +1526,9 @@ type StoreProbeSchemas = Record<DispatchProcess, { version: number; creatable: n
 async function readStoreProbeSchemas(): Promise<StoreProbeSchemas> {
   const entries = dispatchProcesses.map((process) => entryChunkOf(webDistOf(process))).sort();
   await expect
-    .poll(
-      async () => {
-        const read = await sql(
-          `select coalesce(b.entry, 'no dashboard build') from server_processes p
-           left join dashboard_builds b on b.build = p.dashboard_build
-           where p.heartbeat_at > now() - make_interval(secs => ${liveWindowSeconds})`
-        );
-        return read === "" ? [] : read.split("\n").sort();
-      },
-      { message: "the live fleet consists of Dispatch A and B" }
-    )
+    .poll(async () => (await liveDashboardProcesses()).map(({ entry }) => entry).sort(), {
+      message: "the live fleet consists of Dispatch A and B",
+    })
     .toEqual(entries);
   async function read(process: DispatchProcess) {
     const response = await fetch(new URL("/api/v1/schema/blocks", baseUrl), {
@@ -1539,7 +1539,11 @@ async function readStoreProbeSchemas(): Promise<StoreProbeSchemas> {
       process?: DispatchProcess;
     };
     expect(attribution.process, `schema response pinned to ${builds[process]}`).toBe(process);
-    return schemaNumbers((await response.json()) as BlockSchema, builds[process]);
+    const installed = schemaNumbers((await response.json()) as BlockSchema, builds[process]);
+    expect(installed, `${builds[process]} serves its build's schema`).toEqual(
+      schemaNumbers(manifestOf(process), builds[process])
+    );
+    return installed;
   }
   const [a, b] = await Promise.all([read("a"), read("b")]);
   return { a, b };
@@ -1548,25 +1552,51 @@ async function readStoreProbeSchemas(): Promise<StoreProbeSchemas> {
 async function syncedProbe(
   browser: Browser,
   target: DispatchProcess,
-  artifactId: string,
+  document: StoreProbeDocument,
   installed: StoreProbeSchemas,
   query: Readonly<Record<string, string>> = {}
 ): Promise<RoomProbe & { expectedScope: "read-write" | "readonly" }> {
-  const { a, b } = installed;
-  const page = schemaNumbers(manifestOf(target), `${builds[target]}'s raw probe`);
-  const documentSince = 1;
-  const fleet = {
-    minVersion: Math.min(a.version, b.version),
-    maxCreatable: Math.max(a.creatable, b.creatable),
-  };
-  const expectedScope =
-    [a, b].every(({ version }) => version >= page.creatable) &&
-    [a, b].some(({ creatable }) => creatable >= page.creatable) &&
-    page.version >= Math.max(fleet.maxCreatable, documentSince)
-      ? "read-write"
-      : "readonly";
-  const probe = await openRoomProbe(browser, target, artifactId, "alice", query);
   const name = `the raw socket on ${target}${query[WEB_CAPABILITIES_PARAM] === undefined ? "" : " with the capability"}`;
+  let expectedScope: "read-write" | "readonly" | undefined;
+  const probe = await openRoomProbe(browser, target, document.id, "alice", query, async () => {
+    const live = await liveDashboardProcesses();
+    const expected = dispatchProcesses.map((process) => ({
+      entry: entryChunkOf(webDistOf(process)),
+      ...installed[process],
+    }));
+    const [livePairs, expectedPairs] = [live, expected].map((rows) =>
+      rows.map(({ entry, version, creatable }) => `${entry} ${version}/${creatable}`).sort()
+    );
+    const page = schemaNumbers(manifestOf(target), `${builds[target]}'s raw probe`);
+    const serving = installed[target];
+    const fleet = [serving, ...live];
+    const highestCreatable = Math.max(...fleet.map(({ creatable }) => creatable));
+    expectedScope =
+      fleet.every(({ version }) => version >= page.creatable) &&
+      page.creatable <= highestCreatable &&
+      page.version >= highestCreatable &&
+      page.version >= document.since
+        ? "read-write"
+        : "readonly";
+    console.log(
+      `store probe schema admission: ${JSON.stringify({
+        documentSince: document.since,
+        expected: expectedScope,
+        installed,
+        live,
+        page,
+        phase: name,
+        required: requiredStoreProbeScope,
+        serving,
+      })}`
+    );
+    expect(livePairs, `the live registry before ${name}`).toEqual(expectedPairs);
+    if (requiredStoreProbeScope !== undefined) {
+      expect(expectedScope, `the fleet required by this run for ${name}`).toBe(
+        requiredStoreProbeScope
+      );
+    }
+  });
   try {
     await expect
       .poll(() => probe.synced() || probe.failure() !== undefined || probe.closes.length > 0, {
@@ -1575,20 +1605,10 @@ async function syncedProbe(
       })
       .toBe(true);
     const scope = probe.scope();
-    console.log(
-      `store probe schema admission: ${JSON.stringify({
-        phase: name,
-        a,
-        b,
-        page,
-        fleet,
-        documentSince,
-        expected: expectedScope,
-        observed: scope === undefined ? [] : [scope],
-      })}`
-    );
+    console.log(`store probe scope: ${JSON.stringify({ phase: name, observed: scope })}`);
     expect(probe.failure(), name).toBeUndefined();
     expect(probe.closes, name).toEqual([]);
+    if (expectedScope === undefined) throw new Error(`${name} has no recorded admission inputs`);
     expect(scope, name).toBe(expectedScope);
     return { ...probe, expectedScope };
   } catch (error) {
@@ -1774,23 +1794,24 @@ test(`safe delete: store across processes: held append: no socket on B receives 
   browser,
 }) => {
   await setSafeDeleteSwitches("b", {});
-  const id = await crossProcessDocument("Held append");
+  const document = await crossProcessDocument("Held append");
+  const { id } = document;
   const installed = await readStoreProbeSchemas();
   const opened: RoomProbe[] = [];
   let gate: StoreGate | undefined;
   try {
-    const writer = await syncedProbe(browser, "a", id, installed, capableSocket);
+    const writer = await syncedProbe(browser, "a", document, installed, capableSocket);
     opened.push(writer);
-    const capableOnB = await syncedProbe(browser, "b", id, installed, capableSocket);
+    const capableOnB = await syncedProbe(browser, "b", document, installed, capableSocket);
     opened.push(capableOnB);
-    const earlierOnB = await syncedProbe(browser, "b", id, installed);
+    const earlierOnB = await syncedProbe(browser, "b", document, installed);
     opened.push(earlierOnB);
     const edit = paragraphEdit(writer.state(), `Edit E ${randomUUID()}`);
     expect(await storedHolds(id, edit), "doc_updates before E is sent").toBe(false);
     gate = await holdDocumentLock(id, Date.now() + 60_000);
     const sentAt = Date.now();
     await sendUpdate(writer, id, edit);
-    const freshOnB = await syncedProbe(browser, "b", id, installed, capableSocket);
+    const freshOnB = await syncedProbe(browser, "b", document, installed, capableSocket);
     opened.push(freshOnB);
     if (writer.expectedScope === "readonly") {
       await expectReadOnlyUpdateRefused(id, edit, gate, writer, {
@@ -1868,17 +1889,18 @@ test(`safe delete: store across processes: receipt on B: a socket on B gets no r
   browser,
 }) => {
   await setSafeDeleteSwitches("b", {});
-  const id = await crossProcessDocument("Receipt on B");
+  const document = await crossProcessDocument("Receipt on B");
+  const { id } = document;
   const installed = await readStoreProbeSchemas();
   const opened: RoomProbe[] = [];
   let gate: StoreGate | undefined;
   let resetFailureHook = false;
   try {
-    const replayer = await syncedProbe(browser, "b", id, installed, capableSocket);
+    const replayer = await syncedProbe(browser, "b", document, installed, capableSocket);
     opened.push(replayer);
-    const capableOnB = await syncedProbe(browser, "b", id, installed, capableSocket);
+    const capableOnB = await syncedProbe(browser, "b", document, installed, capableSocket);
     opened.push(capableOnB);
-    const earlierOnB = await syncedProbe(browser, "b", id, installed);
+    const earlierOnB = await syncedProbe(browser, "b", document, installed);
     opened.push(earlierOnB);
     const others = { capableOnB, earlierOnB };
     const names = Object.keys(others);
@@ -1892,6 +1914,7 @@ test(`safe delete: store across processes: receipt on B: a socket on B gets no r
     }
     const take = () => crossProcessSample(id, edit, others, { replayer });
     const held = await sampleUntil(sentAt + crossProcessHeldMs, take);
+    const letGo = Date.now();
     await gate.commit();
     const releasedAt = Date.now();
     const released = await sampleUntil(
@@ -1903,8 +1926,22 @@ test(`safe delete: store across processes: receipt on B: a socket on B gets no r
         names.every((name) => sample.holds[name]),
       25
     );
+    const timedReceipts = () =>
+      replayer.received.flatMap(({ at, bytes }) => {
+        const frame = decodeFrame(bytes);
+        return frame.kind === "sync-status" ? [{ at, applied: frame.applied }] : [];
+      });
+    await expect
+      .poll(() => timedReceipts().map(({ applied }) => applied), {
+        message: "Chromium captured the socket's positive update receipt",
+      })
+      .toEqual([true]);
+    const [receipt] = timedReceipts();
+    expect(receipt?.at, "the first SyncStatus arrived after release began").toBeGreaterThanOrEqual(
+      letGo
+    );
     console.log(
-      `safe delete: receipt on B: ${JSON.stringify({ held, released, releasedAt, sentAt })}`
+      `safe delete: receipt on B: ${JSON.stringify({ held, letGo, receipt, released, releasedAt, sentAt })}`
     );
     expect(held.length, "samples while the store was held").toBeGreaterThan(5);
     expect(
