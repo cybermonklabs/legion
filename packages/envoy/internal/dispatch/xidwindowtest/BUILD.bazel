@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "xidwindowtest",
     srcs = [

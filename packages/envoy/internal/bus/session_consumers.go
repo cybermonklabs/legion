@@ -127,8 +127,7 @@ type SessionConsumers struct {
 	deleteSendFault            func(consumer string) error
 	infoFault                  func(consumer string) error
 	recordFault                func(sessionID string) error
-	requeueFault               func() bool
-	requeueHold                func(ctx context.Context) error
+	requeueHooks               requeueHooks
 
 	flushEnded     func(SessionPullFlushEnd)
 	drainBegun     func()
@@ -252,18 +251,6 @@ func (s *SessionConsumers) SetBeforeNextPull(hold func(sessionID string)) {
 }
 
 func (s *SessionConsumers) SetMaxAckPending(n int) { s.maxAckPending = n }
-
-func (s *SessionConsumers) SetRequeueHold(hold func(ctx context.Context) error) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	s.requeueHold = hold
-}
-
-func (s *SessionConsumers) SetRequeueFault(fault func() bool) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	s.requeueFault = fault
-}
 
 func (s *SessionConsumers) Drain(timeout time.Duration) error { return s.client.Drain(timeout) }
 
@@ -535,19 +522,15 @@ func keepFailed(err error) (SessionConsumerStart, recreateCause, *judgedEnd, err
 }
 
 func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
-	s.pendingMu.Lock()
-	fault, hold := s.requeueFault, s.requeueHold
-	s.pendingMu.Unlock()
-	short := config
-	if fault == nil || !fault() {
+	short, hooks := config, s.requeueHooksNow()
+	if !hooks.faulted() {
 		short.AckWait = requeueAckWait
 	}
 	info, err := s.upsert(ctx, name, short, "update")
 	if err == nil && info.NumWaiting == 0 {
-		if hold == nil {
+		var held bool
+		if held, err = hooks.held(ctx); !held {
 			err = clock.Real().Sleep(ctx, requeueWait)
-		} else {
-			err = hold(ctx)
 		}
 	}
 	restore, cancel := context.WithTimeout(context.WithoutCancel(ctx), requeueRestoreWait)
