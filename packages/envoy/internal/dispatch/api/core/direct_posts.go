@@ -138,12 +138,12 @@ func (s *Server) QueueDirectPost(
 	return comment, event, nil
 }
 
-func (s *Server) DirectPostOwner(ctx context.Context, id string) (direct bool, session, head string, found bool, err error) {
+func DirectPostOwner(ctx context.Context, q Queryer, id string) (direct bool, session, head string, found bool, err error) {
 	whole, ok := PostgresUUID(id)
 	if !ok {
 		return false, "", "", false, nil
 	}
-	err = s.Deps.Store.Pool.QueryRow(ctx, `
+	err = q.QueryRow(ctx, `
 		select issue_key is null and artifact_id is null, coalesce(direct_session_id, ''), coalesce(reply_to, id)::text
 		from comments where id = $1`, whole).Scan(&direct, &session, &head)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -152,20 +152,22 @@ func (s *Server) DirectPostOwner(ctx context.Context, id string) (direct bool, s
 	return direct, session, head, err == nil, err
 }
 
-func (s *Server) InDirectConversation(r *http.Request, owner, head, session string) (in, successor bool, err error) {
+func SpokeInDirectConversation(ctx context.Context, q Queryer, owner, head, session string) (bool, error) {
 	if owner == session {
-		return true, false, nil
+		return true, nil
 	}
 	var wrote bool
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), `
+	err := q.QueryRow(ctx, `
 		select exists (
 			select 1 from comments
 			where (id = $1 or reply_to = $1) and author->>'kind' = 'session' and author->>'id' = $2
-		)`, head, session).Scan(&wrote); err != nil {
-		return false, false, err
-	}
-	if wrote {
-		return true, false, nil
+		)`, head, session).Scan(&wrote)
+	return wrote, err
+}
+
+func (s *Server) InDirectConversation(r *http.Request, owner, head, session string) (in, successor bool, err error) {
+	if spoke, err := SpokeInDirectConversation(r.Context(), s.Deps.Store.Pool, owner, head, session); err != nil || spoke {
+		return spoke, false, err
 	}
 	actor, _, ok := AdmittedCallerOf(r)
 	if !ok {
@@ -213,22 +215,25 @@ func (s *Server) replyOutsideOwner(r *http.Request, owner Owner, actor model.Act
 }
 
 func (s *Server) sessionReadsDirectPost(r *http.Request, id, session string) (bool, error) {
-	direct, owner, head, _, err := s.DirectPostOwner(r.Context(), id)
+	direct, owner, head, _, err := DirectPostOwner(r.Context(), s.Deps.Store.Pool, id)
 	if err != nil || !direct {
 		return false, err
 	}
 	if in, _, err := s.InDirectConversation(r, owner, head, session); err != nil || !in {
 		return false, err
 	}
-	return s.SeesDirectPost(r, id)
-}
-
-func (s *Server) SeesDirectPost(r *http.Request, id string) (bool, error) {
 	_, viewer, resolved, err := s.RequestViewerOf(r)
-	if err != nil || !resolved || access.SeesEveryRow(viewer) {
+	if err != nil || !resolved {
 		return err == nil, err
 	}
+	return SeesDirectPost(r.Context(), s.Deps.Store.Pool, id, viewer)
+}
+
+func SeesDirectPost(ctx context.Context, q Queryer, id string, viewer model.Viewer) (bool, error) {
+	if access.SeesEveryRow(viewer) {
+		return true, nil
+	}
 	var sees bool
-	err = s.Deps.Store.Pool.QueryRow(r.Context(), sightCommentStatement, id, access.VisibilityArgument(viewer)).Scan(&sees)
+	err := q.QueryRow(ctx, sightCommentStatement, id, access.VisibilityArgument(viewer)).Scan(&sees)
 	return sees, err
 }

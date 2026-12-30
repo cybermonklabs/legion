@@ -228,9 +228,9 @@ func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 	}
 	person, _ := refs.DirectPostReader(who)
 	viewer := refs.Viewer{Human: person, Origins: s.Deps.Origins, Projects: projects, Documents: true}
-	whole, err := s.WholeID(r, kind, scope, written, who, viewer)
+	whole, err := s.RequestWholeID(r, kind, scope, written, who, viewer)
 	if err != nil {
-		s.WriteIDPrefixError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return ref, false
 	}
 	if whole == "" {

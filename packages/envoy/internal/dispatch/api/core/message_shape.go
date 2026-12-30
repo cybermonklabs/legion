@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -19,7 +20,32 @@ type messageRoute struct {
 }
 
 func AsMessageRoute(r *http.Request, shaped bool) *http.Request {
-	return r.WithContext(context.WithValue(r.Context(), messageRouteKey{}, messageRoute{shaped: shaped}))
+	return r.WithContext(asMessageRoute(r.Context(), messageRoute{shaped: shaped}))
+}
+
+func asMessageRoute(ctx context.Context, route messageRoute) context.Context {
+	return context.WithValue(ctx, messageRouteKey{}, route)
+}
+
+// JudgeOnMessageRoute is what judge, a check of a comment write, says for a message route that makes
+// the write: judged with the rules of such a route, and with the codes the route answers.
+func JudgeOnMessageRoute(ctx context.Context, judge func(ctx context.Context) (*RuleAtCall, error)) (*RuleAtCall, error) {
+	atCall, err := judge(asMessageRoute(ctx, messageRoute{shaped: true}))
+	if atCall != nil {
+		atCall = RuleAtCallOf(messageCodeOf(atCall.Code), atCall.Detail)
+	}
+	return atCall, MessageRouteRefusal(err)
+}
+
+// MessageRouteRefusal is err with the code a message route answers for it.
+func MessageRouteRefusal(err error) error {
+	var refusal *ApiError
+	if !errors.As(err, &refusal) {
+		return err
+	}
+	named := *refusal
+	named.Code = messageCodeOf(refusal.Code)
+	return &named
 }
 
 func MessageRouteOf(r *http.Request) (messageRoute, bool) {
@@ -81,9 +107,14 @@ var messageRouteCodes = map[apicode.Code]apicode.Code{
 
 func messageRouteCode(r *http.Request, code apicode.Code) apicode.Code {
 	if _, ok := MessageRouteOf(r); ok {
-		if named, renamed := messageRouteCodes[code]; renamed {
-			return named
-		}
+		return messageCodeOf(code)
+	}
+	return code
+}
+
+func messageCodeOf(code apicode.Code) apicode.Code {
+	if named, renamed := messageRouteCodes[code]; renamed {
+		return named
 	}
 	return code
 }
@@ -162,19 +193,19 @@ func addressedToSQL(post string) string {
 		 where sent.comment_id = ` + post + ` and sent.queues_unknown_session having count(distinct sent.target) = 1)`
 }
 
-func (s *Server) MessageMention(ctx context.Context, id string) (*string, error) {
+func MessageMention(ctx context.Context, q Queryer, id string) (*string, error) {
 	post, err := uuid.Parse(id)
 	if err != nil {
 		return nil, nil
 	}
 	var target *string
-	if err := s.Deps.Store.Pool.QueryRow(ctx, `select `+MessageMentionSQL("$1::uuid"), post).Scan(&target); err != nil {
+	if err := q.QueryRow(ctx, `select `+MessageMentionSQL("$1::uuid"), post).Scan(&target); err != nil {
 		return nil, fmt.Errorf("read the recipient of post %s: %w", post, err)
 	}
 	if target != nil {
 		return target, nil
 	}
-	targets, err := answerTargets(ctx, s.Deps.Store.Pool, []string{post.String()})
+	targets, err := answerTargets(ctx, q, []string{post.String()})
 	if err != nil {
 		return nil, err
 	}

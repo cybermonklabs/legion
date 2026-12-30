@@ -35,7 +35,7 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
-	sessionID, ok := core.FollowerPathSession(w, r, follow)
+	sessionID, ok := s.FollowerPathSession(w, r, follow)
 	if !ok {
 		return
 	}
@@ -176,7 +176,7 @@ func (s *server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 		s.WriteHandlerError(w, r, missing)
 		return
 	}
-	direct, _, _, _, err := s.DirectPostOwner(ctx, id)
+	direct, _, _, _, err := core.DirectPostOwner(ctx, pool, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

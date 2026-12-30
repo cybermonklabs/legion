@@ -46,45 +46,18 @@ func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, input core.CreateMessageInput) {
 	r = core.AsMessageRoute(r, true)
-	target, delivery, err := core.ValidateMessageDelivery(input.Target, input.Delivery)
-	if err != nil {
-		core.WriteError(w, r, apicode.MessageInput, err.Error())
-		return
-	}
-	if input.Urgency != nil && !core.ValidMessageUrgency(*input.Urgency) {
-		core.WriteError(w, r, apicode.MessageInput, "urgency must be one of low, med, high, blocking")
+	caller, human, ok := s.AdmittedCaller(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	if err := core.MessageReplyInputRefusal(input.InReplyTo, input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
+	comment, err := core.IssueMessageComment(r.Context(), s.Deps.Store.Pool, key, input, func() bool {
+		actor, err := s.RecordedActor(r, caller, human, input.Actor)
+		return err == nil && actor.Kind == "user"
+	})
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
-	}
-	if err := s.MessageReplyParentRefusal(r.Context(), input.InReplyTo, key, ""); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if target == nil && input.InReplyTo != nil {
-		caller, human, ok := s.AdmittedCaller(w, r)
-		if !ok {
-			return
-		}
-		if actor, err := s.RecordedActor(r, caller, human, input.Actor); err == nil && actor.Kind == "user" {
-			if target, delivery, err = s.ThreadDelivery(r.Context(), key, *input.InReplyTo, core.MessageMentionSQL); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-		}
-	}
-	comment := core.CommentInput{
-		Body: input.Body, ReplyTo: input.InReplyTo, ReplyToBlock: input.InReplyToBlock, Quote: input.Quote,
-		Occurrence: input.Occurrence, Actor: input.Actor, Urgency: input.Urgency,
-	}
-	if target != nil {
-		comment.Mentions = []struct {
-			Target string `json:"target" required:"true"`
-		}{{Target: *target}}
-		comment.Delivery = &delivery
 	}
 	s.ValidateAndWriteComment(w, r, core.IssueOwner(key), comment, nil)
 }
@@ -112,24 +85,31 @@ func (s *server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
 	s.sendAgentMessage(w, r, actor, input)
 }
 
-func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentMessageInput) {
-	r = core.AsMessageRoute(r, true)
+// agentMessageRefusal is what refuses a message to session before the comment it is stored as is read.
+func agentMessageRefusal(ctx context.Context, q core.Queryer, session string, input createAgentMessageInput) error {
 	if !core.ValidDelivery(input.Delivery) {
-		core.WriteError(w, r, apicode.MessageInput, "delivery must be one of btw, aside, steer")
-		return
+		return core.InputErrorf("delivery", apicode.MessageInput, "delivery must be one of btw, aside, steer")
 	}
 	if err := core.MessageReplyInputRefusal(input.InReplyTo, input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return err
 	}
-	if err := s.MessageReplyParentRefusal(r.Context(), input.InReplyTo, "", r.PathValue("session_id")); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.writeDirectPost(w, r, actor, directPostInput{
+	return core.MessageReplyParentRefusal(ctx, q, input.InReplyTo, "", session)
+}
+
+func (input createAgentMessageInput) directPost() directPostInput {
+	return directPostInput{
 		Body: input.Body, Delivery: &input.Delivery, ReplyTo: input.InReplyTo, ReplyToBlock: input.InReplyToBlock,
 		Quote: input.Quote, Occurrence: input.Occurrence, ConnectedOnly: input.ConnectedOnly,
-	})
+	}
+}
+
+func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentMessageInput) {
+	r = core.AsMessageRoute(r, true)
+	if err := agentMessageRefusal(r.Context(), s.Deps.Store.Pool, r.PathValue("session_id"), input); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.writeDirectPost(w, r, actor, input.directPost())
 }
 
 func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, point core.MessageRecovery, _ []byte) {

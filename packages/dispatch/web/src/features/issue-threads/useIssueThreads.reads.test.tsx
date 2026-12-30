@@ -1518,7 +1518,9 @@ test("while one read of the list has failed, All draws no read mark and marks no
   );
   try {
     const client = seededClient({});
-    client.removeQueries({ queryKey: issueCommentThreadsQuery(ISSUE.key, { person: "in" }).queryKey });
+    client.removeQueries({
+      queryKey: issueCommentThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
+    });
     client.setQueryData(issueAskThreadsQuery(ISSUE.key).queryKey, page([ASK_THREAD], false));
     client.setQueryData(userStateQuery().queryKey, { [ISSUE.key]: issueState(1) });
     client.setQueryData(["events", ISSUE.key, "head"], [issueEvent(7, "2026-11-26T12:05:00Z")]);

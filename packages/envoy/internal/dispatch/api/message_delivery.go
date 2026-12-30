@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"regexp"
@@ -120,19 +121,24 @@ func (s *server) replyMessage(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, input messageReplyInput, followUp bool, followUpErr error) {
 	r = core.AsMessageRoute(r, true)
-	if err := core.ReplyQuoteRefusal(apicode.InvalidMessage, "in_reply_to_block", input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	target, err := s.MessageMention(r.Context(), r.PathValue("id"))
+	reply, err := input.commentReply(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.answerCommentDelivery(w, r, commentReplyInput{
+	s.answerCommentDelivery(w, r, reply, followUp, followUpErr)
+}
+
+// commentReply is the reply to the comment that message is stored as, on the attempt of its recipient.
+func (input messageReplyInput) commentReply(ctx context.Context, q core.Queryer, message string) (commentReplyInput, error) {
+	if err := core.ReplyQuoteRefusal(apicode.InvalidMessage, "in_reply_to_block", input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
+		return commentReplyInput{}, err
+	}
+	target, err := core.MessageMention(ctx, q, message)
+	return commentReplyInput{
 		Actor: input.Actor, Target: target, Attempt: input.Attempt, Body: input.Body, Error: input.Error, CommandOutcome: input.CommandOutcome,
 		ReplyToBlock: input.InReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
-	}, followUp, followUpErr)
+	}, err
 }
 
 func followUpRequested(r *http.Request) (bool, error) {

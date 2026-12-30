@@ -3,11 +3,14 @@
 package api
 
 import (
+	"context"
+
 	"net/http"
 	"time"
 
 	pgx "github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -24,6 +27,8 @@ func AnswerHoldingsVersionNumbersForTest(v *answerHoldings) []int64 { return v.v
 
 var AskThreadPageQueryOpenForTest = askThreadPageQueryOpen
 
+var AtCallStepForTest = atCallStep
+
 var BeginSuggestionPageForTest = beginSuggestionPage
 
 type BodyKindForTest = bodyKind
@@ -36,7 +41,15 @@ type BroadcastSummaryForTest = broadcastSummary
 
 type CheckResultRecordedForTest = checkResultRecorded
 
+var CliBindingStepsForTest = cliBindingSteps
+
+var CommandCallOfForTest = commandCallOf
+
+var CommandCallTextForTest = (*commandCall).text
+
 var CommitUnderBoundForTest = commitUnderBound
+
+var CompressAnswersForTest = compressAnswers
 
 type CompressingWriterForTest = compressingWriter
 
@@ -47,6 +60,10 @@ type DashboardBuildsForTest = dashboardBuilds
 type DefinitionAnswerReadForTest = definitionAnswerRead
 
 const DefinitionClaimWaitForTest = definitionClaimWait
+
+var DeniedStepForTest = deniedStep
+
+var DispatchLinkForTest = dispatchLink
 
 type DrainedBodyFieldsForTest struct {
 	Ended bool
@@ -65,7 +82,11 @@ const EventFeedRouteForTest = eventFeedRoute
 
 const EverySuggestionForTest = everySuggestion
 
-func HandlerRefusalCodeForTest(v *handlerRefusal) string { return v.code }
+var FindEndUnderIssueForTest = findEndUnderIssue
+
+const GapRouteNotChosenForTest = gapRouteNotChosen
+
+func HandlerRefusalMessageForTest(v *handlerRefusal) string { return v.message }
 
 const IndexRetirementDeferredLineForTest = indexRetirementDeferredLine
 
@@ -79,7 +100,17 @@ const IssueReadAtCutStatementTimeoutForTest = issueReadAtCutStatementTimeout
 
 var ListIssueMessageRootsQueryForTest = listIssueMessageRootsQuery
 
+func LayerJudgementAtCallForTest(v *layerJudgement) *core.RuleAtCall { return v.atCall }
+
+func LayerJudgementMarkedForTest(v *layerJudgement) context.Context { return v.marked }
+
+func LayerJudgementUnreadInHandlerForTest(v *layerJudgement) bool { return v.unreadInHandler }
+
+func LayerJudgementUnreadableForTest(v *layerJudgement) bool { return v.unreadable }
+
 const ListenerNotConfiguredTextForTest = listenerNotConfiguredText
+
+var LiveSocketPathForTest = liveSocketPath
 
 var LockCommentAttemptTxForTest = lockCommentAttemptTx
 
@@ -131,6 +162,10 @@ func NewSuccessorWriterForTest(f SuccessorWriterFieldsForTest) *successorWriter 
 
 var OpenAPIDocumentForForTest = openAPIDocumentFor
 
+var PathObjectOfForTest = pathObjectOf
+
+func PlannedStepValuesForTest(v *plannedStep) core.StepPath { return v.values }
+
 var PreparedPullBasisConflictsWithRecordedForTest = preparedPullBasis.conflictsWithRecorded
 
 type PreparedPullBasisFieldsForTest struct {
@@ -171,11 +206,21 @@ type QueuedSendFieldsForTest struct {
 
 var ReadPreparedOpenPullForTest = readPreparedOpenPull
 
+const ReasonInputRefusedForTest = reasonInputRefused
+
+const ReasonTargetNotReadableForTest = reasonTargetNotReadable
+
 var ReceiptErrorForTest = receiptError
 
 type RequestPartForTest = requestPart
 
 var RouteFromPolicyForTest = routeFromPolicy
+
+func RouteLayerJudgeForTest(v *routeLayer) layerJudge { return v.judge }
+
+func RouteLayerWrapForTest(v *routeLayer) func(*server, core.ApiRoute, http.HandlerFunc) http.HandlerFunc {
+	return v.wrap
+}
 
 var RunIndexRetirementOnForTest = runIndexRetirementOn
 
@@ -210,11 +255,13 @@ var ServerGateDelegatedWriteForTest = (*server).gateDelegatedWrite
 
 var ServerGoingGrantOfForTest = (*server).GoingGrantOf
 
-var ServerHandlerRefusalOfForTest = (*server).handlerRefusalOf
+var ServerHoldToSightClassForTest = (*server).holdToSightClass
 
 var ServerHoldToSightForTest = (*server).holdToSight
 
 var ServerIssueEventBasisForTest = (*server).issueEventBasis
+
+var ServerJudgeSightForTest = (*server).judgeSight
 
 var ServerKeyLeaseForTest = (*server).keyLease
 
@@ -242,9 +289,13 @@ var ServerRefuseStatusChangeKeyForTest = (*server).refuseStatusChangeKey
 
 var ServerRefusesSessionOtherThanProvedForTest = (*server).refusesSessionOtherThanProved
 
+var ServerResolverOfForTest = (*server).resolverOf
+
 var ServerResumeDefinitionForTest = (*server).resumeDefinition
 
 var ServerResumeSideQuestionForTest = (*server).resumeSideQuestion
+
+var ServerSecondProjectResolverForForTest = (*server).secondProjectResolverFor
 
 var ServerSettleLapsedSideQuestionsForTest = (*server).settleLapsedSideQuestions
 
@@ -263,8 +314,6 @@ var ServerWithinProjectScopeForTest = (*server).withinProjectScope
 var ServerWithinReviewLimitForTest = (*server).withinReviewLimit
 
 var ServerWriteBrokerLookupErrorForTest = (*server).writeBrokerLookupError
-
-var ServerWriteIDPrefixErrorForTest = (*server).WriteIDPrefixError
 
 var ServerWriteRoundTripForTest = (*server).WriteRoundTrip
 
@@ -318,9 +367,17 @@ var TestHookRoutesForTest = testHookRoutes
 
 type TypedWriterForTest = typedWriter
 
+var UnreadableTargetStepForTest = unreadableTargetStep
+
 var V2DecoderReadBodyForTest = (*v2Decoder).readBody
 
 var ValidateCLIMetadataForTest = validateCLIMetadata
+
+const VerdictAllowedForTest = verdictAllowed
+
+const VerdictAtCallForTest = verdictAtCall
+
+const VerdictDeniedForTest = verdictDenied
 
 var WithSweepCutoffForTest = withSweepCutoff
 

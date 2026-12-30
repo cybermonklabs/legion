@@ -46,6 +46,20 @@ func (s *server) requireCommentReads(w http.ResponseWriter, r *http.Request) boo
 	return s.RequireCallerReads(w, r, pgx.ErrNoRows, core.ProjectPathCommentForAPI)
 }
 
+func correctionActorOf(ctx context.Context, q core.Queryer, caller model.Actor, human bool, supplied *model.Actor, sent string) (model.Actor, error) {
+	if core.CorrectionActsAsPerson(caller, supplied) {
+		return core.ActingPersonOf(ctx, q, caller, sent)
+	}
+	if human {
+		return caller.Recorded(), nil
+	}
+	actor, err := core.SessionActorOf(ctx, q, caller, supplied)
+	if err != nil {
+		return model.Actor{}, err
+	}
+	return actor.Recorded(), nil
+}
+
 func (s *server) lockedCommentForCorrection(
 	w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor, verb string,
 ) (model.Comment, bool) {
@@ -54,25 +68,27 @@ func (s *server) lockedCommentForCorrection(
 		s.WriteHandlerError(w, r, err)
 		return model.Comment{}, false
 	}
-	if !comment.Author.SameAs(actor) {
-		refuseNotTheAuthor(w, r, verb, comment.Author, actor)
-		return model.Comment{}, false
-	}
-	if comment.DeletedAt != nil {
-		s.WriteHandlerError(w, r, core.DeletedPostError(refs.ItemComment))
+	if err := commentCorrectionRefusal(r.Context(), comment, actor, verb); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return model.Comment{}, false
 	}
 	return comment, true
 }
 
-func refuseNotTheAuthor(w http.ResponseWriter, r *http.Request, verb string, author, writer model.Actor) {
-	kind := "comment"
-	if _, ok := core.MessageRouteOf(r); ok {
-		kind = "message"
+func commentCorrectionRefusal(ctx context.Context, comment model.Comment, writer model.Actor, verb string) error {
+	if !comment.Author.SameAs(writer) {
+		kind := "comment"
+		if core.OnMessageRoute(ctx) {
+			kind = "message"
+		}
+		return core.Errorf(apicode.NotAuthor,
+			"only the %s author may %s it: Dispatch records %s as its author, and this request writes as %s",
+			kind, verb, writerNamed(comment.Author), writerNamed(writer))
 	}
-	core.WriteError(w, r, apicode.NotAuthor, fmt.Sprintf(
-		"only the %s author may %s it: Dispatch records %s as its author, and this request writes as %s",
-		kind, verb, writerNamed(author), writerNamed(writer)))
+	if comment.DeletedAt != nil {
+		return core.DeletedPostError(refs.ItemComment)
+	}
+	return nil
 }
 
 func writerNamed(actor model.Actor) string {
@@ -143,8 +159,8 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if comment.ReplyTo != nil || comment.AskID != nil {
-		core.WriteError(w, r, apicode.InvalidComment, "reopen the thread root")
+	if err := reopenRefusal(comment); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	artifactName, err := s.CommentArtifactName(r.Context(), tx, comment)
@@ -194,11 +210,25 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	core.WriteJSON(w, http.StatusOK, core.NewShapedComment(comment, core.WantsDisplayTrees(r)))
 }
 
+func reopenRefusal(comment model.Comment) error {
+	if comment.ReplyTo != nil || comment.AskID != nil {
+		return core.Errorf(apicode.InvalidComment, "reopen the thread root")
+	}
+	return nil
+}
+
 type editCommentInput struct {
 	Body         string               `json:"body" required:"true"`
 	Actor        *model.Actor         `json:"actor"`
 	BaseRevision *int                 `json:"base_revision"`
 	Blocks       []itemblocks.Carried `json:"blocks"`
+}
+
+func (input editCommentInput) carriedEdit() *refs.CarriedEdit {
+	if input.Blocks == nil {
+		return nil
+	}
+	return &refs.CarriedEdit{BaseRevision: *input.BaseRevision, Blocks: input.Blocks}
 }
 
 func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
@@ -222,20 +252,12 @@ func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch) {
 	input.Body = pmdoc.LineFeeds(input.Body)
-	if strings.TrimSpace(input.Body) == "" {
-		core.WriteError(w, r, apicode.InvalidComment, "comment body is required")
-		return
-	}
-	if err := core.BlockBoundError(itemblocks.Check("body", input.Body)); err != nil {
+	if err := editCommentRefusal(input, match != nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var parties core.CommentParties
 	core.ReadBodyParties(&parties, map[string]struct{}{}, core.MentionedInBody(r.Context(), text.ExtractAt(input.Body, s.Deps.Origins)))
-	if input.Blocks != nil && input.BaseRevision == nil && match == nil {
-		core.WriteError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
-		return
-	}
 	if !s.requireCommentReads(w, r) {
 		return
 	}
@@ -263,10 +285,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			return
 		}
 	}
-	var carried *refs.CarriedEdit
-	if input.Blocks != nil {
-		carried = &refs.CarriedEdit{BaseRevision: *input.BaseRevision, Blocks: input.Blocks}
-	}
+	carried := input.carriedEdit()
 	documentCtx = docs.WithCommentMarks(documentCtx)
 	artifactName, err := s.CommentArtifactName(r.Context(), tx, comment)
 	if err != nil {
@@ -336,12 +355,8 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	referenceChanges, err := s.queueEditedItemReferences(r.Context(), tx, ledger, comment.Author, refs.ItemComment, comment.ID, previousBody, comment.Body, editedAt, carried)
-	if carriedErr := (*itemblocks.CarriedError)(nil); errors.As(err, &carriedErr) {
-		core.WriteError(w, r, apicode.InvalidComment, carriedErr.Error())
-		return
-	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, carriedBlocksRefusal(err))
 		return
 	}
 	if err := s.projectThreadMark(documentCtx, tx, ledger, comment, actor); err != nil {
@@ -440,6 +455,26 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	s.Publish(r.Context(), *event)
 	s.StoreBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	core.AnswerPost(w, r, http.StatusOK, core.NewShapedComment(comment, core.WantsDisplayTrees(r)))
+}
+
+func editCommentRefusal(input editCommentInput, preconditioned bool) error {
+	if strings.TrimSpace(input.Body) == "" {
+		return core.Errorf(apicode.InvalidComment, "comment body is required")
+	}
+	if err := core.BlockBoundError(itemblocks.Check("body", input.Body)); err != nil {
+		return err
+	}
+	if input.Blocks != nil && input.BaseRevision == nil && !preconditioned {
+		return core.Errorf(apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
+	}
+	return nil
+}
+
+func carriedBlocksRefusal(err error) error {
+	if carriedErr := (*itemblocks.CarriedError)(nil); errors.As(err, &carriedErr) {
+		return core.Errorf(apicode.InvalidComment, "%s", carriedErr.Error())
+	}
+	return err
 }
 
 // (deleteComment), each made for a run (store.WithRun, which withinGoingRun puts on a request
@@ -595,28 +630,9 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		comment.ResolvedBy = &actor
 		comment.ResolvedAt = core.TimestampPtr(&resolvedAt)
 	case "accept", "reject":
-		if comment.DeletedAt != nil {
-			s.WriteHandlerError(w, r, core.DeletedPostError(refs.ItemComment))
-			return
-		}
-		if comment.Suggestion == nil {
-			core.WriteError(w, r, apicode.InvalidSuggestion, "accept and reject require a suggestion")
-			return
-		}
-		var artifact model.Artifact
-		if comment.Anchor != nil {
-			artifact, err = core.LoadLiveArtifactRowByID(r.Context(), tx, comment.Anchor.ArtifactID)
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-		}
-		if comment.Suggestion.Accepted != nil {
-			core.WriteError(w, r, apicode.AlreadyActioned, "suggestion has already been actioned")
-			return
-		}
-		if action == "accept" && comment.Anchor == nil {
-			core.WriteError(w, r, apicode.InvalidSuggestion, "accept requires an anchored suggestion")
+		artifact, err := suggestionActionRefusal(r.Context(), tx, comment, action)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		kind, kindErr := s.CommentProjectionKind(documentCtx, comment)
@@ -791,6 +807,29 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, core.NewShapedComment(comment, core.WantsDisplayTrees(r)))
+}
+
+func suggestionActionRefusal(ctx context.Context, q core.Queryer, comment model.Comment, action string) (model.Artifact, error) {
+	if comment.DeletedAt != nil {
+		return model.Artifact{}, core.DeletedPostError(refs.ItemComment)
+	}
+	if comment.Suggestion == nil {
+		return model.Artifact{}, core.Errorf(apicode.InvalidSuggestion, "accept and reject require a suggestion")
+	}
+	var artifact model.Artifact
+	if comment.Anchor != nil {
+		var err error
+		if artifact, err = core.LoadLiveArtifactRowByID(ctx, q, comment.Anchor.ArtifactID); err != nil {
+			return model.Artifact{}, err
+		}
+	}
+	if comment.Suggestion.Accepted != nil {
+		return model.Artifact{}, core.Errorf(apicode.AlreadyActioned, "suggestion has already been actioned")
+	}
+	if action == "accept" && comment.Anchor == nil {
+		return model.Artifact{}, core.Errorf(apicode.InvalidSuggestion, "accept requires an anchored suggestion")
+	}
+	return artifact, nil
 }
 
 func acceptedVersionName(body, quote, replaceWith string) string {

@@ -35,15 +35,22 @@ func bodyPersonMentions(body string, origins text.Origins) []string {
 
 func mentionedPeople(out *[]string) func([]string, *string) error {
 	return func(people []string, unknown *string) error {
-		if unknown != nil {
-			return Errorf(apicode.MentionInput, "person %q has not signed in", *unknown)
+		if err := personMentionRefusal(unknown); err != nil {
+			return err
 		}
 		*out = people
 		return nil
 	}
 }
 
-func visiblePersonMentions(ctx context.Context, q Queryer, write inbox.MentionWrite, people, explicit []string) ([]string, error) {
+func personMentionRefusal(unknown *string) error {
+	if unknown != nil {
+		return Errorf(apicode.MentionInput, "person %q has not signed in", *unknown)
+	}
+	return nil
+}
+
+func VisiblePersonMentions(ctx context.Context, q Queryer, write inbox.MentionWrite, people, explicit []string) ([]string, error) {
 	viewer, restricted := RestrictedPersonViewer(ctx)
 	if !restricted || len(people) == 0 {
 		return people, nil
@@ -70,7 +77,7 @@ func visiblePersonMentions(ctx context.Context, q Queryer, write inbox.MentionWr
 }
 
 func QueuePersonMentions(ctx context.Context, q Queryer, ledger *docs.Ledger, write inbox.MentionWrite, people, explicit []string, out *[]string) error {
-	people, err := visiblePersonMentions(ctx, q, write, people, explicit)
+	people, err := VisiblePersonMentions(ctx, q, write, people, explicit)
 	if err != nil {
 		return err
 	}

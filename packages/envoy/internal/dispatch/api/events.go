@@ -244,7 +244,7 @@ const directConversationSessionSQL = `coalesce(nullif(e.payload->>'direct_sessio
 	substring(coalesce(nullif(e.payload->>'thread_target', ''), e.payload->>'target') from '^session:(.+)$'))`
 
 // directConversationReader is the person rule of a direct conversation's read
-// (refuseNamedConversationSession) for a reader of the event log or the live socket's events: a
+// (RefuseNamedConversationSession) for a reader of the event log or the live socket's events: a
 // credential that names a person and lacks the person scope - a personal token without it, or a
 // broker-issued token that names a person and holds no person scope - is judged, as login, the
 // canonical login of its person. own is the session the credential proved, a broker-issued

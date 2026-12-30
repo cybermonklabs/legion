@@ -27,6 +27,8 @@ import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { markdownText } from "../ask-body/ask-text";
 import { latestAttempts, targetHasPost } from "../conversation/conversation-model";
+import { DeliveryRecipient } from "../conversation/DeliveryRecipient";
+
 import {
   type DeliveryOutcome,
   deliveryMode,
@@ -241,6 +243,8 @@ interface Delivery extends DeliveryOutcome {
   readonly keptFor: string | undefined;
   readonly mode: MessageDeliveryMode;
   readonly offered: boolean;
+  readonly reached: string | null;
+
   readonly recipient: AgentPart;
   readonly retry: (mode: MessageDeliveryMode, bounds: WriteBounds) => Promise<unknown>;
   readonly withdrawn: boolean;
@@ -331,11 +335,13 @@ function ItemControls({
       !deleted &&
       latest.get(row.target) === row.attempt &&
       !targetHasPost({ id: row.comment_id }, row, comments.data ?? []),
+    reached: row.session_id,
     recipient: deliveryRecipient(row),
     retry: (mode, bounds) => api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
     state: deliveryOutcomeState(row.state),
     withdrawn: row.withdrawn_at != null,
   }));
+
   const pinControl = useRef<HTMLButtonElement>(null);
   const threadControl = useRef<HTMLButtonElement>(null);
   const held = useRef<PressWatch | null>(null);
@@ -440,13 +446,14 @@ function ItemControls({
                 {...authorText}
               >
                 <span>
-                  <AgentParts parts={[delivery.recipient]} /> ·{" "}
+                  <DeliveryRecipient reached={delivery.reached} recipient={delivery.recipient} /> ·{" "}
                   {/* A queued attempt waits for a session that is not running, or for its role's
                       next session, which is what the sender acts on, so it is read before a
                       duplicate. */}
                   {delivery.withdrawn ? (
                     withdrawnText
                   ) : delivery.state === "queued" ? (
+
                     <AgentParts
                       parts={queuedAttemptParts(
                         delivery.keptFor ?? delivery.recipient,

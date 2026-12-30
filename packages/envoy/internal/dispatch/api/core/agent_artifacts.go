@@ -26,8 +26,8 @@ func agentOwnerKey(session string) string {
 	return "agent/" + session
 }
 
-func RequestSessionID(r *http.Request) (string, error) {
-	session := r.PathValue("session_id")
+func RequestSessionID(path PathValues) (string, error) {
+	session := path.PathValue("session_id")
 	if !text.IsSessionID(session) {
 		return "", Errorf(apicode.InvalidSessionID,
 			"session_id %q is not a session id: it must be non-empty and hold no /, ?, #, whitespace, control character or <>\"'`[]|", session)

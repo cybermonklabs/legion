@@ -63,11 +63,14 @@ func (s *server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
 		direct.SendRequestKey = &claim.Key
 	}
-	comment := core.CommentInput{
+	s.ValidateAndWriteComment(w, r, core.SessionOwner(session), input.comment(), direct)
+}
+
+func (input directPostInput) comment() core.CommentInput {
+	return core.CommentInput{
 		Body: input.Body, ReplyTo: input.ReplyTo, ReplyToBlock: input.ReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
 		Mentions: input.Mentions, Delivery: input.Delivery,
 	}
-	s.ValidateAndWriteComment(w, r, core.SessionOwner(session), comment, direct)
 }
 
 func (s *server) admitsDirectPostRead(w http.ResponseWriter, r *http.Request) bool {
@@ -80,7 +83,7 @@ func (s *server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return "", false
 	}
-	direct, owner, head, _, err := s.DirectPostOwner(r.Context(), r.PathValue("id"))
+	direct, owner, head, _, err := core.DirectPostOwner(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return "", false
@@ -96,7 +99,7 @@ func (s *server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 		core.WriteError(w, r, apicode.SessionRequired, "a direct conversation is read as a session in it: name yours in ?session=")
 		return "", false
 	}
-	if err := s.refuseNamedConversationSession(r.Context(), caller, session); err != nil {
+	if err := s.RefuseNamedConversationSession(r.Context(), s.Deps.Store.Pool, caller, session); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return "", false
 	}
@@ -147,7 +150,7 @@ func (s *server) confirmedSuccessorOwner(r *http.Request, caller model.Actor, id
 	if person || session == "" {
 		return "", nil
 	}
-	direct, owner, head, _, err := s.DirectPostOwner(r.Context(), id)
+	direct, owner, head, _, err := core.DirectPostOwner(r.Context(), s.Deps.Store.Pool, id)
 	if err != nil || !direct {
 		return "", err
 	}
@@ -172,22 +175,17 @@ func answersDelivery(route core.ApiRoute) bool {
 	return answersSideQuestion(route) || route.Caller.Refusal == apicode.AcceptForbidden
 }
 
-func (s *server) answeredBySession(r *http.Request, id string) (bool, error) {
-	direct, _, _, found, err := s.DirectPostOwner(r.Context(), id)
-	if err != nil {
+func answeredBySession(ctx context.Context, q core.Queryer, id string, viewer model.Viewer) (bool, error) {
+	direct, _, _, found, err := core.DirectPostOwner(ctx, q, id)
+	switch {
+	case err != nil:
 		return false, err
-	}
-	if direct {
-		return s.SeesDirectPost(r, id)
-	}
-	if found {
+	case direct:
+		return core.SeesDirectPost(ctx, q, id, viewer)
+	case found:
 		return false, nil
 	}
-	_, viewer, _, err := s.RequestViewerOf(r)
-	if err != nil {
-		return false, err
-	}
-	_, asked, err := s.sideQuestionWriter(r.Context(), id, viewer)
+	_, asked, err := sideQuestionWriter(ctx, q, id, viewer)
 	return asked, err
 }
 
@@ -212,16 +210,13 @@ func (answer deliveryAnswer) namesMentions() bool {
 }
 
 func (s *server) gateDeliveryAnswer(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-	if !answersDelivery(route) {
-		return next
-	}
 	answers, outside := answersSideQuestion(route), replyForbiddenSession
 	if !answers {
 		outside = acceptForbiddenSession
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		direct, owner, head, found, err := s.DirectPostOwner(r.Context(), id)
+		direct, owner, head, found, err := core.DirectPostOwner(r.Context(), s.Deps.Store.Pool, id)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -235,7 +230,7 @@ func (s *server) gateDeliveryAnswer(route core.ApiRoute, next http.HandlerFunc) 
 				return
 			}
 			r = carried
-			if writer, asked, err = s.sideQuestionWriter(r.Context(), id, viewer); err != nil {
+			if writer, asked, err = sideQuestionWriter(r.Context(), s.Deps.Store.Pool, id, viewer); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
@@ -270,30 +265,70 @@ func (s *server) gateDeliveryAnswer(route core.ApiRoute, next http.HandlerFunc) 
 			core.WriteError(w, r, route.Caller.Refusal, outside)
 			return
 		}
-		if answers && answer.namesMentions() {
-			if route.ProjectOf == core.ProjectPathMessageForAPI {
-				r = core.AsMessageRoute(r, true)
-			}
-			core.WriteError(w, r, apicode.MentionInput,
-				"an answer to a direct post goes to its conversation alone and takes no mentions: leave mentions out, or post on an issue to reach another party")
+		if err := answer.mentionsRefusal(route); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		next(w, r)
 	}
 }
 
+func (answer deliveryAnswer) mentionsRefusal(route core.ApiRoute) error {
+	if !answersSideQuestion(route) || !answer.namesMentions() {
+		return nil
+	}
+	refusal := core.Errorf(apicode.MentionInput,
+		"an answer to a direct post goes to its conversation alone and takes no mentions: leave mentions out, or post on an issue to reach another party")
+	if route.ProjectOf == core.ProjectPathMessageForAPI {
+		return core.MessageRouteRefusal(refusal)
+	}
+	return refusal
+}
+
+// judgeDeliveryAnswer judges gateDeliveryAnswer. A session that neither owns the conversation nor
+// wrote in it answers there only as the owner's successor, which the listener alone knows.
+func (s *server) judgeDeliveryAnswer(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, body []byte) (layerJudgement, error) {
+	direct, owner, head, _, err := core.DirectPostOwner(ctx, q, step.Path.PathValue("id"))
+	if err != nil || !direct {
+		return layerJudgement{}, err
+	}
+	var answer deliveryAnswer
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return layerJudgement{}, fmt.Errorf("read the answer to a direct post: %w", err)
+	}
+	writer, err := core.IssueWriterOf(ctx, q, caller, answer.Actor)
+	if err != nil {
+		return layerJudgement{refusal: err}, nil
+	}
+	spoke, err := core.SpokeInDirectConversation(ctx, q, owner, head, writer.Actor.ID)
+	if err != nil {
+		return layerJudgement{}, err
+	}
+	if !spoke {
+		return layerJudgement{atCall: core.RuleAtCallOf(step.Route.Caller.Refusal,
+			"the direct post is of another session's conversation, and only the Envoy listener says whether this session replaced that one")}, nil
+	}
+	return layerJudgement{refusal: answer.mentionsRefusal(*step.Route)}, nil
+}
+
 func (s *server) refusedDirectPostWrite(w http.ResponseWriter, r *http.Request) bool {
-	direct, _, _, _, err := s.DirectPostOwner(r.Context(), r.PathValue("id"))
+	err := directPostWriteRefusal(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return true
+	}
+	return err != nil
+}
+
+func directPostWriteRefusal(ctx context.Context, q core.Queryer, id string) error {
+	direct, _, _, _, err := core.DirectPostOwner(ctx, q, id)
+	if err != nil {
+		return err
 	}
 	if direct {
-		core.WriteError(w, r, apicode.NotAnIssueMessage,
+		return core.Errorf(apicode.NotAnIssueMessage,
 			"a post of a direct conversation is answered, retried or taken, and nothing else changes it through a comment route")
-		return true
 	}
-	return false
+	return nil
 }
 
 type directReplyInput struct {
@@ -310,7 +345,7 @@ type directReplyInput struct {
 
 func (s *server) answerDirectReply(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	direct, _, _, found, err := s.DirectPostOwner(r.Context(), id)
+	direct, _, _, found, err := core.DirectPostOwner(r.Context(), s.Deps.Store.Pool, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -551,11 +586,4 @@ func commentSendRequestKeys(ctx context.Context, q core.Queryer, ids []string) (
 		keys[id] = &key
 	}
 	return keys, rows.Err()
-}
-
-func (s *server) refuseNamedConversationSession(ctx context.Context, caller model.Actor, session string) error {
-	if core.CredentialProvesSession(caller) && caller.ID == session {
-		return nil
-	}
-	return s.RefuseSessionOfAnotherPerson(ctx, caller.Owner, session)
 }

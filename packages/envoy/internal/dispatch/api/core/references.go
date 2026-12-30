@@ -170,9 +170,9 @@ func (s *Server) QuestionSourceID(w http.ResponseWriter, r *http.Request, caller
 		return "", false
 	}
 	person, _ := refs.DirectPostReader(caller)
-	whole, err := s.WholeID(r, kind, refs.Scope{}, id, caller.Recorded(), refs.Viewer{Human: person, Origins: s.Deps.Origins, Projects: projects, Documents: true})
+	whole, err := s.RequestWholeID(r, kind, refs.Scope{}, id, caller, refs.Viewer{Human: person, Origins: s.Deps.Origins, Projects: projects, Documents: true})
 	if err != nil {
-		s.WriteIDPrefixError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return "", false
 	}
 	if whole == "" {

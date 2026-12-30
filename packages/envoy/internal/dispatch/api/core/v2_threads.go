@@ -51,12 +51,10 @@ const MessageThreadText = "Each thread is one row: its root message's own fields
 	"attempts in deliveries, and replies, every message replying to it, oldest first, each with its own attempts."
 
 func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error, more ...any) bool {
-	held := false
-	if _, err := uuid.Parse(id); err == nil && !HidesID(r.Context(), id) {
-		if err := s.Deps.Store.Pool.QueryRow(r.Context(), exists, append([]any{id}, more...)...).Scan(&held); err != nil {
-			s.WriteHandlerError(w, r, fmt.Errorf("read whether the %s exists: %w", what, err))
-			return false
-		}
+	held, err := HeldV2(r.Context(), s.Deps.Store.Pool, id, what, exists, more...)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
 	}
 	if !held {
 		s.WriteHandlerError(w, r, missing)
@@ -64,6 +62,15 @@ func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what,
 	return held
 }
 
+func HeldV2(ctx context.Context, q Queryer, id, what, exists string, more ...any) (held bool, err error) {
+	if _, err := uuid.Parse(id); err != nil || HidesID(ctx, id) {
+		return false, nil
+	}
+	if err := q.QueryRow(ctx, exists, append([]any{id}, more...)...).Scan(&held); err != nil {
+		return false, fmt.Errorf("read whether the %s exists: %w", what, err)
+	}
+	return held, nil
+}
 func MissingMessageV2(id string) error {
 	return Errorf(apicode.MessageNotFound, "no message has the id %s", id)
 }

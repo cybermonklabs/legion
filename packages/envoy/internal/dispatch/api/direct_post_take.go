@@ -101,7 +101,7 @@ func (s *server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, i
 	}
 	var target *string
 	if core.OnMessageRoute(ctx) {
-		if target, err = s.MessageMention(ctx, comment.ID); err != nil {
+		if target, err = core.MessageMention(ctx, s.Deps.Store.Pool, comment.ID); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}

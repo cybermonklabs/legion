@@ -37,7 +37,7 @@ func MessageReplyInputRefusal(inReplyTo, block, quote *string, occurrence *int) 
 	return ReplyQuoteRefusal(apicode.InvalidMessage, "in_reply_to_block", block, quote, occurrence)
 }
 
-func (s *Server) MessageReplyParentRefusal(ctx context.Context, inReplyTo *string, key, session string) error {
+func MessageReplyParentRefusal(ctx context.Context, q Queryer, inReplyTo *string, key, session string) error {
 	if inReplyTo == nil {
 		return nil
 	}
@@ -51,10 +51,10 @@ func (s *Server) MessageReplyParentRefusal(ctx context.Context, inReplyTo *strin
 	var found bool
 	var err error
 	if key == "" {
-		err = s.Deps.Store.Pool.QueryRow(ctx, `select exists (select 1 from comments where id = $1 and direct_session_id = $2)`,
+		err = q.QueryRow(ctx, `select exists (select 1 from comments where id = $1 and direct_session_id = $2)`,
 			*inReplyTo, session).Scan(&found)
 	} else {
-		err = s.Deps.Store.Pool.QueryRow(ctx, `select exists (select 1 from comments where id = $1 and issue_key = $2)`,
+		err = q.QueryRow(ctx, `select exists (select 1 from comments where id = $1 and issue_key = $2)`,
 			*inReplyTo, key).Scan(&found)
 	}
 	if err != nil {
@@ -66,12 +66,12 @@ func (s *Server) MessageReplyParentRefusal(ctx context.Context, inReplyTo *strin
 	return nil
 }
 
-func (s *Server) ThreadDelivery(ctx context.Context, key, id string, recipientSQL func(post string) string) (*string, string, error) {
+func ThreadDelivery(ctx context.Context, q Queryer, key, id string, recipientSQL func(post string) string) (*string, string, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return nil, "", nil
 	}
 	var target, delivery *string
-	err := s.Deps.Store.Pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		with head as (select coalesce(c.reply_to, c.id) as id from comments c where c.id = $1 and c.issue_key = $2),
 		thread as (
 			select head.id,
@@ -93,6 +93,40 @@ func (s *Server) ThreadDelivery(ctx context.Context, key, id string, recipientSQ
 		return target, "steer", nil
 	}
 	return target, *delivery, nil
+}
+
+// IssueMessageComment is the comment that a message of the issue is stored as. byPerson says whether a
+// person writes it, asked only of a reply that names no target: that one goes to its thread's recipient.
+func IssueMessageComment(ctx context.Context, q Queryer, key string, input CreateMessageInput, byPerson func() bool) (CommentInput, error) {
+	target, delivery, err := ValidateMessageDelivery(input.Target, input.Delivery)
+	if err != nil {
+		return CommentInput{}, err
+	}
+	if input.Urgency != nil && !ValidMessageUrgency(*input.Urgency) {
+		return CommentInput{}, Errorf(apicode.MessageInput, "urgency must be one of low, med, high, blocking")
+	}
+	if err := MessageReplyInputRefusal(input.InReplyTo, input.InReplyToBlock, input.Quote, input.Occurrence); err != nil {
+		return CommentInput{}, err
+	}
+	if err := MessageReplyParentRefusal(ctx, q, input.InReplyTo, key, ""); err != nil {
+		return CommentInput{}, err
+	}
+	if target == nil && input.InReplyTo != nil && byPerson() {
+		if target, delivery, err = ThreadDelivery(ctx, q, key, *input.InReplyTo, MessageMentionSQL); err != nil {
+			return CommentInput{}, err
+		}
+	}
+	comment := CommentInput{
+		Body: input.Body, ReplyTo: input.InReplyTo, ReplyToBlock: input.InReplyToBlock, Quote: input.Quote,
+		Occurrence: input.Occurrence, Actor: input.Actor, Urgency: input.Urgency,
+	}
+	if target != nil {
+		comment.Mentions = []struct {
+			Target string `json:"target" required:"true"`
+		}{{Target: *target}}
+		comment.Delivery = &delivery
+	}
+	return comment, nil
 }
 
 func HasLiveViewMessageSource(r *http.Request) bool {
@@ -126,14 +160,14 @@ func ValidateMessageDelivery(target *string, delivery *string) (*string, string,
 		return nil, "", nil
 	}
 	if target == nil || strings.TrimSpace(*target) == "" {
-		return nil, "", errors.New("delivery requires target")
+		return nil, "", Errorf(apicode.MessageInput, "delivery requires target")
 	}
 	if delivery == nil || !ValidDelivery(*delivery) {
-		return nil, "", errors.New("delivery must be one of btw, aside, steer")
+		return nil, "", InputErrorf("delivery", apicode.MessageInput, "delivery must be one of btw, aside, steer")
 	}
 	parsed, err := model.ParseRoute(*target)
 	if err != nil || (parsed.Kind != "role" && parsed.Kind != "session") {
-		return nil, "", errors.New("target must be role:<name> or session:<id>")
+		return nil, "", Errorf(apicode.MessageInput, "target must be role:<name> or session:<id>")
 	}
 	canonical := parsed.Kind + ":" + parsed.ID
 	return &canonical, *delivery, nil
@@ -142,4 +176,11 @@ func ValidateMessageDelivery(target *string, delivery *string) (*string, string,
 func MessageListedSQL(row string) string {
 	return `(` + row + `.moved or exists (
 		    select 1 from comment_deliveries sent where sent.comment_id = ` + row + `.id and sent.queues_unknown_session))`
+}
+
+func (s *Server) RefuseNamedConversationSession(ctx context.Context, q Queryer, caller model.Actor, session string) error {
+	if CredentialProvesSession(caller) && caller.ID == session {
+		return nil
+	}
+	return refuseSessionOfAnotherPerson(ctx, q, caller.Owner, session)
 }

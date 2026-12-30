@@ -1,6 +1,6 @@
 //go:build !race && testhooks
 
-package delivery_test
+package issues_test
 
 import (
 	"context"
@@ -32,7 +32,7 @@ var messageReadingObjects = map[string]string{
 // to still reading a message table. A statement the rig sends in a base process's place while the
 // counts run, which holds baseWriteMarker, is none of release 1's and is left out.
 func TestReleaseOneSendsNoStatementThatNamesAMessageTable(t *testing.T) {
-	// Not parallel: it resets the statements pg_stat_statements counts for its database and reads
+	// Not parallel: it resets the statements pg_stat_statements counts for its database and reads them
 	rig := testserver.NewReleaseOneRig(t)
 	rig.InstallAudit(t)
 	requireTopStatements(t, rig)
@@ -99,7 +99,7 @@ func requireTopStatements(t *testing.T, rig *testserver.ReleaseOneRig) {
 		t.Fatalf("read shared_preload_libraries: %v", err)
 	}
 	if !strings.Contains(libraries, "pg_stat_statements") {
-		t.Fatalf("the server does not preload pg_stat_statements (shared_preload_libraries = %q): run this test in api_pg_stat_test", libraries)
+		t.Fatalf("the server does not preload pg_stat_statements (shared_preload_libraries = %q): run this test in //packages/envoy/internal/dispatch/api/tests/issues:pg_stat_test", libraries)
 	}
 	if _, err := rig.Database.Pool.Exec(ctx, "create extension if not exists pg_stat_statements"); err != nil {
 		t.Fatalf("create pg_stat_statements, which the server preloads: %v", err)

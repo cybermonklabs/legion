@@ -13,12 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func committedIntentNamesSession(ctx context.Context, tx pgx.Tx, attempt model.CommentDelivery, session string) (bool, error) {
+func committedIntentNamesSession(ctx context.Context, q core.Queryer, attempt model.CommentDelivery, session string) (bool, error) {
 	if attempt.SessionID != nil || attempt.State != model.DeliveryStatePending || attempt.Target != "session:"+session {
 		return false, nil
 	}
 	var named bool
-	err := tx.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select exists (
 			select 1 from delivery_intents
 			where post_kind = any($1) and post_id = $2 and target = $3 and attempt = $4 and addressee = $5

@@ -329,14 +329,14 @@ func (s *Server) LoadComment(ctx context.Context, q Queryer, id string) (model.C
 var errReplyOutsideOwner = Errorf(apicode.InvalidComment, "reply_to must identify a comment on this owner")
 
 func (s *Server) loadOwnedComment(
-	ctx context.Context, tx pgx.Tx, owner Owner, id string,
+	ctx context.Context, q Queryer, owner Owner, id string,
 ) (model.Comment, error) {
-	if owner.SessionID != nil {
+	if tx, writes := q.(LockedDirectPosts); writes && owner.SessionID != nil {
 		if err := LockDirectPost(ctx, tx, id); err != nil {
 			return model.Comment{}, err
 		}
 	}
-	comment, err := s.LoadComment(ctx, tx, id)
+	comment, err := s.LoadComment(ctx, q, id)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !commentHasOwner(comment, owner)) {
 		return model.Comment{}, errReplyOutsideOwner
 	}

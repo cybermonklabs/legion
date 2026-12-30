@@ -49,6 +49,7 @@ import {
   latestAttempts,
   targetHasPost,
 } from "./conversation-model";
+import { DeliveryRecipient } from "./DeliveryRecipient";
 import {
   duplicateText,
   endedByDeleteText,
@@ -253,10 +254,11 @@ function CommentDeliveryList({
             key={`${delivery.target}:${delivery.attempt}`}
           >
             <span>
-              <AgentParts parts={[recipient]} /> ·{" "}
+              <DeliveryRecipient reached={delivery.session_id} recipient={recipient} /> ·{" "}
               {withdrawn ? (
                 withdrawnText
               ) : delivery.state === "queued" ? (
+
                 <AgentParts
                   parts={queuedAttemptParts(
                     recipient,

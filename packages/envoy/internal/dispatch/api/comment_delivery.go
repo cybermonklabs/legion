@@ -15,7 +15,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -781,7 +780,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 			return
 		}
 		comment = answered[0]
-		if input.Target, err = s.MessageMention(r.Context(), comment.ID); err != nil {
+		if input.Target, err = core.MessageMention(r.Context(), s.Deps.Store.Pool, comment.ID); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -899,7 +898,7 @@ func (s *server) planCommentReply(
 	var plan commentReplyPlan
 	var err error
 	owner := core.CommentOwner(comment)
-	if plan.thread, err = s.ThreadHeadOf(ctx, tx, owner, comment); err != nil {
+	if plan.thread, err = s.ThreadHeadOf(ctx, core.LockedDirectPosts{Tx: tx}, owner, comment); err != nil {
 		plan.refusal, err = deferredRefusal(err)
 		return plan, err
 	}
@@ -951,11 +950,63 @@ func (s *server) replyComment(w http.ResponseWriter, r *http.Request) {
 	s.answerCommentDelivery(w, r, input, followUp, followUpErr)
 }
 
-func answeredTargetOf(r *http.Request, mentions []model.Mention, target *string) (string, error) {
+// commentReplyRefusal is what refuses a reply by its own members. body says whether the reply has a
+// body: a check judges a call whose body its caller left out as one that has it.
+func commentReplyRefusal(actor model.Actor, input commentReplyInput, body bool) error {
+	const oneAnswer = "reply requires one body or error for a delivery attempt"
+	if actor.Kind != "session" || body == (input.Error != nil) {
+		return core.Errorf(apicode.ReplyForbidden, oneAnswer)
+	}
+	if input.Attempt < 1 {
+		return core.InputErrorf("attempt", apicode.ReplyForbidden, oneAnswer)
+	}
+	if input.Body != nil {
+		if strings.TrimSpace(*input.Body) == "" {
+			return core.Errorf(apicode.MentionInput, "comment body is required")
+		}
+		if err := core.BlockBoundError(itemblocks.Check("body", *input.Body)); err != nil {
+			return err
+		}
+	}
+	if input.ReplyToBlock != nil && !body {
+		return core.Errorf(apicode.InvalidComment, "reply_to_block names the block a reply's body answers; an error report has none")
+	}
+	if err := core.ReplyQuoteRefusal(apicode.InvalidComment, "reply_to_block", input.ReplyToBlock, input.Quote, input.Occurrence); err != nil {
+		return err
+	}
+	if input.CommandOutcome != nil && !input.CommandOutcome.Terminal() {
+		return core.Errorf(apicode.InvalidComment, "command_outcome must be one of ran, refused, not_sent")
+	}
+	return nil
+}
+
+const answeredAttemptSelect = `select ` + inboxsql.CommentDeliveryColumns + `
+	from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3`
+
+func answeredAttempt(ctx context.Context, q core.Queryer, statement, commentID, target string, number int) (model.CommentDelivery, error) {
+	missing := core.Errorf(apicode.CommentNotFound, "comment delivery not found")
+	if !core.FitsIntegerColumn(number) {
+		return model.CommentDelivery{}, missing
+	}
+	attempt, err := core.ScanCommentDelivery(q.QueryRow(ctx, statement, commentID, target, number))
+	if core.Unaddressed(err) {
+		return model.CommentDelivery{}, missing
+	}
+	return attempt, err
+}
+
+func commandOutcomeRefusal(outcome bool, comment model.Comment, attempt model.CommentDelivery, actor model.Actor) error {
+	if outcome && (!model.IsCommandLine(comment.Body) || attempt.AcceptedAt == nil || core.Deref(attempt.SessionID) != actor.ID) {
+		return core.Errorf(apicode.ReplyForbidden, "command_outcome requires the original session of an accepted direct command Send or Aside")
+	}
+	return nil
+}
+
+func answeredTargetOf(ctx context.Context, mentions []model.Mention, target *string) (string, error) {
 	switch {
-	case target == nil && core.OnMessageRoute(r.Context()):
+	case target == nil && core.OnMessageRoute(ctx):
 		return "", core.Errorf(apicode.CommentNotFound, "comment delivery not found")
-	case core.OnMessageRoute(r.Context()):
+	case core.OnMessageRoute(ctx):
 		return *target, nil
 	case target == nil && len(mentions) == 1:
 		return mentions[0].Target, nil
@@ -972,33 +1023,9 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	if !ok {
 		return
 	}
-	if actor.Kind != "session" || input.Attempt < 1 || (input.Body == nil) == (input.Error == nil) {
-		core.WriteError(w, r, apicode.ReplyForbidden, "reply requires one body or error for a delivery attempt")
-		return
-	}
-	if input.Body != nil {
-		body := lineending.ToLF(*input.Body)
-		input.Body = &body
-		if strings.TrimSpace(*input.Body) == "" {
-			core.WriteError(w, r, apicode.MentionInput, "comment body is required")
-			return
-		}
-		if err := core.BlockBoundError(itemblocks.Check("body", *input.Body)); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
-	input.Error = core.LineFeedsOf(input.Error)
-	if input.ReplyToBlock != nil && input.Body == nil {
-		core.WriteError(w, r, apicode.InvalidComment, "reply_to_block names the block a reply's body answers; an error report has none")
-		return
-	}
-	if err := core.ReplyQuoteRefusal(apicode.InvalidComment, "reply_to_block", input.ReplyToBlock, input.Quote, input.Occurrence); err != nil {
+	input.Body, input.Error = core.LineFeedsOf(input.Body), core.LineFeedsOf(input.Error)
+	if err := commentReplyRefusal(actor, input, input.Body != nil); err != nil {
 		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if input.CommandOutcome != nil && !input.CommandOutcome.Terminal() {
-		core.WriteError(w, r, apicode.InvalidComment, "command_outcome must be one of ran, refused, not_sent")
 		return
 	}
 	if followUpErr != nil {
@@ -1062,23 +1089,12 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	target, err := answeredTargetOf(r, mentions[comment.ID], input.Target)
+	target, err := answeredTargetOf(r.Context(), mentions[comment.ID], input.Target)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !core.FitsIntegerColumn(input.Attempt) {
-		core.WriteError(w, r, apicode.CommentNotFound, "comment delivery not found")
-		return
-	}
-	attempt, err := core.ScanCommentDelivery(tx.QueryRow(r.Context(), `
-		select `+inboxsql.CommentDeliveryColumns+`
-		from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update
-	`, comment.ID, target, input.Attempt))
-	if core.Unaddressed(err) {
-		core.WriteError(w, r, apicode.CommentNotFound, "comment delivery not found")
-		return
-	}
+	attempt, err := answeredAttempt(r.Context(), tx, answeredAttemptSelect+" for update", comment.ID, target, input.Attempt)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1121,11 +1137,11 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 		attempt = pinned
 	}
-	if input.CommandOutcome != nil && (!model.IsCommandLine(comment.Body) || attempt.AcceptedAt == nil || core.Deref(attempt.SessionID) != actor.ID) {
+	if err := commandOutcomeRefusal(input.CommandOutcome != nil, comment, attempt, actor); err != nil {
 		if core.Deref(attempt.SessionID) != actor.ID {
 			dropDirectRefusal(r.Context(), comment)
 		}
-		core.WriteError(w, r, apicode.ReplyForbidden, "command_outcome requires the original session of an accepted direct command Send or Aside")
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var followsUp *model.Comment
@@ -1345,28 +1361,41 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 func (s *server) followUpOf(
 	ctx context.Context, tx pgx.Tx, actor model.Actor, answer model.Comment, input commentReplyInput,
 ) (model.Comment, bool, error) {
-	if input.ReplyToBlock != nil {
-		return model.Comment{}, false, core.Errorf(apicode.InvalidComment,
-			"a follow-up is filed under the session's first reply, so it names no block of comment %s", answer.ID)
+	if err := followUpRefusal(actor, answer, input); err != nil {
+		var refusal *core.ApiError
+		if errors.As(err, &refusal) && refusal.Code == apicode.ReplyForbidden {
+			dropDirectRefusal(ctx, answer)
+		}
+		return model.Comment{}, false, err
 	}
-	if input.CommandOutcome != nil && (answer.Author.Kind != "session" || answer.Author.ID != actor.ID) {
-		dropDirectRefusal(ctx, answer)
-		return model.Comment{}, false, core.Errorf(apicode.ReplyForbidden, "a command outcome follow-up requires a first reply by the original session")
-	}
-	if answer.DeletedAt != nil {
-		return model.Comment{}, false, core.DeletedPostError(refs.ItemComment)
-	}
-	posted, err := core.ScanComment(tx.QueryRow(ctx, `
+	return resentFollowUp(ctx, tx, answer, *input.Body, actor)
+}
+
+func resentFollowUp(ctx context.Context, q core.Queryer, answer model.Comment, body string, actor model.Actor) (model.Comment, bool, error) {
+	posted, err := core.ScanComment(q.QueryRow(ctx, `
 		select `+inboxsql.CommentColumns+`
 		from comments
 		where (id = $1 or answers = $1) and body = $2
 		  and author->>'kind' = 'session' and author->>'id' = $3
 		order by created_at desc limit 1
-	`, answer.ID, *input.Body, actor.ID))
+	`, answer.ID, body, actor.ID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Comment{}, false, nil
 	}
 	return posted, err == nil, err
+}
+
+func followUpRefusal(actor model.Actor, answer model.Comment, input commentReplyInput) error {
+	switch {
+	case input.ReplyToBlock != nil:
+		return core.Errorf(apicode.InvalidComment,
+			"a follow-up is filed under the session's first reply, so it names no block of comment %s", answer.ID)
+	case input.CommandOutcome != nil && (answer.Author.Kind != "session" || answer.Author.ID != actor.ID):
+		return core.Errorf(apicode.ReplyForbidden, "a command outcome follow-up requires a first reply by the original session")
+	case answer.DeletedAt != nil:
+		return core.DeletedPostError(refs.ItemComment)
+	}
+	return nil
 }
 
 func recordCommentCommandOutcome(

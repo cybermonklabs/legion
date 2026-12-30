@@ -410,7 +410,7 @@ func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Eve
 			}
 			target, _ := payload["target"].(string)
 			if target == "" {
-				mention, err := s.MessageMention(ctx, commentID)
+				mention, err := MessageMention(ctx, s.Deps.Store.Pool, commentID)
 				if err != nil {
 					return err
 				}

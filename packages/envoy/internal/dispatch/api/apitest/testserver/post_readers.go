@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -231,9 +230,7 @@ var PostReaders = []postReader{
 		return kinds
 	}},
 	{"", "project_scope", issuePosts, func(t *testing.T, rig *ReleaseOneRig, id string) any {
-		request := httptest.NewRequest(http.MethodGet, "/api/v1/messages/"+id, nil)
-		request.SetPathValue("id", id)
-		project, _, err := api.ServerProjectOfMessageForTest(rig.Served, context.Background(), rig.Database.Pool, request)
+		project, _, err := api.CommentProjectForTest(context.Background(), rig.Database.Pool, id)
 		if err != nil {
 			t.Fatalf("resolve the post's project: %v", err)
 		}

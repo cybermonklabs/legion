@@ -140,6 +140,8 @@ var v2CreateCalls = map[string]v2CreateCall{
 			"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Answered directly."}},
 		id: func(f everyKindFixture) string { return f.message },
 	},
+	"POST /api/v2/me/capability-checks": {postCall: noObject},
+
 	"POST /api/v2/projects/{key}/legion-outages": {
 		postCall: postCall{succeeds: true, body: map[string]any{
 			"action": "join", "item": 1, "effect": 1, "kind": "step",

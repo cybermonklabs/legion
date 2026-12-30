@@ -43,15 +43,16 @@ func (route ApiRoute) AnswersAmbiguousID() bool {
 	})
 }
 
-func (s *Server) WholeID(
-	r *http.Request,
-	kind string,
-	scope refs.Scope,
-	prefix string,
-	who model.Actor,
-	viewer refs.Viewer,
-) (string, error) {
-	candidate, err := refs.ResolvePrefix(r.Context(), s.Deps.Store.Pool, who, kind, scope, prefix, viewer)
+// WholeID is the id of the one row of kind that prefix starts, "" for none.
+func WholeID(ctx context.Context, q Queryer, kind string, scope refs.Scope, prefix string, caller model.Actor, viewer refs.Viewer) (string, error) {
+	return wholeIDOf(refs.ResolvePrefix(ctx, q, caller.Recorded(), kind, scope, prefix, viewer))
+}
+
+// RequestWholeID is WholeID for a request, whose ambiguous answer also shows the first line of each
+// direct post whose session the caller replaced: only the listener knows that.
+func (s *Server) RequestWholeID(r *http.Request, kind string, scope refs.Scope, prefix string, caller model.Actor, viewer refs.Viewer) (string, error) {
+	who, q := caller.Recorded(), s.Deps.Store.Pool
+	candidate, err := refs.ResolvePrefix(r.Context(), q, who, kind, scope, prefix, viewer)
 	var ambiguous *refs.ErrPrefixAmbiguous
 	if errors.As(err, &ambiguous) {
 		ctx, confirmed, confirmErr := s.withConfirmedSuccessors(r, viewer, ambiguous.Candidates)
@@ -59,9 +60,13 @@ func (s *Server) WholeID(
 			return "", confirmErr
 		}
 		if confirmed {
-			candidate, err = refs.ResolvePrefix(ctx, s.Deps.Store.Pool, who, kind, scope, prefix, viewer)
+			candidate, err = refs.ResolvePrefix(ctx, q, who, kind, scope, prefix, viewer)
 		}
 	}
+	return wholeIDOf(candidate, err)
+}
+
+func wholeIDOf(candidate refs.Candidate, err error) (string, error) {
 	switch {
 	case err == nil:
 		return candidate.ID, nil
@@ -82,7 +87,7 @@ func (s *Server) withConfirmedSuccessors(r *http.Request, viewer refs.Viewer, ca
 		if candidate.Kind != "comment" || candidate.FirstLine != "" || candidate.DeletedAt != nil {
 			continue
 		}
-		direct, owner, head, _, err := s.DirectPostOwner(ctx, candidate.ID)
+		direct, owner, head, _, err := DirectPostOwner(ctx, s.Deps.Store.Pool, candidate.ID)
 		if err != nil {
 			return nil, false, err
 		}
@@ -102,13 +107,4 @@ func (s *Server) withConfirmedSuccessors(r *http.Request, viewer refs.Viewer, ca
 		}
 	}
 	return ctx, confirmed, nil
-}
-
-func (s *Server) WriteIDPrefixError(w http.ResponseWriter, r *http.Request, err error) {
-	var ambiguous *refs.ErrPrefixAmbiguous
-	if errors.As(err, &ambiguous) {
-		writeAmbiguousID(w, r, ambiguous)
-		return
-	}
-	s.WriteHandlerError(w, r, err)
 }
