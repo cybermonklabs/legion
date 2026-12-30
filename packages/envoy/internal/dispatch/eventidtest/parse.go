@@ -1245,7 +1245,7 @@ func (r *jsonTreeReader) value() *jsonNode {
 			r.at++
 		}
 	}
-	node.raw = r.text[start:r.at:r.at]
+	node.raw = r.text[start:r.at]
 	return node
 }
 
