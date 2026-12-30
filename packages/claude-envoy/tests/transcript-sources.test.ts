@@ -786,6 +786,7 @@ test("a transcript that moved to another folder is read beside its new place, an
 
   await mkdir(dirname(moved), { recursive: true })
   await rename(there, moved)
+  await new Promise(setImmediate)
   expect(served(first.session_id, first.session_id)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
   await writeFile(there, await readFile(moved, "utf8"))
   expect(claudeTranscriptSources(config)(first.session_id, first.session_id)).toEqual(
