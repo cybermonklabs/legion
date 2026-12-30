@@ -764,6 +764,10 @@ func TestAHeldAcknowledgementWhoseMessageExpiredLeavesItsPlace(t *testing.T) {
 }
 
 func TestTheFirstAnswerAfterANewNoticeWaitsBesideAnEarlierOneThatNeedsNoWrite(t *testing.T) {
+	if selectedControl == "order-held" {
+		TestTheFirstAnswerAfterANewNoticeWaitsBesideAnEarlierOneThatNeedsNoWriteControlOrderHeld(t)
+		return
+	}
 	t.Parallel()
 	rig := newToldRig(t, answerSettings{})
 	first := answerPaths[0].handOver(t, rig)
@@ -1331,5 +1335,27 @@ func TestAStopAcknowledgesAHeldAnswerWhileAnotherSessionsReceiptBlocks(t *testin
 	requireReceipt(t, rig.relayRig, item, id, key, holder, role)
 	if want, got := []string{fmt.Sprintf("message %d as delivery 1", answered.seq)}, rig.acknowledged(t); !slices.Equal(got, want) {
 		t.Fatalf("the server received acknowledgements %v, want %v", got, want)
+	}
+}
+
+func TestTheFirstAnswerAfterANewNoticeWaitsBesideAnEarlierOneThatNeedsNoWriteControlOrderHeld(t *testing.T) {
+	t.Parallel()
+	rig := newToldRig(t, answerSettings{})
+	first := answerPaths[0].handOver(t, rig)
+	rig.failWrites(1)
+	rig.standIn.reply(first, bus.RelayReplyDone)
+	rig.awaitFailed(t, 1)
+	second := answerPaths[0].handOver(t, rig)
+	rig.standIn.reply(second, bus.RelayReplyDone)
+	rig.requireHeld(t, 1, first.seq)
+	rig.markTold(t)
+	rig.failWrites(1)
+	third := answerPaths[0].handOver(t, rig)
+	rig.standIn.reply(third, bus.RelayReplyDone)
+	rig.requireHeld(t, 2, third.seq)
+	rig.stopListener(t)
+	rig.awaitAnsweredByTheListener(t, third.seq)
+	if rig.marked(t) {
+		t.Error("after the write that landed the record still says that the session was told")
 	}
 }

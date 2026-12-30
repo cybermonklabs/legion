@@ -38,6 +38,9 @@ type ExpiryRead struct {
 // long or this clock is wrong. Milliseconds of the wall clock are compared, since the monotonic clock of a time.Time
 // stands still while the machine sleeps.
 func (r ExpiryRead) WrittenAt(now time.Time) ExpiryRead {
+	if selectedControl == "neither-check" {
+		return r.WrittenAtControlNeitherCheck(now)
+	}
 	apart, most := now.UnixMilli()-r.Proof.At.UnixMilli(), (r.MaxAge / 72 / 6).Milliseconds()
 	r.Proof.CaughtUp = r.Proof.CaughtUp && -most <= apart && apart <= most
 	return r
@@ -61,6 +64,9 @@ func (r ExpiryRead) speaks(next uint64, storedAt int64) bool {
 // hasRead takes no proof from the consumer's position for a message that was shown again: an acknowledgement that
 // answers an earlier delivery moves that position over the message as well.
 func (r ExpiryRead) hasRead(owed ExpiryCandidate) bool {
+	if selectedControl == "position" {
+		return r.hasReadControlPosition(owed)
+	}
 	return owed.StreamID == r.StreamID && (r.Answered != nil && r.Answered(owed) ||
 		owed.Shown == nil && owed.Sequence <= r.Proof.Through && r.speaks(owed.Sequence, owed.StoredAt))
 }
@@ -141,6 +147,14 @@ func (e *KnownExpiry) Reconcile(read ExpiryRead) {
 }
 
 func (e *KnownExpiry) judge(set *ExpiryOpenSet, read ExpiryRead) {
+	if selectedControl == "notice-has-no-reach" {
+		e.judgeControlNoticeHasNoReach(set, read)
+		return
+	}
+	if selectedControl == "notice-reaches-for-ever" {
+		e.judgeControlNoticeReachesForEver(set, read)
+		return
+	}
 	for _, settled := range e.Settled {
 		if settled.StreamID == set.StreamID && settled.FirstSequence <= set.Sequence+1 {
 			set.Sequence = max(set.Sequence, settled.Sequence)
@@ -213,6 +227,10 @@ func (s *ExpiryOpenSet) passLoss(read ExpiryRead) {
 // Withhold records that the listener, or the host, did not show the session the message under key at delivery. That
 // says nothing of a message that has been shown again since.
 func (e *KnownExpiry) Withhold(key ExpiryKey, delivery ExpiryDelivery) {
+	if selectedControl == "fence" {
+		e.WithholdControlFence(key, delivery)
+		return
+	}
 	if e != nil {
 		e.take(func(owed ExpiryCandidate) bool { return owed.Key() == key && !owed.ShownAfter(delivery) })
 	}
@@ -221,6 +239,10 @@ func (e *KnownExpiry) Withhold(key ExpiryKey, delivery ExpiryDelivery) {
 // Answer records that the session has answered the message under key, at whichever delivery. It ends the wait for a
 // notice after the last one. It moves no other place: what lies before that message can still have left unseen.
 func (e *KnownExpiry) Answer(key ExpiryKey) {
+	if selectedControl == "answers" {
+		e.AnswerControlAnswers(key)
+		return
+	}
 	if e != nil {
 		e.Told, e.Stopped = false, false
 		e.TakeAnswered(key)
@@ -283,12 +305,19 @@ func (e *KnownExpiry) Unsettled() bool {
 // settlesOwed is Settles for an owed message. A saved position is a consumer's, so it does not speak for a message that
 // was shown again (hasRead).
 func (e *KnownExpiry) settlesOwed(owed ExpiryCandidate) bool {
+	if selectedControl == "saved" {
+		return e.settlesOwedControlSaved(owed)
+	}
 	return owed.Shown == nil && e.Settles(owed.StreamID, owed.Sequence, owed.Sequence)
 }
 
 func (e *KnownExpiry) takeSettled() { e.take(e.settlesOwed) }
 
 func (e *KnownExpiry) take(read func(ExpiryCandidate) bool) {
+	if selectedControl == "opens" {
+		e.takeControlOpens(read)
+		return
+	}
 	e.Owed = slices.DeleteFunc(e.Owed, func(owed ExpiryCandidate) bool {
 		if !read(owed) {
 			return false
@@ -330,6 +359,9 @@ func (e *KnownExpiry) Settles(streamID string, first, through uint64) bool {
 // an unsettled message of the same access facts, stored no later, is owed. Whatever ends that message opens its set at
 // it, before next.
 func (e *KnownExpiry) Covers(next ExpiryCandidate) bool {
+	if selectedControl == "covers" {
+		return e.CoversControlCovers(next)
+	}
 	return e.Settles(next.StreamID, next.Sequence, next.Sequence) ||
 		e != nil && slices.ContainsFunc(e.Owed, func(held ExpiryCandidate) bool {
 			if held.Shown != nil {
@@ -363,6 +395,10 @@ func holdsMessage(held []ExpiryCandidate, next ExpiryCandidate) bool {
 // Owe keeps the oldest owed message of each set of access facts, beside those that a relay has shown (Show). A message
 // stands once, under the facts it had first.
 func (e *KnownExpiry) Owe(next ExpiryCandidate) {
+	if selectedControl == "replaces" {
+		e.OweControlReplaces(next)
+		return
+	}
 	if holdsMessage(e.Owed, next) {
 		return
 	}
@@ -587,6 +623,12 @@ func (e *KnownExpiry) ReportFront(permits func(ExpiryAccessFacts) bool, gone Exp
 }
 
 func (e *KnownExpiry) report(permits func(ExpiryAccessFacts) bool, key ExpiryKey, under time.Time) (report *ExpiryReport, fresh bool) {
+	if selectedControl == "gap-beside-confirmed" {
+		return e.reportControlGapBesideConfirmed(permits, key, under)
+	}
+	if selectedControl == "hidden-sets-told-under" {
+		return e.reportControlHiddenSetsToldUnder(permits, key, under)
+	}
 	report = &ExpiryReport{Key: key}
 	for _, notice := range e.Notices {
 		if !e.reported(notice) {
@@ -617,4 +659,155 @@ func (e *KnownExpiry) hides(permits func(ExpiryAccessFacts) bool) bool {
 	hidden := func(message ExpiryCandidate) bool { return !permits(message.AccessFacts) }
 	return slices.ContainsFunc(e.Lost, hidden) || slices.ContainsFunc(e.Owed, hidden) ||
 		slices.ContainsFunc(e.Open, func(set ExpiryOpenSet) bool { return !permits(set.AccessFacts) })
+}
+
+func (e *KnownExpiry) AnswerControlAnswers(key ExpiryKey) {
+	if e != nil {
+		e.Told, e.Stopped = false, false
+		e.take(func(owed ExpiryCandidate) bool { return owed.Key() == key && owed.Shown == nil })
+	}
+}
+
+func (e *KnownExpiry) CoversControlCovers(next ExpiryCandidate) bool {
+	return e.Settles(next.StreamID, next.Sequence, next.Sequence) ||
+		e != nil && slices.ContainsFunc(e.Owed, func(held ExpiryCandidate) bool {
+			return held.StreamID == next.StreamID && held.Sequence <= next.Sequence && held.AccessFacts.Equal(next.AccessFacts) &&
+				!e.settlesOwed(held)
+		})
+}
+
+func (e *KnownExpiry) WithholdControlFence(key ExpiryKey, delivery ExpiryDelivery) {
+	if e != nil {
+		e.take(func(owed ExpiryCandidate) bool { return owed.Key() == key })
+	}
+}
+
+func (e *KnownExpiry) reportControlGapBesideConfirmed(permits func(ExpiryAccessFacts) bool, key ExpiryKey, under time.Time) (report *ExpiryReport, fresh bool) {
+	report = &ExpiryReport{Key: key}
+	for _, notice := range e.Notices {
+		if !e.reported(notice) {
+			report.Notices = append(report.Notices, notice)
+		}
+	}
+	due := len(report.Notices) > 0
+	if !e.Told {
+		for _, lost := range e.Lost {
+			if !e.reported(lost.Key()) && permits(lost.AccessFacts) {
+				report.Losses = append(report.Losses, lost.Key())
+				due = due || lost.DueAt == 0
+			}
+		}
+	}
+	if !due {
+		return nil, false
+	}
+	e.Told, e.Stopped = true, false
+	if !under.IsZero() && !e.hides(permits) {
+		e.ToldUnder = under
+	}
+	e.Reports = append(e.Reports, *report)
+	return report, true
+}
+
+func (e *KnownExpiry) reportControlHiddenSetsToldUnder(permits func(ExpiryAccessFacts) bool, key ExpiryKey, under time.Time) (report *ExpiryReport, fresh bool) {
+	report = &ExpiryReport{Key: key}
+	for _, notice := range e.Notices {
+		if !e.reported(notice) {
+			report.Notices = append(report.Notices, notice)
+		}
+	}
+	due := len(report.Notices) > 0 && (!e.Told || len(e.Reports) > 0)
+	if !e.Told {
+		for _, lost := range e.Lost {
+			if !e.reported(lost.Key()) && permits(lost.AccessFacts) {
+				report.Losses = append(report.Losses, lost.Key())
+				due = due || lost.DueAt == 0
+			}
+		}
+	}
+	if !due {
+		return nil, false
+	}
+	e.Told, e.Stopped = true, false
+	if !under.IsZero() {
+		e.ToldUnder = under
+	}
+	e.Reports = append(e.Reports, *report)
+	return report, true
+}
+
+func (r ExpiryRead) WrittenAtControlNeitherCheck(now time.Time) ExpiryRead {
+	apart, most := now.UnixMilli()-r.Proof.At.UnixMilli(), (r.MaxAge / 72 / 6).Milliseconds()
+	_, _ = apart, most
+	return r
+}
+
+func (e *KnownExpiry) judgeControlNoticeHasNoReach(set *ExpiryOpenSet, read ExpiryRead) {
+	for _, settled := range e.Settled {
+		if settled.StreamID == set.StreamID && settled.FirstSequence <= set.Sequence+1 {
+			set.Sequence = max(set.Sequence, settled.Sequence)
+		}
+	}
+	if read.Proof.Through > set.Sequence && read.speaks(set.Sequence+1, set.StoredAt) {
+		set.moveTo(read.Proof.Through, read.Proof.StoredAt)
+	}
+	if read.First > set.Sequence+1 {
+		if true {
+			e.loseAfter(*set, read.Now.Add(ExpiryLossPatience).UnixMilli())
+		}
+		set.passLoss(read)
+		e.Judged = read.gone()
+	}
+}
+
+func (e *KnownExpiry) judgeControlNoticeReachesForEver(set *ExpiryOpenSet, read ExpiryRead) {
+	for _, settled := range e.Settled {
+		if settled.StreamID == set.StreamID && settled.FirstSequence <= set.Sequence+1 {
+			set.Sequence = max(set.Sequence, settled.Sequence)
+		}
+	}
+	if read.Proof.Through > set.Sequence && read.speaks(set.Sequence+1, set.StoredAt) {
+		set.moveTo(read.Proof.Through, read.Proof.StoredAt)
+	}
+	if read.First > set.Sequence+1 {
+		if !e.toldUnder(read) {
+			e.loseAfter(*set, read.Now.Add(ExpiryLossPatience).UnixMilli())
+		}
+		set.passLoss(read)
+		e.Judged = read.gone()
+	}
+}
+
+func (e *KnownExpiry) takeControlOpens(read func(ExpiryCandidate) bool) {
+	e.Owed = slices.DeleteFunc(e.Owed, func(owed ExpiryCandidate) bool {
+		if !read(owed) {
+			return false
+		}
+		e.open(owed)
+		return true
+	})
+}
+
+func (r ExpiryRead) hasReadControlPosition(owed ExpiryCandidate) bool {
+	return owed.StreamID == r.StreamID && (r.Answered != nil && r.Answered(owed) ||
+		owed.Sequence <= r.Proof.Through && r.speaks(owed.Sequence, owed.StoredAt))
+}
+
+func (e *KnownExpiry) OweControlReplaces(next ExpiryCandidate) {
+	if holdsMessage(e.Owed, next) {
+		return
+	}
+	for i, held := range e.Owed {
+		if held.StreamID == next.StreamID && held.AccessFacts.Equal(next.AccessFacts) {
+			if next.Sequence < held.Sequence {
+				e.Owed[i] = next
+			}
+			return
+		}
+	}
+	e.Owed = append(e.Owed, next)
+}
+
+func (e *KnownExpiry) settlesOwedControlSaved(owed ExpiryCandidate) bool {
+	return e.Settles(owed.StreamID, owed.Sequence, owed.Sequence)
 }

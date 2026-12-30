@@ -251,6 +251,9 @@ func (c *expiryCycle) take(read expiryRead) error {
 }
 
 func (m *sessionRelays) walkExpiry(ctx context.Context, now time.Time) error {
+	if selectedControl == "pruned" {
+		return m.walkExpiryControlPruned(ctx, now)
+	}
 	c := m.newExpiryCycle(now)
 	m.cfg.client.ResumeStoredReads()
 	known := m.cfg.known
@@ -712,4 +715,24 @@ func placeExpiryWalk(held session.ExpiryWalk, found bool, stream bus.ExpiryStrea
 		walk.KnownFromMovedAt = now.UnixMilli()
 	}
 	return walk
+}
+
+func (m *sessionRelays) walkExpiryControlPruned(ctx context.Context, now time.Time) error {
+	c := m.newExpiryCycle(now)
+	m.cfg.client.ResumeStoredReads()
+	known := m.cfg.known
+	// A walk without the right to read the sessions' consumers counts mail that a session has read as unread.
+	if known == nil || m.delivery.configuredNoGrant() {
+		return nil
+	}
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, expiryWalkBudget)
+	defer cancel()
+	place, walkErr := m.moveExpiryPlace(ctx, c)
+	if place.StreamID == "" {
+		place, _ = known.CachedExpiryWalk()
+	}
+	if place.StreamID == "" {
+		return walkErr
+	}
+	return errors.Join(walkErr, m.reconcileRunning(ctx, place.StreamID, c.stream, c.term))
 }

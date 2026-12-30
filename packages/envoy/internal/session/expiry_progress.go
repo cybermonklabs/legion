@@ -150,6 +150,14 @@ func (p *ExpiryProgress) TakenAfter(sequence uint64, delivery ExpiryDelivery) bo
 }
 
 func (p *ExpiryProgress) takeDelivery(delivery uint64) {
+	if selectedControl == "passed" {
+		p.takeDeliveryControlPassed(delivery)
+		return
+	}
+	if selectedControl == "uncapped" {
+		p.takeDeliveryControlUncapped(delivery)
+		return
+	}
 	at, _ := slices.BinarySearchFunc(p.ahead, delivery, func(run deliveryRun, delivery uint64) int { return cmp.Compare(run.last, delivery) })
 	from, to, run := at, at, deliveryRun{first: delivery, last: delivery}
 	if at > 0 && p.ahead[at-1].last+1 == delivery {
@@ -204,6 +212,9 @@ func (p *ExpiryProgress) Lose(first uint64) {
 // Unanswered is each message that waits for its answer and was stored at old or before, or has left the stream, which
 // begins at first. A younger one has not expired: somebody has deleted or purged it.
 func (p *ExpiryProgress) Unanswered(old time.Time, first uint64) []ExpiryCandidate {
+	if selectedControl == "young-gone-is-silent" {
+		return p.UnansweredControlYoungGoneIsSilent(old, first)
+	}
 	var waiting []ExpiryCandidate
 	for sequence, message := range p.unanswered {
 		if message.StoredAt <= old.UnixMilli() || sequence < first {
@@ -282,4 +293,44 @@ func (p *ExpiryProgress) Limit(proof ExpiryProof, front uint64, old time.Time) E
 		proof.Through, proof.StoredAt = first.Sequence-1, first.StoredAt
 	}
 	return proof
+}
+
+func (p *ExpiryProgress) takeDeliveryControlPassed(delivery uint64) {
+	at, _ := slices.BinarySearchFunc(p.ahead, delivery, func(run deliveryRun, delivery uint64) int { return cmp.Compare(run.last, delivery) })
+	from, to, run := at, at, deliveryRun{first: delivery, last: delivery}
+	if at > 0 && p.ahead[at-1].last+1 == delivery {
+		from, run.first = at-1, p.ahead[at-1].first
+	}
+	if at < len(p.ahead) && p.ahead[at].first <= delivery+1 {
+		to, run.first, run.last = at+1, min(run.first, p.ahead[at].first), p.ahead[at].last
+	}
+	p.ahead = slices.Replace(p.ahead, from, to, run)
+	p.join()
+	if len(p.ahead) > bus.SessionConsumerMaxAckPending {
+		p.through = p.ahead[0].last
+		p.ahead = slices.Delete(p.ahead, 0, 1)
+	}
+}
+
+func (p *ExpiryProgress) takeDeliveryControlUncapped(delivery uint64) {
+	at, _ := slices.BinarySearchFunc(p.ahead, delivery, func(run deliveryRun, delivery uint64) int { return cmp.Compare(run.last, delivery) })
+	from, to, run := at, at, deliveryRun{first: delivery, last: delivery}
+	if at > 0 && p.ahead[at-1].last+1 == delivery {
+		from, run.first = at-1, p.ahead[at-1].first
+	}
+	if at < len(p.ahead) && p.ahead[at].first <= delivery+1 {
+		to, run.first, run.last = at+1, min(run.first, p.ahead[at].first), p.ahead[at].last
+	}
+	p.ahead = slices.Replace(p.ahead, from, to, run)
+	p.join()
+}
+
+func (p *ExpiryProgress) UnansweredControlYoungGoneIsSilent(old time.Time, first uint64) []ExpiryCandidate {
+	var waiting []ExpiryCandidate
+	for sequence, message := range p.unanswered {
+		if message.StoredAt <= old.UnixMilli() {
+			waiting = append(waiting, message.ExpiryCandidate)
+		}
+	}
+	return waiting
 }

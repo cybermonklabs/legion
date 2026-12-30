@@ -410,6 +410,10 @@ func (r *expiryRig) judgeStop(t testing.TB) {
 // meanwhile, another listener's walk records it, and the first of it is answered: then the open set alone stands for the
 // rest, and what was known before the sleep would close that set.
 func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
+	if selectedControl == "order-judged" {
+		TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpenControlOrderJudged(t)
+		return
+	}
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
@@ -1290,4 +1294,126 @@ func TestMailThatWaitsWhileItsRelayStartsIsOwed(t *testing.T) {
 	}
 	rig.setClock(rig.now())
 	rig.requireLoss(t, "after the message that waited expired unread", rig.back, waits)
+}
+
+func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpenControlOrderJudged(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		before bool
+		judge  func(t *testing.T, rig *expiryRig) error
+	}{
+		{"before the record was read", true, nil},
+		{"between the check and the write", false, func(t *testing.T, rig *expiryRig) error {
+			return rig.relays.judgeExpiry(testwait.Context(t), rig.sessionID)
+		}},
+		{"beside a start of the relay", false, func(t *testing.T, rig *expiryRig) error {
+			look, err := rig.relays.lookAtOneExpiry(testwait.Context(t), rig.sessionID)
+			if err != nil {
+				return err
+			}
+			_, err = rig.relays.judgeExpiryNotice(testwait.Context(t), rig.sessionID, look.stream.StreamID, expiryAsk{start: look.answer})
+			return err
+		}},
+		{"at a stop", false, func(t *testing.T, rig *expiryRig) error {
+			rig.judgeStop(t)
+			return nil
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			probe := &bucketWriteProbe{}
+			rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+			rig.join(t, expirySession)
+			old := rig.store(t, rig.inbox())
+			rig.store(t, contracts.LegacyAgentSubject("ses_expiry_bystander"))
+			rig.times.pass(walkedAge)
+			rig.pass(t, 0)
+			rig.requireOwed(t, "before the session reads it", old)
+			first := rig.readExpiry(t, rig.sessionID).Owed[0]
+			standIn := rig.attach(t, answerReceived)
+			opened := standIn.receive(t, 1)[0]
+			rig.awaitStartJudged(t)
+			held := make(chan struct{})
+			release := sync.OnceFunc(func() { close(held) })
+			t.Cleanup(release)
+			heldJudgements.Store(rig.relays, held)
+			standIn.reply(opened, bus.RelayReplyDone)
+			awaitAcked(t, rig.consumers, rig.sessionID, old)
+			answered, waits := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
+			frames := standIn.receive(t, 2)
+			if frames[0].seq != answered || frames[1].seq != waits {
+				t.Fatalf("UNKNOWN: the session is handed %d and %d, want %d and %d", frames[0].seq, frames[1].seq, answered, waits)
+			}
+
+			sleep := func(t testing.TB) {
+				t.Helper()
+				rig.times.pass(walkedAge)
+				rig.setClock(rig.now())
+				if _, err := rig.movePlace(testwait.Context(t), rig.now()); err != nil {
+					t.Fatalf("walk while the judgement waits: %v", err)
+				}
+				standIn.reply(frames[0], bus.RelayReplyDone)
+				testwait.Eventually(t, "the listener to acknowledge the answered message", func() bool {
+					info, err := rig.consumers.Info(testwait.Context(t), rig.sessionID)
+					return err == nil && info.NumAckPending == 1
+				})
+				record, _, err := rig.deps.known.Read(testwait.Context(t), rig.sessionID)
+				if err != nil || len(record.Expiry.Open) == 0 || len(record.Expiry.Owed) != 0 {
+					t.Fatalf("UNKNOWN: while the judgement waits the record holds %+v (%v), want an open set and nothing owed", record.Expiry, err)
+				}
+			}
+			look, err := rig.relays.lookAtOneExpiry(testwait.Context(t), rig.sessionID)
+			if err != nil {
+				t.Fatalf("look at the session's consumer: %v", err)
+			}
+			known := rig.relays.expiryReadOf(rig.sessionID, look)
+			if !known.Proof.CaughtUp {
+				t.Fatalf("UNKNOWN: before the sleep the listener knows %+v, want the session caught up", known.Proof)
+			}
+			// A start of the relay judges only a record that waits for something, as one with a set that no judgement has closed.
+			if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession, _ uint64) error {
+				if record.Expiry == nil {
+					record.Expiry = &session.KnownExpiry{StreamID: first.StreamID}
+				}
+				record.Expiry.Open = []session.ExpiryOpenSet{{StreamID: first.StreamID, Sequence: first.Sequence, StoredAt: first.StoredAt, AccessFacts: first.AccessFacts}}
+				return nil
+			}); err != nil {
+				t.Fatalf("leave the set of the first message open: %v", err)
+			}
+			release()
+			rig.awaitAnswersJudged(t)
+			testwait.Eventually(t, "the listener's copy of the record to hold the open set", func() bool {
+				record, _ := rig.deps.known.Get(rig.sessionID)
+				return expiryPending(record.Expiry)
+			})
+			if row.before {
+				sleep(t)
+				err = rig.relays.reconcileExpiry(testwait.Context(t), rig.sessionID, known)
+			} else {
+				var slept atomic.Bool
+				probe.set(func() {
+					probe.beforeSend = func(_, key string) error {
+						if key == rig.sessionID && slept.CompareAndSwap(false, true) {
+							return callbackStep(t, sleep)
+						}
+						return nil
+					}
+				})
+				if err = row.judge(t, rig); !slept.Load() {
+					t.Fatal("UNKNOWN: the judgement wrote nothing, so the machine did not sleep in it")
+				}
+			}
+			if err != nil {
+				t.Fatalf("judge the record of %s: %v", rig.sessionID, err)
+			}
+
+			rig.pass(t, 0)
+			rig.requireOwed(t, "at the next cycle", waits)
+			standIn.close()
+			rig.relays.setOwned(false)
+			rig.ageOut(t, waits)
+			rig.requireLoss(t, "after a message that waited through the sleep expired unread", expiryReturn{}, waits)
+		})
+	}
 }

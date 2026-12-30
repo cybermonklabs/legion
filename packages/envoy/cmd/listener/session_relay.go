@@ -2188,6 +2188,15 @@ func (m *sessionRelays) logRewind(sessionID string, cause relayRewindCause) {
 }
 
 func (m *sessionRelays) settleProbeBeforeRewind(ctx context.Context, run *relayRun) (bool, relayCancelReason) {
+	if selectedControl == "first" {
+		return m.settleProbeBeforeRewindControlFirst(ctx, run)
+	}
+	if selectedControl == "forgotten" {
+		return m.settleProbeBeforeRewindControlForgotten(ctx, run)
+	}
+	if selectedControl == "locked" {
+		return m.settleProbeBeforeRewindControlLocked(ctx, run)
+	}
 	frame, reply, nakUntil := m.retireProbe(run)
 	if frame == nil {
 		return true, relayCancelUnknown
@@ -2445,6 +2454,15 @@ type readyFrame struct {
 }
 
 func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutcome {
+	if selectedControl == "early" {
+		return m.relayNATSControlEarly(ctx, run)
+	}
+	if selectedControl == "late" {
+		return m.relayNATSControlLate(ctx, run)
+	}
+	if selectedControl == "ungrouped" {
+		return m.relayNATSControlUngrouped(ctx, run)
+	}
 	sessionID := run.sessionID
 	if m.repositories != nil {
 		if _, admitted := m.delivery.admissions.of(sessionID); !admitted {
@@ -3150,6 +3168,34 @@ func (m *sessionRelays) giveBackUnresolvedCopy(run *relayRun, msg bus.SessionMes
 }
 
 func (m *sessionRelays) onReply(msg *nats.Msg) {
+	if selectedControl == "copy-answered" {
+		m.onReplyControlCopyAnswered(msg)
+		return
+	}
+	if selectedControl == "done" {
+		m.onReplyControlDone(msg)
+		return
+	}
+	if selectedControl == "host-first" {
+		m.onReplyControlHostFirst(msg)
+		return
+	}
+	if selectedControl == "outcomes-host" {
+		m.onReplyControlOutcomesHost(msg)
+		return
+	}
+	if selectedControl == "outcomes-ignored" {
+		m.onReplyControlOutcomesIgnored(msg)
+		return
+	}
+	if selectedControl == "outcomes-since" {
+		m.onReplyControlOutcomesSince(msg)
+		return
+	}
+	if selectedControl == "sending" {
+		m.onReplyControlSending(msg)
+		return
+	}
 	if m.beforeReply != nil {
 		m.beforeReply()
 	}
@@ -3529,4 +3575,2697 @@ func decodeStoredEnvelope(data []byte, item *contracts.Envelope) error {
 		return err
 	}
 	return item.Validate()
+}
+
+func (m *sessionRelays) onReplyControlCopyAnswered(msg *nats.Msg) {
+	if m.beforeReply != nil {
+		m.beforeReply()
+	}
+	rest, ok := strings.CutPrefix(msg.Subject, m.replyPrefix)
+	if !ok {
+		return
+	}
+	sessionID, token, ok := strings.Cut(rest, ".")
+	if !ok {
+		return
+	}
+	if proofToken, proof := relayProofToken(token); proof {
+		if key, ok := relayFirstHandling(msg.Data); ok {
+			m.framesMu.Lock()
+			if !m.repliesClosed {
+				if proof := m.settleProofLocked(sessionID, proofToken); proof != nil {
+					m.recordFirstHandlingLocked(proof.key.attempt, proof.key.publication, key, proofToken)
+				}
+			}
+			m.framesMu.Unlock()
+		}
+		return
+	}
+	reply := string(bytes.TrimSpace(msg.Data))
+	countedWithheld, reason := relayAnswerOf(msg)
+	noticeNotCanonical := countedWithheld && reason == withheldNoticeNotCanonical
+	withheld := (reply == bus.RelayReplyNak || reply == bus.RelayReplyDone) &&
+		(countedWithheld || msg.Header.Get(relayHeaderWithheld) == "true")
+	var (
+		summary   relayRefusalSummary
+		isSummary bool
+		class     int
+		isClass   bool
+	)
+	switch reply {
+	case bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak:
+	default:
+		if summary, isSummary = parseRelayRefusalSummary(msg.Data); !isSummary {
+			if class, isClass = parseRelayRefusedClass(msg.Data); !isClass {
+				return
+			}
+		}
+	}
+	m.framesMu.Lock()
+	if m.repliesClosed {
+		m.framesMu.Unlock()
+		return
+	}
+	awaited, notice := token, false
+	if frameToken, ok := m.noticeFrames[token]; ok {
+		awaited, notice = frameToken, true
+	}
+	frame := m.frames[awaited]
+	live := frame != nil
+	var receipt relayReceipt
+	if live {
+		receipt = frame.receiptOf(notice)
+	} else {
+		if !withheld && !isClass && !isSummary {
+			if proofToken, ok := relayTransportProofToken(token); ok {
+				m.settleProofLocked(sessionID, proofToken)
+			}
+		}
+		var known bool
+		if receipt, known = m.forgotten[token]; !known {
+			m.framesMu.Unlock()
+			return
+		}
+	}
+	if receipt.sessionID != sessionID {
+		now := m.clk().Now()
+		logLine := m.refusedLoggedAt.IsZero() || now.Sub(m.refusedLoggedAt) >= relayRefusedReplyLogEvery
+		held := m.refusedHeld
+		if logLine {
+			m.refusedLoggedAt, m.refusedHeld = now, 0
+		} else {
+			m.refusedHeld++
+		}
+		m.framesMu.Unlock()
+		if logLine {
+			m.logger.Warn("session relay refused a reply naming another session than the one its frame was sent to; the frame is unchanged",
+				slog.String("session_id", receipt.sessionID), slog.String("reply_session_id", sessionID), slog.String("reply", reply),
+				slog.Int("held", held))
+		}
+		return
+	}
+	if isClass || isSummary {
+		if !live {
+			m.framesMu.Unlock()
+			return
+		}
+		if isClass {
+			now := m.clk().Now()
+			evicted := m.evictedLineLocked(m.noteRefusalClassLocked(frame, class, now))
+			m.framesMu.Unlock()
+			evicted.write(m, sessionID, now)
+			return
+		}
+		first := !frame.summaryHeard
+		frame.summaryHeard = true
+		if first {
+			m.lines.Add()
+		}
+		m.framesMu.Unlock()
+		if first {
+			go func() {
+				defer m.lines.Done()
+				m.logRefusalSummary(sessionID, summary)
+			}()
+		}
+		return
+	}
+	if receipt.notice && (countedWithheld || reply != bus.RelayReplyNak) {
+		countedWithheld, reason = true, refusalTooLarge
+	}
+	if withheld && (receipt.heard || receipt.withheld || namesEarlierSending(msg, receipt.sending)) {
+		if countedWithheld {
+			m.refusalCountedLocked(receipt, reason)
+		}
+		m.framesMu.Unlock()
+		return
+	}
+	if receipt.withheld {
+		m.replyCountedLocked(receipt, reply, countedWithheld, reason)
+		m.hostAfterWithheldLocked(token, receipt, reply)
+		m.framesMu.Unlock()
+		return
+	}
+	if !withheld && !live {
+		receipt.heard = true
+		m.forgotten[token] = receipt
+	}
+	var completed session.ExpiryKey
+	switch {
+	case live:
+		completed = session.ExpiryKey{StreamID: frame.streamID, Sequence: frame.streamSeq}
+	case receipt.identity != nil:
+		completed = session.ExpiryKey{StreamID: receipt.identity.key.streamID, Sequence: receipt.identity.key.seq}
+	}
+	var word *session.ExpiryDelivery
+	if withheld {
+		word = &receipt.delivery
+	}
+	var write *answerWrite
+	recordedFirst, takenSince := false, reply == bus.RelayReplyDone && !m.expiryAnsweredLocked(receipt.relay, completed, word)
+	if countedWithheld && takenSince {
+		m.refusalCountedLocked(receipt, reason)
+	} else {
+		m.replyCountedLocked(receipt, reply, countedWithheld, reason)
+	}
+	if reply == bus.RelayReplyDone && !takenSince {
+		if m.expiryAnswerCounts(sessionID, completed) || false && m.markedElsewhere(receipt) {
+			recordedFirst = live && m.reserveAnswerLocked(frame) != nil
+			write = m.writeAnswerLocked(sessionID, completed, word)
+		}
+		if withheld {
+			m.keepWithheldLocked(token, receipt)
+		}
+	}
+	if !live {
+		m.framesMu.Unlock()
+		return
+	}
+	frame.withheld, frame.takenSince, frame.write, frame.recordedFirst = word, takenSince, write, recordedFirst
+	if frame.pull != nil && !frame.answered {
+		frame.pull.FrameAnswered(withheld)
+	}
+	if !withheld && frame.proofReply != "" {
+		m.settleProofLocked(sessionID, replyLastToken(frame.proofReply))
+	}
+	frame.answered = true
+	var (
+		takenLine    bool
+		takenKey     relayRefusal
+		takenRefused relayRefused
+		takenAt      time.Time
+		evicted      relayEvictedLine
+		notedAt      time.Time
+		owesReceipt  bool
+	)
+	switch reply {
+	case bus.RelayReplyNak:
+		notedAt = m.clk().Now()
+		evicted = m.evictedLineLocked(m.noteRefusalLocked(frame, notedAt, noticeNotCanonical))
+	case bus.RelayReplyDone:
+		if takenKey, takenRefused, takenLine = m.takeRefusalLocked(frame); takenLine && takenRefused.naks > 0 {
+			takenAt = m.clk().Now()
+			m.lines.Add()
+		} else {
+			takenLine = false
+		}
+		owesReceipt = !notice && !withheld && frame.receipt.ID != ""
+		if (owesReceipt || write != nil) && !frame.probed {
+			m.lines.Add()
+		}
+	}
+	if reply == bus.RelayReplyDone || reply == bus.RelayReplyNak {
+		delete(m.frames, awaited)
+		delete(frame.run.outstanding, awaited)
+		delete(m.noticeFrames, frame.noticeToken())
+	}
+	frame.run.answered.Store(true)
+	probed, reMark := frame.probed, false
+	if probed {
+		frame.probeReply = reply
+		frame.probeReceipt = owesReceipt
+		if reply == bus.RelayReplyNak {
+			frame.nakUntil = m.clk().Now().Add(relayNakDelayFor(m.nakDelay, frame.delivered))
+		}
+		select {
+		case frame.run.replied <- struct{}{}:
+		default:
+		}
+		reMark = reply == bus.RelayReplyNak && frame.gapMark != ""
+	}
+	m.framesMu.Unlock()
+	var err error
+	switch {
+	case probed:
+		if reMark {
+			m.scheduleReMark(frame.run.sessionID)
+		}
+	case reply == bus.RelayReplyProgress:
+		err = frame.acker.InProgress()
+	case reply == bus.RelayReplyDone:
+		switch {
+		case owesReceipt:
+			go func() {
+				defer m.lines.Done()
+				m.settleOwedReceipt(context.Background(), frame)
+			}()
+		case write != nil:
+			go func() {
+				defer m.lines.Done()
+				m.acknowledgeAnswered(frame)
+			}()
+		default:
+			m.acknowledgeAnswered(frame)
+		}
+	case reply == bus.RelayReplyNak:
+		err = frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered))
+		if frame.gapMark != "" {
+			m.scheduleReMark(frame.run.sessionID)
+		}
+	}
+	if err != nil {
+		m.logger.Warn("session relay could not answer the consumer for a frame", slog.String("session_id", frame.run.sessionID), slog.String("reply", reply), slog.String("error", err.Error()))
+	}
+	evicted.write(m, sessionID, notedAt)
+	if takenLine {
+		go func() {
+			defer m.lines.Done()
+			m.logRefusedFrameEnd(sessionID, takenKey, takenRefused, frame.delivered, bus.RelayReplyDone, takenAt)
+		}()
+	}
+}
+
+func (m *sessionRelays) onReplyControlDone(msg *nats.Msg) {
+	if m.beforeReply != nil {
+		m.beforeReply()
+	}
+	rest, ok := strings.CutPrefix(msg.Subject, m.replyPrefix)
+	if !ok {
+		return
+	}
+	sessionID, token, ok := strings.Cut(rest, ".")
+	if !ok {
+		return
+	}
+	if proofToken, proof := relayProofToken(token); proof {
+		if key, ok := relayFirstHandling(msg.Data); ok {
+			m.framesMu.Lock()
+			if !m.repliesClosed {
+				if proof := m.settleProofLocked(sessionID, proofToken); proof != nil {
+					m.recordFirstHandlingLocked(proof.key.attempt, proof.key.publication, key, proofToken)
+				}
+			}
+			m.framesMu.Unlock()
+		}
+		return
+	}
+	reply := string(bytes.TrimSpace(msg.Data))
+	countedWithheld, reason := relayAnswerOf(msg)
+	noticeNotCanonical := countedWithheld && reason == withheldNoticeNotCanonical
+	withheld := (reply == bus.RelayReplyNak || reply == bus.RelayReplyDone) &&
+		(countedWithheld || msg.Header.Get(relayHeaderWithheld) == "true")
+	var (
+		summary   relayRefusalSummary
+		isSummary bool
+		class     int
+		isClass   bool
+	)
+	switch reply {
+	case bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak:
+	default:
+		if summary, isSummary = parseRelayRefusalSummary(msg.Data); !isSummary {
+			if class, isClass = parseRelayRefusedClass(msg.Data); !isClass {
+				return
+			}
+		}
+	}
+	m.framesMu.Lock()
+	if m.repliesClosed {
+		m.framesMu.Unlock()
+		return
+	}
+	awaited, notice := token, false
+	if frameToken, ok := m.noticeFrames[token]; ok {
+		awaited, notice = frameToken, true
+	}
+	frame := m.frames[awaited]
+	live := frame != nil
+	var receipt relayReceipt
+	if live {
+		receipt = frame.receiptOf(notice)
+	} else {
+		if !withheld && !isClass && !isSummary {
+			if proofToken, ok := relayTransportProofToken(token); ok {
+				m.settleProofLocked(sessionID, proofToken)
+			}
+		}
+		var known bool
+		if receipt, known = m.forgotten[token]; !known {
+			m.framesMu.Unlock()
+			return
+		}
+	}
+	if receipt.sessionID != sessionID {
+		now := m.clk().Now()
+		logLine := m.refusedLoggedAt.IsZero() || now.Sub(m.refusedLoggedAt) >= relayRefusedReplyLogEvery
+		held := m.refusedHeld
+		if logLine {
+			m.refusedLoggedAt, m.refusedHeld = now, 0
+		} else {
+			m.refusedHeld++
+		}
+		m.framesMu.Unlock()
+		if logLine {
+			m.logger.Warn("session relay refused a reply naming another session than the one its frame was sent to; the frame is unchanged",
+				slog.String("session_id", receipt.sessionID), slog.String("reply_session_id", sessionID), slog.String("reply", reply),
+				slog.Int("held", held))
+		}
+		return
+	}
+	if isClass || isSummary {
+		if !live {
+			m.framesMu.Unlock()
+			return
+		}
+		if isClass {
+			now := m.clk().Now()
+			evicted := m.evictedLineLocked(m.noteRefusalClassLocked(frame, class, now))
+			m.framesMu.Unlock()
+			evicted.write(m, sessionID, now)
+			return
+		}
+		first := !frame.summaryHeard
+		frame.summaryHeard = true
+		if first {
+			m.lines.Add()
+		}
+		m.framesMu.Unlock()
+		if first {
+			go func() {
+				defer m.lines.Done()
+				m.logRefusalSummary(sessionID, summary)
+			}()
+		}
+		return
+	}
+	if receipt.notice && (countedWithheld || reply != bus.RelayReplyNak) {
+		countedWithheld, reason = true, refusalTooLarge
+	}
+	if withheld && (receipt.heard || receipt.withheld || namesEarlierSending(msg, receipt.sending)) {
+		if countedWithheld {
+			m.refusalCountedLocked(receipt, reason)
+		}
+		m.framesMu.Unlock()
+		return
+	}
+	if receipt.withheld {
+		m.replyCountedLocked(receipt, reply, countedWithheld, reason)
+		m.hostAfterWithheldLocked(token, receipt, reply)
+		m.framesMu.Unlock()
+		return
+	}
+	if !withheld && !live {
+		receipt.heard = true
+		m.forgotten[token] = receipt
+	}
+	var completed session.ExpiryKey
+	switch {
+	case live:
+		completed = session.ExpiryKey{StreamID: frame.streamID, Sequence: frame.streamSeq}
+	case receipt.identity != nil:
+		completed = session.ExpiryKey{StreamID: receipt.identity.key.streamID, Sequence: receipt.identity.key.seq}
+	}
+	var word *session.ExpiryDelivery
+	word = &receipt.delivery
+	var write *answerWrite
+	recordedFirst, takenSince := false, reply == bus.RelayReplyDone && !m.expiryAnsweredLocked(receipt.relay, completed, word)
+	if countedWithheld && takenSince {
+		m.refusalCountedLocked(receipt, reason)
+	} else {
+		m.replyCountedLocked(receipt, reply, countedWithheld, reason)
+	}
+	if reply == bus.RelayReplyDone && !takenSince {
+		if m.expiryAnswerCounts(sessionID, completed) || m.markedElsewhere(receipt) {
+			recordedFirst = live && m.reserveAnswerLocked(frame) != nil
+			write = m.writeAnswerLocked(sessionID, completed, word)
+		}
+		if withheld {
+			m.keepWithheldLocked(token, receipt)
+		}
+	}
+	if !live {
+		m.framesMu.Unlock()
+		return
+	}
+	frame.withheld, frame.takenSince, frame.write, frame.recordedFirst = word, takenSince, write, recordedFirst
+	if frame.pull != nil && !frame.answered {
+		frame.pull.FrameAnswered(withheld)
+	}
+	if !withheld && frame.proofReply != "" {
+		m.settleProofLocked(sessionID, replyLastToken(frame.proofReply))
+	}
+	frame.answered = true
+	var (
+		takenLine    bool
+		takenKey     relayRefusal
+		takenRefused relayRefused
+		takenAt      time.Time
+		evicted      relayEvictedLine
+		notedAt      time.Time
+		owesReceipt  bool
+	)
+	switch reply {
+	case bus.RelayReplyNak:
+		notedAt = m.clk().Now()
+		evicted = m.evictedLineLocked(m.noteRefusalLocked(frame, notedAt, noticeNotCanonical))
+	case bus.RelayReplyDone:
+		if takenKey, takenRefused, takenLine = m.takeRefusalLocked(frame); takenLine && takenRefused.naks > 0 {
+			takenAt = m.clk().Now()
+			m.lines.Add()
+		} else {
+			takenLine = false
+		}
+		owesReceipt = !notice && !withheld && frame.receipt.ID != ""
+		if (owesReceipt || write != nil) && !frame.probed {
+			m.lines.Add()
+		}
+	}
+	if reply == bus.RelayReplyDone || reply == bus.RelayReplyNak {
+		delete(m.frames, awaited)
+		delete(frame.run.outstanding, awaited)
+		delete(m.noticeFrames, frame.noticeToken())
+	}
+	frame.run.answered.Store(true)
+	probed, reMark := frame.probed, false
+	if probed {
+		frame.probeReply = reply
+		frame.probeReceipt = owesReceipt
+		if reply == bus.RelayReplyNak {
+			frame.nakUntil = m.clk().Now().Add(relayNakDelayFor(m.nakDelay, frame.delivered))
+		}
+		select {
+		case frame.run.replied <- struct{}{}:
+		default:
+		}
+		reMark = reply == bus.RelayReplyNak && frame.gapMark != ""
+	}
+	m.framesMu.Unlock()
+	var err error
+	switch {
+	case probed:
+		if reMark {
+			m.scheduleReMark(frame.run.sessionID)
+		}
+	case reply == bus.RelayReplyProgress:
+		err = frame.acker.InProgress()
+	case reply == bus.RelayReplyDone:
+		switch {
+		case owesReceipt:
+			go func() {
+				defer m.lines.Done()
+				m.settleOwedReceipt(context.Background(), frame)
+			}()
+		case write != nil:
+			go func() {
+				defer m.lines.Done()
+				m.acknowledgeAnswered(frame)
+			}()
+		default:
+			m.acknowledgeAnswered(frame)
+		}
+	case reply == bus.RelayReplyNak:
+		err = frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered))
+		if frame.gapMark != "" {
+			m.scheduleReMark(frame.run.sessionID)
+		}
+	}
+	if err != nil {
+		m.logger.Warn("session relay could not answer the consumer for a frame", slog.String("session_id", frame.run.sessionID), slog.String("reply", reply), slog.String("error", err.Error()))
+	}
+	evicted.write(m, sessionID, notedAt)
+	if takenLine {
+		go func() {
+			defer m.lines.Done()
+			m.logRefusedFrameEnd(sessionID, takenKey, takenRefused, frame.delivered, bus.RelayReplyDone, takenAt)
+		}()
+	}
+}
+
+func (m *sessionRelays) relayNATSControlEarly(ctx context.Context, run *relayRun) relayOutcome {
+	sessionID := run.sessionID
+	if m.repositories != nil {
+		if _, admitted := m.delivery.admissions.of(sessionID); !admitted {
+			m.delivery.registrations.mark(sessionID)
+			m.logger.Info("edge relay holds the session's messages in its consumer until the session registers or claims a role through this listener",
+				slog.String("session_id", sessionID))
+			return relayEnded
+		}
+	}
+	start, pull, outcome := m.restart(ctx, run)
+	if pull == nil {
+		return outcome
+	}
+	run.pull = pull
+	m.expiryPulls(run, pull)
+	recordCtx, cancelRecord := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
+	m.recordLastFloor(recordCtx, sessionID, start)
+	cancelRecord()
+	if run.lost != nil {
+		m.forget(run, relayForgetPullEnd)
+		run.lost.Stop()
+		run.lost = nil
+	}
+	endedByPull := false
+	defer func() {
+		now := m.clk().Now()
+		if ago, heard := pull.HeardServer(); heard {
+			run.heardAt = now.Add(-ago)
+		}
+		if ctx.Err() == nil {
+			if endedByPull {
+				if pull.Connected() {
+					_ = pull.Detach(m.handOverCtx)
+				}
+				run.lost = pull
+				return
+			}
+			if run.probe == nil {
+				m.forget(run, relayForgetOther)
+			}
+			pull.Stop()
+			return
+		}
+		m.handOver(run, pull, run.endCause(ctx))
+	}()
+	if start.StreamID == "" {
+		m.logger.Warn("session relay could not read the stream's identity; retrying", slog.String("session_id", sessionID), slog.String("error", bus.ErrNoStreamID.Error()))
+		return relayRetry
+	}
+	streamID, gapReason, owed, carried := start.StreamID, bus.RelayGapRetention, "", ""
+	earlier := map[uint64]uint64{}
+	if start.Requeued > 0 {
+		if came, err := pull.AwaitRequeued(ctx, start); err == nil && came == 0 && run.requeueRepeats < relayRequeueRepeats {
+			run.requeueRepeats++
+			m.logger.Info("session relay restarts again: none of the unconfirmed messages its restart had the server put back came",
+				slog.String("session_id", sessionID), slog.Int("unconfirmed", start.Requeued), slog.Int("repeat", run.requeueRepeats))
+			return relayRewind
+		}
+	}
+	run.requeueRepeats = 0
+	gap := start.Gap && m.frontGap(sessionID, streamID, start.AckFloor, start.FirstSeq, nil)
+	var gone *session.ExpiryKey
+	if gap {
+		gone = &session.ExpiryKey{StreamID: session.FrontKeyStream(streamID), Sequence: start.FirstSeq - 1}
+	}
+	var notice *expiryNotice
+	if gap {
+		entry, _ := m.sessions.Get(sessionID)
+		notice = &expiryNotice{key: *gone, confirms: entry.ConfirmsGap, front: true}
+	}
+	judged := m.judgeExpiryStart(ctx, sessionID, start, gone)
+	m.pruneRefusals(run, start)
+	m.pruneProofs(run, start)
+	take := func(msg bus.SessionMessage) (frame readyFrame, shows bool) {
+		again := start.HandedOutBefore(msg)
+		if start.Requeued > 0 && msg.StreamSeq <= start.PriorDelivered {
+			if before, seen := earlier[msg.StreamSeq]; !seen || msg.Delivered <= before {
+				earlier[msg.StreamSeq] = msg.Delivered - 1
+			}
+			msg.Delivered -= earlier[msg.StreamSeq]
+		}
+		mail := m.takeExpiry(run, streamID, msg, again)
+		if m.answersRepeat(run, streamID, msg) {
+			return readyFrame{}, false
+		}
+		read, _ := roleframe.Read(msg.Data)
+		verdict, taken := m.judgeFrame(ctx, sessionID, streamID, msg, read, m.laneVerdict(ctx, sessionID, msg), nil)
+		if taken.handled {
+			if taken.ended {
+				m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndKeptLane)
+			}
+			return readyFrame{}, false
+		}
+		verdict = lastFrameStep(verdict, msg.Data, m.repositories == nil, sessionID, m.logger)
+		switch verdict.action {
+		case frameHold:
+			return readyFrame{}, false
+		case frameGiveBack:
+			if err := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered)); err != nil {
+				m.logger.Warn("listener could not give back a frame of a private project it cannot place yet, or a lane frame it could not read again; the consumer delivers it again once its ack wait has passed",
+					slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("error", err.Error()))
+			}
+			return readyFrame{}, false
+		case frameAnswerUnknown:
+			mark, err := m.noteRepositoryGap(ctx, sessionID)
+			if err != nil {
+				m.giveBackWithheld(sessionID, msg, err)
+				return readyFrame{}, false
+			}
+			gap, gapReason, owed = true, bus.JoinRelayGap(gap, gapReason, bus.RelayGapRepositoryWithheld), mark
+			m.refuse(run, streamID, msg, read.Role, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			return readyFrame{}, false
+		case frameDrop:
+			m.endGiveBacks(sessionID, verdict)
+			role := read.Role
+			if verdict.reason == withheldAnotherSessionForm || verdict.reason == withheldSessionList {
+				role = ""
+			}
+			m.refuse(run, streamID, msg, role, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			return readyFrame{}, false
+		}
+		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
+		if err != nil {
+			named, nakErr := m.giveBackUnresolvedCopy(run, msg, err)
+			if named {
+				m.logger.Warn("listener could not resolve a CI copy reference; the consumer will retry it",
+					slog.String("session_id", sessionID), slog.String("subject", msg.Subject),
+					slog.Uint64("stream_seq", msg.StreamSeq), slog.Any("error", errors.Join(err, nakErr)))
+			}
+			return readyFrame{}, false
+		}
+		if !found {
+			if m.acknowledgeWithheld(sessionID, streamID, msg, "ci_copy_absent") {
+				m.takenElsewhere(sessionID, streamID, msg.StreamSeq)
+			}
+			return readyFrame{}, false
+		}
+		return readyFrame{msg: msg, role: read.Role, verdict: verdict, mail: mail}, true
+	}
+	show := func(frame readyFrame) (outcome relayOutcome, ended bool) {
+		if owed == "" {
+			if mark := m.owedRepositoryGap(sessionID); mark != "" && mark != carried {
+				owed = mark
+				gap, gapReason = true, bus.JoinRelayGap(gap, gapReason, bus.RelayGapRepositoryWithheld)
+			}
+		}
+		m.endGiveBacks(sessionID, frame.verdict)
+		frame.msg.Data = frame.verdict.data(frame.msg.Data)
+		if notice != nil && !m.frontGap(sessionID, streamID, start.AckFloor, start.FirstSeq, nil) {
+			gap, gapReason = gapWithoutNotice(owed)
+			notice = nil
+		}
+		if notice == nil {
+			select {
+			case ready := <-judged:
+				if m.expiryFrameCarries(sessionID, ready.key) {
+					notice = ready
+					gap, gapReason = true, bus.JoinRelayGap(gap, gapReason, bus.RelayGapRetention)
+				}
+			default:
+			}
+		}
+		if notice != nil && notice.front {
+			m.frontFramed(run, notice.key)
+		}
+		source := frameSource{role: frame.role, streamID: streamID, judgedBy: frame.verdict.judgedBy}
+		if err := m.publishFrame(ctx, run, frame.msg, source, gap, gapReason, owed, notice); err != nil {
+			if ctx.Err() != nil {
+				return relayEnded, true
+			}
+			m.logger.Warn("session relay could not publish a frame; restarting at the ack floor", slog.String("session_id", sessionID), slog.String("error", err.Error()))
+			return relayRetry, true
+		}
+		run.sentFrame = true
+		if notice != nil {
+			if told := *notice; !told.confirms {
+				m.runs.Go(func() { m.expiryTold(context.WithoutCancel(ctx), sessionID, told.key) })
+			}
+			notice = nil
+		}
+		if owed != "" {
+			m.repositoryGapSent(ctx, sessionID, owed)
+			carried = owed
+		}
+		gap, gapReason, owed = false, bus.RelayGapRetention, ""
+		return relayEnded, false
+	}
+	batched := true
+	for {
+		next := ctx
+		cancelNext := context.CancelFunc(func() {})
+		if deadline, sent, waiting := m.receiptDeadline(run); waiting {
+			c := m.clk()
+			if !c.Now().Before(deadline) {
+				m.readReplies(ctx)
+				if deadline, sent, waiting = m.receiptDeadline(run); waiting && !c.Now().Before(deadline) && m.rememberProbe(run, sent) {
+					return relayPaused
+				}
+				continue
+			}
+			next, cancelNext = c.WithDeadline(ctx, deadline)
+		}
+		msg, err := pull.Next(next)
+		cancelNext()
+		if err != nil {
+			if ctx.Err() != nil {
+				return relayEnded
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				continue
+			}
+			endedByPull = true
+			return m.pullEnded(run, err)
+		}
+		first, shows := take(msg)
+		if !shows {
+			continue
+		}
+		frames := []readyFrame{first}
+		for first.mail.due && m.moreHandedOut(ctx, run, pull, start, len(frames)) {
+			msg, err := pull.Next(ctx)
+			if err != nil {
+				break
+			}
+			if frame, shows := take(msg); shows {
+				frames = append(frames, frame)
+			}
+		}
+		unmarked := first.mail.due && batched
+		batched = batched || first.mail.due
+		if unmarked {
+			for _, frame := range frames {
+				if outcome, ended := show(frame); ended {
+					return outcome
+				}
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		if err := m.oweShown(ctx, run, streamID, frames); err != nil {
+			if ctx.Err() != nil {
+				return relayEnded
+			}
+			m.logger.Warn("session relay could not record as owed to the session the messages that it is about to show again; restarting at the ack floor",
+				slog.String("session_id", sessionID), slog.Uint64("stream_seq", first.msg.StreamSeq), slog.Int("messages", len(frames)), slog.String("error", err.Error()))
+			return relayRetry
+		}
+		if unmarked {
+			continue
+		}
+		for _, frame := range frames {
+			if outcome, ended := show(frame); ended {
+				return outcome
+			}
+		}
+	}
+}
+
+func (m *sessionRelays) settleProbeBeforeRewindControlFirst(ctx context.Context, run *relayRun) (bool, relayCancelReason) {
+	frame, reply, nakUntil := m.retireProbe(run)
+	if frame == nil {
+		return true, relayCancelUnknown
+	}
+	if !m.waitProbeRetry(ctx, nakUntil) {
+		return false, relayCancelUnknown
+	}
+	if ours, why, _ := m.wanted(run.sessionID); !ours {
+		return false, run.decideEnd(ctx, why)
+	}
+	if reply != bus.RelayReplyDone {
+		return true, relayCancelUnknown
+	}
+	if m.repositories != nil {
+		if _, admitted := m.delivery.admissions.of(run.sessionID); !admitted {
+			return true, relayCancelUnknown
+		}
+	}
+	waits := frame.write != nil && frame.recordedFirst
+	if waits {
+		<-frame.write.ended
+	}
+	if frame.probeReceipt {
+		sent := false
+		m.settleMatchingProbe(ctx, run, frame, func(ctx context.Context) {
+			nakUntil = m.sendOwedReceipt(ctx, frame)
+			sent = nakUntil.IsZero()
+			if sent && !waits {
+				m.acknowledgeAnswered(frame)
+			}
+		})
+		if !sent || !waits {
+			return m.waitProbeRetry(ctx, nakUntil), relayCancelUnknown
+		}
+	}
+	if waits {
+		m.keepAnswer(frame)
+		select {
+		case <-frame.write.ended:
+		case <-ctx.Done():
+			return false, relayCancelUnknown
+		}
+	}
+	m.settleMatchingProbe(ctx, run, frame, func(context.Context) { m.acknowledgeAnswered(frame) })
+	return m.waitProbeRetry(ctx, nakUntil), relayCancelUnknown
+}
+
+func (m *sessionRelays) settleProbeBeforeRewindControlForgotten(ctx context.Context, run *relayRun) (bool, relayCancelReason) {
+	frame, reply, nakUntil := m.retireProbe(run)
+	if frame == nil {
+		return true, relayCancelUnknown
+	}
+	if !m.waitProbeRetry(ctx, nakUntil) {
+		return false, relayCancelUnknown
+	}
+	if ours, why, _ := m.wanted(run.sessionID); !ours {
+		return false, run.decideEnd(ctx, why)
+	}
+	if reply != bus.RelayReplyDone {
+		return true, relayCancelUnknown
+	}
+	if m.repositories != nil {
+		if _, admitted := m.delivery.admissions.of(run.sessionID); !admitted {
+			return true, relayCancelUnknown
+		}
+	}
+	waits := frame.write != nil && frame.recordedFirst
+	if frame.probeReceipt {
+		sent := false
+		m.settleMatchingProbe(ctx, run, frame, func(ctx context.Context) {
+			nakUntil = m.sendOwedReceipt(ctx, frame)
+			sent = nakUntil.IsZero()
+			if sent && !waits {
+				m.acknowledgeAnswered(frame)
+			}
+		})
+		if !sent || !waits {
+			return m.waitProbeRetry(ctx, nakUntil), relayCancelUnknown
+		}
+	}
+	if waits {
+		select {
+		case <-frame.write.ended:
+		case <-ctx.Done():
+			return false, relayCancelUnknown
+		}
+	}
+	m.settleMatchingProbe(ctx, run, frame, func(context.Context) { m.acknowledgeAnswered(frame) })
+	return m.waitProbeRetry(ctx, nakUntil), relayCancelUnknown
+}
+
+func (m *sessionRelays) onReplyControlHostFirst(msg *nats.Msg) {
+	if m.beforeReply != nil {
+		m.beforeReply()
+	}
+	rest, ok := strings.CutPrefix(msg.Subject, m.replyPrefix)
+	if !ok {
+		return
+	}
+	sessionID, token, ok := strings.Cut(rest, ".")
+	if !ok {
+		return
+	}
+	if proofToken, proof := relayProofToken(token); proof {
+		if key, ok := relayFirstHandling(msg.Data); ok {
+			m.framesMu.Lock()
+			if !m.repliesClosed {
+				if proof := m.settleProofLocked(sessionID, proofToken); proof != nil {
+					m.recordFirstHandlingLocked(proof.key.attempt, proof.key.publication, key, proofToken)
+				}
+			}
+			m.framesMu.Unlock()
+		}
+		return
+	}
+	reply := string(bytes.TrimSpace(msg.Data))
+	countedWithheld, reason := relayAnswerOf(msg)
+	noticeNotCanonical := countedWithheld && reason == withheldNoticeNotCanonical
+	withheld := (reply == bus.RelayReplyNak || reply == bus.RelayReplyDone) &&
+		(countedWithheld || msg.Header.Get(relayHeaderWithheld) == "true")
+	var (
+		summary   relayRefusalSummary
+		isSummary bool
+		class     int
+		isClass   bool
+	)
+	switch reply {
+	case bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak:
+	default:
+		if summary, isSummary = parseRelayRefusalSummary(msg.Data); !isSummary {
+			if class, isClass = parseRelayRefusedClass(msg.Data); !isClass {
+				return
+			}
+		}
+	}
+	m.framesMu.Lock()
+	if m.repliesClosed {
+		m.framesMu.Unlock()
+		return
+	}
+	awaited, notice := token, false
+	if frameToken, ok := m.noticeFrames[token]; ok {
+		awaited, notice = frameToken, true
+	}
+	frame := m.frames[awaited]
+	live := frame != nil
+	var receipt relayReceipt
+	if live {
+		receipt = frame.receiptOf(notice)
+	} else {
+		if !withheld && !isClass && !isSummary {
+			if proofToken, ok := relayTransportProofToken(token); ok {
+				m.settleProofLocked(sessionID, proofToken)
+			}
+		}
+		var known bool
+		if receipt, known = m.forgotten[token]; !known {
+			m.framesMu.Unlock()
+			return
+		}
+	}
+	if receipt.sessionID != sessionID {
+		now := m.clk().Now()
+		logLine := m.refusedLoggedAt.IsZero() || now.Sub(m.refusedLoggedAt) >= relayRefusedReplyLogEvery
+		held := m.refusedHeld
+		if logLine {
+			m.refusedLoggedAt, m.refusedHeld = now, 0
+		} else {
+			m.refusedHeld++
+		}
+		m.framesMu.Unlock()
+		if logLine {
+			m.logger.Warn("session relay refused a reply naming another session than the one its frame was sent to; the frame is unchanged",
+				slog.String("session_id", receipt.sessionID), slog.String("reply_session_id", sessionID), slog.String("reply", reply),
+				slog.Int("held", held))
+		}
+		return
+	}
+	if isClass || isSummary {
+		if !live {
+			m.framesMu.Unlock()
+			return
+		}
+		if isClass {
+			now := m.clk().Now()
+			evicted := m.evictedLineLocked(m.noteRefusalClassLocked(frame, class, now))
+			m.framesMu.Unlock()
+			evicted.write(m, sessionID, now)
+			return
+		}
+		first := !frame.summaryHeard
+		frame.summaryHeard = true
+		if first {
+			m.lines.Add()
+		}
+		m.framesMu.Unlock()
+		if first {
+			go func() {
+				defer m.lines.Done()
+				m.logRefusalSummary(sessionID, summary)
+			}()
+		}
+		return
+	}
+	if receipt.notice && (countedWithheld || reply != bus.RelayReplyNak) {
+		countedWithheld, reason = true, refusalTooLarge
+	}
+	if withheld && (receipt.withheld || namesEarlierSending(msg, receipt.sending)) {
+		if countedWithheld {
+			m.refusalCountedLocked(receipt, reason)
+		}
+		m.framesMu.Unlock()
+		return
+	}
+	if receipt.withheld {
+		m.replyCountedLocked(receipt, reply, countedWithheld, reason)
+		m.hostAfterWithheldLocked(token, receipt, reply)
+		m.framesMu.Unlock()
+		return
+	}
+	if !withheld && !live {
+		receipt.heard = true
+		m.forgotten[token] = receipt
+	}
+	var completed session.ExpiryKey
+	switch {
+	case live:
+		completed = session.ExpiryKey{StreamID: frame.streamID, Sequence: frame.streamSeq}
+	case receipt.identity != nil:
+		completed = session.ExpiryKey{StreamID: receipt.identity.key.streamID, Sequence: receipt.identity.key.seq}
+	}
+	var word *session.ExpiryDelivery
+	if withheld {
+		word = &receipt.delivery
+	}
+	var write *answerWrite
+	recordedFirst, takenSince := false, reply == bus.RelayReplyDone && !m.expiryAnsweredLocked(receipt.relay, completed, word)
+	if countedWithheld && takenSince {
+		m.refusalCountedLocked(receipt, reason)
+	} else {
+		m.replyCountedLocked(receipt, reply, countedWithheld, reason)
+	}
+	if reply == bus.RelayReplyDone && !takenSince {
+		if m.expiryAnswerCounts(sessionID, completed) || m.markedElsewhere(receipt) {
+			recordedFirst = live && m.reserveAnswerLocked(frame) != nil
+			write = m.writeAnswerLocked(sessionID, completed, word)
+		}
+		if withheld {
+			m.keepWithheldLocked(token, receipt)
+		}
+	}
+	if !live {
+		m.framesMu.Unlock()
+		return
+	}
+	frame.withheld, frame.takenSince, frame.write, frame.recordedFirst = word, takenSince, write, recordedFirst
+	if frame.pull != nil && !frame.answered {
+		frame.pull.FrameAnswered(withheld)
+	}
+	if !withheld && frame.proofReply != "" {
+		m.settleProofLocked(sessionID, replyLastToken(frame.proofReply))
+	}
+	frame.answered = true
+	var (
+		takenLine    bool
+		takenKey     relayRefusal
+		takenRefused relayRefused
+		takenAt      time.Time
+		evicted      relayEvictedLine
+		notedAt      time.Time
+		owesReceipt  bool
+	)
+	switch reply {
+	case bus.RelayReplyNak:
+		notedAt = m.clk().Now()
+		evicted = m.evictedLineLocked(m.noteRefusalLocked(frame, notedAt, noticeNotCanonical))
+	case bus.RelayReplyDone:
+		if takenKey, takenRefused, takenLine = m.takeRefusalLocked(frame); takenLine && takenRefused.naks > 0 {
+			takenAt = m.clk().Now()
+			m.lines.Add()
+		} else {
+			takenLine = false
+		}
+		owesReceipt = !notice && !withheld && frame.receipt.ID != ""
+		if (owesReceipt || write != nil) && !frame.probed {
+			m.lines.Add()
+		}
+	}
+	if reply == bus.RelayReplyDone || reply == bus.RelayReplyNak {
+		delete(m.frames, awaited)
+		delete(frame.run.outstanding, awaited)
+		delete(m.noticeFrames, frame.noticeToken())
+	}
+	frame.run.answered.Store(true)
+	probed, reMark := frame.probed, false
+	if probed {
+		frame.probeReply = reply
+		frame.probeReceipt = owesReceipt
+		if reply == bus.RelayReplyNak {
+			frame.nakUntil = m.clk().Now().Add(relayNakDelayFor(m.nakDelay, frame.delivered))
+		}
+		select {
+		case frame.run.replied <- struct{}{}:
+		default:
+		}
+		reMark = reply == bus.RelayReplyNak && frame.gapMark != ""
+	}
+	m.framesMu.Unlock()
+	var err error
+	switch {
+	case probed:
+		if reMark {
+			m.scheduleReMark(frame.run.sessionID)
+		}
+	case reply == bus.RelayReplyProgress:
+		err = frame.acker.InProgress()
+	case reply == bus.RelayReplyDone:
+		switch {
+		case owesReceipt:
+			go func() {
+				defer m.lines.Done()
+				m.settleOwedReceipt(context.Background(), frame)
+			}()
+		case write != nil:
+			go func() {
+				defer m.lines.Done()
+				m.acknowledgeAnswered(frame)
+			}()
+		default:
+			m.acknowledgeAnswered(frame)
+		}
+	case reply == bus.RelayReplyNak:
+		err = frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered))
+		if frame.gapMark != "" {
+			m.scheduleReMark(frame.run.sessionID)
+		}
+	}
+	if err != nil {
+		m.logger.Warn("session relay could not answer the consumer for a frame", slog.String("session_id", frame.run.sessionID), slog.String("reply", reply), slog.String("error", err.Error()))
+	}
+	evicted.write(m, sessionID, notedAt)
+	if takenLine {
+		go func() {
+			defer m.lines.Done()
+			m.logRefusedFrameEnd(sessionID, takenKey, takenRefused, frame.delivered, bus.RelayReplyDone, takenAt)
+		}()
+	}
+}
+
+func (m *sessionRelays) relayNATSControlLate(ctx context.Context, run *relayRun) relayOutcome {
+	sessionID := run.sessionID
+	if m.repositories != nil {
+		if _, admitted := m.delivery.admissions.of(sessionID); !admitted {
+			m.delivery.registrations.mark(sessionID)
+			m.logger.Info("edge relay holds the session's messages in its consumer until the session registers or claims a role through this listener",
+				slog.String("session_id", sessionID))
+			return relayEnded
+		}
+	}
+	start, pull, outcome := m.restart(ctx, run)
+	if pull == nil {
+		return outcome
+	}
+	run.pull = pull
+	m.expiryPulls(run, pull)
+	recordCtx, cancelRecord := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
+	m.recordLastFloor(recordCtx, sessionID, start)
+	cancelRecord()
+	if run.lost != nil {
+		m.forget(run, relayForgetPullEnd)
+		run.lost.Stop()
+		run.lost = nil
+	}
+	endedByPull := false
+	defer func() {
+		now := m.clk().Now()
+		if ago, heard := pull.HeardServer(); heard {
+			run.heardAt = now.Add(-ago)
+		}
+		if ctx.Err() == nil {
+			if endedByPull {
+				if pull.Connected() {
+					_ = pull.Detach(m.handOverCtx)
+				}
+				run.lost = pull
+				return
+			}
+			if run.probe == nil {
+				m.forget(run, relayForgetOther)
+			}
+			pull.Stop()
+			return
+		}
+		m.handOver(run, pull, run.endCause(ctx))
+	}()
+	if start.StreamID == "" {
+		m.logger.Warn("session relay could not read the stream's identity; retrying", slog.String("session_id", sessionID), slog.String("error", bus.ErrNoStreamID.Error()))
+		return relayRetry
+	}
+	streamID, gapReason, owed, carried := start.StreamID, bus.RelayGapRetention, "", ""
+	earlier := map[uint64]uint64{}
+	if start.Requeued > 0 {
+		if came, err := pull.AwaitRequeued(ctx, start); err == nil && came == 0 && run.requeueRepeats < relayRequeueRepeats {
+			run.requeueRepeats++
+			m.logger.Info("session relay restarts again: none of the unconfirmed messages its restart had the server put back came",
+				slog.String("session_id", sessionID), slog.Int("unconfirmed", start.Requeued), slog.Int("repeat", run.requeueRepeats))
+			return relayRewind
+		}
+	}
+	run.requeueRepeats = 0
+	gap := start.Gap && m.frontGap(sessionID, streamID, start.AckFloor, start.FirstSeq, nil)
+	var gone *session.ExpiryKey
+	if gap {
+		gone = &session.ExpiryKey{StreamID: session.FrontKeyStream(streamID), Sequence: start.FirstSeq - 1}
+	}
+	var notice *expiryNotice
+	if gap {
+		entry, _ := m.sessions.Get(sessionID)
+		notice = &expiryNotice{key: *gone, confirms: entry.ConfirmsGap, front: true}
+	}
+	judged := m.judgeExpiryStart(ctx, sessionID, start, gone)
+	m.pruneRefusals(run, start)
+	m.pruneProofs(run, start)
+	take := func(msg bus.SessionMessage) (frame readyFrame, shows bool) {
+		again := start.HandedOutBefore(msg)
+		if start.Requeued > 0 && msg.StreamSeq <= start.PriorDelivered {
+			if before, seen := earlier[msg.StreamSeq]; !seen || msg.Delivered <= before {
+				earlier[msg.StreamSeq] = msg.Delivered - 1
+			}
+			msg.Delivered -= earlier[msg.StreamSeq]
+		}
+		mail := m.takeExpiry(run, streamID, msg, again)
+		if m.answersRepeat(run, streamID, msg) {
+			return readyFrame{}, false
+		}
+		read, _ := roleframe.Read(msg.Data)
+		verdict, taken := m.judgeFrame(ctx, sessionID, streamID, msg, read, m.laneVerdict(ctx, sessionID, msg), nil)
+		if taken.handled {
+			if taken.ended {
+				m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndKeptLane)
+			}
+			return readyFrame{}, false
+		}
+		verdict = lastFrameStep(verdict, msg.Data, m.repositories == nil, sessionID, m.logger)
+		switch verdict.action {
+		case frameHold:
+			return readyFrame{}, false
+		case frameGiveBack:
+			if err := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered)); err != nil {
+				m.logger.Warn("listener could not give back a frame of a private project it cannot place yet, or a lane frame it could not read again; the consumer delivers it again once its ack wait has passed",
+					slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("error", err.Error()))
+			}
+			return readyFrame{}, false
+		case frameAnswerUnknown:
+			mark, err := m.noteRepositoryGap(ctx, sessionID)
+			if err != nil {
+				m.giveBackWithheld(sessionID, msg, err)
+				return readyFrame{}, false
+			}
+			gap, gapReason, owed = true, bus.JoinRelayGap(gap, gapReason, bus.RelayGapRepositoryWithheld), mark
+			m.refuse(run, streamID, msg, read.Role, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			return readyFrame{}, false
+		case frameDrop:
+			m.endGiveBacks(sessionID, verdict)
+			role := read.Role
+			if verdict.reason == withheldAnotherSessionForm || verdict.reason == withheldSessionList {
+				role = ""
+			}
+			m.refuse(run, streamID, msg, role, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			return readyFrame{}, false
+		}
+		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
+		if err != nil {
+			named, nakErr := m.giveBackUnresolvedCopy(run, msg, err)
+			if named {
+				m.logger.Warn("listener could not resolve a CI copy reference; the consumer will retry it",
+					slog.String("session_id", sessionID), slog.String("subject", msg.Subject),
+					slog.Uint64("stream_seq", msg.StreamSeq), slog.Any("error", errors.Join(err, nakErr)))
+			}
+			return readyFrame{}, false
+		}
+		if !found {
+			if m.acknowledgeWithheld(sessionID, streamID, msg, "ci_copy_absent") {
+				m.takenElsewhere(sessionID, streamID, msg.StreamSeq)
+			}
+			return readyFrame{}, false
+		}
+		return readyFrame{msg: msg, role: read.Role, verdict: verdict, mail: mail}, true
+	}
+	show := func(frame readyFrame) (outcome relayOutcome, ended bool) {
+		if owed == "" {
+			if mark := m.owedRepositoryGap(sessionID); mark != "" && mark != carried {
+				owed = mark
+				gap, gapReason = true, bus.JoinRelayGap(gap, gapReason, bus.RelayGapRepositoryWithheld)
+			}
+		}
+		m.endGiveBacks(sessionID, frame.verdict)
+		frame.msg.Data = frame.verdict.data(frame.msg.Data)
+		if notice != nil && !m.frontGap(sessionID, streamID, start.AckFloor, start.FirstSeq, nil) {
+			gap, gapReason = gapWithoutNotice(owed)
+			notice = nil
+		}
+		if notice == nil {
+			select {
+			case ready := <-judged:
+				if m.expiryFrameCarries(sessionID, ready.key) {
+					notice = ready
+					gap, gapReason = true, bus.JoinRelayGap(gap, gapReason, bus.RelayGapRetention)
+				}
+			default:
+			}
+		}
+		if notice != nil && notice.front {
+			m.frontFramed(run, notice.key)
+		}
+		source := frameSource{role: frame.role, streamID: streamID, judgedBy: frame.verdict.judgedBy}
+		if err := m.publishFrame(ctx, run, frame.msg, source, gap, gapReason, owed, notice); err != nil {
+			if ctx.Err() != nil {
+				return relayEnded, true
+			}
+			m.logger.Warn("session relay could not publish a frame; restarting at the ack floor", slog.String("session_id", sessionID), slog.String("error", err.Error()))
+			return relayRetry, true
+		}
+		run.sentFrame = true
+		if notice != nil {
+			if told := *notice; !told.confirms {
+				m.runs.Go(func() { m.expiryTold(context.WithoutCancel(ctx), sessionID, told.key) })
+			}
+			notice = nil
+		}
+		if owed != "" {
+			m.repositoryGapSent(ctx, sessionID, owed)
+			carried = owed
+		}
+		gap, gapReason, owed = false, bus.RelayGapRetention, ""
+		return relayEnded, false
+	}
+	batched := false
+	for {
+		next := ctx
+		cancelNext := context.CancelFunc(func() {})
+		if deadline, sent, waiting := m.receiptDeadline(run); waiting {
+			c := m.clk()
+			if !c.Now().Before(deadline) {
+				m.readReplies(ctx)
+				if deadline, sent, waiting = m.receiptDeadline(run); waiting && !c.Now().Before(deadline) && m.rememberProbe(run, sent) {
+					return relayPaused
+				}
+				continue
+			}
+			next, cancelNext = c.WithDeadline(ctx, deadline)
+		}
+		msg, err := pull.Next(next)
+		cancelNext()
+		if err != nil {
+			if ctx.Err() != nil {
+				return relayEnded
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				continue
+			}
+			endedByPull = true
+			return m.pullEnded(run, err)
+		}
+		first, shows := take(msg)
+		if !shows {
+			continue
+		}
+		frames := []readyFrame{first}
+		for first.mail.due && m.moreHandedOut(ctx, run, pull, start, len(frames)) {
+			msg, err := pull.Next(ctx)
+			if err != nil {
+				break
+			}
+			if frame, shows := take(msg); shows {
+				frames = append(frames, frame)
+			}
+		}
+		unmarked := first.mail.due && batched
+		batched = batched || first.mail.due
+		if unmarked {
+			for _, frame := range frames {
+				if outcome, ended := show(frame); ended {
+					return outcome
+				}
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		if err := m.oweShown(ctx, run, streamID, frames); err != nil {
+			if ctx.Err() != nil {
+				return relayEnded
+			}
+			m.logger.Warn("session relay could not record as owed to the session the messages that it is about to show again; restarting at the ack floor",
+				slog.String("session_id", sessionID), slog.Uint64("stream_seq", first.msg.StreamSeq), slog.Int("messages", len(frames)), slog.String("error", err.Error()))
+			return relayRetry
+		}
+		if unmarked {
+			continue
+		}
+		for _, frame := range frames {
+			if outcome, ended := show(frame); ended {
+				return outcome
+			}
+		}
+	}
+}
+
+func (m *sessionRelays) settleProbeBeforeRewindControlLocked(ctx context.Context, run *relayRun) (bool, relayCancelReason) {
+	frame, reply, nakUntil := m.retireProbe(run)
+	if frame == nil {
+		return true, relayCancelUnknown
+	}
+	if !m.waitProbeRetry(ctx, nakUntil) {
+		return false, relayCancelUnknown
+	}
+	if ours, why, _ := m.wanted(run.sessionID); !ours {
+		return false, run.decideEnd(ctx, why)
+	}
+	if reply != bus.RelayReplyDone {
+		return true, relayCancelUnknown
+	}
+	if m.repositories != nil {
+		if _, admitted := m.delivery.admissions.of(run.sessionID); !admitted {
+			return true, relayCancelUnknown
+		}
+	}
+	waits := frame.write != nil && frame.recordedFirst && !frame.probeReceipt
+	if frame.probeReceipt {
+		sent := false
+		m.settleMatchingProbe(ctx, run, frame, func(ctx context.Context) {
+			nakUntil = m.sendOwedReceipt(ctx, frame)
+			sent = nakUntil.IsZero()
+			if sent && !waits {
+				m.acknowledgeAnswered(frame)
+			}
+		})
+		if !sent || !waits {
+			return m.waitProbeRetry(ctx, nakUntil), relayCancelUnknown
+		}
+	}
+	if waits {
+		m.keepAnswer(frame)
+		select {
+		case <-frame.write.ended:
+		case <-ctx.Done():
+			return false, relayCancelUnknown
+		}
+	}
+	m.settleMatchingProbe(ctx, run, frame, func(context.Context) { m.acknowledgeAnswered(frame) })
+	return m.waitProbeRetry(ctx, nakUntil), relayCancelUnknown
+}
+
+func (m *sessionRelays) onReplyControlOutcomesHost(msg *nats.Msg) {
+	if m.beforeReply != nil {
+		m.beforeReply()
+	}
+	rest, ok := strings.CutPrefix(msg.Subject, m.replyPrefix)
+	if !ok {
+		return
+	}
+	sessionID, token, ok := strings.Cut(rest, ".")
+	if !ok {
+		return
+	}
+	if proofToken, proof := relayProofToken(token); proof {
+		if key, ok := relayFirstHandling(msg.Data); ok {
+			m.framesMu.Lock()
+			if !m.repliesClosed {
+				if proof := m.settleProofLocked(sessionID, proofToken); proof != nil {
+					m.recordFirstHandlingLocked(proof.key.attempt, proof.key.publication, key, proofToken)
+				}
+			}
+			m.framesMu.Unlock()
+		}
+		return
+	}
+	reply := string(bytes.TrimSpace(msg.Data))
+	countedWithheld, reason := relayAnswerOf(msg)
+	noticeNotCanonical := countedWithheld && reason == withheldNoticeNotCanonical
+	withheld := (reply == bus.RelayReplyNak || reply == bus.RelayReplyDone) &&
+		(countedWithheld || msg.Header.Get(relayHeaderWithheld) == "true")
+	var (
+		summary   relayRefusalSummary
+		isSummary bool
+		class     int
+		isClass   bool
+	)
+	switch reply {
+	case bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak:
+	default:
+		if summary, isSummary = parseRelayRefusalSummary(msg.Data); !isSummary {
+			if class, isClass = parseRelayRefusedClass(msg.Data); !isClass {
+				return
+			}
+		}
+	}
+	m.framesMu.Lock()
+	if m.repliesClosed {
+		m.framesMu.Unlock()
+		return
+	}
+	awaited, notice := token, false
+	if frameToken, ok := m.noticeFrames[token]; ok {
+		awaited, notice = frameToken, true
+	}
+	frame := m.frames[awaited]
+	live := frame != nil
+	var receipt relayReceipt
+	if live {
+		receipt = frame.receiptOf(notice)
+	} else {
+		if !withheld && !isClass && !isSummary {
+			if proofToken, ok := relayTransportProofToken(token); ok {
+				m.settleProofLocked(sessionID, proofToken)
+			}
+		}
+		var known bool
+		if receipt, known = m.forgotten[token]; !known {
+			m.framesMu.Unlock()
+			return
+		}
+	}
+	if receipt.sessionID != sessionID {
+		now := m.clk().Now()
+		logLine := m.refusedLoggedAt.IsZero() || now.Sub(m.refusedLoggedAt) >= relayRefusedReplyLogEvery
+		held := m.refusedHeld
+		if logLine {
+			m.refusedLoggedAt, m.refusedHeld = now, 0
+		} else {
+			m.refusedHeld++
+		}
+		m.framesMu.Unlock()
+		if logLine {
+			m.logger.Warn("session relay refused a reply naming another session than the one its frame was sent to; the frame is unchanged",
+				slog.String("session_id", receipt.sessionID), slog.String("reply_session_id", sessionID), slog.String("reply", reply),
+				slog.Int("held", held))
+		}
+		return
+	}
+	if isClass || isSummary {
+		if !live {
+			m.framesMu.Unlock()
+			return
+		}
+		if isClass {
+			now := m.clk().Now()
+			evicted := m.evictedLineLocked(m.noteRefusalClassLocked(frame, class, now))
+			m.framesMu.Unlock()
+			evicted.write(m, sessionID, now)
+			return
+		}
+		first := !frame.summaryHeard
+		frame.summaryHeard = true
+		if first {
+			m.lines.Add()
+		}
+		m.framesMu.Unlock()
+		if first {
+			go func() {
+				defer m.lines.Done()
+				m.logRefusalSummary(sessionID, summary)
+			}()
+		}
+		return
+	}
+	if receipt.notice && (countedWithheld || reply != bus.RelayReplyNak) {
+		countedWithheld, reason = true, refusalTooLarge
+	}
+	if withheld && (receipt.heard || receipt.withheld || namesEarlierSending(msg, receipt.sending)) {
+		if countedWithheld {
+			m.refusalCountedLocked(receipt, reason)
+		}
+		m.framesMu.Unlock()
+		return
+	}
+	if receipt.withheld {
+		m.hostAfterWithheldLocked(token, receipt, reply)
+		m.framesMu.Unlock()
+		return
+	}
+	if !withheld && !live {
+		receipt.heard = true
+		m.forgotten[token] = receipt
+	}
+	var completed session.ExpiryKey
+	switch {
+	case live:
+		completed = session.ExpiryKey{StreamID: frame.streamID, Sequence: frame.streamSeq}
+	case receipt.identity != nil:
+		completed = session.ExpiryKey{StreamID: receipt.identity.key.streamID, Sequence: receipt.identity.key.seq}
+	}
+	var word *session.ExpiryDelivery
+	if withheld {
+		word = &receipt.delivery
+	}
+	var write *answerWrite
+	recordedFirst, takenSince := false, reply == bus.RelayReplyDone && !m.expiryAnsweredLocked(receipt.relay, completed, word)
+	if countedWithheld && takenSince {
+		m.refusalCountedLocked(receipt, reason)
+	} else {
+		m.replyCountedLocked(receipt, reply, countedWithheld, reason)
+	}
+	if reply == bus.RelayReplyDone && !takenSince {
+		if m.expiryAnswerCounts(sessionID, completed) || m.markedElsewhere(receipt) {
+			recordedFirst = live && m.reserveAnswerLocked(frame) != nil
+			write = m.writeAnswerLocked(sessionID, completed, word)
+		}
+		if withheld {
+			m.keepWithheldLocked(token, receipt)
+		}
+	}
+	if !live {
+		m.framesMu.Unlock()
+		return
+	}
+	frame.withheld, frame.takenSince, frame.write, frame.recordedFirst = word, takenSince, write, recordedFirst
+	if frame.pull != nil && !frame.answered {
+		frame.pull.FrameAnswered(withheld)
+	}
+	if !withheld && frame.proofReply != "" {
+		m.settleProofLocked(sessionID, replyLastToken(frame.proofReply))
+	}
+	frame.answered = true
+	var (
+		takenLine    bool
+		takenKey     relayRefusal
+		takenRefused relayRefused
+		takenAt      time.Time
+		evicted      relayEvictedLine
+		notedAt      time.Time
+		owesReceipt  bool
+	)
+	switch reply {
+	case bus.RelayReplyNak:
+		notedAt = m.clk().Now()
+		evicted = m.evictedLineLocked(m.noteRefusalLocked(frame, notedAt, noticeNotCanonical))
+	case bus.RelayReplyDone:
+		if takenKey, takenRefused, takenLine = m.takeRefusalLocked(frame); takenLine && takenRefused.naks > 0 {
+			takenAt = m.clk().Now()
+			m.lines.Add()
+		} else {
+			takenLine = false
+		}
+		owesReceipt = !notice && !withheld && frame.receipt.ID != ""
+		if (owesReceipt || write != nil) && !frame.probed {
+			m.lines.Add()
+		}
+	}
+	if reply == bus.RelayReplyDone || reply == bus.RelayReplyNak {
+		delete(m.frames, awaited)
+		delete(frame.run.outstanding, awaited)
+		delete(m.noticeFrames, frame.noticeToken())
+	}
+	frame.run.answered.Store(true)
+	probed, reMark := frame.probed, false
+	if probed {
+		frame.probeReply = reply
+		frame.probeReceipt = owesReceipt
+		if reply == bus.RelayReplyNak {
+			frame.nakUntil = m.clk().Now().Add(relayNakDelayFor(m.nakDelay, frame.delivered))
+		}
+		select {
+		case frame.run.replied <- struct{}{}:
+		default:
+		}
+		reMark = reply == bus.RelayReplyNak && frame.gapMark != ""
+	}
+	m.framesMu.Unlock()
+	var err error
+	switch {
+	case probed:
+		if reMark {
+			m.scheduleReMark(frame.run.sessionID)
+		}
+	case reply == bus.RelayReplyProgress:
+		err = frame.acker.InProgress()
+	case reply == bus.RelayReplyDone:
+		switch {
+		case owesReceipt:
+			go func() {
+				defer m.lines.Done()
+				m.settleOwedReceipt(context.Background(), frame)
+			}()
+		case write != nil:
+			go func() {
+				defer m.lines.Done()
+				m.acknowledgeAnswered(frame)
+			}()
+		default:
+			m.acknowledgeAnswered(frame)
+		}
+	case reply == bus.RelayReplyNak:
+		err = frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered))
+		if frame.gapMark != "" {
+			m.scheduleReMark(frame.run.sessionID)
+		}
+	}
+	if err != nil {
+		m.logger.Warn("session relay could not answer the consumer for a frame", slog.String("session_id", frame.run.sessionID), slog.String("reply", reply), slog.String("error", err.Error()))
+	}
+	evicted.write(m, sessionID, notedAt)
+	if takenLine {
+		go func() {
+			defer m.lines.Done()
+			m.logRefusedFrameEnd(sessionID, takenKey, takenRefused, frame.delivered, bus.RelayReplyDone, takenAt)
+		}()
+	}
+}
+
+func (m *sessionRelays) onReplyControlOutcomesIgnored(msg *nats.Msg) {
+	if m.beforeReply != nil {
+		m.beforeReply()
+	}
+	rest, ok := strings.CutPrefix(msg.Subject, m.replyPrefix)
+	if !ok {
+		return
+	}
+	sessionID, token, ok := strings.Cut(rest, ".")
+	if !ok {
+		return
+	}
+	if proofToken, proof := relayProofToken(token); proof {
+		if key, ok := relayFirstHandling(msg.Data); ok {
+			m.framesMu.Lock()
+			if !m.repliesClosed {
+				if proof := m.settleProofLocked(sessionID, proofToken); proof != nil {
+					m.recordFirstHandlingLocked(proof.key.attempt, proof.key.publication, key, proofToken)
+				}
+			}
+			m.framesMu.Unlock()
+		}
+		return
+	}
+	reply := string(bytes.TrimSpace(msg.Data))
+	countedWithheld, reason := relayAnswerOf(msg)
+	noticeNotCanonical := countedWithheld && reason == withheldNoticeNotCanonical
+	withheld := (reply == bus.RelayReplyNak || reply == bus.RelayReplyDone) &&
+		(countedWithheld || msg.Header.Get(relayHeaderWithheld) == "true")
+	var (
+		summary   relayRefusalSummary
+		isSummary bool
+		class     int
+		isClass   bool
+	)
+	switch reply {
+	case bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak:
+	default:
+		if summary, isSummary = parseRelayRefusalSummary(msg.Data); !isSummary {
+			if class, isClass = parseRelayRefusedClass(msg.Data); !isClass {
+				return
+			}
+		}
+	}
+	m.framesMu.Lock()
+	if m.repliesClosed {
+		m.framesMu.Unlock()
+		return
+	}
+	awaited, notice := token, false
+	if frameToken, ok := m.noticeFrames[token]; ok {
+		awaited, notice = frameToken, true
+	}
+	frame := m.frames[awaited]
+	live := frame != nil
+	var receipt relayReceipt
+	if live {
+		receipt = frame.receiptOf(notice)
+	} else {
+		if !withheld && !isClass && !isSummary {
+			if proofToken, ok := relayTransportProofToken(token); ok {
+				m.settleProofLocked(sessionID, proofToken)
+			}
+		}
+		var known bool
+		if receipt, known = m.forgotten[token]; !known {
+			m.framesMu.Unlock()
+			return
+		}
+	}
+	if receipt.sessionID != sessionID {
+		now := m.clk().Now()
+		logLine := m.refusedLoggedAt.IsZero() || now.Sub(m.refusedLoggedAt) >= relayRefusedReplyLogEvery
+		held := m.refusedHeld
+		if logLine {
+			m.refusedLoggedAt, m.refusedHeld = now, 0
+		} else {
+			m.refusedHeld++
+		}
+		m.framesMu.Unlock()
+		if logLine {
+			m.logger.Warn("session relay refused a reply naming another session than the one its frame was sent to; the frame is unchanged",
+				slog.String("session_id", receipt.sessionID), slog.String("reply_session_id", sessionID), slog.String("reply", reply),
+				slog.Int("held", held))
+		}
+		return
+	}
+	if isClass || isSummary {
+		if !live {
+			m.framesMu.Unlock()
+			return
+		}
+		if isClass {
+			now := m.clk().Now()
+			evicted := m.evictedLineLocked(m.noteRefusalClassLocked(frame, class, now))
+			m.framesMu.Unlock()
+			evicted.write(m, sessionID, now)
+			return
+		}
+		first := !frame.summaryHeard
+		frame.summaryHeard = true
+		if first {
+			m.lines.Add()
+		}
+		m.framesMu.Unlock()
+		if first {
+			go func() {
+				defer m.lines.Done()
+				m.logRefusalSummary(sessionID, summary)
+			}()
+		}
+		return
+	}
+	if receipt.notice && (countedWithheld || reply != bus.RelayReplyNak) {
+		countedWithheld, reason = true, refusalTooLarge
+	}
+	if withheld && (receipt.heard || receipt.withheld || namesEarlierSending(msg, receipt.sending)) {
+		m.framesMu.Unlock()
+		return
+	}
+	if receipt.withheld {
+		m.replyCountedLocked(receipt, reply, countedWithheld, reason)
+		m.hostAfterWithheldLocked(token, receipt, reply)
+		m.framesMu.Unlock()
+		return
+	}
+	if !withheld && !live {
+		receipt.heard = true
+		m.forgotten[token] = receipt
+	}
+	var completed session.ExpiryKey
+	switch {
+	case live:
+		completed = session.ExpiryKey{StreamID: frame.streamID, Sequence: frame.streamSeq}
+	case receipt.identity != nil:
+		completed = session.ExpiryKey{StreamID: receipt.identity.key.streamID, Sequence: receipt.identity.key.seq}
+	}
+	var word *session.ExpiryDelivery
+	if withheld {
+		word = &receipt.delivery
+	}
+	var write *answerWrite
+	recordedFirst, takenSince := false, reply == bus.RelayReplyDone && !m.expiryAnsweredLocked(receipt.relay, completed, word)
+	if countedWithheld && takenSince {
+		m.refusalCountedLocked(receipt, reason)
+	} else {
+		m.replyCountedLocked(receipt, reply, countedWithheld, reason)
+	}
+	if reply == bus.RelayReplyDone && !takenSince {
+		if m.expiryAnswerCounts(sessionID, completed) || m.markedElsewhere(receipt) {
+			recordedFirst = live && m.reserveAnswerLocked(frame) != nil
+			write = m.writeAnswerLocked(sessionID, completed, word)
+		}
+		if withheld {
+			m.keepWithheldLocked(token, receipt)
+		}
+	}
+	if !live {
+		m.framesMu.Unlock()
+		return
+	}
+	frame.withheld, frame.takenSince, frame.write, frame.recordedFirst = word, takenSince, write, recordedFirst
+	if frame.pull != nil && !frame.answered {
+		frame.pull.FrameAnswered(withheld)
+	}
+	if !withheld && frame.proofReply != "" {
+		m.settleProofLocked(sessionID, replyLastToken(frame.proofReply))
+	}
+	frame.answered = true
+	var (
+		takenLine    bool
+		takenKey     relayRefusal
+		takenRefused relayRefused
+		takenAt      time.Time
+		evicted      relayEvictedLine
+		notedAt      time.Time
+		owesReceipt  bool
+	)
+	switch reply {
+	case bus.RelayReplyNak:
+		notedAt = m.clk().Now()
+		evicted = m.evictedLineLocked(m.noteRefusalLocked(frame, notedAt, noticeNotCanonical))
+	case bus.RelayReplyDone:
+		if takenKey, takenRefused, takenLine = m.takeRefusalLocked(frame); takenLine && takenRefused.naks > 0 {
+			takenAt = m.clk().Now()
+			m.lines.Add()
+		} else {
+			takenLine = false
+		}
+		owesReceipt = !notice && !withheld && frame.receipt.ID != ""
+		if (owesReceipt || write != nil) && !frame.probed {
+			m.lines.Add()
+		}
+	}
+	if reply == bus.RelayReplyDone || reply == bus.RelayReplyNak {
+		delete(m.frames, awaited)
+		delete(frame.run.outstanding, awaited)
+		delete(m.noticeFrames, frame.noticeToken())
+	}
+	frame.run.answered.Store(true)
+	probed, reMark := frame.probed, false
+	if probed {
+		frame.probeReply = reply
+		frame.probeReceipt = owesReceipt
+		if reply == bus.RelayReplyNak {
+			frame.nakUntil = m.clk().Now().Add(relayNakDelayFor(m.nakDelay, frame.delivered))
+		}
+		select {
+		case frame.run.replied <- struct{}{}:
+		default:
+		}
+		reMark = reply == bus.RelayReplyNak && frame.gapMark != ""
+	}
+	m.framesMu.Unlock()
+	var err error
+	switch {
+	case probed:
+		if reMark {
+			m.scheduleReMark(frame.run.sessionID)
+		}
+	case reply == bus.RelayReplyProgress:
+		err = frame.acker.InProgress()
+	case reply == bus.RelayReplyDone:
+		switch {
+		case owesReceipt:
+			go func() {
+				defer m.lines.Done()
+				m.settleOwedReceipt(context.Background(), frame)
+			}()
+		case write != nil:
+			go func() {
+				defer m.lines.Done()
+				m.acknowledgeAnswered(frame)
+			}()
+		default:
+			m.acknowledgeAnswered(frame)
+		}
+	case reply == bus.RelayReplyNak:
+		err = frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered))
+		if frame.gapMark != "" {
+			m.scheduleReMark(frame.run.sessionID)
+		}
+	}
+	if err != nil {
+		m.logger.Warn("session relay could not answer the consumer for a frame", slog.String("session_id", frame.run.sessionID), slog.String("reply", reply), slog.String("error", err.Error()))
+	}
+	evicted.write(m, sessionID, notedAt)
+	if takenLine {
+		go func() {
+			defer m.lines.Done()
+			m.logRefusedFrameEnd(sessionID, takenKey, takenRefused, frame.delivered, bus.RelayReplyDone, takenAt)
+		}()
+	}
+}
+
+func (m *sessionRelays) onReplyControlOutcomesSince(msg *nats.Msg) {
+	if m.beforeReply != nil {
+		m.beforeReply()
+	}
+	rest, ok := strings.CutPrefix(msg.Subject, m.replyPrefix)
+	if !ok {
+		return
+	}
+	sessionID, token, ok := strings.Cut(rest, ".")
+	if !ok {
+		return
+	}
+	if proofToken, proof := relayProofToken(token); proof {
+		if key, ok := relayFirstHandling(msg.Data); ok {
+			m.framesMu.Lock()
+			if !m.repliesClosed {
+				if proof := m.settleProofLocked(sessionID, proofToken); proof != nil {
+					m.recordFirstHandlingLocked(proof.key.attempt, proof.key.publication, key, proofToken)
+				}
+			}
+			m.framesMu.Unlock()
+		}
+		return
+	}
+	reply := string(bytes.TrimSpace(msg.Data))
+	countedWithheld, reason := relayAnswerOf(msg)
+	noticeNotCanonical := countedWithheld && reason == withheldNoticeNotCanonical
+	withheld := (reply == bus.RelayReplyNak || reply == bus.RelayReplyDone) &&
+		(countedWithheld || msg.Header.Get(relayHeaderWithheld) == "true")
+	var (
+		summary   relayRefusalSummary
+		isSummary bool
+		class     int
+		isClass   bool
+	)
+	switch reply {
+	case bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak:
+	default:
+		if summary, isSummary = parseRelayRefusalSummary(msg.Data); !isSummary {
+			if class, isClass = parseRelayRefusedClass(msg.Data); !isClass {
+				return
+			}
+		}
+	}
+	m.framesMu.Lock()
+	if m.repliesClosed {
+		m.framesMu.Unlock()
+		return
+	}
+	awaited, notice := token, false
+	if frameToken, ok := m.noticeFrames[token]; ok {
+		awaited, notice = frameToken, true
+	}
+	frame := m.frames[awaited]
+	live := frame != nil
+	var receipt relayReceipt
+	if live {
+		receipt = frame.receiptOf(notice)
+	} else {
+		if !withheld && !isClass && !isSummary {
+			if proofToken, ok := relayTransportProofToken(token); ok {
+				m.settleProofLocked(sessionID, proofToken)
+			}
+		}
+		var known bool
+		if receipt, known = m.forgotten[token]; !known {
+			m.framesMu.Unlock()
+			return
+		}
+	}
+	if receipt.sessionID != sessionID {
+		now := m.clk().Now()
+		logLine := m.refusedLoggedAt.IsZero() || now.Sub(m.refusedLoggedAt) >= relayRefusedReplyLogEvery
+		held := m.refusedHeld
+		if logLine {
+			m.refusedLoggedAt, m.refusedHeld = now, 0
+		} else {
+			m.refusedHeld++
+		}
+		m.framesMu.Unlock()
+		if logLine {
+			m.logger.Warn("session relay refused a reply naming another session than the one its frame was sent to; the frame is unchanged",
+				slog.String("session_id", receipt.sessionID), slog.String("reply_session_id", sessionID), slog.String("reply", reply),
+				slog.Int("held", held))
+		}
+		return
+	}
+	if isClass || isSummary {
+		if !live {
+			m.framesMu.Unlock()
+			return
+		}
+		if isClass {
+			now := m.clk().Now()
+			evicted := m.evictedLineLocked(m.noteRefusalClassLocked(frame, class, now))
+			m.framesMu.Unlock()
+			evicted.write(m, sessionID, now)
+			return
+		}
+		first := !frame.summaryHeard
+		frame.summaryHeard = true
+		if first {
+			m.lines.Add()
+		}
+		m.framesMu.Unlock()
+		if first {
+			go func() {
+				defer m.lines.Done()
+				m.logRefusalSummary(sessionID, summary)
+			}()
+		}
+		return
+	}
+	if receipt.notice && (countedWithheld || reply != bus.RelayReplyNak) {
+		countedWithheld, reason = true, refusalTooLarge
+	}
+	if withheld && (receipt.heard || receipt.withheld || namesEarlierSending(msg, receipt.sending)) {
+		if countedWithheld {
+			m.refusalCountedLocked(receipt, reason)
+		}
+		m.framesMu.Unlock()
+		return
+	}
+	if receipt.withheld {
+		m.replyCountedLocked(receipt, reply, countedWithheld, reason)
+		m.hostAfterWithheldLocked(token, receipt, reply)
+		m.framesMu.Unlock()
+		return
+	}
+	if !withheld && !live {
+		receipt.heard = true
+		m.forgotten[token] = receipt
+	}
+	var completed session.ExpiryKey
+	switch {
+	case live:
+		completed = session.ExpiryKey{StreamID: frame.streamID, Sequence: frame.streamSeq}
+	case receipt.identity != nil:
+		completed = session.ExpiryKey{StreamID: receipt.identity.key.streamID, Sequence: receipt.identity.key.seq}
+	}
+	var word *session.ExpiryDelivery
+	if withheld {
+		word = &receipt.delivery
+	}
+	var write *answerWrite
+	recordedFirst, takenSince := false, reply == bus.RelayReplyDone && !m.expiryAnsweredLocked(receipt.relay, completed, word)
+	m.replyCountedLocked(receipt, reply, countedWithheld, reason)
+	if reply == bus.RelayReplyDone && !takenSince {
+		if m.expiryAnswerCounts(sessionID, completed) || m.markedElsewhere(receipt) {
+			recordedFirst = live && m.reserveAnswerLocked(frame) != nil
+			write = m.writeAnswerLocked(sessionID, completed, word)
+		}
+		if withheld {
+			m.keepWithheldLocked(token, receipt)
+		}
+	}
+	if !live {
+		m.framesMu.Unlock()
+		return
+	}
+	frame.withheld, frame.takenSince, frame.write, frame.recordedFirst = word, takenSince, write, recordedFirst
+	if frame.pull != nil && !frame.answered {
+		frame.pull.FrameAnswered(withheld)
+	}
+	if !withheld && frame.proofReply != "" {
+		m.settleProofLocked(sessionID, replyLastToken(frame.proofReply))
+	}
+	frame.answered = true
+	var (
+		takenLine    bool
+		takenKey     relayRefusal
+		takenRefused relayRefused
+		takenAt      time.Time
+		evicted      relayEvictedLine
+		notedAt      time.Time
+		owesReceipt  bool
+	)
+	switch reply {
+	case bus.RelayReplyNak:
+		notedAt = m.clk().Now()
+		evicted = m.evictedLineLocked(m.noteRefusalLocked(frame, notedAt, noticeNotCanonical))
+	case bus.RelayReplyDone:
+		if takenKey, takenRefused, takenLine = m.takeRefusalLocked(frame); takenLine && takenRefused.naks > 0 {
+			takenAt = m.clk().Now()
+			m.lines.Add()
+		} else {
+			takenLine = false
+		}
+		owesReceipt = !notice && !withheld && frame.receipt.ID != ""
+		if (owesReceipt || write != nil) && !frame.probed {
+			m.lines.Add()
+		}
+	}
+	if reply == bus.RelayReplyDone || reply == bus.RelayReplyNak {
+		delete(m.frames, awaited)
+		delete(frame.run.outstanding, awaited)
+		delete(m.noticeFrames, frame.noticeToken())
+	}
+	frame.run.answered.Store(true)
+	probed, reMark := frame.probed, false
+	if probed {
+		frame.probeReply = reply
+		frame.probeReceipt = owesReceipt
+		if reply == bus.RelayReplyNak {
+			frame.nakUntil = m.clk().Now().Add(relayNakDelayFor(m.nakDelay, frame.delivered))
+		}
+		select {
+		case frame.run.replied <- struct{}{}:
+		default:
+		}
+		reMark = reply == bus.RelayReplyNak && frame.gapMark != ""
+	}
+	m.framesMu.Unlock()
+	var err error
+	switch {
+	case probed:
+		if reMark {
+			m.scheduleReMark(frame.run.sessionID)
+		}
+	case reply == bus.RelayReplyProgress:
+		err = frame.acker.InProgress()
+	case reply == bus.RelayReplyDone:
+		switch {
+		case owesReceipt:
+			go func() {
+				defer m.lines.Done()
+				m.settleOwedReceipt(context.Background(), frame)
+			}()
+		case write != nil:
+			go func() {
+				defer m.lines.Done()
+				m.acknowledgeAnswered(frame)
+			}()
+		default:
+			m.acknowledgeAnswered(frame)
+		}
+	case reply == bus.RelayReplyNak:
+		err = frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered))
+		if frame.gapMark != "" {
+			m.scheduleReMark(frame.run.sessionID)
+		}
+	}
+	if err != nil {
+		m.logger.Warn("session relay could not answer the consumer for a frame", slog.String("session_id", frame.run.sessionID), slog.String("reply", reply), slog.String("error", err.Error()))
+	}
+	evicted.write(m, sessionID, notedAt)
+	if takenLine {
+		go func() {
+			defer m.lines.Done()
+			m.logRefusedFrameEnd(sessionID, takenKey, takenRefused, frame.delivered, bus.RelayReplyDone, takenAt)
+		}()
+	}
+}
+
+func (m *sessionRelays) onReplyControlSending(msg *nats.Msg) {
+	if m.beforeReply != nil {
+		m.beforeReply()
+	}
+	rest, ok := strings.CutPrefix(msg.Subject, m.replyPrefix)
+	if !ok {
+		return
+	}
+	sessionID, token, ok := strings.Cut(rest, ".")
+	if !ok {
+		return
+	}
+	if proofToken, proof := relayProofToken(token); proof {
+		if key, ok := relayFirstHandling(msg.Data); ok {
+			m.framesMu.Lock()
+			if !m.repliesClosed {
+				if proof := m.settleProofLocked(sessionID, proofToken); proof != nil {
+					m.recordFirstHandlingLocked(proof.key.attempt, proof.key.publication, key, proofToken)
+				}
+			}
+			m.framesMu.Unlock()
+		}
+		return
+	}
+	reply := string(bytes.TrimSpace(msg.Data))
+	countedWithheld, reason := relayAnswerOf(msg)
+	noticeNotCanonical := countedWithheld && reason == withheldNoticeNotCanonical
+	withheld := (reply == bus.RelayReplyNak || reply == bus.RelayReplyDone) &&
+		(countedWithheld || msg.Header.Get(relayHeaderWithheld) == "true")
+	var (
+		summary   relayRefusalSummary
+		isSummary bool
+		class     int
+		isClass   bool
+	)
+	switch reply {
+	case bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak:
+	default:
+		if summary, isSummary = parseRelayRefusalSummary(msg.Data); !isSummary {
+			if class, isClass = parseRelayRefusedClass(msg.Data); !isClass {
+				return
+			}
+		}
+	}
+	m.framesMu.Lock()
+	if m.repliesClosed {
+		m.framesMu.Unlock()
+		return
+	}
+	awaited, notice := token, false
+	if frameToken, ok := m.noticeFrames[token]; ok {
+		awaited, notice = frameToken, true
+	}
+	frame := m.frames[awaited]
+	live := frame != nil
+	var receipt relayReceipt
+	if live {
+		receipt = frame.receiptOf(notice)
+	} else {
+		if !withheld && !isClass && !isSummary {
+			if proofToken, ok := relayTransportProofToken(token); ok {
+				m.settleProofLocked(sessionID, proofToken)
+			}
+		}
+		var known bool
+		if receipt, known = m.forgotten[token]; !known {
+			m.framesMu.Unlock()
+			return
+		}
+	}
+	if receipt.sessionID != sessionID {
+		now := m.clk().Now()
+		logLine := m.refusedLoggedAt.IsZero() || now.Sub(m.refusedLoggedAt) >= relayRefusedReplyLogEvery
+		held := m.refusedHeld
+		if logLine {
+			m.refusedLoggedAt, m.refusedHeld = now, 0
+		} else {
+			m.refusedHeld++
+		}
+		m.framesMu.Unlock()
+		if logLine {
+			m.logger.Warn("session relay refused a reply naming another session than the one its frame was sent to; the frame is unchanged",
+				slog.String("session_id", receipt.sessionID), slog.String("reply_session_id", sessionID), slog.String("reply", reply),
+				slog.Int("held", held))
+		}
+		return
+	}
+	if isClass || isSummary {
+		if !live {
+			m.framesMu.Unlock()
+			return
+		}
+		if isClass {
+			now := m.clk().Now()
+			evicted := m.evictedLineLocked(m.noteRefusalClassLocked(frame, class, now))
+			m.framesMu.Unlock()
+			evicted.write(m, sessionID, now)
+			return
+		}
+		first := !frame.summaryHeard
+		frame.summaryHeard = true
+		if first {
+			m.lines.Add()
+		}
+		m.framesMu.Unlock()
+		if first {
+			go func() {
+				defer m.lines.Done()
+				m.logRefusalSummary(sessionID, summary)
+			}()
+		}
+		return
+	}
+	if receipt.notice && (countedWithheld || reply != bus.RelayReplyNak) {
+		countedWithheld, reason = true, refusalTooLarge
+	}
+	if withheld && (receipt.heard || receipt.withheld || false && namesEarlierSending(msg, receipt.sending)) {
+		if countedWithheld {
+			m.refusalCountedLocked(receipt, reason)
+		}
+		m.framesMu.Unlock()
+		return
+	}
+	if receipt.withheld {
+		m.replyCountedLocked(receipt, reply, countedWithheld, reason)
+		m.hostAfterWithheldLocked(token, receipt, reply)
+		m.framesMu.Unlock()
+		return
+	}
+	if !withheld && !live {
+		receipt.heard = true
+		m.forgotten[token] = receipt
+	}
+	var completed session.ExpiryKey
+	switch {
+	case live:
+		completed = session.ExpiryKey{StreamID: frame.streamID, Sequence: frame.streamSeq}
+	case receipt.identity != nil:
+		completed = session.ExpiryKey{StreamID: receipt.identity.key.streamID, Sequence: receipt.identity.key.seq}
+	}
+	var word *session.ExpiryDelivery
+	if withheld {
+		word = &receipt.delivery
+	}
+	var write *answerWrite
+	recordedFirst, takenSince := false, reply == bus.RelayReplyDone && !m.expiryAnsweredLocked(receipt.relay, completed, word)
+	if countedWithheld && takenSince {
+		m.refusalCountedLocked(receipt, reason)
+	} else {
+		m.replyCountedLocked(receipt, reply, countedWithheld, reason)
+	}
+	if reply == bus.RelayReplyDone && !takenSince {
+		if m.expiryAnswerCounts(sessionID, completed) || m.markedElsewhere(receipt) {
+			recordedFirst = live && m.reserveAnswerLocked(frame) != nil
+			write = m.writeAnswerLocked(sessionID, completed, word)
+		}
+		if withheld {
+			m.keepWithheldLocked(token, receipt)
+		}
+	}
+	if !live {
+		m.framesMu.Unlock()
+		return
+	}
+	frame.withheld, frame.takenSince, frame.write, frame.recordedFirst = word, takenSince, write, recordedFirst
+	if frame.pull != nil && !frame.answered {
+		frame.pull.FrameAnswered(withheld)
+	}
+	if !withheld && frame.proofReply != "" {
+		m.settleProofLocked(sessionID, replyLastToken(frame.proofReply))
+	}
+	frame.answered = true
+	var (
+		takenLine    bool
+		takenKey     relayRefusal
+		takenRefused relayRefused
+		takenAt      time.Time
+		evicted      relayEvictedLine
+		notedAt      time.Time
+		owesReceipt  bool
+	)
+	switch reply {
+	case bus.RelayReplyNak:
+		notedAt = m.clk().Now()
+		evicted = m.evictedLineLocked(m.noteRefusalLocked(frame, notedAt, noticeNotCanonical))
+	case bus.RelayReplyDone:
+		if takenKey, takenRefused, takenLine = m.takeRefusalLocked(frame); takenLine && takenRefused.naks > 0 {
+			takenAt = m.clk().Now()
+			m.lines.Add()
+		} else {
+			takenLine = false
+		}
+		owesReceipt = !notice && !withheld && frame.receipt.ID != ""
+		if (owesReceipt || write != nil) && !frame.probed {
+			m.lines.Add()
+		}
+	}
+	if reply == bus.RelayReplyDone || reply == bus.RelayReplyNak {
+		delete(m.frames, awaited)
+		delete(frame.run.outstanding, awaited)
+		delete(m.noticeFrames, frame.noticeToken())
+	}
+	frame.run.answered.Store(true)
+	probed, reMark := frame.probed, false
+	if probed {
+		frame.probeReply = reply
+		frame.probeReceipt = owesReceipt
+		if reply == bus.RelayReplyNak {
+			frame.nakUntil = m.clk().Now().Add(relayNakDelayFor(m.nakDelay, frame.delivered))
+		}
+		select {
+		case frame.run.replied <- struct{}{}:
+		default:
+		}
+		reMark = reply == bus.RelayReplyNak && frame.gapMark != ""
+	}
+	m.framesMu.Unlock()
+	var err error
+	switch {
+	case probed:
+		if reMark {
+			m.scheduleReMark(frame.run.sessionID)
+		}
+	case reply == bus.RelayReplyProgress:
+		err = frame.acker.InProgress()
+	case reply == bus.RelayReplyDone:
+		switch {
+		case owesReceipt:
+			go func() {
+				defer m.lines.Done()
+				m.settleOwedReceipt(context.Background(), frame)
+			}()
+		case write != nil:
+			go func() {
+				defer m.lines.Done()
+				m.acknowledgeAnswered(frame)
+			}()
+		default:
+			m.acknowledgeAnswered(frame)
+		}
+	case reply == bus.RelayReplyNak:
+		err = frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered))
+		if frame.gapMark != "" {
+			m.scheduleReMark(frame.run.sessionID)
+		}
+	}
+	if err != nil {
+		m.logger.Warn("session relay could not answer the consumer for a frame", slog.String("session_id", frame.run.sessionID), slog.String("reply", reply), slog.String("error", err.Error()))
+	}
+	evicted.write(m, sessionID, notedAt)
+	if takenLine {
+		go func() {
+			defer m.lines.Done()
+			m.logRefusedFrameEnd(sessionID, takenKey, takenRefused, frame.delivered, bus.RelayReplyDone, takenAt)
+		}()
+	}
+}
+
+func (m *sessionRelays) relayNATSControlUngrouped(ctx context.Context, run *relayRun) relayOutcome {
+	sessionID := run.sessionID
+	if m.repositories != nil {
+		if _, admitted := m.delivery.admissions.of(sessionID); !admitted {
+			m.delivery.registrations.mark(sessionID)
+			m.logger.Info("edge relay holds the session's messages in its consumer until the session registers or claims a role through this listener",
+				slog.String("session_id", sessionID))
+			return relayEnded
+		}
+	}
+	start, pull, outcome := m.restart(ctx, run)
+	if pull == nil {
+		return outcome
+	}
+	run.pull = pull
+	m.expiryPulls(run, pull)
+	recordCtx, cancelRecord := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
+	m.recordLastFloor(recordCtx, sessionID, start)
+	cancelRecord()
+	if run.lost != nil {
+		m.forget(run, relayForgetPullEnd)
+		run.lost.Stop()
+		run.lost = nil
+	}
+	endedByPull := false
+	defer func() {
+		now := m.clk().Now()
+		if ago, heard := pull.HeardServer(); heard {
+			run.heardAt = now.Add(-ago)
+		}
+		if ctx.Err() == nil {
+			if endedByPull {
+				if pull.Connected() {
+					_ = pull.Detach(m.handOverCtx)
+				}
+				run.lost = pull
+				return
+			}
+			if run.probe == nil {
+				m.forget(run, relayForgetOther)
+			}
+			pull.Stop()
+			return
+		}
+		m.handOver(run, pull, run.endCause(ctx))
+	}()
+	if start.StreamID == "" {
+		m.logger.Warn("session relay could not read the stream's identity; retrying", slog.String("session_id", sessionID), slog.String("error", bus.ErrNoStreamID.Error()))
+		return relayRetry
+	}
+	streamID, gapReason, owed, carried := start.StreamID, bus.RelayGapRetention, "", ""
+	earlier := map[uint64]uint64{}
+	if start.Requeued > 0 {
+		if came, err := pull.AwaitRequeued(ctx, start); err == nil && came == 0 && run.requeueRepeats < relayRequeueRepeats {
+			run.requeueRepeats++
+			m.logger.Info("session relay restarts again: none of the unconfirmed messages its restart had the server put back came",
+				slog.String("session_id", sessionID), slog.Int("unconfirmed", start.Requeued), slog.Int("repeat", run.requeueRepeats))
+			return relayRewind
+		}
+	}
+	run.requeueRepeats = 0
+	gap := start.Gap && m.frontGap(sessionID, streamID, start.AckFloor, start.FirstSeq, nil)
+	var gone *session.ExpiryKey
+	if gap {
+		gone = &session.ExpiryKey{StreamID: session.FrontKeyStream(streamID), Sequence: start.FirstSeq - 1}
+	}
+	var notice *expiryNotice
+	if gap {
+		entry, _ := m.sessions.Get(sessionID)
+		notice = &expiryNotice{key: *gone, confirms: entry.ConfirmsGap, front: true}
+	}
+	judged := m.judgeExpiryStart(ctx, sessionID, start, gone)
+	m.pruneRefusals(run, start)
+	m.pruneProofs(run, start)
+	take := func(msg bus.SessionMessage) (frame readyFrame, shows bool) {
+		again := start.HandedOutBefore(msg)
+		if start.Requeued > 0 && msg.StreamSeq <= start.PriorDelivered {
+			if before, seen := earlier[msg.StreamSeq]; !seen || msg.Delivered <= before {
+				earlier[msg.StreamSeq] = msg.Delivered - 1
+			}
+			msg.Delivered -= earlier[msg.StreamSeq]
+		}
+		mail := m.takeExpiry(run, streamID, msg, again)
+		if m.answersRepeat(run, streamID, msg) {
+			return readyFrame{}, false
+		}
+		read, _ := roleframe.Read(msg.Data)
+		verdict, taken := m.judgeFrame(ctx, sessionID, streamID, msg, read, m.laneVerdict(ctx, sessionID, msg), nil)
+		if taken.handled {
+			if taken.ended {
+				m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndKeptLane)
+			}
+			return readyFrame{}, false
+		}
+		verdict = lastFrameStep(verdict, msg.Data, m.repositories == nil, sessionID, m.logger)
+		switch verdict.action {
+		case frameHold:
+			return readyFrame{}, false
+		case frameGiveBack:
+			if err := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered)); err != nil {
+				m.logger.Warn("listener could not give back a frame of a private project it cannot place yet, or a lane frame it could not read again; the consumer delivers it again once its ack wait has passed",
+					slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("error", err.Error()))
+			}
+			return readyFrame{}, false
+		case frameAnswerUnknown:
+			mark, err := m.noteRepositoryGap(ctx, sessionID)
+			if err != nil {
+				m.giveBackWithheld(sessionID, msg, err)
+				return readyFrame{}, false
+			}
+			gap, gapReason, owed = true, bus.JoinRelayGap(gap, gapReason, bus.RelayGapRepositoryWithheld), mark
+			m.refuse(run, streamID, msg, read.Role, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			return readyFrame{}, false
+		case frameDrop:
+			m.endGiveBacks(sessionID, verdict)
+			role := read.Role
+			if verdict.reason == withheldAnotherSessionForm || verdict.reason == withheldSessionList {
+				role = ""
+			}
+			m.refuse(run, streamID, msg, role, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			return readyFrame{}, false
+		}
+		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
+		if err != nil {
+			named, nakErr := m.giveBackUnresolvedCopy(run, msg, err)
+			if named {
+				m.logger.Warn("listener could not resolve a CI copy reference; the consumer will retry it",
+					slog.String("session_id", sessionID), slog.String("subject", msg.Subject),
+					slog.Uint64("stream_seq", msg.StreamSeq), slog.Any("error", errors.Join(err, nakErr)))
+			}
+			return readyFrame{}, false
+		}
+		if !found {
+			if m.acknowledgeWithheld(sessionID, streamID, msg, "ci_copy_absent") {
+				m.takenElsewhere(sessionID, streamID, msg.StreamSeq)
+			}
+			return readyFrame{}, false
+		}
+		return readyFrame{msg: msg, role: read.Role, verdict: verdict, mail: mail}, true
+	}
+	show := func(frame readyFrame) (outcome relayOutcome, ended bool) {
+		if owed == "" {
+			if mark := m.owedRepositoryGap(sessionID); mark != "" && mark != carried {
+				owed = mark
+				gap, gapReason = true, bus.JoinRelayGap(gap, gapReason, bus.RelayGapRepositoryWithheld)
+			}
+		}
+		m.endGiveBacks(sessionID, frame.verdict)
+		frame.msg.Data = frame.verdict.data(frame.msg.Data)
+		if notice != nil && !m.frontGap(sessionID, streamID, start.AckFloor, start.FirstSeq, nil) {
+			gap, gapReason = gapWithoutNotice(owed)
+			notice = nil
+		}
+		if notice == nil {
+			select {
+			case ready := <-judged:
+				if m.expiryFrameCarries(sessionID, ready.key) {
+					notice = ready
+					gap, gapReason = true, bus.JoinRelayGap(gap, gapReason, bus.RelayGapRetention)
+				}
+			default:
+			}
+		}
+		if notice != nil && notice.front {
+			m.frontFramed(run, notice.key)
+		}
+		source := frameSource{role: frame.role, streamID: streamID, judgedBy: frame.verdict.judgedBy}
+		if err := m.publishFrame(ctx, run, frame.msg, source, gap, gapReason, owed, notice); err != nil {
+			if ctx.Err() != nil {
+				return relayEnded, true
+			}
+			m.logger.Warn("session relay could not publish a frame; restarting at the ack floor", slog.String("session_id", sessionID), slog.String("error", err.Error()))
+			return relayRetry, true
+		}
+		run.sentFrame = true
+		if notice != nil {
+			if told := *notice; !told.confirms {
+				m.runs.Go(func() { m.expiryTold(context.WithoutCancel(ctx), sessionID, told.key) })
+			}
+			notice = nil
+		}
+		if owed != "" {
+			m.repositoryGapSent(ctx, sessionID, owed)
+			carried = owed
+		}
+		gap, gapReason, owed = false, bus.RelayGapRetention, ""
+		return relayEnded, false
+	}
+	for {
+		next := ctx
+		cancelNext := context.CancelFunc(func() {})
+		if deadline, sent, waiting := m.receiptDeadline(run); waiting {
+			c := m.clk()
+			if !c.Now().Before(deadline) {
+				m.readReplies(ctx)
+				if deadline, sent, waiting = m.receiptDeadline(run); waiting && !c.Now().Before(deadline) && m.rememberProbe(run, sent) {
+					return relayPaused
+				}
+				continue
+			}
+			next, cancelNext = c.WithDeadline(ctx, deadline)
+		}
+		msg, err := pull.Next(next)
+		cancelNext()
+		if err != nil {
+			if ctx.Err() != nil {
+				return relayEnded
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				continue
+			}
+			endedByPull = true
+			return m.pullEnded(run, err)
+		}
+		first, shows := take(msg)
+		if !shows {
+			continue
+		}
+		frames := []readyFrame{first}
+		for false && first.mail.due && m.moreHandedOut(ctx, run, pull, start, len(frames)) {
+			msg, err := pull.Next(ctx)
+			if err != nil {
+				break
+			}
+			if frame, shows := take(msg); shows {
+				frames = append(frames, frame)
+			}
+		}
+		if err := m.oweShown(ctx, run, streamID, frames); err != nil {
+			if ctx.Err() != nil {
+				return relayEnded
+			}
+			m.logger.Warn("session relay could not record as owed to the session the messages that it is about to show again; restarting at the ack floor",
+				slog.String("session_id", sessionID), slog.Uint64("stream_seq", first.msg.StreamSeq), slog.Int("messages", len(frames)), slog.String("error", err.Error()))
+			return relayRetry
+		}
+		for _, frame := range frames {
+			if outcome, ended := show(frame); ended {
+				return outcome
+			}
+		}
+	}
 }
