@@ -384,15 +384,17 @@ func TestDoubtAWholePathIntoAnotherCheckout(t *testing.T) {
 }
 
 // meanwhile makes a script run once in the next build, after the analysis of the test binary and before it is compiled:
-// the plug-in then calls the rewriter, here through a program that does this first. It says whether the script has run.
-func (h *host) meanwhile() (arm func(script string), done func() bool) {
+// the plug-in then calls the rewriter, here through a program that does this first. The plug-in calls it for the package and for
+// its tests at once: the script runs in the call that is given this file, or in the first one where that is "". It says whether
+// the script has run.
+func (h *host) meanwhile(file string) (arm func(script string), done func() bool) {
 	h.t.Helper()
 	dir := h.t.TempDir()
 	at, once := filepath.Join(dir, "rewrite"), filepath.Join(dir, "once")
 	real := h.args[1]
 	h.args[1] = at
-	h.program(at, fmt.Sprintf("#!/bin/sh\nif mkdir '%s.lock' 2>/dev/null; then\n\t[ ! -e '%s' ] || { . '%s' && mv '%s' '%s.done'; }\n\t'%s' \"$@\"\n\tcode=$?\n\t[ ! -e '%s.after' ] || { . '%s.after' && rm '%s.after'; }\n\trmdir '%s.lock'\n\texit $code\nfi\nwhile [ -e '%s.lock' ]; do sleep 0.02; done\nexec \"$0\" \"$@\"\n",
-		once, once, once, once, once, real, once, once, once, once, once))
+	h.program(at, fmt.Sprintf("#!/bin/sh\ncase \" $* \" in *'%s '*) ;; *) exec '%s' \"$@\" ;; esac\nif mkdir '%s.lock' 2>/dev/null; then\n\t[ ! -e '%s' ] || { . '%s' && mv '%s' '%s.done'; }\n\t'%s' \"$@\"\n\tcode=$?\n\t[ ! -e '%s.after' ] || { . '%s.after' && rm '%s.after'; }\n\trmdir '%s.lock'\n\texit $code\nfi\nwhile [ -e '%s.lock' ]; do sleep 0.02; done\nexec \"$0\" \"$@\"\n",
+		file, real, once, once, once, once, once, real, once, once, once, once, once))
 	arm = func(script string) {
 		during, after, _ := strings.Cut(script, "\n---\n")
 		h.program(once, during+"\n")
@@ -417,7 +419,7 @@ func TestACompilerThatIsAnotherOneOnlyWhileTheTestIsBuilt(t *testing.T) {
 			h := only(t, foreign)
 			h.env = append(h.env, "CGO_ENABLED=1")
 			withCompiler(&first, "1.1", "1")(h)
-			arm, done := h.meanwhile()
+			arm, done := h.meanwhile("")
 			engine, store := program(t), t.TempDir()
 			back, then := filepath.Join(t.TempDir(), "back"), ""
 			first.put(h, back, "")
@@ -448,16 +450,16 @@ func TestAnEditThatIsTakenBackWhileTheTestIsBuilt(t *testing.T) {
 		"p.go":      "package project\n\nfunc Word() int { return 1 }\n",
 		"p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestWord(t *testing.T) {\n\tif Word() != 2 {\n\t\tt.Fatal(Word())\n\t}\n}\n",
 	})
-	arm, done := h.meanwhile()
-	engine, store := program(t), t.TempDir()
 	file := filepath.Join(h.root, "p.go")
+	arm, done := h.meanwhile(file)
+	engine, store := program(t), t.TempDir()
 	arm(fmt.Sprintf("sed -i 's/return 1/return 2/' '%s'\n---\nsed -i 's/return 2/return 1/' '%s'", file, file))
 	lines, said, err := h.try("run", engine, store)
 	if !done() {
 		t.Fatalf("nothing was edited: %v\n%s\n%s", err, strings.Join(lines, "\n"), said)
 	}
 	if !strings.HasPrefix(lines[0], "ran ") {
-		t.Skipf("the edit did not reach the binary: %s", lines)
+		t.Fatalf("the edit did not reach the binary: %s", lines)
 	}
 	if now := h.goTest("TestWord"); now != "FAIL" {
 		t.Fatalf("go test says %s, want FAIL", now)
@@ -518,8 +520,8 @@ func TestATestThatTookAnotherWayRunsForAnEditOfTheOther(t *testing.T) {
 		before, last = last, h.way(engine, store)
 	}
 	h.edit("p.go", "Unused() int { return 1 }", "Unused() int { return 2 }")
-	if ran, _ := h.engine(engine, store); len(ran) != 0 {
-		t.Errorf("after an edit of what no run used these ran: %v", ran)
+	if lines, _ := h.lines(engine, store); !strings.HasPrefix(lines[0], "kept ") {
+		t.Errorf("after an edit of what no run used: %s", strings.Join(lines, "\n"))
 	}
 	h.edit("p.go", before+"() int { return 1 }", before+"() int { return 2 }")
 	if ran, _ := h.engine(engine, store); len(ran) != 1 {
