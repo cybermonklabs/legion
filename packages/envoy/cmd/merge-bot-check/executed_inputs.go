@@ -116,7 +116,11 @@ func executedByCommand(workspace string, entries []string) (executedInventory, e
 	}
 	defer func() { _ = root.Close() }()
 	for _, entry := range entries {
-		info, err := root.Stat(entry)
+		real, err := executedRealPath(root, entry)
+		if err != nil {
+			return executedInventory{}, fmt.Errorf("entry %s: %w", entry, err)
+		}
+		info, err := root.Lstat(real)
 		if err != nil {
 			return executedInventory{}, fmt.Errorf("entry %s: %w", entry, err)
 		}
@@ -132,26 +136,32 @@ func executedByCommand(workspace string, entries []string) (executedInventory, e
 		if files[file] || !filepath.IsLocal(file) {
 			continue
 		}
-		info, err := root.Stat(file)
-		if errors.Is(err, fs.ErrNotExist) {
+		// Resolve the path one part at a time before reading it. os.Root alone is not enough: under
+		// gVisor, the kernel that runs the build service's pods, a directory link in the middle of a
+		// path is followed out of the root. A path that leaves the workspace is listed, not read.
+		real, err := executedRealPath(root, file)
+		switch {
+		case errors.Is(err, errExecutedUnresolved):
+			files[file] = true
 			continue
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case err != nil:
+			return executedInventory{}, fmt.Errorf("stat %s: %w", file, err)
 		}
+		info, err := root.Lstat(real)
 		if err != nil {
-			if executedLinkOut(root, file) {
-				files[file] = true
-				continue
-			}
 			return executedInventory{}, fmt.Errorf("stat %s: %w", file, err)
 		}
 		if !info.Mode().IsRegular() {
 			continue
 		}
-		text, err := root.ReadFile(file)
+		text, err := root.ReadFile(real)
 		if err != nil {
 			return executedInventory{}, fmt.Errorf("read %s: %w", file, err)
 		}
 		files[file] = true
-		if real, ok := executedRealPath(root, file); ok && real != file {
+		if real != file {
 			queue = append(queue, real)
 		}
 		here, ext := path.Dir(file), path.Ext(file)
@@ -169,10 +179,15 @@ func executedByCommand(workspace string, entries []string) (executedInventory, e
 					queue = append(queue, candidate)
 				}
 				if strings.HasPrefix(candidate, ".github/") && !strings.HasPrefix(candidate, ".github/workflows/") && !executedScript(candidate) && !executedTest(candidate) {
-					info, err := root.Stat(candidate)
-					if err == nil && info.Mode().IsRegular() || err != nil && !errors.Is(err, fs.ErrNotExist) && executedLinkOut(root, candidate) {
+					real, err := executedRealPath(root, candidate)
+					var info fs.FileInfo
+					if err == nil {
+						info, err = root.Lstat(real)
+					}
+					switch {
+					case errors.Is(err, errExecutedUnresolved), err == nil && info.Mode().IsRegular():
 						data[candidate] = true
-					} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+					case err != nil && !errors.Is(err, fs.ErrNotExist):
 						return executedInventory{}, fmt.Errorf("stat %s: %w", candidate, err)
 					}
 				}
@@ -276,7 +291,13 @@ func executedBoundary(c byte) bool {
 	return !executedWord(c) && !strings.ContainsRune("/.$-", rune(c))
 }
 
-func executedRealPath(root *os.Root, name string) (string, bool) {
+// errExecutedUnresolved marks a path that does not resolve inside the workspace: a link with an
+// absolute target, a ".." above the root, or a chain of more than 40 links.
+var errExecutedUnresolved = errors.New("does not resolve inside the workspace")
+
+// executedRealPath resolves name inside root one part at a time, with Lstat and Readlink, so no
+// call ever asks the kernel to follow a link. The result names no link.
+func executedRealPath(root *os.Root, name string) (string, error) {
 	var resolved []string
 	pending := strings.Split(name, "/")
 	for hops := 0; len(pending) > 0; {
@@ -287,7 +308,7 @@ func executedRealPath(root *os.Root, name string) (string, bool) {
 			continue
 		case "..":
 			if len(resolved) == 0 {
-				return "", false
+				return "", errExecutedUnresolved
 			}
 			resolved = resolved[:len(resolved)-1]
 			continue
@@ -295,31 +316,25 @@ func executedRealPath(root *os.Root, name string) (string, bool) {
 		current := strings.Join(slices.Concat(resolved, []string{part}), "/")
 		info, err := root.Lstat(current)
 		if err != nil {
-			return "", false
+			return "", err
 		}
 		if info.Mode()&fs.ModeSymlink == 0 {
 			resolved = append(resolved, part)
 			continue
 		}
 		if hops++; hops > 40 {
-			return "", false
+			return "", errExecutedUnresolved
 		}
 		link, err := root.Readlink(current)
-		if err != nil || path.IsAbs(link) {
-			return "", false
+		if err != nil {
+			return "", err
+		}
+		if path.IsAbs(link) {
+			return "", errExecutedUnresolved
 		}
 		pending = slices.Concat(strings.Split(link, "/"), pending)
 	}
-	return strings.Join(resolved, "/"), true
-}
-
-func executedLinkOut(root *os.Root, name string) bool {
-	for p := name; p != "." && p != "/"; p = path.Dir(p) {
-		if info, err := root.Lstat(p); err == nil && info.Mode()&fs.ModeSymlink != 0 {
-			return true
-		}
-	}
-	return false
+	return strings.Join(resolved, "/"), nil
 }
 
 func executedShellCode(text string) []string {
