@@ -186,6 +186,7 @@ go_library(
         "copy_probe.go",
         "copy_references.go",
         "copy_rename.go",
+        "copy_review_pins.go",
         "copy_rule_inventory.go",
         "copy_rules.go",
         "copy_scrub.go",
@@ -1357,6 +1358,38 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_review_pins_test.go
+# keep
+go_test(
+    name = "loadtest_copy_review_pins_test",
+    size = "small",
+    srcs = [
+        "copy_review_pins_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+        "version_delta_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 
