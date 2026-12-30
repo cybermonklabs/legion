@@ -848,7 +848,7 @@ func TestTheCopyRenamesAPrivateKeyThatIsAWordToAKeyNoProjectHolds(t *testing.T) 
 	if !copyServerVocabulary[private] {
 		t.Fatalf("%s is no word of the server's code, so the test names no vocabulary key", private)
 	}
-	drawn, err := (&copyPrivateIDs{seed: copyDefaultScrubSeed, taken: map[string]bool{}}).image(private)
+	drawn, err := (&copyPrivateIDs{seed: copyDefaultScrubSeed, taken: map[string]bool{}}).image(private, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
