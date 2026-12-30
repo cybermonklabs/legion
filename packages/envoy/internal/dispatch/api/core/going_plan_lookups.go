@@ -188,7 +188,7 @@ func (b *PlanBackend) claimPermitted(ctx context.Context, issue model.Issue, rel
 			err = ClaimBlockedBy(issue.Claim, b.writer.Actor, rule, judge, time.Now())
 		}
 	}
-	var conflict *ClaimConflict
+	var conflict *claimConflict
 	if errors.As(err, &conflict) {
 		return goingplan.Refusal{Reason: "the issue's claim is held by someone else"}
 	}
@@ -467,7 +467,7 @@ func (b *PlanBackend) IssueForAPI(ctx context.Context, ref string) (model.Issue,
 	if named, ok := text.ParseRef(ref, b.server.Deps.Origins); ok && named.Kind == "issue" {
 		ref = named.IssueKey
 	}
-	keys, err := issueRefKeysOn(ctx, b.Q, ref)
+	keys, err := IssueRefKeysOn(ctx, b.Q, ref)
 	if err != nil {
 		return model.Issue{}, goingPlanPermission(err)
 	}

@@ -78,6 +78,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Without a command-line pin, `--config=ci` uses `.bazelrc` and other commands use Bazel defaults.
   Test deadlines must fit those limits.
   If committed checker files change, the comparison base's checker runs on both committed trees concurrently.
+  For comparisons from `2121ea967` that include `face9e6d2`, both replays use the latter commit's verified `bazel/slow_tests.py` for moved shards.
+  That rule charges each extra shard to a removed or shortened test.
+  Neither replay reads the candidate's checker.
   Before the candidate's checker starts, the comparison saves new findings from the base checker.
   A new finding from either checker fails the check.
   Run `LEGION_BASE_SHA=<commit> bash bazel/check-inventory.sh` to compare with that commit and check changes to the checker.
