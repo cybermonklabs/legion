@@ -309,8 +309,8 @@ func TestADelayedLiveUpgradeNamesTheAdmittedScopesNotABackgroundCheck(t *testing
 		admitted = all[0]
 		return true
 	})
-	if !slices.Equal(admitted.caller.Credential.Scopes, []string{model.ScopePerson, model.ScopeApprove}) {
-		t.Errorf("the socket was admitted under %v, want person and approve", admitted.caller.Credential.Scopes)
+	if !slices.Equal(admitted.Caller.Credential.Scopes, []string{model.ScopePerson, model.ScopeApprove}) {
+		t.Errorf("the socket was admitted under %v, want person and approve", admitted.Caller.Credential.Scopes)
 	}
 	client := testserver.NewSocketClient(upgrade.conn).Read()
 	if response := pair.a.Serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.cookie); response.Code != http.StatusNoContent {
