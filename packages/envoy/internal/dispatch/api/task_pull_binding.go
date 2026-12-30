@@ -189,9 +189,6 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 		if current, err = workflowstore.ReadTaskPullHead(ctx, tx, repository, task.PullRequest); err != nil {
 			return err
 		}
-		if current.Issue != "" && current.Issue != issue {
-			return anotherIssuesTaskPull(repository, task.PullRequest)
-		}
 	}
 	if !commitid.Valid(current.Head) || current.Branch == "" || current.InRepository == nil {
 		return unknownTaskPull(task, repository)
