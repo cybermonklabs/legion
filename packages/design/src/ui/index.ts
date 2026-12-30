@@ -34,7 +34,7 @@ export {
 export { CopyButton, type CopyButtonProps } from "./CopyButton";
 export { CopyWordsButton, type CopyWordsButtonProps } from "./CopyWordsButton";
 export { Count } from "./Count";
-export { CONTROL_ROW } from "./control-size";
+export { CONTROL_CLEARANCE, CONTROL_GAP, CONTROL_ROW, CONTROL_WRAP } from "./control-size";
 export {
   AlertDialog,
   AlertDialogPopup,
