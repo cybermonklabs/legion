@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type joinedCases int
@@ -47,22 +48,27 @@ const (
 )
 
 func TestTaskMergeGateKeepsJoinedComponentReviews(t *testing.T) {
+	t.Parallel()
 	testJoinedComponentContent(t, joinedReviews, false, false)
 }
 
 func TestTaskMergeGateRefusesAJoinThatChanged(t *testing.T) {
+	t.Parallel()
 	testJoinedComponentContent(t, changedJoins, false, false)
 }
 
 func TestTaskMergeGateKeepsAJoinAcrossMergesOfMain(t *testing.T) {
+	t.Parallel()
 	testJoinedComponentContent(t, mergesOfMain, false, false)
 }
 
 func TestNativeJoinedTaskProofWithoutMergeBot(t *testing.T) {
+	t.Parallel()
 	testJoinedComponentContent(t, joinedReviews, true, false)
 }
 
 func TestNativeJoinedDeliveryUsesVerificationAtProtectedWrite(t *testing.T) {
+	t.Parallel()
 	testJoinedComponentContent(t, joinedReviews, true, true)
 }
 
@@ -124,6 +130,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.TaskSettlementFixture{TaskWorkflowRig: testserver.NewTaskWorkflowRig(t), Team: uuid.NewString()}
 			h := mergewindowtest.NewHarness(t, f.Database, mergewindowtest.CountGitHub())
 			const (
@@ -361,7 +368,8 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				return preview
 			}
 			deps := (*api.ServerDepsForTest(f.Served))
-			deps.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}))
+			deps.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}),
+				githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 			deps.ConflictWorker = h.Evaluator.Worker
 			ownerName, repositoryName, _ := strings.Cut(repo, "/")
 			token, _, err := deps.GitHub.RepositoryContentsToken(t.Context(), ownerName, repositoryName)
@@ -829,8 +837,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				return
 			}
 			if tc.stalePlan {
-				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-				defer cancel()
+				ctx := testwait.Context(t)
 				runnerTree := git("rev-parse", runnerHead+"^{tree}")
 				paused, resume := make(chan struct{}), make(chan struct{})
 				var pauseOnce sync.Once
