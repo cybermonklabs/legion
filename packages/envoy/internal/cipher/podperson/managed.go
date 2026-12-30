@@ -272,7 +272,8 @@ func (s ManagedSettings) MissingVerificationSettings() []string {
 		{"owner_issuer", s.OwnerIssuer != ""},
 		{"launcher_annotation", s.LauncherAnnotation != ""},
 		{"session_label", s.SessionLabel != ""},
-		{"protection with three policy and binding pins", len(s.Protection) == 3},
+		{"protection with three policy and binding pins, each with a resource name, a uid and a generation of 1 or more", len(s.Protection) == 3 &&
+			!slices.ContainsFunc(s.Protection, func(pin ProtectionPin) bool { return !pin.Policy.pinned() || !pin.Binding.pinned() })},
 	} {
 		if !field.set {
 			missing = append(missing, field.name)
@@ -478,9 +479,13 @@ type admissionObject struct {
 	} `json:"spec"`
 }
 
+func (p ResourcePin) pinned() bool {
+	return resourceName(p.Name) && p.UID != "" && p.Generation >= 1
+}
+
 func (a *APIServer) admission(ctx context.Context, resource, kind string, pin ResourcePin) (admissionObject, error) {
 	var answer admissionObject
-	if !resourceName(pin.Name) || pin.UID == "" || pin.Generation < 1 {
+	if !pin.pinned() {
 		return answer, ErrManagedPodUnverified
 	}
 	if err := a.call(ctx, http.MethodGet, "/apis/"+admissionAPI+"/"+resource+"/"+url.PathEscape(pin.Name), nil, "the managed worker admission configuration", &answer); err != nil {
