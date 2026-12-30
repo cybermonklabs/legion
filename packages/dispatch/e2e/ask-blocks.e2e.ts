@@ -5,6 +5,7 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
+  createProjectDocument,
   editArtifact,
   getAsk,
   getIssue,
@@ -288,6 +289,45 @@ test("a resolved decision block is read-only", async ({ browser }) => {
     await expect(hosted.getByTestId("ask-resolution-badge")).toHaveText("Resolved");
     await expect(hosted).toContainText("The decision is no longer needed.");
     await expect(ask.locator("form")).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+test("a decision in a project document draws its card and answers in place", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const { artifact } = await createProjectDocument("CORE", {
+    content: "# Runbook\n\nContext before the decision.\n",
+    name: "runbook.md",
+  });
+  await editArtifact(
+    artifact.id,
+    {
+      ops: [
+        {
+          after: "end",
+          markdown:
+            ':::ask{#runbook-order multiple="false" state="open"}\nWhich service moves first?\n\n- Ledger: Move the ledger first\n- Mirror: Move the mirror first\n:::\n',
+          op: "insert",
+        },
+      ],
+    },
+    { as: "agent" }
+  );
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/projects/CORE/documents/${artifact.slug}`);
+    const ask = documentEditor(page).locator('[data-dispatch-ask-block="runbook-order"]');
+    const hosted = await expectHosted(ask);
+    await pickOption(hosted, "Ledger Move the ledger first");
+    const answer = hosted.locator("[data-ask-answer]");
+    await answer.fill("The ledger first.");
+    await answer.press("Control+Enter");
+    await expect(ask).toContainText("Answered by alice");
+    await expect(hostedCard(ask)).toContainText("The ledger first.");
   } finally {
     await alice.close();
   }
