@@ -3,10 +3,10 @@
 # must fail: TestWhatAFollowedTopicLeavesOut/public_project_of_others
 --- a/packages/envoy/internal/catchup/topics/topics.go
 +++ b/packages/envoy/internal/catchup/topics/topics.go
-@@ -46,7 +46,7 @@
- 		Allowed:                allowed,
+@@ -57,7 +57,7 @@
  		ProjectAccess:          accessTo(others, private),
  		NoProjectTopic:         namesNone && !leavesProjectOpen(topic),
+ 		SlackInSessionProject:  ownChannel,
 -		ReachesNoProject:       namesNone || len(others) > 0,
 +		ReachesNoProject:       namesNone,
  		ReachesPrivateProjects: namesNone,

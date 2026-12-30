@@ -1,0 +1,15 @@
+# nats-topics-full-list-lacks-nothing: the list of a full member counts as one of a limited member, so no list lacks what a limited member's did.
+# package: ./internal/catchup/topics/
+# must fail: TestTheRightsOfAListFollowTheWord
+--- a/packages/envoy/internal/catchup/topics/topics.go
++++ b/packages/envoy/internal/catchup/topics/topics.go
+@@ -22,9 +22,6 @@
+ 		return mailrules.ListRights{}
+ 	}
+ 	rights := mailrules.ListRights{Projects: reader.Projects, Others: 1}
+-	if reader.Member == visible.FullMember {
+-		rights.Others = 2
+-	}
+ 	return rights
+ }
+ 

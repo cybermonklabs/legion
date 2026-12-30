@@ -1,0 +1,13 @@
+# nats-calls-page-without-the-word: a full member's session gets no mail of a public project in its page.
+# package: ./internal/catchup/calls/
+# must fail: TestThePageShowsWhatTheWordOpens
+--- a/packages/envoy/internal/catchup/calls/mail.go
++++ b/packages/envoy/internal/catchup/calls/mail.go
+@@ -313,6 +313,7 @@
+ 
+ func (m *mailCall) viewer(ctx context.Context, r *reading) (copies.Viewer, error) {
+ 	reader := visible.ReaderOf(m.caller.Session, m.caller.Scope)
++	reader.Member = visible.LimitedMember
+ 	for _, box := range r.boxes {
+ 		reader.Replaced = append(reader.Replaced, box.at.Session)
+ 	}

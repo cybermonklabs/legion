@@ -4,12 +4,12 @@
 # must fail: TestEachReasonOfATopic/subagent_of_another_session
 --- a/packages/envoy/internal/catchup/topics/topics.go
 +++ b/packages/envoy/internal/catchup/topics/topics.go
-@@ -42,7 +42,7 @@
+@@ -51,7 +51,7 @@
  	parent, subagent := contracts.TaskSubagentTopicOwner(topic)
  	return mailrules.TopicFacts{
  		Session:                session,
 -		OwnSubagent:            subagent && parent == session,
 +		OwnSubagent:            subagent && parent != session,
  		Allowed:                allowed,
+ 		Member:                 scope.Member,
  		ProjectAccess:          accessTo(others, private),
- 		NoProjectTopic:         namesNone && !leavesProjectOpen(topic),

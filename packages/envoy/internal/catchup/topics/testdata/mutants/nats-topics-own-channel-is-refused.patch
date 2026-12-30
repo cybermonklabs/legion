@@ -1,0 +1,14 @@
+# nats-topics-own-channel-is-refused: a limited member's session cannot follow the channel of its own project.
+# package: ./internal/catchup/topics/
+# must fail: TestALimitedSessionFollowsOnlyWhatIsItsOwn/own_channel
+# must fail: TestALimitedSessionFollowsOnlyWhatIsItsOwn/thread_in_an_own_channel
+--- a/packages/envoy/internal/catchup/topics/topics.go
++++ b/packages/envoy/internal/catchup/topics/topics.go
+@@ -56,7 +56,6 @@
+ 		Member:                 scope.Member,
+ 		ProjectAccess:          accessTo(others, private),
+ 		NoProjectTopic:         namesNone && !leavesProjectOpen(topic),
+-		SlackInSessionProject:  ownChannel,
+ 		ReachesNoProject:       namesNone || len(others) > 0,
+ 		ReachesPrivateProjects: namesNone,
+ 	}

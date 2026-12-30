@@ -26,12 +26,17 @@ func whole(private ...string) visible.PrivateList {
 	return visible.PrivateList{State: visible.ListWhole, Projects: private}
 }
 
+func withChannels(private visible.PrivateList, channels map[string][]string) visible.PrivateList {
+	private.Channels = channels
+	return private
+}
+
 func viewer(projects ...string) Viewer {
 	return Viewer{
 		Reader: visible.Reader{
 			Session: own, Replaced: []string{replaced}, Projects: projects, RightsKnown: true, Member: visible.LimitedMember, ScopeOpensMail: true,
 		},
-		Private: whole("PRIV"), Channels: map[string][]string{"PRIV": {}}, MayFollow: []string{"notifications.>"},
+		Private: withChannels(whole("PRIV"), map[string][]string{"PRIV": {}}), MayFollow: []string{"notifications.>"},
 	}
 }
 
@@ -206,8 +211,7 @@ func TestTheTextGoesOutByteForByte(t *testing.T) {
 func TestAPrivateChannelHoldsItsEventBack(t *testing.T) {
 	t.Parallel()
 	channels := func(v Viewer, named map[string][]string) Viewer {
-		v.Private, v.Channels = whole("OWN", "PRIV"), named
-		return v
+		return withList(v, withChannels(whole("OWN", "PRIV"), named))
 	}
 	event := func(channel string) Entry { return message(t, slackLane+channel+".message", "slack") }
 	named := map[string][]string{"OWN": {"C1"}, "PRIV": {"C2", "C3"}}
@@ -278,12 +282,10 @@ func directMail(t *testing.T) map[string]Entry {
 
 func TestDirectMailGoesOutWhileTheListCannotBeRead(t *testing.T) {
 	t.Parallel()
-	unknown := viewer("INFRA")
-	unknown.Channels = nil
 	for state, v := range map[string]Viewer{
 		"list unread":      withList(viewer("INFRA"), visible.PrivateList{}),
 		"list partial":     withList(viewer("INFRA"), visible.PrivateList{State: visible.ListPartial}),
-		"unknown channels": unknown,
+		"unknown channels": withList(viewer("INFRA"), whole("PRIV")),
 	} {
 		for name, entry := range directMail(t) {
 			t.Run(state+"/"+name, func(t *testing.T) {

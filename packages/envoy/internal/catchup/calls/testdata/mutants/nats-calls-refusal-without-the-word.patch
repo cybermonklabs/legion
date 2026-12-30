@@ -1,0 +1,13 @@
+# nats-calls-refusal-without-the-word: a full member's session cannot refuse a copy that its page has shown.
+# package: ./internal/catchup/calls/
+# must fail: TestThePageShowsWhatTheWordOpens
+--- a/packages/envoy/internal/catchup/calls/refuse.go
++++ b/packages/envoy/internal/catchup/calls/refuse.go
+@@ -181,6 +181,7 @@
+ 		return "", err
+ 	}
+ 	reader := visible.ReaderOf(own.Session, scope)
++	reader.Member = visible.LimitedMember
+ 	reader.Replaced = slices.Clone(own.Record.Unfinished)
+ 	for _, name := range names.Sessions {
+ 		reader.Replaced = append(reader.Replaced, name.Session)

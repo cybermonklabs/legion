@@ -1,0 +1,13 @@
+# nats-calls-standing-topics-keep-the-old-word: a session that has become a limited member's keeps the topics of a full one.
+# package: ./internal/catchup/calls/
+# must fail: TestASessionThatBecomesLimitedLosesWhatOnlyAFullMemberMayFollow
+--- a/packages/envoy/internal/catchup/calls/stands.go
++++ b/packages/envoy/internal/catchup/calls/stands.go
+@@ -67,6 +67,7 @@
+ 		if err != nil {
+ 			return at, nil
+ 		}
++		scope.Member = native.TokenMemberFull
+ 		verdicts := topics.Judge(session, scope, c.settings.MayFollow, c.settings.Private.List(ctx, conn, store), list.Topics)
+ 		next := *lastEntry(at, topics.Rights(session, scope))
+ 		standing := len(next.Topics)

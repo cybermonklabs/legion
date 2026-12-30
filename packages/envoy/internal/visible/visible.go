@@ -85,12 +85,16 @@ type Reader struct {
 // ReaderOf returns the reader that stated rights make. They open mail where they open a role send, and
 // no scope word opens a private project: only the projects of the rights do.
 //
-// The member is the word of the sign-in, and a LimitedMember where the rights have no such word.
-func ReaderOf(session string, rights native.CanonicalScope, member Member) Reader {
-	return Reader{
-		Session: session, Projects: rights.Projects, RightsKnown: true, Member: member,
+// The member is the word that the rights state, and a LimitedMember where they state none.
+func ReaderOf(session string, rights native.CanonicalScope) Reader {
+	reader := Reader{
+		Session: session, Projects: rights.Projects, RightsKnown: true,
 		ScopeOpensMail: rights.MaySend(),
 	}
+	if rights.Member == native.TokenMemberFull {
+		reader.Member = FullMember
+	}
+	return reader
 }
 
 // ListState says how much of the list of private projects its reader has.
@@ -110,6 +114,9 @@ const (
 type PrivateList struct {
 	State    ListState
 	Projects []string
+	// Channels are the Slack channels that each of Projects names. A project whose channels are not known
+	// has none here, or nil. Judge does not read them: its caller puts them into Copy.Projects.
+	Channels map[string][]string
 }
 
 // Copy is a message as it is stored for a session.

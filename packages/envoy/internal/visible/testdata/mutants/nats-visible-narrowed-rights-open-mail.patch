@@ -5,11 +5,11 @@
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
 @@ -89,7 +89,7 @@
- func ReaderOf(session string, rights native.CanonicalScope, member Member) Reader {
- 	return Reader{
- 		Session: session, Projects: rights.Projects, RightsKnown: true, Member: member,
+ func ReaderOf(session string, rights native.CanonicalScope) Reader {
+ 	reader := Reader{
+ 		Session: session, Projects: rights.Projects, RightsKnown: true,
 -		ScopeOpensMail: rights.MaySend(),
 +		ScopeOpensMail: slices.Contains([]string{native.RoleScopeNamed, native.RoleScopePerson, native.RoleScopePublic, native.RoleScopeAll}, rights.Scope),
  	}
- }
- 
+ 	if rights.Member == native.TokenMemberFull {
+ 		reader.Member = FullMember

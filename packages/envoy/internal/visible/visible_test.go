@@ -591,11 +591,10 @@ func TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope(t *testing.T) {
 			if row.opens {
 				opened = Whole
 			}
-			var notStated Member
-			readerOf := func(member Member, projects ...string) Reader {
+			readerOf := func(member string, projects ...string) Reader {
 				rights := row.rights
-				rights.Projects = projects
-				return ReaderOf(reads, rights, member)
+				rights.Projects, rights.Member = projects, member
+				return ReaderOf(reads, rights)
 			}
 			for _, asked := range []struct {
 				what   string
@@ -603,10 +602,12 @@ func TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope(t *testing.T) {
 				copied Copy
 				want   Answer
 			}{
-				{"a public project", readerOf(FullMember, "INFRA"), pub, opened},
-				{"a public project, the member not stated", readerOf(notStated, "INFRA"), pub, Withheld},
-				{"a private project outside the rights", readerOf(FullMember, "INFRA"), priv, Withheld},
-				{"a private project of the rights", readerOf(FullMember, "INFRA", "PRIV"), priv, opened},
+				{"a public project", readerOf(native.TokenMemberFull, "INFRA"), pub, opened},
+				{"a public project, a limited member", readerOf(native.TokenMemberLimited, "INFRA"), pub, Withheld},
+				{"a public project, the member not stated", readerOf("", "INFRA"), pub, Withheld},
+				{"a public project of a limited member's rights", readerOf(native.TokenMemberLimited, "PUB"), pub, opened},
+				{"a private project outside the rights", readerOf(native.TokenMemberFull, "INFRA"), priv, Withheld},
+				{"a private project of the rights", readerOf(native.TokenMemberFull, "INFRA", "PRIV"), priv, opened},
 			} {
 				if got := Judge(asked.reader, private, asked.copied); got.Answer != asked.want {
 					t.Errorf("%s: answer %d, want %d", asked.what, got.Answer, asked.want)

@@ -180,14 +180,13 @@ func (c *refuseCall) visibility(ctx context.Context, own, at lists.State, entry 
 	if err != nil {
 		return "", err
 	}
-	reader := visible.ReaderOf(own.Session, scope, visible.LimitedMember)
+	reader := visible.ReaderOf(own.Session, scope)
 	reader.Replaced = slices.Clone(own.Record.Unfinished)
 	for _, name := range names.Sessions {
 		reader.Replaced = append(reader.Replaced, name.Session)
 	}
-	private, channels := c.settings.Private.Look(ctx, c.conn, c.store)
 	return accessOf(copies.Judge(copies.Viewer{
-		Reader: reader, Private: private, Channels: channels, Move: valueOf(at.NewestList.CameBy), MayFollow: c.settings.MayFollow,
+		Reader: reader, Private: c.settings.Private.List(ctx, c.conn, c.store), Move: valueOf(at.NewestList.CameBy), MayFollow: c.settings.MayFollow,
 	}, entry)), nil
 }
 

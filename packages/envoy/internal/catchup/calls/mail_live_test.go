@@ -4,6 +4,7 @@ package calls
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -124,6 +125,18 @@ func (s *stocked) holdsOf(session, subject, project, envelope string, change fun
 	require.NoError(s.t, err)
 	seq := s.appends(session, native.CopyHeader{LogSeq: logSeq, ListSeq: 1, Kind: native.CopyKindMessage, LogTime: testwait.Now().UnixNano()}, body, change)
 	return native.SessionPlace{Seq: seq, LogID: logIdentity, LogSeq: logSeq}
+}
+
+func (s *stocked) holdsIssue(session, project string) uint64 {
+	s.t.Helper()
+	subject := contracts.DispatchIssueSubject(project, project+"-1", "issue.updated")
+	envelope, err := json.Marshal(contracts.Envelope{
+		EventID: "event-1", Source: "dispatch", SourceEventID: "s-1", Topic: subject, DedupeKey: "key-1", IssuedAt: 1, PayloadSummary: "an issue", TraceID: "trace-1",
+		Payload: `{"type":"issue.updated","issue_key":"` + project + `-1","actor":{"kind":"user","id":"alice"},"payload":{}}`,
+		Sender:  &contracts.EnvelopeSender{SessionID: sentFrom},
+	})
+	require.NoError(s.t, err)
+	return s.holdsOf(session, subject, project, string(envelope), nil).Seq
 }
 
 func (s *stocked) holdsGap(session string, since uint64) uint64 {

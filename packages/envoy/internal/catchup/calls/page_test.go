@@ -122,7 +122,7 @@ func (p *paged) reads() native.SessionMailPage {
 		}
 		return single{found: chains.Absent}
 	}
-	reader := visible.ReaderOf(replacer, fullScope, visible.LimitedMember)
+	reader := visible.ReaderOf(replacer, fullScope)
 	for _, box := range p.boxes {
 		if !box.own {
 			reader.Replaced = append(reader.Replaced, box.at.Session)

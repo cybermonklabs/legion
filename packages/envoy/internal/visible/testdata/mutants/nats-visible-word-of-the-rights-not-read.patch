@@ -1,0 +1,18 @@
+# nats-visible-word-of-the-rights-not-read: a full member sees only what a limited one does.
+# package: ./internal/visible/
+# must fail: TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope/named
+# must fail: TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope/person
+# must fail: TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope/public
+# must fail: TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope/all
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -90,9 +90,6 @@
+ 	reader := Reader{
+ 		Session: session, Projects: rights.Projects, RightsKnown: true,
+ 		ScopeOpensMail: rights.MaySend(),
+-	}
+-	if rights.Member == native.TokenMemberFull {
+-		reader.Member = FullMember
+ 	}
+ 	return reader
+ }

@@ -1,0 +1,15 @@
+# nats-topics-every-channel-waits: a topic that no channel can open waits for the list.
+# package: ./internal/catchup/topics/
+# must fail: TestALimitedSessionFollowsOnlyWhatIsItsOwn/every_channel_of_an_unread_list
+# must fail: TestALimitedSessionFollowsOnlyWhatIsItsOwn/all_of_a_workspace_with_an_unread_list
+--- a/packages/envoy/internal/catchup/topics/topics.go
++++ b/packages/envoy/internal/catchup/topics/topics.go
+@@ -66,7 +66,7 @@
+ 	rest, slack := strings.CutPrefix(topic, "notifications.slack.")
+ 	_, rest, _ = strings.Cut(rest, ".")
+ 	channel, _, _ := strings.Cut(rest, ".")
+-	if !slack || strings.ContainsAny(channel, "*>") {
++	if !slack {
+ 		return ""
+ 	}
+ 	return channel

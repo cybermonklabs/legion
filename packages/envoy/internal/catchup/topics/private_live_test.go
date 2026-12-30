@@ -157,18 +157,16 @@ func TestTheChannelsAreThoseOfTheReadingThatGaveTheList(t *testing.T) {
 	conn, store := h.connect(t, h.cluster.URL())
 	now := clocktest.New(time.Date(2026, 12, 30, 5, 0, 0, 0, time.UTC))
 	private := NewPrivate(now)
-	look := func(want visible.PrivateList, channels map[string][]string) {
+	read := func(want visible.PrivateList) {
 		t.Helper()
-		list, got := private.Look(testnats.Context(t), conn, store)
-		require.Equal(t, want, list)
-		require.Equal(t, channels, got)
+		require.Equal(t, want, private.List(testnats.Context(t), conn, store))
 	}
-	look(unread, nil)
+	read(unread)
 	h.createPrivateProjects(t)
 	h.hide(t, "AA")
-	look(partial, nil)
+	read(partial)
 	h.finishList(t)
-	look(whole("AA"), map[string][]string{"AA": nil})
+	read(naming(map[string][]string{"AA": nil}))
 
 	for project, channels := range map[string][]string{"AA": {"C0123456789"}, "BB": {}} {
 		value := privacyentry.Encode(privacyentry.Entry{Revision: 124, State: privacyentry.Committed, SlackChannels: channels})
@@ -176,8 +174,7 @@ func TestTheChannelsAreThoseOfTheReadingThatGaveTheList(t *testing.T) {
 		require.NoError(t, err)
 	}
 	now.Advance(PrivateFor)
-	look(whole("AA"), map[string][]string{"AA": nil})
+	read(naming(map[string][]string{"AA": nil}))
 	now.Advance(time.Nanosecond)
-	look(whole("AA", "BB"), map[string][]string{"AA": {"C0123456789"}, "BB": {}})
-	require.Equal(t, whole("AA", "BB"), private.List(testnats.Context(t), conn, store))
+	read(naming(map[string][]string{"AA": {"C0123456789"}, "BB": {}}))
 }

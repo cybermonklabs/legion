@@ -1,0 +1,16 @@
+# nats-topics-word-not-read: a full member's session is refused what only a limited member may not follow.
+# package: ./internal/catchup/topics/
+# must fail: TestALimitedSessionFollowsOnlyWhatIsItsOwn/repository
+# must fail: TestALimitedSessionFollowsOnlyWhatIsItsOwn/team
+# must fail: TestALimitedSessionFollowsOnlyWhatIsItsOwn/meeting
+# must fail: TestALimitedSessionFollowsOnlyWhatIsItsOwn/channel_that_none_names
+--- a/packages/envoy/internal/catchup/topics/topics.go
++++ b/packages/envoy/internal/catchup/topics/topics.go
+@@ -53,7 +53,6 @@
+ 		Session:                session,
+ 		OwnSubagent:            subagent && parent == session,
+ 		Allowed:                allowed,
+-		Member:                 scope.Member,
+ 		ProjectAccess:          accessTo(others, private),
+ 		NoProjectTopic:         namesNone && !leavesProjectOpen(topic),
+ 		SlackInSessionProject:  ownChannel,

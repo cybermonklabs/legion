@@ -651,6 +651,14 @@ that change, as always. A new try takes a new `transfer`. After any other refusa
 Right after the offer to every session, move each actor that is stored on `legacy`: until then the
 hub refuses it.
 
+**To take the read service back below the release that acts on the word `member`** in a session's
+rights, first take the mail paths off the programs. The older service counts each session as one of a
+limited member, whatever its rights say. At the session's next heartbeat it takes the topics of GitHub,
+teams, meetings and Slack off the session's list, with the reason `limited_member`. No program adds them
+again by itself, also not once the service is forward again: somebody has to subscribe each session
+anew. Until then a page also leaves out the mail of each public project that the rights do not name. A
+receipt for that page passes such mail, so it does not come later.
+
 **After a restore of the database that holds the paths**, the login's own or the broker's, the stored
 paths are those of the backup. A session that was moved since reads as `legacy`, and nothing would refuse it, so its unread mail would stay behind:
 

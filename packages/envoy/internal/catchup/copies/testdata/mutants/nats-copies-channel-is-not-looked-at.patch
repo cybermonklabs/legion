@@ -3,14 +3,14 @@
 # must fail: TestAPrivateChannelHoldsItsEventBack
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
-@@ -108,14 +108,10 @@
+@@ -105,14 +105,10 @@
  		return projects, false
  	}
  	_, event, _ = strings.Cut(event, ".")
 -	channel, _, _ := strings.Cut(event, ".")
  	known = true
  	for _, project := range v.Private.Projects {
- 		channels := v.Channels[project]
+ 		channels := v.Private.Channels[project]
  		known = known && channels != nil
 -		if slices.Contains(channels, channel) {
 -			projects = append(projects, project)

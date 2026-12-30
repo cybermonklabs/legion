@@ -177,18 +177,7 @@ func TestARefusalReadsNothingItNeedNotRead(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, native.SessionRefuseStatusNotHere, status, "the number is another session's copy")
 
-	ofProject := func(project string) uint64 {
-		t.Helper()
-		subject := contracts.DispatchIssueSubject(project, project+"-1", "issue.updated")
-		envelope, err := json.Marshal(contracts.Envelope{
-			EventID: "event-1", Source: "dispatch", SourceEventID: "s-1", Topic: subject, DedupeKey: "key-1", IssuedAt: 1, PayloadSummary: "an issue", TraceID: "trace-1",
-			Payload: `{"type":"issue.updated","issue_key":"` + project + `-1","actor":{"kind":"user","id":"alice"},"payload":{}}`,
-			Sender:  &contracts.EnvelopeSender{SessionID: sentFrom},
-		})
-		require.NoError(t, err)
-		return s.holdsOf(session, subject, project, string(envelope), nil).Seq
-	}
-	hidden, shown := ofProject("BETA"), ofProject("ALPHA")
+	hidden, shown := s.holdsIssue(session, "BETA"), s.holdsIssue(session, "ALPHA")
 	wider := fullScope
 	wider.Projects = []string{"ALPHA", "BETA"}
 	status, err = refuses(wider, hidden, true)

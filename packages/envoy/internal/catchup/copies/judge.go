@@ -19,9 +19,6 @@ import (
 type Viewer struct {
 	Reader  visible.Reader
 	Private visible.PrivateList
-	// Channels are the Slack channels of each private project. A project whose channels are not known stands in it with nil.
-	// Nothing names the channels of a public project.
-	Channels map[string][]string
 	// Move is the number of the session's newest move.
 	Move uint64
 	// MayFollow holds the patterns of what a program may follow, as in calls.Settings. It holds back no mail to the
@@ -111,7 +108,7 @@ func projectsOf(v Viewer, e Entry) (projects []string, known bool) {
 	channel, _, _ := strings.Cut(event, ".")
 	known = true
 	for _, project := range v.Private.Projects {
-		channels := v.Channels[project]
+		channels := v.Private.Channels[project]
 		known = known && channels != nil
 		if slices.Contains(channels, channel) {
 			projects = append(projects, project)

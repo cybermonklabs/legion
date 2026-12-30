@@ -1,0 +1,14 @@
+# nats-topics-any-private-channel-is-own: a limited member's session follows the channel of a private project that its rights do not name.
+# package: ./internal/catchup/topics/
+# must fail: TestALimitedSessionFollowsOnlyWhatIsItsOwn/channel_of_another_project
+--- a/packages/envoy/internal/catchup/topics/topics.go
++++ b/packages/envoy/internal/catchup/topics/topics.go
+@@ -74,7 +74,7 @@
+ 
+ func isOwnChannel(channel string, scope native.CanonicalScope, private visible.PrivateList) bool {
+ 	return private.State == visible.ListWhole && slices.ContainsFunc(private.Projects, func(project string) bool {
+-		return slices.Contains(scope.Projects, project) && slices.Contains(private.Channels[project], channel)
++		return slices.Contains(private.Channels[project], channel)
+ 	})
+ }
+ 

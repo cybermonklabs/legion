@@ -1,0 +1,16 @@
+# nats-topics-unread-channel-is-refused: a list that could not be read refuses the channel of an own project for good.
+# package: ./internal/catchup/topics/
+# must fail: TestALimitedSessionFollowsOnlyWhatIsItsOwn/own_channel_of_an_unread_list
+# must fail: TestALimitedSessionFollowsOnlyWhatIsItsOwn/own_channel_of_a_partial_list
+--- a/packages/envoy/internal/catchup/topics/topics.go
++++ b/packages/envoy/internal/catchup/topics/topics.go
+@@ -36,9 +36,6 @@
+ 	verdicts := make([]mailrules.TopicVerdict, len(named))
+ 	for i, topic := range named {
+ 		verdicts[i] = mailrules.JudgeTopic(topic, factsOf(topic, session, scope, allowed, private))
+-		if verdicts[i].Reason == native.SessionTopicReasonLimitedMember && private.State != visible.ListWhole && slackChannel(topic) != "" {
+-			verdicts[i] = mailrules.TopicVerdict{Topic: topic, Later: true}
+-		}
+ 	}
+ 	return verdicts
+ }

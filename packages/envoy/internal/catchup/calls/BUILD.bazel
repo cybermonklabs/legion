@@ -57,6 +57,7 @@ go_test(
         "losses_test.go",
         "mail_live_test.go",
         "mail_reads_live_test.go",
+        "member_live_test.go",
         "move_live_test.go",
         "move_test.go",
         "notice_test.go",

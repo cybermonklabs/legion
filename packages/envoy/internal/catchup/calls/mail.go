@@ -312,7 +312,7 @@ func blocked(now int64, boxes []*mailbox, drained func(*mailbox) bool) bool {
 }
 
 func (m *mailCall) viewer(ctx context.Context, r *reading) (copies.Viewer, error) {
-	reader := visible.ReaderOf(m.caller.Session, m.caller.Scope, visible.LimitedMember)
+	reader := visible.ReaderOf(m.caller.Session, m.caller.Scope)
 	for _, box := range r.boxes {
 		reader.Replaced = append(reader.Replaced, box.at.Session)
 	}
@@ -325,8 +325,7 @@ func (m *mailCall) viewer(ctx context.Context, r *reading) (copies.Viewer, error
 			reader.Replaced = append(reader.Replaced, name.Session)
 		}
 	}
-	private, channels := m.settings.Private.Look(ctx, m.conn, m.store)
-	return copies.Viewer{Reader: reader, Private: private, Channels: channels, MayFollow: m.settings.MayFollow}, nil
+	return copies.Viewer{Reader: reader, Private: m.settings.Private.List(ctx, m.conn, m.store), MayFollow: m.settings.MayFollow}, nil
 }
 
 func (r *reading) namesOthersThan(reader visible.Reader) bool {

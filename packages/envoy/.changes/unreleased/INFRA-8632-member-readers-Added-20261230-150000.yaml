@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Envoy's read service acts on the word `member` of a session's rights. With `full` a session can follow
+  topics of GitHub, teams, meetings and Slack, and its page has the mail of every public project. With
+  `limited`, or without the word, it counts as one of a limited member, as every session did before: it
+  can follow none of those but a Slack channel that a private project of its rights names. While the
+  list of private projects cannot be read, such a channel is answered in `later`.
+  A session whose word becomes `limited` says so with its next `list`. The heartbeat after that takes the
+  topics that only a full member may follow off its list, under `limited_member` in `taken_off`.
+  `infra/docs/nats-hub.md` says what it costs to take the service back below this release.
+time: 2026-12-30T15:00:00Z
+custom:
+  Issue: INFRA-8632

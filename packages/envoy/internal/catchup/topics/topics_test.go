@@ -1,6 +1,8 @@
 package topics
 
 import (
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,7 +23,20 @@ var (
 )
 
 func whole(private ...string) visible.PrivateList {
-	return visible.PrivateList{State: visible.ListWhole, Projects: private}
+	channels := make(map[string][]string, len(private))
+	for _, project := range private {
+		channels[project] = nil
+	}
+	return naming(channels)
+}
+
+func naming(channels map[string][]string) visible.PrivateList {
+	return visible.PrivateList{State: visible.ListWhole, Projects: slices.Sorted(maps.Keys(channels)), Channels: channels}
+}
+
+func withWord(scope native.CanonicalScope, member string) native.CanonicalScope {
+	scope.Member = member
+	return scope
 }
 
 func judged(t *testing.T, allowed []string, private visible.PrivateList, topic string) mailrules.TopicVerdict {
@@ -95,6 +110,51 @@ func TestEachReasonOfATopic(t *testing.T) {
 		require.Equal(t, "no_right", outcome(judged(t, issues, whole(), "notifications.dispatch.document.ACME.>")))
 		require.Equal(t, "no_right", outcome(judged(t, issues, whole(), EveryTopic)))
 	})
+}
+
+func TestALimitedSessionFollowsOnlyWhatIsItsOwn(t *testing.T) {
+	t.Parallel()
+	const ofACMEs, ofOthers = "C0123456789", "C9876543210"
+	named := naming(map[string][]string{"ACME": {ofACMEs}, "PRIV": {ofOthers}})
+	in := func(channel string) string { return "notifications.slack.T1." + channel }
+	for _, row := range []struct {
+		name, topic string
+		private     visible.PrivateList
+		want        string
+	}{
+		{"repository", "notifications.github.owner.repo.>", named, "limited_member"},
+		{"merge_state", native.GithubMergeStatePrefix + "1.owner.repo.7", named, "limited_member"},
+		{"team", "notifications.team.standup", named, "limited_member"},
+		{"meeting", "notifications.ghostwispr.m1.*", named, "limited_member"},
+		{"own_channel", in(ofACMEs) + ".>", named, "followed"},
+		{"thread_in_an_own_channel", in(ofACMEs) + ".thread.1798387100_000100.reply", named, "followed"},
+		{"channel_of_another_project", in(ofOthers) + ".>", named, "limited_member"},
+		{"channel_that_none_names", in("C5555555555") + ".>", named, "limited_member"},
+		{"own_channel_in_small_letters", in(strings.ToLower(ofACMEs)) + ".>", named, "limited_member"},
+		{"own_channel_in_another_place", in("C5555555555.") + ofACMEs, named, "limited_member"},
+		{"own_channel_that_is_not_known", in(ofACMEs) + ".>", whole("ACME", "PRIV"), "limited_member"},
+		{"every_channel", in("*") + ".>", named, "limited_member"},
+		{"all_of_a_workspace", in(">"), named, "limited_member"},
+		{"own_channel_of_an_unread_list", in(ofACMEs) + ".>", unread, "later"},
+		{"own_channel_of_a_partial_list", in(ofACMEs) + ".>", partial, "later"},
+		{"every_channel_of_an_unread_list", in("*") + ".>", unread, "limited_member"},
+		{"all_of_a_workspace_with_an_unread_list", in(">"), unread, "limited_member"},
+		{"repository_with_an_unread_list", "notifications.github.owner.repo.>", unread, "limited_member"},
+		{"team_with_an_unread_list", "notifications.team.standup", unread, "limited_member"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			judgedAs := func(member string) mailrules.TopicVerdict {
+				return Judge(own, withWord(ofACME, member), every, row.private, []string{row.topic})[0]
+			}
+			for _, member := range []string{"", native.TokenMemberLimited} {
+				got := judgedAs(member)
+				require.Equal(t, row.want, outcome(got), "member %q", member)
+				require.Empty(t, got.LeavesOut, "member %q", member)
+			}
+			require.Equal(t, "followed", outcome(judgedAs(native.TokenMemberFull)))
+		})
+	}
 }
 
 func TestATextThatIsNoTopicNeverWaits(t *testing.T) {
@@ -227,5 +287,15 @@ func TestRightsThatOpenNoMailHaveNoProjects(t *testing.T) {
 			}
 			require.Equal(t, want, Rights(own, row.scope))
 		})
+	}
+}
+
+func TestTheRightsOfAListFollowTheWord(t *testing.T) {
+	t.Parallel()
+	for member, others := range map[string]uint8{"": 1, native.TokenMemberLimited: 1, native.TokenMemberFull: 2} {
+		scope := withWord(ofACME, member)
+		require.Equal(t, mailrules.ListRights{Projects: []string{"ACME"}, Others: others}, Rights(own, scope), "member %q", member)
+		scope.ReadOnly = true
+		require.Zero(t, Rights(own, scope), "member %q", member)
 	}
 }

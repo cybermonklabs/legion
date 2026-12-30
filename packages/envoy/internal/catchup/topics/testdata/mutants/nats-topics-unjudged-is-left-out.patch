@@ -3,18 +3,12 @@
 # must fail: TestEachTopicHasAVerdict
 --- a/packages/envoy/internal/catchup/topics/topics.go
 +++ b/packages/envoy/internal/catchup/topics/topics.go
-@@ -28,9 +28,11 @@
- // may follow. The verdict is Later only for a topic that names a project outside the rights while private is not
- // whole. A text that is no topic is refused for good, whatever could be read.
- func Judge(session string, scope native.CanonicalScope, allowed []string, private visible.PrivateList, named []string) []mailrules.TopicVerdict {
--	verdicts := make([]mailrules.TopicVerdict, len(named))
--	for i, topic := range named {
--		verdicts[i] = mailrules.JudgeTopic(topic, factsOf(topic, session, scope, allowed, private))
-+	verdicts := make([]mailrules.TopicVerdict, 0, len(named))
-+	for _, topic := range named {
-+		if verdict := mailrules.JudgeTopic(topic, factsOf(topic, session, scope, allowed, private)); !verdict.Later {
-+			verdicts = append(verdicts, verdict)
-+		}
+@@ -40,7 +40,7 @@
+ 			verdicts[i] = mailrules.TopicVerdict{Topic: topic, Later: true}
+ 		}
  	}
- 	return verdicts
+-	return verdicts
++	return slices.DeleteFunc(verdicts, func(verdict mailrules.TopicVerdict) bool { return verdict.Later })
  }
+ 
+ func factsOf(topic, session string, scope native.CanonicalScope, allowed []string, private visible.PrivateList) mailrules.TopicFacts {
