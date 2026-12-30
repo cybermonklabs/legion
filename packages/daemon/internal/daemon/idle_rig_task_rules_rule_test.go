@@ -491,6 +491,7 @@ func TestTheIdleRigsDispatchFakeCountsAWorkflowReadOnlyOnceItsAnswerIsWritten(t 
 		{name: "a read the daemon hung up on does not count", write: fmt.Errorf("write tcp: %w", syscall.EPIPE)},
 		{name: "a read the daemon reset does not count", write: fmt.Errorf("write tcp: %w", syscall.ECONNRESET)},
 		{name: "a read whose request ended before its answer does not count", write: fault, ended: true},
+		{name: "a read whose request ended before its answer was written whole does not count", ended: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
