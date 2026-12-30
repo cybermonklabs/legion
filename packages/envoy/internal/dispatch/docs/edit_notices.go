@@ -192,6 +192,7 @@ func ignoreUnclaimed(err error) error {
 }
 
 func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, error) {
+	schema := pmdoc.ServedSchema()
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("begin edit notice transaction: %w", err)
@@ -255,7 +256,11 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 		return false, err
 	}
 	if beforeFound && afterFound {
-		if serverStateOnly(before, after) {
+		stateOnly := serverStateOnly(before, after)
+		if schemaMovedFrom(schema) != nil {
+			return false, nil
+		}
+		if stateOnly {
 			return drop()
 		}
 		payload.Diff, payload.DiffTruncated = text.UnifiedDiffCut(before.Text, after.Text, editNoticeDiffBytes)

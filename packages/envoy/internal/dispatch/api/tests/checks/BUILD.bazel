@@ -8,6 +8,7 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "acceptance_reassigned_test.go",
+        "approval_schema_install_test.go",
         "architecture_dependency_kinds_test.go",
         "architecture_head_notes_test.go",
         "architecture_source_older_clients_test.go",
@@ -43,6 +44,7 @@ go_test(
         "e3_document_epoch_test.go",
         "gate_acceptance_test.go",
         "gate_fork_acceptance_test.go",
+        "gate_results_ci_case_test.go",
         "gate_results_claims_test.go",
         "gate_results_record_test.go",
         "gate_results_test.go",
@@ -206,6 +208,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/model/payloadcases",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/specform",
         "//packages/envoy/internal/dispatch/specgraph",

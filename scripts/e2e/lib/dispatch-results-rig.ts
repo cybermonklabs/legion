@@ -195,6 +195,7 @@ export async function runDispatchCommand(
     readonly stdin?: string;
     readonly cwd?: string;
     readonly killAfterMs?: number;
+    readonly env?: Readonly<Record<string, string>>;
   }
 ): Promise<DispatchRun> {
   const home = mkdtempSync(join(tmpdir(), "dispatch-cli-"));
@@ -203,6 +204,7 @@ export async function runDispatchCommand(
     const child = Bun.spawn([...command, ...argv], {
       cwd: run.cwd,
       env: {
+        ...run.env,
         DISPATCH_HOST: "omp",
         DISPATCH_SESSION_ID: run.session,
         DISPATCH_TOKEN: run.token,
