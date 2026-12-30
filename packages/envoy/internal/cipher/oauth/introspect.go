@@ -220,6 +220,7 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 	answer.Records = oauthwire.TokenRecords{
 		Request: request.GetID(), Credential: claims.CredentialID, SignIn: claims.PersonSignInID,
 		Registration: claims.Registration, Binding: claims.BindingID,
+		Pod: session.Origin.Pod, Account: session.Origin.Account, Issued: session.Origin.Issued,
 	}
 	person := answer.Person
 	if person == "" {
