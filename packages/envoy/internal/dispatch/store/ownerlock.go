@@ -142,7 +142,7 @@ func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 }
 
 func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, owners []Owner, read *guardedRead) ([]Owner, error) {
-	if turn := openingTurn(q); turn != nil && !level.skips && len(owners) > 0 {
+	if turn := openingTurn(q); turn != nil && !level.skips {
 		return owners, turn.take(ctx, q, ownerTurnLocks(owners), level.mode, read)
 	}
 	if !level.skips {
