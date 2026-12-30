@@ -4570,12 +4570,8 @@ func (r *outbox) releaseStoppedStart(token claim.Token, payload record.Supervise
 		return payload, false
 	}
 	r.log.Info("outbox start "+serves+"; it starts the claim the project release stopped with no task", fields...)
-	start := record.ReleaseStoppedStart(issue.Tree, payload.Role, payload.Claim, issue.GenerationOf("start", payload.Role))
-	start.ReleaseGeneration = payload.ReleaseGeneration
-	if start.ReleaseGeneration == 0 && start.BareRootRestart(issue.Key) && held.Session != "" {
-		start.ReleaseGeneration = held.Generation
-	}
-	return start, true
+	return record.ReleaseRestart(issue.Key, issue.Tree, payload.Role, payload.Claim, issue.GenerationOf("start", payload.Role),
+		cmp.Or(payload.ReleaseGeneration, held.ReleaseGeneration())), true
 }
 
 func (r *outbox) releaseStoppedClaim(token claim.Token, payload record.SuperviseRequest) (supervise.Claim, bool) {

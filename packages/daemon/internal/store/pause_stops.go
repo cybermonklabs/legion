@@ -162,7 +162,7 @@ type PauseLaunch struct {
 func pauseLaunchesTx(ctx context.Context, tx pgx.Tx, pause int64, only claim.Token) ([]PauseLaunch, error) {
 	rows, err := tx.Query(ctx, `select distinct on (s.claim) s.claim, s.issue, s.role, s.project, i.key is not null,
 			coalesce(i.tree, ''), coalesce(i.generation, 0), coalesce(i.tree_generation, 0), c.generation,
-			case when c.release_stopped and c.state = 'queued' and c.session <> '' then c.generation else 0 end
+			c.state, c.release_stopped, c.session
 		from project_pause_stops s
 		join claims c on c.token = s.claim
 		left join issues i on i.key = s.issue
@@ -177,14 +177,18 @@ func pauseLaunchesTx(ctx context.Context, tx pgx.Tx, pause int64, only claim.Tok
 	var owed []PauseLaunch
 	for rows.Next() {
 		var l PauseLaunch
-		var token, role, project string
+		var token, role, project, state string
 		var recorded bool
 		var generation, treeRun, claimGeneration int64
-		if err := rows.Scan(&token, &l.Issue, &role, &project, &recorded, &l.Tree, &generation, &treeRun, &claimGeneration, &l.ReleaseGeneration); err != nil {
+		var held supervise.Claim
+		if err := rows.Scan(&token, &l.Issue, &role, &project, &recorded, &l.Tree, &generation, &treeRun, &claimGeneration,
+			&state, &held.ProjectReleaseStopped, &held.Session); err != nil {
 			return nil, fmt.Errorf("read the launches pause %d owes: %w", pause, err)
 		}
 		l.Claim, l.Role = claim.Token(token), claim.Role(role)
 		l.ClaimGeneration = uint64(claimGeneration)
+		held.State, held.Generation = supervise.ClaimState(state), l.ClaimGeneration
+		l.ReleaseGeneration = held.ReleaseGeneration()
 		l.Recorded = recorded && claim.KeyOfProject(project, l.Issue)
 		if l.Recorded {
 			l.Generation = claim.StartGeneration(l.Role, l.Issue, l.Tree, uint64(generation), uint64(treeRun))

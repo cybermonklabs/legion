@@ -57,10 +57,9 @@ func (e *Engine) resumeReleasedArchitects(ctx context.Context, tx pgx.Tx, owners
 			continue
 		}
 		root := roots[key.Token()]
-		start := record.ReleaseStoppedStart(root.Tree, claim.RoleArchitect, "", root.GenerationOf("start", claim.RoleArchitect))
-		if run.Claim.Session != "" && run.Claim.Launch != 0 {
-			start.ReleaseGeneration = run.Claim.Launch
-		} else if !record.HeldAcceptanceArchitect(root, claim.RoleArchitect) {
+		start := record.ReleaseRestart(root.Key, root.Tree, claim.RoleArchitect, "", root.GenerationOf("start", claim.RoleArchitect),
+			run.Claim.ReleaseGeneration())
+		if start.ReleaseGeneration == 0 && !record.HeldAcceptanceArchitect(root, claim.RoleArchitect) {
 			continue
 		}
 		held, err := store.TaskClaimHeldTx(ctx, tx, key.Token())

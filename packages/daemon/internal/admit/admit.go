@@ -3855,10 +3855,8 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 			return finished, err
 		}
 		issue := byKey[owed.Issue]
-		start := record.ReleaseStoppedStart(issue.Tree, owed.Role, named, issue.GenerationOf("start", owed.Role))
-		if named == "" && start.BareRootRestart(issue.Key) && held[owed.Claim].Session != "" {
-			start.ReleaseGeneration = held[owed.Claim].Launch
-		}
+		start := record.ReleaseRestart(issue.Key, issue.Tree, owed.Role, named, issue.GenerationOf("start", owed.Role),
+			held[owed.Claim].ReleaseGeneration())
 		if err := a.enqueue(ctx, tx, owed.Issue, start, a.now()); err != nil {
 			return finished, err
 		}
