@@ -78,7 +78,7 @@ import {
   uploadIssueFile,
   withOpenedAsk,
 } from "./api";
-import { PRESS_SQUARE } from "./design-audits";
+import { pressFaults } from "./design-audits";
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, holdFirstRequest, indexedBlockAsk, needsYouCards } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -1148,59 +1148,7 @@ test("on a touch screen the history's Reply and Hide fields are the shared butto
         "data-palette",
         "page"
       );
-      await control.scrollIntoViewIfNeeded();
-      const read = await control.evaluate((element, square) => {
-        const pressed = (one: Element) => {
-          const box = one.getBoundingClientRect();
-          const before = getComputedStyle(one, "::before");
-          const width = Number.parseFloat(before.width);
-          const height = Number.parseFloat(before.height);
-          if (before.content === "none" || before.position !== "absolute") return box;
-          if (!Number.isFinite(width) || !Number.isFinite(height)) return box;
-          return new DOMRect(
-            box.x + box.width / 2 - width / 2,
-            box.y + box.height / 2 - height / 2,
-            width,
-            height
-          );
-        };
-        const words = (one: Element) => one.textContent?.trim() ?? one.tagName;
-        const own = pressed(element);
-        const misses: string[] = [];
-        const over: string[] = [];
-        const middle = own.y + own.height / 2;
-        for (const away of [1 - square / 2, 0, square / 2 - 1]) {
-          const hit = document.elementFromPoint(own.x + own.width / 2, middle + away);
-          if (hit === null || !element.contains(hit)) {
-            misses.push(
-              `${Math.round(away)} px from its middle reads ${hit?.tagName ?? "nothing"}`
-            );
-          }
-        }
-        const panel = element.closest('[data-testid="issue-history"]');
-        if (panel === null) throw new Error("the control stands in no history panel");
-        let scanned = 0;
-        for (const other of panel.querySelectorAll("a, button")) {
-          if (other === element || other.contains(element) || element.contains(other)) continue;
-          const box = other.getBoundingClientRect();
-          if (box.width === 0 || box.height === 0) continue;
-          scanned += 1;
-          const near = pressed(other);
-          const across = Math.min(own.right, near.right) - Math.max(own.left, near.left);
-          const down = Math.min(own.bottom, near.bottom) - Math.max(own.top, near.top);
-          if (across > 0.5 && down > 0.5) {
-            over.push(`${words(other)} by ${Math.round(down)} px`);
-          }
-        }
-        return { high: Math.round(own.height), misses, over, scanned };
-      }, PRESS_SQUARE);
-      expect(read.high, `${name} holds no press area ${PRESS_SQUARE} px high`).toBe(PRESS_SQUARE);
-      expect(read.misses, `${name} answers no press over the whole of its square`).toEqual([]);
-      expect(read.over, `${name}'s press square covers a control beside it`).toEqual([]);
-      expect(
-        read.scanned,
-        `the history drew no control beside ${name} to read the square against`
-      ).toBeGreaterThan(0);
+      expect(await pressFaults(control, `${HISTORY} :is(a, button)`), name).toEqual([]);
     }
   } finally {
     await alice.close();
