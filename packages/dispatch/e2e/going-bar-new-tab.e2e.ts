@@ -18,6 +18,13 @@ async function newPageAt(context: BrowserContext, act: () => Promise<unknown>): 
   return opened;
 }
 
+async function openProject(page: Page, key: string): Promise<void> {
+  await page.goto(`/projects/${key}`);
+  await expect(page, `k-new-tab: /projects/${key} lands on one of its tabs`).toHaveURL(
+    new RegExp(`/projects/${key}/[a-z-]+$`)
+  );
+}
+
 async function opensInNewPage(
   context: BrowserContext,
   page: Page,
@@ -109,7 +116,7 @@ test("k-new-tab: in the command bar Ctrl+Enter on an issue's hit and a Ctrl+clic
     name: "Runbook",
   });
   await page.setViewportSize(WIDE);
-  await page.goto("/projects/CORE");
+  await openProject(page, "CORE");
   await openBar(page);
 
   await box(page).fill(issue.key);
@@ -158,7 +165,7 @@ test("k-new-tab: in the command bar Ctrl+Enter, Cmd+Enter, a Ctrl+click and a Cm
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "LEDG", name: "Ledger" });
   await page.setViewportSize(WIDE);
-  await page.goto("/projects/CORE");
+  await openProject(page, "CORE");
   await openBar(page);
   await box(page).fill("Ledger");
   const project = bar(page).locator('[id="search-option-project-LEDG"]');
@@ -175,7 +182,7 @@ test("k-new-tab: in the command bar Ctrl+Enter, Cmd+Enter, a Ctrl+click and a Cm
   await page.setViewportSize(WIDE);
   await page.goto(`/issues/${issue.key}`);
   await expect(page.getByRole("heading", { name: /Ledger rollout/ }).first()).toBeVisible();
-  await page.goto("/projects/CORE");
+  await openProject(page, "CORE");
   await openBar(page);
   await expect(box(page)).toHaveValue("");
   const recent = bar(page)
@@ -192,7 +199,7 @@ test("k-new-tab: in the command bar Shift or Alt with Ctrl+Enter on a hit opens 
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Ledger rollout" });
   await page.setViewportSize(WIDE);
-  await page.goto("/projects/CORE");
+  await openProject(page, "CORE");
   const before = page.url();
   await openBar(page);
   await box(page).fill(issue.key);
@@ -222,7 +229,7 @@ test("k-new-tab: in the command bar a held Ctrl+Enter on a hit opens one new pag
   await createProject({ key: "HELD", name: "Held" });
   const issue = await createIssue({ project: "HELD", title: "Bilge pump" });
   await page.setViewportSize(WIDE);
-  await page.goto("/projects/HELD");
+  await openProject(page, "HELD");
   await openBar(page);
   const reports: unknown[] = [];
   page.on("request", (request) => {
