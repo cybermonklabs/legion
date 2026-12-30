@@ -108,7 +108,8 @@ func personNodesShowing(body string) string {
 			select h.from_kind, h.from_id, h.relations, c.created_at, h.from_kind, ` + commentStoredColumns + `, null::text,
 			       coalesce(i.project_key, a.project_key)
 			from related h
-			join comments c on h.from_kind = '` + graphstore.KindComment + `' and h.from_id = c.id::text
+			cross join lateral (select ` + store.CanonicalUUID("h.from_id") + ` as id offset 0) item
+			join comments c on h.from_kind = '` + graphstore.KindComment + `' and c.id = item.id
 			left join issues i on i.key = c.issue_key
 			left join artifacts a on a.id = c.artifact_id
 			where (i.key is not null or a.id is not null)

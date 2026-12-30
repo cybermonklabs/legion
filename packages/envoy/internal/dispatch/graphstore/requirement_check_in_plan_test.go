@@ -38,15 +38,17 @@ type indexRead struct {
 // graph_tuples_requirement_check_in serves to it under each plan-cache mode, as refs' inbound edge
 // read sends them, to_kind written as a literal and to_id as `(select $1::text)`: graph_edges'
 // general tuple arm reading the tuples into one requirement and into one check, and the arm for
-// requirements and checks that the next change of INFRA-1253 adds reading the tuples into one
-// issue. Each reads the log by an index-only scan of that index, fetches no heap page and sorts
-// nothing, and the issue's read examines its own six tuples of the thousands the issue holds. With
-// the index dropped, each read sorts under each mode, which is the test's control. The arm of a
-// lens's blocks is not held: into a requirement or a check its plan may read another index and
-// sort.
+// requirements and checks that a later migration adds reading the tuples into one issue. Each reads
+// the log by an index-only scan of that index, fetches no heap page and sorts nothing, and the
+// issue's read examines its own six tuples of the thousands the issue holds. A request under the row
+// rules reads by the same index and sorts nothing: it fetches the rows, whose project the index does
+// not hold. With the index dropped, each read sorts under each mode, which is the test's control. The
+// arm of a lens's blocks is not held: into a requirement or a check its plan may read another index
+// and sort.
 func TestTheRequirementCheckIndexAloneServesItsReads(t *testing.T) {
 	ctx := context.Background()
-	pool := storetest.Open(t).Pool
+	database := storetest.Open(t)
+	pool := database.Pool
 	seedAnIssueOfManyTuples(t, ctx, pool)
 	reads := []indexRead{
 		{name: "into requirement", arm: "edge",
@@ -79,6 +81,25 @@ func TestTheRequirementCheckIndexAloneServesItsReads(t *testing.T) {
 				if examined := tupleRowsExamined(t, plan); examined != read.examined {
 					t.Errorf("under %s the read %s examines %.0f tuples, want its own %.0f:\n%s", mode, read.name, examined, read.examined, text)
 				}
+			}
+		}
+	}
+
+	requests := storetest.Request(t, database).Pool
+	readerCtx := store.WithViewer(ctx, store.Viewer{Person: "bob", Sees: []string{"ARM"}, Open: true})
+	for _, read := range reads {
+		for _, mode := range planCacheModes {
+			whole, text := explainRecorded(t, readerCtx, requests, read.name+", row rules", mode, read.statement)
+			plan := armPlan(t, whole, read.arm, text)
+			if !strings.Contains(text, "project_key") {
+				t.Errorf("under %s the read %s of a request is judged by no project:\n%s", mode, read.name, text)
+			}
+			scans := readIndexScans(t, plan)
+			if len(scans) == 0 || slices.ContainsFunc(scans, func(scan planNode) bool { return scan.Index != requirementCheckInIndex }) {
+				t.Errorf("under %s the read %s of a request reads graph_tuples by %v, want %s alone:\n%s", mode, read.name, scans, requirementCheckInIndex, text)
+			}
+			if planHolds(t, plan, "Sort") || planHolds(t, plan, "Incremental Sort") {
+				t.Errorf("under %s the read %s of a request sorts its tuples:\n%s", mode, read.name, text)
 			}
 		}
 	}

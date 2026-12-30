@@ -424,6 +424,8 @@ The three share one module, which pins their dependency versions, and one image;
   A close under the hold reads its tasks outside its transaction statement by statement, so that read can miss an attempt that a later statement names: its locked read decides, and takes a GitHub answer only for an inclusion that it finds itself.
 
 - A request that must read or write past row security uses `store.AsOwner`, `store.AsOwnerIn` or `store.QueueAsOwner` under an `OwnerRule` its route declares (`OwnerRules`) or every route holds (`everyRouteOwnerRules`: the read of what its caller may see, the filter of issue keys, and the record of the session that it acts as), and any other rule is refused at run time; the run of the API package's tests fails where a request of it was refused one.
+  The links that a write takes back, stores and names in its event are read and written so, whatever its writer may see: a hidden link that stayed would show a backlink to nothing.
+  Only the limit on a named list asks what the writers may see (`refs.WithWriters`), because a list cut for hidden names would tell a writer that a key they guessed is real.
   An operation gives an effect nested in it no authority but its own: an event that holds an issue's eligibility needs `OwnerRecordsIssueWrites` on the route, or one of `store.OwnersOfIssueEvents` active around it (`store.QueueAsOwnerWithin`).
   A command-bar plan is judged by what its run's own credential sees, also where the person who reviews it sees more.
   Raw ancestor traversal is owner-only; the request-readable inheritance function returns derived values for currently readable subjects and withholds inaccessible source identities.

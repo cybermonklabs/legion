@@ -205,7 +205,7 @@ func retiredOutsideLiveWrite(ctx context.Context, artifactID string) (bool, erro
 	return retiredUnderOwnerLock(ctx, tx, artifactID)
 }
 
-func writeRetiredNode(ctx context.Context, tx pgx.Tx, refKey, project string, session *string, creator model.Actor, createdAt time.Time, stated []graphstore.Tuple) (graphstore.Uncaused, error) {
+func writeRetiredNode(ctx context.Context, tx pgx.Tx, refKey, project string, session *string, creator model.Actor, createdAt time.Time, retracted []graphstore.Tuple) (graphstore.Uncaused, error) {
 	if !graphstore.AddressFits(refKey) {
 		return graphstore.Uncaused{}, nil
 	}
@@ -222,7 +222,10 @@ func writeRetiredNode(ctx context.Context, tx pgx.Tx, refKey, project string, se
 	}
 	node.State = graphstore.StateGone
 	node.SourceEvent = graphstore.NoEvent
-	write := graphstore.PlanUncaused([]graphstore.Node{node}, stated)
+	write := graphstore.PlanUncaused([]graphstore.Node{node}, retracted)
+	for index := range write.Tuples {
+		write.Tuples[index].Withdraws = true
+	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, write)
 		return nil
