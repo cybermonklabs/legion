@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -245,7 +246,8 @@ func (r *lateCompletionLive) claudeSessionLeft(token claim.Token) (string, strin
 	session := claudelaunch.NewSessionID()
 	argv := claudelaunch.Argv(claudelaunch.Paths{Legion: r.rt.legion, Claude: r.rt.claude.Binary, PluginDir: r.rt.claude.PluginDir},
 		claudelaunch.Args{Role: claim.RoleImplementer, MCPConfig: mcpConfig, Session: session, PromptFile: prompt})
-	cmd := exec.CommandContext(testwait.Context(t), argv[0], argv[1:]...)
+	ctx := testwait.Context(t)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = r.workspace
 	cmd.Env = append(r.rt.paneEnvironment(token, claudelaunch.Environment(configDir), r.key),
 		"LEGION_ROLE="+string(claim.RoleImplementer), "LEGION_ISSUE="+r.key, "LEGION_CLAIM="+string(token))
@@ -262,21 +264,27 @@ func (r *lateCompletionLive) claudeSessionLeft(token claim.Token) (string, strin
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start the turn the release before left in Claude Code session %s: %v", session, err)
 	}
+	stopReading := context.AfterFunc(ctx, func() { _ = logs.Close() })
+	defer stopReading()
 	seeded, failedSeed := []byte("seeded session "+session), []byte("the session's seed failed")
-	lines := bufio.NewScanner(logs)
+	lines := bufio.NewReader(logs)
 	ended, stopped := false, false
-	for !ended && !stopped && lines.Scan() {
-		failed.Write(lines.Bytes())
-		failed.WriteByte('\n')
-		ended, stopped = bytes.Contains(lines.Bytes(), seeded), bytes.Contains(lines.Bytes(), failedSeed)
+	var readErr error
+	for !ended && !stopped && readErr == nil {
+		var line []byte
+		line, readErr = lines.ReadBytes('\n')
+		failed.Write(line)
+		ended, stopped = bytes.Contains(line, seeded), bytes.Contains(line, failedSeed)
 	}
 	_ = in.Close()
-	for lines.Scan() {
-		failed.Write(lines.Bytes())
-		failed.WriteByte('\n')
+	if readErr == nil {
+		_, readErr = io.Copy(&failed, lines)
 	}
-	if err := cmd.Wait(); err != nil || !ended {
-		t.Fatalf("the turn the release before left in Claude Code session %s (seeded %t): %v\nstdout: %s\nstderr: %s", session, ended, err, out.String(), failed.String())
+	if readErr == io.EOF {
+		readErr = nil
+	}
+	if err := cmd.Wait(); err != nil || !ended || readErr != nil {
+		t.Fatalf("the turn the release before left in Claude Code session %s (seeded %t, read %v): %v\nstdout: %s\nstderr: %s", session, ended, readErr, err, out.String(), failed.String())
 	}
 	found, err := filepath.Glob(filepath.Join(configDir, "projects", "*", session+".jsonl"))
 	if err != nil || len(found) != 1 {
