@@ -231,6 +231,7 @@ type meaningItemAnswer struct {
 	exhausted  bool
 	timeout    time.Duration
 	left       time.Duration
+	ended      time.Time
 	elapsed    time.Duration
 	rolledBack bool
 }
@@ -745,7 +746,8 @@ func (q *meaningQueue) serve(ctx context.Context, conn meaningConn, state *meani
 		if ok {
 			started := q.clock.Now()
 			answer, err := q.runItem(ctx, conn, state, item)
-			answer.elapsed = q.clock.Now().Sub(started)
+			answer.ended = q.clock.Now()
+			answer.elapsed = answer.ended.Sub(started)
 			ok = !q.settle(ctx, state.role, item, answer, err)
 		}
 		if !ok {
@@ -1082,8 +1084,8 @@ func (q *meaningQueue) settle(ctx context.Context, role meaningRole, item *meani
 	defer q.mu.Unlock()
 	defer q.changed.Broadcast()
 	q.running--
-	if item.kind != meaningWalkItem && !item.sentByWalk {
-		q.coldFrom = q.clock.Now()
+	if item.kind != meaningWalkItem && !item.sentByWalk && answer.ended.After(q.coldFrom) {
+		q.coldFrom = answer.ended
 	}
 	if !answer.dropped && !answer.exhausted {
 		switch item.kind {

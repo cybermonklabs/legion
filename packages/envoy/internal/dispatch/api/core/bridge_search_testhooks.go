@@ -952,13 +952,14 @@ func NewMeaningItemForTest(f MeaningItemFieldsForTest) *meaningItem {
 }
 
 type MeaningItemAnswerFieldsForTest struct {
-	Flag bool
-	Rows string
-	Held bool
+	Flag  bool
+	Rows  string
+	Held  bool
+	Ended time.Time
 }
 
 func NewMeaningItemAnswerForTest(f MeaningItemAnswerFieldsForTest) *meaningItemAnswer {
-	return &meaningItemAnswer{flag: f.Flag, rows: f.Rows, held: f.Held}
+	return &meaningItemAnswer{flag: f.Flag, rows: f.Rows, held: f.Held, ended: f.Ended}
 }
 
 type MeaningItemArmFieldsForTest struct {

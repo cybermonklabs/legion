@@ -1417,9 +1417,12 @@ func TestTheReadThatAWalkSendsGivesNoColdWalkMoreTime(t *testing.T) {
 			q := core.ServerNewMeaningQueueForTest(&core.Server{}, core.SearchParameters{Clock: clock}, []*core.MeaningVectorArmKindForTest{arm}, nil, clock.Now().Add(time.Minute), "", nil)
 			started := clock.Now()
 			*core.MeaningQueueColdFromForTest(q) = started
+			waits := time.Duration(0)
 			ends := func(item *core.MeaningItemForTest, answer core.MeaningItemAnswerFieldsForTest) time.Time {
 				t.Helper()
 				clock.Advance(core.MeaningColdBudgetForTest / 2)
+				answer.Ended = clock.Now()
+				clock.Advance(waits)
 				(*core.MeaningQueueRunningForTest(q))++
 				if core.MeaningQueueSettleForTest(q, t.Context(), core.MeaningConn0ForTest, item, *core.NewMeaningItemAnswerForTest(answer), nil) {
 					t.Fatalf("an item of kind %s ended the queue", core.MeaningItemMarkerForTest[core.MeaningItemKindFieldForTest(item)])
@@ -1442,6 +1445,10 @@ func TestTheReadThatAWalkSendsGivesNoColdWalkMoreTime(t *testing.T) {
 			}
 			if from := ends(item(core.MeaningExactItemForTest), read); !from.Equal(clock.Now()) {
 				t.Errorf("control: after an exact read that no walk sent, the second counts from %v before now, want from now", clock.Now().Sub(from))
+			}
+			waits = core.MeaningColdBudgetForTest / 4
+			if from := ends(item(core.MeaningExactItemForTest), read); !from.Equal(clock.Now().Add(-waits)) {
+				t.Errorf("after an exact read that waited %v for the queue's lock when it had ended, the second counts from %v before now, want from the read's end", waits, clock.Now().Sub(from))
 			}
 		})
 	}
