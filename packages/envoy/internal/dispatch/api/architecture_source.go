@@ -314,11 +314,11 @@ func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 	return sources, true
 }
 
-func projectSourceMissingError(key string) *core.ApiError {
+func projectSourceMissingError(key string) *apicode.Refused {
 	return core.Errorf(apicode.SourceNotFound, "no architecture source configured for %s", key)
 }
 
-func sourceNotFoundError(key, repo string) *core.ApiError {
+func sourceNotFoundError(key, repo string) *apicode.Refused {
 	return core.Errorf(apicode.SourceNotFound, "no architecture source from %s configured for %s", repo, key)
 }
 

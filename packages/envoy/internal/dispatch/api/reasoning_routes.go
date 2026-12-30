@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const (
@@ -76,7 +77,7 @@ func (finding *lensFinding) texts(visit core.TextVisit) {
 	core.VisitTreeText(visit, &finding.TextTree, finding.Text)
 }
 
-func (finding *lensFinding) shape(reader *core.DisplayTreeReader) {
+func (finding *lensFinding) shape(reader *texttrees.Reader) {
 	finding.texts(reader.Text)
 }
 
@@ -102,7 +103,7 @@ func (lens *lensInvoked) texts(visit core.TextVisit) {
 	}
 }
 
-func (lens *lensInvoked) shape(reader *core.DisplayTreeReader) {
+func (lens *lensInvoked) shape(reader *texttrees.Reader) {
 	lens.texts(reader.Text)
 }
 
@@ -195,7 +196,7 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 	for index, text := range input.Findings {
 		answer.Findings = append(answer.Findings, findingWritten(written[index+1], text))
 	}
-	core.ShapeBuilt(core.WantsDisplayTrees(r), answer.shape)
+	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
 	s.StoreDisplayTrees(ctx, invocation.id, core.WalkedTexts(answer.texts)...)
 	core.WriteJSON(w, http.StatusCreated, answer)
 }
@@ -326,7 +327,7 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer := findingWritten(written[0], input.Text)
-	core.ShapeBuilt(core.WantsDisplayTrees(r), answer.shape)
+	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
 	s.StoreDisplayTrees(ctx, answer.ID, core.WalkedTexts(answer.texts)...)
 	core.WriteJSON(w, http.StatusCreated, answer)
 }
@@ -439,7 +440,7 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		PreventedBy: preventedBy, Author: writtenAuthor(node),
 		CreatedAt: node.MadeAt, State: node.State, Visibility: node.Visibility,
 	}
-	core.ShapeBuilt(core.WantsDisplayTrees(r), answer.Shape)
+	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.Shape)
 	s.StoreDisplayTrees(ctx, id, core.WalkedTexts(answer.Texts)...)
 	core.WriteJSON(w, http.StatusCreated, answer)
 }

@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HostAbiClient, HostAbiError } from "../../../src/client";
 import { discoverSocketPath } from "../../../src/discover";
@@ -62,7 +62,9 @@ if (socketPath) {
   result.callError = `socket not discovered after ${maxRetries} retries`;
 }
 
-writeFileSync(join(dataDir, "dispatch-result.json"), JSON.stringify(result, null, 2));
+const resultPath = join(dataDir, "dispatch-result.json");
+writeFileSync(`${resultPath}.${process.pid}.tmp`, JSON.stringify(result, null, 2));
+renameSync(`${resultPath}.${process.pid}.tmp`, resultPath);
 process.stderr.write(
   `dispatch-mcp: ${result.callOk ? "OK" : "FAIL"} pid=${process.pid} ppid=${process.ppid} socket=${socketPath ?? "none"}\n`
 );

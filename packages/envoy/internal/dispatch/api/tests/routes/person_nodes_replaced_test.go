@@ -21,8 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var replacedPersonNodeTies = `
@@ -129,9 +131,9 @@ var replacedPersonNodesQuery = replacedPersonNodeTies + `, related as (
 	left join graph_nodes n on page.text is null and n.kind = page.stored_kind and n.id = page.id
 	order by page.created_at desc, page.kind, page.id desc`
 
-func replacedReadPersonNodes(s *core.Server, ctx context.Context, caller, credential model.Actor, rawLogin string, projects []string, limit, offset int) (core.PersonNodesForTest, bool, error) {
+func replacedReadPersonNodes(s *api.ServerForTest, ctx context.Context, caller, credential model.Actor, rawLogin string, projects []string, limit, offset int) (core.PersonNodesForTest, bool, error) {
 	login := model.CanonicalLogin(rawLogin)
-	reader, err := s.GraphReader(ctx, credential)
+	reader, err := api.ServerGraphReaderForTest(s, ctx, credential)
 	if err != nil {
 		return core.PersonNodesForTest{}, false, err
 	}
@@ -142,13 +144,13 @@ func replacedReadPersonNodes(s *core.Server, ctx context.Context, caller, creden
 	seen := refs.VisibilityArg(credential)
 	response := core.PersonNodesForTest{Person: login, Rows: []core.PersonNodeForTest{}, Limit: limit, Offset: offset}
 	var shown bool
-	if err := s.Deps.Store.Pool.QueryRow(ctx, replacedPersonPageShownQuery, login, seen).Scan(&shown); err != nil {
+	if err := api.ServerDepsForTest(s).Store.Pool.QueryRow(ctx, replacedPersonPageShownQuery, login, seen).Scan(&shown); err != nil {
 		return core.PersonNodesForTest{}, false, err
 	}
 	if !shown {
 		return response, login == caller.ID, nil
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, replacedPersonNodesQuery, login, seen, limit, offset, projects, viewer)
+	rows, err := api.ServerDepsForTest(s).Store.Pool.Query(ctx, replacedPersonNodesQuery, login, seen, limit, offset, projects, viewer)
 	if err != nil {
 		return core.PersonNodesForTest{}, false, err
 	}
@@ -164,7 +166,7 @@ func replacedReadPersonNodes(s *core.Server, ctx context.Context, caller, creden
 			return core.PersonNodeForTest{}, err
 		}
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
-		row.Title, row.TitlePiece = refs.FirstLineWithin(body, s.Deps.Origins, core.PersonNodeTitleRunesForTest)
+		row.Title, row.TitlePiece = refs.FirstLineWithin(body, api.ServerDepsForTest(s).Origins, core.PersonNodeTitleRunesForTest)
 		row.CreatedAt = row.CreatedAt.UTC()
 		if row.EditedAt != nil {
 			row.EditedAt = new(row.EditedAt.UTC())
@@ -182,42 +184,42 @@ func replacedReadPersonNodes(s *core.Server, ctx context.Context, caller, creden
 func replacedPersonNodesHandler(t *testing.T, served *api.ServerForTest) http.Handler {
 	t.Helper()
 	answer := func(w http.ResponseWriter, r *http.Request, login string, projects []string, page core.PageQueryForTest, enveloped bool) {
-		credential, _, ok := served.AdmittedCaller(w, r)
+		credential, _, ok := api.ServerAdmittedCallerForTest(served, w, r)
 		if !ok {
 			return
 		}
-		caller, ok := served.ActingPerson(w, r)
+		caller, ok := api.ServerActingPersonForTest(served, w, r)
 		if !ok {
 			return
 		}
-		read, shown, err := replacedReadPersonNodes(served.Server, r.Context(), caller, credential, login, projects, page.Limit, page.Offset)
+		read, shown, err := replacedReadPersonNodes(served, r.Context(), caller, credential, login, projects, page.Limit, page.Offset)
 		if err != nil {
-			served.WriteHandlerError(w, r, err)
+			api.ServerWriteHandlerErrorForTest(served, w, r, err)
 			return
 		}
 		if !shown && !enveloped {
-			core.WriteError(w, r, apicode.NotFound, "not found")
+			core.WriteErrorForTest(w, r, apicode.NotFound, "not found")
 			return
 		}
-		core.PersonNodeTitleTrees(read.Rows, core.WantsDisplayTrees(r))
+		core.PersonNodeTitleTreesForTest(read.Rows, texttrees.Wanted(r))
 		if enveloped {
-			core.WriteJSON(w, http.StatusOK, core.NewPage(read.Rows, read.Total, page))
+			core.WriteJSON(w, http.StatusOK, core.NewPageForTest(read.Rows, read.Total, page))
 			return
 		}
 		core.WriteJSON(w, http.StatusOK, read)
 	}
 	handlers := map[string]http.HandlerFunc{
 		"/api/v1/people/{login}/nodes": func(w http.ResponseWriter, r *http.Request) {
-			limit, offset, err := core.ParseMyAnswersPage(r)
+			limit, offset, err := ownhistory.Page(r)
 			if err != nil {
-				served.WriteHandlerError(w, r, err)
+				api.ServerWriteHandlerErrorForTest(served, w, r, err)
 				return
 			}
 			answer(w, r, r.PathValue("login"), []string{}, core.PageQueryForTest{Limit: limit, Offset: offset}, false)
 		},
 		"/api/v2/nodes": func(w http.ResponseWriter, r *http.Request) {
-			query := core.V2Query[api.PersonNodesV2QueryForTest](r)
-			answer(w, r, *query.Person, append([]string{}, query.Project...), query.PageQuery, true)
+			query := core.V2QueryForTest[api.PersonNodesV2QueryForTest](r)
+			answer(w, r, *query.Person, append([]string{}, query.Project...), api.PersonNodesV2QueryPageQueryForTest(&query), true)
 		},
 	}
 	mux := http.NewServeMux()
@@ -393,7 +395,7 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 		send := func(to http.Handler) *httptest.ResponseRecorder {
 			request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, reader)
 			if trees {
-				request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+				request.Header.Set(texttrees.Header, "1")
 			}
 			response := httptest.NewRecorder()
 			to.ServeHTTP(response, request)

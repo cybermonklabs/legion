@@ -120,6 +120,9 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		meaningSlotsSetting: func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), meaningSlotsSetting, "8")
 		},
+		"DISPATCH_TEXT_FILL_PAUSE_BACKENDS": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_TEXT_FILL_PAUSE_BACKENDS", "2")
+		},
 		"DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE", "1782")
 		},

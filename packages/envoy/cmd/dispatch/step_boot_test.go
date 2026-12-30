@@ -558,7 +558,7 @@ func TestAStepOnServerIsReadyAndMigrateEndsWithTaskRunStartsOwed(t *testing.T) {
 func TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
-	build, err := hashReleaseExecutable(binary)
+	build, err := identifyReleaseExecutable(binary)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -586,7 +586,7 @@ func TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed(t *testing.T) {
 
 func requireDecisionsReceipts(t *testing.T, db *store.Store, builds ...string) {
 	t.Helper()
-	got := migrateRead[[]string](t, db, `select coalesce(array_agg(build order by build), '{}')
+	got := migrateRead[[]string](t, db, `select coalesce(array_agg(build order by build collate "C"), '{}')
 		from release_pass_receipts where pass = $1`, readiness.PassDecisionsPhase1)
 	slices.Sort(builds)
 	if !slices.Equal(got, builds) {
@@ -600,13 +600,13 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	env := stepEnvironment(t, db)
 	a := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	b := cmdtest.BuildStamped(t, "envoy-dispatch-decisions-b", "decisions-build-b", serverTag)
-	aID, err := hashReleaseExecutable(a)
+	aID, err := identifyReleaseExecutable(a)
 	if err != nil {
 		t.Fatal(err)
 	}
-	bID, err := hashReleaseExecutable(b)
+	bID, err := identifyReleaseExecutable(b)
 	if err != nil || aID == bID {
-		t.Fatalf("build IDs: A %q, B %q (%v), want different executable hashes", aID, bID, err)
+		t.Fatalf("build IDs: A %q, B %q (%v), want different release builds", aID, bID, err)
 	}
 	releaseResult(t, env, 0, aID, "migrate")
 	requireDecisionsReceipts(t, db, aID)

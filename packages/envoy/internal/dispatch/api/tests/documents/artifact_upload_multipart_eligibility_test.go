@@ -21,6 +21,7 @@ import (
 	"testing/synctest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -126,12 +127,12 @@ func compareArtifactMultipartEligibility(t *testing.T, body []byte, contentType,
 		if err == nil {
 			return artifactMultipartEligibilityResult{}
 		}
-		var refusal *core.ApiErrorForTest
+		var refusal *apicode.Refused
 		if !errors.As(err, &refusal) {
 			t.Fatalf("multipart refusal has type %T: %v, want an API error", err, err)
 		}
-		code, status, _ := core.CodePairForTest(core.ApiV1ForTest, core.ApiErrorCodeForTest(refusal))
-		return artifactMultipartEligibilityResult{status: status, code: code, message: core.ApiErrorMessageForTest(refusal)}
+		code, status, _ := core.CodePairForTest(core.ApiV1ForTest, refusal.Code)
+		return artifactMultipartEligibilityResult{status: status, code: code, message: refusal.Message}
 	}
 	want := classify(ordinaryErr)
 	want.established = established

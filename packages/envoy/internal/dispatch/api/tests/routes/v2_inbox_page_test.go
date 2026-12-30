@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -55,7 +55,7 @@ func TestTheV2InboxReadsTheThreadsOfItsPageAlone(t *testing.T) {
 				if response.Code != http.StatusOK {
 					t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
 				}
-				page := apitest.DecodeBody[api.AskListV2ForTest](t, response)
+				page := apitest.DecodeBody[askroutes.AskListV2](t, response)
 				if len(page.Items) != pageSize || page.Limit != pageSize || page.Offset != form.offset {
 					t.Errorf("page has %d items, limit %d, offset %d; want %d items, limit %d, offset %d",
 						len(page.Items), page.Limit, page.Offset, pageSize, pageSize, form.offset)
@@ -89,15 +89,15 @@ func TestTheV2InboxReadsTheThreadsOfItsPageAlone(t *testing.T) {
 func requireV2InboxPageReads(t *testing.T, trips []storetest.RoundTrip, names map[string]string, filter string, pageIDs []string) {
 	t.Helper()
 	wantStages := slices.Concat(apitest.SightGateStages, apitest.V2InboxStages(filter))
-	counts := "askV2Read.countsQuery(" + filter + ")"
+	counts := "asks.Across(" + filter + ") count"
 	reads := map[string]int{
 		counts:                    0,
 		"inboxsql.AskReplyChains": 0,
-		"inboxsql.AskEdits":       0,
-		"askAnswersStatement":     0,
-		"inboxsql.AskRewrites":    0,
-		"inboxsql.AskFollowers":   0,
-		"inboxsql.AskReaches":     0,
+		"asks.Edits":              0,
+		"asks.Answers":            0,
+		"asks.Rewordings":         0,
+		"asks.Followers":          0,
+		"asks.Reaches":            0,
 	}
 	sortedPage := slices.Clone(pageIDs)
 	slices.Sort(sortedPage)

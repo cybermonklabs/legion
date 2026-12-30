@@ -1069,7 +1069,7 @@ func TestAFailedReceiveBeginRemovesItsSessionEndHooks(t *testing.T) {
 		logger:                     holder.harness.config.logger,
 		timing:                     testReceiveTiming(),
 	})
-	if err := receiver.begin(testwait.Context(t), "invalid..delivery", 0, 0, nil); err == nil {
+	if err := receiver.begin(testwait.Context(t), receiver.consumer, "invalid..delivery", 0, 0, nil); err == nil {
 		t.Fatal("a receive begin on an invalid subject succeeded")
 	}
 	const sessionID = "ses_failed_begin_deleted"

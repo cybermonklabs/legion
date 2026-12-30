@@ -3,6 +3,7 @@ package mergebotgithub_test
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -97,6 +98,34 @@ func TestOpenPullRequestsListsEveryPage(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	})).OpenPullRequests(t.Context(), repo); err == nil {
 		t.Errorf("a client with no App id listed %v", got)
+	}
+}
+
+func TestOpenPullRequestsSendsEachPagesExactBody(t *testing.T) {
+	t.Parallel()
+	var bodies []string
+	reads := mergebotgithub.New(listClient(t, 42, func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read the request: %v", err)
+		}
+		bodies = append(bodies, string(body))
+		if len(bodies) == 1 {
+			_, _ = fmt.Fprint(w, `{"data":{"repository":{"pullRequests":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"c1"}}}}}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"data":{"repository":{"pullRequests":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`)
+	}))
+	if got, err := reads.OpenPullRequests(t.Context(), repo); err != nil || len(got) != 0 {
+		t.Fatalf("open pull requests = %v, %v; want none", got, err)
+	}
+	const query = `{"query":"query MergeBotOpenPullRequests($owner:String!,$name:String!,$cursor:String,$app:Int!,$check:String!){\n repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:100,after:$cursor){\n  nodes{number headRefOid commits(last:1){nodes{commit{oid checkSuites(first:2,filterBy:{appId:$app}){pageInfo{hasNextPage}\n   nodes{app{databaseId} commit{oid} checkRuns(first:10,filterBy:{checkName:$check,checkType:ALL}){pageInfo{hasNextPage} nodes{databaseId name conclusion}}}}}}}}\n  pageInfo{hasNextPage endCursor}\n }}\n}","variables":`
+	want := []string{
+		query + `{"app":42,"check":"merge-bot","cursor":null,"name":"widgets","owner":"acme"}}`,
+		query + `{"app":42,"check":"merge-bot","cursor":"c1","name":"widgets","owner":"acme"}}`,
+	}
+	if !slices.Equal(bodies, want) {
+		t.Errorf("the list sent %q, want exactly %q", bodies, want)
 	}
 }
 
