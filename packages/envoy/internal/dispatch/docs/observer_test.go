@@ -35,7 +35,7 @@ func TestLedgerObservesARepairsEventsWhereItsWriterSeesThem(t *testing.T) {
 			queueEvent := func() error {
 				sink := eventSink(ctx)
 				return ledger.Queue(func(batch *store.WriteBatch) error {
-					return service.events.QueueAppend(batch, model.Event{IssueKey: issueKey, Type: "artifact.edited", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": "repair-probe"}},
+					return service.events.QueueAppend(batch, model.Event{IssueKey: issueKey, Type: model.PlanRecordedEventType, Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.PlanRecordedEventPayload{}},
 						func(event model.Event) { appended = append(appended, event.ID); sink(event) })
 				})
 			}
