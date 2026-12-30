@@ -138,11 +138,10 @@ func TestEveryReadOfTheCommandBarSaysWhatItsAnswersAreMadeFrom(t *testing.T) {
 	// made from those rows and belongs in none of this list. The value says whether the route
 	// refuses a restricted member, so that a member who becomes one loses the whole list.
 	deploymentWide := map[string]bool{
-		"/api/v1/whoami":   false,
-		"/api/v2/me":       false,
-		"/api/v1/limits":   false,
-		"/api/v1/people":   true,
-		"/api/v2/projects": true,
+		"/api/v1/whoami": false,
+		"/api/v2/me":     false,
+		"/api/v1/limits": false,
+		"/api/v1/people": true,
 	}
 	bound := 0
 	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {

@@ -117,8 +117,7 @@ func TestAnAnswerMadeFromTheListOfPeopleIsWithheldFromARestrictedMember(t *testi
 func TestAnAnswerMadeFromAListOpenToFullMembersIsWithheldFromARestrictedOne(t *testing.T) {
 	t.Parallel()
 	for path, reply := range map[string]string{
-		"/api/v2/projects?limit=200": "The vault is called Harbour code " + apitest.HarbourCode + ".",
-		"/api/v2/priorities":         "VAULT has 1 issue under no priority.",
+		"/api/v2/priorities": "VAULT has 1 issue under no priority.",
 	} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
@@ -249,7 +248,7 @@ func TestAListedProjectThatItsReaderNeverSawStopsNoRunOfTheirs(t *testing.T) {
 	const reply = "Dispatch holds nothing of VAULT that you can see."
 	api.ServerDepsForTest(w.Server).ChangeWriter = &apitest.RecordedWriter{Answer: reply}
 	run := w.Claimed(t, w.Bob, "what does VAULT hold")
-	testserver.Reads(run, t, "/api/v2/projects?limit=200", "VAULT")
+	testserver.Reads(run, t, "/api/v2/projects?limit=200", apitest.CommandWitnessProject)
 	if _, err := run.Write(t.Context(), "rules", "The question: what does VAULT hold", nil); err != nil {
 		t.Fatalf("the writer of bob's answer is refused: %v", err)
 	}
@@ -261,7 +260,7 @@ func TestAListedProjectThatItsReaderNeverSawStopsNoRunOfTheirs(t *testing.T) {
 
 func TestAReaderWhomNoListOfProjectsNamesLosesWhatTheyReadOfEach(t *testing.T) {
 	t.Parallel()
-	for _, path := range []string{"/api/v2/projects", "/api/v2/priorities"} {
+	for _, path := range []string{"/api/v2/priorities"} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
 			db := storetest.Open(t)
