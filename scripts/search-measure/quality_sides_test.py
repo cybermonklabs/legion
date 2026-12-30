@@ -236,10 +236,10 @@ class SidesTest(unittest.TestCase):
         return ("--paired-header", f"{header}=on", "--paired-label", "with-header",
                 "--paired-out", str(out or self.root / "with-header.gz"))
 
-    def run_command(self, *extras, mode="full", out=None, commit=BEFORE, pace="1", status=0, bearer=True):
+    def run_command(self, *extras, mode="full", out=None, commit=BEFORE, status=0, bearer=True):
         out = out or self.root / f"plain-{mode}.gz"
         args = ["run", "--set", str(self.set_path), "--set-issue", ISSUE, "--url", self.url,
-                *(("--bearer-file", str(self.bearer)) if bearer else ()), "--mode", mode, "--pace", pace,
+                *(("--bearer-file", str(self.bearer)) if bearer else ()), "--mode", mode, "--pace", "1",
                 "--label", "plain", "--out", str(out), *extras]
         if commit is not None:
             args += ["--commit", commit]
