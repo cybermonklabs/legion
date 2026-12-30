@@ -19,7 +19,7 @@ func searchOriginLateralWithPlans(seen int) string {
        or (r.kind = 'document'
        and not `+access.ViewerFlag("q.viewer", "all")+`
        and (not `+access.ViewerFlag("q.viewer", "open")+` or `+access.ViewerFlag("q.viewer", "private")+`)
-       and strpos(txt.text, '`+SavedPlanTaskOpener+`') > 0)`)
+       and strpos(txt.text, '`+savedPlanTaskOpener+`') > 0)`)
 }
 
 func searchOriginLateralFiltered(seen int, extra string) string {

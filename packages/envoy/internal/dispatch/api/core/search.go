@@ -1922,7 +1922,7 @@ func scanSearchRowsWithDocuments(rows pgx.Rows, q string, limit, offset int, tre
 			result.Artifact = &model.SearchArtifact{Slug: *slug, Name: *name}
 		}
 		documentSource := result.Kind == "document" || result.Kind == "issue" && Deref(display.originText) != Deref(ownerTitle)
-		if documents != nil && documentSource && strings.Contains(Deref(display.originText), SavedPlanTaskOpener) {
+		if documents != nil && documentSource && strings.Contains(Deref(display.originText), savedPlanTaskOpener) {
 			*documents = append(*documents, searchDocumentDisplay{index: len(response.Results), read: display})
 		} else {
 			display.draw(&result, trees)

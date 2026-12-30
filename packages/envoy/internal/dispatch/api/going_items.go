@@ -23,13 +23,11 @@ var goingItemTextQuery = `with wanted as (
   select w.kind, w.id, w.block, ` + store.CastableUUID("w.id") + ` as uuid
     from unnest($1::text[], $2::text[], $3::text[]) as w(kind, id, block)
 )
-select 'document', w.id, substr(v.markdown, s.start, $4::int),
-       null::text, null::text, null::int, null::text[], null::text, null::text, null::text,
-       split_part(left(v.markdown, s.start - 1), E'\n', -1), split_part(substr(v.markdown, s.start + $4::int), E'\n', 1)
+select 'document', w.id, substr(v.markdown, greatest(1, strpos(v.markdown, t.text) - 150), $4::int),
+       null::text, null::text, null::int, null::text[], null::text, null::text, null::text
   from wanted w
   join lateral (select ` + versions.TextOf("a") + ` as markdown from artifact_versions a where a.artifact_id = w.uuid order by a.number desc limit 1) v on true
   join lateral (select b.text from document_block_history b where b.artifact_id = w.uuid and b.block_id = w.block order by b.version desc limit 1) t on true
-  cross join lateral (select greatest(1, strpos(v.markdown, t.text) - 150) as start) s
  where w.kind = 'document' and t.text <> '' and strpos(v.markdown, t.text) > 0
 union all
 select 'issue', i.key, null, i.status, i.assignee,
@@ -49,8 +47,7 @@ select 'issue', i.key, null, i.status, i.assignee,
                           from issue_external_links l
                           -- offset 0 keeps Postgres from inlining this lateral, which runs the pattern once per expression reading it
                           cross join lateral (select regexp_match(l.url, '` + refs.PullRequestURLPattern + `') as part offset 0) m
-                         where l.issue_key = i.key and m.part is not null and m.part[2] not in ('.', '..')) q) p),
-       null, null
+                         where l.issue_key = i.key and m.part is not null and m.part[2] not in ('.', '..')) q) p)
   from wanted w
   join issues i on i.key = w.id
   cross join lateral (
@@ -78,14 +75,12 @@ func goingItemText(ctx context.Context, pool *store.Pool, viewer model.Viewer, h
 		return nil, nil, err
 	}
 	defer rows.Close()
-	var documents, planPieces []string
-	var windows [][2]int
 	for rows.Next() {
 		var kind, id string
-		var passage, status, assignee, claimKind, claimID, pulls, lead, rest *string
+		var passage, status, assignee, claimKind, claimID, pulls *string
 		var openChildren *int32
 		var elsewhere []string
-		if err := rows.Scan(&kind, &id, &passage, &status, &assignee, &openChildren, &elsewhere, &claimKind, &claimID, &pulls, &lead, &rest); err != nil {
+		if err := rows.Scan(&kind, &id, &passage, &status, &assignee, &openChildren, &elsewhere, &claimKind, &claimID, &pulls); err != nil {
 			return nil, nil, err
 		}
 		counted = append(counted, elsewhere...)
@@ -101,35 +96,10 @@ func goingItemText(ctx context.Context, pool *store.Pool, viewer model.Viewer, h
 			texts[key] = body
 		case passage != nil && strings.TrimSpace(*passage) != "":
 			texts[key] = going.Body{Passage: *passage}
-			start := len(core.Deref(lead))
-			end := start + len(*passage)
-			if piece := core.Deref(lead) + *passage + core.Deref(rest); strings.Contains(piece, core.SavedPlanTaskOpener) {
-				documents, planPieces, windows = append(documents, key), append(planPieces, piece), append(windows, [2]int{start, end})
-			}
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
-	}
-	if len(planPieces) == 0 {
-		return texts, counted, nil
-	}
-	projections, err := core.PlanProjectionsFor(ctx, pool, viewer, planPieces, core.PlanPieceOpenings)
-	if err != nil {
-		return nil, nil, err
-	}
-	for i, projection := range projections {
-		start, end := windows[i][0], windows[i][1]
-		for _, edit := range projection.Edits {
-			if edit.Opening.From < start {
-				start = max(start, edit.Opening.To)
-			}
-			if edit.Opening.From < end {
-				end = max(end, edit.Opening.To)
-			}
-		}
-		passage := projection.Markdown[projection.ProjectOffset(start):projection.ProjectOffset(end)]
-		texts[documents[i]] = going.Body{Passage: text.HeadRunes(passage, runes)}
 	}
 	return texts, counted, nil
 }

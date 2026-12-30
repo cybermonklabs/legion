@@ -33,24 +33,6 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 	})
 }
 
-func (s *Server) answerAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.ErrPrefixAmbiguous) {
-	var firstLines []*string
-	if answer, judged := w.(*ErrorAnswer); !judged || answer.Outer != nil {
-		for index := range ambiguous.Candidates {
-			if candidate := &ambiguous.Candidates[index]; candidate.Kind == "block" {
-				firstLines = append(firstLines, &candidate.FirstLine)
-			}
-		}
-	}
-	if len(firstLines) > 0 {
-		if _, err := s.ConcealPlanPieces(r.Context(), s.Deps.Store.Pool, firstLines); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
-	writeAmbiguousID(w, r, ambiguous)
-}
-
 func (route ApiRoute) AnswersAmbiguousID() bool {
 	if route.IDs != nil && Resolves(*route.IDs) {
 		return true

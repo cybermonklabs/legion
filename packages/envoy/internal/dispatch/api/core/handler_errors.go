@@ -288,7 +288,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var ambiguousID *refs.ErrPrefixAmbiguous
 	if errors.As(err, &ambiguousID) {
-		s.answerAmbiguousID(w, r, ambiguousID)
+		writeAmbiguousID(w, r, ambiguousID)
 		return
 	}
 	documentCode, documentError := DocumentErrorCode(err)

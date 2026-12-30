@@ -40,36 +40,6 @@ func (s *Server) QueueAskParts(
 
 const ReferencesSinceWait = time.Second
 
-func (s *Server) ConcealGraphPlanReferences(ctx context.Context, node *model.GraphNode, edges []refs.Edge, hidden map[int][]int) error {
-	var texts []*string
-	if _, ofDocument := GraphDocumentBlock(*node, ""); ofDocument {
-		texts = append(texts, &node.Text)
-		if node.Pin != nil {
-			texts = append(texts, &node.Pin.Text)
-		}
-	}
-	ofNode := len(texts)
-	var excerpted []int
-	for index, edge := range edges {
-		if edge.Excerpt == nil {
-			continue
-		}
-		if _, ofDocument := GraphDocumentBlock(edge.Node, edge.Excerpt.BlockID); ofDocument {
-			texts, excerpted = append(texts, &edge.Excerpt.Text), append(excerpted, index)
-		}
-	}
-	projections, err := s.ConcealPlanPieces(ctx, s.Deps.Store.Pool, texts)
-	if err != nil || projections == nil {
-		return err
-	}
-	for at, index := range excerpted {
-		for i, start := range hidden[index] {
-			hidden[index][i] = projections[ofNode+at].ProjectOffset(start)
-		}
-	}
-	return nil
-}
-
 const graphNodeText = -1
 
 type graphFootnotes struct {
@@ -284,16 +254,39 @@ func (s *Server) BlockReferenceNode(ctx context.Context, who model.Actor, query 
 		if err != nil {
 			return model.GraphNode{}, err
 		}
-		return PinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
+		answer, err := PinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
+		if err != nil {
+			return model.GraphNode{}, err
+		}
+		pinned := answer.Pin.Text
+		answer.Pin.Text, err = s.visiblePlanMarkdown(ctx, pool, pinned)
+		if err != nil {
+			return model.GraphNode{}, err
+		}
+		if answer.Text == pinned {
+			answer.Text = answer.Pin.Text
+		} else {
+			answer.Text, err = s.visiblePlanMarkdown(ctx, pool, answer.Text)
+			if err != nil {
+				return model.GraphNode{}, err
+			}
+		}
+		return answer, nil
 	}
 	node, current, err := s.blockWithText(ctx, who, query.ID)
 	if err != nil {
 		return node, err
 	}
 	if !current {
-		return s.movedBlockNode(ctx, who, query.ID, ref, document)
+		node, err = s.movedBlockNode(ctx, who, query.ID, ref, document)
+		if err != nil {
+			return node, err
+		}
 	}
-	return node, nil
+	if _, documentBlock := GraphDocumentBlock(node, ""); documentBlock {
+		node.Text, err = s.visiblePlanMarkdown(ctx, pool, node.Text)
+	}
+	return node, err
 }
 
 func (s *Server) blockWithText(ctx context.Context, who model.Actor, address string) (model.GraphNode, bool, error) {

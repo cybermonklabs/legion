@@ -96,15 +96,6 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 		answer.Gone, answer.DeletedAt, answer.DeletedBy = false, mark.DeletedAt, mark.DeletedBy
 		answer.Pin = nil
 	}
-	var blockNames []*string
-	for index, target := range named {
-		if target.Kind == "block" {
-			blockNames = append(blockNames, &answers[index].Name)
-		}
-	}
-	if _, err := s.ConcealPlanPieces(ctx, s.Deps.Store.Pool, blockNames); err != nil {
-		return nil, err
-	}
 	if err := s.blockTrees(ctx, who, answers, named, trees); err != nil {
 		return nil, err
 	}
@@ -122,16 +113,16 @@ func (s *Server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, t
 		}
 		return err
 	}
+	answer.Pin = &displaymodel.ReferenceTargetPin{Text: node.Pin.Text}
+	if trees == nil {
+		return nil
+	}
 	node.Text = ""
-	prefixes, err := s.ReadGraphPrefixes(ctx, node, trees != nil)
+	prefixes, err := s.ReadGraphPrefixes(ctx, node, true)
 	if err != nil {
 		return err
 	}
-	footnotes := s.ReadGraphFootnotes(ctx, node, nil, trees != nil, &prefixes)
-	if err := s.ConcealGraphPlanReferences(ctx, &node, nil, nil); err != nil {
-		return err
-	}
-	answer.Pin = &displaymodel.ReferenceTargetPin{Text: node.Pin.Text}
+	footnotes := s.ReadGraphFootnotes(ctx, node, nil, true, &prefixes)
 	RegisterGraphText(trees, node, "", &answer.Pin.TextTree, withoutPrefix(node.Pin.Text, prefixes.pin), footnotes.pin)
 	return nil
 }
@@ -250,16 +241,6 @@ func (s *Server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	called, placed := CalledFootnotes(ctx, s, blocks, drawn, 0, &budget)
 	budget.WarnUnread("GET /api/v1/reference-targets or /api/v2/reference-targets")
 	maps.Copy(prefixes, placed)
-	concealed := make([]*string, len(wholes))
-	for at := range wholes {
-		concealed[at] = &wholes[at]
-	}
-	if _, err := s.ConcealPlanPieces(ctx, s.Deps.Store.Pool, concealed); err != nil {
-		return err
-	}
-	for at, target := range targets {
-		texts[target] = wholes[at]
-	}
 	contents := make(map[refs.Target]string, len(texts))
 	for target, whole := range texts {
 		if target.Kind == graphstore.KindLensBlock {

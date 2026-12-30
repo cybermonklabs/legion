@@ -107,10 +107,6 @@ func (s *server) readReferences(
 				return core.GraphReferencesRead{}, false
 			}
 			footnotes := s.ReadGraphFootnotes(r.Context(), node, nil, trees, &prefixes)
-			if err := s.ConcealGraphPlanReferences(r.Context(), &node, nil, nil); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return core.GraphReferencesRead{}, false
-			}
 			reader := s.ReadDisplayTrees(r.Context(), trees)
 			answer := core.GraphReferencesRead{Node: core.GraphNodeRead{GraphNode: node}, Edges: []core.GraphEdgeRead{}, UnknownKinds: unknownKinds}
 			answer.Node.Shape(reader, footnotes, prefixes)
@@ -180,15 +176,10 @@ func (s *server) readReferences(
 		return core.GraphReferencesRead{}, false
 	}
 	footnotes := s.ReadGraphFootnotes(r.Context(), node, edges, trees, &prefixes)
-	hidden := s.graphExcerptsHidden(listed, trees)
-	if err := s.ConcealGraphPlanReferences(r.Context(), &node, edges, hidden); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return core.GraphReferencesRead{}, false
-	}
 	reader := s.ReadDisplayTrees(r.Context(), trees)
 	answer := core.GraphReferencesRead{
 		Node:         core.GraphNodeRead{GraphNode: node},
-		Edges:        graphEdgeReads(edges, trees, footnotes.Excerpts, hidden),
+		Edges:        graphEdgeReads(edges, trees, footnotes.Excerpts, s.graphExcerptsHidden(listed, trees)),
 		UnknownKinds: unknownKinds,
 	}
 	answer.Node.Shape(reader, footnotes, prefixes)
