@@ -974,8 +974,3 @@ func (a *StatementAnswer) Read(row pgx.CollectableRow) error {
 	}
 	return nil
 }
-
-func (a StatementAnswer) Page(offset, limit int) StatementAnswer {
-	return StatementAnswer{Total: a.Total, Reachable: a.Reachable,
-		Items: a.Items[min(offset, len(a.Items)):min(offset+limit, len(a.Items))]}
-}
