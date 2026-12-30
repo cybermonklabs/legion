@@ -615,3 +615,11 @@ type ambiguousIDError struct {
 	Code       string           `json:"code"`
 	Error      string           `json:"error"`
 }
+
+func refusalContext(r *http.Request) context.Context {
+	// Only the server's own work has a refusal and no request.
+	if r == nil {
+		return WithHeldViewer(context.Background(), *model.ServerViewer)
+	}
+	return r.Context()
+}

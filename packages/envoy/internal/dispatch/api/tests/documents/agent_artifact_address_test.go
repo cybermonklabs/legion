@@ -38,12 +38,10 @@ func TestAnUploadBesideAHiddenFileTakesTheNextAddress(t *testing.T) {
 
 	hidden := upload(apitest.BrokerTestPerson, "notes.txt", "The colleague's words.")
 	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "restricted", apitest.BrokerTestProject)
-	apitest.SeedExec(t, rig.Database, "the member's own agent", `
-		insert into agent_sessions (id, person) values ($1, 'bob')
-		on conflict (id) do update set person = excluded.person, project_key = null
-	`, apitest.AgentSession)
-	apitest.SeedExec(t, rig.Database, "place the agent in the member's project", `insert into session_projects (session_id, project_key) values ($1, $2)`,
-		apitest.AgentSession, apitest.BrokerTestProject)
+	apitest.SeedExec(t, rig.Database, "the member's own agent in their project", `
+		insert into agent_sessions (id, project_key, placed_by_broker, person) values ($1, $2, true, 'bob')
+		on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = true, person = excluded.person
+	`, apitest.AgentSession, apitest.BrokerTestProject)
 	apitest.SeedExec(t, rig.Database, "tie the agent to the member alone", `insert into session_owners (session_id, login) values ($1, 'bob')`, apitest.AgentSession)
 	var role string
 	var sees bool
