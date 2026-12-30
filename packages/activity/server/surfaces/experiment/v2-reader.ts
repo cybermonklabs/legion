@@ -252,6 +252,9 @@ const recordReason = "this server reads no MLflow record of the experiment yet";
 // session with no published hours has unknown call counts").
 const noHourReason = "no hour of this session in the window is published in this data set";
 const noHourRead = "the read used no published session hour of the window";
+// TELEM's lost-time rules (C6 v3): time is a label's only where every issue that holds the session
+// then is proved to be in the project, and the answer names nothing of the others.
+const sharedTimeReason = "time also tied to an issue not proved to be in the project is left out";
 
 const readerParts: Partial<Record<(typeof partNames)[number], keyof TimeParts>> = {
   work: "work",
@@ -632,6 +635,18 @@ function readSessions(
        ORDER BY e.host, e.session_id, e.from_at`
     )
     .all({ from: read.from, to: read.to });
+  // A label's sessions whose time in the window is also tied to an issue not proved to be in the
+  // project there; one with no other time in the window has no row above and still counts.
+  const shared = new Map<string, Omit<MemberRow, "fromAt" | "toAt">>();
+  for (const row of db
+    .query<Omit<MemberRow, "fromAt" | "toAt">, Bindings>(
+      `SELECT e.host, e.session_id AS sessionId, min(e.role) AS role, min(e.issue_key) AS issueKey,
+         s.from_at AS spanFrom, s.to_at AS spanTo
+       FROM temp.experiment_read_shared e LEFT JOIN ${spans} s USING (host, session_id)
+       WHERE e.from_at < $to AND e.to_at > $from GROUP BY e.host, e.session_id`
+    )
+    .all({ from: read.from, to: read.to }))
+    shared.set(sessionKey(row.host, row.sessionId), row);
 
   const workCurrent =
     db.query<{ current: number }, []>(`SELECT ${workSumsCurrentSql} AS current`).get()?.current ===
@@ -815,7 +830,9 @@ function readSessions(
           ? { rows: null, reason: cut }
           : { rows: [...hourRows], reason: null },
       open_ms: spanned
-        ? { value: exactMs(openNs), reason: null }
+        ? shared.has(key)
+          ? { value: exactMs(openNs), reason: sharedTimeReason }
+          : { value: exactMs(openNs), reason: null }
         : { value: null, reason: noHourReason },
       // A membership count does not depend on the cut, so the session keeps its place in the
       // counts; its times may hold hours the cut could not establish, which `parts_may_include`
@@ -841,7 +858,43 @@ function readSessions(
       unpublished: null,
     };
   });
-  return [...published, ...readUnpublishedTies(db, read, experiment)].sort((a, b) =>
+  const sharedOnly = [...shared]
+    .filter(([key]) => !bySession.has(key))
+    .map(([, row]): SeamSession => {
+      const toolRows = callsReason === null ? [] : null;
+      return {
+        facts: {
+          host: row.host,
+          session_id: row.sessionId,
+          role: row.role,
+          issue_key: row.issueKey,
+          started_at: iso(row.spanFrom ?? read.from),
+          ended_at: row.spanTo === null ? null : iso(row.spanTo),
+          hours: { rows: [], reason: null },
+          open_ms: { value: exactMs(0n), reason: sharedTimeReason },
+          ...splitOf(zeroParts(), null),
+          states: {},
+          ...toolList(toolRows, callsReason),
+          calls:
+            callsReason === null
+              ? { model_calls: 0, unpriced: 0, reason: null }
+              : { reason: callsReason },
+          usd:
+            callsReason === null
+              ? { value: 0, reason: null }
+              : { value: null, reason: callsReason },
+        },
+        parts: zeroParts(),
+        workUnknown: false,
+        statesNs: new Map(),
+        toolRows,
+        openNs: 0n,
+        split: designMembers,
+        cut: undefined,
+        unpublished: null,
+      };
+    });
+  return [...published, ...sharedOnly, ...readUnpublishedTies(db, read, experiment)].sort((a, b) =>
     sessionKey(a.facts.host, a.facts.session_id) < sessionKey(b.facts.host, b.facts.session_id)
       ? -1
       : 1
@@ -875,6 +928,8 @@ function readUnpublishedTies(db: Database, read: ExperimentRead, member: string)
          WHERE experiment_id = $member AND evidence = '["issue_label"]' AND ${labelTieInWindowSql("m")}
            AND (host, session_id) NOT IN (
              SELECT host, session_id FROM temp.experiment_read_sessions
+             WHERE from_at < $to AND to_at > $from
+             UNION SELECT host, session_id FROM temp.experiment_read_shared
              WHERE from_at < $to AND to_at > $from
            )
        ), legion AS (${labelTieLegionSql("ties", "$member")})
@@ -1217,6 +1272,8 @@ export function readItemFromExperimentReader(
         };
       });
       const unopened = sessions.find(({ openNs }) => openNs === null);
+      // A known open time keeps a session's note that some of its time is left out.
+      const openNote = sessions.flatMap(({ facts }) => facts.open_ms.reason ?? [])[0];
       const openNs = sessions.reduce((sum, { openNs }) => sum + (openNs ?? 0n), 0n);
       const totalNs = summedNs(sessions, item.total.parts);
       const totalSplit = summedMembers(sessions.map(({ split }) => split));
@@ -1254,7 +1311,11 @@ export function readItemFromExperimentReader(
               cutOf(sessions)
             ),
             ...summedTools(sessions, callsReason),
-            open_ms: unopened?.facts.open_ms ?? { value: exactMs(openNs), reason: null },
+            open_ms:
+              unopened?.facts.open_ms ??
+              (openNote === undefined
+                ? { value: exactMs(openNs), reason: null }
+                : { value: exactMs(openNs), reason: openNote }),
             unmeasured:
               unmeasuredUnknown === null && item.total.unmeasured !== null
                 ? item.total.unmeasured + unmeasuredTies(sessions)

@@ -121,13 +121,36 @@ const claimOnly = `m.evidence = '["claim"]'`;
 const labelTie = `m.evidence = '["issue_label"]'`;
 
 /**
- * The label rows of `members` with each period in which the session's label ties overlap, the ties
- * clipped to its span in `spans`. Ties that overlap or touch merge, so a session's periods in a row
- * are disjoint and no instant counts twice.
+ * The periods in which each `memberships` row of `members` belongs to its issue: the session's
+ * span, or, when a claim is the only evidence, the part of it inside each of the row's claim
+ * periods (`membership_claims`); a claim-only row without stored periods belongs from its own
+ * start to its end.
  */
-function labelTiePeriods(members: string, spans: string) {
-  return `SELECT m.*, i.from_at AS from_at, i.to_at AS to_at
-    FROM (${members}) m JOIN (
+function issuePeriods(members: string, spans: string) {
+  return `SELECT m.*, s.from_at AS from_at, s.to_at AS to_at
+    FROM (${members}) m CROSS JOIN ${spans} s ON s.host = m.host AND s.session_id = m.session_id
+    WHERE NOT ${claimOnly}
+    UNION ALL
+    SELECT * FROM (
+      SELECT m.*, max(s.from_at, coalesce(c.from_at, m.started_at)) AS from_at,
+        min(s.to_at, coalesce(CASE WHEN c.issue_key IS NULL THEN m.ended_at ELSE c.to_at END, s.to_at)) AS to_at
+      FROM (${members}) m CROSS JOIN ${spans} s ON s.host = m.host AND s.session_id = m.session_id
+      LEFT JOIN membership_claims c
+        ON c.issue_key = m.issue_key AND c.host = m.host AND c.session_id = m.session_id
+        AND EXISTS (SELECT 1 FROM generation g WHERE g.membership_claims_generation_id IS g.id)
+      WHERE ${claimOnly}
+    ) WHERE to_at > from_at`;
+}
+
+/**
+ * The label rows' tie periods of `members`, the ties clipped to the session's span in `spans` and
+ * merged where they overlap or touch, cut into pieces at each period of the session's ties to an
+ * issue not proved to be in the label's project (`shared`). TELEM's lost-time rules (C6 v3) credit
+ * time to a project only where every issue that holds the session is proved to be in it, so a
+ * `shared` piece is the label's no more. Pieces of one row are disjoint; two kept ones never touch.
+ */
+function labelTiePieces(members: string, spans: string) {
+  return `WITH islands AS MATERIALIZED (
       SELECT experiment_id, host, session_id, min(lo) AS from_at, max(hi) AS to_at FROM (
         SELECT *, sum(reach IS NULL OR reach < lo) OVER (
           PARTITION BY experiment_id, host, session_id ORDER BY lo, hi ROWS UNBOUNDED PRECEDING
@@ -142,20 +165,70 @@ function labelTiePeriods(members: string, spans: string) {
             CROSS JOIN ${spans} s ON s.host = t.host AND s.session_id = t.session_id
             WHERE (t.experiment_id, t.host, t.session_id) IN (
               SELECT experiment_id, host, session_id FROM (${members}) m WHERE ${labelTie}
-            )
+            ) AND ${labelTiesCurrentSql}
           ) WHERE hi > lo
         )
       ) GROUP BY experiment_id, host, session_id, island
-    ) i ON (i.experiment_id, i.host, i.session_id) = (m.experiment_id, m.host, m.session_id)
-    WHERE ${labelTie} AND ${labelTiesCurrentSql}`;
+    ), rivals AS MATERIALIZED (
+      SELECT i.experiment_id, i.host, i.session_id,
+        max(i.from_at, r.from_at) AS from_at, min(i.to_at, r.to_at) AS to_at
+      FROM islands i JOIN (${issuePeriods(
+        "SELECT * FROM memberships WHERE (host, session_id) IN (SELECT host, session_id FROM islands)",
+        spans
+      )}) r ON (r.host, r.session_id) = (i.host, i.session_id)
+        AND r.from_at < i.to_at AND r.to_at > i.from_at
+      WHERE r.issue_key NOT IN (
+        SELECT issue_key FROM issues
+        WHERE project = substr(i.experiment_id, 1, instr(i.experiment_id, '/') - 1)
+      )
+    ), bounds AS (
+      SELECT experiment_id, host, session_id, from_at AS at FROM islands
+      UNION SELECT experiment_id, host, session_id, to_at FROM islands
+      UNION SELECT experiment_id, host, session_id, from_at FROM rivals
+      UNION SELECT experiment_id, host, session_id, to_at FROM rivals
+    ), cuts AS (
+      SELECT experiment_id, host, session_id, at AS from_at,
+        lead(at) OVER (PARTITION BY experiment_id, host, session_id ORDER BY at) AS to_at
+      FROM bounds
+    )
+    SELECT c.experiment_id, c.host, c.session_id, c.from_at, c.to_at, EXISTS (
+        SELECT 1 FROM rivals r
+        WHERE (r.experiment_id, r.host, r.session_id) = (c.experiment_id, c.host, c.session_id)
+          AND r.from_at < c.to_at AND r.to_at > c.from_at
+      ) AS shared
+    FROM cuts c WHERE c.to_at > c.from_at AND EXISTS (
+      SELECT 1 FROM islands i
+      WHERE (i.experiment_id, i.host, i.session_id) = (c.experiment_id, c.host, c.session_id)
+        AND i.from_at <= c.from_at AND i.to_at >= c.to_at
+    )`;
+}
+
+/** The label rows of `members` with each period that `labelTiePieces` keeps for the label. */
+function labelTiePeriods(members: string, spans: string) {
+  return `SELECT m.*, p.from_at AS from_at, p.to_at AS to_at
+    FROM (${members}) m JOIN (${labelTiePieces(members, spans)}) p
+      ON (p.experiment_id, p.host, p.session_id) = (m.experiment_id, m.host, m.session_id)
+    WHERE ${labelTie} AND NOT p.shared`;
+}
+
+/**
+ * The pieces of the label rows' tie periods in `experiment_memberships` rows `members` that
+ * `belongingPeriods` leaves out because the session is then also tied to an issue not proved to
+ * be in the label's project (`experiment_id, host, session_id, from_at, to_at`). The SQL reads
+ * `generation`; it throws `StaleSessionSpansError` when the spans describe another.
+ */
+export function labelSharedPeriods(db: Database, generation: string, members: string): string {
+  return `SELECT experiment_id, host, session_id, from_at, to_at
+    FROM (${labelTiePieces(members, sessionSpans(db, generation))}) WHERE shared`;
 }
 
 /**
  * The periods in which each membership row's session belongs to its issue or experiment: the
  * session's observed span, or, when a claim is the only evidence, the part of that span inside
  * each of the row's claim periods (`membership_claims`). A claim-only row without stored periods
- * belongs from its own start to its end. A project label's row belongs inside its label ties, or,
- * when the generation's writer kept none, from its own start to its end. `members` selects rows
+ * belongs from its own start to its end. A project label's row belongs inside its label ties,
+ * except where an issue not proved to be in the label's project also holds the session, or, when
+ * the generation's writer kept no ties, from its own start to its end. `members` selects rows
  * of `memberships` (`issue`) or `experiment_memberships` (`experiment`, which has no claim rows);
  * the result keeps their columns and adds `from_at` and `to_at`, one row per period. Sessions
  * without a span have no row. The SQL reads `generation`; it throws `StaleSessionSpansError` when
@@ -168,10 +241,10 @@ export function belongingPeriods(
   kind: "issue" | "experiment"
 ): string {
   const spans = sessionSpans(db, generation);
-  const whole = `SELECT m.*, s.from_at AS from_at, s.to_at AS to_at
-    FROM (${members}) m CROSS JOIN ${spans} s ON s.host = m.host AND s.session_id = m.session_id`;
-  if (kind === "experiment")
-    return `${whole} WHERE NOT ${labelTie}
+  if (kind === "issue") return issuePeriods(members, spans);
+  return `SELECT m.*, s.from_at AS from_at, s.to_at AS to_at
+    FROM (${members}) m CROSS JOIN ${spans} s ON s.host = m.host AND s.session_id = m.session_id
+    WHERE NOT ${labelTie}
     UNION ALL
     ${labelTiePeriods(members, spans)}
     UNION ALL
@@ -180,16 +253,5 @@ export function belongingPeriods(
         min(s.to_at, coalesce(m.ended_at, s.to_at)) AS to_at
       FROM (${members}) m CROSS JOIN ${spans} s ON s.host = m.host AND s.session_id = m.session_id
       WHERE ${labelTie} AND NOT ${labelTiesCurrentSql}
-    ) WHERE to_at > from_at`;
-  return `${whole} WHERE NOT ${claimOnly}
-    UNION ALL
-    SELECT * FROM (
-      SELECT m.*, max(s.from_at, coalesce(c.from_at, m.started_at)) AS from_at,
-        min(s.to_at, coalesce(CASE WHEN c.issue_key IS NULL THEN m.ended_at ELSE c.to_at END, s.to_at)) AS to_at
-      FROM (${members}) m CROSS JOIN ${spans} s ON s.host = m.host AND s.session_id = m.session_id
-      LEFT JOIN membership_claims c
-        ON c.issue_key = m.issue_key AND c.host = m.host AND c.session_id = m.session_id
-        AND EXISTS (SELECT 1 FROM generation g WHERE g.membership_claims_generation_id IS g.id)
-      WHERE ${claimOnly}
     ) WHERE to_at > from_at`;
 }

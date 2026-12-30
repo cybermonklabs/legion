@@ -2130,6 +2130,127 @@ test("a label's session with two ties counts the tie hours, an overlap once, not
   expect([served.body.total.open_ms, served.body.total.hours]).toEqual([3 * hour, 3]);
 });
 
+const sharedTime = "time also tied to an issue not proved to be in the project is left out";
+
+test("a label's session leaves out its time also tied to an issue not proved to be in the project, and says so with a reason that names nothing of that issue", async () => {
+  using model = measuredDay();
+  withProject(model);
+  model.db.run("INSERT INTO issues VALUES ('ABC-1', 'ABC', 'Another project', 'todo')");
+  model.db.run("INSERT OR REPLACE INTO session_work_coverage VALUES (?, ?, ?)", [
+    ...measured,
+    day.to,
+  ]);
+  // The label's tie runs 01:00 to 05:00. A hidden issue's claim holds the session 02:00 to 03:00
+  // and another project's claim 04:00 to 04:30, so 2.5 hours stay the label's.
+  labelTies(model, measured, [{ from: day.from + hour, to: day.from + 5 * hour }]);
+  model.db.run(
+    `INSERT INTO memberships (issue_key, host, session_id, title, role, started_at, ended_at, evidence)
+     VALUES ('HIDDEN-4', ?1, ?2, NULL, 'helper', ?3, ?4, '["claim"]'),
+       ('ABC-1', ?1, ?2, NULL, 'helper', ?5, ?6, '["claim"]')`,
+    [
+      ...measured,
+      day.from + 2 * hour,
+      day.from + 3 * hour,
+      day.from + 4 * hour,
+      day.from + 4.5 * hour,
+    ]
+  );
+  model.db.run("INSERT INTO experiment_cost_points VALUES (?, ?, ?, '[[0,0.5]]')", [
+    ...measured,
+    day.from + hour,
+  ]);
+  // Work, a charge and a tool call at 02:00, inside the hidden claim.
+  workHour(model, measured, day.from + 2 * hour);
+  costHour(model, measured, day.from + 2 * hour, 3);
+  model.db.run("INSERT INTO experiment_cost_points VALUES (?, ?, ?, '[[0,3]]')", [
+    ...measured,
+    day.from + 2 * hour,
+  ]);
+  toolHour(model, measured, day.from + 2 * hour);
+  const served = await get(model, liveItem, { ...window, include: "sessions" });
+  expect(served.status).toBe(200);
+  const kept = {
+    open_ms: 2.5 * hour,
+    open_ms_unknown: sharedTime,
+    hours: 3,
+    model_calls: 1,
+    usd: 0.5,
+    tools: [{ class: "bash", ms: 1000, work_ms: null, starts: 1 }],
+  };
+  expect(rowOf(served.body, "measured")).toMatchObject({ ...kept, parts: { work: hour } });
+  expect(served.body.roles[0].top[0]).toMatchObject(kept);
+  expect(served.body.total).toMatchObject({
+    sessions: 1,
+    open_ms: 2.5 * hour,
+    open_ms_unknown: sharedTime,
+    hours: 3,
+  });
+  expect(served.body.total.parts.work).toBe(hour);
+  expect(served.body.cost).toMatchObject({ usd: 0.5, model_calls: 1 });
+  expect(JSON.stringify(served.body)).not.toMatch(/HIDDEN|ABC/);
+  // The control: the launch's own row holds the session over its whole span, with no such reason.
+  const launched = await get(model, idItem, { ...window, include: "sessions" });
+  expect(launched.body.cost).toMatchObject({ usd: 3.5, model_calls: 2 });
+  expect(launched.body.total.open_ms_unknown).toBeNull();
+});
+
+test("a label's session whose time in the window is all also tied to an issue not proved to be in the project still counts, with no time and the reason", async () => {
+  using model = measuredDay();
+  withProject(model);
+  labelTies(model, measured, [{ from: day.from + hour, to: day.from + 2 * hour }]);
+  model.db.run(
+    `INSERT INTO memberships (issue_key, host, session_id, title, role, started_at, ended_at, evidence)
+     VALUES ('HIDDEN-4', ?, ?, NULL, 'helper', ?, NULL, '["title"]')`,
+    [...measured, day.from]
+  );
+  const served = await get(model, liveItem, { ...window, include: "sessions" });
+  expect(served.status).toBe(200);
+  const none = {
+    open_ms: 0,
+    open_ms_unknown: sharedTime,
+    hours: 0,
+    hours_unknown: null,
+    model_calls: 0,
+    usd: 0,
+    tools: [],
+  };
+  expect(rowOf(served.body, "measured")).toMatchObject({
+    ...none,
+    role: "prover",
+    parts: { work: 0 },
+  });
+  expect(served.body.roles).toMatchObject([{ role: "prover", sessions: 1, usd: 0, top: [none] }]);
+  expect(served.body.total).toMatchObject({
+    sessions: 1,
+    open_ms: 0,
+    open_ms_unknown: sharedTime,
+    hours: 0,
+  });
+  expect(served.body.cost).toMatchObject({ usd: 0, model_calls: 0 });
+  expect(JSON.stringify(served.body)).not.toMatch(/HIDDEN/);
+});
+
+test("an open time that is not known keeps its own reason, never the reason of time left out", async () => {
+  using model = measuredDay();
+  withProject(model);
+  labelTies(model, measured, [{ from: day.from + hour, to: day.from + 3 * hour }]);
+  model.db.run(
+    `INSERT INTO memberships (issue_key, host, session_id, title, role, started_at, ended_at, evidence)
+     VALUES ('HIDDEN-4', ?, ?, NULL, 'helper', ?, ?, '["claim"]')`,
+    [...measured, day.from + 2 * hour, day.from + 3 * hour]
+  );
+  // A tie on box-4, which has no span, so no published hour.
+  labelTies(model, ["box-4", "pending"], [{ from: day.from, to: null }]);
+  const served = await get(model, liveItem, { ...window, include: "sessions" });
+  expect(served.status).toBe(200);
+  expect(rowOf(served.body, "measured")).toMatchObject({
+    open_ms: hour,
+    open_ms_unknown: sharedTime,
+  });
+  expect(rowOf(served.body, "pending")).toMatchObject({ open_ms: null, open_ms_unknown: noHour });
+  expect(served.body.total).toMatchObject({ open_ms: null, open_ms_unknown: noHour });
+});
+
 test("a label's session counts no model call, cost or tool call outside its ties", async () => {
   using model = measuredDay();
   withProject(model);

@@ -134,7 +134,11 @@ export interface SessionFacts extends SplitFacts, ToolFacts {
   ended_at: string | null;
   /** The start of each published session-hour row, in epoch milliseconds, or why none is known. */
   hours: { rows: readonly number[]; reason: null } | { rows: null; reason: string };
-  open_ms: Known<Ms>;
+  /**
+   * A reason may stand beside a known open time: time also tied to an issue not proved to be in
+   * the project is not in it.
+   */
+  open_ms: Known<Ms> | { value: Ms; reason: string };
   states: Record<string, Ms>;
   calls: CallFacts;
   /** Dollars as read, before the route rounds them. */
@@ -164,7 +168,11 @@ export type SessionsRead =
   | {
       sessions: SessionFacts[];
       roles: RoleFacts[];
-      total: SplitFacts & ToolFacts & { open_ms: Known<Ms>; unmeasured: number | null };
+      total: SplitFacts &
+        ToolFacts & {
+          open_ms: Known<Ms> | { value: Ms; reason: string };
+          unmeasured: number | null;
+        };
     }
   | { reason: string };
 

@@ -17,7 +17,7 @@ import {
 } from "../../model";
 import { experimentRefusals } from "../../model/experiment-refusals";
 import { labelTiesCurrentSql } from "../../model/experiments";
-import { belongingPeriods, sessionSpans } from "../../model/session-spans";
+import { belongingPeriods, labelSharedPeriods, sessionSpans } from "../../model/session-spans";
 import {
   readWork,
   transcriptCoverage,
@@ -670,6 +670,22 @@ export function readExperimentWithCost(
         coalesce(l.role, e.role, 'unknown') AS role, l.issue_key
       FROM scoped_experiment_members e LEFT JOIN legion l USING (host, session_id)`
     ).run(bindings);
+    // A label's session whose time in the window is all also tied to an issue not proved to be in
+    // the project has no row above, and it still counts as a session (ruling A of INFRA-7181).
+    db.run("DROP TABLE IF EXISTS temp.experiment_read_shared");
+    db.query(
+      `CREATE TEMP TABLE experiment_read_shared AS WITH shared AS (
+        SELECT * FROM (${labelSharedPeriods(
+          db,
+          read.receipt.generation,
+          "SELECT * FROM experiment_memberships WHERE experiment_id IN (SELECT value FROM json_each($experiments))"
+        )}) WHERE from_at < $to AND to_at > $from
+      ), legion AS (${labelTieLegionSql("shared", "json_extract($experiments, '$[0]')")})
+      SELECT s.host, s.session_id, s.from_at, s.to_at, coalesce(l.role, e.role, 'unknown') AS role,
+        l.issue_key
+      FROM shared s JOIN experiment_memberships e USING (experiment_id, host, session_id)
+        LEFT JOIN legion l USING (host, session_id)`
+    ).run(bindings);
   }
   // Every statement reads the population through the window, so one table built for a wider
   // window serves a read of any window inside it. The table a single read builds holds exactly
@@ -677,10 +693,15 @@ export function readExperimentWithCost(
   const scopedSessions = `SELECT * FROM temp.experiment_read_sessions
     WHERE from_at < $to AND to_at > $from`;
   const sessions = `WITH sessions AS (${scopedSessions})`;
+  const counted = `${sessions}, counted AS (
+      SELECT host, session_id, role FROM sessions
+      UNION SELECT host, session_id, role FROM temp.experiment_read_shared
+      WHERE from_at < $to AND to_at > $from
+    )`;
   const counts = new Map(
     db
       .query<{ role: string; sessions: number }, Bindings>(
-        `${sessions} SELECT role, count(DISTINCT host || char(0) || session_id) AS sessions FROM sessions GROUP BY role`
+        `${counted} SELECT role, count(DISTINCT host || char(0) || session_id) AS sessions FROM counted GROUP BY role`
       )
       .all(bindings)
       .map(({ role, sessions: n }) => [role, n])
@@ -688,7 +709,7 @@ export function readExperimentWithCost(
   const totalSessions =
     db
       .query<{ n: number }, Bindings>(
-        `${sessions} SELECT count(DISTINCT host || char(0) || session_id) AS n FROM sessions`
+        `${counted} SELECT count(DISTINCT host || char(0) || session_id) AS n FROM counted`
       )
       .get(bindings)?.n ?? 0;
   const unmeasuredKnown =
@@ -696,8 +717,8 @@ export function readExperimentWithCost(
     1;
   const unmeasured = db
     .query<{ role: string; host: string; sessionId: string }, Bindings>(
-      `${sessions} SELECT DISTINCT s.role, s.host, s.session_id AS sessionId
-       FROM sessions s WHERE ${workNotMeasuredSql("s")}`
+      `${counted} SELECT DISTINCT s.role, s.host, s.session_id AS sessionId
+       FROM counted s WHERE ${workNotMeasuredSql("s")}`
     )
     .all(bindings);
   const unmeasuredByRole = new Map<string, number>();
