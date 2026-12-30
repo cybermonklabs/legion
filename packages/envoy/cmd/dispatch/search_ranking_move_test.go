@@ -185,7 +185,7 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 				if err := session.QueryRow(testwait.Context(t), `select coalesce((select indisvalid from pg_index where indexrelid = to_regclass($1)), false)`, index.Name).Scan(&valid); err != nil || !valid {
 					t.Errorf("after the move, %s is a valid index: %t, %v; want true", index.Name, valid, err)
 				}
-				if strings.Contains(index.Statement, "using bm25") && !second.logged(`msg="dispatch: building a search index" index=`+index.Name+" ") {
+				if strings.Contains(index.Statement, "USING bm25") && !second.logged(`msg="dispatch: building a search index" index=`+index.Name+" ") {
 					t.Errorf("the boot logged no build of %s:\n%s", index.Name, second.Output)
 				}
 			}

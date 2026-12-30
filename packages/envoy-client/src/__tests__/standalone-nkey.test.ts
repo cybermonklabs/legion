@@ -122,6 +122,7 @@ async function session(
         selfSubscribed: true,
         delivery: request,
         plugin: { name: "@legion/envoy-client", version: "standalone-nkey" },
+        transcriptSources: { kind: "none" },
       }),
     answered: (result) => delivery.answered(result.delivery),
     drop: (topics, reason) => log(`dropped ${topics.join(", ")}`, reason),
