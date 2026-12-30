@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -57,11 +58,6 @@ type issueBlockerPull struct {
 	Number int    `json:"number"`
 }
 
-// issueBlockerDependent is one issue that waits on the issue read. An issue whose blocked_by
-// names it carries no via. An issue whose selected task-form plan holds a qualified need into it
-// carries via plan_needs, the waiting task's key in task and the need as the plan stores it in
-// reference; its linked_at is when that plan's newest version was written. A dependent the caller
-// cannot see is left out.
 type issueBlockerDependent struct {
 	Key       string    `json:"key"`
 	LinkedAt  time.Time `json:"linked_at"`
@@ -188,7 +184,25 @@ func (s *Server) ReadIssueBlockerEvidence(ctx context.Context, key string, lastS
 		pulls[i] = issueBlockerPull(pull)
 	}
 
-	rows, err = pool.Query(ctx, `
+	dependents, err := linkDependentsOf(ctx, pool, key)
+	if err != nil {
+		return nil, err
+	}
+	if planDependents := planNeedDependentsOf(neededBy, plansByIssue); len(planDependents) > 0 {
+		dependents = append(dependents, planDependents...)
+		slices.SortStableFunc(dependents, func(a, b issueBlockerDependent) int {
+			return cmp.Or(cmp.Compare(a.Key, b.Key), cmp.Compare(a.Via, b.Via), cmp.Compare(a.Task, b.Task))
+		})
+	}
+	return &issueBlockerEvidence{
+		CreatedAt: createdAt, ReopenedAt: reopened, GenerationObserved: generationObserved,
+		GenerationClearedAt: generationClearedAt,
+		Generations:         generations, Plans: plans, Merges: merges, PullRequests: pulls, Dependents: dependents,
+	}, nil
+}
+
+func linkDependentsOf(ctx context.Context, pool store.Queryer, key string) ([]issueBlockerDependent, error) {
+	rows, err := pool.Query(ctx, `
 		select issue_key, created_at from issue_links
 		where kind = 'blocked_by' and target_key = $1 order by issue_key`, key)
 	if err != nil {
@@ -210,23 +224,9 @@ func (s *Server) ReadIssueBlockerEvidence(ctx context.Context, key string, lastS
 	if err != nil {
 		return nil, err
 	}
-	dependents = slices.DeleteFunc(dependents, func(dependent issueBlockerDependent) bool { return hidden[dependent.Key] })
-	if planDependents := planNeedDependentsOf(neededBy, plansByIssue); len(planDependents) > 0 {
-		dependents = append(dependents, planDependents...)
-		slices.SortStableFunc(dependents, func(a, b issueBlockerDependent) int {
-			return cmp.Or(cmp.Compare(a.Key, b.Key), cmp.Compare(a.Via, b.Via), cmp.Compare(a.Task, b.Task))
-		})
-	}
-	return &issueBlockerEvidence{
-		CreatedAt: createdAt, ReopenedAt: reopened, GenerationObserved: generationObserved,
-		GenerationClearedAt: generationClearedAt,
-		Generations:         generations, Plans: plans, Merges: merges, PullRequests: pulls, Dependents: dependents,
-	}, nil
+	return slices.DeleteFunc(dependents, func(dependent issueBlockerDependent) bool { return hidden[dependent.Key] }), nil
 }
 
-// planNeedDependentsOf answers each need into the issue read as a dependent via plan_needs, linked
-// at the moment the newest version of the waiter's plan was written: of plansByIssue, read with the
-// waiters among its keys, the last version in MadePlan's order, the one the selected plan holds.
 func planNeedDependentsOf(neededBy []model.IssuePlanNeed, plansByIssue map[string]workflowstore.IssuePlans) []issueBlockerDependent {
 	dependents := make([]issueBlockerDependent, 0, len(neededBy))
 	for _, need := range neededBy {
