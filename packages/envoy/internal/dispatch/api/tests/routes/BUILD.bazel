@@ -85,6 +85,7 @@ go_test(
         "round_trip_replacement_words_test.go",
         "route_callers_capture_test.go",
         "route_callers_db_test.go",
+        "route_callers_fragments_test.go",
         "route_callers_parts_test.go",
         "route_callers_requests_test.go",
         "route_callers_rules_test.go",
