@@ -4,7 +4,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
 
 import { type QuoteTarget, useQuoteTarget } from "./quote-reply";
-import { SelectedWordsBar } from "./SelectedWordsBar";
+import { SelectedWordsBar, stepAsideFromSelection } from "./SelectedWordsBar";
 
 afterEach(() => {
   window.getSelection()?.removeAllRanges();
@@ -65,4 +65,23 @@ test("the bar over words in a package dialog stands above it, and keeps the page
     </>
   );
   expect(await barLayer()).toContain("z-(--layer-popup-in-modal)");
+});
+
+test("the bar that stepped aside from words stays aside when the same words are selected again after they moved", async () => {
+  render(
+    <>
+      <Quotable>
+        <p>Ship it.</p>
+      </Quotable>
+      <SelectedWordsBar />
+    </>
+  );
+  await barLayer();
+  const selected = window.getSelection()?.getRangeAt(0);
+  act(() => stepAsideFromSelection());
+  expect(screen.queryByRole("toolbar", { name: "Selected words" })).toBeNull();
+  selected?.collapse(true);
+  select();
+  await act(() => new Promise((read) => setTimeout(read, 20)));
+  expect(screen.queryByRole("toolbar", { name: "Selected words" })).toBeNull();
 });
