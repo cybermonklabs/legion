@@ -773,7 +773,8 @@ database refused each mark, as while it is out of reach for the whole redelivery
 from its start, before it reaches NATS, so while NATS is out of reach a source whose latest sync
 succeeded is read once its hour has passed. Where no server runs the intake, as without NATS, each pass reads every enabled
 source. A pass that the server's shutdown cut short records nothing either. The same reads made
-by a route or a command record nothing.
+by a route or a command record nothing, except those of `redeliver-webhooks --continuous`, which
+makes the background passes.
 
 An attempt is `failed` when it meets a failure of one of two kinds. The first kind is an answer
 that the GitHub client counts on every request a pass sends, except the [CI repair](/legion/dispatch/server/ci-repair/)'s:
