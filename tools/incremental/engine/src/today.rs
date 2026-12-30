@@ -165,8 +165,11 @@ pub struct Today {
     /// and the load program is asked it where it rests on the load.
     grounds: Map<Key, (Answer, Vec<NoteNo>)>,
     /// On what each answer of this run rests that is no layer, or whose layer went: "may it be kept", and one under which
-    /// something changed while it was found. A unit can be kept by it, and nothing else says later on what that rests.
+    /// something changed while it was found. A unit can be kept by it, and nothing else says later on what that rests. Of an
+    /// answer that does not name all it is what it names.
     unlayered: Map<Key, Set<QuestionNo>>,
+    /// The answers of this run of which the plug-in does not say all on which they rest.
+    partly: Set<Key>,
 }
 
 /// An answer of a layer that holds, to which the plug-in has another one.
@@ -535,7 +538,8 @@ impl Today {
     pub fn rested<'s>(&'s self, facts: &'s crate::facts::Facts) -> impl Iterator<Item = QuestionNo> + 's {
         let under = self.found.values().filter_map(|found| found.under.as_deref()).flatten().copied();
         let notes = self.layers.values().flat_map(|layer| layer.notes.iter());
-        under.chain(notes.map(|note| facts.notes.get(*note).question))
+        let unlayered = self.unlayered.values().flatten().copied();
+        under.chain(notes.map(|note| facts.notes.get(*note).question)).chain(unlayered)
     }
 
     /// The layers that have the answer to a question: the one for this asker, and the one for all.
@@ -549,10 +553,10 @@ impl Today {
         [(asker, question), (None, question)].into_iter().filter_map(|key| self.unlayered.get(&key))
     }
 
-    /// Whether it is known on what the answer rests that this asker gets. That it depends on who asks says nothing of that.
+    /// Whether it is known on what all the answer rests that this asker gets. That it depends on who asks says nothing of that.
     pub fn is_grounded(&self, asker: Option<AskerNo>, question: QuestionNo) -> bool {
         self.layers_of(asker, question).any(|layer| !layer.found.by_asker)
-            || self.unlayered.contains_key(&(asker, question))
+            || self.unlayered.contains_key(&(asker, question)) && !self.partly.contains(&(asker, question))
     }
 
     /// The answer for this asker. What nobody found is not known.
@@ -773,7 +777,10 @@ impl Today {
             // What this run said before of what it rests on is no more.
             self.grounds.remove(&key);
             match given {
-                Given::Answer(answer) => drop(self.found.insert(key, Found::plain(answer))),
+                Given::Answer(answer) => {
+                    self.partly.insert(key);
+                    self.found.insert(key, Found::plain(answer));
+                }
                 Given::First { first } => {
                     let first: Vec<QuestionNo> =
                         first.into_iter().map(|one| from.store.facts.questions.number(one)).collect();
@@ -801,10 +808,16 @@ impl Today {
                     let rests_on = rests_on.into_iter().chain(places.into_iter().map(Question::Place));
                     let rests_on: Vec<QuestionNo> = rests_on.map(number).collect();
                     if is_complete {
+                        self.partly.remove(&key);
                         found.under = Some(rests_on.iter().copied().collect());
                         below.extend(&rests_on);
                         layers.push((key, found, rests_on, is_layer));
                     } else {
+                        self.partly.insert(key);
+                        // A unit can be kept by it, and another one can write there after that.
+                        if !rests_on.is_empty() {
+                            self.unlayered.entry(key).or_default().extend(rests_on);
+                        }
                         self.found.insert(key, found);
                     }
                 }
