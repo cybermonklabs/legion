@@ -61,6 +61,22 @@ func PerSessionFormOf(subject string) (PerSessionForm, bool) {
 	return PerSessionForm{}, false
 }
 
+// SubjectSession returns the session that an agent subject or a per-session form names, and "" for every
+// other subject.
+func SubjectSession(subject string) string {
+	if form, ok := PerSessionFormOf(subject); ok {
+		return form.Session
+	}
+	rest, agent := strings.CutPrefix(subject, AgentTopicPrefix)
+	if !agent {
+		return ""
+	}
+	if _, target, scoped := strings.Cut(rest, "."); scoped {
+		return target
+	}
+	return rest
+}
+
 // PerSessionFormPrefixes is the prefix of each per-session form. A subject under one can still be
 // malformed: PerSessionFormOf decides.
 func PerSessionFormPrefixes() []string {

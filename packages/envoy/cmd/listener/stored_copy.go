@@ -140,7 +140,7 @@ func readCopyAt(ctx context.Context, reader copyReader, subject string, seq uint
 		return bus.StoredMessage{}, fmt.Errorf("read sequence %d of %s: %w", seq, subject, err)
 	}
 	form, _ := contracts.PerSessionFormOf(stored.Subject)
-	onDispatchForm := form.Kind == contracts.PerSessionFormDispatch && form.Session == sessionNamedBy(subject)
+	onDispatchForm := form.Kind == contracts.PerSessionFormDispatch && form.Session == contracts.SubjectSession(subject)
 	if stored.Subject != subject && !onDispatchForm {
 		return bus.StoredMessage{}, fmt.Errorf("the stream holds no copy for %s at sequence %d", subject, seq)
 	}

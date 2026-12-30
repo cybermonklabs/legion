@@ -1,0 +1,14 @@
+# nats-visible-closed-topic-shown: a program still gets the copies of a topic that its deployment has closed.
+# package: ./internal/visible/
+# must fail: TestJudge/closed-topic
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -152,7 +152,7 @@
+ 	if copied.isInputTo(reader.Replaced) {
+ 		return Verdict{Answer: AnotherSession}
+ 	}
+-	if copied.TopicClosed {
++	if false {
+ 		return Verdict{Answer: Withheld}
+ 	}
+ 	text := copied.TextFor(reader)

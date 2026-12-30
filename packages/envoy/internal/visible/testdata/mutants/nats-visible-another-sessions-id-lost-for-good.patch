@@ -1,0 +1,17 @@
+# nats-visible-another-sessions-id-lost-for-good: what names another session is cut out before it can be told whether a project is private.
+# package: ./internal/visible/
+# must fail: TestASessionLearnsNoOtherSessionsID/step/another-list-unread
+# must fail: TestASessionLearnsNoOtherSessionsID/mention-key/another-list-unread
+# must fail: TestRecordedAsksOfAnEvent/another-session-list-unread
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -335,9 +335,6 @@
+ }
+ 
+ func (r Reader) seesUnplaced(private PrivateList) sight {
+-	if r.Member == FullMember && private.State != ListWhole {
+-		return unread
+-	}
+ 	return hidden
+ }
+ 

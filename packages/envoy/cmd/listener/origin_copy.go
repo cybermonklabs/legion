@@ -111,7 +111,7 @@ func (e endedOriginCopy) told() (addressed, received string) {
 		}
 		return e.sentTo(), received
 	}
-	session := sessionNamedBy(e.addressed)
+	session := contracts.SubjectSession(e.addressed)
 	if session == "" {
 		return "a session", "The session that the message was sent to, or a session that replaced it, may have received the message."
 	}

@@ -92,7 +92,6 @@ GROUPS = [
         "TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotAReadPerClaim",
         "TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages",
         "TestADirectMessageSentAfterTheClaimsHourIsHandedOver",
-        "TestADirectMessagesKeysAreTheOnesDispatchWrites",
         "TestADispatchRoleRoutedEventToAnUnheldRoleReachesTheNextHolder",
         "TestADrainStopsWhenTheRoleChangesHolderUnderIt",
         "TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain",

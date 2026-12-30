@@ -1,0 +1,16 @@
+# nats-visible-failed-cut-shown: a text goes out whole where the code that cuts it failed.
+# package: ./internal/visible/
+# must fail: TestAFailureOfTheCutShowsNoText/list-read
+# must fail: TestJudge/mention-that-cannot-be-cut
+# must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/direct-message-by-a-hidden-agent-that-cannot-be-cut
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -278,7 +278,7 @@
+ 	case err != nil && mayGoOutWhole:
+ 		return Verdict{Answer: NotNow, Err: err}
+ 	case err != nil:
+-		return Verdict{Answer: Withheld, Err: err}
++		return Verdict{Answer: Whole}
+ 	case waits:
+ 		return Verdict{Answer: NotNow}
+ 	case quoteWaits:

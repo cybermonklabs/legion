@@ -14,6 +14,30 @@ const (
 	keptPrefix      = "notifications.envoy.kept."
 )
 
+// EventFamily is the kind of event that a subject names, as far as it decides who may see the message.
+type EventFamily uint8
+
+const (
+	// OtherEvents are those of every subject without a rule of its own.
+	OtherEvents EventFamily = iota
+	// GithubEvents can show what GitHub does not show to a member who sees only some projects.
+	GithubEvents
+	// ChannelEvents are those of a Slack channel, a team or a meeting, which several projects can name.
+	ChannelEvents
+)
+
+// VisibilityEventFamily returns the family of subject. It reads no message, whose source can show a family too.
+func VisibilityEventFamily(subject string) EventFamily {
+	switch {
+	case strings.HasPrefix(subject, GithubTopicPrefix):
+		return GithubEvents
+	case strings.HasPrefix(subject, "notifications.slack."), strings.HasPrefix(subject, "notifications.team."),
+		strings.HasPrefix(subject, GhostWisprTopicPrefix):
+		return ChannelEvents
+	}
+	return OtherEvents
+}
+
 var projectKey = regexp.MustCompile(ProjectKeyPattern)
 
 func isLiteral(token string) bool {

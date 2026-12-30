@@ -1,0 +1,18 @@
+# nats-visible-limited-member-gets-slack-events: a limited member gets a Slack, team or meeting event of another project, or of none on its own subject.
+# package: ./internal/visible/
+# must fail: TestJudge/limited-channel-of-another-project
+# must fail: TestJudge/limited-team-topic-of-another-project
+# must fail: TestJudge/limited-meeting-of-another-project
+# must fail: TestJudge/limited-slack-source-on-own-subject
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -388,9 +388,6 @@
+ func (r Reader) seesProjectsOf(copied Copy, private PrivateList) sight {
+ 	worst, public := seen, r.seesBeyondRights()
+ 	if copied.isOf(contracts.ChannelEvents) {
+-		if copied.ProjectsKnown && !slices.ContainsFunc(copied.Projects, r.names) {
+-			worst = public
+-		}
+ 		public = seen
+ 	}
+ 	for _, project := range copied.Projects {

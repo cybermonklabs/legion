@@ -52,7 +52,7 @@ func listMail(ctx context.Context, client *bus.Client, filters []string) (*formM
 			mail.last, mail.lastStored = end.Sequence, end.Stored
 		}
 		for _, subject := range subjects {
-			if session := sessionNamedBy(subject); session != "" && bus.ConcreteSubject(subject) {
+			if session := contracts.SubjectSession(subject); session != "" && bus.ConcreteSubject(subject) {
 				mail.forms[session] = append(mail.forms[session], subject)
 			}
 		}

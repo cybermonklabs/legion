@@ -6,16 +6,18 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/visible"
 )
 
 func (m *sessionRelays) expiryAccessFacts(sessionID string, stored bus.StoredMessage) session.ExpiryAccessFacts {
 	scope := copyScopeOf(sessionID, stored.Subject, stored.Keep.Origin, stored.Data)
-	named, text, err := privateFrameProjects(scope)
+	copied, reader := scope.copied(), visible.Reader{Session: sessionID}
+	named, err := copied.ProjectFacts(reader)
 	event, place := edgeFrameRules(scope, m.cfg.repositoryRenames.CanonicalTopic)
 	facts := session.ExpiryAccessFacts{
 		Projects: slices.Compact(slices.Sorted(slices.Values(named))), EdgeRules: slices.Concat(event, place), Asks: &session.ExpiryAsks{},
 	}
-	read, edge := readEventAsks(sessionID, text)
+	read, edge := readEventAsks(sessionID, copied.TextFor(reader))
 	facts.EdgeRules = append(facts.EdgeRules, edge...)
 	if err != nil {
 		facts.Unread = frameUnread(err).reason
@@ -54,7 +56,7 @@ func readEventAsks(sessionID string, text frameprojects.Text) (read eventAsks, e
 			}
 		}
 	}
-	read.asks.Undelivered = slices.DeleteFunc(slices.Clone(undeliveredProjects(text)), own)
+	read.asks.Undelivered = slices.DeleteFunc(slices.Clone(text.UndeliveredProjects()), own)
 	return read, edge
 }
 
@@ -90,6 +92,17 @@ func cutForAsks(text frameprojects.Text, reader frameprojects.Reader) (read even
 	return read
 }
 
+type recordedReason string
+
+func (r recordedReason) Error() string { return string(r) }
+
+func recordedError(reason string) error {
+	if reason == "" {
+		return nil
+	}
+	return recordedReason(reason)
+}
+
 func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAccessFacts) frameVerdict {
 	if m.repositories != nil {
 		projects, admitted := m.delivery.admissions.of(sessionID)
@@ -105,30 +118,13 @@ func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAcce
 	if service {
 		return framePasses()
 	}
-	return privateAccessVerdict(held, m.private.current, facts.Projects, facts.Unread, func(reader *privateReader) frameVerdict {
-		asks := facts.Asks
-		if asks == nil {
-			asks = &session.ExpiryAsks{Results: []string{""}}
-		}
-		if verdict := reader.undeliveredVerdict(asks.Undelivered); verdict.action != framePass {
-			return verdict
-		}
-		if facts.ReferencesUnread != "" {
-			return frameDrops(facts.ReferencesUnread)
-		}
-		for _, project := range facts.Referenced {
-			reader.sees(project)
-		}
-		hidden := false
-		for _, project := range asks.Results {
-			hidden = !reader.seesResult(project) || hidden
-		}
-		if hidden && asks.ResultsUnread != "" {
-			return frameDrops(asks.ResultsUnread)
-		}
-		if asks.Unplaced {
-			reader.seesUnplaced()
-		}
-		return reader.settled(framePasses())
-	})
+	asks := facts.Asks
+	if asks == nil {
+		asks = &session.ExpiryAsks{Results: []string{""}}
+	}
+	return privateAnswerVerdict(visible.JudgeRecorded(privateReader(sessionID, held), m.private.visibilityList(), visible.RecordedFacts{
+		Projects: facts.Projects, ProjectErr: recordedError(facts.Unread),
+		MentionedProjects: facts.Referenced, MentionErr: recordedError(facts.ReferencesUnread),
+		Unplaced: asks.Unplaced, Results: asks.Results, ResultErr: recordedError(asks.ResultsUnread), Undelivered: asks.Undelivered,
+	}))
 }
