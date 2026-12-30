@@ -89,6 +89,7 @@ type packageRun struct {
 	namedFailure             bool
 	terminal                 string
 	selected                 map[testID]bool
+	invocation               recordedRun
 	tests                    map[string]*observation
 }
 
@@ -240,8 +241,12 @@ func readLog(path string) (log, error) {
 		return log{}, err
 	}
 	defer f.Close()
+	return readLogFrom(path, f)
+}
+
+func readLogFrom(path string, source io.Reader) (log, error) {
 	digest := sha256.New()
-	r := bufio.NewReader(io.TeeReader(f, digest))
+	r := bufio.NewReader(io.TeeReader(source, digest))
 	result := log{packages: make(map[string][]*packageRun)}
 	for line := 1; ; line++ {
 		raw, err := r.ReadBytes('\n')
@@ -451,7 +456,8 @@ func validRevision(revision string) bool {
 
 type replacement struct {
 	reference        string
-	replacesSubtests map[string]bool
+	requiredTests    []string
+	replacesSubtests map[string]string
 }
 
 func readReplacementEvidence(path, mapPath, baselineRevision, currentRevision string) (map[testPair]replacement, error) {
@@ -490,18 +496,37 @@ func readReplacementEvidence(path, mapPath, baselineRevision, currentRevision st
 			return nil, fmt.Errorf("%s: replacement evidence row %d repeats the same test pair and revisions", path, i+1)
 		}
 		approval := replacement{reference: ref}
-		if names, supplied := fields["replaces_subtests"]; supplied {
+		isCurrent := func(name string) bool {
+			return validName(name) && (name == pair.current.name || strings.HasPrefix(name, pair.current.name+"/"))
+		}
+		if names, supplied := fields["required_current_tests"]; supplied {
 			list, ok := names.([]any)
-			if !ok {
-				return nil, fmt.Errorf("%s: replacement evidence row %d: replaces_subtests must be an array", path, i+1)
+			if !ok || len(list) == 0 {
+				return nil, fmt.Errorf("%s: replacement evidence row %d: required_current_tests must be a nonempty array", path, i+1)
 			}
-			approval.replacesSubtests = make(map[string]bool, len(list))
 			for _, item := range list {
 				name, _ := item.(string)
-				if !validName(name) || !strings.HasPrefix(name, pair.baseline.name+"/") || approval.replacesSubtests[name] {
-					return nil, fmt.Errorf("%s: replacement evidence row %d: invalid or repeated historical subtest %q", path, i+1, name)
+				if !isCurrent(name) || slices.Contains(approval.requiredTests, name) {
+					return nil, fmt.Errorf("%s: replacement evidence row %d: invalid or repeated current test %q", path, i+1, name)
 				}
-				approval.replacesSubtests[name] = true
+				approval.requiredTests = append(approval.requiredTests, name)
+			}
+		}
+		if pairs, supplied := fields["subtest_replacements"]; supplied {
+			list, ok := pairs.([]any)
+			if !ok {
+				return nil, fmt.Errorf("%s: replacement evidence row %d: subtest_replacements must be an array", path, i+1)
+			}
+			approval.replacesSubtests = make(map[string]string, len(list))
+			for _, item := range list {
+				ids, _ := item.(map[string]any)
+				from, _ := ids["historical_test"].(string)
+				to, _ := ids["current_test"].(string)
+				if !validName(from) || !strings.HasPrefix(from, pair.baseline.name+"/") ||
+					!isCurrent(to) || len(to) <= len(pair.current.name)+1 || approval.replacesSubtests[from] != "" {
+					return nil, fmt.Errorf("%s: replacement evidence row %d: invalid or repeated subtest pair %q, %q", path, i+1, from, to)
+				}
+				approval.replacesSubtests[from] = to
 			}
 		}
 		approved[pair] = approval
@@ -522,8 +547,30 @@ func (c currentInputs) missingStatus() string {
 	return "empty-current-log"
 }
 
-func currentLogs(paths []string, baseline log, evidence map[string]recordedRun) (currentInputs, error) {
+func currentLogs(paths []string, baseline log, evidence map[string]archivedRun) (currentInputs, error) {
 	current := currentInputs{packages: make(map[string][]*packageRun)}
+	supplied := make(map[string]bool)
+	add := func(loaded log, path string, invocation recordedRun) error {
+		if len(loaded.packages) == 0 {
+			current.missing = append(current.missing, path)
+		}
+		trusted := invocation.matches(loaded)
+		for pkg, runs := range loaded.packages {
+			for _, r := range runs {
+				for _, original := range baseline.packages[pkg] {
+					if !original.startTime.IsZero() && original.startTime.Equal(r.startTime) {
+						return fmt.Errorf("%s:%d: current log includes the baseline package receipt for %s", path, r.firstLine, pkg)
+					}
+				}
+				if trusted {
+					r.selected = invocation.selected
+					r.invocation = invocation
+				}
+			}
+			current.packages[pkg] = append(current.packages[pkg], runs...)
+		}
+		return nil
+	}
 	for _, path := range paths {
 		loaded, err := readLog(path)
 		if err != nil {
@@ -535,22 +582,16 @@ func currentLogs(paths []string, baseline log, evidence map[string]recordedRun) 
 			}
 			return currentInputs{}, err
 		}
-		if len(loaded.packages) == 0 {
-			current.missing = append(current.missing, path)
+		supplied[loaded.digest] = true
+		if err := add(loaded, path, evidence[loaded.digest].invocation); err != nil {
+			return currentInputs{}, err
 		}
-		run := evidence[loaded.digest]
-		for pkg, runs := range loaded.packages {
-			for _, r := range runs {
-				for _, original := range baseline.packages[pkg] {
-					if !original.startTime.IsZero() && original.startTime.Equal(r.startTime) {
-						return currentInputs{}, fmt.Errorf("%s:%d: current log includes the baseline package receipt for %s", path, r.firstLine, pkg)
-					}
-				}
-				if len(runs) == 1 && loaded.failed == (run.exit == 1) {
-					r.selected = run.selected
-				}
+	}
+	for _, archived := range evidence {
+		if !supplied[archived.stdout.digest] {
+			if err := add(archived.stdout, archived.name, archived.invocation); err != nil {
+				return currentInputs{}, err
 			}
-			current.packages[pkg] = append(current.packages[pkg], runs...)
 		}
 	}
 	slices.Sort(current.missing)
@@ -558,8 +599,60 @@ func currentLogs(paths []string, baseline log, evidence map[string]recordedRun) 
 	return current, nil
 }
 
-func currentOutcome(packages map[string][]*packageRun, target testID, required []string) (verdict, status string, files, missing []string) {
-	files = []string{}
+type observedTerminal struct {
+	Test    string `json:"test"`
+	File    string `json:"file"`
+	Line    int    `json:"line"`
+	Verdict string `json:"verdict,omitempty"`
+}
+
+func observedTerminals(runs []*packageRun, target testID) []observedTerminal {
+	var events []observedTerminal
+	for _, r := range runs {
+		root := r.tests[target.name]
+		if !r.complete() || root == nil || !r.selected[target] {
+			continue
+		}
+		for name, o := range r.tests {
+			if name != target.name && (!strings.HasPrefix(name, target.name+"/") || o.start <= root.start || root.end > 0 && o.end >= root.end) {
+				continue
+			}
+			if o.problem() == "" && r.selected[testID{target.pkg, name}] {
+				events = append(events, observedTerminal{name, r.file, o.end, strings.ToUpper(o.terminal)})
+			}
+		}
+	}
+	slices.SortFunc(events, func(a, b observedTerminal) int {
+		if n := strings.Compare(a.File, b.File); n != 0 {
+			return n
+		}
+		if n := strings.Compare(a.Test, b.Test); n != 0 {
+			return n
+		}
+		return a.Line - b.Line
+	})
+	return slices.Compact(events)
+}
+
+func observedFailures(events []observedTerminal) []observedTerminal {
+	var failures []observedTerminal
+	for _, event := range events {
+		if event.Verdict == "FAIL" {
+			event.Verdict = ""
+			failures = append(failures, event)
+		}
+	}
+	return failures
+}
+
+func (r *packageRun) passedTree(pkg, name string) bool {
+	o := r.tests[name]
+	return o != nil && o.terminal == "pass" && o.problem() == "" && r.selected[testID{pkg, name}] &&
+		r.invocation.coversTree(name)
+}
+
+func currentOutcome(packages map[string][]*packageRun, target testID, historical []string, approval replacement, renamed bool, result *row) {
+	var files []string
 	prefix := target.name + "/"
 	var found []*packageRun
 	incomplete := false
@@ -576,32 +669,100 @@ func currentOutcome(packages map[string][]*packageRun, target testID, required [
 			}
 		}
 	}
-	slices.Sort(files)
-	files = slices.Compact(files)
-	if len(found) == 0 {
-		if incomplete {
-			return "UNKNOWN", "incomplete-package", files, nil
-		}
+	if len(found) == 0 && !incomplete {
 		for pkg, runs := range packages {
-			if pkg != target.pkg {
-				for _, r := range runs {
-					if r.tests[target.name] != nil {
-						files = append(files, r.file)
-					}
+			if pkg == target.pkg {
+				continue
+			}
+			for _, r := range runs {
+				if r.tests[target.name] != nil {
+					files = append(files, r.file)
 				}
 			}
 		}
-		if len(files) > 0 {
-			slices.Sort(files)
-			return "UNKNOWN", "wrong-package", slices.Compact(files), nil
+	}
+	if len(files) > 0 {
+		slices.Sort(files)
+		result.CurrentFiles = slices.Compact(files)
+	}
+	if len(found) == 0 {
+		switch {
+		case incomplete:
+			result.CurrentStatus = "incomplete-package"
+		case len(files) > 0:
+			result.CurrentStatus = "wrong-package"
+		default:
+			result.CurrentStatus = "missing-observation"
 		}
-		return "UNKNOWN", "missing-observation", files, nil
+		return
 	}
 	if len(found) != 1 {
-		return "UNKNOWN", "ambiguous-observation", files, nil
+		if !incomplete {
+			var complete *row
+			consistent := true
+			for _, run := range found {
+				observation := row{Verdict: "UNKNOWN", Equivalence: result.Equivalence}
+				currentRunOutcome(run, target, historical, approval, renamed, false, &observation)
+				switch {
+				case observation.Verdict == "PASS":
+					complete = &observation
+				case observation.ObservedCurrentVerdict == "" && (observation.CurrentStatus == "missing-replacement-observation" ||
+					observation.CurrentStatus == "missing-historical-subtest" || observation.CurrentStatus == "filtered-current-test"):
+				default:
+					consistent = false
+				}
+			}
+			if complete != nil && consistent {
+				result.Verdict, result.CurrentStatus = complete.Verdict, complete.CurrentStatus
+				result.Equivalence = complete.Equivalence
+				return
+			}
+		}
+		result.CurrentStatus = "ambiguous-observation"
+		result.ObservedCurrentTerminals = observedTerminals(found, target)
+		result.ObservedCurrentFailures = observedFailures(result.ObservedCurrentTerminals)
+		return
 	}
-	verdict, status, missing = packageOutcome(found[0], target, incomplete, required)
-	return verdict, status, files, missing
+	currentRunOutcome(found[0], target, historical, approval, renamed, incomplete, result)
+	if result.Verdict == "UNKNOWN" {
+		result.ObservedCurrentFailures = observedFailures(observedTerminals(found, target))
+	}
+}
+
+func currentRunOutcome(r *packageRun, target testID, historical []string, approval replacement, renamed, incomplete bool, result *row) {
+	required := make([]string, 0, len(historical))
+	for _, name := range historical {
+		replaced := approval.replacesSubtests[name]
+		if replaced != "" && r.passedTree(target.pkg, replaced) {
+			result.Equivalence = approval.reference
+			continue
+		}
+		if replaced != "" {
+			result.MissingCurrentTests = append(result.MissingCurrentTests, replaced)
+		}
+		required = append(required, name)
+	}
+	for _, name := range approval.requiredTests {
+		if !r.passedTree(target.pkg, name) {
+			result.MissingCurrentTests = append(result.MissingCurrentTests, name)
+		}
+	}
+	slices.Sort(result.MissingCurrentTests)
+	result.MissingCurrentTests = slices.Compact(result.MissingCurrentTests)
+	result.Verdict, result.CurrentStatus, result.MissingSubtests = packageOutcome(r, target, incomplete, required)
+	if result.Verdict != "UNKNOWN" && (len(result.MissingSubtests) > 0 || len(result.MissingCurrentTests) > 0) {
+		if result.Verdict != "PASS" {
+			result.ObservedCurrentVerdict = result.Verdict
+		}
+		result.Verdict = "UNKNOWN"
+		result.CurrentStatus = "missing-replacement-observation"
+		if len(result.MissingSubtests) > 0 {
+			result.CurrentStatus = "missing-historical-subtest"
+		}
+	}
+	if result.Verdict == "PASS" && !renamed && !r.invocation.coversTree(target.name) {
+		result.Verdict, result.CurrentStatus = "UNKNOWN", "filtered-current-test"
+	}
 }
 
 func packageOutcome(r *packageRun, target testID, incomplete bool, required []string) (verdict, status string, missing []string) {
@@ -625,7 +786,7 @@ func packageOutcome(r *packageRun, target testID, incomplete bool, required []st
 	prefix := target.name + "/"
 	for _, historical := range required {
 		_, suffix, _ := strings.Cut(historical, "/")
-		if r.tests[prefix+suffix] == nil {
+		if name := prefix + suffix; r.tests[name] == nil || !r.invocation.coversTree(name) {
 			missing = append(missing, historical)
 		}
 	}
@@ -657,43 +818,48 @@ func packageOutcome(r *packageRun, target testID, incomplete bool, required []st
 	case skipped:
 		return "SKIP", "descendant-skipped", missing
 	}
+	if r.terminal == "fail" && !r.namedFailure {
+		return "UNKNOWN", "unexplained-package-failure", missing
+	}
 	if len(missing) > 0 {
 		return "UNKNOWN", "missing-historical-subtest", missing
-	}
-	if r.terminal == "fail" && !r.namedFailure {
-		return "UNKNOWN", "unexplained-package-failure", nil
 	}
 	return "PASS", "passed", nil
 }
 
 type row struct {
-	BaselineFile           string   `json:"baseline_file"`
-	BaselinePackage        string   `json:"baseline_package"`
-	BaselineTest           string   `json:"baseline_test"`
-	BaselineLine           int      `json:"baseline_line"`
-	BaselineVerdict        string   `json:"baseline_verdict"`
-	CurrentPackage         *string  `json:"current_package"`
-	CurrentTest            *string  `json:"current_test"`
-	CurrentFiles           []string `json:"current_files"`
-	CurrentStatus          string   `json:"current_status"`
-	Verdict                string   `json:"verdict"`
-	Equivalence            string   `json:"equivalence,omitempty"`
-	MissingSubtests        []string `json:"missing_historical_subtests,omitempty"`
-	ObservedCurrentVerdict string   `json:"observed_current_verdict,omitempty"`
+	BaselineFile             string             `json:"baseline_file"`
+	BaselinePackage          string             `json:"baseline_package"`
+	BaselineTest             string             `json:"baseline_test"`
+	BaselineLine             int                `json:"baseline_line"`
+	BaselineVerdict          string             `json:"baseline_verdict"`
+	CurrentPackage           *string            `json:"current_package"`
+	CurrentTest              *string            `json:"current_test"`
+	CurrentFiles             []string           `json:"current_files"`
+	CurrentStatus            string             `json:"current_status"`
+	Verdict                  string             `json:"verdict"`
+	Equivalence              string             `json:"equivalence,omitempty"`
+	MissingSubtests          []string           `json:"missing_historical_subtests,omitempty"`
+	ObservedCurrentVerdict   string             `json:"observed_current_verdict,omitempty"`
+	MissingCurrentTests      []string           `json:"missing_current_tests,omitempty"`
+	ObservedCurrentFailures  []observedTerminal `json:"observed_current_failures,omitempty"`
+	ObservedCurrentTerminals []observedTerminal `json:"observed_current_terminals,omitempty"`
 }
 
 type options struct {
-	baseline, expectedBaseline string
-	baselineSHA256             string
-	mapPath                    string
-	replacementEvidence        string
-	baselineRevision           string
-	currentRevision            string
-	currentTree                string
-	currentToolchains          []string
-	currentEvidence            string
-	inventory                  bool
-	current                    []string
+	baseline, expectedBaseline    string
+	baselineSHA256                string
+	mapPath                       string
+	replacementEvidence           string
+	baselineRevision              string
+	currentRevision               string
+	currentTree                   string
+	currentToolchains             []string
+	currentEvidence, evidencePins []string
+	publicationPods               []string
+	lookupPublication             publicationLookup
+	inventory                     bool
+	current                       []string
 }
 
 func compare(opts options, out io.Writer) (int, error) {
@@ -729,7 +895,18 @@ func compare(opts options, out io.Writer) (int, error) {
 				return 2, err
 			}
 		}
-		evidence, err := readRunEvidence(opts.currentEvidence, opts.currentRevision, opts.currentTree, opts.currentToolchains)
+		pins := make([]string, 0, len(opts.publicationPods))
+		for i, pod := range opts.publicationPods {
+			digest, err := opts.lookupPublication(pod, opts.currentRevision, opts.currentTree)
+			if err != nil {
+				return 2, fmt.Errorf("publication for pod %s: %w", pod, err)
+			}
+			if len(opts.evidencePins) != 0 && opts.evidencePins[i] != digest {
+				return 2, fmt.Errorf("archive SHA-256 disagrees with the authenticated publication for pod %s", pod)
+			}
+			pins = append(pins, digest)
+		}
+		evidence, err := readRunEvidence(opts.currentEvidence, pins, opts.currentRevision, opts.currentTree, opts.currentToolchains)
 		if err != nil {
 			return 2, err
 		}
@@ -760,27 +937,12 @@ func compare(opts options, out io.Writer) (int, error) {
 			result.CurrentStatus = "absent-mapping"
 		case ambiguous[target]:
 			result.CurrentStatus = "ambiguous-mapping"
-		case target != c.testID && approval.reference == "":
+		case target != c.testID && len(approval.requiredTests) == 0:
 			result.CurrentStatus = "unsupported-replacement"
 		default:
-			required := c.failedOrSkipped
-			if len(approval.replacesSubtests) > 0 {
-				required = nil
-				for _, historical := range c.failedOrSkipped {
-					if approval.replacesSubtests[historical] {
-						result.Equivalence = approval.reference
-					} else {
-						required = append(required, historical)
-					}
-				}
-			}
-			result.Verdict, result.CurrentStatus, result.CurrentFiles, result.MissingSubtests = currentOutcome(current.packages, target, required)
+			currentOutcome(current.packages, target, c.failedOrSkipped, approval, target != c.testID, &result)
 			if result.CurrentStatus == "missing-observation" && len(current.missing) != 0 {
 				result.CurrentStatus, result.CurrentFiles = current.missingStatus(), current.missing
-			}
-			if len(result.MissingSubtests) > 0 && result.Verdict != "UNKNOWN" {
-				result.ObservedCurrentVerdict = result.Verdict
-				result.Verdict, result.CurrentStatus = "UNKNOWN", "missing-historical-subtest"
 			}
 		}
 		if !opts.inventory {
@@ -807,8 +969,9 @@ const help = `Compare named historical Go test failures and skips with current G
       --expected-baseline original-roots.json --inventory-only
   receipts --baseline old.jsonl --baseline-sha256 SHA256 \
       --expected-baseline original-roots.json --map reviewed.json \
-      --current new.jsonl --current-evidence runner-records.json \
+      --current-evidence receipts.tar.gz --current-evidence-publication POD \
       --current-revision COMMIT --current-tree TREE --current-toolchain go1.27.3
+  receipts --capture-command invocations.json --current-revision COMMIT --current-tree TREE
 
 The expected baseline is a separate, independently enumerated JSON array of
 rows with baseline_package, baseline_test and baseline_verdict (fail or skip).
@@ -820,18 +983,28 @@ current_package and current_test. Name both packages on every row.
 
 For a changed package or test name, pass --replacement-evidence FILE with
 --baseline-revision and --current-revision. Each row in the independently
-reviewed evidence array names both test identities, both full Git revisions
-and an equivalence reference. When the reviewed replacement covers a failed
-or skipped subtest absent from the current test, list its full historical
-name in replaces_subtests. The comparison map cannot supply this evidence.
+reviewed evidence array names both test identities, both full Git revisions,
+an equivalence reference and required_current_tests, the full names of the
+current tests and subtests that exercise the reviewed assertions. To substitute
+an assertion for a historical failed or skipped subtest, add an entry with
+historical_test and current_test to subtest_replacements. Each credited
+replacement must pass with its full subtree selected in the same run.
+The comparison map cannot supply this evidence.
 
-Use complete, unbatched stdout from go test -json -count=1. Supply a JSON
-array under --current-evidence with stdout_sha256, revision, tree, toolchain,
-runner_record, args, go_flags, exit, and selected_tests. Each selected test
-names its package and test. Record the effective GOFLAGS, which must be
-empty. Pass Go flags before the package arguments. Project these fields
-from independently retained runner records and their immutable artifacts.
-Raw events without a matching record can identify unresolved observations.
+Use --capture-command to print the command for a managed remote test with
+--artifacts /work/out, --one-shot and --submit-once. The invocation array
+contains name, package (a relative Dispatch API test package) and run (a Go
+test selector). Extract out/receipts.tar.gz from the managed output.
+
+For each current archive, supply the managed pod name in
+--current-evidence-publication. The operator sets LEGION_RECEIPT_AUDIT_PROJECT,
+LEGION_RECEIPT_AUDIT_WORKER and LEGION_RECEIPT_AUDIT_NAMESPACE for the
+deployment's authenticated audit API. The command reads the admitted
+capture program and source, then takes the archive digest from the
+terminated container's message. A supplied digest can double-check that
+record. Each archived Go invocation contributes its own stdout, including
+failed runs, even without a local --current copy. Raw --current events alone
+can identify unresolved observations.
 Every credited case needs the selected package start, an untagged package
 terminal, and matching named result frames. The output lists each
 historical fail or skip root once in terminal line order.
@@ -845,7 +1018,12 @@ outcome. Exit 2 for any UNKNOWN comparison row or invalid input.
 `
 
 func run(args []string, stdout, stderr io.Writer) int {
-	var opts options
+	return runWithPublication(args, stdout, stderr, readPublication)
+}
+
+func runWithPublication(args []string, stdout, stderr io.Writer, lookup publicationLookup) int {
+	opts := options{lookupPublication: lookup}
+	var capture string
 	flags := flag.NewFlagSet("receipts", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() {}
@@ -858,6 +1036,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&opts.baselineRevision, "baseline-revision", "", "full Git revision of the historical log")
 	flags.StringVar(&opts.currentRevision, "current-revision", "", "full Git revision of the current logs")
 	flags.StringVar(&opts.currentTree, "current-tree", "", "expected tested Git tree")
+	flags.StringVar(&capture, "capture-command", "", "print the reviewed managed capture command for an invocation JSON file")
 	flags.Func("current-toolchain", "expected Go release version (repeatable)", func(toolchain string) error {
 		if !version.IsValid(toolchain) {
 			return errors.New("expected a Go release version such as go1.27.3")
@@ -865,7 +1044,27 @@ func run(args []string, stdout, stderr io.Writer) int {
 		opts.currentToolchains = append(opts.currentToolchains, toolchain)
 		return nil
 	})
-	flags.StringVar(&opts.currentEvidence, "current-evidence", "", "completed uncached Go runner records")
+	flags.Func("current-evidence", "managed runner output archive (repeatable)", func(path string) error {
+		if path == "" {
+			return errors.New("expected an archive path")
+		}
+		opts.currentEvidence = append(opts.currentEvidence, path)
+		return nil
+	})
+	flags.Func("current-evidence-publication", "managed runner pod name from the authenticated audit API (repeatable)", func(pod string) error {
+		if !dnsName.MatchString(pod) {
+			return errors.New("expected a managed pod name")
+		}
+		opts.publicationPods = append(opts.publicationPods, pod)
+		return nil
+	})
+	flags.Func("current-evidence-sha256", "independently retained runner archive SHA-256 (repeatable)", func(pin string) error {
+		if len(pin) != 2*sha256.Size || !validRevision(pin) {
+			return errors.New("expected an archive SHA-256")
+		}
+		opts.evidencePins = append(opts.evidencePins, pin)
+		return nil
+	})
 	flags.Func("current", "current Go JSONL log (repeatable)", func(path string) error {
 		if path == "" {
 			return errors.New("expected a log path")
@@ -882,13 +1081,29 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
+	if capture != "" {
+		if flags.NArg() != 0 || flags.NFlag() != 3 || !validRevision(opts.currentRevision) || !validRevision(opts.currentTree) {
+			fmt.Fprintln(stderr, "use --capture-command with the full Git revision and tree")
+			return 2
+		}
+		request, err := os.ReadFile(capture)
+		if err == nil {
+			_, err = decodeRequests(request)
+		}
+		if err != nil {
+			fmt.Fprintln(stderr, "UNKNOWN:", err)
+			return 2
+		}
+		fmt.Fprintln(stdout, captureCommand(opts.currentRevision, opts.currentTree, encodeCaptureRequests(request)))
+		return 0
+	}
 	if flags.NArg() != 0 || opts.baseline == "" || opts.expectedBaseline == "" ||
 		len(opts.baselineSHA256) != 2*sha256.Size || !validRevision(opts.baselineSHA256) {
 		fmt.Fprintln(stderr, "supply --baseline, --baseline-sha256 and --expected-baseline; see --help")
 		return 2
 	}
-	if opts.inventory == (opts.mapPath != "") || opts.inventory == (len(opts.current) != 0) {
-		fmt.Fprintln(stderr, "use --current with --map, or use --inventory-only alone")
+	if opts.inventory == (opts.mapPath != "") || opts.inventory == (len(opts.current)+len(opts.publicationPods) != 0) {
+		fmt.Fprintln(stderr, "use current logs or a managed archive with --map, or use --inventory-only alone")
 		return 2
 	}
 	if opts.replacementEvidence != "" || opts.baselineRevision != "" {
@@ -897,9 +1112,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	if opts.currentEvidence != "" && (opts.inventory || !validRevision(opts.currentRevision) ||
-		!validRevision(opts.currentTree) || len(opts.currentToolchains) == 0) {
-		fmt.Fprintln(stderr, "use --current-evidence with the current Git revision, tree and Go toolchain in comparison mode")
+	if len(opts.evidencePins) != 0 && len(opts.evidencePins) != len(opts.publicationPods) {
+		fmt.Fprintln(stderr, "a caller-supplied archive SHA-256 needs a matching authenticated publication")
+		return 2
+	}
+	if len(opts.currentEvidence) != len(opts.publicationPods) ||
+		len(opts.publicationPods) != 0 && (opts.inventory || !validRevision(opts.currentRevision) ||
+			!validRevision(opts.currentTree) || len(opts.currentToolchains) == 0) {
+		fmt.Fprintln(stderr, "supply one --current-evidence archive per --current-evidence-publication, with the current Git revision, tree and Go toolchain")
 		return 2
 	}
 	code, err := compare(opts, stdout)

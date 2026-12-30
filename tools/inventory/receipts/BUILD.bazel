@@ -4,8 +4,10 @@ go_library(
     name = "receipts_lib",
     srcs = [
         "main.go",
+        "publication.go",
         "run_evidence.go",
     ],
+    embedsrcs = ["capture.py"],
     importpath = "github.com/sjawhar/legion/tools/inventory/receipts",
     visibility = ["//visibility:private"],
 )

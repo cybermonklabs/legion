@@ -1,7 +1,9 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -124,10 +126,14 @@ func fixtureRunEvidence(t *testing.T, args, command []string) ([]string, []runEv
 		exit := 0
 		var selection []selectedGoTest
 		names := make(map[testID]bool)
+		packages := make(map[string]bool)
 		for _, line := range bytes.Split(raw, []byte{'\n'}) {
 			var event struct{ Action, Package, Test string }
 			if json.Unmarshal(line, &event) != nil {
 				continue
+			}
+			if event.Action == "start" {
+				packages[event.Package] = true
 			}
 			if event.Action == "fail" && event.Test == "" {
 				exit = 1
@@ -138,19 +144,68 @@ func fixtureRunEvidence(t *testing.T, args, command []string) ([]string, []runEv
 				names[id] = true
 			}
 		}
-		records = append(records, runEvidence{StdoutSHA256: digest, Revision: revision, Tree: testBaselineRevision,
-			Toolchain: "go1.27.4", RunnerRecord: "controlled test invocation", Args: command, GoFlags: &goFlags, Exit: &exit, Selection: selection})
+		var resolved []string
+		for pkg := range packages {
+			resolved = append(resolved, pkg)
+		}
+		slices.Sort(resolved)
+		records = append(records, runEvidence{StdoutSHA256: digest, StdoutMember: fmt.Sprintf("out/%d.jsonl", len(records)),
+			Revision: revision, Tree: testBaselineRevision, Toolchain: "go1.27.4", Args: command,
+			Packages: resolved, GoFlags: &goFlags, Exit: &exit, Selection: selection})
 	}
 	return args, records
 }
 
 func withRunEvidence(t *testing.T, args []string, records []runEvidence) []string {
 	t.Helper()
-	data, err := json.Marshal(records)
-	if err != nil {
+	var encoded bytes.Buffer
+	gz := gzip.NewWriter(&encoded)
+	archive := tar.NewWriter(gz)
+	add := func(name string, data []byte) {
+		if err := archive.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := archive.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := make(map[[sha256.Size]byte]bool)
+	index := 0
+	for i, arg := range args {
+		if arg != "--current" {
+			continue
+		}
+		output, err := os.ReadFile(args[i+1])
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := sha256.Sum256(output)
+		if seen[digest] {
+			continue
+		}
+		seen[digest] = true
+		add(fmt.Sprintf("out/%d.jsonl", index), output)
+		index++
+	}
+	for index, record := range records {
+		data, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		add(fmt.Sprintf("out/%d.runner.json", index), data)
+	}
+	if err := archive.Close(); err != nil {
 		t.Fatal(err)
 	}
-	return append(args, "--current-evidence", writeFixture(t, t.TempDir(), "run-evidence.json", string(data)))
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := encoded.Bytes()
+	return append(args, "--current-evidence", writeFixture(t, t.TempDir(), "runner.tar.gz", string(data)),
+		"--current-evidence-publication", "fixture-pod", "--current-evidence-sha256", fmt.Sprintf("%x", sha256.Sum256(data)))
 }
 
 func invoke(t *testing.T, code int, args ...string) ([]map[string]any, string) {
@@ -173,7 +228,17 @@ func invokeRaw(t *testing.T, code int, args ...string) ([]map[string]any, string
 		args = append(args, "--baseline-sha256", fmt.Sprintf("%x", sha256.Sum256(raw)))
 	}
 	var stdout, stderr bytes.Buffer
-	if got := run(args, &stdout, &stderr); got != code {
+	lookup := func(pod, revision, tree string) (string, error) {
+		if pod != "fixture-pod" || !validRevision(revision) || tree != testBaselineRevision {
+			t.Fatalf("unexpected runner publication query for %s at %s, tree %s", pod, revision, tree)
+		}
+		index := slices.Index(args, "--current-evidence-sha256")
+		if index < 0 {
+			t.Fatal("test fixture did not supply a digest")
+		}
+		return args[index+1], nil
+	}
+	if got := runWithPublication(args, &stdout, &stderr, lookup); got != code {
 		t.Fatalf("exit %d, want %d\nstdout: %s\nstderr: %s", got, code, &stdout, &stderr)
 	}
 	var rows []map[string]any
@@ -253,6 +318,17 @@ func TestReceiptRequiresInvocationRecord(t *testing.T) {
 	}
 }
 
+func TestReceiptRejectsArchiveWithoutPublication(t *testing.T) {
+	args, _ := comparisonArgs(t, defaultMap(), passingCandidate())
+	args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "-count=1", "./..."})
+	args = withRunEvidence(t, args, records)
+	args = args[:slices.Index(args, "--current-evidence-publication")]
+	rows, stderr := invokeRaw(t, 2, args...)
+	if len(rows) != 0 || !strings.Contains(stderr, "one --current-evidence archive per --current-evidence-publication") {
+		t.Fatalf("unpublished archive emitted %v / %q", rows, stderr)
+	}
+}
+
 func TestReceiptBindsInvocationAndSelection(t *testing.T) {
 	for _, tc := range []struct {
 		name, firstStatus, secondStatus string
@@ -273,7 +349,7 @@ func TestReceiptBindsInvocationAndSelection(t *testing.T) {
 		{"no exit", "unproven-current-run", "unproven-current-run", func(r *runEvidence) {
 			r.Exit = nil
 		}},
-		{"wrong selection", "unproven-current-run", "passed", func(r *runEvidence) {
+		{"wrong selection", "unproven-current-run", "unproven-current-run", func(r *runEvidence) {
 			r.Selection = []selectedGoTest{{newPackage, skippedCase}}
 		}},
 		{"count used as a flag value", "unproven-current-run", "unproven-current-run", func(r *runEvidence) {
@@ -295,12 +371,27 @@ func TestReceiptBindsInvocationAndSelection(t *testing.T) {
 		{"three hyphens before count", "unproven-current-run", "unproven-current-run", func(r *runEvidence) {
 			r.Args = []string{"go", "test", "-json", "---count=1", "./..."}
 		}},
+		{"contradictory package", "unproven-current-run", "unproven-current-run", func(r *runEvidence) {
+			r.Args = []string{"go", "test", "-json", "-count=1", "./internal/unrelated"}
+		}},
+		{"contradictory run", "unproven-current-run", "unproven-current-run", func(r *runEvidence) {
+			r.Args = []string{"go", "test", "-json", "-count=1", "-run", "^TestUnrelated$", "./..."}
+		}},
+		{"contradictory skip", "unproven-current-run", "unproven-current-run", func(r *runEvidence) {
+			r.Args = []string{"go", "test", "-json", "-count=1", "-skip", "^TestRecordsResult$", "./..."}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args, _ := comparisonArgs(t, defaultMap(), passingCandidate())
 			args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "-count=1", "./..."})
 			tc.mutate(&records[0])
-			rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
+			rows, stderr := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
+			if tc.name == "wrong bytes" {
+				if len(rows) != 0 || !strings.Contains(stderr, "runner receipt does not match the archived stdout SHA-256") {
+					t.Fatalf("contradictory primary receipt got %v / %q", rows, stderr)
+				}
+				return
+			}
 			secondVerdict := "UNKNOWN"
 			if tc.secondStatus == "passed" {
 				secondVerdict = "PASS"
@@ -417,7 +508,8 @@ func TestReceiptPackageFailure(t *testing.T) {
 		"baseline_package":"example.org/project/internal/api","baseline_test":"TestReadsApproval",
 		"current_package":"example.org/project/internal/api/tests/approvals","current_test":"TestReadsApproval",
 		"baseline_revision":"`+testBaselineRevision+`","current_revision":"`+testCurrentRevision+`",
-		"equivalence":"https://example.org/reviews/approval-move"
+		"equivalence":"https://example.org/reviews/approval-move",
+		"required_current_tests":["TestReadsApproval"]
 	}]`)
 	rows, _ := invoke(t, 2, append(args, "--replacement-evidence", proof,
 		"--baseline-revision", testBaselineRevision, "--current-revision", testCurrentRevision)...)
@@ -514,7 +606,12 @@ func TestReceiptReplacementMatchesReviewedPairAndRevisions(t *testing.T) {
 			if tc.key != "" {
 				approval[tc.key] = tc.wrongValue
 			}
-			data, err := json.Marshal([]map[string]string{approval})
+			proof := make(map[string]any, len(approval)+1)
+			for key, value := range approval {
+				proof[key] = value
+			}
+			proof["required_current_tests"] = []string{approval["current_test"]}
+			data, err := json.Marshal([]map[string]any{proof})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -541,6 +638,18 @@ func TestReceiptMappingOverlap(t *testing.T) {
 
 func TestReceiptMultipleLogs(t *testing.T) {
 	passing := passingCandidate()
+	failingChild := failedCase + "/child"
+	pairFailure := packageLog(newPackage, "fail", eventLine("run", newPackage, failedCase)+
+		caseLog(newPackage, failingChild, "fail")+eventLine("fail", newPackage, failedCase))
+	rowsWithFailure, failedFiles, _ := compareFixture(t, 2, defaultMap(), passing, pairFailure)
+	wantOutcomes(t, rowsWithFailure, "UNKNOWN", "ambiguous-observation", "PASS", "passed")
+	witnesses, _ := rowsWithFailure[0]["observed_current_failures"].([]any)
+	if len(witnesses) != 2 ||
+		witnesses[0].(map[string]any)["test"] != failedCase ||
+		witnesses[1].(map[string]any)["test"] != failingChild ||
+		witnesses[1].(map[string]any)["file"] != failedFiles[1] {
+		t.Fatalf("ambiguous runs hid failing tests: %v", rowsWithFailure[0])
+	}
 	failed := packageLog(newPackage, "fail", caseLog(newPackage, failedCase, "fail"))
 	duplicate := packageLog(newPackage, "fail", caseLog(newPackage, failedCase, "fail")+
 		caseLog(newPackage, failedCase, "pass")+caseLog(newPackage, skippedCase, "pass"))
@@ -574,7 +683,8 @@ func TestReceiptMalformedAndReusedInput(t *testing.T) {
 	mappings := defaultMap()
 	mappings[0] = mappingRow(failedCase, oldPackage, passedCase)
 	mappings[0]["equivalence"] = "review-42"
-	for _, reused := range []string{failingBaseline(), passingCandidate() + strings.ReplaceAll(failingBaseline(), `":"`, `": "`)} {
+	freshPrefix := strings.ReplaceAll(passingCandidate(), "1970-01-01T00:00:00Z", "1970-01-01T00:01:00Z")
+	for _, reused := range []string{failingBaseline(), freshPrefix + strings.ReplaceAll(failingBaseline(), `":"`, `": "`)} {
 		args, files := comparisonArgs(t, mappings, reused)
 		writeFixture(t, filepath.Dir(files[0]), filepath.Base(files[0]), reused)
 		rows, stderr := invoke(t, 2, args...)
@@ -658,13 +768,72 @@ func TestReceiptOnlyCreditsTheSubtestNamedInReviewedEvidence(t *testing.T) {
 		"current_package":"example.org/project/internal/api","current_test":"TestRecordsResult",
 		"baseline_revision":"`+testBaselineRevision+`","current_revision":"`+testCurrentRevision+`",
 		"equivalence":"https://example.org/reviews/retired-assertion",
-		"replaces_subtests":["TestRecordsResult/old"]
+		"subtest_replacements":[{"historical_test":"TestRecordsResult/old","current_test":"TestRecordsResult/replacement"}]
 	}]`)
 	rows, _ := invoke(t, 2, append(args, "--replacement-evidence", proof,
 		"--baseline-revision", testBaselineRevision, "--current-revision", testCurrentRevision)...)
 	wantOutcomes(t, rows, "UNKNOWN", "missing-historical-subtest", "PASS", "passed")
 	if !reflect.DeepEqual(rows[0]["missing_historical_subtests"], []any{"TestRecordsResult/other"}) {
 		t.Fatalf("reviewed evidence covered the wrong subtest: %v", rows[0])
+	}
+
+	unbound := writeFixture(t, dir, "unbound.json", `[{
+		"baseline_package":"example.org/project/internal/api","baseline_test":"TestRecordsResult",
+		"current_package":"example.org/project/internal/api","current_test":"TestRecordsResult",
+		"baseline_revision":"`+testBaselineRevision+`","current_revision":"`+testCurrentRevision+`",
+		"equivalence":"https://example.org/reviews/retired-assertion",
+		"replaces_subtests":["TestRecordsResult/old"]
+	}]`)
+	rows, _ = invoke(t, 2, append(args, "--replacement-evidence", unbound,
+		"--baseline-revision", testBaselineRevision, "--current-revision", testCurrentRevision)...)
+	if !reflect.DeepEqual(rows[0]["missing_historical_subtests"], []any{"TestRecordsResult/old", "TestRecordsResult/other"}) {
+		t.Fatalf("credited a waived subtest with no approved current observation: %v", rows[0])
+	}
+
+	candidate = strings.ReplaceAll(candidate, "/replacement", "/unrelated")
+	writeFixture(t, dir, filepath.Base(files[0]),
+		strings.ReplaceAll(candidate, "1970-01-01T00:00:00Z", "1970-01-01T00:01:00Z"))
+	rows, _ = invoke(t, 2, append(args, "--replacement-evidence", proof,
+		"--baseline-revision", testBaselineRevision, "--current-revision", testCurrentRevision)...)
+	if !reflect.DeepEqual(rows[0]["missing_current_tests"], []any{"TestRecordsResult/replacement"}) ||
+		!reflect.DeepEqual(rows[0]["missing_historical_subtests"], []any{"TestRecordsResult/old", "TestRecordsResult/other"}) {
+		t.Fatalf("failed to identify the missing historical and replacement assertions: %v", rows[0])
+	}
+}
+
+func TestReceiptRequiresReviewedCurrentObservations(t *testing.T) {
+	for _, tc := range []struct {
+		name, verdict, status string
+		code                  int
+		second                bool
+	}{
+		{"filtered parent", "UNKNOWN", "missing-replacement-observation", 2, false},
+		{"both reviewed assertions", "PASS", "passed", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const successor = "TestReadsBothLists"
+			events := eventLine("run", newPackage, successor) + caseLog(newPackage, successor+"/one", "pass")
+			if tc.second {
+				events += caseLog(newPackage, successor+"/two", "pass")
+			}
+			candidate := packageLog(newPackage, "pass", caseLog(newPackage, failedCase, "pass")+
+				events+eventLine("pass", newPackage, successor))
+			mappings := []map[string]string{mappingRow(failedCase, newPackage, failedCase), mappingRow(skippedCase, newPackage, successor)}
+			args, files := comparisonArgs(t, mappings, candidate)
+			approval := writeFixture(t, filepath.Dir(files[0]), "approval.json", `[{
+				"baseline_package":"example.org/project/internal/api","baseline_test":"TestReadsApproval",
+				"current_package":"example.org/project/internal/api","current_test":"TestReadsBothLists",
+				"baseline_revision":"`+testBaselineRevision+`","current_revision":"`+testCurrentRevision+`",
+				"equivalence":"https://example.org/reviews/both-lists",
+				"required_current_tests":["TestReadsBothLists/one","TestReadsBothLists/two"]
+			}]`)
+			rows, _ := invoke(t, tc.code, append(args, "--replacement-evidence", approval,
+				"--baseline-revision", testBaselineRevision, "--current-revision", testCurrentRevision)...)
+			wantOutcomes(t, rows, "PASS", "passed", tc.verdict, tc.status)
+			if !tc.second && !reflect.DeepEqual(rows[1]["missing_current_tests"], []any{successor + "/two"}) {
+				t.Fatalf("did not identify the missing replacement assertion: %v", rows[1])
+			}
+		})
 	}
 }
 
@@ -769,5 +938,344 @@ func TestReceiptKeepsSummaryCoverageContinuation(t *testing.T) {
 			rows, _ := invokeRaw(t, tc.code, withRunEvidence(t, args, records)...)
 			wantOutcomes(t, rows, tc.verdict, tc.status, tc.verdict, tc.status)
 		})
+	}
+}
+
+func TestReceiptDoesNotCreditAnUnchangedRootFromAChildSelector(t *testing.T) {
+	child := failedCase + "/one"
+	current := packageLog(newPackage, "pass", eventLine("run", newPackage, failedCase)+
+		caseLog(newPackage, child, "pass")+eventLine("pass", newPackage, failedCase))
+	args, _ := comparisonArgs(t, defaultMap(), current)
+	args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "-count=1", "-run", "^" + failedCase + "$/^one$", "./..."})
+	rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
+	wantOutcomes(t, rows, "UNKNOWN", "filtered-current-test", "UNKNOWN", "missing-observation")
+}
+
+func TestReceiptRequiresFullSelectionOfEachReviewedSubtree(t *testing.T) {
+	const target = "TestSuccessor"
+	for _, tc := range []struct {
+		name, scope, selector string
+		replaces              bool
+		want                  string
+	}{
+		{"moved root", target, "^TestSuccessor$/^group$/^one$", false, "missing-replacement-observation"},
+		{"required subtree", target + "/group", "^TestSuccessor$/^group$/^one$", false, "missing-replacement-observation"},
+		{"subtest replacement", target + "/group", "^TestSuccessor$/^group$/^one$", true, "missing-historical-subtest"},
+		{"full selection", target, "^TestSuccessor$", true, "passed"},
+		{"full required subtree", target + "/group", "^TestSuccessor$/^group$", false, "passed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := packageLog(otherPackage, "pass", eventLine("run", otherPackage, target)+
+				eventLine("run", otherPackage, target+"/group")+caseLog(otherPackage, target+"/group/one", "pass")+
+				eventLine("pass", otherPackage, target+"/group")+eventLine("pass", otherPackage, target))
+			args, files := comparisonArgs(t, []map[string]string{mappingRow(failedCase, otherPackage, target)}, current)
+			dir := filepath.Dir(files[0])
+			subtests := ""
+			if tc.replaces {
+				writeFixture(t, dir, "baseline.jsonl", packageLog(oldPackage, "fail",
+					eventLine("run", oldPackage, failedCase)+caseLog(oldPackage, failedCase+"/old", "fail")+
+						eventLine("fail", oldPackage, failedCase)+caseLog(oldPackage, skippedCase, "skip")))
+				subtests = `,"subtest_replacements":[{"historical_test":"TestRecordsResult/old","current_test":"TestSuccessor/group"}]`
+				if tc.want != "passed" {
+					tc.scope = target + "/group/one"
+				}
+			}
+			approval := writeFixture(t, dir, "approval.json", `[{
+				"baseline_package":"example.org/project/internal/api","baseline_test":"TestRecordsResult",
+				"current_package":"example.org/project/internal/api/tests/approvals","current_test":"TestSuccessor",
+				"baseline_revision":"`+testBaselineRevision+`","current_revision":"`+testCurrentRevision+`",
+				"equivalence":"https://example.org/reviews/successor",
+				"required_current_tests":["`+tc.scope+`"]`+subtests+`}]`)
+			args = append(args, "--replacement-evidence", approval, "--baseline-revision", testBaselineRevision)
+			args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "-count=1", "-run", tc.selector, "./..."})
+			rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
+			verdict := "UNKNOWN"
+			if tc.want == "passed" {
+				verdict = "PASS"
+			}
+			wantOutcomes(t, rows, verdict, tc.want, "UNKNOWN", "absent-mapping")
+		})
+	}
+}
+
+func TestReceiptPreservesTerminalEventsWhenRunsDisagree(t *testing.T) {
+	child := failedCase + "/child"
+	logs := []string{
+		passingCandidate(),
+		packageLog(newPackage, "pass", eventLine("run", newPackage, failedCase)+
+			caseLog(newPackage, child, "skip")+eventLine("pass", newPackage, failedCase)),
+		packageLog(newPackage, "fail", caseLog(newPackage, failedCase, "fail")),
+	}
+	rows, files, _ := compareFixture(t, 2, defaultMap(), logs...)
+	wantOutcomes(t, rows, "UNKNOWN", "ambiguous-observation", "PASS", "passed")
+	events, _ := rows[0]["observed_current_terminals"].([]any)
+	want := []struct{ file, test, verdict string }{
+		{files[0], failedCase, "PASS"}, {files[1], failedCase, "PASS"},
+		{files[1], child, "SKIP"}, {files[2], failedCase, "FAIL"},
+	}
+	if len(events) != len(want) {
+		t.Fatalf("terminal evidence missing from the disagreement: %v", rows[0])
+	}
+	for i, event := range events {
+		got := event.(map[string]any)
+		if got["file"] != want[i].file || got["test"] != want[i].test ||
+			got["verdict"] != want[i].verdict || got["line"].(float64) <= 0 {
+			t.Fatalf("terminal %d = %v, want %+v with a line", i, got, want[i])
+		}
+	}
+}
+
+func TestReceiptDoesNotReplaceAChildWithTheCurrentRoot(t *testing.T) {
+	const prefix = `[{
+		"baseline_package":"example.org/project/internal/api","baseline_test":"TestRecordsResult",
+		"current_package":"example.org/project/internal/api","current_test":"TestRecordsResult",
+		"baseline_revision":"` + testBaselineRevision + `","current_revision":"` + testCurrentRevision + `",
+		"equivalence":"https://example.org/reviews/retired-assertion",
+		"subtest_replacements":[{"historical_test":"TestRecordsResult/old","current_test":"TestRecordsResult"}]
+	}]`
+	args, files := comparisonArgs(t, defaultMap(), passingCandidate())
+	dir := filepath.Dir(files[0])
+	history := packageLog(oldPackage, "fail", eventLine("run", oldPackage, failedCase)+
+		caseLog(oldPackage, failedCase+"/old", "fail")+eventLine("fail", oldPackage, failedCase)+
+		caseLog(oldPackage, skippedCase, "skip"))
+	writeFixture(t, dir, "baseline.jsonl", history)
+	path := writeFixture(t, dir, "root-is-not-child.json", prefix)
+	rows, stderr := invoke(t, 2, append(args, "--replacement-evidence", path,
+		"--baseline-revision", testBaselineRevision, "--current-revision", testCurrentRevision)...)
+	if len(rows) != 0 || !strings.Contains(stderr, "invalid or repeated subtest pair") {
+		t.Fatalf("credited a root in place of an old child: %v, %q", rows, stderr)
+	}
+}
+
+func TestReceiptUsesOneCompleteRenamedRunAlongsideAConsistentPartialRun(t *testing.T) {
+	const successor = "TestReadsBothLists"
+	run := func(children string) string {
+		return packageLog(newPackage, "pass", eventLine("run", newPackage, successor)+children+
+			eventLine("pass", newPackage, successor))
+	}
+	one := caseLog(newPackage, successor+"/one", "pass")
+	two := caseLog(newPackage, successor+"/two", "pass")
+	mappings := defaultMap()
+	mappings[1] = mappingRow(skippedCase, newPackage, successor)
+	args, files := comparisonArgs(t, mappings, run(one), run(one+two))
+	approval := writeFixture(t, filepath.Dir(files[0]), "approval.json", `[{
+		"baseline_package":"example.org/project/internal/api","baseline_test":"TestReadsApproval",
+		"current_package":"example.org/project/internal/api","current_test":"TestReadsBothLists",
+		"baseline_revision":"`+testBaselineRevision+`","current_revision":"`+testCurrentRevision+`",
+		"equivalence":"https://example.org/reviews/both-lists",
+		"required_current_tests":["TestReadsBothLists/one","TestReadsBothLists/two"]
+	}]`)
+	rows, _ := invoke(t, 2, append(args, "--replacement-evidence", approval,
+		"--baseline-revision", testBaselineRevision, "--current-revision", testCurrentRevision)...)
+	wantOutcomes(t, rows, "UNKNOWN", "missing-observation", "PASS", "passed")
+}
+
+func TestReceiptUsesCompleteRunBesideAFilteredUnchangedRoot(t *testing.T) {
+	partial := packageLog(newPackage, "pass", eventLine("run", newPackage, failedCase)+
+		caseLog(newPackage, failedCase+"/one", "pass")+eventLine("pass", newPackage, failedCase))
+	args, _ := comparisonArgs(t, defaultMap(), passingCandidate(), partial)
+	args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "-count=1", "./..."})
+	records[1].Args = []string{"go", "test", "-json", "-count=1", "-run", "^TestRecordsResult$/^one$", "./..."}
+	rows, _ := invokeRaw(t, 0, withRunEvidence(t, args, records)...)
+	wantOutcomes(t, rows, "PASS", "passed", "PASS", "passed")
+}
+
+func TestReceiptUsesCompleteRunBesideAFilteredHistoricalChild(t *testing.T) {
+	const successor = "TestSuccessor"
+	run := func(children string) string {
+		return packageLog(newPackage, "pass", eventLine("run", newPackage, successor)+children+
+			eventLine("pass", newPackage, successor))
+	}
+	one := caseLog(newPackage, successor+"/one", "pass")
+	old := caseLog(newPackage, successor+"/old", "pass")
+	mappings := defaultMap()
+	mappings[0] = mappingRow(failedCase, newPackage, successor)
+	args, files := comparisonArgs(t, mappings, run(one+old), run(one))
+	dir := filepath.Dir(files[0])
+	writeFixture(t, dir, "baseline.jsonl", packageLog(oldPackage, "fail", eventLine("run", oldPackage, failedCase)+
+		caseLog(oldPackage, failedCase+"/old", "fail")+eventLine("fail", oldPackage, failedCase)+caseLog(oldPackage, skippedCase, "skip")))
+	approval := writeFixture(t, dir, "approval.json", `[{
+		"baseline_package":"example.org/project/internal/api","baseline_test":"TestRecordsResult",
+		"current_package":"example.org/project/internal/api","current_test":"TestSuccessor",
+		"baseline_revision":"`+testBaselineRevision+`","current_revision":"`+testCurrentRevision+`",
+		"equivalence":"https://example.org/reviews/successor",
+		"required_current_tests":["TestSuccessor/one"]
+	}]`)
+	args = append(args, "--replacement-evidence", approval, "--baseline-revision", testBaselineRevision)
+	args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "-count=1", "./..."})
+	records[1].Args = []string{"go", "test", "-json", "-count=1", "-run", "^TestSuccessor$/^one$", "./..."}
+	rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
+	wantOutcomes(t, rows, "PASS", "passed", "UNKNOWN", "missing-observation")
+}
+
+func TestReceiptRejectsUnauthenticatedBytesBeforeDecodingArchive(t *testing.T) {
+	path := writeFixture(t, t.TempDir(), "corrupt.tar.gz", "not a gzip file")
+	_, _, err := readRunArchive(path, strings.Repeat("a", 64))
+	if err == nil || !strings.Contains(err.Error(), "does not match the independently retained SHA-256") {
+		t.Fatalf("expected authentication before decoding, got %v", err)
+	}
+}
+
+func TestReceiptRejectsCustomAuditStream(t *testing.T) {
+	var entries []podAudit
+	if err := json.Unmarshal([]byte(`[{
+		"logName":"projects/example-project/logs/custom",
+		"protoPayload":{"methodName":"io.k8s.core.v1.pods.create",
+		"authenticationInfo":{"principalEmail":"system:serviceaccount:kube-system:job-controller"},
+		"response":{"metadata":{"name":"fixture-pod","namespace":"builds","uid":"fixture-uid"}}}
+	}]`), &entries); err != nil {
+		t.Fatal(err)
+	}
+	_, err := receiptRunner.publicationDigest(entries, "projects/example-project/logs/cloudaudit.googleapis.com%2Factivity", "builds", "fixture-pod", testCurrentRevision, testBaselineRevision, func(string) ([]byte, error) {
+		t.Fatal("opened an object from a custom audit stream")
+		return nil, nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "Admin Activity") {
+		t.Fatalf("expected refusal of custom log stream, got %v", err)
+	}
+}
+
+func TestReceiptChecksManagedPublication(t *testing.T) {
+	const (
+		logName     = "projects/example-project/logs/cloudaudit.googleapis.com%2Factivity"
+		pod         = "fixture-job-pod"
+		startPath   = "gs://example-bucket/in/legion-remote-test/src/start-fixture-run.sh#123"
+		body        = "echo runner body\n"
+		image       = "@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		digest      = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		profile     = `{"containers":[{"command":["boot"],"env":[{"name":"BUILD_IO_BUCKET","value":"example-bucket"},{"name":"RT_REF"},{"name":"RT_RUN"},{"name":"RT_STORE_KEY"},{"name":"RT_START"},{"name":"RT_START_SHA256"}],"image":"example/image` + image + `","name":"test"}]}`
+		requestJSON = `[{"name":"suite","package":"./internal/dispatch/api/tests","run":"^TestCase$"}]`
+	)
+	trusted := reviewedRunner{start: sha([]byte("boot")), body: sha([]byte(body)), image: image, profiles: [2]string{sha([]byte(profile))}}
+	type fixture struct {
+		entries []podAudit
+		start   []byte
+	}
+	makeFixture := func(t *testing.T, changeCommand func(string) string) fixture {
+		t.Helper()
+		command := captureCommand(testCurrentRevision, testBaselineRevision, encodeCaptureRequests([]byte(requestJSON)))
+		if changeCommand != nil {
+			command = changeCommand(command)
+		}
+		start := []byte("export RT_CMD='" + command + "'\n" + body)
+		spec := strings.NewReplacer(
+			`"name":"RT_REF"}`, `"name":"RT_REF","value":"`+testCurrentRevision+`"}`,
+			`"name":"RT_RUN"}`, `"name":"RT_RUN","value":"fixture-run"}`,
+			`"name":"RT_STORE_KEY"}`, `"name":"RT_STORE_KEY","value":"fixture-run"}`,
+			`"name":"RT_START"}`, `"name":"RT_START","value":"in/legion-remote-test/src/start-fixture-run.sh#example-bucket=123"}`,
+			`"name":"RT_START_SHA256"}`, `"name":"RT_START_SHA256","value":"`+sha(start)+`"}`,
+		).Replace(profile)
+		var events [2]podAudit
+		const metadata = `"metadata":{"name":"fixture-job-pod","namespace":"builds","uid":"fixture-uid",
+			"labels":{"legion-remote-test/run":"fixture-run"},
+			"ownerReferences":[{"kind":"Job","name":"fixture-job","uid":"fixture-job-uid","controller":true}]}`
+		const terminal = `"status":{"phase":"Succeeded","containerStatuses":[{"name":"test","imageID":"example/image` + image + `","restartCount":0,
+			"state":{"terminated":{"exitCode":0,"message":"LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=` + digest + `\nLEGION_REMOTE_TEST_DISPATCHED=1\n"}}}]}`
+		raw := `[
+			{"logName":"` + logName + `","protoPayload":{"serviceName":"k8s.io","methodName":"io.k8s.core.v1.pods.create",
+				"authenticationInfo":{"principalEmail":"system:serviceaccount:kube-system:job-controller"},
+				"response":{` + metadata + `,"spec":` + spec + `}}},
+			{"logName":"` + logName + `","protoPayload":{"serviceName":"k8s.io","methodName":"io.k8s.core.v1.pods.delete",
+				"authenticationInfo":{"principalEmail":"system:serviceaccount:kube-system:generic-garbage-collector"},
+				"response":{` + metadata + `,"spec":` + spec + `,` + terminal + `}}}]`
+		if err := json.Unmarshal([]byte(raw), &events); err != nil {
+			t.Fatal(err)
+		}
+		return fixture{events[:], start}
+	}
+	setSpec := func(change func(string) string, both bool) func(*fixture) {
+		return func(input *fixture) {
+			input.entries[1].Payload.Pod.Spec = json.RawMessage(change(string(input.entries[1].Payload.Pod.Spec)))
+			if both {
+				input.entries[0].Payload.Pod.Spec = input.entries[1].Payload.Pod.Spec
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name, diagnostic string
+		mutate           func(*fixture)
+		command          func(string) string
+	}{
+		{name: "accepted"},
+		{"custom stream", "Admin Activity", func(f *fixture) { f.entries[0].LogName = "projects/example-project/logs/custom" }, nil},
+		{"wrong service", "Admin Activity", func(f *fixture) { f.entries[1].Payload.Service = "compute.googleapis.com" }, nil},
+		{"wrong creator", "Job controller", func(f *fixture) { f.entries[0].Payload.Actor.Principal = "unrelated" }, nil},
+		{"wrong deleter", "garbage collector", func(f *fixture) { f.entries[1].Payload.Actor.Principal = "unrelated" }, nil},
+		{"wrong pod", "requested pod", func(f *fixture) { f.entries[1].Payload.Pod.Metadata.Name = "other-pod" }, nil},
+		{"wrong UID", "matching successful", func(f *fixture) { f.entries[1].Payload.Pod.Metadata.UID = "other-uid" }, nil},
+		{"wrong owner", "one owning Job", func(f *fixture) { f.entries[1].Payload.Pod.Metadata.Owners[0].UID = "other-job" }, nil},
+		{"wrong run", "one managed run", func(f *fixture) { f.entries[1].Payload.Pod.Metadata.Labels["legion-remote-test/run"] = "other-run" }, nil},
+		{"wrong command", "start command or image", setSpec(func(s string) string { return strings.Replace(s, `"boot"`, `"other-boot"`, 1) }, false), nil},
+		{"wrong profile", "execution profile", setSpec(func(s string) string { return strings.Replace(s, "example-bucket", "other-bucket", 1) }, false), nil},
+		{"different terminals", "different managed environment", setSpec(func(s string) string { return strings.Replace(s, testCurrentRevision, testBaselineRevision, 1) }, false), nil},
+		{"no generation", "no immutable start object", setSpec(func(s string) string { return strings.Replace(s, "example-bucket=123", "example-bucket=", 1) }, true), nil},
+		{"start bytes changed", "admitted SHA-256", func(f *fixture) { f.start = append(f.start, 'x') }, nil},
+		{"different start body", "start body", func(f *fixture) {
+			previous := sha(f.start)
+			f.start = append(f.start, 'x')
+			setSpec(func(s string) string { return strings.Replace(s, previous, sha(f.start), 1) }, true)(f)
+		}, nil},
+		{"different capture", "reviewed receipt capture", nil, func(s string) string { return strings.Replace(s, "python3 -I ", "python3 ", 1) }},
+		{"noncanonical arguments", "invalid managed capture arguments", nil, func(s string) string { return s + "=" }},
+		{"restarted", "did not publish a capture archive digest", func(f *fixture) { f.entries[1].Payload.Pod.Status.ContainerStatuses[0].RestartCount = 1 }, nil},
+		{"wrong image", "did not publish a capture archive digest", func(f *fixture) { f.entries[1].Payload.Pod.Status.ContainerStatuses[0].ImageID = "other-image" }, nil},
+		{"invalid terminal", "did not publish a capture archive digest", func(f *fixture) {
+			f.entries[1].Payload.Pod.Status.ContainerStatuses[0].State.Terminated.Message = "LEGION_REMOTE_TEST_EXIT=0\n"
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := makeFixture(t, tc.command)
+			if tc.mutate != nil {
+				tc.mutate(&input)
+			}
+			got, err := trusted.publicationDigest(input.entries, logName, "builds", pod, testCurrentRevision, testBaselineRevision, func(uri string) ([]byte, error) {
+				if uri != startPath {
+					t.Fatalf("expected generation-pinned start at %q, got %q", startPath, uri)
+				}
+				return input.start, nil
+			})
+			if tc.diagnostic == "" {
+				if got != digest || err != nil {
+					t.Fatalf("publication returned %q / %v, want %q", got, err, digest)
+				}
+			} else if got != "" || err == nil || !strings.Contains(err.Error(), tc.diagnostic) {
+				t.Fatalf("publication returned %q / %v, want refusal containing %q", got, err, tc.diagnostic)
+			}
+		})
+	}
+}
+
+func TestReceiptReadsTheArchiveFailureWithoutAnOptionalLocalCopy(t *testing.T) {
+	child := failedCase + "/child"
+	failed := packageLog(newPackage, "fail", eventLine("run", newPackage, failedCase)+
+		caseLog(newPackage, child, "fail")+eventLine("fail", newPackage, failedCase))
+	args, files := comparisonArgs(t, defaultMap(), passingCandidate(), failed)
+	args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "-count=1", "./..."})
+	args = withRunEvidence(t, args, records)
+	remove := slices.Index(args, files[1]) - 1
+	args = slices.Delete(args, remove, remove+2)
+	rows, _ := invokeRaw(t, 2, args...)
+	wantOutcomes(t, rows, "UNKNOWN", "ambiguous-observation", "PASS", "passed")
+	failures, _ := rows[0]["observed_current_failures"].([]any)
+	if len(failures) != 2 || !strings.HasSuffix(failures[1].(map[string]any)["file"].(string), "#out/1.jsonl") ||
+		failures[1].(map[string]any)["test"] != child || failures[1].(map[string]any)["line"] != float64(5) {
+		t.Fatalf("the omitted local copy hid the child failure: %v", rows[0])
+	}
+}
+
+func TestReceiptRejectsSelfPinnedArchiveOnThePublicCommand(t *testing.T) {
+	args, files := comparisonArgs(t, defaultMap(), passingCandidate())
+	raw, err := os.ReadFile(args[slices.Index(args, "--baseline")+1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	args = append(args, "--baseline-sha256", fmt.Sprintf("%x", sha256.Sum256(raw)))
+	args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "-count=1", "./..."})
+	args = withRunEvidence(t, args, records)
+	index := slices.Index(args, "--current-evidence-publication")
+	args = slices.Delete(args, index, index+2)
+	var out, stderr bytes.Buffer
+	if code := run(args, &out, &stderr); code != 2 || out.Len() != 0 || !strings.Contains(stderr.String(), "authenticated publication") {
+		t.Fatalf("self-pinned archive covering %s was accepted: exit %d, output %q, error %q", files[0], code, &out, &stderr)
 	}
 }
