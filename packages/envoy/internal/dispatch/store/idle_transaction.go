@@ -107,7 +107,7 @@ type EndedSession struct {
 
 func reportingIdleSessionEnds(pool string, next pgconn.PgErrorHandler, ended func(EndedSession)) pgconn.PgErrorHandler {
 	return func(conn *pgconn.PgConn, pgErr *pgconn.PgError) bool {
-		if pgErr.Code == pgerrcode.IdleInTransactionSessionTimeout {
+		if SQLStateOf(pgErr.Code).Is(pgerrcode.IdleInTransactionSessionTimeout) {
 			ended(EndedSession{Pool: pool, PID: conn.PID(), Place: placeOutsideStore()})
 		}
 		return next(conn, pgErr)
