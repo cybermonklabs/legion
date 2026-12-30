@@ -129,6 +129,7 @@ func TestTheCopyRefusesAListThatNamesWhatTheSchemaLacks(t *testing.T) {
 				alter trigger artifact_versions_search on artifact_versions rename to artifact_versions_search_moved;
 				alter trigger check_states_owe_verification_approval on artifact_reviews rename to check_states_owe_approval_moved;
 				alter trigger artifact_reviews_content_sha256_insert on artifact_reviews rename to artifact_reviews_sha256_moved;
+				alter trigger workflow_step_node_insert on workflow_nodes rename to workflow_step_node_moved;
 				alter trigger asks_written_version on asks rename to asks_written_version_moved;
 				alter trigger comments_scope_marks on comments rename to comments_scope_marks_moved;
 				alter trigger comments_watermark on comments rename to comments_watermark_moved;
@@ -152,6 +153,7 @@ func TestTheCopyRefusesAListThatNamesWhatTheSchemaLacks(t *testing.T) {
 				`copyReviewPinTriggers names the trigger "artifact_reviews_content_sha256_insert", which the schema does not hold`,
 				`copyRules["comment_list_marks"].KeptBy names the trigger "comments_watermark", which the schema does not hold`,
 				`copyRules["comment_watermarks"].KeptBy names the trigger "comments_watermark", which the schema does not hold`,
+				`copyStepOrderTriggers names the trigger "workflow_step_node_insert", which the schema does not hold`,
 				`copyTextVectors names the trigger "artifact_versions_search", which the schema does not hold`,
 				`copyWrittenVersionTriggers names the trigger "asks_written_version", which the schema does not hold`,
 			}
