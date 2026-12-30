@@ -74,7 +74,7 @@ A step runs, under the root's run lock:
 
 2. `stack.sh start` and `seed`.
 
-3. The migration check.
+3. The migration check ([Before and after across commits](#before-and-after-across-commits)).
 
 4. The quiet-box gate, then `stack.sh reset`.
 
@@ -87,6 +87,20 @@ A step runs, under the root's run lock:
 8. The logs are copied in, and `loadgen tables` writes `TABLES.md`.
 
 A step of a series skips steps 1 to 3.
+
+### Before and after across commits
+
+Run both builds on one seed with one `loadgen`: keep `LOADTEST_SRC` on this checkout and name the other Dispatch in `LOADTEST_DISPATCH_SRC` or `LOADTEST_DISPATCH_COMMIT`.
+`stack.sh seed` builds nothing, so `setup` with the seeding checkout comes first.
+
+Dispatch no longer runs ten one-time fills of earlier releases.
+A build that does not descend from `fd07553d` still runs them, so it needs a seed of its own; on the seed of a build that has dropped the fills' tables it cannot start, and on another newer seed it would run them inside the window.
+The stack, the cluster copy and the VM deployment refuse a seed that lacks a retired fill's creating migration that the build holds, and a build that lacks a migration the seed holds.
+Nothing checks that an older build's fills ended on its own seed: run the query under "Migrations" in `docs/site/src/content/docs/dispatch/running-dispatch.md` on `dispatch_seed` first; it must answer `0`.
+On another answer, run that Dispatch on the template itself: after `stack.sh reset`, run `stack.sh stop dispatch`, set `dispatch_db` to `dispatch_seed` in `stack.json`, and run `stack.sh start-dispatch`; once the query answers `0`, stop Dispatch again before the steps.
+
+One step's committed rate varies from run to run, and the CPU readings see only this machine.
+So interleave at least five runs of each build on one quiet machine in one session, and compare medians.
 
 ### What a step sends
 
