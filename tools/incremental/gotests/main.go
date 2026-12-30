@@ -312,7 +312,11 @@ func (p *plugin) each(ctx context.Context, b *analysed, binary, dir, run, blind 
 	if err != nil {
 		return err
 	}
-	r := &runner{binary: binary, dir: dir, named: b.dir, programs: b.programs(), limits: p.limits, holdsC: holdsC(b.Binary, p.flags.race), to: os.Stderr, unitOf: func(test string) string { return unitName(b.Name, test) }}
+	info, err := os.Stat(binary)
+	if err != nil {
+		return err
+	}
+	r := &runner{binary: binary, built: stampOf(info), dir: dir, named: b.dir, programs: b.programs(), limits: p.limits, holdsC: holdsC(b.Binary, p.flags.race), to: os.Stderr, unitOf: func(test string) string { return unitName(b.Name, test) }}
 	return r.inTurn(ctx, stagesOf(b.Binary, names, p.together), p.turnOf(b.Name), func(i int, one process) error {
 		one.root, one.blind, one.foreign = root, cmp.Or(one.blind, blind), early != ""
 		if one.started() {
