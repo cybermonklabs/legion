@@ -22,7 +22,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/cipherclient"
 )
 
 // The broker's profiles of App 5341240 on cybermonklabs/legion that name dispatch-writer as their

@@ -24,7 +24,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -32,12 +32,12 @@ import (
 
 var everyProfile = brokertokens.Profiles
 
-func newClient(t *testing.T, rig *accountsessiontest.Rig) *brokertokens.Client {
+func newClient(t *testing.T, rig *ciphertest.AccountSessionRig) *brokertokens.Client {
 	t.Helper()
 	return newClientAs(t, rig, rig.Account)
 }
 
-func newClientAs(t *testing.T, rig *accountsessiontest.Rig, account string) *brokertokens.Client {
+func newClientAs(t *testing.T, rig *ciphertest.AccountSessionRig, account string) *brokertokens.Client {
 	t.Helper()
 	client, err := brokertokens.New(brokertokens.Config{
 		BrokerURL: rig.BrokerURL, ProxyURL: rig.ProxyURL, CAFile: rig.CAFile, Account: account, IAMCredentialsURL: rig.IAMURL,
@@ -48,16 +48,16 @@ func newClientAs(t *testing.T, rig *accountsessiontest.Rig, account string) *bro
 
 func TestBrokerTokensTradeTheConfiguredAccount(t *testing.T) {
 	const other = "example-other@example-project.iam.gserviceaccount.com"
-	rig := accountsessiontest.NewRig(t, other)
+	rig := ciphertest.NewAccountSessionRig(t, other)
 	grant, err := newClientAs(t, rig, other).Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
 	require.NoError(t, err)
 	require.Equal(t, brokertokens.GITHUB_MERGE_BOT_STAGE, rig.PlaceholderProfile(grant.Placeholder))
-	_, err = newClientAs(t, rig, accountsessiontest.WriterAccount).Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
-	require.ErrorContains(t, err, "no entry lists the Google account "+accountsessiontest.WriterAccount)
+	_, err = newClientAs(t, rig, ciphertest.AccountSessionWriterAccount).Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
+	require.ErrorContains(t, err, "no entry lists the Google account "+ciphertest.AccountSessionWriterAccount)
 }
 
 func TestBrokerTokensRefuseAConfigurationWithNoAccount(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, accountsessiontest.WriterAccount)
+	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	for _, account := range []string{"", " \t"} {
 		_, err := brokertokens.New(brokertokens.Config{
 			BrokerURL: rig.BrokerURL, ProxyURL: rig.ProxyURL, CAFile: rig.CAFile, Account: account, IAMCredentialsURL: rig.IAMURL,
@@ -67,7 +67,7 @@ func TestBrokerTokensRefuseAConfigurationWithNoAccount(t *testing.T) {
 }
 
 func TestBrokerTokensGrantEachProfileToTheDispatchWriterSession(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, accountsessiontest.WriterAccount)
+	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	client := newClient(t, rig)
 	for _, profile := range everyProfile {
 		grant, err := client.Grant(t.Context(), profile)
@@ -79,7 +79,7 @@ func TestBrokerTokensGrantEachProfileToTheDispatchWriterSession(t *testing.T) {
 	require.Len(t, requests, len(everyProfile))
 	for i, request := range requests {
 		require.Equal(t, []string{everyProfile[i]}, request.Profiles)
-		require.Equal(t, accountsessiontest.WriterService, request.Service)
+		require.Equal(t, ciphertest.AccountSessionWriterService, request.Service)
 		require.Equal(t, requests[0].Enrollment, request.Enrollment)
 	}
 	require.Equal(t, 1, rig.Trades())
@@ -88,21 +88,21 @@ func TestBrokerTokensGrantEachProfileToTheDispatchWriterSession(t *testing.T) {
 func TestBrokerTokensGrantNothingToAnotherIdentity(t *testing.T) {
 	for _, row := range []struct {
 		name  string
-		setup func(rig *accountsessiontest.Rig)
+		setup func(rig *ciphertest.AccountSessionRig)
 		want  string
 	}{
-		{"an account the broker maps to another service", func(rig *accountsessiontest.Rig) {
-			rig.MapAccount(accountsessiontest.WriterAccount, "box")
+		{"an account the broker maps to another service", func(rig *ciphertest.AccountSessionRig) {
+			rig.MapAccount(ciphertest.AccountSessionWriterAccount, "box")
 		}, "GITHUB_MERGE_BOT_LAND: requester-not-listed"},
-		{"an account the broker lists under no service", func(rig *accountsessiontest.Rig) {
-			rig.MapAccount(accountsessiontest.WriterAccount, "")
-		}, "no entry lists the Google account " + accountsessiontest.WriterAccount},
-		{"a profile the broker refuses", func(rig *accountsessiontest.Rig) {
+		{"an account the broker lists under no service", func(rig *ciphertest.AccountSessionRig) {
+			rig.MapAccount(ciphertest.AccountSessionWriterAccount, "")
+		}, "no entry lists the Google account " + ciphertest.AccountSessionWriterAccount},
+		{"a profile the broker refuses", func(rig *ciphertest.AccountSessionRig) {
 			rig.Refuse(brokertokens.GITHUB_MERGE_BOT_LAND, "requester-not-listed")
 		}, "GITHUB_MERGE_BOT_LAND: requester-not-listed"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			rig := accountsessiontest.NewRig(t, accountsessiontest.WriterAccount)
+			rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 			row.setup(rig)
 			_, err := newClient(t, rig).Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_LAND)
 			require.ErrorContains(t, err, row.want)
@@ -112,7 +112,7 @@ func TestBrokerTokensGrantNothingToAnotherIdentity(t *testing.T) {
 }
 
 func TestBrokerTokensRegisterAgainOnceTheSessionEnds(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, accountsessiontest.WriterAccount)
+	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	client := newClient(t, rig)
 	_, err := client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
 	require.NoError(t, err)
@@ -130,7 +130,7 @@ func TestBrokerTokensRegisterAgainOnceTheSessionEnds(t *testing.T) {
 }
 
 func TestBrokerTokensDropTheGrantsOfASessionThatEnded(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, accountsessiontest.WriterAccount)
+	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	client := newClient(t, rig)
 	stage, err := client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
 	require.NoError(t, err)
@@ -151,7 +151,7 @@ func TestBrokerTokensDropTheGrantsOfASessionThatEnded(t *testing.T) {
 }
 
 func TestBrokerTokensAskAgainForAGrantOnceItEnds(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, accountsessiontest.WriterAccount)
+	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	rig.GrantLifetime(brokertokens.GITHUB_MERGE_BOT_STAGE, 30*time.Second)
 	client := newClient(t, rig)
 	now := time.Now()
@@ -182,7 +182,7 @@ func TestBrokerTokensAskAgainForAGrantOnceItEnds(t *testing.T) {
 }
 
 func TestBrokerTokensGrantWaiterGivesUpWithItsContext(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, accountsessiontest.WriterAccount)
+	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	client := newClient(t, rig)
 	taken, resume := rig.StallTrades()
 	holder := make(chan error, 1)
@@ -213,7 +213,7 @@ func TestBrokerTokensGrantWaiterGivesUpWithItsContext(t *testing.T) {
 }
 
 func TestBrokerTokensProbeReadsEachRepositoryThroughTheProxy(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, accountsessiontest.WriterAccount)
+	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	rig.GitHub("api.github.test")
 	rig.Refuse(brokertokens.GITHUB_DISPATCH_CHECKS, "requester-not-listed")
 	client := newClient(t, rig)
@@ -236,7 +236,7 @@ func TestBrokerTokensProbeReadsEachRepositoryThroughTheProxy(t *testing.T) {
 }
 
 func TestBrokerTokensClientSpeaksHTTP1Alone(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, accountsessiontest.WriterAccount)
+	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	wrapper, ok := newClient(t, rig).HTTPClient().Transport.(*brokertokens.PolicyProxyTransport)
 	require.True(t, ok, "the client's transport retries stale policy refusals")
 	transport := wrapper.Transport
@@ -249,7 +249,7 @@ func TestBrokerTokensClientSpeaksHTTP1Alone(t *testing.T) {
 }
 
 func TestBrokerTokensClientKeepsEachTunnelToItsGrant(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, accountsessiontest.WriterAccount)
+	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	rig.GitHub("api.github.test")
 	client := newClient(t, rig)
 	httpClient := client.HTTPClient()
@@ -275,7 +275,7 @@ func TestBrokerTokensClientKeepsEachTunnelToItsGrant(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, "the call under %s", profile)
 		last = grant
 	}
-	want := []accountsessiontest.Tunnel{{Host: "api.github.test", Profile: profiles[0]}, {Host: "api.github.test", Profile: profiles[1]}}
+	want := []ciphertest.AccountSessionTunnel{{Host: "api.github.test", Profile: profiles[0]}, {Host: "api.github.test", Profile: profiles[1]}}
 	require.Equal(t, want, rig.Tunnels(), "each call's tunnel opened with its own grant")
 	var readWith []string
 	for _, r := range rig.Reads() {
@@ -290,7 +290,7 @@ func TestBrokerTokensClientKeepsEachTunnelToItsGrant(t *testing.T) {
 }
 
 func TestBrokerTokensPushThroughTheProxy(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, accountsessiontest.WriterAccount)
+	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	origin := newHTTPOrigin(t, rig)
 	grant, err := newClient(t, rig).Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
 	require.NoError(t, err)
@@ -353,7 +353,7 @@ func (o *httpOrigin) ref(ref string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func newHTTPOrigin(t *testing.T, rig *accountsessiontest.Rig) *httpOrigin {
+func newHTTPOrigin(t *testing.T, rig *ciphertest.AccountSessionRig) *httpOrigin {
 	t.Helper()
 	root := t.TempDir()
 	o := &httpOrigin{bare: filepath.Join(root, "o", "r.git")}

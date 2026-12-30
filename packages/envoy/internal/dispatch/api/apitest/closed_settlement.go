@@ -51,6 +51,15 @@ func IssueAskEventCount(t *testing.T, database *store.Store, issue string) int {
 	return count
 }
 
+func IssueAskCount(t *testing.T, database *store.Store, issue string) int {
+	t.Helper()
+	var count int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from asks where issue_key = $1`, issue).Scan(&count); err != nil {
+		t.Fatalf("count the asks of %s: %v", issue, err)
+	}
+	return count
+}
+
 func DocumentOwesSettlement(t *testing.T, database *store.Store, document string) bool {
 	t.Helper()
 	ctx := context.Background()
