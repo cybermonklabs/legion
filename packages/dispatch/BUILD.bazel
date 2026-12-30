@@ -2094,7 +2094,6 @@ e2e_population(
     name = "e2e_population",
     discovery = ["e2e_cross_build_roster"],
     on_demand = {
-        "e2e/doc-links.e2e.ts": "it is one side of the c-doc-links comparison of two builds, which scripts/e2e/dispatch-doc-links.sh runs with DOC_LINKS_MODE, DOC_LINKS_OUT and, in head mode, DOC_LINKS_BASE; its row fails without them (e2e/README.md, The c-doc-links driver)",
         "e2e/rewrite-instructions-pictures.e2e.ts": "it compares Rewrite's screens with the approved preview file that DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW names, and each row skips without it (#10360)",
     },
     specs = glob(["e2e/**/*.e2e.ts"]),
