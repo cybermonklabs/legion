@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 type checkerWaitClock struct {
@@ -80,6 +81,9 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 			if made.Key != issue.key {
 				t.Fatalf("Dispatch made %s, want the rig's issue %s", made.Key, issue.key)
 			}
+		}
+		if standing == "done" {
+			checkerWaitDelegate(t, r, r.issue("running-tree"))
 		}
 	}}, plans, names...)
 	cases := rig.issues
@@ -259,7 +263,7 @@ func checkerWaitStanding(t *testing.T, r *idleWakeRig, issue idleRigIssue, stand
 	if issue.key == issue.tree {
 		r.board.show(issue.key, status)
 	} else {
-		r.board.place(issue.key, status, issue.tree, false)
+		r.board.place(issue.key, status, issue.tree, true)
 	}
 	r.board.mu.Lock()
 	if r.board.unreadChecks == nil {
@@ -284,6 +288,39 @@ func checkerWaitIssue(r *idleWakeRig, key string) idleRigIssue {
 	}
 	r.t.Fatalf("no rig issue %s", key)
 	return idleRigIssue{}
+}
+
+// checkerWaitDelegate writes what a tree holds once it hands work to its children, as Dispatch and the daemon wrote
+// it: the tree's plan delegates each child's work by child_issue, which binds the child to that task of its parent,
+// and the tree's design gate is approved at its latest version. Admission gives a child's task work a slot of its own
+// only then (admit.ReadTaskAdmission's boundParent, and record.Waiting's open tree gate).
+func checkerWaitDelegate(t *testing.T, r *idleWakeRig, parent idleRigIssue) {
+	t.Helper()
+	var tasks []any
+	for _, child := range r.childrenOf(r.options.Parents, parent) {
+		tasks = append(tasks, map[string]any{
+			"id": child.key, "role": string(claim.RoleImplementer), "type": "implementation", "child_issue": child.key, "merges": false,
+		})
+	}
+	if len(tasks) == 0 {
+		t.Fatalf("the tree %s has no children to delegate to", parent.key)
+	}
+	r.board.mu.Lock()
+	setOnce(r.board.plans, parent.key, "checker-wait-plan-"+parent.key, map[string]any{"generation": 1, "source": "owner", "tasks": tasks})
+	r.board.mu.Unlock()
+	artifact, approved := "checker-wait-spec-"+parent.key, 1
+	ctx := context.Background()
+	st, err := testpg.OpenStore(ctx, r.cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	defer st.Close()
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutGate(ctx, tx, record.DesignGate{Issue: parent.key, ArtifactID: artifact, LatestVersion: 1, ApprovedVersion: &approved})
+	}); err != nil {
+		t.Fatalf("record the approved design gate of %s: %v", parent.key, err)
+	}
+	r.board.approve(artifact, approved, 1)
 }
 
 func checkerWaitOpen(t *testing.T, r *idleWakeRig, issue idleRigIssue, number int) record.ProductionCheck {
