@@ -344,17 +344,53 @@ function scriptStrings(path: string, source: string, firstLine = 1): FileStrings
   };
   collectAliases(file);
   const strings: FileStrings = { literals: [], built: [] };
+  const joinedText = (node: ts.Expression): { text: string; substituted: boolean } => {
+    if (ts.isParenthesizedExpression(node)) return joinedText(node.expression);
+    if (ts.isStringLiteralLike(node)) return { text: node.text, substituted: false };
+    if (ts.isTemplateExpression(node)) {
+      const parts = node.templateSpans.map((span) => `h${span.literal.text}`);
+      return { text: node.head.text + parts.join(""), substituted: true };
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      const [left, right] = [joinedText(node.left), joinedText(node.right)];
+      return { text: left.text + right.text, substituted: left.substituted || right.substituted };
+    }
+    return { text: "h", substituted: true };
+  };
+  const appendedTo = (node: ts.Node): ts.Expression | undefined => {
+    const start = ts.isTemplateHead(node) ? node.parent : node;
+    if (!ts.isStringLiteralLike(start) && !ts.isTemplateExpression(start)) return undefined;
+    const parent = start.parent;
+    if (
+      ts.isBinaryExpression(parent) &&
+      parent.operatorToken.kind === ts.SyntaxKind.PlusToken &&
+      parent.right === start
+    )
+      return parent.left;
+    if (
+      ts.isCallExpression(parent) &&
+      parent.arguments[0] === start &&
+      ts.isPropertyAccessExpression(parent.expression) &&
+      parent.expression.name.text === "concat"
+    )
+      return parent.expression.expression;
+    return undefined;
+  };
   const afterRouteStart = (node: ts.Node) => {
     const span = node.parent;
-    if (!(ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) || !ts.isTemplateSpan(span))
-      return false;
-    const template = span.parent;
-    let before = template.head.text;
-    for (const earlier of template.templateSpans) {
-      if (earlier === span) break;
-      before += `h${earlier.literal.text}`;
+    if ((ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) && ts.isTemplateSpan(span)) {
+      const template = span.parent;
+      let before = template.head.text;
+      for (const earlier of template.templateSpans) {
+        if (earlier === span) break;
+        before += `h${earlier.literal.text}`;
+      }
+      return origin.test(before);
     }
-    return origin.test(before);
+    const left = appendedTo(node);
+    if (left === undefined) return false;
+    const { text, substituted } = joinedText(left);
+    return substituted && origin.test(text);
   };
   const push = (node: ts.Node, text: string, place: Place, joined = false) =>
     strings.literals.push({
@@ -598,12 +634,14 @@ const routeEntries = Object.entries(markers.apiRoutes);
 const suffixes = routeEntries
   .flatMap(([name, path]) =>
     routeEntries
-      .filter(([, prefix]) => prefix !== markers.apiRoutes.guide && path.startsWith(`${prefix}/`))
+      .filter(([, prefix]) => path.startsWith(`${prefix}/`))
       .map(([after, prefix]) => ({
         name: `apiRoutes.${name}`,
         after: `apiRoutes.${after}`,
         starts: new RegExp(`^${RegExp.escape(path.slice(prefix.length))}(?![\\w.-])`),
         length: path.length - prefix.length,
+        // A page's own address, such as `/timeline`, is also a route's rest after the guide.
+        afterGuide: prefix === markers.apiRoutes.guide,
       }))
   )
   .sort((one, other) => other.length - one.length);
@@ -634,7 +672,10 @@ function findingsOf(path: string, { literals, built }: FileStrings): string[] {
     const rest =
       literal.afterSubstitution && !literal.afterRouteStart
         ? undefined
-        : suffixes.find(({ starts }) => starts.test(literal.text));
+        : suffixes.find(
+            ({ starts, afterGuide }) =>
+              (!afterGuide || literal.afterRouteStart === true) && starts.test(literal.text)
+          );
     if (rest)
       findings.push(
         `${path}:${literal.line} ${JSON.stringify(literal.text)} writes the rest of ${rest.name} after ${rest.after}`
@@ -986,6 +1027,48 @@ test("a template's text after a substitution that starts with the rest of a rout
       rest(`forms.test.ts:${line}`, line === 2 ? `${page}?` : page)
     ),
     plus: [rest("plus.test.ts:2")],
+    quiet: [],
+  });
+});
+
+test("a route's rest after the guide is found after a substitution or a join at a URL's start, whatever the substitution holds", () => {
+  // biome-ignore-start lint/suspicious/noTemplateCurlyInString: each row is source text that writes a template.
+  const found = [
+    'import { apiRoutes } from "../../shared/routes";',
+    "function apiBase() { return apiRoutes.guide; }",
+    "export const a = () => `${apiBase()}/timeline/summary`;",
+    "let base = apiBase();",
+    "export const b = () => `${base}/timeline/summary?${query}`;",
+    "export const c = (flag: boolean) => `${flag ? apiBase() : base}/timeline/summary`;",
+    'export const d = () => apiBase() + "/timeline/summary";',
+    "export const e = () => `http://localhost:${port}${apiBase()}/pulls?${query}`;",
+    'export const f = () => apiBase().concat("/timeline/summary");',
+    "export const g = () => apiBase() + `/timeline/summary?${query}`;",
+  ].join("\n");
+  const quiet = [
+    "const branch = `demo-${number}/timeline/summary`;",
+    "const notes = `${dir}/notes.md`;",
+    'const local = "http://localhost" + "/timeline/summary";',
+    'const plain = "/timeline/summary";',
+    'const joined = "demo-" + number + "/timeline/summary";',
+    "const page = `${origin}${timelineFirstRead.path}?${query}`;",
+  ].join("\n");
+  // biome-ignore-end lint/suspicious/noTemplateCurlyInString: the source rows end here.
+  const rest = (line: number, text: string, route = "timelineSummary") =>
+    `web/src/guide.ts:${line} ${JSON.stringify(text)} writes the rest of apiRoutes.${route} after apiRoutes.guide`;
+  expect({
+    found: copiesIn("web/src/guide.ts", found),
+    quiet: copiesIn("quiet.test.ts", quiet),
+  }).toEqual({
+    found: [
+      rest(3, "/timeline/summary"),
+      rest(5, "/timeline/summary?"),
+      rest(6, "/timeline/summary"),
+      rest(7, "/timeline/summary"),
+      rest(8, "/pulls?", "pulls"),
+      rest(9, "/timeline/summary"),
+      rest(10, "/timeline/summary?"),
+    ],
     quiet: [],
   });
 });

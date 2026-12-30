@@ -17,6 +17,7 @@ import { type PullsServer, servePulls } from "./pulls-fixture";
 const screenshots = process.argv[2];
 if (screenshots) mkdirSync(screenshots, { recursive: true });
 const session = `activity-pulls-${process.pid}`;
+const pullsPage = "/pulls";
 const browserEnv = {
   ...process.env,
   AGENT_BROWSER_DEFAULT_TIMEOUT: process.env.AGENT_BROWSER_DEFAULT_TIMEOUT ?? "10000",
@@ -128,7 +129,7 @@ async function showView(view: "all" | "findings") {
 }
 
 async function openList(query: string, expected: number) {
-  await browser("open", `${origin()}/pulls?${query}`);
+  await browser("open", `${origin()}${pullsPage}?${query}`);
   await totalIs(expected);
 }
 
@@ -367,7 +368,7 @@ async function laptop(api: PullsServer) {
   await until(focusedRow(pull(7)));
 
   const deep = `root=DEMO-1&${window(control)}&pull=${encodeURIComponent(pull(7))}&observedAt=${atReview}&state=draft&sort=checks&order=asc&q=example`;
-  await browser("open", `${origin()}/pulls?${deep}`);
+  await browser("open", `${origin()}${pullsPage}?${deep}`);
   await find(`${inspector} [data-empty="findings"]`);
   assert.deepEqual(
     await evaluate(`({
@@ -485,7 +486,7 @@ async function laptop(api: PullsServer) {
     "Reload reads the list again"
   );
 
-  await browser("open", `${origin()}/pulls?root=DEMO-1&hours=24`);
+  await browser("open", `${origin()}${pullsPage}?root=DEMO-1&hours=24`);
   await totalIs(4);
   await browser("select", `select[${windowControlAttribute}]`, customWindowOption);
   const customStart = `input[name="${customWindowInputs.from}"]`;
@@ -497,10 +498,10 @@ async function laptop(api: PullsServer) {
   );
   console.log("PASS /pulls: the custom window starts at the server’s lower bound");
 
-  await browser("open", `${origin()}/pulls?root=DEMO-999&${window(day)}`);
+  await browser("open", `${origin()}${pullsPage}?root=DEMO-999&${window(day)}`);
   await find('main [data-empty="scope"]');
 
-  await browser("open", `${origin()}/pulls?experiment=fixture-trial&hours=24`);
+  await browser("open", `${origin()}${pullsPage}?experiment=fixture-trial&hours=24`);
   const experimentMarker = Object.entries(pullsExperimentEmpty)
     .map(([name, value]) => `[${name}=${JSON.stringify(value)}]`)
     .join("");
@@ -567,7 +568,7 @@ async function phone() {
     );
   await browser(
     "open",
-    `${origin()}/pulls?root=DEMO-1&${window(control)}&pull=${encodeURIComponent(pull(7))}&observedAt=${beforeReview}`
+    `${origin()}${pullsPage}?root=DEMO-1&${window(control)}&pull=${encodeURIComponent(pull(7))}&observedAt=${beforeReview}`
   );
   await viewIs("findings");
   assert.deepEqual(
@@ -579,7 +580,7 @@ async function phone() {
   await screenshot("pulls-phone-detail-cutoff.png");
   await browser(
     "open",
-    `${origin()}/pulls?root=DEMO-1&${window(control)}&pull=${encodeURIComponent(pull(7))}`
+    `${origin()}${pullsPage}?root=DEMO-1&${window(control)}&pull=${encodeURIComponent(pull(7))}`
   );
   await viewIs("findings");
   assert.deepEqual(

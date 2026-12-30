@@ -46,6 +46,8 @@ const click = (name: string, role = "button") =>
 const evaluate = async (script: string): Promise<unknown> =>
   JSON.parse(await browser("eval", script));
 const sample = "?root=TEST-1&related=TEST-2&hours=24";
+const timelinePage = timelineFirstRead.path;
+const notAPage = "/ask";
 const windowControl = `select[${windowControlAttribute}]`;
 const customWindowForm = `[${customWindowFormAttribute}]`;
 const timelineResult = `[data-testid="${timelineResultTestId}"]`;
@@ -130,7 +132,7 @@ try {
     "--init-script",
     fileURLToPath(new URL("./timeline-browser-init.js", import.meta.url)),
     "open",
-    `${origin}/timeline${sample}`
+    `${origin}${timelinePage}${sample}`
   );
   // The desktop width that the effort check below names.
   await browser("set", "viewport", "1280", "900");
@@ -298,7 +300,7 @@ try {
   console.log("PASS /timeline: deferred ECharts, lazy evidence, inspector focus and chart zoom");
 
   await browser("set", "viewport", "390", "844");
-  await browser("open", `${origin}/timeline${sample}`);
+  await browser("open", `${origin}${timelinePage}${sample}`);
   await find("canvas");
   await text("TEST-1");
   // On a phone the legend may wrap below the sentence, but the sentence still lines up.
@@ -341,7 +343,7 @@ try {
   // A 15-character issue key, with wide letters and its status glyph, is shown whole in the
   // phone's first column: the key is not cut, and it ends inside its column.
   const longKey = "BACKENDS-712345";
-  await browser("open", `${origin}/timeline?root=${longKey}&hours=24`);
+  await browser("open", `${origin}${timelinePage}?root=${longKey}&hours=24`);
   await text(longKey);
   assert.deepEqual(
     await keyPlace(longKey),
@@ -351,14 +353,14 @@ try {
   // A 30-character experiment ID does not fit: it ends in an ellipsis inside its column, not
   // under the activity bar, and the row's title keeps the whole ID.
   const longExperiment = "nightly-boot-matrix-0a1b2c3d4e";
-  await browser("open", `${origin}/timeline?experiment=${longExperiment}&hours=24`);
+  await browser("open", `${origin}${timelinePage}?experiment=${longExperiment}&hours=24`);
   await text(`Experiments: ${longExperiment}`);
   assert.deepEqual(
     await keyPlace(longExperiment),
     { cut: true, inside: true, title: longExperiment },
     "A long experiment ID ends in an ellipsis inside its column at 390 px"
   );
-  await browser("open", `${origin}/timeline${sample}`);
+  await browser("open", `${origin}${timelinePage}${sample}`);
   await text("TEST-1");
   await find("canvas");
   // Every mark stands above its lane's activity bar, so no mark hides activity.
@@ -428,7 +430,7 @@ try {
   await find(timelineResult);
   await browser("forward");
   await find(timelineEmpty);
-  await browser("open", `${origin}/timeline?related=TEST-2&hours=24`);
+  await browser("open", `${origin}${timelinePage}?related=TEST-2&hours=24`);
   await text("Invalid selection");
   assert.equal(
     await evaluate(
@@ -439,9 +441,9 @@ try {
     ),
     0
   );
-  await browser("open", `${origin}/ask${sample}`);
+  await browser("open", `${origin}${notAPage}${sample}`);
   await text("Page not found");
-  await browser("open", `${origin}/timeline?root=TEST-500&hours=24`);
+  await browser("open", `${origin}${timelinePage}?root=TEST-500&hours=24`);
   await text("51 issues");
   assert.equal(await evaluate('document.querySelectorAll(".activity-lane").length < 50'), true);
   await browser("scroll", "down", "900");
@@ -501,7 +503,7 @@ try {
     "PASS /timeline: 390 px layout, custom dates, scope and window history, empty and invalid scope controls, virtual issue pages"
   );
 
-  await browser("open", `${origin}/timeline${sample}`);
+  await browser("open", `${origin}${timelinePage}${sample}`);
   await text("TEST-1");
   await click("Change scope: TEST-1 + TEST-2");
   await browser("select", "form select", "Experiments");
@@ -583,7 +585,7 @@ try {
   // The overview changes its buckets in the same generation. The lane must redraw in place.
   await browser("set", "viewport", "1280", "900");
   const changing = `TEST-7${Date.now()}`;
-  await browser("open", `${origin}/timeline?root=${changing}&hours=24`);
+  await browser("open", `${origin}${timelinePage}?root=${changing}&hours=24`);
   const peak = `document.querySelector('[aria-label="Inspect events for ${changing}"]').getAttribute("aria-description")`;
   await browser("wait", "--timeout", "12000", "--fn", `${peak}?.startsWith("Peak 2 ")`);
   await click(`Expand ${changing}`);
