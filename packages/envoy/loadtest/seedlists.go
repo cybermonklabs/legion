@@ -27,10 +27,10 @@ func seedLists(ctx context.Context, db listseed.DB, sizes listseed.Sizes) (lists
 }
 
 func runSeedLists(args []string) error {
-	fs := newCommandFlagSet("seed-lists", flag.ExitOnError)
+	fs := flag.NewFlagSet("seed-lists", flag.ExitOnError)
 	var ef endpointFlags
 	ef.register(fs)
-	tokensOut := fs.String("tokens-out", "", "where the people's agent tokens are written, mode 600 (default $LOADTEST_ROOT/"+tokensFileName+"; required with -allow-foreign, or with a -stack other than $LOADTEST_ROOT/stack.json)")
+	tokensOut := fs.String("tokens-out", "", "where the people's agent tokens are written, mode 600 (default $LOADTEST_ROOT/"+tokensFileName+")")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}

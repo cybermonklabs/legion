@@ -55,10 +55,10 @@ const (
 )
 
 func runReplaySeed(args []string) error {
-	fs := newCommandFlagSet("replay-seed", flag.ContinueOnError)
+	fs := flag.NewFlagSet("replay-seed", flag.ContinueOnError)
 	var df dbFlags
 	df.register(fs)
-	bundleDir := fs.String("bundle", "", "replay bundle directory (required)")
+	bundleDir := fs.String("bundle", "", "replay bundle directory")
 	keysFile := fs.String("keys-file", "", "issue keys to seed (others become placeholders)")
 	workers := fs.Int("workers", 3, "issues seeded in parallel")
 	opsLog := fs.String("ops-log", "", "CSV file with one row per write")

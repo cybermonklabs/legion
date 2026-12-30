@@ -1,5 +1,5 @@
 # The default route mix (routes-2026-10-26-1719Z.txt) plus two conditional reads, for the
-# server-cost runs that measure warm conditional reads (README.md, "Run a step").
+# server-cost runs that measure warm conditional reads (README.md, "Server time by read").
 # Pass it as --route-mix to every step of both sides of a before/after comparison.
 #
 # Format, one route per line:
