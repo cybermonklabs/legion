@@ -18,13 +18,16 @@ type DynamicEvent struct {
 	Location    int
 }
 
-// Visitor observes PostgreSQL nodes and accounts for unresolved SQL. An error from SQLNode or
-// DynamicSQL stops the traversal and is returned unchanged by Walk. NestedSQL, where it is set,
-// stands around the walk of each SQL text that a routine or a statement holds, and returns that
-// walk's error unchanged. The walk visits the same nodes for the same text wherever the text
-// stands, so a visitor that keeps what it read from a text needs no second walk of it.
+// Visitor observes PostgreSQL nodes and accounts for unresolved SQL. SQLNode observes every
+// node. SQLNodes registers additional observers by kind and is read-only during a walk.
+// An error from a node observer or DynamicSQL stops the traversal and is returned unchanged
+// by Walk. NestedSQL, where it is set, stands around the walk of each SQL text that a routine
+// or a statement holds, and returns that walk's error unchanged. The walk visits the same
+// nodes for the same text wherever the text stands, so a visitor that keeps what it read
+// from a text needs no second walk of it.
 type Visitor struct {
 	SQLNode    func(kind string, body json.RawMessage, statement string, location int) error
+	SQLNodes   map[string]func(body json.RawMessage) error
 	DynamicSQL func(event DynamicEvent) error
 	NestedSQL  func(sql string, walk func() error) error
 }
@@ -73,25 +76,42 @@ func (w *sqlWalker) visitNode(kind string, body json.RawMessage) error {
 			return &visitorError{err}
 		}
 	}
+	if visit := w.visitor.SQLNodes[kind]; visit != nil {
+		if err := visit(body); err != nil {
+			return &visitorError{err}
+		}
+	}
+	if read := w.sqlNodeReader(kind); read != nil {
+		return read(body)
+	}
+	return nil
+}
+
+func (w *sqlWalker) sqlNodeReader(kind string) func(json.RawMessage) error {
 	switch kind {
 	case "DoStmt":
-		return w.readRoutine(body, true)
+		return func(body json.RawMessage) error { return w.readRoutine(body, true) }
 	case "CreateFunctionStmt":
-		return w.readRoutine(body, false)
+		return func(body json.RawMessage) error { return w.readRoutine(body, false) }
 	case "FuncCall":
-		fields, _ := objectFields(body)
-		name, _ := functionName(fields["funcname"])
-		switch name {
-		case "ts_stat":
-			return w.readQueryArgument(fields, 0, name)
-		case "ts_rewrite":
-			if args, _ := rawList(fields["args"]); len(args) != 3 {
-				return w.readQueryArgument(fields, 1, name)
-			}
-		case "dblink", "dblink_exec", "dblink_send_query", "dblink_open",
-			"query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema":
-			return w.unreadable(name, "", nil, false)
+		return w.readSQLFunction
+	}
+	return nil
+}
+
+func (w *sqlWalker) readSQLFunction(body json.RawMessage) error {
+	fields, _ := objectFields(body)
+	name, _ := functionName(fields["funcname"])
+	switch name {
+	case "ts_stat":
+		return w.readQueryArgument(fields, 0, name)
+	case "ts_rewrite":
+		if args, _ := rawList(fields["args"]); len(args) != 3 {
+			return w.readQueryArgument(fields, 1, name)
 		}
+	case "dblink", "dblink_exec", "dblink_send_query", "dblink_open",
+		"query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema":
+		return w.unreadable(name, "", nil, false)
 	}
 	return nil
 }

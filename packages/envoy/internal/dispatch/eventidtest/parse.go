@@ -139,7 +139,13 @@ func (w *sqlWalker) readNestedSQLOrFlag(sql, unreadable string) error {
 
 // walkSQLValue hands each node of a parse tree to visitNode, a parent before what it holds.
 func (w *sqlWalker) walkSQLValue(tree json.RawMessage) error {
-	nodes, err := treeNodes(tree)
+	var selectNode func(string) (bool, bool)
+	if w.visitor.SQLNode == nil {
+		selectNode = func(kind string) (bool, bool) {
+			return w.visitor.SQLNodes[kind] != nil || w.sqlNodeReader(kind) != nil, true
+		}
+	}
+	nodes, err := treeNodes(tree, selectNode)
 	if err != nil {
 		return fmt.Errorf("decode PostgreSQL parse tree: %w", err)
 	}
@@ -156,7 +162,7 @@ type treeNode struct {
 	body json.RawMessage
 }
 
-func treeNodes(tree json.RawMessage) ([]treeNode, error) {
+func treeNodes(tree json.RawMessage, selectNode func(string) (keep, descend bool)) ([]treeNode, error) {
 	decoder := jsontext.NewDecoder(bytes.NewBuffer(tree),
 		jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
 	var nodes []treeNode
@@ -180,13 +186,27 @@ func treeNodes(tree json.RawMessage) ([]treeNode, error) {
 			if err != nil {
 				return err
 			}
+			key := name.String()
+			keep, descend := true, true
+			if selectNode != nil {
+				keep, descend = selectNode(key)
+			}
 			at := len(nodes)
-			nodes = append(nodes, treeNode{kind: name.String()})
+			if keep {
+				nodes = append(nodes, treeNode{kind: key})
+			}
 			start := decoder.InputOffset()
-			if err := read(); err != nil {
+			if descend {
+				err = read()
+			} else {
+				err = decoder.SkipValue()
+			}
+			if err != nil {
 				return err
 			}
-			nodes[at].body = bytes.TrimLeft(tree[start:decoder.InputOffset()], ": \t\r\n")
+			if keep {
+				nodes[at].body = bytes.TrimLeft(tree[start:decoder.InputOffset()], ": \t\r\n")
+			}
 		}
 		_, err := decoder.ReadToken()
 		return err
@@ -440,7 +460,11 @@ func (w *sqlWalker) readPLpgSQL(source, body string) error {
 	var lines []int
 	vars := map[string]bool{}
 	for _, function := range functions {
-		lines = append(lines, function.Function.recordLines()...)
+		records, err := function.Function.recordLines()
+		if err != nil {
+			return fmt.Errorf("decode PL/pgSQL parse tree: %w", err)
+		}
+		lines = append(lines, records...)
 		function.Function.integerVariables(vars)
 	}
 	if err := w.readRecordDefaults(lines, body); err != nil {
@@ -598,38 +622,30 @@ func declaresDefault(tokens []lineToken, line int) bool {
 // recordLines answers the line of each record variable a DECLARE section of the routine can hold:
 // every PLpgSQL_rec with a line, but a cursor FOR loop's variable, which PL/pgSQL declares itself,
 // inside the loop and with no default.
-func (f plpgsqlFunction) recordLines() []int {
+func (f plpgsqlFunction) recordLines() ([]int, error) {
 	loops := map[int]bool{}
-	cursorLoopRecords(f.Action, loops)
+	if len(f.Action) != 0 {
+		nodes, err := treeNodes(f.Action, func(kind string) (bool, bool) {
+			return kind == "PLpgSQL_stmt_forc", true
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, node := range nodes {
+			loop, _ := objectFields(node.body)
+			if record, ok := namedNode(loop["var"], "PLpgSQL_rec"); ok {
+				recordFields, _ := objectFields(record)
+				loops[rawInt(recordFields["dno"])] = true
+			}
+		}
+	}
 	var lines []int
 	for _, datum := range f.Datums {
 		if record, ok := datum["PLpgSQL_rec"]; ok && record.Lineno > 0 && !loops[record.Dno] {
 			lines = append(lines, record.Lineno)
 		}
 	}
-	return lines
-}
-
-// cursorLoopRecords adds to records the dno of the variable of each cursor FOR loop under raw.
-func cursorLoopRecords(raw json.RawMessage, records map[int]bool) {
-	if fields, ok := objectFields(raw); ok {
-		for kind, body := range fields {
-			if kind == "PLpgSQL_stmt_forc" {
-				loop, _ := objectFields(body)
-				if record, ok := namedNode(loop["var"], "PLpgSQL_rec"); ok {
-					recordFields, _ := objectFields(record)
-					records[rawInt(recordFields["dno"])] = true
-				}
-			}
-			cursorLoopRecords(body, records)
-		}
-		return
-	}
-	if list, ok := rawList(raw); ok {
-		for _, value := range list {
-			cursorLoopRecords(value, records)
-		}
-	}
+	return lines, nil
 }
 
 func scanWithRecovery(input string) (result *pganalyze.ScanResult, err error) {
@@ -642,35 +658,34 @@ func scanWithRecovery(input string) (result *pganalyze.ScanResult, err error) {
 }
 
 func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
-	if object, ok := objectFields(raw); ok {
-		for kind, body := range object {
-			var err error
-			switch kind {
-			case "PLpgSQL_stmt_dynexecute":
-				err = w.readDynamicField(body, "query", true)
-			case "PLpgSQL_stmt_dynfors":
-				err = w.readDynamicField(body, "query", false)
-			case "PLpgSQL_stmt_open", "PLpgSQL_stmt_return_query":
-				err = w.readDynamicField(body, "dynquery", false)
-			case "PLpgSQL_expr":
-				err = w.readPLExpression(body)
-			default:
-				err = w.walkPLValue(body)
-			}
-			if err != nil {
-				return err
-			}
-		}
-		return nil
+	nodes, err := treeNodes(raw, func(kind string) (bool, bool) {
+		keep := w.plNodeReader(kind) != nil
+		return keep, !keep
+	})
+	if err != nil {
+		return fmt.Errorf("decode PL/pgSQL parse tree: %w", err)
 	}
-	if list, ok := rawList(raw); ok {
-		for _, value := range list {
-			if err := w.walkPLValue(value); err != nil {
-				return err
-			}
+	for _, node := range nodes {
+		if err := w.plNodeReader(node.kind)(node.body); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func (w *sqlWalker) plNodeReader(kind string) func(json.RawMessage) error {
+	switch kind {
+	case "PLpgSQL_stmt_dynexecute":
+		return func(body json.RawMessage) error { return w.readDynamicField(body, "query", true) }
+	case "PLpgSQL_stmt_dynfors":
+		return func(body json.RawMessage) error { return w.readDynamicField(body, "query", false) }
+	case "PLpgSQL_stmt_open", "PLpgSQL_stmt_return_query":
+		return func(body json.RawMessage) error { return w.readDynamicField(body, "dynquery", false) }
+	case "PLpgSQL_expr":
+		return w.readPLExpression
+	default:
+		return nil
+	}
 }
 
 // readDynamicField reads the field named name of a PL/pgSQL statement as the SQL text it runs;

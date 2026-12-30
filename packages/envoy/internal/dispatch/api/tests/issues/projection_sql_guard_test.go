@@ -47,17 +47,20 @@ func inspectSQLForProjectionWrites(sql string) (sqlProjectionReport, error) {
 	columns := censustest.ProjectedColumns()
 	var out sqlProjectionReport
 	err := eventidtest.Walk(sql, eventidtest.Visitor{
-		SQLNode: func(kind string, body json.RawMessage, statement string, _ int) error {
-			switch kind {
-			case "InsertStmt":
+		SQLNodes: map[string]func(json.RawMessage) error{
+			"InsertStmt": func(body json.RawMessage) error {
 				if table, ok := projectedTargetRelation(body, "relation", columns); ok {
 					out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: "insert into " + table, held: true})
 				}
-			case "DeleteStmt":
+				return nil
+			},
+			"DeleteStmt": func(body json.RawMessage) error {
 				if table, ok := projectedTargetRelation(body, "relation", columns); ok {
 					out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: "delete from " + table, held: true})
 				}
-			case "TruncateStmt":
+				return nil
+			},
+			"TruncateStmt": func(body json.RawMessage) error {
 				fields, ok := eventidtest.ObjectFields(body)
 				if !ok {
 					return nil
@@ -68,7 +71,9 @@ func inspectSQLForProjectionWrites(sql string) (sqlProjectionReport, error) {
 						out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: "truncate " + table, held: true})
 					}
 				}
-			case "CopyStmt":
+				return nil
+			},
+			"CopyStmt": func(body json.RawMessage) error {
 				fields, ok := eventidtest.ObjectFields(body)
 				if !ok || string(fields["is_from"]) != "true" {
 					return nil
@@ -76,7 +81,9 @@ func inspectSQLForProjectionWrites(sql string) (sqlProjectionReport, error) {
 				if table, ok := projectedRangeVar(fields["relation"], columns); ok {
 					out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: "copy " + table + " from", held: true})
 				}
-			case "UpdateStmt":
+				return nil
+			},
+			"UpdateStmt": func(body json.RawMessage) error {
 				fields, ok := eventidtest.ObjectFields(body)
 				if !ok {
 					return nil
@@ -85,7 +92,9 @@ func inspectSQLForProjectionWrites(sql string) (sqlProjectionReport, error) {
 					clause, held := classifyUpdateTargets(table, fields["relation"], fields["targetList"], columns)
 					out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: clause, held: held})
 				}
-			case "MergeStmt":
+				return nil
+			},
+			"MergeStmt": func(body json.RawMessage) error {
 				fields, ok := eventidtest.ObjectFields(body)
 				if !ok {
 					return nil
@@ -123,8 +132,8 @@ func inspectSQLForProjectionWrites(sql string) (sqlProjectionReport, error) {
 						out.writes = append(out.writes, sqlProjectionFinding{table: table, clause: "merge into " + table + " with unrecognized action", held: true})
 					}
 				}
-			}
-			return nil
+				return nil
+			},
 		},
 		DynamicSQL: func(event eventidtest.DynamicEvent) error {
 			if account, ok := matchVerifiedTextTreeDDL(event); ok {
