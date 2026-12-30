@@ -2,6 +2,7 @@ package listenerclient_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -299,14 +301,16 @@ func TestRoleLookupWithNoHolder(t *testing.T) {
 	}
 }
 
-func TestSessionsAllRefusesPagesThatDoNotAddUp(t *testing.T) {
-	page := func(total, next string, items string) listenerclienttest.Answer {
-		header := http.Header{listenerwire.SessionsTotalHeader: {total}}
-		if next != "" {
-			header.Set("Link", "<"+next+">; rel=\"next\"")
-		}
-		return listenerclienttest.Answer{Header: header, Body: items}
+func sessionPage(total, next, items string) listenerclienttest.Answer {
+	header := http.Header{listenerwire.SessionsTotalHeader: {total}}
+	if next != "" {
+		header.Set("Link", "<"+next+">; rel=\"next\"")
 	}
+	return listenerclienttest.Answer{Header: header, Body: items}
+}
+
+func TestSessionsAllRefusesPagesThatDoNotAddUp(t *testing.T) {
+	page := sessionPage
 	for _, tc := range []struct {
 		name    string
 		answers []listenerclienttest.Answer
@@ -315,8 +319,11 @@ func TestSessionsAllRefusesPagesThatDoNotAddUp(t *testing.T) {
 	}{
 		{"short of the total", []listenerclienttest.Answer{page("3", "/v1/sessions?page_token=1", `[{"session_id":"a"}]`), page("3", "", `[{"session_id":"b"}]`)}, "INVALID_SESSION_TOTAL", 2},
 		{"total changes", []listenerclienttest.Answer{page("2", "/v1/sessions?page_token=1", `[{"session_id":"a"}]`), page("3", "", `[{"session_id":"b"}]`)}, "INVALID_SESSION_TOTAL", 2},
-		{"no total", []listenerclienttest.Answer{{Body: `[{"session_id":"a"}]`}}, "INVALID_SESSION_TOTAL", 1},
-		{"link to another origin", []listenerclienttest.Answer{page("2", "https://elsewhere.test/v1/sessions?page_token=1", `[{"session_id":"a"}]`)}, "INVALID_SESSION_LINK", 1},
+		{"unreadable total", []listenerclienttest.Answer{page("two", "", `[{"session_id":"a"}]`)}, "INVALID_SESSION_TOTAL", 1},
+		{"no total", []listenerclienttest.Answer{{Body: `[{"session_id":"a"}]`}}, "UNPAGED_ANSWER", 1},
+		{"later page from a listener that does not page", []listenerclienttest.Answer{page("2", "/v1/sessions?page_token=1", `[{"session_id":"a"}]`), {Body: `[{"session_id":"a"},{"session_id":"b"}]`}}, "UNPAGED_ANSWER", 2},
+		{"link to another origin", []listenerclienttest.Answer{page("2", "https://elsewhere.test/v1/sessions?page_token=1", `[{"session_id":"a"}]`)}, "ALL_NEEDS_ONE_PAGE", 1},
+		{"link to another host", []listenerclienttest.Answer{page("2", "//elsewhere.test/v1/sessions?page_token=1", `[{"session_id":"a"}]`)}, "ALL_NEEDS_ONE_PAGE", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := listenerclienttest.New(t)
@@ -326,6 +333,121 @@ func TestSessionsAllRefusesPagesThatDoNotAddUp(t *testing.T) {
 			wantError(t, err, tc.code, "no")
 			if len(list.Items) != 0 || len(f.Requests()) != tc.calls {
 				t.Fatalf("partial list %+v after %d requests", list, len(f.Requests()))
+			}
+		})
+	}
+}
+
+func refilling(retryAfter string) listenerclienttest.Answer {
+	return listenerclienttest.Answer{
+		Status: http.StatusServiceUnavailable,
+		Header: http.Header{"Retry-After": {retryAfter}},
+		Body:   `{"code":"refilling","error":"envoy: the agent list is refilling; try again in a moment"}`,
+	}
+}
+
+func TestSessionReadsWaitOutTheRefillingAnswer(t *testing.T) {
+	t.Parallel()
+	query := listenerwire.SessionsQuery{Limit: 2, Dir: "/repo"}
+	one := sessionPage("1", "", `[{"session_id":"a"}]`)
+	read := func(t *testing.T, ctx context.Context, answers ...listenerclienttest.Answer) (listenerclient.Result[[]listenerwire.SessionInfo], time.Duration, []listenerclienttest.Request, error) {
+		f := listenerclienttest.New(t)
+		f.Script("GET", "/v1/sessions", answers...)
+		c := newClient(t, listenerclient.Options{BaseURL: f.URL()})
+		start := time.Now()
+		page, err := c.Sessions(ctx, query)
+		return page, time.Since(start), f.Requests(), err
+	}
+	t.Run("the same target again after the Retry-After", func(t *testing.T) {
+		t.Parallel()
+		page, waited, req, err := read(t, t.Context(), refilling("1"), one)
+		if err != nil || len(page.Value) != 1 || len(req) != 2 || req[0].Query.Encode() != req[1].Query.Encode() {
+			t.Fatalf("page = %+v, %v after requests %+v", page, err, req)
+		}
+		if waited < time.Second {
+			t.Fatalf("the second request came after %v, before the Retry-After of 1 s", waited)
+		}
+	})
+	t.Run("a Retry-After past 5 s waits 5 s", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		defer cancel()
+		page, waited, req, err := read(t, ctx, refilling("60"), one)
+		if err != nil || len(page.Value) != 1 || len(req) != 2 {
+			t.Fatalf("page = %+v, %v after %d requests", page, err, len(req))
+		}
+		if waited < 5*time.Second || waited > 7*time.Second {
+			t.Fatalf("the second request came after %v, want 5 s", waited)
+		}
+	})
+	t.Run("a second refilling answer is a retryable refusal", func(t *testing.T) {
+		t.Parallel()
+		_, _, req, err := read(t, t.Context(), refilling("0"))
+		e := wantError(t, err, "refilling", "no")
+		if !e.Retryable || e.Status != http.StatusServiceUnavailable || len(req) != 2 {
+			t.Fatalf("error = %+v after %d requests, want a retryable 503 after 2", e, len(req))
+		}
+	})
+	t.Run("the context ends the wait", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		defer cancel()
+		_, waited, req, err := read(t, ctx, refilling("5"), one)
+		wantError(t, err, "refilling", "no")
+		if len(req) != 1 || waited > 2*time.Second {
+			t.Fatalf("%d requests in %v, want one request and the wait cut short", len(req), waited)
+		}
+	})
+	t.Run("a followed page", func(t *testing.T) {
+		t.Parallel()
+		f := listenerclienttest.New(t)
+		f.Script("GET", "/v1/sessions", sessionPage("2", "/v1/sessions?limit=1000&page_token=1", `[{"session_id":"a"}]`), refilling("0"), sessionPage("2", "", `[{"session_id":"b"}]`))
+		c := newClient(t, listenerclient.Options{BaseURL: f.URL()})
+		list, err := c.AllSessions(t.Context(), listenerwire.SessionsQuery{})
+		req := f.Requests()
+		if err != nil || len(list.Items) != 2 || len(req) != 3 || req[1].Query.Encode() != req[2].Query.Encode() || req[2].Query.Get("page_token") != "1" {
+			t.Fatalf("list = %+v, %v after requests %+v", list, err, req)
+		}
+	})
+}
+
+func TestSessionsAllRestartsOnceAfterARefusedToken(t *testing.T) {
+	first := sessionPage("2", "/v1/sessions?limit=1000&page_token=1", `[{"session_id":"a"}]`)
+	last := sessionPage("2", "", `[{"session_id":"b"}]`)
+	refused := func(code string) listenerclienttest.Answer {
+		return listenerclienttest.Answer{Status: http.StatusBadRequest, Body: `{"code":"` + code + `","error":"the page token does not hold","expected":["page_token"]}`}
+	}
+	for _, tc := range []struct {
+		name    string
+		answers []listenerclienttest.Answer
+		code    string
+		calls   int
+	}{
+		{"a refused token reads page 1 again", []listenerclienttest.Answer{first, refused(listenerwire.CodePageTokenInvalid), first, last}, "", 4},
+		{"a second refused token fails", []listenerclienttest.Answer{first, refused(listenerwire.CodePageTokenInvalid), first, refused(listenerwire.CodePageTokenInvalid)}, listenerwire.CodePageTokenInvalid, 4},
+		{"a token refused for other selectors fails", []listenerclienttest.Answer{first, refused(listenerwire.CodePageTokenFilters)}, listenerwire.CodePageTokenFilters, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := listenerclienttest.New(t)
+			f.Script("GET", "/v1/sessions", tc.answers...)
+			c := newClient(t, listenerclient.Options{BaseURL: f.URL()})
+			list, err := c.AllSessions(t.Context(), listenerwire.SessionsQuery{Dir: "/repo"})
+			req := f.Requests()
+			if len(req) != tc.calls {
+				t.Fatalf("%d requests %+v, want %d", len(req), req, tc.calls)
+			}
+			if tc.code != "" {
+				wantError(t, err, tc.code, "no")
+				if len(list.Items) != 0 {
+					t.Fatalf("partial list %+v", list)
+				}
+				return
+			}
+			if err != nil || len(list.Items) != 2 || list.Items[0].SessionID != "a" || list.Items[1].SessionID != "b" {
+				t.Fatalf("list = %+v, %v; want a then b once each", list, err)
+			}
+			if req[2].Query.Has("page_token") || req[2].Query.Encode() != req[0].Query.Encode() {
+				t.Fatalf("the walk restarted with %v, want page 1 again (%v)", req[2].Query, req[0].Query)
 			}
 		})
 	}
