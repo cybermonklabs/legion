@@ -228,9 +228,7 @@ function ActivityPill<Frame>({
         anchor={edge}
         aria-label={name}
         className={
-          sheet === null
-            ? "w-80 p-3 font-normal"
-            : "w-(--anchor-width) max-w-none! rounded-b-none p-3 font-normal"
+          sheet === null ? "w-80 p-3 font-normal" : "w-(--anchor-width) max-w-none! p-3 font-normal"
         }
         collisionAvoidance={sheet === null ? POPOVER_STAYS_ABOVE : SHEET_STAYS}
         data-sheet={sheet === null ? undefined : ""}
@@ -246,7 +244,7 @@ function ActivityPill<Frame>({
         tabIndex={0}
       >
         {sheet === null ? null : (
-          <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="sticky top-0 flex items-center justify-between gap-2 bg-surface pb-2">
             <span className="font-semibold">{name}</span>
             <PopoverClose aria-label={`Close ${name}`}>
               <Icon name="close" />

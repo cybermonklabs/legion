@@ -759,7 +759,21 @@ test("below 768 px of the view's width a pill opens its list in a sheet along th
       outer.height * 0.7 + 1
     );
     await expectRunsPast(sheet, "the open to-do sheet in a 390 px view", { axis: "y" });
-    await sheet.getByRole("button", { name: "Close To-do" }).click();
+    expect(
+      await sheet.evaluate((box) => getComputedStyle(box).borderBottomLeftRadius),
+      "the sheet's bottom corners are round, as it stands inside the view's padding"
+    ).not.toBe("0px");
+    const close = sheet.getByRole("button", { name: "Close To-do" });
+    await sheet.evaluate((box) => {
+      box.scrollTop = box.scrollHeight;
+    });
+    await expect
+      .poll(async () => (await edgesOf(close)).top - (await edgesOf(sheet)).top, {
+        message: "the sheet's × stays at its top while the list scrolls to its end",
+      })
+      .toBeGreaterThanOrEqual(0);
+    await expect(close).toBeInViewport();
+    await close.click();
     await expect(sheet).toHaveCount(0);
     await expect(pill).toBeFocused();
 
