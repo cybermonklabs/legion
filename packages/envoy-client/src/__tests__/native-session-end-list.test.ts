@@ -30,7 +30,7 @@ const lists = (rig: Rig) => rig.calls("list").length - ends(rig).length;
 const presences = (rig: Rig) => rig.acts.filter(({ kind }) => kind === "end-presence").length;
 const signIn = (rig: Rig): Rig => {
   const mail = { ...known(), replaces_wanted: true };
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
   expect(rig.last("list").request).toMatchObject({ request: { start: true, whole: false } });
   return rig;
 };
@@ -83,7 +83,7 @@ describe("FO18: the end of a session waits for a sign-in that is out, and names 
   test("another log takes the base away and leaves the newest name", () => {
     const rig = idle();
     const mail = { ...known(), log_id: "l2", list_seq: null, replaces_wanted: true };
-    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
     expect(rig.last("list").request).toMatchObject({ request: { start: true, base: null } });
     end(rig).answer("list", { status: "no_list" });
     expect([presences(rig), ends(rig)]).toEqual([1, ["list1"]]);
@@ -219,7 +219,7 @@ describe("rule 14: from the host's word on a heartbeat asks for no sign-in, so t
     rig
       .event({
         kind: "heartbeat",
-        fence: heartbeatFence(rig.state),
+        fence: heartbeatFence(rig.state, rig.now),
         mail: { ...known(), ...change },
       })
       .run();

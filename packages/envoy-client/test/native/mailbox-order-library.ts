@@ -21,6 +21,7 @@ import {
   newMailbox,
   otherMailbox,
   outdateReads,
+  isReadHeard,
   pageShown,
   place,
   type ReadCall,
@@ -93,8 +94,9 @@ export class MailboxLibrary {
   }
 
   page(demand: Demand, answer: SessionMailPage, keep: ReadonlySet<string>, now: number): Page {
-    for (const [receipt, call] of this.#receipts)
-      this.#receipts.set(receipt, pageShown(this.#state, call, demand, answer, now));
+    if (isReadHeard(this.#state, demand, now))
+      for (const [receipt, call] of this.#receipts)
+        this.#receipts.set(receipt, pageShown(this.#state, call, demand, answer));
     const { pages } = this.#state;
     const next = takePage(this.#state, demand, answer, keep, now, () => 0.5);
     this.#state = next.state;

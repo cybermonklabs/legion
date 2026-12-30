@@ -103,15 +103,15 @@ export function newSession(inputs: {
   };
 }
 
-/** What a heartbeat knows as it goes out at `sentAt`. Without that time its answer confirms nothing. */
-export function heartbeatFence(state: Session, sentAt?: number): HeartbeatFence {
+/** What a heartbeat knows as it goes out at `sentAt`. */
+export function heartbeatFence(state: Session, sentAt: number): HeartbeatFence {
   const { answeredCall, savedNews } = state.follows;
   return {
     connection: state.version,
     list: { answeredCall, savedNews },
     receipts: state.receipts,
     pages: state.mailbox.pages,
-    ...(sentAt === undefined ? {} : { sentAt }),
+    sentAt,
   };
 }
 

@@ -64,14 +64,16 @@ export function movedStore(turn: Turn): void {
   outdate(turn, ({ kind }) => kind === "refuse");
 }
 
+/** Of these copies those count whose message the host has had and the library has not refused, also one that was put off. */
 export function countAtHost(
   turn: Turn,
   copies: readonly { readonly message_id: string; readonly seq: bigint }[]
 ): void {
-  const { identities } = turn.state.mailbox;
+  const { mailbox, putAside, row } = turn.state;
   const isAtHost = (id: string): boolean =>
-    identities.get(id)?.completed === "host" ||
-    turn.state.row.entries.some(({ key, place }) => key === id && place.kind === "open");
+    mailbox.identities.get(id)?.completed === "host" ||
+    putAside.has(id) ||
+    row.entries.some(({ key, since }) => key === id && since !== undefined);
   for (const { message_id, seq } of copies)
     if (seq > turn.state.atHost && isAtHost(message_id)) update(turn, { atHost: seq });
 }
@@ -257,14 +259,13 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
     (turn.state.refusals.reasons.has(id) ||
       turn.state.row.entries.some(({ key, place }) => key === id && place.kind !== "gone"));
   const next = hearLive(turn, copy, known);
-  if ("message_id" in copy.copy && copy.mailbox_id === next.state.store)
-    countAtHost(turn, [copy.copy]);
   if (next.kind === "give" && copy.copy.kind !== "gap") {
     ingest(turn, [copy.copy], copy.mailbox_id);
     update(turn, { counters: { ...turn.state.counters, live: turn.state.counters.live + 1 } });
-  } else if (next.kind === "known" && copy.copy.kind !== "gap")
+  } else if (next.kind === "known" && copy.copy.kind !== "gap") {
+    countAtHost(turn, [copy.copy]);
     reapply(turn, copy.copy, copy.mailbox_id);
-  else countDropped(turn);
+  } else countDropped(turn);
 }
 
 export function word(turn: Turn, call: number, answer: HostWord): void {

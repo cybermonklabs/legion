@@ -5,8 +5,8 @@ import type {
   SessionMailPage,
   SessionPlaces,
 } from "@legion/contracts/envoy-native";
-import { isPassive, isRecoveryOpen, signIn } from "./follows";
-import { takeAnswer } from "./list-answer";
+import { isPassive, isRecoveryOpen, type ListCall, signIn } from "./follows";
+import { takeAnswer, withNamed } from "./list-answer";
 import { pastGaps } from "./list-save";
 import {
   acknowledge,
@@ -245,6 +245,10 @@ function hearPast(turn: Turn, call: number, answer: SessionAnswer): void {
   const ms = "refusal" in answer ? answer.refusal.retry_after_ms : undefined;
   if (attempt.kind === "refuse" && ms !== undefined)
     defer(turn, attempt, named(paceOf(turn, attempt), ms, turn.now, turn.random));
+  if (attempt.kind === "list" && "result" in answer)
+    update(turn, {
+      follows: withNamed(turn.state.follows, attempt.list, answer.result as SessionListResult),
+    });
   const naming = namingOf(attempt);
   const { mailbox_id = undefined } =
     "refusal" in answer ? answer.refusal : "mailbox_id" in answer.result ? answer.result : {};
@@ -294,6 +298,10 @@ export function answer(turn: Turn, call: number, answer: SessionAnswer): void {
   }
 }
 
+/** Whether this try signs in for another reason than that list, so its answer can still name the list that stands. */
+const isOtherStart = (attempt: Attempt, { debts }: ListCall): boolean =>
+  attempt.kind === "list" && attempt.list.start && attempt.list.debts.start !== debts.start;
+
 function listAnswered(
   turn: Turn,
   attempt: Extract<Attempt, { kind: "list" }>,
@@ -315,7 +323,8 @@ function listAnswered(
   );
   const isNew = follows.answeredCall !== turn.state.follows.answeredCall;
   const isLost = result.status === "no_list";
-  settle(turn, "list", isNew ? Infinity : call, !(isLost && attempt.list.whole));
+  if (isNew) outdate(turn, (one) => isOtherStart(one, list));
+  settle(turn, "list", isNew ? Infinity : call, !(isLost && list.whole));
   update(turn, {
     follows,
     saving: follows.news.some(({ id }) => id === saving?.id) ? saving : undefined,
@@ -379,7 +388,7 @@ function pageAnswered(
     mailbox: next.state,
     attempts: turn.state.attempts.map((open) =>
       open.kind === "receipt"
-        ? { ...open, request: pageShown(turn.state.mailbox, open.request, read, page, turn.now) }
+        ? { ...open, request: pageShown(turn.state.mailbox, open.request, read, page) }
         : open
     ),
   });

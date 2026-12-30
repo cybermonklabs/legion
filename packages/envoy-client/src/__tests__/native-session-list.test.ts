@@ -280,8 +280,8 @@ for (const path of ["heartbeat", "later-list", "slow-save"] as const) {
       });
     } else {
       const mail = { ...known(), taken_off: new Map([["future_reason", ["T1"]]]) };
-      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
-      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
+      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
     }
     expect(saves(rig).flatMap((act) => (act.kind === "save" ? act.news.takenOff : []))).toEqual([
       { topic: "T1", reason: "future_reason" },
@@ -384,7 +384,7 @@ for (const start of ["change", "restart", "whole", "known-whole"] as const) {
 
 test("FO18: late heartbeat, rights and changes cannot revive an ended session", () => {
   const rig = idle();
-  const fence = heartbeatFence(rig.state);
+  const fence = heartbeatFence(rig.state, rig.now);
   rig.event({ kind: "end", withinMs: 5000 }).run();
   const call = rig.last("list");
   rig
@@ -476,13 +476,13 @@ test("FO5: a first page that names only a gap which the host has saved already e
   giveGap(rig, "handled");
   expect(rig.state.mailbox.savedGaps).toEqual([gap()]);
   const mail = { ...known(), list_seq: null };
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
   rig.answer("list", { status: "no_list" });
   saveAll(rig);
   rig.answer("list", { ...STORED, list: { ...whole, list_seq: 2n } });
   saveAll(rig);
   const back = { ...known(1n), list_seq: 2n, gaps: true };
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: back }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: back }).run();
   const before = rig.given().length;
   rig.answer("mail", page([copy(1)], 1n, { gaps: [gap()] }));
   expect(rig.given().slice(before)).toMatchObject([{ item: { kind: "message" } }]);

@@ -217,7 +217,7 @@ test.each([
     const reads = rig.calls("mail").length;
     rig.advance(20_000);
     for (const { regular, newest } of beats) {
-      const fence = heartbeatFence(rig.state);
+      const fence = heartbeatFence(rig.state, rig.now);
       rig.event({ kind: "heartbeat", fence, mail: known(newest), regular }).run();
     }
     expect(rig.advance(MINUTE + 4_999).calls("mail")).toHaveLength(reads);
@@ -251,7 +251,7 @@ test("RD8: the regular heartbeat lets a refused read go at once, also where new 
   answerTo(rig, read, { refusal: { code: "bad_request" } });
   const reads = rig.calls("mail").length;
   expect(beat(rig.advance(1_000), known(2n)).calls("mail")).toHaveLength(reads);
-  const fence = heartbeatFence(rig.advance(2_000).state);
+  const fence = heartbeatFence(rig.advance(2_000).state, rig.now);
   rig.event({ kind: "heartbeat", fence, mail: known(2n), regular: true }).run();
   expect(rig.calls("mail")).toHaveLength(reads + 1);
 });

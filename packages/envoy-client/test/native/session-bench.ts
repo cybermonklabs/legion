@@ -18,7 +18,7 @@ import {
 } from "../../src/native/session";
 import type { SessionUnder } from "../../src/native/session-rights";
 import { envelopeText } from "./envelope-text";
-import { rightsTo } from "./hub-bench";
+import { rightsTo } from "./rights";
 
 export const session = "01a267a6-17fb-7979-a5bc-036fb89fb69a";
 
@@ -234,7 +234,7 @@ export function moves(rig: Rig, mail: SessionMailPage): Rig {
 }
 
 export const beat = (rig: Rig, mail: HeartbeatMail = known()) =>
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
 
 export const comes = (rig: Rig, copy: SessionMailCopy, mailbox_id = "m1") =>
   rig.event({ kind: "live", own: true, live: { mailbox_id, copy } }).run();

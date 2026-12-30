@@ -1,4 +1,4 @@
-import { ask, isDue, pause, recall, startAgain, type Wait } from "./wait";
+import { ask, isDue, pause, recall, repeatPause, startAgain, type Wait } from "./wait";
 
 export interface Pace {
   readonly wait?: Wait;
@@ -115,15 +115,8 @@ export function readAtOnce(before: Pace, now: number): Pace | undefined {
 /** @internal After the nth list in a row that has to go again: the first retry goes at once, and the next ones wait. This pause names no call, so neither a new connection nor the regular heartbeat ends it. */
 export function overtaken(before: Pace, nth: number, now: number, random: () => number): Pace {
   if (nth < 2) return before;
-  const { until } = ask(
-    0,
-    now,
-    random,
-    { since: now, missingSince: now, tries: nth - 2, until: now },
-    30_000
-  );
-  const pause = { since: now, missingSince: now, tries: 0, until };
-  return { ...before, wait: { ...pause, until: Math.max(until, before.closedUntil ?? now) } };
+  const until = Math.max(now + repeatPause(nth - 1, random), before.closedUntil ?? now);
+  return { ...before, wait: { since: now, missingSince: now, tries: 0, until } };
 }
 
 /** After an answer that leaves a later try of the same call open: the next silence begins now. It opens no closed lane. */

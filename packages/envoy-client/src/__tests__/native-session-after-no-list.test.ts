@@ -22,7 +22,9 @@ const answers = (rig: Rig, call: number, answer: object): Rig =>
 const saysNoList = (rig: Rig, call: number): Rig =>
   answers(rig, call, { refusal: { code: "no_list" } });
 const hears = (rig: Rig, newest: bigint): Rig =>
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(newest) }).run();
+  rig
+    .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(newest) })
+    .run();
 const reads = (rig: Rig): number => rig.calls("mail").length;
 
 /** A read and a change of the list are out, and the read is the `tries`th in a row without an answer. */

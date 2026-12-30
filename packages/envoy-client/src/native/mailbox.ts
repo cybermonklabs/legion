@@ -424,10 +424,8 @@ export function pageShown<Receipt extends ReceiptCall>(
   state: Mailbox,
   receipt: Receipt,
   read: ReadCall,
-  page: SessionMailPage,
-  now: number
+  page: SessionMailPage
 ): Receipt {
-  if (!isReadHeard(state, read, now)) return receipt;
   const { session } = state;
   const named = page.gaps.filter((gap) => receipt.gaps.some((one) => sameGap(one, gap)));
   const lower =

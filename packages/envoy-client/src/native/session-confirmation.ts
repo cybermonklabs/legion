@@ -39,7 +39,7 @@ function hostHasAll({ mailbox, row, name }: Session, mail: KnownMail): boolean {
 /** Moves the host's two times on to the sending of a heartbeat whose answer shows that nothing is missing. */
 export function confirm(turn: Turn, { list, sentAt }: HeartbeatFence, mail: KnownMail): void {
   const { follows, listConfirmedAt = -Infinity, nothingMissingAt, name } = turn.state;
-  if (sentAt === undefined || !isConfirmed(follows, list.answeredCall, mail)) return;
+  if (!isConfirmed(follows, list.answeredCall, mail)) return;
   const at = Math.max(listConfirmedAt, sentAt);
   const nothingAt = Math.max(nothingMissingAt.get(name) ?? -Infinity, sentAt);
   update(turn, {
