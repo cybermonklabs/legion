@@ -1276,7 +1276,7 @@ func consumeOwn(consumer jetstream.Consumer, names consumerNaming, spec Consumer
 			select {
 			case <-running.Done():
 				consuming.Stop()
-				<-closed
+				<-consuming.Closed()
 				return
 			case <-closed:
 				if !pinned.Load() {
