@@ -1495,10 +1495,12 @@ func TestACallWhoseBodyIsHeldOpenReadsItsGrantAgainBeforeItLeaves(t *testing.T) 
 	})
 }
 
-// heldBodyAnswer is what a call sendHeldOpen sent was answered.
+// heldBodyAnswer is what a call sendHeldOpen sent was answered, and whether the answer closes its
+// connection (Connection: close on HTTP/1.1).
 type heldBodyAnswer struct {
 	status     int
 	code, body string
+	close      bool
 	err        error
 }
 
@@ -1520,7 +1522,7 @@ func sendHeldOpen(t *testing.T, client *http.Client, request *http.Request, head
 		}
 		defer answer.Body.Close()
 		read, err := io.ReadAll(answer.Body)
-		answered <- heldBodyAnswer{status: answer.StatusCode, code: answer.Header.Get(codeHeader), body: string(read), err: err}
+		answered <- heldBodyAnswer{status: answer.StatusCode, code: answer.Header.Get(codeHeader), body: string(read), close: answer.Close, err: err}
 	}()
 	headSent := make(chan struct{})
 	go func() {
@@ -1543,6 +1545,77 @@ func awaitValueReads(t *testing.T, r *rig, grantID string, n int) {
 		reads := r.grants.valueReads(grantID)
 		return reads, reads >= n
 	})
+}
+
+// TestTheWatchEndsACallWhoseReadAfterItsBodyStalls: the read of a held call's values after its
+// body can wait on the broker up to its release deadline, longer than the watch's interval, so the
+// watch can end the call while that read waits. The call is then answered as the watch answers
+// each call it ends: 407 GRANT_NOT_LIVE, and on HTTP/1.1 Connection: close, so the connection
+// whose request was cut carries nothing more. The next call on the same client, of the grant live
+// again, is served. An answer of 503 GRANT_UNREADABLE, which tells the command to make the call
+// again, on a connection kept open fails both: the next HTTP/1.1 call on it is refused 403.
+func TestTheWatchEndsACallWhoseReadAfterItsBodyStalls(t *testing.T) {
+	const (
+		iamHead = "Action="
+		iamBody = iamHead + "ListUsers&Version=2010-05-08"
+	)
+	fake := fakeClock()
+	grants := &stalledValueRead{fakeGrants: newFakeGrants(), reading: make(chan struct{})}
+	grants.setRules(awsRules())
+	r := newRuledRig(t, awsRules(), Options{Clock: fake, Grants: grants})
+	r.grants = grants.fakeGrants
+	awsGrant(r, false)
+	verifyingStandIn(r, false)
+	client := r.client(awsKeyPlaceholder)
+	request := awsRequest(t, http.MethodPost, "https://"+boundHost+"/", iamBody, "iam", false, "Content-Type", slackForm)
+	finish, done := sendHeldOpen(t, client, request, iamHead, iamBody[len(iamHead):])
+	awaitValueReads(t, r, testGrantID, 1)
+	// A new policy version has the read after the body read the grant again, and that read waits
+	// until its request ends.
+	grants.armed.Store(true)
+	grants.setPolicyVersion("policy-v2")
+	finish()
+	testwait.Receive(t, "the read after the body to start", grants.reading)
+	grants.refuseConnection(awsKeyPlaceholder, requests.ErrGrantNotLive)
+	r.watchTick(t)
+	got := testwait.Receive(t, "the call the watch ended to be answered", done)
+	if got.err != nil || got.status != http.StatusProxyAuthRequired || got.code != codeGrantNotLive {
+		t.Errorf("the call the watch ended while its read after the body waited = %d, %s %q (%s, %v); want 407 %s", got.status, codeHeader, got.code, got.body, got.err, codeGrantNotLive)
+	}
+	if r.protocol == protocolHTTP1 && !got.close {
+		t.Errorf("the HTTP/1.1 answer of the call the watch ended keeps its connection open; want Connection: close")
+	}
+
+	r.grants.mu.Lock()
+	delete(r.grants.refusals, awsKeyPlaceholder)
+	r.grants.mu.Unlock()
+	next := awsRequest(t, http.MethodPost, "https://"+boundHost+"/", iamBody, "iam", false, "Content-Type", slackForm).WithContext(testwait.Context(t))
+	answer, err := client.Do(next)
+	if err != nil {
+		t.Fatalf("the next call on the same client: %v", err)
+	}
+	defer answer.Body.Close()
+	said, _ := io.ReadAll(answer.Body)
+	if answer.StatusCode != http.StatusOK {
+		t.Errorf("the next call on the same client, of a grant live again = %d, %s %q (%.120q); want 200", answer.StatusCode, codeHeader, answer.Header.Get(codeHeader), said)
+	}
+}
+
+// stalledValueRead is a fake broker whose one armed read of a grant's values closes reading as it
+// starts and then waits until its request ends.
+type stalledValueRead struct {
+	*fakeGrants
+	armed   atomic.Bool
+	reading chan struct{}
+}
+
+func (s *stalledValueRead) AirlockValues(ctx context.Context, grantID string) (map[string]requests.AirlockSecret, string, error) {
+	if s.armed.CompareAndSwap(true, false) {
+		close(s.reading)
+		<-ctx.Done()
+		return nil, "", ctx.Err()
+	}
+	return s.fakeGrants.AirlockValues(ctx, grantID)
 }
 
 // TestAnEndedStoredGrantsValuesAreDropped: a grant released from a stored secret ends at the end
