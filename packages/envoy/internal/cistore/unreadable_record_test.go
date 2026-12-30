@@ -3,17 +3,24 @@ package cistore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -55,10 +62,11 @@ var listedRecordReads = []listedRecordRead{
 
 // TestARecordTheLeaderCannotReadIsNeverMissing: the leader lists the record of another spelling, which
 // holds the head's failed check, and finds no message there, as it does where it cannot open the block
-// that holds the record. The control is the same record removed from the bucket after the listing.
+// that holds the record. The control is the same record removed from the bucket after the listing. The
+// repository's name holds a dot, which a key spells "=".
 func TestARecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 	t.Parallel()
-	h := head{"example-org", "example-repo", "74", "7777777777777777777777777777777777777774"}
+	h := head{"example-org", "example.repo", "74", "7777777777777777777777777777777777777774"}
 	other := head{"Example-Org", h.repo, h.number, h.sha}
 	subject := testnats.KVSubject(bus.CIStateBucket, other.key())
 	for _, row := range []struct {
@@ -88,19 +96,19 @@ func TestARecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 					if err != nil {
 						t.Fatalf("jetstream: %v", err)
 					}
-					unread := kvwatchtest.StartUnreadKeys(t, testnats.URL(t), bus.CIStateBucket)
+					unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
 					conn := testnats.Connect(t, unread.URL())
 					t.Cleanup(conn.Close)
 					reader, writer, ctx := settlerReader(t, conn), dispatchWriter(t, conn), testwait.Context(t)
 
-					unread.Miss(other.key(), -1)
+					unread.Fail(bustest.LastRead, subject, -1)
 					if answer, err := read.read(ctx, reader, writer, h); !errors.Is(err, bus.ErrUnreadableSubject) || answer != "" {
 						t.Fatalf("over a record the leader lists and does not read = %q (%v), want bus.ErrUnreadableSubject", answer, err)
 					}
 
-					unread.Miss(other.key(), 0)
-					unread.Before(func(key string, _ int) {
-						if key == other.key() {
+					unread.Heal()
+					unread.Before(func(read bustest.StoredRead) {
+						if read.Subject == subject {
 							if err := js.PurgeStream("KV_"+bus.CIStateBucket, &natsgo.StreamPurgeRequest{Subject: subject}); err != nil {
 								t.Errorf("remove %s before its read: %v", other.key(), err)
 							}
@@ -129,12 +137,12 @@ func TestAnUnreadableRecordOfAnotherRepositoryFailsNoRead(t *testing.T) {
 	direct, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	store := openStore(t, direct)
-	unread := kvwatchtest.StartUnreadKeys(t, testnats.URL(t), bus.CIStateBucket)
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
 	for _, elsewhere := range []head{{h.owner, "another-repo", h.number, h.sha}, {"another-org", h.repo, h.number, h.sha}} {
 		if err := record(store, elsewhere.check("build", 910, "completed", "failure", "2026-12-01T09:00:00Z")); err != nil {
 			t.Fatalf("record %s: %v", elsewhere.key(), err)
 		}
-		unread.Miss(elsewhere.key(), -1)
+		unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, elsewhere.key()), -1)
 	}
 	conn := testnats.Connect(t, unread.URL())
 	t.Cleanup(conn.Close)
@@ -150,23 +158,329 @@ func TestAnUnreadableRecordOfAnotherRepositoryFailsNoRead(t *testing.T) {
 	}
 }
 
-// TestTheMarksOfAnUnreadableRecordAreAnError: the watch of the first scan ends before the one record,
-// and the leader lists that record and finds no message there.
-func TestTheMarksOfAnUnreadableRecordAreAnError(t *testing.T) {
+func readOnlyThroughTheLeader(t *testing.T, conn *natsgo.Conn) {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	info, err := js.StreamInfo("KV_" + bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("read the bucket's stream: %v", err)
+	}
+	info.Config.AllowDirect = false
+	testnats.UpdateStream(t, js, info.Config)
+}
+
+// TestAHeadsOwnRecordTheLeaderCannotReadIsNeverMissing: the reads of one key alone list nothing first,
+// so the leader's answer to a listing is what tells its unread record from a missing one.
+func TestAHeadsOwnRecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
+	t.Parallel()
+	h, missing := head{"example-org", "example-repo", "78", "7777777777777777777777777777777777777779"}, head{"example-org", "example-repo", "79", "777777777777777777777777777777777777777a"}
+	direct, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	store := openStore(t, direct)
+	if err := record(store, h.check("build", 915, "completed", "failure", "2026-12-01T09:00:00Z")); err != nil {
+		t.Fatalf("record %s: %v", h.key(), err)
+	}
+	readOnlyThroughTheLeader(t, direct)
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	conn := testnats.Connect(t, unread.URL())
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	reader, err := OpenReader(conn, js)
+	if err != nil {
+		t.Fatalf("open the reader: %v", err)
+	}
+	writer, ctx := dispatchWriter(t, conn), testwait.Context(t)
+	for _, row := range []struct {
+		name string
+		read func(h head) (bool, error)
+	}{
+		{"Reader.Head with no settler's lookup", func(h head) (bool, error) {
+			_, present, err := reader.Head(ctx, h.owner, h.repo, h.number, h.sha)
+			return present, err
+		}},
+		{"Writer.ReadHead", func(h head) (bool, error) {
+			read, err := writer.ReadHead(h.owner, h.repo, h.number, h.sha)
+			return read.Found, err
+		}},
+		{"Writer.ReadHeadFromLeader", func(h head) (bool, error) {
+			read, err := writer.ReadHeadFromLeader(h.owner, h.repo, h.number, h.sha)
+			return read.Found, err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if held, err := row.read(missing); err != nil || held {
+				t.Fatalf("over a key the leader does not list = %t (%v), want none held", held, err)
+			}
+			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, h.key()), -1)
+			if held, err := row.read(h); !errors.Is(err, bus.ErrUnreadableSubject) || held {
+				t.Fatalf("over a key the leader lists and does not read = %t (%v), want bus.ErrUnreadableSubject", held, err)
+			}
+			unread.Heal()
+			if held, err := row.read(h); err != nil || !held {
+				t.Fatalf("over a key the leader reads = %t (%v), want it held", held, err)
+			}
+		})
+	}
+}
+
+// TestAStoppedRecordTheLeaderCannotReadAgainIsNeverMissing: a stopped record is read a second time, after
+// the identity of its stream, and the block that holds it breaks between the two reads.
+func TestAStoppedRecordTheLeaderCannotReadAgainIsNeverMissing(t *testing.T) {
+	t.Parallel()
+	h := head{"example-org", "example-repo", "80", "777777777777777777777777777777777777777b"}
+	direct, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	putRecord(t, openStore(t, direct), h, func(st *State) { st.VerifyStopped, st.VerifyStops = "stopped", 1 })
+	unread, subject := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket), testnats.KVSubject(bus.CIStateBucket, h.key())
+	conn := testnats.Connect(t, unread.URL())
+	t.Cleanup(conn.Close)
+	writer := dispatchWriter(t, conn)
+	unread.Before(func(read bustest.StoredRead) {
+		if read.Subject == subject {
+			unread.Fail(bustest.LastRead, subject, -1)
+		}
+	})
+	if read, err := writer.ReadHeadFromLeader(h.owner, h.repo, h.number, h.sha); !errors.Is(err, bus.ErrUnreadableSubject) || read.Found {
+		t.Fatalf("over a stopped record that is not read again = %+v (%v), want bus.ErrUnreadableSubject", read, err)
+	}
+	unread.Before(nil)
+	unread.Heal()
+	if read, err := writer.ReadHeadFromLeader(h.owner, h.repo, h.number, h.sha); err != nil || !read.Stopped {
+		t.Fatalf("over a stopped record that the leader reads = %+v (%v), want its stop", read, err)
+	}
+}
+
+// TestTheMarksOfTheRecordsTheLeaderReadsStand: the leader cannot open the block of one record, and the
+// marks it does read are answered beside the error, by a read past a cursor and by a whole one alike.
+// The next read goes on from the last record whose mark was read, and one that found none from its own
+// cursor. A whole read names the repository of every record, the one that it did not read among them.
+// The block breaks as the watch of that number, breaksAt, is made.
+func TestTheMarksOfTheRecordsTheLeaderReadsStand(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	store := openStore(t, conn)
+	repos := []string{"first-repo", "middle-repo", "last-repo"}
+	revisions := make([]uint64, len(repos))
+	for i := range revisions {
+		h := head{"example-org", repos[i], strconv.Itoa(81 + i), fmt.Sprintf("%040x", 0x81+i)}
+		if err := record(store, h.check("build", uint64(918+i), "completed", "success", "2026-12-01T09:00:00Z")); err != nil {
+			t.Fatalf("record %s: %v", h.key(), err)
+		}
+		entry, err := store.kv().GetFromLeader(testwait.Context(t), h.key())
+		if err != nil {
+			t.Fatalf("read %s: %v", h.key(), err)
+		}
+		revisions[i] = entry.Revision()
+	}
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	writer := dispatchWriter(t, testnats.Connect(t, unread.URL()))
+	base := writer.store.kv()
+	watches := &kvwatchtest.EarlyWatches{KeyValue: base.WatchHandle()}
+	writer.store.kv = func() bus.KeyValue { return bus.NewKeyValue(base.Legacy(), watches, base.Streams()) }
+	ctx, now := testwait.Context(t), time.Now()
+	from := MarksCursor{Revision: revisions[0] - 1, At: now.Add(-time.Minute)}
+	var broken atomic.Bool
+	for _, row := range []struct {
+		name            string
+		from            MarksCursor
+		first, through  int
+		delivered       []int
+		marked          bool
+		cursor          MarksCursor
+		wantUnreadAgain bool
+		breaksAt        int
+	}{
+		{"the record in the middle", from, 1, 1, []int{1, 0}, true, MarksCursor{revisions[2], now}, false, 0},
+		{"the newest record", from, 2, 2, []int{2, 0}, true, MarksCursor{revisions[1], now}, true, 0},
+		{"each record", from, 0, 2, []int{0, 0}, false, from, true, 0},
+		{"the record in the middle, read whole", MarksCursor{}, 1, 1, []int{1, 0}, true, MarksCursor{revisions[2], now}, false, 0},
+		{"the newest record, read whole", MarksCursor{}, 2, 2, []int{2, 2}, true, MarksCursor{revisions[1], now}, true, 0},
+		{"each record, read whole", MarksCursor{}, 0, 2, []int{0, 0}, false, MarksCursor{}, true, 0},
+		{"the record in the middle, read whole by watches that end early", MarksCursor{}, 1, 1, []int{1, 0, 1, 0}, true, MarksCursor{revisions[2], now}, false, 0},
+		{"the newest record, whose key was read before its block broke", MarksCursor{}, 2, 2, []int{3, 2}, true, MarksCursor{revisions[1], now}, true, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			broken.Store(row.breaksAt == 0)
+			watches.Before = func(watch int) {
+				if watch == row.breaksAt {
+					broken.Store(true)
+				}
+			}
+			unread.FailWhere(func(read bustest.StoredRead) bool {
+				if !broken.Load() {
+					return false
+				}
+				if read.Kind == bustest.LastRead {
+					return row.through == len(revisions)-1
+				}
+				return revisions[row.first] <= read.Seq && read.Seq <= revisions[row.through]
+			})
+			watches.End(row.delivered...)
+			marks, err := writer.ReadMarks(ctx, now, now.Add(-time.Hour), row.from)
+			if !errors.Is(err, bus.ErrUnreadableSubject) || marks.Newest.IsZero() == row.marked || marks.Cursor != row.cursor {
+				t.Fatalf("ReadMarks = %+v (%v), want a mark %t, the cursor %+v and bus.ErrUnreadableSubject", marks, err, row.marked, row.cursor)
+			}
+			if whole := row.from.At.IsZero(); marks.Whole != whole {
+				t.Fatalf("the read says whole %t, want %t", marks.Whole, whole)
+			} else if whole {
+				requireNames(t, marks, repos...)
+			}
+			watches.End(0, 0)
+			if _, err := writer.ReadMarks(ctx, now, now.Add(-time.Hour), marks.Cursor); errors.Is(err, bus.ErrUnreadableSubject) != row.wantUnreadAgain {
+				t.Fatalf("the read past that cursor = %v, want the record unread again: %t", err, row.wantUnreadAgain)
+			}
+		})
+	}
+}
+
+// TestAReadOfTheMarksBesideWritesThatNeverPauseMissesNoName: a record is written again as each watch of
+// the read is made, behind another write, and the watch ends between the two. No watch delivers the
+// record, and the read holds its repository's name all the same.
+func TestAReadOfTheMarksBesideWritesThatNeverPauseMissesNoName(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	store, writer, ctx := openStore(t, conn), dispatchWriter(t, conn), testwait.Context(t)
+	rewritten, other := head{"example-org", "rewritten", "91", fmt.Sprintf("%040x", 0x91)}, head{"example-org", "other", "92", fmt.Sprintf("%040x", 0x92)}
+	values := map[string][]byte{}
+	for i, h := range []head{rewritten, other} {
+		if err := record(store, h.check("build", uint64(931+i), "completed", "success", "2026-12-01T09:00:00Z")); err != nil {
+			t.Fatalf("record %s: %v", h.key(), err)
+		}
+		entry, err := store.kv().GetFromLeader(ctx, h.key())
+		if err != nil {
+			t.Fatalf("read %s: %v", h.key(), err)
+		}
+		values[h.key()] = entry.Value()
+	}
+	base := writer.store.kv()
+	const early = 4
+	watches := &kvwatchtest.EarlyWatches{KeyValue: base.WatchHandle(), Before: func(watch int) {
+		for _, h := range []head{other, rewritten} {
+			if watch >= early {
+				return
+			}
+			if _, err := base.WatchHandle().Put(ctx, h.key(), values[h.key()]); err != nil {
+				t.Errorf("write %s again: %v", h.key(), err)
+			}
+		}
+	}}
+	watches.End(1, 1, 1, 1)
+	writer.store.kv = func() bus.KeyValue { return bus.NewKeyValue(base.Legacy(), watches, base.Streams()) }
+	now := time.Now()
+	marks, err := writer.ReadMarks(ctx, now, now.Add(-time.Hour), MarksCursor{})
+	if err != nil || !marks.Whole || marks.Newest.IsZero() {
+		t.Fatalf("ReadMarks = %+v (%v), want a whole read with a mark", marks, err)
+	}
+	if made := watches.Made(); made <= early {
+		t.Fatalf("the read made %d watches, want more than the %d that end early", made, early)
+	}
+	requireNames(t, marks, rewritten.repo, other.repo)
+}
+
+func requireNames(t *testing.T, marks Marks, repos ...string) {
+	t.Helper()
+	for _, repo := range repos {
+		held := 0
+		for range marks.Spellings.Of("example-org", repo) {
+			held++
+		}
+		if held != 1 {
+			t.Errorf("the read holds %d names of example-org/%s, want 1", held, repo)
+		}
+	}
+}
+
+// TestANoteOntoAHeldRecordTheLeaderCannotReadIsAnError: the store's copy holds the record of the job's
+// commit, and the leader lists it and finds no message there. The note is refused at once, not dropped,
+// and the same note is on the record once the leader reads it.
+func TestANoteOntoAHeldRecordTheLeaderCannotReadIsAnError(t *testing.T) {
 	t.Parallel()
 	h := head{"example-org", "example-repo", "76", "7777777777777777777777777777777777777776"}
 	direct, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
-	if err := record(openStore(t, direct), h.check("build", 912, "completed", "success", "2026-12-01T09:00:00Z")); err != nil {
+	kept := openStore(t, direct)
+	if err := record(kept, h.check("build", 912, "completed", "failure", "2026-12-01T09:00:00Z")); err != nil {
 		t.Fatalf("record %s: %v", h.key(), err)
 	}
-	unread := kvwatchtest.StartUnreadKeys(t, kvwatchtest.StartEndedWatches(t, testnats.URL(t), bus.CIStateBucket), bus.CIStateBucket)
-	unread.Miss(h.key(), -1)
-	conn := testnats.Connect(t, unread.URL())
-	t.Cleanup(conn.Close)
-	now := time.Now()
-	marks, err := dispatchWriter(t, conn).ReadMarks(testwait.Context(t), now, now.Add(-time.Hour), MarksCursor{})
-	if !errors.Is(err, bus.ErrUnreadableSubject) {
-		t.Fatalf("ReadMarks = %+v (%v), want bus.ErrUnreadableSubject", marks, err)
+	readOnlyThroughTheLeader(t, direct)
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	store, ctx := openStore(t, testnats.Connect(t, unread.URL())), testwait.Context(t)
+	if err := store.watcher.WaitReady(ctx); err != nil {
+		t.Fatalf("wait for the store's copy: %v", err)
+	}
+	job := contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 913, Attempt: 2}
+	attempt := func() int {
+		entry, err := kept.kv().GetFromLeader(ctx, h.key())
+		if err != nil {
+			t.Fatalf("read %s: %v", h.key(), err)
+		}
+		st, _, err := DecodeState(kvwatch.Entry{Key: h.key(), Value: entry.Value()})
+		if err != nil {
+			t.Fatalf("decode %s: %v", h.key(), err)
+		}
+		return st.JobAttempts[checkRunID(job.JobID)]
+	}
+
+	var reads atomic.Int64
+	unread.Before(func(bustest.StoredRead) { reads.Add(1) })
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, h.key()), -1)
+	if _, err := store.NoteJobAttempt(ctx, job); !errors.Is(err, bus.ErrUnreadableSubject) || reads.Load() > 3 {
+		t.Errorf("the note of a job onto a record the leader lists and does not read = %v, want bus.ErrUnreadableSubject at the write's own read and two of a listed key, not %d reads", err, reads.Load())
+	}
+	unread.Heal()
+	if got := attempt(); got != 0 {
+		t.Fatalf("after the refused note %s names attempt %d of the job, want none", h.key(), got)
+	}
+	if _, err := store.NoteJobAttempt(ctx, job); err != nil {
+		t.Fatalf("the note of a job onto a record the leader reads again: %v", err)
+	}
+	if got := attempt(); got != job.Attempt {
+		t.Errorf("%s names attempt %d of the job, want %d", h.key(), got, job.Attempt)
+	}
+}
+
+// TestANoteGoesPastARecordThatDoesNotDecode: the value of a record of the job's commit, under another
+// spelling of its repository, is no record. A WARN names its key, the note is kept, and the commit's
+// next record takes it.
+func TestANoteGoesPastARecordThatDoesNotDecode(t *testing.T) {
+	t.Parallel()
+	h := head{"example-org", "example-repo", "77", "7777777777777777777777777777777777777778"}
+	broken := head{"Example-Org", h.repo, h.number, h.sha}
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	var logged logtest.Buffer
+	store, ctx := openStoreLogging(t, conn, logging.NewWithWriter("test", &logged)), testwait.Context(t)
+	if _, err := store.kv().PutWithin(ctx, broken.key(), []byte(`{"owner":`)); err != nil {
+		t.Fatalf("put %s: %v", broken.key(), err)
+	}
+	job := contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 917, Attempt: 2}
+	if _, err := store.NoteJobAttempt(ctx, job); err != nil {
+		t.Fatalf("the note of a job beside a record that does not decode: %v", err)
+	}
+	if err := record(store, h.check("build", 914, "completed", "failure", "2026-12-01T09:00:00Z")); err != nil {
+		t.Fatalf("record %s: %v", h.key(), err)
+	}
+	entry, err := store.kv().GetFromLeader(ctx, h.key())
+	if err != nil {
+		t.Fatalf("read %s: %v", h.key(), err)
+	}
+	if st, _, err := DecodeState(kvwatch.Entry{Key: h.key(), Value: entry.Value()}); err != nil || st.JobAttempts[checkRunID(job.JobID)] != job.Attempt {
+		t.Fatalf("%s names attempt %d of the job (%v), want %d", h.key(), st.JobAttempts[checkRunID(job.JobID)], err, job.Attempt)
+	}
+	if heads, err := store.recordsOnLeader(ctx, h.owner, h.repo, h.sha); err != nil || len(heads) != 1 || heads[0].Owner != h.owner {
+		t.Fatalf("the records of the commit = %+v (%v), want %s alone", heads, err, h.key())
+	}
+	lines := logtest.JSONLines(t, logged.String())
+	if got := slices.DeleteFunc(lines, func(line map[string]any) bool {
+		return line["key"] != broken.key() || line["msg"] != "ci record of a job's commit does not decode, so the job's attempt is not noted on it"
+	}); len(got) != 2 {
+		t.Fatalf("%d lines name %s, want one for each of the two readings: %q", len(got), broken.key(), logged.String())
 	}
 }

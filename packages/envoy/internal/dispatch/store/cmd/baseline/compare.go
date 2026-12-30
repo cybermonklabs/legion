@@ -122,13 +122,14 @@ func catalogChecks(compare, use func() ([]finding, error)) []step {
 			return append(of("indexes"), held...), err
 		}},
 		{"sequences", func() ([]finding, error) { return of("sequences"), nil }},
+		{"settings", func() ([]finding, error) { return of("settings"), nil }},
 	}
 }
 
 func compareHistory(ctx context.Context, log io.Writer, a1, a2, b string, bMigrated error, source []pgmigrate.Migration, baseline pgmigrate.Migration) (outcome, error) {
 	cells, kinds := varyingAndKinds(ctx, log, a1, a2, source)
 	steps := append([]step{
-		{"coverage", func() ([]finding, error) { return checkCoverage(source, baseline), nil }},
+		{"coverage", func() ([]finding, error) { return checkCoverage(source, baseline, guards), nil }},
 		{"migration", func() ([]finding, error) {
 			return migrationFailed(bMigrated, "this binary's runner did not migrate B over the source commit's files and the baseline")
 		}},
@@ -153,7 +154,7 @@ func compareHistory(ctx context.Context, log io.Writer, a1, a2, b string, bMigra
 func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows, cMigrated error, fresh1, fresh2 string, source []pgmigrate.Migration, baseline pgmigrate.Migration, head []pgmigrate.Migration) (outcome, error) {
 	cells, kinds := varyingAndKinds(ctx, log, fresh1, fresh2, head)
 	steps := append([]step{
-		{"coverage", func() ([]finding, error) { return checkCoverage(source, baseline), nil }},
+		{"coverage", func() ([]finding, error) { return checkCoverage(source, baseline, guards), nil }},
 		{"plan", func() ([]finding, error) {
 			recorded := map[int]bool{}
 			for _, version := range c0.versions {
