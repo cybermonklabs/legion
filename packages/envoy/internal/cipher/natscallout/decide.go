@@ -166,21 +166,15 @@ func credentialKind(req Request) string {
 
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
-	case config.NATSDispatch:
-		return dispatchGrant(entry.MachineID)
-	case config.NATSListener:
-		return publishListenerGrant(entry, natsgrant.Listener(entry.MachineID))
-	case config.NATSWebhookListener:
-		return publishListenerGrant(entry, natsgrant.WebhookListener(entry.MachineID))
+	case config.NATSDispatch, config.NATSListener, config.NATSWebhookListener, config.NATSEdgeListener:
+		grant, _ := natsgrant.ListenerEntry(string(entry.Kind), entry.MachineID, entry.AllProjects, entry.Projects)
+		return grant
 	case config.NATSIntakeReceiver:
 		return natsgrant.IntakeReceiver()
 	case config.NATSRoleService:
 		return natsgrant.RoleService()
 	case config.NATSBrokerWake:
 		return natsgrant.BrokerWake()
-	case config.NATSEdgeListener:
-		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
-		return grant
 	case config.NATSDaemon:
 		return natsgrant.Daemon()
 	case config.NATSMeasure:
@@ -223,23 +217,6 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.HoldProbe()
 	}
 	return natsgrant.Permissions{}
-}
-
-func dispatchGrant(machineID string) natsgrant.Permissions {
-	grant := withPublish(natsgrant.Dispatch(machineID), natsgrant.PrivateProjectsWrite())
-	sends, err := natsgrant.RoleDispatch(machineID)
-	if err != nil {
-		return grant
-	}
-	return joined(grant, sends)
-}
-
-func publishListenerGrant(entry config.NATSService, static natsgrant.Permissions) natsgrant.Permissions {
-	grant := withPublish(static, natsgrant.PrivateProjectsRead())
-	if entry.AllProjects {
-		grant = joined(grant, natsgrant.RolePassListener())
-	}
-	return grant
 }
 
 func joined(grant, added natsgrant.Permissions) natsgrant.Permissions {

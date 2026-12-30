@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/rolecaller"
 )
 
 const (
@@ -658,6 +659,7 @@ func TestTheBuiltProgramsPassARoleSendOn(t *testing.T) {
 	t.Run("sign-in-answer", p.signInAnswer)
 	t.Run("live-holder", p.liveHolder)
 	t.Run("no-holder", p.noHolder)
+	t.Run("who-holds-a-role", p.whoHoldsARole)
 	t.Run("same-id", p.sameID)
 	t.Run("both-routes", p.bothRoutes)
 	t.Run("private-project", p.privateProject)
@@ -965,6 +967,49 @@ func (p *programs) standby(t *testing.T) {
 	active.Terminate(t)
 	active.WaitExit(t, "SIGTERM")
 	stored()
+}
+
+func (s sender) asks(t *testing.T, role string) native.RoleLeaseRead {
+	t.Helper()
+	contextID := ""
+	if s.kind == native.RoleCallerSession {
+		var err error
+		contextID, err = s.scope.ContextID(s.identity)
+		require.NoError(t, err)
+	}
+	subject, err := native.RoleServiceSubject(native.RoleCallVerbRead, s.kind, s.identity, contextID)
+	require.NoError(t, err)
+	authority, err := native.EncodeRoleRequestAuthority(native.RoleRequestAuthority{Scope: &s.scope})
+	require.NoError(t, err)
+	question, err := native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: role, Project: openProject})
+	require.NoError(t, err)
+	reply := s.replies + "." + id.New()
+	answers, err := s.conn.SubscribeSync(reply)
+	require.NoError(t, err)
+	defer func() { _ = answers.Unsubscribe() }()
+	require.NoError(t, s.conn.PublishMsg(&nats.Msg{Subject: subject, Reply: reply, Data: question, Header: nats.Header{rolecaller.AuthorityHeader: {string(authority)}}}))
+	require.NoError(t, s.conn.FlushWithContext(testnats.Context(t)))
+	require.NoError(t, s.conn.LastError(), "the hub's grant for a question of %s %s", s.kind, s.identity)
+	message, err := answers.NextMsgWithContext(testwait.Context(t))
+	require.NoError(t, err)
+	answer, err := native.DecodeRoleLeaseRead(message.Data)
+	require.NoError(t, err, "%s", message.Data)
+	return answer
+}
+
+func (p *programs) whoHoldsARole(t *testing.T) {
+	for _, from := range []sender{p.open.sender, p.dispatch, p.daemon} {
+		t.Run(from.kind, func(t *testing.T) {
+			role := p.role(openProject)
+			require.Equal(t, native.RoleLeaseRead{Result: native.LeaseResultNoLease}, from.asks(t, role))
+			holder := p.hold(t, role)
+			answer := from.asks(t, role)
+			require.Equal(t, native.LeaseResultLease, answer.Result, "%+v", answer)
+			require.Equal(t, holder.epoch, answer.HolderEpoch)
+			require.Equal(t, holder.identity, answer.Holder.Session)
+			require.Equal(t, native.HolderLive, answer.Holder.HolderState)
+		})
+	}
 }
 
 func (p *programs) noListener(t *testing.T) {
