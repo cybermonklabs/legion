@@ -38,7 +38,7 @@ export function HeadingEditor({
   }, []);
   return (
     <span
-      className={`block ${headingBox} ${focusWithinBorder} ${EDITOR_FILLS_BOX} ${textareaBorderTransparent}`}
+      className={`grid max-xl:any-pointer-coarse:min-h-[min(44px,2.75rem)] ${headingBox} ${focusWithinBorder} ${EDITOR_FILLS_BOX} ${textareaBorderTransparent}`}
     >
       <InlineTextarea
         {...props}

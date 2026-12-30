@@ -9,6 +9,7 @@ import {
   createIssue,
   createIssueArtifact,
   createMessage,
+  createPriority,
   createProject,
   getIssue,
   getIssueEvents,
@@ -17,6 +18,7 @@ import {
   putProjectDefaultRepository,
 } from "./api";
 import { recordClipboard } from "./clipboard";
+import { setDefaultFont } from "./default-font";
 import { needsYouCards } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { focusHolder } from "./focus";
@@ -1506,6 +1508,61 @@ test("a long title keeps its lines and its place while it is edited @webkit", as
     }
   } finally {
     await context.close();
+  }
+});
+
+// SLOW(>=2s): Four page loads, and two titles opened at two sizes and with a large font.
+test("by touch, the box of a one-line title is 44 px high and its words stay where the heading drew them", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Ship it" });
+  const priority = await createPriority({ owner: "alice", title: "Ship it" });
+  const place = (part: Locator) =>
+    part.evaluate((at) => {
+      const { height, width, x, y } = at.getBoundingClientRect();
+      const { borderTopWidth, lineHeight, paddingTop } = getComputedStyle(at);
+      const words = y + Number.parseFloat(borderTopWidth) + Number.parseFloat(paddingTop);
+      return { height, hidden: at.scrollHeight - at.clientHeight, lineHeight, width, words, x, y };
+    });
+
+  for (const hasTouch of [true, false]) {
+    const context = await asUser(browser, "alice", { hasTouch });
+    try {
+      for (const kind of ["issue", "priority"] as const) {
+        const page = await context.newPage();
+        await page.goto(kind === "issue" ? `/issues/${issue.key}` : `/priorities/${priority.id}`);
+        const header = page.getByTestId(`${kind}-header`);
+        const heading = header.getByRole("heading", { level: 1, name: "Ship it" });
+        const editor = header.getByRole("textbox", {
+          name: kind === "issue" ? "Issue title" : "Title",
+        });
+        const opener =
+          kind === "issue" ? header.getByRole("button", { name: "Edit title" }) : heading;
+        const heightAt = async (width: number) => {
+          await page.setViewportSize({ height: 900, width });
+          await expect(heading).toBeVisible();
+          const closed = await place(heading);
+          await opener.click();
+          await expect(editor).toBeFocused();
+          const height = hasTouch ? Math.max(44, closed.height) : closed.height;
+          expect(
+            await place(editor),
+            `the box of the ${kind}'s title at ${width} px, touch ${hasTouch}`
+          ).toEqual({ ...closed, height });
+          await page.keyboard.press("Enter");
+          await expect(editor).toHaveCount(0);
+          return closed.height;
+        };
+        expect(await heightAt(390)).toBe(38);
+        expect(await heightAt(1024)).toBe(30);
+        await setDefaultFont(page, 32);
+        expect(await heightAt(280)).toBeGreaterThan(44);
+        await page.close();
+      }
+    } finally {
+      await context.close();
+    }
   }
 });
 
