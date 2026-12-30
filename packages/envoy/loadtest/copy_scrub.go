@@ -440,7 +440,24 @@ func finishPrivateData(ctx context.Context, database *store.Store, renamed []str
 		return fmt.Errorf("truncate omit/derived/cache tables: %w", err)
 	}
 
+	_ = fixOwedSettles
 	return forgetProductionSignIns(ctx, database.Pool)
+}
+
+// copyOwedToken stands in the copy for each transaction that owes an issue a settle of its check
+// states (basis_owed and parent_verification_owed of check_state_serials). The settler clears such a
+// number where it is still the one it read, and a later transaction of the copy could be given
+// production's. PostgreSQL gives none the number 1.
+const copyOwedToken = "'1'::xid8"
+
+func fixOwedSettles(ctx context.Context, pool *store.Pool) error {
+	if _, err := pool.Exec(ctx, `update check_state_serials set
+			basis_owed = case when basis_owed is not null then `+copyOwedToken+` end,
+			parent_verification_owed = case when parent_verification_owed is not null then `+copyOwedToken+` end
+		where basis_owed <> `+copyOwedToken+` or parent_verification_owed <> `+copyOwedToken); err != nil {
+		return fmt.Errorf("name the settles production owes by the copy's own token: %w", err)
+	}
+	return nil
 }
 
 func forgetProductionSignIns(ctx context.Context, pool *store.Pool) error {
