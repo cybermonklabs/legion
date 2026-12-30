@@ -535,7 +535,7 @@ func writeFanoutPlace(v *FanoutPlace) []byte {
 // Began nil where the stored began is absent or malformed.
 func DecodeFanoutPlace(raw []byte) (FanoutPlace, error) {
 	r := readRecord("FanoutPlace", raw, FanoutPlaceMaxBytes)
-	r.refuseRepeatedMember(raw)
+	r.refuseRepeatedMember(raw, "began")
 	v := readFanoutPlace(r)
 	return *v, r.failed()
 }

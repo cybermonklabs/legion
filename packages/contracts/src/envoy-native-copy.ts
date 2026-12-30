@@ -125,6 +125,12 @@ export type CopyHeader =
   | Required<HeaderFields>
   | (Omit<HeaderFields, SourceField | "kind"> & { readonly kind: typeof SESSION_LIVE_GAP });
 
+export type WrittenCopyHeader =
+  | (Required<HeaderFields> & { readonly kind: Exclude<CopyKind, typeof SESSION_LIVE_GAP> })
+  | (Omit<HeaderFields, SourceField | "kind"> & {
+      readonly kind: typeof SESSION_LIVE_GAP;
+    } & { readonly [F in SourceField]?: never });
+
 const FIELD_OF_HEADER: ReadonlyMap<string, string> = new Map(
   COPY_HEADER_FIELDS.map((field) => [field.header.toLowerCase(), field.name])
 );
@@ -143,7 +149,7 @@ export function parseCopyHeader(lines: NativeHeaders): CopyHeader {
   return readFormObject(HEADER_FORMS, "CopyHeader", "copy header", Object.fromEntries(values));
 }
 
-export function copyHeaderLines(header: CopyHeader & { readonly kind: CopyKind }): NativeHeaders {
+export function copyHeaderLines(header: WrittenCopyHeader): NativeHeaders {
   const held: Readonly<Record<string, unknown>> = header;
   const lines = COPY_HEADER_FIELDS.flatMap((field) => {
     const value = held[field.name];
@@ -276,7 +282,7 @@ export const COPY_BODY_MAX_BYTES = formMaxBytes(COPY_WIRE_FORMS, "CopyBody");
 export const REMOVAL_BODY_MAX_BYTES = formMaxBytes(COPY_WIRE_FORMS, "RemovalBody");
 export const FANOUT_GAP_MAX_BYTES = formMaxBytes(COPY_WIRE_FORMS, "FanoutGap");
 
-function refuseOtherKinds(kind: CopyKind): void {
+function refuseOtherKinds(kind: string): void {
   switch (kind) {
     case "message":
     case "too_large":
@@ -290,7 +296,7 @@ function refuseOtherKinds(kind: CopyKind): void {
   }
 }
 
-export function decodeCopyBody(kind: CopyKind, body: string | Uint8Array): CopyBody {
+export function decodeCopyBody(kind: string, body: string | Uint8Array): CopyBody {
   refuseOtherKinds(kind);
   return decodeForm(COPY_WIRE_FORMS, "CopyBody", body, COPY_BODY_MAX_BYTES);
 }

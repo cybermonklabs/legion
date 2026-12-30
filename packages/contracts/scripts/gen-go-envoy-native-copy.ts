@@ -53,7 +53,7 @@ ${goConstBlock(
   headers.filter((field) => !(field.name in live)).map((field) => [constant(field), field.header])
 )}
 // copyKindWords is every kind that fan-out writes, in COPY_KINDS's order.
-var copyKindWords = append(slices.Clone(sessionMailCopyKinds), SessionLiveGap)
+var copyKindWords = []string{${copy.COPY_KINDS.map((kind) => JSON.stringify(kind)).join(", ")}}
 
 ${goStruct(
   HEADER_FORMS,

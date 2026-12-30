@@ -36,7 +36,7 @@ export function renderGoForms(
   return [goWords(forms), ...types].join("\n\n");
 }
 
-export function goWords(forms: Forms): string {
+function goWords(forms: Forms): string {
   const words = new Map<string, string>();
   for (const [name, fields] of Object.entries(forms)) {
     for (const field of fields) {
@@ -55,11 +55,8 @@ export function goImports(code: string): string {
   const used = [
     ["encoding/json", "json."],
     ["fmt", "fmt."],
-    ["math", "math."],
-    ["regexp", "regexp."],
     ["slices", "slices."],
     ["strconv", "strconv."],
-    ["strings", "strings."],
   ].filter(([, prefix]) => code.includes(prefix as string));
   return `import (\n${used.map(([path]) => `\t${JSON.stringify(path)}`).join("\n")}\n)`;
 }
@@ -390,7 +387,7 @@ function rootFunctions(forms: Forms, name: string, root: Root): string {
       : `func(raw []byte) (${name}, error) {\nback, err := ${decode}(raw)\n${known}return back, err\n}`;
   return `${exported ? `${blockComment(reads, "// ").join("\n")}\n` : ""}func ${decode}(raw []byte) (${name}, error) {
 r := readRecord(${JSON.stringify(name)}, raw, ${name}MaxBytes)
-r.refuseRepeatedMember(raw)
+r.refuseRepeatedMember(raw${optional.map((field) => `, ${JSON.stringify(field.name)}`).join("")})
 v := read${name}(r)
 return *v, r.failed()
 }
