@@ -1024,7 +1024,7 @@ func TestAConversationTextIsCountedUnderNoProject(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "seed a conversation's file", `insert into artifacts (id, session_id, slug, name, kind, created_by) values ($1::uuid, 'conversation', 'note', 'Note', 'doc', $2::jsonb)`,
 		file, author)
 	apitest.SeedExec(t, rig.Database, "seed the file's text", `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1::uuid, 1, 'The file holds thornwick', '[]'::jsonb)`, file)
-	apitest.SeedExec(t, rig.Database, "seed a comment on the file", `insert into comments (id, artifact_id, author, body, node_kind, node_address) values (gen_random_uuid(), $1::uuid, $2::jsonb, 'A comment holds galdrenfell', 'comment', gen_random_uuid()::text)`,
+	apitest.SeedExec(t, rig.Database, "seed a comment on the file", `insert into comments (id, artifact_id, author, body) values (gen_random_uuid(), $1::uuid, $2::jsonb, 'A comment holds galdrenfell')`,
 		file, author)
 	termsOwnerSettle(t, rig, false)
 	testserver.RefreshTermStatsPass(t, rig.Database, home)
@@ -1470,7 +1470,7 @@ func (*termsOwnerTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQuer
 
 func termsOwnerKeptStatement(t *testing.T, rig *testserver.PrivateProjectRig, viewer model.Viewer, lexemes []string) []any {
 	t.Helper()
-	ctx := t.Context()
+	ctx := store.WithOwnerRules(t.Context(), "POST /api/v1/issues", []store.OwnerRule{store.OwnerWeighsRelatedTerms})
 	tracer := &termsOwnerTracer{}
 	config := rig.Database.Pool.Config().Copy()
 	if config.ConnConfig.Tracer != nil {
@@ -1483,7 +1483,10 @@ func termsOwnerKeptStatement(t *testing.T, rig *testserver.PrivateProjectRig, vi
 		t.Fatalf("open the traced pool: %v", err)
 	}
 	defer pool.Close()
-	if _, _, err := core.ReadRelatedTermCountsForTest(ctx, pool, apitest.BrokerTestProject, lexemes, core.RelatedExclusionForTest{}, model.Actor{}, viewer); err != nil {
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		_, _, err := core.ReadRelatedTermCountsForTest(ctx, tx, apitest.BrokerTestProject, lexemes, core.RelatedExclusionForTest{}, model.Actor{}, viewer)
+		return err
+	}); err != nil {
 		t.Fatalf("count on the traced pool: %v", err)
 	}
 	tracer.mu.Lock()
