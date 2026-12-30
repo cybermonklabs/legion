@@ -7027,7 +7027,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/store:store_test	go	["TestMalformedWorkflowCloseCannotSelectOperatorAuthority"]	300	["//packages/daemon/internal/store:store_test_shard_5","go",["TestMalformedWorkflowCloseCannotSelectOperatorAuthority"]]
 //packages/daemon/internal/store:store_test	go	["TestMarkDeliveryRanIsFencedOnTheDeliveryID"]	300	["//packages/daemon/internal/store:store_test_shard_6","go",["TestMarkDeliveryRanIsFencedOnTheDeliveryID"]]
 //packages/daemon/internal/store:store_test	go	["TestMarkDeliveryRanMakesTheCreditOfTheCopyFinal"]	300	["//packages/daemon/internal/store:store_test_shard_5","go",["TestMarkDeliveryRanMakesTheCreditOfTheCopyFinal"]]
-//packages/daemon/internal/store:store_test	go	["TestMergedHeadsAreEveryMergedHeadTheIssuesRecordNames"]	300	["//packages/daemon/internal/store:store_test_shard_7","go",["TestMergedHeadsAreEveryMergedHeadTheIssuesRecordNames"]]
+//packages/daemon/internal/store:store_test	go	["TestMergedHeadsAreConfirmedOwnRepositoryHeads"]	300	["//packages/daemon/internal/store:store_test","go",["TestMergedHeadsAreEveryMergedHeadTheIssuesRecordNames"]]
 //packages/daemon/internal/store:store_test	go	["TestMergedIntoIssueBaseMigrationAndWayBack"]	300	["//packages/daemon/internal/store:store_test_shard_12","go",["TestMergedIntoIssueBaseMigrationAndWayBack"]]
 //packages/daemon/internal/store:store_test	go	["TestMessageWakePacingUpgradeAndWayBack"]	300	["//packages/daemon/internal/store:store_test_shard_8","go",["TestMessageWakePacingUpgradeAndWayBack"]]
 //packages/daemon/internal/store:store_test	go	["TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks"]	300	["//packages/daemon/internal/store:store_test_shard_5","go",["TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks"]]
@@ -15081,7 +15081,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/going:going_test	go	["TestThePassageIsCutToRunes"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestThePassageIsCutToRunes"]]
 //packages/envoy/internal/dispatch/api/tests/going:going_test	go	["TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas"]]
 //packages/envoy/internal/dispatch/api/tests/going:going_test	go	["TestTheSweepReadsOfTheRunsPastTheHourAreBounded"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheSweepReadsOfTheRunsPastTheHourAreBounded"]]
-//packages/envoy/internal/dispatch/api/tests/going:going_test	go	["TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2"]]
+//packages/envoy/internal/dispatch/api/tests/going:going_test	go	["TestTheV2ClaimFollowAndResolveCallsRunAgainstV2"]	300	["//packages/envoy/internal/dispatch/api/tests/going:going_test","go",["TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2"]]
 //packages/envoy/internal/dispatch/api/tests/going:going_test	go	["TestTwoWritersAppendingFramesOfOneRunTakeGaplessSequences"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTwoWritersAppendingFramesOfOneRunTakeGaplessSequences"]]
 //packages/envoy/internal/dispatch/api/tests/graph:graph_test	go	["TestABackwardLensChainOfAHundredAndTwentyAnswersFiftyInAll"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestABackwardLensChainOfAHundredAndTwentyAnswersFiftyInAll"]]
 //packages/envoy/internal/dispatch/api/tests/graph:graph_test	go	["TestABlockAskBelongsToTheVersionThatAddedIt"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestABlockAskBelongsToTheVersionThatAddedIt"]]
@@ -21268,7 +21268,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/model:model_test	go	["TestIsPersonIsThePersonsOwnCredentialAlone"]	300	-
 //packages/envoy/internal/dispatch/model:model_test	go	["TestIssueDependencyCopiesFollowStoredBlockedBy"]	300	-
 //packages/envoy/internal/dispatch/model:model_test	go	["TestIssueEventsKeepEqualDependencySpellings"]	300	-
-//packages/envoy/internal/dispatch/model:model_test	go	["TestTypedAndMapPayloadsNameTheSameReferenceKeys"]	300	-
 //packages/envoy/internal/dispatch/modelpace:modelpace_test	go	["TestACallHeldByItsCeilingKeepsNoPlaceInItsDeploymentsLine"]	300	-
 //packages/envoy/internal/dispatch/modelpace:modelpace_test	go	["TestACallerWithALimiterOfItsOwnBreaksTheDeploymentsQuota"]	300	-
 //packages/envoy/internal/dispatch/modelpace:modelpace_test	go	["TestACallersTokensAMinuteAreTheSmallerOfItsDeploymentsAndItsCeiling"]	300	-
