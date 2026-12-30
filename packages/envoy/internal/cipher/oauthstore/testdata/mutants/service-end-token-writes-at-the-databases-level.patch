@@ -1,0 +1,18 @@
+# service-end-token-writes-at-the-databases-level: the transaction of a trade runs at the level that the database gives it, so it does not see the end that it waited for.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses_at_each_level_that_the_database_gives_a_transaction/an_actors_binding
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses_at_each_level_that_the_database_gives_a_transaction/a_daemons_mint
+# package: ./internal/cipher/oauth/
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses_at_each_level_that_the_database_gives_a_transaction_a_pods_trade
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses_at_each_level_that_the_database_gives_a_transaction_a_machines_trade
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -213,7 +213,7 @@
+ 	if state, ok := ctx.Value(txKey{}).(txState); ok {
+ 		return context.WithValue(ctx, txKey{}, txState{tx: state.tx, fence: state.fence}), nil
+ 	}
+-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
++	tx, err := s.pool.Begin(ctx)
+ 	if err != nil {
+ 		return ctx, fmt.Errorf("begin OAuth storage transaction: %w", err)
+ 	}

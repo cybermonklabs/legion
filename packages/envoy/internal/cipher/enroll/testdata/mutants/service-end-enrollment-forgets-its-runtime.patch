@@ -1,0 +1,15 @@
+# service-end-enrollment-forgets-its-runtime: a pod is enrolled again after its end, by the launcher of another pod.
+# package: ./internal/cipher/enroll/
+# must fail: TestNoRightEscapesAnEnd/the_end_waits_for/an_enrollment_of_the_runtime_by_another_pods_launcher
+# must fail: TestNoRightEscapesAnEnd/the_end_refuses_at_each_level_that_the_database_gives_a_transaction/an_enrollment_of_the_runtime_by_another_pods_launcher
+--- a/packages/envoy/internal/cipher/enroll/service_end.go
++++ b/packages/envoy/internal/cipher/enroll/service_end.go
+@@ -66,7 +66,7 @@
+ 
+ func (s *Service) admitCreate(ctx context.Context, tx pgx.Tx, cred Credential, in Enrollment) error {
+ 	live, err := s.admitLogin(ctx, tx, cred.ID, func(login serviceends.Origin) []serviceends.Origin {
+-		return []serviceends.Origin{login, runtimeOrigin(in.Kind, in.RuntimeID)}
++		return []serviceends.Origin{login}
+ 	})
+ 	if err == nil && !live {
+ 		return ErrUnauthenticated

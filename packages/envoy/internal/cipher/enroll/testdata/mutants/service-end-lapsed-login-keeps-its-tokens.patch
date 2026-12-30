@@ -1,0 +1,21 @@
+# service-end-lapsed-login-keeps-its-tokens: an end leaves the tokens of a login that has run out.
+# package: ./internal/cipher/enroll/
+# must fail: TestWhatAnEndEnds/each_login_of_an_account
+--- a/packages/envoy/internal/cipher/enroll/enroll.go
++++ b/packages/envoy/internal/cipher/enroll/enroll.go
+@@ -1635,12 +1635,12 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	if err := oauthstore.DeleteCredentialTokens(ctx, tx, id); err != nil {
+-		return err
+-	}
+ 	if !live {
+ 		return nil
+ 	}
++	if err := oauthstore.DeleteCredentialTokens(ctx, tx, id); err != nil {
++		return err
++	}
+ 	if _, err := tx.Exec(ctx, `update launcher_credentials set expires_at = now() where id = $1`, id); err != nil {
+ 		return err
+ 	}
