@@ -18,6 +18,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -1522,5 +1523,39 @@ func TestAReceiverClaimsNoConsumerOfAnotherName(t *testing.T) {
 	}
 	if after.Config.DeliverSubject != before.Config.DeliverSubject {
 		t.Fatalf("the claim moved the durable to %s, whose messages a term under the other name ignores", after.Config.DeliverSubject)
+	}
+}
+
+func TestARefusedClaimLeavesTheBindNoEvidence(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	handle, _ := recordingHandler()
+	rig := newReceiverRig(t, uri, "refused-claim-evidence", "pod-a", handle, testReceiveTiming(), testLeaseTiming())
+	ctx := testwait.Context(t)
+	holder, between := &bindEvidenceHolder{}, &leaseBetween{unread: true}
+	rig.receiver.bindings, rig.lease.between = holder, between
+	acquisition := holder.acquire()
+	acquisition.underLease(between, func(*natsgo.ConsumerInfo) bool { return true })
+	durable, err := rig.receiver.prepare(ctx, durableRead, acquisition)
+	if err != nil {
+		t.Fatalf("create the durable: %v", err)
+	}
+	subject := durable.Config.DeliverSubject
+	if err := rig.receiver.begin(ctx, rig.consumer+"-earlier", subject, 0, 0, acquisition); !errors.Is(err, errDurableHeld) {
+		t.Fatalf("the bind under the name of an earlier consumer = %v, want %v", err, errDurableHeld)
+	}
+	if holder.evidence() != nil || acquisition.held != nil || holder.acquire() != acquisition || rig.lease.Status().Between != between {
+		t.Errorf("the refused claim left the bind %+v, the holder %+v and the lease's pod between %+v, want no bind, no holder and %+v",
+			holder.evidence(), acquisition.held, rig.lease.Status().Between, between)
+	}
+	if err := clock.Real().Sleep(ctx, durableProbeConfirm); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.receiver.prepare(ctx, durableRead, acquisition); err != nil {
+		t.Fatalf("read the durable again: %v", err)
+	}
+	acquisition.bound(subject)
+	if evidence := holder.evidence(); evidence.heldBefore || evidence.holder != nil {
+		t.Errorf("the bind after the refused claim = %+v with the holder %+v, want a first bind that no other holder preceded", evidence, evidence.holder)
 	}
 }
