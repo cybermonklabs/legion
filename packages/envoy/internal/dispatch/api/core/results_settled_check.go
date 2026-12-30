@@ -178,29 +178,34 @@ func preparedCheckBlocks(
 		}
 		return checks, err
 	}
-	tree, err := parseTypedBlocks(artifact.ID, "check", projection.Markdown)
+	checks, err := projectedCheckBlocks(ctx, q, projection, trees)
+	if err == nil {
+		addressChecks(checks, artifact)
+	}
+	return checks, err
+}
+
+func liveVerification(ctx context.Context, documents docs.API, artifactID string) (*IssueStateVerification, error) {
+	markdown, err := documents.Text(ctx, artifactID)
 	if err != nil {
 		return nil, err
 	}
-	checks := checkBlocksOfTree(artifact.ID, tree, nil, trees)
+	return &IssueStateVerification{Artifact: artifactID, Markdown: markdown}, nil
+}
+
+func projectedCheckBlocks(ctx context.Context, q Queryer, projection *IssueStateVerification, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
+	tree, err := parseTypedBlocks(projection.Artifact, "check", projection.Markdown)
+	if err != nil {
+		return nil, err
+	}
+	checks := checkBlocksOfTree(projection.Artifact, tree, nil, trees)
 	if len(checks) == 0 {
 		return []displaymodel.CheckBlock{}, nil
 	}
 	if err := stampChecksFromStoredVersion(tree, checks, projection.Version); err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, `
-		select block_id, changed_version, text_sha256
-		from document_blocks where artifact_id = $1 and type = 'check'
-	`, artifact.ID)
-	if err != nil {
-		return nil, err
-	}
-	if err := completeCheckIndex(rows, checks, false); err != nil {
-		return nil, err
-	}
-	addressChecks(checks, artifact)
-	return checks, nil
+	return checks, completeLiveCheckIndex(ctx, q, projection.Artifact, checks)
 }
 
 func seedPreparedCheckWords(reader *ComparisonReader, projection *IssueStateVerification, checks []displaymodel.CheckBlock) error {
@@ -270,17 +275,21 @@ func LiveCheckBlocks(ctx context.Context, q Queryer, documents docs.API, artifac
 	if len(checks) == 0 {
 		return []displaymodel.CheckBlock{}, nil
 	}
+	return checks, completeLiveCheckIndex(ctx, q, artifactID, checks)
+}
+
+func completeLiveCheckIndex(ctx context.Context, q Queryer, artifactID string, checks []displaymodel.CheckBlock) error {
 	rows, err := q.Query(ctx, `
 		select block_id, changed_version, text_sha256
 		from document_blocks where artifact_id = $1 and type = 'check'
 	`, artifactID)
+	if err == nil {
+		err = completeCheckIndex(rows, checks, false)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("read the indexed checks of %s: %w", artifactID, err)
+		return fmt.Errorf("read the indexed checks of %s: %w", artifactID, err)
 	}
-	if err := completeCheckIndex(rows, checks, false); err != nil {
-		return nil, fmt.Errorf("read the indexed checks of %s: %w", artifactID, err)
-	}
-	return checks, nil
+	return nil
 }
 
 func completeCheckIndex(rows pgx.Rows, checks []displaymodel.CheckBlock, approved bool) error {

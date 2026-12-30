@@ -259,6 +259,16 @@ func (s *Server) ReadProjectedCloseChecks(
 		return read, err
 	}
 	ctx = store.WithoutBeforeCommit(ctx)
+	if projection == nil {
+		approved, err := approvedVerificationVersion(ctx, pool, read.inputs.artifact)
+		if err == nil && approved == 0 {
+			projection, err = liveVerification(ctx, s.Deps.Docs, read.inputs.artifact)
+		}
+		if err != nil {
+			read.Refusal = err
+			return read, nil
+		}
+	}
 	results, reader, err := s.discoverIssueChecks(ctx, key, NoCommitNamed, readOnly, nil, nil, ResultsView{}, projection)
 	if reader != nil && len(reader.wholeReads) > 0 {
 		flushErr := func() error {

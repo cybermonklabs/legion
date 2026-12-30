@@ -5,10 +5,12 @@ package plain_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock"
@@ -130,6 +132,78 @@ func TestAnIssueClosesBesideADocumentAtTheItemLimit(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // each document holds about a million CRDT items.
+func TestACloseBesideAFullVerificationReadsTheWordsOfItsChecks(t *testing.T) {
+	checks := func(attributes string) string {
+		return apitest.CiCheckBlock("edited", attributes) + "\n" + apitest.CiCheckBlock("kept", attributes)
+	}
+	recorded := checks(apitest.CiCheckOrdinary)
+	for _, test := range []struct {
+		name, edited string
+		closes       bool
+	}{
+		{"a check has other words", ":::check{#edited " + apitest.CiCheckOrdinary + "}\nThe server refuses a request without a key.\n:::\n\n" +
+			apitest.CiCheckBlock("kept", apitest.CiCheckOrdinary), false},
+		{"only the branches of the checks changed", checks(apitest.CiCheckOrdinary + ` branches="legion/work"`), true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			options, github := testserver.AfterMergeGitHubOptions(t, nil)
+			options.Settle = time.Hour
+			handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
+			documents := deps.Docs.(*docs.Service)
+			rig := &testserver.AfterMergeRig{Handler: handler, Database: database, Github: github, Served: served}
+			issue := rig.Issue(t, "Close beside a full Verification", recorded)
+			apitest.WriteKnownMergeOnBase(t, database, apitest.CloseRepo, 31, apitest.HeadCommit, issue, "main", apitest.AfterMergeM)
+			apitest.VerifyFixturePullRepository(t, database, apitest.CloseRepo, 31)
+			rig.Record(t, issue, "edited", "tester", "pass", apitest.HeadCommit)
+			rig.Record(t, issue, "kept", "tester", "pass", apitest.HeadCommit)
+			apitest.SettleIssue(t, documents, issue)
+			read := apitest.ReadResults(t, handler, issue)
+			for _, check := range []string{"edited", "kept"} {
+				if stands := apitest.CheckOf(t, read, check).PassStands; stands.Answer != "yes" {
+					t.Fatalf("before the edit the check %s stands as %+v, want a pass", check, stands)
+				}
+			}
+			if err := documents.Evict(t.Context(), read.VerificationArtifactID); err != nil {
+				t.Fatal(err)
+			}
+			writeStoredBlocks(t, database, read.VerificationArtifactID, func(*pmdoc.Node) []*pmdoc.Node {
+				typed := parseTyped(t, test.edited+"\nTyped last.\n")
+				typed[2].Attrs.BlockID = pmdoc.Attr[string]{}
+				return typed
+			})
+			full := fillToItemLimit(t, database, read.VerificationArtifactID)
+
+			for _, route := range []struct {
+				method, path string
+				body         func() map[string]any
+			}{
+				{http.MethodPut, apitest.IssueStatePath(issue), func() map[string]any { return map[string]any{"state": "done"} }},
+				{http.MethodPatch, "/api/v1/issues/" + issue, func() map[string]any { return map[string]any{"status": "done"} }},
+				{http.MethodPost, "/api/v2/issues/" + issue + "/close", func() map[string]any {
+					return map[string]any{"request_id": uuid.NewString(), "expected_revision": apitest.ReadMarkedIssueState(t, database, issue).LastSeq}
+				}},
+			} {
+				response := apitest.DispatchRequest(t, handler, route.method, route.path, route.body(), "alice")
+				if !test.closes {
+					if text := response.Body.String(); response.Code != http.StatusConflict || !strings.Contains(text, "edited (") || strings.Contains(text, "kept (") {
+						t.Errorf("%s %s = %d %s, want a refusal for the edited check alone", route.method, route.path, response.Code, text)
+					}
+					continue
+				}
+				if response.Code != http.StatusOK {
+					t.Errorf("%s %s = %d %s, want the issue closed", route.method, route.path, response.Code, response.Body)
+					continue
+				}
+				apitest.SetIssueStatus(t, handler, issue, "todo")
+			}
+			if count := storedItems(t, database, read.VerificationArtifactID); count != full {
+				t.Errorf("the closes left the Verification %d items, want the %d it held", count, full)
+			}
+		})
+	}
+}
+
 const itemLimitQuestion = ":::ask{#full-question urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n\nTyped last.\n"
 
 type closePauseKey struct{}
@@ -154,21 +228,32 @@ func (c *closePauseClock) during(handler http.Handler) http.Handler {
 
 func typeWithoutBlockIDs(t *testing.T, database *store.Store, document, markdown string) {
 	t.Helper()
-	typed, err := pmdoc.Parse(markdown)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, block := range typed.Children {
+	typed := parseTyped(t, markdown)
+	for _, block := range typed {
 		if block.ID() != "full-question" {
 			block.Attrs.BlockID = pmdoc.Attr[string]{}
 		}
 	}
+	writeStoredBlocks(t, database, document, func(stored *pmdoc.Node) []*pmdoc.Node { return append(stored.Children, typed...) })
+}
+
+func parseTyped(t *testing.T, markdown string) []*pmdoc.Node {
+	t.Helper()
+	typed, err := pmdoc.Parse(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return typed.Children
+}
+
+func writeStoredBlocks(t *testing.T, database *store.Store, document string, blocks func(stored *pmdoc.Node) []*pmdoc.Node) {
+	t.Helper()
 	if err := docs.AppendStoredChangeForTest(t.Context(), database, document, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 		tree, err := pmdoc.ReadInTransaction(transaction, fragment)
 		if err != nil {
 			return err
 		}
-		tree.Children = append(tree.Children, typed.Children...)
+		tree.Children = blocks(tree)
 		return pmdoc.Update(transaction, fragment, tree)
 	}); err != nil {
 		t.Fatal(err)
