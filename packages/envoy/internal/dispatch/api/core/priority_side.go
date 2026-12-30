@@ -80,7 +80,7 @@ func (s *Server) readPriorityShares(ctx context.Context) (*priorityShares, error
 	var none float32
 	var values []int16
 	var freqs []float32
-	err := s.Deps.Store.Pool.QueryRow(ctx, `
+	err := s.Deps.System.Pool.QueryRow(ctx, `
 		select null_frac, coalesce(most_common_vals::text::smallint[], '{}'), coalesce(most_common_freqs, '{}')
 		from pg_stats
 		where schemaname = 'public' and tablename = 'issue_resolved' and attname = 'priority' and not inherited`).Scan(&none, &values, &freqs)

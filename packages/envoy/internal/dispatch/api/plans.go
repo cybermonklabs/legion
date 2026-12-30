@@ -349,12 +349,13 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	} else {
 		eligibility = nil
 	}
+	var other *workflowstore.OtherIssueError
 	switch {
 	case errors.Is(err, workflowstore.ErrPlanInput):
 		core.WriteError(w, r, apicode.PlanInput, err.Error())
 		return
-	case errors.Is(err, workflowstore.ErrPlanOtherIssue):
-		core.WriteError(w, r, apicode.PlanOtherIssue, err.Error())
+	case errors.As(err, &other):
+		s.writeOtherIssueError(w, r, tx, apicode.PlanOtherIssue, other)
 		return
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
@@ -385,6 +386,22 @@ type planDispositionWrite struct {
 	issue, id string
 	version   int
 	body      []byte
+}
+
+func (s *server) writeOtherIssueError(w http.ResponseWriter, r *http.Request, q store.Queryer, code apicode.Code, other *workflowstore.OtherIssueError) {
+	if core.ViewerHidesRows(r.Context()) {
+		var seen bool
+		if err := q.QueryRow(r.Context(), `select exists (select from issues where key = $1)`, other.Issue).Scan(&seen); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if !seen {
+			core.WriteError(w, r, code, other.Message(core.HiddenIssueHolder))
+			return
+		}
+	}
+	core.NoteRefusalItem(r.Context(), core.RefusalItem{Table: "issues", ID: other.Issue})
+	core.WriteError(w, r, code, other.Error())
 }
 
 func (s *server) answerPlanDispositionReplay(w http.ResponseWriter, r *http.Request, q store.Queryer, sent *planDispositionWrite, release func()) bool {

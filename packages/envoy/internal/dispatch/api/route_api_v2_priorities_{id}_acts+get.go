@@ -10,7 +10,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/priorities/{id}/acts", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightFilteredForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/priorities/{id}/history"),
 		Description: "One priority's own acts. " +
 			"field is what was stated - title, description, owner and rank, state (live when " +

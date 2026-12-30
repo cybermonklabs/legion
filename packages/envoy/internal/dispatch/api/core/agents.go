@@ -61,7 +61,7 @@ func (s *Server) VisibleSessionTitlesOn(ctx context.Context, q store.Queryer, id
 	if err != nil {
 		return nil, err
 	}
-	_, copying := ctx.Value(contentProtectionKey{}).(*contentProtection)
+	copying := CopiesContent(ctx)
 	if access.SeesEveryRow(viewer) && !copying {
 		return nil, nil
 	}

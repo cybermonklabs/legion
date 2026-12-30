@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	// Named so, since the closure text of StepWrite.attributes would hide the package.
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -263,7 +263,7 @@ func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 		return Step{}, nil, unmadeError{refusal(ErrStepInput, "step %s holds no node yet, and this write, which would make it, does not name its %s: the first write of a step names its task, kind, step, role and generation",
 			id, strings.Join(missing, ", "))}
 	case errors.As(err, &other):
-		return Step{}, nil, fmt.Errorf("%w: step %s is part of %s, and this write names %s", ErrStepOtherIssue, id, other.issue, write.Issue)
+		return Step{}, nil, &OtherIssueError{refusal: ErrStepOtherIssue, node: "step " + id, Issue: other.issue, named: write.Issue}
 	case errors.Is(err, errOtherMaker):
 		return Step{}, nil, fmt.Errorf("%w: step %s was made by another writer, and this writer writes only an acceptance it made itself", ErrStepOtherWriter, id)
 	case err != nil:
@@ -347,32 +347,36 @@ func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, []st
 	if err != nil {
 		return writtenNode{}, nil, fmt.Errorf("encode the writer of %s %s: %w", write.kind, write.id, err)
 	}
-	made := false
-	if write.makes {
-		var inserted string
-		err := tx.QueryRow(ctx, `
-			insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-			values ($1, $2, $1, '`+VisibilityProject+`', '`+StateLive+`', '{}', $3, $4, $5)
-			on conflict (kind, id) do nothing
-			returning id
-		`, write.kind, write.id, write.at, writer, NoEvent).Scan(&inserted)
-		switch {
-		case err == nil:
-			made = true
-		case !errors.Is(err, pgx.ErrNoRows):
-			return writtenNode{}, nil, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
-		}
-	}
-
+	made, found := false, false
 	var node writtenNode
-	err = tx.QueryRow(ctx, `
-		select attributes, made_by, made_at from workflow_nodes where kind = $1 and id = $2 for update
-	`, write.kind, write.id).Scan(&node.attributes, &node.madeBy, &node.madeAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return writtenNode{}, nil, errNoNode
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		store.QueueAsOwner(b, store.OwnerHoldsWorkflowNode, func(b *store.WriteBatch) {
+			if write.makes {
+				b.Queue("make the node", `
+					insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+					values ($1, $2, $1, '`+VisibilityProject+`', '`+StateLive+`', '{}', $3, $4, $5)
+					on conflict (kind, id) do nothing
+					returning id
+				`, write.kind, write.id, write.at, writer, NoEvent).QueryRow(func(row pgx.Row) error {
+					var err error
+					made, err = scanned(row, new(string))
+					return err
+				})
+			}
+			b.Queue("read the node", `
+				select attributes, made_by, made_at from workflow_nodes where kind = $1 and id = $2 for update
+			`, write.kind, write.id).QueryRow(func(row pgx.Row) error {
+				var err error
+				found, err = scanned(row, &node.attributes, &node.madeBy, &node.madeAt)
+				return err
+			})
+		})
+		return nil
+	}); err != nil {
+		return writtenNode{}, nil, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
 	}
-	if err != nil {
-		return writtenNode{}, nil, fmt.Errorf("read %s %s: %w", write.kind, write.id, err)
+	if !found {
+		return writtenNode{}, nil, errNoNode
 	}
 	var held map[string]json.RawMessage
 	if err := json.Unmarshal(node.attributes, &held); err != nil {
@@ -449,6 +453,14 @@ func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, []st
 		return writtenNode{}, nil, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
 	}
 	return node, set, nil
+}
+
+func scanned(row pgx.Row, dest ...any) (bool, error) {
+	err := row.Scan(dest...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // sameMaker reports whether the maker a node row holds, madeBy, is actor (model.Actor.SameAs): a

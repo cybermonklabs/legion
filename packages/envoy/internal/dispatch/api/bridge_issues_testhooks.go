@@ -315,7 +315,11 @@ var PriorityReadAnswerTargetsForTest = (*priorityReadAnswer).targets
 
 var PriorityReadSelectForTest = priorityReadSelect
 
+var PriorityReadReaderQueryForTest = priorityReadReaderQuery
+
 var PrioritySummaryQueryForTest = prioritySummaryQuery
+
+var PrioritySummaryReaderQueryForTest = prioritySummaryReaderQuery
 
 var ProjectListQueryForTest = projectListQuery
 

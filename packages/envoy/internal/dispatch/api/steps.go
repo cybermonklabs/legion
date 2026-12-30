@@ -246,6 +246,7 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		put = workflowstore.PutOwnAcceptance
 	}
 	written, set, err := put(r.Context(), tx, write, actor, time.Now())
+	var other *workflowstore.OtherIssueError
 	switch {
 	case errors.Is(err, workflowstore.ErrStepUnmade):
 		core.WriteError(w, r, unmade, err.Error())
@@ -253,8 +254,8 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 	case errors.Is(err, workflowstore.ErrStepInput):
 		core.WriteError(w, r, apicode.StepInput, err.Error())
 		return
-	case errors.Is(err, workflowstore.ErrStepOtherIssue):
-		core.WriteError(w, r, apicode.StepOtherIssue, err.Error())
+	case errors.As(err, &other):
+		s.writeOtherIssueError(w, r, tx, apicode.StepOtherIssue, other)
 		return
 	case errors.Is(err, workflowstore.ErrStepOtherWriter):
 		core.WriteError(w, r, apicode.StepWriter, err.Error()+"; otherwise "+core.IssueDaemonText("a step record", key))

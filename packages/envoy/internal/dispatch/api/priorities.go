@@ -166,14 +166,30 @@ func descriptionReferences(description string, origins text.Origins) ([]string, 
 	return references, nil
 }
 
-func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
-	projects := make([]string, 0, len(query["project"]))
-	for _, project := range query["project"] {
-		if named := strings.TrimSpace(project); named != "" {
-			projects = append(projects, named)
+const noPriorityProject = ""
+
+func priorityProjectsAsked(ctx context.Context, named []string) []string {
+	asked, seen := false, core.ProjectSeen(ctx)
+	projects := make([]string, 0, len(named))
+	for _, project := range named {
+		project = strings.TrimSpace(project)
+		if project == "" {
+			continue
+		}
+		asked = true
+		if seen(project) {
+			projects = append(projects, project)
 		}
 	}
+	if asked && len(projects) == 0 {
+		return []string{noPriorityProject}
+	}
+	return projects
+}
+
+func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	projects := priorityProjectsAsked(r.Context(), query["project"])
 	summary := query.Get("summary") == "true"
 	accesslog.NotePrioritiesForm(r.Context(), accesslog.PrioritiesV1, accesslog.PrioritiesForm(summary))
 	body, _, err := s.readPriorities(r.Context(), projects, summary)

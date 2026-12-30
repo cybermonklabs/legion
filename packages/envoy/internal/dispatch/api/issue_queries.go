@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -300,8 +299,17 @@ var issueSubjectsJoins = `left join (
 	` + issueSummaryPrimaryArtifactJoin + `
 	left join (
 		select a.issue_key, count(*) as total
-		from ` + askrows.Unchecked(askrows.IssueKey, askrows.RowOpen) + ` a
-		where a.row_open and a.issue_key in (select key from subjects)
+		from (
+			select newest.id::uuid as id
+			from (
+				select distinct on (e.payload->>'id') e.payload->>'id' as id, e.payload->>'state' as state
+				from ` + asof.AskEventsAtCut(`array(select k.id::text from public.asks k where k.issue_key = any(array(select key from subjects)))`, asof.CutArgument) + `
+				order by e.payload->>'id', e.id desc
+			) newest
+			where coalesce(newest.state, 'open') = 'open'
+			offset 0
+		) open_ask
+		join public.asks a on a.id = open_ask.id
 		group by a.issue_key
 	) open_asks on open_asks.issue_key = i.key`
 
@@ -996,6 +1004,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			missing = true
 			return nil
 		}
+		core.WithholdPriorities(ctx, &issue.Advances, &issue.AdvancesRevision)
 		read.issue, read.progress = issue, progress
 		return err
 	})
@@ -1107,6 +1116,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	if err := projection.Apply(ctx, s.Deps.Store.Pool, false); err != nil {
 		return issueRead{}, err
 	}
+	core.CollectIssueKeys(ctx, append(projection.Keys(), read.issue.Key)...)
 	read.issue.ExternalLinks = links
 	read.referencedByCount = issueCounts[read.issue.Key]
 	if err := withoutUnseenPlanNeeds(ctx, s.Deps.Store.Pool, read.planNeeds, read.planNeededBy); err != nil {

@@ -75,8 +75,19 @@ func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Eve
 	if err := json.Unmarshal(payload, &fields); err != nil {
 		return false, fmt.Errorf("decode event %d: %w", event.ID, err)
 	}
+	emptied := false
+	if !viewer.Open && contracts.IsDispatchIssueEvent(event.Type) {
+		for field, none := range unreadPriorities {
+			if value, present := fields[field]; present && string(value) != none {
+				fields[field], emptied = json.RawMessage(none), true
+			}
+		}
+	}
 	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
 	projected, err := projection.Apply(payload, fields, event.Project, sees, seesUnknownReplySource)
+	if err == nil && projected == nil && emptied {
+		projected, err = contracts.EncodeInStoredOrder(payload, fields)
+	}
 	if err != nil {
 		return false, fmt.Errorf("project event %d: %w", event.ID, err)
 	}

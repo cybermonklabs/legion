@@ -7,11 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/rating", Caller: core.CallerRule{Kind: core.CallerLegionDaemonForAPI, Record: "a step record"}, Versions: core.OnlyV2ForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerHoldsWorkflowNode},
+		Method:     http.MethodPut, Pattern: "/issues/{key}/steps/{id}/rating", Caller: core.CallerRule{Kind: core.CallerLegionDaemonForAPI, Record: "a step record"}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: fmt.Sprintf("Write the rating of a retro's run, a bearer naming its session in actor: rating, %d to %d, is how well "+
 			"the plan the issue ran fit its work in the view of the agent that did the retro, and rating_reason its "+

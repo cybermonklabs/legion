@@ -717,7 +717,11 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 		if len(move.changed) > 0 {
-			if inheriting, err = refs.IssueInheritingDescendantRows(ctx, tx, key); err != nil {
+			err = store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(owner store.Queryer) (err error) {
+				inheriting, err = refs.IssueInheritingDescendantRows(ctx, owner, key)
+				return err
+			})
+			if err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
@@ -815,6 +819,8 @@ func (s *Server) PrepareIssueWrite(
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
+	shown := before
+	WithholdPriorities(ctx, &shown.Advances, &shown.AdvancesRevision)
 	before, err = s.OwnerIssueRead(ctx, tx, before)
 	if err != nil {
 		return IssueWriteResult{}, err
@@ -968,10 +974,9 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
-	var heldAdvances []string
-	if input.Advances != nil {
-		heldAdvances = ownAdvances(before.Advances)
-		if err := refuseAdvancesRevision(heldAdvances, before.AdvancesRevision, input.AdvancesRevision, advances); err != nil {
+	heldAdvances := ownAdvances(shown.Advances)
+	if input.Advances != nil && !hidesPriorities(ctx) {
+		if err := refuseAdvancesRevision(heldAdvances, shown.AdvancesRevision, input.AdvancesRevision, advances); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
@@ -1206,7 +1211,7 @@ func (s *Server) PrepareIssueWrite(
 				}
 			}
 			if joined == nil {
-				if err := ledger.CommitReading(ctx, s.GoingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
+				if err := ledger.CommitReading(ctx, s.GoingIssueCommit(ctx, "field", shown, key, http.StatusOK)); err != nil {
 					return IssueWriteResult{}, err
 				}
 			}
@@ -1579,7 +1584,7 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 		}
-		goingCommit := s.GoingIssueCommit(ctx, "field", before, key, http.StatusOK)
+		goingCommit := s.GoingIssueCommit(ctx, "field", shown, key, http.StatusOK)
 		var admissionReply json.RawMessage
 		if _, keyed := ctx.Value(RequestKeyClaimKey{}).(RequestKeyClaim); keyed && input.CheckAdmission && statusChanged {
 			priorCommit := goingCommit
@@ -1899,11 +1904,11 @@ func refuseTakenExternalLinks(ctx context.Context, q Queryer, key string, existi
 		var url, owner, project string
 		_, err = pgx.ForEachRow(rows, []any{&url, &owner, &project}, func() error {
 			if hides && !slices.Contains(viewer.Sees, project) {
-				owner = hiddenIssueHolder
+				owner = HiddenIssueHolder
 			}
 			exactOwners[url] = owner
 			if github, ok := githubLinkForms(url); ok {
-				if prior := foldedOwners[github.comparison]; prior == "" || prior == hiddenIssueHolder {
+				if prior := foldedOwners[github.comparison]; prior == "" || prior == HiddenIssueHolder {
 					foldedOwners[github.comparison] = owner
 				}
 			}
@@ -1922,7 +1927,7 @@ func refuseTakenExternalLinks(ctx context.Context, q Queryer, key string, existi
 			return err
 		}
 		owner := exactOwners[link.URL]
-		if (owner == "" || owner == hiddenIssueHolder) && !retained[link.URL] {
+		if (owner == "" || owner == HiddenIssueHolder) && !retained[link.URL] {
 			if github, ok := githubLinkForms(link.URL); ok {
 				owner = cmp.Or(foldedOwners[github.comparison], owner)
 			}
