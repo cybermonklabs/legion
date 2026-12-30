@@ -22,7 +22,6 @@ import {
 import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
 import { PanelShown } from "./KeptPanel";
 import { DIALOG_SCOPE, type KeyBinding, takesText, useKeymap, useKeymapScope } from "./keymap";
-import { focusOnDocument } from "./roving";
 
 export const COMPACT_VIEWPORT_QUERY = "(width < 80rem)";
 export const PHONE_VIEWPORT_QUERY = "(max-width: 767px)";
@@ -439,40 +438,6 @@ export interface PackageDialogHandle {
 
 const keepFocusWhereThePageLeftIt = (): false => false;
 
-function useFocusBackFromOutsidePress(container: HTMLElement | null): void {
-  useEffect(() => {
-    if (container === null) {
-      return;
-    }
-    const active = document.activeElement;
-    let inside = active instanceof HTMLElement && container.contains(active) ? active : null;
-    let timer: number | undefined;
-    const focused = (event: FocusEvent) => {
-      if (event.target instanceof HTMLElement) inside = event.target;
-    };
-    const clicked = (event: MouseEvent) => {
-      const pressed = event.target;
-      if (!(pressed instanceof Node) || container.contains(pressed)) return;
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        if (pressed.isConnected || !focusOnDocument() || innermostModal() !== container) {
-          return;
-        }
-        const target = inside?.isConnected ? inside : container;
-        target.focus({ preventScroll: true });
-        if (document.activeElement !== target) container.focus({ preventScroll: true });
-      });
-    };
-    container.addEventListener("focusin", focused);
-    document.addEventListener("click", clicked, true);
-    return () => {
-      window.clearTimeout(timer);
-      container.removeEventListener("focusin", focused);
-      document.removeEventListener("click", clicked, true);
-    };
-  }, [container]);
-}
-
 export function usePackageDialog({
   initialFocusRef,
   onClose,
@@ -488,7 +453,6 @@ export function usePackageDialog({
   awayRef.current = away;
   const openerRef = useOpener(true);
   useKeymap(DIALOG_SCOPE, [closeKey(containerRef, onCloseRef)]);
-  useFocusBackFromOutsidePress(container);
 
   const focusRecord = useRef<FocusRecord | null>(null);
 

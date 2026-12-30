@@ -1741,7 +1741,7 @@ test("while New token is open a screen reader reaches only the dialog, and Setti
   await expect(page.getByRole("heading", { name: "Agent tokens" })).toHaveCount(1);
 });
 
-test("with New token open, Dismiss on the update notice leaves the dialog open and gives the focus back to its Label", async ({
+test("with New token open, Dismiss on the update notice leaves the dialog open with the focus, and Tab goes to its Label", async ({
   page,
 }) => {
   await page.route("**/api/v1/dashboard/builds", (route) =>
@@ -1757,6 +1757,7 @@ test("with New token open, Dismiss on the update notice leaves the dialog open a
   const label = dialog.getByLabel("Label", { exact: true });
   await expect(label).toBeFocused();
   await dismissBanner(page);
-  await expect(dialog).toBeVisible();
+  await expect(dialog).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(label).toBeFocused();
 });
