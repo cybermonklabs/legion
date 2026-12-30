@@ -327,6 +327,16 @@ func (e *Engine) OweRetakenApproval(ctx context.Context, tx pgx.Tx, tree string,
 	return e.oweApprovalAgain(ctx, tx, *root, approval)
 }
 
+// OweUnnamedApproval gives back an approval of tree that delivery holds for token and that is not named,
+// and queues a catch-up for it. The confirmation of the delivery would delete it, and nobody would hear it.
+func (e *Engine) OweUnnamedApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, tree string, named record.KeptApproval) error {
+	released, err := e.store.ReleaseUnnamedApproval(ctx, tx, token, delivery, tree, named)
+	if err != nil || !released {
+		return err
+	}
+	return e.CatchUpOnWhatTheTreeIsOwed(ctx, tx, tree)
+}
+
 func (e *Engine) dropReplacedKept(ctx context.Context, tx pgx.Tx, trees []string) (owed []string, err error) {
 	for _, tree := range trees {
 		root, err := e.store.Issue(ctx, tx, tree)

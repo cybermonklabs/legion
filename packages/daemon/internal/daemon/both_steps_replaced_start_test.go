@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -164,6 +165,68 @@ func aStartOfAnEarlierRunTellsWhatItHolds(t *testing.T) {
 			r.takeTheTask()
 			r.wantOwed("once the architect did the start of the earlier run", tc.done...)
 		})
+	}
+}
+
+func (r *owingStart) isHeldAsAnEarlierReleaseHolds(owed record.KeptApproval, delivery string) {
+	r.t.Helper()
+	r.write("hold an approval that the start does not name", func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.PutGate(ctx, tx, approvedOlder(r.key, owed)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "delete from outbox where issue = $1 and kind = 'notice'", r.key); err != nil {
+			return err
+		}
+		if err := r.records.DropReadmittedApproval(ctx, tx, r.key); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version, held_by_claim, held_by_delivery)
+			values ($1, $2, $3, $4, $5, $6, $7)`, r.key, owed.Step, owed.Artifact, owed.Approved, owed.Latest, r.token, delivery)
+		return err
+	})
+}
+
+func aStartThatHoldsAnApprovalItDoesNotNameLosesNone(t *testing.T) {
+	replaced := criteriaApproval
+	replaced.Artifact = "artifact-replaced"
+	for _, tc := range []struct {
+		name string
+		owed record.KeptApproval
+		row  string
+		told string
+	}{
+		{"another step", specApproval, "spec 7/8", toldSpec},
+		{"another document of its step", replaced, "criteria 7/8", toldCriteria},
+	} {
+		for _, sent := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, the start sent already: %t", tc.name, sent), func(t *testing.T) {
+				t.Parallel()
+				r := newOwingStart(t)
+				r.admitPass()
+				r.finishes(r.runs(r.startRow()))
+				start := r.machine().Claim().Pending.ID
+				if sent {
+					r.bringUp()
+				}
+				r.isHeldAsAnEarlierReleaseHolds(tc.owed, start)
+				if !sent {
+					r.bringUp()
+					for _, prompt := range r.prompts() {
+						if strings.Contains(prompt.Message, toldCriteria) || strings.Contains(prompt.Message, toldSpec) {
+							t.Errorf("the start says %q, want it silent on an approval that it does not hold", prompt.Message)
+						}
+					}
+				}
+				r.wantOwed("before the start's turn", tc.row+" held")
+				r.hears(supervise.StreamTurnStart{Claim: r.token, DeliveryID: start})
+				r.wantOwed("once the start's turn began", tc.row)
+				r.sendsTheCatchUps()
+				if heard := r.sentCatchUps(); strings.Count(strings.Join(heard, "\n"), tc.told) != 1 {
+					t.Errorf("the catch-ups say %q, want %q told once", heard, tc.told)
+				}
+				r.wantOwed("once the catch-up was sent")
+			})
+		}
 	}
 }
 
