@@ -198,7 +198,6 @@ go_test(
         "priority_read_flat_cost_test.go",
         "priority_read_harness_test.go",
         "priority_read_tenfold_test.go",
-        "priority_read_walk_test.go",
         "priority_read_writes_test.go",
         "priority_speed_seed_test.go",
         "priority_speed_test.go",
@@ -387,7 +386,6 @@ test_parts(
         "alone_test",
         "cut_bounds_test",
         "no_database_test",
-        "pg_stat_test",
     ],
     long_parts = [
         "alone_test",

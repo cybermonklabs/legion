@@ -438,6 +438,7 @@ func TestPrioritiesRead(t *testing.T) {
 		{"project=" + bulkFaultProject, []string{bulkFaultProject}, false},
 		{"project=CORE", []string{"CORE"}, false},
 		{"summary=true", []string{}, true},
+		{"project=CORE&summary=true", []string{"CORE"}, true},
 	} {
 		walked := walkedPrioritiesBytes(t, database, read.projects, read.summary)
 		if got := readPrioritiesBytes(t, handler, read.query); !bytes.Equal(got, walked) {
