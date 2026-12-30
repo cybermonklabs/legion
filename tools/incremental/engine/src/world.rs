@@ -12,7 +12,7 @@ use crate::hidden::{self, Hidden, Key};
 use crate::message::{Answer, Question};
 use crate::place::{Below, Places, lexical};
 use crate::profile::{self, Class, Span};
-use crate::start::{ACCEPTED, arguments, environment, host, is_open_for_writing, may, variables};
+use crate::start::{ACCEPTED, arguments, environment, host, is_open_for_writing, may, read_link, variables};
 use crate::stays::Stays;
 use crate::{Error, On, Result};
 use memchr::memmem;
@@ -1183,9 +1183,9 @@ impl World {
             if !is_fresh {
                 return kept.clone();
             }
-            return fs::read_link(path).ok();
+            return read_link(path).ok();
         }
-        let found = fs::read_link(path).ok();
+        let found = read_link(path).ok();
         if let Some(looks) = &mut *self.looks.borrow_mut() {
             looks.links.insert(bytes(path).to_vec(), found.clone());
             if let Some(by_path) = &mut looks.by_path {
@@ -2715,7 +2715,7 @@ fn link(path: &Path) -> io::Result<String> {
     if !there.is_symlink() {
         return Ok(kind(there).to_owned());
     }
-    Ok(link_content(fs::read_link(path)?.as_os_str().as_bytes()))
+    Ok(link_content(read_link(path)?.as_os_str().as_bytes()))
 }
 
 fn kind(there: FileType) -> &'static str {
