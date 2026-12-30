@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -145,7 +146,7 @@ func borrowedRouteInventory(t *testing.T) {
 	t.Helper()
 	mounted, covered := map[string]bool{}, map[string]bool{}
 	mux := http.NewServeMux()
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.ReadOnlyTable() {
 		if route.Method == http.MethodGet || !core.AdmitsDelegationForTest(core.ApiRoutePolicyForTest(route), route.Method) {
 			continue
 		}
