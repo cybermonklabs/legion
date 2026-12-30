@@ -23,7 +23,8 @@ For each update it publishes, the driver advances the Dispatch issue's row and e
 | `descendant-label-removal-survives-close-and-detach` | Two label-only updates remove the queued descendant's Legion label at revision 2 and restore it at revision 3. The driver withholds both notifications and delivers the ordinary close and detach of its unlabelled ancestor. The worker takes the descendant's own stop from revision 2. The descendant stays `todo` with no slot, architect launch, or `in_progress` write. |
 
 The Bazel target starts PostgreSQL and supplies its address to the script.
-For a direct run, supply a [loopback PostgreSQL](lib/loopback-dsn.md) address. The script exits 2 during prerequisites if the address is outside loopback.
+For a direct run, supply a [loopback PostgreSQL](lib/loopback-dsn.md) address.
+The script exits 2 during prerequisites if the address is outside loopback.
 The script starts a NATS server of its own with JetStream on a loopback port.
 
 ```sh
