@@ -26,7 +26,7 @@ const (
 // each row takes longer than the row, and its writes of one issue's or document's row make the
 // connections that share a table wait for each other.
 var copyQuietTables = []string{
-	"artifact_deletions", "artifact_versions", "artifacts", "asks", "block_refs", "check_results", "comment_block_refs", "comment_blocks",
+	"artifact_deletions", "artifacts", "asks", "block_refs", "check_results", "comment_block_refs", "comment_blocks",
 	"comment_deliveries", "comment_mentions", "comments", "document_blocks", "document_search", "embeddings", "events", "graph_nodes",
 	"graph_tuples", "legion_observations", "messages", "refs",
 }
