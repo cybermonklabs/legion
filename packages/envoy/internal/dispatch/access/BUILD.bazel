@@ -12,6 +12,7 @@ go_library(
         "listed.go",
         "members.go",
         "privacy.go",
+        "reached_projects.go",
         "recipient.go",
         "store.go",
         "tokens.go",
@@ -49,6 +50,7 @@ go_test(
         "privacy_test.go",
         "project_lock_test.go",
         "project_made_private_test.go",
+        "role_clause_test.go",
         "row_security_switch_test.go",
         "session_access_notify_test.go",
         "session_content_function_test.go",
@@ -62,6 +64,7 @@ go_test(
     services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphseedtest",

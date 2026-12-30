@@ -60,6 +60,7 @@ go_test(
         "lock_waits_test.go",
         "main_pass_oracle_test.go",
         "measurement_farm_test.go",
+        "missing_issue_name_test.go",
         "narrow_read_test.go",
         "parent_standing_flip_test.go",
         "pass_line_test.go",
