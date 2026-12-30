@@ -136,6 +136,7 @@ go_test(
     srcs = [
         "agentanswer_test.go",
         "agentend_test.go",
+        "agentended_test.go",
         "agentgone_test.go",
         "agenthold_test.go",
         "agentimage_test.go",
@@ -204,6 +205,7 @@ go_test(
         "roleinit_temporaries_linux_test.go",
         "roleinit_test.go",
         "rolenamespace_test.go",
+        "savedreport_test.go",
         "session_shutdown_test.go",
         "session_store_test.go",
         "sessionpeer_linux_test.go",
