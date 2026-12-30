@@ -3,7 +3,9 @@ import { absentShareSample } from "../../compare/issue-samples";
 import type { IssueContribution } from "../../compare/issues";
 import { design } from "../../compare/method";
 import { createHandler } from "../../http";
-import type { Model } from "../../model";
+import { type Model, openModel } from "../../model";
+import { createSources } from "../../sources";
+import { storeAnswer, withReplicaFixture } from "../../sources/store.fixture";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { routes } from "./index";
 import { day, hour } from "./read.fixture";
@@ -709,8 +711,9 @@ const everyPart = (
     };
   });
 
-test("until the store shows its stage visits complete through a window's end, each share the split weighs by issue has no issue difference, threshold or verdict, with that reason, and every other figure stays as it was", async () => {
-  using model = await issueModel(
+/** Two sessions' eight hours with every part, each with a quarter of its time on another issue. */
+const everyPartModel = () =>
+  issueModel(
     [routeSessions[0] as IssueSession, { ...(routeSessions[1] as IssueSession), role: "reviewer" }],
     [
       ...everyPart(
@@ -727,37 +730,54 @@ test("until the store shows its stage visits complete through a window's end, ea
       ),
     ]
   );
-  // A fit for every measure that meets both limits, so that each verdict could rest on its issues.
+/** The comparison's measures by name, with a fit for every measure that meets both limits, so
+ * that each verdict could rest on its issues. */
+async function qualifiedMeasures(model: Model): Promise<Measures> {
   const names = (await comparison(model)).measures.map(({ measure }) => measure as string);
-  const measures = async () => {
-    design.calibration = names.map((measure) => ({
-      measure,
-      form: "before_after" as const,
-      hours: 4,
-      multiplier: 1,
-      false_alarm: { events: 1, total: 20 },
-      detection: { events: 10, total: 20 },
-      reason: null,
-    }));
-    try {
-      return Object.fromEntries(
-        (await comparison(model)).measures.map((entry) => [entry.measure as string, entry])
-      );
-    } finally {
-      delete design.calibration;
-    }
-  };
-  const visits = (through: number | null) => {
-    model.db.run("DELETE FROM coverage WHERE source = 'stage_visits'");
-    if (through !== null)
-      model.db.run("INSERT INTO coverage VALUES ('stage_visits', NULL, ?1, 'complete', NULL, ?1)", [
-        through,
-      ]);
-  };
-
-  // Control: complete through the compared window's end, each fed share has its issue figures.
-  visits(hourAt(8));
-  const ready = await measures();
+  design.calibration = names.map((measure) => ({
+    measure,
+    form: "before_after" as const,
+    hours: 4,
+    multiplier: 1,
+    false_alarm: { events: 1, total: 20 },
+    detection: { events: 10, total: 20 },
+    reason: null,
+  }));
+  try {
+    return Object.fromEntries(
+      (await comparison(model)).measures.map((entry) => [entry.measure as string, entry])
+    );
+  } finally {
+    delete design.calibration;
+  }
+}
+/** A comparison's measure entries by measure name. */
+type Measures = Record<string, Record<string, unknown>>;
+const visitsThrough = (model: Model, through: number | null) => {
+  model.db.run("DELETE FROM coverage WHERE source = 'stage_visits'");
+  if (through !== null)
+    model.db.run("INSERT INTO coverage VALUES ('stage_visits', NULL, ?1, 'complete', NULL, ?1)", [
+      through,
+    ]);
+};
+/** `ready` with each fed share's issue figures and verdict withdrawn for the `side` not ready. */
+const notReady = (ready: Measures, side: string) =>
+  Object.fromEntries(
+    Object.entries(ready).map(([name, entry]) => [
+      name,
+      visitFed.includes(name)
+        ? {
+            ...entry,
+            issue_difference: null,
+            issue_threshold: null,
+            verdict: "not_verifiable",
+            reason: entry.reason ?? `${side}: ${visitsUnready}`,
+          }
+        : entry,
+    ])
+  );
+/** Asserts that every fed share has its issue figures, and that the work share's verdict is real. */
+const expectFedReady = (ready: Measures) => {
   expect(
     visitFed.filter(
       (name) =>
@@ -769,27 +789,78 @@ test("until the store shows its stage visits complete through a window's end, ea
     "real",
     null,
   ]);
-  const notReady = (side: string) =>
-    Object.fromEntries(
-      Object.entries(ready).map(([name, entry]) => [
-        name,
-        visitFed.includes(name)
-          ? {
-              ...entry,
-              issue_difference: null,
-              issue_threshold: null,
-              verdict: "not_verifiable",
-              reason: entry.reason ?? `${side}: ${visitsUnready}`,
-            }
-          : entry,
-      ])
-    );
+};
+
+test("until the store shows its stage visits complete through a window's end, each share the split weighs by issue has no issue difference, threshold or verdict, with that reason, and every other figure stays as it was", async () => {
+  using model = await everyPartModel();
+  // Control: complete through the compared window's end, each fed share has its issue figures.
+  visitsThrough(model, hourAt(8));
+  const ready = await qualifiedMeasures(model);
+  expectFedReady(ready);
   for (const [phase, through, expected] of [
-    ["no record of the lane", null, notReady("Baseline")],
-    ["complete 1 ms short of the compared window's end", hourAt(8) - 1, notReady("Compared")],
+    ["no record of the lane", null, notReady(ready, "Baseline")],
+    [
+      "complete 1 ms short of the compared window's end",
+      hourAt(8) - 1,
+      notReady(ready, "Compared"),
+    ],
     ["complete through the compared window's end", hourAt(8), ready],
   ] as const) {
-    visits(through);
-    expect([phase, await measures()]).toEqual([phase, expected]);
+    visitsThrough(model, through);
+    expect([phase, await qualifiedMeasures(model)]).toEqual([phase, expected]);
   }
+});
+
+test("the stage visits coverage a refresh stores from the store's source reader leaves each share the split weighs by issue not ready", async () => {
+  // A whole refresh through the store's source reader, against a store with no rows, observed
+  // after the compared window's end; its published coverage is the writer's, not a fixture's.
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: withReplicaFixture(() => storeAnswer("")),
+  });
+  const refreshed = openModel(":memory:");
+  type Row = {
+    source: string;
+    host: string | null;
+    through: number | null;
+    state: string;
+    detail: string | null;
+    completeThrough: number | null;
+  };
+  let written: Row[];
+  try {
+    await refreshed.refresh(
+      createSources({ ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href }),
+      { from: day.to - hour, to: day.to, observedAt: day.to },
+      new AbortController().signal
+    );
+    written = refreshed.db
+      .query<Row, []>(
+        `SELECT source, host, through, state, detail, complete_through AS completeThrough
+         FROM coverage WHERE source = 'stage_visits'`
+      )
+      .all();
+  } finally {
+    refreshed.close();
+    await store.stop(true);
+  }
+  expect(written).toHaveLength(1);
+
+  using model = await everyPartModel();
+  // Control: the same model with the lane complete through the end has every fed issue figure.
+  visitsThrough(model, hourAt(8));
+  const ready = await qualifiedMeasures(model);
+  expectFedReady(ready);
+  visitsThrough(model, null);
+  for (const row of written)
+    model.db.run("INSERT INTO coverage VALUES (?, ?, ?, ?, ?, ?)", [
+      row.source,
+      row.host,
+      row.through,
+      row.state,
+      row.detail,
+      row.completeThrough,
+    ]);
+  expect(await qualifiedMeasures(model)).toEqual(notReady(ready, "Baseline"));
 });
