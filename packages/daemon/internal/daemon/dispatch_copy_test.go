@@ -224,9 +224,9 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	}
 
 	applyCopyFact(t, w, "dispatch", "moved", capturedDispatchEvent(t, child, 6,
-		eventEdit{`"parent":null`, `"parent":` + jsonOf(t, elsewhere)}, eventEdit{`"status":"todo"`, `"status":"backlog"`}))
+		eventEdit{`"parent":null`, `"parent":` + jsonOf(t, root)}, eventEdit{`"status":"todo"`, `"status":"backlog"`}))
 
-	if got := copied(t, pool, child); got.parent != elsewhere || got.parentSeq != 6 {
+	if got := copied(t, pool, child); got.parent != root || got.parentSeq != 6 {
 		t.Fatalf("the copy holds %s under %q at %d, want %s at the event's 6", child, got.parent, got.parentSeq, elsewhere)
 	}
 	if asked := taskReads(); !slices.Contains(asked, root) {
