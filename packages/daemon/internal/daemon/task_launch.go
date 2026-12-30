@@ -292,6 +292,13 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 }
 
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
+	w.log.Info("scratch: a task start pass began", "issue", snapshot.Issue, "slot", slot.Key, "attempt", attempt.ID, "team", attempt.TeamIssue)
+	err := w.runSelectedTaskScratch(ctx, client, snapshot, slot, attempt)
+	w.log.Info("scratch: a task start pass ended", "issue", snapshot.Issue, "slot", slot.Key, "error", err)
+	return err
+}
+
+func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
 	sup := w.outbox.supervisor
 	role := taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
 	outsideTask := attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue
@@ -943,6 +950,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		err = m.StartTaskProcessWithRecoveryNotice(starting, startBinding, recoverNotice, confirm, prepare)
 	}
+	w.log.Info("scratch: the task start returned", "issue", snapshot.Issue, "error", err)
 	if errors.Is(err, supervise.ErrStopHolds) {
 		return nil
 	}
