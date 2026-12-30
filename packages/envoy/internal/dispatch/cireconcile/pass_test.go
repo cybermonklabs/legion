@@ -1349,8 +1349,8 @@ func TestAMergedPullRequestsKeptFormerHeadIsNotReadAsOpen(t *testing.T) {
 
 // pushWhileLocked starts a push of repository's pull request number from before to after (pushTo)
 // on a goroutine of its own, from a hook that holds the lock of the pull request's head
-// (writeUnderHeadLock), and returns once a session of this test's database waits on an advisory
-// lock -- the push queued behind the one the hook holds -- or once the push has committed, which
+// (writeUnderHeadLock), and returns once the push waits for its turn in memory, or a session of
+// this test's database waits on an advisory lock -- the push queued behind the one the hook holds -- or once the push has committed, which
 // that lock would not let it do. It answers whether the push had committed (early), and the
 // channel the push's error arrives on. Its one bound is the test binary's deadline.
 func (h *harness) pushWhileLocked(repository string, number int64, before, after string) (early bool, done <-chan error) {
@@ -1367,7 +1367,10 @@ func (h *harness) pushWhileLocked(repository string, number int64, before, after
 			return 0, true
 		default:
 		}
-		var waiting int
+		waiting := h.pool.WritersInMemoryForTest()
+		if waiting > 0 {
+			return waiting, true
+		}
 		if err := h.pool.QueryRow(h.ctx, `
 			select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.WaitingOn("advisory")+`
 		`).Scan(&waiting); err != nil {
