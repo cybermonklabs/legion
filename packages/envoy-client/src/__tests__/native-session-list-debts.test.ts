@@ -9,8 +9,10 @@ import {
   type Rig,
   STORED,
   saveAll,
+  under,
 } from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
+import { other, signedIn, signIns } from "../../test/native/session-rights-bench";
 import { heartbeatFence } from "../native/session";
 import type { SessionEvent } from "../native/session-state";
 
@@ -22,11 +24,16 @@ const beat = (rig: Rig, word: Partial<ReturnType<typeof known>>): SessionEvent =
   mail: { ...known(), ...word },
 });
 
-for (const request of ["wish", "query"] as const) {
+for (const [request, kind, context_id, tokens] of [
+  ["wish", "wish", under.context_id, 0],
+  ["query", "query", under.context_id, 0],
+  ["wish under other rights", "wish", other, 1],
+  ["query under other rights", "query", other, 1],
+] as const) {
   test(`a ${request} learning another log signs in before its wish and accepts clean live mail`, () => {
     const rig = idle();
     saveAll(rig);
-    if (request === "wish")
+    if (kind === "wish")
       rig.event({ kind: "changes", changes: [{ id: "end-t", topic: "T", kind: "unfollow" }] });
     else
       rig.event({
@@ -36,9 +43,11 @@ for (const request of ["wish", "query"] as const) {
       });
     rig.run().answer("list", {
       status: "changed",
-      context_id: "c",
+      context_id,
       list: { ...list, log_id: "l2", list_seq: 8n, topics: ["T"] },
     });
+    expect(signIns(rig)).toBe(tokens);
+    if (tokens > 0) signedIn(rig);
     expect(rig.last("list").request).toMatchObject({
       request: { start: true, base: { log_id: "l2", list_seq: 8n }, add: [], remove: [] },
     });
@@ -48,7 +57,7 @@ for (const request of ["wish", "query"] as const) {
       list: { ...list, log_id: "l2", list_seq: 9n, topics: ["T"] },
     });
     expect(rig.state.follows.firstList).toEqual({ log_id: "l2", list_seq: 9n });
-    if (request === "wish")
+    if (kind === "wish")
       expect(rig.last("list").request).toMatchObject({ request: { start: false, remove: ["T"] } });
     const reads = rig.calls("mail").length;
     rig
@@ -60,6 +69,7 @@ for (const request of ["wish", "query"] as const) {
       .run();
     expect(messages(rig)).toEqual(["m1"]);
     expect(rig.calls("mail")).toHaveLength(reads);
+    expect(signIns(rig)).toBe(tokens);
   });
 }
 
