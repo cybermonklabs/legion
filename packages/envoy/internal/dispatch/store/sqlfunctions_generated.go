@@ -107,6 +107,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"delivery_settings_changed":                            {},
 	"deploys_row_security_propagate":                       {},
 	"dispatch_equal_request_roles":                         {},
+	"dispatch_kept_count_source_changed":                   {},
 	"dispatch_search_builtin_candidates":                   {},
 	"dispatch_search_condition_words":                      {},
 	"dispatch_search_items":                                {},
