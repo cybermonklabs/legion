@@ -735,7 +735,7 @@ func walkACopyBehindAMentionIntent(t *testing.T) {
 		}
 		want := map[recipientKey]choice{}
 		for _, dest := range chosen[ids[index]] {
-			if kind, addressee, ok := staticAddressee(dest); ok {
+			if kind, addressee, ok := staticAddressee(dest); ok && model.PersonWordsEvent(alice.Kind, mention.eventType) {
 				want[recipientKey{kind, addressee}] = choice{dest.reason, dest.followsThread}
 			}
 		}
@@ -747,7 +747,7 @@ func walkACopyBehindAMentionIntent(t *testing.T) {
 			got[recipientKey{row.Kind, row.Addressee}] = choice{row.Reason, row.FollowsThread}
 		}
 		if !maps.Equal(got, want) {
-			t.Errorf("the batch recorded the %s's rows %v, want the recipients the lookups chose, %v", mention.eventType, got, want)
+			t.Errorf("the batch recorded the %s's rows %v, want the recipients the lookups chose for a person's words, %v", mention.eventType, got, want)
 		}
 	}
 }

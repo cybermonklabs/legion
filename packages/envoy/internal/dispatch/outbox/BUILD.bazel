@@ -151,6 +151,7 @@ go_test(
         "lease_expiry_pass_test.go",
         "lease_keep_handover_test.go",
         "lease_test.go",
+        "lookup_path_rows_test.go",
         "lookups_test.go",
         "marked_event_test.go",
         "mention_copy_order_test.go",

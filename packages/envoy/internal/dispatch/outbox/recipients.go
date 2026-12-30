@@ -81,8 +81,8 @@ func takesClaimantRoute(event model.Event, claimant string) bool {
 	return claimant != "" && recipients.TellsClaimant(event.Type, event.Actor.Kind, event.IssueKey != nil)
 }
 
-// lookupPathRecipients is the rows of event_recipients that the record of an event with no mark
-// adds, one for each destination of its list with a reason that the event reached: one an earlier
+// lookupPathRecipients is the rows of event_recipients that the record of a person's words
+// (model.PersonWordsEvent) with no mark adds, one for each destination of its list with a reason that the event reached: one an earlier
 // batch reached (pendingEvent.destinations, its published_destinations) or this batch did
 // (outcome.reached, which settleEvent set). A row
 // records a copy that reached its addressee, so a session's full read lists the event from the
@@ -91,12 +91,15 @@ func takesClaimantRoute(event model.Event, claimant string) bool {
 // A send that failed, was held back or waits on a mention writes no row of its addressee until
 // a later batch reaches it, and a destination NATS refused for good never does.
 //
+// Any other event with no mark gets none: its destinations are looked up again, and a session's
+// answers list a person's words alone.
+//
 // A session past native.NativeSessionIDMaxBytes, Envoy's bound on a session id, gets no row, so
 // every session row stays inside event_recipients_session's entry limit and none fails the batch's
 // one record statement (recipients.Statement says why). The batch that reached it names it in the
 // log.
 func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
-	if event.marked {
+	if event.marked || !model.PersonWordsEvent(event.event.Actor.Kind, event.event.Type) {
 		return nil
 	}
 	alone := event.outcome.reached

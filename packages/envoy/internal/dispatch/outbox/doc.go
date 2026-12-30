@@ -5,8 +5,8 @@
 // read outside this package too: the store's recipients' catch-up pass (store.CatchUpRecipients)
 // writes from it the rows of what an older build published. GET /api/v1/agents/{session_id}/answers
 // (sessionanswers.List) lists what a person wrote to a session from two sources. One is the
-// session's event_recipients rows: recordBatch records one for an event with no mark once a copy
-// reached the session, and a broker that records recipients (events.Broker.RecordRecipients) writes
+// session's event_recipients rows: recordBatch records one for a person's words with no mark once a
+// copy reached the session, and a broker that records recipients (events.Broker.RecordRecipients) writes
 // them at the commit. The other is the session's mentions and messages: their intents while
 // pending, and their attempts once Envoy took them. The Claude Code plugin shows that list to its
 // agents when a session starts and when a subagent starts, and the Codex plugin, built from the

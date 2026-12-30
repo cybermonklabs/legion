@@ -377,8 +377,8 @@ func TestTheLookupPathWritesARowForEachSessionTheEventReached(t *testing.T) {
 // T-1's events are edits: events_person_words_destinations refuses the subject of its 3,000-byte
 // session in a comment.created, and the lookup path still sends to that session. Each role's issue
 // gets a person's comments, whose subjects that index keys, and the issue of the role past the cap
-// gets a person's edit too, which that index does not key. The role past the cap gets its row and
-// its copy of both; only a comment's record leaves its subject out.
+// gets a person's edit too, which that index does not key. The role past the cap gets its copy of
+// both; only a comment's record leaves its subject out, and only a comment has rows.
 func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -436,12 +436,8 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 		if !slices.Equal(got, reached) {
 			t.Errorf("edit %d reached %v, want the route's session and the claimant, %v", id, got, reached)
 		}
-		var rows []storetest.RecipientRow
-		for _, recipient := range recorded[id] {
-			rows = append(rows, storetest.RecipientRow{Kind: recipient.Kind, Addressee: recipient.Addressee, Reason: recipient.Reason})
-		}
-		if want := []storetest.RecipientRow{{Kind: "session", Addressee: "session-claimant", Reason: "claimant"}}; !slices.Equal(rows, want) {
-			t.Errorf("edit %d has the rows %+v, want the claimant's alone, %+v", id, rows, want)
+		if rows := recorded[id]; len(rows) != 0 {
+			t.Errorf("edit %d has the rows %+v, want none, since no session's answers list an edit", id, rows)
 		}
 	}
 
@@ -478,8 +474,8 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 	if !slices.Contains(row.destinations, contracts.RoleTopicPrefix+overCap) {
 		t.Errorf("the edit %d records no subject of the role of %d bytes among its destinations", edit, len(overCap))
 	}
-	if rows := rowsInBrief(t, database, edit); !slices.Equal(rows, []string{fmt.Sprintf("role route of %d bytes", len(overCap))}) {
-		t.Errorf("the edit %d on the issue of the role of %d bytes has the rows %v, want its route's", edit, len(overCap), rows)
+	if rows := rowsInBrief(t, database, edit); len(rows) != 0 {
+		t.Errorf("the edit %d on the issue of the role of %d bytes has the rows %v, want none", edit, len(overCap), rows)
 	}
 	if !roleForwarded(publisher, edit) {
 		t.Errorf("the edit %d was forwarded to no holder of the role of %d bytes", edit, len(overCap))

@@ -197,7 +197,7 @@ func TestAMarkedFeedGoesByItsRowAndAnUnmarkedOneByTheLookupEachToTheControllerOn
 				rig.broker.RecordRecipients()
 			}
 			event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
-			row := storetest.RecipientRow{Kind: model.RecipientKindRole, Addressee: feedRole, Reason: model.RecipientReasonController, Place: 1, AtCommit: written.marked}
+			row := storetest.RecipientRow{Kind: model.RecipientKindRole, Addressee: feedRole, Reason: model.RecipientReasonController, Place: 1, AtCommit: true}
 			if written.marked {
 				if got := storetest.ReadRecipientRows(t, rig.database, []int64{event.ID})[event.ID]; !slices.Equal(got, []storetest.RecipientRow{row}) {
 					t.Fatalf("the feed's write recorded the rows %+v, want its project's controller role alone, %+v", got, row)
@@ -210,8 +210,12 @@ func TestAMarkedFeedGoesByItsRowAndAnUnmarkedOneByTheLookupEachToTheControllerOn
 
 			item := requireOneFeedForward(t, rig, recv, event)
 			requireFeedFrame(t, item, event, contracts.RoleForwardDedupePrefix+fmt.Sprintf("dispatch-%d", event.ID))
-			if got := storetest.ReadRecipientRows(t, rig.database, []int64{event.ID})[event.ID]; !slices.Equal(got, []storetest.RecipientRow{row}) {
-				t.Errorf("the sent feed has the rows %+v, want %+v", got, row)
+			var want []storetest.RecipientRow
+			if written.marked {
+				want = append(want, row)
+			}
+			if got := storetest.ReadRecipientRows(t, rig.database, []int64{event.ID})[event.ID]; !slices.Equal(got, want) {
+				t.Errorf("the sent feed has the rows %+v, want %+v", got, want)
 			}
 		})
 	}
