@@ -33,12 +33,14 @@ import (
 type Store struct {
 	Pool *Pool
 	storeSettings
-	ranking              atomic.Pointer[SearchRanking]
-	searchItemsQueueRows atomic.Int64
-	longSearchIndexStep  atomic.Pointer[searchIndexStepStart]
-	recipientsCatchUp    recipientsCatchUp
-	system               *Store
-	owable               struct {
+	ranking                    atomic.Pointer[SearchRanking]
+	searchItemsQueueRows       atomic.Int64
+	searchItemsQueueFiles      atomic.Int64
+	searchItemsQueueFilesFirst atomic.Bool
+	longSearchIndexStep        atomic.Pointer[searchIndexStepStart]
+	recipientsCatchUp          recipientsCatchUp
+	system                     *Store
+	owable                     struct {
 		once    sync.Once
 		indexes []OwableIndex
 		err     error
