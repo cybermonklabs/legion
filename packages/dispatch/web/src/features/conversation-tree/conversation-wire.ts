@@ -1,16 +1,45 @@
-import type { IssueTreeNode, IssueTreeRead } from "@legion/contracts/dispatch-api-v2";
+import type {
+  IssueTreeNode,
+  IssueTreeRead,
+  NodeChangedBody,
+  NodeOperationsWritten,
+  NodeOperationWritten,
+  RequirementHasChecksBody,
+  NodeOperation as WireOperation,
+} from "@legion/contracts/dispatch-api-v2";
 
-import { api, type WriteBounds, type WriteRequest } from "../../api/client";
-import type { DisplayTree } from "../../api/types";
+import { ApiError, api, type WriteBounds, type WriteRequest, writeRequest } from "../../api/client";
+import type { Actor, DisplayTree } from "../../api/types";
 
-export type NodeAnswer = Omit<NonNullable<IssueTreeNode["answer"]>, "text_tree"> & {
+export type NodeAnswer = Omit<
+  NonNullable<IssueTreeNode["answer"]>,
+  "at" | "by" | "first_at" | "selected" | "text_tree"
+> & {
+  readonly at?: string;
+  readonly by?: Actor;
+  readonly first_at?: string;
+  readonly selected: readonly string[];
   readonly text_tree?: DisplayTree;
 };
 
-export type ConversationNode = Omit<IssueTreeNode, "text_tree" | "answer"> & {
+export type ResolutionKind = "resolved" | "retracted" | "declined";
+
+export type NodeResolution = Omit<NonNullable<IssueTreeNode["resolution"]>, "at" | "by"> & {
+  readonly at?: string;
+  readonly by?: Actor;
+};
+
+export type ConversationNode = Omit<
+  IssueTreeNode,
+  "text_tree" | "answer" | "resolution" | "serves"
+> & {
   readonly text_tree?: DisplayTree;
   readonly answer?: NodeAnswer;
+  readonly resolution?: NodeResolution;
+  readonly serves?: readonly string[];
 };
+
+export type NodePlace = NonNullable<ConversationNode["on"]>;
 
 export type ConversationPage = Omit<IssueTreeRead, "nodes"> & {
   readonly nodes: readonly ConversationNode[];
@@ -18,36 +47,65 @@ export type ConversationPage = Omit<IssueTreeRead, "nodes"> & {
 
 export type NodeState = ConversationNode["state"];
 
-export type StateOperation = "settle" | "delete" | "restore" | "unsettle";
+type WireOp = WireOperation["op"];
+
+type Ops<Named extends WireOp> = Named;
+
+type Takes<Named extends keyof WireOperation> = {
+  readonly [Member in Named]-?: NonNullable<WireOperation[Member]>;
+};
+
+type Can<Named extends keyof WireOperation> = {
+  readonly [Member in Named]?: NonNullable<WireOperation[Member]>;
+};
+
+export type StateOperation = Ops<"settle" | "delete" | "restore" | "unsettle">;
 
 export type NodeOperation =
-  | { readonly op: StateOperation; readonly node: string; readonly revision?: string }
-  | {
-      readonly op: "text";
-      readonly node: string;
-      readonly text: string;
-      readonly revision?: string;
-    };
+  | ({ readonly op: StateOperation } & Takes<"node"> & Can<"revision">)
+  | ({ readonly op: Ops<"text"> } & Takes<"node" | "text"> & Can<"revision">)
+  | ({ readonly op: Ops<"move"> } & Takes<"node" | "under"> & Can<"after" | "revision">)
+  | ({ readonly op: Ops<"set"> } & Takes<"node"> & Can<"serves" | "fields" | "revision">);
 
-export interface CreateOperation {
-  readonly op: "create";
-  readonly kind: "requirement" | "check";
-  readonly text: string;
-  readonly under: string;
-  readonly after?: string;
-  readonly serves?: readonly string[];
-}
-export interface NodeOperationResult {
-  readonly address: string;
-  readonly state: NodeState;
-  readonly revision: string;
+export type CreateOperation = { readonly op: Ops<"create"> } & Takes<"kind" | "text" | "under"> &
+  Can<"after" | "serves" | "fields">;
+
+export type NodeOperationResult = NodeOperationWritten;
+
+export type NodeOperationsAnswer = NodeOperationsWritten;
+
+const NODE_CHANGED = "NODE_CHANGED";
+
+const REQUIREMENT_HAS_CHECKS = "REQUIREMENT_HAS_CHECKS";
+
+function refusalBody(error: unknown, code: string): Readonly<Record<string, unknown>> | undefined {
+  return error instanceof ApiError && error.code === code ? error.body : undefined;
 }
 
-export interface NodeOperationsAnswer {
-  readonly nodes: readonly NodeOperationResult[];
+function isString(value: unknown): value is string {
+  return typeof value === "string";
 }
 
-export const NODE_CHANGED = "NODE_CHANGED";
+export function nodeChangedOf(
+  error: unknown
+): Partial<Pick<NodeChangedBody, "node" | "current_revision">> | undefined {
+  const body = refusalBody(error, NODE_CHANGED);
+  if (body === undefined) return undefined;
+  const { current_revision, node } = body;
+  return {
+    ...(isString(current_revision) ? { current_revision } : {}),
+    ...(isString(node) ? { node } : {}),
+  };
+}
+
+export function hasChecksOf(
+  error: unknown
+): Partial<Pick<RequirementHasChecksBody, "checks">> | undefined {
+  const body = refusalBody(error, REQUIREMENT_HAS_CHECKS);
+  if (body === undefined) return undefined;
+  const { checks } = body;
+  return Array.isArray(checks) && checks.every(isString) ? { checks } : {};
+}
 
 export function conversationTreeKey(issueKey: string): readonly unknown[] {
   return ["conversation-tree", issueKey];
@@ -72,11 +130,12 @@ export function nodeOperationsRequest(
   issueKey: string,
   ops: readonly (NodeOperation | CreateOperation)[]
 ): WriteRequest<NodeOperationsAnswer> {
-  return {
-    body: { ops },
-    method: "POST",
-    path: `/api/v2/issues/${encodeURIComponent(issueKey)}/node-operations`,
-  };
+  return writeRequest(
+    "post",
+    "/api/v2/issues/{key}/node-operations",
+    { key: issueKey },
+    { ops: [...ops] }
+  );
 }
 
 export function sendNodeOperations(

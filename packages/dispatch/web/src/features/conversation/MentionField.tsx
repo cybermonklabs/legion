@@ -17,11 +17,13 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { heldField } from "../../components/held-press";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { popPlace } from "../../lib/pop-place";
 import { pageHairBorder, textPrimaryOnSurface } from "../../theme/classes";
 import { pageInkText, pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { draftParties } from "../refs/party-references";
@@ -32,6 +34,7 @@ import {
   REF_PICKER_DEFAULT_WORDS,
   type RefPickerDoor,
   type RefPickerInsertion,
+  type RefPickerRow,
   type RefPickerWords,
 } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
@@ -54,6 +57,45 @@ const STARTS = {
   noteTwoByTouch: `${NOTE} [--growing-start-lines:2]`,
   noteThreeByTouch: `${NOTE} [--growing-start-lines:3]`,
 } as const;
+
+function FloatingList({
+  anchor,
+  children,
+}: {
+  readonly anchor: HTMLElement | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  const [box, setBox] = useState<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (box === null || anchor === null) return;
+    const place = () => {
+      const { left, top } = popPlace(anchor.getBoundingClientRect(), box);
+      box.style.left = `${left}px`;
+      box.style.top = `${top}px`;
+    };
+    place();
+    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
+    sizes?.observe(box);
+    sizes?.observe(anchor);
+    window.addEventListener("scroll", place, { capture: true, passive: true });
+    window.addEventListener("resize", place);
+    return () => {
+      sizes?.disconnect();
+      window.removeEventListener("scroll", place, { capture: true });
+      window.removeEventListener("resize", place);
+    };
+  }, [anchor, box]);
+  return createPortal(
+    <div
+      className="absolute top-0 left-2 z-(--layer-popup) w-80 max-w-[calc(100vw-1rem)] rounded-lg shadow-[0_12px_30px_var(--color-menu-shadow)]"
+      data-ref-picker-float=""
+      ref={setBox}
+    >
+      {children}
+    </div>,
+    document.body
+  );
+}
 
 export interface SharedDraft {
   readonly askId: string;
@@ -85,6 +127,7 @@ export function MentionField({
   className,
   describedBy,
   doors,
+  extraRows,
   fieldRef,
   held = false,
   issueKey,
@@ -102,6 +145,7 @@ export function MentionField({
   onPaste,
   onPickerOpenChange,
   pickerWords,
+  pickerFloats = false,
   placeholder,
   project,
   readOnly = false,
@@ -115,6 +159,7 @@ export function MentionField({
   readonly className?: string;
   readonly describedBy?: readonly string[];
   readonly doors?: readonly RefPickerDoor[];
+  readonly extraRows?: readonly RefPickerRow[];
   readonly fieldRef?: Ref<MentionFieldHandle | null>;
   readonly held?: boolean;
   readonly issueKey?: string;
@@ -132,6 +177,7 @@ export function MentionField({
   readonly onPaste?: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
   readonly onPickerOpenChange?: (open: boolean) => void;
   readonly pickerWords?: RefPickerWords;
+  readonly pickerFloats?: boolean;
   readonly placeholder?: string;
   readonly project?: string;
   readonly readOnly?: boolean;
@@ -159,6 +205,7 @@ export function MentionField({
     caret,
     delivers: delivered,
     doors,
+    extraRows,
     enabled: !readOnly && !held && focused,
     issueKey,
     project,
@@ -273,6 +320,7 @@ export function MentionField({
       id={listboxId}
       layoutAbove={`${size} ${parties.join(" ")}`}
       onTake={takePick}
+      pageStill={pickerFloats}
       picker={picker}
       words={words}
     />
@@ -346,9 +394,11 @@ export function MentionField({
       )}
       {look === undefined ? (
         list
-      ) : open ? (
+      ) : !open ? null : pickerFloats ? (
+        <FloatingList anchor={element.current}>{list}</FloatingList>
+      ) : (
         <div className="order-last min-w-0 basis-full">{list}</div>
-      ) : null}
+      )}
     </>
   );
 }
