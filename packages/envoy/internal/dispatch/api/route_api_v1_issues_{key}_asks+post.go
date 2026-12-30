@@ -7,7 +7,6 @@ import (
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var routePostV1IssuesKeyAsks = core.DeclareRoute(core.RouteDecl{
@@ -26,7 +25,6 @@ var routePostV1IssuesKeyAsks = core.DeclareRoute(core.RouteDecl{
 		"recipient remains selected even if they were the issue's assignee at creation and the issue is " +
 		"later reassigned. The create response names the recipient in waiting_on_person, and the " +
 		"ask.opened event records asked_of.",
-	OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms},
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).openIssueAsk(arg0, arg1)
 	},

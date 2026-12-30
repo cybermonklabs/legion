@@ -942,7 +942,8 @@ func TestTheTermsStepWeighsAsTheOwnerForEveryRouteThatPicks(t *testing.T) {
 // TestTheNearCopyCheckGetsPastItsTermsStepAsDispatchApp: the near-copy check of a create, on a server
 // whose store is the request role's with the word counts and the items closed, weighs its words and
 // goes on to its next step. Its later steps belong to duplicates.go; this test holds only that the
-// terms step is not where the check stops.
+// terms step is not where the check stops. The server's queue worker runs, as in production, so the
+// check reads no queue before its terms step.
 func TestTheNearCopyCheckGetsPastItsTermsStepAsDispatchApp(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -955,6 +956,7 @@ func TestTheNearCopyCheckGetsPastItsTermsStepAsDispatchApp(t *testing.T) {
 	viewer := termsOwnerViewer(t, rig, termsOwnerOutsider)
 	deps := rig.Served.Deps
 	deps.Store = storetest.Request(t, rig.Database)
+	deps.SearchItemsWorkerRuns = true
 	storetest.RequireRoleOf(t, deps.Store, "before the near-copy check", "dispatch_app")
 	served := testserver.DirectServer(deps)
 	termsOwnerCloseTables(t, rig)
@@ -963,8 +965,9 @@ func TestTheNearCopyCheckGetsPastItsTermsStepAsDispatchApp(t *testing.T) {
 	gateCtx = store.WithViewer(core.WithHeldViewerForTest(gateCtx, viewer), termsOwnerStoreViewer(viewer))
 	gate := core.ServerDuplicateGateForTest(served.Server, gateCtx, model.Actor{Kind: "user", ID: termsOwnerOutsider}, home,
 		"Lantern beacon keeper", "The lantern and the beacon keeper logbook.", nil)
-	if gate.ReadStage == core.NearCopyStageTerms {
-		t.Errorf("the near-copy check stopped at its terms step (not made %q): it cannot weigh its words as dispatch_app", gate.NotMade)
+	if gate.ReadStage != core.NearCopyStageKeys && gate.ReadStage != core.NearCopyStageScore {
+		t.Errorf("the near-copy check stopped at its %q step (not made %q), want a step past its terms step: it cannot weigh its words as dispatch_app",
+			gate.ReadStage, gate.NotMade)
 	}
 }
 
@@ -1271,10 +1274,11 @@ func TestEveryRouteThatPicksRelatedTermsDeclaresTheirRule(t *testing.T) {
 	}
 }
 
-// TestTheTermsStepCostsAsManyHiddenItemsAsItSubtracts measures the kept-count read of a reader of HOME
-// beside 0, 1,000 and 10,000 author-only comments of another author, for that reader, for the author,
-// who sees them all, and for the server's own viewer, whose read holds no subtraction. It logs each
-// plan and the fastest of five runs, and holds every read of search_items to an index.
+// TestTheTermsStepCostsAsManyHiddenItemsAsItSubtracts measures the kept-count read of a reader of HOME,
+// a project of 5,000 visible comments, beside 0, 1,000 and 10,000 author-only comments of another
+// author, for that reader, for the author, who sees them all, and for the server's own viewer, whose
+// read holds no subtraction. It logs each plan and the fastest of five runs, and holds every read of
+// search_items that runs to an index, so that no reader's read grows with the visible items.
 func TestTheTermsStepCostsAsManyHiddenItemsAsItSubtracts(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1295,19 +1299,11 @@ func TestTheTermsStepCostsAsManyHiddenItemsAsItSubtracts(t *testing.T) {
 		},
 		"the server": func() (model.Viewer, model.Actor) { return apitest.EveryProjectViewer, model.Actor{} },
 	}
+	termsOwnerSeedComments(t, rig, parent, "project", "A visible harbour note number ", 0, 5000)
 	seeded := 0
 	for _, size := range []int{0, 1000, 10000} {
 		if size > seeded {
-			apitest.SeedExec(t, rig.Database, "seed author-only comments", `
-				with made as (
-					insert into comments (id, issue_key, author, body, node_kind, node_address, created_at)
-					select g.id, $1, jsonb_build_object('kind', 'user', 'id', $2::text), 'A note on vexmarrow number ' || g.n, 'comment', g.id::text, now()
-					  from (select gen_random_uuid() as id, n from generate_series($3::int + 1, $4::int) n) g
-					returning id
-				)
-				insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
-				select 'comment', m.id::text, 'comment', 'author', 'live', '{}'::jsonb, now(), jsonb_build_object('kind', 'user', 'id', $2::text), $6::bigint, $5
-				  from made m`, parent, termsOwnerAuthor, seeded, size, home, graphstore.NoEvent)
+			termsOwnerSeedComments(t, rig, parent, "author", "A note on vexmarrow number ", seeded, size)
 			seeded = size
 		}
 		termsOwnerSettle(t, rig, false)
@@ -1350,9 +1346,26 @@ func TestTheTermsStepCostsAsManyHiddenItemsAsItSubtracts(t *testing.T) {
 			}
 			plan := strings.Join(kept, "\n")
 			t.Logf("%d hidden items, %s: fastest of five reads %s\n%s", size, name, fastest, plan)
-			if strings.Contains(plan, "Seq Scan on search_items") {
-				t.Errorf("beside %d hidden items the read of %s scans search_items whole:\n%s", size, name, plan)
+			for _, line := range kept {
+				if strings.Contains(line, "Seq Scan on search_items") && !strings.Contains(line, "never executed") {
+					t.Errorf("beside %d hidden items the read of %s scans search_items whole:\n%s", size, name, plan)
+					break
+				}
 			}
 		}
 	}
+}
+
+func termsOwnerSeedComments(t *testing.T, rig *testserver.PrivateProjectRig, parent, visibility, body string, from, to int) {
+	t.Helper()
+	apitest.SeedExec(t, rig.Database, "seed "+visibility+" comments", `
+		with made as (
+			insert into comments (id, issue_key, author, body, node_kind, node_address, created_at)
+			select g.id, $1, jsonb_build_object('kind', 'user', 'id', $2::text), $3::text || g.n, 'comment', g.id::text, now()
+			  from (select gen_random_uuid() as id, n from generate_series($4::int + 1, $5::int) n) g
+			returning id
+		)
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
+		select 'comment', m.id::text, 'comment', $6::text, 'live', '{}'::jsonb, now(), jsonb_build_object('kind', 'user', 'id', $2::text), $7::bigint, $8::text
+		  from made m`, parent, termsOwnerAuthor, body, from, to, visibility, graphstore.NoEvent, apitest.BrokerTestProject)
 }

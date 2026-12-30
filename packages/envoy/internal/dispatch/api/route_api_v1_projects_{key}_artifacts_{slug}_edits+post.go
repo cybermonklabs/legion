@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var routePostV1ProjectsKeyArtifactsSlugEdits = core.DeclareRoute(core.RouteDecl{
@@ -20,7 +19,6 @@ var routePostV1ProjectsKeyArtifactsSlugEdits = core.DeclareRoute(core.RouteDecl{
 		"update rebuilds the stored history and applies the edit, or is 413 CAP_EXCEEDED. An unanswered or " +
 		"refused room question returns 409 DOCUMENT_LIVE. These refusals give the cause and the next step " +
 		"and write nothing, as POST /api/v1/artifacts/{id}/edits answers them.",
-	OwnerRules:    []store.OwnerRule{store.OwnerWeighsRelatedTerms},
 	Handler:       (*core.Server).EditArtifact,
 	Successor:     core.DeletedFor(http.MethodPost, "/artifacts/{id}/edits"),
 	WriteClass:    core.ScopeProjectForAPI,
