@@ -852,14 +852,6 @@ func giveUpUpdate(t *testing.T, fake *clocktest.Fake, sent func(), update func(c
 	}
 }
 
-func awaitSent(t *testing.T, relay *testnats.UnansweredRelay, what string) {
-	t.Helper()
-	testwait.Until(t, what+" to be sent", func() (int, bool) {
-		sent := relay.Sent()
-		return sent, sent == 1
-	})
-}
-
 func TestARestartWaitsForASecondUpdateThatTakesTheServerThreeSeconds(t *testing.T) {
 	t.Parallel()
 	const session, took = "ses_slow_second_update", 3100 * time.Millisecond
@@ -887,7 +879,7 @@ func TestARestartWaitsForASecondUpdateThatTakesTheServerThreeSeconds(t *testing.
 		ended <- err
 	}()
 	testwait.Receive(t, "the server to answer the first update", holding)
-	awaitSent(t, relay, "the second update")
+	awaitSent(t, relay, 1, "the second update")
 	if end, armed := fake.Now().Add(SessionConsumerCallTimeout), fake.Armed(); !slices.ContainsFunc(armed, end.Equal) {
 		t.Fatalf("the second update's wait for its answer is not among the timers %v, want one at %v", armed, end)
 	}
@@ -919,7 +911,7 @@ func TestARestartAfterOneWhoseFirstUpdateIsStillUnderWayPutsTheAckWaitBack(t *te
 	unhold := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(unhold)
 	relay.HoldNext(release)
-	giveUpUpdate(t, fake, func() { awaitSent(t, relay, "the first update") }, func(call context.Context) error {
+	giveUpUpdate(t, fake, func() { awaitSent(t, relay, 1, "the first update") }, func(call context.Context) error {
 		_, err := consumers.RestartAtFloor(call, session, filters)
 		return err
 	})
@@ -979,11 +971,11 @@ func TestARestartWhoseConsumerAnEarlierDeleteRemovesMakesItAgain(t *testing.T) {
 	pull := pullSession(t, consumers, session)
 	awaitRequests("a pull request to wait on the consumer", func(waiting int) bool { return waiting > 0 })
 	deletes.HoldNext(release)
-	giveUpUpdate(t, fake, func() { awaitSent(t, deletes, "the delete of a consumer that a pull request waits on") }, restart)
+	giveUpUpdate(t, fake, func() { awaitSent(t, deletes, 1, "the delete of a consumer that a pull request waits on") }, restart)
 	pull.Stop()
 	awaitRequests("the stopped pull to leave no request", func(waiting int) bool { return waiting == 0 })
 	updates.PassThenDrop(0, 1)
-	giveUpUpdate(t, fake, func() { awaitSent(t, updates, "the first update") }, restart)
+	giveUpUpdate(t, fake, func() { awaitSent(t, updates, 1, "the first update") }, restart)
 
 	land := sync.OnceFunc(func() {
 		unhold()
