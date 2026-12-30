@@ -631,7 +631,7 @@ impl Spans {
     /// A process that did something for a unit and lives on can hand that to a later one, over a pipe or from its memory. So
     /// all that was used here counts for the later ones as well.
     fn hand_on(&mut self, used: usize) {
-        if !std::mem::take(&mut self.targets[used].helpers).iter().any(|pid| !mem::is_dead(*pid)) {
+        if !std::mem::take(&mut self.targets[used].helpers).iter().any(|pid| !mem::is_over(*pid)) {
             return;
         }
         let shared = match self.targets[used].root {
