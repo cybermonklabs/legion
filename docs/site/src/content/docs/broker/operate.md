@@ -441,6 +441,8 @@ A person's member kind is classified from Dispatch's existing person answer.
 `full` is full; `restricted` is limited; `none` is full only for a valid address on an exact configured Workspace domain.
 An unknown or unanswered kind refuses the sign-in as `path_try_again`, unless the existing kept answer remains usable.
 The young answer and the kept answer use the same cache as the hold gate, without another Dispatch question in the ordinary case.
+A person whom the applied list limits counts as limited at once, whatever the kept answer says.
+The way back to full waits for the next answer about the person, at most 30 seconds.
 Each successful person's connection carries its own keyed member label on either path; personless sessions carry none.
 
 Private or preparing projects, and limited members, depend on contact with Dispatch.

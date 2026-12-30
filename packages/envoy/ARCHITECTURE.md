@@ -936,6 +936,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Dispatch losses are semantic events rather than permanently ended credentials, since current rights permit a lifted hold or regained project.
   Resolution reads current retained authority and rights in one repeatable-read snapshot; only a matching list id identifies the admitted authority.
   Each connection's keyed member label supplies its full or limited kind; absent kind counts as full, and the shared held row supplies no connection's kind.
+  The label and the held list carry the kind by the list that let the login in, so a person whom that list limits is recorded as limited while the kept answer still says full.
   A missing list still holds every project, while present rights decide which are lost; old-path project authority is excluded only with a positive path label.
   Completion names its own events, checks that the rights hash and contact epoch still stand, and changes no held list.
   The closer accepts pure predicates but retains authenticated candidate selection, connection ages and server coverage.
