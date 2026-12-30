@@ -102,10 +102,10 @@ func runCodegraphRetirementOwner(ctx context.Context, start procgroup.Starter, t
 		root, err = openCodegraphRetirementCheckout(dir)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "[legion] CodeGraph cannot qualify native retirement in %s: %v\n", dir, err)
-		} else {
-			defer root.Close()
-			args = append(args, "--native-checkout", dir, "--native-root-fd", "3")
+			return
 		}
+		defer root.Close()
+		args = append(args, "--native-checkout", dir, "--native-root-fd", "3")
 	}
 	for ctx.Err() == nil {
 		cmd := exec.CommandContext(ctx, tool, args...)

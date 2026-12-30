@@ -260,41 +260,11 @@ func retirementCheckoutRoot(ctx context.Context, checkout string) (string, error
 	return canonical, nil
 }
 
-func (c Consumer) retirementStatus(ctx context.Context, checkout string, verify bool) (retirementStatus, error) {
-	return c.retirementStatusForTarget(ctx, checkout, "", verify, "")
-}
-
-func (c Consumer) retirementStatusForTarget(ctx context.Context, checkout, target string, verify bool, cursor string) (retirementStatus, error) {
-	name := ""
-	if target != "" {
-		name = filepath.Base(target)
-		if !validRetirementScope(name) {
-			return retirementStatus{}, fmt.Errorf("%w: cannot scope CodeGraph status to %q", errRetirementUnknown, target)
-		}
-	}
-	if verify && c.retirementVerifier != nil {
-		// Leave time for the response, lock revalidation and durable receipt.
-		budget := retirementReadWindow
-		if deadline, ok := ctx.Deadline(); ok {
-			budget = min(budget, time.Until(deadline)-retirementReportAllowance)
-		}
-		return c.retirementVerifier(ctx, retirementRequest{
-			Checkout: checkout, Directory: name, Cursor: cursor, BudgetMS: max(1, budget.Milliseconds()),
-		})
-	}
+func (c Consumer) retirementStatus(ctx context.Context, checkout string) (retirementStatus, error) {
 	args := []string{"status", "--json"}
-	if verify {
-		args = append(args, "--verify-content")
-	}
 	cmd := c.command(ctx, args...)
 	cmd.Dir = checkout
 	cmd.Env = append(cmd.Environ(), "CODEGRAPH_SHARED_CONFIG="+filepath.Join(c.Root, "shared.json"))
-	if verify {
-		cmd.Env = append(cmd.Env, "CODEGRAPH_RETIREMENT_VERIFY_CURSOR="+cursor)
-	}
-	if name != "" {
-		cmd.Env = append(cmd.Env, "CODEGRAPH_DIR="+name)
-	}
 	cmd.Stderr = c.Log
 	body, err := cmd.Output()
 	if ctxErr := ctx.Err(); ctxErr != nil {
@@ -303,7 +273,35 @@ func (c Consumer) retirementStatusForTarget(ctx context.Context, checkout, targe
 	if err != nil {
 		return retirementStatus{}, fmt.Errorf("codegraph %s in %q: %w", strings.Join(args, " "), checkout, err)
 	}
-	return decodeRetirementStatus(body, checkout, target)
+	return decodeRetirementStatus(body, checkout, "")
+}
+
+func (c Consumer) verifyRetirementContent(ctx context.Context, checkout string, checkoutDir int, target, cursor string) (retirementStatus, error) {
+	name := ""
+	if target != "" {
+		name = filepath.Base(target)
+		if !validRetirementScope(name) {
+			return retirementStatus{}, fmt.Errorf("%w: cannot scope CodeGraph status to %q", errRetirementUnknown, target)
+		}
+	}
+	budget := retirementReadWindow
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)-retirementReportAllowance)
+	}
+	binding, err := bindRetirementCheckout(checkout, checkoutDir)
+	if err != nil {
+		return retirementStatus{}, err
+	}
+	defer binding.root.Close()
+	request := retirementRequest{
+		Checkout: checkout, Directory: name, Cursor: cursor, BudgetMS: max(1, budget.Milliseconds()),
+	}
+	if c.retirementVerifier != nil {
+		return c.retirementVerifier(ctx, request, binding)
+	}
+	workers := verifierPool{ctx: ctx, consumer: c}
+	defer workers.close()
+	return workers.verify(ctx, request, binding)
 }
 
 func decodeRetirementStatus(body []byte, checkout, target string) (retirementStatus, error) {
@@ -688,7 +686,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 			if c.retirementHeld != nil && status.Mode == "shared" && status.State == "ready" &&
 				status.IndexPath != "" && completeRetirementDirectoryIdentity(record.Removals[name]) {
 				markOpaque()
-				c.retirementHeld(checkout, record.Removals[name].DirectoryPath)
+				c.retirementHeld(checkout, record.Removals[name].DirectoryPath, checkoutDir)
 			}
 			keep = true
 			return false
@@ -847,7 +845,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 			return err
 		}
 	}
-	status, err := c.retirementStatus(ctx, checkout, false)
+	status, err := c.retirementStatus(ctx, checkout)
 	switch {
 	case errors.Is(err, errRetirementUnknown):
 		markOpaque()
@@ -1489,7 +1487,10 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkout
 	if resume != nil {
 		cursor = resume.Cursor
 	}
-	verified, err := c.retirementStatusForTarget(ctx, checkout, target, true, cursor)
+	if err := check(); err != nil {
+		return rememberTarget(err)
+	}
+	verified, err := c.verifyRetirementContent(ctx, checkout, checkoutDir, target, cursor)
 	if err != nil {
 		return rememberTarget(err)
 	}
