@@ -723,12 +723,15 @@ tool_harness_test(
 )
 
 # A program's packages are those of the go_library rules it is built from on any platform.
+# The worker image ships legion-carry, and its Dockerfile copies the whole tools module, so only this
+# list keeps the paths of the legion family in step with what legion-carry is built from.
 _RELEASE_PROGRAMS = {
     "legion": [
         "//packages/daemon/cmd/legion",
         "//packages/daemon/cmd/legion-harness",
         "//packages/daemon/cmd/legion-toolwrap",
         "//packages/daemon/cmd/legiond",
+        "//tools/moves/cmd/legion-carry",
     ],
     "legion_envoy": [
         "//packages/envoy/cmd/cipher",
