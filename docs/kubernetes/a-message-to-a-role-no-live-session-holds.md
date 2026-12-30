@@ -62,7 +62,8 @@ What the daemon's own messages do on a stack whose listener serves the roles:
 
   Where the listener has decided nothing about a row that is past its hour, the daemon writes one `LEGION FLEET ALERT` with the case `role_send_overdue` for all such rows, once also after a restart.
   `roles` is how many roles wait, `oldestRole` the one that has waited longest, `waitingSince` since when, and `lastAnswer` what it last got: `no_answer`, `unreadable`, the listener's own word such as `delivery_failed`, or an error such as `error_503`.
-  The alert closes once no such row waits.
+  The alert closes once each such row has gone out or ended, or has got a refusal.
+  A new start of the role closes it for no row, though the hour of that row then runs again from the ready of its session.
   Look at the Envoy listener and at its NATS server; for `error_401` at the daemon's token, and for `error_421` at the address the daemon has for the listener.
 
   A row that a project release holds waits unrun until the daemon's next boot and spends no attempt, and nothing ends it while the release holds it ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)).

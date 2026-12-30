@@ -1091,6 +1091,14 @@ func (a *alertRig) wantClosed(when, fault string) {
 	a.alerts.Close(alert, "")
 }
 
+func (a *alertRig) wantStillOpen(when, fault string) {
+	a.t.Helper()
+	alert, _ := sendFaultAlert(fault)
+	if a.alerts.Open(alert, "", "probe", true) {
+		a.t.Fatalf("%s the alert for %s is closed", when, fault)
+	}
+}
+
 type faultsUnreadOnce struct {
 	record.Store
 	failed bool

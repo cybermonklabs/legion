@@ -47,7 +47,7 @@ func (r *outbox) settleSendFault(ctx context.Context, tx pgx.Tx, row record.Outb
 		if undecided.AfterMS > 0 {
 			met.NotBefore = undecided.NotBefore(met.Since)
 		}
-	case errors.As(cause, &undecided), cause == nil, errors.Is(cause, wait.ErrWaiting), refusesMessage(cause):
+	case cause == nil, refusesMessage(cause), errors.Is(cause, wait.ErrWaiting) && !row.Kind.KeptForRole():
 	default:
 		return nil
 	}
