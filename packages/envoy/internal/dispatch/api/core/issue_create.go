@@ -186,11 +186,12 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		if len(outcome.Refuse) > 0 {
 			if s.recordNearCopyRefusal(r.Context(), nearCopyRecord, outcome.Check) {
 				accesslog.NoteCreateSteps(r.Context(), nearCopyStep, relatedRefused)
-				code, status := RefusalPair(r, apicode.PossibleDuplicate)
-				WriteJSON(w, status, IssueDuplicateError{
-					Candidates: outcome.Refuse,
-					Code:       code,
-					Error:      PossibleDuplicateText(outcome.Refuse[0]),
+				WriteBody(w, r, apicode.PossibleDuplicate, 0, func(name string) any {
+					return IssueDuplicateError{
+						Candidates: outcome.Refuse,
+						Code:       name,
+						Error:      PossibleDuplicateText(outcome.Refuse[0]),
+					}
 				})
 				return
 			}
