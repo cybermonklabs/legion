@@ -816,7 +816,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			if r.Body == io.ReadCloser(tape) {
 				r.Body = tape.replay()
 			}
-			if !tape.read && checked.why != "" {
+			// MUTANT: a Slack check that read the held body refuses on the values the call started with.
+			if checked.why != "" {
 				refuse(http.StatusForbidden, checked.code, checked.why)
 				return
 			}
