@@ -143,7 +143,6 @@ export function useEventFeed({
         const targets = pendingAll ? undefined : dedupeRefreshTargets(pending);
         pendingAll = false;
         pending = [];
-        if (targets === undefined || accessChanged) live.resubscribeHidden();
         accessChanged = false;
         refreshQueries(queryClient, targets);
       }, BATCH_WINDOW_MS);
