@@ -319,9 +319,6 @@ func hasFinding(findings []finding, check string, words ...string) bool {
 	return false
 }
 
-// updatesBeforeThePostData is text, a baseline, with its UPDATE statements moved to right before
-// its post-data section, the first dump after its last row of data, so every index is built after
-// them.
 func updatesBeforeThePostData(t *testing.T, text string) string {
 	t.Helper()
 	var updates, rest strings.Builder
