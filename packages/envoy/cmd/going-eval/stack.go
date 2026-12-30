@@ -66,6 +66,13 @@ func newDatabases(ctx context.Context, databaseURL string, seed *eval.Seed) (*da
 	if err == nil {
 		baseline, err = eval.ReadStore(ctx, database.Pool)
 	}
+	if err == nil {
+		if err = eval.CanCheckWrites(ctx, database.Pool); err != nil {
+			database.Pool.Close()
+			d.close(ctx, false)
+			return nil, nil, err
+		}
+	}
 	database.Pool.Close()
 	if err != nil {
 		d.close(ctx, false)

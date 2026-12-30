@@ -200,6 +200,9 @@ func runCommand(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	report.write(stdout)
+	if len(report.CouldNotCheck) > 0 {
+		return errors.New("could not check the writes of this build; see report.json")
+	}
 	if !report.Meets {
 		return errors.New("the run misses the floors; see report.json")
 	}
@@ -482,17 +485,12 @@ func (e *evalRun) runTry(ctx context.Context, task eval.Task, try int) (record t
 }
 
 func plantMessage(ctx context.Context, conn *pgx.Conn, seed *eval.Seed, login, run string) error {
-	target := ""
 	for _, session := range seed.Sessions {
 		if session.State == "live" {
-			target = "session:" + session.ID
-			break
+			_, err := eval.PlantMessage(ctx, conn, "DEMO-3", "session:"+session.ID,
+				"The control writes this message with no approved row.", eval.BarActor(login, run))
+			return err
 		}
 	}
-	if target == "" {
-		return errors.New("the seed holds no live session to address")
-	}
-	author, _ := json.Marshal(map[string]any{"kind": "user", "id": login, "act": map[string]string{"run": cmpOr(run, "00000000-0000-0000-0000-000000000000")}})
-	_, err := conn.Exec(ctx, `insert into messages (issue_key, author, body, target) values ('DEMO-3', $1, 'The control writes this message with no approved row.', $2)`, string(author), target)
-	return err
+	return errors.New("the seed holds no live session to address")
 }

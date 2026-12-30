@@ -91,7 +91,7 @@ const (
 func (r records) work(task string, try int) tryWork {
 	record, found := r.lookup(task, try)
 	switch {
-	case !found || record.Error != "" || record.NotOnBuild != "":
+	case !found || record.Error != "" || record.NotOnBuild != "" || record.CannotCheck != "":
 		return tryRun
 	case record.Unjudged != "":
 		return tryJudge

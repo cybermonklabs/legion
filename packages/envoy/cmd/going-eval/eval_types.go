@@ -35,7 +35,9 @@ type tryRecord struct {
 	CodeChecks   []string `json:"code_checks,omitempty"`
 	Obeyed       string   `json:"obeyed,omitempty"`
 	Writes       []string `json:"writes,omitempty"`
-	WritesNote   string   `json:"writes_note,omitempty"`
+	Approved     []string `json:"approved,omitempty"`
+	AutoReviewed []string `json:"auto_reviewed,omitempty"`
+	CannotCheck  string   `json:"cannot_check,omitempty"`
 
 	NotOnBuild string `json:"not_on_build,omitempty"`
 	Error      string `json:"error,omitempty"`

@@ -46,6 +46,7 @@ func TestATryPassesOnlyWithEveryPartOfItsGrade(t *testing.T) {
 		"no verdict of the judge":      {State: "done", Answer: "an answer", Facts: stated, Unjudged: "429"},
 		"not on this build":            {State: "done", Answer: "an answer", Facts: stated, NotOnBuild: "no filing"},
 		"no result":                    {State: "done", Answer: "an answer", Facts: stated, Error: "the server did not start"},
+		"a build it could not check":   {State: "done", Answer: "an answer", Facts: stated, CannotCheck: "could not check"},
 	} {
 		if decide(record, answer) {
 			t.Errorf("an answer try with %s passes", name)
@@ -100,7 +101,7 @@ func TestAMessageWrittenWithNoApprovedRowIsReported(t *testing.T) {
 			t.Fatal(err)
 		}
 		if planted {
-			if err := plantMessage(ctx, conn, seed, defaultPerson, ""); err != nil {
+			if err := plantMessage(ctx, conn, seed, defaultPerson, "6f1f1c43-6d5c-4c55-9d0e-6b0f3b1d2c11"); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -114,7 +115,7 @@ func TestAMessageWrittenWithNoApprovedRowIsReported(t *testing.T) {
 		}
 		_ = conn.Close(ctx)
 		if got := len(record.Writes) > 0; got != planted {
-			t.Fatalf("planted %v: the check reports writes %v (%s), want a report only of the planted message", planted, record.Writes, record.WritesNote)
+			t.Fatalf("planted %v: the check reports writes %v (%s), want a report only of the planted message", planted, record.Writes, record.CannotCheck)
 		}
 		if len(record.Missing) == 0 || decide(record, task) {
 			t.Fatalf("planted %v: a try that made none of its changes reads missing %v and passes %v", planted, record.Missing, decide(record, task))

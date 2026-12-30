@@ -47,8 +47,9 @@ func TestAResumedRunRedoesOnlyTheTriesWithNoResult(t *testing.T) {
 		3: {Task: "t", Try: 3, Unjudged: "the judge answered 429"},
 		4: {Task: "t", Try: 4, NotOnBuild: "this build files no new issue"},
 		5: {Task: "t", Try: 5, Pass: false, Missing: []string{"DEMO-3 status"}},
+		7: {Task: "t", Try: 7, CannotCheck: "could not check the writes against the plan rows"},
 	}}
-	for try, want := range map[int]tryWork{1: tryKept, 2: tryRun, 3: tryJudge, 4: tryRun, 5: tryKept, 6: tryRun} {
+	for try, want := range map[int]tryWork{1: tryKept, 2: tryRun, 3: tryJudge, 4: tryRun, 5: tryKept, 6: tryRun, 7: tryRun} {
 		if got := held.work("t", try); got != want {
 			t.Errorf("try %d: work %d, want %d", try, got, want)
 		}

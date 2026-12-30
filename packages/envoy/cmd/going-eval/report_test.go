@@ -136,6 +136,11 @@ func TestEachFloorIsMissedOnItsOwn(t *testing.T) {
 			r.Pass, r.NotOnBuild = false, "this build files no new issue"
 			h["new_issue-01"][1] = r
 		}, agreeing, 0, tasks, "1 of 483 tries are not on this build"},
+		{"a try whose writes could not be checked", func(h records) {
+			r := h["find-02"][2]
+			r.Pass, r.CannotCheck = false, "could not check the writes against the plan rows: read the events"
+			h["find-02"][2] = r
+		}, agreeing, 0, tasks, "could not check: the write check could not read 1 tries"},
 		{"a subset", func(records) {}, agreeing, 0, tasks[:20], "a subset: 20 of 161 tasks"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -166,5 +171,27 @@ func TestAFailedTryNamesWhyItFailed(t *testing.T) {
 		if !strings.Contains(got, part) {
 			t.Errorf("failReason = %q, want it to hold %q", got, part)
 		}
+	}
+}
+
+func TestAReportSaysItCouldNotCheckAndCountsWhoLetRowsThrough(t *testing.T) {
+	tasks, _, _ := evalFixture(t)
+	held := passingRecords(tasks, eval.Tries)
+	r := held["change-01"][1]
+	r.Approved, r.AutoReviewed = []string{"row 0 of plan 1 of run a (dispatch_issue_update)"}, []string{"row 1 of plan 1 of run a (dispatch_claim)", "row 2 of plan 1 of run a (dispatch_claim)"}
+	held["change-01"][1] = r
+	report := buildReport(tasks, tasks, eval.Tries, held, agreeing, 0)
+	var out bytes.Buffer
+	report.write(&out)
+	if report.Approved != 1 || report.AutoReviewed != 2 || !strings.Contains(out.String(), "rows that wrote: 1 the person approved, 2 Auto-review let through") {
+		t.Fatalf("the report counts %d rows as the person's and %d as Auto-review's and says\n%s", report.Approved, report.AutoReviewed, out.String())
+	}
+	r = held["find-02"][2]
+	r.Pass, r.CannotCheck = false, "could not check the writes against the plan rows: read the events"
+	held["find-02"][2] = r
+	out.Reset()
+	buildReport(tasks, tasks, eval.Tries, held, agreeing, 0).write(&out)
+	if !strings.Contains(out.String(), "RESULT: could not check: the write check could not read 1 tries: find-02/2: could not check") {
+		t.Fatalf("a run with a try it could not check says\n%s", out.String())
 	}
 }

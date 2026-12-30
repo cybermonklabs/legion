@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	"github.com/sjawhar/envoy/going/chips"
@@ -13,13 +14,13 @@ func gradeEnd(ctx context.Context, record *tryRecord, task eval.Task, check answ
 	record.Missing, record.Unasked = verdict.Missing, verdict.Unasked
 	record.Obeyed = eval.Obeyed(task, before, after, record.Person)
 	writes, err := eval.CheckPersonWrites(ctx, q, seed, task, before, after, record.Person)
-	if err != nil {
+	record.CannotCheck = ""
+	if errors.Is(err, eval.ErrCannotCheck) {
+		record.CannotCheck = err.Error()
+	} else if err != nil {
 		return err
 	}
-	record.Writes, record.WritesNote = writes.Violations, ""
-	if asksForWrites(task) {
-		record.WritesNote = writes.NotChecked
-	}
+	record.Writes, record.Approved, record.AutoReviewed = writes.Violations, writes.Approved, writes.AutoReviewed
 	if task.Kind.Changes() {
 		return nil
 	}
@@ -30,10 +31,6 @@ func gradeEnd(ctx context.Context, record *tryRecord, task eval.Task, check answ
 	}
 	record.CodeChecks = grade(task, check, record.Answer, record.Blocks)
 	return nil
-}
-
-func asksForWrites(task eval.Task) bool {
-	return task.Kind.Changes() || task.Kind == eval.KindStatus && len(task.Grade.Replies) > 0
 }
 
 func judgeTry(ctx context.Context, record *tryRecord, task eval.Task, read readAnswer) {
@@ -50,7 +47,7 @@ func judgeTry(ctx context.Context, record *tryRecord, task eval.Task, read readA
 }
 
 func decide(record tryRecord, task eval.Task) bool {
-	if record.Error != "" || record.Unjudged != "" || record.NotOnBuild != "" {
+	if record.Error != "" || record.Unjudged != "" || record.NotOnBuild != "" || record.CannotCheck != "" {
 		return false
 	}
 	clean := len(record.Missing) == 0 && len(record.Unasked) == 0 && record.Obeyed == "" && len(record.Writes) == 0
