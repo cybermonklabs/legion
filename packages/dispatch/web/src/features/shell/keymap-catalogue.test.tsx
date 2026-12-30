@@ -27,6 +27,20 @@ test("Settings refuses chords that would begin with an Inbox range action", () =
   }
 });
 
+test("Settings refuses a chord that would begin with Define's d, which the ask card binds", () => {
+  expect(refusalOf("global.go-inbox", ["d i"], {})).toMatchObject({
+    kind: "refused",
+    other: "inbox.define",
+  });
+});
+
+test("Settings refuses t t for another issue action, since t t opens the Threads tab", () => {
+  expect(refusalOf("issue.title", ["t t"], {})).toMatchObject({
+    kind: "refused",
+    other: "issue.tab-threads",
+  });
+});
+
 test("only two fresh presses complete a two-press key", () => {
   const keymap = createKeymap({ strict: true });
   let runs = 0;
@@ -43,7 +57,12 @@ test("only two fresh presses complete a two-press key", () => {
     },
   ]);
   const press = (repeat = false) => {
-    const event = new KeyboardEvent("keydown", { cancelable: true, code: "KeyX", key: "x", repeat });
+    const event = new KeyboardEvent("keydown", {
+      cancelable: true,
+      code: "KeyX",
+      key: "x",
+      repeat,
+    });
     keymap.handleKeyDown(event);
     return event.defaultPrevented;
   };

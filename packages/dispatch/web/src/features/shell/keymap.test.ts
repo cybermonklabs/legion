@@ -1,11 +1,15 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { renderHook } from "@testing-library/react";
+import { render, renderHook } from "@testing-library/react";
+import { createElement } from "react";
+import { MemoryRouter } from "react-router-dom";
+import * as ts from "typescript";
 
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { stripComments } from "../../__tests__/strip-comments";
 import { askCardLeadKeys, registerAskCard, useAskCardKeys } from "../inbox/ask-card-keys";
+import { KeyboardShortcutsSection } from "../settings/KeyboardShortcutsSection";
 import {
   ALT_KEY_LABEL,
   appKeymap,
@@ -1224,4 +1228,91 @@ test("keyTokens formats each step of a chord as plain strings with modifier and 
   expect(keyTokens("$mod+Alt+y")).toEqual([`${MOD_KEY_LABEL}+${ALT_KEY_LABEL}+y`]);
   expect(keyTokens("g g")).toEqual(["g", "g"]);
   expect(keyTokens("ArrowDown Escape")).toEqual(["↓", "Esc"]);
+});
+
+const FIXED_PRESS = /^(?:Shift\+)?(?:[0-9]|Enter|Escape|Tab|Space|Arrow(?:Down|Left|Right|Up))$/;
+
+function propertyNamed(
+  object: ts.ObjectLiteralExpression,
+  name: string
+): ts.ObjectLiteralElementLike | undefined {
+  return object.properties.find(
+    (property) =>
+      property.name !== undefined && ts.isIdentifier(property.name) && property.name.text === name
+  );
+}
+
+function writtenKeys(property: ts.ObjectLiteralElementLike | undefined): string[] {
+  if (property === undefined || !ts.isPropertyAssignment(property)) return [];
+  const { initializer } = property;
+  if (ts.isStringLiteralLike(initializer)) return [initializer.text];
+  if (ts.isArrayLiteralExpression(initializer)) {
+    return initializer.elements.filter(ts.isStringLiteralLike).map((element) => element.text);
+  }
+  return [];
+}
+
+test("Settings offers exactly the actions that bindings name, and no binding keeps a key a person could change outside them", () => {
+  const settings = render(
+    createElement(MemoryRouter, null, createElement(KeyboardShortcutsSection))
+  );
+  const offered = [...settings.container.querySelectorAll("[data-keymap-action]")].map(
+    (row) => row.getAttribute("data-keymap-action") ?? ""
+  );
+  settings.unmount();
+  expect(offered.length, "Settings drew no action").toBeGreaterThan(0);
+
+  const root = join(import.meta.dir, "..", "..");
+  const named = new Set<string>();
+  const ownKeys: string[] = [];
+  let bindings = 0;
+  for (const entry of readdirSync(root, { recursive: true })) {
+    const file = String(entry);
+    if (!/\.tsx?$/.test(file) || /\.test\.tsx?$/.test(file) || file.includes("__tests__")) {
+      continue;
+    }
+    const source = ts.createSourceFile(
+      file,
+      readFileSync(join(root, file), "utf8"),
+      ts.ScriptTarget.Latest,
+      true,
+      file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+    );
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isPropertyAssignment(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === "action" &&
+        ts.isStringLiteralLike(node.initializer) &&
+        /^[a-z-]+\.[a-z0-9-]+$/.test(node.initializer.text)
+      ) {
+        named.add(node.initializer.text);
+      }
+      if (ts.isObjectLiteralExpression(node) && propertyNamed(node, "effect") !== undefined) {
+        bindings += 1;
+        const changeable = writtenKeys(propertyNamed(node, "keys")).filter((key) =>
+          key
+            .trim()
+            .split(/\s+/)
+            .some((press) => !FIXED_PRESS.test(press))
+        );
+        if (changeable.length > 0) {
+          const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+          ownKeys.push(`${file}:${line} ${changeable.join(", ")}`);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+  }
+  expect(bindings, "the scan found no binding").toBeGreaterThan(0);
+  expect(
+    offered.filter((action) => !named.has(action)),
+    "actions Settings offers that no binding names"
+  ).toEqual([]);
+  expect(
+    [...named].filter((action) => !offered.includes(action)),
+    "actions bindings name that Settings does not offer"
+  ).toEqual([]);
+  expect(ownKeys, "bindings with a key a person could change that name no action").toEqual([]);
 });
