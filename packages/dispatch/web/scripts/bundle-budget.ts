@@ -138,6 +138,53 @@ function readBudgets(): Record<string, number> {
   return budgets as Record<string, number>;
 }
 
+function entryReport(outDir: string, files: readonly string[]): void {
+  const digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const totals = new Map<string, number>();
+  for (const file of files) {
+    const text = readFileSync(join(outDir, file), "utf8").split("\n");
+    const map = JSON.parse(readFileSync(join(outDir, "source-maps", `${file.split("/").pop()}.map`), "utf8"));
+    let source = 0;
+    const lines = (map.mappings as string).split(";");
+    for (const [at, line] of text.entries()) {
+      let column = 0;
+      let held: string | undefined;
+      let from = 0;
+      const close = (to: number) => {
+        const name = held ?? "(none)";
+        totals.set(name, (totals.get(name) ?? 0) + Buffer.byteLength(line.slice(from, to)));
+        from = to;
+      };
+      for (const segment of (lines[at] ?? "").split(",")) {
+        if (segment === "") continue;
+        const values: number[] = [];
+        let shift = 0;
+        let value = 0;
+        for (const digit of segment) {
+          const bits = digits.indexOf(digit);
+          value += (bits & 31) << shift;
+          shift += 5;
+          if ((bits & 32) === 0) {
+            values.push(value & 1 ? -(value >> 1) : value >> 1);
+            value = 0;
+            shift = 0;
+          }
+        }
+        column += values[0] ?? 0;
+        close(column);
+        if (values.length > 1) {
+          source += values[1] ?? 0;
+          held = map.sources[source];
+        } else held = undefined;
+      }
+      close(line.length);
+    }
+  }
+  for (const [name, bytes] of [...totals].sort((a, b) => b[1] - a[1])) {
+    if (bytes > 0) console.log(`ENTRY ${bytes} ${name.replace(/^(\.\.\/)+/, "")}`);
+  }
+}
+
 function main(outDir: string, init: boolean): number {
   const manifest = readManifest(outDir);
   const fileOf = (key: string) => {
@@ -170,6 +217,8 @@ function main(outDir: string, init: boolean): number {
       0
     );
     console.log(`entry gzip-9 bytes=${gzipped}`);
+    entryReport(outDir, entryKeys.map(fileOf));
+    breaks.push("the report is printed");
     breaks.push(...result.breaks);
     if (result.unbudgeted) breaks.push(RAISE_ADVICE);
   }
