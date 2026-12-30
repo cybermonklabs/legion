@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
@@ -126,7 +127,12 @@ func transcriptText(size transcriptSize, overhead int) string {
 	return strings.Repeat("x", size.target(transcriptCap)-overhead)
 }
 
-func transcriptModel(fields map[string]any, topic string) contracts.Envelope {
+// transcriptModel builds the envelope and message ID that the route builds from fields, with the
+// calibration's text, so the input is sized by the bytes the route measures. The publish route names
+// a keyed message by its idempotency key, a UUID four bytes longer than a hex ID, in both the dedupe
+// key and the message ID. The send route builds the session's envelope, names the role and keys the
+// message ID to the session's agent subject.
+func transcriptModel(fields map[string]any, topic string) (contracts.Envelope, string) {
 	body := listenerwire.MessageBody{Message: strings.Repeat("x", transcriptCalibration)}
 	if source, ok := fields["source"].(string); ok {
 		body.Source = source
@@ -134,22 +140,40 @@ func transcriptModel(fields map[string]any, topic string) contracts.Envelope {
 	if sender, ok := fields["source_session"].(string); ok {
 		body.SourceSession = sender
 	}
-	item := contracts.MessageEnvelope(listenerMessage(body, contracts.ExpectsReplyUnset), topic, bus.PublishDedupePrefix+transcriptID(body.Message))
+	key, _ := fields["idempotency_key"].(string)
+	message := listenerMessage(body, contracts.ExpectsReplyUnset)
+	if target, ok := fields["target_session"].(string); ok {
+		item := contracts.AgentSendEnvelope(target, key, message)
+		item.Role, _ = fields["role"].(string)
+		if key == "" {
+			return item, bus.StoredMsgID(item)
+		}
+		return item, bus.KeyedMsgID(item, contracts.LegacyAgentSubject(target))
+	}
+	dedupe := bus.PublishDedupePrefix + transcriptID(body.Message)
+	if key != "" {
+		dedupe = bus.PublishDedupePrefix + key
+	}
+	item := contracts.MessageEnvelope(message, topic, dedupe)
 	if post, ok := fields["dispatch_post"].(listenerwire.DispatchPost); ok {
 		item.SourceEventID = bus.DispatchPostEventID(post)
 	}
-	return item
+	if key == "" {
+		return item, bus.StoredMsgID(item)
+	}
+	return item, bus.KeyedMsgID(item, item.Topic)
 }
 
 func transcriptAdmissionOverhead(t *testing.T, fields map[string]any, topic string) int {
 	t.Helper()
-	item := transcriptModel(fields, topic)
-	return storedBytes(natsgo.Header{natsgo.MsgIdHdr: {bus.StoredMsgID(item)}}, transcriptMarshal(t, item)) - transcriptCalibration
+	item, msgID := transcriptModel(fields, topic)
+	return storedBytes(natsgo.Header{natsgo.MsgIdHdr: {msgID}}, transcriptMarshal(t, item)) - transcriptCalibration
 }
 
 func transcriptAdmissionFrameOverhead(t *testing.T, in *transcriptInput, fields map[string]any, topic string) int {
 	t.Helper()
-	return len(transcriptMarshal(t, transcriptModel(fields, topic))) + transcriptRelayFrameHeaderBytes(in, topic) - transcriptCalibration
+	item, _ := transcriptModel(fields, topic)
+	return len(transcriptMarshal(t, item)) + transcriptRelayFrameHeaderBytes(in, topic) - transcriptCalibration
 }
 
 func transcriptRelayFrameHeaderBytes(in *transcriptInput, subject string) int {
@@ -200,6 +224,27 @@ func transcriptKeptLane(role string, kept bool) string {
 	return bus.KeptRoleSubject(role)
 }
 
+// transcriptPublishOverhead is the bytes beside the text that the publish route measures for an
+// input of size: the message it admits, or, with the path's bytes, the copy it forwards to a live
+// holder or keeps on the role's lane.
+func transcriptPublishOverhead(t *testing.T, route transcriptRoute, in *transcriptInput, calibration map[string]any, role, kind string, live, stored bool, size transcriptSize) int {
+	t.Helper()
+	topic := contracts.RoleTopicPrefix + role
+	switch {
+	case !size.path:
+		return transcriptAdmissionOverhead(t, calibration, topic)
+	case live && stored:
+		// The publish route forwards the holder's copy on the holder's subject, with the sender's stamp
+		// that the topic's message lacks.
+		subject := contracts.LegacyAgentSubject(transcriptHolder)
+		return len(route.last(t, subject).Data) + transcriptRelayFrameHeaderBytes(in, subject) - transcriptCalibration
+	case !stored:
+		return transcriptAdmissionFrameOverhead(t, in, calibration, topic)
+	default:
+		return transcriptStoredBytes(route.last(t, transcriptKeptLane(role, kind == "dispatch kept for a time"))) - transcriptCalibration
+	}
+}
+
 //nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestDeliveryTranscriptPublishRoute(t *testing.T) {
 	var kinds []string
@@ -220,14 +265,7 @@ func TestDeliveryTranscriptPublishRoute(t *testing.T) {
 			claimRole(t, route.rig.deps, transcriptHolder, role)
 		}
 		stored := route.calibrate(t, calibration, dispatch)
-		overhead := transcriptAdmissionOverhead(t, calibration, topic)
-		switch {
-		case !size.path:
-		case live || !stored:
-			overhead = transcriptAdmissionFrameOverhead(t, in, calibration, topic)
-		default:
-			overhead = transcriptStoredBytes(route.last(t, transcriptKeptLane(role, kind == "dispatch kept for a time"))) - transcriptCalibration
-		}
+		overhead := transcriptPublishOverhead(t, route, in, calibration, role, kind, live, stored, size)
 		fields, _ := transcriptPublishFields(in, kind, topic, "the input")
 		fields["message"] = transcriptText(size, overhead)
 		route.answer("the input", route.send(t, fields, dispatch))
@@ -236,6 +274,45 @@ func TestDeliveryTranscriptPublishRoute(t *testing.T) {
 		route.answer("the next message", route.send(t, next, dispatch))
 		route.record(t)
 	})
+}
+
+// TestTranscriptPublishOverheadSizesAnInputToTheByte holds row 11's sizing to the bytes the publish
+// route measures. A Dispatch publish to a live holder, sized to the room a session copy leaves, is
+// accepted, and one byte more is refused. A session's publish to a live holder, sized with the path's
+// bytes to the frame its holder reads, is accepted, and one byte more is refused.
+func TestTranscriptPublishOverheadSizesAnInputToTheByte(t *testing.T) {
+	t.Parallel()
+	tr := newDeliveryTranscript("publish edge")
+	const role = "corpus-route"
+	topic := contracts.RoleTopicPrefix + role
+	at := 0
+	for _, kind := range []string{"dispatch", "session"} {
+		path := kind == "session"
+		for _, off := range []int{0, 1} {
+			size := transcriptSize{name: fmt.Sprintf("the max plus %d", off), path: path, off: off}
+			at++
+			t.Run(kind+" at "+size.name, func(t *testing.T) {
+				in := tr.input(at, "a "+kind+" publish with a live holder at "+size.name)
+				calibration, dispatch := transcriptPublishFields(in, kind, topic, "the calibration")
+				route := newTranscriptRoute(t, in, "/v1/messages/publish", dispatch)
+				route.holdDrain(t, role)
+				claimRole(t, route.rig.deps, transcriptHolder, role)
+				if !route.calibrate(t, calibration, dispatch) {
+					t.Fatal("the calibration was refused")
+				}
+				fields, _ := transcriptPublishFields(in, kind, topic, "the input")
+				fields["message"] = transcriptText(size, transcriptPublishOverhead(t, route, in, calibration, role, kind, true, true, size))
+				answer := route.send(t, fields, dispatch)
+				want := http.StatusOK
+				if off > 0 {
+					want = http.StatusRequestEntityTooLarge
+				}
+				if answer.status != want {
+					t.Fatalf("an input of %d bytes: status %d, want %d: %s", len(fields["message"].(string)), answer.status, want, strings.TrimSpace(answer.raw))
+				}
+			})
+		}
+	}
 }
 
 //nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
