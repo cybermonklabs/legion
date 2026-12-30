@@ -223,10 +223,10 @@ fn a_fact_of_the_machine_is_a_question() {
     assert_eq!(asked(&facts, &Ask::Host("identity".to_owned())), Some(answer::host("identity")));
 }
 
-/// A process starts with the client's priority, so a renice between two runs changes what it would find. Only work that asks for its
-/// own, or for that of a process of its own, has it as a question; work that asks for a stranger's has a gap.
+/// A process starts with the client's priority, so a renice between two runs changes what it would find. Only a process that
+/// asks for its own, or for that of another one of its unit, has it as a question.
 #[test]
-fn only_a_process_that_asks_for_its_own_priority_has_it_as_a_question() {
+fn only_a_process_that_asks_for_a_priority_has_it_as_a_question() {
     let scratch = Scratch::new("priority");
     let settings = settings(&scratch.at);
     let odd = env!("CARGO_BIN_EXE_odd");
@@ -234,6 +234,8 @@ fn only_a_process_that_asks_for_its_own_priority_has_it_as_a_question() {
     let lines = [
         (format!("{odd} own-priority getpriority > /dev/null"), true),
         ("cat /proc/self/stat > /dev/null".to_owned(), true),
+        ("sleep 5 & cat /proc/$!/stat > /dev/null; kill $!".to_owned(), true),
+        ("sleep 5 & cat /proc/$!/status > /dev/null; kill $!".to_owned(), false),
         ("uname > /dev/null".to_owned(), false),
         ("cat /proc/self/status > /dev/null".to_owned(), false),
     ];
@@ -242,10 +244,6 @@ fn only_a_process_that_asks_for_its_own_priority_has_it_as_a_question() {
         assert!(ended == 0 && !seen.gaps.iter().any(|gap| gap.starts_with("process: ")), "{line}: {:?}", seen.gaps);
         assert_eq!(asked(&all(&seen), &nice), asks.then(|| answer::host("nice")), "{line}");
     }
-    // A process that it started has the priority of who started it, so the client's stands for that too.
-    let (_, seen) = run(&scratch.at, &settings, "sleep 5 & cat /proc/$!/stat > /dev/null; kill $!");
-    assert!(!seen.gaps.iter().any(|gap| gap.starts_with("process: ")), "{:?}", seen.gaps);
-    assert_eq!(asked(&all(&seen), &nice), Some(answer::host("nice")));
     let (_, seen) = run(&scratch.at, &settings, &format!("{odd} probe getpriority {}", std::process::id()));
     let is_gap = |gap: &String| gap.starts_with("process: it asks for the priority of another process");
     assert!(seen.gaps.iter().any(is_gap), "{:?}", seen.gaps);

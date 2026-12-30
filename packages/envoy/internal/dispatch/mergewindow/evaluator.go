@@ -306,6 +306,7 @@ type member struct {
 	mintGiveWaySince time.Time
 	undecided        []int64
 	fill             bool
+	judgement        int64
 	labelsSet        bool
 }
 
@@ -316,7 +317,7 @@ func (m *member) logPass() {
 		"refused", cost.refused, "queue_stays_kept", cost.kept,
 		"queue_stays_withheld", cost.withheld, "queue_entries", len(m.snapshot.Queue), "queue_cap", m.snapshot.QueueCap,
 		"queue_entries_against_held", cost.againstHeld, "admissions", cost.admissions,
-		"github_unread", m.unread, "requests", cost.requests.Counts(), "ask_by", cost.askBy.UTC().Format(time.RFC3339Nano))
+		"github_unread", m.unread, "requests", cost.requests.Counts(), "judgement", m.judgement, "ask_by", cost.askBy.UTC().Format(time.RFC3339Nano))
 }
 
 func (m *member) logIfCalled() {
@@ -576,6 +577,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 			evaluation.Judgement, evaluation.PassAt = 0, time.Time{}
 			log.Warn("dispatch: merge window: bot judgement unavailable; window publication continues", "error", err)
 		}
+		m.judgement = evaluation.Judgement
 	}
 	decisions := decisionsOf(s, evaluation)
 	if err := e.decide(ctx, lease, m.repo, m.fingerprint, decisions, m.undecided, decisionAt, evaluation.Judgement); err != nil {
@@ -606,7 +608,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: asked && carryRead && peerErr == nil, lending: w.stackLending(), journal: windowJournal, peerWake: peerWake}
+	p := &publication{member: m, lease: lease, all: asked && carryRead && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), lending: w.stackLending(), journal: windowJournal, peerWake: peerWake}
 	if !e.plan(p, verdicts, queueStays(s), reads) {
 		return nil, settle(time.Time{})
 	}

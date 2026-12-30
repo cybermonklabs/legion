@@ -10,7 +10,7 @@ import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
-import { until } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import { phaseStallFile } from "../src/legion-phase-hook"
 import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { shellQuote } from "./channel-session-harness"
@@ -455,6 +455,7 @@ async function runWorker(options: {
   )
   cleanup.push(async () => {
     child.kill()
+    await settled("the worker to exit on SIGTERM", child.exited).catch(() => child.kill("SIGKILL"))
     await child.exited
   })
   const prompt = (text: string): void => {
@@ -474,7 +475,10 @@ async function runWorker(options: {
   let sent = 1
   let ended = 0
   for (;;) {
-    const { done, value } = await reader.read()
+    const { done, value } = await settled(
+      `the worker's next stdout, after ${events.length} events`,
+      reader.read(),
+    )
     if (done) break
     buffered += decoder.decode(value, { stream: true })
     for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
@@ -501,7 +505,7 @@ async function runWorker(options: {
       prompt(next)
     }
   }
-  await child.exited
+  await settled("the worker to exit after its stdin closed", child.exited)
 
   const debug = await debugLog(configDir)
   const paneLog = (await readFile(paneLogFile, "utf8").catch(() => "")).split("\n").filter(Boolean)

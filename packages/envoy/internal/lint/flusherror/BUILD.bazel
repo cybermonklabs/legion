@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "flusherror",
+    srcs = ["flusherror.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/flusherror",
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
+    deps = [
+        "//packages/envoy/internal/lint/internal/astread",
+        "//packages/envoy/internal/lint/internal/report",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "flusherror_test",
+    size = "small",
+    srcs = ["flusherror_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":flusherror",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

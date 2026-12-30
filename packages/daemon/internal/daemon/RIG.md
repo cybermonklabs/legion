@@ -16,13 +16,18 @@ Each file's header says what it holds.
 | NATS | the real `nats-server` that `scripts/e2e/lib/live-daemon-proof.sh` pins (`nats_version`), or the one `LEGION_E2E_NATS_BIN` names, with JetStream, at a loopback address of its own, both its ports the kernel's pick, read back from its log | `r.nats` (`rigNATS`, `startRigNATS`) |
 | The grants | a client that presents no credential is `members`, the `no_auth_user`, holding `core.SessionPermissions`; the listener holds `core.ListenerHostPermissions(legion-rig)` and Dispatch `core.DispatchPermissions(legion-rig)`, all three read at `testenvoy.PinnedGrantsRevision`; the daemon holds this head's `natsgrant.Daemon`; the rig's own reads go through a user of the harness's that holds every subject | `rigGrants`, `readRigGrants`, `scripts/e2e/lib/live-rig-grants.go` |
 | `/connz` | the server's monitoring port, read with each connection's user | `r.nats.connections()`, `r.nats.userOf` |
-| Envoy | by default, the listener release production pins (`testenvoy.PinnedRelease`), built from its commit as its image is built; the role retry proof and the first-message proofs instead run the checkout's listener, which creates none of the buckets it copies, so the rig first gives its server those buckets through Envoy's `fixturebuckets`, as a user of its own that no process under test is handed. Both use production's configured session age (`rigSessionAge`) and the listener's NATS user | `testenvoy.PinnedBinary`, `rigHeadListener`, `r.nats.provisionCopiedBuckets`, `testenvoy.Start`, `r.listener` |
+| Envoy | by default, the listener release the fixture pins (`testenvoy.PinnedRelease`), built from its commit as its image is built; the role retry proof and the first-message proofs instead run the checkout's listener, which creates none of the buckets it copies, so the rig first gives its server those buckets through Envoy's `fixturebuckets`, as a user of its own that no process under test is handed. Both use the fixture's configured session age (`rigSessionAge`) and the listener's NATS user | `testenvoy.PinnedBinary`, `rigHeadListener`, `r.nats.provisionCopiedBuckets`, `testenvoy.Start`, `r.listener` |
 | The listener's front | a reverse proxy every pane and the daemon reach the listener through, which can refuse one session's registrations | `r.front` (`rigFront`) |
 | The worker stream | a relay on a unix socket of its own, which every shim dials, that carries each connection to the daemon's stream unchanged, but for the one `agent_end` line a proof arms it to drop (`dropTurnEnd`, below), and records each frame the daemon sends the shim | `r.relay` (`rigRelay`) |
 | Sessions and plugins | each pane an Oh My Pi with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, in a profile of the run's own, which registers with the real listener and reaches NATS as `members` | `installProofPlugins`, `r.home`, `r.profile` |
 | The model | the driver's scripted stand-in (`paneStandin`), or the model gateway the run names, whichever the run took (`rigModelFor`) | `r.choice`, `r.model`, `r.standin` |
 | Dispatch | the stand-in the other live proofs use, which the daemon reads; where a proof asks, also a real scratch Dispatch that publishes its events on the rig's NATS as Dispatch's user, which every pane is told | `r.board`, `rigOptions.dispatch`, `r.scratch` |
 | The run's mark | `LEGION_E2E_RUN`, the run's work directory, which `lib/live-rig.sh` exports; the panes are told it (`localRuntime.environment`), and the listener and the nats-server carry it from the driver | `rigRunEnv`, `marked_processes` |
+
+The operator API answers a claim in the claim words with `inTurn` only where the request's `Legion-Plugin-Contract` header states a contract at or above the claim words, and in its stored state with no `inTurn` everywhere else.
+The shared daemon HTTP helper (`r.d.request`) states the current contract on every `/legion/v1/operator/` path.
+A proof that builds its own operator request and reads the claim words from the answer states it too.
+A test of an old client keeps its request without the header.
 
 ## The inputs
 
@@ -125,7 +130,7 @@ It holds:
 
 - `model.txt`;
 
-- `listener.txt`: both pins, production's image, where each commit was fetched from (`checkout`, or the public repository) and the binary's build information;
+- `listener.txt`: both pins, the fixture's listener image, where each commit was fetched from (`checkout`, or the public repository) and the binary's build information;
 
 - `listener-build.log`, every fetch and build of `pinned-listener`;
 
@@ -186,34 +191,34 @@ The reads a step makes:
 
 `packages/daemon/internal/testenvoy/pinned.go` holds two pins:
 
-- the listener production runs: `PinnedImage`, `PinnedRevision`, the commit that image was built from, and `PinnedRelease`, the release tag at that commit;
+- the listener fixture's `PinnedImage`, `PinnedRevision`, the commit that image was built from, and `PinnedRelease`, the release tag at that commit;
 
-- the envoy-infra release whose NATS grants production's users hold: `PinnedGrantsRelease` and its commit, `PinnedGrantsRevision`.
-  It is not the listener's commit: the deployment repository renders the hub's users with the envoy-infra package it pins, which moves apart from the listener's image.
+- the fixture's Envoy infrastructure release, `PinnedGrantsRelease`, and its commit, `PinnedGrantsRevision`.
+  The grants and the listener are released separately and may come from different commits.
 
-The reads that give them, which `pinned.go` names beside each, and the read of the session age that moves with them:
+To reproduce a deployment's listener and its grants, get the inputs from that deployment's operator:
 
-1. `envoyImage` in the deployment repository's `envoy-cluster/Pulumi.prod.yaml` is `PinnedImage`.
+1. Use the deployed listener image digest as `PinnedImage`.
 
 2. `gh api --paginate "/orgs/cybermonklabs/packages/container/legion%2Fenvoy/versions?per_page=100"` lists that digest with the commit it was built from among its tags: `PinnedRevision`.
 
 3. `gh api repos/cybermonklabs/legion/git/ref/tags/<release>` answers `PinnedRelease` with `PinnedRevision`.
 
-4. The `envoy-infra:` line of the deployment repository's `envoy-cluster/Pulumi.yaml` names `envoy-infra@<version>`, whose tag `envoy-infra-v<version>` is `PinnedGrantsRelease`, and `gh api repos/cybermonklabs/legion/git/ref/tags/<that tag>` answers it with `PinnedGrantsRevision`.
+4. Use the deployed infrastructure package version as `PinnedGrantsRelease`, with the `envoy-infra-v` prefix, and resolve its tag to `PinnedGrantsRevision` with `gh api repos/cybermonklabs/legion/git/ref/tags/<tag>`.
 
 5. Read the session-age setting again whenever the pins move.
-   Set `rigSessionAge` (`rig_live_test.go`) to the `ENVOY_SESSION_MAX_AGE` that production's listener uses.
-   The current fixture's declaration is in the deployment repository's `envoy-cluster/listener.go`.
-   If the deployment declares it elsewhere, read that declaration.
+   Set `rigSessionAge` (`rig_live_test.go`) to the `ENVOY_SESSION_MAX_AGE` that the target deployment's listener uses.
    If no setting exists, read `session_max_age` from the running listener's `/healthz`.
    This value is the session bucket's actual age.
    Do not use `session.BucketMaxAge` at `PinnedRevision` alone.
    A session bucket that already exists keeps its age until the setting changes it.
 
-A proof on the rig makes these reads again before its checks run, and moves `pinned.go` and `rigSessionAge` in a pull request of its own where production moved.
-Nothing else names a pin: `lib/live-rig.sh` reads each from its line of `pinned.go` (`live_rig_pin`) and refuses a revision that is not a full commit.
-`rigSessionAge`, 2 hours, is the `ENVOY_SESSION_MAX_AGE` the deployment repository sets on production's listener, which is also `session.BucketMaxAge` at `PinnedRevision`, and the smoke's first step holds the listener to it.
-The smoke prints both pins, in `listener.txt` and in its first step's note, and reads no file of the deployment repository, since a hosted row holds no credential for that private repository.
+Ordinary rig proofs use the checked-in `pinned.go` and `rigSessionAge`.
+When refreshing the fixture to reproduce a particular deployment, re-read both pins and the session age from that deployment's operator.
+If any value has changed, update `pinned.go` and `rigSessionAge` together in a separate pull request.
+`lib/live-rig.sh` reads the pins from `pinned.go` and requires full commit revisions.
+The checked-in fixture uses a 2-hour session age.
+The smoke prints both pins in `listener.txt` and in its first step's note.
 
 ## The seams the rig carries
 

@@ -3,6 +3,23 @@ set +x
 set -euo pipefail
 umask 077
 
+newest_claude_release() {
+  local checkout rows tags tag commit
+  checkout=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P) || return 1
+  rows=$(git -C "$checkout" ls-remote --tags origin 'refs/tags/claude-envoy-v*') || return 1
+  tags=$(jq -Rr 'split("\t")[1] // empty | select(test("^refs/tags/claude-envoy-v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")) | ltrimstr("refs/tags/")' \
+    <<<"$rows" | sort -rV) || return 1
+  tag=$(GITHUB_REPOSITORY=cybermonklabs/legion \
+    bash "$checkout/packages/envoy/scripts/newest-public-release.sh" <<<"$tags") || return 1
+  [ -n "$tag" ] || { printf 'FAIL setup: the remote has no public stable claude-envoy release\n' >&2; return 1; }
+  commit=$(jq -Rsr --arg tag "refs/tags/$tag" \
+    'split("\n") | map(split("\t")) | map(select(.[1] == ($tag + "^{}") or .[1] == $tag)) | last | .[0]' <<<"$rows") || return 1
+  [[ $commit =~ ^[0-9a-f]{40}$ ]] || { printf 'FAIL setup: the released Claude tag names no commit\n' >&2; return 1; }
+  printf '%s %s\n' "$tag" "$commit"
+}
+claude_release=''
+if [[ ${LIVE_STOP_ONLY:-} == *claude-released-plugin* ]]; then claude_release=$(newest_claude_release); fi
+
 systemd_runtime_dir=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 for name in $(compgen -e); do
   case $name in
@@ -317,19 +334,11 @@ if [[ ,${LIVE_STOP_ONLY:-}, == *,claude-* ]]; then
     ) >"$evidence/logs/claude-base-build.log" 2>&1 || fail 'the pre-change Claude plugin or bridge did not build'
   fi
   if [[ ${LIVE_STOP_ONLY:-} == *claude-released-plugin* ]]; then
-    git -C "$root" ls-remote --tags origin 'refs/tags/claude-envoy-v*' >"$work/claude-tags"
-    newest=$(cut -f2 "$work/claude-tags" | sort -V |
-      jq -Rsr 'split("\n") | map(select(test("^refs/tags/claude-envoy-v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | last // empty')
-    [ -n "$newest" ] || fail 'the remote has no stable claude-envoy release'
-    claude_release_commit=$(jq -Rsr --arg tag "$newest" \
-      'split("\n") | map(split("\t")) | map(select(.[1] == ($tag + "^{}") or .[1] == $tag)) | last | .[0]' \
-      "$work/claude-tags")
-    [[ $claude_release_commit =~ ^[0-9a-f]{40}$ ]] || fail 'the released Claude tag names no commit'
-    claude_release_tag=${newest#refs/tags/}
+    read -r claude_release_tag claude_release_commit <<<"$claude_release"
     claude_release_version=${claude_release_tag#claude-envoy-v}
     claude_release_asset=sjawhar-claude-envoy-$claude_release_version.tgz
     claude_release_url="https://github.com/cybermonklabs/legion/releases/download/$claude_release_tag/$claude_release_asset"
-    printf '%s %s\n%s\n' "$newest" "$claude_release_commit" "$claude_release_url" >"$evidence/claude-release.txt"
+    printf 'refs/tags/%s %s\n%s\n' "$claude_release_tag" "$claude_release_commit" "$claude_release_url" >"$evidence/claude-release.txt"
     curl --fail --silent --show-error --location --max-time 120 \
       "$claude_release_url" -o "$work/$claude_release_asset" >"$evidence/logs/claude-released-package.log" 2>&1 ||
       fail 'the published Claude package did not download; see claude-released-package.log'

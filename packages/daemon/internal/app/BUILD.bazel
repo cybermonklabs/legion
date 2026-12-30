@@ -10,7 +10,6 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/app",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
-        "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/app/admincmd",
         "//packages/daemon/internal/claim",

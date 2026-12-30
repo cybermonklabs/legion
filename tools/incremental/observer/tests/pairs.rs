@@ -167,7 +167,7 @@ fn holds(case: &str, root: &Path, (ask, got): &Fact) -> bool {
         Ask::Dir(path, without) => there(path).map(|path| Ask::Dir(path, without.clone())),
         Ask::Others(path, own) => there(path).map(|path| Ask::Others(path, own.clone())),
         Ask::May(path, what) => there(path).map(|path| Ask::May(path, what.clone())),
-        Ask::Variable(_) | Ask::Host(_) | Ask::Place(_) => None,
+        Ask::Variable(_) | Ask::Host(_) | Ask::Place(_) | Ask::Told(..) => None,
     };
     ask.is_none_or(|ask| *got != Got::Unknown && answer::now(&ask) == *got)
 }

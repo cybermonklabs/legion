@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/related-check-stats", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/related-check-stats", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Read:  declaredRead("GET /api/v1/related-checks"),
 		Description: "Count the related-item checks recorded when an issue, an ask or a new decision block was " +

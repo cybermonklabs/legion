@@ -609,12 +609,17 @@ func (f *rulesGitHub) serveEvents(w http.ResponseWriter, r *http.Request, number
 	}
 	events := f.events[number]
 	last := max(1, (len(events)+perPage-1)/perPage)
-	if page < 1 || page > last {
+	if page < 1 {
 		githubtest.Unexpected(f.t, w, r)
 		return
 	}
 	link := func(rel string, target int) string {
 		return fmt.Sprintf(`<%s?per_page=%d&page=%d>; rel="%s"`, githubtest.URL(r, r.URL.Path), perPage, target, rel)
+	}
+	if page > last {
+		w.Header().Set("Link", strings.Join([]string{link("prev", last), link("last", last), link("first", 1)}, ", "))
+		encodeFixture(f.t, w, []rulesEvent{})
+		return
 	}
 	var links []string
 	if page < last {

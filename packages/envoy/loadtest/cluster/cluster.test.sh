@@ -34,7 +34,8 @@ part_render() (
   out=$repo/nats.yaml
   mkdir -p "$cluster" "$tools" "$repo/scripts"
   cp -- "$here/../common.sh" "$cluster/.."
-  cp -- "$here"/{cluster.sh,render-nats.sh,nats-values.yaml,nats-*.tgz} "$cluster/"
+  cp -- "$here"/{cluster.sh,render-nats.sh,nats-values.yaml} "$cluster/"
+  cp --no-preserve=mode -- "$here"/nats-*.tgz "$cluster/"
   chart=("$cluster"/nats-*.tgz)
   if ((${#chart[@]} != 1)) || [[ ! -f ${chart[0]} ]]; then
     printf 'FAIL: expected exactly one vendored chart in %s\n' "$cluster" >&2
@@ -316,10 +317,6 @@ case $verb in
       printf 'delete %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" >>"$FAKE_DIR/drive-job.log"
       exit 0
     fi
-    if [[ $sel == *,dispatch-loadtest/role=dispatch ]]; then
-      printf 'delete-dispatch %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" >>"$FAKE_DIR/dispatch-delete.log"
-      exit 0
-    fi
     run=${sel#dispatch-loadtest/run=}
     if [ -f "$FAKE_DIR/lock.json" ] && [ "$(jq -r .data.run "$FAKE_DIR/lock.json")" = "$run" ]; then
       rm -f "$FAKE_DIR/lock.json"
@@ -444,7 +441,7 @@ case $verb in
         printf '%s\n%s' '{"error":"role \"-identity-probe\" is no role a claim can name","expected":["role"]}' 400
         ;;
       *"/healthz")
-        echo '{"ok":true,"nats":true,"schema_version":121}'
+        echo '{"ok":true,"nats":true,"schema_version":20261101182501}'
         # FAKE_QUIET: two good reads of an idle Dispatch, 40 s apart, after any quiet check's start.
         if [ -n "${FAKE_QUIET:-}" ] && [ -f "$FAKE_DIR/lock.json" ]; then
           for at in 2099-01-01T00:00:00.000000Z 2099-01-01T00:00:40.000000Z; do
@@ -476,7 +473,15 @@ case $verb in
       *pg_stat_bgwriter*) echo '{"at": "2026-10-28T12:00:00+00:00", "bgwriter": {"buffers_clean": 0, "maxwritten_clean": 0}}' ;;
       *"select version()"*) echo 'PostgreSQL 18.6 (fake)' ;;
       *"show all"*) echo 'max_connections|800|Sets the maximum number of concurrent connections.' ;;
-      *"max(version)"*) echo 121 ;;
+      *"public.search_coverage_filled"*)
+        if [ "${FAKE_RETIRED_FILLS-0}" = error ]; then
+          echo 'ERROR:  relation "public.session_titles_backfill" does not exist' >&2
+          exit 1
+        fi
+        printf '%s\n' "${FAKE_RETIRED_FILLS-0}"
+        ;;
+      *"select coalesce(json_agg(version order by version)"*) echo '[121,20261101182501]' ;;
+      *"max(version)"*) echo 20261101182501 ;;
       # The seed's counts: every key of common.sh's SEED_COUNTS_SQL (FAKE_DIR/seed-counts.sql) is
       # answered only for exactly that query, so a cluster.sh that counts less than stack.sh does
       # writes a seed.meta.json that lacks those counts; any other json_build_object read gets the
@@ -732,10 +737,14 @@ DISPATCH
 fi
 cat >"$out" <<'LOADGEN'
 #!/usr/bin/env bash
-# up's check that loadgen mints (loadgen_mints): oidc-mint -h prints its usage without adding a
-# subcommand to loadgen.log.
+# up's checks of what loadgen takes (loadgen_mints, loadgen_finishes): oidc-mint -h and
+# seed-finish -h print their usage without adding a subcommand to loadgen.log.
 if [ "$*" = "oidc-mint -h" ]; then
   echo 'usage: loadgen oidc-mint -issuer <url> -audience <aud> -lifetime <duration> -sub <subject>=<file> [-sub <subject>=<file>]...' >&2
+  exit 0
+fi
+if [ "$*" = "seed-finish -h" ]; then
+  [ -n "${FAKE_LOADGEN_NO_BOOT_FILLS:-}" ] || echo '  -boot-fills string' >&2
   exit 0
 fi
 printf '%s\n' "$*" >>"$FAKE_DIR/loadgen.log"
@@ -887,6 +896,15 @@ cat >"$bin/git" <<'EOF'
 printf '%s\n' "$*" >>"$FAKE_DIR/git.log"
 [ "${1:-}" != -C ] || shift 2
 case ${1:-} in
+  ls-tree)
+    tree=$FAKE_DIR/git-trees/${!#}
+    tree=${tree%:packages/envoy/internal/dispatch/store/migrations}
+    [ -f "$tree" ] || exit 1
+    while IFS= read -r file; do
+      [[ $file == packages/envoy/internal/dispatch/store/migrations/* ]] || continue
+      printf '%s\n' "${file##*/}"
+    done <"$tree"
+    ;;
   cat-file)
     obj=$3
     case $2:$obj in
@@ -1018,7 +1036,7 @@ unset FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
   FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
   FAKE_SLEEP_GATE FAKE_SLEEP_HOLD FAKE_MINT_TOKEN FAKE_DAEMON_START_NAPS \
-  FAKE_DRIVE_SAMPLED
+  FAKE_DRIVE_SAMPLED FAKE_RETIRED_FILLS
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -1039,7 +1057,8 @@ so_entry=$'\t{"stored-order", func(ctx context.Context, args []string, env setti
 fake_tree() {
   local sha=$1 table=$2
   shift 2
-  printf '%s\n' packages/envoy/go.mod packages/envoy/cmd/dispatch/main.go "$so_registry" "$@" >"$fake/git-trees/$sha"
+  printf '%s\n' packages/envoy/go.mod packages/envoy/cmd/dispatch/main.go packages/envoy/internal/dispatch/store/migrations/0121_old.up.sql \
+    packages/envoy/internal/dispatch/store/migrations/20261101182501_document_search_backfill.up.sql "$so_registry" "$@" >"$fake/git-trees/$sha"
   mkdir -p "$fake/git-files/$sha/${so_registry%/*}"
   printf 'package main\n\n%s\n' "$table" >"$fake/git-files/$sha/$so_registry"
 }
@@ -1068,7 +1087,7 @@ write_manifest() {
     --arg dump "$(sha256sum <"$fake/parts/fake-seed-dump-part00" | cut -d' ' -f1)" \
     '{schema: 1, project: "FAKE", window: {from: "2026-10-26T22:55:00Z", to: "2026-10-26T23:34:00Z"},
       bundle: {tar_zst_sha256: $tar, parts: [$b0, $b1]},
-      seed: {dump_sha256: $dump, migration: 121,
+      seed: {dump_sha256: $dump, migration: 20261101182501,
         check: {passed: true, version_size_mismatches: 0, anchors_outside_logged_block: 0}, parts: [$s0]}}' >"$1"
 }
 readonly seeded=$fake/replay-seeded.json
@@ -1108,7 +1127,7 @@ reset_fake() {
     "$fake/identity-probes" "$fake/clock" \
     "$fake/naps.log" "$fake/daemon-start-holds" "$fake/daemon-start-releases" \
     "$fake/drive-job.log" "$fake/drive-credentials" \
-    "$fake/pods.role.drive.json" "$fake/dispatch-delete.log"
+    "$fake/pods.role.drive.json"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive"
   write_pods
   echo '1600000 100000' >"$fake/cpu.max"
@@ -1150,11 +1169,13 @@ logged_steps() {
 
 up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy)
 readonly session_id=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37
+readonly billing_label_key=accounting.example/session
+unset LOADTEST_BILLING_LABEL_KEY OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 
 pod_sessions() {
-  awk '
+  awk -v billing_key="\"$billing_label_key\"" '
     function flush() {
-      if (kind == "Deployment" || kind == "StatefulSet" || kind == "Pod") print kind "/" name, (value == "" ? "-" : value)
+      if (kind == "Deployment" || kind == "StatefulSet" || kind == "Job" || kind == "Pod") print kind "/" name, (value == "" ? "-" : value)
       kind = name = value = ""
       n = 0
       block = -1
@@ -1185,7 +1206,7 @@ pod_sessions() {
       for (i = 2; i <= n; i++) path = path "/" key[i]
       if (path == "kind") kind = v
       else if (path == "metadata/name") name = v
-      else if (path == (kind == "Pod" ? "" : "spec/template/") "metadata/labels/theorem.dev/omp-session") value = v
+      else if (path == (kind == "Pod" ? "" : "spec/template/") "metadata/labels/" billing_key) value = v
       if (v ~ /^[|>][-+0-9]*$/) block = indent
     }
     END { flush() }'
@@ -1335,6 +1356,14 @@ no_create || fail "up created something before refusing a browsertype without -p
 pass "up refuses a browsertype with no -person before the lock, naming the flag and the commit that has it"
 
 reset_fake
+FAKE_LOADGEN_NO_BOOT_FILLS=1 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+((RC != 0)) || fail "up accepted a loadgen whose seed-finish takes no -boot-fills"
+grep -qF -- "takes no 'seed-finish -boot-fills'" "$tmp/out" || fail "up's refusal of a loadgen without seed-finish -boot-fills does not say so: $(tail -3 "$tmp/out")"
+no_create || fail "up created something before refusing a loadgen without seed-finish -boot-fills"
+[ ! -f "$fake/lock.json" ] || fail "up took the lock before refusing a loadgen without seed-finish -boot-fills"
+pass "up refuses a loadgen whose seed-finish takes no -boot-fills before the lock, not when the seed ends"
+
+reset_fake
 write_lock "$other_run" "$(date -u -d "@$((clock_start - 120))" +%Y-%m-%dT%H:%M:%SZ)"
 run_cluster_fake_clock up "${up_args[@]}" --dispatch-commit "$commit_ok"
 ((RC == 2)) || fail "up while the lock exists exited $RC, not 2"
@@ -1353,8 +1382,11 @@ ln -s -- ../jq-stand-in "$bin/jq"
 hash -r
 
 reset_fake
-FAKE_UNPUBLISHED_COMMIT="$commit_ok" run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+OMP_SESSION_ID=$session_id FAKE_UNPUBLISHED_COMMIT="$commit_ok" run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 ((RC == 0)) || fail "up exited $RC"
+applied=$(cat "$fake/applied.yaml" "$fake/created.yaml") || fail "up produced no manifests to check for billing"
+! grep -qF -- ": \"$session_id\"" <<<"$applied" ||
+  fail "up attributed spend when LOADTEST_BILLING_LABEL_KEY was unset"
 candidate_digest=$(printf '%s' "https://ghcr.io/v2/cybermonklabs/legion/envoy/manifests/test-$commit_ok" | sha256sum | cut -c1-64)
 grep -qF -- "ghcr.io/cybermonklabs/legion/envoy@sha256:$candidate_digest" "$fake/applied.yaml" ||
   fail "up did not use the branch candidate's digest when the production tag was absent"
@@ -1493,8 +1525,39 @@ grep -qF "step smoke: stored-order (envoy-dispatch of dispatch commit aaaaaaaaaa
 ! grep -qF -- '\copy' "$fake/kubectl.log" || fail "a clean stored-order run exported evidence: $(grep -F -- '\copy' "$fake/kubectl.log")"
 [ ! -e "$run_dir/steps/smoke/stored-order-evidence" ] || fail "a clean stored-order run wrote stored-order-evidence/"
 
+logged_after() { awk -v m="$1" -v p="$2" 'NR > m && index($0, p) { found = 1 } END { exit !found }' "$fake/kubectl.log"; }
+for answer in 1 error; do
+  mark=$(wc -l <"$fake/kubectl.log")
+  FAKE_QUIET=1 FAKE_RETIRED_FILLS=$answer run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
+  ((RC != 0)) || fail "replay-prepare took a seed whose fills answer '$answer'"
+  grep -qF 'legion-envoy-v45.3.0' "$tmp/out" || fail "the refusal of a seed whose fills answer '$answer' does not say how to finish them"
+  logged_after "$mark" pg_restore || fail "replay-prepare refused before it restored the seed, so this case never asked the seed for its fills"
+  ! logged_after "$mark" 'scale deployment dispatch --replicas 1' || fail "replay-prepare started the build under test on a seed whose fills answer '$answer'"
+  { [ ! -e "$run_dir/replay-prepared.json" ] && [ ! -e "$fake/replay-template" ]; } ||
+    fail "replay-prepare left a template of a seed whose fills answer '$answer'"
+done
+
 FAKE_QUIET=1 run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
 ((RC == 0)) || fail "replay-prepare exited $RC"
+prepared=$(<"$run_dir/replay-prepared.json")
+for answer in 1 error; do
+  FAKE_RETIRED_FILLS=$answer run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
+  ((RC != 0)) || fail "replay-prepare reused a template whose fills answer '$answer'"
+  grep -qF 'legion-envoy-v45.3.0' "$tmp/out" || fail "the refusal of a template whose fills answer '$answer' does not say how to finish them"
+  { [ -e "$fake/replay-template" ] && [ "$(<"$run_dir/replay-prepared.json")" = "$prepared" ]; } ||
+    fail "replay-prepare changed the template or its record when the fills answered '$answer'"
+  FAKE_RETIRED_FILLS=$answer run_cluster replay --namespace "$ns" unfinished
+  ((RC != 0)) || fail "replay took a template whose fills answer '$answer'"
+  grep -qF 'cluster.sh replay-prepare' "$tmp/out" || fail "replay's refusal of a template whose fills answer '$answer' does not name replay-prepare"
+  [ ! -e "$run_dir/steps/unfinished" ] || fail "replay made its step directory before it refused a template whose fills answer '$answer'"
+done
+mark=$(wc -l <"$fake/kubectl.log")
+run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
+((RC == 0)) || fail "replay-prepare of a finished template exited $RC"
+{ ! logged_after "$mark" pg_restore && [ "$(<"$run_dir/replay-prepared.json")" = "$prepared" ]; } ||
+  fail "replay-prepare did not reuse a finished template"
+pass "replay-prepare starts no Dispatch on a seed whose retired one-time fills are unfinished or cannot be read, replay-prepare and replay refuse a template in either state and leave it and its record as they are, and a finished template is reused"
+
 FAKE_STORED_ORDER=nosummary run_cluster replay --namespace "$ns" r16
 ((RC == 0)) || fail "replay r16 exited $RC"
 jq -e --argjson k "$checker" '. == $k + {exit: 1, since: "2026-10-28T10:00:00Z", documents: null, clean: null, mismatched: null, refused: null, failed: null, unchecked: null, evidence: []}' \
@@ -1524,6 +1587,31 @@ pass "replay and replay-checksum read the copy's credentials from files the runn
 run_cluster collect --namespace "$ns" --upload-issue TEST-1
 ((RC == 0)) || fail "collect exited $RC"
 ! grep -qF -- "$pg_password" "$run_dir/STORED-ORDER.md" || fail "STORED-ORDER.md holds the Postgres password"
+
+jq -e --arg session "$session_id" 'has("billing_label_key") and .billing_label_key == null and .session == $session' \
+  "$run_dir/state.json" >/dev/null || fail "up did not record that billing was off"
+(umask 077 && jq 'del(.billing_label_key)' "$run_dir/state.json" >"$tmp/legacy-state.json") &&
+  mv -- "$tmp/legacy-state.json" "$run_dir/state.json"
+mark=$(wc -l <"$fake/kubectl.log")
+for billing in omitted empty; do
+  if [[ $billing == omitted ]]; then
+    run_cluster db-size --namespace "$ns" 16 60Gi
+  else
+    LOADTEST_BILLING_LABEL_KEY= run_cluster db-size --namespace "$ns" 16 60Gi
+  fi
+  [[ $RC == 1 ]] && grep -qF 'already attributes spend and requires LOADTEST_BILLING_LABEL_KEY' "$tmp/out" ||
+    fail "db-size did not refuse a legacy attributed run with an $billing key"
+done
+awk -v start="$mark" 'NR > start && $3 ~ /^(scale|apply)$/ { changed = 1 } END { exit changed }' "$fake/kubectl.log" ||
+  fail "db-size changed the copy while refusing to drop legacy attribution"
+mark=$(wc -l <"$fake/applied.yaml")
+LOADTEST_BILLING_LABEL_KEY=$billing_label_key OMP_SESSION_ID=other-session run_cluster db-size --namespace "$ns" 16 60Gi
+((RC == 0)) || fail "db-size could not use the deployment key for a legacy run"
+applied=$(sed -n "$((mark + 1)),\$p" "$fake/applied.yaml")
+[ "$(pod_sessions <<<"$applied")" = "StatefulSet/postgres \"$session_id\"" ] ||
+  fail "db-size did not keep the legacy run's originating session"
+pass "db-size requires a deployment key for an older attributed run and reuses its originating session"
+
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down exited $RC"
 }
@@ -1675,10 +1763,17 @@ no_drive_secrets() { ! compgen -G "$fake/drive/work/secrets/drive.*" >/dev/null;
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-open-docs
-OMP_SESSION_ID=$session_id run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-memory 21Gi
+LOADTEST_BILLING_LABEL_KEY=$billing_label_key OMP_SESSION_ID=$session_id DISPATCH_SESSION_ID=other-session \
+  run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-memory 21Gi --attribute-spend
 ((RC == 0)) || fail "up --dispatch-memory 21Gi exited $RC"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
+applied=$(cat "$fake/applied.yaml" "$fake/created.yaml") || fail "up produced no manifests to check for billing"
+[ "$(pod_sessions <<<"$applied" | LC_ALL=C sort)" = "$(pods_with "\"$session_id\"")" ] ||
+  fail "up did not label each pod template and the bare runner with the selected session"
+jq -e --arg key "$billing_label_key" --arg session "$session_id" \
+  '.billing_label_key == $key and .session == $session' "$run_dir/state.json" >/dev/null ||
+  fail "up did not record the billing key and originating session"
 
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
@@ -1694,7 +1789,7 @@ run_dir=$LOADTEST_CLUSTER_ROOT/$run
     grep -qxF -- "$want" <<<"$job" || fail "drive.yaml renders no line '$want': $job"
   done
   for want in 'app.kubernetes.io/part-of: dispatch-loadtest' "dispatch-loadtest/run: $run" 'dispatch-loadtest/role: drive' \
-    "theorem.dev/omp-session: \"$session_id\""; do
+    "\"$billing_label_key\": \"$session_id\""; do
     [ "$(grep -cF -- "$want" <<<"$job")" = 2 ] || fail "drive.yaml does not label both the Job and its pod with '$want': $job"
   done
   { [ "$(grep -cxF '              cpu: "4"' <<<"$job")" = 2 ] && [ "$(grep -cxF '              memory: 8Gi' <<<"$job")" = 2 ] &&
@@ -1713,9 +1808,23 @@ run_cluster seed --namespace "$ns"
 ((RC == 0)) || fail "seed exited $RC"
 dispatch_token=$(jq -r .secrets.dispatch_token "$run_dir/state.json")
 
+cp -- "$run_dir/state.json" "$tmp/attributed-state.json"
+(umask 077 && jq 'del(.billing_label_key)' "$run_dir/state.json" >"$tmp/legacy-drive-state.json") &&
+  mv -- "$tmp/legacy-drive-state.json" "$run_dir/state.json"
+mark=$(wc -l <"$fake/kubectl.log")
+run_cluster open-docs --namespace "$ns" od-missing-key --multiple 2
+[[ $RC == 1 ]] && grep -qF 'already attributes spend and requires LOADTEST_BILLING_LABEL_KEY' "$tmp/out" ||
+  fail "open-docs did not require a deployment key for the legacy run"
+awk -v start="$mark" 'NR > start && $3 ~ /^(apply|create|delete|scale)$/ { changed = 1 } END { exit changed }' "$fake/kubectl.log" ||
+  fail "open-docs changed the copy before refusing to drop legacy attribution"
+[ ! -e "$run_dir/steps/od-missing-key" ] || fail "open-docs started the step before validating billing"
+mv -- "$tmp/attributed-state.json" "$run_dir/state.json"
+pass "open-docs refuses a missing legacy billing key before resetting the copy"
+
 mark=$(wc -l <"$fake/kubectl.log")
 odir=$run_dir/steps/od-pass
-FAKE_DRIVE_SAMPLED=$odir/drive-cgroup.jsonl run_cluster open-docs --namespace "$ns" od-pass --multiple 2 --warmup 1m --duration 2m --updates-per-minute 0.5
+OMP_SESSION_ID=other-session LOADTEST_BILLING_LABEL_KEY=other.example/session FAKE_DRIVE_SAMPLED=$odir/drive-cgroup.jsonl \
+  run_cluster open-docs --namespace "$ns" od-pass --multiple 2 --warmup 1m --duration 2m --updates-per-minute 0.5
 ((RC == 0)) || fail "open-docs od-pass exited $RC"
 [ ! -e "$odir/step-failed.json" ] || fail "a drive that ended on its own left a step failure: $(cat "$odir/step-failed.json")"
 job=$(job_doc)
@@ -1723,9 +1832,11 @@ for want in 'kind: Job' '  activeDeadlineSeconds: 1980' '          command: [sle
   grep -qxF -- "$want" <<<"$job" || fail "open-docs created no Job of the drive's deadline (1m + 2m + 30 min) with '$want': $job"
 done
 for want in 'app.kubernetes.io/part-of: dispatch-loadtest' "dispatch-loadtest/run: $run" 'dispatch-loadtest/role: drive' \
-  "theorem.dev/omp-session: \"$session_id\""; do
+  "\"$billing_label_key\": \"$session_id\""; do
   [ "$(grep -cF -- "$want" <<<"$job")" = 2 ] || fail "the drive's Job and its pod do not both carry '$want': $job"
 done
+[ "$(pod_sessions <<<"$job")" = "Job/drive \"$session_id\"" ] ||
+  fail "open-docs did not label the drive's pod with the originating session"
 create_line=$(job_at create) delete_line=$(job_at delete)
 ((mark < create_line && create_line < delete_line)) || fail "open-docs did not create the drive's Job and then delete it (kubectl.log lines $create_line, $delete_line)"
 grep -qxF -- "-n $ns cp $run_dir/loadgen drive-x7k2p:/work/loadgen -c drive" "$fake/kubectl.log" ||
@@ -1752,6 +1863,379 @@ run_cluster down --namespace "$ns"
 unset FAKE_FAST_SLEEP
 }
 part_units() {
+
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  RUN_DIR=$tmp/seed-guards
+  STATE=$RUN_DIR/state.json
+  NS=$ns RUN=seed-guards
+  mkdir -p -- "$RUN_DIR/logs" "$RUN_DIR/replay/bundle"
+  echo '{}' >"$RUN_DIR/replay/bundle/bundle.meta.json"
+  local_trace=$RUN_DIR/actions
+  deployed=1111111111111111111111111111111111111111
+  redeployed=2222222222222222222222222222222222222222
+  fill_creators=(
+    '20261101182501 document_search_backfill'
+    '20261109120100 embeddings_project_key_backfill'
+    '20261117100016 session_titles_backfill'
+    '20261124011834 search_coverage_filled'
+    '20261201082431 search_items_fill'
+    '20261203101734 priority_members_fill'
+    '20261204124952 issue_sessions_fill'
+    '20261205103102 issue_resolved_fill'
+    '20261206010102 priority_members_fields_fill'
+    '20261206095644 priority_members_order_fill'
+  )
+  current_ledger='[114,20261101182501,20261109120100,20261117100016,20261124011834,20261201082431,20261203101734,20261204124952,20261205103102,20261206010102,20261206095644,20261225111033]'
+  creator_gap='[114,20261206095644,20261225111033]'
+  seed_ledger=$current_ledger
+  databases='dispatch_seed dispatch_replay'
+  existence_answers=()
+  declare -A fills=()
+
+  deploy() { printf '{"dispatch_commit":"%s"}\n' "$1" >"$STATE"; }
+  build_holds() {
+    printf 'packages/envoy/internal/dispatch/store/migrations/%s_fixture.up.sql\n' "${@:2}" >"$fake/git-trees/$1"
+  }
+  finish_fills() {
+    fills=([session_titles_backfill]='' [issue_sessions_fill]='' [search_coverage_filled]=row
+      [document_search_backfill]=done [embeddings_project_key_backfill]=done [search_items_fill]=done
+      [issue_resolved_fill]=done [priority_members_fill]=done [priority_members_fields_fill]=done
+      [priority_members_order_fill]=done)
+  }
+  unexpected_sql() {
+    printf '%s\n' "$*" >>"$RUN_DIR/unexpected-sql"
+    return 1
+  }
+  read_existence() {
+    local name=$1 count=0 reads answer
+    printf '%s\n' "$name" >>"$RUN_DIR/existence-reads"
+    if ((${#existence_answers[@]} == 0)); then
+      [[ " $databases " != *" $name "* ]] || count=1
+      printf '%s\n' "$count"
+      return 0
+    fi
+    reads=$(wc -l <"$RUN_DIR/existence-reads")
+    answer="${existence_answers[reads - 1]-|1}"
+    printf '%s\n' "${answer%|*}"
+    return "${answer##*|}"
+  }
+  read_fills() {
+    local rest=$1 term='select (count\(\*\)|1) from public\.([a-z_]+)( where done)?\)' what table rows unfinished=0
+    while [[ $rest =~ $term ]]; do
+      what=${BASH_REMATCH[1]}${BASH_REMATCH[3]} table=${BASH_REMATCH[2]}
+      rest=${rest#*"${BASH_REMATCH[0]}"}
+      if [[ ! -v fills[$table] ]]; then
+        printf 'ERROR:  relation "public.%s" does not exist\n' "$table" >&2
+        return 1
+      fi
+      read -ra rows <<<"${fills[$table]}"
+      case $what in
+        'count(*)') unfinished=$((unfinished + ${#rows[@]})) ;;
+        1) ((${#rows[@]} > 0)) || unfinished=$((unfinished + 1)) ;;
+        '1 where done') [[ " ${rows[*]} " == *' done '* ]] || unfinished=$((unfinished + 1)) ;;
+      esac
+    done
+    [[ $rest != *'from public.'* ]] || unexpected_sql "$1" || return 1
+    printf '%s\n' "$unfinished"
+  }
+  psql_at() {
+    local db=$1 sql=$2 name
+    if [ "$db" = postgres ] && [[ $sql == "select count(*) from pg_database where datname = '"*"'" ]]; then
+      name=${sql#*\'}
+      read_existence "${name%\'}"
+      return
+    fi
+    [[ " $databases " == *" $db "* ]] || unexpected_sql "$db: $sql" || return 1
+    case $sql in
+      "select coalesce(json_agg(version order by version), '[]'::json) from public.schema_migrations") printf '%s\n' "$seed_ledger" ;;
+      'select max(version) from schema_migrations') jq max <<<"$seed_ledger" ;;
+      "$RETIRED_FILLS_SQL") read_fills "$sql" ;;
+      *) unexpected_sql "$db: $sql" ;;
+    esac
+  }
+  stop_copy() { printf 'stop\n' >>"$local_trace"; }
+  psql_write() { [ "$1" != postgres ] || printf 'write %s\n' "$2" >>"$local_trace"; }
+  start_copy() { printf 'start\n' >>"$local_trace"; }
+  find_pod() { :; }
+  nats_purge() { :; }
+  kv_replicas() { echo '{}'; }
+  replay_checksum() { echo '{}'; }
+  use_run() { :; }
+  require_own_issuer() { :; }
+  image_for_commit() { echo image; }
+  ensure_daemons() { printf 'daemons\n' >>"$local_trace"; }
+  scale_to() { printf 'scale\n' >>"$local_trace"; }
+  apply_manifest() { printf 'apply\n' >>"$local_trace"; }
+  wait_dispatch_healthy() { exit 0; }
+  put_loadgen() { printf 'loadgen\n' >>"$local_trace"; }
+  container_snapshot() { exit 0; }
+  replay_get_bundle() { printf 'download\n' >>"$local_trace"; }
+  replay_fetch_parts() { printf 'download-seed\n' >>"$local_trace"; }
+
+  run_guarded() {
+    : >"$local_trace"
+    : >"$RUN_DIR/existence-reads"
+    isolated "$@" 2>"$RUN_DIR/error"
+  }
+  accepts() {
+    local what=$1 want=$2
+    run_guarded "${@:3}"
+    ((ISOLATED_RC == 0)) || fail "$what was refused: $(<"$RUN_DIR/error")"
+    [ "$(<"$local_trace")" = "$want" ] || fail "$what did not run exactly its own actions: $(<"$local_trace")"
+  }
+  refuses() {
+    local what=$1 want=$2
+    run_guarded "${@:3}"
+    ((ISOLATED_RC != 0)) || fail "$what was accepted"
+    [ ! -s "$local_trace" ] || fail "$what changed the copy before its refusal: $(<"$local_trace")"
+    grep -qF -- "$want" "$RUN_DIR/error" || fail "the refusal of $what does not say '$want': $(<"$RUN_DIR/error")"
+  }
+  reset_actions() {
+    printf '%s\n' stop 'write drop database if exists dispatch with (force)' "write create database dispatch template $1" start
+  }
+
+  deploy "$deployed"
+  build_holds "$deployed" 114 20261101182501 20261206095644 20261225111033
+  accepts 'a compatible reset' "$(reset_actions dispatch_seed)" reset_copy "$RUN_DIR/reset.json"
+  seed_ledger=$creator_gap
+  refuses 'a reset with a creator gap below the highest migration' 20261101182501 reset_copy "$RUN_DIR/refused.json"
+  seed_ledger=error
+  refuses 'a reset with an unreadable ledger' 'invalid schema_migrations ledger' reset_copy "$RUN_DIR/unreadable.json"
+  seed_ledger='[1,114]'
+  build_holds "$deployed" 1 114
+  accepts 'a reset of a matching old build and seed' "$(reset_actions dispatch_seed)" reset_copy "$RUN_DIR/old.json"
+
+  redeploy() { cmd_redeploy --namespace "$ns" --dispatch-commit "$redeployed"; }
+  build_holds "$redeployed" 114 20261101182501 20261206095644 20261225111033
+  seed_ledger=$creator_gap
+  refuses 'a redeploy to a build that holds a creator the seed lacks' 20261101182501 redeploy
+  seed_ledger=$current_ledger
+  for answer in '|1' '1|1' '|0' 'f|0' '2|0' $'1\n1|0'; do
+    existence_answers=("$answer" '1|0' '1|0')
+    refuses "a redeploy whose seed lookup answers '$answer'" 'holds database dispatch_seed' redeploy
+    [ "$(state .dispatch_commit)" = "$deployed" ] || fail "a redeploy whose seed lookup answers '$answer' changed the recorded commit"
+  done
+  databases=''
+  existence_answers=('0|0' '1|0')
+  accepts 'a redeploy of a copy with no seed' $'daemons\nscale\napply\nstart' redeploy
+  [ "$(state .dispatch_commit)" = "$redeployed" ] || fail 'a redeploy of a copy with no seed did not record its commit'
+  databases='dispatch_seed dispatch_replay'
+  deploy "$deployed"
+  existence_answers=('1|0')
+  accepts 'a redeploy of a copy with a compatible seed' $'daemons\nscale\napply\n'"$(reset_actions dispatch_seed)" redeploy
+  [ "$(state .dispatch_commit)" = "$redeployed" ] || fail 'a redeploy of a copy with a compatible seed did not record its commit'
+  existence_answers=('|1')
+  refuses 'a seed whose template lookup fails' 'holds database dispatch_seed' seed_run
+  refuses 'a reset whose template lookup fails' 'holds database dispatch_seed' reset_copy "$RUN_DIR/unread.json"
+  existence_answers=('0|0')
+  refuses 'a reset of a copy with no seed' 'cluster.sh seed first' reset_copy "$RUN_DIR/absent.json"
+  existence_answers=()
+
+  replay_seed_at() { printf '{"seed":{"migration":%s,"dump_sha256":"old"}}\n' "$1" >"$RUN_DIR/manifest.json"; }
+  cached_prepare() { replay_prepare_run "$RUN_DIR/manifest.json" ''; }
+  replay_step() { run_replay "$1" 0 39m replay; }
+  restored_prepare() {
+    rm -f -- "$RUN_DIR/replay-prepared.json"
+    replay_get_bundle() { REPLAY_BUNDLE_VERIFIED='{}'; }
+    replay_fetch_parts() { REPLAY_PARTS=("$RUN_DIR/manifest.json"); }
+    postgres_exec() { [[ " $* " != *' -i '* ]] || cat >/dev/null; }
+    kube_for() { printf 'old  dump\n'; }
+    replay_prepare_move_ids() {
+      printf 'checked\n' >>"$local_trace"
+      exit 0
+    }
+    cached_prepare
+  }
+  replay_prepared() { printf '{"seed_dump_sha256":"old"}\n' >"$RUN_DIR/replay-prepared.json"; }
+  restore_actions=$(printf '%s\n' daemons stop 'write drop database if exists dispatch_replay with (force)' \
+    'write drop database if exists dispatch with (force)' 'write create database dispatch')
+  replay_actions=$'daemons\nloadgen\n'$(reset_actions dispatch_replay)
+  deploy "$deployed"
+  existence_answers=()
+
+  build_holds "$deployed" 114 20261101182501
+  seed_ledger=$current_ledger
+  finish_fills
+  replay_seed_at 114
+  replay_prepared
+  refuses 'a replay manifest below a creator the build holds' 20261101182501 cached_prepare
+  replay_seed_at 20261225111033
+  seed_ledger='[1,114]'
+  refuses 'a replay template that lacks a creator its high manifest migration covers' 20261101182501 cached_prepare
+  seed_ledger=$current_ledger
+  existence_answers=('|1')
+  refuses 'a replay-prepare whose template lookup fails' 'holds database dispatch_replay' cached_prepare
+  existence_answers=()
+
+  accepts 'a current build on a cached replay template with finished fills' '' cached_prepare
+  accepts 'a replay of a current build with finished fills' "$replay_actions" replay_step current
+  databases=dispatch
+  accepts 'a current build on a restored replay seed with finished fills' "$restore_actions"$'\nchecked' restored_prepare
+  fills=()
+  run_guarded restored_prepare
+  ((ISOLATED_RC != 0)) || fail 'replay-prepare took a restored seed that lacks the progress tables of the build under test'
+  [ "$(<"$local_trace")" = "$restore_actions" ] || fail "replay-prepare went on after it refused a restored seed: $(<"$local_trace")"
+  grep -qF 'not confirmed finished in database dispatch' "$RUN_DIR/error" || fail "replay-prepare's refusal of a restored seed does not name its unfinished fills: $(<"$RUN_DIR/error")"
+  databases='dispatch_seed dispatch_replay'
+  replay_prepared
+  for entry in "${fill_creators[@]}"; do
+    creator=${entry% *} table=${entry#* }
+    build_holds "$deployed" 114 "$creator"
+    finish_fills
+    if [ "$table" = search_coverage_filled ]; then fills[$table]=''; else fills[$table]=pending; fi
+    refuses "a replay template with $table unfinished for a build that holds $creator" 'not confirmed finished' cached_prepare
+  done
+  build_holds "$deployed" 114 20261101182501
+  finish_fills
+  fills[priority_members_order_fill]=''
+  refuses 'a replay template with an empty progress table' 'not confirmed finished' cached_prepare
+  refuses 'a replay on a template with an empty progress table' 'not confirmed finished' replay_step empty
+  unset 'fills[priority_members_order_fill]'
+  refuses 'a replay template with a missing progress table' 'not confirmed finished' cached_prepare
+  refuses 'a replay on a template with a missing progress table' 'not confirmed finished' replay_step missing
+
+  build_holds "$deployed" 1 114
+  seed_ledger='[1,114]'
+  fills=()
+  replay_seed_at 114
+  accepts 'a matching old build on its cached replay template' '' cached_prepare
+  accepts 'a replay of a matching old build and seed' "$replay_actions" replay_step old
+  seed_ledger=error
+  refuses 'an old build on a replay template with an unreadable ledger' 'invalid schema_migrations ledger' cached_prepare
+  run_guarded replay_step old-unreadable
+  ((ISOLATED_RC != 0)) || fail 'a replay of an old build took a template with an unreadable ledger'
+  [ "$(<"$local_trace")" = $'daemons\nloadgen' ] || fail "a replay reset the copy from a template with an unreadable ledger: $(<"$local_trace")"
+  seed_ledger='[1,114]'
+  databases=dispatch
+  accepts 'a matching old build on its restored replay seed' "$restore_actions"$'\nchecked' restored_prepare
+  databases='dispatch_seed dispatch_replay'
+  replay_prepared
+  finish_fills
+  rm -- "$fake/git-trees/$deployed"
+  refuses 'a replay-prepare for a build whose migrations cannot be read' "$deployed" cached_prepare
+  refuses 'a replay of a build whose migrations cannot be read' "$deployed" replay_step unread
+  echo packages/envoy/go.mod >"$fake/git-trees/$deployed"
+  refuses 'a replay-prepare for a build with no migrations' 'migration set' cached_prepare
+  refuses 'a replay of a build with no migrations' 'migration set' replay_step no-migrations
+  for name in empty missing unread no-migrations; do
+    [ ! -e "$RUN_DIR/steps/$name" ] || fail "the refused replay $name left a step directory"
+  done
+  [ ! -s "$RUN_DIR/unexpected-sql" ] || fail "a guard read something else: $(<"$RUN_DIR/unexpected-sql")"
+
+  : >"$local_trace"
+  owned=false
+  copy_is_ours() { "$owned"; }
+  clock=0
+  now() { echo "$clock"; }
+  sleep() { clock=$((clock + 3)); }
+  psql_at() { echo 1; }
+  psql_write() { printf 'write %s\n' "$2" >>"$local_trace"; }
+  kube() {
+    case $1 in
+      scale) printf 'scale\n' >>"$local_trace" ;;
+      rollout) return 1 ;;
+      *) fail "unexpected rollout action: $*" ;;
+    esac
+  }
+  if (replay_prepare_start_dispatch 3) 2>"$RUN_DIR/error"; then fail 'rollout ignored the ownership guard'; fi
+  [ ! -s "$local_trace" ] || fail 'rollout scaled an unowned deployment'
+  owned=true
+  if (replay_prepare_start_dispatch 3) 2>"$RUN_DIR/error"; then fail 'rollout ignored its deadline'; fi
+  [[ $(<"$local_trace") == scale ]] || fail 'failed rollout ran a repair or restarted a pod'
+  grep -qF 'not ready within 3 s' "$RUN_DIR/error" || fail 'rollout failure omitted its deadline'
+  : >"$local_trace"
+  kube() {
+    case $1 in
+      scale) printf 'scale\n' >>"$local_trace" ;;
+      rollout) return 0 ;;
+      *) fail "unexpected rollout action: $*" ;;
+    esac
+  }
+  replay_prepare_start_dispatch 3
+  [[ $(<"$local_trace") == scale ]] || fail 'successful rollout did not scale once'
+)
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  RUN_DIR=$tmp/all-seed-guards
+  STATE=$RUN_DIR/state.json
+  mkdir -p -- "$RUN_DIR"
+  local_trace=$RUN_DIR/actions
+  : >"$local_trace"
+  printf '{"dispatch_commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}\n' >"$STATE"
+  commit_migration_versions() { printf '114\n20261101182501\n'; }
+  up_run() { :; }
+  seed_run() { :; }
+  run_series() { :; }
+  pack_phase() { :; }
+  run_step_logged() { :; }
+  resize_postgres() { :; }
+  collect_run() { :; }
+  down_run() { :; }
+  run_replay_logged() { printf 'replay\n' >>"$local_trace"; }
+  replay_get_bundle() { printf 'download\n' >>"$local_trace"; }
+  replay_fetch_parts() { printf 'download-seed\n' >>"$local_trace"; }
+  jq '.seed.migration = 114' "$seeded" >"$RUN_DIR/default.json"
+  trap - EXIT
+  cmd_all --namespace "$ns" --profile quick --manifest "$RUN_DIR/default.json" 2>"$RUN_DIR/notes"
+  trap - EXIT
+  [ ! -s "$local_trace" ] || fail 'all downloaded the default seed or ran a replay'
+  grep -qF 'skipped phase replay r16' "$RUN_DIR/notes" && grep -qF 'skipped phase replay r4' "$RUN_DIR/notes" ||
+    fail 'all did not report both default replay skips'
+)
+pass "seed lookups, creator membership and one-time fills are checked before reset, redeploy, seed and replay change the copy, and matching old builds still reset and replay"
+
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  RUN_DIR=$tmp/seed-boot-fills
+  STATE=$RUN_DIR/state.json
+  NS=$ns RUN=seed-boot-fills
+  mkdir -p -- "$RUN_DIR/logs"
+  db_exists() { return 1; }
+  ensure_daemons() { printf 'daemons\n' >>"$RUN_DIR/actions"; }
+  wait_dispatch_healthy() { :; }
+  put_loadgen() { :; }
+  runner_start() { printf '%s\n' "$*" >>"$RUN_DIR/actions"; }
+  runner_wait() { echo 0; }
+  kube_read() { echo '{}'; }
+  psql_at() { case $2 in 'select max(version)'*) echo 114 ;; *) echo '{}' ;; esac; }
+  psql_write() { :; }
+  stop_copy() { :; }
+  build() {
+    local sha=$1 store=packages/envoy/internal/dispatch/store seeder=packages/envoy/cmd/dispatch-seed
+    printf '%s\n' packages/envoy/cmd/dispatch/main.go "$seeder/settle.go" "$store/fill.go" "$store/fill_test.go" >"$fake/git-trees/$sha"
+    mkdir -p -- "$fake/git-files/$sha/$store" "$fake/git-files/$sha/$seeder"
+    printf 'package main\n\nconst settled = "update issue_resolved_fill set done = true"\n' >"$fake/git-files/$sha/$seeder/settle.go"
+    printf 'package store\n\nconst kept = "issue_resolved_fill"\n' >"$fake/git-files/$sha/$store/fill_test.go"
+    printf 'package store\n\n%s\n' "$2" >"$fake/git-files/$sha/$store/fill.go"
+  }
+  seed_at() {
+    printf '{"dispatch_commit":"%s"}\n' "$1" >"$STATE"
+    rm -f -- "$RUN_DIR/seed.json"
+    : >"$RUN_DIR/actions"
+    seed_run 2>"$RUN_DIR/notes"
+  }
+  finished_with() {
+    [[ "$(grep '/work/loadgen seed-finish' "$RUN_DIR/actions") " == *" -boot-fills $1 "* ]] ||
+      fail "the seed of $2 was not finished with -boot-fills $1: $(<"$RUN_DIR/actions")"
+  }
+  still_fills=3333333333333333333333333333333333333333
+  fills_nothing=4444444444444444444444444444444444444444
+  build "$still_fills" 'var fills = []string{"priority_members_fill", "priority_members_order_fill"}'
+  build "$fills_nothing" '// priority_members_fill stays for the build before this one.'
+  seed_at "$still_fills"
+  finished_with priority_members_fill,priority_members_order_fill 'an image whose commit runs two boot fills'
+  seed_at "$fills_nothing"
+  finished_with none 'an image whose commit runs no boot fill'
+  unknown=5555555555555555555555555555555555555555
+  if (seed_at "$unknown"); then fail 'the seed took an image whose commit this checkout does not hold'; fi
+  grep -qF "$unknown" "$RUN_DIR/notes" || fail "the refusal does not name the commit: $(<"$RUN_DIR/notes")"
+  [ ! -s "$RUN_DIR/actions" ] || fail "the seed changed the copy before it refused the commit: $(<"$RUN_DIR/actions")"
+)
+pass "the seed waits for the boot fills that the image's own commit runs, for none where it runs none, and refuses a commit it cannot read before it changes the copy"
 
 for case_ in fail shape; do
   reset_fake
@@ -1790,68 +2274,70 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
   values+=(PG_VOLUME=100Gi DISPATCH_MEMORY=32Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
     "ACCOUNT_JWT=fake-jose-header.fake-claims.fake-signature" "OIDC_KEY_ID=$(printf 'k%.0s' {1..43})"
     "OIDC_KEY_X=$(printf 'x%.0s' {1..43})" "OIDC_KEY_Y=$(printf 'y%.0s' {1..43})")
-  manifests=(secrets.yaml.tmpl postgres.yaml nats.yaml oidc-issuer.yaml listener.yaml dispatch.yaml runner.yaml)
-  values+=("OMP_SESSION=$session_id")
-  for m in "${manifests[@]}"; do
-    out=$(render_manifest "$MANIFESTS/$m" "${values[@]}") || fail "$m did not render"
-    ! grep -qE '__[A-Z][A-Z0-9_]*__' <<<"$out" || fail "$m keeps a placeholder once rendered"
-    if grep -E '^[[:space:]]*image:' <<<"$out" | grep -vqE '@sha256:[0-9a-f]{64}$'; then
-      fail "$m names an image not by digest"
-    fi
-  done
-  grep -q 'shared_buffers=20480MB' <(render_manifest "$MANIFESTS/postgres.yaml" "${values[@]}") ||
+  manifests=("$MANIFESTS"/*.yaml "$MANIFESTS"/*.yaml.tmpl)
+  values+=(DRIVE_DEADLINE=5400)
+  attributed=("${values[@]}" "BILLING_LABEL_KEY=$billing_label_key" "OMP_SESSION=$session_id")
+  grep -q 'shared_buffers=20480MB' <(render_manifest "$MANIFESTS/postgres.yaml" "${attributed[@]}") ||
     fail "postgres.yaml does not carry db-custom-16-61440's shared_buffers"
   render_all() {
     local m
     for m in "${manifests[@]}"; do
-      render_manifest "$MANIFESTS/$m" "$@" && printf -- '---\n'
+      render_manifest "$m" "$@" || return 1
+      printf -- '---\n'
     done
   }
-  rendered=$(render_all "${values[@]}") || fail "the manifests did not render with a session"
-  [ "$(pod_sessions <<<"$rendered" | LC_ALL=C sort)" = "$(pods_with "\"$session_id\"")" ] ||
-    fail "the pods the manifests make do not each carry the session in double quotes: $(pod_sessions <<<"$rendered")"
-  [ "$(grep -c 'theorem.dev/omp-session' <<<"$rendered")" = 7 ] ||
-    fail "the session label is on an object that is no pod: $(grep -n 'theorem.dev/omp-session' <<<"$rendered")"
-  nosession=()
-  for kv in "${values[@]}"; do
-    [[ $kv == OMP_SESSION=* ]] || nosession+=("$kv")
+  rendered=$(render_all "${attributed[@]}") || fail "the manifests did not render with a billing key and session"
+  ! grep -qE '__[A-Z][A-Z0-9_]*__' <<<"$rendered" || fail "a manifest keeps a placeholder once rendered"
+  if grep -E '^[[:space:]]*image:' <<<"$rendered" | grep -vqE '@sha256:[0-9a-f]{64}$'; then
+    fail "a manifest names an image not by digest"
+  fi
+  expected=$(printf '%s\n' "$(pods_with "\"$session_id\"")" "Job/drive \"$session_id\"" | LC_ALL=C sort)
+  [ "$(pod_sessions <<<"$rendered" | LC_ALL=C sort)" = "$expected" ] ||
+    fail "the pod templates do not all carry the billing label: $(pod_sessions <<<"$rendered")"
+  [ "$(grep -cF -- ": \"$session_id\"" <<<"$rendered")" = 9 ] ||
+    fail "billing label count differs from eight pods plus the drive Job"
+  expected=$(printf '%s\n' "$(pods_with -)" 'Job/drive -' | LC_ALL=C sort)
+  for billing in omitted empty; do
+    input=("${values[@]}" "OMP_SESSION=$session_id")
+    if [[ $billing == empty ]]; then input+=(BILLING_LABEL_KEY=); fi
+    rendered=$(render_all "${input[@]}") || fail "the manifests did not render with an $billing billing key"
+    [ "$(pod_sessions <<<"$rendered" | LC_ALL=C sort)" = "$expected" ] &&
+      ! grep -qF -- ": \"$session_id\"" <<<"$rendered" ||
+      fail "a manifest got a billing label with an $billing key"
   done
-  rendered=$(render_all "${nosession[@]}" OMP_SESSION=) || fail "the manifests did not render with an empty session"
-  [ "$(pod_sessions <<<"$rendered" | LC_ALL=C sort)" = "$(pods_with -)" ] && ! grep -q 'theorem.dev/omp-session' <<<"$rendered" ||
-    fail "a manifest rendered with an empty session still holds the session label: $(grep -n 'theorem.dev/omp-session' <<<"$rendered")"
-  grep -qxF '    theorem.dev/omp-session: "123"' <(render_manifest "$MANIFESTS/runner.yaml" "${nosession[@]}" OMP_SESSION=123) ||
-    fail "runner.yaml does not write a session of digits in double quotes"
-  (render_manifest "$MANIFESTS/runner.yaml" "${nosession[@]}" "OMP_SESSION=$(printf 'a%.0s' {1..63})") >/dev/null 2>&1 ||
+  grep -qxF '    "123": "123"' <(render_manifest "$MANIFESTS/runner.yaml" "${values[@]}" BILLING_LABEL_KEY=123 OMP_SESSION=123) ||
+    fail "runner.yaml does not write a billing key or value of digits in double quotes"
+  (render_manifest "$MANIFESTS/runner.yaml" "${attributed[@]}" "OMP_SESSION=$(printf 'a%.0s' {1..63})") >/dev/null 2>&1 ||
     fail "render refused a session of 63 characters, the most a label value holds"
   for bad in not/a-label -leading-dash "$(printf 'a%.0s' {1..64})"; do
-    refusal=$( (render_manifest "$MANIFESTS/runner.yaml" "${values[@]}" "OMP_SESSION=$bad") 2>&1) &&
+    refusal=$( (render_manifest "$MANIFESTS/runner.yaml" "${attributed[@]}" "OMP_SESSION=$bad") 2>&1) &&
       fail "render accepted the session '$bad', which is no label value"
     [[ $refusal == *"OMP_SESSION value '$bad' is not a valid label_value"* ]] ||
       fail "render's refusal of the session '$bad' does not name it: $refusal"
   done
-  if (render_manifest "$MANIFESTS/runner.yaml" "${values[@]}" RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim) 2>/dev/null; then
+  if (render_manifest "$MANIFESTS/runner.yaml" "${attributed[@]}" RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim) 2>/dev/null; then
     fail "render accepted an image given by tag"
   fi
   if (render_manifest "$MANIFESTS/runner.yaml" NAMESPACE=loadtest) 2>/dev/null; then
     fail "render accepted a manifest with placeholders left"
   fi
-  if (render_manifest "$MANIFESTS/listener.yaml" "${values[@]}" \
+  if (render_manifest "$MANIFESTS/listener.yaml" "${attributed[@]}" \
     OIDC_ISSUER=https://container.googleapis.com/v1/projects/example-project/locations/us-west1/clusters/example) 2>/dev/null; then
     fail "render accepted a listener issuer outside the namespace"
   fi
-  refusal=$( (render_manifest "$MANIFESTS/listener.yaml" "${values[@]}" OIDC_ISSUER=http://oidc-issuer.kube-system.svc:8080) 2>&1) &&
+  refusal=$( (render_manifest "$MANIFESTS/listener.yaml" "${attributed[@]}" OIDC_ISSUER=http://oidc-issuer.kube-system.svc:8080) 2>&1) &&
     fail "render accepted another namespace's issuer, http://oidc-issuer.kube-system.svc:8080"
   [[ $refusal == *"OIDC_ISSUER value 'http://oidc-issuer.kube-system.svc:8080' is not a valid issuer"* ]] ||
     fail "render's refusal of another namespace's issuer does not name it: $refusal"
-  if (render_manifest "$MANIFESTS/oidc-issuer.yaml" "${values[@]}" "OIDC_KEY_X=x'y") 2>/dev/null; then
+  if (render_manifest "$MANIFESTS/oidc-issuer.yaml" "${attributed[@]}" "OIDC_KEY_X=x'y") 2>/dev/null; then
     fail "render accepted a key coordinate that is not 43 base64url characters"
   fi
-  refusal=$( (render_manifest "$MANIFESTS/secrets.yaml.tmpl" "${values[@]}" 'ACCOUNT_JWT=a.b.c|x') 2>&1) &&
+  refusal=$( (render_manifest "$MANIFESTS/secrets.yaml.tmpl" "${attributed[@]}" 'ACCOUNT_JWT=a.b.c|x') 2>&1) &&
     fail "render accepted an account token that is not three base64url segments"
   [[ $refusal == *"ACCOUNT_JWT value '<redacted>' is not a valid jwt"* && $refusal != *'a.b.c|x'* ]] ||
     fail "render's refusal of an account token does not name it redacted: $refusal"
 )
-pass "every manifest renders with no placeholder left and every image by digest; a tag, a missing value, an issuer outside the namespace or of another namespace, a key or token of another shape and a session that is no label value are refused, the token redacted; the seven pods carry the session label in double quotes and no other object does, and with an empty session none does"
+pass "every manifest renders with pinned images and no leftover placeholders, the pod templates get the configured billing label, and omitting or emptying the key leaves no billing label"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-badsession
@@ -1863,6 +2349,35 @@ for bad in not/a-label -leading-dash "$(printf 'a%.0s' {1..64})"; do
   checker_refused "OMP_SESSION_ID '$bad'"
 done
 pass "up refuses a session that is no Kubernetes label value, naming its variable, before anything is created or built"
+
+for billing in omitted empty; do
+  reset_fake
+  if [[ $billing == omitted ]]; then
+    unset LOADTEST_BILLING_LABEL_KEY
+  else
+    export LOADTEST_BILLING_LABEL_KEY=
+  fi
+  OMP_SESSION_ID=$session_id run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --attribute-spend
+  [[ $RC == 1 ]] && grep -qF -- '--attribute-spend requires a nonempty LOADTEST_BILLING_LABEL_KEY' "$tmp/out" ||
+    fail "up did not refuse required attribution with an $billing key"
+  checker_refused "required attribution with an $billing key"
+done
+unset LOADTEST_BILLING_LABEL_KEY
+for bad in 'Bad.example/session' 'accounting..example/session' 'accounting.example/two/slashes' \
+  'accounting.example/-starts-with-punctuation' "accounting.example/$(printf 'a%.0s' {1..64})" \
+  'dispatch-loadtest/run' 'app.kubernetes.io/part-of' 'helm.sh/chart'; do
+  reset_fake
+  OMP_SESSION_ID=$session_id LOADTEST_BILLING_LABEL_KEY=$bad run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+  [[ $RC == 1 ]] && grep -qF -- "LOADTEST_BILLING_LABEL_KEY '$bad' is not an available Kubernetes label key" "$tmp/out" ||
+    fail "up did not refuse invalid or reserved billing key '$bad'"
+  checker_refused "billing key '$bad'"
+done
+reset_fake
+LOADTEST_BILLING_LABEL_KEY=$billing_label_key run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+[[ $RC == 1 ]] && grep -qF -- 'LOADTEST_BILLING_LABEL_KEY requires a session' "$tmp/out" ||
+  fail "up did not refuse a configured billing key without a session"
+checker_refused "a billing key without a session"
+pass "up refuses missing billing inputs when attribution is requested and refuses invalid or reserved billing keys"
 
 
 command -v dash >/dev/null ||

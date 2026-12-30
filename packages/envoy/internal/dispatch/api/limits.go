@@ -8,9 +8,6 @@ import (
 )
 
 func (s *server) getLimits(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	WriteJSON(w, http.StatusOK, model.DispatchLimits{
 		BlockUnits:           contracts.DispatchBlockUnits,
 		ItemBlocks:           contracts.DispatchItemBlocks,

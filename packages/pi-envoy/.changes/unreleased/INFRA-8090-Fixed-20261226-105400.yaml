@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Real-host test cleanup attempts every remaining resource callback when retaining a shared cache fails. Servers, sessions and scratch directories are released before the original failure or ordered cleanup failures are reported. The full-window live Stop driver also removes its extension directories when session cleanup fails and keeps a failing exit status. Its timeout and completion paths share one cleanup operation, so late completion cannot bypass pending cleanup or report success after a timeout.
+time: 2026-12-26T10:54:00Z
+custom:
+  Issue: INFRA-8090

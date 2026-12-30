@@ -40,6 +40,7 @@ func goalCheckState() State {
 }
 
 func TestGoalCheckContractNarrowsStateAndRecord(t *testing.T) {
+	t.Parallel()
 	const operator = "192.0.2.1:41000"
 	const goal = `{"openedAt":"2026-11-28T08:00:00Z","nextCheckAt":"2026-11-28T09:00:00Z"}`
 	const root = "LEGION-208"

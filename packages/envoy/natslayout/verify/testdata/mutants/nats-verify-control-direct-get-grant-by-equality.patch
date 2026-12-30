@@ -1,0 +1,19 @@
+# nats-verify-control-direct-get-grant-by-equality: control-direct-get judges a Dispatch allow by string equality with the control store's two direct-get subjects, not by the server's matcher, so a key under the store or a covering wildcard in Dispatch's grant passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/control-direct-get-key-in-dispatchs-grant
+# must fail: TestTheVerifierRefuses/control-direct-get-key-in-static-dispatch
+# must fail: TestTheVerifierRefuses/control-direct-get-any-stream-in-dispatchs-grant
+# must fail: TestTheVerifierRefuses/control-direct-get-any-stream-in-static-dispatch
+# must fail: TestTheVerifierRefuses/control-direct-get-whole-api-in-dispatchs-grant
+# must fail: TestTheVerifierRefuses/control-direct-get-whole-api-in-static-dispatch
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -468,7 +468,7 @@
+ // catch-up storage occupant, on the exported subject it reaches.
+ func controlDirectGet(j *judge) {
+ 	reachesGet := func(grant natsgrant.Permissions) bool {
+-		return slices.ContainsFunc(controlGets, func(get string) bool { return publishes(grant, get) })
++		return slices.ContainsFunc(controlGets, func(get string) bool { return slices.Contains(grant.Publish, get) })
+ 	}
+ 	for _, o := range j.occupants() {
+ 		if !o.hasGrant || !j.dispatch(o.Occupant) {

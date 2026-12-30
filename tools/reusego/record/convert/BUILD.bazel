@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "convert",
+    srcs = [
+        "convert.go",
+        "raw.go",
+        "run.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/reusego/record/convert",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//tools/reuse",
+        "//tools/reusego/answers",
+    ],
+)
+
+go_test(
+    name = "convert_test",
+    size = "small",
+    srcs = [
+        "convert_test.go",
+        "run_test.go",
+    ],
+    data = ["//bazel/go:wrapper.sh"],  # keep
+    embed = [":convert"],
+    deps = [
+        "//tools/reuse",
+        "//tools/reusego/answers",
+    ],
+)

@@ -1,0 +1,14 @@
+# nats-render-check-unlisted-pair: the render's check takes a disjoint pair listed in any account as the listing of two overlapping service imports.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/pair-unlisted
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -266,7 +266,7 @@
+ // and y.
+ func (in checkInputs) listed(account, x, y string) bool {
+ 	return slices.ContainsFunc(in.Disjoint, func(d natslayout.DisjointPair) bool {
+-		return d.Account == account && ((d.First == x && d.Second == y) || (d.First == y && d.Second == x))
++		return (d.First == x && d.Second == y) || (d.First == y && d.Second == x)
+ 	})
+ }
+ 

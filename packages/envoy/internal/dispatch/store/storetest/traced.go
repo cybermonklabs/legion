@@ -63,6 +63,17 @@ func (c *StatementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ p
 
 func (c *StatementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+func (c *StatementCounter) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if data.Batch != nil {
+		c.count.Add(int64(len(data.Batch.QueuedQueries)))
+	}
+	return ctx
+}
+
+func (c *StatementCounter) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (c *StatementCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 func (c *StatementCounter) Count() int64 {
 	return c.count.Load()
 }
@@ -127,6 +138,22 @@ func (r *StatementRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, da
 }
 
 func (r *StatementRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *StatementRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if data.Batch == nil {
+		return ctx
+	}
+	r.mu.Lock()
+	for _, queued := range data.Batch.QueuedQueries {
+		r.sql = append(r.sql, queued.SQL)
+	}
+	r.mu.Unlock()
+	return ctx
+}
+
+func (r *StatementRecorder) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (r *StatementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func (r *StatementRecorder) Statements() []string {
 	r.mu.Lock()

@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "receipt": {
+      "$ref": "#/components/schemas/Receipt"
+    },
+    "retired": {
+      "type": "boolean"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "type": "object"
+}

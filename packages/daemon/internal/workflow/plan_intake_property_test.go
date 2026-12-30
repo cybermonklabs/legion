@@ -125,8 +125,9 @@ func TestEachTaskWithImplementationWorkKeepsItsWorkOrTheVersionIsRefused(t *test
 	t.Logf("seed %d", seed)
 	for n := range 48 {
 		caseSeed := seed + int64(n)
-		t.Run(fmt.Sprintf("case %d seed %d", n, caseSeed), func(t *testing.T) {
+		t.Run(fmt.Sprintf("case %d", n), func(t *testing.T) {
 			t.Parallel()
+			t.Logf("seed %d", caseSeed)
 			versionOverWork(t, rand.New(rand.NewPCG(uint64(caseSeed), 0)))
 		})
 	}

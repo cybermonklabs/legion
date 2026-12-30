@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Bazel reserves 3 CPUs and 3,800 MB for the action that builds Dispatch's planted-migration
+  test servers, so its scheduler accounts for the build alongside other actions.
+time: 2026-12-27T03:30:00Z
+custom:
+  Issue: INFRA-7859

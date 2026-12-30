@@ -19,8 +19,9 @@ is ever there, and the look is the message:
 - `$INCREMENTAL_MARK/ready/<name>`, if it wants to, just before the unit's own code. What was used until then was used only to
   start, and the client can ask which files these are (`Watched::at_start`). A file that a process of the unit or of its
   family still holds then is none of these, since a read of it can come later and does not stop. It can ask as well which
-  files only some programs used, such as a compiler's cache (`Watched::used_by`), and whether the unit looked at a path,
-  whoever did it (`Watched::looked_at`).
+  files only some programs used, such as a compiler's cache (`Watched::used_by`), which were not there at any look
+  (`Watched::missed`), which of its start were one and the same file at each use after that too (`Watched::unchanged`), and
+  whether the unit looked at a path, whoever did it (`Watched::looked_at`).
 - Any look that does not make the file: `access`, `stat`, `os.path.exists`, `os.Stat`.
 - `<name>` is the unit's name with every byte outside `A-Z a-z 0-9 . _ -` written `%XX` in upper-case hex, so that
   `//pkg:target` is `%2F%2Fpkg%3Atarget`.
@@ -154,10 +155,11 @@ A process starts with the client's identity, limits and priority. The identity a
 priority (`{"host":"nice"}`: the niceness, the way of being scheduled with its priority, and the priority for the disk) is a
 question only where a unit asks for its own or sets it, since `renice` changes it between two runs: by `getpriority` and
 `setpriority`, `nice` (which the C library makes of those two), the `sched_get*` and `sched_set*` calls for a priority,
-`ioprio_get`, and `/proc/self/stat` and `/proc/self/sched`. No way to ask for it is left out. A process that the unit started has
-the priority of who started it, or one that the unit gave it, so the same question stands for that. It does not say that somebody
-outside changed the priority of such a process while it ran. The priority of any other process, also of one that another unit
-started, and of a group of processes is a gap.
+`ioprio_get`, and `/proc/self/stat` and `/proc/self/sched`. No way to ask for it is left out. A process starts with the
+priority of its maker, so to ask for that of another process of the same unit is the same question: a program that ends what
+it started reads `/proc/<pid>/stat` of each. The priority of a process outside the unit, also of one of the work's, and of a
+group of processes is a gap: another unit, or somebody else, can have changed it. That somebody outside
+changed the priority of a process of the unit while it ran is not said.
 
 Whether the machine has an address is the question `{"host":"address 10.0.0.5"}`, `here` or `not here`. A unit has it that
 gives a socket that address (`bind`), whether it got it or not, or that calls a server of its own through it. For `127.0.0.1`

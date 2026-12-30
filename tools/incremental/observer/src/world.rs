@@ -154,6 +154,10 @@ pub struct World {
     settings: Settings,
     /// The value of each variable as the work was given it.
     given: BTreeMap<String, Got>,
+    /// All variables of the work's first program, each as `NAME=value`.
+    born: HashSet<Vec<u8>>,
+    /// What says where a place is, by the name of the place: the root by its whole path, and what the client told of others.
+    places: Mutex<Vec<(String, Vec<u8>)>>,
     st: Mutex<State>,
     cache: Mutex<Cache>,
     /// The files that were read, until the client takes them.
@@ -178,6 +182,10 @@ impl World {
             Some((_, value)) => value.clone().into_string().map_or(Got::Unknown, Got::Found),
         };
         let given = settings.variables.iter().map(|name| (name.clone(), value(name))).collect();
+        let born = env.iter().map(|(name, value)| [name.as_bytes(), b"=", value.as_encoded_bytes()].concat()).collect();
+        let root = settings.root.as_os_str().as_encoded_bytes();
+        let roots = [Some(root.to_vec()), mem::realpath(root)].into_iter().flatten().filter(|root| !root.is_empty());
+        let places = roots.map(|root| (String::new(), root)).collect();
         let mut state = State {
             spans: Spans::new(settings.mark.as_deref(), by_family, name),
             answers: Vec::new(),
@@ -204,6 +212,8 @@ impl World {
             read: Mutex::default(),
             settings,
             given,
+            born,
+            places: Mutex::new(places),
             calls: AtomicU64::new(0),
             first: AtomicU64::new(0),
             guard: OnceLock::new(),
@@ -301,7 +311,33 @@ impl World {
         // a whole path says where the work is whichever program named it.
         let mut state = self.state();
         let target = state.spans.target(tid);
-        state.spans.note(target, Item::Whole, UNKNOWN);
+        state.spans.note(target, Item::Place(String::new()), UNKNOWN);
+    }
+
+    /// Takes what says where the places beside the root are.
+    pub fn places(&self, named: Vec<(String, Vec<u8>)>) {
+        self.places.lock().unwrap_or_else(|held| held.into_inner()).extend(named);
+    }
+
+    /// The places of which this text says where they are.
+    fn told_by(&self, text: &[u8]) -> BTreeSet<String> {
+        let places = self.places.lock().unwrap_or_else(|held| held.into_inner());
+        let is_in = |(_, at): &&(String, Vec<u8>)| !at.is_empty() && text.windows(at.len()).any(|part| part == at);
+        places.iter().filter(is_in).map(|(name, _)| name.clone()).collect()
+    }
+
+    /// A program is started with these variables. Whoever starts it knows them, and so does the program. The client's own are
+    /// no news: it has a question for each already. What the others say of a place is asked once the places are known.
+    fn hands(&self, tid: i32, at: u64) {
+        let handed: Vec<Item> = match mem::variables(tid, at) {
+            Ok(all) => all.into_iter().filter(|one| !self.born.contains(one)).map(Item::Handed).collect(),
+            Err(_) => vec![Item::Place(String::new())],
+        };
+        let mut state = self.state();
+        let target = state.spans.target(tid);
+        for one in handed {
+            state.spans.note(target, one, UNKNOWN);
+        }
     }
 }
 
@@ -470,6 +506,11 @@ impl World {
                 return self.ask(tid, &to.name, kind, look);
             }
             Owner::Own | Owner::Outside => {}
+        }
+        if std::str::from_utf8(path).is_err() {
+            // A question is a text, so the engine could not ask for this path again. What is the span's own needs none.
+            state.spans.gap(target, "name", path, "a path that is not UTF-8".to_owned());
+            return false;
         }
         // What another span was told before can be another answer now.
         if let Some(place) = known
@@ -1087,8 +1128,9 @@ impl World {
 
     /// A program starts: its file, and the files that the kernel opens for it with no call of the process to see, which are
     /// the interpreter of a script and the loader of a dynamic program.
-    fn exec(&self, tid: i32, path: &[u8]) {
+    fn exec(&self, tid: i32, path: &[u8], variables: u64) {
         self.program(tid, path, 0);
+        self.hands(tid, variables);
         if !answer::stat(path, true).is_ok_and(|there| answer::runs(there.st_mode)) {
             return;
         }
@@ -1097,6 +1139,7 @@ impl World {
         if new.is_some() {
             self.state().spans.starts(tid, new);
             self.program(tid, path, 0);
+            self.hands(tid, variables);
             self.state().spans.starts(tid, None);
         }
     }
@@ -1261,6 +1304,26 @@ impl World {
         }
     }
 
+    /// What is in one of these files of a process of the work can say where a place is: a variable that it was started with can
+    /// hold it, and each file that it has mapped stands there by its whole path. A program can read them of who started it.
+    fn text_of(&self, tid: i32, who: i32, name: &[u8]) {
+        if ![&b"environ"[..], b"maps", b"smaps", b"numa_maps"].contains(&name) {
+            return;
+        }
+        // All three maps name the same files.
+        let text = if name == b"environ" {
+            std::fs::read(format!("/proc/{who}/environ")).ok()
+        } else {
+            mem::mapped(who).map(|files| files.join(&0))
+        };
+        let told = text.map_or_else(|| BTreeSet::from([String::new()]), |text| self.told_by(&text));
+        let mut state = self.state();
+        let target = state.spans.target(tid);
+        for place in told {
+            state.spans.note(target, Item::Place(place), UNKNOWN);
+        }
+    }
+
     /// The path as the recorder must name it. `/proc/self` means another process here, and what it links to is a path like
     /// any other. `None` where the path tells the work only about itself.
     fn own_view(&self, tid: i32, path: &[u8]) -> Option<Vec<u8>> {
@@ -1307,6 +1370,7 @@ impl World {
             b"root" | b"cwd" | b"exe" => 1,
             b"fd" | b"map_files" => 2,
             name if OF_ITSELF.contains(&name) => {
+                self.text_of(tid, who, name);
                 if name == b"status" {
                     self.host(tid, "cpus");
                 }
@@ -1455,11 +1519,6 @@ impl World {
                     self.state().canary = true;
                     return None;
                 }
-                if std::str::from_utf8(&path).is_err() {
-                    // A question is a text, so the engine could not ask for this path again.
-                    self.gap(tid, "name", format!("{}: a path that is not UTF-8", answer::text(&path)));
-                    return None;
-                }
                 if base == 0 {
                     let path = self.own_view(tid, &path)?;
                     self.whole(tid, &path);
@@ -1604,18 +1663,18 @@ impl World {
                 Ok([flags]) => self.fork(tid, flags),
                 Err(error) => self.unread(call, error),
             },
-            SYS_execve => with(cwd, args[0], &|path| self.exec(tid, path)),
+            SYS_execve => with(cwd, args[0], &|path| self.exec(tid, path, args[2])),
             SYS_execveat => {
                 if args[4] & EMPTY != 0 && mem::is_empty(tid, args[1]) {
                     match mem::fd_path(tid, args[0] as i32) {
                         Ok(path) if path.starts_with(b"/memfd:") => {
                             self.gap(tid, "program", "a program that was run from memory".to_owned());
                         }
-                        Ok(path) => self.exec(tid, &path),
+                        Ok(path) => self.exec(tid, &path, args[3]),
                         Err(error) => self.unread(call, error),
                     }
                 } else {
-                    with(args[0], args[1], &|path| self.exec(tid, path));
+                    with(args[0], args[1], &|path| self.exec(tid, path, args[3]));
                 }
             }
             SYS_mkdir | SYS_mknod => with(cwd, args[0], &|path| self.make(tid, path, false)),
@@ -2027,16 +2086,11 @@ impl World {
         self.state().spans.fork(tid);
     }
 
-    /// A priority is asked for, or set, which works or not by the one before. A process starts with the priority of who started
-    /// it, so the client's (`nice`) stands for that of a unit's own processes. Another unit's process can have been given another
-    /// one, and a stranger's can be any.
+    /// A priority is asked for, or set, which works or not by the one before. A process starts with the one of its maker, so
+    /// that of each process of the unit is the client's, a fact of the machine (`nice`). That of another process is never
+    /// kept, also where it is one of the work's: another unit can have set it.
     fn priority(&self, tid: i32, who: i32) {
-        let is_its_own = || {
-            let mut state = self.state();
-            let (mine, its) = (state.spans.target(tid), state.spans.target(who));
-            state.spans.is_own(its, mine)
-        };
-        if who == 0 || mem::group(who) == mem::group(tid) || mem::whose(who) == Whose::Work && is_its_own() {
+        if who == 0 || mem::group(who) == mem::group(tid) || self.state().spans.is_of_one_unit(tid, who) {
             self.host(tid, "nice");
         } else {
             self.gap(tid, "process", "it asks for the priority of another process".to_owned());
@@ -2228,8 +2282,14 @@ impl World {
                     facts.push((Ask::Variable(name.clone()), self.given.get(name).cloned().unwrap_or(Got::Unknown)));
                     continue;
                 }
-                Item::Whole => {
-                    facts.push((Ask::Place(String::new()), Got::Unknown));
+                Item::Place(name) => {
+                    facts.push((Ask::Place(name.clone()), Got::Unknown));
+                    continue;
+                }
+                Item::Handed(text) => {
+                    let name = answer::text(text.split(|byte| *byte == b'=').next().unwrap_or(text));
+                    let told = self.told_by(text).into_iter().map(|place| Ask::Told(name.clone(), place));
+                    facts.extend(told.map(|ask| (ask, Got::Unknown)));
                     continue;
                 }
                 Item::Path(place, kind) => (*place, *kind),
@@ -2411,26 +2471,73 @@ impl World {
         early.iter().filter(is_whole).map(|path| self.named(path)).collect()
     }
 
+    /// See [`crate::Watched::unchanged`].
+    pub fn unchanged(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
+        let state = self.state();
+        let Some(target) = state.spans.span_of(unit).filter(|one| state.spans.crossed(*one).is_some()) else {
+            return Vec::new();
+        };
+        let Some((uses, _)) = state.spans.of_start(unit) else { return Vec::new() };
+        // No order counts there, so nobody can say that a unit beside this one did it after the last use.
+        let beside = self.changed_beside(&state, target);
+        let is_one = |path: &[u8]| files.iter().any(|at| at.as_os_str().as_encoded_bytes() == path);
+        let uses: Vec<(&Answers, bool)> =
+            uses.into_iter().map(|(place, is_early)| (&state.answers[place], is_early)).collect();
+        // The stamp that each of them had as the program started.
+        let first = uses.iter().filter(|(had, is_early)| *is_early && is_one(&had.path));
+        let first: BTreeMap<&[u8], Stamp> = first.filter_map(|(had, _)| Some((&had.path[..], had.stamp?.0))).collect();
+        // Any answer that somebody closed, or that is of another file, says that not every use was of that one.
+        let is_same = |path: &[u8], stamp: Stamp| {
+            let mut of_it = uses.iter().map(|(had, _)| had).filter(|had| had.path == path);
+            of_it.all(|had| !had.closed && !had.moved && had.stamp.is_none_or(|(one, _)| one == stamp))
+                && answer::stat(path, true).is_ok_and(|there| answer::stamp(&there) == stamp)
+        };
+        let is_ours = |path: &[u8], stamp: Stamp| !beside.contains(path) && is_same(path, stamp);
+        first.iter().filter(|(path, stamp)| is_ours(path, **stamp)).map(|(path, _)| self.named(path)).collect()
+    }
+
     /// See [`crate::Watched::looked_at`].
     pub fn looked_at(&self, unit: &str, files: &[PathBuf]) -> bool {
         let state = self.state();
         let Some(target) = state.spans.span_of(unit) else { return true };
         let mut spans = state.spans.shared_with(target).0;
         spans.push(target);
-        // Its directory can have another name too, by a link.
-        let files: Vec<_> = files
-            .iter()
-            .map(|file| split(file.as_os_str().as_encoded_bytes()))
-            .map(|(dir, name)| (dir, name, mem::realpath(dir)))
-            .collect();
-        let is_one = |path: &[u8]| {
-            let (at, last) = split(path);
-            files
-                .iter()
-                .any(|(dir, name, real)| last == *name && (at == *dir || real.is_some() && mem::realpath(at) == *real))
-        };
+        let is_one = is_one_of(files);
         let path_of = |place: usize| &state.answers[place].path[..];
-        spans.iter().any(|one| state.spans.looks(*one, path_of).is_none_or(|mut all| all.any(is_one)))
+        spans.iter().any(|one| state.spans.looks(*one, path_of).is_none_or(|mut all| all.any(&is_one)))
+    }
+
+    /// See [`crate::Watched::missed`].
+    pub fn missed(&self, unit: &str, files: &[PathBuf], but: &[PathBuf]) -> Vec<String> {
+        let state = self.state();
+        let Some(target) = state.spans.span_of(unit).filter(|one| state.spans.crossed(*one).is_some()) else {
+            return Vec::new();
+        };
+        let mut spans = state.spans.shared_with(target).0;
+        spans.push(target);
+        let files: Vec<&[u8]> = files.iter().map(|at| at.as_os_str().as_encoded_bytes()).collect();
+        let is_shown = is_one_of(but);
+        // What a unit beside this one put there or took away can have been there at a look that found nothing.
+        let beside = self.changed_beside(&state, target);
+        let (mut missed, mut found) = (BTreeSet::new(), beside.iter().collect::<BTreeSet<_>>());
+        for (place, ..) in spans.iter().flat_map(|one| state.spans.users_of(*one)) {
+            let had = &state.answers[place];
+            if !files.iter().any(|at| below(&had.path, at)) {
+                continue;
+            }
+            let answers = [&had.file, &had.link, &had.may];
+            let was_none = answers.iter().any(|got| **got == Some(Got::Absent)) && !had.moved;
+            // What somebody else has put there since then can be what the unit saw at a later look.
+            let is_none = || had.closed || answer::stat(&had.path, false).is_err_and(|error| error == ENOENT);
+            if was_none && !is_shown(&had.path) && is_none() {
+                missed.insert(&had.path);
+            } else {
+                found.insert(&had.path);
+            }
+        }
+        // Whoever names a path means all below it too.
+        let is_whole = |path: &&&Vec<u8>| !found.iter().any(|at| below(at, path));
+        missed.iter().filter(is_whole).map(|path| self.named(path)).collect()
     }
 
     /// See [`crate::Watched::used_by`].
@@ -2489,25 +2596,19 @@ impl World {
         self.facts(&items, SHARED, &[]).0
     }
 
-    /// Notes with whom a unit raced: each unit that ran beside it and changed what it looked at, with the first such place. What
-    /// changed there and belongs to no unit is a gap, since nothing can keep the two apart the next time.
-    fn raced(&self, state: &State, target: usize, parts: &[&[u8]], seen: &mut Seen) {
+    /// Each look of a unit at a place that somebody beside it changed: the path, the kind and the unit that did it. An empty name
+    /// is what belongs to no unit.
+    fn looks_beside(&self, state: &State, target: usize) -> Vec<(Vec<u8>, u8, String)> {
         let (spans, all) = (&state.spans, &state.owned.races);
         let beside = |at: Option<usize>| move |change: &races::Change| spans.who_changed(change, target, at);
         let is_over = |change: &races::Change, at: usize| spans.was_over(change, at);
         let hits =
             |look: &Looked, at: usize| all.hits(look, &races::Who { beside: &beside(Some(at)), is_over: &is_over });
-        let mut found: BTreeMap<String, String> = BTreeMap::new();
-        let mut strike = |path: &[u8], kind: u8, unit: String| {
-            let named = self.named(path);
-            if !self.is_left_out(question(kind), &named) && !parts.iter().any(|part| below(path, part)) {
-                found.entry(unit).or_insert(named);
-            }
-        };
+        let mut found = Vec::new();
         for with in spans.looks_of(target) {
             for ((place, kind), used_at) in &with.own_places {
                 let look = Looked { place, kind: *kind, number: None };
-                hits(&look, *used_at).into_iter().for_each(|(_, unit)| strike(&place.name, *kind, unit));
+                found.extend(hits(&look, *used_at).into_iter().map(|(_, unit)| (place.name.clone(), *kind, unit)));
             }
             for (item, used_at) in with.items.iter().zip(&with.used_at) {
                 let Item::Path(at, kind) = item else { continue };
@@ -2515,10 +2616,28 @@ impl World {
                 let Some(place) = &had.leads[usize::from(*kind != LINK)] else { continue };
                 let number = had.stamp.filter(|_| *kind == FILE).map(|(stamp, _)| number_of(stamp.dev, stamp.ino));
                 let look = Looked { place, kind: *kind, number };
-                hits(&look, *used_at).into_iter().for_each(|(_, unit)| strike(&had.path, *kind, unit));
+                found.extend(hits(&look, *used_at).into_iter().map(|(_, unit)| (had.path.clone(), *kind, unit)));
             }
         }
-        all.numbers(&beside(None)).into_iter().for_each(|(name, unit)| strike(&name, FILE, unit));
+        found.extend(all.numbers(&beside(None)).into_iter().map(|(name, unit)| (name, FILE, unit)));
+        found
+    }
+
+    /// The paths of [`World::looks_beside`]: what a unit saw there is not what it would have seen alone.
+    fn changed_beside(&self, state: &State, target: usize) -> BTreeSet<Vec<u8>> {
+        self.looks_beside(state, target).into_iter().map(|(path, ..)| path).collect()
+    }
+
+    /// Notes with whom a unit raced: each unit that ran beside it and changed what it looked at, with the first such place. What
+    /// changed there and belongs to no unit is a gap, since nothing can keep the two apart the next time.
+    fn raced(&self, state: &State, target: usize, parts: &[&[u8]], seen: &mut Seen) {
+        let mut found: BTreeMap<String, String> = BTreeMap::new();
+        for (path, kind, unit) in self.looks_beside(state, target) {
+            let named = self.named(&path);
+            if !self.is_left_out(question(kind), &named) && !parts.iter().any(|part| below(&path, part)) {
+                found.entry(unit).or_insert(named);
+            }
+        }
         for (unit, path) in found {
             if !unit.is_empty() {
                 seen.raced.push(Raced { path, unit });
@@ -2658,6 +2777,21 @@ fn question(kind: u8) -> &'static str {
 
 /// What a look found, or its error.
 type There = Result<stat64, i32>;
+
+/// Whether a path is one of these files. The directory of one can have another name too, by a link.
+fn is_one_of(files: &[PathBuf]) -> impl Fn(&[u8]) -> bool {
+    let files: Vec<_> = files
+        .iter()
+        .map(|file| split(file.as_os_str().as_encoded_bytes()))
+        .map(|(dir, name)| (dir, name, mem::realpath(dir)))
+        .collect();
+    move |path| {
+        let (at, last) = split(path);
+        files
+            .iter()
+            .any(|(dir, name, real)| last == *name && (at == *dir || real.is_some() && mem::realpath(at) == *real))
+    }
+}
 
 /// Looks again at each path of these that the work did not change itself: at what is at its end, and at the path itself. A look
 /// waits for the disk or the kernel and not for this process, so many go side by side.

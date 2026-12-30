@@ -1,0 +1,5 @@
+kind: Changed
+body: Clarify which Envoy topics to use, what send and publish results mean, and when to retry a message.
+time: 2026-12-23T00:44:01Z
+custom:
+  Issue: INFRA-3570

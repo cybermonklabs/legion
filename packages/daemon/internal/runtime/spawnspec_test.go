@@ -56,7 +56,7 @@ func TestValidateSpawnSpecRefusesWhatNoRuntimeCouldHonour(t *testing.T) {
 		{"a secret whose pointer Env also sets", func(s *SpawnSpec) { s.Env["ENVOY_TOKEN_FILE"] = "/elsewhere" }, "spawn legion-omp-legion-43-tester: secret ENVOY_TOKEN's pointer ENVOY_TOKEN_FILE is also set in Env"},
 		{"a repository with no default branch", func(s *SpawnSpec) { s.DefaultBranch = "" },
 			"spawn legion-omp-legion-43-tester: no default branch for repository sjawhar/legion"},
-		{"an unknown backend", func(s *SpawnSpec) { s.Backend = "codex" }, `spawn legion-omp-legion-43-tester: backend "codex" is not one of claude, omp`},
+		{"an unknown backend", func(s *SpawnSpec) { s.Backend = "unknown" }, `spawn legion-omp-legion-43-tester: backend "unknown" is not one of claude, codex, omp`},
 		{"an architect on Claude Code", func(s *SpawnSpec) {
 			s.Role, s.Claim, s.Backend = claim.RoleArchitect, "legion-omp-legion-43-architect", BackendClaude
 		}, "spawn legion-omp-legion-43-architect: the architect does not run on claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +

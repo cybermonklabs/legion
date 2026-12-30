@@ -178,7 +178,47 @@ fi
 # converter opens the report exclusively and writes its XML before returning.
 record=$outputs/casecap/go-$$.jsonl
 [ ! -e "$record" ] || case_error "$target: stale report $record"
-# Catch TERM rather than ignoring it: the converter gets the default disposition.
+
+# A run is recorded where its runfiles hold <package>/<public test>.recorded, which a build under
+# //bazel/go:record puts there (recorded_as in bazel/go/record.bzl) and which gives the label the
+# run is recorded for. The test binary then writes one raw file for each process of its run into
+# reuse/raw of the undeclared outputs. The action converts nothing: records are made after the tests
+# by a step that has the repository, answers each declaration once per commit and decides which
+# writer it trusts. So the action leaves that step what only the run knows, in reuse/run.json: the
+# target, its shard counted from 1 (0 where it has none) and the exit status of the test binary,
+# which decides whether any result of the run can stand.
+record_dir='' record_target=''
+recorded_as=${target#//}
+case $recorded_as in
+  :*) recorded_as=${recorded_as#:}.recorded ;;
+  *) recorded_as=${recorded_as%%:*}/${recorded_as#*:}.recorded ;;
+esac
+if [ -e "$recorded_as" ]; then
+  read -r record_target < "$recorded_as" || case_error "$target: could not read $recorded_as"
+  record_dir=$outputs/reuse
+  mkdir -p "$record_dir/raw"
+  LEGION_RECORD_RAW=$record_dir/raw
+  export LEGION_RECORD_RAW
+fi
+
+finish_record() {
+  inner_exit=$1
+  [ -n "$record_dir" ] || return 0
+  set -- "$record_dir/raw"/*.jsonl
+  if [ ! -e "$1" ]; then
+    # A test binary that failed before its first test keeps its own status. One that passed would
+    # otherwise read the same as a clean recorded run.
+    [ "$inner_exit" -eq 0 ] || return 0
+    case_error "$target is a recorded target and its run wrote no raw file in $record_dir/raw"
+  fi
+  record_shard=0
+  [ -z "$shards" ] || record_shard=$((shard + 1))
+  printf '{"target":"%s","shard":%d,"exit":%d}\n' "$record_target" "$record_shard" "$inner_exit" > "$record_dir/run.json" ||
+    case_error "$target: could not write $record_dir/run.json"
+  echo "wrapper.sh: $target recorded $# raw files in $record_dir/raw" >&2
+}
+
+# Catch TERM rather than ignoring it: tee gets the default disposition.
 trap : TERM
 run_inner() {
   unset LEGION_CASE_CAPS LEGION_CASE_CAP_TARGET LEGION_CASE_CAP_CHECK \
@@ -206,7 +246,10 @@ check_case_records() {
 }
 
 if [ -z "$check" ]; then
-  run_inner "$@" || exit "$?"
+  inner_status=0
+  run_inner "$@" || inner_status=$?
+  finish_record "$inner_status"
+  [ "$inner_status" -eq 0 ] || exit "$inner_status"
   if [ -n "$shard_filter" ]; then
     check_case_records
     exit $?
@@ -225,6 +268,7 @@ tee_status=0
   printf '%s\n' "$status" > "$status_file"
 ) 2>&1 | (trap '' TERM; exec tee "$log") || tee_status=$?
 read -r status < "$status_file" || case_error "$target: could not read Go converter status"
+finish_record "$status"
 [ "$status" -eq 0 ] || exit "$status"
 [ "$tee_status" -eq 0 ] || exit "$tee_status"
 check_case_records

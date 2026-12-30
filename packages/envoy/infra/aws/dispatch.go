@@ -6,9 +6,11 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
+	"github.com/distribution/reference"
 	"github.com/pulumi/pulumi-go-provider/infer"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
@@ -232,7 +234,38 @@ var (
 	githubAppClientIdRe = regexp.MustCompile(`^(Iv1\.[0-9a-f]{16}|Iv23li[A-Za-z0-9]{14})$`)
 	identifierRe        = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 	peerKeyRe           = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	leadingMajorRe      = regexp.MustCompile(`^[0-9]+`)
 )
+
+func officialPostgresBelow17(image string) bool {
+	ref, err := reference.ParseNormalizedNamed(image)
+	if err != nil {
+		return false
+	}
+	tagged, ok := ref.(reference.Tagged)
+	if !ok {
+		return false
+	}
+	host, port, explicit := strings.Cut(strings.ToLower(reference.Domain(ref)), ":")
+	if number, err := strconv.Atoi(port); explicit && (err != nil || number != 443) {
+		return false
+	}
+	path := reference.Path(ref)
+	switch host {
+	case "docker.io", "index.docker.io", "registry-1.docker.io", "registry.hub.docker.com":
+		if path != "postgres" && path != "library/postgres" {
+			return false
+		}
+	case "public.ecr.aws":
+		if path != "docker/library/postgres" {
+			return false
+		}
+	default:
+		return false
+	}
+	major, err := strconv.Atoi(leadingMajorRe.FindString(tagged.Tag()))
+	return err == nil && major < 17
+}
 
 func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) {
 	if err := seededPlainInput(*args); err != nil {
@@ -247,6 +280,9 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	}
 	if args.ExistingDatabaseServer != nil && args.DatabaseMasterSecretProtection != "" {
 		return dispatchSettings{}, core.InputErrorf("databaseMasterSecretProtection", "databaseMasterSecretProtection applies only to a database the component makes")
+	}
+	if officialPostgresBelow17(args.DatabaseClientImage) {
+		return dispatchSettings{}, core.InputErrorf("databaseClientImage", "databaseClientImage %q is a PostgreSQL client below 17, whose pg_restore cannot read the dumps that the backup writes: name an Alpine-based image of PostgreSQL 17 or later, such as postgres:17.12-alpine, or leave databaseClientImage unset", args.DatabaseClientImage)
 	}
 	encryptAlarmTopic, err := alarmTopicEncryption(args.AlarmTopicEncryption, args.AlarmTopicArn != nil)
 	if err != nil {

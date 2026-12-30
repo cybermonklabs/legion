@@ -12,6 +12,7 @@ go_library(
         "load.go",
         "reach.go",
         "record.go",
+        "uses.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/testkeys/internal/keys",
     visibility = ["//tools/testkeys:__subpackages__"],
@@ -19,16 +20,23 @@ go_library(
         "//tools/testkeys/internal/golist",
         "//tools/testkeys/internal/store",
         "//tools/testkeys/internal/summary",
+        "@org_golang_x_tools//go/gcexportdata",
     ],
 )
 
 go_test(
     name = "keys_test",
     size = "small",  # keep
-    srcs = ["keys_test.go"],
+    srcs = [
+        "keys_test.go",
+        "stored_test.go",
+        "subtests_test.go",
+    ],
     embed = [":keys"],
+    shards = 13,  # keep
     tools = ["go_sdk"],  # keep
     deps = [
+        "//packages/envoy/testwait",
         "//tools/testkeys/internal/golist",
         "//tools/testkeys/internal/store",
         "//tools/testkeys/internal/summary",

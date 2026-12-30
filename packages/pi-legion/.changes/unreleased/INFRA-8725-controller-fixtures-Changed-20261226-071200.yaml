@@ -1,0 +1,8 @@
+kind: Changed
+body: |
+  `label-texts.sh key` hashes each changed file's bytes and a changed symlink's
+  link text, not the target's contents. It also keys a checkout whose Git index
+  holds object ids alone, where the old blobs are absent.
+time: 2026-12-26T07:12:00Z
+custom:
+    Issue: INFRA-8725

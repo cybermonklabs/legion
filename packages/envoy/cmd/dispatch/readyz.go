@@ -225,11 +225,11 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 	}
 }
 
-func openStepDatabase(ctx context.Context, boot bootConfig) *store.Store {
+func openStepDatabase(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers) *store.Store {
 	opened := make(chan *store.Store)
 	go func() {
 		for ctx.Err() == nil {
-			database, err := openServerStore(ctx, boot)
+			database, err := openServerStore(ctx, boot, leaseCallers)
 			if err == nil {
 				select {
 				case opened <- database:

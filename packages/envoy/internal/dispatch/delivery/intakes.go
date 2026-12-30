@@ -29,6 +29,23 @@ type IntakeLeases struct {
 	jobs   DurableLeases
 }
 
+func DurableLeaseCallers(durable string) []string {
+	hold := intakeHoldName(durable)
+	return []string{consumerLease(durable), hold, hold + " renewal"}
+}
+
+func IntakeLeaseCallers() []string {
+	return append(DurableLeaseCallers(bus.DispatchDeliveryDurable), DurableLeaseCallers(bus.DispatchJobDurable)...)
+}
+
+func DurableDuties(durable string) []string {
+	return []string{consumerLease(durable), intakeHoldName(durable)}
+}
+
+func IntakeDuties() []string {
+	return append(DurableDuties(bus.DispatchDeliveryDurable), DurableDuties(bus.DispatchJobDurable)...)
+}
+
 func ReserveIntakeLeases(callers *store.LeaseCallers) (IntakeLeases, error) {
 	events, err := ReserveDurableLeases(callers, bus.DispatchDeliveryDurable)
 	if err != nil {
@@ -42,7 +59,7 @@ func ReserveIntakeLeases(callers *store.LeaseCallers) (IntakeLeases, error) {
 }
 
 func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableLeases, error) {
-	leases, err := callers.ForAll(consumerLease(durable), intakeHoldName(durable), intakeHoldName(durable)+" renewal")
+	leases, err := callers.ForAll(DurableLeaseCallers(durable)...)
 	if err != nil {
 		return nil, err
 	}

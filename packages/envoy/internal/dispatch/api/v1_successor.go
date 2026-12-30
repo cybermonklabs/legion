@@ -261,9 +261,15 @@ func (w *successorWriter) ReadFrom(body io.Reader) (int64, error) {
 	return io.Copy(w.ResponseWriter, body)
 }
 
-func (w *successorWriter) Flush() {
+// FlushError sets the Link and flushes the inner writer, returning its error so
+// http.ResponseController.Flush sees failures through this outermost /api/v1 layer.
+func (w *successorWriter) FlushError() error {
 	w.setLink(http.StatusOK)
-	_ = http.NewResponseController(w.ResponseWriter).Flush()
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *successorWriter) Flush() {
+	_ = w.FlushError()
 }
 
 func (w *successorWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {

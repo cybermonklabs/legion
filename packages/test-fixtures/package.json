@@ -45,6 +45,10 @@
       "types": "./src/held-process.ts",
       "bun": "./src/held-process.ts"
     },
+    "./host-gate": {
+      "types": "./src/host-gate.ts",
+      "bun": "./src/host-gate.ts"
+    },
     "./host-tools": {
       "types": "./src/host-tools.ts",
       "bun": "./src/host-tools.ts"

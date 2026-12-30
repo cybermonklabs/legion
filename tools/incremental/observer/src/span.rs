@@ -107,8 +107,11 @@ pub enum Item {
     Host(Cow<'static, str>),
     /// A variable that the work was given.
     Variable(String),
-    /// The work named a path below the root by its whole path, so it knows where the root is.
-    Whole,
+    /// Where the place of this name is, with the empty one for the root: the work named a path below the root by its whole
+    /// path, or read where a place is.
+    Place(String),
+    /// A program was started with this variable, as `NAME=value`, and the client did not give the work the same one.
+    Handed(Vec<u8>),
 }
 
 /// What is at the end of a path, with its content.
@@ -955,6 +958,20 @@ impl Spans {
     /// Whether this is or was a process of the work.
     pub fn is_known(&self, pid: i32) -> bool {
         self.known.contains(&pid)
+    }
+
+    /// Whether this process belongs to the unit that this thread works for, or has ended. Where no unit is marked, all the work
+    /// is one.
+    pub fn is_of_one_unit(&self, tid: i32, who: i32) -> bool {
+        let units = |tid| self.open_in(&mem::parents(tid).iter().map(|(who, _)| *who).collect::<Vec<_>>());
+        let asking = units(tid);
+        if mem::process(who).is_none() {
+            return self.is_known(who);
+        }
+        if asking.is_empty() {
+            return !self.by_family && self.open.values().all(Vec::is_empty) && mem::whose(who) == mem::Whose::Work;
+        }
+        units(who) == asking
     }
 
     /// Every process of the work that was ever seen.

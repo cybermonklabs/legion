@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Declare the pinned NATS callout test image as a Bazel input and select its
+  registered loader tag in startHubImage, while keeping the pinned HubImage
+  default outside Bazel.
+time: 2026-12-27T09:52:32Z
+custom:
+  Issue: INFRA-8489

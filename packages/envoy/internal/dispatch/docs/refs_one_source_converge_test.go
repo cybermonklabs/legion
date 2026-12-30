@@ -333,7 +333,7 @@ func TestStoredEdgesOfTheRuleBeforeConvergeToOneSource(t *testing.T) {
 		{"rebuild-refs", rebuildRefs},
 		{"the forms duty alone", func(t *testing.T, database *store.Store, service *Service) {
 			leases := storetest.Leases(t, database.Pool)
-			runExcerpts(t, func(ctx context.Context) { service.RunRefsFormsReconciliation(ctx, leases) })
+			runExcerpts(t, func(ctx context.Context) { service.RunRefsFormsReconciliation(ctx, leases, 0) })
 			awaitFormsDutyCaughtUp(t, database)
 		}},
 	} {

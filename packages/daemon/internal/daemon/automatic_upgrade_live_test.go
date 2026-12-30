@@ -130,7 +130,6 @@ type upgradeRun struct {
 	generation   uint64
 	pod1, pod2   upgradePod
 	part2Since   time.Time
-	keepMark     int
 	replacedMark int
 	round1       upgradeRound
 	report       upgradeReport
@@ -638,8 +637,8 @@ func (r *upgradeRun) taskKept(s *upgradeStep) {
 func (r *upgradeRun) planSlot(s *upgradeStep) {
 	r.part2Since = time.Now()
 	agent := r.nameSecondImplementer(s)
-	r.model.enqueue(upgradeAction{kind: "push", gate: r.declinedIn(r.pod1.UID, &r.part2Since), holdEnd: true})
-	read := s.await(5*time.Minute, "the update round the plan's slot opens over the pod", func() (bool, string) {
+	r.model.enqueue(upgradeAction{kind: "push", gate: r.declinedIn(r.pod1.UID, &r.part2Since), holdTurn: true, holdEnd: true})
+	read := s.await(5*time.Minute, "the update round that opens while the second implementer's start waits for the pod", func() (bool, string) {
 		round := r.round()
 		return round.Round == "pod:"+r.pod1.UID && round.OpenedAt != nil, fmt.Sprintf("%+v", round)
 	})
@@ -657,7 +656,7 @@ func (r *upgradeRun) upgradePlan(version int) planmodel.Plan {
 	if version == 1 {
 		return planmodel.Plan{ArtifactID: upgradePlanDocument, Version: version, Tasks: []planmodel.Task{a, b}}
 	}
-	b.Steps = []planmodel.Step{{Role: string(claim.RoleImplementer), Key: "followup"}}
+	b.Needs, b.Steps = nil, []planmodel.Step{{Role: string(claim.RoleImplementer), Key: "followup"}}
 	c := planmodel.Task{
 		ID: "c", Text: "automatic upgrade proof: the review of the work of " + r.issue, Needs: []string{"a", "b"},
 		Steps: []planmodel.Step{{Role: string(claim.RoleImplementer)}, {Role: string(claim.RoleReviewer)}},
@@ -706,20 +705,20 @@ func (r *upgradeRun) firstRoundKeeps(s *upgradeStep) {
 	}
 	r.snapshot(s, "the-first-round-keeps-the-pod")
 	s.note("the round %s ended with no replacement and the pod %s stays with work 1 unpushed: %s", r.round1.Round, r.pod1.UID, read)
-	r.keepMark = r.model.last()
 }
 
 func (r *upgradeRun) pushAfterKeep(s *upgradeStep) {
 	var push *upgradeRequest
 	s.await(8*time.Minute, "the implementer's turn after the keep that pushes work 1", func() (bool, string) {
-		for _, req := range r.model.since(r.keepMark, "implementer") {
-			if req.opensTurn() && strings.HasPrefix(req.toolUse, "upgrade_push_") {
+		for _, req := range r.model.since(0, "implementer") {
+			if req.opensTurn() && strings.HasPrefix(req.toolUse, "upgrade_push_") && r.model.holding() == req.seq {
 				push = req
 				return true, req.file
 			}
 		}
 		return false, fmt.Sprintf("implementer %s", r.claimLine())
 	})
+	r.model.let()
 	out := r.awaitOutput(s, push.seq, "the push of work 1")
 	branch := "refs/heads/" + claim.IssueBranch(r.issue)
 	if pushed := upgradePushedLine.FindStringSubmatch(out); pushed == nil || pushed[1] != r.work1 || !slices.Contains(r.origin.holds(r.work1), branch) {

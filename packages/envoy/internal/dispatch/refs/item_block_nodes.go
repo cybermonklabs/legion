@@ -46,6 +46,7 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 	if err != nil {
 		return nil, err
 	}
+	kind = tables.kind
 	if !tables.revisions() {
 		return nil, fmt.Errorf("read the block nodes of a %q: its revisions are not recorded", string(kind))
 	}

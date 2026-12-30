@@ -71,10 +71,41 @@ jobs:
             echo "version=$version"
             echo "matrix=$matrix"
           } >> "$GITHUB_OUTPUT"
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+
+  reserve:
+    needs: targets
+    if: needs.targets.outputs.action == 'build'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: release-production
+      cancel-in-progress: false
+      queue: max
+    cache-mode: none
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Reserve the provider tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.targets.outputs.version }}
+        run: |
+          reservation=$("$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "envoy-infra-aws-v$VERSION")
+          [ "$reservation" = state=reserved ]
 
   prepare:
-    needs: targets
-    if: needs.targets.outputs.action == 'build' || needs.targets.outputs.action == 'finish'
+    needs: [targets, reserve]
+    if: >-
+      always() && !cancelled() && needs.targets.result == 'success' &&
+      ((needs.targets.outputs.action == 'build' && needs.reserve.result == 'success') ||
+      (needs.targets.outputs.action == 'finish' && needs.reserve.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -104,10 +135,13 @@ jobs:
           path: ${{ runner.temp }}/source/
           if-no-files-found: error
           retention-days: 7
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
 
   build:
     name: build ${{ matrix.target }}
     needs: [targets, prepare]
+    if: always() && !cancelled() && needs.targets.result == 'success' && needs.prepare.result == 'success'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
@@ -150,10 +184,13 @@ jobs:
           path: ${{ runner.temp }}/out/
           if-no-files-found: error
           retention-days: 7
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
 
   verify:
     name: verify ${{ matrix.target }}
     needs: [targets, build]
+    if: always() && !cancelled() && needs.targets.result == 'success' && needs.build.result == 'success'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
@@ -185,6 +222,7 @@ jobs:
 
   assemble:
     needs: [targets, verify]
+    if: always() && !cancelled() && needs.targets.result == 'success' && needs.verify.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -220,6 +258,7 @@ jobs:
 
   publish:
     needs: [targets, assemble]
+    if: always() && !cancelled() && needs.targets.result == 'success' && needs.assemble.result == 'success'
     uses: ./.github/workflows/release-envoy-infra.yaml
     permissions:
       contents: write

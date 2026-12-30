@@ -2,8 +2,9 @@ package keys
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"go/scanner"
+	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,21 +20,28 @@ type link struct {
 	Symbol  string `json:"symbol"`
 }
 
+const linksFormat = "links/v4"
+
 type links struct {
+	Format       string   `json:"format"`
 	Links        []link   `json:"links"`
 	TypeListers  []string `json:"type_listers"`
 	ReadsOutside []string `json:"reads_outside"`
 }
 
 var (
-	linkname     = regexp.MustCompile(`//go:linkname(?:std)?[ \t]+\S+[ \t]+(\S+)`)
-	asmSymbol    = regexp.MustCompile(`[^\s(),$<>]+·\w+`)
-	asmPath      = strings.NewReplacer("·", ".", "∕", "/")
-	dottedSymbol = regexp.MustCompile(`[\w-]+\.[\w.-]+(?:/[\w.~-]+)+\.\w+`)
+	linkname = regexp.MustCompile(`//go:linkname(?:std)?[ \t]+\S+[ \t]+(\S+)`)
+	// A Go comment holds a directive only where it starts with one: the compiler's scanner gives
+	// its pragma handler a line comment whose text begins with "go:" and nothing else
+	// (cmd/compile/internal/syntax/scanner.go, lineComment).
+	linknameDirective = regexp.MustCompile(`^//go:linkname(?:std)?[ \t]+\S+[ \t]+(\S+)`)
+	asmSymbol         = regexp.MustCompile(`[^\s(),$<>]+·\w+`)
+	asmPath           = strings.NewReplacer("·", ".", "∕", "/")
+	dottedSymbol      = regexp.MustCompile(`[\w-]+\.[\w.-]+(?:/[\w.~-]+)+\.\w+`)
 )
 
 var harmlessLinks = regexp.MustCompile(`^(syscall\.\w+|` +
-	`runtime\.(cputicks|entersyscall|exitsyscall|fastrand|getAuxv|memclrNoHeapPointers|memhash|memmove|nanotime|traceAdvance|traceClockNow|vgetrandom)|` +
+	`runtime\.(cputicks|entersyscall|exitsyscall|fastrand|fastrandn|getAuxv|memclrNoHeapPointers|memhash|memmove|nanotime|traceAdvance|traceClockNow|vgetrandom)|` +
 	`reflect\.(ifaceE2I|makemap|mapaccess|mapassign|mapiterinit|mapiternext|typedmemmove|typedslicecopy|unsafe_New|unsafe_NewArray))$`)
 
 const auditedTypeLister = "github.com/modern-go/reflect2@v1.0.3-0.20250322232337-35a7c28c31ee h1:W5t00kpgFdJifH4BDsTlE89Zl93FEloxaWZfGcifgq8="
@@ -113,7 +121,7 @@ func isUnread(name string) bool {
 }
 
 func (r *run) links(ctx context.Context) (links, error) {
-	parts := []string{"links/v3", r.e.Analyser}
+	parts := []string{linksFormat, r.e.Analyser}
 	var deps []*pkgState
 	for _, st := range r.states {
 		if !st.pkg.Own && !st.pkg.Std && st.pkg.Module != auditedTypeLister {
@@ -136,18 +144,16 @@ func (r *run) links(ctx context.Context) (links, error) {
 	}
 	key := store.Key(parts...)
 	var l links
-	if b, ok := r.get(ctx, key); ok && json.Unmarshal(b, &l) == nil {
+	if r.readRecord(ctx, key, &l) && l.Format == linksFormat {
 		return l, nil
 	}
-	l = links{}
+	l = links{Format: linksFormat}
 	for _, st := range deps {
 		if err := l.read(st.pkg, slices.Concat(st.pkg.GoFiles, st.pkg.Others, st.reads, st.outside)); err != nil {
 			return links{}, err
 		}
 	}
-	if b, err := json.Marshal(l); err == nil {
-		r.put(ctx, key, b)
-	}
+	r.keepRecord(ctx, key, l)
 	return l, nil
 }
 
@@ -162,8 +168,8 @@ func (l *links) read(pkg *golist.Package, files []string) error {
 		if err != nil {
 			return err
 		}
-		for _, m := range linkname.FindAllSubmatch(src, -1) {
-			l.Links = append(l.Links, link{pkg.Path, string(m[1])})
+		for _, symbol := range linknames(name, src) {
+			l.Links = append(l.Links, link{pkg.Path, symbol})
 		}
 		if listsTypes.Match(src) {
 			l.TypeListers = append(l.TypeListers, pkg.Path)
@@ -172,8 +178,8 @@ func (l *links) read(pkg *golist.Package, files []string) error {
 			if !slices.Contains(pkg.CgoFiles, name) {
 				continue
 			}
-			if src, err = preamble(name, src); err != nil {
-				return err
+			if src, err = Preamble(src); err != nil {
+				return fmt.Errorf("%s: %w", filepath.Base(name), err)
 			}
 		} else {
 			for _, m := range asmSymbol.FindAll(src, -1) {
@@ -188,4 +194,31 @@ func (l *links) read(pkg *golist.Package, files []string) error {
 		}
 	}
 	return nil
+}
+
+// linknames gives the symbol that each //go:linkname directive of a file names. In a Go file a
+// directive is a comment that starts with it, so the file is read for its comments: the note
+// "// //go:linkname directives type-checked by checklinkname." of gvisor/pkg/gohacks quotes the
+// directive and names nothing. A file of another language has no comment of Go's kind, and the
+// name is taken wherever it stands.
+func linknames(name string, src []byte) []string {
+	var out []string
+	if filepath.Ext(name) != ".go" {
+		for _, m := range linkname.FindAllSubmatch(src, -1) {
+			out = append(out, string(m[1]))
+		}
+		return out
+	}
+	var s scanner.Scanner
+	fset := token.NewFileSet()
+	s.Init(fset.AddFile(name, fset.Base(), len(src)), src, nil, scanner.ScanComments)
+	for {
+		_, tok, lit := s.Scan()
+		if tok == token.EOF {
+			return out
+		}
+		if m := linknameDirective.FindStringSubmatch(lit); tok == token.COMMENT && m != nil {
+			out = append(out, m[1])
+		}
+	}
 }

@@ -149,15 +149,15 @@ type nodeStateRule struct {
 }
 
 func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, supplied *model.Actor, asked string, rule nodeStateRule) {
-	proving, resolved, ok := s.resolveCaller(w, r)
+	proving, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return
 	}
 	var writer model.Actor
 	if proving.Credential.Holds(model.ScopePerson) {
-		writer, ok = s.actingPerson(w, resolved)
+		writer, ok = s.actingPerson(w, r)
 	} else {
-		writer, ok = s.requireActor(w, resolved, supplied)
+		writer, ok = s.requireActor(w, r, supplied)
 	}
 	if !ok {
 		return

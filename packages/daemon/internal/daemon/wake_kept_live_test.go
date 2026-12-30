@@ -361,6 +361,10 @@ func (r *pacingLive) controllerAction(controller *p0StartLive, path string, w *p
 	if status != http.StatusOK && status != http.StatusAccepted {
 		r.t.Fatalf("the controller's %s of %s = %d %s, want 200 or 202", path, w.name, status, body)
 	}
+	if _, err := r.st.Pool().Exec(context.Background(), `update outbox set next_at = now() where issue = $1 and next_at > now() and next_at <= $2`,
+		w.issue, r.clock.Now()); err != nil {
+		r.t.Fatalf("make due the rows of %s that the test's clock calls due: %v", w.name, err)
+	}
 }
 
 func (r *pacingLive) awaitClaimState(token claim.Token, state supervise.ClaimState) {

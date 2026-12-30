@@ -33,18 +33,18 @@ const (
 	missingSharedFailureAt = "2026-12-03T10:10:00Z"
 )
 
-var missingChecksMap = fmt.Sprintf("app_id: %d\n", rulesActionsApp)
+var missingChecksMap = fmt.Sprintf("app_id: %d\n", rulesActionsAppEvent)
 
 func missingStatus(id int64, context, state, createdAt string) map[string]any {
 	return map[string]any{
 		"id": id, "state": state, "context": context, "description": context + " " + state,
-		"target_url": fmt.Sprintf("https://ci.example.com/%s/%d", rulesRepo, id),
+		"target_url": fmt.Sprintf("https://ci.example.com/%s/%d", rulesRepoEvent, id),
 		"created_at": createdAt, "updated_at": createdAt,
 	}
 }
 
 func missingStatusWebhook(repo, head string, number int, status map[string]any) map[string]any {
-	branch, _ := rulesPullRequests(repo, head, number)
+	branch, _ := rulesPullRequestsEvent(repo, head, number)
 	commitURL := fmt.Sprintf("https://api.github.com/repos/%s/commits/%s", repo, head)
 	return map[string]any{
 		"id": status["id"], "sha": head, "name": repo, "context": status["context"], "state": status["state"],
@@ -52,13 +52,13 @@ func missingStatusWebhook(repo, head string, number int, status map[string]any) 
 		"created_at": status["created_at"], "updated_at": status["updated_at"],
 		"commit":       map[string]any{"sha": head, "url": commitURL},
 		"branches":     []any{map[string]any{"name": branch, "commit": map[string]any{"sha": head, "url": commitURL}, "protected": false}},
-		"repository":   rulesRepository(repo),
-		"installation": map[string]any{"id": rulesInstallations[repo]},
+		"repository":   rulesRepositoryEvent(repo),
+		"installation": map[string]any{"id": rulesInstallationsEvent[repo]},
 		"sender":       map[string]any{"login": "github-actions[bot]", "type": "Bot"},
 	}
 }
 
-func (s *rulesServer) readMissing(t *testing.T, issue string, ids ...string) map[string]eventFedReads {
+func (s *rulesServerEvent) readMissing(t *testing.T, issue string, ids ...string) map[string]eventFedReads {
 	t.Helper()
 	asJSON := s.dispatch(t, "results", "--issue", issue, "--json")
 	if asJSON.code != 0 {
@@ -95,9 +95,9 @@ func requireMissing(t *testing.T, check missingCheck, reads eventFedReads, head 
 		}
 		t.Logf("%s: check %s (ci_check %s) at %s reads ci %s (%s), result %q: %s",
 			surface.reader, check.id, check.name, ci.Commit, ci.State, ci.Case, ci.Result, ci.Detail)
-		if ci.Run != check.name || ci.State != want.state || ci.Case != want.ciCase || ci.Commit != head || ci.Repo != rulesRepo || ci.Result != want.result {
+		if ci.Run != check.name || ci.State != want.state || ci.Case != want.ciCase || ci.Commit != head || ci.Repo != rulesRepoEvent || ci.Result != want.result {
 			t.Errorf("%s gives check %s ci %+v, want run %s, %s (%s) at %s of %s with result %q",
-				surface.reader, check.id, *ci, check.name, want.state, want.ciCase, head, rulesRepo, want.result)
+				surface.reader, check.id, *ci, check.name, want.state, want.ciCase, head, rulesRepoEvent, want.result)
 		}
 		for _, words := range want.detail {
 			if !strings.Contains(ci.Detail, words) {
@@ -136,7 +136,7 @@ func requireNoPass(t *testing.T, check missingCheck, reads eventFedReads, head s
 	}
 }
 
-func requireNoCIReadSince(t *testing.T, github *rulesGitHub, from int, step string) {
+func requireNoCIReadSince(t *testing.T, github *rulesGitHubEvent, from int, step string) {
 	t.Helper()
 	after := github.counter.Requests()[from:]
 	var reads []githubtest.Request
@@ -151,7 +151,7 @@ func requireNoCIReadSince(t *testing.T, github *rulesGitHub, from int, step stri
 	}
 }
 
-func (s *rulesServer) requireStatusesRecorded(t *testing.T, head string, statuses ...map[string]any) {
+func (s *rulesServerEvent) requireStatusesRecorded(t *testing.T, head string, statuses ...map[string]any) {
 	t.Helper()
 	var want []string
 	for _, status := range statuses {
@@ -160,7 +160,7 @@ func (s *rulesServer) requireStatusesRecorded(t *testing.T, head string, statuse
 	slices.Sort(want)
 	rows, err := s.database.Pool.Query(t.Context(), `select context, coalesce(state, ''),
 		coalesce(to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), '')
-		from ci_commit_statuses where lower(repo) = lower($1) and head_sha = $2 order by context`, rulesRepo, head)
+		from ci_commit_statuses where lower(repo) = lower($1) and head_sha = $2 order by context`, rulesRepoEvent, head)
 	if err != nil {
 		t.Fatalf("read the record's statuses of %s: %v", head, err)
 	}
@@ -206,7 +206,7 @@ func (s *rulesServer) requireStatusesRecorded(t *testing.T, head string, statuse
 // c-shared-name's).
 func TestTheResultsRoutesReadAMissingCheckRunAndStatusNotKnownUntilTheyArrive(t *testing.T) {
 	t.Parallel()
-	server := startRulesServer(t)
+	server := startRulesServerEvent(t)
 	const (
 		project    = "RCM"
 		mainCommit = "7179000000000000000000000000000000000c00"
@@ -214,27 +214,27 @@ func TestTheResultsRoutesReadAMissingCheckRunAndStatusNotKnownUntilTheyArrive(t 
 		number     = 9
 	)
 	server.github.setMain(mainCommit, missingChecksMap)
-	server.project(t, project, rulesRepo)
+	server.project(t, project, rulesRepoEvent)
 	server.importFrom(t, project)
 	var verification strings.Builder
 	ids := make([]string, len(missingChecks))
 	for index, check := range missingChecks {
 		ids[index] = check.id
-		verification.WriteString(rulesCheckBlock(check.id, fmt.Sprintf("ci_check=%q when=%q ", check.name, "before_merge"), "CI's "+check.name+" passes at the head."))
+		verification.WriteString(rulesCheckBlockEvent(check.id, fmt.Sprintf("ci_check=%q when=%q ", check.name, "before_merge"), "CI's "+check.name+" passes at the head."))
 	}
 	issue := server.issue(t, project, "A check whose evidence the CI record lacks reads not known", "", verification.String())
-	server.openPullRequest(t, issue, rulesRepo, number, head)
+	server.openPullRequest(t, issue, rulesRepoEvent, number, head)
 
-	suite := rulesCountedSuite(number)
+	suite := rulesCountedSuiteEvent(number)
 	runs := []map[string]any{
-		rulesSuiteRun(missingRunID, missingRunCheck.name, "success", suite.CheckSuiteID, "2026-12-03T09:01:00Z"),
-		rulesSuiteRun(missingSharedRunID, missingSharedCheck.name, "success", suite.CheckSuiteID, "2026-12-03T09:01:00Z"),
+		rulesSuiteRunEvent(missingRunID, missingRunCheck.name, "success", suite.CheckSuiteID, "2026-12-03T09:01:00Z"),
+		rulesSuiteRunEvent(missingSharedRunID, missingSharedCheck.name, "success", suite.CheckSuiteID, "2026-12-03T09:01:00Z"),
 	}
 	lintPass := missingStatus(missingStatusID, missingStatusCheck.name, "success", missingStatusAt)
 	buildFailure := missingStatus(missingSharedStatusID, missingSharedCheck.name, "failure", missingSharedFailureAt)
-	server.github.setRuns(rulesRepo, head, runs...)
-	server.github.setWorkflowRuns(rulesRepo, head, suite)
-	server.github.setStatuses(rulesRepo, head, buildFailure, lintPass)
+	server.github.setRuns(rulesRepoEvent, head, runs...)
+	server.github.setWorkflowRuns(rulesRepoEvent, head, suite)
+	server.github.setStatuses(rulesRepoEvent, head, buildFailure, lintPass)
 	setup := len(server.github.counter.Requests())
 	t.Logf("the setup: the loopback GitHub took %d requests (%s); the steps count the requests after them", setup, server.github.counter.Summary())
 	if setup == 0 {
@@ -253,9 +253,9 @@ func TestTheResultsRoutesReadAMissingCheckRunAndStatusNotKnownUntilTheyArrive(t 
 	})
 
 	t.Run("once the deliveries reach the record, a check run decides its check and a commit status decides none, and GitHub is asked nothing for CI", func(t *testing.T) {
-		server.serveHead(t, rulesRepo, head, number, runs...)
+		server.serveHead(t, rulesRepoEvent, head, number, runs...)
 		for _, status := range []map[string]any{lintPass, buildFailure} {
-			server.listener.postGitHubWebhook(t, "status", missingStatusWebhook(rulesRepo, head, number, status))
+			server.listener.postGitHubWebhook(t, "status", missingStatusWebhook(rulesRepoEvent, head, number, status))
 		}
 		server.requireStatusesRecorded(t, head, lintPass, buildFailure)
 		reads := server.readMissing(t, issue, ids...)

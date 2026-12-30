@@ -447,6 +447,10 @@ pub enum Reply {
         /// An output below one of them is named `{"path": ["lib", "…"]}`, and is put back wherever the place is then.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         places: BTreeMap<String, String>,
+        /// The variables of which the plug-in itself hears which unit reads them. Else a unit that is given a variable with the
+        /// location of a place in it, by whichever process, counts as one that knows where the place is.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hears: Vec<String>,
         /// A program that loads the project as the plug-in does, and answers the questions whose answers rest on
         /// [`Question::Load`]. It runs no unit. The engine starts it under the recorder, beside the plug-in, in each run.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -575,14 +579,20 @@ pub struct Part<Q = Question> {
     /// link, goes out with it. The questions in `asked` count in each case.
     #[serde(default, skip_serializing_if = "is_false")]
     pub start: bool,
+    /// The questions that stand for the bytes of the files of the start, where the unit used them after it too: read them, started
+    /// them again or handed them to another program. They count then beside `asked`, if the engine saw that each file was one and
+    /// the same at each use. Without them, and where it was not, such a file counts as a whole.
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<Asked<Q>>,
     /// The programs whose own memory these files are, such as a compiler and its cache, each by the path of its file. Where any
     /// is named, the files go out only as far as the engine saw that no other program used them, or used what one of these did
     /// there. Its bytes have to be in the record of the unit; else it is as any other program. Where nobody watched, all count.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by: Vec<String>,
     /// Files that say that the memory can have given the result of work that nobody watched, as a cache that keeps how a test
-    /// ended. Where anything of the unit looked at one of these paths, in whatever way and also where nothing was there, no file
-    /// of the part goes out. Where nobody watched, nobody knows, so none goes out either.
+    /// ended. Where anything of the unit looked at one of these paths, in whatever way and also where nothing was there, only
+    /// those files of the part go out that were not there whenever the unit looked: the memory gave it nothing, so it did that
+    /// work itself. These paths never go out then. Where nobody watched, nobody knows, so nothing goes out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unless: Vec<String>,
 }

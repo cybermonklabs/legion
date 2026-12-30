@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/redial"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/subreaper"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -88,6 +89,7 @@ type Config struct {
 
 func Run(ctx context.Context, cfg Config) (int, error) {
 	s := &shim{cfg: cfg, clock: cfg.Clock, grace: cfg.Grace, stopGrace: cfg.StopGrace, childExited: make(chan struct{}), started: time.Now(), children: subreaper.NewGuard()}
+	s.totals.unavailable = shimwire.EnvValue(cfg.Env, runtime.CodexThreadFileVariable) != ""
 	if s.clock == nil {
 		s.clock = realClock{}
 	}
@@ -234,7 +236,7 @@ func (s *shim) connect() (acked bool, err error) {
 	defer context.AfterFunc(s.loop, func() { _ = conn.Close() })()
 
 	w := shimwire.NewWriter(conn)
-	if err := w.WriteFrame(shimwire.Hello2{BootToken: s.cfg.BootToken, AgentSecrets: identity, ModelTotals: true}); err != nil {
+	if err := w.WriteFrame(shimwire.Hello2{BootToken: s.cfg.BootToken, AgentSecrets: identity, ModelTotals: !s.totals.unavailable}); err != nil {
 		return false, fmt.Errorf("send hello: %w", err)
 	}
 	r := shimwire.NewReader(conn)
@@ -256,6 +258,12 @@ func (s *shim) connect() (acked bool, err error) {
 		s.log.Printf("[worker-shim] daemon stream %s connected after %d %s since %s", s.cfg.Address, n, word, s.failed.Since().UTC().Format(time.RFC3339))
 	}
 	s.failed.Connected()
+	if s.totals.unavailable {
+		final := shimwire.ModelTotalsFinal{Totals: shimwire.Totals{Unavailable: true}}
+		if err := w.WriteFrame(final); err != nil {
+			return true, fmt.Errorf("send unavailable model totals: %w", err)
+		}
+	}
 	if !s.spawnOnce() {
 		<-s.loop.Done()
 		return true, nil
@@ -658,13 +666,15 @@ func (s *shim) reap(cmd *exec.Cmd, stdout *os.File, pumped <-chan struct{}) {
 		_ = stdout.Close()
 		<-pumped
 	}
-	refused, final := s.totals.exit()
-	s.order.Lock()
-	for _, result := range refused {
-		s.toDaemon(result)
+	if !s.totals.unavailable {
+		refused, final := s.totals.exit()
+		s.order.Lock()
+		for _, result := range refused {
+			s.toDaemon(result)
+		}
+		s.toDaemon(final)
+		s.order.Unlock()
 	}
-	s.toDaemon(final)
-	s.order.Unlock()
 	if err := errors.Join(s.evidenceErr, freezeErr); err != nil {
 		s.finish(1, err)
 		return

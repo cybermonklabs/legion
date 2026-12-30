@@ -105,7 +105,7 @@
           },
           {
             "name": "NATS_URLS",
-            "value": "nats://envoy-hub.envoy.svc.cluster.local:4222"
+            "value": "nats://example-hub.envoy.svc.cluster.local:4222"
           },
           {
             "name": "ENVOY_ALLOW_REMOTE_NATS",

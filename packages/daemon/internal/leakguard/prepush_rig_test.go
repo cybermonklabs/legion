@@ -477,6 +477,7 @@ func prepushRecorderArgs(recorder, trace string, cmd []string) []string {
 }
 
 func TestPrepushRecorderRequiresAbsoluteTool(t *testing.T) {
+	// Not parallel: t.Setenv and t.Chdir change the process's PATH, recorder variable and working directory.
 	strace := func(dir string, mode os.FileMode) string {
 		t.Helper()
 		path := filepath.Join(dir, "strace")

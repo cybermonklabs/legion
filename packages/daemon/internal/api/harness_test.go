@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -405,7 +406,10 @@ func (h *harness) requestUnsettled(method, target string, body any, header http.
 
 func (h *harness) operator(method, target string, body any) *httptest.ResponseRecorder {
 	h.t.Helper()
-	return h.request(method, target, body, http.Header{"Authorization": {"Bearer " + testOperatorToken}})
+	return h.request(method, target, body, http.Header{
+		"Authorization":      {"Bearer " + testOperatorToken},
+		pluginContractHeader: {strconv.Itoa(DaemonAPIVersion())},
+	})
 }
 
 func (h *harness) treeCleanup(tree string) (started, confirmed bool) {

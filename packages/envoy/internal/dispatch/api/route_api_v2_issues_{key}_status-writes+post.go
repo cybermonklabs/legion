@@ -14,7 +14,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/status-writes", Auth: authAny,
+		Method: http.MethodPost, Pattern: "/issues/{key}/status-writes", Caller: callerRule{Kind: callerSignedIn},
 		Sight: sightPath,
 		Description: "Write an issue's status as PATCH /api/v2/issues/{key} writes it, marked with a UUID of the " +
 			"caller's own that the write stores on its own issue event, so the caller can tell that event from " +
@@ -114,7 +114,7 @@ func writeIDTaken(err error, writeID string) error {
 }
 
 func (s *server) createIssueStatusWrite(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[issueStatusWriteInput](r)

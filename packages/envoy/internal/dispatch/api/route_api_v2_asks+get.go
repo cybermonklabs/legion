@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/asks", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/asks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Read:  readNoHistory,
 		Description: "The asks of every project, filtered; with no filter, every open ask of every project the caller reads, " +

@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "mutate_lib",
+    srcs = [
+        "changes.go",
+        "main.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/incremental/gotests/mutate",
+    visibility = ["//visibility:private"],
+    deps = ["//tools/testkeys/analysis"],
+)
+
+go_binary(
+    name = "mutate",
+    embed = [":mutate_lib"],
+    visibility = ["//visibility:public"],
+)

@@ -34,7 +34,7 @@ Run this driver from a Legion pod with these inputs and permissions:
 
 - Permission to create a Job on the target cluster.
   `kubectl -n <namespace> auth can-i create jobs` must answer `yes`.
-  Use `--kubeconfig` when the target is not the pod's own cluster.
+  Use `--kubeconfig` when the target is not kubectl's current context.
 
 - `kubectl`, `curl` and `jq`.
 

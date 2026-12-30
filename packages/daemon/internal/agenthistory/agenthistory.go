@@ -33,6 +33,13 @@ type Recorder struct {
 	Log     *slog.Logger
 }
 
+func (r Recorder) harnessOf(c supervise.Claim, session string) runtime.Backend {
+	if backend := c.SessionRun.Backend; session == c.Session && backend != "" {
+		return backend
+	}
+	return r.Harness(c.Role)
+}
+
 func (r Recorder) Registered(ctx context.Context, c supervise.Claim) {
 	if !recordable(c) {
 		return
@@ -40,7 +47,7 @@ func (r Recorder) Registered(ctx context.Context, c supervise.Claim) {
 	now := r.Now().UTC()
 	written, err := r.Store.RegisterConversation(ctx, store.AgentConversation{
 		Session: c.Session, Project: c.Project, Issue: c.Issue, Role: c.Role, Token: c.Token,
-		Harness: r.Harness(c.Role), Location: c.SessionFile, StartedAt: now, RecordedAt: now,
+		Harness: r.harnessOf(c, c.Session), Location: c.SessionFile, StartedAt: now, RecordedAt: now,
 	})
 	if err != nil {
 		r.Log.Error("legion daemon could not record the registered conversation", "claim", c.Token, "session", c.Session, "error", err)
@@ -93,7 +100,7 @@ func (r Recorder) Restore(ctx context.Context, project string, claims []supervis
 		}
 		restored = append(restored, store.AgentConversation{
 			Session: session, Project: c.Project, Issue: c.Issue, Role: c.Role, Token: c.Token,
-			Harness: r.Harness(c.Role), Location: file, StartedAt: at, Source: source, RecordedAt: now, StartEstimated: true,
+			Harness: r.harnessOf(c, session), Location: file, StartedAt: at, Source: source, RecordedAt: now, StartEstimated: true,
 		})
 	}
 	heldElsewhere := func(c supervise.Claim, session string) bool {

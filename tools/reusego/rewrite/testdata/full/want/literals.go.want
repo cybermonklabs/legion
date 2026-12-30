@@ -1,0 +1,37 @@
+//line testdata/full/src/literals.go:1
+package full
+
+import "sort"
+
+// Handler holds a function literal.
+var Handler = func() int {__legionRec_full.F(19);  return 5 }
+
+var (
+	// Plain holds no code.
+	Plain = 1
+
+	//go:generate echo grouped
+	//go:noinline
+	first, second = func() int {__legionRec_full.F(20);  return 1 }, func() int {__legionRec_full.F(21);  return 2 }
+
+	paired, alsoPaired = pair(func() int {__legionRec_full.F(22);  return 7 })
+	_, _               = pair(func() int {__legionRec_full.F(23);  return func() int {__legionRec_full.F(23);  return 8 }() })
+	_                  = func() {__legionRec_full.F(24); }
+)
+
+func pair(f func() int) (func() int, func() int) {__legionRec_full.F(25);  return f, f }
+
+// Never holds a literal that nothing runs.
+const Never = len([1]func(){func() {}})
+
+// Sized holds another.
+type Sized [len([1]func(){func() {}})]int
+
+// Sort runs a literal of its own, and keeps one.
+func Sort(in []int) func() {__legionRec_full.F(26); 
+	sort.Slice(in, func(a, b int) bool {__legionRec_full.F(26);  return in[a] < in[b] })
+	return func() {__legionRec_full.F(26); }
+}
+
+//go:nosplit
+func tight() func() { return func() {} }

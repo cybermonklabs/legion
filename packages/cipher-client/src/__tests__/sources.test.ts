@@ -126,9 +126,9 @@ test("a metadata server that refuses is an error naming the variable that names 
 
 // If this test fails because it is brittle, delete it.
 test.each([
-  [`${randomBytes(9).toString("hex")}.invalid`, 1],
-  [`operator:${randomBytes(9).toString("hex")}@127.0.0.1:1`, 0],
-] as const)("a metadata host of %p is named in no error", async (pasted, lookups) => {
+  ["a host that resolves nowhere", `${randomBytes(9).toString("hex")}.invalid`, 1],
+  ["a host with a user part", `operator:${randomBytes(9).toString("hex")}@127.0.0.1:1`, 0],
+] as const)("a metadata host, %s, is named in no error", async (_case, pasted, lookups) => {
   const asked: string[] = [];
   const lookup: LookupFunction = (hostname, _options, callback) => {
     asked.push(hostname);

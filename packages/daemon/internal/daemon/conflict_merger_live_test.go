@@ -188,6 +188,9 @@ func (r *conflictMergerLive) startMergerOnConflict() {
 	}
 	r.merger = r.claimant(claim.RoleMerger, "ses_merger")
 	task := r.merger.takeTask("Phase: merging")
+	if !strings.Contains(task.Message, "Before pushing a base merge, check the merged tree.") {
+		t.Fatalf("the merging task %q does not give the rules for a base merge", task.Message)
+	}
 	r.note("read back: the merger took its merging task — %s", task.Message)
 	r.published(r.key)
 	notices := r.architectNoticesSince()

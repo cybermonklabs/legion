@@ -173,7 +173,6 @@
 ["TestTheLiveFixturesAreWhatTheDiffWrites"]	300
 ["TestTheLongestAcceptedSummaryFitsTheBoundAtEveryVersion"]	300
 ["TestTheParallelFillAnswersTheTreeOfEveryRowInOrder"]	300
-["TestThePipelineJobListsPickAndOrderTheServedRows"]	300
 ["TestTheReasonOfAnUnknownCheckNamesAPassAndAFailAtAnyOfItsHeads"]	300
 ["TestTheRefusalAndTheIssueReadShareTheGracesBoundary"]	300
 ["TestTheRefusalBodyHoldsAtMost500Findings"]	300

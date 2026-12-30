@@ -216,5 +216,7 @@ packages/pi-envoy/extensions/.smoke-base-*.ts
 __pycache__/
 
 /tools/quality/cmd/quality/quality
+/tools/incremental/gotests/gotests
+/tools/reusego/rewrite/rewrite
 
 /.worktrees/

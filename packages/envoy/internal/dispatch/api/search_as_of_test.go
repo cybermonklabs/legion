@@ -417,7 +417,6 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 			crowd(items.reserved, reservedNearest+reservedPast, 0.9)
 		}
 	}
-	recordEmbeddingProjectKeyFill(t, w.database, true)
 	cut := w.cut(t)
 	w.fill(t, cut)
 	for _, reader := range []string{"alice", "bob"} {

@@ -5,7 +5,7 @@
 mod common;
 
 use common::{Lists, Scratch, Worker, asked, files, settings};
-use observer::{Ask, Got, Settings, answer};
+use observer::{Ask, Got, Seen, Settings, answer};
 use std::path::PathBuf;
 
 /// For the toy worker: starts a helper that has only its second thread by the time of its first answer. Of such a process the
@@ -737,6 +737,28 @@ fn eight_programs_side_by_side_are_eight_spans() {
     }
 }
 
+/// A program that ends what it started looks at each process below it, and `stat` holds the priority too.
+#[test]
+fn the_priority_of_a_process_of_the_unit_is_a_question_and_that_of_another_one_a_gap() {
+    let unit = |name: &str, work: &str| {
+        format!("/bin/sh -c 'test -e $INCREMENTAL_MARK/begin/{name}; {work}; test -e $INCREMENTAL_MARK/end/{name}' $!")
+    };
+    let own = unit("own", "sleep 5 & cat /proc/$!/stat > /dev/null; kill $!; wait");
+    let line =
+        format!("sleep 5 & {}; {own}; kill $!; echo ok; read stop", unit("other", "cat /proc/$0/stat > /dev/null"));
+    for accepts in [false, true] {
+        let (_scratch, mut worker) = hand_out(&line, if accepts { "priority-family" } else { "priority-of" }, accepts);
+        assert_eq!(worker.hear(), "ok");
+        let own = worker.watched.seen("own", &[], &[]);
+        assert_eq!(own.gaps, Vec::<String>::new());
+        let nice = |asked: &[(Ask, Got)]| asked.iter().any(|(ask, _)| *ask == Ask::Host("nice".to_owned()));
+        assert!(nice(&own.asked), "{:?}", own.asked);
+        let other = worker.watched.seen("other", &[], &[]);
+        assert_eq!(other.gaps, ["process: it asks for the priority of another process"], "accepts {accepts}");
+        worker.end();
+    }
+}
+
 #[test]
 fn a_program_that_the_kernel_refused_changes_no_family() {
     let (scratch, mut settings) = ready("refused-exec");
@@ -1424,4 +1446,181 @@ fn a_file_without_an_answer_for_one_unit_is_looked_at_anew_for_the_next_one() {
     assert_eq!(time(), before, "the time moved, so this shows nothing");
     assert!(matches!(three, Some(Got::Found(_))), "nobody has it open: {three:?}");
     worker.end();
+}
+
+/// A client leaves these out, because a memory gave the unit nothing there. A path among them at which the unit saw something is a
+/// result that is kept wrongly.
+#[test]
+fn what_was_not_there_whenever_a_unit_looked_is_all_that_its_memory_did_not_give() {
+    // The order `else` is somebody's who is not the work: it puts a file there.
+    let cases: [(&str, &[&str], &[&str]); 10] = [
+        ("nothing is there", &["read tool/none", "runs /bin/cat tool/no/in"], &["tool/no/in", "tool/none"]),
+        ("something is", &["read tool/x"], &[]),
+        ("it made it then", &["read tool/none", "make tool/none", "read tool/none"], &["tool/none"]),
+        ("it took it away", &["read tool/x", "take tool/x", "read tool/x"], &[]),
+        (
+            "somebody else put it there, and it looked again",
+            &["read tool/none", "else tool/none", "read tool/none"],
+            &[],
+        ),
+        ("the same, and it wrote there", &["read tool/none", "else tool/none", "make tool/none"], &[]),
+        ("nobody knows whether it looked again", &["read tool/none", "else tool/none"], &[]),
+        (
+            "a directory was not there, and what is in it was",
+            &["read tool/new", "else tool/new/in", "read tool/new/in"],
+            &[],
+        ),
+        ("the client wants it in each case", &["read tool/last", "read tool/none"], &["tool/none"]),
+        ("the same by a link to the directory", &["read other/last"], &[]),
+    ];
+    for (number, (name, orders, wants)) in cases.into_iter().enumerate() {
+        let (scratch, mut settings) = ready(&format!("missed-{number}"));
+        settings.accepted.push(observer::PLUG_IN.to_owned());
+        scratch.write("tool/x", "x\n");
+        std::os::unix::fs::symlink("tool", scratch.at.join("other")).unwrap();
+        let mut worker = start(&settings, &scratch.at);
+        for order in [&["begin one"], orders, &["end one"]].concat() {
+            match order.strip_prefix("else ") {
+                Some(at) => drop(scratch.write(at, "else\n")),
+                None => assert_eq!(worker.ask(order), "ok", "{name}: {order}"),
+            }
+        }
+        let [files, but] =
+            [["tool", "other"], ["tool/last", "tool/never"]].map(|all| all.map(|one| scratch.at.join(one)));
+        assert_eq!(worker.watched.missed("one", &files, &but), wants, "{name}");
+        worker.watched.seen("one", &[], &[]);
+        assert_eq!(worker.watched.missed("one", &files, &but), Vec::<String>::new(), "{name}: its record is made");
+        worker.end();
+    }
+}
+
+/// The others that a record says it raced with, each with the place.
+fn raced(seen: &Seen) -> Vec<(&str, &str)> {
+    seen.raced.iter().map(|one| (&*one.path, &*one.unit)).collect()
+}
+
+/// What it is, the steps, the files that are handed out, and with whom the unit raced at which place.
+type Beside<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [(&'a str, &'a str)]);
+
+/// Two units at once use one memory. What the other one put there is no entry that the memory did not have for this one, before its
+/// look and after it, since no order counts. It then stays with whom the unit raced.
+#[test]
+fn what_a_unit_beside_put_into_a_memory_was_there_for_the_other_one() {
+    let (none, with_two): (&[&str], &[(&str, &str)]) = (&["tool/none"], &[("tool/none", "two")]);
+    let cases: [Beside; 7] = [
+        ("after its look", &["works one", "ask tool/none", "begin two", "make tool/none", "end two"], &[], with_two),
+        (
+            "and it looked again",
+            &["works one", "ask tool/none", "begin two", "make tool/none", "end two", "ask tool/none"],
+            &[],
+            with_two,
+        ),
+        (
+            "before its look, and it was gone by then",
+            &["works one", "begin two", "make tool/none", "take tool/none", "ask tool/none", "end two"],
+            &[],
+            with_two,
+        ),
+        (
+            "the same, and the other one was over by then",
+            &["works one", "begin two", "make tool/none", "take tool/none", "end two", "ask tool/none"],
+            none,
+            &[],
+        ),
+        ("another entry", &["works one", "ask tool/none", "begin two", "make tool/new", "end two"], none, &[]),
+        (
+            "the other one only looked too",
+            &["works one", "begin two", "read tool/none", "end two", "ask tool/none"],
+            none,
+            &[],
+        ),
+        (
+            "the other one was over before",
+            &["begin two", "make tool/none", "take tool/none", "end two", "works one", "ask tool/none"],
+            none,
+            &[],
+        ),
+    ];
+    for (number, (name, orders, wants, with)) in cases.into_iter().enumerate() {
+        let (scratch, mut settings) = ready(&format!("missed-at-once-{number}"));
+        settings.accepted.push(observer::PLUG_IN.to_owned());
+        scratch.write("tool/x", "x\n");
+        let mut worker = start(&settings, &scratch.at);
+        for order in [orders, &["ask end"]].concat() {
+            assert_eq!(worker.ask(order), "ok", "{name}: {order}");
+        }
+        let missed = worker.watched.missed("one", &[scratch.at.join("tool")], &[]);
+        assert_eq!(missed, wants, "{name}");
+        let parts: Vec<_> = missed.iter().map(|path| scratch.at.join(path)).collect();
+        let seen = worker.watched.seen("one", &[], &parts);
+        assert_eq!(raced(&seen), with, "{name}: {seen:?}");
+        worker.end();
+    }
+}
+
+/// A client says what stands for the bytes of a program that a unit used again after its start. That holds only for the file that
+/// started.
+#[test]
+fn a_file_of_the_start_is_unchanged_only_where_it_was_the_same_at_each_use() {
+    // The order `else` is somebody's who is not the work: it writes there.
+    let cases: [(&str, &[&str], &[&str]); 9] = [
+        ("used to start alone", &["read a.txt", "ready one"], &["a.txt"]),
+        ("and read again", &["read a.txt", "ready one", "read a.txt"], &["a.txt"]),
+        ("and by another program", &["read a.txt", "ready one", "runs /bin/cat a.txt"], &["a.txt"]),
+        ("not used to start", &["ready one", "read a.txt"], &[]),
+        ("it never said that its start was over", &["read a.txt", "read a.txt"], &[]),
+        ("it wrote there", &["read a.txt", "ready one", "make a.txt", "read a.txt"], &[]),
+        ("it put another one there", &["read a.txt", "ready one", "take a.txt", "make a.txt", "read a.txt"], &[]),
+        ("somebody else wrote there", &["read a.txt", "ready one", "else a.txt", "read a.txt"], &[]),
+        ("before it was over", &["read a.txt", "else a.txt", "ready one", "read a.txt"], &[]),
+    ];
+    for (number, (name, orders, wants)) in cases.into_iter().enumerate() {
+        let (scratch, settings) = ready(&format!("unchanged-{number}"));
+        let mut worker = start(&settings, &scratch.at);
+        for order in [&["begin one"], orders, &["end one"]].concat() {
+            match order.strip_prefix("else ") {
+                Some(at) => drop(scratch.write(at, "else\n")),
+                None => assert_eq!(worker.ask(order), "ok", "{name}: {order}"),
+            }
+        }
+        let files = ["a.txt", "b.txt", "."].map(|one| scratch.at.join(one));
+        assert_eq!(worker.watched.unchanged("one", &files), wants, "{name}");
+        worker.end();
+    }
+}
+
+/// The same with a unit beside it that writes to the file: that is no one and the same file at each use, also where the write came
+/// before the first use or after the last one, since no order counts.
+#[test]
+fn a_file_of_the_start_that_a_unit_beside_wrote_was_not_the_same_at_each_use() {
+    let (same, with_two): (&[&str], &[(&str, &str)]) = (&["a.txt"], &[("a.txt", "two")]);
+    // Each unit uses the file as it starts and once more. `U` stands for that.
+    let uses = ["read a.txt", "ready one", "read a.txt"];
+    let cases: [Beside; 6] = [
+        ("before the first use", &["works two", "begin one", "ask =a.txt", "U"], &[], with_two),
+        ("after the last use", &["works two", "begin one", "U", "ask =a.txt"], &[], with_two),
+        ("another file", &["works two", "begin one", "ask =b.txt", "U", "ask =b.txt"], same, &[]),
+        ("it only read it too", &["works two", "begin one", "ask a.txt", "U", "ask a.txt"], same, &[]),
+        ("it was over before", &["works two", "ask =a.txt", "ask end", "begin one", "U"], same, &[]),
+        ("nobody is beside it", &["begin one", "U"], same, &[]),
+    ];
+    for (number, (name, orders, wants, with)) in cases.into_iter().enumerate() {
+        let (scratch, settings) = ready(&format!("unchanged-at-once-{number}"));
+        let mut worker = start(&settings, &scratch.at);
+        let all = orders.iter().flat_map(|one| if *one == "U" { uses.to_vec() } else { vec![*one] });
+        for order in all.chain(["end one"]) {
+            assert_eq!(worker.ask(order), "ok", "{name}: {order}");
+        }
+        let unchanged = worker.watched.unchanged("one", &[scratch.at.join("a.txt")]);
+        assert_eq!(unchanged, wants, "{name}");
+        let parts: Vec<_> = unchanged.iter().map(|path| scratch.at.join(path)).collect();
+        let seen = worker.watched.seen("one", &[], &parts);
+        assert_eq!(raced(&seen), with, "{name}: {seen:?}");
+        assert_eq!(
+            worker.watched.unchanged("one", &[scratch.at.join("a.txt")]),
+            Vec::<String>::new(),
+            "{name}: its record is made"
+        );
+        worker.end();
+    }
 }

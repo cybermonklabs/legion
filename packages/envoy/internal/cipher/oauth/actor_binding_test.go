@@ -25,7 +25,7 @@ import (
 const (
 	pilotSession = "pilot-session"
 	pilotUID     = "actor-uid"
-	pilotOwner   = "theorem-session"
+	pilotOwner   = "example-session"
 )
 
 func pilotFixture(t *testing.T) *signInFixture {
