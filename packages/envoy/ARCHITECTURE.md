@@ -757,7 +757,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A listener gives a session an item of Dispatch's by the credential that the session registered with, not by the session's authors or its earlier project use.
   While the stored privacy answer is `restricted`, it asks Dispatch for a verdict on each item at its final send, and an unread verdict keeps the item pending.
-  A frame waits for its connection before that verdict and never after it, since a wait for the next connection has no bound: a frame that the connection fails is judged again.
+  A frame waits for its connection before that verdict and never after it, since a wait for the next connection has no bound.
+  A connection that is lost after that wait and back before the send carries the frame with the verdict that it has, which is at most one question and one handshake old.
   Dispatch's own refusal, to the credential that still holds the registration, ends an event on a topic that the session follows: the listener acknowledges it and counts it as `recipient_refused`.
   A refused item on the session's own subject, and a copy that waits for a role, is given back, because the access or the holder can change before it expires.
   The verdict on an item that a cluster listener asks about carries the event's payload and summary as its receiver may read them where Dispatch's one event projection changes them, and the listener writes them into that session's frame alone.
@@ -777,11 +778,20 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Such a question ends with the receive term, and these waits are not among the 20 tries that a message gets.
 
 - A role's kept copy stays private until a current eligible holder can take it.
-  A walk of a role's kept lane goes on past a copy that its holder cannot be given, so one hidden message does not hold back the messages behind it.
-  The lane's cursor lists each copy that was passed over (`bus.KeptRoleCursor.Passed`), in the one record that already says how far the lane is, so that no second record can disagree with it.
-  Each walk looks at the listed copies first, oldest first, and a copy leaves the list when it is delivered, when it ends or when the stream no longer holds it.
+  A walk of a role's kept lane learns one of three things about a copy and its holder.
+  A copy that the holder may have is forwarded, and the forward that the stream stores ends it: a question after that forward could give one copy to two sessions.
+  A copy that the holder may not have goes on a list in the lane's cursor (`bus.KeptRoleCursor.Passed`), and the walk goes on, so one hidden message does not hold back the messages behind it.
+  A copy that nobody can decide about goes on that list only while no earlier listener can run, since an earlier listener drops the list at its first write of the cursor.
+  None may run while the stored privacy answer is `restricted`, and the listener takes that to hold while the answer cannot be read and `restricted` was the last one that it read.
+  Otherwise the walk stops at such a copy and leaves the cursor as it is, and the lane waits there for the next walk.
+  A copy is undecided when Dispatch does not answer, when the stored answer or the list of private projects cannot be read, when the role or the registration changed during the question, and when the registration records no credential.
+  A listener without a list of private projects goes by the stored answer: under `open` the holder may have the copy, and under any other answer a copy that names a project outside the holder's registration is undecided.
+  The list of copies stands in the one record that already says how far the lane is, so that no second record can disagree with it.
+  Each walk looks at the listed copies first, oldest first.
+  A listed copy that nobody can decide about stays listed, and a copy leaves the list when it is delivered, when it ends or when the stream no longer holds it.
+  The mark of an end that began stands in the copy's own entry, so the walk's later writes of the cursor keep it, and such a copy is ended and never forwarded.
   The list holds 100 copies: with a full list the walk stops at the next copy that it would have to pass, and the lane waits there until a listed copy leaves.
-  One question that gets no answer ends the questions of that walk, and it passes every further copy that needs one, since a Dispatch that is away would take the walk's whole time.
+  One question that gets no answer ends the questions of that walk, and each further copy that needs one is undecided, since a Dispatch that is away would take the walk's whole time.
 
 - Every listener reads Dispatch's stored privacy answer from the stream leader every two seconds, including edge and static-user listeners.
   A fresh `open` answer, or a never-stored answer, preserves delivery without a running Dispatch; `restricted` requires an item verdict, and unknown answers hold Dispatch items for retry.

@@ -251,11 +251,13 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 ## Dispatch receiving credentials
 
 Publishing a Dispatch item to an agent subject does not authorize its final delivery.
-While the stored privacy answer is `restricted`, the listener asks Dispatch at the final relay, and when it releases a kept role copy, whether the receiving registration's credential may read the item.
+While the stored privacy answer is `restricted`, the listener asks Dispatch at the final relay, and before it forwards a kept role copy, whether the receiving registration's credential may read the item.
 It rejects a verdict if that registration changed during the check.
 An absent or unreadable authorization verdict leaves the durable delivery pending.
 The role lane keeps an item under `recipient_withheld` when its current recipient does not qualify, or under `recipient_unread` when the check fails.
-A walk of the lane goes on past such a copy and lists it in the lane's cursor (`passed`, at most 100), and each later walk looks at the listed copies first.
+A walk of the lane goes on past a copy that its holder may not have and lists it in the lane's cursor (`passed`, at most 100), and each later walk looks at the listed copies first.
+It lists a copy that nobody can decide about only while the stored answer is `restricted`, or cannot be read and was `restricted` when this listener last read it.
+Otherwise it stops at that copy and leaves the cursor as it is ([Envoy's invariants](../ARCHITECTURE.md#invariants)).
 With a full list the walk stops at the next copy that it cannot give, and logs `listener kept role drain stopped at a copy its holder cannot be given: the lane's list of passed copies is full` at WARN with the role and the sequence.
 An unread check logs a WARN with its error, event, topic, role and receiving session.
 
@@ -290,7 +292,8 @@ Every listener reads the stored privacy answer from the hub's stream leader ever
 A fresh `open` answer, or one never stored, preserves public delivery without a running Dispatch.
 A stored `restricted` answer requires item-specific authorization; an unknown answer holds Dispatch items for retry.
 Each answer expires 30 seconds after the read starts on either the monotonic or wall clock, so neither a slow read nor a host suspension extends public permission.
-The answer has its own provisioned bucket: only Dispatch writes it, and an older private-projects sync cannot erase it.
+The answer has its own provisioned bucket, so an older private-projects sync cannot erase it.
+Of the hub's users only Dispatch's may publish it, but until the hub is split into accounts a listener or a host user can have the server store a value under its key ([Session access](../ARCHITECTURE.md#session-access)).
 Use reports and item checks retain separate bounded service capacity.
 
 Registration and claims that hold or replace a registration store the receiving credential independently of their report to Dispatch's canonical session-use writer; a non-broker claim on an existing own registration keeps its scope and credential unchanged and reports no use.
@@ -3110,13 +3113,13 @@ under the role's guard, each past its own cursor under its own claims, in turns
 read or a walk that failed, on its own widening pauses, or the default lane under another walk's
 claim, walked again after `bus.KeptRoleClaimWindow` - waits while the role's other
 lanes are walked, so no lane holds another back. A walk reads its lane's head again and starts
-after the cursor. It takes the next copy that the listener's last sweep walk found on the lane
+with the copies that the cursor lists as passed over, then goes on after the cursor. There it takes the next copy that the listener's last sweep walk found on the lane
 (`nextKeptCopyOn`), while the leader that the walk read from still leads and the stream still holds
 that copy and the message the walk ended at, each with its stored time, and searches for it where
 there is none (below). A copy
 that waits for a live holder, and a keep-time lane another walk holds a claim on, end that lane's
 part, the second left to that walk and the sweep. Copies of one lane reach the holder in stream
-order, and two lanes carry no order between them. The sweep reads
+order, but for a copy that a walk passed over, which comes after copies behind it, and two lanes carry no order between them. The sweep reads
 the default lanes and the keep-time lanes with one filter from its one position, keys each lane by
 role and keep time, and holds that position at the lowest copy any lane still holds unfinished; a
 lane's copies wake their role while 20 minutes of their own keep are left. A copy's kind is its
@@ -3728,10 +3731,12 @@ claim a walk writes for a notice names the end it is for, as a dead
 letter's claim does: `expired` or `delivery_mode`, and `_unconfirmed` after it for a forward that
 may have reached the holder, so the walk that takes the claim over stores the same notice, with
 the same `forward_unconfirmed`, and a delivery mode refusal is never reported as an expired copy.
+The claim of a copy that the cursor lists as passed over names that end in the copy's own entry
+(`bus.PassedKeptCopy.DeadLetter`), which stays there until the copy leaves the list.
 A walk whose forward of a copy fails gives its claim up so the next walk reads the copy at once,
 and where it had taken over another walk's forward claim or its own forward may have been
 stored, the cursor it writes names the copy as one whose forward may have reached the holder
-(`forward_unconfirmed` on the drain cursor, `bus.KeptRoleCursor`), which the next walk reads as
+(`forward_unconfirmed` on the drain cursor, `bus.KeptRoleCursor`, or in the copy's own entry of its `passed`), which the next walk reads as
 a forward's claim, so the notice still says so.
 The subject lies under the listener's own kept
 lane. So only a NATS user whose grant publishes every notification topic writes it: `Listener`,
