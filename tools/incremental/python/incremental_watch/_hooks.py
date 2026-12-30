@@ -30,6 +30,7 @@ from collections.abc import Callable, Collection, Iterator, Sequence
 from typing import Any, Protocol
 
 import incremental_watch._c_code as _c_code
+import incremental_watch._places as _places
 import incremental_watch._texts as _texts
 from incremental_watch._places import (
     PACKAGES,
@@ -1033,27 +1034,27 @@ class DirEntry(metaclass=_KindOfEntry):
         entry = getattr(self, "_entry", self)
         found = None
         try:
-            found = _stat_of_entry(entry, follow_symlinks=follow_symlinks)
+            found = _places.stat_of_entry(entry, follow_symlinks=follow_symlinks)
             return found
         finally:
             _hear_entry(self, found, is_file=found is not None and stat.S_ISREG(found.st_mode))
 
     def is_dir(self, *, follow_symlinks: bool = True) -> bool:
         entry = getattr(self, "_entry", self)
-        found = _is_dir(entry, follow_symlinks=follow_symlinks)
-        if follow_symlinks and _is_link(entry):
+        found = _places.is_dir(entry, follow_symlinks=follow_symlinks)
+        if follow_symlinks and _places.is_link(entry):
             _hear_entry(self, found)
         return found
 
     def is_file(self, *, follow_symlinks: bool = True) -> bool:
         entry = getattr(self, "_entry", self)
-        found = _is_file(entry, follow_symlinks=follow_symlinks)
-        if follow_symlinks and _is_link(entry):
+        found = _places.is_file(entry, follow_symlinks=follow_symlinks)
+        if follow_symlinks and _places.is_link(entry):
             _hear_entry(self, found)
         return found
 
     def is_symlink(self) -> bool:
-        return _is_link(getattr(self, "_entry", self))
+        return _places.is_link(getattr(self, "_entry", self))
 
     def is_junction(self) -> bool:
         return getattr(self, "_entry", self).is_junction()
@@ -1072,9 +1073,6 @@ class _OwnEntry(DirEntry):
 
 
 _OwnEntry.__module__, _OwnEntry.__qualname__ = "os", "DirEntry"
-_stat_of_entry = is_told(_Entry.stat)
-_is_dir, _is_file = is_told(_Entry.is_dir), is_told(_Entry.is_file)
-_is_link = is_told(_Entry.is_symlink)
 
 
 def _hear_entry(entry: DirEntry, answer: object, *, is_file: bool = False) -> None:

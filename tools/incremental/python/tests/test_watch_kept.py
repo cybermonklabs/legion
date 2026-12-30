@@ -442,12 +442,12 @@ def test_a_module_that_a_stage_imports_into_a_package_is_not_left(
         import own_package
         def brings():
             open("own.txt").read()
-            import own_package.late
+            __import__("own_package.late")
             return own_package.late.ONE
         def asks(): return own_package.late.ONE
         """)
     stage(tables.brings)
-    assert stage(tables.asks)["files"] == []
+    assert stage(tables.asks)["files"] == ["own_package/late.py"]
     for name in ("own_package", "own_package.late"):
         del sys.modules[name]
 
