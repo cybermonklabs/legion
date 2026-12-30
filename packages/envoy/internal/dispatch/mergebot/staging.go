@@ -134,12 +134,12 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	if mode == ModeDrain {
 		return false, nil
 	}
+	if seen, judged := b.latest[repo]; !judged || !seen.readinessCurrent() {
+		return false, nil
+	}
 	tester, err := b.newStagingTester()
 	if err != nil {
 		return false, err
-	}
-	if seen, judged := b.latest[repo]; !judged || !seen.readinessCurrent() {
-		return false, nil
 	}
 	if mode == ModeLand {
 		if err := b.Stagings.SettleStageEraHalves(ctx, repo); err != nil {
