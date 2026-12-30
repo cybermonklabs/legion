@@ -65,15 +65,26 @@ func waitForHeadCoverage(t *testing.T, db *store.Store) {
 
 func openHeadCoverage(t *testing.T) *store.Store {
 	t.Helper()
+	db, _ := openDrainedHeadCoverage(t)
+	return db
+}
+
+func openDrainedHeadCoverage(t *testing.T) (*store.Store, func()) {
+	t.Helper()
 	db := storetest.Open(t)
 	mustExec(t, db.Pool, kepttriggers.DropSQL)
 	if _, err := Coverage(t.Context(), db, ""); !errors.Is(err, ErrCoverageNotFilled) {
 		t.Fatalf("before activation Coverage returned %v, want %v", err, ErrCoverageNotFilled)
 	}
-	stop := headCoverageWorker(t, db, nil)()
-	waitForHeadCoverage(t, db)
-	stop()
-	return db
+	start := headCoverageWorker(t, db, nil)
+	drain := func() {
+		t.Helper()
+		stop := start()
+		waitForHeadCoverage(t, db)
+		stop()
+	}
+	drain()
+	return db, drain
 }
 
 func headWindowVector(t *testing.T, q querier, id, identity, text, pendingSince string) {

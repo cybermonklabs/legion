@@ -1,0 +1,4 @@
+kind: Changed
+body: >-
+  The search coverage report answers only the server or an open member who sees every project. A restricted member, or a caller who does not see every project, gets 404, as for a route that does not exist.
+time: 2026-12-30T23:04:51Z

@@ -1,0 +1,4 @@
+kind: Changed
+body: >-
+  The description of `GET /api/v1/search/coverage` and `GET /api/v2/search-coverage` says that the report answers only an open member, not a restricted one, who may read every project.
+time: 2026-12-30T23:04:51Z

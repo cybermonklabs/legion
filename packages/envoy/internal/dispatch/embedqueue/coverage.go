@@ -500,6 +500,13 @@ func planUpkeepCoverage(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
+const OwnerReadsSearchCoverage store.OwnerRule = "read the search coverage counts that the server keeps over every project"
+
+var ErrCoverageNotForCaller = errors.New("the search coverage report counts the items of every project, and this caller is not an open member who may read every project")
+
+var callerReadsEveryRow = `select coalesce(current_setting('dispatch.request_role', true), '') not in ('` + store.RequestRole + `', '` + store.OpenRole + `')
+	or (public.dispatch_viewer_open() and public.dispatch_search_sees_every_project())`
+
 func Coverage(ctx context.Context, database *store.Store, identity string) (model.SearchCoverage, error) {
 	return readCoverage(ctx, database, identity, nil)
 }
@@ -516,6 +523,27 @@ func readCoverage(ctx context.Context, database *store.Store, identity string, c
 	}()
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(coverageStatementTimeout)); err != nil {
 		return model.SearchCoverage{}, fmt.Errorf("search coverage: bound the statement: %w", err)
+	}
+	var report model.SearchCoverage
+	if err := store.AsOwner(ctx, tx, OwnerReadsSearchCoverage, func(tx pgx.Tx) error {
+		var err error
+		report, err = readKeptCoverage(ctx, tx, identity, database.Pool.IsRequest(), checkKept)
+		return err
+	}); err != nil {
+		return model.SearchCoverage{}, err
+	}
+	return report, nil
+}
+
+func readKeptCoverage(ctx context.Context, tx pgx.Tx, identity string, request bool, checkKept func(context.Context, pgx.Tx) error) (model.SearchCoverage, error) {
+	if request {
+		var whole bool
+		if err := tx.QueryRow(ctx, callerReadsEveryRow).Scan(&whole); err != nil {
+			return model.SearchCoverage{}, coverageFailed(ctx, fmt.Errorf("ask whether the caller reads every row: %w", err))
+		}
+		if !whole {
+			return model.SearchCoverage{}, ErrCoverageNotForCaller
+		}
 	}
 	gate, err := upkeep.ReadGateInTx(ctx, tx)
 	if err != nil {
