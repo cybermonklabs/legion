@@ -33,17 +33,22 @@ var SessionTieLockStatement = NormalizedStatement(`
 	select pg_advisory_xact_lock(hashtext('dispatch-session-tie'), hashtext($1)) from person_locked`)
 
 var SessionTieWriteStatement = NormalizedStatement(`
-	with written as (
-		insert into session_owners (session_id, login, first_at)
-		select $1, $2, greatest(clock_timestamp(), max(first_at) + interval '1 microsecond')
+	with held as (
+		select coalesce(bool_and(login = $2), false) as tied,
+			coalesce(bool_and(login = $2) or $3 >= max(token_issued_at), true) as newest, max(first_at) as at
 		from (
-			select login, first_at from public.session_owners
+			select login, first_at, token_issued_at from public.session_owners
 			where session_id = $1 order by first_at desc fetch first row with ties
 		) newest
-		having not coalesce(bool_and(login = $2), false)
+	), written as (
+		insert into session_owners (session_id, login, first_at, token_issued_at)
+		select $1, $2, case when newest then greatest(clock_timestamp(), at + interval '1 microsecond')
+			else at - interval '1 microsecond' end, $3
+		from held
+		where not tied and (newest or not exists (select 1 from session_owners where session_id = $1 and login = $2))
 		returning 1
 	)
-	select ` + events.AnnounceSessionAccess + ` from written`)
+	select newest, (select ` + events.AnnounceSessionAccess + `::text from written) from held`)
 
 const CallerSessionStatement = "select generation from user_sessions where login = $1"
 
