@@ -210,7 +210,7 @@ func (s *Store) attachMeaningVectorPartition(ctx context.Context, key string, ba
 	}
 	waiting, end := context.WithCancelCause(ctx)
 	defer end(nil)
-	limit := time.AfterFunc(meaningVectorMoveSlice, func() { end(errMeaningVectorPartitionsBusy) })
+	limit := time.AfterFunc(time.Hour, func() { end(errMeaningVectorPartitionsBusy) })
 	defer limit.Stop()
 	err = s.Pool.InBackground(waiting, BackgroundStep{
 		Name: "meaning-vector-attach", Subject: key, GiveWay: meaningVectorGiveWay, Hold: -1, OutsidePlaces: true,
