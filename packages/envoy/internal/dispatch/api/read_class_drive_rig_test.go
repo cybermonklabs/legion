@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -243,11 +242,6 @@ func answerDifference(readOnly, writer *httptest.ResponseRecorder, volatile []vo
 	if readOnly.Code != writer.Code {
 		return fmt.Sprintf("the read-only answer is %d %s and the writer's %d %s",
 			readOnly.Code, cutBody(readOnly.Body.String()), writer.Code, cutBody(writer.Body.String()))
-	}
-	if credential == nil && bytes.Equal(readOnly.Body.Bytes(), writer.Body.Bytes()) {
-		// Equal bytes decode to equal members, so no member differs, volatile or not; only a
-		// credential's answer has a check of its own body.
-		return ""
 	}
 	var readOnlyBody, writerBody any
 	readOnlyErr := json.Unmarshal(readOnly.Body.Bytes(), &readOnlyBody)

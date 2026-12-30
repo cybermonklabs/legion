@@ -3,14 +3,12 @@
 package api
 
 import (
-	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -123,8 +121,8 @@ func seedEmptyProject(t *testing.T, rig *brokerTokenRig) projectFixture {
 //     member's answer there for a leak, so reading HIDDEN would prove nothing of it.
 //
 // The walk is dealt to sightWalkParts parts, each a test of its own (sightWalkDeal says which
-// rows each walks: by each row's measured seconds, with the search and related rows together in
-// one part), and each part holds the deal to the rows the server mounts: every row the server
+// rows each walks, from the route list alone, with the search and related rows together in the
+// last part), and each part holds the deal to the rows the server mounts: every row the server
 // lists is dealt to exactly one of the parts, the part walks or leaves out as a test hook every
 // row dealt to it, and it walks each report row dealt to it (holdSightWalkPart).
 //
@@ -187,22 +185,12 @@ func walkSightPart(t *testing.T, walk *sightWalk, part int, mine map[string]bool
 	child := f.seen
 	child.issue = seenChild
 	routes := f.rig.served.routes()
-	// timed is the row the walk is in and since when, so each row's seconds run to the next
-	// row's start, whichever way the row ends (logRowSeconds).
-	var timed string
-	var timedSince time.Time
-	logTimed := func() {
-		if timed != "" {
-			logRowSeconds(t, sightSecondsPath, timed, time.Since(timedSince))
-		}
-	}
+	// Each part walks the rows dealt to it in the order the server lists them.
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
 		if !mine[name] {
 			continue
 		}
-		logTimed()
-		timed, timedSince = name, time.Now()
 		if strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
 			hooks++
 			continue
@@ -358,99 +346,10 @@ func walkSightPart(t *testing.T, walk *sightWalk, part int, mine map[string]bool
 			}
 		}
 	}
-	logTimed()
 	t.Logf("part %d of %d walked %d rows and left out %d test hooks; witnessed %d run report GET rows with a proven worker at HIDDEN and EMPTY and a proven outsider at HIDDEN and a missing issue",
 		part+1, sightWalkParts, walked, hooks, reportReads)
 	return sightWalkTally{walked: walked, hooks: hooks, blind: blind, unheld: unheld, unwalkedReports: reportPaths,
 		reportReads: reportReads, reportRows: reportRows, workflowReads: workflowReads}
-}
-
-// sightWalkParts is how many parts the sight walk deals its rows to: the tests
-// TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1 to Part8.
-const sightWalkParts = 8
-
-// sightSecondsPath holds each row's walk seconds on a hosted runner: the median of the seconds
-// between the row's start and the next row's start in the hosted sight walks that INFRA-9347's
-// pull request names. sightWalkDeal weighs the rows by it.
-const sightSecondsPath = "testdata/sight_walk_seconds.tsv"
-
-func sightPartName(part int) string {
-	return fmt.Sprintf("part %d of %d", part+1, sightWalkParts)
-}
-
-// sightWalkDeal deals the rows the server lists (names, in the server's order, of routes) to the
-// parts. No walked write is admitted, but some reads store what later reads answer: a search
-// stores a search record, which the search-records rows list, and a related read refreshes the
-// term statistics that later search and related reads rank by. So every row whose pattern names
-// search or related goes to the last part, which walks them in the server's order, as one walk
-// of every row does. Of the other rows, the heaviest walks alone in the first part: the OpenAPI
-// document's first render, whose seconds vary most from runner to runner, so no other row waits
-// on it. The rest are dealt to the parts between by their measured seconds (dealBySeconds), and
-// each part walks its rows in the server's order.
-func sightWalkDeal(names []string, routes []apiRoute, seconds rowSeconds) [][]string {
-	dealt := make([][]string, sightWalkParts)
-	var rest []string
-	for at, route := range routes {
-		if sightSearchesOrRelates(route) {
-			dealt[sightWalkParts-1] = append(dealt[sightWalkParts-1], names[at])
-		} else {
-			rest = append(rest, names[at])
-		}
-	}
-	if len(rest) == 0 {
-		return dealt
-	}
-	weigh := seconds.weigh(rest)
-	heaviest := 0
-	for at, name := range rest {
-		if weigh(name) > weigh(rest[heaviest]) {
-			heaviest = at
-		}
-	}
-	dealt[0] = []string{rest[heaviest]}
-	copy(dealt[1:], dealBySeconds(slices.Delete(slices.Clone(rest), heaviest, heaviest+1), sightWalkParts-2, weigh))
-	return dealt
-}
-
-// sightSearchesOrRelates reports whether route's pattern names search or related, the rows
-// sightWalkDeal deals to the last part.
-func sightSearchesOrRelates(route apiRoute) bool {
-	return strings.Contains(route.Pattern, "search") || strings.Contains(route.Pattern, "related")
-}
-
-// sightDealShape is what is wrong with the shape of a deal of the rows the server lists (names,
-// in the server's order, of routes), each found from the route list and not from the deal: the
-// last part must hold every search and related row, in the server's order, and no other row, and
-// the first part the heaviest of the other rows alone.
-func sightDealShape(dealt [][]string, names []string, routes []apiRoute, seconds rowSeconds) []string {
-	var searches, rest []string
-	for at, route := range routes {
-		if sightSearchesOrRelates(route) {
-			searches = append(searches, names[at])
-		} else {
-			rest = append(rest, names[at])
-		}
-	}
-	var problems []string
-	if last := dealt[sightWalkParts-1]; !slices.Equal(last, searches) {
-		problems = append(problems, fmt.Sprintf("%s holds %d rows, first %q, want the %d search and related rows in the server's order, first %q",
-			sightPartName(sightWalkParts-1), len(last), last[:min(len(last), 3)], len(searches), searches[:min(len(searches), 3)]))
-	}
-	if len(rest) == 0 {
-		return problems
-	}
-	weigh := seconds.weigh(rest)
-	heaviest := rest[0]
-	for _, name := range rest[1:] {
-		if weigh(name) > weigh(heaviest) {
-			heaviest = name
-		}
-	}
-	if first := dealt[0]; !slices.Equal(first, []string{heaviest}) {
-		problems = append(problems, fmt.Sprintf("%s holds %d rows, first %q, want the heaviest row that is no search or related row, %s (%.2f s), alone",
-			sightPartName(0), len(first), first[:min(len(first), 3)], heaviest, weigh(heaviest)))
-	}
-	return problems
 }
 
 // sightWalkTally is what one part of the sight walk counted: the rows it walked, the test hooks it
@@ -512,7 +411,8 @@ func sightWalkTests() []func(*testing.T) {
 // lists to the parts (sightWalkDeal), walks the rows dealt to part (walkSightPart) and holds them
 // to the deal: the server lists every row it mounts, the deal deals each row to exactly one part
 // and leaves no part empty (dealProblems), the last part holds the search and related rows in the
-// server's order and the first the heaviest other row alone (sightDealShape), each report row is a
+// server's order and the parts before it the rest in the server's order, within one row of each
+// other (sightDealShape), each report row is a
 // listed row, the server lists the three run report GET rows and the workflow row, and the part
 // walks or leaves out as a test hook every row dealt to it, walks each report row dealt to it,
 // witnesses each run report GET row dealt to it and reads HIDDEN's workflow where that row is
@@ -531,13 +431,11 @@ func holdSightWalkPart(t *testing.T) {
 	for at, route := range routes {
 		names[at] = route.Method + " " + route.Pattern
 	}
-	seconds := readRowSeconds(t, sightSecondsPath)
-	logUnusedSeconds(t, sightSecondsPath, seconds, names)
-	dealt := sightWalkDeal(names, routes, seconds)
+	dealt := sightWalkDeal(names, routes)
 	if problems := dealProblems(names, dealt, sightWalkParts, sightPartName); len(problems) != 0 {
 		t.Fatalf("the deal of the %d rows the server lists to the %d parts: %s", len(names), sightWalkParts, strings.Join(problems, "; "))
 	}
-	if problems := sightDealShape(dealt, names, routes, seconds); len(problems) != 0 {
+	if problems := sightDealShape(dealt, names, routes); len(problems) != 0 {
 		t.Fatalf("the shape of the deal: %s", strings.Join(problems, "; "))
 	}
 	mine := map[string]bool{}

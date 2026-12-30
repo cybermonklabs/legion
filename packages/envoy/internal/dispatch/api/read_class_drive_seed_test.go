@@ -14,11 +14,11 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -80,117 +80,21 @@ func (w *driveWorld) fill(t *testing.T, target string) string {
 	})
 }
 
-// newDriveWorld is one world of the drive: a clone of the drive's seeded store (driveTemplate)
-// with a server, a tracer, a GitHub and a broker of its own. Its broker answers the seed's machine
-// tokens to the seed's caller (stageMachineTokens) and the daemons of the seed's outside-task
-// grant (answerOutsideGrant), its GitHub answers as the seed's did (serveDriveResults), and it
-// uploads prose of its own (seedProse). So the pre-check's first reads are the world's own: its
-// untied session, which no request of the seed sends, and a version no other test of this process
-// has shown.
 func newDriveWorld(t *testing.T) *driveWorld {
 	t.Helper()
-	raw := storetest.OpenFilled(t, driveTemplate(t))
-	driveSeeded.mu.Lock()
-	seed := driveSeeded.seed
-	driveSeeded.mu.Unlock()
-	if seed == nil {
-		t.Fatal("the drive's template holds its rows, but no seed beside them: only driveTemplate's Fill makes the template, and it keeps its seed in driveSeeded")
-	}
-	world := newDriveRigOn(t, raw, seed.keys, 1, true)
-	maps.Copy(world.values, seed.values)
-	world.personalReadOnly, world.personalWriter = seed.personalReadOnly, seed.personalWriter
-	world.reportRead, world.taskReportRead = seed.reportRead, seed.taskReportRead
-	world.resultIssues = maps.Clone(seed.resultIssues)
-	world.stageMachineTokens(seed.machine)
-	world.checkMachineTokens(t)
-	world.requirePersonalTokens(t)
-	world.github.serveDriveResults(world.resultIssues)
-	world.answerOutsideGrant(seed.outsideGrant, seed.outsideDaemon)
-	// Main's seed read the agents on the world's own server, so that server's roster cache held
-	// the roster the pre-check's stale roster then made stale. A cloned world's server starts
-	// with an empty cache, which would leave the pre-check only the cold-cache case: the world
-	// reads the agents through its own server to keep main's warm-cache case. The read runs
-	// before the tracer's checked mark, as main's did.
-	world.as(t, "alice", http.MethodGet, "/api/v1/agents", nil, http.StatusOK)
-	world.seedProse(t)
-	world.settle(t)
+	world := newDriveRig(t)
+	world.seed(t)
+	world.seedReportReads(t)
+	world.seedWorkflowReads(t)
+	world.seedOutsideGrantRead(t)
+	awaitSettledDocuments(t, world.raw)
+	world.as(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
+	awaitSettledDocuments(t, world.raw)
+	drainSearchItems(t, t.Context(), world.raw)
 	world.tracer.checked = world.tracer.count()
 	world.tracer.checkGaps = true
 	return world
 }
-
-// settle waits for the world's documents to settle, has its test hooks quiesce the work they
-// started, waits again and drains its search items.
-func (w *driveWorld) settle(t *testing.T) {
-	t.Helper()
-	awaitSettledDocuments(t, w.raw)
-	w.as(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
-	awaitSettledDocuments(t, w.raw)
-	drainSearchItems(t, t.Context(), w.raw)
-}
-
-// driveTemplate is the drive's seeded store, which each world clones (newDriveWorld). Its Fill
-// runs once in the test binary, under t, the test of the first world that asks: it seeds through a
-// server of its own on the template (newDriveSeeder) the rows of sample 0 (seedSampleRows), the
-// route roster of a read of the agents, the step report (seedReportReads), the task workflow and
-// launch reads (seedWorkflowReads) and the outside-task grant (seedOutsideTaskGrantRead), lets the
-// server's work end (settle, waitReadWork) and stops the server. The drive project names the
-// process's Legion daemon (driveDaemon). driveSeeded keeps what the seed's requests answered
-// beside the rows.
-func driveTemplate(t *testing.T) storetest.Filled {
-	return storetest.Filled{Key: "the read drive's seeded store (driveTemplate)", Fill: func(_ context.Context, database *store.Store) error {
-		keys := newDriveKeys(t)
-		world, stop := newDriveSeeder(t, database, keys)
-		defer stop()
-		seedPeople(t, database, drivePerson)
-		machine := world.mintTokensUntil(t, time.Now().Add(pastTheRun))
-		world.seedSampleRows(t, 0, driveDaemon().URL)
-		world.as(t, "alice", http.MethodGet, "/api/v1/agents", nil, http.StatusOK)
-		world.seedReportReads(t)
-		world.seedWorkflowReads(t)
-		grant, daemon := seedOutsideTaskGrantRead(t, world.rig)
-		world.settle(t)
-		if err := world.waitReadWork(t.Context()); err != nil {
-			return fmt.Errorf("wait for the read work of the drive's seed: %w", err)
-		}
-		driveSeeded.mu.Lock()
-		defer driveSeeded.mu.Unlock()
-		driveSeeded.seed = &driveSeed{keys: keys, machine: machine, values: maps.Clone(world.values),
-			personalReadOnly: world.personalReadOnly, personalWriter: world.personalWriter,
-			reportRead: world.reportRead, taskReportRead: world.taskReportRead, resultIssues: maps.Clone(world.resultIssues),
-			outsideGrant: grant, outsideDaemon: daemon}
-		return nil
-	}}
-}
-
-// driveSeed is what the requests of the drive template's seed answered beside its rows, which
-// every world cloned from it needs: the keys its broker tokens are bound to, the machine tokens,
-// the values the drive's targets name, P's personal tokens, the step and task reports, the issue
-// GitHub's pull request of each repository names, and the outside-task grant with the executing
-// project's daemon.
-type driveSeed struct {
-	keys                             driveKeys
-	machine                          driveMachineTokens
-	values                           map[string]string
-	personalReadOnly, personalWriter string
-	reportRead                       stepReportRead
-	taskReportRead                   report.Receipt
-	resultIssues                     map[string]string
-	outsideGrant                     rosterGrant
-	outsideDaemon                    tourCaller
-}
-
-// driveSeeded holds the seed of the drive's template, which storetest makes once in the test
-// binary.
-var driveSeeded struct {
-	mu   sync.Mutex
-	seed *driveSeed
-}
-
-// driveDaemon is the Legion daemon the drive template's project names: the process's, since every
-// world cloned from the template names its one URL. As a world's own daemon does (seedSample), it
-// answers every request 404. It ends with the process.
-var driveDaemon = sync.OnceValue(func() *httptest.Server { return httptest.NewServer(http.NotFoundHandler()) })
 
 const v1SampleSize = 30
 
@@ -240,53 +144,19 @@ func newDriveRig(t *testing.T) *driveWorld {
 	return world
 }
 
-// newDriveRigOn is a world of the drive on raw, before any seed: its tracer, GitHub and entries
-// clock, and a server that verifies broker tokens bound to the caller of keys (driveCaller),
-// answers samples sample identities (serving) and is traced through the tracer when trace is set.
 func newDriveRigOn(t *testing.T, raw *store.Store, keys driveKeys, samples int, trace bool) *driveWorld {
 	t.Helper()
-	world := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}, entries: clocktest.New(time.Now()),
-		caller: driveCaller(t, keys)}
-	options := world.serving(t, keys, samples)
-	if trace {
-		options.tracer = world.tracer
-	}
-	world.rig = newBrokerTokenRigOn(t, options)
-	world.rig.served.readWorkers = &duty.Work{}
-	world.tracer.waitWork = world.waitReadWork
-	return world
-}
-
-// driveCaller is the broker caller of keys' saved key.
-func driveCaller(t *testing.T, keys driveKeys) *brokerCaller {
-	t.Helper()
+	world := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}, entries: clocktest.New(time.Now())}
 	key, err := x509.ParseECPrivateKey(keys.Caller)
 	if err != nil {
 		t.Fatalf("parse the caller's saved key: %v", err)
 	}
 	caller := ciphertokentest.NewCallerWith(t, key)
-	return &brokerCaller{caller: caller, jkt: caller.JKT()}
-}
-
-// newDriveSeeder is the world through which driveTemplate's Fill seeds database, the template: its
-// server is not traced, since a traced pool would outlive the Fill, and stop ends it.
-func newDriveSeeder(t *testing.T, database *store.Store, keys driveKeys) (*driveWorld, func()) {
-	t.Helper()
-	world := &driveWorld{raw: database, github: &driveGitHub{}, values: map[string]string{}, entries: clocktest.New(time.Now()), caller: driveCaller(t, keys)}
-	broker := ciphertokentest.NewStubBroker(t)
-	serving := world.serving(t, keys, 1)
-	serving.brokerTokens = stubBrokerTokens(t, broker)
-	handler, deps, served, stop := newStoppableTestServer(t, serving)
-	world.rig = &brokerTokenRig{handler: handler, deps: deps, database: database, broker: broker, served: served}
-	world.rig.served.readWorkers = &duty.Work{}
-	return world, stop
-}
-
-// serving is the options of the drive's server on the world's store, untraced: its GitHub, the
-// app of keys, and a listener and merge window that answer samples sample identities
-// (driveSampleIdentity, driveWindowRepository).
-func (w *driveWorld) serving(t *testing.T, keys driveKeys, samples int) testServerOptions {
-	t.Helper()
+	world.caller = &brokerCaller{caller: caller, jkt: caller.JKT()}
+	var tracer pgx.QueryTracer
+	if trace {
+		tracer = world.tracer
+	}
 	sessions := make([]string, 0, samples)
 	interests := make(map[string][]string, samples)
 	windowRepos := make([]string, 0, samples)
@@ -299,22 +169,26 @@ func (w *driveWorld) serving(t *testing.T, keys driveKeys, samples int) testServ
 		windowRepos = append(windowRepos, owner+"/"+repo)
 		windowCaps[owner+"/"+repo] = driveWindowCap
 	}
-	githubBase := w.github.serve(t)
-	return testServerOptions{
-		store:                 w.raw,
+	githubBase := world.github.serve(t)
+	world.rig = newBrokerTokenRigOn(t, testServerOptions{
+		store:                 raw,
+		tracer:                tracer,
 		testHooks:             true,
 		searchItemsWorkerRuns: true,
-		identityCache:         identity.NewCache(w.entries),
+		identityCache:         identity.NewCache(world.entries),
 		app:                   &auth.AppConfig{ClientID: driveAppClientID, PEM: keys.AppPEM},
 		githubAPIBase:         githubBase,
-		identity:              &onePrincipalIdentity{header: headerIdentity(w.raw), login: drivePerson, principal: drivePrincipal},
+		identity:              &onePrincipalIdentity{header: headerIdentity(raw), login: drivePerson, principal: drivePrincipal},
 		githubOAuth:           githuboauth.New(driveAppClientID, driveAppClientSecret, githubBase, githubBase),
 		envoyURL:              driveListener(t, "["+strings.Join(sessions, ",")+"]", interests),
 		mergeWindowRepos:      windowRepos,
 		mergeWindowQueueCaps:  windowCaps,
 		dashboardAssets:       holdingSourceMap(driveSourceMap),
 		ciStamps:              stampedCIStamps{},
-	}
+	})
+	world.rig.served.readWorkers = &duty.Work{}
+	world.tracer.waitWork = world.waitReadWork
+	return world
 }
 
 const driveSourceMap = "index-drive.js.map"
@@ -374,40 +248,24 @@ func (w *driveWorld) mintTokensUntil(t *testing.T, expiry time.Time) driveMachin
 	tokens := w.machineTokens(t, expiry)
 	w.stageMachineTokens(tokens)
 	w.checkMachineTokens(t)
-	for _, token := range w.personalTokens() {
-		*token.target = mintPersonalToken(t, w.rig.handler, drivePerson, fmt.Sprintf("the drive's %v token", token.scopes), token.scopes).Token
-	}
-	w.requirePersonalTokens(t)
-	return tokens
-}
-
-type drivePersonalToken struct {
-	target   *string
-	scopes   []string
-	readOnly bool
-}
-
-// personalTokens are P's personal tokens of the drive: one holding read and person, read-only, and
-// its writer, holding person.
-func (w *driveWorld) personalTokens() []drivePersonalToken {
-	return []drivePersonalToken{
+	for _, token := range []struct {
+		target   *string
+		scopes   []string
+		readOnly bool
+	}{
 		{&w.personalReadOnly, []string{model.ScopeRead, model.ScopePerson}, true},
 		{&w.personalWriter, []string{model.ScopePerson}, false},
-	}
-}
-
-// requirePersonalTokens holds each of P's personal tokens to a credential of P holding person,
-// read-only where the token is.
-func (w *driveWorld) requirePersonalTokens(t *testing.T) {
-	t.Helper()
-	for _, token := range w.personalTokens() {
-		actor, _, err := w.rig.served.optionalActor(brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "Bearer "+*token.target, ""))
+	} {
+		minted := mintPersonalToken(t, w.rig.handler, drivePerson, fmt.Sprintf("the drive's %v token", token.scopes), token.scopes)
+		actor, _, err := w.rig.served.optionalActor(brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "Bearer "+minted.Token, ""))
 		if credential := actor.Credential; err != nil || credential == nil || credential.ReadOnly != token.readOnly ||
 			!credential.Holds(model.ScopePerson) || actor.Owner == nil || *actor.Owner != drivePerson {
 			t.Fatalf("P's personal token holding %v: Dispatch's credential is %+v (%v), want one of %s holding person, read-only %v",
 				token.scopes, credential, err, drivePerson, token.readOnly)
 		}
+		*token.target = minted.Token
 	}
+	return tokens
 }
 
 func (w *driveWorld) machineTokens(t *testing.T, expiry time.Time) driveMachineTokens {
@@ -584,16 +442,7 @@ func (w *driveWorld) seedWorkflowReads(t *testing.T) {
 func (w *driveWorld) seedOutsideGrantRead(t *testing.T) {
 	t.Helper()
 	grant, daemon := seedOutsideTaskGrantRead(t, w.rig)
-	w.answerOutsideGrant(grant, daemon)
-}
-
-// answerOutsideGrant has the world's broker answer the executing project's daemon of grant: its
-// proven token, as outageByItsDaemon answered it on the broker of the seed, and the same daemon
-// narrowed to a read-only credential; and keeps the grant, the executing project and the pair the
-// outside-task grants row sends.
-func (w *driveWorld) answerOutsideGrant(grant rosterGrant, daemon tourCaller) {
 	project := legionProjectOf(grant.TeamIssue)
-	w.rig.broker.Says(daemon.Token, liveDaemonTokenOf(daemon.Broker.jkt, project))
 	const readToken = "the-drive-outside-grant-read-only-token"
 	narrowed := liveDaemonTokenOf(daemon.Broker.jkt, project)
 	narrowed.ProjectScope, narrowed.Scope = oauthwire.ProjectScopeReadNamed, ciphertoken.ScopeRead
@@ -627,22 +476,7 @@ func (w *driveWorld) seed(t *testing.T) {
 	w.seedSample(t, 0)
 }
 
-// seedSample writes the rows of sample i through the world's server, as seedSampleRows says, with
-// a Legion daemon of the world's own, then the world's prose (seedProse), and reads the agents
-// once, which stores the route roster.
 func (w *driveWorld) seedSample(t *testing.T, i int) {
-	t.Helper()
-	daemon := httptest.NewServer(http.NotFoundHandler())
-	testcleanup.Add(t, daemon.Close)
-	w.seedSampleRows(t, i, daemon.URL)
-	w.seedProse(t)
-	w.as(t, "alice", http.MethodGet, "/api/v1/agents", nil, http.StatusOK)
-}
-
-// seedSampleRows writes every row of sample i but the prose: its projects, its issue and their
-// work, documents, posts, asks, results, the pull request GitHub answers (serveDriveResults) and
-// the merge window's reads. Its project names the Legion daemon at daemonURL.
-func (w *driveWorld) seedSampleRows(t *testing.T, i int, daemonURL string) {
 	t.Helper()
 	project, session, ada := driveSampleIdentity(i)
 	alice := "alice"
@@ -674,7 +508,9 @@ func (w *driveWorld) seedSampleRows(t *testing.T, i int, daemonURL string) {
 	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/architecture-sources/legion/arch", map[string]any{"branch": "main"}, http.StatusOK)
 	w.as(t, alice, http.MethodPost, "/api/v1/projects/"+project+"/architecture-sources/legion/arch/sync", nil, http.StatusOK)
 
-	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/legion/daemon", map[string]any{"state_url": daemonURL}, http.StatusOK)
+	daemon := httptest.NewServer(http.NotFoundHandler())
+	testcleanup.Add(t, daemon.Close)
+	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/legion/daemon", map[string]any{"state_url": daemon.URL}, http.StatusOK)
 
 	issue := decodeBody[model.Issue](t, w.as(t, alice, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": project, "title": "The drive reads every row", "spec": strings.Replace(driveSpec, "#r1}", "#r1"+suffix+"}", 1),
@@ -859,16 +695,11 @@ func (w *driveWorld) seedSampleRows(t *testing.T, i int, daemonURL string) {
 		`, windowRepo, runLeft(t).Seconds()); err != nil {
 		t.Fatalf("record the merge window's read of the queue of %s: %v", windowRepo, err)
 	}
-}
 
-// seedProse uploads the world's prose to the issue of its last sample: a version whose text no
-// other test of this process has shown, so the pre-check's read of it stores its display tree
-// (precheck).
-func (w *driveWorld) seedProse(t *testing.T) {
-	t.Helper()
-	prose := uploadDocument(t, w.rig.handler, "/api/v1/issues/"+w.values["issue"], "prose.md",
-		"# Prose\n\nProse no other test of this process has shown: "+uuid.NewString()+".\n")
+	prose := uploadDocument(t, w.rig.handler, owner, "prose.md", "# Prose\n\nProse no other test of this process has shown: "+uuid.NewString()+".\n")
 	w.values["prose"] = prose.Artifact.ID
+
+	w.as(t, alice, http.MethodGet, "/api/v1/agents", nil, http.StatusOK)
 }
 
 func (g *driveGitHub) serveDriveResults(issues map[string]string) {

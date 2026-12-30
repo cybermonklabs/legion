@@ -44,6 +44,7 @@
 //packages/envoy/internal/dispatch/api:api_test	TestAnAgentsReopenOfAClosedChildIsRefused	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne	300	no repair named yet
+//packages/envoy/internal/dispatch/api:api_test	TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestEverySearchStatementReadsEachGrowingTableThroughAnIndex	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText	300	no repair named yet

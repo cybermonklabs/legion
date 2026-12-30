@@ -2699,6 +2699,7 @@
 ["TestEveryReadOfAnAsksThreadSaysADeletedReplyIsDeletedAndGivesNoneOfIt"]	300
 ["TestEveryReadOfTheEventLogGivesADeletedPostsEventsWithTheMarkAndNoBody"]	300
 ["TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken"]	300
+["TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter"]	300
 ["TestEveryReadServesATreeAtTheDepthBound"]	300
 ["TestEveryReadThatGivesADeletedPostsWordsAsPartOfAnotherGivesNoneOfThem"]	300
 ["TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins"]	300

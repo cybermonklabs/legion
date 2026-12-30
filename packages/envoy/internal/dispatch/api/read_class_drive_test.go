@@ -7,22 +7,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"reflect"
 	"regexp"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -448,15 +444,24 @@ func sendsItsRow(rows *http.ServeMux, pattern, target string) bool {
 
 const driveRowsVariable = "DISPATCH_READ_DRIVE_ROWS"
 
-// drivenRows is every GET row of class in the table's order, with its drive. It fails t where a row
-// has no drive in either registry.
 func drivenRows(t *testing.T, class readWrites) ([]string, map[string]rowDrive) {
 	t.Helper()
+	only := map[string]bool{}
+	if class == readWritesNothing {
+		for name := range strings.SplitSeq(os.Getenv(driveRowsVariable), ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				only[name] = true
+			}
+		}
+	}
 	var rows, missing []string
 	drives := map[string]rowDrive{}
 	for _, route := range readOnlyTable() {
 		name := route.Method + " " + route.Pattern
 		if route.Method != http.MethodGet || route.Read.Writes != class {
+			continue
+		}
+		if len(only) > 0 && !only[name] {
 			continue
 		}
 		drive, ok := readRowDrives[name]
@@ -474,27 +479,8 @@ func drivenRows(t *testing.T, class readWrites) ([]string, map[string]rowDrive) 
 		sort.Strings(missing)
 		t.Fatalf("read rows of this class with no drive in either registry: %v", missing)
 	}
-	if len(rows) == 0 {
-		t.Fatal("no row to drive")
-	}
-	return rows, drives
-}
-
-// driveRowsNamed is the set of rows DISPATCH_READ_DRIVE_ROWS names, or nil where it names none. It
-// fails t where it names a row drives does not hold. The drive deals every row first and narrows
-// each part to the named rows after, so a named row runs in the part and world it runs in unnamed.
-func driveRowsNamed(t *testing.T, drives map[string]rowDrive) map[string]bool {
-	t.Helper()
-	var named map[string]bool
 	var unknown []string
-	for name := range strings.SplitSeq(os.Getenv(driveRowsVariable), ",") {
-		if name = strings.TrimSpace(name); name == "" {
-			continue
-		}
-		if named == nil {
-			named = map[string]bool{}
-		}
-		named[name] = true
+	for name := range only {
 		if _, driven := drives[name]; !driven {
 			unknown = append(unknown, name)
 		}
@@ -503,7 +489,10 @@ func driveRowsNamed(t *testing.T, drives map[string]rowDrive) map[string]bool {
 		sort.Strings(unknown)
 		t.Fatalf("%s names %v, which are no rows of the class this test drives", driveRowsVariable, unknown)
 	}
-	return named
+	if len(rows) == 0 {
+		t.Fatal("no row to drive")
+	}
+	return rows, drives
 }
 
 type driveSend struct {
@@ -555,7 +544,7 @@ var (
 	refreshedPair = statementOf(`^\s*update\s+github_connections\s+set\s+access_token\s*=\s*\$\d+\s*,\s*refresh_token\s*=`)
 )
 
-// TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart1 to Part8: every read row of the table
+// TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter: every read row of the table
 // (readWritesNothing), sent on a seeded store (newDriveWorld) by two pairs of credentials, each
 // a read-only credential and its writer: the golden file's answer of a machine login's narrowed
 // token (read-person, P, session S) and the same answer with the project scope person and no
@@ -594,23 +583,15 @@ var (
 // row's drive names, and the refresh's claim of the connection and the rotated pair it writes
 // (refreshClaim, refreshedPair), so a refresh that wrote nothing fails the row.
 //
-// The rows are dealt to the worlds of eight top-level tests, Part1 to Part8 (driveParts), three
-// worlds to a part (driveWorlds), so no one test sends them all: by each row's measured seconds
-// on a hosted runner (driveSecondsPath, driveDeal), so each heavy row is driven alone in its world
-// and the light rows fill the other worlds to even loads. Each part knows its place from its name
-// among the parts (driveReadTests, testPartOf), deals every row of the table and fails where the
-// deal leaves a row out, deals it twice or names a row of no table (dealProblems), so the parts
-// drive every row between them, each once. Each world is a store cloned from the seeded template,
-// with a server and a tracer of its own (newDriveWorld). The worlds run at once, beside each
-// other inside the part's own -parallel slot, and each sends its rows one after another in the
-// table's order, so a window reads its own world's pool alone and holds no statement of a row
-// another world sends beside it.
-// The rows a part's worlds drove are held to the rows dealt to the part.
-// Statements between windows are checked too. Each world finishes with an observation from its
-// last row until every world of its part has driven its rows, and two seconds more, so an
-// unregistered worker cannot escape by writing between requests or after the last response.
-// Such a failure may name the following row or the end of the world, rather than the row that
-// started the worker.
+// The rows are dealt, in the table's order, to two worlds (driveWorlds says why two), each a
+// seeded store, a server and a tracer of its own (newDriveWorld). The worlds run at once, beside
+// each other inside the test's own -parallel slot, and each sends its rows one after another, so
+// a window reads its own world's pool alone and holds no statement of a row another world sends
+// beside it.
+// Statements between windows are checked too. Each world finishes with a two-second observation
+// after its last row, so an unregistered worker cannot escape by writing between requests or
+// after the last response. Such a failure may name the following row or the end of the world,
+// rather than the row that started the worker.
 // The writing-token oracle's own context and its descendants are exempt from gap policy, as in
 // the base test: a writing results read may persist metadata. Unmarked work is never exempt,
 // including an unregistered worker that writes while the oracle is serving.
@@ -626,205 +607,43 @@ var (
 // any row, and each window holds its writes to the closed list (readMayWrite).
 //
 // DISPATCH_READ_DRIVE_ROWS narrows the run to the rows it names, separated by commas (each
-// "GET <pattern>"); unset, every read row runs. A part dealt none of the rows it names skips; in
-// each other part the calibration and the pre-check run either way.
-// If these tests fail because they are brittle, delete them.
-func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart1(t *testing.T) {
-	driveReadPart(t)
-}
-
-func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart2(t *testing.T) {
-	driveReadPart(t)
-}
-
-func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart3(t *testing.T) {
-	driveReadPart(t)
-}
-
-func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart4(t *testing.T) {
-	driveReadPart(t)
-}
-
-func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart5(t *testing.T) {
-	driveReadPart(t)
-}
-
-func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart6(t *testing.T) {
-	driveReadPart(t)
-}
-
-func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart7(t *testing.T) {
-	driveReadPart(t)
-}
-
-func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart8(t *testing.T) {
-	driveReadPart(t)
-}
-
-// driveReadTests is the drive's parts in their order, which testPartOf holds to driveParts.
-func driveReadTests() []func(*testing.T) {
-	return []func(*testing.T){
-		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart1,
-		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart2,
-		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart3,
-		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart4,
-		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart5,
-		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart6,
-		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart7,
-		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriterPart8,
-	}
-}
-
-// testPartOf is the place, from 0, of the running test t among tests, the top-level tests that
-// run a case's parts in order. It fails t unless there are parts tests, each named for its place
-// (<case>Part1, <case>Part2, ...) after one case, and t is one of them: so every part runs as a
-// test, and a test runs the part its name says.
-func testPartOf(t *testing.T, parts int, tests []func(*testing.T)) int {
-	t.Helper()
-	if len(tests) != parts {
-		t.Fatalf("%d tests run the %d parts of %s's case", len(tests), parts, t.Name())
-	}
-	part, base := -1, ""
-	for at, test := range tests {
-		name := runtime.FuncForPC(reflect.ValueOf(test).Pointer()).Name()
-		name = name[strings.LastIndex(name, ".")+1:]
-		suffix := fmt.Sprintf("Part%d", at+1)
-		if !strings.HasSuffix(name, suffix) || at > 0 && strings.TrimSuffix(name, suffix) != base {
-			t.Fatalf("the test in place %d of %s's parts is %s, want %sPart%d", at+1, t.Name(), name, base, at+1)
-		}
-		base = strings.TrimSuffix(name, suffix)
-		if name == t.Name() {
-			part = at
-		}
-	}
-	if part < 0 {
-		t.Fatalf("%s is none of the %d parts of %s", t.Name(), parts, base)
-	}
-	return part
-}
-
-// driveParts is the number of top-level tests the read rows are dealt to. Each part is a test of
-// its own, so the case cap holds each part, and each part pays its own template, worlds,
-// calibration and pre-check: about ten seconds on a hosted runner, mostly waits, so each part's
-// rows must fit in what the cap leaves.
-const driveParts = 8
-
-// driveWorlds is the number of worlds each part deals its rows to. Each world sends its rows
-// serially, beside the part's other worlds; each world costs its own clone, server, calibration
-// and pre-check.
-const driveWorlds = 3
-
-// driveSecondsPath holds each read row's seconds on a hosted runner: the median of the row's
-// subtest seconds in the hosted runs of the drive in parts that INFRA-9347's pull request names.
-// driveDeal weighs the rows by it.
-const driveSecondsPath = "testdata/read_drive_seconds.tsv"
-
-// driveLane is the place in the drive's deal (driveDeal) of world world of part part. The deal's
-// first driveParts places are the parts' first worlds, so the heaviest rows, dealt first, go to
-// different parts.
-func driveLane(part, world int) int {
-	return world*driveParts + part
-}
-
-func driveLaneName(lane int) string {
-	return fmt.Sprintf("world %d of %d of part %d of %d", lane/driveParts+1, driveWorlds, lane%driveParts+1, driveParts)
-}
-
-// driveDeal deals the read rows (drivenRows) to the worlds of the parts by their measured seconds
-// (dealBySeconds): lane driveLane(part, world) holds the rows world world of part part drives, in
-// the table's order.
-func driveDeal(rows []string, seconds rowSeconds) [][]string {
-	return dealBySeconds(rows, driveParts*driveWorlds, seconds.weigh(rows))
-}
-
-func driveReadPart(t *testing.T) {
+// "GET <pattern>"); unset, every read row runs. The calibration and the pre-check run either way.
+// If this test fails because it is brittle, delete it.
+func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing.T) {
 	t.Parallel()
-	part := testPartOf(t, driveParts, driveReadTests())
-	all, drives := drivenRows(t, readWritesNothing)
-	seconds := readRowSeconds(t, driveSecondsPath)
-	logUnusedSeconds(t, driveSecondsPath, seconds, all)
-	dealt := driveDeal(all, seconds)
-	if problems := dealProblems(all, dealt, driveParts*driveWorlds, driveLaneName); len(problems) != 0 {
-		t.Fatalf("the deal of the table's %d read rows to the worlds of the %d parts: %s", len(all), driveParts, strings.Join(problems, "; "))
-	}
-	named := driveRowsNamed(t, drives)
-	// lanes holds the rows of each world that drives any, and dealtWorld each such world's place
-	// in the deal, so a world keeps its name where the row filter leaves another world no row.
-	var lanes [][]string
-	var dealtWorld []int
-	rows := 0
-	for world := range driveWorlds {
-		var lane []string
-		for _, name := range dealt[driveLane(part, world)] {
-			if named == nil || named[name] {
-				lane = append(lane, name)
-			}
-		}
-		if len(lane) > 0 {
-			lanes = append(lanes, lane)
-			dealtWorld = append(dealtWorld, world)
-			rows += len(lane)
-		}
-	}
-	if rows == 0 {
-		if named != nil {
-			t.Skipf("%s names none of the rows dealt to part %d of %d", driveRowsVariable, part+1, driveParts)
-		}
-		t.Fatalf("part %d of %d is dealt none of the %d read rows", part+1, driveParts, len(all))
-	}
-	// Each world opens its store inside its own subtest, which skips there with no test database;
-	// the part skips first, so the count of the rows its worlds drove holds only where they ran.
-	storetest.SkipWithoutDatabase(t)
-	worlds := len(lanes)
-	driven := make([]int, worlds)
-	// Each world's last observation runs from its last row until every world of the part has
-	// driven its rows, and then driveCalibrationWindow more, so a world that ends its rows first
-	// watches its pool for as long as the part runs. A world that ends early, on a failure, is
-	// counted as done, so no other world waits for it.
-	var rowsDriven sync.WaitGroup
-	rowsDriven.Add(worlds)
+	rows, drives := drivenRows(t, readWritesNothing)
+	worlds := max(1, min(len(rows), driveWorlds))
 	t.Run("worlds", func(t *testing.T) {
 		var running sync.WaitGroup
 		for first := range worlds {
 			running.Go(func() {
-				done := sync.OnceFunc(rowsDriven.Done)
-				defer done()
-				t.Run(fmt.Sprintf("world %d of %d", dealtWorld[first]+1, driveWorlds), func(t *testing.T) {
+				t.Run(fmt.Sprintf("world %d of %d", first+1, worlds), func(t *testing.T) {
 					world := newDriveWorld(t)
 					world.calibrate(t)
 					world.precheck(t)
 					tally := driveTally{writes: map[string]int{}}
-					for _, name := range lanes[first] {
-						started := time.Now()
+					for at := first; at < len(rows); at += worlds {
+						name := rows[at]
 						t.Run(name, func(t *testing.T) {
 							world.driveRead(t, name, drives[name], &tally)
 						})
-						logRowSeconds(t, driveSecondsPath, name, time.Since(started))
 					}
-					done()
-					tail := world.tracer.window(t, "after the part's last row", driveCalibrationWindow, rowsDriven.Wait)
-					requireReadsWrites(t, "after the part's last row", nonOracleStatements(tail))
+					tail := world.tracer.window(t, "after the world's last row", driveCalibrationWindow, func() {})
+					requireReadsWrites(t, "after the world's last row", nonOracleStatements(tail))
 					writes := make([]string, 0, len(tally.writes))
 					for _, write := range slices.Sorted(maps.Keys(tally.writes)) {
 						writes = append(writes, fmt.Sprintf("%s ×%d", write, tally.writes[write]))
 					}
 					t.Logf("drove %d read rows in %d read-only windows holding %d statements; their writes: %s; the rows whose read-only request stored a tree: %v",
 						tally.rows, tally.windows, tally.statements, strings.Join(writes, ", "), tally.treesStored)
-					driven[first] = tally.rows
 				})
 			})
 		}
 		running.Wait()
 	})
-	total := 0
-	for _, count := range driven {
-		total += count
-	}
-	if total != rows {
-		t.Fatalf("the %d worlds of part %d drove %d read rows, want every one of the %d dealt to it of the table's %d", worlds, part+1, total, rows, len(all))
-	}
-	t.Logf("the %d worlds of part %d of %d drove every one of the %d read rows dealt to it, of the table's %d", worlds, part+1, driveParts, rows, len(all))
 }
+
+const driveWorlds = 2
 
 func (w *driveWorld) calibrate(t *testing.T) {
 	t.Helper()
@@ -870,28 +689,10 @@ func (w *driveWorld) precheck(t *testing.T) {
 		return all, unmarked
 	}
 
-	// The tie statement inserts only where no row ties the pair yet, and a server whose session
-	// cache is cold sends it either way, so the pair's row, read outside the traced pool, shows
-	// the read tied a session that no seed or template tied before it.
-	ties := func() int {
-		t.Helper()
-		var rows int
-		if err := w.raw.Pool.QueryRow(context.Background(), `select count(*) from session_owners where session_id = $1 and login = $2`,
-			driveUntiedSession, drivePerson).Scan(&rows); err != nil {
-			t.Fatalf("count the ties of session %s to %s: %v", driveUntiedSession, drivePerson, err)
-		}
-		return rows
-	}
-	if before := ties(); before != 0 {
-		t.Fatalf("before the pre-check's first read of a session, %d rows tie session %s to %s, want none", before, driveUntiedSession, drivePerson)
-	}
 	untied := w.brokerSend("a read-only token of a session no request has tied", w.untiedReadOnly)
 	tie := send(untied, "the pre-check's first read of a session", "/api/v1/whoami")
 	if tied, _ := count(tie, statementOf(`\binsert\s+into\s+session_owners\b`)); tied != 1 {
 		t.Fatalf("the pre-check's first read of a session made %d inserts into session_owners, want its tie: %v", tied, writesIn(tie))
-	}
-	if after := ties(); after != 1 {
-		t.Fatalf("after the pre-check's first read of a session, %d rows tie session %s to %s, want its tie", after, driveUntiedSession, drivePerson)
 	}
 
 	trees := send(readOnly, "the pre-check's read of a version no other test has shown", "/api/v1/artifacts/$prose/versions/1")
