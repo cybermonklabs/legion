@@ -25,7 +25,7 @@ use incremental::message::{
     Answer, Asked, Asks, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Own, Question, Ran, Seen, Side,
     Two, Unit, Used,
 };
-use incremental::plugin::{Event, Plugin};
+use incremental::plugin::{Event, Plugin, ReadInRun};
 use incremental::views;
 use incremental::{Error, Result};
 use serde_json::json;
@@ -89,6 +89,10 @@ struct Shared {
     steady: OnceLock<Vec<Steady>>,
     heads: Mutex<Heads>,
     compiler: Box<dyn Compiler>,
+    /// The digests that recorders read in this run, as the engine shares them ([`Plugin::read_in_run`]). The recorder of a
+    /// native step takes them, and reads such a file again only where its stamp moved: else each step reads the C compiler's
+    /// programs, headers and libraries once more.
+    read_in_run: Mutex<ReadInRun>,
 }
 
 /// Answers about a module that rest on nothing but the project as it was loaded, so they stay the same for this run.
@@ -210,7 +214,8 @@ impl Shared {
         let mut paths = native::paths_of(&self.project, step_of);
         loop {
             let mut ran = not_done(&step_of.name);
-            let linked = match native::run(&self.project, step_of, paths) {
+            let read_in_run = locked(&self.read_in_run).clone();
+            let linked = match native::run(&self.project, step_of, paths, &read_in_run) {
                 Err(error) => {
                     ran.word = Some(error.to_string());
                     return vec![Event::Ran(ran)];
@@ -568,6 +573,7 @@ impl Lake {
             steady: OnceLock::new(),
             heads,
             compiler,
+            read_in_run: Mutex::default(),
         });
         let ((work, next), (say, ran)) = (channel::<Work>(), channel());
         let next = Arc::new(Mutex::new(next));
@@ -761,6 +767,15 @@ impl Plugin for Lake {
     /// Nobody but a build writes these outputs, and `lake build` in a new directory would make them.
     fn replaces_unread(&self) -> bool {
         true
+    }
+
+    /// The native steps take what earlier ones read. Without them there is nothing to take it.
+    fn asks_read_in_run(&self) -> bool {
+        !self.shared.steps.is_empty()
+    }
+
+    fn read_in_run(&mut self, read: ReadInRun) {
+        *locked(&self.shared.read_in_run) = read;
     }
 
     fn places(&self) -> BTreeMap<String, String> {
