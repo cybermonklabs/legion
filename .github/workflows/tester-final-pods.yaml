@@ -1,0 +1,1403 @@
+name: Tester final pod schedules
+run-name: 'INFRA-8612 final pods · pod-link-base · e60cac8c6550f153c6b72b41afe8c784665c5530'
+
+on:
+  push:
+    branches: ['scratch/INFRA-8612-tester-pods-pod-link-base-5789a6cbd9ac']
+
+permissions:
+  contents: read
+
+cache-mode: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  TESTED_SHA: '5789a6cbd9ac7764a899bb7fc817368ae0967f5b'
+  PRODUCT_SHA: 'e60cac8c6550f153c6b72b41afe8c784665c5530'
+  DRIVER_SHA: 'b9933741711804d6fb4c6bd26af8ccbe22da6774'
+  BASE_SHA: 'd948fc7c0abce45f18e221d67abe1ce9479aee0b'
+  EXPECTED_REF: 'refs/heads/scratch/INFRA-8612-tester-pods-pod-link-base-5789a6cbd9ac'
+  HOST_KIND: 'claude'
+  HOLD_OPS: ''
+  ROWS: 'lost-record/unseen-post upgrade/cut-command handled/answer-behind-a-proxy'
+  MATRIX: 'pod-link-base'
+
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Install pinned encryption
+        id: encryption
+        run: |
+          umask 077
+          out=$RUNNER_TEMP/final-pods
+          mkdir -p "$out/logs"
+          sudo apt-get update > "$out/logs/encryption-install.log" 2>&1
+          sudo apt-get install -y --no-install-recommends 'age=1.1.1-1ubuntu0.24.04.3' >> "$out/logs/encryption-install.log" 2>&1
+          python3 -c 'import sys; assert sys.version_info >= (3, 11)'
+          age --encrypt --recipient 'age1nlrk0euwychjjvgwhmuyekf68n0fjqwf3lmmtspj697634k0a5uqwk36jt' --output "$RUNNER_TEMP/age-recipient-check.age" /dev/null
+          dpkg-query -W age > "$out/encryption-tool.txt"
+          sha256sum "$(command -v age)" >> "$out/encryption-tool.txt"
+
+      - name: Record source and workflow binding
+        id: binding
+        run: |
+          umask 077
+          printf '%s=%s\n' product "$PRODUCT_SHA" driver "$DRIVER_SHA" tested "$TESTED_SHA" base "$BASE_SHA" base_image "${BASE_IMAGE:-}" \
+            host "$HOST_KIND" matrix "$MATRIX" hold_ops "$HOLD_OPS" rows "$ROWS" job "$GITHUB_JOB" workflow_commit "$GITHUB_SHA" \
+            workflow_ref "$GITHUB_WORKFLOW_REF" push_ref "$GITHUB_REF" run_id "$GITHUB_RUN_ID" run_attempt "$GITHUB_RUN_ATTEMPT" \
+            > "$RUNNER_TEMP/final-pods/binding.txt"
+          [ "$GITHUB_EVENT_NAME" = push ]
+          [ "$GITHUB_REF" = "$EXPECTED_REF" ]
+
+      - name: Check out the product with its driver
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '5789a6cbd9ac7764a899bb7fc817368ae0967f5b'
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Bind the exact product, driver and source bytes
+        id: sources
+        run: |
+          umask 077
+          out=$RUNNER_TEMP/final-pods
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          git ls-tree -r HEAD > "$out/source-tree.txt"
+          git diff --raw --no-abbrev --no-renames "$PRODUCT_SHA" HEAD > "$out/driver-entries.txt"
+          if [ -n "$HOLD_OPS" ]; then
+            git rev-parse "$PRODUCT_SHA^" > "$out/held-product-parent.txt"
+            git diff --raw --no-abbrev --no-renames "$PRODUCT_SHA^" "$PRODUCT_SHA" > "$out/held-product-entries.txt"
+          fi
+          cat > "$RUNNER_TEMP/driver-receipt.json" <<'RECEIPT'
+          {
+           "host": "claude",
+           "matrix": "pod-link-base",
+           "rows": [
+            "lost-record/unseen-post",
+            "upgrade/cut-command",
+            "handled/answer-behind-a-proxy"
+           ],
+           "product": "e60cac8c6550f153c6b72b41afe8c784665c5530",
+           "driver": "b9933741711804d6fb4c6bd26af8ccbe22da6774",
+           "base": "d948fc7c0abce45f18e221d67abe1ce9479aee0b",
+           "holdOps": [],
+           "rawRecipient": "age1nlrk0euwychjjvgwhmuyekf68n0fjqwf3lmmtspj697634k0a5uqwk36jt",
+           "agePackage": "1.1.1-1ubuntu0.24.04.3",
+           "launcherSHA256": "d912243142c24b9e26bb3965cf14aa4b7769860eac8be184082d66230a02e55a",
+           "runnerQualifierSHA256": "206083bd1e591c6fe01ade5f2189f51f4a2a37349cfb780678a3369aaa440e6a",
+           "sourceHashRecipe": "SHA-256 of the exact git blob bytes of each driver file; launcher and qualifier hash their exact file bytes",
+           "driverSources": {
+            "scripts/e2e/controls/host-records/pi.patch": "8db75c8ce2f0306e610fcc9f973a622b9437f0366068ca367afdef7cff13d00d",
+            "scripts/e2e/docs/host-records-pod-kind.md": "ed6477a4cdd99bc184b68fdddaf4b3983a4715b034c3c39cbfee7c756f3b7527",
+            "scripts/e2e/docs/host-records-relay.md": "502e6b0a9ab30fd1470b9bbe7b97481ee29fe791096bfd2daed848c89bebffe0",
+            "scripts/e2e/docs/host-records-startup.md": "bd7a74134d4279934839b2ac3c15998acb6f2319cc068aac0afd25bc634efdd0",
+            "scripts/e2e/docs/lib/host-records-access.md": "cefe045d387c50d8324221ace271a7fbaed45c0f4d119eba6d18c0868719213c",
+            "scripts/e2e/docs/lib/host-records-agent.md": "0b2ab5076d7ffccca7348d0db6888d0f1ebaf578294f90d05b6037d5bab076d4",
+            "scripts/e2e/docs/lib/host-records-answers.md": "f5dedadec3f44ff007611598e74603d636a3f4ffe0be75791fe4bf9a90e85663",
+            "scripts/e2e/docs/lib/host-records-card-in-a-turn.md": "c94b847a83da36d375a18d3af327ca8f13cd8c6271913694b0a3e8f2d352c35d",
+            "scripts/e2e/docs/lib/host-records-claude-answers.md": "3e881312ef21b56616de67b38f891b3a3554154b7639e2fc3f80784c26fa84a0",
+            "scripts/e2e/docs/lib/host-records-claude-cut-off.md": "cbbcbf19d8f33ee1eb4ead762accd60da135144ab80eb6a17774f6997166b400",
+            "scripts/e2e/docs/lib/host-records-claude-handled.md": "852feaed8f733e52725217696178dc0c768b3708b109c098f4e6a75e68e5c0f8",
+            "scripts/e2e/docs/lib/host-records-claude-held-card.md": "07c1f488f607b9832175aac3f574c78b2e08ceb39d06bf7591b2fe4b9f847eb7",
+            "scripts/e2e/docs/lib/host-records-claude-saved-cards.md": "1c19c00593601bb0543cf11bded19256b7e8cf51a7261aab5023321f521aad50",
+            "scripts/e2e/docs/lib/host-records-claude-sessions.md": "43034bb56dac8b79bb7246c51e6a609fe3e3ed23d75dfbf9ed7c63266039ff79",
+            "scripts/e2e/docs/lib/host-records-claude-stop.md": "143e178d760cbdddf111aabb121b2339b8f36b1717f9d178aafe28d8ab789d96",
+            "scripts/e2e/docs/lib/host-records-claude-version.md": "fc201b33216b11c42c987d1a0f45d27891568c921e402cc582fdd1090739d066",
+            "scripts/e2e/docs/lib/host-records-claude-waiting.md": "2692068be40422e28ec73bae22342b0a87eae6466e54379a5ec2baeef34365a3",
+            "scripts/e2e/docs/lib/host-records-codex-answers.md": "2935ac48952472fb0a20ddfe295d5496a5e2a51a0e4ab7950721b74eb5a7b6c7",
+            "scripts/e2e/docs/lib/host-records-codex-captures.md": "14ddb6ae456f05f0d1d0e4f82a28c7addf134dfb0073bf78490795d3d20bbf67",
+            "scripts/e2e/docs/lib/host-records-codex-host.md": "eeea631e0220016c41f48dcabe194b657e85ea9f5171580e6cb3a8d5454ee8a4",
+            "scripts/e2e/docs/lib/host-records-codex-hub.md": "3d48a198812d269e808b35d38277051bec41f6955e2d3942a9d639493b80d20b",
+            "scripts/e2e/docs/lib/host-records-codex-install.md": "5a67d51b136820c3a4601e02f719d683ef1736ba2ec1ab843bf533ae2bb20f92",
+            "scripts/e2e/docs/lib/host-records-codex-model.md": "175bf2e0d0db73a5514100f8669befce018cb7a5857d2d7c9c8a42fde05a0d2f",
+            "scripts/e2e/docs/lib/host-records-codex-nats.md": "3f5d1f2defcbe4179cb4da45988e824695e2fd338a779d5c973aa55def26da98",
+            "scripts/e2e/docs/lib/host-records-codex-pod.md": "30c3f6aaf1047d26d540e6a0bd79031e6d9914a3825ed8030fa4ad8b06b70efb",
+            "scripts/e2e/docs/lib/host-records-codex-process.md": "b6f1527c6c67ac358d49ce2539cd230ac59ac0699b859bf9c8186b19b5f86717",
+            "scripts/e2e/docs/lib/host-records-codex-rollout.md": "702bc68ad4b30f2dd730ead97e0bd6906c8638c9b18b91fc2d38d6130347b5f8",
+            "scripts/e2e/docs/lib/host-records-codex-scenarios.md": "d87e2e66115719ca747cc251adb53d05abed6d854420f4d464d11a8f8a83b7bb",
+            "scripts/e2e/docs/lib/host-records-codex-schedules.md": "869a8a41d05d2cd93c6fae874d95b99248cbbf81d428536ad4fe206c3bb1741e",
+            "scripts/e2e/docs/lib/host-records-codex-transitions.md": "3342d301cc4e97b8733c1453db30e6366344e0216af7a0987e2bc29ff8d8aea9",
+            "scripts/e2e/docs/lib/host-records-cut-command.md": "e235b45542a01f5cb42329aeeb94fcc2ab87a4eb4616814cb941bebe5354f930",
+            "scripts/e2e/docs/lib/host-records-database-gate.md": "f1d7bcfc1c95a5e5496d10131a73e3b5c371787d163dd2b2e2a39eae155e525f",
+            "scripts/e2e/docs/lib/host-records-dispatch-gate.md": "c0dadc15fb84f87f7084f34bc81feffa95ee4be666dbe5fc212511aae49bee83",
+            "scripts/e2e/docs/lib/host-records-envoy-call.md": "7d07630f766efa71f122bef9eafa36c34160acb8cd20dc15fe30871d07f59184",
+            "scripts/e2e/docs/lib/host-records-host.md": "53c00a4c77421bf0677649a1c30931848fa2fc89c9b7a7f85a62d12a92dd3fdb",
+            "scripts/e2e/docs/lib/host-records-kill-at-the-row.md": "1f3118040a4d2b4b2e126b8ca34acc03afe618cf48e7adae6cd571b60f3293fc",
+            "scripts/e2e/docs/lib/host-records-line-stops-nothing.md": "31f25969ec6ce495039c202452d8d17d3402b9b510b562cfbd1b204345aff45b",
+            "scripts/e2e/docs/lib/host-records-model.md": "361ca19a785d7fed78dc07a99a46b1b0942e5d313323311fdb87ab9c56b1cffc",
+            "scripts/e2e/docs/lib/host-records-old-launcher.md": "5ca789ff6d15bccadffda18ed6a3baaf7f69f29ca006bc74a136ecd9c744237c",
+            "scripts/e2e/docs/lib/host-records-older-bridge.md": "81ec71a0cd957d70e71d7bd9a5f263c2b9ab05e01a5070838e170fad72f960b8",
+            "scripts/e2e/docs/lib/host-records-options.md": "7cfdebcf4f69fdd1149b84735c16d287519bd7eb7650efa9f28cd08bc7c6fcb6",
+            "scripts/e2e/docs/lib/host-records-outage-line.md": "d1bdf2ab807d1a1e24e9ac45e04a5c5e4077a2991109ed177e9c1393ecec43f9",
+            "scripts/e2e/docs/lib/host-records-pasted-cards.md": "46c9e76613fc28de58b9c90a66ff3cb004c8e381e73904b9363e26e6c7329f49",
+            "scripts/e2e/docs/lib/host-records-pi-agent.md": "4cc7c88ba53d850bc5da9b481c8759f36fa2135961dfe7742d9f69d5c5cc0f2f",
+            "scripts/e2e/docs/lib/host-records-pi-answers.md": "e611e1bc3b0f672f2daf4951857c882e3a9e9eadcee252c7758883c045fb7005",
+            "scripts/e2e/docs/lib/host-records-pi-cannot-tell-saves.md": "5ea85dc2dac1cd21e95d9b5e420326649d76d596b4d8d386073564d93d47293c",
+            "scripts/e2e/docs/lib/host-records-pi-commands.md": "0a334245e30ce7b5d1df1f00a5fa26c860344ceee8ca3874e5280e87d5cfd929",
+            "scripts/e2e/docs/lib/host-records-pi-doors.md": "f69c25fed3600ffd78af41bc3b9eaa53b1d870b21760b5996817cdd6932e123f",
+            "scripts/e2e/docs/lib/host-records-pi-envoy-only-stop.md": "3ab8ac5035fc293d0f001a2f93d2df695f5807e42508ed247c78c712edabfcfd",
+            "scripts/e2e/docs/lib/host-records-pi-follows.md": "09862258203ddb35c4866670c05b737ffc8d6c9c407e8cd6f7eb1970c6fac42b",
+            "scripts/e2e/docs/lib/host-records-pi-gap.md": "8a34775c0d19ce8cb7b94ab0fa9724715093573400ef395e70468ff703b96d69",
+            "scripts/e2e/docs/lib/host-records-pi-handled.md": "83529dd65a236eb87b19729294aba115296fd65f193c5e2310a18e7bf7215095",
+            "scripts/e2e/docs/lib/host-records-pi-host.md": "0a90f5e31c195bbdde8ef5f92096e6807f81972ce67a95ce80ede5c0976688da",
+            "scripts/e2e/docs/lib/host-records-pi-install.md": "a0464848e62a3b4fdeb2a3542278e41203186f087e76bf492769a42b500d7be4",
+            "scripts/e2e/docs/lib/host-records-pi-kill-in-save.md": "02b0697622bea1ee52c0ef02c43eae7ffe7da71dd99e16528dff855a58c10d46",
+            "scripts/e2e/docs/lib/host-records-pi-older-build.md": "7ad349cd12732eb751df08de05bf7c6d6489a32a9e3e25bd6252b7789f406035",
+            "scripts/e2e/docs/lib/host-records-pi-receipt.md": "193c870e61b3bb3963268ea033602e23f930009ac532093b375f6119822146d9",
+            "scripts/e2e/docs/lib/host-records-pi-repeat.md": "1229f724c7d7f4f41592a618f412ba885229e9caddd1cbfdeb5aad789997974b",
+            "scripts/e2e/docs/lib/host-records-pi-rows.md": "943a285bc0a21f3d1a8b0a2fb87962401c1c30d1da0c7efda1b300cd40dd850e",
+            "scripts/e2e/docs/lib/host-records-pi-scenarios.md": "82b471554ba36e735e7f57302b07066dd3821fc13ba04defba4d51c6eeea71ad",
+            "scripts/e2e/docs/lib/host-records-pi-schedules.md": "ad711ea26047ba9abe23827beabc4d77858dc4ef8f589541c7691535909b6e17",
+            "scripts/e2e/docs/lib/host-records-pi-startup.md": "a49e919079afaf896ede669b5c9d3f808b9e3934e1c7129fa65f31776d34a27f",
+            "scripts/e2e/docs/lib/host-records-pi-stop.md": "5f68eef38f77d468592af7b4d5a3e37e73d7478aedb066305073d697814684c8",
+            "scripts/e2e/docs/lib/host-records-pi-upgrade.md": "9a37a04eee95b6b4afa88967a93f4cf049e2c8af0b98c65884c09980c99f1e0f",
+            "scripts/e2e/docs/lib/host-records-receipt-workload.md": "0b06c9f25e5cf9780f29a805d4e47394afb85489d5390205ed9b0e7675435960",
+            "scripts/e2e/docs/lib/host-records-relay-wire.md": "54a0987bf97f2c7b0da1e9356afbcfa88be118ed3888c907c3c8ee9c8e8989a1",
+            "scripts/e2e/docs/lib/host-records-released-plugin-stop.md": "8093eff042591bd115c47bf7e432364743e39d3e80ce328cc76a73ecaab7caf3",
+            "scripts/e2e/docs/lib/host-records-retry-in-the-other-mode.md": "2f82ef99e95cc25c7b3628aad4e99e10f967ed92bed497f2a77b42164cfcb59e",
+            "scripts/e2e/docs/lib/host-records-return.md": "ce4f000ba768f2955944c877b788e98676ea1c6351f9489df9d4e57f35b531ff",
+            "scripts/e2e/docs/lib/host-records-role.md": "a952582f41921abd540c1cef9b0990a78ef4ca9d37d4724d105b3b6132e15c72",
+            "scripts/e2e/docs/lib/host-records-row-freeze.md": "b990e12b5a0f7fb45a0bc95b57397f98c3c5f6b8b5bc2f32c86d36e0b8af7331",
+            "scripts/e2e/docs/lib/host-records-runtime.md": "a00d5749c51274f89d6bf1c3aa433cc8c43878e44f5765008fe45d0be7ff02f8",
+            "scripts/e2e/docs/lib/host-records-scenarios.md": "82a353eb7b5c3f4b83b122495d73706bd90dc7eb58796f7895d93ea67a12e080",
+            "scripts/e2e/docs/lib/host-records-stack.md": "366c7ccf1c428cda2e0a2def46e0051ef9a4e124f85ab1134ec8e83a4b78b5c2",
+            "scripts/e2e/docs/lib/host-records-terminal.md": "cba0a220368051959ad0cf6d96ddf478aaa1a500683c60de5576779d91715eef",
+            "scripts/e2e/docs/lib/host-records-transitions.md": "8f0d917a84c84f2a019974d4edf25b3d41c3a94bca2d8e0412ec3fab47b45988",
+            "scripts/e2e/docs/lib/host-records-unanswered-records.md": "b439dfdd5dff4b62e4be1b2663bbbaaae26ecee1da02bb29b422eb3d14ae6e7c",
+            "scripts/e2e/docs/lib/host-records-unread-losses.md": "89391f574a074a08435cbfd625acb084a13b0bb34823b409f5c5b8189c4f8fb4",
+            "scripts/e2e/docs/lib/host-records-unseen-post.md": "59d05e622a139cec5f9315e2d49a987cefb00c6e4577ce93e4ef3f7a7da183d7",
+            "scripts/e2e/host-records-controls.test.ts": "781b9fd727419ad80d1b341b0ef4da51e27d0bc1a153dfc6ad297f7bc80c958b",
+            "scripts/e2e/host-records-pod-kind.sh": "a18b1a4759d78ace2ddb38685dd875437c4e9b20ff5b5dcfc129e4f5096e3f5c",
+            "scripts/e2e/host-records-relay.sh": "31ec91eb26a67f3a787119257454d4b86aa2efc30e281eb9db99bbfeb9f5dfd9",
+            "scripts/e2e/host-records-relay.ts": "34a04c4cff5965b6c78e182d534c7db49f8e11f75398b7efb9f4bb9f09057411",
+            "scripts/e2e/host-records-startup.sh": "01bc08c25e2815830021921bb10a28b6e6a9eae7ee434d76b0195b9129765026",
+            "scripts/e2e/lib/codex-container.Dockerfile": "2ba81bd01164696700cfafc04597df34b610555fcc987190de23159bc7f4b62c",
+            "scripts/e2e/lib/codex-new-pod.sh": "7f5ad89785a719e7d96002ce25fec8715d98ba772c9d4999c808ed3554599c88",
+            "scripts/e2e/lib/host-records-access.ts": "fbdedda48c9a6603925940de0a91cc334d1aa86fcb327d8f966d211ddcc720df",
+            "scripts/e2e/lib/host-records-agent.ts": "2a731e27c49cb40cfad12235c119f20225513edaacad62740fbc0b36fe89f2e4",
+            "scripts/e2e/lib/host-records-answers.ts": "22072b14e1d0db20525d884a2c576926836dd42f4987ea897bbbb026df7d023a",
+            "scripts/e2e/lib/host-records-card-in-a-turn.ts": "d524f15f564e04214f7e4943dd6a0ad16a2d47c8164b39dfb5026a4d0b4a7ef8",
+            "scripts/e2e/lib/host-records-claude-accepted-before-note.ts": "32111f2286be05eb046f779225f67bef5f9947b0693547c7a50227a2b55870d2",
+            "scripts/e2e/lib/host-records-claude-accepted-command.ts": "1fc4ca86c262ef0ea0ccb0ba8ff4e7e487ecc9204c407b9f47f61f7946358a7b",
+            "scripts/e2e/lib/host-records-claude-answers.ts": "5221111e58856b277f27c21de32b35a0c969175d5644c252369cfbd7b822e399",
+            "scripts/e2e/lib/host-records-claude-cut-off.ts": "287c621d4a735c3f269087604eb0ca25e22fbe2f086dcbe9c080e8a5aac3612d",
+            "scripts/e2e/lib/host-records-claude-early-end.ts": "adee47ddb8124513212572f48f807774703606768767a3feb5c2af4cf00177fe",
+            "scripts/e2e/lib/host-records-claude-fork-topics.ts": "436388d92efb82b2ddfea25fa51372d21a022d713861a2f3a03370d738451c05",
+            "scripts/e2e/lib/host-records-claude-handled.ts": "cc8998a0de5cb7e3cb9dc93e8d7d5fb962329c2b3674b8c9201e3319f54e4f40",
+            "scripts/e2e/lib/host-records-claude-held-card.ts": "b5a397cae38e9917d1341b0c279f9a8c601950e9d24617c0a75468cc54ef80f5",
+            "scripts/e2e/lib/host-records-claude-later-copies.ts": "2653910a3b56825d9e301a575f06e0c6f52097334632c73b0f126cb028db97cd",
+            "scripts/e2e/lib/host-records-claude-main-stop.ts": "0a0d233cf6834ac463c5a62b40169fc4583298b9537ccf311d961eeef608bf47",
+            "scripts/e2e/lib/host-records-claude-retry-stop.ts": "f6a36047e13d239a77f85a7deedefab73fafd857fc6217d9c852ddccf822d130",
+            "scripts/e2e/lib/host-records-claude-saved-cards.ts": "da2039d200302459178a0a6d8f1796dc3a5e1173076bd04028b5c723f8194e8f",
+            "scripts/e2e/lib/host-records-claude-sessions.ts": "5e121c90ba2b4371d61c13b5a336918632596c5b9f29f28c68e0771d754d710a",
+            "scripts/e2e/lib/host-records-claude-stop.ts": "67d2a9f8cb381ec91525c17ed7f178350735b5c8690e0e34af37efc7f04a257e",
+            "scripts/e2e/lib/host-records-claude-version.ts": "1f7f958b8b494a49a1afa80caeb4cbd95f40d04f094e932caf6a58bf4cbd351a",
+            "scripts/e2e/lib/host-records-claude-waiting.ts": "9b863cf98abda68bd9cfab9b2b8a5892b9835f02b0d9861c1defcaf92483fe23",
+            "scripts/e2e/lib/host-records-codex-answers.ts": "5685feee073c2469776b948fae50ac90e97046f57383c5e27317b39a5f49d7de",
+            "scripts/e2e/lib/host-records-codex-captures.ts": "48a62f24d62a1e08a823130a7d9969d831c99940e4aa395e2b9b971c9fb3ffd3",
+            "scripts/e2e/lib/host-records-codex-code-mode-cases.ts": "a4f2e2d04119742cd0e860654f28de21afa92fe373c3780847d5b8a07249908c",
+            "scripts/e2e/lib/host-records-codex-code-mode.ts": "7201fe024759125014028901dfe5a22c50377e240d674745cbd6f7fd51f17703",
+            "scripts/e2e/lib/host-records-codex-container-cuts.ts": "bd8d7c35bab86df6b69f0943d853370aa62e85c9e00b03ba3a40f9ceab5f1e90",
+            "scripts/e2e/lib/host-records-codex-container-orchestrator.ts": "2465d690bf8e04ce5bd9e90ab961d002f5f9b3cfb986d87fcaa156377c7d26c3",
+            "scripts/e2e/lib/host-records-codex-container-stage.ts": "53333fac6d36bb7f221995e1c73dbc98f96fbe13b55bacb041511aa4fba84c93",
+            "scripts/e2e/lib/host-records-codex-cut-off.ts": "053931a6d3cb4f5b0982ed1d90766513e475fd9bc902b2df81e1f55a882f5e88",
+            "scripts/e2e/lib/host-records-codex-dropped-hook.ts": "1345e86808ade69bf4df3a27a3a767e4b46358ca3f49a5daefd893fccecb3e59",
+            "scripts/e2e/lib/host-records-codex-follow-restore.ts": "266bdcf7399924436ec4c774874db6a904851e7e1d99b0c46315cff87792e586",
+            "scripts/e2e/lib/host-records-codex-fork-topics.ts": "00547a58b6ede9aca2d25730e804239943f84c0a38b9d6f012aff4d055456d81",
+            "scripts/e2e/lib/host-records-codex-host.ts": "2576789c33af63cd3ea428318862be8c79d6478a50ca9e5035717cf9987eb05a",
+            "scripts/e2e/lib/host-records-codex-hub.ts": "9628150e4fd3e65cdf26b98be3d22cff0d053f6a9c9e3aa48a4c39051ae9a781",
+            "scripts/e2e/lib/host-records-codex-install.sh": "25e2ff3ced12062f0145446b150dc45a07b113ce79550ea9727632119682e68d",
+            "scripts/e2e/lib/host-records-codex-later-copies.ts": "0118b704bcb1464d98eb8c9edc7567a704712e18365a9144fb14f65257918cb2",
+            "scripts/e2e/lib/host-records-codex-layout.ts": "cfbfb03cf6c04136c5387206fc4856bd5759e0b9a6edc26fa4dfbdc3d60508f6",
+            "scripts/e2e/lib/host-records-codex-lost-lane.ts": "b1e8760531de667e4f114b314cf4e81593da2b93ad80cd098e4e461276702582",
+            "scripts/e2e/lib/host-records-codex-model.ts": "7e499bb72fc9feb333c4a2bec4a07112040cecaedfa9bcfff0f1c5a049734551",
+            "scripts/e2e/lib/host-records-codex-moved-mail.ts": "77732e2b620f2b407c1ba649dd46df12b46a684021dcd438e15ac9a430fcfba0",
+            "scripts/e2e/lib/host-records-codex-nats.ts": "450614612cb0fe42ea6a1afe79bb8933f5d74c19a2587007a3e5712f4982c79e",
+            "scripts/e2e/lib/host-records-codex-notice-turn.ts": "5e52977afe135f0b20238a10c2a63fe0c9f48fd3c53c4bf9fb638455f0f82e66",
+            "scripts/e2e/lib/host-records-codex-pod.ts": "a0d2fc228006bb2964e2ae182cff369ddf1dca3e1debe1da5fcd39425d07b924",
+            "scripts/e2e/lib/host-records-codex-process.ts": "29a1a784e37dc4d8faa9c5803f13b084c33c28cd94f880f36bf790b3ba10df3a",
+            "scripts/e2e/lib/host-records-codex-review-cases.ts": "be7c73ca0e3ea4b403535ab8ba902d2bbadd04e62e332df2b689b9b9a00955e4",
+            "scripts/e2e/lib/host-records-codex-review-orders.ts": "8837cfcba9a1b567f6071555053a615ce87014b22e6e792fdc31794ab2911fe3",
+            "scripts/e2e/lib/host-records-codex-role-new.ts": "6dec5157a22c3b2c39c48bb794058c154c9563c3368541322f0a7ee728804c9b",
+            "scripts/e2e/lib/host-records-codex-role-resume.ts": "4dea318b39c31a5156fd5f2872fdd2341da4633a665e155aeb02c5f9421a2f14",
+            "scripts/e2e/lib/host-records-codex-rollout.ts": "f62e5b2ae849b8a4ba482d42924d80da1dfb58079ffb3a53d5ce75571e2d7900",
+            "scripts/e2e/lib/host-records-codex-scenarios.ts": "fcd23fd24a5d1011845ee4b57e4041dd6f95575970d47ba9f8c7c47830e41aa3",
+            "scripts/e2e/lib/host-records-codex-schedules.ts": "f7f180dcb48c9561c76323ae523aef35c60a6bfc3aed6b770a4af1e83eca3688",
+            "scripts/e2e/lib/host-records-codex-torn-sent-upgrade.ts": "3ac8f49c692e23fbf53c9da4e934d4e69a70814acc537f45636ec32b1fcebe4a",
+            "scripts/e2e/lib/host-records-codex-transitions.ts": "2868e2b84f44b69a1bbdafa243d0becb6e3f1af8936f2b267910730743e89b95",
+            "scripts/e2e/lib/host-records-command-delay-claude.ts": "3de2273f88ba06a702158446de5ed6b3908b21b2e51d364b86891a8a762eed3f",
+            "scripts/e2e/lib/host-records-command-delay-pi.ts": "8d5230e887e453d1cd3c644503bf5239fc4b2f25ee056a9dc2d0769fbd184aa7",
+            "scripts/e2e/lib/host-records-command-delay.ts": "710577746ddbc07d3fce9f5c432d98c08d05f934a7494acb735a91c4295d6518",
+            "scripts/e2e/lib/host-records-cut-command.ts": "4bd8e008154661202bc21e4a851213ac89f160cab111a36aac283aa4bb9d8dbf",
+            "scripts/e2e/lib/host-records-database-gate.ts": "a95dd74fd27b7209adc8f813257e65a9d0cd3a475619dea1fc10981cd6a9e340",
+            "scripts/e2e/lib/host-records-dispatch-gate.ts": "673534b16d72af3367f1c311274004f4a69b92ec38534a3469e6261af133b867",
+            "scripts/e2e/lib/host-records-early-return.ts": "0b8090f95b97c40cbb982f53272000bd1bddb52e42b15be0985eb7c9e5c5a741",
+            "scripts/e2e/lib/host-records-envoy-call.ts": "8dfecb09f29ac6de99cb646c8c4ab617da5396dcf2a5359ba6464fb018101a59",
+            "scripts/e2e/lib/host-records-envoy-only-stop.ts": "167ee62c02f3fb49a7e2320c0bb243af339576ea2197f40cbd96ab2e5f2edbfa",
+            "scripts/e2e/lib/host-records-host.ts": "433be58e47a1a3359e21957fee981754422a8f6a7cc00ec9087b65188492e43b",
+            "scripts/e2e/lib/host-records-kill-at-the-row.ts": "f88d5a625f60760311587d0d5c15453b0fa54f9a12e090c46a018aa660c8b59b",
+            "scripts/e2e/lib/host-records-later-copies.ts": "b8430e898bee9be39701aee96f927a8a3bb167ae7b53dddd81b0c486723159af",
+            "scripts/e2e/lib/host-records-line-stops-nothing.ts": "6d3a8d501089c58cfe425a6bf93942e192e804fc5a2e0e504e4782aedd1dba13",
+            "scripts/e2e/lib/host-records-model.ts": "ce88a644669cc91369976df38c8574c059478a3f7301b31884e3e9f31c6a2744",
+            "scripts/e2e/lib/host-records-new-workspace.ts": "9ea80a95e41ad85e9787cd0a93825471673592b49c6e67219d8ad7650862a16a",
+            "scripts/e2e/lib/host-records-old-launcher.ts": "d1476b08511f687f2239cdab27266455de55d2d60d0c045763f9e3c6693d9209",
+            "scripts/e2e/lib/host-records-older-bridge.ts": "847bcc9cfc0f45c262ff753280656526f5fbfd0620bc8cc6aa9af2f081628513",
+            "scripts/e2e/lib/host-records-options.ts": "36625d3f9604c3be2b59c91e2dfc0981007a690db710c3d2a293840bf83df431",
+            "scripts/e2e/lib/host-records-outage-line.ts": "c47246a80fd84d1e89338f5281d528a1f72e860f233dd8c8e6a604b56a312f89",
+            "scripts/e2e/lib/host-records-pasted-cards.ts": "900cf8fd45ba031601fc08f70afb8497df74a8cb640677dc693d83c68cf35ae2",
+            "scripts/e2e/lib/host-records-pi-accepted-upgrade.ts": "e2200250fec50b6ae05ad3b97770444af00d28d4881fadbd426452b79aa29f2f",
+            "scripts/e2e/lib/host-records-pi-agent.ts": "a73cc641dff9aa28828cdcabc7c00a621abda2771d77a316ea7e5967356bd898",
+            "scripts/e2e/lib/host-records-pi-answers.ts": "fe8ec3c3f5d97fefa1a4c36f8a510fdcd9e433a7d9e9cf650692f871d7d9659e",
+            "scripts/e2e/lib/host-records-pi-behind-a-picture.ts": "5b53cd0ab445f958bea23b7c1c59f36a4939137ff4f5ab1c75f3fb5931fb9dd2",
+            "scripts/e2e/lib/host-records-pi-cannot-tell-saves.ts": "cae0ec0770b8eee119f3e4c0d5ac8a39b4250bc548bc4a2ffb8d4ad038f15eb8",
+            "scripts/e2e/lib/host-records-pi-child-save-hold.ts": "a440b4aef07c7f6495615b28f1b24b87c3051d1b48aae1cb194895d5a248cefc",
+            "scripts/e2e/lib/host-records-pi-child-save.ts": "a5285700e6ec36b0d1a124e06132849c534f7c9696681683cb3dc29c9bf8284d",
+            "scripts/e2e/lib/host-records-pi-commands.ts": "43bffd143f88ce7dc634cb8afa8bd082d16135a85c85243b690a59b3c0990253",
+            "scripts/e2e/lib/host-records-pi-corrected-stop.ts": "66f540e54fbbe41fb02dcc687953b7312a18776314847b4f4de3fb06021609a5",
+            "scripts/e2e/lib/host-records-pi-deadline-edge.ts": "c1b30620859fb8ea231b536b6bfacdd586d0bdb827be6bdb2457737bba8389e7",
+            "scripts/e2e/lib/host-records-pi-doors.ts": "8f75ba8e11b9fc851717c8fc309c618cfd061939f5ffa603eaadef2b31b182ba",
+            "scripts/e2e/lib/host-records-pi-envoy-only-stop.ts": "be14c762548a490f0b6ad3f96383ce0f810eaef28d6fdb8e226f508547af8130",
+            "scripts/e2e/lib/host-records-pi-follows.ts": "0e71d35f3689825a02f2134792d952ee00ef7090b5d7eb772ee35e55eccaaa7d",
+            "scripts/e2e/lib/host-records-pi-fork-written.ts": "cfbdd1ff0b6e6721c9ae6eeb6c07c6cb7150157b53294f0cef60863dc137630f",
+            "scripts/e2e/lib/host-records-pi-fork.ts": "fa4cebecf5876c03b89395f75c260d12c8d1e0545d11574a7904e70083cefa02",
+            "scripts/e2e/lib/host-records-pi-gap.ts": "0125fe0bd82ec2a95caaade0f45d0aabd37842cec0b224a092d2fd7b998b9f00",
+            "scripts/e2e/lib/host-records-pi-handled.ts": "601200ac22eec13c9fa2886e2424e5760eb48eae134fcf1ea8e54dd7ff01c9b5",
+            "scripts/e2e/lib/host-records-pi-host.ts": "c978736773a95c5ae4bb5048b0bf80b8ff455fad0eb79cef238b18cd9e50e5ba",
+            "scripts/e2e/lib/host-records-pi-install.sh": "71cd0d6bafca8eaf7536fbfb5d8c6f909d4f7e269fd0ed17d0f113cf90b309f8",
+            "scripts/e2e/lib/host-records-pi-kill-in-save.ts": "e5a42e93960125050f5864260afa2c9702795d4a55ece615180415e0312f6f87",
+            "scripts/e2e/lib/host-records-pi-late-card-cut.ts": "7381b5c30f4515eaa36bfb12b5f9909bc76d742c4cfd93ed8d71705b26199a16",
+            "scripts/e2e/lib/host-records-pi-later-copies.ts": "f29029adf9d8d47cde634dfbe53ceb90d6362d08e8f5c2a2a0bbde128b04c40e",
+            "scripts/e2e/lib/host-records-pi-old-host-fence.ts": "37283880abe7b4cab0935266f78544f83af3908d7b4d8c0a3e1b9e5e5974167e",
+            "scripts/e2e/lib/host-records-pi-old-pod-controller.ts": "50b0c938b068347dcbaea7c65cf029395ad26588481ec9e6688e5733c962ee80",
+            "scripts/e2e/lib/host-records-pi-old-pod-stage.ts": "96b48c6b2d275943b2410bb59616ecc609bd8e18cda9af6c53554833fb297fc7",
+            "scripts/e2e/lib/host-records-pi-older-build.ts": "ca3ac9e3f93518915abac3d52cc6cdff6461c1e1ac6fadae716463ad7b26af2d",
+            "scripts/e2e/lib/host-records-pi-own-picture-stop.ts": "d07b827f420c207ff5ec69580cf33a9369a9b14736b091a81862cc5f22032faa",
+            "scripts/e2e/lib/host-records-pi-receipt.ts": "7075d7582903f841f6e4f1e3568728ab85e32124bd394fbdab62d9b8145eaa4f",
+            "scripts/e2e/lib/host-records-pi-repair-batch.ts": "c4329abdf78585a57140019c7faf367a4460df5c00d37b0e6cf0cb971378da76",
+            "scripts/e2e/lib/host-records-pi-repeat.ts": "1be3a1ec764c2fe94f1fd180c86972e2923021ab9c94af13f96382e275ede568",
+            "scripts/e2e/lib/host-records-pi-rows.ts": "3d8fceebbc3374e0371d75c943fc38e58dcb764b80b420148297257cef8b0fc9",
+            "scripts/e2e/lib/host-records-pi-scenarios.ts": "be642b69112c0a4891b50fed4347bd3264af97519f9558cdb457be835f6cfb6d",
+            "scripts/e2e/lib/host-records-pi-schedules.ts": "2d30c34820500c752ae6e99049d282718307ef506d83b2ce0eb794df6722df28",
+            "scripts/e2e/lib/host-records-pi-sql-row-freeze.ts": "de239ea1b5049326057d05df1d400951deb2e44ce8fc401a9ce9c18cf255f2ce",
+            "scripts/e2e/lib/host-records-pi-sql-row-watch.ts": "deffd5b4125fca2aaafa27eba6ade3ab4f41d5359d64cb489c291e41ceeed788",
+            "scripts/e2e/lib/host-records-pi-startup.ts": "d0ba87823522d59268d609e985a68abf3320f174f48ad07907951b294379e622",
+            "scripts/e2e/lib/host-records-pi-stop.ts": "b3ad4d6335b0bf5380db3039e96073a32255009849d8ed60a2a19d567c544eac",
+            "scripts/e2e/lib/host-records-pi-stopped-journal.ts": "ad7007e966960c1d60cb25ec9ca3a802d700f41d3a897ffd847fdb2e8816dc82",
+            "scripts/e2e/lib/host-records-pi-takeover-regressions.ts": "6e1b5a74098951ea33a9d6c1f6023432ed93bf1470ce2e80715097cad1ada6c6",
+            "scripts/e2e/lib/host-records-pi-two-sessions.ts": "849fd789cacc64588e47907a984beea03c0eb0c57a7024f355e644042cca8a0f",
+            "scripts/e2e/lib/host-records-pi-upgrade.ts": "7d91bacb167681de9c480e938355c2482188949f9aef44205dc03cba205cc808",
+            "scripts/e2e/lib/host-records-receipt-workload.ts": "f330c5719886959e2b4b73533f15880221f5ce62654e8ad62468d509da29da3e",
+            "scripts/e2e/lib/host-records-relay-wire.ts": "6e1cb022bace02904645d96e0d71a5a249739f99946c044b425a1be9c8d2f2e8",
+            "scripts/e2e/lib/host-records-released-plugin-stop.ts": "8836473b4d0060c474bd038cc957fbdc7dcc005cf56bba97a46e8cbf37a9f543",
+            "scripts/e2e/lib/host-records-retry-in-the-other-mode.ts": "544a516fd373259d96409bda9b73f8806b2a309a4edf5d114f1f20b9a976ba44",
+            "scripts/e2e/lib/host-records-return.ts": "1bf53b6926c260ab8a436900c5d4e37c01d0f91159341cb1b83e1f5d9381b83d",
+            "scripts/e2e/lib/host-records-role.ts": "b7a99dcc72d3aa99f5e6c36f343a139bd8f26705a8ac7958bb117e327f375bdb",
+            "scripts/e2e/lib/host-records-row-freeze.ts": "02c222d17b0d28ec2240155012add09feea601db3b92ea718bd8dc948c8a05c7",
+            "scripts/e2e/lib/host-records-runtime.ts": "6411ebf0330120f2d2b481e67849e79fe0e73d9444c027caffc8d67d355d5513",
+            "scripts/e2e/lib/host-records-scenarios.ts": "86571f0deb6ff64f998acb52ec87f9e3e37349834761ea30f883044c805a9725",
+            "scripts/e2e/lib/host-records-stack.sh": "fc534550995393753bad2bf21fc29d956a77f9b47da641fa582f65299513ff26",
+            "scripts/e2e/lib/host-records-terminal.ts": "998df5668ea6a97567d74f81f51d43b824fa6bbec4533fc36393c64530eadd50",
+            "scripts/e2e/lib/host-records-transitions.ts": "2e4e81ce7207ae6f6ce61173a8dbb368775057d987e9b6de738caa7c48c5a715",
+            "scripts/e2e/lib/host-records-unanswered-records.ts": "e973f04e987e408d7afbf118ee7a9dc4701bd951bda0d2a7a78a854cc918285c",
+            "scripts/e2e/lib/host-records-unread-losses.ts": "6b46697d47d22083a741130983e320122f6661eb610a74b9a8577c3ce1fd0031",
+            "scripts/e2e/lib/host-records-unseen-post.ts": "82182b70b4f9142fcfbd2fb23231dcdc97993dfc74906a2dc081248562993074",
+            "scripts/e2e/lib/host-records-upgrade-boundary.ts": "fa5eea4489e10424d82fa1655786fc6b1f801f40875bc77e903ac12715f48e32",
+            "scripts/e2e/lib/host-records-validate-selections.ts": "da2142492e1e1825b4787ba12d3c99b833591f38e68bc3f2da4538150e93c375",
+            "scripts/e2e/lib/main-claude-compatibility.sh": "bcc0e97655736aed391972a36dea2a4fa410d7cc1fed06c1cbc9749925ebcaef",
+            "scripts/e2e/testdata/host-records-claude/2.1.311/package-lock.json": "ded13fdd9eb97da49764257470d9d74a93eb069a841585409a7ff884a5c24186",
+            "scripts/e2e/testdata/host-records-claude/2.1.311/package.json": "791e36e1e430d453389ef393705479c328f810d98aba173d2b6ce5301af1397d",
+            "scripts/e2e/testdata/host-records-claude/2.1.355/package-lock.json": "4f2dc6c8f32e16f71b60abe7c9b1e138e9bea197df49f05526371717df41ef78",
+            "scripts/e2e/testdata/host-records-claude/2.1.355/package.json": "623f0fefa939b0a2060ce9a55a0ec7eb9013fd218452275eded466a8f6789999",
+            "scripts/e2e/testdata/host-records-claude/2.1.358/package-lock.json": "f212bf0c9082c584150ff13d729f7641ea130adbb68c1a8d91888539afe5c227",
+            "scripts/e2e/testdata/host-records-claude/2.1.358/package.json": "e1ef200d7bcb2b820c5d844dc47a7d590d951ce7ef8df38f563cfc230b3957c3"
+           },
+           "removedProductDriverFiles": []
+          }
+          RECEIPT
+          python3 - <<'PYBIND'
+          import hashlib, json, os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          receipt = json.loads((root / "driver-receipt.json").read_text())
+          if (receipt["product"], receipt["driver"]) != (os.environ["PRODUCT_SHA"], os.environ["DRIVER_SHA"]):
+              raise SystemExit("The source receipt names another product or driver")
+          expected, removed = receipt["driverSources"], set(receipt["removedProductDriverFiles"])
+          changed = {line.split("\t", 1)[1] for line in (root / "final-pods/driver-entries.txt").read_text().splitlines()}
+          wrong = sorted(path for path, digest in expected.items()
+                         if Path(path).is_symlink() or not Path(path).is_file()
+                         or hashlib.sha256(Path(path).read_bytes()).hexdigest() != digest)
+          left = sorted(path for path in removed if Path(path).exists())
+          outside = sorted(changed - set(expected) - removed)
+          for label, paths in [("Driver bytes differ from the receipt", wrong), ("Product driver files were not removed", left),
+                               ("The tested commit changes the product outside its driver", outside)]:
+              if paths:
+                  raise SystemExit(f"::error::{label}: {' '.join(paths)}")
+          receipt.update(fixture=os.environ["TESTED_SHA"], workflow=os.environ["GITHUB_SHA"], driverSourcesCompared=len(expected))
+          (root / "final-pods/preparation-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+          PYBIND
+
+      - uses: ./.github/actions/setup-bun
+        id: bun
+
+      - name: Install frozen workspace dependencies
+        id: dependencies
+        run: |
+          bun install --frozen-lockfile --ignore-scripts \
+            > "$RUNNER_TEMP/final-pods/logs/install-workspace.log" 2>&1
+
+      - name: Generate the plugin API inputs
+        id: api
+        run: |
+          bun packages/contracts/scripts/gen-api.ts \
+            > "$RUNNER_TEMP/final-pods/logs/generate-api.log" 2>&1
+
+      - name: Qualify the exact driver before any driver program, host or image build
+        id: qualification
+        env:
+          CASES: handled/after-answer
+          EXTRA: ''
+          BASE: ''
+        run: |
+          umask 077
+          python3 - <<'PYQUALIFIER'
+          import os
+          from pathlib import Path
+          (Path(os.environ["RUNNER_TEMP"]) / "final-pods-qualifier.sh").write_bytes(bytes.fromhex("23212f7573722f62696e2f656e7620626173680a736574202d65756f20706970656661696c0a726f6f743d245057440a6f75743d2452554e4e45525f54454d502f726573756d652d6472697665722d7175616c696669636174696f6e0a6d6b646972202d702022246f7574220a3a2022247b484f53545f4b494e443a3f7d222022247b43415345533a3f7d220a666f72206520696e20247b45585452413a2d7d3b20646f206578706f72742022247b653f7d223b20646f6e650a62756e206275696c64202d2d7461726765743d62756e202d2d7061636b616765733d65787465726e616c202d2d6f75746469723d22246f75742f62756e646c652220736372697074732f6532652f686f73742d7265636f7264732d72656c61792e7473203e2022246f75742f62756e646c652e6c6f672220323e2631207c7c207b206361742022246f75742f62756e646c652e6c6f67223b206578697420313b207d0a7072696e7466202725737c25737c25737c25737c25737c25737c5c6e2720746869732d6a6f62202224484f53545f4b494e44222022247b424153453a2d7d222022247b56455253494f4e3a2d7d222022247b45585452413a2d7d22202224434153455322203e2022246f75742f6d61747269782e747874220a62756e20736372697074732f6532652f6c69622f686f73742d7265636f7264732d76616c69646174652d73656c656374696f6e732e74732022246f75742f6d61747269782e74787422203e2022246f75742f73656c656374696f6e732e6c6f672220323e2631207c7c207b206361742022246f75742f73656c656374696f6e732e6c6f67223b206578697420313b207d0a72656164202d72612077616e746564203c3c3c2022244341534553220a67726570202d714520225e247b2377616e7465645b405d7d207363686564756c65732073656c656374656420222022246f75742f73656c656374696f6e732e6c6f6722207c7c207b206361742022246f75742f73656c656374696f6e732e6c6f67223b206563686f2022457870656374656420247b2377616e7465645b405d7d2073656c6563746564207363686564756c6573223b206578697420313b207d0a656e74726965733d286532652f686f73742d7265636f7264732d72656c61792e7473290a666f7220657874726120696e206167656e742070692d6167656e7420636f6465782d68756220726f772d667265657a652070692d6f6c6465722d6275696c6420636f6465782d636f6e7461696e65722d737461676520636f6465782d636f6e7461696e65722d6f7263686573747261746f7220636f6465782d636f6e7461696e65722d637574732070692d6f6c642d706f642d73746167652070692d6f6c642d706f642d636f6e74726f6c6c65722070692d6368696c642d736176652d686f6c642070692d7468726561642d686f6c643b20646f0a20205b2021202d662022736372697074732f6532652f6c69622f686f73742d7265636f7264732d2465787472612e747322205d207c7c20656e74726965732b3d28226532652f6c69622f686f73742d7265636f7264732d2465787472612e747322290a646f6e650a72633d300a2863642073637269707473202626206e6f6465202d2d6d61782d6f6c642d73706163652d73697a653d32303438202e2e2f6e6f64655f6d6f64756c65732f747970657363726970742f62696e2f747363202d2d6e6f456d6974202d2d736b69704c6962436865636b202d2d737472696374202d2d65786163744f7074696f6e616c50726f706572747954797065732066616c7365202d2d7461726765742065736e657874202d2d6d6f64756c65207072657365727665202d2d6d6f64756c655265736f6c7574696f6e2062756e646c6572202d2d74797065732062756e202d2d616c6c6f77496d706f7274696e675473457874656e73696f6e732022247b656e74726965735b405d7d2229203e2022246f75742f74797065732e6c6f672220323e2631207c7c2072633d243f0a5b202224726322202d65712030205d207c7c207b206361742022246f75742f74797065732e6c6f67223b206578697420313b207d0a707974686f6e33202d2022246f75742f74797065732e6c6f6722203c3c275059270a66726f6d20706174686c696220696d706f727420506174680a696d706f7274207379730a726f7773203d205b6c696e6520666f72206c696e6520696e2050617468287379732e617267765b315d292e726561645f7465787428292e73706c69746c696e65732829206966206c696e652e737461727473776974682828276532652f6c69622f686f73742d7265636f726473272c20276532652f686f73742d7265636f7264732729295d0a696620726f77733a0a202020207072696e7428275c6e272e6a6f696e28726f777329290a2020202072616973652053797374656d45786974282744726976657220686173207479706520646961676e6f737469637327290a7072696e7428276472697665722074797065733a206e6f20646961676e6f737469637327290a50590a636f6e74726f6c3d24286d6b74656d70202224726f6f742f736372697074732f6532652f6c69622f686f73742d7265636f7264732d6472697665722d747970652d636f6e74726f6c2e5858585858582e747322290a7072696e7466202725735c6e2720276578706f727420636f6e73742077726f6e673a206e756d626572203d20226e6f742061206e756d626572223b27203e202224636f6e74726f6c220a636f6e74726f6c5f72633d300a2863642073637269707473202626206e6f6465202d2d6d61782d6f6c642d73706163652d73697a653d323536202e2e2f6e6f64655f6d6f64756c65732f747970657363726970742f62696e2f747363202d2d6e6f456d6974202d2d736b69704c6962436865636b202d2d7461726765742065736e657874202d2d6d6f64756c65207072657365727665202d2d6d6f64756c655265736f6c7574696f6e2062756e646c6572202d2d74797065732062756e20226532652f6c69622f247b636f6e74726f6c23232a2f7d2229203e2022246f75742f747970652d636f6e74726f6c2e6c6f672220323e2631207c7c20636f6e74726f6c5f72633d243f0a726d202d66202224636f6e74726f6c220a5b202224636f6e74726f6c5f726322202d65712032205d207c7c207b206361742022246f75742f747970652d636f6e74726f6c2e6c6f67223b206578697420313b207d0a67726570202d712027686f73742d7265636f7264732d6472697665722d747970652d636f6e74726f6c2e2a545332333232272022246f75742f747970652d636f6e74726f6c2e6c6f6722207c7c207b206361742022246f75742f747970652d636f6e74726f6c2e6c6f67223b206578697420313b207d0a6563686f202774797065206e6567617469766520636f6e74726f6c3a20657870656374656420696e636f6d70617469626c652061737369676e6d656e742072656a6563746564270a5b202d7a2022242867697420737461747573202d2d706f7263656c61696e202d2d2073637269707473207061636b616765732922205d207c7c207b2067697420737461747573202d2d706f7263656c61696e202d2d2073637269707473207061636b616765733b206563686f20275175616c696669636174696f6e206368616e67656420746865207465737465642074726565273b206578697420313b207d0a707974686f6e33202d2022246f7574222022247b2377616e7465645b405d7d222022247b656e74726965735b405d7d22203c3c275059270a696d706f727420686173686c69622c206a736f6e2c2073756270726f636573732c207379730a66726f6d20706174686c696220696d706f727420506174680a6f75742c2073656c6563746f72732c20656e7472696573203d2050617468287379732e617267765b315d292c20696e74287379732e617267765b325d292c207379732e617267765b333a5d0a7061746873203d205b27736372697074732f6532652f686f73742d7265636f7264732d72656c61792e7473272c202a736f72746564286d6170287374722c20506174682827736372697074732f6532652f6c696227292e676c6f622827686f73742d7265636f7264732a272929295d0a686f6f6b73203d205061746828277061636b616765732f636c617564652d656e766f792f636f6465782f686f6f6b732f686f6f6b732e6a736f6e27290a696620686f6f6b732e69735f66696c6528293a0a2020202070617468732e617070656e642873747228686f6f6b7329290a286f7574202f20277175616c696669636174696f6e2e6a736f6e27292e77726974655f74657874286a736f6e2e64756d7073287b0a2020202027636f6d6d6974273a2073756270726f636573732e636865636b5f6f7574707574285b27676974272c20277265762d7061727365272c202748454144275d2c20746578743d54727565292e737472697028292c0a202020202762756e646c65273a202770617373272c202773656c6563746f7273273a2073656c6563746f72732c202774797065456e7472696573273a20656e74726965732c202764726976657254797065446961676e6f7374696373273a20302c0a2020202027747970654e65676174697665436f6e74726f6c273a2027545332333232272c0a2020202027736f7572636573273a207b703a20686173686c69622e73686132353628506174682870292e726561645f62797465732829292e686578646967657374282920666f72207020696e20706174687320696620506174682870292e69735f66696c6528297d2c0a7d2c20696e64656e743d3229202b20275c6e27290a50590a6361742022246f75742f73656c656374696f6e732e6c6f67220a"))
+          PYQUALIFIER
+          printf '%s  %s\n' '206083bd1e591c6fe01ade5f2189f51f4a2a37349cfb780678a3369aaa440e6a' "$RUNNER_TEMP/final-pods-qualifier.sh" | sha256sum --check --status
+          bash "$RUNNER_TEMP/final-pods-qualifier.sh"
+
+      - name: Check that the driver selects every row for a pod
+        id: selection
+        env:
+          SELECT_BASE_IMAGE: 'localhost:5001/legion-worker@sha256:0000000000000000000000000000000000000000000000000000000000000000'
+        run: |
+          umask 077
+          python3 - <<'PYSELECT'
+          import json, os, subprocess
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          host, base = os.environ["HOST_KIND"], os.environ["SELECT_BASE_IMAGE"]
+          rows = os.environ["ROWS"].split()
+          for row in rows:
+              case, name = row.split("/")
+              done = subprocess.run(
+                  ["bash", "scripts/e2e/host-records-pod-kind.sh", "--host", host, "--case", case, "--schedule", name,
+                   *(["--base-image", base] if base else []), "--evidence-dir", "/not-used-by-selection"],
+                  env={**os.environ, "HOST_RECORDS_VALIDATE_ONLY": "1"}, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+              log = root / f"final-pods/logs/select-{case}-{name}.log"
+              log.write_text(f"exit={done.returncode}\n{done.stdout}{done.stderr}")
+              chosen = json.loads(done.stdout) if done.returncode == 0 else {"selection": {}, "schedules": []}
+              found = [(item["host"], item["case"], item["name"]) for item in chosen["schedules"] if "pod" in item["placement"]]
+              if chosen["selection"].get("placement") != "pod" or len(chosen["schedules"]) != 1 or found != [(host, case, name)]:
+                  raise SystemExit(f"::error::The driver does not select {row} as one {host} pod row (exit {done.returncode})")
+          record = json.dumps({
+              "commit": os.environ["TESTED_SHA"], "placement": "pod", "host": host, "rows": rows, "baseImage": base or None,
+              "baseImageIsPlaceholder": base.endswith("@sha256:" + "0" * 64), "hostStarted": False,
+          }, indent=2) + "\n"
+          (root / "final-pods-selection").mkdir()
+          for directory in ("final-pods-selection", "final-pods"):
+              (root / directory / "pod-selections.json").write_text(record)
+          print(f"{len(rows)} pod rows selected; no host started")
+          PYSELECT
+
+      - name: Stop what is left and capture its state
+        id: capture
+        if: always()
+        env:
+          OUTCOMES: 'encryption=${{ steps.encryption.outcome }} binding=${{ steps.binding.outcome }} checkout=${{ steps.checkout.outcome }} sources=${{ steps.sources.outcome }} bun=${{ steps.bun.outcome }} dependencies=${{ steps.dependencies.outcome }} api=${{ steps.api.outcome }} qualification=${{ steps.qualification.outcome }} selection=${{ steps.selection.outcome }}'
+        run: |
+          umask 077
+          out=$RUNNER_TEMP/final-pods
+          mkdir -p "$out/logs" "$RUNNER_TEMP/evidence"
+          printf '%s\n' $OUTCOMES > "$out/outcomes.txt"
+          pkill -KILL -f -- "$RUNNER_TEMP/evidence/" || true
+          docker ps -a --no-trunc > "$out/logs/remaining-containers.txt" 2>&1 || true
+          for id in $(docker ps -aq 2> /dev/null || true); do
+            docker inspect "$id" > "$out/logs/container-$id.json" 2>&1 || true
+            docker logs "$id" > "$out/logs/container-$id.log" 2>&1 || true
+          done
+          df -h > "$out/logs/disk-at-exit.txt" 2>&1 || true
+
+      - name: Encrypt the raw record
+        id: encrypt
+        if: always()
+        run: |
+          set -euo pipefail
+          umask 077
+          upload=$RUNNER_TEMP/final-pods-upload
+          mkdir -m 700 "$upload"
+          python3 - "$upload" <<'PYTRANSPORTINIT'
+          import json, os, sys
+          from pathlib import Path
+          (Path(sys.argv[1]) / "transport.json").write_text(json.dumps({
+              "schema": 1, "job": os.environ["GITHUB_JOB"], "matrix": os.environ["MATRIX"],
+              "fixture": os.environ["TESTED_SHA"], "workflow": os.environ["GITHUB_SHA"],
+              "product": os.environ["PRODUCT_SHA"], "driver": os.environ["DRIVER_SHA"], "base": os.environ["BASE_SHA"] or None,
+              "rawEncrypted": False, "tarExit": None, "ageExit": None, "ciphertextSHA256": None, "ciphertextBytes": None,
+          }, indent=2) + "\n")
+          PYTRANSPORTINIT
+          mkdir -p "$RUNNER_TEMP/final-pods" "$RUNNER_TEMP/evidence"
+          set +e
+          tar --exclude='evidence/*/stack/bin' -czf - -C "$RUNNER_TEMP" final-pods evidence 2> "$RUNNER_TEMP/final-pods-archive.stderr" \
+            | age --encrypt --recipient 'age1nlrk0euwychjjvgwhmuyekf68n0fjqwf3lmmtspj697634k0a5uqwk36jt' --output "$upload/raw-evidence.tar.gz.age.partial" 2> "$RUNNER_TEMP/final-pods-encryption.stderr"
+          status=("${PIPESTATUS[@]}")
+          set -e
+          python3 - "$upload" "${status[0]}" "${status[1]}" <<'PYTRANSPORT'
+          import hashlib, json, sys
+          from pathlib import Path
+          out = Path(sys.argv[1])
+          transport = json.loads((out / "transport.json").read_text())
+          transport.update(tarExit=int(sys.argv[2]), ageExit=int(sys.argv[3]))
+          partial = out / "raw-evidence.tar.gz.age.partial"
+          encrypted = transport["tarExit"] == 0 and transport["ageExit"] == 0 and partial.is_file() and not partial.is_symlink()
+          if encrypted:
+              try:
+                  size = partial.stat().st_size
+                  if size == 0:
+                      encrypted = False
+                  else:
+                      with partial.open("rb") as stream:
+                          digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                      partial.replace(out / "raw-evidence.tar.gz.age")
+                      transport.update(rawEncrypted=True, ciphertextSHA256=digest, ciphertextBytes=size)
+              except OSError:
+                  encrypted = False
+          if not encrypted:
+              partial.unlink(missing_ok=True)
+          (out / "transport.json").write_text(json.dumps(transport, indent=2) + "\n")
+          raise SystemExit(0 if encrypted else 1)
+          PYTRANSPORT
+
+      - name: Upload the ciphertext and the public records
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: final-pods-pod-link-base-5789a6cbd9ac7764a899bb7fc817368ae0967f5b-${{ github.run_attempt }}-qualify
+          path: |
+            ${{ runner.temp }}/final-pods-upload/transport.json
+            ${{ runner.temp }}/final-pods-upload/raw-evidence.tar.gz.age
+            ${{ runner.temp }}/final-pods-qualifier.sh
+            ${{ runner.temp }}/final-pods-selection/pod-selections.json
+            ${{ runner.temp }}/resume-driver-qualification/qualification.json
+            ${{ runner.temp }}/resume-driver-qualification/matrix.txt
+            ${{ runner.temp }}/resume-driver-qualification/selections.log
+            ${{ runner.temp }}/resume-driver-qualification/bundle.log
+            ${{ runner.temp }}/resume-driver-qualification/types.log
+            ${{ runner.temp }}/resume-driver-qualification/type-control.log
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  base-image:
+    needs: qualify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      image: ${{ steps.archive.outputs.image }}
+    steps:
+      - name: Install pinned encryption
+        id: encryption
+        run: |
+          umask 077
+          out=$RUNNER_TEMP/final-pods
+          mkdir -p "$out/logs"
+          sudo apt-get update > "$out/logs/encryption-install.log" 2>&1
+          sudo apt-get install -y --no-install-recommends 'age=1.1.1-1ubuntu0.24.04.3' >> "$out/logs/encryption-install.log" 2>&1
+          python3 -c 'import sys; assert sys.version_info >= (3, 11)'
+          age --encrypt --recipient 'age1nlrk0euwychjjvgwhmuyekf68n0fjqwf3lmmtspj697634k0a5uqwk36jt' --output "$RUNNER_TEMP/age-recipient-check.age" /dev/null
+          dpkg-query -W age > "$out/encryption-tool.txt"
+          sha256sum "$(command -v age)" >> "$out/encryption-tool.txt"
+
+      - name: Record source and workflow binding
+        id: binding
+        run: |
+          umask 077
+          printf '%s=%s\n' product "$PRODUCT_SHA" driver "$DRIVER_SHA" tested "$TESTED_SHA" base "$BASE_SHA" base_image "${BASE_IMAGE:-}" \
+            host "$HOST_KIND" matrix "$MATRIX" hold_ops "$HOLD_OPS" rows "$ROWS" job "$GITHUB_JOB" workflow_commit "$GITHUB_SHA" \
+            workflow_ref "$GITHUB_WORKFLOW_REF" push_ref "$GITHUB_REF" run_id "$GITHUB_RUN_ID" run_attempt "$GITHUB_RUN_ATTEMPT" \
+            > "$RUNNER_TEMP/final-pods/binding.txt"
+          [ "$GITHUB_EVENT_NAME" = push ]
+          [ "$GITHUB_REF" = "$EXPECTED_REF" ]
+
+      - name: Check out the base
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'd948fc7c0abce45f18e221d67abe1ce9479aee0b'
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Read the base's source entries and build stamps
+        id: stamps
+        run: |
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          mkdir -p "$RUNNER_TEMP/base"
+          git ls-tree -r HEAD > "$RUNNER_TEMP/base/source-tree.txt"
+          git fetch --no-tags --filter=blob:none origin +refs/heads/main:refs/remotes/origin/main \
+            > "$RUNNER_TEMP/final-pods/logs/fetch-main.log" 2>&1
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp --main refs/remotes/origin/main "$BASE_SHA" \
+            2> "$RUNNER_TEMP/final-pods/logs/contract-order.log")
+          omp_pin=$(<.omp-pin)
+          printf 'contract_order=%s\nomp_version=%s\n' "$stamp" "${omp_pin##*@}" | tee "$RUNNER_TEMP/base/stamps.txt" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/worker-notice-sources
+        id: notices
+        with:
+          source-directory: .
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        id: buildx
+        with:
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      - name: Build the base's production worker once
+        id: worker
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: 'false'
+        with:
+          context: .
+          build-contexts: ${{ steps.notices.outputs.build-contexts }}
+          file: packages/daemon/docker/worker.Dockerfile
+          platforms: linux/amd64
+          push: false
+          provenance: false
+          github-token: ''
+          outputs: type=oci,dest=${{ runner.temp }}/base/worker.oci.tar
+          labels: |
+            org.opencontainers.image.revision=d948fc7c0abce45f18e221d67abe1ce9479aee0b
+            dev.legion.omp-version=${{ steps.stamps.outputs.omp_version }}
+          build-args: |
+            LEGION_REVISION=d948fc7c0abce45f18e221d67abe1ce9479aee0b
+            LEGION_CONTRACT_ORDER=${{ steps.stamps.outputs.contract_order }}
+
+      - name: Read the base image's digest and revision
+        id: archive
+        run: |
+          archive=$RUNNER_TEMP/base/worker.oci.tar
+          digest=$(tar -xOf "$archive" index.json |
+            jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
+          skopeo inspect --config "oci-archive:$archive" > "$RUNNER_TEMP/base/image-config.json"
+          test "$(jq -r '.config.Labels["org.opencontainers.image.revision"]' "$RUNNER_TEMP/base/image-config.json")" = "$BASE_SHA"
+          printf 'image=localhost:5001/legion-worker@%s\n' "$digest" | tee -a "$RUNNER_TEMP/base/stamps.txt" >> "$GITHUB_OUTPUT"
+
+      - name: Hand the public base image to the row job
+        id: base-artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: final-pods-base-d948fc7c0abce45f18e221d67abe1ce9479aee0b
+          path: |
+            ${{ runner.temp }}/base/worker.oci.tar
+            ${{ runner.temp }}/base/source-tree.txt
+            ${{ runner.temp }}/base/stamps.txt
+            ${{ runner.temp }}/base/image-config.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+      - name: Collect worker build logs
+        id: build-logs
+        if: always() && (steps.worker.outcome == 'success' || steps.worker.outcome == 'failure')
+        env:
+          BUILDER: ${{ steps.buildx.outputs.name }}
+          BUILD_IMAGE_ID: ${{ steps.worker.outputs.imageid }}
+          BUILD_DIGEST: ${{ steps.worker.outputs.digest }}
+        run: |
+          umask 077
+          out=$RUNNER_TEMP/final-pods
+          printf 'image_id=%s\ndigest=%s\n' "$BUILD_IMAGE_ID" "$BUILD_DIGEST" > "$out/worker-build-output.txt"
+          docker info > "$out/logs/docker-info.txt" 2>&1 || printf 'docker_info_exit=%s\n' "$?" >> "$out/worker-build-output.txt"
+          docker buildx --builder "$BUILDER" history logs > "$out/logs/worker-build.log" 2>&1 || \
+            printf 'history_logs_exit=%s\n' "$?" >> "$out/worker-build-output.txt"
+
+      - name: Stop what is left and capture its state
+        id: capture
+        if: always()
+        env:
+          OUTCOMES: 'encryption=${{ steps.encryption.outcome }} binding=${{ steps.binding.outcome }} checkout=${{ steps.checkout.outcome }} stamps=${{ steps.stamps.outcome }} notices=${{ steps.notices.outcome }} buildx=${{ steps.buildx.outcome }} worker=${{ steps.worker.outcome }} archive=${{ steps.archive.outcome }} base-artifact=${{ steps.base-artifact.outcome }} build-logs=${{ steps.build-logs.outcome }}'
+        run: |
+          umask 077
+          out=$RUNNER_TEMP/final-pods
+          mkdir -p "$out/logs" "$RUNNER_TEMP/evidence"
+          printf '%s\n' $OUTCOMES > "$out/outcomes.txt"
+          pkill -KILL -f -- "$RUNNER_TEMP/evidence/" || true
+          docker ps -a --no-trunc > "$out/logs/remaining-containers.txt" 2>&1 || true
+          for id in $(docker ps -aq 2> /dev/null || true); do
+            docker inspect "$id" > "$out/logs/container-$id.json" 2>&1 || true
+            docker logs "$id" > "$out/logs/container-$id.log" 2>&1 || true
+          done
+          df -h > "$out/logs/disk-at-exit.txt" 2>&1 || true
+
+      - name: Encrypt the raw record
+        id: encrypt
+        if: always()
+        run: |
+          set -euo pipefail
+          umask 077
+          upload=$RUNNER_TEMP/final-pods-upload
+          mkdir -m 700 "$upload"
+          python3 - "$upload" <<'PYTRANSPORTINIT'
+          import json, os, sys
+          from pathlib import Path
+          (Path(sys.argv[1]) / "transport.json").write_text(json.dumps({
+              "schema": 1, "job": os.environ["GITHUB_JOB"], "matrix": os.environ["MATRIX"],
+              "fixture": os.environ["TESTED_SHA"], "workflow": os.environ["GITHUB_SHA"],
+              "product": os.environ["PRODUCT_SHA"], "driver": os.environ["DRIVER_SHA"], "base": os.environ["BASE_SHA"] or None,
+              "rawEncrypted": False, "tarExit": None, "ageExit": None, "ciphertextSHA256": None, "ciphertextBytes": None,
+          }, indent=2) + "\n")
+          PYTRANSPORTINIT
+          mkdir -p "$RUNNER_TEMP/final-pods" "$RUNNER_TEMP/evidence"
+          set +e
+          tar --exclude='evidence/*/stack/bin' -czf - -C "$RUNNER_TEMP" final-pods evidence 2> "$RUNNER_TEMP/final-pods-archive.stderr" \
+            | age --encrypt --recipient 'age1nlrk0euwychjjvgwhmuyekf68n0fjqwf3lmmtspj697634k0a5uqwk36jt' --output "$upload/raw-evidence.tar.gz.age.partial" 2> "$RUNNER_TEMP/final-pods-encryption.stderr"
+          status=("${PIPESTATUS[@]}")
+          set -e
+          python3 - "$upload" "${status[0]}" "${status[1]}" <<'PYTRANSPORT'
+          import hashlib, json, sys
+          from pathlib import Path
+          out = Path(sys.argv[1])
+          transport = json.loads((out / "transport.json").read_text())
+          transport.update(tarExit=int(sys.argv[2]), ageExit=int(sys.argv[3]))
+          partial = out / "raw-evidence.tar.gz.age.partial"
+          encrypted = transport["tarExit"] == 0 and transport["ageExit"] == 0 and partial.is_file() and not partial.is_symlink()
+          if encrypted:
+              try:
+                  size = partial.stat().st_size
+                  if size == 0:
+                      encrypted = False
+                  else:
+                      with partial.open("rb") as stream:
+                          digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                      partial.replace(out / "raw-evidence.tar.gz.age")
+                      transport.update(rawEncrypted=True, ciphertextSHA256=digest, ciphertextBytes=size)
+              except OSError:
+                  encrypted = False
+          if not encrypted:
+              partial.unlink(missing_ok=True)
+          (out / "transport.json").write_text(json.dumps(transport, indent=2) + "\n")
+          raise SystemExit(0 if encrypted else 1)
+          PYTRANSPORT
+
+      - name: Upload the ciphertext and the public records
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: final-pods-pod-link-base-5789a6cbd9ac7764a899bb7fc817368ae0967f5b-${{ github.run_attempt }}-base-image
+          path: |
+            ${{ runner.temp }}/final-pods-upload/transport.json
+            ${{ runner.temp }}/final-pods-upload/raw-evidence.tar.gz.age
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  pods:
+    needs: [qualify, base-image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    env:
+      BASE_IMAGE: ${{ needs.base-image.outputs.image }}
+      IMAGE: 'host-records-worker:5789a6cbd9ac7764a899bb7fc817368ae0967f5b'
+    steps:
+      - name: Install pinned encryption
+        id: encryption
+        run: |
+          umask 077
+          out=$RUNNER_TEMP/final-pods
+          mkdir -p "$out/logs"
+          sudo apt-get update > "$out/logs/encryption-install.log" 2>&1
+          sudo apt-get install -y --no-install-recommends 'age=1.1.1-1ubuntu0.24.04.3' >> "$out/logs/encryption-install.log" 2>&1
+          python3 -c 'import sys; assert sys.version_info >= (3, 11)'
+          age --encrypt --recipient 'age1nlrk0euwychjjvgwhmuyekf68n0fjqwf3lmmtspj697634k0a5uqwk36jt' --output "$RUNNER_TEMP/age-recipient-check.age" /dev/null
+          dpkg-query -W age > "$out/encryption-tool.txt"
+          sha256sum "$(command -v age)" >> "$out/encryption-tool.txt"
+
+      - name: Record source and workflow binding
+        id: binding
+        run: |
+          umask 077
+          printf '%s=%s\n' product "$PRODUCT_SHA" driver "$DRIVER_SHA" tested "$TESTED_SHA" base "$BASE_SHA" base_image "${BASE_IMAGE:-}" \
+            host "$HOST_KIND" matrix "$MATRIX" hold_ops "$HOLD_OPS" rows "$ROWS" job "$GITHUB_JOB" workflow_commit "$GITHUB_SHA" \
+            workflow_ref "$GITHUB_WORKFLOW_REF" push_ref "$GITHUB_REF" run_id "$GITHUB_RUN_ID" run_attempt "$GITHUB_RUN_ATTEMPT" \
+            > "$RUNNER_TEMP/final-pods/binding.txt"
+          [ "$GITHUB_EVENT_NAME" = push ]
+          [ "$GITHUB_REF" = "$EXPECTED_REF" ]
+
+      - name: Check out the product with its driver
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '5789a6cbd9ac7764a899bb7fc817368ae0967f5b'
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Bind the exact product, driver and source bytes
+        id: sources
+        run: |
+          umask 077
+          out=$RUNNER_TEMP/final-pods
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          git ls-tree -r HEAD > "$out/source-tree.txt"
+          git diff --raw --no-abbrev --no-renames "$PRODUCT_SHA" HEAD > "$out/driver-entries.txt"
+          if [ -n "$HOLD_OPS" ]; then
+            git rev-parse "$PRODUCT_SHA^" > "$out/held-product-parent.txt"
+            git diff --raw --no-abbrev --no-renames "$PRODUCT_SHA^" "$PRODUCT_SHA" > "$out/held-product-entries.txt"
+          fi
+          cat > "$RUNNER_TEMP/driver-receipt.json" <<'RECEIPT'
+          {
+           "host": "claude",
+           "matrix": "pod-link-base",
+           "rows": [
+            "lost-record/unseen-post",
+            "upgrade/cut-command",
+            "handled/answer-behind-a-proxy"
+           ],
+           "product": "e60cac8c6550f153c6b72b41afe8c784665c5530",
+           "driver": "b9933741711804d6fb4c6bd26af8ccbe22da6774",
+           "base": "d948fc7c0abce45f18e221d67abe1ce9479aee0b",
+           "holdOps": [],
+           "rawRecipient": "age1nlrk0euwychjjvgwhmuyekf68n0fjqwf3lmmtspj697634k0a5uqwk36jt",
+           "agePackage": "1.1.1-1ubuntu0.24.04.3",
+           "launcherSHA256": "d912243142c24b9e26bb3965cf14aa4b7769860eac8be184082d66230a02e55a",
+           "runnerQualifierSHA256": "206083bd1e591c6fe01ade5f2189f51f4a2a37349cfb780678a3369aaa440e6a",
+           "sourceHashRecipe": "SHA-256 of the exact git blob bytes of each driver file; launcher and qualifier hash their exact file bytes",
+           "driverSources": {
+            "scripts/e2e/controls/host-records/pi.patch": "8db75c8ce2f0306e610fcc9f973a622b9437f0366068ca367afdef7cff13d00d",
+            "scripts/e2e/docs/host-records-pod-kind.md": "ed6477a4cdd99bc184b68fdddaf4b3983a4715b034c3c39cbfee7c756f3b7527",
+            "scripts/e2e/docs/host-records-relay.md": "502e6b0a9ab30fd1470b9bbe7b97481ee29fe791096bfd2daed848c89bebffe0",
+            "scripts/e2e/docs/host-records-startup.md": "bd7a74134d4279934839b2ac3c15998acb6f2319cc068aac0afd25bc634efdd0",
+            "scripts/e2e/docs/lib/host-records-access.md": "cefe045d387c50d8324221ace271a7fbaed45c0f4d119eba6d18c0868719213c",
+            "scripts/e2e/docs/lib/host-records-agent.md": "0b2ab5076d7ffccca7348d0db6888d0f1ebaf578294f90d05b6037d5bab076d4",
+            "scripts/e2e/docs/lib/host-records-answers.md": "f5dedadec3f44ff007611598e74603d636a3f4ffe0be75791fe4bf9a90e85663",
+            "scripts/e2e/docs/lib/host-records-card-in-a-turn.md": "c94b847a83da36d375a18d3af327ca8f13cd8c6271913694b0a3e8f2d352c35d",
+            "scripts/e2e/docs/lib/host-records-claude-answers.md": "3e881312ef21b56616de67b38f891b3a3554154b7639e2fc3f80784c26fa84a0",
+            "scripts/e2e/docs/lib/host-records-claude-cut-off.md": "cbbcbf19d8f33ee1eb4ead762accd60da135144ab80eb6a17774f6997166b400",
+            "scripts/e2e/docs/lib/host-records-claude-handled.md": "852feaed8f733e52725217696178dc0c768b3708b109c098f4e6a75e68e5c0f8",
+            "scripts/e2e/docs/lib/host-records-claude-held-card.md": "07c1f488f607b9832175aac3f574c78b2e08ceb39d06bf7591b2fe4b9f847eb7",
+            "scripts/e2e/docs/lib/host-records-claude-saved-cards.md": "1c19c00593601bb0543cf11bded19256b7e8cf51a7261aab5023321f521aad50",
+            "scripts/e2e/docs/lib/host-records-claude-sessions.md": "43034bb56dac8b79bb7246c51e6a609fe3e3ed23d75dfbf9ed7c63266039ff79",
+            "scripts/e2e/docs/lib/host-records-claude-stop.md": "143e178d760cbdddf111aabb121b2339b8f36b1717f9d178aafe28d8ab789d96",
+            "scripts/e2e/docs/lib/host-records-claude-version.md": "fc201b33216b11c42c987d1a0f45d27891568c921e402cc582fdd1090739d066",
+            "scripts/e2e/docs/lib/host-records-claude-waiting.md": "2692068be40422e28ec73bae22342b0a87eae6466e54379a5ec2baeef34365a3",
+            "scripts/e2e/docs/lib/host-records-codex-answers.md": "2935ac48952472fb0a20ddfe295d5496a5e2a51a0e4ab7950721b74eb5a7b6c7",
+            "scripts/e2e/docs/lib/host-records-codex-captures.md": "14ddb6ae456f05f0d1d0e4f82a28c7addf134dfb0073bf78490795d3d20bbf67",
+            "scripts/e2e/docs/lib/host-records-codex-host.md": "eeea631e0220016c41f48dcabe194b657e85ea9f5171580e6cb3a8d5454ee8a4",
+            "scripts/e2e/docs/lib/host-records-codex-hub.md": "3d48a198812d269e808b35d38277051bec41f6955e2d3942a9d639493b80d20b",
+            "scripts/e2e/docs/lib/host-records-codex-install.md": "5a67d51b136820c3a4601e02f719d683ef1736ba2ec1ab843bf533ae2bb20f92",
+            "scripts/e2e/docs/lib/host-records-codex-model.md": "175bf2e0d0db73a5514100f8669befce018cb7a5857d2d7c9c8a42fde05a0d2f",
+            "scripts/e2e/docs/lib/host-records-codex-nats.md": "3f5d1f2defcbe4179cb4da45988e824695e2fd338a779d5c973aa55def26da98",
+            "scripts/e2e/docs/lib/host-records-codex-pod.md": "30c3f6aaf1047d26d540e6a0bd79031e6d9914a3825ed8030fa4ad8b06b70efb",
+            "scripts/e2e/docs/lib/host-records-codex-process.md": "b6f1527c6c67ac358d49ce2539cd230ac59ac0699b859bf9c8186b19b5f86717",
+            "scripts/e2e/docs/lib/host-records-codex-rollout.md": "702bc68ad4b30f2dd730ead97e0bd6906c8638c9b18b91fc2d38d6130347b5f8",
+            "scripts/e2e/docs/lib/host-records-codex-scenarios.md": "d87e2e66115719ca747cc251adb53d05abed6d854420f4d464d11a8f8a83b7bb",
+            "scripts/e2e/docs/lib/host-records-codex-schedules.md": "869a8a41d05d2cd93c6fae874d95b99248cbbf81d428536ad4fe206c3bb1741e",
+            "scripts/e2e/docs/lib/host-records-codex-transitions.md": "3342d301cc4e97b8733c1453db30e6366344e0216af7a0987e2bc29ff8d8aea9",
+            "scripts/e2e/docs/lib/host-records-cut-command.md": "e235b45542a01f5cb42329aeeb94fcc2ab87a4eb4616814cb941bebe5354f930",
+            "scripts/e2e/docs/lib/host-records-database-gate.md": "f1d7bcfc1c95a5e5496d10131a73e3b5c371787d163dd2b2e2a39eae155e525f",
+            "scripts/e2e/docs/lib/host-records-dispatch-gate.md": "c0dadc15fb84f87f7084f34bc81feffa95ee4be666dbe5fc212511aae49bee83",
+            "scripts/e2e/docs/lib/host-records-envoy-call.md": "7d07630f766efa71f122bef9eafa36c34160acb8cd20dc15fe30871d07f59184",
+            "scripts/e2e/docs/lib/host-records-host.md": "53c00a4c77421bf0677649a1c30931848fa2fc89c9b7a7f85a62d12a92dd3fdb",
+            "scripts/e2e/docs/lib/host-records-kill-at-the-row.md": "1f3118040a4d2b4b2e126b8ca34acc03afe618cf48e7adae6cd571b60f3293fc",
+            "scripts/e2e/docs/lib/host-records-line-stops-nothing.md": "31f25969ec6ce495039c202452d8d17d3402b9b510b562cfbd1b204345aff45b",
+            "scripts/e2e/docs/lib/host-records-model.md": "361ca19a785d7fed78dc07a99a46b1b0942e5d313323311fdb87ab9c56b1cffc",
+            "scripts/e2e/docs/lib/host-records-old-launcher.md": "5ca789ff6d15bccadffda18ed6a3baaf7f69f29ca006bc74a136ecd9c744237c",
+            "scripts/e2e/docs/lib/host-records-older-bridge.md": "81ec71a0cd957d70e71d7bd9a5f263c2b9ab05e01a5070838e170fad72f960b8",
+            "scripts/e2e/docs/lib/host-records-options.md": "7cfdebcf4f69fdd1149b84735c16d287519bd7eb7650efa9f28cd08bc7c6fcb6",
+            "scripts/e2e/docs/lib/host-records-outage-line.md": "d1bdf2ab807d1a1e24e9ac45e04a5c5e4077a2991109ed177e9c1393ecec43f9",
+            "scripts/e2e/docs/lib/host-records-pasted-cards.md": "46c9e76613fc28de58b9c90a66ff3cb004c8e381e73904b9363e26e6c7329f49",
+            "scripts/e2e/docs/lib/host-records-pi-agent.md": "4cc7c88ba53d850bc5da9b481c8759f36fa2135961dfe7742d9f69d5c5cc0f2f",
+            "scripts/e2e/docs/lib/host-records-pi-answers.md": "e611e1bc3b0f672f2daf4951857c882e3a9e9eadcee252c7758883c045fb7005",
+            "scripts/e2e/docs/lib/host-records-pi-cannot-tell-saves.md": "5ea85dc2dac1cd21e95d9b5e420326649d76d596b4d8d386073564d93d47293c",
+            "scripts/e2e/docs/lib/host-records-pi-commands.md": "0a334245e30ce7b5d1df1f00a5fa26c860344ceee8ca3874e5280e87d5cfd929",
+            "scripts/e2e/docs/lib/host-records-pi-doors.md": "f69c25fed3600ffd78af41bc3b9eaa53b1d870b21760b5996817cdd6932e123f",
+            "scripts/e2e/docs/lib/host-records-pi-envoy-only-stop.md": "3ab8ac5035fc293d0f001a2f93d2df695f5807e42508ed247c78c712edabfcfd",
+            "scripts/e2e/docs/lib/host-records-pi-follows.md": "09862258203ddb35c4866670c05b737ffc8d6c9c407e8cd6f7eb1970c6fac42b",
+            "scripts/e2e/docs/lib/host-records-pi-gap.md": "8a34775c0d19ce8cb7b94ab0fa9724715093573400ef395e70468ff703b96d69",
+            "scripts/e2e/docs/lib/host-records-pi-handled.md": "83529dd65a236eb87b19729294aba115296fd65f193c5e2310a18e7bf7215095",
+            "scripts/e2e/docs/lib/host-records-pi-host.md": "0a90f5e31c195bbdde8ef5f92096e6807f81972ce67a95ce80ede5c0976688da",
+            "scripts/e2e/docs/lib/host-records-pi-install.md": "a0464848e62a3b4fdeb2a3542278e41203186f087e76bf492769a42b500d7be4",
+            "scripts/e2e/docs/lib/host-records-pi-kill-in-save.md": "02b0697622bea1ee52c0ef02c43eae7ffe7da71dd99e16528dff855a58c10d46",
+            "scripts/e2e/docs/lib/host-records-pi-older-build.md": "7ad349cd12732eb751df08de05bf7c6d6489a32a9e3e25bd6252b7789f406035",
+            "scripts/e2e/docs/lib/host-records-pi-receipt.md": "193c870e61b3bb3963268ea033602e23f930009ac532093b375f6119822146d9",
+            "scripts/e2e/docs/lib/host-records-pi-repeat.md": "1229f724c7d7f4f41592a618f412ba885229e9caddd1cbfdeb5aad789997974b",
+            "scripts/e2e/docs/lib/host-records-pi-rows.md": "943a285bc0a21f3d1a8b0a2fb87962401c1c30d1da0c7efda1b300cd40dd850e",
+            "scripts/e2e/docs/lib/host-records-pi-scenarios.md": "82b471554ba36e735e7f57302b07066dd3821fc13ba04defba4d51c6eeea71ad",
+            "scripts/e2e/docs/lib/host-records-pi-schedules.md": "ad711ea26047ba9abe23827beabc4d77858dc4ef8f589541c7691535909b6e17",
+            "scripts/e2e/docs/lib/host-records-pi-startup.md": "a49e919079afaf896ede669b5c9d3f808b9e3934e1c7129fa65f31776d34a27f",
+            "scripts/e2e/docs/lib/host-records-pi-stop.md": "5f68eef38f77d468592af7b4d5a3e37e73d7478aedb066305073d697814684c8",
+            "scripts/e2e/docs/lib/host-records-pi-upgrade.md": "9a37a04eee95b6b4afa88967a93f4cf049e2c8af0b98c65884c09980c99f1e0f",
+            "scripts/e2e/docs/lib/host-records-receipt-workload.md": "0b06c9f25e5cf9780f29a805d4e47394afb85489d5390205ed9b0e7675435960",
+            "scripts/e2e/docs/lib/host-records-relay-wire.md": "54a0987bf97f2c7b0da1e9356afbcfa88be118ed3888c907c3c8ee9c8e8989a1",
+            "scripts/e2e/docs/lib/host-records-released-plugin-stop.md": "8093eff042591bd115c47bf7e432364743e39d3e80ce328cc76a73ecaab7caf3",
+            "scripts/e2e/docs/lib/host-records-retry-in-the-other-mode.md": "2f82ef99e95cc25c7b3628aad4e99e10f967ed92bed497f2a77b42164cfcb59e",
+            "scripts/e2e/docs/lib/host-records-return.md": "ce4f000ba768f2955944c877b788e98676ea1c6351f9489df9d4e57f35b531ff",
+            "scripts/e2e/docs/lib/host-records-role.md": "a952582f41921abd540c1cef9b0990a78ef4ca9d37d4724d105b3b6132e15c72",
+            "scripts/e2e/docs/lib/host-records-row-freeze.md": "b990e12b5a0f7fb45a0bc95b57397f98c3c5f6b8b5bc2f32c86d36e0b8af7331",
+            "scripts/e2e/docs/lib/host-records-runtime.md": "a00d5749c51274f89d6bf1c3aa433cc8c43878e44f5765008fe45d0be7ff02f8",
+            "scripts/e2e/docs/lib/host-records-scenarios.md": "82a353eb7b5c3f4b83b122495d73706bd90dc7eb58796f7895d93ea67a12e080",
+            "scripts/e2e/docs/lib/host-records-stack.md": "366c7ccf1c428cda2e0a2def46e0051ef9a4e124f85ab1134ec8e83a4b78b5c2",
+            "scripts/e2e/docs/lib/host-records-terminal.md": "cba0a220368051959ad0cf6d96ddf478aaa1a500683c60de5576779d91715eef",
+            "scripts/e2e/docs/lib/host-records-transitions.md": "8f0d917a84c84f2a019974d4edf25b3d41c3a94bca2d8e0412ec3fab47b45988",
+            "scripts/e2e/docs/lib/host-records-unanswered-records.md": "b439dfdd5dff4b62e4be1b2663bbbaaae26ecee1da02bb29b422eb3d14ae6e7c",
+            "scripts/e2e/docs/lib/host-records-unread-losses.md": "89391f574a074a08435cbfd625acb084a13b0bb34823b409f5c5b8189c4f8fb4",
+            "scripts/e2e/docs/lib/host-records-unseen-post.md": "59d05e622a139cec5f9315e2d49a987cefb00c6e4577ce93e4ef3f7a7da183d7",
+            "scripts/e2e/host-records-controls.test.ts": "781b9fd727419ad80d1b341b0ef4da51e27d0bc1a153dfc6ad297f7bc80c958b",
+            "scripts/e2e/host-records-pod-kind.sh": "a18b1a4759d78ace2ddb38685dd875437c4e9b20ff5b5dcfc129e4f5096e3f5c",
+            "scripts/e2e/host-records-relay.sh": "31ec91eb26a67f3a787119257454d4b86aa2efc30e281eb9db99bbfeb9f5dfd9",
+            "scripts/e2e/host-records-relay.ts": "34a04c4cff5965b6c78e182d534c7db49f8e11f75398b7efb9f4bb9f09057411",
+            "scripts/e2e/host-records-startup.sh": "01bc08c25e2815830021921bb10a28b6e6a9eae7ee434d76b0195b9129765026",
+            "scripts/e2e/lib/codex-container.Dockerfile": "2ba81bd01164696700cfafc04597df34b610555fcc987190de23159bc7f4b62c",
+            "scripts/e2e/lib/codex-new-pod.sh": "7f5ad89785a719e7d96002ce25fec8715d98ba772c9d4999c808ed3554599c88",
+            "scripts/e2e/lib/host-records-access.ts": "fbdedda48c9a6603925940de0a91cc334d1aa86fcb327d8f966d211ddcc720df",
+            "scripts/e2e/lib/host-records-agent.ts": "2a731e27c49cb40cfad12235c119f20225513edaacad62740fbc0b36fe89f2e4",
+            "scripts/e2e/lib/host-records-answers.ts": "22072b14e1d0db20525d884a2c576926836dd42f4987ea897bbbb026df7d023a",
+            "scripts/e2e/lib/host-records-card-in-a-turn.ts": "d524f15f564e04214f7e4943dd6a0ad16a2d47c8164b39dfb5026a4d0b4a7ef8",
+            "scripts/e2e/lib/host-records-claude-accepted-before-note.ts": "32111f2286be05eb046f779225f67bef5f9947b0693547c7a50227a2b55870d2",
+            "scripts/e2e/lib/host-records-claude-accepted-command.ts": "1fc4ca86c262ef0ea0ccb0ba8ff4e7e487ecc9204c407b9f47f61f7946358a7b",
+            "scripts/e2e/lib/host-records-claude-answers.ts": "5221111e58856b277f27c21de32b35a0c969175d5644c252369cfbd7b822e399",
+            "scripts/e2e/lib/host-records-claude-cut-off.ts": "287c621d4a735c3f269087604eb0ca25e22fbe2f086dcbe9c080e8a5aac3612d",
+            "scripts/e2e/lib/host-records-claude-early-end.ts": "adee47ddb8124513212572f48f807774703606768767a3feb5c2af4cf00177fe",
+            "scripts/e2e/lib/host-records-claude-fork-topics.ts": "436388d92efb82b2ddfea25fa51372d21a022d713861a2f3a03370d738451c05",
+            "scripts/e2e/lib/host-records-claude-handled.ts": "cc8998a0de5cb7e3cb9dc93e8d7d5fb962329c2b3674b8c9201e3319f54e4f40",
+            "scripts/e2e/lib/host-records-claude-held-card.ts": "b5a397cae38e9917d1341b0c279f9a8c601950e9d24617c0a75468cc54ef80f5",
+            "scripts/e2e/lib/host-records-claude-later-copies.ts": "2653910a3b56825d9e301a575f06e0c6f52097334632c73b0f126cb028db97cd",
+            "scripts/e2e/lib/host-records-claude-main-stop.ts": "0a0d233cf6834ac463c5a62b40169fc4583298b9537ccf311d961eeef608bf47",
+            "scripts/e2e/lib/host-records-claude-retry-stop.ts": "f6a36047e13d239a77f85a7deedefab73fafd857fc6217d9c852ddccf822d130",
+            "scripts/e2e/lib/host-records-claude-saved-cards.ts": "da2039d200302459178a0a6d8f1796dc3a5e1173076bd04028b5c723f8194e8f",
+            "scripts/e2e/lib/host-records-claude-sessions.ts": "5e121c90ba2b4371d61c13b5a336918632596c5b9f29f28c68e0771d754d710a",
+            "scripts/e2e/lib/host-records-claude-stop.ts": "67d2a9f8cb381ec91525c17ed7f178350735b5c8690e0e34af37efc7f04a257e",
+            "scripts/e2e/lib/host-records-claude-version.ts": "1f7f958b8b494a49a1afa80caeb4cbd95f40d04f094e932caf6a58bf4cbd351a",
+            "scripts/e2e/lib/host-records-claude-waiting.ts": "9b863cf98abda68bd9cfab9b2b8a5892b9835f02b0d9861c1defcaf92483fe23",
+            "scripts/e2e/lib/host-records-codex-answers.ts": "5685feee073c2469776b948fae50ac90e97046f57383c5e27317b39a5f49d7de",
+            "scripts/e2e/lib/host-records-codex-captures.ts": "48a62f24d62a1e08a823130a7d9969d831c99940e4aa395e2b9b971c9fb3ffd3",
+            "scripts/e2e/lib/host-records-codex-code-mode-cases.ts": "a4f2e2d04119742cd0e860654f28de21afa92fe373c3780847d5b8a07249908c",
+            "scripts/e2e/lib/host-records-codex-code-mode.ts": "7201fe024759125014028901dfe5a22c50377e240d674745cbd6f7fd51f17703",
+            "scripts/e2e/lib/host-records-codex-container-cuts.ts": "bd8d7c35bab86df6b69f0943d853370aa62e85c9e00b03ba3a40f9ceab5f1e90",
+            "scripts/e2e/lib/host-records-codex-container-orchestrator.ts": "2465d690bf8e04ce5bd9e90ab961d002f5f9b3cfb986d87fcaa156377c7d26c3",
+            "scripts/e2e/lib/host-records-codex-container-stage.ts": "53333fac6d36bb7f221995e1c73dbc98f96fbe13b55bacb041511aa4fba84c93",
+            "scripts/e2e/lib/host-records-codex-cut-off.ts": "053931a6d3cb4f5b0982ed1d90766513e475fd9bc902b2df81e1f55a882f5e88",
+            "scripts/e2e/lib/host-records-codex-dropped-hook.ts": "1345e86808ade69bf4df3a27a3a767e4b46358ca3f49a5daefd893fccecb3e59",
+            "scripts/e2e/lib/host-records-codex-follow-restore.ts": "266bdcf7399924436ec4c774874db6a904851e7e1d99b0c46315cff87792e586",
+            "scripts/e2e/lib/host-records-codex-fork-topics.ts": "00547a58b6ede9aca2d25730e804239943f84c0a38b9d6f012aff4d055456d81",
+            "scripts/e2e/lib/host-records-codex-host.ts": "2576789c33af63cd3ea428318862be8c79d6478a50ca9e5035717cf9987eb05a",
+            "scripts/e2e/lib/host-records-codex-hub.ts": "9628150e4fd3e65cdf26b98be3d22cff0d053f6a9c9e3aa48a4c39051ae9a781",
+            "scripts/e2e/lib/host-records-codex-install.sh": "25e2ff3ced12062f0145446b150dc45a07b113ce79550ea9727632119682e68d",
+            "scripts/e2e/lib/host-records-codex-later-copies.ts": "0118b704bcb1464d98eb8c9edc7567a704712e18365a9144fb14f65257918cb2",
+            "scripts/e2e/lib/host-records-codex-layout.ts": "cfbfb03cf6c04136c5387206fc4856bd5759e0b9a6edc26fa4dfbdc3d60508f6",
+            "scripts/e2e/lib/host-records-codex-lost-lane.ts": "b1e8760531de667e4f114b314cf4e81593da2b93ad80cd098e4e461276702582",
+            "scripts/e2e/lib/host-records-codex-model.ts": "7e499bb72fc9feb333c4a2bec4a07112040cecaedfa9bcfff0f1c5a049734551",
+            "scripts/e2e/lib/host-records-codex-moved-mail.ts": "77732e2b620f2b407c1ba649dd46df12b46a684021dcd438e15ac9a430fcfba0",
+            "scripts/e2e/lib/host-records-codex-nats.ts": "450614612cb0fe42ea6a1afe79bb8933f5d74c19a2587007a3e5712f4982c79e",
+            "scripts/e2e/lib/host-records-codex-notice-turn.ts": "5e52977afe135f0b20238a10c2a63fe0c9f48fd3c53c4bf9fb638455f0f82e66",
+            "scripts/e2e/lib/host-records-codex-pod.ts": "a0d2fc228006bb2964e2ae182cff369ddf1dca3e1debe1da5fcd39425d07b924",
+            "scripts/e2e/lib/host-records-codex-process.ts": "29a1a784e37dc4d8faa9c5803f13b084c33c28cd94f880f36bf790b3ba10df3a",
+            "scripts/e2e/lib/host-records-codex-review-cases.ts": "be7c73ca0e3ea4b403535ab8ba902d2bbadd04e62e332df2b689b9b9a00955e4",
+            "scripts/e2e/lib/host-records-codex-review-orders.ts": "8837cfcba9a1b567f6071555053a615ce87014b22e6e792fdc31794ab2911fe3",
+            "scripts/e2e/lib/host-records-codex-role-new.ts": "6dec5157a22c3b2c39c48bb794058c154c9563c3368541322f0a7ee728804c9b",
+            "scripts/e2e/lib/host-records-codex-role-resume.ts": "4dea318b39c31a5156fd5f2872fdd2341da4633a665e155aeb02c5f9421a2f14",
+            "scripts/e2e/lib/host-records-codex-rollout.ts": "f62e5b2ae849b8a4ba482d42924d80da1dfb58079ffb3a53d5ce75571e2d7900",
+            "scripts/e2e/lib/host-records-codex-scenarios.ts": "fcd23fd24a5d1011845ee4b57e4041dd6f95575970d47ba9f8c7c47830e41aa3",
+            "scripts/e2e/lib/host-records-codex-schedules.ts": "f7f180dcb48c9561c76323ae523aef35c60a6bfc3aed6b770a4af1e83eca3688",
+            "scripts/e2e/lib/host-records-codex-torn-sent-upgrade.ts": "3ac8f49c692e23fbf53c9da4e934d4e69a70814acc537f45636ec32b1fcebe4a",
+            "scripts/e2e/lib/host-records-codex-transitions.ts": "2868e2b84f44b69a1bbdafa243d0becb6e3f1af8936f2b267910730743e89b95",
+            "scripts/e2e/lib/host-records-command-delay-claude.ts": "3de2273f88ba06a702158446de5ed6b3908b21b2e51d364b86891a8a762eed3f",
+            "scripts/e2e/lib/host-records-command-delay-pi.ts": "8d5230e887e453d1cd3c644503bf5239fc4b2f25ee056a9dc2d0769fbd184aa7",
+            "scripts/e2e/lib/host-records-command-delay.ts": "710577746ddbc07d3fce9f5c432d98c08d05f934a7494acb735a91c4295d6518",
+            "scripts/e2e/lib/host-records-cut-command.ts": "4bd8e008154661202bc21e4a851213ac89f160cab111a36aac283aa4bb9d8dbf",
+            "scripts/e2e/lib/host-records-database-gate.ts": "a95dd74fd27b7209adc8f813257e65a9d0cd3a475619dea1fc10981cd6a9e340",
+            "scripts/e2e/lib/host-records-dispatch-gate.ts": "673534b16d72af3367f1c311274004f4a69b92ec38534a3469e6261af133b867",
+            "scripts/e2e/lib/host-records-early-return.ts": "0b8090f95b97c40cbb982f53272000bd1bddb52e42b15be0985eb7c9e5c5a741",
+            "scripts/e2e/lib/host-records-envoy-call.ts": "8dfecb09f29ac6de99cb646c8c4ab617da5396dcf2a5359ba6464fb018101a59",
+            "scripts/e2e/lib/host-records-envoy-only-stop.ts": "167ee62c02f3fb49a7e2320c0bb243af339576ea2197f40cbd96ab2e5f2edbfa",
+            "scripts/e2e/lib/host-records-host.ts": "433be58e47a1a3359e21957fee981754422a8f6a7cc00ec9087b65188492e43b",
+            "scripts/e2e/lib/host-records-kill-at-the-row.ts": "f88d5a625f60760311587d0d5c15453b0fa54f9a12e090c46a018aa660c8b59b",
+            "scripts/e2e/lib/host-records-later-copies.ts": "b8430e898bee9be39701aee96f927a8a3bb167ae7b53dddd81b0c486723159af",
+            "scripts/e2e/lib/host-records-line-stops-nothing.ts": "6d3a8d501089c58cfe425a6bf93942e192e804fc5a2e0e504e4782aedd1dba13",
+            "scripts/e2e/lib/host-records-model.ts": "ce88a644669cc91369976df38c8574c059478a3f7301b31884e3e9f31c6a2744",
+            "scripts/e2e/lib/host-records-new-workspace.ts": "9ea80a95e41ad85e9787cd0a93825471673592b49c6e67219d8ad7650862a16a",
+            "scripts/e2e/lib/host-records-old-launcher.ts": "d1476b08511f687f2239cdab27266455de55d2d60d0c045763f9e3c6693d9209",
+            "scripts/e2e/lib/host-records-older-bridge.ts": "847bcc9cfc0f45c262ff753280656526f5fbfd0620bc8cc6aa9af2f081628513",
+            "scripts/e2e/lib/host-records-options.ts": "36625d3f9604c3be2b59c91e2dfc0981007a690db710c3d2a293840bf83df431",
+            "scripts/e2e/lib/host-records-outage-line.ts": "c47246a80fd84d1e89338f5281d528a1f72e860f233dd8c8e6a604b56a312f89",
+            "scripts/e2e/lib/host-records-pasted-cards.ts": "900cf8fd45ba031601fc08f70afb8497df74a8cb640677dc693d83c68cf35ae2",
+            "scripts/e2e/lib/host-records-pi-accepted-upgrade.ts": "e2200250fec50b6ae05ad3b97770444af00d28d4881fadbd426452b79aa29f2f",
+            "scripts/e2e/lib/host-records-pi-agent.ts": "a73cc641dff9aa28828cdcabc7c00a621abda2771d77a316ea7e5967356bd898",
+            "scripts/e2e/lib/host-records-pi-answers.ts": "fe8ec3c3f5d97fefa1a4c36f8a510fdcd9e433a7d9e9cf650692f871d7d9659e",
+            "scripts/e2e/lib/host-records-pi-behind-a-picture.ts": "5b53cd0ab445f958bea23b7c1c59f36a4939137ff4f5ab1c75f3fb5931fb9dd2",
+            "scripts/e2e/lib/host-records-pi-cannot-tell-saves.ts": "cae0ec0770b8eee119f3e4c0d5ac8a39b4250bc548bc4a2ffb8d4ad038f15eb8",
+            "scripts/e2e/lib/host-records-pi-child-save-hold.ts": "a440b4aef07c7f6495615b28f1b24b87c3051d1b48aae1cb194895d5a248cefc",
+            "scripts/e2e/lib/host-records-pi-child-save.ts": "a5285700e6ec36b0d1a124e06132849c534f7c9696681683cb3dc29c9bf8284d",
+            "scripts/e2e/lib/host-records-pi-commands.ts": "43bffd143f88ce7dc634cb8afa8bd082d16135a85c85243b690a59b3c0990253",
+            "scripts/e2e/lib/host-records-pi-corrected-stop.ts": "66f540e54fbbe41fb02dcc687953b7312a18776314847b4f4de3fb06021609a5",
+            "scripts/e2e/lib/host-records-pi-deadline-edge.ts": "c1b30620859fb8ea231b536b6bfacdd586d0bdb827be6bdb2457737bba8389e7",
+            "scripts/e2e/lib/host-records-pi-doors.ts": "8f75ba8e11b9fc851717c8fc309c618cfd061939f5ffa603eaadef2b31b182ba",
+            "scripts/e2e/lib/host-records-pi-envoy-only-stop.ts": "be14c762548a490f0b6ad3f96383ce0f810eaef28d6fdb8e226f508547af8130",
+            "scripts/e2e/lib/host-records-pi-follows.ts": "0e71d35f3689825a02f2134792d952ee00ef7090b5d7eb772ee35e55eccaaa7d",
+            "scripts/e2e/lib/host-records-pi-fork-written.ts": "cfbdd1ff0b6e6721c9ae6eeb6c07c6cb7150157b53294f0cef60863dc137630f",
+            "scripts/e2e/lib/host-records-pi-fork.ts": "fa4cebecf5876c03b89395f75c260d12c8d1e0545d11574a7904e70083cefa02",
+            "scripts/e2e/lib/host-records-pi-gap.ts": "0125fe0bd82ec2a95caaade0f45d0aabd37842cec0b224a092d2fd7b998b9f00",
+            "scripts/e2e/lib/host-records-pi-handled.ts": "601200ac22eec13c9fa2886e2424e5760eb48eae134fcf1ea8e54dd7ff01c9b5",
+            "scripts/e2e/lib/host-records-pi-host.ts": "c978736773a95c5ae4bb5048b0bf80b8ff455fad0eb79cef238b18cd9e50e5ba",
+            "scripts/e2e/lib/host-records-pi-install.sh": "71cd0d6bafca8eaf7536fbfb5d8c6f909d4f7e269fd0ed17d0f113cf90b309f8",
+            "scripts/e2e/lib/host-records-pi-kill-in-save.ts": "e5a42e93960125050f5864260afa2c9702795d4a55ece615180415e0312f6f87",
+            "scripts/e2e/lib/host-records-pi-late-card-cut.ts": "7381b5c30f4515eaa36bfb12b5f9909bc76d742c4cfd93ed8d71705b26199a16",
+            "scripts/e2e/lib/host-records-pi-later-copies.ts": "f29029adf9d8d47cde634dfbe53ceb90d6362d08e8f5c2a2a0bbde128b04c40e",
+            "scripts/e2e/lib/host-records-pi-old-host-fence.ts": "37283880abe7b4cab0935266f78544f83af3908d7b4d8c0a3e1b9e5e5974167e",
+            "scripts/e2e/lib/host-records-pi-old-pod-controller.ts": "50b0c938b068347dcbaea7c65cf029395ad26588481ec9e6688e5733c962ee80",
+            "scripts/e2e/lib/host-records-pi-old-pod-stage.ts": "96b48c6b2d275943b2410bb59616ecc609bd8e18cda9af6c53554833fb297fc7",
+            "scripts/e2e/lib/host-records-pi-older-build.ts": "ca3ac9e3f93518915abac3d52cc6cdff6461c1e1ac6fadae716463ad7b26af2d",
+            "scripts/e2e/lib/host-records-pi-own-picture-stop.ts": "d07b827f420c207ff5ec69580cf33a9369a9b14736b091a81862cc5f22032faa",
+            "scripts/e2e/lib/host-records-pi-receipt.ts": "7075d7582903f841f6e4f1e3568728ab85e32124bd394fbdab62d9b8145eaa4f",
+            "scripts/e2e/lib/host-records-pi-repair-batch.ts": "c4329abdf78585a57140019c7faf367a4460df5c00d37b0e6cf0cb971378da76",
+            "scripts/e2e/lib/host-records-pi-repeat.ts": "1be3a1ec764c2fe94f1fd180c86972e2923021ab9c94af13f96382e275ede568",
+            "scripts/e2e/lib/host-records-pi-rows.ts": "3d8fceebbc3374e0371d75c943fc38e58dcb764b80b420148297257cef8b0fc9",
+            "scripts/e2e/lib/host-records-pi-scenarios.ts": "be642b69112c0a4891b50fed4347bd3264af97519f9558cdb457be835f6cfb6d",
+            "scripts/e2e/lib/host-records-pi-schedules.ts": "2d30c34820500c752ae6e99049d282718307ef506d83b2ce0eb794df6722df28",
+            "scripts/e2e/lib/host-records-pi-sql-row-freeze.ts": "de239ea1b5049326057d05df1d400951deb2e44ce8fc401a9ce9c18cf255f2ce",
+            "scripts/e2e/lib/host-records-pi-sql-row-watch.ts": "deffd5b4125fca2aaafa27eba6ade3ab4f41d5359d64cb489c291e41ceeed788",
+            "scripts/e2e/lib/host-records-pi-startup.ts": "d0ba87823522d59268d609e985a68abf3320f174f48ad07907951b294379e622",
+            "scripts/e2e/lib/host-records-pi-stop.ts": "b3ad4d6335b0bf5380db3039e96073a32255009849d8ed60a2a19d567c544eac",
+            "scripts/e2e/lib/host-records-pi-stopped-journal.ts": "ad7007e966960c1d60cb25ec9ca3a802d700f41d3a897ffd847fdb2e8816dc82",
+            "scripts/e2e/lib/host-records-pi-takeover-regressions.ts": "6e1b5a74098951ea33a9d6c1f6023432ed93bf1470ce2e80715097cad1ada6c6",
+            "scripts/e2e/lib/host-records-pi-two-sessions.ts": "849fd789cacc64588e47907a984beea03c0eb0c57a7024f355e644042cca8a0f",
+            "scripts/e2e/lib/host-records-pi-upgrade.ts": "7d91bacb167681de9c480e938355c2482188949f9aef44205dc03cba205cc808",
+            "scripts/e2e/lib/host-records-receipt-workload.ts": "f330c5719886959e2b4b73533f15880221f5ce62654e8ad62468d509da29da3e",
+            "scripts/e2e/lib/host-records-relay-wire.ts": "6e1cb022bace02904645d96e0d71a5a249739f99946c044b425a1be9c8d2f2e8",
+            "scripts/e2e/lib/host-records-released-plugin-stop.ts": "8836473b4d0060c474bd038cc957fbdc7dcc005cf56bba97a46e8cbf37a9f543",
+            "scripts/e2e/lib/host-records-retry-in-the-other-mode.ts": "544a516fd373259d96409bda9b73f8806b2a309a4edf5d114f1f20b9a976ba44",
+            "scripts/e2e/lib/host-records-return.ts": "1bf53b6926c260ab8a436900c5d4e37c01d0f91159341cb1b83e1f5d9381b83d",
+            "scripts/e2e/lib/host-records-role.ts": "b7a99dcc72d3aa99f5e6c36f343a139bd8f26705a8ac7958bb117e327f375bdb",
+            "scripts/e2e/lib/host-records-row-freeze.ts": "02c222d17b0d28ec2240155012add09feea601db3b92ea718bd8dc948c8a05c7",
+            "scripts/e2e/lib/host-records-runtime.ts": "6411ebf0330120f2d2b481e67849e79fe0e73d9444c027caffc8d67d355d5513",
+            "scripts/e2e/lib/host-records-scenarios.ts": "86571f0deb6ff64f998acb52ec87f9e3e37349834761ea30f883044c805a9725",
+            "scripts/e2e/lib/host-records-stack.sh": "fc534550995393753bad2bf21fc29d956a77f9b47da641fa582f65299513ff26",
+            "scripts/e2e/lib/host-records-terminal.ts": "998df5668ea6a97567d74f81f51d43b824fa6bbec4533fc36393c64530eadd50",
+            "scripts/e2e/lib/host-records-transitions.ts": "2e4e81ce7207ae6f6ce61173a8dbb368775057d987e9b6de738caa7c48c5a715",
+            "scripts/e2e/lib/host-records-unanswered-records.ts": "e973f04e987e408d7afbf118ee7a9dc4701bd951bda0d2a7a78a854cc918285c",
+            "scripts/e2e/lib/host-records-unread-losses.ts": "6b46697d47d22083a741130983e320122f6661eb610a74b9a8577c3ce1fd0031",
+            "scripts/e2e/lib/host-records-unseen-post.ts": "82182b70b4f9142fcfbd2fb23231dcdc97993dfc74906a2dc081248562993074",
+            "scripts/e2e/lib/host-records-upgrade-boundary.ts": "fa5eea4489e10424d82fa1655786fc6b1f801f40875bc77e903ac12715f48e32",
+            "scripts/e2e/lib/host-records-validate-selections.ts": "da2142492e1e1825b4787ba12d3c99b833591f38e68bc3f2da4538150e93c375",
+            "scripts/e2e/lib/main-claude-compatibility.sh": "bcc0e97655736aed391972a36dea2a4fa410d7cc1fed06c1cbc9749925ebcaef",
+            "scripts/e2e/testdata/host-records-claude/2.1.311/package-lock.json": "ded13fdd9eb97da49764257470d9d74a93eb069a841585409a7ff884a5c24186",
+            "scripts/e2e/testdata/host-records-claude/2.1.311/package.json": "791e36e1e430d453389ef393705479c328f810d98aba173d2b6ce5301af1397d",
+            "scripts/e2e/testdata/host-records-claude/2.1.355/package-lock.json": "4f2dc6c8f32e16f71b60abe7c9b1e138e9bea197df49f05526371717df41ef78",
+            "scripts/e2e/testdata/host-records-claude/2.1.355/package.json": "623f0fefa939b0a2060ce9a55a0ec7eb9013fd218452275eded466a8f6789999",
+            "scripts/e2e/testdata/host-records-claude/2.1.358/package-lock.json": "f212bf0c9082c584150ff13d729f7641ea130adbb68c1a8d91888539afe5c227",
+            "scripts/e2e/testdata/host-records-claude/2.1.358/package.json": "e1ef200d7bcb2b820c5d844dc47a7d590d951ce7ef8df38f563cfc230b3957c3"
+           },
+           "removedProductDriverFiles": []
+          }
+          RECEIPT
+          python3 - <<'PYBIND'
+          import hashlib, json, os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          receipt = json.loads((root / "driver-receipt.json").read_text())
+          if (receipt["product"], receipt["driver"]) != (os.environ["PRODUCT_SHA"], os.environ["DRIVER_SHA"]):
+              raise SystemExit("The source receipt names another product or driver")
+          expected, removed = receipt["driverSources"], set(receipt["removedProductDriverFiles"])
+          changed = {line.split("\t", 1)[1] for line in (root / "final-pods/driver-entries.txt").read_text().splitlines()}
+          wrong = sorted(path for path, digest in expected.items()
+                         if Path(path).is_symlink() or not Path(path).is_file()
+                         or hashlib.sha256(Path(path).read_bytes()).hexdigest() != digest)
+          left = sorted(path for path in removed if Path(path).exists())
+          outside = sorted(changed - set(expected) - removed)
+          for label, paths in [("Driver bytes differ from the receipt", wrong), ("Product driver files were not removed", left),
+                               ("The tested commit changes the product outside its driver", outside)]:
+              if paths:
+                  raise SystemExit(f"::error::{label}: {' '.join(paths)}")
+          receipt.update(fixture=os.environ["TESTED_SHA"], workflow=os.environ["GITHUB_SHA"], driverSourcesCompared=len(expected))
+          (root / "final-pods/preparation-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+          PYBIND
+
+      - name: Free unused runner disk
+        id: disk
+        run: |
+          df -h / > "$RUNNER_TEMP/final-pods/logs/disk-before.txt"
+          sudo rm -rf -- \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h / > "$RUNNER_TEMP/final-pods/logs/disk-after.txt"
+
+      - name: Install missing proof prerequisites
+        id: prerequisites
+        run: |
+          packages=()
+          command -v tmux >/dev/null 2>&1 || packages+=(tmux)
+          command -v socat >/dev/null 2>&1 || packages+=(socat)
+          command -v psql >/dev/null 2>&1 || packages+=(postgresql-client)
+          command -v zstd >/dev/null 2>&1 || packages+=(zstd)
+          if [ "${#packages[@]}" -ne 0 ]; then
+            sudo apt-get install -y --no-install-recommends "${packages[@]}" \
+              > "$RUNNER_TEMP/final-pods/logs/runner-packages.log" 2>&1
+          fi
+
+      - uses: ./.github/actions/setup-bun
+        id: bun
+
+      - name: Install frozen workspace dependencies
+        id: dependencies
+        run: |
+          bun install --frozen-lockfile --ignore-scripts \
+            > "$RUNNER_TEMP/final-pods/logs/install-workspace.log" 2>&1
+
+      - name: Generate the plugin API inputs
+        id: api
+        run: |
+          bun packages/contracts/scripts/gen-api.ts \
+            > "$RUNNER_TEMP/final-pods/logs/generate-api.log" 2>&1
+
+      - name: Check that the driver selects every row for a pod
+        id: selection
+        env:
+          SELECT_BASE_IMAGE: ${{ env.BASE_IMAGE }}
+        run: |
+          umask 077
+          python3 - <<'PYSELECT'
+          import json, os, subprocess
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          host, base = os.environ["HOST_KIND"], os.environ["SELECT_BASE_IMAGE"]
+          rows = os.environ["ROWS"].split()
+          for row in rows:
+              case, name = row.split("/")
+              done = subprocess.run(
+                  ["bash", "scripts/e2e/host-records-pod-kind.sh", "--host", host, "--case", case, "--schedule", name,
+                   *(["--base-image", base] if base else []), "--evidence-dir", "/not-used-by-selection"],
+                  env={**os.environ, "HOST_RECORDS_VALIDATE_ONLY": "1"}, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+              log = root / f"final-pods/logs/select-{case}-{name}.log"
+              log.write_text(f"exit={done.returncode}\n{done.stdout}{done.stderr}")
+              chosen = json.loads(done.stdout) if done.returncode == 0 else {"selection": {}, "schedules": []}
+              found = [(item["host"], item["case"], item["name"]) for item in chosen["schedules"] if "pod" in item["placement"]]
+              if chosen["selection"].get("placement") != "pod" or len(chosen["schedules"]) != 1 or found != [(host, case, name)]:
+                  raise SystemExit(f"::error::The driver does not select {row} as one {host} pod row (exit {done.returncode})")
+          record = json.dumps({
+              "commit": os.environ["TESTED_SHA"], "placement": "pod", "host": host, "rows": rows, "baseImage": base or None,
+              "baseImageIsPlaceholder": base.endswith("@sha256:" + "0" * 64), "hostStarted": False,
+          }, indent=2) + "\n"
+          (root / "final-pods-selection").mkdir()
+          for directory in ("final-pods-selection", "final-pods"):
+              (root / directory / "pod-selections.json").write_text(record)
+          print(f"{len(rows)} pod rows selected; no host started")
+          PYSELECT
+
+      - name: Get the base image that this run built
+        id: base
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: final-pods-base-d948fc7c0abce45f18e221d67abe1ce9479aee0b
+          path: ${{ runner.temp }}/base
+
+      - name: Keep the base's pins and source entries with the evidence
+        run: |
+          mkdir -p "$RUNNER_TEMP/final-pods/base"
+          cp "$RUNNER_TEMP"/base/*.txt "$RUNNER_TEMP/base/image-config.json" "$RUNNER_TEMP/final-pods/base/"
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        id: go
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - name: Build the driver's programs
+        id: programs
+        run: |
+          b=$RUNNER_TEMP/bins; mkdir -p "$b"
+          {
+            go -C packages/envoy build -o "$b/natsd" ./internal/testnats/cmd/natsd
+            go -C packages/envoy build -o "$b/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+            go -C packages/envoy build -ldflags '-X main.presenceIntervalBuild=2s' -o "$b/envoy-listener" ./cmd/listener
+            go -C packages/envoy build -tags testhooks -o "$b/envoy-dispatch" ./cmd/dispatch
+            go -C packages/envoy build -o "$b/dev-oidc-issuer" ./cmd/dev-oidc-issuer
+            go -C packages/daemon build -o "$b/legion" ./cmd/legion
+          } > "$RUNNER_TEMP/final-pods/logs/build-programs.log" 2>&1
+          sha256sum "$b"/* > "$RUNNER_TEMP/final-pods/programs.sha256"
+
+      - name: Read the build stamps
+        id: stamps
+        run: |
+          git fetch --no-tags --filter=blob:none origin +refs/heads/main:refs/remotes/origin/main \
+            > "$RUNNER_TEMP/final-pods/logs/fetch-main.log" 2>&1
+          git rev-parse refs/remotes/origin/main > "$RUNNER_TEMP/final-pods/main-sha.txt"
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp --main refs/remotes/origin/main "$TESTED_SHA" \
+            2> "$RUNNER_TEMP/final-pods/logs/contract-order.log")
+          omp_pin=$(<.omp-pin)
+          printf 'contract_order=%s\nomp_version=%s\n' "$stamp" "${omp_pin##*@}" | tee "$RUNNER_TEMP/final-pods/stamps.txt" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/worker-notice-sources
+        id: notices
+        with:
+          source-directory: .
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        id: buildx
+        with:
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      - name: Build and load the production worker once
+        id: worker
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: 'false'
+        with:
+          context: .
+          build-contexts: ${{ steps.notices.outputs.build-contexts }}
+          file: packages/daemon/docker/worker.Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          provenance: false
+          github-token: ''
+          tags: ${{ env.IMAGE }}
+          labels: |
+            org.opencontainers.image.revision=${{ env.TESTED_SHA }}
+            dev.legion.omp-version=${{ steps.stamps.outputs.omp_version }}
+          build-args: |
+            LEGION_REVISION=${{ env.TESTED_SHA }}
+            LEGION_CONTRACT_ORDER=${{ steps.stamps.outputs.contract_order }}
+
+      - name: Use the worker kubectl when the runner has none
+        id: kubectl
+        run: |
+          if ! command -v kubectl >/dev/null 2>&1; then
+            bin="$RUNNER_TEMP/host-records-bin"
+            mkdir -p "$bin"
+            container=$(docker create "$IMAGE")
+            trap 'docker rm "$container" >/dev/null' EXIT
+            docker cp "$container:/usr/local/bin/kubectl" "$bin/kubectl"
+            chmod 0755 "$bin/kubectl"
+            printf '%s\n' "$bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Read the built image's pins and packed plugin
+        id: image
+        run: |
+          out=$RUNNER_TEMP/final-pods/image
+          mkdir -p "$out"
+          case $HOST_KIND in
+            pi) bundle=/opt/legion/pi-envoy/dist/envoy.js ;;
+            claude) bundle=/opt/legion/claude-envoy/dist/envoy-channel.js ;;
+          esac
+          docker image inspect "$IMAGE" > "$out/inspect.json"
+          docker run --rm --entrypoint cat "$IMAGE" /opt/legion/claude-code/package.json > "$out/claude-code-package.json"
+          docker run --rm --entrypoint /opt/omp/bin/omp "$IMAGE" --version > "$out/omp-version.txt"
+          docker run --rm --entrypoint cat "$IMAGE" "$bundle" > "$RUNNER_TEMP/bundle.js"
+          seam=absent
+          if grep -qF LEGION_HOST_RECORDS_PROOF_DIR "$RUNNER_TEMP/bundle.js"; then seam=present; fi
+          printf 'bundle=%s\nsha256=%s\nproof_seam=%s\n' "$bundle" "$(sha256sum < "$RUNNER_TEMP/bundle.js" | cut -d' ' -f1)" "$seam" > "$out/plugin.txt"
+          if [ -n "$HOLD_OPS" ]; then
+            [ "$seam" = present ] || { echo '::error::The held image packs a plugin without the proof seam'; exit 1; }
+            for op in $HOLD_OPS; do
+              grep -qE "[\"'\`]$op[\"'\`]" "$RUNNER_TEMP/bundle.js" || { echo "::error::The packed plugin has no $op step"; exit 1; }
+            done
+          fi
+
+      - name: Drive each row on real pods
+        id: rows
+        timeout-minutes: 270
+        env:
+          LEGION_E2E_LOCAL_IMAGE: ${{ env.IMAGE }}
+          HOST_RECORDS_PREBUILT_DIR: ${{ runner.temp }}/bins
+        run: |
+          status=0
+          out=$RUNNER_TEMP/final-pods
+          mkdir -p "$RUNNER_TEMP/evidence"
+          docker run -d --name base-registry -p 127.0.0.1:5001:5000 -e OTEL_TRACES_EXPORTER=none \
+            docker.io/library/registry@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586 \
+            > "$out/logs/base-registry-start.log" 2>&1
+          for _ in $(seq 60); do curl -fsS http://127.0.0.1:5001/v2/ > /dev/null 2>&1 && break; sleep 0.5; done
+          skopeo copy --preserve-digests --dest-tls-verify=false \
+            "oci-archive:$RUNNER_TEMP/base/worker.oci.tar" docker://127.0.0.1:5001/legion-worker:base \
+            > "$out/logs/base-registry.log" 2>&1
+          curl -fsSI -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+            "http://127.0.0.1:5001/v2/legion-worker/manifests/${BASE_IMAGE##*@}" >> "$out/logs/base-registry.log" 2>&1
+          rm -f "$RUNNER_TEMP/base/worker.oci.tar"
+          mkdir -p "$RUNNER_TEMP/base-bin"
+          {
+            printf '#!/usr/bin/env bash\nset -euo pipefail\nreal=%q image=%q log=%q\n' \
+              "$(command -v docker)" "$BASE_IMAGE" "$out/logs/base-registry.log"
+            cat <<'DOCKER'
+          if [ "$#" = 5 ] && [ "$1 $3 $4 $5" = "exec crictl pull $image" ]; then
+            {
+              attached=$("$real" inspect -f '{{json .NetworkSettings.Networks.kind}}' base-registry)
+              if [ "$attached" = null ]; then "$real" network connect kind base-registry; fi
+              certs=/etc/containerd/certs.d/localhost:5001
+              "$real" exec "$2" mkdir -p "$certs"
+              printf '[host."http://base-registry:5000"]\n' | "$real" exec -i "$2" cp /dev/stdin "$certs/hosts.toml"
+              printf '%s node %s is ready to pull %s\n' "$(date -u +%FT%TZ)" "$2" "$5"
+            } >> "$log" 2>&1
+          fi
+          exec "$real" "$@"
+          DOCKER
+          } > "$RUNNER_TEMP/base-bin/docker"
+          chmod 0755 "$RUNNER_TEMP/base-bin/docker"
+          export PATH=$RUNNER_TEMP/base-bin:$PATH
+          trap 'docker logs base-registry > "$out/logs/base-registry-requests.log" 2>&1 || true' EXIT
+          for row in $ROWS; do
+            name=${row//\//-}
+            dir=$RUNNER_TEMP/evidence/$name
+            log=$out/logs/$name.log
+            started=$(date -u +%FT%TZ)
+            code=0
+            timeout --kill-after=3m 60m bash scripts/e2e/host-records-pod-kind.sh \
+              --host "$HOST_KIND" --case "${row%%/*}" --schedule "${row#*/}" \
+              ${BASE_IMAGE:+--base-image "$BASE_IMAGE"} --evidence-dir "$dir" \
+              < /dev/null > "$log" 2>&1 || code=$?
+            verdict=$(jq -r .verdict "$dir/report.json" 2> /dev/null || true)
+            case $verdict in
+              pass|fail|refused|first-half) ;;
+              *) verdict=none ;;
+            esac
+            case $code:$verdict in
+              0:pass) reason=passed ;;
+              0:*) reason=no-pass-report ;;
+              2:*) reason=refused ;;
+              124:*) reason=time-limit ;;
+              137:*) reason=killed ;;
+              *:none) reason=no-report ;;
+              *) reason=failed ;;
+            esac
+            printf '%s exit=%s verdict=%s reason=%s started=%s ended=%s\n' \
+              "$row" "$code" "$verdict" "$reason" "$started" "$(date -u +%FT%TZ)" | tee -a "$out/cases.txt"
+            [ "$reason" = passed ] || status=1
+            if [ -d "$dir" ]; then
+              find "$dir" -name pods.json -exec jq -c --arg row "$row" \
+                '{row: $row, file: input_filename, pods: map({generation, uid, pod, image, imageID})}' {} + \
+                >> "$out/pods.jsonl" 2>> "$out/logs/pods-summary.log" || true
+              rm -rf -- "$dir/stack/bin"
+            fi
+          done
+          exit "$status"
+
+      - name: Collect worker build logs
+        id: build-logs
+        if: always() && (steps.worker.outcome == 'success' || steps.worker.outcome == 'failure')
+        env:
+          BUILDER: ${{ steps.buildx.outputs.name }}
+          BUILD_IMAGE_ID: ${{ steps.worker.outputs.imageid }}
+          BUILD_DIGEST: ${{ steps.worker.outputs.digest }}
+        run: |
+          umask 077
+          out=$RUNNER_TEMP/final-pods
+          printf 'image_id=%s\ndigest=%s\n' "$BUILD_IMAGE_ID" "$BUILD_DIGEST" > "$out/worker-build-output.txt"
+          docker info > "$out/logs/docker-info.txt" 2>&1 || printf 'docker_info_exit=%s\n' "$?" >> "$out/worker-build-output.txt"
+          docker buildx --builder "$BUILDER" history logs > "$out/logs/worker-build.log" 2>&1 || \
+            printf 'history_logs_exit=%s\n' "$?" >> "$out/worker-build-output.txt"
+
+      - name: Stop what is left and capture its state
+        id: capture
+        if: always()
+        env:
+          OUTCOMES: 'encryption=${{ steps.encryption.outcome }} binding=${{ steps.binding.outcome }} checkout=${{ steps.checkout.outcome }} sources=${{ steps.sources.outcome }} disk=${{ steps.disk.outcome }} prerequisites=${{ steps.prerequisites.outcome }} bun=${{ steps.bun.outcome }} dependencies=${{ steps.dependencies.outcome }} api=${{ steps.api.outcome }} selection=${{ steps.selection.outcome }} go=${{ steps.go.outcome }} programs=${{ steps.programs.outcome }} stamps=${{ steps.stamps.outcome }} notices=${{ steps.notices.outcome }} buildx=${{ steps.buildx.outcome }} worker=${{ steps.worker.outcome }} kubectl=${{ steps.kubectl.outcome }} image=${{ steps.image.outcome }} rows=${{ steps.rows.outcome }} build-logs=${{ steps.build-logs.outcome }} base=${{ steps.base.outcome }}'
+        run: |
+          umask 077
+          out=$RUNNER_TEMP/final-pods
+          mkdir -p "$out/logs" "$RUNNER_TEMP/evidence"
+          printf '%s\n' $OUTCOMES > "$out/outcomes.txt"
+          pkill -KILL -f -- "$RUNNER_TEMP/evidence/" || true
+          docker ps -a --no-trunc > "$out/logs/remaining-containers.txt" 2>&1 || true
+          for id in $(docker ps -aq 2> /dev/null || true); do
+            docker inspect "$id" > "$out/logs/container-$id.json" 2>&1 || true
+            docker logs "$id" > "$out/logs/container-$id.log" 2>&1 || true
+          done
+          df -h > "$out/logs/disk-at-exit.txt" 2>&1 || true
+
+      - name: Encrypt the raw record
+        id: encrypt
+        if: always()
+        run: |
+          set -euo pipefail
+          umask 077
+          upload=$RUNNER_TEMP/final-pods-upload
+          mkdir -m 700 "$upload"
+          python3 - "$upload" <<'PYTRANSPORTINIT'
+          import json, os, sys
+          from pathlib import Path
+          (Path(sys.argv[1]) / "transport.json").write_text(json.dumps({
+              "schema": 1, "job": os.environ["GITHUB_JOB"], "matrix": os.environ["MATRIX"],
+              "fixture": os.environ["TESTED_SHA"], "workflow": os.environ["GITHUB_SHA"],
+              "product": os.environ["PRODUCT_SHA"], "driver": os.environ["DRIVER_SHA"], "base": os.environ["BASE_SHA"] or None,
+              "rawEncrypted": False, "tarExit": None, "ageExit": None, "ciphertextSHA256": None, "ciphertextBytes": None,
+          }, indent=2) + "\n")
+          PYTRANSPORTINIT
+          mkdir -p "$RUNNER_TEMP/final-pods" "$RUNNER_TEMP/evidence"
+          set +e
+          tar --exclude='evidence/*/stack/bin' -czf - -C "$RUNNER_TEMP" final-pods evidence 2> "$RUNNER_TEMP/final-pods-archive.stderr" \
+            | age --encrypt --recipient 'age1nlrk0euwychjjvgwhmuyekf68n0fjqwf3lmmtspj697634k0a5uqwk36jt' --output "$upload/raw-evidence.tar.gz.age.partial" 2> "$RUNNER_TEMP/final-pods-encryption.stderr"
+          status=("${PIPESTATUS[@]}")
+          set -e
+          python3 - "$upload" "${status[0]}" "${status[1]}" <<'PYTRANSPORT'
+          import hashlib, json, sys
+          from pathlib import Path
+          out = Path(sys.argv[1])
+          transport = json.loads((out / "transport.json").read_text())
+          transport.update(tarExit=int(sys.argv[2]), ageExit=int(sys.argv[3]))
+          partial = out / "raw-evidence.tar.gz.age.partial"
+          encrypted = transport["tarExit"] == 0 and transport["ageExit"] == 0 and partial.is_file() and not partial.is_symlink()
+          if encrypted:
+              try:
+                  size = partial.stat().st_size
+                  if size == 0:
+                      encrypted = False
+                  else:
+                      with partial.open("rb") as stream:
+                          digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                      partial.replace(out / "raw-evidence.tar.gz.age")
+                      transport.update(rawEncrypted=True, ciphertextSHA256=digest, ciphertextBytes=size)
+              except OSError:
+                  encrypted = False
+          if not encrypted:
+              partial.unlink(missing_ok=True)
+          (out / "transport.json").write_text(json.dumps(transport, indent=2) + "\n")
+          raise SystemExit(0 if encrypted else 1)
+          PYTRANSPORT
+
+      - name: Upload the ciphertext and the public records
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: final-pods-pod-link-base-5789a6cbd9ac7764a899bb7fc817368ae0967f5b-${{ github.run_attempt }}-pods
+          path: |
+            ${{ runner.temp }}/final-pods-upload/transport.json
+            ${{ runner.temp }}/final-pods-upload/raw-evidence.tar.gz.age
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  required:
+    if: always()
+    needs: [qualify, base-image, pods]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every job
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          printf 'results: %s\n' "$RESULTS"
+          for result in $RESULTS; do [ "$result" = success ] || exit 1; done
