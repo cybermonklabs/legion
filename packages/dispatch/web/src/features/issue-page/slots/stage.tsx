@@ -11,6 +11,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
+
 import { primarySpec } from "../../../api/issue-cache";
 import { afterComponents } from "../../../components/after-components";
 import {
@@ -22,7 +23,6 @@ import { takeRoutePress } from "../../../lib/browser-timings";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { focusIsLoose, focusOnDocument, isPageMainFocus } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
-import { useDrawing, useDrawingClaim } from "../drawing";
 import { blurForKeptSlot } from "../focused-node";
 import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
@@ -284,14 +284,7 @@ export function ViewStage({
   const own = useRef<HTMLDivElement>(null);
   const box = given ?? own;
   const watchFocus = useDelayedFocus();
-  // A page drawn again is never mounted again (`../drawing.tsx`).
-  const drawing = useDrawing();
-  const claimDrawing = useDrawingClaim();
-  const drawnFor = useRef(drawing);
   useEffect(() => {
-    const again = drawnFor.current !== drawing;
-    drawnFor.current = drawing;
-    if (again && !claimDrawing("stage")) return;
     const stage = box.current;
     if (stage === null) return;
     let bring = false;
@@ -356,7 +349,7 @@ export function ViewStage({
       stage.removeEventListener("focusin", treeFocused);
       for (const frame of ending) cancelAnimationFrame(frame);
     };
-  }, [box, claimDrawing, drawing, followingActs, watchFocus]);
+  }, [box, followingActs, watchFocus]);
   return (
     <StageBox box={box} onRetry={onRetry}>
       {children}

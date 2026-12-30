@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: one `fireEvent.change` puts the reader's words in the box; user-event's own typing and paste let this shell's background reads land outside the harness's act, and the row needs the words, not the keystrokes. Every press of these rows is user-event's.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Suspense, useEffect, useRef } from "react";
+import { Suspense, useRef } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
 import { api } from "../api/client";
@@ -14,12 +14,11 @@ import {
   decisionsRead,
   issueDetails,
 } from "../features/issue-page/decisions-filter/decisions-fixtures";
-import { PageDrawings, useDrawing, useDrawingClaim } from "../features/issue-page/drawing";
+import { PageDrawings } from "../features/issue-page/drawing";
 import { presetPath } from "../features/issue-page/issue-address";
 import { THREADS_WORDS } from "../features/issue-page/page-words";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import commentThreads from "../features/issue-page/threads/fixtures/comments-in.json";
-import { blockFragment } from "../features/refs/block-reference";
 import { buildIssuePath } from "../features/refs/page-routes";
 import { focusPageMain } from "../features/shell/roving";
 import { ROUTE_LOADERS } from "../route-table";
@@ -76,9 +75,7 @@ function shellAt(
   holds:
     | "agents"
     | "broadcast"
-    | "broadcasts"
     | "inbox"
-    | "machines"
     | "person"
     | "priorities"
     | "settings"
@@ -178,28 +175,6 @@ async function awayAndBack(to = "/"): Promise<void> {
   await act(async () => steer.navigate?.(-1));
 }
 
-test("a view with no addressed item opens on its first row again when the shell draws it again", async () => {
-  shellAt(`${presetPath(issue.key, "decisions")}?issue_page=new`, "asks");
-
-  await screen.findByTestId("issue-column");
-  await act(nextFrame);
-  await waitFor(() => expect(askRow()).not.toBeNull());
-  await waitFor(() => expect(focusedRow(), "the view opened on no row").toBe("ask-open"), {
-    timeout: 5_000,
-  });
-  const row = askRow();
-
-  await awayAndBack();
-  await screen.findByTestId("issue-column");
-  await act(nextFrame);
-  await act(nextFrame);
-  expect(askRow(), "the shell drew another row rather than the one it had").toBe(row);
-  await waitFor(
-    () => expect(focusedRow(), "the view drawn again opened on no row").toBe("ask-open"),
-    { timeout: 5_000 }
-  );
-});
-
 test("a box the reader opened keeps its words and takes the focus again when the shell draws it again", async () => {
   shellAt(`${presetPath(issue.key, "threads")}?issue_page=new`, "threads", "agents");
 
@@ -249,38 +224,6 @@ test("a second visit to the row an address names takes that row again", async ()
   await waitFor(() => expect(focusedRow(), "the second visit took no row").toBe("ask-open"), {
     timeout: 5_000,
   });
-});
-
-test("a view that draws only its foot takes the foot's focus again when the shell draws it again", async () => {
-  shellAt(`${presetPath(issue.key, "decisions")}?issue_page=new`, "foot", "machines");
-
-  await screen.findByTestId("issue-column");
-  await act(nextFrame);
-  const foot = await waitFor(() => {
-    const control = document.querySelector<HTMLElement>("[data-decisions-foot] button");
-    expect(control, "the view drew no foot").not.toBeNull();
-    return control as HTMLElement;
-  });
-  expect(
-    document.querySelectorAll("[data-decisions-body] [data-node-row]"),
-    "the view drew a row, so its foot is not what the opening places"
-  ).toHaveLength(0);
-  await waitFor(() => expect(document.activeElement, "the view opened on no foot").toBe(foot), {
-    timeout: 5_000,
-  });
-
-  await awayAndBack("/machines");
-  await screen.findByTestId("issue-column");
-  await act(nextFrame);
-  await act(nextFrame);
-  expect(
-    document.querySelector("[data-decisions-foot] button"),
-    "the shell drew another foot rather than the one it had"
-  ).toBe(foot);
-  await waitFor(
-    () => expect(document.activeElement, "the view drawn again left its foot unfocused").toBe(foot),
-    { timeout: 5_000 }
-  );
 });
 
 test("a reply the reader opened in a record keeps its words and takes the focus again when the shell draws it again", async () => {
@@ -388,39 +331,6 @@ test("a group the reader closed stays closed when the shell draws the page again
   ).toBe("false");
 });
 
-test("the view opens on its own row again when the control the reader left cannot take the focus", async () => {
-  shellAt(`${presetPath(issue.key, "decisions")}?issue_page=new`, "asks", "broadcasts");
-
-  await screen.findByTestId("issue-column");
-  await act(nextFrame);
-  await waitFor(() => expect(askRow()).not.toBeNull());
-  await waitFor(() => expect(focusedRow(), "the view opened on no row").toBe("ask-open"), {
-    timeout: 5_000,
-  });
-  const row = askRow() as HTMLElement;
-  // The reader goes on to a control of their own, which is gone by the time they come back.
-  const gone = document.createElement("button");
-  document.body.append(gone);
-  await act(async () => gone.focus());
-  expect(document.activeElement, "the reader's move left the control for nothing").toBe(gone);
-  gone.remove();
-
-  await awayAndBack("/agents/broadcasts");
-  await screen.findByTestId("issue-column");
-  await act(nextFrame);
-  await act(nextFrame);
-  await act(nextFrame);
-  expect(askRow(), "the shell drew another row rather than the one it had").toBe(row);
-  await waitFor(
-    () =>
-      expect(
-        focusedRow(),
-        "the view drawn again placed no focus where the reader's control had gone"
-      ).toBe("ask-open"),
-    { timeout: 5_000 }
-  );
-});
-
 test("only the last of two drawings in one frame places a focus", async () => {
   shellAt(`${presetPath(issue.key, "threads")}?issue_page=new`, "threads", "person");
 
@@ -500,74 +410,6 @@ test("a preset button the reader was on keeps the focus when the shell draws the
       ).toBe(preset),
     { timeout: 5_000 }
   );
-});
-
-test("a block address with an encoded colon claims its row after a redraw", async () => {
-  const original = window.location.href;
-  window.history.replaceState(null, "", blockFragment("q:1"));
-  const hold = Promise.withResolvers<void>();
-  let hidden = false;
-
-  function AddressedRow() {
-    const drawing = useDrawing();
-    const claim = useDrawingClaim();
-    const row = useRef<HTMLDivElement>(null);
-    useEffect(() => {
-      if (drawing > 0 && claim("address")) row.current?.focus();
-    }, [claim, drawing]);
-    return <div data-node-id="spec-md#b-q:1" data-node-row="" ref={row} tabIndex={-1} />;
-  }
-
-  function Page() {
-    const main = useRef<HTMLElement>(null);
-    return (
-      <main ref={main}>
-        <Suspense fallback={<p>Route loading</p>}>
-          <PageDrawings page={main}>
-            <Hold />
-            <button type="button">Previous control</button>
-            <AddressedRow />
-          </PageDrawings>
-        </Suspense>
-      </main>
-    );
-  }
-
-  function Hold(): null {
-    if (hidden) throw hold.promise;
-    return null;
-  }
-
-  const view = render(<Page />);
-  try {
-    const previous = view.getByRole("button", { name: "Previous control" }) as HTMLButtonElement;
-    const row = view.container.querySelector('[data-node-id="spec-md#b-q:1"]');
-    expect(row).not.toBeNull();
-    act(() => previous.focus());
-    expect(document.activeElement).toBe(previous);
-    await act(async () => {
-      hidden = true;
-      view.rerender(<Page />);
-    });
-    expect(view.getByText("Route loading")).not.toBeNull();
-    act(() => {
-      previous.blur();
-      previous.disabled = true;
-    });
-    await act(async () => {
-      hidden = false;
-      hold.resolve();
-      view.rerender(<Page />);
-    });
-    expect(view.queryByText("Route loading")).toBeNull();
-    expect(view.container.querySelector('[data-node-id="spec-md#b-q:1"]')).toBe(row);
-    await waitFor(() =>
-      expect(document.activeElement, "the encoded address did not claim its row").toBe(row)
-    );
-  } finally {
-    window.history.replaceState(null, "", original);
-    view.unmount();
-  }
 });
 
 test("a surviving outline control keeps focus while the addressed row is folded", async () => {
