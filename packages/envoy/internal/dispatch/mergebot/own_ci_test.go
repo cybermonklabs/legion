@@ -760,6 +760,8 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		{name: "timeout_step_succeeded", want: ownCIUnreadFact, world: withStep(false, "Build and test", "conclusion", "success")},
 		{name: "timeout_wrong_step_conclusion", want: ownCINotReady, world: withStep(false, "Build and test", "conclusion", "cancelled")},
 		{name: "timeout_other_step_incomplete", want: ownCIUnreadFact, world: withStep(false, "Set up job", "status", "")},
+		{name: "stop_beside_failed_report_step", want: ownCINotReady, world: withStep(false, "Collect test reports", "conclusion", "failure")},
+		{name: "stop_after_failed_inventory_step", want: ownCINotReady, world: withStep(false, "Check test inventory against the comparison base", "conclusion", "failure")},
 		{name: "test_failed_summary_passed", want: ownCINotReady, world: withTestOutcomes("FAILED", "PASSED")},
 		{name: "test_passed_summary_failed", want: ownCINotReady, world: withTestOutcomes("PASSED", "FAILED")},
 		{name: "failure_before_timeout", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
