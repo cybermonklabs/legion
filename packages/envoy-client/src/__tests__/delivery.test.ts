@@ -1357,15 +1357,32 @@ describe("renderInbound dispatch events", () => {
       );
     });
 
-    test("a node its session wrote with a person's credential is that session's own", () => {
+    test("a node a person wrote through this session is the session's own", () => {
       expect(
         read(
           node({
             author: { kind: "user", id: "alice", act: { session: reader, session_proven: true } },
-            author_session: reader,
           })
         ).content.split("\n")[0]
       ).toBe(`On DSP-1, alice accepted your requirement ${requirement} under ${message}.`);
+    });
+
+    test("another session's node, also one a person wrote through it, is not the reader's", () => {
+      for (const author of [
+        { kind: "session", id: "ses_other" },
+        { kind: "user", id: "alice", act: { session: "ses_other", session_proven: true } },
+        { kind: "user", id: "alice" },
+      ]) {
+        expect(read(node({ author })).content.split("\n")[0]).toBe(
+          `On DSP-1, alice accepted the requirement ${requirement} under ${message}.`
+        );
+      }
+    });
+
+    test("a hidden author reads as the node's, never as the reader's", () => {
+      expect(
+        read(node({ author: { kind: "system", id: "dispatch" } })).content.split("\n")[0]
+      ).toBe(`On DSP-1, alice accepted the requirement ${requirement} under ${message}.`);
     });
 
     test("a person's edit carries the node's new words", () => {

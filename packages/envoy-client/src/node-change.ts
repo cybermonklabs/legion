@@ -8,16 +8,28 @@ export interface ChangedNodeFields {
   readonly under?: string | undefined;
   readonly state_before?: string | null | undefined;
   readonly act?: string | undefined;
-  readonly author?: { readonly kind: string; readonly id: string } | undefined;
-  readonly author_session?: string | undefined;
+  readonly author?:
+    | { readonly kind: string; readonly id: string; readonly act?: unknown }
+    | undefined;
   readonly fields?: Readonly<Record<string, string>> | undefined;
   readonly fields_cut?: boolean | undefined;
   readonly serves?: readonly string[] | undefined;
 }
 
+function actingSession(author: ChangedNodeFields["author"]): string | undefined {
+  if (author === undefined) return undefined;
+  if (author.kind === "session") return author.id;
+  const act = author.act;
+  return typeof act === "object" &&
+    act !== null &&
+    "session" in act &&
+    typeof act.session === "string"
+    ? act.session
+    : undefined;
+}
+
 function wroteIt(node: ChangedNodeFields, sessionID: string): boolean {
-  if (node.author_session !== undefined) return node.author_session === sessionID;
-  return node.author?.kind === "session" && node.author.id === sessionID;
+  return sessionID !== "" && actingSession(node.author) === sessionID;
 }
 
 const ACT_VERBS: Readonly<Record<string, string>> = {
