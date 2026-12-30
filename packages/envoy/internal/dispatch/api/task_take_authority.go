@@ -67,10 +67,10 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, 
 		}
 		return authority, nil
 	}
-	if !writer.ProvesProjectDaemon(writer.CallerProject) {
+	if !writer.ProvesProjectDaemon(writer.CallerProject.Key()) {
 		return authority, errReportDaemon
 	}
-	attempt, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.CallerProject, requireArchitectSession)
+	attempt, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.CallerProject.Key(), requireArchitectSession)
 	if err != nil {
 		return authority, err
 	}
