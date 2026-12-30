@@ -8,12 +8,13 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func ParseIssueRepo(raw json.RawMessage, member string, code apicode.Code) (repo *string, provided bool, err error) {
-	return DecodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+	return apiform.TriState(raw, nil, func(raw json.RawMessage) (*string, error) {
 		var value string
 		if err := json.Unmarshal(raw, &value); err != nil {
 			return nil, Errorf(code, `%s must be "owner/name" or null`, member)

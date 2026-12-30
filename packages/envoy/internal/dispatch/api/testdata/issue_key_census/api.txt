@@ -3,7 +3,6 @@ api.agentMarkV2Input pinned none
 api.agentMarkV2Input read_replies[] none
 api.agentMarkV2Input read_through none
 api.askMarkV2Input snoozed_until none
-api.askSnoozeInput snoozed_until none
 api.capabilityCheckRequest command none
 api.capabilityCheckRequest policy{} issue
 api.capabilityCheckRequest targets{} issue
@@ -112,3 +111,4 @@ api.userIssueStateInput seq none
 path marks/{id} issue
 path marks/{kind} none
 path threads/{id} none
+routes.AskSnoozeInput snoozed_until none

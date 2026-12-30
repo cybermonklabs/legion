@@ -21,7 +21,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		Statement: apitest.StatementOf(`\bfrom\s+asks\s+a\b`),
 		Volatile:  []apitest.VolatileMember{{Path: "as_of", Reason: apitest.ReadTime}},
 	},
-	"GET /api/v2/asks/{id}": {Target: "/api/v2/asks/$ask?include=thread", Statement: apitest.StatementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*\$1\b`)},
+	"GET /api/v2/asks/{id}": {Target: "/api/v2/asks/$ask?include=thread", Statement: apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)},
 })
 
 var _ = unreadableRowWritesByModule.Add("unreadableRowWritesByModule", map[string]func(s *UnreadableRowSeeds) []UnreadableRowWrite{
