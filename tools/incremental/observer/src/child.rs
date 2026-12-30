@@ -36,6 +36,8 @@ pub struct Child {
     pub pipes: Option<(File, File)>,
     go: OwnedFd,
     said: File,
+    /// Whether somebody waited for it. Its number can be another process's from then on.
+    waited: bool,
 }
 
 /// All that the child needs. After the fork it may take no memory and no lock.
@@ -129,7 +131,7 @@ pub fn start(
         wait(pid);
         return Err(error);
     }
-    Ok(Child { pid, pipes, go, said })
+    Ok(Child { pid, pipes, go, said, waited: false })
 }
 
 /// Forks this thread, in which all signals have to be blocked. Gives the number of the child.
@@ -300,9 +302,15 @@ impl Child {
         hear(&mut self.said, self.pid)
     }
 
-    /// Ends the process and all that is below it.
+    /// The process has ended, and somebody waited for it. Its number can be another process's from now on, and what it
+    /// started went to this process when it ended. So nothing is ended or waited for by that number any more.
+    pub fn waited(&mut self) {
+        self.waited = true;
+    }
+
+    /// Ends the process and all that is below it, unless somebody waited for it already.
     pub fn kill(&mut self) {
-        if self.pid > 0 {
+        if self.pid > 0 && !self.waited {
             // First each is stopped, so that none starts another one while this looks for them.
             let mut all = Vec::new();
             for _ in 0..100 {
@@ -366,4 +374,24 @@ pub fn wait(pid: i32) -> i32 {
 /// How a process ended, as a shell says it.
 pub fn code(status: i32) -> i32 {
     if WIFEXITED(status) { WEXITSTATUS(status) } else { 128 + WTERMSIG(status) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// After the wait, the number of the process can be another process's. Nothing of that one is stopped, ended or
+    /// waited for.
+    #[test]
+    fn a_process_that_was_waited_for_ends_nobody_at_its_number() {
+        let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let [go, said] = [File::open("/dev/null").unwrap(), File::open("/dev/null").unwrap()];
+        let mut child = Child { pid: other.id().cast_signed(), pipes: None, go: go.into(), said, waited: false };
+        child.waited();
+        child.kill();
+        drop(child);
+        assert_eq!(other.try_wait().unwrap(), None, "the other process at that number runs on");
+        other.kill().unwrap();
+        other.wait().unwrap();
+    }
 }
