@@ -37,6 +37,15 @@ Dispatch closes that name before the failed statement answers, since a later sta
 It takes up to 3 seconds more for this, and closes the connection if Postgres refuses or does not answer.
 The health, room-appends, listener and lease pools give it only the time that the statement has left.
 
+### What a statement leaves on its connection
+
+Postgres keeps the prepared copy of a statement that failed or was cancelled, or that a full statement cache evicted.
+Dispatch removes it when the connection goes back to its pool, and before a `COMMIT`, so that no later request does so on its own time.
+It waits up to 3 seconds for Postgres, and otherwise closes the connection and logs a warning.
+
+A client that leaves in the instant before Dispatch sends a `BEGIN` or a `COMMIT` still costs its connection.
+Nothing was sent then, so a write whose `COMMIT` this meets is rolled back, and neither metric counts the connection.
+
 ### A document edit whose client leaves
 
 Where `COMMIT` was not sent, the edit is rolled back, and the document stays open for its other editors with their pending updates.
