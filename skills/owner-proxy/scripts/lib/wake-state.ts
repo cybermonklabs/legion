@@ -43,6 +43,7 @@ export interface WakeRuntime {
   sources: readonly WakeScope[];
   dispatch?: {
     pageSize?: number;
+    prefetch?: boolean;
     head(): Promise<number>;
     events(cursor: number): Promise<readonly EventIndexRow[]>;
   };

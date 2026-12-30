@@ -1,5 +1,6 @@
 import type { WorkItem } from "../kinds/registry.ts";
 import type { ProxyFailure } from "./failure-report.ts";
+import { prefetchEvents } from "./wake-event-start.ts";
 import { replayEvents } from "./wake-events.ts";
 import { reportDeadlines, reportJudgmentFailures } from "./wake-notices.ts";
 import { administrativeAskFilter, applyOwnerHolds } from "./wake-owner-holds.ts";
@@ -43,6 +44,7 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
   const delivery = runtime.githubDelivery;
   const source = delivery && runtime.sources.find((scope) => scope.kind === "code_owner_reviews");
   const reads = delivery ? undefined : startSourceReads(state);
+  const eventPage = reads && prefetchEvents(state);
   const review =
     delivery &&
     source?.readGitHubEvent?.(delivery).then(
@@ -72,7 +74,7 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
     }
   } else if (reads) {
     reads.startDeferredReads();
-    cursor = await replayEvents(state, reads.readGap);
+    cursor = await replayEvents(state, reads.readGap, eventPage);
     ({ sources, fullSources } = await reads.collect());
     await runtime.beforeWork?.(state);
     await reportJudgmentFailures(state);

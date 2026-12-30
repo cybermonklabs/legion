@@ -1,8 +1,14 @@
 import type { EventIndexRow } from "../kinds/registry.ts";
+import {
+  dispatchEventScope,
+  type PrefetchedEventPage,
+  replayBoundary,
+} from "./wake-event-start.ts";
 import { observeDispatchDecision } from "./wake-hooks.ts";
 import { lastOf, type WakeScope, type WakeState } from "./wake-state.ts";
 
-export const DISPATCH_KINDS = ["approvals", "questions"] as const;
+export { DISPATCH_KINDS } from "./wake-event-start.ts";
+
 const EVENT_MAX_AGE_MS = 15 * 60_000;
 const EVENT_REPLAY_BUDGET_MS = 90_000;
 const EVENT_REPLAY_TIMEOUT = "Dispatch event replay reached its time limit";
@@ -43,11 +49,14 @@ async function* eventPages(
   initial: number,
   deadline: number,
   verified: boolean,
-  markGap: () => void
+  markGap: () => void,
+  prefetched?: PrefetchedEventPage
 ) {
   let after = initial;
   while (performance.now() < deadline) {
-    const page = await readBeforeDeadline(deadline, () => dispatch.events(after));
+    const page = await readBeforeDeadline(deadline, () =>
+      prefetched?.after === after ? prefetched.page : dispatch.events(after)
+    );
     let previous = after;
     for (const { id } of page) {
       if (id > previous + 1) {
@@ -68,30 +77,21 @@ async function* eventPages(
   }
 }
 
-export async function replayEvents(state: WakeState, readGap: () => void): Promise<number | null> {
-  const recorded = lastOf(state.records, "cursor");
+export async function replayEvents(
+  state: WakeState,
+  readGap: () => void,
+  prefetched?: PrefetchedEventPage
+): Promise<number | null> {
+  const { recorded, start, verified } = replayBoundary(state.records);
   let cursor = typeof recorded?.cursor === "number" ? checkedId(recorded.cursor) : null;
   const { runtime } = state;
   const dispatch = runtime.dispatch;
   if (!dispatch) return cursor;
   const scopes = new Map<string, WakeScope>();
   for (const scope of state.runtime.sources) {
-    if (scope.fromEvent && DISPATCH_KINDS.some((kind) => kind === scope.kind))
-      scopes.set(scope.kind, scope);
+    if (dispatchEventScope(scope)) scopes.set(scope.kind, scope);
   }
   if (scopes.size === 0) return cursor;
-  const start = state.records.find(
-    ({ kind, type, event_cursor }) =>
-      kind === "proxy" && type === "start" && typeof event_cursor === "number"
-  );
-  const firstDispatchStart = state.records.find(
-    ({ kind, type, dispatch_events_off }) =>
-      kind === "proxy" && type === "start" && dispatch_events_off !== true
-  );
-  const verified =
-    typeof recorded?.verified === "boolean"
-      ? recorded.verified
-      : start !== undefined && start === firstDispatchStart;
   const deadline = performance.now() + EVENT_REPLAY_BUDGET_MS;
   let observing: EventIndexRow | undefined;
   try {
@@ -101,7 +101,7 @@ export async function replayEvents(state: WakeState, readGap: () => void): Promi
       await state.append({ kind: "proxy", type: "cursor", cursor: boundary, verified });
       cursor = boundary;
     }
-    const events = eventPages(state, dispatch, cursor, deadline, verified, readGap);
+    const events = eventPages(state, dispatch, cursor, deadline, verified, readGap, prefetched);
     for await (const row of events) {
       const id = checkedId(row.id);
       if (id <= cursor) continue;

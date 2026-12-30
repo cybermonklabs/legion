@@ -194,6 +194,7 @@ export const dispatchKindSources = createDispatchKindSources(readAsDispatchOwner
 export function dispatchReplaySource(config: ProxyConfig, fallback?: ShadowDispatchFallback) {
   return {
     pageSize: EVENT_PAGE_SIZE,
+    prefetch: !fallback,
     head: () => readDispatchEventHead(config),
     events: (cursor: number) => readDispatchEventIndex(config, cursor, undefined, fallback),
   };

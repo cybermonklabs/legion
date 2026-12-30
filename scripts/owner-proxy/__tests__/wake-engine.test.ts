@@ -38,6 +38,7 @@ function fixture(
     events?: EventIndexRow[];
     eventError?: string;
     pageSize?: number;
+    prefetch?: boolean;
     details?: SourceEvent[];
     waiting?: SourceResult[];
     full?: SourceResult;
@@ -49,6 +50,7 @@ function fixture(
     source?: Partial<WakeScope>;
     otherSources?: WakeScope[];
     sendReport?: WakeRuntime["report"];
+    reportActiveGrants?: WakeRuntime["reportActiveGrants"];
     githubDelivery?: WakeRuntime["githubDelivery"];
     overdueWork?: WakeRuntime["overdueWork"];
   } = {}
@@ -81,6 +83,7 @@ function fixture(
       sources: options.active === false ? [] : [scope, ...(options.otherSources ?? [])],
       dispatch: {
         pageSize: options.pageSize,
+        prefetch: options.prefetch,
         head: async () => {
           calls.push("head");
           return 10;
@@ -112,12 +115,46 @@ function fixture(
         );
       },
       alwaysAsk: options.alwaysAsk ?? [],
+      reportActiveGrants: options.reportActiveGrants,
       judgeRunning: options.judgeRunning,
       githubDelivery: options.githubDelivery,
       overdueWork: options.overdueWork,
     });
   return { records, calls, notices, execute };
 }
+
+test.each([
+  ["projected", true, ["events:10"]],
+  ["legacy", false, []],
+] as const)("starts %s replay at its admitted time", async (_, prefetch, earlyReads) => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const run = fixture({
+    prefetch,
+    events: [{ id: 11, type: "ask.opened", kind: "question", project: "SAMPLE" }],
+    details: [{ id: 11, at, item: first, state: "waiting" }],
+    reportActiveGrants: async (state) => {
+      entered.resolve();
+      await release.promise;
+      await state.append({ kind: "proxy", type: "grant_status" });
+    },
+  });
+  const wake = run.execute();
+  try {
+    await Promise.race([entered.promise, wake]);
+    expect(run.calls.filter((call) => call.startsWith("event"))).toEqual([...earlyReads]);
+    expect(run.records.filter(({ type }) => type === "cursor")).toMatchObject([{ cursor: 10 }]);
+  } finally {
+    release.resolve();
+    await wake;
+  }
+  expect(run.calls.filter((call) => call.startsWith("event"))).toEqual(["events:10", "event:11"]);
+  expect((await wake).cursor).toBe(11);
+  expect(run.records.find(({ type }) => type === "found")).toMatchObject({
+    item: first.item,
+    event_id: 11,
+  });
+});
 
 describe("one owner-proxy wake", () => {
   test("performs no source read or record write when all kinds are off", async () => {
