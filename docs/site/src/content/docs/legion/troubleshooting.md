@@ -387,6 +387,9 @@ that runs on the signal's context, or once it is ready, and stamps any boot it r
   naming a `legion.yaml` whose `operator_token_file` holds the daemon's operator token. In an
   agent's pane, read the issue's record through the `legion` tool's `read_record`, or the state
   through the controller's `read_state`, which present the session's own registration.
+- **`legion state` answers `503: {"error":"state changed while reading"}`.**
+  The state version changed during each of the daemon's three attempts to take a consistent snapshot.
+  Run `legion state` again to read a new snapshot.
 - **`could not reach the Legion daemon at <daemon_url>: …; is the port-forward running?`** Fix
   `daemon_url`, pass `--daemon-url`, or start the tunnel; the command never tries another address.
 - **`… is readable by its group or others (mode 0640); chmod 0600 it`.** The operator token and the
@@ -1400,8 +1403,10 @@ The lines name a claim, and each says less than the whole:
 
 - **`supervise: an event failed`** at Error, with `claim=`, `event=supervise.StalePlugin` and the
   refusal under `error=`, is what each refused attempt leaves behind.
+  An attempt whose relaunch only waits for its launch to be allowed writes the same line at Warn,
+  and an attempt that only the project release holds back writes it at Debug.
   It is the nearest thing to a per-claim signal: it is written once per attempt rather than once
-  per claim, and only while something is refusing the relaunch.
+  per claim, and only while something is refusing or holding back the relaunch.
 
 So read the two together: a `claimsToRefresh` that does not fall while every claim it names is
 idle, and, in the log, either the boot's one line per claim for the degraded daemon above or
@@ -1764,10 +1769,16 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   one, the WARN line `supervise: the pending task needs a newer plugin than this session
   registered, and no relaunch of this daemon can bring one` says why instead.
 - **`supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging
-  nothing`** (WARN) means a launch depends on a read that has not caught up. For example, GitHub
-  can return a reviewer's pull request at a different head from the assignment. The daemon retries
-  a transient read without charging a launch failure.
+  nothing`** (WARN) means the launch cannot go ahead yet, and the daemon tries it again. For
+  example, the architect's issue is stopped, Dispatch no longer allows the architect to start, the
+  issue stopped before the runtime made the process, or a read the launch needs has not caught
+  up. The daemon charges no launch failure for it.
   A timer that retries and gets the same wait logs `supervise: a timer's relaunch waits again`.
+  While the daemon runs, a start that an operator route answered while it ran and that ends in
+  this wait alone logs `api: a start answered while it ran ended in an error` at Warn, and an event
+  whose decision ends in this wait alone logs `supervise: an event failed` at Warn. Both lines stay
+  at Error when a failure comes with the wait, such as a store or Dispatch read the launch could
+  not make, and for every failure that is no wait.
   If a required pull request or input revision is missing, tell the architect which task and revision it needs.
   The plan can give the reviewer a prerequisite that prepares the checkout. An assigned review can name an existing pull request.
   If the task is already running, the architect uses `stop_task` before changing its prerequisites.
@@ -2973,8 +2984,9 @@ A person can end the repeated line with an edit or move that writes the issue's 
   daemon to reconcile the issue from Dispatch.
 - **`intake: a durable consumer's physical name could not be settled`** (an error line with
   `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
-  each of its durable consumers, including `legion-go-<project>-dispatch`, `-wake`, `-kept` and
-  the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
+  each of its durable consumers, including `legion-go-<project>-dispatch`, `-wake`, `-kept`, the
+  five more that `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch`,
+  `-private-project` and `-private-wake`) and the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
   `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
   daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
   refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a

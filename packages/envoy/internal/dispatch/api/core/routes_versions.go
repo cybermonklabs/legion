@@ -56,12 +56,6 @@ func (next Successor) WhenNone(pattern string) Successor {
 	return next
 }
 
-func TestHookV2Pattern(pattern string) string {
-	rest := strings.TrimPrefix(pattern, "/api/v1")
-	rest = strings.Replace(rest, "/_test", "", 1)
-	return "/api/v2/_test" + rest
-}
-
 type ResourceKind string
 
 const (
@@ -258,6 +252,7 @@ type RouteRow struct {
 	RequiresRequestKey     bool
 	NoWriteRecipients      bool
 	NoSession              bool
+	AuthorizeBeforeRun     func(http.ResponseWriter, *http.Request) bool
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 	ProjectScopedCallers   bool

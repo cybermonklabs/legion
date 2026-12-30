@@ -16,7 +16,6 @@ const (
 	RelayListenerApplicationName       = "dispatch-event-relay"
 	DeliveryHubListenerApplicationName = "dispatch-delivery-hub"
 	OutboxListenerApplicationName      = "dispatch-outbox-listen"
-	TestHooksListenerApplicationName   = "dispatch-test-hooks"
 	ListenerApplicationPrefix          = "dispatch-listener "
 	RoomSyncSenderApplicationPrefix    = "dispatch-sender "
 )
@@ -115,7 +114,7 @@ func LeaseCallersFor(set roles.Set) int {
 		count int
 	}{
 		{roles.Set(roles.API), 3},
-		{roles.Set(roles.Worker), 45},
+		{roles.Set(roles.Worker), 49},
 		{roles.Set(roles.CodegraphBases), 1},
 	} {
 		if set&callers.roles != 0 {
