@@ -255,6 +255,44 @@ func TestPrivateNamesLiveRecordsFailedReadsAsUnknown(t *testing.T) {
 	}
 }
 
+func TestPrivateNamesRecordsAnExpiredDayAsUnread(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/cybermonklabs/legion":
+			_, _ = fmt.Fprint(w, `{"default_branch":"main"}`)
+		case "/api/v2/merge-bot/groups":
+			if r.URL.Query().Get("day") == "2026-11-27" {
+				w.WriteHeader(http.StatusGone)
+				return
+			}
+			_, _ = fmt.Fprint(w, `{"groups":[]}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("DISPATCH_URL", server.URL)
+	for _, c := range []struct{ day, reason string }{
+		{"2026-11-27", "not kept"},
+		{"2026-12-27", "no row read"},
+	} {
+		t.Run(c.day, func(t *testing.T) {
+			record := filepath.Join(t.TempDir(), "day.json")
+			for _, args := range [][]string{
+				{"private-names", "--day", c.day, "--github-api", server.URL, "--record", record},
+				{"private-names", "--from-file", record},
+			} {
+				var stdout, stderr bytes.Buffer
+				if code := run(t.Context(), args, &stdout, &stderr); code != 3 ||
+					!strings.Contains(stderr.String(), "UNKNOWN") || !strings.Contains(stderr.String(), c.reason) {
+					t.Fatalf("%v exit %d: %s%s, want UNKNOWN with %q", args, code, &stdout, &stderr, c.reason)
+				}
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestPrivateNamesHelpAndDayValidation(t *testing.T) {
 	var stdout, stderr bytes.Buffer
