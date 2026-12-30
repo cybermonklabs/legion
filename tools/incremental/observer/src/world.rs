@@ -483,8 +483,18 @@ impl World {
         if let Some((kind, what)) = gap {
             state.spans.gap(target, kind, path, what);
         }
+        // Whoever asked what is there went the same way, and asked about each link on it. What is given to others is looked at anew.
+        let is_walked = right(kind).is_some()
+            && !state.spans.is_given(target)
+            && state
+                .places
+                .get(path)
+                .copied()
+                .is_some_and(|at| state.spans.has_with(target, &Item::Path(at, FILE), who.program));
         drop(state);
-        self.links_to(tid, path, kind);
+        if !is_walked {
+            self.links_to(tid, path, kind);
+        }
         true
     }
 
