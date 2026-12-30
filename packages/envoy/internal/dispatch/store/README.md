@@ -168,6 +168,7 @@ A clean server shows nothing of a statement that acts on what a server or a depl
 The cut therefore takes only the kinds of statement that `carried` lists (`cmd/baseline/varying.go`) and refuses every other one, with its file, before it replays anything.
 Add a kind to `carried` where `pg_dump` writes its work, or else declare the statement in `guards`, which makes the baseline repeat it.
 The proof refuses a baseline that does not repeat a declared statement.
+Declare a block in `dumpedBlocks` instead where the dump holds all of its work and a repeat would do harm: the block of `20261228210345_dispatch_reader_task_workflow_columns` could give back a right that a later file takes.
 A statement that the cut's parser cannot read, such as a form that PostgreSQL 18 brought, passes only where `guards` declares it or it begins with `ALTER TABLE`, `CREATE FUNCTION` or `CREATE OR REPLACE FUNCTION`.
 Inside a `DO` block that `guards` does not declare, the cut takes one form of `GRANT`, `GRANT SELECT (<columns>) ON <table>` to a role that a covered file makes, on any table but `schema_migrations`, with its names quoted or not, and refuses a block that holds any other `GRANT`, a `REVOKE`, or the words of a statement on roles or default privileges.
 So it misses a statement that a block builds from parts, a statement that stands behind a quoted text which begins like such a grant, whatever a function does that a file makes and then calls, and a `GRANT` that a block makes only under a condition that a clean server does not meet, other than that the role exists.

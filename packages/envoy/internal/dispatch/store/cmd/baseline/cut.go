@@ -27,6 +27,7 @@ type cutInputs struct {
 	from, release string
 	cut, version  int
 	guards        []guard
+	dumped        []guard
 }
 
 func runCut(args []string, stdout, stderr io.Writer) int {
@@ -54,7 +55,7 @@ func runCut(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "cut: no baseline: %v\n", err)
 		return exitNoAnswer
 	}
-	text, err := cutBaseline(context.Background(), stdout, cutInputs{server: *server, repo: *repo, from: *from, release: *release, cut: *cut, version: *version, guards: guards})
+	text, err := cutBaseline(context.Background(), stdout, cutInputs{server: *server, repo: *repo, from: *from, release: *release, cut: *cut, version: *version, guards: guards, dumped: dumpedBlocks})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "cut: no baseline: %v\n", err)
 		return exitNoAnswer
@@ -132,7 +133,11 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	if err != nil {
 		return "", err
 	}
-	if err := refuseUnknownKinds(source, in.cut, slices.Concat(making, guarded), roles); err != nil {
+	dumped, err := guardStatements(source, in.cut, in.dumped)
+	if err != nil {
+		return "", err
+	}
+	if err := refuseUnknownKinds(source, in.cut, slices.Concat(making, guarded, dumped), roles); err != nil {
 		return "", err
 	}
 	prefixDir := filepath.Join(scratch, "prefix")

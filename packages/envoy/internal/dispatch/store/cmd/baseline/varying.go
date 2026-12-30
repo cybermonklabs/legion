@@ -276,6 +276,10 @@ var guards = []guard{
 	{file: "20261224052013_dispatch_reader_columns.up.sql", statements: []string{"revoke all on all tables", "revoke all on all sequences"}},
 }
 
+var dumpedBlocks = []guard{
+	{file: "20261228210345_dispatch_reader_task_workflow_columns.up.sql", statements: []string{"do $$"}},
+}
+
 func roleMakers(source []pgmigrate.Migration, cut int, declared []guard) (makers, rest []guard, roles []string) {
 	for _, g := range declared {
 		if g.role == "" {

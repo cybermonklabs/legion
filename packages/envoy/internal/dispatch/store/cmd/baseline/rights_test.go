@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-func rightsSet(reader string) (crafted, []guard) {
-	set := editedFixtureFile().with(crafted{
+func rightsSet(reader string) (set crafted, repeated, dumped []guard) {
+	set = editedFixtureFile().with(crafted{
 		"0001_objects.up.sql": "create table t (id integer primary key, c text, note text, secret text);\n" +
 			"create function f() returns integer language sql as $$ select 1 $$;\n" +
 			"create sequence q;\n" +
@@ -25,13 +25,17 @@ func rightsSet(reader string) (crafted, []guard) {
 			"alter default privileges revoke all on tables from " + reader + ";\n" +
 			"grant usage on schema public to " + reader + ";\ngrant select (id, c) on t to " + reader + ";\n",
 		"0004_setting.up.sql": "do $$ begin execute format('alter role %I in database %I set statement_timeout = %L', current_user, current_database(), '30s'); end $$;\n",
-		"0005_blocks.up.sql":  "do $$ begin if to_regrole('" + reader + "') is not null then grant select (\"note\") on \"public\".\"t\" to " + reader + "; end if; end $$;\n",
+		"0005_blocks.up.sql": "do $$ begin if to_regrole('" + reader + "') is not null then grant select (\"note\", \"secret\") on \"public\".\"t\" to " + reader + "; end if; end $$;\n" +
+			"do $closed$ begin\n" +
+			"  if has_function_privilege('public', 'f()', 'execute') then raise exception 'f() is open to PUBLIC'; end if;\n" +
+			"  revoke select (secret) on t from " + reader + ";\n" +
+			"end $closed$;\n",
 	})
 	return set, []guard{
 		{file: "0003_role.up.sql", statements: []string{"do $$", "alter default privileges"}, role: reader},
 		{file: "0003_role.up.sql", statements: []string{"revoke all on all tables", "revoke all on all sequences"}},
 		{file: "0004_setting.up.sql", statements: []string{"do $$"}},
-	}
+	}, []guard{{file: "0005_blocks.up.sql", statements: []string{"do $closed$"}}}
 }
 
 func requireReported(t *testing.T, reported, ran []string) {
@@ -47,12 +51,12 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	ctx := context.Background()
 	reader := "baseline_reader_" + strings.ToLower(rand.Text()[:12])
 	t.Cleanup(func() { execOn(t, server, "drop role if exists "+reader) })
-	set, declared := rightsSet(reader)
+	set, declared, dumped := rightsSet(reader)
 	const cut = 5
 	repo := newScratchRepo(t)
 	commit := repo.commit(set)
 	repo.setMain(commit)
-	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: cut, version: cutVersion, guards: declared})
+	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: cut, version: cutVersion, guards: declared, dumped: dumped})
 	if err != nil {
 		t.Fatalf("cut: %v", err)
 	}
