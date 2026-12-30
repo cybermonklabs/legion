@@ -1387,7 +1387,7 @@ func holdARefusalsWrite(t *testing.T) refusalBeforeItsWrite {
 	release := sync.OnceFunc(func() { close(let) })
 	testcleanup.Add(t, release)
 	hold := sync.OnceFunc(func() { close(held) })
-	service.beforeGuardedRefusal = func(string) {
+	service.beforeGuardedRefusal = func(string, []crdt.ID) {
 		hold()
 		<-let
 	}

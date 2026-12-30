@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,6 +41,7 @@ func liveSizeJudge(t *testing.T, state []byte) (*crdt.Doc, *roomRendering) {
 	judge.arm(doc)
 	doc.SetJudgedOrigins(func(origin any) bool { return origin == "page" || isGuardedLanding(origin) })
 	doc.SetApplyCheck(pageUpdateCheck(func(any, *crdt.ApplyView) error { return nil }, judge))
+	judge.replayInStages(doc)
 	return doc, judge
 }
 
@@ -265,7 +265,7 @@ func TestAWaitingShrinkingReplacementSurvivesBesideARefusedPaste(t *testing.T) {
 	for _, pasteFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("paste first %t", pasteFirst), func(t *testing.T) {
 			t.Parallel()
-			const start = 1_200_000
+			const start = waitingStart
 			r := openSizeRoom(t, textOfBytes(strings.Repeat("a", 10_000)+"\n\n", start), nil)
 			replacing, pasting := r.dial(t, currentPageCapabilities), r.dial(t, currentPageCapabilities)
 			first := r.writer(t, 1110)
@@ -361,7 +361,7 @@ func TestASecondWaitingReplacementKeepsTheDeletionItsPredecessorDrains(t *testin
 	}
 }
 
-func TestARefusedWaitingAttributeWinnerLeavesTheAcceptedValue(t *testing.T) {
+func TestARefusedWaitingAttributeWinnerLeavesNoValueOfItsOwn(t *testing.T) {
 	t.Parallel()
 	const start = 1_047_000
 	r := openSizeRoom(t, textOfBytes("```go\ncode\n```\n\n", start), nil)
@@ -395,8 +395,10 @@ func TestARefusedWaitingAttributeWinnerLeavesTheAcceptedValue(t *testing.T) {
 		t.Fatal("the page with the oversized attribute winner stayed open")
 	}
 	requireSizeClose(t, refused, "the attribute winner", "DOC_TOO_LARGE", [][2]uint64{{1118, 0}})
-	if text := r.text(t); len(text) != start+898 || !strings.HasPrefix(text, "```"+strings.Repeat("a", 900)+"\ncode\n") {
-		t.Fatalf("the accepted attribute was not restored: text bytes %d", len(text))
+	// A waiting message's deletions apply once what they delete is there, before the message's own
+	// landing is judged. So the value that the refused message replaced stays deleted.
+	if text := r.text(t); len(text) != start-len("go") || !strings.HasPrefix(text, "```\ncode\n") {
+		t.Fatalf("the refused attribute left a text of %d bytes that starts %.20q, want the block without a language", len(text), text)
 	}
 }
 
@@ -581,7 +583,7 @@ func TestARefusedWaitingMessageCannotReturnBeforeItsRefusalIsStored(t *testing.T
 	var entered, released sync.Once
 	unblock := func() { released.Do(func() { close(release) }) }
 	r := openSizeRoom(t, "Earlier.\n", nil)
-	r.service.beforeGuardedRefusal = func(string) {
+	r.service.beforeGuardedRefusal = func(string, []crdt.ID) {
 		entered.Do(func() { close(blocked) })
 		<-release
 	}
@@ -801,9 +803,8 @@ func TestAMessageBehindARefusedOneStaysRefusedAfterProcessLoss(t *testing.T) {
 				t.Fatal(err)
 			}
 			release, stored := make(chan struct{}), make(chan error, 8)
-			var decisions atomic.Int32
-			r.service.beforeGuardedRefusal = func(string) {
-				if decisions.Add(1) > 1 {
+			r.service.beforeGuardedRefusal = func(_ string, items []crdt.ID) {
+				if !slices.Contains(items, crdt.ID{Client: first}) {
 					<-release
 				}
 			}
@@ -870,7 +871,7 @@ func TestAProcessThatRecordsNoSizesJudgesTheRestOfASavedStart(t *testing.T) {
 				service.settle, service.recordsMessageFacts = time.Hour, false
 				ended := make(chan struct{})
 				if !row.saved && !waits {
-					service.beforeGuardedRefusal = func(string) { testwait.Within(ended, time.Second) }
+					service.beforeGuardedRefusal = func(string, []crdt.ID) { testwait.Within(ended, time.Second) }
 				}
 				if err := service.warmLiveDocument(context.Background(), full.room); err != nil {
 					t.Fatal(err)

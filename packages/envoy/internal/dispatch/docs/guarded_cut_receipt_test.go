@@ -183,7 +183,7 @@ func holdRefusalWrite(t *testing.T, service *Service) heldRefusalWrite {
 	reached, let, written := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	reach, release := sync.OnceFunc(func() { close(reached) }), sync.OnceFunc(func() { close(let) })
 	testcleanup.Add(t, release)
-	service.beforeGuardedRefusal = func(string) {
+	service.beforeGuardedRefusal = func(string, []crdt.ID) {
 		reach()
 		<-let
 	}

@@ -238,7 +238,7 @@ type Service struct {
 	pageApplies                 sync.Map
 	pageCheckJudged             func(crdt.InsertedItem)
 	recordsMessageFacts         bool
-	beforeGuardedRefusal        func(room string)
+	beforeGuardedRefusal        func(room string, items []crdt.ID)
 	afterGuardedRefusal         func(room string, won []crdt.ID, err error)
 	gateMu                      sync.Mutex
 	nextSettleTimer             atomic.Uint64

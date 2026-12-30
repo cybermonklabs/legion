@@ -436,7 +436,7 @@ func (s *Service) storeRefusal(room string, write *refusalWrite, decision refusa
 	go func() {
 		defer s.refusals.Done()
 		if s.beforeGuardedRefusal != nil {
-			s.beforeGuardedRefusal(room)
+			s.beforeGuardedRefusal(room, decision.items)
 		}
 		stored, err := s.persistence.pgVersioned().refuseDecided(context.Background(), room, decision)
 		if err != nil {

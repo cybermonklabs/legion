@@ -272,10 +272,8 @@ func TestALaterFrameIsNotRefusedForGoodByARefusalThatWasNotStored(t *testing.T) 
 	release := sync.OnceFunc(func() { close(evict) })
 	testcleanup.Add(t, release)
 	r.service.beforeFailedEviction = func(string) { <-evict }
-	writer := r.writer(t, replayClient)
-	if err := decodeStoredState(writer, full.last); err != nil {
-		t.Fatal(err)
-	}
+	writer, _ := full.writeStart(t)
+	writeRest(t, writer, strings.Repeat("t", 600_000))
 	later := insertedText(t, writer, "z", nil)
 
 	page := r.dial(t, currentPageCapabilities)

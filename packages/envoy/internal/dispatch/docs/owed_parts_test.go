@@ -328,7 +328,10 @@ const (
 
 type fullRoom struct {
 	sizeRoom
+	// base is the room's document before each of the edits below.
+	base                              []byte
 	predecessor, waiting, first, last []byte
+	firstHidden                       int
 	// landingFails makes the check of the waiting message's landing panic. The page's frame brings what
 	// that message waits for, so if it lands, the frame's end has space at once.
 	landingFails *atomic.Bool
@@ -371,17 +374,11 @@ func openFullRoomOf(t *testing.T, fixture fullRoomFixture) (fullRoom, *statusFra
 	r.service.maxPendingItems, r.service.srv.MaxPendingItems = structs, structs
 	r.url = newTestServer(t, r.service).URL
 	holder, page := r.dial(t, currentPageCapabilities), r.dial(t, currentPageCapabilities)
-	full := fullRoom{sizeRoom: r, predecessor: typedPredecessor(t, r, 1180, "before"), landingFails: landingFails}
-	copyWith := func(client crdt.ClientID, updates ...[]byte) *crdt.Doc {
-		doc := r.writer(t, client)
-		for _, update := range updates {
-			if err := decodeStoredState(doc, update); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return doc
+	full := fullRoom{
+		sizeRoom: r, base: r.state(), predecessor: typedPredecessor(t, r, 1180, "before"),
+		firstHidden: fixture.firstHidden, landingFails: landingFails,
 	}
-	blocked := copyWith(repeatedClient, full.predecessor)
+	blocked := copyPageDocument(t, mergedEdits(t, full.base, full.predecessor), repeatedClient)
 	blockedRun, blockedRoot := editedText(t, blocked), blocked.GetText(unopenedRoot)
 	full.waiting = docspeer.Transact(blocked, func(tx *crdt.Transaction) {
 		blockedRun.Insert(tx, 0, "m", nil)
@@ -389,18 +386,12 @@ func openFullRoomOf(t *testing.T, fixture fullRoomFixture) (fullRoom, *statusFra
 			blockedRoot.Insert(tx, 0, "r", nil)
 		}
 	})
-	writer := copyWith(replayClient, full.predecessor, full.waiting)
-	fragment := writer.GetXmlFragment(fragmentName)
-	earlier, repeated := xmlTextWithPrefix(t, fragment, "Earlier."), xmlTextWithPrefix(t, fragment, "mbefore")
-	full.first = docspeer.Transact(writer, func(tx *crdt.Transaction) {
-		earlier.Insert(tx, 0, "n", authorMark(strings.Repeat("n", fixture.firstHidden)))
-	})
+	var writer *crdt.Doc
+	writer, full.first = full.writeStart(t)
 	if fixture.unopened != "" {
 		full.last = full.unopenedRest(t, fixture.unopened)
 	} else {
-		full.last = docspeer.Transact(writer, func(tx *crdt.Transaction) {
-			repeated.Insert(tx, 1, "t", authorMark(strings.Repeat("t", fixture.lastHidden)))
-		})
+		full.last = writeRest(t, writer, strings.Repeat("t", fixture.lastHidden))
 	}
 
 	answered := len(holder.statuses)
@@ -409,16 +400,31 @@ func openFullRoomOf(t *testing.T, fixture fullRoomFixture) (fullRoom, *statusFra
 	return full, page
 }
 
+// writeStart is the document of the frame's page after it wrote first, and first. The page also
+// holds loaded. Each caller writes first again, since a document that loads edits of its own client
+// takes another client id.
+func (r fullRoom) writeStart(t *testing.T, loaded ...[]byte) (*crdt.Doc, []byte) {
+	t.Helper()
+	held := append([][]byte{r.base, r.predecessor, r.waiting}, loaded...)
+	writer := copyPageDocument(t, mergedEdits(t, held...), replayClient)
+	run := xmlTextWithPrefix(t, writer.GetXmlFragment(fragmentName), "Earlier.")
+	return writer, docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		run.Insert(tx, 0, "n", authorMark(strings.Repeat("n", r.firstHidden)))
+	})
+}
+
+// writeRest is the edit that follows the waiting message's text, with author as the hidden content.
+func writeRest(t *testing.T, writer *crdt.Doc, author string) []byte {
+	t.Helper()
+	run := xmlTextWithPrefix(t, writer.GetXmlFragment(fragmentName), "mbefore")
+	return docspeer.Transact(writer, func(tx *crdt.Transaction) { run.Insert(tx, 1, "t", authorMark(author)) })
+}
+
 // unopenedRest is the end of the page's frame with text as its content. Two texts of the same
 // length in characters take the same clocks.
 func (r fullRoom) unopenedRest(t *testing.T, text string) []byte {
 	t.Helper()
-	writer := r.writer(t, replayClient)
-	for _, update := range [][]byte{r.predecessor, r.waiting, r.first} {
-		if err := decodeStoredState(writer, update); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writer, _ := r.writeStart(t)
 	root := writer.GetText(unopenedRoot)
 	return docspeer.Transact(writer, func(tx *crdt.Transaction) { root.Insert(tx, 1, text, nil) })
 }
@@ -428,10 +434,7 @@ func (r fullRoom) unopenedRest(t *testing.T, text string) []byte {
 func (r fullRoom) restBehindUnsent(t *testing.T, at sizeRoom, hidden int) (unsent, rest []byte) {
 	t.Helper()
 	unsent = typedPredecessor(t, at, 1198, "unsent")
-	writer := at.writer(t, replayClient)
-	if err := decodeStoredState(writer, unsent); err != nil {
-		t.Fatal(err)
-	}
+	writer, _ := r.writeStart(t, unsent)
 	run := xmlTextWithPrefix(t, writer.GetXmlFragment(fragmentName), "unsent")
 	rest = docspeer.Transact(writer, func(tx *crdt.Transaction) {
 		run.Insert(tx, 0, "t", authorMark(strings.Repeat("t", hidden)))
@@ -554,14 +557,8 @@ func TestARestThatComesBackWithOtherContentIsJudgedByWhatItHolds(t *testing.T) {
 			t.Parallel()
 			full, page := openFullRoom(t, 500_000, 100)
 			full.saveStart(t, page)
-			writer := full.writer(t, replayClient)
-			for _, update := range [][]byte{full.predecessor, full.waiting, full.first} {
-				if err := decodeStoredState(writer, update); err != nil {
-					t.Fatal(err)
-				}
-			}
-			run := xmlTextWithPrefix(t, writer.GetXmlFragment(fragmentName), "mbefore")
-			changed := docspeer.Transact(writer, func(tx *crdt.Transaction) { run.Insert(tx, 1, "t", authorMark(strings.Repeat("c", row.hidden))) })
+			writer, _ := full.writeStart(t)
+			changed := writeRest(t, writer, strings.Repeat("c", row.hidden))
 			original, err := insertedRanges(full.last)
 			if err != nil {
 				t.Fatal(err)
@@ -769,7 +766,7 @@ func TestARefusedWaitingPartKeepsItsPlaceInItsBatch(t *testing.T) {
 
 			predecessor := typedPredecessor(t, r, 1001, "First.")
 			second := replaceBehind(t, r, predecessor, "First.", 0, 20)
-			thirdWriter := copyPageDocument(t, mergedEdits(t, r.state(), predecessor), 1003)
+			thirdWriter := copyPageDocument(t, mergedEdits(t, r.state(), predecessor), 1004)
 			behind := xmlTextWithPrefix(t, thirdWriter.GetXmlFragment(fragmentName), "First.")
 			third := docspeer.Transact(thirdWriter, func(tx *crdt.Transaction) { behind.Insert(tx, 0, "third", nil) })
 			waits := func(update []byte, owed ...guardedRange) (ranges []guardedRange, message *waitingMessage) {

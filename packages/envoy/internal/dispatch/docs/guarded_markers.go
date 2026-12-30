@@ -557,7 +557,10 @@ func (g guardedPart) heldDeletions() [][]byte {
 func (c *guardedCuts) waiting(retained int64) []waitingMessage {
 	messages := make([]waitingMessage, 0, len(c.at[retained]))
 	for _, original := range slices.Sorted(maps.Keys(c.at[retained])) {
-		messages = append(messages, *c.messages[original])
+		message := *c.messages[original]
+		// A message has a row for each part that was stored, and the parts can touch.
+		message.ranges = guardedRangesOf(idsForRanges(message.ranges))
+		messages = append(messages, message)
 	}
 	return messages
 }
@@ -716,8 +719,15 @@ func cutRefusedGuards(ctx context.Context, q store.Queryer, room string, updates
 			update.guarded = withoutRanges(update.guarded, update.refused)
 			// A flush pairs its updates with its queued classes by their places, so one of those
 			// keeps its place and stores an empty row.
-			if update.instance == nil && bytes.Equal(update.Update, emptyUpdateV1) {
-				continue
+			if update.instance == nil {
+				// A cut leaves a gap for what it took, so an update with nothing left is not empty.
+				content, err := crdt.ContentIDsFromUpdateV1(update.Update)
+				if err != nil {
+					return nil, fmt.Errorf("read what the cut left of a guarded update: %w", err)
+				}
+				if content.Inserts.IsEmpty() && content.Deletes.IsEmpty() {
+					continue
+				}
 			}
 		}
 		kept = append(kept, update)
