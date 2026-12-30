@@ -712,8 +712,10 @@ func (c *ComparisonReader) commitStands(
 	if !valid {
 		return model.ResultCommitStands{Answer: model.CommitOtherCommit}
 	}
+	var scopedLinked string
 	if scope != "" {
-		repo := c.commitRepositoryName(ctx, check.IssueKey, result.CommitRepo)
+		scopedLinked = c.rowRepository(ctx, check.IssueKey, result.CommitRepo)
+		repo := c.spelledOnce(scopedLinked)
 		if repo == "" {
 			own, answered := c.RepositoryOf(ctx, check.IssueKey)
 			if !answered {
@@ -736,9 +738,9 @@ func (c *ComparisonReader) commitStands(
 	if compared.unread == "" && compared.mergeUnread == "" {
 		switch compared.reason {
 		case model.ReasonNoPullRequestOrBranch, model.ReasonNotMerged, model.ReasonNoPullRequestOnBranches:
-			return model.ResultCommitStands{Answer: model.CommitOtherCommit}
+			return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: scopedLinked}
 		case model.ReasonRepositoryUnreadable, model.ReasonNoGitHubReader, model.ReasonReadFailed:
-			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason}
+			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason, Repo: scopedLinked}
 		}
 	}
 	if c.at != NoCommitNamed {

@@ -52,7 +52,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"For a check, such a failed discovery answers read_failed in place of no_pull_request_on_branches, since the head it missed could be on a branch the check applies to. " +
 		"For a branch check with no known eligible merge, a failed discovery in a repository the check " +
 		"uses for merge selection leaves its results and pass_stands unknown for read_failed, even where it " +
-		"has no result. An unreadable linked repository keeps repository_unreadable, or no_github_reader where Dispatch holds no GitHub reader. A scoped after_merge " +
+		"has no result. An unreadable linked repository keeps repository_unreadable. A scoped after_merge " +
 		"check uses only its named repository. It gives compared_nothing read_failed instead of not_merged " +
 		"when a discovery there failed. " +
 		"With a known merge, only results of a repository whose discovery failed become unknown for read_failed, while other repositories' results and checks with none in the failed repository keep their answers, and pass_stands follows the newest deciding result unless a newer unknown precedes it (not_placed). " +
@@ -65,7 +65,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"roles never includes an empty role. An unknown answer takes the reason pass_and_fail when a subject holds a pass and a fail. " +
 		"Each result's commit_stands is at_basis with the matched basis, other_commit, or unknown with a reason (repository_unreadable, no_github_reader or read_failed). " +
 		"For a branch basis, the branch must carry the commit. An at_basis decision names the linked repository on the basis if it matches there, whether that basis is a pull request head or a branch. " +
-		"An other_commit or unknown decision by a linked repository names that repository in commit_stands.repo. " +
+		"An other_commit or unknown decision by a linked repository names that repository in commit_stands.repo, also for a check whose ci_repo names that repository. " +
+		"Where Dispatch holds no GitHub reader, it makes no discovery read, so no discovery fails, and a linked repository it could not read gives no_github_reader in place of repository_unreadable. " +
 		"check_words_moved is false when the result's check_sha256 or check_version still matches the check's digest or version. " +
 		"If both differ, Dispatch compares the current block with the block recorded at the result's check_version, ignoring only the branches attribute. If the recorded block is missing, the words count as moved. A database read error fails the request. " +
 		"A retracted result carries retracted {reason, actor, created_at} and does not count. " +
