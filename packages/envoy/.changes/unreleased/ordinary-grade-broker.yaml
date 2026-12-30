@@ -1,3 +1,7 @@
 kind: Added
-body: Add authenticated, scoped GitHub reads for ordinary Linux grading, with durable observation tickets and installation-wide request limits.
+body: |-
+  The broker provides authenticated, scoped GitHub reads for ordinary Linux grading.
+  These reads use durable observation tickets and installation-wide request limits.
+  Set `BROKER_ORDINARY_GRADE_CONFIG_FILE` to enable admission and reads.
+  Both are unavailable by default.
 time: 2026-12-30T08:18:47Z

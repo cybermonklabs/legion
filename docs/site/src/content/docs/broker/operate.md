@@ -2403,7 +2403,11 @@ The JSON records use the field names of the broker's typed evidence structures.
 | `events/v1/<repository ID>/<activity ID>.json` | `InstallEvent` from independently verified GitHub activity, including the authenticated actor or maker deploy key. |
 | `callers/v1/<repository ID>/<base64url ref>/<revision>/<base64url path>.json` | `InstallCaller` from the exact revision and its independently resolved release, grader and image pins. |
 | `observations/v1/<admission ID>.json` | `admission_id`, the exact admitted `install`, `cutoff`, base64 `inventory`, and `caller_blobs` keyed by revision. A retained-publication observation also supplies `publication_bucket` and `publication_layout`. |
-| `runs/v1/<admission ID>/<base64url start>/<base64url end>.json` | `admission_id`, `start`, `end`, `hints`, and an optional `missing_activity_id` for exact GitHub discovery. Encode the interval endpoints in UTC as RFC 3339 timestamps with fractional seconds when present. |
+| `runs/v1/<admission ID>/<base64url start>/<base64url end>.json` | `admission_id`, `start`, `end`, `hints`, and an optional `missing_activity_id` for exact GitHub discovery. |
+
+For the run object key, encode each timestamp in UTC using Go's `time.RFC3339Nano` format before applying `base64url`.
+Use the `Z` suffix and omit trailing zeros in a fractional second.
+Omit the fractional part when it is zero.
 
 Use `clearance/v1/<run UUID>/<operation ID>.json` in the clearance bucket for `InstallClearance`.
 The installer and the read workload have separate authenticated identities.
