@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -82,7 +83,7 @@ func TestAListedUnreadableRecordIsNeverAnEmptyKey(t *testing.T) {
 }
 
 func TestARecordFromAnotherStoreCannotBecomeAWriteCondition(t *testing.T) {
-	s := recordStore(t, recordInfo)
+	s := recordStore(t, recordInfo, recordInfo)
 	called := false
 	_, err := s.changeRecord(t.Context(), time.Millisecond, Record{Key: "session.ses_a", StoreID: "older-records"}, []byte("mine"), false, false, func(context.Context, uint64) (uint64, error) {
 		called = true
@@ -95,7 +96,7 @@ func TestARecordFromAnotherStoreCannotBecomeAWriteCondition(t *testing.T) {
 func TestAFirstWriteRetryRecognizesItsStoredBytes(t *testing.T) {
 	const indexed = `{"state":{"subjects":{"$KV.envoy_session_records.session.ses_a":1}},"cluster":{"leader":"n1"}}`
 	body := `{"v":1,"place":7}`
-	s := recordStore(t, recordInfo, indexed, storedRecord(t, body, 9), storedRecord(t, body, 9), recordInfo)
+	s := recordStore(t, indexed, storedRecord(t, body, 9), recordInfo, storedRecord(t, body, 9), recordInfo)
 	called := false
 	got, err := s.changeRecord(t.Context(), time.Millisecond, Record{Key: "session.ses_a", StoreID: "records-a"}, []byte(body), false, true, func(context.Context, uint64) (uint64, error) {
 		called = true
@@ -106,6 +107,72 @@ func TestAFirstWriteRetryRecognizesItsStoredBytes(t *testing.T) {
 	require.Equal(t, Stored, got.Operation)
 	require.Equal(t, Unknown, got.Attempt)
 	require.Equal(t, uint64(9), got.Revision)
+}
+
+type remadeRecords struct {
+	first, later, marker string
+	asked                int
+}
+
+func (r *remadeRecords) RequestWithContext(_ context.Context, subject string, _ []byte) (*nats.Msg, error) {
+	r.asked++
+	switch {
+	case strings.Contains(subject, ".STREAM.MSG.GET."):
+		return &nats.Msg{Data: []byte(r.marker)}, nil
+	case r.asked == 1:
+		return &nats.Msg{Data: []byte(r.first)}, nil
+	default:
+		return &nats.Msg{Data: []byte(r.later)}, nil
+	}
+}
+
+func TestAFirstWriteAsksForTheStoreAfterItsKey(t *testing.T) {
+	info := func(identity string, marked bool) string {
+		subjects := ""
+		if marked {
+			subjects = `"` + recordsSubject + `session.ses_a":1`
+		}
+		body := strings.Replace(recordInfo, `"last_seq":9`, `"last_seq":9,"subjects":{`+subjects+`}`, 1)
+		return strings.Replace(body, `"records-a"`, `"`+identity+`"`, 1)
+	}
+	for _, row := range []struct {
+		name         string
+		first, later string
+		marker       uint64
+		want         error
+		asked        int
+	}{
+		{"nothing_there", info("records-a", false), info("records-a", false), 0, nil, 2},
+		{"marker_at_the_end", info("records-a", true), info("records-a", true), 9, nil, 3},
+		{"marker_above_the_end", info("records-a", true), info("records-a", true), 12, bus.ErrStreamWentBack, 3},
+		{"made_anew", info("records-a", false), info("records-b", false), 0, bus.ErrStreamIdentityChanged, 2},
+		{"made_anew_with_a_marker", info("records-a", false), info("records-b", true), 2, bus.ErrStreamIdentityChanged, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			marker, err := json.Marshal(map[string]any{"message": map[string]any{"subject": recordsSubject + "session.ses_a", "seq": row.marker, "hdrs": []byte("NATS/1.0\r\nKV-Operation: DEL\r\n\r\n")}})
+			require.NoError(t, err)
+			answers := &remadeRecords{first: row.first, later: row.later, marker: string(marker)}
+			api := bus.JetStreamAPI{Requests: answers}
+			s := &Store{places: NewPlaces(), api: api, infoAPI: api}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			var sent []uint64
+			got, err := s.changeRecord(ctx, time.Millisecond, Record{Key: "session.ses_a", StoreID: "records-a"}, []byte("mine"), false, false, func(_ context.Context, revision uint64) (uint64, error) {
+				sent = append(sent, revision)
+				return 10, nil
+			})
+			require.ErrorIs(t, err, row.want)
+			require.Equal(t, row.asked, answers.asked)
+			if row.want != nil {
+				require.Empty(t, sent)
+				require.Zero(t, got)
+				return
+			}
+			require.Equal(t, []uint64{row.marker}, sent)
+			require.Equal(t, Stored, got.Operation)
+			require.Equal(t, "records-a", got.StoreID)
+		})
+	}
 }
 
 func TestADeleteRetryDoesNotClaimSomebodyElsesMarker(t *testing.T) {

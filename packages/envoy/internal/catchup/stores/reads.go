@@ -13,7 +13,7 @@ type readFacts[T any] struct {
 	index bus.StreamInfo
 }
 
-func settledRead[T any](ctx context.Context, s *Store, stream string, read func(before bus.StreamInfo) (readFacts[T], error)) (T, bus.StreamInfo, error) {
+func settledRead[T any](ctx context.Context, s *Store, stream string, read func(api bus.JetStreamAPI, before bus.StreamInfo) (readFacts[T], error)) (T, bus.StreamInfo, error) {
 	var zero T
 	connection := s.connection()
 	beforeInfo, afterInfo := s.beforeInfo, s.settledInfo
@@ -25,7 +25,10 @@ func settledRead[T any](ctx context.Context, s *Store, stream string, read func(
 	if err != nil {
 		return zero, bus.StreamInfo{}, err
 	}
-	got, readErr := read(before)
+	var consulted []bus.StreamInfo
+	api := s.api
+	api.Indexed = func(index bus.StreamInfo) { consulted = append(consulted, index) }
+	got, readErr := read(api, before)
 	if readErr != nil && recoveryStore(stream) == "" {
 		return zero, bus.StreamInfo{}, readErr
 	}
@@ -37,7 +40,12 @@ func settledRead[T any](ctx context.Context, s *Store, stream string, read func(
 		return zero, after, err
 	}
 	if got.index.ID != "" {
-		if err := errors.Join(sameStore(before, got.index), sameStore(got.index, after)); err != nil {
+		if err := indexBetween(before, got.index, after); err != nil {
+			return zero, after, err
+		}
+	}
+	for _, index := range consulted {
+		if err := indexBetween(before, index, after); err != nil {
 			return zero, after, err
 		}
 	}
@@ -48,4 +56,8 @@ func settledRead[T any](ctx context.Context, s *Store, stream string, read func(
 		return zero, bus.StreamInfo{}, err
 	}
 	return got.value, after, readErr
+}
+
+func indexBetween(before, index, after bus.StreamInfo) error {
+	return errors.Join(sameStore(before, index), sameStore(index, after))
 }

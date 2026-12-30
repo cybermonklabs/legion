@@ -31,7 +31,7 @@ func (p *CopyPosition) UnmarshalJSON(body []byte) (err error) {
 // MarshalJSON writes the unknown fields back beside the known ones.
 func (p CopyPosition) MarshalJSON() ([]byte, error) {
 	type plain CopyPosition
-	return encodeNested(p.fields, plain(p))
+	return jsonobject.EncodeFrom(p.fields, plain(p))
 }
 
 // Session retains fields whose detailed policy belongs to the mail rules as their original JSON.

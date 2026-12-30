@@ -3,7 +3,9 @@
 # must fail: TestTheLargestListEntryFitsItsBound
 --- a/packages/envoy/internal/catchup/listentry/list.go
 +++ b/packages/envoy/internal/catchup/listentry/list.go
-@@ -84,5 +84,5 @@
+@@ -85,7 +85,7 @@
+ 
+ // DecodeList reads a whole stored body without assigning header or outer-message facts.
  func DecodeList(body []byte) (List, error) {
 -	if len(body) > native.SessionListMaxBytes {
 +	if len(body) > native.SessionListMaxBytes+1 {

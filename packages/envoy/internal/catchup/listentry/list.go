@@ -79,7 +79,7 @@ type listFields List
 const cameBackProjectsMax = 16
 
 var (
-	listNames         = []string{"context_id", "scope", "topics", "list_id", "rests_on", "first_seq", "first_write", "waiting", "taken_off", "left_out", "left_out_since", "owner", "sign_in", "from", "came_by", "left_by", "ended", "handover", "came_back"}
+	listNames         = jsonobject.Names(List{})
 	projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 )
 
@@ -167,12 +167,13 @@ func DecodeList(body []byte) (List, error) {
 
 // EncodeList preserves unknown fields and writes wildcard topics without HTML escapes.
 func EncodeList(list List) ([]byte, error) {
-	known, err := jsonobject.Value(listFields(list))
-	if err != nil {
-		return nil, err
+	for _, name := range listNames {
+		if _, replaces := list.Extra[name]; replaces {
+			return nil, fmt.Errorf("listentry: extra field %s replaces a known field", name)
+		}
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(known, &fields); err != nil {
+	fields, err := jsonobject.Merged(list.Extra, listFields(list))
+	if err != nil {
 		return nil, err
 	}
 	if list.Topics != nil {
@@ -181,22 +182,6 @@ func EncodeList(list List) ([]byte, error) {
 			return nil, err
 		}
 	}
-	fields["scope"] = list.Scope
-	for name, nested := range map[string]json.Marshaler{"from": list.From, "waiting": list.Waiting, "handover": list.Handover, "came_back": list.CameBack} {
-		if _, present := fields[name]; !present {
-			continue
-		}
-		fields[name], err = nested.MarshalJSON()
-		if err != nil {
-			return nil, err
-		}
-	}
-	for _, name := range listNames {
-		if _, replaces := list.Extra[name]; replaces {
-			return nil, fmt.Errorf("listentry: extra field %s replaces a known field", name)
-		}
-	}
-	jsonobject.Merge(fields, list.Extra)
 	out, err := jsonobject.Encode(fields)
 	if err != nil {
 		return nil, err

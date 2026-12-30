@@ -19,8 +19,6 @@ func catchupStorageInputs(publish []string) (Inputs, error) {
 		CatchupStreamSubjects: map[string][]string{},
 	}
 	captures := declaredCaptures(Inputs{})
-	// The mailbox stream declares no capture, so its writers' families stand in for one: a publish
-	// under them names the mailbox stream, not the notification stream.
 	for _, f := range writerFamilies() {
 		captures[f.stream] = append(captures[f.stream], f.subject)
 	}

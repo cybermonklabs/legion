@@ -48,8 +48,8 @@ func (s *Store) ReadRecord(ctx context.Context, key string) (Record, error) {
 		return Record{}, err
 	}
 	connection := s.connection()
-	value, after, err := settledRead(ctx, s, recordsStream, func(bus.StreamInfo) (readFacts[bus.StreamValue], error) {
-		value, err := bus.LastValue(ctx, s.api, recordsStream, recordsSubject+key, "catchup")
+	value, after, err := settledRead(ctx, s, recordsStream, func(api bus.JetStreamAPI, _ bus.StreamInfo) (readFacts[bus.StreamValue], error) {
+		value, err := bus.LastValue(ctx, api, recordsStream, recordsSubject+key, "catchup")
 		return readFacts[bus.StreamValue]{value: value, last: value.Seq}, err
 	})
 	if err != nil {
@@ -127,6 +127,14 @@ func (s *Store) changeRecord(ctx context.Context, publishTimeout time.Duration, 
 	if err := s.sameConnection(at.connection); err != nil {
 		return RecordWrite{}, err
 	}
+	revision, held := at.Value.Seq, false
+	if revision == 0 {
+		found, err := bus.ReadSubject(ctx, s.api, recordsStream, recordsSubject+at.Key, "catchup")
+		if err != nil {
+			return RecordWrite{}, err
+		}
+		revision, held = found.Seq, found.Listed && !found.Marker
+	}
 	info, err := s.recordsInfo(ctx)
 	if err != nil {
 		return RecordWrite{}, err
@@ -134,27 +142,19 @@ func (s *Store) changeRecord(ctx context.Context, publishTimeout time.Duration, 
 	if at.StoreID == "" || at.StoreID != info.ID {
 		return RecordWrite{}, bus.ErrStreamIdentityChanged
 	}
-	if at.Value.Seq > info.State.LastSeq {
-		return RecordWrite{}, bus.ErrStreamWentBack
-	}
-	revision := at.Value.Seq
-	if revision == 0 {
-		found, err := bus.ReadSubject(ctx, s.api, recordsStream, recordsSubject+at.Key, "catchup")
+	if held {
+		current, err := s.ReadRecord(ctx, at.Key)
 		if err != nil {
 			return RecordWrite{}, err
 		}
-		if found.Listed && !found.Marker {
-			current, err := s.ReadRecord(ctx, at.Key)
-			if err != nil {
-				return RecordWrite{}, err
-			}
-			if current.StoreID != at.StoreID {
-				return RecordWrite{Current: current}, bus.ErrStreamIdentityChanged
-			}
-			own := !deleting && !current.Value.Marker && bytes.Equal(current.Value.Data, value)
-			return RecordWrite{WriteOutcome: writeOutcome(jetstream.ErrKeyRevisionMismatch, own, priorUnanswered), Revision: current.Value.Seq, StoreID: at.StoreID, Current: current, WriteError: bus.ErrSubjectExists}, nil
+		if current.StoreID != at.StoreID {
+			return RecordWrite{Current: current}, bus.ErrStreamIdentityChanged
 		}
-		revision = found.Seq
+		own := !deleting && !current.Value.Marker && bytes.Equal(current.Value.Data, value)
+		return RecordWrite{WriteOutcome: writeOutcome(jetstream.ErrKeyRevisionMismatch, own, priorUnanswered), Revision: current.Value.Seq, StoreID: at.StoreID, Current: current, WriteError: bus.ErrSubjectExists}, nil
+	}
+	if revision > info.State.LastSeq {
+		return RecordWrite{}, bus.ErrStreamWentBack
 	}
 	publishing, cancel, err := publishContext(ctx, publishTimeout)
 	if err != nil {

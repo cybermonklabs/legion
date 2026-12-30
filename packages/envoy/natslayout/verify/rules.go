@@ -1069,7 +1069,6 @@ func liveCrossing(j *judge) {
 		for _, i := range a.StreamImports {
 			local, err := EffectiveImportSubject(i)
 			if err != nil {
-				// import-mapping has already refused this import.
 				continue
 			}
 			switch {

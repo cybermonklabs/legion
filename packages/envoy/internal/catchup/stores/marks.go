@@ -11,8 +11,8 @@ import (
 // ReadMark retains markstore's complete-before-mark reading and shared mark judgement.
 func (s *Store) ReadMark(ctx context.Context, owner, session string) (markstore.Reading, error) {
 	const stream = "KV_" + native.MarksBucket
-	got, _, err := settledRead(ctx, s, stream, func(before bus.StreamInfo) (readFacts[markstore.Reading], error) {
-		store, err := markstore.NewWithAPI(s.conn, "catchup", s.api)
+	got, _, err := settledRead(ctx, s, stream, func(api bus.JetStreamAPI, before bus.StreamInfo) (readFacts[markstore.Reading], error) {
+		store, err := markstore.NewWithAPI(s.conn, "catchup", api)
 		if err != nil {
 			return readFacts[markstore.Reading]{}, err
 		}

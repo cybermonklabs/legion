@@ -128,6 +128,51 @@ func TestRecordKeysValidateTheIndexIdentityAndEnd(t *testing.T) {
 	}
 }
 
+func TestAnAbsentKeyNeedsAnIndexOfTheSettledStore(t *testing.T) {
+	const missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
+	index := func(identity string, last uint64, subjects string) string {
+		body := strings.Replace(recordInfo, `"last_seq":9`, fmt.Sprintf(`"last_seq":%d,"subjects":{%s}`, last, subjects), 1)
+		return strings.Replace(body, `"records-a"`, `"`+identity+`"`, 1)
+	}
+	for form, read := range map[string]struct {
+		subject string
+		value   func(*Store) (bus.StreamValue, error)
+	}{
+		"record": {recordsSubject + "session.ses_a", func(s *Store) (bus.StreamValue, error) {
+			got, err := s.ReadRecord(t.Context(), "session.ses_a")
+			return got.Value, err
+		}},
+		"bucket": {"$KV.envoy_fanout.owner.4", func(s *Store) (bus.StreamValue, error) {
+			got, err := s.readBucket(t.Context(), native.FanoutBucket, "owner.4")
+			return got.Value, err
+		}},
+		"list": {native.SessionListPrefix + "ses_a", func(s *Store) (bus.StreamValue, error) {
+			got, err := s.ReadList(t.Context(), "ses_a")
+			return got.Value, err
+		}},
+	} {
+		for _, row := range []struct {
+			name    string
+			answers []string
+			want    error
+		}{
+			{"settled", []string{index("records-a", 9, "")}, nil},
+			{"above_end", []string{index("records-a", 12, "")}, bus.ErrStreamWentBack},
+			{"older_leader", []string{index("records-a", 3, "")}, bus.ErrStreamWentBack},
+			{"other_store", []string{index("records-b", 9, "")}, bus.ErrStreamIdentityChanged},
+			{"unnamed_store", []string{index("", 9, "")}, bus.ErrStreamIdentityChanged},
+			{"older_leader_after_a_listing", []string{index("records-a", 9, `"`+read.subject+`":1`), missing, index("records-a", 3, "")}, bus.ErrStreamWentBack},
+		} {
+			t.Run(form+"/"+row.name, func(t *testing.T) {
+				answers := append([]string{recordInfo, missing}, row.answers...)
+				got, err := read.value(recordStore(t, append(answers, recordInfo)...))
+				require.ErrorIs(t, err, row.want)
+				require.Zero(t, got)
+			})
+		}
+	}
+}
+
 func TestPrivateProjectsUseTheCanonicalPrivacyEntry(t *testing.T) {
 	for _, row := range []struct {
 		name  string

@@ -355,3 +355,44 @@ func TestMarkReadRejectsEitherRevisionAboveTheSettledEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestAMissingMarkNeedsAnIndexOfTheSettledStore(t *testing.T) {
+	t.Parallel()
+	conn := testnats.Connect(t, testnats.URL(t), nats.ReconnectBufSize(-1))
+	t.Cleanup(conn.Close)
+	const missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
+	complete, err := native.EncodeComplete(native.Complete{Store: "marks-a"})
+	require.NoError(t, err)
+	stored, err := json.Marshal(map[string]any{"message": map[string]any{
+		"subject": "$KV." + native.MarksBucket + ".complete.runtime-a", "seq": 8, "data": complete,
+	}})
+	require.NoError(t, err)
+	info := string(snapshotInfo("marks-a", 9))
+	for _, row := range []struct {
+		name     string
+		complete []string
+		mark     string
+		want     error
+		standing marks.Standing
+	}{
+		{"settled", []string{string(stored)}, info, nil, marks.Absent},
+		{"complete_settled", []string{missing, info}, info, nil, marks.Unknown},
+		{"complete_of_an_older_leader", []string{missing, string(snapshotInfo("marks-a", 3))}, info, bus.ErrStreamWentBack, 0},
+		{"mark_of_an_older_leader", []string{string(stored)}, string(snapshotInfo("marks-a", 3)), bus.ErrStreamWentBack, 0},
+		{"mark_of_another_store", []string{string(stored)}, string(snapshotInfo("marks-b", 9)), bus.ErrStreamIdentityChanged, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			answers := append([]string{info}, row.complete...)
+			s := recordStore(t, append(answers, missing, row.mark, info)...)
+			s.conn = conn
+			got, err := s.ReadMark(testnats.Context(t), "runtime-a", "ses_a")
+			require.ErrorIs(t, err, row.want)
+			if row.want != nil {
+				require.Zero(t, got)
+				return
+			}
+			standing, _ := got.Judge(marks.Owners{"runtime-a": {}})
+			require.Equal(t, row.standing, standing)
+		})
+	}
+}

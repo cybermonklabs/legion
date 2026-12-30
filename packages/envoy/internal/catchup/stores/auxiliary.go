@@ -99,12 +99,13 @@ func privateProjectsProvenance(value bus.StreamValue) error {
 	return nil
 }
 
-// ReadPrivateProjects returns no partial list if any indexed key or the completion key is unreadable.
+// ReadPrivateProjects returns no partial list if any indexed key or the completion key is unreadable, or
+// if an indexed key holds neither a value nor a deletion marker when it is read.
 func (s *Store) ReadPrivateProjects(ctx context.Context) (PrivateProjects, error) {
 	const stream = "KV_" + bus.PrivateProjectsBucket
 	const prefix = "$KV." + bus.PrivateProjectsBucket + "."
-	reading, after, err := settledRead(ctx, s, stream, func(bus.StreamInfo) (readFacts[PrivateProjects], error) {
-		subjects, indexed, err := bus.ListSubjectsInfo(ctx, s.api, stream, prefix+">")
+	reading, after, err := settledRead(ctx, s, stream, func(api bus.JetStreamAPI, _ bus.StreamInfo) (readFacts[PrivateProjects], error) {
+		subjects, indexed, err := bus.ListSubjectsInfo(ctx, api, stream, prefix+">")
 		if err != nil {
 			return readFacts[PrivateProjects]{}, err
 		}
@@ -114,9 +115,12 @@ func (s *Store) ReadPrivateProjects(ctx context.Context) (PrivateProjects, error
 			if !ok {
 				return readFacts[PrivateProjects]{}, fmt.Errorf("stores: private project index returned %q", subject)
 			}
-			value, err := bus.LastValue(ctx, s.api, stream, subject, "catchup")
+			value, err := bus.LastValue(ctx, api, stream, subject, "catchup")
 			if err != nil {
 				return readFacts[PrivateProjects]{}, err
+			}
+			if value.Seq == 0 {
+				return readFacts[PrivateProjects]{}, fmt.Errorf("stores: the index of private projects lists %s, which holds neither a value nor a marker", subject)
 			}
 			facts.last = max(facts.last, value.Seq)
 			if value.Marker || key == bus.PrivateProjectsSyncedKey {
@@ -124,7 +128,7 @@ func (s *Store) ReadPrivateProjects(ctx context.Context) (PrivateProjects, error
 					return readFacts[PrivateProjects]{}, err
 				}
 			}
-			if value.Marker || value.Seq == 0 {
+			if value.Marker {
 				continue
 			}
 			if key == bus.PrivateProjectsSyncedKey {
@@ -154,13 +158,11 @@ func (s *Store) ReadPrivateProjects(ctx context.Context) (PrivateProjects, error
 
 // RecordKeys lists one named kind from the leader's index, never from a watcher cache.
 func (s *Store) RecordKeys(ctx context.Context, kind string) ([]string, error) {
-	switch kind {
-	case "session", "list", "replaced", "look", "duty", "compare":
-	default:
+	if _, known := recordKinds[kind]; !known {
 		return nil, errors.New("stores: unknown session record kind")
 	}
-	subjects, _, err := settledRead(ctx, s, recordsStream, func(bus.StreamInfo) (readFacts[[]string], error) {
-		subjects, indexed, err := bus.ListSubjectsInfo(ctx, s.api, recordsStream, recordsSubject+kind+".*")
+	subjects, _, err := settledRead(ctx, s, recordsStream, func(api bus.JetStreamAPI, _ bus.StreamInfo) (readFacts[[]string], error) {
+		subjects, indexed, err := bus.ListSubjectsInfo(ctx, api, recordsStream, recordsSubject+kind+".*")
 		return readFacts[[]string]{value: subjects, index: indexed}, err
 	})
 	if err != nil {

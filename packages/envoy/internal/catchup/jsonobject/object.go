@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"reflect"
 	"slices"
+	"strings"
 )
 
 // Decode returns the text of each field of one whole object. It refuses a repeated field, of which
@@ -92,11 +94,96 @@ func Encode(fields map[string]json.RawMessage) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// Merge adds fields from original without replacing fields already set in known.
-func Merge(known, original map[string]json.RawMessage) {
-	for name, value := range original {
-		if _, set := known[name]; !set {
-			known[name] = value
+// Names returns the names under which value's type models fields, as their json tags give them.
+func Names(value any) []string {
+	var names []string
+	typ := reflect.TypeOf(value)
+	for i := range typ.NumField() {
+		if name, _ := modeled(typ.Field(i)); name != "" {
+			names = append(names, name)
 		}
 	}
+	return names
+}
+
+// Merged returns original with each field that value models as value has it: replaced, or gone where
+// value leaves it out. The fields that value does not model keep their text.
+func Merged(original map[string]json.RawMessage, value any) (map[string]json.RawMessage, error) {
+	out := make(map[string]json.RawMessage, len(original)+1)
+	maps.Copy(out, original)
+	fields := reflect.ValueOf(value)
+	for i := range fields.NumField() {
+		name, omitEmpty := modeled(fields.Type().Field(i))
+		if name == "" {
+			continue
+		}
+		delete(out, name)
+		field := fields.Field(i)
+		if omitEmpty && empty(field) {
+			continue
+		}
+		body, err := text(field.Interface())
+		if err != nil {
+			return nil, err
+		}
+		out[name] = body
+	}
+	return out, nil
+}
+
+// EncodeFrom writes value over the fields that DecodeInto returned for it, as Merged joins them.
+func EncodeFrom(original map[string]json.RawMessage, value any) ([]byte, error) {
+	fields, err := Merged(original, value)
+	if err != nil {
+		return nil, err
+	}
+	return Encode(fields)
+}
+
+func modeled(field reflect.StructField) (name string, omitEmpty bool) {
+	name, options, _ := strings.Cut(field.Tag.Get("json"), ",")
+	if name == "-" {
+		return "", false
+	}
+	return name, options == "omitempty"
+}
+
+func empty(value reflect.Value) bool {
+	switch value.Kind() {
+	case reflect.Array, reflect.Map, reflect.Slice, reflect.String:
+		return value.Len() == 0
+	default:
+		return value.IsZero()
+	}
+}
+
+func text(value any) (json.RawMessage, error) {
+	field := reflect.ValueOf(value)
+	kind := field.Kind()
+	if (kind == reflect.Pointer || kind == reflect.Slice) && field.IsNil() {
+		return json.RawMessage("null"), nil
+	}
+	switch value := value.(type) {
+	case json.RawMessage:
+		return value, nil
+	case json.Marshaler:
+		return value.MarshalJSON()
+	}
+	if kind != reflect.Slice || !field.Type().Elem().Implements(reflect.TypeFor[json.Marshaler]()) {
+		return Value(value)
+	}
+	var out bytes.Buffer
+	out.WriteByte('[')
+	for i := range field.Len() {
+		body, err := text(field.Index(i).Interface())
+		if err != nil {
+			return nil, err
+		}
+		if i > 0 {
+			out.WriteByte(',')
+		}
+		out.Write(body)
+	}
+	out.WriteByte(']')
+	return out.Bytes(), nil
 }

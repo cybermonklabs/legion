@@ -3,6 +3,8 @@ package listentry_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -457,6 +459,86 @@ func TestClearedReturnedProjectsDoNotReturnFromUnknownFields(t *testing.T) {
 	fields = nil
 	require.NoError(t, json.Unmarshal(repeated, &fields))
 	require.NotContains(t, fields, "came_back")
+}
+
+func TestAClearedFieldOfAListOrItsPartsStaysCleared(t *testing.T) {
+	parts := map[string]string{
+		"from":      `{"log_id":"log-a","log_seq":7}`,
+		"waiting":   `{"since":1,"topics":["notifications.github.>"]}`,
+		"handover":  `{"to":"ses_b","since":1,"of_list":9,"of_write":"` + repeatedWrite + `","own_end":true}`,
+		"came_back": `{"after":7,"projects":["ALPHA"],"others":true}`,
+	}
+	optional := map[string]string{
+		"topics": `["notifications.github.>"]`, "first_seq": `8`, "first_write": `"` + firstWrite + `"`, "left_out_since": `5`,
+		"owner": `"runtime-a"`, "came_by": `7`, "left_by": `6`, "ended": `"session"`,
+	}
+	maps.Copy(optional, parts)
+	object := func(t *testing.T, body []byte) map[string]json.RawMessage {
+		var fields map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(body, &fields))
+		return fields
+	}
+	modeled := func(typ reflect.Type) map[int]string {
+		tags := map[int]string{}
+		for i := range typ.NumField() {
+			if tag := typ.Field(i).Tag.Get("json"); tag != "" && tag != "-" {
+				tags[i] = tag
+			}
+		}
+		return tags
+	}
+
+	for i, tag := range modeled(reflect.TypeFor[listentry.List]()) {
+		name, omitted := strings.CutSuffix(tag, ",omitempty")
+		t.Run("list/"+name, func(t *testing.T) {
+			stored := object(t, []byte(`{"context_id":"`+strings.Repeat("c", 64)+`","scope":{},"topics":[],"list_id":"list-a","rests_on":9,"sign_in":true,"taken_off":{},"left_out":3,"future":1}`))
+			if omitted {
+				require.Contains(t, optional, name, "give the new field a value here")
+				stored[name] = json.RawMessage(optional[name])
+			}
+			if name == "topics" {
+				stored["handover"] = json.RawMessage(parts["handover"])
+			}
+			require.Contains(t, stored, name)
+			body, err := json.Marshal(stored)
+			require.NoError(t, err)
+			list, err := listentry.DecodeList(body)
+			require.NoError(t, err)
+			require.Equal(t, map[string]json.RawMessage{"future": json.RawMessage(`1`)}, list.Extra)
+			if !omitted {
+				return
+			}
+			reflect.ValueOf(&list).Elem().Field(i).SetZero()
+			body, err = listentry.EncodeList(list)
+			require.NoError(t, err)
+			require.NotContains(t, object(t, body), name)
+		})
+	}
+
+	for part, value := range map[string]any{"from": &listentry.Position{}, "waiting": &listentry.Waiting{}, "handover": &listentry.HandoverTo{}, "came_back": &listentry.CameBack{}} {
+		t.Run(part, func(t *testing.T) {
+			body := []byte(strings.TrimSuffix(parts[part], "}") + `,"future":1}`)
+			stored := object(t, body)
+			require.NoError(t, json.Unmarshal(body, value))
+			fields := reflect.ValueOf(value).Elem()
+			tags := modeled(fields.Type())
+			for i := range tags {
+				fields.Field(i).SetZero()
+			}
+			body, err := json.Marshal(value)
+			require.NoError(t, err)
+			written := object(t, body)
+			require.Equal(t, `1`, string(written["future"]))
+			for _, tag := range tags {
+				name, omitted := strings.CutSuffix(tag, ",omitempty")
+				require.Contains(t, stored, name, "give the new field a value here")
+				require.NotEqual(t, string(stored[name]), string(written[name]), name)
+				if omitted {
+					require.NotContains(t, written, name)
+				}
+			}
+		})
+	}
 }
 
 func TestTheLargestListEntryFitsItsBound(t *testing.T) {
