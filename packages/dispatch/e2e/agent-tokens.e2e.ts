@@ -15,7 +15,6 @@ import * as scopeChoices from "../web/src/features/settings/dispatch-scope-choic
 import { inlineWarningText } from "../web/src/theme/classes";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
 import { type CliRun, runDispatch } from "./dispatch-cli";
-import { nextFrames } from "./frames";
 import { answerTo, keyedWrite } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -1324,7 +1323,29 @@ test("at 390 px with a coarse pointer each scope box of the New token dialog kee
   for (let index = 0; index < count; index += 1) {
     const box = boxes.nth(index);
     const name = (await box.getAttribute("aria-label")) ?? `scope box ${index}`;
-    const drawn = await markAndTarget(box);
+    const drawn = await box.evaluate((button) => {
+      button.scrollIntoView({ block: "center" });
+      const label = button.closest("label");
+      if (label === null) throw new Error("a scope box needs its label");
+      const mark = button.getBoundingClientRect();
+      const face = label.getBoundingClientRect();
+      const before = getComputedStyle(label, "::before");
+      let [left, top, right, bottom] = [face.left, face.top, face.right, face.bottom];
+      if (before.position === "absolute") {
+        const width = Number.parseFloat(before.width);
+        const height = Number.parseFloat(before.height);
+        const x = face.left + face.width / 2;
+        const y = face.top + face.height / 2;
+        left = Math.min(left, x - width / 2);
+        right = Math.max(right, x + width / 2);
+        top = Math.min(top, y - height / 2);
+        bottom = Math.max(bottom, y + height / 2);
+      }
+      return {
+        mark: { width: mark.width, height: mark.height },
+        target: { width: right - left, height: bottom - top },
+      };
+    });
     expect(drawn.mark, `${name}'s mark`).toEqual({ width: 16, height: 16 });
     expect(drawn.target.width, `${name}'s target width`).toBeGreaterThanOrEqual(44);
     expect(drawn.target.height, `${name}'s target height`).toBeGreaterThanOrEqual(44);
@@ -1339,392 +1360,6 @@ test("at 390 px with a coarse pointer each scope box of the New token dialog kee
     }
   }
 });
-
-test("at 390 px with a coarse pointer each expiry choice of the New token dialog keeps its 16 px mark in a label with a 44 px target inside the dialog, and a tap on the label picks it @phone @phone-only", async ({
-  page,
-}) => {
-  await page.goto("/settings");
-  const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
-  expect(coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
-  const dialog = await openNewToken(page);
-  for (const name of ["7 days", "30 days", "366 days", "A date…", "90 days"]) {
-    const choice = dialog.getByRole("radio", { exact: true, name });
-    const drawn = await markAndTarget(choice);
-    expect(drawn.mark, `${name}'s mark`).toEqual({ height: 16, width: 16 });
-    expect(drawn.target.width, `${name}'s target width`).toBeGreaterThanOrEqual(44);
-    expect(drawn.target.height, `${name}'s target height`).toBeGreaterThanOrEqual(44);
-    await expect(dialog.getByText(name, { exact: true }), `${name} in the window`).toBeInViewport({
-      ratio: 1,
-    });
-    await dialog.getByText(name, { exact: true }).tap();
-    await expect(dialog.getByRole("radio", { checked: true })).toHaveAccessibleName(name);
-  }
-});
-
-test("Settings fetches the New token form once it has drawn, and New token opens by mouse and by keyboard with the focus in Label and gives it back", async ({
-  page,
-}) => {
-  const form = /\/assets\/NewTokenDialogBody-[\w-]+\.js$/;
-  const fetched: string[] = [];
-  page.on("response", (answer) => {
-    const path = new URL(answer.url()).pathname;
-    if (form.test(path) && answer.ok()) fetched.push(path);
-  });
-  await page.goto("/settings");
-  const opener = page.getByRole("button", { exact: true, name: "New token" });
-  await expect(opener).toBeVisible();
-  await expect
-    .poll(() => fetched.length, { message: "Settings fetched the New token form" })
-    .toBe(1);
-
-  const dialog = page.getByRole("dialog", { name: "New token" });
-  const label = dialog.getByLabel("Label", { exact: true });
-  await opener.click();
-  await expect(dialog).toBeVisible();
-  await expect(label, "the focus after a press of New token").toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(dialog).toHaveCount(0);
-  await expect(opener, "the focus after Escape").toBeFocused();
-
-  await page.keyboard.press("Enter");
-  await expect(dialog).toBeVisible();
-  await expect(label, "the focus after Enter on New token").toBeFocused();
-  await dialog.getByRole("button", { name: "Cancel" }).click();
-  await expect(dialog).toHaveCount(0);
-  await expect(opener, "the focus after Cancel").toBeFocused();
-  expect(fetched, "the form was fetched once, before the press").toHaveLength(1);
-});
-
-async function pressReaches(control: Locator): Promise<boolean> {
-  return control.evaluate((element) => {
-    element.scrollIntoView({ block: "center" });
-    const { height, left, top, width } = element.getBoundingClientRect();
-    const hit = document.elementFromPoint(left + width / 2, top + height / 2);
-    if (hit === null) throw new Error("UNKNOWN: the control stands outside the window");
-    return element.contains(hit);
-  });
-}
-
-// SLOW(>=2s): the form is held on its way, then refused, and the page is loaded three times.
-test("a press of New token before its form has arrived moves nothing and keeps the focus; a form that cannot load offers Close and Reload to retry", async ({
-  context,
-  page,
-}) => {
-  const form = /\/assets\/NewTokenDialogBody-[\w-]+\.js$/;
-  let release = Promise.withResolvers<"continue" | "abort">();
-  let asked = 0;
-  await page.route(form, async (route) => {
-    asked += 1;
-    const answer = await release.promise;
-    await (answer === "abort" ? route.abort() : route.continue());
-  });
-  const opener = page.getByRole("button", { exact: true, name: "New token" });
-  const dialog = page.getByRole("dialog", { name: "New token" });
-  const label = dialog.getByLabel("Label", { exact: true });
-  const list = page.getByText("No agent tokens yet.");
-  const places = async () => [await opener.boundingBox(), await list.boundingBox()];
-
-  await page.goto("/settings");
-  await expect(list).toBeVisible();
-  await expect.poll(() => asked, { message: "Settings asked for the form" }).toBe(1);
-  const before = await places();
-  await opener.click();
-  await expect(page.getByRole("status").filter({ hasText: "Loading New token…" })).toHaveCount(1);
-  await expect(opener, "the focus while the form is on its way").toBeFocused();
-  expect(await places(), "the page while the form is on its way").toEqual(before);
-  release.resolve("continue");
-  await expect(label, "the focus once the form has arrived").toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(dialog).toHaveCount(0);
-  await expect(opener, "the focus after Escape").toBeFocused();
-
-  release = Promise.withResolvers();
-  await page.reload();
-  await expect(list).toBeVisible();
-  await expect.poll(() => asked, { message: "the reloaded page asked for the form" }).toBe(2);
-  await opener.click();
-  const failed = page.getByRole("dialog", { name: "New token" });
-  await page.keyboard.press("Tab");
-  await expect(opener, "the focus after a Tab during the wait").not.toBeFocused();
-  expect(await pressReaches(opener), "a press on New token while the form is on its way").toBe(
-    true
-  );
-  await context.setOffline(true);
-  try {
-    release.resolve("abort");
-    await expect(failed.getByRole("alert")).toContainText("Could not load New token");
-    await expect(failed).toHaveAttribute("aria-modal", "true");
-    expect(await pressReaches(opener), "a press on New token behind the dialog").toBe(false);
-    const close = failed.getByRole("button", { name: "Close" });
-    const reload = failed.getByRole("button", { name: "Reload to retry" });
-    await expect(close, "the focus once the form could not load").toBeFocused();
-    await page.keyboard.press("Tab");
-    await expect(reload).toBeFocused();
-    await page.keyboard.press("Tab");
-    await expect(close, "Tab stays in the dialog").toBeFocused();
-    await close.click();
-    await expect(failed).toHaveCount(0);
-    await expect(opener, "the focus after Close").toBeFocused();
-    expect(await pressReaches(opener), "a press on New token once the dialog is closed").toBe(true);
-    await opener.press("Enter");
-    await expect(failed.getByRole("alert")).toBeVisible();
-  } finally {
-    await context.setOffline(false);
-  }
-  await page.unroute(form);
-  await Promise.all([
-    page.waitForEvent("load"),
-    failed.getByRole("button", { name: "Reload to retry" }).click(),
-  ]);
-  await opener.click();
-  await expect(label).toBeFocused();
-});
-
-type FormEnd = "arrives" | "cannot load";
-
-async function holdTokenForm(
-  page: Page
-): Promise<{ arrive: () => Promise<void>; end: (end: FormEnd) => Promise<void> }> {
-  const release = Promise.withResolvers<FormEnd>();
-  let address: string | undefined;
-  await page.route(/\/assets\/NewTokenDialogBody-[\w-]+\.js$/, async (route) => {
-    address = route.request().url();
-    await ((await release.promise) === "arrives" ? route.continue() : route.abort());
-  });
-  await page.goto("/settings");
-  await expect(page.getByText("No agent tokens yet.")).toBeVisible();
-  await expect.poll(() => address, { message: "Settings asked for the form" }).toBeDefined();
-  await page.getByRole("button", { exact: true, name: "New token" }).click();
-  await expect(waitingForForm(page)).toHaveCount(1);
-  const end = async (as: FormEnd) => {
-    release.resolve(as);
-    const loaded = await page.evaluate<boolean>(
-      `import(${JSON.stringify(address)}).then(() => true, () => false)`
-    );
-    expect(loaded, `UNKNOWN: the form that ${as}`).toBe(as === "arrives");
-    await nextFrames(page);
-  };
-  return { arrive: () => end("arrives"), end };
-}
-
-function waitingForForm(page: Page): Locator {
-  return page.getByRole("status").filter({ hasText: "Loading New token…" });
-}
-
-function newProjectName(page: Page): Locator {
-  return page
-    .locator("form")
-    .filter({ has: page.getByRole("button", { name: "New project" }) })
-    .getByLabel("Name", { exact: true });
-}
-
-for (const end of ["arrives", "cannot load"] as const) {
-  test(`a New token form that ${end} after the person has gone on to type in another field opens nothing and leaves the focus there`, async ({
-    context,
-    page,
-  }) => {
-    const form = await holdTokenForm(page);
-    const field = newProjectName(page);
-    await field.focus();
-    await page.keyboard.type("Ab");
-    if (end === "cannot load") await context.setOffline(true);
-    try {
-      await form.end(end);
-      await page.keyboard.type("cd");
-      await expect(page.getByRole("dialog", { name: "New token" })).toHaveCount(0);
-      await expect(field, "the focus once the form has ended").toBeFocused();
-      await expect(field).toHaveValue("Abcd");
-    } finally {
-      await context.setOffline(false);
-    }
-  });
-}
-
-test("Escape in a text field while the New token form is on its way leaves the focus in the field", async ({
-  page,
-}) => {
-  const { arrive } = await holdTokenForm(page);
-  const field = newProjectName(page);
-  await field.focus();
-  await page.keyboard.press("Escape");
-  await expect(field, "the focus after Escape").toBeFocused();
-  await page.getByRole("button", { exact: true, name: "New token" }).dispatchEvent("click");
-  await expect(waitingForForm(page), "a press that moves no focus").toHaveCount(1);
-  await expect(field).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(waitingForForm(page)).toHaveCount(0);
-  await expect(field, "the focus after the second Escape").toBeFocused();
-  await arrive();
-  await expect(page.getByRole("dialog", { name: "New token" })).toHaveCount(0);
-});
-
-test("a key or a press on another part of the page takes back a New token press whose form is on its way", async ({
-  page,
-}) => {
-  const { arrive } = await holdTokenForm(page);
-  const opener = page.getByRole("button", { exact: true, name: "New token" });
-  await page.keyboard.press("Tab");
-  await expect(opener).not.toBeFocused();
-  await expect(
-    page.locator("input:focus, textarea:focus"),
-    "UNKNOWN: Tab went to text"
-  ).toHaveCount(0);
-  await page.keyboard.press("Control");
-  await expect(waitingForForm(page), "Tab off the button, then Ctrl alone").toHaveCount(1);
-  await page.keyboard.press("Tab");
-  await expect(waitingForForm(page), "a key on another control").toHaveCount(0);
-  await opener.click();
-  await expect(waitingForForm(page)).toHaveCount(1);
-  await page.getByRole("heading", { exact: true, name: "Agent tokens" }).click();
-  await expect(waitingForForm(page), "a press elsewhere").toHaveCount(0);
-  await arrive();
-  await expect(page.getByRole("dialog", { name: "New token" })).toHaveCount(0);
-});
-
-test("Escape before the New token form has arrived takes the press back: the dialog never opens and New token has the focus", async ({
-  page,
-}) => {
-  const { arrive } = await holdTokenForm(page);
-  const opener = page.getByRole("button", { exact: true, name: "New token" });
-  const dialog = page.getByRole("dialog", { name: "New token" });
-  await page.keyboard.press("Tab");
-  await expect(opener, "the focus after a Tab during the wait").not.toBeFocused();
-  await page.keyboard.press("Escape");
-  await arrive();
-  await expect(dialog, "the dialog once the form has arrived").toHaveCount(0);
-  await expect(opener, "the focus after Escape").toBeFocused();
-  await expect(page.getByRole("status").filter({ hasText: "Loading New token…" })).toHaveCount(0);
-  await page.keyboard.press("Enter");
-  await expect(dialog.getByLabel("Label", { exact: true })).toBeFocused();
-});
-
-test("a New token form that arrives after a Tab gives the focus back to New token when it closes", async ({
-  page,
-}) => {
-  const { arrive } = await holdTokenForm(page);
-  const opener = page.getByRole("button", { exact: true, name: "New token" });
-  const dialog = page.getByRole("dialog", { name: "New token" });
-  await page.keyboard.press("Tab");
-  await expect(opener, "the focus after a Tab during the wait").not.toBeFocused();
-  await arrive();
-  await expect(dialog.getByLabel("Label", { exact: true })).toBeFocused();
-  await dialog.getByRole("button", { name: "Cancel" }).click();
-  await expect(dialog).toHaveCount(0);
-  await expect(opener, "the focus after Cancel").toBeFocused();
-});
-
-test("a New token form that arrives while another dialog is open opens nothing and leaves the focus there", async ({
-  page,
-}) => {
-  const { arrive } = await holdTokenForm(page);
-  await page.keyboard.press("i");
-  const focused = page.getByRole("dialog", { exact: true, name: "Inbox" }).locator(":focus");
-  await expect(focused).toHaveCount(1);
-  await expect(waitingForForm(page), "UNKNOWN: the drawer itself ended the wait").toHaveCount(1);
-  await arrive();
-  await expect(page.getByRole("dialog", { name: "New token" })).toHaveCount(0);
-  await expect(focused, "the focus once the form has arrived").toHaveCount(1);
-});
-
-test("at 1280 px with a coarse pointer no press area of the New token dialog's expiry choices and date covers another", async ({
-  browser,
-}) => {
-  const alice = await asUser(browser, "alice", {
-    hasTouch: true,
-    viewport: { height: 900, width: 1280 },
-  });
-  try {
-    const page = await alice.newPage();
-    await page.goto("/settings");
-    const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
-    expect(coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
-    const dialog = await openNewToken(page);
-    await dialog.getByText("A date…", { exact: true }).tap();
-    const date = dialog.getByLabel("Expiry date", { exact: true });
-    await expect(date).toBeVisible();
-    const areas: { name: string; area: Edges }[] = [];
-    for (const name of ["7 days", "30 days", "90 days", "366 days", "A date…"]) {
-      areas.push({ area: await pressArea(dialog.getByRole("radio", { exact: true, name })), name });
-    }
-    areas.push({ area: await pressArea(date), name: "Expiry date" });
-    for (const { name, area } of areas) {
-      expect(
-        area.bottom - area.top,
-        `${name}: the height of its press area`
-      ).toBeGreaterThanOrEqual(44);
-    }
-    for (const [index, one] of areas.entries()) {
-      for (const other of areas.slice(index + 1)) {
-        const covered =
-          one.area.left < other.area.right &&
-          other.area.left < one.area.right &&
-          one.area.top < other.area.bottom &&
-          other.area.top < one.area.bottom;
-        expect(covered, `${one.name} and ${other.name} cover each other`).toBe(false);
-      }
-    }
-  } finally {
-    await alice.close();
-  }
-});
-
-interface Edges {
-  readonly bottom: number;
-  readonly left: number;
-  readonly right: number;
-  readonly top: number;
-}
-
-async function pressArea(control: Locator): Promise<Edges> {
-  return control.evaluate((node) => {
-    const frame = node.closest("label") ?? node.parentElement ?? node;
-    const face = frame.getBoundingClientRect();
-    const before = getComputedStyle(frame, "::before");
-    let [left, top, right, bottom] = [face.left, face.top, face.right, face.bottom];
-    if (before.position === "absolute") {
-      const width = Number.parseFloat(before.width);
-      const height = Number.parseFloat(before.height);
-      const x = face.left + face.width / 2;
-      const y = face.top + face.height / 2;
-      left = Math.min(left, x - width / 2);
-      right = Math.max(right, x + width / 2);
-      top = Math.min(top, y - height / 2);
-      bottom = Math.max(bottom, y + height / 2);
-    }
-    return { bottom, left, right, top };
-  });
-}
-
-async function markAndTarget(box: Locator): Promise<Record<"mark" | "target", Size>> {
-  return box.evaluate((button) => {
-    button.scrollIntoView({ block: "center" });
-    const label = button.closest("label");
-    if (label === null) throw new Error("a choice needs its label");
-    const mark = button.getBoundingClientRect();
-    const face = label.getBoundingClientRect();
-    const before = getComputedStyle(label, "::before");
-    let [left, top, right, bottom] = [face.left, face.top, face.right, face.bottom];
-    if (before.position === "absolute") {
-      const width = Number.parseFloat(before.width);
-      const height = Number.parseFloat(before.height);
-      const x = face.left + face.width / 2;
-      const y = face.top + face.height / 2;
-      left = Math.min(left, x - width / 2);
-      right = Math.max(right, x + width / 2);
-      top = Math.min(top, y - height / 2);
-      bottom = Math.max(bottom, y + height / 2);
-    }
-    return {
-      mark: { width: mark.width, height: mark.height },
-      target: { width: right - left, height: bottom - top },
-    };
-  });
-}
-
-interface Size {
-  readonly height: number;
-  readonly width: number;
-}
 
 async function tapLabelAwayFromMark(
   page: Page,

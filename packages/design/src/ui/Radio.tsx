@@ -1,8 +1,7 @@
 import { Radio as BaseRadio } from "@base-ui/react/radio";
 import { RadioGroup as BaseRadioGroup } from "@base-ui/react/radio-group";
-import { createContext, type KeyboardEvent, type ReactNode, useContext, useId } from "react";
-import { CHOICE } from "./control-size";
-import { heldEnter } from "./held-enter";
+import { createContext, type ReactNode, useContext, useId } from "react";
+import { CHOICE, CONTROL_ROW } from "./control-size";
 import { isInputMethodKey } from "./layers";
 import { usePaletteMark } from "./PaletteScope";
 import { passSendKey } from "./send-key";
@@ -12,22 +11,12 @@ type RadioLayout = "row" | "list";
 const Layout = createContext<RadioLayout>("row");
 
 const GROUP: Readonly<Record<RadioLayout, string>> = {
-  row: "flex flex-wrap items-center gap-x-4 gap-y-2 md:any-pointer-coarse:gap-y-4",
+  row: CONTROL_ROW,
   list: "flex flex-col",
 };
 
 const LIST_CHOICE =
   "flex min-h-9 w-full cursor-pointer select-none items-center gap-2 rounded-md px-2 text-sm text-text hover:bg-surface-hover has-data-checked:font-medium md:min-h-7 any-pointer-coarse:min-h-11";
-
-function submitForm({ currentTarget }: KeyboardEvent<HTMLElement>): void {
-  if (!(currentTarget instanceof HTMLButtonElement)) return;
-  const submitter = [...(currentTarget.form?.elements ?? [])].find(
-    (control) =>
-      (control instanceof HTMLButtonElement || control instanceof HTMLInputElement) &&
-      control.type === "submit"
-  );
-  if (submitter instanceof HTMLElement) submitter.click();
-}
 
 export type RadioGroupProps<Value = string> = Omit<
   BaseRadioGroup.Props<Value>,
@@ -99,17 +88,14 @@ export function Radio<Value = string>({
       <BaseRadio.Root<Value>
         {...props}
         {...palette}
-        className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-border-choice bg-bg text-primary aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary"
+        className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-border-choice bg-bg text-primary data-[checked]:border-primary"
         data-design-focus=""
         id={controlId}
         nativeButton
-        onKeyDown={passSendKey<Parameters<NonNullable<typeof onKeyDown>>[0]>((event) => {
-          const composing = isInputMethodKey(event.nativeEvent);
-          if (composing) event.preventBaseUIHandler();
-          onKeyDown?.(event);
-          if (composing || event.key !== "Enter" || event.ctrlKey || event.metaKey) return;
-          if (!event.defaultPrevented && !heldEnter(event)) submitForm(event);
-        })}
+        onKeyDown={(event) => {
+          if (isInputMethodKey(event.nativeEvent)) event.preventBaseUIHandler();
+          passSendKey(onKeyDown)(event);
+        }}
         render={<button type="button" />}
       >
         <BaseRadio.Indicator

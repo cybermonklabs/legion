@@ -31,12 +31,7 @@ import { useDispatchSignIn } from "../credentials/logic/capabilities";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { refusedNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { signedInLogin } from "../writes/write-store";
-import {
-  EditTokenDialog,
-  NewTokenDialog,
-  type NewTokenInput,
-  warmNewTokenDialog,
-} from "./AgentTokenDialogs";
+import { EditTokenDialog, NewTokenDialog, type NewTokenInput } from "./AgentTokenDialogs";
 import { isLive, type TokenActions, TokenList } from "./AgentTokenList";
 import {
   heldScopes,
@@ -99,11 +94,6 @@ export function AgentTokensSection(): ReactNode {
   const signInServed = useDispatchSignIn();
   /** Whether the New token dialog is open. */
   const [newTokenOpen, setNewTokenOpen] = useState(false);
-  const newTokenButton = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const warm = setTimeout(warmNewTokenDialog, 0);
-    return () => clearTimeout(warm);
-  }, []);
   /** The id of the token whose dialog is open. */
   const [editing, setEditing] = useState<string>();
   const [shownToken, setShownToken] = useState<CreatedAgentToken>();
@@ -376,7 +366,7 @@ export function AgentTokensSection(): ReactNode {
             Create a token for an agent you run. Its writes are attributed to you.
           </p>
         </div>
-        <Button onClick={() => setNewTokenOpen(true)} ref={newTokenButton} variant="primary">
+        <Button onClick={() => setNewTokenOpen(true)} variant="primary">
           New token
         </Button>
       </div>
@@ -585,7 +575,6 @@ export function AgentTokensSection(): ReactNode {
           onCancel={() => setNewTokenOpen(false)}
           onLabelChange={createToken.forgetUnanswered}
           onMint={mint}
-          opener={newTokenButton}
           projectError={projects.isError}
           projectKeys={projectKeys}
           refusal={callerRefusal ?? mintRefusal}

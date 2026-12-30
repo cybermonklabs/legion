@@ -1,4 +1,3 @@
-import { Field, Input, PaletteScope } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
 
 import type { IssueDetails } from "../../api/types";
@@ -12,6 +11,7 @@ import {
   pageQuietText,
 } from "../../theme/shell-classes";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
+import { PageField } from "./PageField";
 import { HELP_LINES, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
@@ -157,19 +157,15 @@ function RouteForm({
   };
   return (
     <EditorForm cancel={cancel} onSubmit={save}>
-      <div className="w-full min-w-0">
-        <PaletteScope name="page">
-          <Field describedBy="issue-route-help" label={PROPERTY_LABELS.route} labelHidden>
-            <Input
-              {...heldField(isClosed)}
-              onChange={(event) => drafts.writeRoute(event.target.value)}
-              placeholder="role:legion-controller-core"
-              ref={input}
-              value={drafts.route}
-            />
-          </Field>
-        </PaletteScope>
-      </div>
+      <PageField
+        {...heldField(isClosed)}
+        describedBy="issue-route-help"
+        label={PROPERTY_LABELS.route}
+        onChange={(event) => drafts.writeRoute(event.target.value)}
+        placeholder="role:legion-controller-core"
+        ref={input}
+        value={drafts.route}
+      />
       <FormActions
         cancel={cancel}
         saveLabel={CONTROL_LABELS.save_route}
@@ -215,19 +211,15 @@ function ParentForm({
   };
   return (
     <EditorForm cancel={cancel} onSubmit={save}>
-      <div className="w-full min-w-0">
-        <PaletteScope name="page">
-          <Field describedBy="issue-parent-help" label={PROPERTY_LABELS.parent} labelHidden>
-            <Input
-              {...heldField(isClosed)}
-              onChange={(event) => drafts.writeParent(event.target.value)}
-              placeholder={`${issue.project}-12`}
-              ref={input}
-              value={drafts.parent}
-            />
-          </Field>
-        </PaletteScope>
-      </div>
+      <PageField
+        {...heldField(isClosed)}
+        describedBy="issue-parent-help"
+        label={PROPERTY_LABELS.parent}
+        onChange={(event) => drafts.writeParent(event.target.value)}
+        placeholder={`${issue.project}-12`}
+        ref={input}
+        value={drafts.parent}
+      />
       <FormActions
         cancel={cancel}
         saveLabel={CONTROL_LABELS.save_parent}
