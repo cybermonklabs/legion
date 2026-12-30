@@ -359,7 +359,9 @@ const FOLDING_PHONE = {
   folded: { height: 844, width: 390 },
   unfolded: { height: 1000, width: 820 },
 } as const;
+const LATE_LOSS_MS = 1_500;
 
+// SLOW(>=2s): an open item that is lost late shows only after a pause, once for each size it opens at.
 test("on a folding phone the Inbox opens with the one read unfolded and folded, and folding or unfolding keeps the opened item with no failed read @phone", async ({
   browser,
 }) => {
@@ -402,6 +404,13 @@ test("on a folding phone the Inbox opens with the one read unfolded and folded, 
       const age = row.locator("time").first();
       await (phone ? age.tap() : age.click());
       const card = page.getByTestId(`ask-${seeded.question}`);
+      await expect(card.getByText("Which rollout flag?")).toBeVisible();
+      await expectLoadSettled(traffic);
+      traffic.reset();
+      let loads = 0;
+      page.on("load", () => {
+        loads += 1;
+      });
       for (const size of [opened, moved, opened]) {
         await resizeTo(page, FOLDING_PHONE[size]);
         await expect(readingView(page), `${size}: the opened item`).toHaveAttribute(
@@ -412,14 +421,38 @@ test("on a folding phone the Inbox opens with the one read unfolded and folded, 
           card.getByText("Which rollout flag?"),
           `${size}: the opened item's question`
         ).toBeVisible();
+        await expect(
+          card.getByText(seeded.questionReply),
+          `${size}: the opened item's reply`
+        ).toBeVisible();
         await expect
           .poll(() => new URL(page.url()).searchParams.get("item"), {
             message: `${size}: the address`,
           })
           .toBe(seeded.question);
       }
+      const after = `${opened}, then ${moved} and back`;
+      await page.waitForTimeout(LATE_LOSS_MS);
+      await expect(readingView(page), `${after}, a moment later: the opened item`).toHaveAttribute(
+        "data-inbox-reading-row",
+        seeded.question
+      );
+      await expect(
+        card.getByText(seeded.questionReply),
+        `${after}, a moment later: the opened item's reply`
+      ).toBeVisible();
       await expectLoadSettled(traffic);
-      expect(failed, `${opened}, then ${moved} and back: the failed reads`).toEqual([]);
+      expect(failed, `${after}: the failed reads`).toEqual([]);
+      expect(loads, `${after}: the page's loads since the item opened`).toBe(0);
+      expect(
+        traffic.gets.filter((path) => ONE_READ.test(path)),
+        `${after}: the reads of the Inbox since the item opened`
+      ).toEqual([]);
+      await page.getByRole("button", { name: "Back to the Inbox list" }).click();
+      await expect(
+        page.locator("[data-inbox-phone-bar] h1"),
+        `${after}: the number back on the list`
+      ).toHaveText("Inbox 7");
     } finally {
       await context.close();
     }
