@@ -1454,6 +1454,9 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 	if err != nil || local == nil || !local.Behind(fact.Seq) {
 		return false, err
 	}
+	if _, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, local.LastDispatchSeq, fact.Seq); err != nil {
+		return false, err
+	}
 	change := intake.TaskIssueLifecycle{Parked: dispatch.Parked(snapshot.Status) || snapshot.Status == "triage",
 		RemovedLabel: local.HandedOver && !snapshot.Labeled && !fact.HandedOver}
 	if !taskLifecycleStops(snapshot, change) {
