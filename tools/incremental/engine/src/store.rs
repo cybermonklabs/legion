@@ -487,6 +487,11 @@ impl Store {
         of_unit.insert(place, Rc::new(record));
     }
 
+    /// When the newest record that this store has was written, in milliseconds since 1970. Each that is written later is newer.
+    pub fn newest(&self) -> u64 {
+        self.newest
+    }
+
     /// The newest records of a unit, the newest first.
     pub fn records(&self, unit: &str) -> &[Rc<Record>] {
         let all = self.all(unit);
