@@ -34,4 +34,3 @@ drop function if exists public.pull_request_item_pick(text, text[], text[], text
 
 drop table if exists public.pull_request_item_heads;
 drop table if exists public.pull_request_items;
-drop function if exists public.item_search_hashes(text[]);

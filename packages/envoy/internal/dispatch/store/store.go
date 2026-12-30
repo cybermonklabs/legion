@@ -697,16 +697,14 @@ func (s *Store) withSessionKey(ctx context.Context, key int64, name string, fn f
 		closeAndDrop(ctx, conn, s.lockTimeout())
 		return err
 	}
-	defer func() {
-		_ = unlockSessionKey(conn, key, name)
-	}()
+	defer unlockSessionKey(conn, key, name)
 	return fn(ctx, conn)
 }
 
 const keyUnlock = "select pg_advisory_unlock($1)"
 
-func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) error {
-	err := duty.FreeSessionLockThenReset(conn, resetToNewSession, keyUnlock, key)
+func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
+	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, keyUnlock, key)
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
@@ -716,14 +714,6 @@ func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) error {
 		slog.Error("dispatch: "+name+" was not released; its connection leaves the pool",
 			"key", key, "error", err)
 	}
-	return err
-}
-
-func resetToNewSession(ctx context.Context, conn *pgx.Conn) error {
-	if err := pgmigrate.ResetSession(ctx, conn); err != nil {
-		return err
-	}
-	return recordDefaultStatementTimeout(ctx, conn.PgConn())
 }
 
 func closeAndDrop(ctx context.Context, pooled *pgxpool.Conn, bound time.Duration) {

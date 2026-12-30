@@ -16,8 +16,9 @@ const headStatuses = `select asked.place, status.* from ` + eachAsked + ` cross 
 
 const laneGapRules = `select (select max(gap_to) from ci_event_gaps),
 		exists (select 1 from (
-			select repo, state from pull_request_heads where head_sha = asked.sha offset 0) head
-			where lower(head.repo) = lower(asked.repo) and head.state = 'open'),
+			select state from pull_request_heads
+			where lower(repo) = lower(asked.repo) and head_sha = asked.sha offset 0) head
+			where head.state = 'open'),
 		exists (select 1 from (
 			select event, first_stored_at from ci_workflow_runs
 			where lower(repo) = lower(asked.repo) and head_sha = asked.sha offset 0) run

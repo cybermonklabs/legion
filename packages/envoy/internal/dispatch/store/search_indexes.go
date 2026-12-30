@@ -290,11 +290,10 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 				return locking.ExecNonTransactionalWith(ctx, conn, migration, nil, pgmigrate.ExecOptions{Sent: sent, Before: deferToPartialIndexBuilds})
 			})
 			if buildErr != nil {
-				var mayBeValid *pgmigrate.IndexMayBeValidError
-				if bm25 && heldRows && (outlived || errors.As(buildErr, &mayBeValid)) {
-					logBM25Repack(ranking.version, target)
-				}
 				if outlived {
+					if bm25 && heldRows {
+						logBM25Repack(ranking.version, target)
+					}
 					return built, fmt.Errorf("build the search index %s: %w", target, buildErr)
 				}
 				if errors.Is(buildErr, ErrIndexBuildDeferred) {

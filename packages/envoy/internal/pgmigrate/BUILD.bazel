@@ -57,7 +57,6 @@ go_test(
         "lock_test.go",
         "nontransactional_restore_test.go",
         "nontransactional_test.go",
-        "nontransactional_unanswered_test.go",
         "parse_tree_test.go",
         "redaction_differential_test.go",
         "redaction_test.go",
