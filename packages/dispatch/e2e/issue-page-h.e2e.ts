@@ -793,7 +793,7 @@ test("Add brings a control it reaches into view, so its popover opens under Deta
   });
 });
 
-test("Add's menu opens where it is in view, and End, a name and Tab move in it as in every shared menu", async ({
+test("Add's menu opens in view in the page's colours, and End, a name and Tab move in it as in every shared menu", async ({
   browser,
 }) => {
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
@@ -810,6 +810,30 @@ test("Add's menu opens where it is in view, and End, a name and Tab move in it a
     const entries = openMenu(page).getByRole("menuitem");
     await expect(entries.first(), "Enter on Add does not reach the first entry").toBeFocused();
     await expect(openMenu(page), "Add's menu opens out of view").toBeInViewport({ ratio: 1 });
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      const { drawn, page: own } = await openMenu(page).evaluate((list) => {
+        const focused = document.activeElement;
+        if (focused === null || !list.contains(focused)) throw new Error("no entry has the focus");
+        const probe = document.createElement("span");
+        probe.style.cssText =
+          "color: var(--color-page-ink); background: var(--color-page-paper); border: 1px solid var(--color-page-hair)";
+        const mark = document.createElement("span");
+        mark.style.background = "var(--color-page-mark)";
+        document.body.append(probe, mark);
+        const look = (box: Element, words: Element, under: Element) => ({
+          border: getComputedStyle(box).borderTopColor,
+          ink: getComputedStyle(words).color,
+          mark: getComputedStyle(under).backgroundColor,
+          paper: getComputedStyle(box).backgroundColor,
+        });
+        const looks = { drawn: look(list, focused, focused), page: look(probe, probe, mark) };
+        probe.remove();
+        mark.remove();
+        return looks;
+      });
+      expect(drawn, `Add's menu without the page's colours in ${colorScheme}`).toEqual(own);
+    }
     await page.keyboard.press("End");
     await expect(entries.last(), "End does not reach the last entry").toBeFocused();
     await page.keyboard.type(PROPERTY_LABELS.labels.slice(0, 3));
@@ -849,44 +873,6 @@ test("Add's menu keeps its mark on the entry in focus once another person fills 
       openMenu(page).locator("[data-highlighted]"),
       "the mark is not on the entry in focus"
     ).toHaveText(PROPERTY_LABELS.repository);
-  });
-});
-
-test("Add's menu has the page's paper, border and ink, and the page's mark under the entry in focus", async ({
-  browser,
-}) => {
-  await phase(browser, seedDetailsIssue, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
-    await openDetails(page);
-    await addControl(page).focus();
-    await page.keyboard.press("Enter");
-    const menu = openMenu(page);
-    const entry = menu.getByRole("menuitem").first();
-    await expect(entry).toBeFocused();
-    for (const colorScheme of ["light", "dark"] as const) {
-      await page.emulateMedia({ colorScheme });
-      const { drawn, page: own } = await menu.evaluate((list) => {
-        const focused = document.activeElement;
-        if (focused === null || !list.contains(focused)) throw new Error("no entry has the focus");
-        const probe = document.createElement("span");
-        probe.style.cssText =
-          "color: var(--color-page-ink); background: var(--color-page-paper); border: 1px solid var(--color-page-hair)";
-        const mark = document.createElement("span");
-        mark.style.background = "var(--color-page-mark)";
-        document.body.append(probe, mark);
-        const look = (box: Element, words: Element, under: Element) => ({
-          border: getComputedStyle(box).borderTopColor,
-          ink: getComputedStyle(words).color,
-          mark: getComputedStyle(under).backgroundColor,
-          paper: getComputedStyle(box).backgroundColor,
-        });
-        const looks = { drawn: look(list, focused, focused), page: look(probe, probe, mark) };
-        probe.remove();
-        mark.remove();
-        return looks;
-      });
-      expect(drawn, `Add's menu without the page's colours in ${colorScheme}`).toEqual(own);
-    }
   });
 });
 
