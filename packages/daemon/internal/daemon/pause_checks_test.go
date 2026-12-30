@@ -173,6 +173,9 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	dDelivery := runtime.SendDelivery(dPrompt.ID)
 	r.handle(D, supervise.StreamPromptResult{Claim: D, DeliveryID: dDelivery, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529})
 	d := r.claim(D)
+	if d.ProviderErrorRun != 1 {
+		t.Fatalf("D's claim counts %d provider errors after its turn ended in a 529, want its one failed turn", d.ProviderErrorRun)
+	}
 	if d.Pending == nil || d.Pending.TaskLaunch == nil || d.Pending.Task != given {
 		t.Fatalf("D after its turn failed holds %+v, want its task launch's brief", d.Pending)
 	}
