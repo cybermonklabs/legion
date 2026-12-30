@@ -54,7 +54,12 @@ interface Word {
   readonly isAnswered: boolean;
   readonly isLeftToKnown: boolean;
   readonly isTold: boolean;
-  readonly freeBy: number | undefined;
+  readonly free: Free | undefined;
+}
+
+interface Free {
+  readonly by: number;
+  readonly epoch: bigint | undefined;
 }
 
 type Known =
@@ -115,7 +120,7 @@ interface Holding {
 type Judgement =
   | Holding
   | { readonly says: "left-over"; readonly epoch: bigint }
-  | { readonly says: "superseded" | "claim-again" | "nothing" };
+  | { readonly says: "superseded" | "claim-again" | "in-doubt" | "nothing" };
 
 type Reason = "loss" | "refusal" | "beat" | "question";
 
@@ -139,6 +144,9 @@ export interface Lease extends Knowledge {
   readonly previous: string | undefined;
   readonly wasHeld: boolean;
   readonly toldBy: number;
+  readonly refusedBy: number;
+  readonly goesByOlder: boolean;
+  readonly askedInVain: Knowledge | undefined;
   readonly leftOver: bigint | undefined;
   readonly claims: readonly SentClaim[];
   readonly lastClaim: number;
@@ -201,7 +209,7 @@ export function newLease(me: Lease["me"]): Lease {
       isAnswered: true,
       isLeftToKnown: false,
       isTold: true,
-      freeBy: undefined,
+      free: undefined,
     },
     letGoBy: "release",
     isRefused: false,
@@ -211,6 +219,9 @@ export function newLease(me: Lease["me"]): Lease {
     known: { kind: "nobody" },
     newest: 0n,
     toldBy: 0,
+    refusedBy: 0,
+    goesByOlder: false,
+    askedInVain: undefined,
     leftOver: undefined,
     claims: [],
     lastClaim: 0,
@@ -341,7 +352,7 @@ function spoken(lease: Lease, kind: Word["kind"], now: number, seen?: bigint): L
     isAnswered: kind === "let-go",
     isLeftToKnown: false,
     isTold: false,
-    freeBy: undefined,
+    free: undefined,
   };
   const next: Lease = {
     ...lease,
@@ -430,8 +441,10 @@ function claimDue(lease: Lease, now: number): Due | undefined {
   if (word.seen !== undefined) {
     return { call: { verb: "claim", mode: "hard", seen: word.seen, ...last }, at };
   }
-  const isFree = word.freeBy === lease.lastCall && lease.lastCall > lease.cutAfter;
-  return isFree ? { call: { verb: "claim", mode: "hard", ...last }, at } : undefined;
+  const { free } = word;
+  if (free?.by !== lease.lastCall || lease.lastCall <= lease.cutAfter) return undefined;
+  const seen = free.epoch === undefined ? {} : { seen: free.epoch };
+  return { call: { verb: "claim", mode: "hard", ...seen, ...last }, at };
 }
 
 function mayClaim(lease: Lease): boolean {
@@ -504,6 +517,7 @@ export function sent(
         ...next,
         reads: lease.endedAfter === undefined ? [open] : [...lease.reads, open],
         lastRead: read,
+        askedInVain: undefined,
       };
     }
     case "release":
@@ -561,9 +575,15 @@ function answered(lease: Lease, call: number, verb: LeaseVerb): Lease {
   return isNewest ? { ...lease, waits: { ...lease.waits, [verb]: undefined } } : lease;
 }
 
-function hears(lease: Lease, call: number, epoch = 0n): Lease {
+function hears(lease: Lease, call: number, epoch = lease.newest): Lease {
   const { newest, toldBy } = lease;
-  return { ...lease, newest: epoch > newest ? epoch : newest, toldBy: Math.max(toldBy, call) };
+  const goesByOlder = epoch < newest;
+  return {
+    ...lease,
+    newest: goesByOlder ? newest : epoch,
+    toldBy: Math.max(toldBy, call),
+    goesByOlder,
+  };
 }
 
 function isOver({ known, newest }: Knowledge, epoch: bigint): boolean {
@@ -571,7 +591,7 @@ function isOver({ known, newest }: Knowledge, epoch: bigint): boolean {
 }
 
 function judged(lease: Lease, { call, then }: Sent, answer: Answer): Judgement {
-  const { newest, toldBy, lastClaim, lastCall } = lease;
+  const { newest, toldBy, refusedBy, goesByOlder, lastClaim, lastCall } = lease;
   const { known, epoch = then.newest, isClaim } = answer;
   const own = epochOf(lease);
   const isRefusal = isClaim && known.kind !== "ours";
@@ -580,13 +600,16 @@ function judged(lease: Lease, { call, then }: Sent, answer: Answer): Judgement {
     return { says: endsHold ? "superseded" : "nothing" };
   }
   if (known.kind === "unknown") return { says: "claim-again" };
+  const isLast = call > Math.max(toldBy, refusedBy);
+  const isOlder = !isClaim && epoch < newest && then.newest === newest && isLast;
+  if (isOlder && own !== undefined) return { says: "in-doubt" };
   if (known.kind === "ours") {
     if (!isOver(lease, epoch)) return { says: "holder", known, epoch, by: call };
     const isLeftOver = isOver(then, epoch) && (isClaim || own === undefined);
     return isLeftOver ? { says: "left-over", epoch } : { says: "nothing" };
   }
-  const isNewcomer = isRefusal && epoch === newest && !isSame(then.known, known);
-  const isLater = epoch > newest || (epoch === newest && call > toldBy);
+  const isNewcomer = isRefusal && epoch === newest && (goesByOlder || !isSame(then.known, known));
+  const isLater = isOlder || epoch > newest || (epoch === newest && call > toldBy);
   if (!isNewcomer && !isLater) return { says: "nothing" };
   return { says: "holder", known, epoch, by: isNewcomer ? lastCall : call };
 }
@@ -637,11 +660,22 @@ function applied(
       return superseded(lease, call, now, random);
     case "left-over":
       return claimsLater({ ...lease, leftOver: judgement.epoch }, now, random);
-    case "claim-again":
-      return claimsLater(lease, now, random);
+    case "claim-again": {
+      const isHold = epochOf(lease) !== undefined && lease.word.isAnswered;
+      return isHold ? concluded(lease, now, random) : claimsLater(lease, now, random);
+    }
+    case "in-doubt":
+      return concluded(doubted(lease, call, now), now, random);
     case "nothing":
       return concluded(lease, now, random);
   }
+}
+
+function doubted(lease: Lease, call: number, now: number): Lease {
+  const { word } = lease;
+  const isForced = word.kind === "take" && !word.isAnswered;
+  if (isForced || !isStaying(lease)) return lease;
+  return { ...lease, claim: { at: now, isAfterLoss: false, ...lease.claim, after: call } };
 }
 
 function claimsLater(lease: Lease, now: number, random: () => number): LeaseChange {
@@ -662,7 +696,8 @@ function heldBy(
   const own = epochOf(lease);
   const isOurs = known.kind === "ours";
   const ended = ends(lease, isOurs ? epoch - 1n : epoch, isOurs);
-  const next: Lease = { ...hears(ended, by, epoch), known };
+  const refusedBy = isRefusal ? lease.lastCall : lease.refusedBy;
+  const next: Lease = { ...hears(ended, by, epoch), known, refusedBy };
   if (known.kind === "ours") return concluded({ ...next, toldLostBy: undefined }, now, random);
   if (known.kind === "other") {
     const isNews = by > word.after || !isSame(lease.known, known);
@@ -743,7 +778,8 @@ export function readAnswered(
   const judgement = judged(lease, read, said);
   const change = applied(foundBy(lease, read, judgement, now), call, judgement, now, random);
   if (!isBlind(change.lease) || call <= change.lease.word.after) return change;
-  return { ...change, lease: looked(change.lease, said, call, now, before.waits.read) };
+  const isInDoubt = judgement.says === "in-doubt";
+  return { ...change, lease: looked(change.lease, said, read, now, isInDoubt, before.waits.read) };
 }
 
 function foundBy(lease: Lease, read: OpenRead, judgement: Judgement, now: number): Lease {
@@ -764,16 +800,32 @@ function foundBy(lease: Lease, read: OpenRead, judgement: Judgement, now: number
   return settledBy(named, [...lease.finds, { epoch, by }]);
 }
 
-function looked(lease: Lease, { known }: Answer, call: number, now: number, wait?: Wait): Lease {
+function looked(
+  lease: Lease,
+  { known, epoch }: Answer,
+  { call, then }: Sent,
+  now: number,
+  isInDoubt: boolean,
+  wait?: Wait
+): Lease {
   const { word, waits } = lease;
-  if (known.kind !== "nobody") {
-    const isNewest = wait !== undefined && wait.call === call;
-    return isNewest ? { ...lease, waits: { ...waits, read: saidNothing(wait, now) } } : lease;
+  if (known.kind === "nobody" && (epoch !== undefined || lease.known.kind === "nobody")) {
+    if (lease.claims.some((claim) => claim.call > word.after)) return softly(lease);
+    const isFree = mayClaim(lease) && claimsAt(lease, now) <= now;
+    return isFree ? { ...lease, word: { ...word, free: { by: call, epoch } } } : lease;
   }
-  const isOut = lease.claims.some((claim) => claim.call > word.after);
-  if (isOut || lease.known.kind !== "nobody") return { ...lease, word: { ...word, kind: "want" } };
-  const isFree = mayClaim(lease) && claimsAt(lease, now) <= now;
-  return isFree ? { ...lease, word: { ...word, freeBy: call } } : lease;
+  if (isInDoubt) return softly(lease);
+  if (wait?.call !== call) return lease;
+  return { ...lease, askedInVain: then, waits: { ...waits, read: saidNothing(wait, now) } };
+}
+
+function softly(lease: Lease): Lease {
+  return { ...lease, word: { ...lease.word, kind: "want" } };
+}
+
+function hasLearned({ known, newest }: Lease, then: Knowledge): boolean {
+  const isOver = then.known.kind === "ours" && epochOf({ known }) !== then.known.epoch;
+  return isOver || newest > then.newest || (known.kind === "other" && !isSame(then.known, known));
 }
 
 function couldWin({ claims, lookedAt }: Lease): readonly number[] {
@@ -987,7 +1039,7 @@ export function concluded(
   mail?: LeaseChange["mail"],
   isRefusal = false
 ): LeaseChange {
-  const lease = decided(before, now);
+  const lease = decided(awake(before), now);
   const { known, word, toldLostBy, isRefused } = lease;
   if (!isWanted(lease))
     return change(lease, mail, word.kind === "away" ? renamed(lease) : undefined);
@@ -1007,6 +1059,12 @@ export function concluded(
   }
   const isKnown = known.kind === "nobody" && word.isAnswered;
   return isKnown || now >= toldLostBy ? lost(lease, undefined, mail) : change(lease, mail);
+}
+
+function awake(lease: Lease): Lease {
+  const { askedInVain, waits } = lease;
+  if (askedInVain === undefined || !hasLearned(lease, askedInVain)) return lease;
+  return { ...lease, askedInVain: undefined, waits: { ...waits, read: undefined } };
 }
 
 function heldNow(lease: Lease): HoldNotice | undefined {
@@ -1043,10 +1101,12 @@ function renamed(lease: Lease): HoldNotice | undefined {
 }
 
 function lost(lease: Lease, holder: string | undefined, mail: LeaseChange["mail"]): LeaseChange {
-  const { word } = lease;
+  const { word, said } = lease;
   const notice: HoldNotice = { kind: "lost", ...(holder === undefined ? {} : { holder }) };
   const next: Lease = { ...lease, toldLostBy: undefined, claim: undefined };
-  const changed = change(next, mail, once(lease, notice) ?? renamed(lease));
+  const wasNameless = said?.notice.kind === "lost" && said.notice.holder === undefined;
+  const isNamed = word.isAnswered && holder !== undefined && wasNameless;
+  const changed = change(next, mail, isNamed ? notice : (once(lease, notice) ?? renamed(lease)));
   if (!word.isAnswered) return changed;
   return { ...changed, lease: { ...changed.lease, word: { ...word, kind: "away" } } };
 }
