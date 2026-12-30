@@ -321,6 +321,7 @@ func TestASameHeadCorrectionOrCancellationReachesTheGateAndKeepsTheDelivery(t *t
 // passed at F before any carry, and main's merger hold needed a joined approval at F, so the merger
 // could not launch there.
 func TestAMergeOfMainLeavesAManualCheckOpenUntilTheMergerRecordsItsCarry(t *testing.T) {
+	t.Parallel()
 	r := newApprovalCommitRig(t)
 	f := r.f
 	slots := generatedRoleSlots(f.Workflow(t), "join", "review", "test", "accept")
