@@ -296,12 +296,20 @@ def job_runs(job, context):
         return True
 
 
-def groups(workflow, context, workflows, prefix=""):
-    """The (group, cancel-in-progress, queue: max) entries a run holds, and the jobs that start."""
+def shown_name(job, job_id, context):
+    try:
+        return text(interpolate(job.get("name", job_id), context))
+    except ValueError:
+        return job_id
+
+
+def groups(workflow, context, workflows, prefix="", label=""):
+    """The (group, cancel-in-progress, queue: max) entries a run holds, the jobs that start, and the
+    check names they post (a called workflow's job shows as `<caller job name> / <job name>`)."""
     jobs = workflow.get("jobs", {})
     entries = [entry(workflow["concurrency"], context)] if workflow.get("concurrency") else []
     job_context = dict(context, needs={name: {"result": "success", "outputs": {}} for name in jobs})
-    started = []
+    started, checks = [], []
     for name, job in jobs.items():
         if not job_runs(job, job_context):
             continue
@@ -311,11 +319,15 @@ def groups(workflow, context, workflows, prefix=""):
         uses = job.get("uses", "")
         if uses.startswith("./.github/workflows/"):
             called = workflows[uses.removeprefix("./.github/workflows/")]
-            inner, inner_started = groups(called, dict(context, inputs=inputs_of(job, context)), workflows,
-                                          f"{prefix}{name}/")
+            inner, inner_started, inner_checks = groups(
+                called, dict(context, inputs=inputs_of(job, context)), workflows, f"{prefix}{name}/",
+                f"{label}{shown_name(job, name, job_context)} / ")
             entries.extend(inner)
             started.extend(inner_started)
-    return entries, started
+            checks.extend(inner_checks)
+        else:
+            checks.append(label + shown_name(job, name, job_context))
+    return entries, started, checks
 
 
 class Repository:
@@ -329,8 +341,8 @@ class Repository:
         self.next_id += 1
         run_id = str(self.next_id)
         context = {"github": dict(github, run_id=run_id, run_attempt="1"), "inputs": {}, "vars": {}}
-        entries, jobs = groups(self.workflows[name], context, self.workflows)
-        self.runs[run_id] = {"workflow": name, "state": "running", "jobs": jobs}
+        entries, jobs, checks = groups(self.workflows[name], context, self.workflows)
+        self.runs[run_id] = {"workflow": name, "state": "running", "jobs": jobs, "checks": checks}
         for group, cancel, queue in entries:
             mine = {"run": run_id, "group": group, "state": "running"}
             for other in self.entries:
@@ -480,16 +492,18 @@ class ReplacedHeadTest(unittest.TestCase):
         self.assertEqual("running", repo.state(after["ci-full.yaml"]))
 
     def current_head_gets_its_required_checks(self, workflows, target_first):
-        """ci.yaml's `ci` job and Full CI's `larger/ci` job start for every event that readies a head."""
+        """ci.yaml's `ci` job and Full CI's `larger/ci` job start, and post the checks `ci` and
+        `Larger package tests / ci`, for every event that readies a head."""
         for action, before in (("opened", None), ("synchronize", CLEAN_BEFORE), ("reopened", None),
                                ("ready_for_review", None)):
             with self.subTest(action=action):
                 repo = Repository(workflows)
                 started = repo.pull_request(action, PR, CLEAN_AFTER, before=before, target_first=target_first)
-                for name, job in (("ci.yaml", "ci"), ("ci-full.yaml", "larger/ci")):
+                for name, job, check in (("ci.yaml", "ci", "ci"), ("ci-full.yaml", "larger/ci", "Larger package tests / ci")):
                     self.assertIn(name, started)
                     self.assertEqual("running", repo.state(started[name]), name)
                     self.assertIn(job, repo.runs[started[name]]["jobs"])
+                    self.assertIn(check, repo.runs[started[name]]["checks"])
 
     def force_push_back_keeps_the_restored_heads_runs(self, workflows, target_first):
         """A -> B -> A: the runs of A's first push and of B end, and the runs of A's second push go on."""
@@ -542,17 +556,32 @@ class ReplacedHeadTest(unittest.TestCase):
         self.assertEqual("running", repo.state(marked["ci-full.yaml"]))
 
     def test_known_limit_a_late_cancel_after_a_force_push_back_cancels_the_restored_head(self):
-        """Not covered. A -> B -> A, with B's events delivered after A's second push: B's cancel ends
-        the runs of the restored head, which then shows only cancelled `ci` runs until someone reruns
-        all jobs. main's per-pull-request group does the same when B is clean and its run comes late."""
-        for workflows, conflict in ((current_workflows(), True), (old_workflows(), False)):
-            with self.subTest(old_configuration=not conflict):
-                repo = Repository(workflows)
-                repo.pull_request("synchronize", PR, REPLACED, before="2" * 40)
-                restored = repo.pull_request("synchronize", PR, REPLACED, before=CONFLICTING)
-                repo.pull_request("synchronize", PR, CONFLICTING, before=REPLACED, conflict=conflict)
-                for name in ("ci.yaml", "ci-full.yaml"):
-                    self.assertEqual("cancelled", repo.state(restored[name]), name)
+        """Not covered, and narrower than main. A -> conflicting B -> A, with B's events delivered after
+        A's second push: B's cancel ends the restored head's runs, which then show only cancelled `ci`
+        runs until someone reruns all jobs. main keeps them, since a conflicting B starts no run there;
+        main loses them only when B is clean and B's run comes late."""
+        def restored_states(workflows, conflict):
+            repo = Repository(workflows)
+            repo.pull_request("synchronize", PR, REPLACED, before="2" * 40)
+            restored = repo.pull_request("synchronize", PR, REPLACED, before=CONFLICTING)
+            repo.pull_request("synchronize", PR, CONFLICTING, before=REPLACED, conflict=conflict)
+            return [repo.state(restored[name]) for name in ("ci.yaml", "ci-full.yaml")]
+        self.assertEqual(["cancelled", "cancelled"], restored_states(current_workflows(), True))
+        self.assertEqual(["running", "running"], restored_states(old_workflows(), True))
+        self.assertEqual(["cancelled", "cancelled"], restored_states(current_workflows(), False))
+        self.assertEqual(["cancelled", "cancelled"], restored_states(old_workflows(), False))
+
+    def test_known_limit_an_early_cancel_leaves_the_old_run_going(self):
+        """Not covered, and narrower than main. B's cancel arrives before A's runs take their groups:
+        A's runs go on after a later clean push C, which on main would have cancelled them."""
+        def old_states(workflows):
+            repo = Repository(workflows)
+            repo.pull_request("synchronize", PR, CONFLICTING, before=REPLACED, conflict=True)
+            first = repo.pull_request("synchronize", PR, REPLACED, before="2" * 40)
+            repo.pull_request("synchronize", PR, CLEAN_AFTER, before=CONFLICTING)
+            return [repo.state(first[name]) for name in ("ci.yaml", "ci-full.yaml")]
+        self.assertEqual(["running", "running"], old_states(current_workflows()))
+        self.assertEqual(["cancelled", "cancelled"], old_states(old_workflows()))
 
     def test_group_names_match_without_regard_to_case(self):
         holder = {"on": {"push": None}, "concurrency": {"group": "Probe-A"}, "jobs": {"hold": {}}}
@@ -657,6 +686,11 @@ class MutationTest(unittest.TestCase):
         self.fails(ReplacedHeadTest.force_push_back_keeps_the_restored_heads_runs, {
             "ci-replaced-head.yaml": [("${{ github.event.before }}", new_head)],
             "ci-full-replaced-head.yaml": [("${{ github.event.before }}", new_head)],
+        })
+
+    def test_a_renamed_ci_check_leaves_the_head_without_its_required_check(self):
+        self.fails(ReplacedHeadTest.current_head_gets_its_required_checks, {
+            "ci.yaml": [("&& 'ci' || 'ci (not run)'", "&& 'renamed-ci' || 'ci (not run)'")],
         })
 
 if __name__ == "__main__":
