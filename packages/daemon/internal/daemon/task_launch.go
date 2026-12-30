@@ -115,6 +115,76 @@ func taskCustodyRefusal(err error) bool {
 	return errors.As(err, &refused) && (refused.Status == http.StatusConflict || refused.Status == http.StatusNotFound)
 }
 
+const launchPullIdentityUnavailable = "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"
+
+type taskLaunchRefusal struct{ error }
+
+func (r taskLaunchRefusal) Unwrap() error { return r.error }
+
+func confirmTaskLaunch(ctx context.Context, client dispatch.TaskWorkflowClient, launch claim.TaskLaunch, binding report.Binding) (report.Confirmation, error) {
+	confirmed, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
+	var answer *dispatch.Error
+	if taskCustodyRefusal(err) || errors.As(err, &answer) && answer.Code == launchPullIdentityUnavailable {
+		err = taskLaunchRefusal{err}
+	}
+	return confirmed, err
+}
+
+func taskLaunchStands(snapshot dispatch.WorkflowSnapshot, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch) (dispatch.WorkflowAttempt, bool) {
+	slots := taskSlots(snapshot)
+	at := slices.IndexFunc(slots, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Key == sent.Key })
+	attempt, found := taskAttemptOf(snapshot, launch.Attempt)
+	if at < 0 || !found {
+		return attempt, false
+	}
+	slot := slots[at]
+	ownRetro := slot.Role == string(claim.RoleRetro) && (attempt.TeamIssue == "" || attempt.TeamIssue == snapshot.Issue)
+	return attempt, (snapshot.Open || ownRetro) &&
+		slot.Attempt == launch.Attempt && slot.TeamRun == launch.TeamRun && slot.ReadinessRevision == sent.ReadinessRevision &&
+		slot.LaunchReady == sent.LaunchReady && slot.ClosedAt == nil && !slot.Cancelled &&
+		attempt.Current && attempt.TeamRun == launch.TeamRun && attempt.Report == nil &&
+		!slices.ContainsFunc(attempt.Launches, func(l dispatch.WorkflowLaunch) bool {
+			return l.Number > launch.Launch || l.Number == launch.Launch && (l.Retired || l.EndedAt != nil)
+		})
+}
+
+func (w *workflowRuntime) taskLaunchOwed(ctx context.Context, client dispatch.TaskWorkflowClient, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch) (bool, error) {
+	snapshot, err := client.WorkflowSnapshot(ctx, launch.Issue)
+	if err != nil {
+		return false, err
+	}
+	attempt, stands := taskLaunchStands(snapshot, sent, launch)
+	switch {
+	case !stands || attempt.TeamIssue == "":
+		return stands, nil
+	case attempt.TeamIssue == snapshot.Issue:
+		return ownPlanStands(snapshot, w.dispatchProject, launch.TeamRun), nil
+	}
+	team, err := client.WorkflowSnapshot(ctx, attempt.TeamIssue)
+	return err == nil && holdsOwnPlan(team, w.dispatchProject, launch.TeamRun), err
+}
+
+func (w *workflowRuntime) settleRefusedLaunch(ctx context.Context, client dispatch.TaskWorkflowClient, issue string, revision int64, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch, refusal error) error {
+	owed, err := w.taskLaunchOwed(ctx, client, sent, launch)
+	if dispatch.Missing(err) || err == nil && !owed {
+		return nil
+	}
+	if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
+		return err
+	}
+	w.deferTaskLaunch(launch, revision, errors.Join(refusal, err))
+	return nil
+}
+
+func (w *workflowRuntime) deferTaskLaunch(launch store.SavedTaskLaunch, revision int64, reason error) {
+	if w.taskIssues == nil {
+		return
+	}
+	w.log.Warn("task launch: Dispatch has not confirmed it; its claim waits for the next paced read of the issue",
+		"issue", launch.Issue, "task", launch.Task, "attempt", launch.Attempt, "launch", launch.Launch, "error", reason)
+	w.taskIssues.deferRead(intake.IssueHint{Issue: launch.Issue, Revision: revision})
+}
+
 func taskAttemptOf(snapshot dispatch.WorkflowSnapshot, id string) (dispatch.WorkflowAttempt, bool) {
 	for _, attempt := range snapshot.Attempts {
 		if attempt.ID == id {
@@ -480,11 +550,19 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return nil
 	}
 	var recoverNotice func(supervise.Claim) bool
+	var adopted string
+	if adoptQueued {
+		adopted = queued.ID
+	}
+	running := c.Locator != nil && c.ProcessEndedAt().IsZero()
+	readyProcess := running && (c.State == supervise.StateReady || c.State == supervise.StateIdle)
+	sessionOwed := readyProcess && launch.Session == ""
 	if c.Pending != nil && !adoptQueued {
 		if c.Pending.TaskLaunch != nil && *c.Pending.TaskLaunch == launch.TaskLaunch {
-			if !(reviewTask || productionInPod) || launch.ProcessGeneration != 0 || (c.Locator != nil && c.ProcessEndedAt().IsZero()) {
+			if !sessionOwed && (running || launch.ProcessGeneration != 0) {
 				return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
 			}
+			adopted = c.Pending.ID
 		} else {
 			if outsideTask || isOutsideTaskLaunch(launch) || !c.Pending.Relaunch() || c.Pending.TaskLaunch != nil || launch.Launch <= 1 ||
 				launch.EndedAt != nil || launch.ProcessGeneration != 0 || launch.ProcessLocator != nil || launch.Session != "" {
@@ -511,6 +589,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	binding := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
 	if binding.Revision == "" && (binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
+		if launch.ProcessGeneration == 0 || sessionOwed {
+			w.deferTaskLaunch(launch, snapshot.Revision,
+				fmt.Errorf("the workflow names no commit of %s#%d to start at", binding.Repository, binding.PullRequest))
+		}
 		return nil
 	}
 	var replaceSession string
@@ -532,7 +614,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		break
 	}
-	readyProcess := c.Locator != nil && c.ProcessEndedAt().IsZero() && (c.State == supervise.StateReady || c.State == supervise.StateIdle)
 	endedProcess := c.State == supervise.StateQueued && !c.ProcessEndedAt().IsZero()
 	outside := issue != snapshot.Issue
 	if readyProcess && outside && !outsideTaskSessionOwnsLaunch(c, launch, attempt.TeamRun) {
@@ -578,9 +659,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if binding.Session == "" && awaitingProcessSession && confirmedReportRoute {
 		return nil
 	}
-	confirmed, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
-	if taskCustodyRefusal(err) {
-		return nil
+	confirmed, err := confirmTaskLaunch(ctx, client, launch.TaskLaunch, binding)
+	var refusal taskLaunchRefusal
+	if errors.As(err, &refusal) {
+		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
 	}
 	if err != nil {
 		return err
@@ -614,16 +696,19 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if err := w.bootStore.BindTaskProcess(ctx, launch, c.Generation); err != nil {
 			return err
 		}
+		if adopted != "" {
+			// The recorded session opens the send of the kept delivery, so its text is written first.
+			if err := m.AdoptQueuedTaskDelivery(ctx, adopted, delivery); err != nil {
+				return err
+			}
+		}
 		if err := w.bootStore.RecordTaskSession(ctx, launch, binding.Session); err != nil {
 			return err
 		}
 		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
 			return err
 		}
-		if adoptQueued {
-			if err := m.AdoptQueuedTaskDelivery(ctx, queued.ID, delivery); err != nil {
-				return err
-			}
+		if adopted != "" {
 			return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
 		}
 		return m.Handle(ctx, delivery)
@@ -652,8 +737,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 	}
-	if adoptQueued {
-		if err := m.AdoptQueuedTaskDelivery(ctx, queued.ID, delivery); err != nil {
+	if adopted != "" {
+		if err := m.AdoptQueuedTaskDelivery(ctx, adopted, delivery); err != nil {
 			return err
 		}
 	}
@@ -667,7 +752,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	confirm := func(ctx context.Context, roleType string) error {
 		actual := binding
 		actual.RoleType = roleType
-		current, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, actual)
+		current, err := confirmTaskLaunch(ctx, client, launch.TaskLaunch, actual)
 		if err != nil {
 			return err
 		}
@@ -736,6 +821,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	if errors.Is(err, supervise.ErrStopHolds) {
 		return nil
+	}
+	if errors.As(err, &refusal) {
+		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
 	}
 	if errors.Is(err, runtime.ErrTaskPodHeld) {
 		if productionInPod && !outsideTask && w.taskIssues != nil {
@@ -1546,7 +1634,7 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 	if !exists {
 		return fmt.Errorf("the task release cannot read claim %s for launch %d", launch.Claim, launch.Launch)
 	}
-	if c.UnfinishedLaunch() || c.State == supervise.StateFailed && c.Locator == nil {
+	if c.UnfinishedLaunch() || c.State == supervise.StateFailed && c.Locator == nil || taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}) {
 		s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
 		if _, err := s.recoverUnfinishedTaskProcess(ctx, m); err != nil {
 			return err
