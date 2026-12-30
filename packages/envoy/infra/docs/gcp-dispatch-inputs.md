@@ -1096,8 +1096,11 @@ read one GitHub repository through the broker. The reader uses the token project
   Kubernetes account, `system:serviceaccount:<namespace>:<hostname>`. Choose a `hostname` other
   than `default` so the broker can register that account.
 - `githubReadBrokerProfile` names the broker profile and sets `DISPATCH_GITHUB_READ_BROKER_PROFILE`.
-  Configure this profile in the broker to release a GitHub App installation token directly for
-  the named repository. A proxy-only profile cannot supply the token Dispatch needs.
+  Configure a direct broker release for the named repository with `github.value` set to
+  `installations` or left at that default.
+  Generated GitHub access words such as `github.example.read` return a bare token.
+  Proxy-only profiles such as `DISPATCH_RESULTS_TOKEN` do not release the installation details
+  Dispatch needs.
 
 Use an `envoyImage` that supports broker-backed GitHub reads, including for deployments that
 only serve results. Set all three reader inputs with `agentSecretsUrl` and `agentSecretsAudience`.
@@ -1107,8 +1110,9 @@ rendering resources. The broker checks the account binding and profile policy wh
 requests credentials.
 
 For a merge window, list only that repository in `mergeWindowRepos`.
-Set `mergeWindowContentsBrokerProfile` to a different profile that releases an installation
-token directly, restricted to GitHub Contents read and implicit Metadata read for that repository.
+Set `mergeWindowContentsBrokerProfile` to a different direct profile with the same `installations`
+response, scoped to that repository.
+Limit the profile's GitHub permissions to `contents: read` and `metadata: read`.
 The component sets `DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE` for the conflict worker's fetches.
 Use a Dispatch image that also supports broker-backed fetches for the merge window.
 Keep `mergeBotModes` off and leave `mergeWindowCIGateRepos` unset. Leave

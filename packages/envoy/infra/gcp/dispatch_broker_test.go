@@ -167,6 +167,35 @@ func TestDispatchGitHubReaderRequiresARegistrableService(t *testing.T) {
 	})
 }
 
+func TestDispatchGitHubReaderRequiresDirectReleaseProfiles(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ field, profile string }{
+		{"githubReadBrokerProfile", "github.example.read"},
+		{"githubReadBrokerProfile", "DISPATCH_RESULTS_TOKEN"},
+		{"mergeWindowContentsBrokerProfile", "github.example.read"},
+		{"mergeWindowContentsBrokerProfile", "DISPATCH_RESULTS_TOKEN"},
+	} {
+		t.Run(tc.field+"/"+tc.profile, func(t *testing.T) {
+			inputs := dispatchGitHubReaderWindowInputs()
+			inputs[tc.field] = property.New(tc.profile)
+			m, _, err := constructDispatch(t, inputs, true)
+			require.Zero(t, len(m.Registrations()))
+			require.ErrorContains(t, err, tc.field)
+			require.NotContains(t, err.Error(), tc.profile)
+		})
+	}
+	t.Run("custom dotted profiles", func(t *testing.T) {
+		inputs := dispatchGitHubReaderWindowInputs()
+		inputs["githubReadBrokerProfile"] = property.New("github.example.dispatch")
+		inputs["mergeWindowContentsBrokerProfile"] = property.New("github.example.contents")
+		m, _, err := constructDispatch(t, inputs, true)
+		require.NoError(t, err)
+		env := appEnv(t, m)
+		require.Equal(t, "github.example.dispatch", env["DISPATCH_GITHUB_READ_BROKER_PROFILE"])
+		require.Equal(t, "github.example.contents", env["DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE"])
+	})
+}
+
 func TestDispatchGitHubReaderRendersALoopbackBrokerURL(t *testing.T) {
 	t.Parallel()
 	const brokerURL = "http://127.0.0.1:8765"

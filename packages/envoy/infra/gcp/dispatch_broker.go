@@ -9,6 +9,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -50,8 +51,8 @@ func resolveDispatchGitHubRead(args *DispatchArgs) (dispatchGitHubRead, error) {
 			return dispatchGitHubRead{}, core.InputErrorf(in.name, "%s is required for broker-backed GitHub reads", in.name)
 		}
 	}
-	if _, err := policy.NameToSlug(read.profile); err != nil {
-		return dispatchGitHubRead{}, core.InputErrorf("githubReadBrokerProfile", "githubReadBrokerProfile: %v", err)
+	if err := refuseDispatchGitHubProfile("githubReadBrokerProfile", read.profile); err != nil {
+		return dispatchGitHubRead{}, err
 	}
 	if holdsSpaceOrControl(args.AgentSecretsAudience) {
 		return dispatchGitHubRead{}, core.InputErrorf("agentSecretsAudience",
@@ -99,11 +100,21 @@ func resolveDispatchGitHubRead(args *DispatchArgs) (dispatchGitHubRead, error) {
 		return dispatchGitHubRead{}, core.InputErrorf("mergeWindowContentsBrokerProfile", "mergeWindowContentsBrokerProfile must differ from githubReadBrokerProfile")
 	}
 	if read.contentsProfile != "" {
-		if _, err := policy.NameToSlug(read.contentsProfile); err != nil {
-			return dispatchGitHubRead{}, core.InputErrorf("mergeWindowContentsBrokerProfile", "mergeWindowContentsBrokerProfile: %v", err)
+		if err := refuseDispatchGitHubProfile("mergeWindowContentsBrokerProfile", read.contentsProfile); err != nil {
+			return dispatchGitHubRead{}, err
 		}
 	}
 	return read, nil
+}
+
+func refuseDispatchGitHubProfile(input, profile string) error {
+	if _, err := policy.NameToSlug(profile); err != nil {
+		return core.InputErrorf(input, "%s: %v", input, err)
+	}
+	if _, _, word := policy.WordName(profile); word || profile == oauthwire.AirlockResultsName {
+		return core.InputErrorf(input, "%s must name an unreserved broker profile that releases GitHub installation details directly", input)
+	}
+	return nil
 }
 
 func (r dispatchGitHubRead) env() corev1.EnvVarArray {
