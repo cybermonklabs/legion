@@ -1,5 +1,6 @@
 //! What both ways to run the engine share: which units hold, and the records of what ran.
 
+use crate::alone::Alone;
 use crate::back;
 use crate::clock::Clock;
 use crate::decide::{Decision, Entry, Failure, decide, holds};
@@ -229,6 +230,8 @@ pub struct Engine<'a> {
     /// The digests that recorders read in this run, shared with a plug-in that asks ([`Plugin::read_in_run`]). `None` for
     /// one that does not: then the engine keeps no such list.
     read_in_run: Option<ReadInRun>,
+    /// The word for a person where nothing runs and this computes on for long ([`Engine::says_alone_after`]).
+    pub(crate) alone: Alone,
 }
 
 /// What the next run does with a unit that ran in this one and stays as it ended, though something is wrong with its record.
@@ -607,6 +610,7 @@ impl<'a> Engine<'a> {
             struck: BTreeSet::new(),
             raced: HashMap::new(),
             read_in_run,
+            alone: Alone::default(),
         })
     }
 
@@ -790,6 +794,12 @@ impl<'a> Engine<'a> {
         self.looks_back = true;
     }
 
+    /// Where units of a run ended, nothing runs any more and the engine still computes after this time, it says so once, with
+    /// how many units have their end and what it is doing. That is ten seconds where nobody says another time.
+    pub fn says_alone_after(&mut self, long: Duration) {
+        self.alone.after(long);
+    }
+
     /// Begins a run: no unit ran in it yet.
     pub(crate) fn begin_run(&mut self) {
         self.looked_back = 0;
@@ -809,6 +819,7 @@ impl<'a> Engine<'a> {
     /// with it: to the plug-in, where it takes that ([`Plugin::starts_next_run`]), or as a line. What is decided after this is
     /// decided as in a run of its own.
     pub(crate) fn end_run(&mut self) -> Result<()> {
+        self.alone.end();
         self.wrote_first = None;
         let starts = self.later.iter().filter(|(_, later)| later.starts);
         let starts: Vec<StartsLater> = starts

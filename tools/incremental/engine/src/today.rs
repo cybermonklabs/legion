@@ -1,7 +1,7 @@
 //! What is found today, and the layers: answers that are kept with what they rest on.
 
 use crate::decide::holds;
-use crate::facts::{Facts, Map, Note, NoteNo, Numbers, QuestionNo, Set};
+use crate::facts::{Facts, Map, Note, NoteNo, Numbers, QuestionNo, Set, step};
 use crate::message::{Answer, Asker, Complete, Fact, Full, Given, Handed, Kept, Question};
 use crate::place::{Below, Search};
 use crate::plugin::Plugin;
@@ -565,6 +565,7 @@ impl Today {
     }
 
     fn key(&self, asker: Option<AskerNo>, question: QuestionNo) -> Key {
+        step();
         (asker.filter(|_| self.for_all(question).is_some_and(|found| found.by_asker)), question)
     }
 
