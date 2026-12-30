@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -23,6 +26,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+var releaseWindowSlowReads atomic.Bool
 
 func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing.T) {
 	t.Parallel()
@@ -68,8 +73,22 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 				t.Fatalf("store the released architect: %v", err)
 			}
 			window.commitStop = func() error {
+				releaseWindowSlowReads.Store(true)
+				inFlight := make(chan string, 1)
+				go func() {
+					rec := httptest.NewRecorder()
+					r.board.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v2/issues/"+seed.key+"/workflow", nil))
+					inFlight <- fmt.Sprintf("%d %s", rec.Code, rec.Body.String())
+				}()
+				time.Sleep(500 * time.Millisecond)
 				r.board.refuseWorkflowReads(seed.key, true)
 				stop, err := commitReleaseWindowBacklog(r.board, seed.key)
+				answer := <-inFlight
+				releaseWindowSlowReads.Store(false)
+				t.Logf("INJECTION: the workflow read in flight across the Backlog commit answered %.120s", answer)
+				if strings.HasPrefix(answer, "200 ") && strings.Contains(answer, `"status":"backlog"`) {
+					t.Errorf("INJECTION: a workflow read in flight across the Backlog commit answered it: %.300s", answer)
+				}
 				if err == nil {
 					commits <- stop
 				}
