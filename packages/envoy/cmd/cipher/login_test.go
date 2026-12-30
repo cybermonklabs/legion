@@ -468,14 +468,15 @@ func TestAnIdentityBindingRejectsChangedBrokerOrSignInBeforeTheGrant(t *testing.
 		before := calls.Load()
 		code := run([]string{"FIXTURE", "--identity-binding", binding, "--", os.Args[0]}, &out, &stderr)
 		if code == 0 || out.Len() != 0 || calls.Load() != before || !strings.Contains(stderr.String(), reason) {
-			t.Fatalf("the changed identity did not refuse before contacting a broker with reason %q: exit %d, additional calls %d", reason, code, calls.Load()-before)
+			t.Fatalf("changed identity refusal for reason %q: exit %d, additional calls %d, stderr %q", reason, code, calls.Load()-before, stderr.String())
 		}
 	}
+	const changedSignIn = "agent-secrets: the selected sign-in changed\n"
 	t.Setenv(cipherclient.BrokerURLVar, second.URL)
 	refuseBound("the selected broker changed before the broker request")
 	t.Setenv(cipherclient.BrokerURLVar, first.URL)
 	write("second-enrollment")
-	refuseBound("the selected sign-in changed before the broker request")
+	refuseBound(changedSignIn)
 	var out bytes.Buffer
 	code := run([]string{"FIXTURE", "--identity-binding", selectedBinding(), "--", os.Args[0]}, &out, io.Discard)
 	if code == 0 || out.Len() != 0 || grants.Load() != 1 {
@@ -488,8 +489,8 @@ func TestAnIdentityBindingRejectsChangedBrokerOrSignInBeforeTheGrant(t *testing.
 	var stderr bytes.Buffer
 	code = run([]string{"FIXTURE", "--identity-binding", binding, "--", os.Args[0]}, &out, &stderr)
 	if code == 0 || out.Len() != 0 || calls.Load() != before+1 || grants.Load() != 1 ||
-		!strings.Contains(stderr.String(), "the selected sign-in changed before the broker request") {
-		t.Fatalf("an enrollment replaced during liveness checking reached the grant path: exit %d, additional calls %d", code, calls.Load()-before)
+		!strings.Contains(stderr.String(), changedSignIn) {
+		t.Fatalf("an enrollment replaced during liveness checking was not refused as expected: exit %d, additional calls %d, stderr %q", code, calls.Load()-before, stderr.String())
 	}
 }
 

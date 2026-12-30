@@ -808,8 +808,11 @@ func TestABoundGrantRechecksTheSignInAfterTheLaunchDiagnostic(t *testing.T) {
 	if current, err := os.ReadFile(selected); err != nil || !bytes.Equal(current, freshRecord) {
 		t.Fatalf("launch diagnostic did not replace the selected sign-in record: %v", err)
 	}
-	if code != 1 || stdout != "" || !strings.Contains(stderr, "the selected sign-in changed") {
+	if code != 1 || stdout != "" {
 		t.Errorf("a sign-in replacement during the launch diagnostic was not refused: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if !slices.Contains(strings.Split(stderr, "\n"), "agent-secrets: the selected sign-in changed") {
+		t.Errorf("the refusal did not describe the changed sign-in accurately: stderr %q", stderr)
 	}
 	if _, err := os.Stat(childStarted); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the child started after the launch diagnostic replaced the sign-in: file status %v", err)
