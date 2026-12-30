@@ -434,6 +434,38 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 	})
 }
 
+func TestAPersonWhoClosesAHiddenAskForASessionLearnsNothingOfItsAuthor(t *testing.T) {
+	t.Parallel()
+	issuer := apitest.NewServiceTokenIssuer(t)
+	rig, seeds := newUnreadableRowSeeds(t, issuer)
+	seed := seeds.Question("Which words may this caller not read?")
+	hidden, _ := seed(t, seeds.Place(apitest.PrivateTestProject))
+	readable, _ := seed(t, seeds.Place(apitest.BrokerTestProject))
+	rig.MakePrivate(t)
+	caller := newUnreadableRowCallers(t, rig, issuer).personalToken
+	closing := http.NewServeMux()
+	for _, route := range api.ServerRoutesForTest(rig.Served) {
+		if name := route.Method + " " + route.Pattern; name == "POST /api/v1/asks/{id}/resolve" {
+			closing.Handle(name, rig.HandlerWithNoGate(t, route))
+		}
+	}
+	resolve := func(ask string) (code, answer string) {
+		response := httptest.NewRecorder()
+		closing.ServeHTTP(response, caller.Request(t, http.MethodPost, "/api/v1/asks/"+ask+"/resolve?session=session-of-the-request",
+			map[string]any{"kind": "resolved", "reason": apitest.UnreadableRowReason, "actor": map[string]any{"kind": "session", "id": "session-of-the-body"}}))
+		code, _ = apitest.UnreadableRowRefusal(response)
+		return code, response.Body.String()
+	}
+	if code, answer := resolve(readable); code != apicode.ActorSessionMismatch.V1Name() {
+		t.Fatalf("an ask that %s reads, closed for two sessions at once, answers %s, want %s", caller.Name, answer, apicode.ActorSessionMismatch.V1Name())
+	}
+	missing := uuid.NewString()
+	_, absent := resolve(missing)
+	if _, answer := resolve(hidden); answer != strings.ReplaceAll(absent, missing, hidden) {
+		t.Errorf("the ask that %s may not read answers %s, and an id that no ask has %s, want one answer", caller.Name, answer, absent)
+	}
+}
+
 func TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
@@ -455,17 +487,8 @@ func TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt(t *test
 		if route.HidesRow == nil {
 			continue
 		}
-		route.Sight = core.SightFilteredForTest
-		if api.ServerHeldByTheHiddenTargetCheckForTest(rig.Served, route) {
-			ids := *route.IDs
-			ids.Kind = ""
-			route.IDs = &ids
-		}
 		name := route.Method + " " + route.Pattern
-		if api.ServerHeldByTheHiddenTargetCheckForTest(rig.Served, route) {
-			t.Fatalf("the hidden-target check still holds %s", name)
-		}
-		chains.Handle(name, api.ServerRouteHandlerForTest(rig.Served, route))
+		chains.Handle(name, rig.HandlerWithNoGate(t, route))
 		unsent[name] = true
 	}
 	sender := &testserver.UnreadableRowSender{Rig: rig, Chains: chains, Missing: uuid.NewString()}
