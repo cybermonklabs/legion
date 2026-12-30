@@ -708,7 +708,12 @@ FOUND = {
     "os.path.exists('notes')": {"notes": "directory"},
     "os.path.exists('words.txt')": {"words.txt": "file"},
     "os.path.exists('led')": {},
-    "os.path.exists('led to nothing')": {},
+    "os.path.exists('led to nothing')": {"led to nothing": "nowhere"},
+    "open('led to nothing')": {},
+    "os.lstat('led to nothing')": {},
+    "os.path.exists('led to nothing'); another('nowhere')": {},
+    "os.symlink('nowhere', 'new'); os.path.exists('new')": {},
+    "os.path.exists('no'); another_link('no')": {},
     "os.path.exists('words.txt/below')": {},
     "os.access('no', os.R_OK)": {"no": None},
     "os.access('notes', os.R_OK)": {},
@@ -737,13 +742,19 @@ def test_what_a_look_found_is_in_the_record(look: str, root: pathlib.Path, stage
     (root / "led").symlink_to("notes")
     (root / "led to nothing").symlink_to("nowhere")
 
-    def another() -> None:
+    time.sleep(2 * _stage._TICK_NS / 1e9)  # whoever sees these links knows that they are older
+
+    def another(name: str = "no") -> None:
         with _hooks.quiet():
-            (root / "no").write_text("")
+            (root / name).write_text("")
+
+    def another_link(name: str) -> None:
+        with _hooks.quiet():
+            (root / name).symlink_to("nowhere")
 
     def work() -> None:
         with contextlib.suppress(OSError):
-            exec(look, {"os": os, "another": another})
+            exec(look, {"os": os, "another": another, "another_link": another_link})
 
     assert stage(work)["got"] == FOUND[look]
 

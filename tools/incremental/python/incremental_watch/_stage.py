@@ -77,8 +77,8 @@ class Record(TypedDict):
     """The same moment for some of `files`, `links` and `dirs`, where it is another one."""
     got: dict[str, str | None]
     """What each look of the stage found, for those of `files`, `links` and `left` where that is
-    known: None for nothing, or `directory` or `file`. For the others, what is there now is it, as
-    `began` and `as_of` say."""
+    known: None for nothing, `directory`, `file`, or `nowhere` for a link that leads to nothing. For
+    the others, what is there now is it, as `began` and `as_of` say."""
     wrote_in: list[str]
     """The directories in which the stage gave something a name, or took one away."""
 
@@ -181,7 +181,7 @@ class Seen:
             if _hooks.listener is not None and there(path, follow=False) is None:
                 self.found(path, _hooks.NOTHING)
                 return
-        if self.got.get(path) == _hooks.NOTHING and there(path, follow=False) is not None:
+        if self.got.get(path) == _hooks.NOTHING and there(path) is not None:
             self.found(path, _hooks.SOMETHING)
 
     def found(self, path: str, what: int) -> None:
@@ -392,7 +392,11 @@ class _Forked:
         self._tell(b"q", path)
 
     def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
-        self._tell(b"i", f"{folder}/{module}")
+        name = module.rpartition(".")[2]
+        is_nowhere = names is not None and not any(
+            one == name or one.startswith(name + ".") for one in names
+        )
+        self._tell(b"j" if is_nowhere else b"i", f"{folder}/{module}")
 
     def found(self, path: str, what: int) -> None: ...
 
@@ -710,8 +714,8 @@ def _hear_path(seen: Seen, kind: str, path: str) -> None:
             seen.names.setdefault(path, {})
     elif kind == "g":
         seen.remove(path)
-    elif kind == "i":
-        seen.look_for(_folder(path), path.rpartition("/")[2])
+    elif kind in "ij":  # j: where no name in the directory was that of the module
+        seen.look_for(_folder(path), path.rpartition("/")[2], () if kind == "j" else None)
     else:
         seen.ask(path)
         seen.found(path, _hooks.NOTHING if kind == "s" else _hooks.SOMETHING)
@@ -953,7 +957,11 @@ def _got(seen: Seen, files: list[str], links: list[str]) -> Iterator[tuple[str, 
             now = None
         except OSError:  # such as a path through a file, where nothing is there for another reason
             continue
-        if what == _hooks.NOTHING:
+        if what == _hooks.NOTHING and now is not None and stat.S_ISLNK(now.st_mode):
+            # Whoever follows it finds nothing too. A link of now can have come after the look.
+            if now.st_ctime_ns < seen.began - _TICK_NS and there(path) is None:
+                yield path, "nowhere"
+        elif what == _hooks.NOTHING:
             yield path, None
         elif now is not None and now.st_ino == what and path not in is_read:
             if stat.S_ISDIR(now.st_mode) or stat.S_ISREG(now.st_mode):
