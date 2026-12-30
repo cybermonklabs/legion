@@ -26,13 +26,10 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/sessiontiming"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	workershim "github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -75,27 +72,17 @@ type idleRigMessage struct {
 }
 
 type idleRigPlan struct {
-	HoldsTurn                   bool                 `json:"holdsTurn"`
-	TakeTurn                    bool                 `json:"takeTurn"`
-	Topics                      []string             `json:"topics"`
-	Background                  []string             `json:"background"`
-	HoldsStop                   bool                 `json:"holdsStop"`
-	ExitsAsReleasedInProduction bool                 `json:"exitsAsReleasedInProduction"`
-	HoldTurn                    bool                 `json:"holdTurn"`
-	WorkspaceChanged            bool                 `json:"workspaceChanged"`
-	ExitBeforeReady             bool                 `json:"exitBeforeReady"`
-	Unpushed                    *idleRigReadUnpushed `json:"unpushed,omitempty"`
-	RefuseRead                  string               `json:"refuseRead,omitempty"`
-	AnswerRelease               bool                 `json:"answerRelease,omitempty"`
-	PushOnRelease               bool                 `json:"pushOnRelease,omitempty"`
-	StayInTurn                  bool                 `json:"stayInTurn,omitempty"`
-	WithholdRole                bool                 `json:"withholdRole,omitempty"`
-	ImageContract               int                  `json:"imageContract,omitempty"`
-}
-
-type idleRigReadUnpushed struct {
-	Commits            int  `json:"commits"`
-	WorkingCopyChanged bool `json:"workingCopyChanged"`
+	HoldsTurn                   bool     `json:"holdsTurn"`
+	TakeTurn                    bool     `json:"takeTurn"`
+	Topics                      []string `json:"topics"`
+	Background                  []string `json:"background"`
+	HoldsStop                   bool     `json:"holdsStop"`
+	ExitsAsReleasedInProduction bool     `json:"exitsAsReleasedInProduction"`
+	HoldTurn                    bool     `json:"holdTurn"`
+	ExitBeforeReady             bool     `json:"exitBeforeReady"`
+	StayInTurn                  bool     `json:"stayInTurn,omitempty"`
+	WithholdRole                bool     `json:"withholdRole,omitempty"`
+	ImageContract               int      `json:"imageContract,omitempty"`
 }
 
 type idleRigWorkspaceAnswer struct {
@@ -889,31 +876,8 @@ func (p *idleRigRoleProcess) relayed(msg *nats.Msg) {
 			fmt.Fprintf(os.Stderr, "idle rig role process: record a message for %s: %v\n", p.session, err)
 			return
 		}
-		go p.answerRelease(item.text())
 	}
 	p.reply(msg, idleRigRelayDone)
-}
-
-func (p *idleRigRoleProcess) answerRelease(text string) {
-	asked := idleRigReleaseAsk.FindStringSubmatch(text)
-	if asked == nil {
-		return
-	}
-	plan, err := p.plan()
-	if err != nil || !plan.AnswerRelease {
-		return
-	}
-	if plan.PushOnRelease {
-		if err := p.push(); err != nil {
-			fmt.Fprintf(os.Stderr, "idle rig role process: push the work the release's ask %s names: %v\n", asked[1], err)
-			return
-		}
-	}
-	if err := p.post(p.daemon+"/legion/v1/claims/ready-for-update", claim.ReadyForUpdateRequest{
-		ClaimToken: p.claimToken, SessionID: p.session, Secret: p.secret, Generation: p.generation, Round: asked[1],
-	}, nil); err != nil {
-		fmt.Fprintf(os.Stderr, "idle rig role process: answer the release's ask %s: %v\n", asked[1], err)
-	}
 }
 
 func (p *idleRigRoleProcess) workspace() (idleRigWorkspaceAnswer, bool, error) {
@@ -1247,54 +1211,9 @@ func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) 
 			if err := p.prompted(f); err != nil {
 				return err
 			}
-		case shimwire.WorkspaceWork:
-			plan, err := p.plan()
-			if err != nil {
-				return err
-			}
-			if err := p.write(shimwire.WorkspaceWorkResult{
-				ID: f.ID, OK: true, Head: "0000000000000000000000000000000000000000", Changed: plan.WorkspaceChanged, SideHeads: true,
-			}); err != nil {
-				return err
-			}
-		case shimwire.ReadUnpushed:
-			go func() {
-				if err := p.readUnpushed(f); err != nil {
-					fmt.Fprintf(os.Stderr, "idle rig role process: answer the read of %s's workspace: %v\n", p.pod, err)
-				}
-			}()
-		case shimwire.Shutdown:
-			return nil
-		}
-	}
-}
 
-func (p *idleRigRoleProcess) readUnpushed(read shimwire.ReadUnpushed) error {
-	plan, err := p.plan()
-	if err != nil {
-		return err
-	}
-	if plan.RefuseRead != "" {
-		return p.write(shimwire.Response{ID: read.ID, Command: shimwire.TypeReadUnpushed, Success: false, Error: plan.RefuseRead})
-	}
-	answer := shimwire.ReadUnpushedResult{ID: read.ID, OK: true}
-	if plan.Unpushed != nil {
-		answer.Commits, answer.WorkingCopyChanged = plan.Unpushed.Commits, plan.Unpushed.WorkingCopyChanged
-		return p.write(answer)
-	}
-	ws, ok, err := p.workspace()
-	switch {
-	case err != nil:
-		answer.OK, answer.Error = false, err.Error()
-	case ok:
-		work, err := workershim.ReadUnpushed(context.Background(), procgroup.NoReaper, ws.Dir, ws.Env, read)
-		if err != nil {
-			answer.OK, answer.Error = false, err.Error()
-		} else {
-			answer.Commits, answer.WorkingCopyChanged = work.Commits, work.WorkingCopyChanged
 		}
 	}
-	return p.write(answer)
 }
 
 func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {

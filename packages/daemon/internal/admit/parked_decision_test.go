@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -77,16 +76,14 @@ func readmitRoot(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 func readmit(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
 	t.Helper()
 	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
-		Status: "todo", Title: "root", Rank: "A", HandedOver: true}, admission.engine)
+		Status: "todo", Title: "root", Rank: "A", HandedOver: true, PersonActor: alice.ID, StatusChanged: true}, admission.engine)
 }
 
-// If this test fails because it is brittle, delete it.
-func TestAPersonsAnswerOnAParkedTreeGoesToTheController(t *testing.T) {
+func TestAnAnswerOnAParkedTreeQueuesNoDecisionCopy(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
-	var logged bytes.Buffer
-	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(&logged, nil)))
+	admission := newAdmission(t, 1, nil)
 	parkedRoot(t, pool)
 	for _, step := range []struct {
 		id   string
@@ -105,22 +102,12 @@ func TestAPersonsAnswerOnAParkedTreeGoesToTheController(t *testing.T) {
 			t.Fatalf("apply %s: %v", step.id, err)
 		}
 	}
-	want := []effect{{kind: record.OutboxKindControllerNotice, issue: "LEGION-ROOT", payload: record.ControllerNotice{
-		Kind: record.ParkedDecisionNotice, Decision: record.DecisionAskAnswered, Root: "LEGION-ROOT", Ref: "dispatch://LEGION-ROOT/ask/ask-1", Actor: "user:alice"}}}
-	if got := parkedDecisionNotices(t, pool); !reflect.DeepEqual(got, want) {
-		t.Fatalf("parked-decision notices = %#v, want %#v", got, want)
-	}
-	if n := strings.Count(logged.String(), `msg="workflow: a session's reply on a parked tree is not relayed"`); n != 2 || !strings.Contains(logged.String(), "actor=session:scrum") ||
-		!strings.Contains(logged.String(), "ask=ask-1") || !strings.Contains(logged.String(), "ask=ask-3") {
-		t.Fatalf("log %q; want both session replies logged, naming session:scrum, ask-1 and ask-3", logged.String())
-	}
-	if n := strings.Count(logged.String(), `msg="workflow: a person's decision on a parked tree goes to the controller"`); n != 1 ||
-		!strings.Contains(logged.String(), "decision=ask-answered ref=dispatch://LEGION-ROOT/ask/ask-1 actor=user:alice") {
-		t.Fatalf("log %q; want the relay logged once with its decision, ref and actor", logged.String())
+	if got := parkedDecisionNotices(t, pool); len(got) != 0 {
+		t.Fatalf("parked-decision notices = %#v, want none", got)
 	}
 }
 
-func TestAPersonsResolutionAndReplyAreRelayed(t *testing.T) {
+func TestAPersonsResolutionAndReplyOnAParkedTreeQueueNoDecisionCopy(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
@@ -136,23 +123,12 @@ func TestAPersonsResolutionAndReplyAreRelayed(t *testing.T) {
 			t.Fatalf("apply %s: %v", id, err)
 		}
 	}
-	got := map[string]record.DecisionKind{}
-	for _, row := range parkedDecisionNotices(t, pool) {
-		notice := row.payload.(record.ControllerNotice)
-		got[notice.Ref] = notice.Decision
-	}
-	want := map[string]record.DecisionKind{
-		"dispatch://LEGION-ROOT/ask/ask-1":   record.DecisionAskResolved,
-		"dispatch://LEGION-ROOT/comment/c-2": record.DecisionAskReply,
-		"dispatch://LEGION-ROOT/ask/ask-3":   record.DecisionAskReply,
-		"dispatch://LEGION-ROOT/comment/c-4": record.DecisionAskReply,
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("relayed = %v, want %v: a reply naming no comment falls back to its ask", got, want)
+	if got := parkedDecisionNotices(t, pool); len(got) != 0 {
+		t.Fatalf("parked-decision notices = %#v, want none", got)
 	}
 }
 
-func TestAPersonsReplyOnAParkedChildNamesItsRoot(t *testing.T) {
+func TestAPersonsReplyOnAParkedTreesChildQueuesNoDecisionCopy(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
@@ -164,14 +140,12 @@ func TestAPersonsReplyOnAParkedChildNamesItsRoot(t *testing.T) {
 		intake.DispatchAskReply{Key: "LEGION-KID", Ask: "ask-9", WaitingOn: "agent", Actor: alice, Comment: "c-9"}, admission.engine, admission); err != nil {
 		t.Fatalf("apply the reply: %v", err)
 	}
-	want := []effect{{kind: record.OutboxKindControllerNotice, issue: "LEGION-KID", payload: record.ControllerNotice{
-		Kind: record.ParkedDecisionNotice, Decision: record.DecisionAskReply, Root: "LEGION-ROOT", Ref: "dispatch://LEGION-KID/comment/c-9", Actor: "user:alice"}}}
-	if got := parkedDecisionNotices(t, pool); !reflect.DeepEqual(got, want) {
-		t.Fatalf("parked-decision notices = %#v, want %#v", got, want)
+	if got := parkedDecisionNotices(t, pool); len(got) != 0 {
+		t.Fatalf("parked-decision notices = %#v, want none", got)
 	}
 }
 
-func TestARootReadmittedAfterARelayedDecisionStartsItsArchitectNamingIt(t *testing.T) {
+func TestARootReadmittedAfterAnAnswerStartsItsArchitectWithoutAnAnswerCopy(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
@@ -183,23 +157,17 @@ func TestARootReadmittedAfterARelayedDecisionStartsItsArchitectNamingIt(t *testi
 	}
 	readmitRoot(t, pool, admission)
 	starts := architectStartRows(t, pool)
-	if len(starts) != 1 || starts[0].Task != architectStart(t, pool, admission, "LEGION-ROOT",
-		"While nobody in LEGION-ROOT's tree could hear it, a person decided on the tree: "+
-			"dispatch://LEGION-ROOT/ask/ask-1 (ask-answered by user:alice). Read each before you continue.") {
-		t.Fatalf("architect starts %#v, want one naming dispatch://LEGION-ROOT/ask/ask-1", starts)
-	}
-	if kept := starts[0].Kept; kept == nil || len(kept.Decisions) != 1 || kept.Decisions[0].Ref != "dispatch://LEGION-ROOT/ask/ask-1" ||
-		!kept.Decisions[0].At.Equal(fixedNow) || kept.Approved != 0 {
-		t.Fatalf("the start's kept record %#v, want the one decision it named, at %s", kept, fixedNow)
+	if len(starts) != 1 || !strings.Contains(starts[0].Task, "LEGION-ROOT") ||
+		strings.Contains(starts[0].Task, "ask-1") || starts[0].Kept != nil {
+		t.Fatalf("architect starts %#v, want one naming the root without the answered ask", starts)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
-		if kept, err := record.NewStore().ParkedDecisions(ctx, tx, "LEGION-ROOT"); err != nil || len(kept) != 1 {
-			t.Fatalf("kept after the start %#v, %v; want the decision still kept until the start is delivered", kept, err)
+		if kept, err := record.NewStore().ParkedDecisions(ctx, tx, "LEGION-ROOT"); err != nil || len(kept) != 0 {
+			t.Fatalf("kept after the start %#v, %v; want no copy of the parked answer", kept, err)
 		}
 	})
 }
 
-// If this test fails because it is brittle, delete it.
 func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -254,7 +222,7 @@ func closedThroughToken(t *testing.T, ask, kind string, seq int64, actor map[str
 	return fact
 }
 
-func TestAPersonsCloseThroughTheirTokenIsRelayedOrKept(t *testing.T) {
+func TestAPersonsCloseThroughTheirTokenIsKeptOnlyWhileWaitingForASlot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	person := map[string]any{"kind": "user", "id": "alice", "proven": true,
@@ -272,10 +240,8 @@ func TestAPersonsCloseThroughTheirTokenIsRelayedOrKept(t *testing.T) {
 				t.Fatalf("apply %s: %v", id, err)
 			}
 		}
-		want := []effect{{kind: record.OutboxKindControllerNotice, issue: tokenRoot, payload: record.ControllerNotice{
-			Kind: record.ParkedDecisionNotice, Decision: record.DecisionAskResolved, Root: tokenRoot, Ref: "dispatch://" + tokenRoot + "/ask/ask-1", Actor: "user:alice"}}}
-		if got := parkedDecisionNotices(t, pool); !reflect.DeepEqual(got, want) {
-			t.Fatalf("parked-decision notices = %#v, want %#v: the person's close alone", got, want)
+		if got := parkedDecisionNotices(t, pool); len(got) != 0 {
+			t.Fatalf("parked-decision notices = %#v, want none", got)
 		}
 	})
 	t.Run("a root that waits for its slot", func(t *testing.T) {
@@ -693,7 +659,7 @@ func TestASpecDecisionNoticeNamesWhoMadeItAndWhere(t *testing.T) {
 	}
 }
 
-func TestARootAPersonsApprovalHandsOverIsToldNoStaleApproval(t *testing.T) {
+func TestARootReadmittedAfterAnApprovalIsToldNoStaleApproval(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
@@ -705,15 +671,13 @@ func TestARootAPersonsApprovalHandsOverIsToldNoStaleApproval(t *testing.T) {
 			t.Fatalf("put the gate: %v", err)
 		}
 	})
-	view := &dispatch.Issue{Key: "LEGION-ROOT", Project: testProject, Title: "root", Status: "backlog", Labels: []string{dispatch.LegionLabel},
-		HandedOver: true, PrimaryArtifactID: "artifact-root"}
 	approval := intake.DispatchArtifact{Key: "LEGION-ROOT", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved,
-		Version: 3, Mark: record.EventMark{Seq: 4, At: fixedNow}, Actor: alice, Issue: view}
+		Version: 3, Mark: record.EventMark{Seq: 4, At: fixedNow}, Actor: alice}
 	if _, err := applyRankedFact(t, ctx, pool, "dispatch", "approved", approval, admission.engine, admission); err != nil {
 		t.Fatalf("apply the person's approval: %v", err)
 	}
 	if told := gateNotices(t, pool, "LEGION-ROOT", "design-approved"); len(told) != 0 {
-		t.Fatalf("design-approved notices for LEGION-ROOT = %#v, want none: the approval is the person's handover", told)
+		t.Fatalf("design-approved notices for LEGION-ROOT = %#v, want none while parked", told)
 	}
 	var handovers []record.StatusWrite
 	for _, effect := range effects(t, pool) {
@@ -721,8 +685,8 @@ func TestARootAPersonsApprovalHandsOverIsToldNoStaleApproval(t *testing.T) {
 			handovers = append(handovers, write)
 		}
 	}
-	if want := []record.StatusWrite{record.PersonHandoverStatusWrite("todo", "backlog")}; !reflect.DeepEqual(handovers, want) {
-		t.Fatalf("status writes for LEGION-ROOT = %#v, want the person's handover %#v", handovers, want)
+	if len(handovers) != 0 {
+		t.Fatalf("status writes for LEGION-ROOT = %#v, want none", handovers)
 	}
 	readmitRoot(t, pool, admission)
 	starts := architectStartRows(t, pool)

@@ -30,6 +30,9 @@ const (
 
 const MaxBlockIDBytes = text.MaxBlockIDBytes
 
+// AbsentDocument is the V2 project upload precondition for creating a document only if its name is free.
+const AbsentDocument = "absent"
+
 func BlockIDHoldsControl(id string) bool {
 	return strings.ContainsFunc(id, func(r rune) bool { return r < 0x20 || r >= 0x7f && r <= 0x9f })
 }

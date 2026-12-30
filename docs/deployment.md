@@ -1409,8 +1409,9 @@ Under `runtime: kubernetes` an issue pod is built with a launcher and a role Sec
 An issue pod built before the plan named such an agent runs it once the pod's update round replaces the pod.
 The round opens when the agent has to start, not when the plan names it.
 Until then a start of the agent waits on its row, and a launch the supervisor makes itself, such as a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
-Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and replaces the pod only when no work that origin does not hold is left on it; where an earlier read of the pod's workspace, made after the wait began, found such work or failed, the round waits until a role of the issue starts or runs a turn, an hour after a read that failed, or until the pod goes, and the project's controller is told once.
-Where no claim records the pod, no round opens, and no idle time ends the pod; the project's controller is told once where the decline of the pod on record holds it ([Releasing a pod nothing uses](kubernetes/releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)), and the start waits until one of the ends in [The disk dies with its pod](kubernetes/the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) ends the pod.
+Where a claim of the issue records the pod, either wait can open the pod's update round.
+The round gives its roles a bounded opportunity to push and replaces the pod once the replacement is due.
+If no round opens, the start waits for a new pod as described in [The disk dies with its pod](kubernetes/the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod).
 
 ## Phase workers on Claude Code
 

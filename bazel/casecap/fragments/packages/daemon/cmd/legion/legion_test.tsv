@@ -413,11 +413,9 @@
 ["TestProjectReleaseExitsOneForALeftPod"]	300
 ["TestProjectReleaseExitsOneWhenTheDaemonRefuses"]	300
 ["TestProjectReleaseExitsOneWhenTheWaitEndsFirst"]	300
-["TestProjectReleaseExitsZeroWithWorkLostAndNamesTheWorkspace"]	300
 ["TestProjectReleaseFindsTheDaemonAsLegionStateDoes"]	300
 ["TestProjectReleaseMoveJobContract"]	300
 ["TestProjectReleaseNamesKeyedAgentsBesideTheirRole"]	300
-["TestProjectReleaseNamesTheReadAPodsCountIsFrom"]	300
 ["TestProjectReleasePrintsOneJSONObject"]	300
 ["TestProjectReleasePrintsOneLinePerSandboxAndPerStoppedClaim"]	300
 ["TestProjectReleasePrintsTheReleaseItHoldsWhenTheWaitCutsARead"]	300

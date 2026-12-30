@@ -24,6 +24,7 @@ type Client interface {
 	IssueRow(ctx context.Context, key string) (Issue, error)
 	IssueChildren(ctx context.Context, key string) ([]IssueChild, error)
 	IssueResults(ctx context.Context, key string) (IssueResults, error)
+	ApprovedIssueResults(ctx context.Context, key string) (IssueResults, error)
 	IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error)
 	SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error)
 	SetStatusAtKeyed(ctx context.Context, issue Issue, status, key string) (Issue, error)
@@ -266,9 +267,11 @@ func (c *Claim) Holder() string {
 }
 
 type IssueResults struct {
-	Issue                  string       `json:"issue"`
-	VerificationArtifactID string       `json:"verification_artifact_id"`
-	Checks                 []CheckBlock `json:"checks"`
+	Issue                       string       `json:"issue"`
+	VerificationArtifactID      string       `json:"verification_artifact_id"`
+	ApprovedVerificationVersion int          `json:"approved_verification_version,omitempty"`
+	LiveVerificationVersion     int          `json:"live_verification_version,omitempty"`
+	Checks                      []CheckBlock `json:"checks"`
 }
 
 type CheckBlock struct {

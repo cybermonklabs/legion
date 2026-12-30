@@ -643,6 +643,9 @@ func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
 		"_INBOX_envoy._session_access_edge." + spelled + ".>",
 		"envoy.dispatch.edge-controller-claim-reply." + spelled + ".*",
 		"envoy.controller-feed.intake-answers." + spelled + ".*",
+		"envoy.task.v1.*",
+		"envoy.task-offer.v1.PRIV.*",
+		"envoy.task-offer-reply.v1.PRIV." + spelled + ".*",
 	}, grant.Subscribe)
 	for _, subject := range []string{
 		"dispatch.session-access.edge." + spelled + ".v1",
@@ -934,10 +937,15 @@ func TestSessionGrantNamesOnlyItsOwnSession(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, natsgrant.Permissions{
 		Publish:   []string{"_INBOX.*.ses_a.>", contracts.AgentStreamFramesSubject("ses_a")},
-		Subscribe: []string{bus.DeliverSubject("ses_a"), contracts.AgentStreamControlSubject("ses_a")},
+		Subscribe: []string{bus.DeliverSubject("ses_a"), contracts.AgentStreamControlSubject("ses_a"), "envoy.task.v1.ses_a"},
 	}, grant)
 	require.Equal(t, bus.SessionReplies("ses_a"), grant.Publish[0])
 	require.Equal(t, "_INBOX.>", natsgrant.SessionPattern().Publish[0], "the shared pattern keeps every reply inbox")
+	require.False(t, admits(grant.Subscribe, "envoy.task.v1.ses_b"))
+	require.False(t, admits(grant.Publish, "envoy.task.v1.ses_a"))
+	require.False(t, admits(grant.Publish, "envoy.task-reply.v1.listener.nonce.ses_b.reply"))
+	require.False(t, admits(grant.Subscribe, "envoy.task-offer.v1.PRIV.offer"))
+	require.False(t, admits(grant.Subscribe, "envoy.task-offer-reply.v1.PRIV.listener.nonce"))
 	for _, id := range []string{"a.b", "*", ">", "", "a b", "a\tb", "a\x00b", "a\xffb"} {
 		_, err := natsgrant.Session(id)
 		require.ErrorContains(t, err, strconv.Quote(id), "Session(%q)", id)

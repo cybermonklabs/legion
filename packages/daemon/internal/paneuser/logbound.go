@@ -8,11 +8,10 @@ import (
 	"sync"
 
 	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const (
-	LineKept      = shimwire.MaxAnswerErrorBytes
+	LineKept      = 4 << 10
 	LinesRelayed  = 100
 	EntriesLogged = 10
 )
@@ -59,7 +58,7 @@ func CutList(key string, entries []string) []any {
 }
 
 func CutText(text string) string {
-	return shimwire.CutAnswerError(text)
+	return redact.Ends(text, LineKept)
 }
 
 func CutError(text string) error {

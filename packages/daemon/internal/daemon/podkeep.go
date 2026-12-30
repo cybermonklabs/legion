@@ -120,11 +120,11 @@ func (s *supervision) tellWaitOnce(ctx context.Context, issue, pod string, holde
 		return
 	}
 	roles := waiterRoles(pending)
-	notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: roles[0], Reason: words(pending)}
+	notice := record.Notice{Kind: record.PodWaitHeldNotice, Role: roles[0], Reason: words(pending)}
 	wrote, err := s.plan.enqueue(ctx, issue, notice)
 	if err != nil {
 		if ctx.Err() == nil {
-			s.log.Error("supervise: tell the controller of a role whose pod's round is held back; telling again at the next sweep",
+			s.log.Error("supervise: queue an architect notice for a role waiting on its pod",
 				"issue", issue, "pod", pod, "roles", roles, "holder", holder.holder, "error", err)
 		}
 		return
@@ -170,7 +170,7 @@ func (s *supervision) tellLimitHeldWait(ctx context.Context, issue, pod string, 
 		func(waiters []podWaiter) string {
 			return podWaitLimitHeldWords(issue, pod, waiters, limit, number)
 		},
-		"supervise: a limit of the project holds back the round that a start or a claim that waits on this issue's pod would open; the controller is told")
+		"supervise: queued an architect notice because a project limit holds back the round")
 }
 
 func turnsSince(group []supervise.Claim, at time.Time) []string {

@@ -3,9 +3,12 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -46,7 +49,45 @@ func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string) er
 	if err != nil {
 		return fmt.Errorf("retire %s's obsolete work at boot: %w", project, err)
 	}
+	s.queueMergeReadUpgradeQuestions(ctx, strings.ToUpper(project))
 	return nil
+}
+
+const mergeReadUpgradeQuestion = "Legion found a new-work request waiting for evidence of an earlier merge on %s during the upgrade. The original requester could not be identified because this upgrade keeps only the affected issue from the old merge-read record. If you still need this work, can you submit the request again on this issue?"
+
+const unidentifiedUpgradeQuestion = "An earlier upgrade may have removed a waiting new-work request. The original requester and issue could not be identified because the old merge-read record was removed before Legion could capture the affected issue. If you still need that work, can you submit the request again on its original issue?"
+
+func (s *Store) queueMergeReadUpgradeQuestions(ctx context.Context, project string) {
+	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+
+	err := TransactScoped(ctx, s.pool, "queue the legacy new-work upgrade question", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `with due as (
+			select event_id from processed_events
+			where source = $2 and event_id <> $3 and split_part(event_id, '-', 1) = $1
+			union all
+			select $1 where not exists (
+				select 1 from processed_events where source = $2 and event_id = $3
+			) and exists (
+				select 1 from schema_version v join daemon_boot b on b.project = $1 and b.started_at < v.applied_at
+				where v.version = $4
+			)
+		), claimed as (
+			insert into processed_events (source, event_id)
+			select 'merge-read-upgrade-queued', event_id from due order by event_id
+			on conflict (source, event_id) do nothing returning event_id
+		)
+		insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		select 'dispatch_message', event_id, jsonb_build_object(
+			'body', case when event_id = $1 then $5::text else format($6::text, event_id) end,
+			'assignee_delivery', jsonb_build_object('project_question', event_id = $1)
+		), 0, now(), '' from claimed order by event_id`, project, migrations.MergeReadUpgradeCaptureSource,
+			migrations.MergeReadUpgradeCaptured, migrations.GitHubReadRowsRemoved, unidentifiedUpgradeQuestion, mergeReadUpgradeQuestion)
+		return err
+	})
+	if err != nil {
+		s.pool.logger().WarnContext(ctx, "could not queue legacy new-work upgrade questions at boot", "project", project, "error", err)
+	}
 }
 
 const retireSandboxCheckBundles = `delete from outbox where project = upper($1) and kind = 'issue_bundle'`

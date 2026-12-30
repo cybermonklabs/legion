@@ -19,7 +19,7 @@ import (
 
 const (
 	podUpdateBoundLine     = "supervise pod update replaced at the bound"
-	podUpdateRefusedNotice = "supervise: tell the controller that an update round is held past its bound; telling again at the next sweep"
+	podUpdateRefusedNotice = "supervise: queue an architect notice for an update round held past its bound"
 )
 
 var podUpdateBound = podUpdateStart.Add(podUpdateGrace)
@@ -39,7 +39,7 @@ func (r *podUpdateRig) replacementClocks() func() []time.Time {
 	return func() []time.Time { return at }
 }
 
-func wantWaiting(t *testing.T, notice record.ControllerNotice, want map[claim.Role]bool) {
+func wantWaiting(t *testing.T, notice record.Notice, want map[claim.Role]bool) {
 	t.Helper()
 	if notice.Update == nil || len(notice.Update.Waiting) != len(want) {
 		t.Fatalf("the notice lists %+v, want %v", notice.Update, want)
@@ -377,7 +377,7 @@ func TestAnUnreadablePodIsToldOncePastItsBound(t *testing.T) {
 	t.Parallel()
 	unread := errors.New("the API server did not answer the read of the Sandbox")
 
-	toldOnce := func(t *testing.T, rig *podUpdateRig, role claim.Role, sweep func()) record.ControllerNotice {
+	toldOnce := func(t *testing.T, rig *podUpdateRig, role claim.Role, sweep func()) record.Notice {
 		t.Helper()
 		rig.clockAt(podUpdateBound.Add(-time.Minute))
 		sweep()
@@ -400,6 +400,9 @@ func TestAnUnreadablePodIsToldOncePastItsBound(t *testing.T) {
 		}
 		if c := rig.claimOf(role); c.UpdateRound != podUpdateRound {
 			t.Fatalf("the %s is in round %q, want the round open while its pod cannot be read", role, c.UpdateRound)
+		}
+		if c := rig.claimOf(role); c.UpdateToldAt != nil {
+			t.Errorf("the %s was marked told before any architect received the queued notice: %v", role, c.UpdateToldAt)
 		}
 		wantNoRefusedNotice(t, rig)
 		return notices[0]

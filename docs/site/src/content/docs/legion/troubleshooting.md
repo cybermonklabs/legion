@@ -943,7 +943,7 @@ A refusal of the controller's own claim is told to nobody. Its log lines are the
 A second refusal of the same claim at the same generation with the same SQLSTATE and constraint
 tells nobody, even after a restart. The architect acts only when the role stays stuck for more
 than one probe interval (`probe_interval_seconds`).
-The architect sends the claim and notice to the controller with the `legion` tool's `escalate`, as the notice says.
+If a person needs to act, the architect opens a Dispatch ask with the claim and notice.
 The operator files the daemon defect, including the claim, its two log lines, SQLSTATE and constraint.
 The notice tells the operator where to find those lines.
 
@@ -969,8 +969,8 @@ starts that worker no more and tells the architect once, with a `worker-restarts
 a worker that never reaches ready, whose failures the hold below spaces about an hour apart, is
 stopped as surely as one that fails every minute. A new run of the step counts from none. That
 notice names the claim and the run, and the way on: the architect finds what ends the sessions,
-then escalates (the legion tool's `escalate`) so the controller retries the claim (`legion claims
-retry`). A retry starts the worker once more, but the failures already counted still count.
+then opens a Dispatch ask if a person must retry the claim (`legion claims retry`).
+A retry starts the worker once more, and the failures already counted still count.
 Separately, a claim whose launches failed
 `launch_failure_limit` times within the hour is not launched again until the oldest of those
 failures is an hour old (the line `supervise: this claim's launches failed launch_failure_limit
@@ -1089,8 +1089,7 @@ legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {phase, archit
 
 A failed worker does not change its issue's phase. The claim's `state` is `failed to start` with its
 `failure` beside it until the workflow starts it again. If the same step run reaches its restart
-limit, the architect receives `worker-restarts-stopped` and can use `escalate` to ask the
-controller for a retry after the cause is fixed.
+limit, the architect receives `worker-restarts-stopped` and can ask a person in Dispatch for a retry after the cause is fixed.
 The daemon recovers an architect's failed launch and logs a failure it cannot recover.
 A child's own architect
 that failed holds nothing and wakes no controller: the architect above it is told with a
@@ -2054,27 +2053,6 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   The registration is refused with 409 and the claim stays `launching`; the next boot, or the
   relaunch, starts the claim's process.
   Nothing to do.
-
-## A pod no reader can read
-
-An issue pod that nothing uses can stay for days, on an old worker image and with an old size,
-because the daemon cannot read its workspace. Read the pod's hold and its records:
-
-```sh
-legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"] | {podHold, podReleaseRecords}'
-```
-
-- **`workspace_unread`** or **`unowned_workspace_unread`**: a read of the workspace failed. It ran
-  out of time, the shim or the launcher refused it, or no launcher of the pod was ready. The
-  daemon reads the pod again after an hour, and a clean read ends the hold.
-- **`workspace_no_reader`** or **`unowned_workspace_no_reader`**: no reader of the pod can read
-  its workspace.
-  [A pod no reader can read](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/a-pod-no-reader-can-read.md#a-pod-no-reader-can-read)
-  says how the daemon decides it, what the `workspace-no-reader` notice and `podReleaseRecords`
-  hold, what ends the hold, and what an operator does. To record a person's confirmation, run
-  `legion issue confirm-pod-release` as
-  [Confirm the release of a pod no reader can read](/legion/legion/running-legion/#confirm-the-release-of-a-pod-no-reader-can-read)
-  shows.
 
 ## The work loops or stops
 

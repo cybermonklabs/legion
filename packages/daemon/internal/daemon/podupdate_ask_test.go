@@ -152,28 +152,19 @@ func askKeyAt(topic string, row int64, createdAt time.Time) string {
 
 func TestUpdateAskKeepsTheEffectiveKeyBeforePublishing(t *testing.T) {
 	t.Parallel()
-	for _, release := range []bool{false, true} {
-		t.Run(fmt.Sprintf("project release %t", release), func(t *testing.T) {
+	for _, saved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("saved publication %t", saved), func(t *testing.T) {
 			ctx := t.Context()
 			const issue, role = "LEGION-208", claim.RoleImplementer
 			publisher := &updateAskKeyObserver{}
 			runner, _ := askRunner(t, publisher, map[claim.Role]string{role: askedRound})
 			token := mustClaimToken(t, issue, role)
-			now, round := time.Now(), askedRound
-			var reached claim.Token
-			if release {
-				const releaseID = 1
-				round = projectReleaseRound(releaseID)
-				runner.release = &projectRelease{}
-				runner.release.mark()
-				runner.release.recorded(releaseAskHook{id: releaseID, bound: now.Add(time.Minute),
-					reached: func(token claim.Token) { reached = token }})
-			}
+			now := time.Now()
 			row := leasedOutboxRow(t, runner.pool, runner.records,
-				mustOutboxRow(t, issue, record.UpdateAsk{Role: role, Round: round, Pod: askedPod, Text: askedText}, now))
+				mustOutboxRow(t, issue, record.UpdateAsk{Role: role, Round: askedRound, Pod: askedPod, Text: askedText}, now))
 			generated := record.UpdateAskKey(token, row.ID, row.CreatedAt)
 			want := generated
-			if release {
+			if saved {
 				want = fmt.Sprintf("legion-update-ask:%s:%d", token, row.ID)
 				if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
 					_, err := runner.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, record.FirstPublish{
@@ -200,10 +191,7 @@ func TestUpdateAskKeepsTheEffectiveKeyBeforePublishing(t *testing.T) {
 			if published := publisher.publishes(); len(published) != 1 || published[0].key != want {
 				t.Fatalf("publishes = %+v, want one under %q", published, want)
 			}
-			if release {
-				if reached != token {
-					t.Fatalf("release marked %q reached, want %q", reached, token)
-				}
+			if saved {
 				if kept, err := store.PublishedNoticeKeyKept(ctx, runner.pool, generated); err != nil || kept {
 					t.Fatalf("the unused regenerated key %q was kept: %t, %v", generated, kept, err)
 				}
@@ -215,7 +203,6 @@ func TestUpdateAskKeepsTheEffectiveKeyBeforePublishing(t *testing.T) {
 		queue func(*testing.T, *listenerStandIn) (*outbox, int64, string)
 	}{
 		{"an update round's ask", queueUpdateAsk},
-		{"the running project release's ask", queueReleaseAsk},
 	} {
 		t.Run(route.name+", an unknown outcome and then a refusal", func(t *testing.T) {
 			t.Parallel()
@@ -286,13 +273,7 @@ func TestUpdateAskKeepsTheEffectiveKeyBeforePublishing(t *testing.T) {
 			if !ok {
 				t.Fatalf("no machine for %s", token)
 			}
-			var reached claim.Token
-			if running := runner.release.runningHook(); running != nil {
-				hook := *running
-				hook.reached = func(token claim.Token) { reached = token }
-				runner.release.recorded(hook)
-			}
-			delivered := func() bool { return reached == token || machine.Claim().UpdateTaskedAt != nil }
+			delivered := func() bool { return machine.Claim().UpdateTaskedAt != nil }
 			first := askKeyAt(topic, id, rowCreatedAt(t, runner.pool, id))
 			counted := first + ":r1"
 			for refusals, key := range []string{first, counted} {

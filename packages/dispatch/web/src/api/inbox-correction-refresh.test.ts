@@ -1,10 +1,18 @@
 import { expect, test } from "bun:test";
+import { QueryClient } from "@tanstack/react-query";
 
 import { eventRefreshTargets } from "./event-refresh";
-import { myRepliesKey } from "./queries";
+import { refreshQueries } from "./query-refresh";
+import { inboxThreadsKey, myRepliesKey } from "./queries";
 import type { DispatchEvent } from "./types";
 
-function threadEvent(type: string): DispatchEvent {
+const messageID = "11111111-2222-4333-8444-555555555555";
+
+function threadEvent(
+  type: string,
+  logins = ["alice", "bob"],
+  target: string | null = null
+): DispatchEvent {
   const event = {
     actor: { id: "bob", kind: "user" },
     created_at: "2026-11-18T00:00:00Z",
@@ -12,9 +20,10 @@ function threadEvent(type: string): DispatchEvent {
     issue_key: "CORE-1",
     notify: true,
     payload: {
-      id: "11111111-2222-4333-8444-555555555555",
+      id: messageID,
       issue_key: "CORE-1",
-      thread_logins: ["alice", "bob"],
+      target,
+      thread_logins: logins,
     },
     project: "CORE",
     seq: 1,
@@ -23,8 +32,8 @@ function threadEvent(type: string): DispatchEvent {
   return event as unknown as DispatchEvent;
 }
 
-function refetchesInbox(type: string): boolean {
-  return eventRefreshTargets(threadEvent(type), "alice").some(
+function refetchesInbox(type: string, logins?: string[], target?: string | null): boolean {
+  return eventRefreshTargets(threadEvent(type, logins, target), "alice").some(
     (target) => JSON.stringify(target.queryKey) === JSON.stringify(myRepliesKey)
   );
 }
@@ -32,5 +41,31 @@ function refetchesInbox(type: string): boolean {
 for (const type of ["comment.edited", "comment.deleted", "message.edited", "message.deleted"]) {
   test(`${type} in a thread of the viewer's refetches the Inbox rows`, () => {
     expect(refetchesInbox(type)).toBe(true);
+  });
+}
+
+test("an untargeted issue reply can move the Inbox without naming the viewer", () => {
+  expect(refetchesInbox("message.answered", ["bob"])).toBe(true);
+  expect(refetchesInbox("message.answered", ["bob"], "role:tester")).toBe(false);
+});
+
+for (const type of ["message.edited", "message.deleted"]) {
+  test(`${type} refreshes a cached message preview without naming the viewer`, () => {
+    const client = new QueryClient();
+    const root = [...inboxThreadsKey, "root"];
+    const reply = [...inboxThreadsKey, "reply"];
+    const other = [...inboxThreadsKey, "other"];
+    const row = { issue: { key: "CORE-1" }, kind: "message", thread_id: "older-root" };
+    client.setQueryData(root, { rows: [{ ...row, thread_id: messageID }] });
+    client.setQueryData(reply, { pages: [{ rows: [{ ...row, reply: { id: messageID } }] }] });
+    client.setQueryData(other, { rows: [row] });
+    try {
+      refreshQueries(client, eventRefreshTargets(threadEvent(type, ["bob"]), "alice"));
+      expect(client.getQueryState(root)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(reply)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(other)?.isInvalidated).toBe(false);
+    } finally {
+      client.clear();
+    }
   });
 }

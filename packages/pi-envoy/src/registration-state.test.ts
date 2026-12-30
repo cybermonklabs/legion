@@ -198,6 +198,9 @@ function createHarness(
     },
     getInterest: async (sessionID) => control.getInterest(sessionID),
     send: notUsed("send"),
+    sendTask: notUsed("sendTask"),
+    claimTask: notUsed("claimTask"),
+    receiptTask: notUsed("receiptTask"),
     publish: notUsed("publish"),
     unregisterSession: async (input) => {
       deregistrations.push({
