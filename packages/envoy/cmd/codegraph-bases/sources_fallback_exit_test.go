@@ -51,6 +51,7 @@ printf '%s\n' '{"engine":{},"hash":"` + engine + `"}'
 	for _, tc := range []struct {
 		name             string
 		bakedRevision    int
+		malformedPrimary bool
 		wantExit         int
 		wantRevision     int
 		wantSharedFormat string
@@ -76,6 +77,15 @@ printf '%s\n' '{"engine":{},"hash":"` + engine + `"}'
 				"fixture denied source-list read from " + central,
 				"fixture denied source-list read from " + west,
 			},
+		},
+		{
+			name:             "refuses_malformed_regional_list",
+			bakedRevision:    2,
+			malformedPrimary: true,
+			wantExit:         1,
+			wantRevision:     1,
+			wantSharedFormat: installedFormat,
+			wantStderr:       []string{"read gs://" + west + "/v1/sources.json", "object integrity check failed", "source list requires revision"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -122,6 +132,11 @@ printf '%s\n' '{"engine":{},"hash":"` + engine + `"}'
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")
+				if tc.malformedPrimary && bucket == west {
+					w.Header().Set("X-Goog-Generation", "7")
+					_, _ = io.WriteString(w, `{"sources":[]}`)
+					return
+				}
 				w.WriteHeader(http.StatusForbidden)
 				_, _ = fmt.Fprintf(w, `{"error":{"code":403,"message":"fixture denied source-list read from %s"}}`, bucket)
 			}))
@@ -152,9 +167,13 @@ printf '%s\n' '{"engine":{},"hash":"` + engine + `"}'
 			gotRequests := slices.Clone(requests)
 			mu.Unlock()
 			slices.Sort(gotRequests)
-			if want := []string{central, west}; !slices.Equal(gotRequests, want) {
-				t.Fatalf("fixture received source-list requests %q, want one media GET returning 403 from each of %q\nexit: %d\nstdout: %s\nstderr: %s",
-					gotRequests, want, exit, &stdout, &stderr)
+			wantRequests := []string{central, west}
+			if tc.malformedPrimary {
+				wantRequests = []string{west}
+			}
+			if !slices.Equal(gotRequests, wantRequests) {
+				t.Fatalf("fixture received source-list requests %q, want media GETs for %q\nexit: %d\nstdout: %s\nstderr: %s",
+					gotRequests, wantRequests, exit, &stdout, &stderr)
 			}
 
 			installed, err := os.ReadFile(sharedPath)
@@ -169,15 +188,19 @@ printf '%s\n' '{"engine":{},"hash":"` + engine + `"}'
 			}
 			wantShared := fmt.Sprintf(tc.wantSharedFormat, storeJSON)
 			if config.Revision != tc.wantRevision || string(installed) != wantShared {
-				t.Fatalf("shared.json revision = %d, want %d\nbytes: %q\nwant:  %q\nstderr: %s",
-					config.Revision, tc.wantRevision, installed, wantShared, &stderr)
+				t.Fatalf("sources exit = %d, shared.json revision = %d, want %d\nbytes: %q\nwant:  %q\nstderr: %s",
+					exit, config.Revision, tc.wantRevision, installed, wantShared, &stderr)
+			}
+			if tc.malformedPrimary {
+				t.Logf("sources read one malformed regional list (HTTP 200), exit = %d, verified shared.json bytes at revision %d", exit, config.Revision)
+			} else {
+				t.Logf("sources read both regional lists (HTTP 403), exit = %d, verified shared.json bytes at revision %d", exit, config.Revision)
 			}
 			for _, diagnostic := range tc.wantStderr {
 				if !strings.Contains(stderr.String(), diagnostic) {
 					t.Fatalf("sources stderr missing %q\nstderr: %s", diagnostic, &stderr)
 				}
 			}
-			t.Logf("sources read both regional lists (HTTP 403), exit = %d, verified shared.json bytes at revision %d", exit, config.Revision)
 			if exit != tc.wantExit {
 				t.Fatalf("sources exit = %d, want %d after shared.json reached revision %d\nstderr: %s",
 					exit, tc.wantExit, config.Revision, &stderr)

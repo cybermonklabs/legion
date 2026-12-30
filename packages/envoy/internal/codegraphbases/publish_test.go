@@ -378,7 +378,7 @@ func TestPublishSourcesChecksRevisionAgainAfterPrecondition(t *testing.T) {
 }
 
 func TestPublishSourcesKeepsInitializedRevisionOnReadLoss(t *testing.T) {
-	for _, name := range []string{"true_initial_absence", "readable_newer_winner", "newer_winner_disappears"} {
+	for _, name := range []string{"true_initial_absence", "readable_newer_winner", "newer_winner_disappears", "readable_eligible_winner"} {
 		t.Run(name, func(t *testing.T) {
 			fake, store := newObjectTestStore(t)
 			var statuses []int
@@ -399,6 +399,9 @@ func TestPublishSourcesKeepsInitializedRevisionOnReadLoss(t *testing.T) {
 			read := storageTestRequest{kind: "media", name: object}
 			create := storageTestRequest{kind: "upload", name: object, generation: "0"}
 			winner := []byte(`{"revision":5,"sources":[]}`)
+			if name == "readable_eligible_winner" {
+				winner = []byte(`{"revision":3,"sources":[{"repo":"github.com/example/widget","repositoryId":123456789,"defaultBranch":"main"}]}`)
+			}
 			var first, last int64
 			var wantRequests []storageTestRequest
 			var wantStatuses []int
@@ -432,6 +435,19 @@ func TestPublishSourcesKeepsInitializedRevisionOnReadLoss(t *testing.T) {
 			if len(requests) < len(wantRequests) || len(actualStatuses) < len(wantStatuses) ||
 				!slices.Equal(requests[:len(wantRequests)], wantRequests) || !slices.Equal(actualStatuses[:len(wantStatuses)], wantStatuses) {
 				t.Fatalf("fixture did not reach the expected source-list observation and write sequence: %v, statuses %v", requests, actualStatuses)
+			}
+			if name == "readable_eligible_winner" {
+				if last <= first || winnerBody != string(winner) {
+					t.Fatalf("fixture did not retain the readable winner: old=%d newer=%d bytes=%q", first, last, winnerBody)
+				}
+				wantRequests = append(wantRequests, storageTestRequest{kind: "upload", name: object, generation: strconv.FormatInt(last, 10)})
+				wantStatuses = append(wantStatuses, http.StatusOK)
+				if !slices.Equal(requests, wantRequests) || !slices.Equal(actualStatuses, wantStatuses) ||
+					!changed || err != nil || live <= last || liveBody != `{"revision":4,"sources":[]}` {
+					t.Fatalf("PublishSources did not retry against the readable winner: changed=%t err=%v live=%d body=%q requests=%v statuses=%v",
+						changed, err, live, liveBody, requests, actualStatuses)
+				}
+				return
 			}
 			if name == "newer_winner_disappears" {
 				if last <= first || winnerBody != string(winner) {
