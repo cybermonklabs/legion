@@ -215,7 +215,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if asked.view == conversationView {
-		s.writeIssueConversation(w, r, tx, who, key, source, asked)
+		s.writeIssueConversation(w, r, tx, key, source, asked)
 		return
 	}
 	position := issuetree.Position{Kind: "issue", ID: key}

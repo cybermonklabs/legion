@@ -239,12 +239,15 @@ func requestPoolOf(logPath string, to time.Time) (connections int, err error) {
 			continue
 		}
 		newest = at
-		size := fields["shared_requests"]
+		size, whole := fields["shared_requests"], false
 		if size == "" {
-			size = fields["shared"]
+			size, whole = fields["shared"], true
 		}
 		if connections, err = strconv.Atoi(size); err != nil {
 			return 0, fmt.Errorf("%s: line %d: a process's start whose request pool %q does not read", logPath, n, size)
+		}
+		if whole && started.Has(roles.Worker) {
+			connections -= dispatchIndexBuildConnections
 		}
 	}
 	return connections, scanner.Err()

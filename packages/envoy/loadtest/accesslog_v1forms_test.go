@@ -298,7 +298,7 @@ func TestTheV1FormsCommandReadsAStepsFiles(t *testing.T) {
 		fmt.Fprintf(&log, "time=%s level=INFO msg=\"dispatch: roles\" roles=%s shared=%d rooms=4 shared_requests=%d connections=139 process=a-process\n", lineTime(at), roles, shared, requests)
 	}
 	start(from.Add(-time.Minute), "api,rooms", 51, 38)
-	start(from.Add(-2*time.Minute), "all", 48, 35)
+	start(from.Add(-2*time.Minute), "all", 48, 31)
 	start(from.Add(-30*time.Second), "worker", 12, 2)
 	start(from.Add(time.Hour), "api", 60, 44)
 	for i := range 40 {
@@ -323,11 +323,17 @@ func TestTheV1FormsCommandReadsAStepsFiles(t *testing.T) {
 	if !strings.Contains(out, "The request pool has 38 connections.\n") {
 		t.Errorf("the report does not name the 38 request connections of the process that served the step:\n%s", out)
 	}
+	if connections, err := requestPoolOf(path("dispatch.log"), from.Add(-90*time.Second)); err != nil || connections != 31 {
+		t.Errorf("a process of every role whose setting is 48 reads as a request pool of %d connections, %v; want the 31 its start names", connections, err)
+	}
 	if out, err := accessLogOutput(t, []string{"-log", path("dispatch.log"), "-to", from.Add(8 * time.Second).Format(time.RFC3339), "-issue-list"}); err != nil ||
 		!strings.Contains(out, "the request pool's 38 connections |") {
 		t.Errorf("the issue list's report does not name the 38 request connections of the process that served the step: %v\n%s", err, out)
 	}
-	write("undivided.log", strings.ReplaceAll(log.String(), " shared_requests=38", ""))
+	write("undivided.log", strings.NewReplacer(" shared_requests=38", "", " shared_requests=31", "").Replace(log.String()))
+	if connections, err := requestPoolOf(path("undivided.log"), from.Add(-90*time.Second)); err != nil || connections != 42 {
+		t.Errorf("a process of every role that does not divide its setting of 48 reads as a request pool of %d connections, %v; want 42, the setting less the index builds' 6", connections, err)
+	}
 	if out, err := accessLogOutput(t, []string{"-log", path("undivided.log"), "-to", from.Add(8 * time.Second).Format(time.RFC3339), "-issue-list"}); err != nil ||
 		!strings.Contains(out, "the request pool's 51 connections |") {
 		t.Errorf("a server that does not divide its shared pool gives requests all 51 connections, and the report does not say so: %v\n%s", err, out)

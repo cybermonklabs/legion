@@ -44,7 +44,15 @@ func WithCoverageClock(t testing.TB, database *store.Store) *store.Store {
 	if database.Pool.Config().ConnConfig.RuntimeParams["search_path"] == coverageClockPath {
 		return database
 	}
-	if _, err := database.Pool.Exec(testwait.Context(t), `
+	if err := RunScript(testwait.Context(t), database.Pool, `
+		do $$
+		begin
+			if not exists (select from pg_catalog.pg_roles where rolname = '`+store.RequestRole+`') then
+				create role `+store.RequestRole+` nologin nobypassrls noinherit;
+			end if;
+		exception when duplicate_object or unique_violation then null;
+		end
+		$$;
 		create schema test_coverage_clock;
 		create table test_coverage_clock.epoch (id boolean primary key check (id), at timestamptz);
 		insert into test_coverage_clock.epoch values (true, null);

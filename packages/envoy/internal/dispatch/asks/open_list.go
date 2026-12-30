@@ -50,7 +50,7 @@ func (r *Reads) ListOpen(ctx context.Context, credential []byte, scope OpenScope
 	statement := `
 		with recursive ask_visibility as materialized (select ` + access.ResolveArgumentSQL(`$4`) + ` as arg), mine as (
 			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
-				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
+				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind, a.turn
 			from ` + source + ofScope + `
 		), subjects as (
 			-- The priority walk climbs from the issues of the asks listed below, once for them all.

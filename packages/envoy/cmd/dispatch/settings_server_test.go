@@ -264,4 +264,15 @@ func TestAPoolSizeIsRefusedOnlyBelowItsFloorForTheProcesssRoles(t *testing.T) {
 		"DISPATCH_CONNECTION_BUDGET": "1000", "DISPATCH_CONNECTION_PROCESSES": "1"}, refusal)
 	refusedWith(t, map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_OUTBOX": "2"},
 		"DISPATCH_POOL_SIZE_OUTBOX: pool is outside the process's roles: pool outbox is not open for roles api")
+
+	for _, env := range []map[string]string{
+		{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_SHARED": "9"},
+		{"DISPATCH_POOL_SIZE_SHARED": "9"},
+	} {
+		for _, words := range []string{"DISPATCH_POOL_SIZE_SHARED: pool shared size 9 is below its floor of 10", "background index builds", "10 or more", "unset it"} {
+			refusedWith(t, env, words)
+		}
+	}
+	resolveWith(t, map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_SHARED": "10"})
+	resolveWith(t, map[string]string{"DISPATCH_ROLES": "api,rooms", "DISPATCH_POOL_SIZE_SHARED": "4"})
 }

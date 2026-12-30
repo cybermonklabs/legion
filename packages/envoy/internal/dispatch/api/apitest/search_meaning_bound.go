@@ -224,7 +224,15 @@ func (s *StatementTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pg
 	s.Mu.Unlock()
 }
 
-func (s *StatementTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+func (s *StatementTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		s.Mu.Lock()
+		hold := s.starts[query.SQL]
+		s.Mu.Unlock()
+		if hold != nil {
+			hold.Wait(conn.PgConn().PID())
+		}
+	}
 	return ctx
 }
 

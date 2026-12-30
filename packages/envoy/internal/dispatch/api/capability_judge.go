@@ -156,9 +156,7 @@ func (s *server) judgeStep(ctx context.Context, tx pgx.Tx, r *http.Request, call
 		return answer, nil
 	}
 	if planned.call.closing != nil {
-		judge = core.CapabilityJudge(func(*core.Server, context.Context, core.Queryer, core.RuleCaller, core.RuleStep) (*core.RuleAtCall, error) {
-			return nil, nil
-		})
+		judge = judgesNoRuleOfItsOwn
 	}
 	answer, err := s.judgeRules(ctx, q, r, caller, &step, judge, routeLayerTable())
 	if ended := step.EndListedProject(ctx, caller.Viewer); ended != nil {
@@ -186,6 +184,10 @@ func (s *server) judgeStep(ctx context.Context, tx pgx.Tx, r *http.Request, call
 		answer.Path = path
 	}
 	return answer, nil
+}
+
+func judgesNoRuleOfItsOwn(*core.Server, context.Context, core.Queryer, core.RuleCaller, core.RuleStep) (*core.RuleAtCall, error) {
+	return nil, nil
 }
 
 func (s *server) judgeRules(ctx context.Context, q core.Queryer, r *http.Request, caller core.RuleCaller, step *core.RuleStep, judge core.CapabilityJudge, layers []routeLayer) (core.CapabilityStepAnswer, error) {
