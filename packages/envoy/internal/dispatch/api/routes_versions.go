@@ -253,32 +253,32 @@ type routeRow struct {
 	NoCommand  string
 	DataChecks []dataCheck
 
-	BodyLimit             routeBodyLimit
-	RefusesClosedOwner    bool
-	NoRequestKey          bool
-	RequiresRequestKey    bool
-	NoWriteRecipients     bool
-	NoSession             bool
-	AuthorizeRequestKey   func(http.ResponseWriter, *http.Request) bool
-	AuthorizeStoredAnswer func(http.ResponseWriter, *http.Request, int, []byte) bool
-	ProjectScopedCallers  bool
-	OwnProjectOnly        bool
-	Replay                keyedReplay
-	Reread                keyedReread
-	Resumes               bool
-	RefuseKey             func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
-	KeyedFor              func(*http.Request) (keyedRoute, bool)
-	AnswerHoldsSecret     bool
-	CacheControl          string
-	DocumentOwner         documentOwnerKind
-	StatusChangeForm      bool
-	AnswersLatency        bool
-	RefusesCut            bool
-	AbsentFields          []asof.AbsentField
-	Freshness             Freshness
-	Deadline              Deadline
-	DecisionBlockExempt   string
-	GoingExempt           string
+	BodyLimit              routeBodyLimit
+	RefusesClosedOwner     bool
+	NoRequestKey           bool
+	RequiresRequestKey     bool
+	NoWriteRecipients      bool
+	NoSession              bool
+	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
+	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	ProjectScopedCallers   bool
+	OwnProjectOnly         bool
+	Replay                 keyedReplay
+	Reread                 keyedReread
+	Resumes                bool
+	RefuseKey              func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
+	KeyedFor               func(*http.Request) (keyedRoute, bool)
+	AnswerHoldsSecret      bool
+	CacheControl           string
+	DocumentOwner          documentOwnerKind
+	StatusChangeForm       bool
+	AnswersLatency         bool
+	RefusesCut             bool
+	AbsentFields           []asof.AbsentField
+	Freshness              Freshness
+	Deadline               Deadline
+	DecisionBlockExempt    string
+	GoingExempt            string
 }
 
 func (row routeRow) bodyLimit() routeBodyLimit {
@@ -360,9 +360,9 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 		row.Replay = declaration.Replay(s)
 	}
 	row.RefuseKey = declaration.RefuseKey
-	if authorize := declaration.AuthorizeStoredAnswer; authorize != nil {
-		row.AuthorizeStoredAnswer = func(w http.ResponseWriter, r *http.Request, status int, stored []byte) bool {
-			return authorize(s, w, r, status, stored)
+	if authorize := declaration.AuthorizeStoredSuccess; authorize != nil {
+		row.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+			return authorize(s, w, r, stored)
 		}
 	}
 	row.DocumentOwner = documentOwnerOf(row.Pattern)

@@ -65,12 +65,12 @@ type keyedRoute struct {
 	replay  keyedReplay
 	resumes bool
 	// A mode with its own replay must reach its handler to check current authority.
-	unkeyed               bool
-	refuse                func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
-	reread                keyedReread
-	readsRow              func(w http.ResponseWriter, r *http.Request) bool
-	authorizeStoredAnswer func(http.ResponseWriter, *http.Request, int, []byte) bool
-	replayBeforeClaim     func(http.ResponseWriter, *http.Request, string, string, string) bool
+	unkeyed                bool
+	refuse                 func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
+	reread                 keyedReread
+	readsRow               func(w http.ResponseWriter, r *http.Request) bool
+	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	replayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool
 }
 
 func issueAdmissionReplay(s *server) keyedReplay { return replayRecovered(s, s.replayIssueAdmission) }
@@ -86,7 +86,7 @@ func uploadReplayV1(s *server) keyedReplay {
 func (row routeRow) keyed() keyedRoute {
 	return keyedRoute{
 		replay: row.Replay, resumes: row.Resumes, reread: row.Reread, refuse: row.RefuseKey,
-		authorizeStoredAnswer: row.AuthorizeStoredAnswer,
+		authorizeStoredSuccess: row.AuthorizeStoredSuccess,
 	}
 }
 
@@ -1265,7 +1265,8 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 
 func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey, ended bool) {
 	if held.kept && !ended {
-		if route.authorizeStoredAnswer != nil && !route.authorizeStoredAnswer(w, r, *held.status, held.response) {
+		if route.authorizeStoredSuccess != nil && *held.status >= 200 && *held.status < 300 &&
+			!route.authorizeStoredSuccess(w, r, held.response) {
 			return
 		}
 		body, projected, err := projectKeptIssueAnswer(r.Context(), s.deps.Store.Pool, *held.status, held.response)

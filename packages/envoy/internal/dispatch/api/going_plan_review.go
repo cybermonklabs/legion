@@ -75,10 +75,7 @@ func (s *server) goingReplayReader(w http.ResponseWriter, r *http.Request) (stri
 	return id, reader, true
 }
 
-func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request, status int, body []byte) bool {
-	if status < http.StatusOK || status >= http.StatusMultipleChoices {
-		return true
-	}
+func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request, body []byte) bool {
 	id, reader, ok := s.goingReplayReader(w, r)
 	if !ok {
 		return false
