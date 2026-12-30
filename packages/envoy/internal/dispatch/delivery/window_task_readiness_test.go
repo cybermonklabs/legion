@@ -604,7 +604,7 @@ func TestAPushOnTheBranchOfANeedMovesTheBaseOfItsDependent(t *testing.T) {
 // dismisses it, unless the base's rules want an approval after the last push. Readiness counts as
 // GitHub does where the rules were read and do not want that; where they want it, or were not read,
 // only an approval at the head counts. A dismissed approval never counts.
-func TestCurrentHeadApprovalsCountWhatGitHubKeeps(t *testing.T) {
+func TestReadinessApprovalsCountWhatGitHubKeeps(t *testing.T) {
 	t.Parallel()
 	const earlier = `{"databaseId":51,"state":"APPROVED","submittedAt":"2026-12-10T12:00:00Z","author":{"login":"alice"},"commit":{"oid":"h1"}}`
 	const current = `{"databaseId":52,"state":"APPROVED","submittedAt":"2026-12-10T12:01:00Z","author":{"login":"bob"},"commit":{"oid":"h2"}}`
@@ -637,7 +637,7 @@ func TestCurrentHeadApprovalsCountWhatGitHubKeeps(t *testing.T) {
 			if err := json.Unmarshal([]byte(`{"headRefOid":"h2","latestOpinionatedReviews":{"nodes":[`+tc.opinions+`]}}`), &pull); err != nil {
 				t.Fatal(err)
 			}
-			if got, allCurrent := currentHeadApprovals(pull, tc.rules); got != tc.want || allCurrent != tc.allCurrent {
+			if got, allCurrent := readinessApprovals(pull, tc.rules); got != tc.want || allCurrent != tc.allCurrent {
 				t.Fatalf("approvals of h2 = %d, all of them counted = %t, want %d and %t", got, allCurrent, tc.want, tc.allCurrent)
 			}
 		})
