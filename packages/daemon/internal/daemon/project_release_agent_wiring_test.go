@@ -134,13 +134,13 @@ func newAgentPodRig(t *testing.T) *agentPodRig {
 	mark := &projectRelease{}
 	p := plan{project: "legion", clock: stillClock{}, release: mark, repositories: newRepositories("legion", ghrepo.Renames{}),
 		releaseTiming: projectReleaseTiming{poll: 10 * time.Millisecond}, orphanSweep: time.Hour}
-	p.enqueue = func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
+	p.enqueue = func(_ context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
 		for _, payload := range payloads {
 			ask, ok := payload.(record.UpdateAsk)
 			if !ok {
 				continue
 			}
-			go r.answer(ctx, t, ask)
+			go r.answer(t, ask)
 		}
 		return true, nil
 	}
@@ -216,12 +216,12 @@ func (r *agentPodRig) recordRunningAgent(t *testing.T, st *store.Store, podUID s
 	}
 }
 
-func (r *agentPodRig) answer(ctx context.Context, t *testing.T, ask record.UpdateAsk) {
+func (r *agentPodRig) answer(t *testing.T, ask record.UpdateAsk) {
 	r.mu.Lock()
 	r.askedWhile = r.cluster.mode(r.pod)
 	r.mu.Unlock()
 	r.onAsk()
-	if err := r.releaser.Answer(ctx, r.token, agentPodSession, r.generation, ""); err != nil {
+	if err := r.releaser.Answer(t.Context(), r.token, agentPodSession, r.generation, ""); err != nil {
 		t.Errorf("the agent's answer to the ask %q: %v", ask.Round, err)
 	}
 }
