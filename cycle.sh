@@ -1,5 +1,4 @@
-# cycle.sh, for one look: each small Job names the empty tables that its servers have scanned, and how often. It changes nothing.
-S=/work/tmp/state; [ ! -e $S/diag4 ] || exit 0; touch $S/diag4
-D="$(python3 -c 'import os,urllib.parse as u; p=u.urlsplit(os.environ["DISPATCH_TEST_DATABASE_URL"]); print(u.urlunsplit(p._replace(path="/z_kept_Rs")))')"
-psql "$D" -XAtq -c "select 'NAMED DIAG SCANS ${WAYS:-} ' || relname || ' ' || coalesce(seq_scan, 0) || ' whole, ' || coalesce(idx_scan, 0) || ' by index' from pg_stat_user_tables where schemaname = 'public' and coalesce(seq_scan, 0) + coalesce(idx_scan, 0) > 20 and (xpath('/row/n/text()', query_to_xml(format('select count(*) as n from public.%I', relname), false, true, '')))[1]::text = '0' order by coalesce(seq_scan, 0) + coalesce(idx_scan, 0) desc" 2>&1
-echo "NAMED DIAG END4 ${WAYS:-}"; exit 0
+# cycle.sh, for one look: the small Job of the path with the table runs the repaired switch and its comparison on the database on which it failed. Any other Job does nothing.
+[ "${WAYS:-}" = par ] && [ ! -e /work/tmp/state/diag5 ] || exit 0; touch /work/tmp/state/diag5
+sed '/^ready || {/,$d' /work/tmp/live/full.sh > /work/tmp/full-functions.sh; . /work/tmp/full-functions.sh
+echo par > $S/CHOSEN-$T; if switched; then echo "NAMED DIAG5 the switch and its comparison pass"; else echo "NAMED DIAG5 the switch or its comparison fails"; fi; rm -f $S/CHOSEN-$T; echo "NAMED DIAG END5"; exit 0
