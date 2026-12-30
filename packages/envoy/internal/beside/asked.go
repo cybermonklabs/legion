@@ -195,9 +195,14 @@ func (l *link) leave(ctx context.Context) error {
 	if len(was.Leaving) == 0 {
 		return nil
 	}
+	// To the listener no topics are all topics.
+	ending := was.ending()
+	if len(ending) == 0 {
+		return l.change(func(a *asked) { a.Leaving = without(a.Leaving, was.Leaving) })
+	}
 	var answer listenerwire.UnsubscribeResponse
 	if err := l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/interests/unsubscribe", listenerwire.UnsubscribeRequest{
-		SessionID: l.session, Topics: was.ending(), ClientInstanceID: was.Instance,
+		SessionID: l.session, Topics: ending, ClientInstanceID: was.Instance,
 	}, &answer); err != nil {
 		return err
 	}

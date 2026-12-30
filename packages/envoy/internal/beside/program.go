@@ -197,6 +197,15 @@ func (l *link) register(ctx context.Context) error {
 	return err
 }
 
+// registerAsked registers for a request of the agent. After a fault it does not wait for the heartbeat.
+func (l *link) registerAsked(ctx context.Context, asking []string) ([]string, error) {
+	warnings, err := l.registerNow(ctx, asking)
+	if err != nil {
+		l.again()
+	}
+	return warnings, err
+}
+
 // fault is why the session is not registered as the agent asked, or empty.
 func (l *link) fault() string {
 	l.mu.Lock()

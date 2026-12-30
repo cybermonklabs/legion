@@ -458,6 +458,54 @@ func TestALeftTopicTakesNoOtherAlong(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []any{base + ".>"}, left)
 	require.Equal(t, []string{base}, l.wants().Topics)
+
+	// The other way round nothing is left to take off, and no topics would mean all of them.
+	left = nil
+	require.NoError(t, l.change(func(a *asked) { a.Topics = []string{base, base + ".>"} }))
+	_, err = l.unsubscribe(t.Context(), []string{base})
+	require.NoError(t, err)
+	require.Nil(t, left, "the listener was asked to take topics off")
+	require.Equal(t, []string{base + ".>"}, l.wants().Topics)
+	require.Empty(t, l.wants().Leaving)
+}
+
+// Another agent took the role, and the next heartbeat is far away.
+func TestTheSessionDoesNotNameARoleThatItLost(t *testing.T) {
+	away := false
+	l, _ := startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
+		if away {
+			return http.StatusServiceUnavailable, listenerwire.APIError{Error: "away"}
+		}
+		return http.StatusOK, listenerwire.SessionInfo{SessionID: ownSession, Topics: []string{team}}
+	})
+	require.NoError(t, l.change(func(a *asked) { a.Role, a.Session = "lead", ownSession }))
+	require.Empty(t, l.describe(t.Context()).Role)
+	require.Len(t, l.changed, 1, "the agent hears of it only at the next heartbeat")
+
+	away = true
+	said := l.describe(t.Context())
+	require.Equal(t, "lead", said.Role)
+	require.False(t, said.Connected)
+	require.Contains(t, said.RegistrationError, "away")
+}
+
+func TestARoleThatDoesNotGoBackYetIsNotReleased(t *testing.T) {
+	away := false
+	l, _ := startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
+		if away {
+			return http.StatusServiceUnavailable, listenerwire.APIError{Error: "away"}
+		}
+		away = path == "/v1/roles/set"
+		return http.StatusOK, listenerwire.SessionInfo{SessionID: ownSession, Roles: []string{"first"}}
+	})
+	require.NoError(t, l.change(func(a *asked) { a.Role, a.Session = "first", ownSession }))
+	answer, err := l.takeRole(t.Context(), "second")
+	require.NoError(t, err)
+	raw, err := json.Marshal(answer)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "released")
+	require.Contains(t, string(raw), "the role first goes back as soon as Envoy answers")
+	require.Len(t, l.changed, 1, "it goes back only at the next heartbeat")
 }
 
 func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {

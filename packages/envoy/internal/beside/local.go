@@ -146,16 +146,27 @@ type sessionAnswer struct {
 }
 
 func (l *link) describe(ctx context.Context) sessionAnswer {
-	listed, _ := l.listed(ctx)
+	listed, unsure := l.listed(ctx)
 	trouble := l.fault()
+	if unsure != nil && trouble == "" {
+		trouble = "Envoy does not answer: " + unsure.Error()
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	answer := sessionAnswer{
-		Session: l.session, Title: l.Title, MachineID: listed.MachineID, Dir: l.Dir, Role: l.asked.Role,
+		Session: l.session, Title: l.Title, MachineID: listed.MachineID, Dir: l.Dir,
 		Connected: trouble == "" && l.hub.IsConnected(), Topics: []followed{}, Refused: append([]TopicRefusal{}, l.asked.Refused...), RegistrationError: trouble,
 	}
-	if given := l.asked.given(listed.Roles); answer.Role == "" && len(given) > 0 {
+	own := l.asked.Role
+	switch given := l.asked.given(listed.Roles); {
+	case own != "" && (unsure != nil || slices.Contains(listed.Roles, own)):
+		answer.Role = own
+	case len(given) > 0:
 		answer.Role = given[0]
+	}
+	if own != "" && answer.Role != own {
+		// Another agent took it. The registration finds that out and tells the agent.
+		l.again()
 	}
 	following := forms(l.asked.Topics)
 	for _, topic := range listed.Topics {
@@ -201,7 +212,7 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	warnings, _ := l.registerNow(ctx, topics)
+	warnings, _ := l.registerAsked(ctx, topics)
 	answer := struct {
 		Added             []string       `json:"added"`
 		Already           []string       `json:"already"`
@@ -248,7 +259,7 @@ func (l *link) unsubscribe(ctx context.Context, topics []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, _ = l.registerNow(ctx, nil)
+	_, _ = l.registerAsked(ctx, nil)
 	return struct {
 		Removed           []string `json:"removed"`
 		Kept              []string `json:"kept"`
@@ -304,8 +315,11 @@ func (l *link) takeRole(ctx context.Context, asking string) (any, error) {
 	}
 	taken.Warnings = append(taken.Warnings, answer.Warnings...)
 	if was.Role != "" && was.Role != role {
-		taken.Released = was.Role
-		_, _ = l.registerNow(ctx, nil)
+		if _, err := l.registerAsked(ctx, nil); err != nil {
+			taken.Warnings = append(taken.Warnings, "the role "+was.Role+" goes back as soon as Envoy answers: "+err.Error())
+		} else {
+			taken.Released = was.Role
+		}
 	}
 	return taken, nil
 }
