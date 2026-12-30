@@ -69,7 +69,7 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 		issue := record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "Review",
 			Repo: repo, GitHubRepo: repo, DefaultBranch: "main", Phase: phase.Reviewing, Generation: generation,
 			Status: "needs_review", DispatchStatus: "needs_review", Rank: "U", HandedOver: true}
-		if err := seedLegacyBootIssue(ctx, tx, records, issue); err != nil {
+		if err := seedLegacyBootIssue(ctx, tx, heldPredecessorRecords{records}, issue); err != nil {
 			return err
 		}
 		if err := putLegacyOpenPullRequest(ctx, tx, pr); err != nil {
@@ -164,7 +164,7 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 	assertHandoff()
 
 	applyObsoleteHoldsByHand(t, st)
-	if issue := predecessorIssue(t, st, key); issue == nil || issue.Phase != phase.Reviewing || issue.Generation != generation {
+	if issue := predecessorIssue(t, st, key); issue.Phase != phase.Reviewing || issue.Generation != generation {
 		t.Fatalf("after migration, issue = %+v; want its hold cleared, still reviewing at generation 1", issue)
 	}
 	assertHandoff()
