@@ -121,6 +121,15 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 		seen, err := window.runtime.Probe(t.Context(), *loc)
 		return err == nil && (seen.Kind == runtime.Gone || seen.Kind == runtime.NotRecordedProcess)
 	})
+	if reads := rig.board.idReadsOf(stop.event); len(reads) == 0 {
+		t.Fatalf("the architect's process stopped, but the daemon never read the delivered Backlog event %d by its id", stop.event)
+	}
+	if took := rig.logged("issue worker: a stop the worker missed is taken at its own event", map[string]string{"issue": issue.key, "seq": fmt.Sprint(stop.seq)}); took != 0 {
+		t.Fatalf("the daemon's catch-up took the Backlog stop at %d, not the delivered event: it logged that %d times", stop.seq, took)
+	}
+	if took := rig.logged("workflow: took a stop from Dispatch's current facts, which no delivered event applied", map[string]string{"issue": issue.key, "revision": fmt.Sprint(stop.seq)}); took != 0 {
+		t.Fatalf("the daemon took the Backlog stop at %d from its read of Dispatch's facts, not from the delivered event: it logged that %d times", stop.seq, took)
+	}
 	t.Logf("Backlog at revision %d stopped the architect's process", stop.seq)
 
 	rig.stopDaemon()
@@ -142,6 +151,7 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 
 type releaseWindowStop struct {
 	id        string
+	event     int64
 	seq       int64
 	raw       json.RawMessage
 	committed time.Time
@@ -168,7 +178,7 @@ func commitReleaseWindowBacklog(board *liveDispatch, key string) (releaseWindowS
 	issue.status, issue.seq = "backlog", seq
 	board.issues[key] = issue
 	board.putEvent(key, id, raw)
-	return releaseWindowStop{id: fmt.Sprintf("dispatch-%d", id), seq: seq, raw: raw, committed: time.Now()}, nil
+	return releaseWindowStop{id: fmt.Sprintf("dispatch-%d", id), event: id, seq: seq, raw: raw, committed: time.Now()}, nil
 }
 
 type releaseStartWindow struct {
