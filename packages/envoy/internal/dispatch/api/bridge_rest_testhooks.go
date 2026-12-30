@@ -98,6 +98,8 @@ func GraphExcerptTextsTimedOutForTest(v *graphExcerptTexts) bool { return v.time
 
 func HandlerRefusalMessageForTest(v *handlerRefusal) string { return v.message }
 
+const IndexBuildOverdueLineForTest = indexBuildOverdueLine
+
 const IndexRetirementDeferredLineForTest = indexRetirementDeferredLine
 
 const IndexRetirementFailedLineForTest = indexRetirementFailedLine
@@ -407,5 +409,19 @@ const VerdictAtCallForTest = verdictAtCall
 const VerdictDeniedForTest = verdictDenied
 
 var WithSweepCutoffForTest = withSweepCutoff
+
+const OwedIndexBuildRetryLineForTest = owedIndexBuildRetryLine
+
+const OwedIndexBuildWaitsLineForTest = owedIndexBuildWaitsLine
+
+const OwedIndexReadFailedLineForTest = owedIndexReadFailedLine
+
+var OwedIndexBuildReadsForTest = owedIndexBuildReads
+
+var RunIndexBuildOverdueCheckOnForTest = runIndexBuildOverdueCheckOn
+
+var RunOwedIndexBuildOnForTest = runOwedIndexBuildOn
+
+var WriteOverdueLinesForTest = writeOverdueLines
 
 var CollectMyReviewsForTest = collectMyReviews
