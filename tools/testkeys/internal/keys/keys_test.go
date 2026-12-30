@@ -658,6 +658,15 @@ func TestCodeThatIsNotFollowedLeavesNoKey(t *testing.T) {
 		"linkname": {map[string]string{
 			"low/low.go": "package low\n\nimport _ \"unsafe\"\n\nfunc Load() int64 { return v }\n\n//go:linkname v runtime.v\nvar v int64\n",
 		}, "example.com/fixture/low joins declarations by //go:linkname in low.go"},
+		"linkname to another function of the runtime": {map[string]string{
+			"low/low.go": "package low\n\nimport _ \"unsafe\"\n\n//go:linkname Load runtime.nanotime\nfunc Load() int64\n",
+		}, "example.com/fixture/low joins declarations by //go:linkname in low.go"},
+		"linkname that gives a function of ours another name": {map[string]string{
+			"low/low.go": "package low\n\nimport _ \"unsafe\"\n\n//go:linkname Load runtime/pprof.runtime_getProfLabel\nfunc Load() int64 { return 1 }\n",
+		}, "example.com/fixture/low joins declarations by //go:linkname in low.go"},
+		"linkname away from its function": {map[string]string{
+			"low/low.go": "package low\n\nimport \"unsafe\"\n\nfunc Load() unsafe.Pointer\n\n//go:linkname Load runtime/pprof.runtime_getProfLabel\nfunc other() {}\n",
+		}, "example.com/fixture/low joins declarations by //go:linkname in low.go"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -666,6 +675,21 @@ func TestCodeThatIsNotFollowedLeavesNoKey(t *testing.T) {
 			checkout.noKey(c.reason)
 		})
 	}
+}
+
+func TestALinkToWhatTheRuntimeGivesEverybodyIsFollowed(t *testing.T) {
+	t.Parallel()
+	c := newCheckout(t, map[string]string{
+		"low/low.go":      "package low\n\nimport \"unsafe\"\n\n//go:linkname label runtime/pprof.runtime_getProfLabel\nfunc label() unsafe.Pointer\n\n//go:linkname put runtime/pprof.runtime_setProfLabel\nfunc put(unsafe.Pointer)\n\n// Keep does nothing.\nfunc Keep() { put(label()) }\n",
+		"low/low_test.go": "package low\n\nimport \"testing\"\n\nfunc TestKeep(t *testing.T) { Keep() }\n\nfunc TestOther(t *testing.T) {}\n",
+	})
+	c.pkg = "./low"
+	c.steps([]string{"TestKeep", "TestOther"}, []step{
+		{"a comment", func() { c.edit("low/low.go", "// Keep does nothing.", "// Keep changes nothing.") }, nil},
+		{"the function of the runtime behind a name", func() {
+			c.edit("low/low.go", "put runtime/pprof.runtime_setProfLabel", "put runtime/pprof.runtime_getProfLabel")
+		}, []string{"TestKeep"}},
+	})
 }
 
 func module(t *testing.T, dir, version string, files map[string]string) {

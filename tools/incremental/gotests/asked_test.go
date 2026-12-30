@@ -493,6 +493,7 @@ func TestEachWayToAskTheRuntimeIsTold(t *testing.T) {
 		"GoroutineProfile": {"runtime.GoroutineProfile(make([]runtime.StackRecord, 99))", kindWhole},
 		"Goroutines":       {`pprof.Lookup("goroutine").WriteTo(io.Discard, 0)`, kindWhole},
 		"GoroutineText":    {`pprof.Lookup("goroutine").WriteTo(io.Discard, 2)`, kindWhole},
+		"GoroutineLink":    {"stacks(make([]stack, 99), nil)", kindWhole},
 		"GoroutineLeaks":   {`pprof.Lookup("goroutineleak").WriteTo(io.Discard, 0)`, kindWhole},
 		"ThreadProfile":    {"runtime.ThreadCreateProfile(make([]runtime.StackRecord, 99))", kindWhole},
 		"Threads":          {`pprof.Lookup("threadcreate").WriteTo(io.Discard, 0)`, kindWhole},
@@ -530,7 +531,7 @@ func TestEachWayToAskTheRuntimeIsTold(t *testing.T) {
 	for _, name := range []string{"io", "os", "os/exec", "reflect", "runtime", "runtime/debug", "runtime/metrics", "runtime/pprof", "runtime/trace", "syscall", "testing", "unsafe"} {
 		source += fmt.Sprintf("\t%q\n", name)
 	}
-	source += ")\n"
+	source += ")\n\ntype stack struct{ of []uintptr }\n\n//go:linkname stacks runtime.pprof_goroutineProfileWithLabels\nfunc stacks(p []stack, labels []unsafe.Pointer) (n int, ok bool)\n"
 	for name, way := range ways {
 		source += "\nfunc Test" + name + "(t *testing.T) { " + way.code + " }\n"
 	}

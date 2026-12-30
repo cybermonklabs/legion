@@ -127,7 +127,8 @@ A subtest the analysis does not follow is a different thing: it runs with its pa
 Our own code:
 
 - a package does not type-check;
-- a package compiles code that is not Go (cgo, assembly, C or `.syso`), or has a `//go:linkname`.
+- a package compiles code that is not Go (cgo, assembly, C or `.syso`);
+- a package has a `//go:linkname`, other than one directly above a function without a body that names one of the three functions of the runtime in `runtimeLinks` (`internal/summary/analyze.go`).
 
 A module dependency, which is otherwise not read:
 

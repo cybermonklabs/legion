@@ -69,6 +69,28 @@ type fileScan struct {
 	examples map[string]*doc.Example
 }
 
+// runtimeLinks are the functions of the Go runtime that a package may give a name of its own. They say no more than what
+// runtime/pprof gives everybody: the label of a goroutine, which the program itself has set, and the stacks of all goroutines.
+var runtimeLinks = []string{
+	"runtime/pprof.runtime_getProfLabel",
+	"runtime/pprof.runtime_setProfLabel",
+	"runtime.pprof_goroutineProfileWithLabels",
+}
+
+// isRuntimeLink says whether this comment gives one of them to the function that it stands above and that has no body. What
+// such a function does is the toolchain's code, which every key holds, and the hash of the function holds the comment. At
+// another place the comment would be in the hash of another declaration.
+func isRuntimeLink(f *ast.File, c *ast.Comment) bool {
+	words := strings.Fields(c.Text)
+	if len(words) != 3 || words[0] != "//go:linkname" || !slices.Contains(runtimeLinks, words[2]) {
+		return false
+	}
+	return slices.ContainsFunc(f.Decls, func(d ast.Decl) bool {
+		fn, ok := d.(*ast.FuncDecl)
+		return ok && fn.Recv == nil && fn.Body == nil && fn.Name.Name == words[1] && fn.Doc != nil && slices.Contains(fn.Doc.List, c)
+	})
+}
+
 func (a *analysis) file(f File) (inits []string) {
 	fs := &fileScan{File: f, tf: a.p.Fset.File(f.AST.FileStart), examples: map[string]*doc.Example{}}
 	if strings.HasSuffix(f.Name, "_test.go") {
@@ -83,7 +105,7 @@ func (a *analysis) file(f File) (inits []string) {
 			if isDirective(c.Text) {
 				fs.comment = append(fs.comment, c)
 			}
-			if strings.HasPrefix(c.Text, "//go:linkname") && a.s.Unknown == "" {
+			if strings.HasPrefix(c.Text, "//go:linkname") && !isRuntimeLink(f.AST, c) && a.s.Unknown == "" {
 				a.s.Unknown = a.p.Path + " joins declarations by //go:linkname in " + f.Name + ", which testkeys does not follow"
 			}
 		}
