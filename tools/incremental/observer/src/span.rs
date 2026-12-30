@@ -108,11 +108,15 @@ pub enum Item {
     Host(Cow<'static, str>),
     /// A variable that the work was given.
     Variable(String),
-    /// Where the place of this name is, with the empty one for the root: the work named a path below the root by its whole
-    /// path, or read where a place is.
+    /// Where the place of this name beside the root is: the work read a text that says so.
     Place(String),
     /// A program was started with this variable, as `NAME=value`, and the client did not give the work the same one.
     Handed(Vec<u8>),
+    /// Where the root is, which this program learned, by the real path of its file ([`crate::Seen::knows_root`]). A client can know
+    /// what some programs do with that. So no use says that the work knows the root without the program that knows it.
+    Root(String),
+    /// The same, for a program that was started with the root in the variable of this name, or that started another one so.
+    RootIn(String, String),
 }
 
 /// What is at the end of a path, with its content.
@@ -412,6 +416,8 @@ pub struct Spans {
     pub now: Arc<AtomicUsize>,
     /// [`SHARED`], [`GONE`], and then the units and the families as they came.
     pub targets: Vec<Target>,
+    /// The units that ended just now, for whoever has something to do at the end of one.
+    pub over: Vec<usize>,
     /// The spans that are open, by the process that marked them.
     open: HashMap<i32, Vec<usize>>,
     /// Where each thread is, as far as that holds ([`Spans::holds`]). It is forgotten at each mark, because then what the
@@ -485,11 +491,17 @@ impl Spans {
             forks: HashMap::new(),
             known: HashSet::new(),
             now: Arc::default(),
+            over: Vec::new(),
             heard: mem::Heard::default(),
             forked: HashSet::new(),
             named: 0,
             name,
         }
+    }
+
+    /// No process of the work is left.
+    pub fn is_over(&mut self) {
+        self.heard.is_over();
     }
 
     /// The first process of the work is there.
@@ -586,9 +598,10 @@ impl Spans {
         if me.ended.is_some_and(|ended| change.first >= ended) {
             return Beside::Past;
         }
+        let alone = [change.by];
         let units = match (by.is_unit, is_nobodys) {
-            (true, _) => vec![change.by],
-            (_, false) => by.units.clone(),
+            (true, _) => &alone[..],
+            (_, false) => &by.units,
             _ if is_beside => return Beside::Units(vec![String::new()]),
             _ => return Beside::Past,
         };
@@ -602,15 +615,15 @@ impl Spans {
         Beside::Units(units.iter().filter(|unit| ran(unit)).map(|unit| self.targets[*unit].name.clone()).collect())
     }
 
-    /// Whether all that a change was made of was over at this time: each unit that can have made it had ended. What belongs to no
-    /// unit has no end, so there its last time says it.
-    pub fn was_over(&self, change: &Change, at: usize) -> bool {
+    /// From when on all that a change was made of was over: each unit that can have made it had ended. What belongs to no unit
+    /// has no end, so there its last time says it.
+    pub fn over(&self, change: &Change) -> usize {
         let by = &self.targets[change.by];
-        let has_ended = |unit: &usize| self.targets[*unit].ended.is_some_and(|ended| ended <= at);
+        let ended = |unit: &usize| self.targets[*unit].ended.unwrap_or(usize::MAX);
         match (by.is_unit, by.units.is_empty()) {
-            (true, _) => has_ended(&change.by),
-            (_, false) => by.units.iter().all(has_ended),
-            _ => change.last < at,
+            (true, _) => ended(&change.by),
+            (_, false) => by.units.iter().map(ended).max().unwrap_or(usize::MAX),
+            _ => change.last + 1,
         }
     }
 
@@ -730,17 +743,17 @@ impl Spans {
         let over: Vec<i32> = self.open.iter().filter(is_over).map(|(who, _)| *who).collect();
         for who in over {
             for target in self.open.remove(&who).unwrap_or_default() {
-                let is_left = !self.left_running(target, who).is_empty();
+                let is_left = self.left_running(target, who).is_none_or(|left| !left.is_empty());
                 self.leave(target, is_left);
             }
         }
     }
 
     /// The processes that a unit can have started, and those below them, which still run, with when each began. `by` is the
-    /// process that began the unit.
-    fn left_running(&self, target: usize, by: i32) -> Vec<(i32, u64)> {
+    /// process that began the unit. `None` where nobody can tell.
+    fn left_running(&self, target: usize, by: i32) -> Option<Vec<(i32, u64)>> {
         if !self.forked.contains(&target) {
-            return Vec::new();
+            return Some(Vec::new());
         }
         let Target { root, at, .. } = self.targets[target];
         let is_adopted = |parent: i32, began: u64| self.is_adopted(parent, began);
@@ -791,6 +804,7 @@ impl Spans {
             });
             if let Some(old) = old {
                 self.targets[old].ended.get_or_insert(began);
+                self.over.push(old);
             }
             // The same unit once more: this time can go on from what the first time left in the memory of the process.
             if let Some(old) = old {
@@ -810,12 +824,18 @@ impl Spans {
         self.targets[one.target].ended = Some(self.now.fetch_add(1, Relaxed) + 1);
         one.is_split = who != Some(one.by);
         let (target, by) = (one.target, one.by);
+        self.over.push(target);
         // The unit can still be at work in a process that it started, and then its record stops in the middle.
         let lives_on = self.left_running(target, by);
-        if let Some(one) = self.units.get_mut(&unit) {
-            one.lives_on = lives_on;
+        let is_told = lives_on.is_some();
+        if !is_told {
+            let what = "nobody could see whether it left a process running".to_owned();
+            self.gap(target, "process", b"", what);
         }
-        self.leave(target, false);
+        if let Some(one) = self.units.get_mut(&unit) {
+            one.lives_on = lives_on.unwrap_or_default();
+        }
+        self.leave(target, !is_told);
     }
 
     /// A process that did something for a unit and lives on can hand that to a later one, over a pipe or from its memory. So
@@ -878,7 +898,7 @@ impl Spans {
         let roots: BTreeSet<Option<Root>> = units.iter().map(|one| self.targets[*one].root).collect();
         let is_adopted = |parent: i32, began: u64| self.is_adopted(parent, began);
         let is_others = |orphan: i32| roots.iter().all(|root| self.is_others(*root, orphan));
-        let orphans = mem::Orphans { first: self.first, is_adopted: &is_adopted, is_others: &is_others }.all();
+        let orphans = mem::Orphans { first: self.first, is_adopted: &is_adopted, is_others: &is_others }.all()?;
         let makers =
             roots.iter().flatten().filter(|(who, began)| mem::process(*who).is_some_and(|(_, now)| now == *began));
         let around = makers.map(|(who, _)| *who).chain(orphans).collect();
@@ -901,11 +921,10 @@ impl Spans {
     }
 
     /// The uses of paths that count for a unit, each with whether it came before the unit's own code began, and the files that
-    /// were held at that moment. `None` where nobody can tell.
-    pub fn of_start(&self, unit: &str) -> Option<(Vec<(usize, bool)>, &Files)> {
+    /// were held at that moment, if somebody could tell. `None` where nobody can tell which uses came before.
+    pub fn of_start(&self, unit: &str) -> Option<(Vec<(usize, bool)>, Option<&Files>)> {
         let (one, mut uses) = (self.units.get(unit)?, Vec::new());
         let start = &self.starts[one.start?];
-        let held = start.held.as_ref()?;
         for of in self.shared_with(one.target).0.into_iter().chain([one.target]) {
             let until = start.until.iter().find(|(at, _)| *at == of).map_or(0, |(_, until)| *until);
             uses.extend(self.targets[of].items.iter().enumerate().filter_map(|(at, item)| match item {
@@ -913,7 +932,7 @@ impl Spans {
                 _ => None,
             }));
         }
-        Some((uses, held))
+        Some((uses, start.held.as_ref()))
     }
 
     /// A process is about to be made.

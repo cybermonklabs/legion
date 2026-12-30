@@ -103,10 +103,19 @@ What it found stays in the directory of `-keep`, by the content of the go comman
 A test can also ask the go command what its cache holds, as `go build -v` tells it.
 Such a test is kept when only that changes.
 
+## A run that nobody records
+
+Without `--watch` the engine records nothing, so nothing of such a run is ever kept.
+A test that has a good record from an earlier recorded run is still kept.
+The others run as `go test` runs them: one `go test` builds the packages and says which of them runs next, and the tests of one package run together in one process.
+The go command sees the whole list at once, so it links and starts them as in a `go test` of your own, and no package is analysed for that.
+It also has the blind spot of `go test` there: it does not see that a C compiler was replaced if that gives the same version.
+Only the tests whose record names something that changed since start before the rest of their package, in a process of their own.
+So a test can pass there because of what another one left in the process, and fail once it is recorded, where it has a process of its own. The recorded result counts.
+
 ## A test that skips itself
 
 It is kept as long as nothing changes that it used until it skipped, and the engine then says `skip` beside it.
-Where the engine did not watch the test (without `--watch`), nobody knows why it skipped, so it runs each time.
 
 ## A test that uses its own binary
 
@@ -119,7 +128,7 @@ A test that only starts its binary again runs in another checkout as well, becau
 
 ## How a test is started
 
-A test process gets the arguments, the variables, the directory, the open files, the signals and the limits that `go test` gives it, but for these:
+In a recorded run, a test process gets the arguments, the variables, the directory, the open files, the signals and the limits that `go test` gives it, but for these:
 
 | What | Under this plug-in | Why |
 | --- | --- | --- |
@@ -135,21 +144,27 @@ A test process gets the arguments, the variables, the directory, the open files,
 | `LEGION_RECORD_READY` | It names a path. | A look at it tells the engine that Go has started and the tests begin. |
 | `Seccomp_filters` in `/proc/self/status` | It is one more, and `Seccomp` is 2. | The engine's recorder watches by a filter. |
 
+A test that takes a program built before the run, and compares the environment of that build with its own, finds these differences.
+So for `ENVOY_TEST_SHARED_BINARIES` of `packages/envoy/internal/cmdtest`, the `unread` of each entry names `TMPDIR`, `TEST_TELEMETRY_DIR`, `MALLOC_ARENA_MAX`, `GOTESTS_RECORD_RAW`, `GOTESTS_RECORD_WHOLE` and `LEGION_RECORD_READY`.
+Without them each test builds the program itself.
+
 Three things follow for a test that shares something with others:
 
 - `TestMain` and each `init` run for each test.
 - What processes share below `TMPDIR` under `go test`, such as a lock, a gate or a cache, they don't share here.
-- Tests that call `t.Parallel` run beside each other in processes of their own, up to `-parallel` of them, which is `GOMAXPROCS` if you don't give it.
-  Within each process the limit of the testing package counts for its subtests alone.
-  `go test` counts all of them together.
+- Tests that call `t.Parallel` run beside each other in processes of their own, as many as `go test` would run: `-parallel` of them, which is `GOMAXPROCS` if you don't give it, or the number that the package's `TestMain` sets.
+  The first process of the package says that number, and the plug-in starts no second one beside it before.
+  Within each process the number counts for its subtests alone, so more subtests can run at once than under `go test`, which counts all tests and subtests of the package together.
 
 
 ## Where the plug-in puts its files
 
-All that the plug-in makes outside the project is in one directory, `gotests-0` in the directory for temporary files. If that is another user's, the next number is taken.
-It stays after a run, and only what is in it is taken away. You can enter it but not list it, since some programs list each directory above the one they work in, as Bun does.
-So such a program finds no other test there. Root can list it all the same, and then such a test can run for nothing.
-After a run that was killed, `chmod u+r` lets you see and remove what is left.
+All that the plug-in makes outside the project is in one directory, `gotests/0` in the user's cache (`$XDG_CACHE_HOME`, else `~/.cache`). If that is another user's, the next number is taken.
+It stays after a run, and only what is in it is taken away. The test binary of each package stays until the engine has taken the end of its tests, because the engine still asks about it then: a run needs room for as many binaries as `-p` says. You can enter it and `gotests` above it but not list them, since some programs list each directory above the one they work in, as Bun does.
+So such a program finds no other test or run there, and in the cache only the name `gotests`. Root can list them all the same, and then such a test can run for nothing.
+Where there is no cache of the user, it is in the project, or its `gotests` is another user's or can be listed, the directory is `gotests-0` in the directory for temporary files, and such a program lists that directory with all that other programs put there.
+At each start the plug-in takes away what a run that was killed left there, and not what a run that still goes has.
+A test's directory for temporary files is below it, so its path is longer than under `go test`: a unix socket that a test makes there by its whole path can be longer than the 107 bytes such a path may have.
 
 ## Another checkout
 

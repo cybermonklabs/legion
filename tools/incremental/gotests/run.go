@@ -14,19 +14,20 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/tools/incremental/gotests/marks"
 	"github.com/sjawhar/legion/tools/incremental/gotests/uses"
-	"github.com/sjawhar/legion/tools/testkeys/analysis"
 )
 
 // longest is the most bytes of test names that one process is given. Linux refuses a single argument of
 // more than 128 KiB.
 const longest = 100 << 10
 
-// leftover is how long a program that a test left running may hold the output of its process.
-const leftover = 5 * time.Second
+// leftover is how long the output of a process may still come once the process has ended, as with go test (testWaitDelay in
+// cmd/go/internal/test/test.go): a program that a test left running can hold it. What is in the pipe by then still counts (output).
+func (l limits) leftover() time.Duration { return max(5*time.Second, l.time/10) }
 
 // batches says which tests share a process: none, unless they are to run together. Together, an example still
 // has a process of its own, because it takes no testing value and so nothing says what it alone ran.
@@ -34,21 +35,26 @@ func batches(names []string, together bool) [][]string {
 	if !together {
 		return slices.Collect(slices.Chunk(names, 1))
 	}
-	var out [][]string
-	var tests []string
-	size := 0
+	isExample := func(name string) bool { return strings.HasPrefix(name, "Example") }
+	out := sized(slices.DeleteFunc(slices.Clone(names), isExample))
 	for _, name := range names {
-		if strings.HasPrefix(name, "Example") {
+		if isExample(name) {
 			out = append(out, []string{name})
-			continue
 		}
-		if size += len(name) + 1; size > longest {
-			out, tests, size = append(out, tests), nil, len(name)+1
-		}
-		tests = append(tests, name)
 	}
-	if len(tests) > 0 {
-		out = append([][]string{tests}, out...)
+	return out
+}
+
+// sized puts these tests into as few processes as their names allow.
+func sized(names []string) (out [][]string) {
+	from, size := 0, 0
+	for i, name := range names {
+		if size += len(name) + 1; size > longest {
+			out, from, size = append(out, names[from:i]), i, len(name)+1
+		}
+	}
+	if from < len(names) {
+		out = append(out, names[from:])
 	}
 	return out
 }
@@ -58,7 +64,9 @@ type process struct {
 	asked    []string
 	outcomes map[string]outcome
 	// exit says what was wrong with the end of the process, and is empty where nothing was.
-	exit  string
+	exit string
+	// end is the status or the signal with which it ended.
+	end   string
 	marks marks.Process
 	// blind says why the marks and the analysis do not show what the process ran, and is empty where they do.
 	blind string
@@ -93,12 +101,15 @@ type runner struct {
 	programs string
 	limits   limits
 	holdsC   bool
-	to       io.Writer
-	unitOf   func(test string) string
+	// plain says that the binary is the one of go test, which writes no marks.
+	plain  bool
+	to     io.Writer
+	unitOf func(test string) string
 }
 
-// start runs these tests in one process.
-func (r *runner) start(ctx context.Context, names []string) (process, error) {
+// start runs these tests in one process, and calls hear with how many tests of the package may run beside each other as soon as the
+// process has said it.
+func (r *runner) start(ctx context.Context, names []string, hear func(int)) (process, error) {
 	p := process{asked: names, binary: r.binary, dir: r.named, programs: r.programs, limits: r.limits, holdsC: r.holdsC}
 	units := make([]string, len(names))
 	for i, name := range names {
@@ -126,7 +137,10 @@ func (r *runner) start(ctx context.Context, names []string) (process, error) {
 	command = slices.Concat([]string{self, "marked", string(p.home)}, units, []string{"--"}, command)
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	cmd.Dir, cmd.SysProcAttr = r.dir, endWithUs()
-	cmd.Env = append(os.Environ(), hookVariables+"RAW="+p.home.marks(), hookVariables+"WHOLE=1", "TMPDIR="+p.home.temp(), "PWD="+r.dir)
+	cmd.Env = append(os.Environ(), "TMPDIR="+p.home.temp(), "PWD="+r.dir)
+	if !r.plain {
+		cmd.Env = append(cmd.Env, hookVariables+"RAW="+p.home.marks(), hookVariables+"WHOLE=1")
+	}
 	if r.programs != "" {
 		cmd.Env = append(cmd.Env, "PATH="+strings.TrimSuffix(r.programs+string(filepath.ListSeparator)+os.Getenv("PATH"), string(filepath.ListSeparator)))
 	}
@@ -136,34 +150,130 @@ func (r *runner) start(ctx context.Context, names []string) (process, error) {
 	if _, given := os.LookupEnv(arenas); !given {
 		cmd.Env = append(cmd.Env, arenas+"=128")
 	}
-	// A program that a test left running can hold the output open. go test waits a little for it, and then
-	// calls the run failed.
-	cmd.WaitDelay = leftover
-	out, said := io.Pipe()
-	cmd.Stdout, cmd.Stderr = said, r.to
-	if err := cmd.Start(); err != nil {
+	out, said, err := os.Pipe()
+	if err != nil {
 		return p, err
 	}
-	heard := make(chan map[string]outcome)
-	go func() { heard <- read(out, r.to) }()
-	err = cmd.Wait()
+	defer out.Close()
+	// Both outputs are one pipe, as under go test. With the standard error of this program, a test would see whether somebody has a
+	// terminal there, and a record that was made without one would not hold for them.
+	cmd.Stdout, cmd.Stderr = said, said
+	err = cmd.Start()
 	_ = said.Close()
+	if err != nil {
+		return p, err
+	}
+	text := &output{from: out}
+	heard := make(chan map[string]outcome)
+	go func() {
+		most := 0
+		heard <- read(text, r.to, func() {
+			if most > 0 {
+				return
+			}
+			// The hook writes the number before a test runs any code, so before it can call t.Parallel.
+			if number, err := os.ReadFile(p.home.number()); err == nil {
+				if most = marks.Parallel(filepath.Join(p.home.marks(), string(number)+".jsonl")); most > 0 {
+					hear(most)
+				}
+			}
+		})
+	}()
+	err = cmd.Wait()
+	// A program that a test left running can hold the output open. go test waits a little for it, and then
+	// calls the run failed.
+	late := out.SetReadDeadline(time.Now().Add(r.limits.leftover()))
 	p.outcomes = <-heard
 	var failed *exec.ExitError
+	if err != nil && !errors.As(err, &failed) || late != nil {
+		return p, errors.Join(err, late)
+	}
+	p.end = cmd.ProcessState.String()
+	if signal, err := os.ReadFile(p.home.signal()); err == nil {
+		p.end = string(signal)
+	}
 	switch {
-	case errors.As(err, &failed):
-		p.exit = fmt.Sprintf("the process then ended with %d", failed.ExitCode())
-	case errors.Is(err, exec.ErrWaitDelay):
+	case failed != nil:
+		p.exit = "the process then ended with " + p.end
+	case text.held:
 		p.exit = "a program that it started still held its output"
-	case err != nil:
-		return p, err
 	}
 	number, err := os.ReadFile(p.home.number())
 	if err != nil {
 		return p, fmt.Errorf("%s started no test: %w", command[0], err)
 	}
-	p.blind = p.read(p.home.marks(), string(number)+".jsonl")
+	if !r.plain {
+		p.blind = p.read(p.home.marks(), string(number)+".jsonl")
+	}
 	return p, nil
+}
+
+// output is what a process says, until nobody holds its end of the pipe any more or the read deadline of the pipe is over.
+//
+// All that the process itself said is in the pipe when it ends, so what is there when the deadline is over still counts. This
+// program can come to read it only then: a machine with much to do, or whoever watches it, can hold it up for longer than that.
+type output struct {
+	from *os.File
+	over bool
+	// left is how many bytes can be of those that were there then: no more than the pipe holds.
+	left int
+	// held says that a program still had the other end of the pipe then.
+	held bool
+}
+
+func (o *output) Read(to []byte) (n int, err error) {
+	if !o.over {
+		if n, err = o.from.Read(to); !errors.Is(err, os.ErrDeadlineExceeded) {
+			return n, err
+		}
+		o.over = true
+		if err := o.control(func(pipe int) error {
+			const getPipeSize = 1032
+			size, _, why := syscall.Syscall(syscall.SYS_FCNTL, uintptr(pipe), getPipeSize, 0)
+			if why != 0 {
+				return os.NewSyscallError("fcntl", why)
+			}
+			o.left = int(size)
+			return nil
+		}); err != nil {
+			return 0, err
+		}
+	}
+	if o.left > 0 {
+		to = to[:min(len(to), o.left)]
+	}
+	err = o.control(func(pipe int) (err error) {
+		n, err = syscall.Read(pipe, to)
+		return err
+	})
+	switch {
+	case err == nil && n == 0:
+		return 0, io.EOF
+	case err == nil && o.left > 0:
+		o.left -= n
+		return n, nil
+	case err == nil, errors.Is(err, syscall.EAGAIN):
+		o.held = true
+		return 0, io.EOF
+	}
+	return 0, err
+}
+
+// control does not wait, and so it does not care that the deadline is over.
+func (o *output) control(do func(pipe int) error) error {
+	raw, err := o.from.SyscallConn()
+	if err != nil {
+		return err
+	}
+	for {
+		var did error
+		if err := raw.Control(func(pipe uintptr) { did = do(int(pipe)) }); err != nil {
+			return err
+		}
+		if !errors.Is(did, syscall.EINTR) {
+			return did
+		}
+	}
 }
 
 // started says whether these tests started a program.
@@ -192,7 +302,7 @@ func (p *process) read(raw, main string) string {
 		}
 		if e.Name() == main {
 			blind = ""
-			p.marks.Tests = one.Tests
+			p.marks.Tests, p.marks.Parallel = one.Tests, one.Parallel
 		} else {
 			for _, t := range one.Tests {
 				one.Shared = append(one.Shared, t.Decls...)
@@ -209,8 +319,7 @@ func (p *process) read(raw, main string) string {
 // ends says how each asked test ended, in the engine's words. Where the process died, the test that ended
 // it is failed, and one that it kept from its end is not run. Nothing says which of several tests running
 // at once ended the process, unless one of them is reported as failed, so then each of them is failed.
-// A test that skips itself is done, as it is for go test. Where nobody watched it, nobody knows why it did, so its record is
-// not complete and it is asked each time.
+// A test that skips itself is done, as it is for go test.
 func (p *process) ends() map[string]ran {
 	died := 0
 	culprit := false
@@ -235,6 +344,8 @@ func (p *process) ends() map[string]ran {
 			r.Ended = "done"
 		case o.word == wordPaused, o.word == wordRunning && died > 1 && culprit:
 			r.Ended = "not_run"
+		case o.word == wordRunning:
+			r.Ended, r.Word = "failed", o.word+", with "+p.end
 		default:
 			r.Ended = "failed"
 		}
@@ -278,12 +389,12 @@ func (f *facts) number(q question, answer any) any {
 // The engine watches the process and knows what each test looked at (marked.go). The plug-in says what no recorder can
 // see: which part of the binary each test used. The binary itself is another file at each build, and the declarations stand
 // for it.
-func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, unitOf func(test string) string) error {
-	run := uses.Of(p.marks, b)
+func (p *process) say(to *speaker, f *facts, b *analysed, name string, unitOf func(test string) string) error {
+	run := uses.Of(p.marks, b.Binary)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	shared := sharedLine{Name: name, Asked: []any{f.number(own(kindBuild, b.Name), b.Build), f.number(own(kindOrder, b.Name), b.Order)}}
-	code, stands := usesOf(b), standingIn(b)
+	shared := sharedLine{Name: name, Asked: []any{f.number(own(kindBuild, b.Name), summaryOf(b).build()), f.number(own(kindOrder, b.Name), b.Order)}}
+	code, stands := usesOf(b.Binary), standingIn(b.Binary)
 	named := func(id string) any { return f.number(own(kindCode, id), answerFor(kindCode, code[id])) }
 	decl := func(i int32) any { return named(b.Uses[i].ID) }
 	of := func(questions []question) (out []any) {
@@ -321,7 +432,7 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 		return out
 	}
 	// C can read PWD, and it tells nobody.
-	if foreignC(b) {
+	if foreignC(b.Binary) {
 		shared.Asked = append(shared.Asked, f.number(question{kind: "place"}, p.root))
 	}
 	shared.Asked = append(shared.Asked, of(stands.asked(p.marks.SharedSeen))...)
@@ -355,8 +466,10 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 		r.Asked = append(r.Asked, place(looked[test])...)
 		r.Asked = append(r.Asked, of(stands.readers(slices.Concat(t.Own, t.Left)))...)
 		switch {
-		case r.Word == "skip" && !watched:
-			r.Complete = "it skipped itself"
+		case !watched:
+			r.Complete = notRecorded
+		case b.Unknown != "":
+			r.Complete = b.Unknown
 		case p.blind != "":
 			r.Complete = p.blind
 		case !marked && len(p.asked) > 1:
@@ -432,7 +545,9 @@ func (r *runner) stage(ctx context.Context, s stage, t *turn, ended func(int, pr
 	one := func(i int) {
 		over := t.take(s.parallel)
 		defer over()
-		p, err := r.start(ctx, s.batches[i])
+		p, err := r.start(ctx, s.batches[i], t.hear)
+		// Where no test began, nothing changed the usual number.
+		t.hear(cmp.Or(p.marks.Parallel, r.limits.parallel))
 		done <- end{i, p, err}
 	}
 	go func() {

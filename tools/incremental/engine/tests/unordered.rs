@@ -224,6 +224,43 @@ fn a_reader_whose_answer_was_found_while_the_writer_wrote_runs_in_that_run() {
     assert!(plugin.asked_by_slowest.is_some_and(|ended| wrote < ended), "`make` had ended when it wrote");
 }
 
+/// `use` and `late` read what `make` writes only by way of a third: their param rests on a second answer, and that one on
+/// `made.txt`. Nobody knows that when the run lists its units, and it comes while `make` writes. The run went from the param to
+/// all on which it rests once before, and found nothing that a unit makes. After `make` it has to go there again, for both.
+#[test]
+fn readers_by_way_of_a_third_that_came_only_in_this_run_run_in_it() {
+    let scratch = Scratch::new();
+    let (is_slow, writes) = (Cell::new(false), Cell::new(true));
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        // The runs before did not say on what these rest.
+        Question::Own(kind, _) if kind == "param" && !is_slow.get() => found(&made(&scratch)),
+        Question::Own(..) if !is_slow.get() => found("the same"),
+        Question::Own(kind, _) if kind == "param" => layer(&made(&scratch), &[own("second", "")]),
+        Question::Own(kind, _) if kind == "other" => layer("the same", &[file("made.txt")]),
+        Question::Own(..) => {
+            if writes.replace(false) {
+                scratch.write("made.txt", "2");
+                sleep(Duration::from_millis(60));
+            }
+            layer("the same", &[file("made.txt")])
+        }
+        _ => yes(asked),
+    };
+    let mut units = vec![unit("make"), unit("first"), needs("looks", &["first"]), needs("beside", &["first"])];
+    units.extend([needs("use", &["beside"]), needs("late", &["beside"])]);
+    let mut plugin = readers_by_an_answer(&scratch, units, (true, &is_slow), answer);
+    (plugin.takes, plugin.slowest) = (2, Some("make".to_owned()));
+    scratch.write("in", "1");
+    (0..2).for_each(|_| drop(scratch.drive(&mut plugin)));
+    runs_nothing(&scratch, &mut plugin);
+    scratch.write("in", "2");
+    is_slow.set(true);
+    let ends = scratch.drive(&mut plugin);
+    let read = ["use.txt", "late.txt"].map(|at| scratch.read(at));
+    assert_eq!(read, ["used 2", "used 2"], "kept on the old `made.txt`: {ends:?}");
+    runs_nothing(&scratch, &mut plugin);
+}
+
 /// `use` is kept by a layer, which is dropped later in the run: `late` asks for the same param after `make` wrote, and this
 /// time the plug-in does not say on what it rests.
 #[test]
@@ -263,11 +300,6 @@ fn a_reader_that_may_be_kept_only_by_what_the_writer_writes_runs_in_that_run() {
     runs_nothing(&scratch, &mut plugin);
     scratch.write("in", "2");
     runs_in_that_run(&scratch, &mut plugin);
-}
-
-fn runs_nothing(scratch: &Scratch, plugin: &mut Closures) {
-    let kept = scratch.drive(plugin);
-    assert!(kept.values().all(|end| *end == KEPT), "{kept:?}");
 }
 
 #[test]
@@ -405,7 +437,8 @@ fn a_unit_does_not_wait_for_a_writer_that_needs_it_while_another_one_runs() {
 }
 
 /// `pack` needs `use`, and `use` reads where the plug-in says that `pack` writes: `use` can never come after `pack`, so
-/// it does not wait for it, and the run decides `use` first. The next run runs it, and it fails.
+/// it does not wait for it, and the run decides `use` first. Where `pack` then lists no unit that writes there any more, the
+/// same run decides `use` again: it runs, and it fails, and `pack`, which needs it, does not keep the end of its run.
 #[test]
 fn a_unit_that_reads_where_a_maker_writes_that_needs_it_is_decided_first() {
     let scratch = Scratch::new();
@@ -418,10 +451,11 @@ fn a_unit_that_reads_where_a_maker_writes_that_needs_it_is_decided_first() {
     assert_eq!(said["use"], Now::Waits("pack".to_owned()), "{said:?}");
     assert!(matches!(said["pack"], Now::Runs(_)), "{said:?}");
     let ends = scratch.drive(&mut plugin);
-    assert_eq!(ends["use"], KEPT, "{ends:?}");
-    assert!(matches!(ends["pack"], End::Ran(..)), "{ends:?}");
+    assert!(matches!(ends["use"], End::Failed(..)), "{ends:?}");
+    assert!(matches!(ends["pack"], End::CannotRun(_)), "{ends:?}");
     let next = scratch.drive(&mut plugin);
     assert!(matches!(next["use"], End::Failed(..)), "{next:?}");
+    assert!(matches!(next["pack"], End::CannotRun(_)), "{next:?}");
 }
 
 /// `pack` needs `r1`, and `r1` and `r2` read each other: nothing is ready, and the run takes those two, as each only turned

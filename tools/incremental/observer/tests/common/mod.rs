@@ -4,7 +4,8 @@
 use observer::{Ask, Fact, Got, Seen, Settings, Watched, Way, answer};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpListener};
+use std::net::SocketAddr;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
@@ -13,10 +14,62 @@ pub struct Scratch {
     pub at: PathBuf,
 }
 
+/// The first bytes of a file, mapped for reading and writing. The file itself is closed.
+pub struct Map(*mut u8);
+
+impl Map {
+    /// Gives it once a change of these bytes leaves the time of the file as it is: the first one after it is mapped moves that.
+    pub fn new(path: &Path) -> Self {
+        let map = Self::only_read(path);
+        map.put(b'0');
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        map
+    }
+
+    /// The same without a change: the bytes are only read.
+    pub fn only_read(path: &Path) -> Self {
+        use std::os::fd::AsRawFd;
+        let file = std::fs::File::options().read(true).write(true).open(path).unwrap();
+        let rights = libc::PROT_READ | libc::PROT_WRITE;
+        let at = unsafe { libc::mmap(std::ptr::null_mut(), 1, rights, libc::MAP_SHARED, file.as_raw_fd(), 0) };
+        assert_ne!(at, libc::MAP_FAILED);
+        unsafe { at.cast::<u8>().read_volatile() };
+        Self(at.cast())
+    }
+
+    pub fn put(&self, letter: u8) {
+        unsafe { self.0.write_volatile(letter) };
+    }
+}
+
+impl Drop for Map {
+    fn drop(&mut self) {
+        unsafe { libc::munmap(self.0.cast(), 1) };
+    }
+}
+
+/// The time of the last change of a file.
+pub fn time(path: &Path) -> (i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    let there = std::fs::metadata(path).unwrap();
+    (there.ctime(), there.ctime_nsec())
+}
+
 impl Scratch {
     /// A new one, named after the test.
     pub fn new(name: &str) -> Self {
-        let at = std::env::temp_dir().join(format!("observer-{name}-{}", std::process::id()));
+        Self::below(&std::env::temp_dir(), name)
+    }
+
+    /// One in the memory of the machine, for what changes through a [`Map`]. On a disk the kernel can write the page back at any
+    /// moment, and the next change moves the time of the file then.
+    pub fn in_memory(name: &str) -> Self {
+        let memory = Path::new("/dev/shm");
+        if memory.is_dir() { Self::below(memory, name) } else { Self::new(name) }
+    }
+
+    fn below(dir: &Path, name: &str) -> Self {
+        let at = dir.join(format!("observer-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&at);
         std::fs::create_dir_all(&at).expect("the scratch directory");
         Self { at: at.canonicalize().expect("the scratch directory") }
@@ -30,9 +83,10 @@ impl Scratch {
         }
         std::fs::write(&at, what).expect("a file");
         // The other tests of this process start programs meanwhile, and until such a one has its own program it holds all
-        // that is open here, this file too. The recorder rightly takes no answer from a file that somebody can write to.
+        // that is open here, this file too. The recorder reads a file that somebody can write to each time.
         let begin = std::time::Instant::now();
-        while answer::hash(at.as_os_str().as_encoded_bytes()) == Err(libc::EBUSY) && begin.elapsed().as_secs() < 10 {
+        while matches!(answer::hash(at.as_os_str().as_encoded_bytes()), Ok((_, true))) && begin.elapsed().as_secs() < 10
+        {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         at
@@ -49,11 +103,25 @@ pub fn apart<T: Send>(does: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|scope| scope.spawn(alone).join()).unwrap_or_else(|failed| std::panic::resume_unwind(failed))
 }
 
+/// Whether nobody has this port. The standard library asks with `SO_REUSEADDR`, and is given a port that the kernel still keeps for a
+/// connection that has ended.
+pub fn is_free(port: &u16) -> bool {
+    let at = libc::sockaddr_in {
+        sin_family: libc::AF_INET as libc::sa_family_t,
+        sin_port: port.to_be(),
+        sin_addr: libc::in_addr { s_addr: libc::INADDR_ANY },
+        sin_zero: [0; 8],
+    };
+    let one = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    assert!(one >= 0, "a socket: {}", std::io::Error::last_os_error());
+    let one = unsafe { std::os::fd::OwnedFd::from_raw_fd(one) };
+    unsafe { libc::bind(one.as_raw_fd(), (&raw const at).cast(), size_of_val(&at) as libc::socklen_t) == 0 }
+}
+
 /// An address that nobody has, and that nobody is given: the kernel picks ports from above these, for the other tests too.
 pub fn free() -> SocketAddr {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let next = |_| 10_000 + (std::process::id() % 256 * 64 + NEXT.fetch_add(1, Relaxed)) % 20_000;
-    let is_free = |port: &u16| TcpListener::bind(("0.0.0.0", *port)).is_ok();
     let port = apart(|| (0..1000).map(next).map(|port| port as u16).find(is_free).expect("a free port"));
     ([127, 0, 0, 1], port).into()
 }

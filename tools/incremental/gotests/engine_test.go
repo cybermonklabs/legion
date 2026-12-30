@@ -5,12 +5,13 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
 // given are the variables that the engine gives the plug-in here: what the go command needs, and each that a test sets.
 var given = []string{
-	"GOTESTS_PLUGIN", "HOME", "TMPDIR", "XDG_CONFIG_HOME",
+	"GOTESTS_PLUGIN", "HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
 	"CC", "CGO_ENABLED", "CPATH", "LD_LIBRARY_PATH",
 	"GOCACHE", "GOENV", "GOFLAGS", "GOMODCACHE", "GOPATH", "GOPROXY", "GOROOT", "GOSUMDB", "GOTOOLCHAIN", "GOWORK",
 	"HTTP_PROXY", "OWN_CACHE", "PROJECT_NAME", "PROJECT_ROOT", "READER_ACTION", "READER_EARLY", "READER_LATE", "READER_WORDS",
@@ -48,15 +49,35 @@ func (h *host) try(command, program, store string) (lines []string, said string,
 	if command == "run" && !h.blind {
 		args = append(args, "--watch")
 	}
+	if command == "run" && h.forced {
+		args = append(args, "--force")
+	}
 	for _, name := range given {
 		if name != h.withheld {
 			args = append(args, "--give", name)
 		}
 	}
+	for _, what := range h.accepts {
+		args = append(args, "--accept", what)
+	}
 	cmd := exec.Command(program, slices.Concat(args, []string{"--", os.Args[0]}, h.args)...)
 	cmd.Env = append(h.environ(), "GOTESTS_PLUGIN=1")
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
+	// In a session of its own the engine has no terminal, also where whoever runs this suite has one.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if h.terminal {
+		there, end := terminal(h.t)
+		cmd.Stdin, cmd.SysProcAttr.Setctty, cmd.SysProcAttr.Ctty = there, true, 0
+		if !h.quiet {
+			cmd.Stderr = there
+		}
+		defer func() {
+			if all := end(); !h.quiet {
+				said = all
+			}
+		}()
+	}
 	out, err := cmd.Output()
 	return strings.Split(strings.TrimSpace(string(out)), "\n"), stderr.String(), err
 }
@@ -75,10 +96,7 @@ func TestAnEditRunsTheTestsThatUsedWhatItChanged(t *testing.T) {
 // The engine keeps the analysis of a binary while what the plug-in says it rests on has not changed. So a
 // file or a variable that is missing from that list keeps a test wrongly, and nothing else shows it.
 func TestTheEngineAsksAgainWhereSomethingBehindAnAnswerChanged(t *testing.T) {
-	program := os.Getenv("INCREMENTAL_ENGINE")
-	if program == "" {
-		t.Skip("INCREMENTAL_ENGINE names no program")
-	}
+	program := program(t)
 	h := newHost(t)
 	// Without a workspace, nothing above the project is behind the analysis. Other programs make files there.
 	h.env = []string{"GOWORK=off"}

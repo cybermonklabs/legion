@@ -2,8 +2,9 @@
 //! answers only the thread that traces. It is the only way under gVisor.
 
 use crate::child;
-use crate::world::{Call, World};
+use crate::world::{Asks, Call, World};
 use libc::*;
+use std::collections::HashMap;
 use std::io::{Error, Result};
 use std::sync::Arc;
 use std::sync::mpsc::channel;
@@ -11,6 +12,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const GET_SYSCALL_INFO: c_uint = 0x420e;
+const EVENT_EXEC: i32 = 4;
 const EVENT_SECCOMP: i32 = 7;
 /// What the kernel says of a thread that is stopped at a call by a filter.
 const AT_SECCOMP: u8 = 3;
@@ -56,7 +58,7 @@ fn stopped_call(tid: i32) -> Result<Call> {
 /// another one lived on.
 pub fn watch(pid: i32, world: Arc<World>) -> Result<JoinHandle<(i32, bool)>> {
     let (say, said) = channel();
-    let thread = std::thread::spawn(move || {
+    let thread = std::thread::Builder::new().spawn(move || {
         let options = PTRACE_O_TRACESECCOMP
             | PTRACE_O_TRACESYSGOOD
             | PTRACE_O_TRACECLONE
@@ -67,7 +69,7 @@ pub fn watch(pid: i32, world: Arc<World>) -> Result<JoinHandle<(i32, bool)>> {
         let seized = unsafe { ptrace(PTRACE_SEIZE, pid, 0, options as c_ulong) };
         let _ = say.send(if seized == 0 { Ok(()) } else { Err(Error::last_os_error()) });
         if seized == 0 { serve(pid, &world) } else { (126, false) }
-    });
+    })?;
     said.recv().unwrap_or_else(|_| Err(Error::from_raw_os_error(EIO)))?;
     Ok(thread)
 }
@@ -77,6 +79,7 @@ pub fn watch(pid: i32, world: Arc<World>) -> Result<JoinHandle<(i32, bool)>> {
 fn serve(first: i32, world: &World) -> (i32, bool) {
     let mut ended: Option<(i32, Instant)> = None;
     let mut round = Vec::new();
+    let mut asked = HashMap::new();
     loop {
         let mut status = 0;
         let is_quick = ended.is_some() || !round.is_empty();
@@ -90,7 +93,7 @@ fn serve(first: i32, world: &World) -> (i32, bool) {
                     ended = Some((child::code(status), Instant::now()));
                     crate::mem::disown(first);
                 }
-                stopped(tid, status, world);
+                stopped(tid, status, world, &mut asked);
             });
         } else {
             match (tid, ended) {
@@ -103,16 +106,22 @@ fn serve(first: i32, world: &World) -> (i32, bool) {
     }
 }
 
-/// What the kernel gave for the call behind which a thread is stopped.
-fn gave(tid: i32) -> Option<i64> {
+/// What the kernel gave for this call, behind which a thread is stopped. Nothing where the thread is in another one: that has
+/// begun a program and has the number of the one that was in this call.
+fn gave(tid: i32, call: &Call) -> Option<i64> {
     let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
-    (unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } == 0).then_some(regs.rax.cast_signed())
+    let is_read = unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } == 0;
+    (is_read && regs.orig_rax as i32 == call.nr).then_some(regs.rax.cast_signed())
 }
 
-/// Lets a stopped thread go on. One that has ended needs nothing, but nobody saw what the call gave that it was in.
-fn stopped(tid: i32, status: i32, world: &World) {
+/// Lets a stopped thread go on. One that has ended needs nothing, but nobody saw what the call gave that it was in. `asked` has
+/// the calls of which that counts, by their threads.
+fn stopped(tid: i32, status: i32, world: &World, asked: &mut HashMap<i32, Asks>) {
     if !WIFSTOPPED(status) {
-        return world.ended(tid, None);
+        if let Some(asks) = asked.remove(&tid) {
+            world.ended(&asks, None);
+        }
+        return;
     }
     let (signal, event) = (WSTOPSIG(status), status >> 16);
     let (mut how, mut deliver) = (PTRACE_CONT, 0);
@@ -120,7 +129,8 @@ fn stopped(tid: i32, status: i32, world: &World) {
         EVENT_SECCOMP => match stopped_call(tid) {
             Ok(call) => {
                 world.take(&call);
-                if world.awaits(tid, call.nr) {
+                if let Some(asks) = world.awaits(tid, call.nr) {
+                    asked.insert(tid, asks);
                     how = PTRACE_SYSCALL;
                 }
             }
@@ -129,11 +139,24 @@ fn stopped(tid: i32, status: i32, world: &World) {
             Err(_) => world.blind("a stopped call could not be read".to_owned()),
         },
         EVENT_STOP if [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU].contains(&signal) => how = PTRACE_LISTEN,
-        0 if signal == SIGTRAP | 0x80 => match gave(tid) {
-            // This stands there where a call begins. An old kernel stops there too.
-            Some(gave) if gave == -i64::from(ENOSYS) => how = PTRACE_SYSCALL,
-            gave => world.ended(tid, gave),
-        },
+        0 if signal == SIGTRAP | 0x80 => {
+            if let Some(asks) = asked.remove(&tid) {
+                match gave(tid, asks.call()) {
+                    // This stands there where a call begins. An old kernel stops there too.
+                    Some(gave) if gave == -i64::from(ENOSYS) => {
+                        asked.insert(tid, asks);
+                        how = PTRACE_SYSCALL;
+                    }
+                    gave => world.ended(&asks, gave),
+                }
+            }
+        }
+        // The first thread of the process had this number until now. The kernel ended it and says nothing of that.
+        EVENT_EXEC => {
+            if let Some(asks) = asked.remove(&tid) {
+                world.ended(&asks, None);
+            }
+        }
         0 => {
             deliver = signal;
             crate::guard::spare(tid, signal, |_| false);
@@ -142,6 +165,35 @@ fn stopped(tid: i32, status: i32, world: &World) {
     }
     // It fails for a thread that was killed while it stood there, and the kernel skips the call of that one.
     if unsafe { ptrace(how, tid, 0, deliver as c_ulong) } != 0 {
-        world.never_made(tid);
+        asked.remove(&tid);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Settings;
+    use crate::guard::tests::Two;
+    use std::net::SocketAddr;
+
+    /// What the first thread asked for is not what the program gets that begins under its number.
+    #[test]
+    fn a_program_has_nothing_of_the_call_of_the_thread_whose_number_it_gets() {
+        let (two, world) = (Two::new(), World::new(Settings::default(), &[], String::new()));
+        let options = (PTRACE_O_TRACEEXEC | PTRACE_O_TRACESYSGOOD) as c_ulong;
+        for tid in crate::mem::threads(two.pid).unwrap() {
+            assert_eq!(unsafe { ptrace(PTRACE_SEIZE, tid, 0, options) }, 0);
+        }
+        let at = SocketAddr::from(([127, 0, 0, 1], 7001));
+        let mut asked = HashMap::from([(two.pid, world.asks_for(two.pid, at))]);
+        two.starts_now();
+        let mut status = 0;
+        assert_eq!(unsafe { waitpid(two.pid, &raw mut status, __WALL) }, two.pid);
+        assert_eq!((WSTOPSIG(status), status >> 16), (SIGTRAP, EVENT_EXEC), "it says that a program began");
+        assert_eq!(gave(two.pid, asked[&two.pid].call()), None, "that is no answer for the call of the other thread");
+        stopped(two.pid, status, &world, &mut asked);
+        assert!(asked.is_empty());
+        let gaps = world.gaps_of_all();
+        assert!(gaps.len() == 1 && gaps[0].contains("nobody could see whether the work got the address"), "{gaps:?}");
     }
 }

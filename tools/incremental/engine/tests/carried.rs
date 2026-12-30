@@ -7,6 +7,7 @@ mod common;
 use common::*;
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
+use incremental::facts::Facts;
 use incremental::file::write_records;
 use incremental::message::{Answer, Asked, Complete, Full, Given, Question, Ran, Verdict, Why};
 use incremental::store::{Maker, Store};
@@ -14,9 +15,12 @@ use incremental::world::World;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::fs;
+use std::io::{Read as _, Write as _};
+use std::os::fd::{AsRawFd as _, FromRawFd as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The units of the project: `u`, with `"older": N` where N is not 0.
 fn units(older: usize) -> Given {
@@ -709,4 +713,362 @@ fn what_older_costs() {
             median(runs),
         );
     }
+}
+
+/// Where these files of records come when somebody lists the directory.
+fn places(scratch: &Scratch, files: [&Path; 3]) -> [usize; 3] {
+    let all = fs::read_dir(scratch.store_dir().join("records")).unwrap();
+    let all: Vec<PathBuf> = all.map(|entry| entry.unwrap().path()).collect();
+    files.map(|file| all.iter().position(|one| one == file).unwrap())
+}
+
+/// Puts a pipe into `records/` that whoever lists the directory comes to after the first file and before the second. It has the
+/// name of a whole file of records, whose bytes this gives: who gets them from the pipe has read a file like any other. None
+/// where the names of the two do not let one come between: how a directory is listed goes by the names or by who came last.
+fn pipe_between(scratch: &Scratch, first: &Path, second: &Path) -> Option<(PathBuf, Vec<u8>)> {
+    let aside = scratch.path("aside");
+    (1..50).find_map(|turn| {
+        let (named, bytes) = write_records(&Facts::default(), &Maker::default(), turn, &[]);
+        let pipe = scratch.store_dir().join("records").join(&named);
+        let text = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        // SAFETY: the text ends with its zero and lives until the call returns.
+        assert_eq!(unsafe { libc::mkfifo(text.as_ptr(), 0o600) }, 0);
+        fs::copy(first, &aside).unwrap();
+        fs::remove_file(first).unwrap();
+        fs::copy(&aside, first).unwrap();
+        let [one, between, other] = places(scratch, [first, &pipe, second]);
+        if one < between && between < other {
+            return Some((pipe, bytes));
+        }
+        fs::remove_file(&pipe).unwrap();
+        None
+    })
+}
+
+/// The last run asked `b`, and the one before it only `a`. An engine has read the record of the earlier run when another
+/// process removes both, as nobody used them for long, and does not find the later one any more. `b` changed meanwhile. By the
+/// record that it has `u` would be kept, although its last run asked `b`.
+#[test]
+fn a_record_does_not_hold_because_a_later_one_went_while_the_store_was_read() {
+    let asks = Cell::new(&["a"][..]);
+    let mut plugin = plugin(2, &asks);
+    let scene = (0..100).find_map(|_| {
+        let scratch = Scratch::new();
+        scratch.write("a", "1");
+        scratch.write("b", "1");
+        asks.set(&["a"]);
+        assert_eq!(scratch.drive(&mut plugin)["u"], End::Ran(Why::NoRecord, None));
+        asks.set(&["b"]);
+        force(&scratch, scratch.store(), &mut plugin);
+        let [later, earlier] = files(&scratch).try_into().unwrap();
+        let (pipe, bytes) = pipe_between(&scratch, &earlier, &later)?;
+        Some((scratch, earlier, later, pipe, bytes))
+    });
+    let (scratch, earlier, later, pipe, bytes) = scene.expect("no pipe came between two files");
+    for file in [&later, &earlier] {
+        let long_ago = SystemTime::now() - Duration::from_secs(40 * 24 * 60 * 60);
+        fs::File::options().append(true).open(file).unwrap().set_modified(long_ago).unwrap();
+    }
+    scratch.write("b", "2");
+    let store = scratch.store_dir();
+    let ends = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            // A pipe that nobody reads can not be opened to write at once, so here the engine has come to it.
+            let mut to = loop {
+                match fs::File::options().write(true).custom_flags(libc::O_NONBLOCK).open(&pipe) {
+                    Ok(to) => break to,
+                    Err(error) => assert_eq!(error.raw_os_error(), Some(libc::ENXIO), "{error}"),
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            fs::remove_file(&pipe).unwrap();
+            let mut collect = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+            let ran = collect.args(["collect", "--days", "30", "--store"]).arg(&store).output().unwrap();
+            assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+            assert_eq!([earlier.exists(), later.exists()], [false; 2], "{}", String::from_utf8_lossy(&ran.stdout));
+            to.write_all(&bytes).unwrap();
+        });
+        scratch.drive(&mut plugin)
+    });
+    assert_eq!(ends["u"], End::Ran(Why::NoRecord, None));
+}
+
+/// Another process writes a file of records anew and removes the old one, before or after this store looks for new files. What
+/// is in it stays known, once, whichever of the two names comes first in the order of names. What is gone is forgotten.
+#[test]
+fn a_store_that_looks_again_has_what_is_there() {
+    let mut orders = [0; 2];
+    for turn in 0..40 {
+        let scratch = Scratch::new();
+        scratch.write("a", "1");
+        let asks = Cell::new(&["a"][..]);
+        scratch.drive(&mut plugin(0, &asks));
+        let mut store = scratch.store();
+        let packed = store.packed("u").unwrap().unwrap();
+        let [old] = files(&scratch).try_into().unwrap();
+        let new = scratch.store_dir().join("records").join(&packed.name);
+        assert_ne!(old, new);
+        orders[usize::from(old < new)] += 1;
+        fs::write(&new, &packed.bytes).unwrap();
+        if turn % 2 == 0 {
+            store.refresh().unwrap();
+            assert_eq!(store.records("u").len(), 1);
+        }
+        fs::remove_file(&old).unwrap();
+        for _ in 0..2 {
+            store.refresh().unwrap();
+            let ids: Vec<&str> = store.records("u").iter().map(|record| record.id.as_str()).collect();
+            assert_eq!(ids, [format!("{}:0", packed.name)]);
+        }
+        fs::remove_file(&new).unwrap();
+        store.refresh().unwrap();
+        assert_eq!((store.records("u").len(), store.units().count()), (0, 0));
+    }
+    assert!(orders.iter().all(|count| *count > 0), "{orders:?}");
+}
+
+/// What `work` does in `records/`, in its order: the name of each file that comes, with true, or goes, with false.
+fn steps(scratch: &Scratch, work: impl FnOnce()) -> Vec<(bool, String)> {
+    let text = std::ffi::CString::new(scratch.store_dir().join("records").to_str().unwrap()).unwrap();
+    // SAFETY: it takes no memory of this process.
+    let events = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+    assert!(events >= 0);
+    // SAFETY: nobody else has this descriptor.
+    let mut events = unsafe { fs::File::from_raw_fd(events) };
+    let kinds = libc::IN_DELETE | libc::IN_MOVED_TO | libc::IN_CREATE;
+    // SAFETY: the text ends with its zero and lives until the call returns.
+    assert!(unsafe { libc::inotify_add_watch(events.as_raw_fd(), text.as_ptr(), kinds) } >= 0);
+    work();
+    let mut told = [0; 1 << 14];
+    let length = events.read(&mut told).unwrap();
+    // Each event is four numbers, the second says its kind and the last how long the name after it is, with zeros at its end.
+    let (mut rest, mut steps) = (&told[..length], Vec::new());
+    while let Some((head, after)) = rest.split_at_checked(size_of::<libc::inotify_event>()) {
+        let number = |place: usize| u32::from_ne_bytes(head[4 * place..][..4].try_into().unwrap());
+        let (named, next) = after.split_at(number(3) as usize);
+        let name = named.iter().copied().take_while(|byte| *byte != 0).collect();
+        steps.push((number(1) & libc::IN_DELETE == 0, String::from_utf8(name).unwrap()));
+        rest = next;
+    }
+    steps
+}
+
+fn name_of(file: &Path) -> String {
+    file.file_name().unwrap().to_str().unwrap().to_owned()
+}
+
+/// Makes a copy of a directory, with its times.
+fn copy_dir(from: &Path, to: &Path) {
+    assert!(Command::new("cp").arg("-a").args([from, to]).status().unwrap().success());
+}
+
+/// Says that these files were written or used last 40 days ago.
+fn long_ago(files: &[&PathBuf]) {
+    for file in files {
+        let then = SystemTime::now() - Duration::from_secs(40 * 24 * 60 * 60);
+        fs::File::options().append(true).open(file).unwrap().set_modified(then).unwrap();
+    }
+}
+
+/// Collecting removes the oldest records first: another process can read the store at any moment of it, or this one can be
+/// stopped, and then a unit must not have an earlier record without a later one.
+#[test]
+fn collecting_removes_the_oldest_first() {
+    let scratch = Scratch::new();
+    let asks = Cell::new(&["a"][..]);
+    let mut plugin = plugin(2, &asks);
+    for content in ["1", "2", "3", "4", "5", "6"] {
+        scratch.write("a", content);
+        scratch.drive(&mut plugin);
+    }
+    let oldest_first: Vec<_> = files(&scratch).iter().rev().map(|file| (false, name_of(file))).collect();
+    let removed = steps(&scratch, || {
+        assert_eq!(scratch.store().collect(Duration::ZERO, 16).unwrap().records, 6);
+    });
+    assert_eq!(removed, oldest_first);
+}
+
+/// One run has recorded `u` and `v` in one file, and `u` ran once more and asked `b`. Then only `v` was in use. All that `u` has
+/// goes, also what is in the file that `v` keeps: by its earlier record it would be kept when `b` changes. That is so after
+/// each step of the collection too, since it can be stopped there.
+#[test]
+fn collecting_takes_all_of_a_unit_also_from_a_file_that_another_one_keeps() {
+    let scratch = Scratch::new();
+    ["a", "b", "c"].iter().for_each(|name| scratch.write(name, "1"));
+    let asks = Cell::new(&["a"][..]);
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => value(json!([{"unit": "u", "older": 2}, {"unit": "v", "older": 2}])),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        let asks = if name == "u" { asks.get() } else { &["c"] };
+        done(name, asks.iter().map(|path| Asked::Alone(file(path))).collect())
+    };
+    let mut plugin = Closures::new(Vec::new(), answer, run);
+    scratch.drive(&mut plugin);
+    asks.set(&["b"]);
+    force(&scratch, scratch.store(), &mut plugin);
+    scratch.write("c", "2");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+    let [later, both] = files(&scratch).try_into().unwrap();
+    let of_v = scratch.store().records("v").to_vec();
+    assert_eq!([of_v.len(), 2], [2, names(&scratch.store_dir().join("records")).len() - 1]);
+    assert!(of_v[1].id.starts_with(&name_of(&both)), "one file has the first record of each");
+    long_ago(&[&both, &later]);
+    let used = fs::metadata(&both).unwrap().modified().unwrap();
+    let before = scratch.path("before");
+    copy_dir(&scratch.store_dir(), &before);
+
+    let steps = steps(&scratch, || {
+        assert_eq!(scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60), 16).unwrap().records, 1);
+    });
+    let store = scratch.store();
+    assert!(store.records("u").is_empty());
+    let same =
+        |one: &incremental::store::Record| (one.first().to_owned(), one.at_ms, one.notes.len(), one.maker.clone());
+    let left: Vec<_> = store.records("v").iter().map(|one| same(one)).collect();
+    assert_eq!(left, of_v.iter().map(|one| same(one)).collect::<Vec<_>>());
+    let new = scratch.store_dir().join("records").join(store.records("v")[1].id.split(':').next().unwrap());
+    assert_eq!(fs::metadata(&new).unwrap().modified().unwrap(), used);
+    assert_eq!(steps, [(true, name_of(&new)), (false, name_of(&both)), (false, name_of(&later))]);
+
+    let after = scratch.path("after");
+    copy_dir(&scratch.store_dir(), &after);
+    scratch.write("b", "2");
+    for done in 0..=steps.len() {
+        fs::remove_dir_all(scratch.store_dir()).unwrap();
+        copy_dir(&before, &scratch.store_dir());
+        for (comes, name) in &steps[..done] {
+            let place = scratch.store_dir().join("records").join(name);
+            if *comes {
+                fs::copy(after.join("records").join(name), place).unwrap();
+            } else {
+                fs::remove_file(place).unwrap();
+            }
+        }
+        assert_eq!(scratch.store().records("v").len(), 2);
+        let ends = scratch.drive(&mut plugin);
+        assert!(matches!(ends["u"], End::Ran(..)), "b changed, which its last run asked: {ends:?} after {done} steps");
+        assert_eq!(ends["v"], KEPT, "after {done} steps");
+    }
+}
+
+/// A step back: an earlier record is in use, and nobody used the last one for long. Neither goes.
+#[test]
+fn collecting_leaves_all_of_a_unit_where_an_earlier_record_is_in_use() {
+    let scratch = Scratch::new();
+    let asks = Cell::new(&["a"][..]);
+    let mut plugin = plugin(0, &asks);
+    for text in ["1", "2"] {
+        scratch.write("a", text);
+        assert!(matches!(scratch.drive(&mut plugin)["u"], End::Ran(..)));
+    }
+    let [later, _] = files(&scratch).try_into().unwrap();
+    long_ago(&[&later]);
+    assert_eq!(scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60), 16).unwrap().records, 0);
+    for text in ["1", "2"] {
+        scratch.write("a", text);
+        assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "a is {text}");
+    }
+}
+
+/// Eighteen engines with one store run the unit at once, so none has what another run asked. The first to end asked `a`, all
+/// others only `b`. The unit rests on what its last twenty runs asked, which is more than a collection leaves of a unit else:
+/// without the first record it would be kept when `a` changes.
+#[test]
+fn collecting_leaves_as_many_runs_as_a_unit_rests_on() {
+    let scratch = Scratch::new();
+    ["a", "b"].iter().for_each(|name| scratch.write(name, "1"));
+    let asks = Cell::new(&["a"][..]);
+    let mut plugin = plugin(20, &asks);
+    // A run of another project may have said a smaller number before.
+    scratch.store().rests_on_runs(3).unwrap();
+    let stores: Vec<Store> = (0..18).map(|_| scratch.store()).collect();
+    for store in stores {
+        force(&scratch, store, &mut plugin);
+        asks.set(&["b"]);
+    }
+    assert!(shown(&scratch).iter().all(|record| carried(record).is_empty()), "each has what its own run asked");
+    scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60), 16).unwrap();
+    scratch.write("a", "2");
+    let ends = scratch.drive(&mut plugin);
+    assert!(matches!(ends["u"], End::Ran(..)), "a changed, which one of its last runs asked: {ends:?}");
+}
+
+/// The first record of `u` is in one file with that of `v`, and it was stated anew after that, so only the later statement
+/// counts. When all of `u` goes, the first one must not count again: the last run asked `b`, which it does not have.
+#[test]
+fn collecting_takes_a_record_also_from_where_it_was_stated_first() {
+    let scratch = Scratch::new();
+    ["a", "b", "c"].iter().for_each(|name| scratch.write(name, "1"));
+    let (all, asks) = (Cell::new("x"), Cell::new(&["a"][..]));
+    let gives = own("who gives", "C");
+    let answer = |asker: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => {
+            let view = own("view", "A");
+            value(json!([{"unit": "u", "asker": "A", "standpoint": view, "older": 2}, {"unit": "v", "older": 2}]))
+        }
+        Question::Own(kind, _) if kind == "view" => steady("x"),
+        Question::Own(..) if asker.is_none() => {
+            let (answer, rests_on) = (Some(Answer::Found(all.get().to_owned())), vec![Question::Made(())]);
+            Given::Full(Full { answer, by_asker: true, rests_on, complete: Complete::Yes, ..full() })
+        }
+        Question::Own(..) => steady("x"),
+        _ => yes(asked),
+    };
+    let run = |name: &str| match name {
+        "u" => {
+            let files = asks.get().iter().map(|path| Asked::Alone(file(path)));
+            done(name, files.chain([got(gives.clone(), "x")]).collect())
+        }
+        _ => done(name, vec![Asked::Alone(file("c"))]),
+    };
+    let mut plugin = Closures::new(Vec::new(), answer, run);
+    scratch.drive(&mut plugin);
+    all.set("x y");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
+    asks.set(&["b"]);
+    force(&scratch, scratch.store(), &mut plugin);
+    let records = scratch.store_dir().join("records");
+    let old: Vec<PathBuf> = names(&records).iter().map(|name| records.join(name)).collect();
+    assert_eq!(old.len(), 3, "the first of both, the second statement, and the last run");
+    long_ago(&old.iter().collect::<Vec<_>>());
+    scratch.write("c", "2");
+    assert!(ran_for(&scratch.drive(&mut plugin)["v"], &file("c")));
+    long_ago(&old.iter().collect::<Vec<_>>());
+    scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60), 16).unwrap();
+    assert_eq!(scratch.store().records("v").len(), 2);
+    scratch.write("b", "2");
+    assert_eq!(scratch.drive(&mut plugin)["u"], End::Ran(Why::NoRecord, None));
+}
+
+/// One collection at a time takes records out, and it goes by what is there then. Else one could write a record of a unit anew
+/// while another one, which does not know that file, removes all others of that unit.
+#[test]
+fn collecting_waits_for_another_collection_and_reads_what_that_left() {
+    let scratch = Scratch::new();
+    let asks = Cell::new(&["a"][..]);
+    let mut plugin = plugin(2, &asks);
+    scratch.write("a", "1");
+    scratch.drive(&mut plugin);
+    let records = scratch.store_dir().join("records");
+    let [first] = files(&scratch).try_into().unwrap();
+    let mut store = scratch.store();
+    let other = fs::File::open(&records).unwrap();
+    other.lock().unwrap();
+    std::thread::scope(|scope| {
+        let dir = scratch.store_dir();
+        let collects = scope.spawn(move || {
+            let mut collect = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+            collect.args(["collect", "--days", "0", "--store"]).arg(dir).output().unwrap().status.success()
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(first.exists(), "it did not wait");
+        other.unlock().unwrap();
+        assert!(collects.join().unwrap());
+    });
+    assert!(!first.exists());
+    // This store was opened before that.
+    assert_eq!(store.collect(Duration::from_secs(1000), 16).unwrap(), incremental::store::Collected::default());
+    assert!(store.records("u").is_empty());
 }

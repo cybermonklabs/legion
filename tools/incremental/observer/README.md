@@ -79,6 +79,9 @@ that name and had not ended before the call, since then nobody knows which of th
 The places that the unit made itself count too: what one unit made and another one took away is "nothing", and that is true at
 the next start as well, so no question says it.
 
+A unit that writes to a file with more than one name counts as raced with every unit that ran beside it and wrote there, also with
+one that had ended before. That can cost a run that was not needed.
+
 **Nobody asks which of the two came first.** The recorder hears of a call before the kernel makes it, so of two calls at the
 same time it knows no order. And a unit that holds a file open reads there later what others write, in a call that names no
 file. Only the end of a unit is an order that holds: it did all that it did before that.
@@ -86,6 +89,11 @@ file. Only the end of a unit is an order that holds: it did all that it did befo
 What belongs to no unit counts for each unit that it reaches, if it was done before the unit began. If a process outside the
 units changes a place while a unit that looks there is at work, the unit has the gap `moved`. So does a unit that works in a
 directory, or has one open, that another one took away or replaced.
+
+The recorder hears of no call that something outside the work makes. So it looks whether a directory on the way is still the same
+one: by its device, its inode and the time at which it was made. If it is another one, and no call of the work was to change that,
+all below it counts as changed by what belongs to no unit. It looks at each begin and each end of a unit, before a call of the
+work that can move or replace the directory, and else at the first use in each tick of the kernel's clock (1 to 10 ms).
 
 So these units are not kept, or not each time:
 
@@ -99,6 +107,9 @@ What this rule does not see:
 - Units that are open together in one process have what they do in common, so none of them races with another one of these.
 - A process or a thread that a unit leaves can have a call under way when the unit ends. The recorder heard of it before the
   end, and the kernel makes it after that.
+- Something outside the work can put another directory in the place of one, and put the first one back, all within one tick of
+  the clock. What a unit saw there in between is not known as such. Nor is a new directory with the inode of the old one, if both
+  were made in the same tick or the file system does not say when a directory was made.
 
 ## What the client has to say
 
@@ -147,8 +158,10 @@ used it. And the right to change what belongs to another user's file, as its mod
 `/tmp`: that rests on who owns it, and no record holds that.
 
 The recorder looks at each path from a process of its own. `/proc/self`, `/dev/fd` and `/dev/stdin` mean the work's process, so
-it reads there where the path leads for the work, and asks about that. A link of somebody's own that leads into `/proc`, such
-as one to `/proc/self/fd`, is the gap `process`, for each unit that uses it: also where nothing is there for the recorder.
+it reads there where the path leads for the work, and asks about that. A link that the unit itself made into `/proc` counts as
+if the unit had named what it leads to. Where such a link goes on by the directory or an open file of a process, and another
+thread or process can change that before the call is done, it is the gap `process`. So is each link into `/proc` that was there
+before the unit, such as one to `/proc/self/fd`: also where nothing is there for the recorder.
 
 Where the client has rights that no mode gives, as root has, a process that gives them up (`setuid`, `capset`, a user
 namespace) may less than the client, which can then not say what that one may. That is the gap `identity`.
@@ -170,34 +183,21 @@ and `0.0.0.0` it is asked only where the machine does not even have those. For a
 refuses an address is the gap `network`: somebody else has it, no port is left, or an error that nothing here explains. Only
 what the kernel says of the call itself, as `EINVAL` for a socket that has an address already, is nothing.
 
-Whether anybody listens for TCP at a port of loopback is the question `{"host":"listens tcp 127.0.0.1:9020"}`, `nobody` or
-`somebody`. A unit has it that calls such a port where nobody listens, so that the call is refused, in the recorder's own
-network. The work's own servers do not count in the answer: a server of the unit itself is its own doing, and one of a unit
-beside it that took the port after the call and before the end of the unit makes the two race. For UDP, for an address that
-is not loopback, and for a unit in a network of its own, that nobody listens stays the gap `network`. A server of somebody
-else that comes after the call and goes before the record is made is not seen, as a file that changes and changes back is not.
-
-The kernel's list of sockets is not enough to say `nobody`. A packet rule, such as an `iptables` REDIRECT or DNAT or an `nft`
-redirect, can pass the port on to a server that listens at another port, and the list then shows nobody where a call
-connects. So where the list shows nobody, the recorder makes a call of its own while the unit's call waits, and again when it
-makes the record; only a refusal is `nobody`. Where its first call connects, gets no reply within 2 seconds or fails else, the
-unit has the gap `network: 127.0.0.1:9020: what it answers is not in the record`. Where the call at the record connects, the
-fact changed while the work ran. The engine calls too when it checks the record, and a call that connects there is
-`somebody`. Each call reaches whatever server the rule passes the port on to, once, and sends nothing. A rule that matches
-only some processes, by user, by cgroup or by the firewall mark of the socket, can treat the unit's call and the recorder's
-differently. When the record is made, a port where only the work's own servers listen is `nobody` with no call, since a
-call would reach them.
-
 A call to a server of the unit's own is no gap, but the kernel has to pick a port for the unit's end of it. Where the network
 has more than half as many sockets as there are ports to pick from, nobody can say that one was left, and that is a gap too.
 
 A fact of the machine that changed after the work asked for it and before the record was made is the gap `host`.
 
+"Nothing is there" and "nobody may" are answers, and the work gets the same ones. Every other error of a look says only that the
+recorder could not look: the disk failed, the recorder had no descriptor or no memory left, or its path is too long where the
+work gave a shorter one from its own directory. That is the gap `look`, with the path and the error. Where the recorder itself
+lacked something, it can have missed more than that one look. So then it is the gap `recorder`, for every unit.
+
 ## How it watches
 
 | Way | Where | What it costs |
 | --- | --- | --- |
-| seccomp user notification | Linux 5.19 and later: this pod and a native build Job | 5.5 µs a stopped call on Linux 6.6 and later, 13 µs before |
+| seccomp user notification | Linux 5.19 and later, unless a container refuses `close_range`: this pod and a native build Job | 5.5 µs a stopped call on Linux 6.6 and later, 13 µs before |
 | `ptrace` with the same filter | also an older Linux, and gVisor, where notification is refused | 13 µs, 21 µs on gVisor |
 
 Of a stopped call the recorder sees what it asks for, and not what it gets. Only where the work asks for an address
@@ -281,6 +281,9 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
 - **macOS has nothing like it.** It has no seccomp and no `ptrace` that can stop a call; its sandbox cannot report what a
   process used, and `DYLD_INSERT_LIBRARIES` is refused for a program that is signed, which every system program is. On
   macOS a plug-in has to vouch for its own records (`observed_by: plug-in`).
+- **Locks by `fcntl` of the program that uses the recorder.** The recorder opens files in the process of that program and closes
+  them again, and with that the kernel drops each `fcntl` lock that the process has on such a file. The engine locks by `flock`,
+  which stays. A program that links the recorder itself loses its `fcntl` locks on files that the work looks at.
 - A thread that rewrites a path in the work's memory between the recorder's read of it and the kernel's would deceive the
   recorder. Nobody has tried that here.
 - **What comes and goes while a unit runs, by somebody who is not watched.** Three things leave no trace: a file made where
@@ -288,5 +291,41 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   clock; and a file that has its old content again at the end, where the unit read it in between.
 - **A file with two names, and a directory that is mounted at two places.** A program that compares inodes sees that two paths
   are one thing. For directories the record asks for each link on the way, which says it. For these two no question does.
+- **Files on another machine's clock.** The times of a file say whether it changed while the work ran, and a file that changed
+  just now is waited for until the clock of the files has moved on. ext4, XFS, Btrfs, F2FS and tmpfs take their times from the
+  kernel that the recorder runs on. Of any other file system the recorder does not know that. There a file that is younger than
+  50 ms is read at the first look and again at the end, and the record is incomplete where the two are not the same. Two changes
+  right after each other can go unnoticed there if the second one brings back what was there before, or if that clock is
+  more than 50 ms behind.
+- **What a stranger changes and changes back while a unit runs.** A link on the way that led elsewhere for a while, and a file that held
+  something else or was another one for a while, are other ones at the end, by their time, and the record is incomplete also where they
+  say what they said. So it is where a stranger only gave the file another name or other rights meanwhile, and the unit runs again
+  without need.
+  - A directory on the way that was moved away, had another one in its place and was moved back is seen where the recorder looked in
+    between, and it looks once in each tick of the clock while units use what is below it.
+  - Goes unnoticed: a name that came to a listed directory and went, or went and came back; and something that was there for a while
+    where the unit found nothing. There the record compares what was found and not when it changed.
+  - Where the unit itself, or another unit of this recorder, gives the file another name or takes one away, its time changes too. If a
+    stranger changes the file and changes it back while such a call is on its way, and sets the time of the last write back as well,
+    that goes unnoticed.
+  - It is no such change where the unit itself, or another unit of this recorder, gives the file another name or takes that name away.
+    Two recorders that run side by side are strangers to each other there.
+- **A write that goes on behind the time of its file.** A file gets its time as a `write` begins. So at the first look at a
+  file of a stranger the recorder asks the kernel, by a lease, whether somebody has it open for writing or mapped so. If so, it
+  reads the file then and again at the end, and the record is incomplete where the two are not the same. Where they are the same,
+  the content is the answer, also if the file is still open. No digest is kept for the time of such a file, since its content can
+  change after the unit too and leave the time. For the moment of that question, some microseconds, a stranger who opens the file
+  for writing waits, and one who opens it with `O_NONBLOCK` is refused.
+  - What changes behind the time and changes back between the two reads, while the work reads it in between, goes unnoticed.
+  - The kernel tells only the owner of a file and who has `CAP_LEASE`, and some file systems have no leases. There a file counts
+    as written to for ten seconds after its time and one more for each 4 MB of it. A single write that takes longer, or one
+    through a map, goes unnoticed.
+  - Who maps a file for writing after the look moves its time with the first change of a page. On `tmpfs`, and on a mount that
+    `virtiofs` or the like brings in, that is not always so. So on any file system but ext4, XFS, Btrfs and F2FS there is no
+    answer where somebody has the file open for writing at the end and nobody had at the look. If that one has let go of it by
+    then, or another unit read the file before and its digest is known, such a change goes unnoticed.
+  - A writer on another machine that shares the mount is seen only by the time of the file.
+- **A stranger who writes to what a unit wrote.** What a unit wrote itself is no question of it, so nobody waits for the clock
+  there. If a program outside the work changes that file before the unit reads it back, the record does not say so.
 - Where the work mounts something or takes another root (`mount`, `chroot`), a path does not mean to it what it means
   to the recorder, which reads paths from outside. That is a named gap, and the record is incomplete.

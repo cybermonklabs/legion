@@ -273,7 +273,8 @@ impl Cases {
     }
 
     /// Does a case: each line is `a <order>`, `b <order>` or `both <order>|<order>`. Gives the end of both units. After the line
-    /// `a end` or `b end` that process goes on, but no more for its unit. A line `early <order>` is done before a unit begins.
+    /// `a end` or `b end` that process goes on, but no more for its unit. A line `early <order>` is done before a unit begins, and
+    /// a line `out <order>` by a program that no recorder watches.
     fn case(&mut self, orders: &[String], always: bool) -> [End; 2] {
         self.begun(orders, always, &mut |_, _| {})
     }
@@ -348,6 +349,11 @@ impl Cases {
                 saw[at].push((order, said));
                 continue;
             }
+            if who == "out" {
+                assert_eq!(self.free.ask(&format!("in {}", root.to_str().expect("a text"))), "ok");
+                assert_eq!(self.free.ask(&format!("a {order}")), "ok", "{order}");
+                continue;
+            }
             let said = worker.ask(line);
             let mut sees = |at: usize, order: &str, said: &str| {
                 if !has_ended[at] {
@@ -391,6 +397,26 @@ impl Cases {
             back.split("; ").for_each(|order| assert_eq!(worker.ask(&format!("b {order}")), "ok", "{order}"));
         });
         end.alone = [None, None];
+        end
+    }
+
+    /// The first unit looks again and again for a file that is not in the directory that it made, and something outside the work
+    /// puts a directory with such a file in the place of that one in one call. No file of the unit's own tells it.
+    fn swapped_at_once(&mut self) -> End {
+        let root = self.scratch.at.join(format!("case{}", self.many + 1));
+        let [end, _] = self.begun(&[], false, &mut |worker, saw| {
+            std::fs::create_dir(root.join("r/w")).expect("another directory");
+            std::fs::write(root.join("r/w/p"), "1").expect("a file in it");
+            saw.push(("mkdir r/d2/m".to_owned(), worker.ask("a mkdir r/d2/m")));
+            assert_eq!(worker.ask("go until r/d2/m/p"), "ok");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let [one, other] = ["r/w", "r/d2/m"].map(|path| {
+                std::ffi::CString::new(root.join(path).into_os_string().into_encoded_bytes()).expect("a path")
+            });
+            let (at, how) = (libc::AT_FDCWD, libc::RENAME_EXCHANGE);
+            assert_eq!(unsafe { libc::renameat2(at, one.as_ptr(), at, other.as_ptr(), how) }, 0);
+            saw.push(("until r/d2/m/p".to_owned(), worker.ask("hear a")));
+        });
         end
     }
 
@@ -581,6 +607,39 @@ fn what_another_unit_did_to_ones_own_place_is_not_ones_own() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A removal finds nothing and is let go, another unit makes the file, and then the kernel makes the call and takes that away.
+/// To the recorder that call was to do nothing. Which of the two is first is another one each time, and about one time in ten
+/// meets this.
+#[test]
+fn a_unit_is_not_kept_where_a_removal_that_had_found_nothing_took_its_file() {
+    let mut cases = Cases::new("pairs-tried");
+    let orders = "b cd r/d2; both write r/l/z 0|remove ../d1/z; a mkdir r/l/../d1/z; b mkdir ../d1/x";
+    let (mut gone, mut wrong) = (0, Vec::new());
+    for _ in 0..100 {
+        let [end, _] = cases.case(&lines(orders), false);
+        gone += usize::from(end.saw.iter().any(|(order, said)| order.starts_with("mkdir") && said == "ok"));
+        if end.is_wrong() {
+            wrong.push(end.text());
+        }
+    }
+    println!("{gone} of 100 files were taken away, {} units kept wrongly", wrong.len());
+    assert!(gone > 0, "no file was taken away, so this shows nothing");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A unit read a file and writes to it by its other name. Where it read it, there is another unit's own file by then, which that write
+/// leaves as it is. So the other unit raced with nobody, and it is kept.
+#[test]
+fn a_unit_is_kept_where_another_one_wrote_only_to_the_file_that_was_at_its_place_before() {
+    let mut cases = Cases::new("pairs-was-there");
+    let orders = "a read r/d1/y; b remove r/d1/y; b write r/d1/y 1; a write r/d1/x n";
+    let [reads, makes] = cases.case(&lines(orders), true);
+    assert_eq!(makes.gaps, Vec::<String>::new(), "{}", makes.text());
+    assert!(makes.is_kept(0) && !makes.is_wrong(), "{}", makes.text());
+    // What it read was taken away while it ran.
+    assert!(reads.gaps.iter().any(|gap| gap.starts_with("raced: ")), "{:?}", reads.gaps);
+}
+
 /// Its record holds two answers about one right, so it would run again anyway. It says beside whom it ran too, so that it runs
 /// without that one then.
 #[test]
@@ -723,14 +782,70 @@ fn a_unit_is_not_kept_over_what_no_unit_did_beside_it() {
     ];
     let wrong = kept_wrongly(&mut cases, all.into_iter().map(str::to_owned));
     assert!(wrong.is_empty(), "{wrong:#?}");
+    // The first write is there for 60 ms only, and on a machine with much to do the look can come later than that.
     let mut saw = 0;
-    for _ in 0..5 {
+    for turn in 0..50 {
+        if turn >= 5 && saw > 0 {
+            break;
+        }
         let orders = "b later r/d1/y 0; b end; a open r/d1/y; a sleep 90; a get; a sleep 90";
         let [end, _] = cases.case(&lines(orders), false);
         assert!(!end.is_wrong(), "{}", end.text());
         saw += usize::from(end.saw.iter().any(|(order, said)| order == "get" && said == "\"1\""));
     }
     assert!(saw > 0, "it never saw what the process that was left wrote, so this shows nothing");
+}
+
+/// Somebody whom no recorder watches puts another directory, or a link to one, where a unit made its own, between two looks of the
+/// unit, or takes it away and makes it anew. No call says so, and what the unit does not see alone is at a place of its own, about
+/// which there is no question.
+#[test]
+fn a_unit_is_not_kept_where_a_stranger_swapped_its_own_directory() {
+    let mut cases = Cases::new("pairs-stranger");
+    let swaps = [
+        ("out rename r/d2/m r/old; out rename r/w r/d2/m", "out rename r/d2/m r/w; out rename r/old r/d2/m"),
+        ("out rename r/d2/m r/old; out symlink ../w r/d2/m", "out remove r/d2/m; out rename r/old r/d2/m"),
+        (
+            "out remove r/d2/m/p; out remove r/d2/m/s/n; out rmdir r/d2/m/s; out rmdir r/d2/m; out mkdir r/d2/m; out write r/d2/m/x 1",
+            "out new r/d2/m/p",
+        ),
+    ];
+    let looks = ["stat r/d2/m/p", "read r/d2/m/x", "list r/d2/m", "stat r/d2/m/s/n"];
+    let start = "out mkdir r/w; out write r/w/x 1; a mkdir r/d2/m; a new r/d2/m/p; a mkdir r/d2/m/s; a new r/d2/m/s/n; \
+                 a stat r/d2/m/p; a stat r/d2/m/s/n";
+    for look in looks {
+        let [a, _] = cases.case(&lines(&format!("{start}; a {look}")), true);
+        assert_eq!(a.alone[0].as_ref(), Some(&a.saw), "{look}");
+        assert!(a.is_kept(0), "with nothing swapped it is not kept, so the rest shows nothing: {look}: {:?}", a.gaps);
+    }
+    let all = swaps.iter().flat_map(|(swap, back)| {
+        looks.iter().flat_map(move |look| {
+            // The recorder looks once in each tick of the clock.
+            let swapped = format!("{start}; {swap}; a sleep 15; a {look}");
+            let taken_back = format!("{swapped}; {back}; a stat r/d2/m/p");
+            [swapped, taken_back]
+        })
+    });
+    let wrong = kept_wrongly(&mut cases, all);
+    assert!(wrong.is_empty(), "{} of 24: {wrong:#?}", wrong.len());
+}
+
+#[test]
+fn a_directory_that_a_stranger_swaps_within_one_tick_is_found_at_the_end_of_the_unit() {
+    let mut cases = Cases::new("pairs-at-once");
+    let (mut met, mut tries) = (0, 0);
+    while met < 5 && tries < 200 {
+        tries += 1;
+        let end = cases.swapped_at_once();
+        let said = &end.saw[2].1;
+        // Else the swap came before its first look.
+        if said.starts_with("nothing then file 1") {
+            assert!(!end.is_kept(0), "kept wrongly: {:?}: {:?}", end.saw, end.facts);
+            met += usize::from(said.ends_with(" in one tick"));
+        }
+    }
+    println!("{met} of {tries} swaps came between two looks in one tick");
+    assert!(met > 0, "no swap came between two looks in one tick, so this shows nothing");
 }
 
 /// A look at a directory tells its number, and the C compiler drops the second of two include directories that have the same one.
@@ -756,14 +871,113 @@ fn a_unit_is_not_kept_where_two_directories_are_one_now_or_one_is_two() {
 }
 
 /// Where a link leads counts for a unit that looks through it, also for a look before anybody changed anything: each of these is
-/// the first thing that its recorder hears.
+/// the first thing that its recorder hears. The link is the last one before the file, stands in the middle of the path, or is the
+/// first or the second of two that lead to each other.
 #[test]
 fn a_unit_is_not_kept_where_a_link_leads_now_to_what_it_makes_after_its_look() {
-    for orders in ["a stat r/l/m; a mkdir r/d2/m; a stat r/l/m", "a read r/ll/m; a write r/d2/m 1; a read r/ll/m"] {
+    for (orders, change) in [
+        ("a stat r/l/m; a mkdir r/d2/m; a stat r/l/m", "remove r/l; symlink d2 r/l"),
+        ("a mkdir r/d2/s; a read r/l/s/m; a write r/d2/s/m 1; a read r/l/s/m", "remove r/l; symlink d2 r/l"),
+        ("a read r/ll/m; a write r/d2/m 1; a read r/ll/m", "remove r/l; symlink d2 r/l"),
+        ("a read r/ll/m; a write r/d2/m 1; a read r/ll/m", "remove r/ll; symlink d2 r/ll"),
+    ] {
         let mut cases = Cases::new("pairs-first");
-        let (is_kept, saw, now) = cases.after(orders, "remove r/l; symlink d2 r/l");
-        assert_ne!(saw, now, "it shows nothing: {orders}");
-        assert!(!is_kept, "kept wrongly: {orders}: {saw:?}");
+        let (is_kept, saw, now) = cases.after(orders, change);
+        assert_ne!(saw, now, "it shows nothing: {orders}, {change}");
+        assert!(!is_kept, "kept wrongly: {orders}, {change}: {saw:?}");
+    }
+}
+
+/// While a unit looks through a link, another one turns it to another directory and turns it back, or a process does that whose unit
+/// has ended. At the end everything is as it was, and the unit saw the other directory in between.
+#[test]
+fn a_unit_is_not_kept_where_a_link_on_its_way_was_turned_and_turned_back() {
+    let mut cases = Cases::new("pairs-turned");
+    let mut all = Vec::new();
+    for (path, link, to) in [
+        ("r/l/f", "r/l", "d1"),
+        ("r/l/s/n", "r/l", "d1"),
+        ("r/ll/f", "r/l", "d1"),
+        ("r/ll/f", "r/ll", "l"),
+        ("r/ll/s/n", "r/ll", "l"),
+    ] {
+        let (turned, back) =
+            (format!("b remove {link}; b symlink d2 {link}"), format!("b remove {link}; b symlink {to} {link}"));
+        for look in ["read", "stat"] {
+            for first in ["", "b end; "] {
+                all.push(format!("{first}a {look} {path}; {turned}; a {look} {path}; {back}"));
+                all.push(format!("{first}{turned}; a {look} {path}; {back}"));
+            }
+        }
+    }
+    let many = all.len();
+    let wrong = kept_wrongly(&mut cases, all.into_iter());
+    assert!(wrong.is_empty(), "{} of {many}: {wrong:#?}", wrong.len());
+}
+
+/// The same between two runs: then the unit saw what it would see now, and is kept.
+#[test]
+fn a_unit_is_kept_where_a_link_on_its_way_leads_to_the_old_place_again() {
+    let mut cases = Cases::new("pairs-back");
+    for (link, to) in [("r/l", "d1"), ("r/ll", "l")] {
+        for orders in
+            ["a read r/ll/f; a stat r/ll/s/n", "a read r/ll/m; a write r/d2/m 1; a read r/ll/m; a remove r/d2/m"]
+        {
+            let change = format!("remove {link}; symlink d2 {link}; remove {link}; symlink {to} {link}");
+            let (is_kept, saw, now) = cases.after(orders, &change);
+            assert_eq!((is_kept, &saw), (true, &now), "{orders}, {change}");
+        }
+    }
+}
+
+/// A unit that looks through a link and makes it anew itself, as a tool does that sets its link in each run. It leads where it led, so
+/// the unit is kept, also where somebody else has made the link anew since. Only where it leads counts from one run to the next.
+#[test]
+fn a_unit_that_makes_a_link_on_its_way_anew_itself_is_kept() {
+    let mut cases = Cases::new("pairs-anew");
+    for (link, to) in [("r/l", "d1"), ("r/ll", "l")] {
+        let anew =
+            [format!("remove {link}; symlink {to} {link}"), format!("symlink {to} r/next; rename r/next {link}")];
+        for own in &anew {
+            let own: Vec<_> = own.split("; ").map(|order| format!("a {order}")).collect();
+            let own = own.join("; ");
+            for orders in [
+                format!("a read r/ll/f; {own}"),
+                format!("{own}; a read r/ll/f"),
+                format!("a read r/ll/f; {own}; a stat r/ll/s/n"),
+                format!("a read r/ll/f; {own}; a read r/ll/f; {own}"),
+            ] {
+                for change in ["write r/none 1", &anew[0], &anew[1]] {
+                    let (is_kept, ..) = cases.after(&orders, change);
+                    assert!(is_kept, "{orders}, {change}");
+                }
+            }
+        }
+    }
+}
+
+/// A unit looks through a link, turns it itself to another directory, looks through it again and turns it back. The same path was two
+/// questions, and the second one is about the other directory: what comes there makes the unit run.
+#[test]
+fn a_unit_that_turned_a_link_itself_is_not_kept_over_what_it_saw_behind_it() {
+    let mut cases = Cases::new("pairs-own-turn");
+    for (path, link, to, change) in [
+        ("r/l/f", "r/l", "d1", "write r/d2/f 1"),
+        ("r/l/s/n", "r/l", "d1", "mkdir r/d2/s; write r/d2/s/n 1"),
+        ("r/ll/f", "r/l", "d1", "write r/d2/f 1"),
+        ("r/ll/f", "r/ll", "l", "write r/d2/f 1"),
+    ] {
+        for look in ["read", "stat"] {
+            for turn in ["a remove LINK; a symlink TO LINK", "a symlink TO r/next; a rename r/next LINK"] {
+                let turn = |to: &str| turn.replace("LINK", link).replace("TO", to);
+                let orders = format!("a {look} {path}; {}; a {look} {path}; {}", turn("d2"), turn(to));
+                let (is_kept, saw, now) = cases.after(&orders, change);
+                assert_ne!(saw, now, "it shows nothing: {orders}, {change}");
+                assert!(!is_kept, "kept wrongly: {orders}, {change}: {saw:?}");
+                let (is_kept, saw, now) = cases.after(&orders, "write r/d2/z new");
+                assert_eq!((is_kept, &saw), (true, &now), "{orders}");
+            }
+        }
     }
 }
 

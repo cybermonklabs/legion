@@ -25,6 +25,13 @@
 //! of them is below `tools`, it answers for `tools` too. A unit `startby:<program>,<program>:<what>` is as `start:`, and its part
 //! names these programs too. `me` is this one. A unit `unless:` is as `by:`, and its part has no file where it looked at `store/last`.
 //!
+//! A unit `needs:<file>:<line>` gives the line to a shell, and the plug-in says before it runs that it needs that file.
+//!
+//! A unit `fails:<line>` gives the line to a shell, and fails where that does.
+//!
+//! A word `edits:<file>:<text>` writes that file when the plug-in hears its second request to run, and `edits-soon:` before it says
+//! that the unit of the first one ended.
+//!
 //! With the word `loads` among the units it names `load.sh` as the program that loads the project, and no answer rests on it.
 
 use serde_json::{Value, json};
@@ -43,6 +50,10 @@ fn names(dir: &str) -> std::io::Result<String> {
     names.sort();
     Ok(names.join(" "))
 }
+
+/// What a unit `fails:` gives.
+const WELL: &str = "well";
+const FAILED: &str = "failed";
 
 fn work(name: &str, how: &str, what: &str) -> Value {
     let text = |found: std::io::Result<String>| found.unwrap_or_else(|error| error.kind().to_string());
@@ -76,10 +87,16 @@ fn work(name: &str, how: &str, what: &str) -> Value {
             incremental::clock::settle(&[PathBuf::from(what)]);
             return json!({"file": {"path": what}});
         }
-        "shell" | "by" | "unless" => {
-            let line = if how != "shell" { what.split_once(':').expect("programs and a line").1 } else { what };
+        "shell" | "by" | "unless" | "needs" => {
+            let line =
+                if how != "shell" { what.split_once(':').expect("programs or a file, and a line").1 } else { what };
             let out = std::process::Command::new("/bin/sh").args(["-c", line]).output();
             text(out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()))
+        }
+        // Fails where the line does.
+        "fails" => {
+            let ended = std::process::Command::new("/bin/sh").args(["-c", what]).status().expect("a shell");
+            if ended.success() { WELL } else { FAILED }.to_owned()
         }
         // Reads a file and writes it in capitals beside it.
         "copy" => {
@@ -263,14 +280,20 @@ fn main() {
         hello["load"] = json!({"command": ["/bin/sh", "load.sh"]});
     }
     say(&json!({"plugin": hello}));
-    let mut late = Vec::new();
+    let edit = |kind| of(kind).for_each(|word| std::fs::write(&word[1], &word[2]).expect("a file"));
+    let (mut late, mut runs) = (Vec::new(), 0);
     for request in stdin().lock().lines() {
         let request: Value = serde_json::from_str(&request.expect("a line")).expect("a request");
         if let Some(asked) = request["answer"]["questions"].as_array() {
             let all: Vec<Value> = units.iter().map(|unit| json!({"unit": unit.split('=').next()})).collect();
             let answer = |question: &Value| match question {
                 _ if question.get("units").is_some() => json!({"value": all}),
-                _ if question.get("asks").is_some() => json!({"value": {}}),
+                _ if question.get("asks").is_some() => {
+                    let needs = question["asks"]
+                        .as_str()
+                        .and_then(|unit| how_of(unit).strip_prefix("needs:")?.split(':').next());
+                    json!({"value": needs.map_or(json!({}), |path| json!({"asks": [{"file": path}]}))})
+                }
                 _ if question.get("own") == Some(&json!(["line", "plan.txt"])) => {
                     json!({"answer": first_line(), "rests_on": [{"made": null}], "complete": true})
                 }
@@ -282,6 +305,11 @@ fn main() {
             };
             say(&json!({"answers": asked.iter().map(answer).collect::<Vec<_>>()}));
             continue;
+        }
+        runs += 1;
+        // One request is open at most, so with this one the engine has taken the end of the first.
+        if runs == 2 {
+            edit("edits");
         }
         for unit in request["run"]["units"].as_array().into_iter().flatten() {
             let name = unit["unit"].as_str().expect("its name");
@@ -340,6 +368,9 @@ fn main() {
                 outputs
             };
             let mut ran = json!({"unit": name, "ended": "done", "outputs": outputs});
+            if how == "fails" && ran["outputs"]["found"]["text"] == FAILED {
+                ran["ended"] = json!("failed");
+            }
             // What stands for the content of that file does not change here.
             if ["start", "warm"].contains(&how) {
                 let asked = json!([[{"own": ["start", "prog"]}, "yes"]]);
@@ -373,12 +404,19 @@ fn main() {
             if name == "skips" {
                 ran["outputs"] = json!({"word": {"text": "skip"}});
             }
+            // One whose plug-in names the file that it read, and leaves the answer to the engine.
+            if name == "named" {
+                ran["asked"] = json!([{"file": what}]);
+            }
             // One that knows of something that nobody can see.
             if name == "claims" {
                 (ran["complete"], ran["observed_by"]) = (json!(true), json!("plug-in"));
             }
             if name == "doubts" {
                 ran["complete"] = json!("it asked a person");
+            }
+            if runs == 1 {
+                edit("edits-soon");
             }
             say(&json!({"ran": ran}));
         }

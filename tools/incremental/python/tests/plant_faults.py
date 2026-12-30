@@ -294,21 +294,6 @@ FAULTS = {
         "",
         "notes_a_path_again",
     ),
-    "each look of Python in the process of a stage is one by an entry": (
-        "        if (entries[i] == (uintptr_t)from) return 1;",
-        "        if (from_interpreter(from)) return 1;",
-        "another_look_in_a_directory",
-    ),
-    "a look by an entry is left out": (
-        "        if (entries[i] == (uintptr_t)from) return 1;",
-        "        if (0) return 1;",
-        "by_an_entry_of_os_scandir",
-    ),
-    "a look by an entry that found nothing is not told": (
-        "if (listening() && (!answer || error == ENOENT || error == ENOTDIR)) {",
-        "if (listening() && !answer) {",
-        "by_an_entry_of_os_scandir",
-    ),
     "what Python announced from an open directory is noted": (
         "    announced = had & ~what;\n    return !!(had & what);",
         "    announced = had & ~what;\n    return dir == AT_FDCWD && (had & what);",
@@ -317,12 +302,7 @@ FAULTS = {
     "a look from an open directory is noted": (
         "    if (what == LOOKS || hooked != 1) return 1;",
         "    if (what == LOOKS || hooked != 1) return dir == AT_FDCWD;",
-        "another_look_in_a_directory",
-    ),
-    "what Python announced before the watch's own listing is lost": (
-        "    if (!on && own_listing) announced = announced_before;",
-        "    if (!on && own_listing) (void)announced_before;",
-        "watch_lists_in_an_audit_hook",
+        "look_of_python_in_the_process",
     ),
     "a look that found something notes nothing": (
         "    if (answer >= 0) note_at('l', LOOKS, dir, path, from);\n    else if",

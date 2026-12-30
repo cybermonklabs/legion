@@ -116,14 +116,6 @@ impl Hidden {
             format!("{WITH_KEY}{}:{}", self.name, hex(self.key.code(&parts)))
         }
     }
-
-    /// What stands in a store for the answer of a program of `--answers`, given as the plain digest of its bytes, its words
-    /// and what it printed ([`crate::answers::ask`]). What it printed can be a password, and the rest is in the project, so
-    /// the digest is made with the key: whoever reads the store can not try outputs against it. A run with another key has
-    /// another answer, and runs what rests on it.
-    pub fn answer(&self, digest: &str) -> String {
-        format!("{WITH_KEY}{}:{}", self.name, hex(self.key.code(&[b"the answer of a program\0", digest.as_bytes()])))
-    }
 }
 
 /// Whether both answers about a variable stand for values that nobody can compare, since they were noted with two keys.

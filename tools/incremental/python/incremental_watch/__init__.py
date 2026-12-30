@@ -1,16 +1,16 @@
 """Hears what a stage uses and did not declare: files, directories, variables and programs.
 
-A host is a program that runs the stages of a project in Python. It starts the process in which
-stages run with the variables of `environment`, calls `install` and `before_stages` there, and for
-each stage `begin`, `pause` when the stage's own code is over, and `finish_stage`, which gives what
-the stage used as a `Record`. `explain` puts one in words. In the process that loads the project it
-calls `load_begins` and `load_is_over`, and asks `questions`.
+A host is a program that runs the stages of a project in Python. In the process in which stages run
+it calls `install` and `before_stages`, and for each stage `begin`, `pause` when the stage's own code
+is over, and `finish_stage`, which gives what the stage used as a `Record`. `explain` puts one in
+words. In the process that loads the project it calls `load_begins` and `load_is_over`, and asks
+`questions`. What it looks at for itself while the project's code runs, it does in `quiet`.
 
 This package decides nothing and keeps nothing: what a record means for the next run is up to the
 engine. It knows nothing of the host.
 
 Its limits, each with the smallest example. What a stage takes in one of these ways can change, and
-the stage is kept. `missed` in its record, or `explain`, names each of the first kind:
+the stage is kept. `missed` or `unheard` in its record, or `explain`, names each of the first kind:
 
 - a variable that a started program takes and that neither its command nor its script names:
   `python -m tool`, where `tool.py` has `os.environ["LEVEL"]`;
@@ -24,12 +24,14 @@ the stage is kept. `missed` in its record, or `explain`, names each of the first
   looks for there: `subprocess.run(["ls", ".."])`;
 - a variable that is another one in each session: `os.environ["PWD"]`;
 - what came over the network, and what a container read: `docker run image`;
-- what C code reads by itself and each started program, where the process was not started with the
-  library: `pyarrow.parquet.read_table("words.parquet")`, `subprocess.run(["cat", "words.txt"])`.
-  `missed` has the name of each package with C code that was loaded, and of each program;
-- where it was, what a program read that cannot have the library, such as one of Go, one that was
-  linked without the C library, or one that calls the kernel by itself, and what a library in the
-  process reads by such calls.
+- what C code reads by itself in the process of the stage, or in one that it forked:
+  `pyarrow.parquet.read_table("words.parquet")`. `unheard` has the name of each package with C code
+  that was loaded, whether it read a file or not;
+- what a program read that cannot have the library, such as one of Go, one that was linked without
+  the C library, or one that calls the kernel by itself; and each program, where the host gave
+  `install` no library: `subprocess.run(["cat", "words.txt"])`;
+- what a started program reads after it began to watch programs of its own, as a host that runs in a
+  stage does.
 
 Nothing names these:
 
@@ -41,6 +43,8 @@ Nothing names these:
 - whether a file or directory is there that it then makes, or writes from nothing, itself, and what
   others put into such a directory later: `if os.path.exists("out"): shutil.rmtree("out")`, and then
   `os.mkdir("out")`;
+- what a look found first, where the same place in the code looks until others change it:
+  `while os.path.exists("lock"): time.sleep(1)` is over by the last one;
 - the time of a file, of which only the content counts: `os.path.getmtime("words.txt")`;
 - the size of a file that a started program asks for and does not read:
   `subprocess.run(["test", "-s", "words.txt"])`;
@@ -54,7 +58,12 @@ Nothing names these:
 - a shared library that is looked for by its name alone and is not there: `ctypes.CDLL("libx.so")`;
 - the content of a module that was imported before the stage and that a library or a pickle takes by
   its name: `pickle.load(file)`; an import statement of the project is up to the host;
-- a module that is added to an archive on `sys.path`: `code.zip`;
+- a module that is added to an archive on `sys.path`, and the archive from which the host itself
+  imports the project: `code.zip`;
+- what a load read before another one began in another thread, as there is one load at a time;
+- which library read a file, where a function of the host called it for the project:
+  `asked_by_libraries` has it only where the project, or a library that the project called, did.
+  Not tried: a pickled object of a library that itself reads and keeps a file while it is unpickled;
 - a variable that C code takes without the C library's `getenv`: `environ[0]`;
 - a call of the kernel whose number C code computes, or that is another one than `openat`:
   `syscall(SYS_openat2, ...)`;
@@ -68,7 +77,8 @@ as a path from the working directory, whatever the opener takes it for.
 from __future__ import annotations
 
 from incremental_watch._explain import explain
-from incremental_watch._library import NO_LIBRARY, environment
+from incremental_watch._hooks import quiet
+from incremental_watch._library import NO_LIBRARY
 from incremental_watch._library import write as write_library
 from incremental_watch._load import (
     asked_by_libraries,
@@ -97,7 +107,6 @@ __all__ = [
     "asked_by_libraries",
     "before_stages",
     "begin",
-    "environment",
     "explain",
     "finish_stage",
     "install",
@@ -110,6 +119,7 @@ __all__ = [
     "modules_like_pythons",
     "pause",
     "questions",
+    "quiet",
     "revision",
     "write_library",
 ]

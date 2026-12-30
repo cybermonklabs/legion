@@ -1,4 +1,4 @@
-"""What C code and started programs used. A worker is started with the library, as a host does it, and
+"""What started programs used, and what is said of C code. A worker gets the library as a host gives it, and
 does some stages one after the other."""
 
 from __future__ import annotations
@@ -26,14 +26,14 @@ WORKER = """
 import json, os, sys, incremental_watch as watch
 from incremental_watch import _library
 
-root, scratch, stages, before = os.getcwd(), sys.argv[1], json.loads(sys.argv[2]), sys.argv[3]
+root, scratch, stages, before, library = os.getcwd(), sys.argv[1], json.loads(sys.argv[2]), *sys.argv[3:]
 raw, read = [], _library.Notes.read
 def kept(notes):
     found = read(notes)
     raw.append([kind + text for kind, text in found[0]])
     return found
 _library.Notes.read = kept
-watch.install(own=[], keep=scratch + "/kept")
+watch.install(own=[], keep=scratch + "/kept", programs=library)
 if before:
     exec(before)
 watch.before_stages(root, scratch)
@@ -90,9 +90,10 @@ def do(
             str(root.parent / "scratch"),
             texts,
             textwrap.dedent(before),
+            library,
         ],
         cwd=root,
-        env=watch.environment(given, library),
+        env=given,
         capture_output=True,
         text=True,
     )
@@ -116,18 +117,109 @@ def compiled(where: pathlib.Path, text: str, *flags: str) -> str:
     return str(where / "made")
 
 
-def test_c_code_of_the_stage(stages: Stages) -> None:
+def test_a_database_of_the_stage(stages: Stages) -> None:
     (one,) = stages("import sqlite3; sqlite3.connect('file:words.txt?mode=ro', uri=True).close()")
     assert one["files"] == ["words.txt", "words.txt-journal", "words.txt-wal"]
-    assert one["missed"] == []
+    assert one["missed"] + one["unheard"] == []
 
 
-def test_what_python_opens_itself_is_not_noted_twice(root: pathlib.Path, library: str) -> None:
-    ((one,), (*_, raw)) = do(
-        root, library, "import os, wave; open('words.txt').read(); os.listdir('notes')"
+def test_the_library_comes_as_a_stage_starts_its_first_program(
+    root: pathlib.Path, library: str
+) -> None:
+    """A stage that starts nothing pays nothing: no library, no notes, no other variable."""
+    looks = """
+        import os
+        maps = open("/proc/self/maps").read()
+        open("seen.txt", "a").write(f"{'/watch-' in maps} {sorted(os.environ) == sorted(before)}\\n")
+    """
+    starts = "import subprocess; subprocess.run(['cat', 'words.txt'], check=True)"
+    keeps = "import builtins; builtins.before = dict(os.environ)"
+    records, raw = do(root, library, looks, starts, looks, starts, looks, before=keeps)
+    assert (root / "seen.txt").read_text().split("\n")[:-1] == [
+        "False True",
+        *["True True"] * 2,
+    ]
+    assert [one["files"] == ["words.txt"] for one in records] == [
+        False,
+        True,
+        False,
+        True,
+        False,
+    ]
+    assert len(raw) == 2
+
+
+def test_what_the_stage_did_before_its_first_program_counts(
+    root: pathlib.Path, stages: Stages
+) -> None:
+    """The names in a directory that the stage itself changed since it began are not those that it
+    found there."""
+    (one,) = stages("""
+        import os, subprocess
+        open("notes/own.txt", "w").close()
+        subprocess.run(["sh", "-c", "ls notes; echo x > notes/more.txt; echo y > notes/own.txt"])
+    """)
+    assert (one["dirs"], one["made_in"]) == (
+        ["notes"],
+        {"notes": ["more.txt", "own.txt"]},
     )
-    assert (one["files"], one["dirs"]) == (["words.txt"], ["notes"])
-    assert [line for line in raw if str(root) in line] == []
+
+
+def test_programs_that_threads_start_at_once_are_heard(root: pathlib.Path, stages: Stages) -> None:
+    for number in range(8):
+        (root / f"notes/{number}.txt").write_text("x")
+    work = """
+        import subprocess, threading
+        ready = threading.Barrier(8)
+        def start(number):
+            ready.wait()
+            subprocess.run(["cat", f"notes/{number}.txt"], check=True)
+        threads = [threading.Thread(target=start, args=(number,)) for number in range(8)]
+        [thread.start() for thread in threads], [thread.join() for thread in threads]
+    """
+    for one in stages(work, work):
+        assert one["files"] == [f"notes/{number}.txt" for number in range(8)]
+        assert one["unheard"] == []
+
+
+@pytest.mark.parametrize("what", ["", "no library", "a library of something else"])
+def test_a_program_that_nobody_can_hear_is_said(
+    what: str, root: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    given = tmp_path / "library.so"
+    if what:
+        given.write_text(what)
+    ((one,), _) = do(root, str(given), "import os; os.system('cat words.txt')")
+    assert one["files"] == [] and one["missed"] == []
+    (said,) = one["unheard"]
+    assert said.startswith("nobody watched what sh used: ") and str(given) in said
+
+
+def test_a_stage_that_watches_programs_itself_is_said(root: pathlib.Path, library: str) -> None:
+    """As a stage that runs another Pivot: what its programs use, that one hears."""
+    inner = f"""
+        import json, os, subprocess, incremental_watch as watch
+        open("words.txt").close()
+        watch.install(own=[], programs={library!r})
+        watch.begin(os.getcwd(), {str(root.parent / "inner")!r})
+        subprocess.run(["cat", "notes/one.txt"], check=True, capture_output=True)
+        print(json.dumps(watch.finish_stage()))
+    """
+    (root / "inner.py").write_text(textwrap.dedent(inner))
+    ((one,), _) = do(
+        root,
+        library,
+        f"""
+        import subprocess
+        given = [{sys.executable!r}, "inner.py"]
+        open("inner.json", "w").write(subprocess.run(given, check=True, stdout=-1, text=True).stdout)
+        """,
+    )
+    heard = json.loads((root / "inner.json").read_text())
+    assert (heard["files"], heard["unheard"]) == (["notes/one.txt"], [])
+    assert "words.txt" in one["files"] and "notes/one.txt" not in one["files"]
+    (said,) = one["unheard"]
+    assert "it begins to watch programs of its own" in said and "python" in said
 
 
 LISTS = "import os\nfor entry in os.scandir({}): {}"
@@ -142,7 +234,11 @@ def test_a_look_by_an_entry_of_a_directory_is_a_read(
     (root / "notes/deep").mkdir()
     for one in stages(*[LISTS.format(place, look)] * 2):
         files = [file for file in one["files"] if file != "notes"]  # which it opens to list it
-        assert (files, one["dirs"], one["missed"]) == (["notes/one.txt"], ["notes"], [])
+        assert (files, one["dirs"], one["missed"] + one["unheard"]) == (
+            ["notes/one.txt"],
+            ["notes"],
+            [],
+        )
 
 
 def test_an_entry_of_which_nobody_asks_more_than_its_kind_is_no_read(stages: Stages) -> None:
@@ -162,7 +258,7 @@ def test_an_entry_that_is_gone_when_it_is_asked_is_a_look_that_found_nothing(
         except FileNotFoundError:
             pass
     """)
-    assert one["files"] == [] and one["missed"] == []
+    assert one["files"] == [] and one["missed"] + one["unheard"] == []
 
 
 def test_a_module_from_a_directory_that_was_listed_is_no_read(
@@ -200,12 +296,12 @@ def test_what_the_host_does_in_a_stage_is_no_use_of_it(work: str, stages: Stages
     assert "notes/one.txt" in two["files"]
 
 
-def test_the_looks_of_the_watch_leave_no_note(root: pathlib.Path, library: str) -> None:
+def test_what_python_itself_does_leaves_no_note(root: pathlib.Path, library: str) -> None:
     for name in ("old", "gone", "from"):
         (root / "notes" / name).write_text("old")
-    time.sleep(0.05)  # a directory that is older than the stage is listed by the watch
     work = """
-        import os
+        import os, subprocess
+        subprocess.run(["true"], check=True)
         os.lstat("notes/one.txt")
         open("notes/new", "w").close()
         os.lstat("notes/old")
@@ -221,7 +317,7 @@ def test_the_looks_of_the_watch_leave_no_note(root: pathlib.Path, library: str) 
                 pass
     """
     (record,), raw = do(root, library, work)
-    assert raw[-1] == []
+    assert [line for line in raw[-1] if str(root) in line] == []
     assert record["files"] == []
 
 
@@ -232,7 +328,7 @@ def test_a_program(stages: Stages) -> None:
     assert one["searched"] == ["cat"]
     assert "PATH" not in one["variables"]
     assert one["links"] == []
-    assert one["missed"] == []
+    assert one["missed"] + one["unheard"] == []
 
 
 @pytest.mark.parametrize(
@@ -257,7 +353,7 @@ def test_what_a_program_and_those_that_it_starts_use(stages: Stages, starts: str
     assert "words.txt" in one["files"]
     assert "notes" in one["dirs"]
     assert "maybe.txt" in one["links"]
-    assert one["missed"] == []
+    assert one["missed"] + one["unheard"] == []
 
 
 def test_a_program_that_lists_a_directory_above_the_project(
@@ -277,6 +373,35 @@ def test_a_program_that_lists_a_directory_above_the_project(
     assert _stage._ABOVE in program["missed"] and _stage._ABOVE in above["missed"]
     assert stage["dirs"] == [str(root.parent)]
     assert stage["files"] == [] and _stage._ABOVE not in stage["missed"]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import os; os.listdir('..')",
+        "import os; list(os.scandir('..'))",
+        "import glob; glob.glob('../*')",
+        "import os; next(os.walk('..'))",
+    ],
+    ids=["listdir", "scandir", "glob", "walk"],
+)
+def test_a_started_python_whose_own_code_lists_a_directory_above_the_project(
+    root: pathlib.Path, stages: Stages, code: str
+) -> None:
+    """A Python that the stage starts asks for that listing as deliberately as the stage's own
+    Python does, so the listing is compared, above the project too; a program that walks up and
+    lists each directory on its way (`ls ..`, as bun does) stays named, with its four names. What
+    such a Python lists as it starts (`site`, its imports) still adds nothing."""
+    nothing, started, walks_up = stages(
+        "import subprocess, sys; subprocess.run([sys.executable, '-c', 'pass'], check=True)",
+        f"import subprocess, sys; subprocess.run([sys.executable, '-c', {code!r}], check=True)",
+        "import subprocess; subprocess.run(['ls', '..'], check=True)",
+    )
+    assert started["dirs"] == [str(root.parent)]
+    assert started["files"] == [] and _stage._ABOVE not in started["missed"]
+    assert walks_up["dirs"] == []
+    assert _stage._ABOVE in walks_up["missed"]
+    assert (nothing["dirs"], nothing["files"], nothing["missed"]) == ([], [], [])
 
 
 def test_a_file_that_a_program_changes(root: pathlib.Path, stages: Stages) -> None:
@@ -340,8 +465,11 @@ def test_a_directory_where_a_program_puts_its_file_is_as_it_saw_it(
         assert one["made_in"] == ({} if is_listed else {"notes": ["own.txt"]})
         assert (one["files"], one["links"]) == ([], ["notes/no"])
         assert one["left"] == [path for path in one["got"] if path == "notes/own.txt"]
-        assert one["as_of"].keys() == {"notes", "notes/no"}
-        assert one["missed"] == []
+        # The names that a list gave are said where the directory changed after that.
+        is_known = way == "the stage after a program" and not is_later
+        assert one["as_of"].keys() == ({"notes/no"} if is_known else {"notes", "notes/no"})
+        assert one["found_in"].keys() == ({"notes"} if is_known else set())
+        assert one["missed"] + one["unheard"] == []
 
 
 @pytest.mark.parametrize("change", ["touch notes/other", "rm notes/one.txt"])
@@ -358,6 +486,29 @@ def test_a_directory_that_somebody_else_changes_beside_a_program_is_not(
         import subprocess, sys
         subprocess.run(["sh", "-c", "echo own > notes/own.txt; ls notes"], capture_output=True)
         assert sys.other.communicate(b"go\\n")[0] == b"done\\n"
+        """
+    os.utime(root / "notes", (1, 1))
+    (one,) = stages(text, before=other)
+    assert one["dirs"] == one["wrote_in"] == ["notes"]
+    assert one["as_of"] == {}
+
+
+def test_a_directory_that_somebody_else_changes_before_the_first_program_is_not(
+    root: pathlib.Path, stages: Stages
+) -> None:
+    """The names count from the begin of the stage, not from its first program: that one starts here
+    longer after the change than the time of a file can be off."""
+    other = """
+        import subprocess, sys
+        pipe = subprocess.PIPE
+        line = "read go; touch notes/other; echo done"
+        sys.other = subprocess.Popen(["sh", "-c", line], stdin=pipe, stdout=pipe)
+        """
+    text = """
+        import subprocess, sys, time
+        assert sys.other.communicate(b"go\\n")[0] == b"done\\n"
+        time.sleep(0.1)
+        subprocess.run(["sh", "-c", "echo own > notes/own.txt; ls notes"], capture_output=True)
         """
     os.utime(root / "notes", (1, 1))
     (one,) = stages(text, before=other)
@@ -400,20 +551,95 @@ def test_what_a_forked_process_uses(stages: Stages, starts: str) -> None:
     assert "LEVEL" in one["variables"]
 
 
-@pytest.mark.parametrize("is_there", [False, True])
-def test_a_module_that_a_forked_process_looks_for(
-    is_there: bool, root: pathlib.Path, stages: Stages
+FORKS = """
+    import ctypes, os, signal
+    child = os.fork()
+    if not child:
+        {}
+        os.kill(os.getpid(), signal.SIGKILL)
+    os.waitpid(child, 0)
+"""
+
+
+def test_what_a_forked_process_used_before_it_was_killed(stages: Stages) -> None:
+    (one,) = stages(FORKS.format("open('words.txt').read()"))
+    assert (one["files"], one["unheard"]) == (["words.txt"], [])
+
+
+def test_a_forked_process_that_says_nothing_is_named(root: pathlib.Path, library: str) -> None:
+    dies = """
+        import os, signal
+        from incremental_watch import _stage
+        _stage._Forked.is_here = lambda *_: os.kill(os.getpid(), signal.SIGKILL)
+    """
+    starts = "import subprocess; subprocess.run(['cat', 'words.txt'], check=True)"
+    ((one, after), _) = do(root, library, FORKS.format(""), starts, before=dies)
+    said = "nobody watched what a process that it forked used: it did not say that it can be heard"
+    assert (one["unheard"], after["unheard"]) == ([said], [])
+
+
+def test_c_code_that_a_forked_process_loads_is_named(root: pathlib.Path, stages: Stages) -> None:
+    """The process of the stage and its later stages do not have it."""
+    made = compiled(root.parent, OWN_CALLS, "-shared", "-fPIC")
+    one, after = stages(FORKS.format(f"ctypes.CDLL({made!r}).look(b'words.txt')"), "1")
+    assert "words.txt" not in one["files"]
+    assert one["unheard"] == [
+        "C code that was loaded in a process that it forked can have read files, "
+        "and nobody hears it: made"
+    ]
+    assert after["unheard"] == []
+
+
+def test_c_code_of_the_stage_and_of_its_fork_is_named_once(
+    root: pathlib.Path, stages: Stages
 ) -> None:
-    """The process saw the names in the directory, so it knows that none is that of the module."""
-    if is_there:
-        (root / "notes/plugin.py").write_text("")
+    made = compiled(root.parent, OWN_CALLS, "-shared", "-fPIC")
+    loads = f"ctypes.CDLL({made!r}).look(b'words.txt')"
+    (one,) = stages(f"import ctypes; {loads}\n" + textwrap.dedent(FORKS).format(loads))
+    assert one["unheard"] == [
+        "C code that was loaded can have read files, and nobody hears it: made"
+    ]
+
+
+def test_a_fork_that_c_code_makes_is_not_silent(stages: Stages) -> None:
     (one,) = stages("""
+        import ctypes, os
+        child = ctypes.CDLL(None).fork()
+        if not child:
+            open('words.txt').read()
+            os._exit(0)
+        os.waitpid(child, 0)
+    """)
+    assert one["unheard"] == [
+        "C code that was loaded can have read files, and nobody hears it: the C library"
+    ]
+
+
+LOOKS_FOR = {
+    "a fork": """
         import multiprocessing, sys
         from importlib.util import find_spec
         sys.path.insert(0, "notes")
         with multiprocessing.get_context("fork").Pool(1) as pool:
             pool.map(find_spec, ["plugin"])
-    """)
+        """,
+    "a python": """
+        import subprocess, sys
+        line = "import sys; from importlib.util import find_spec; find_spec('plugin')"
+        subprocess.run([sys.executable, "-c", line], env={"PYTHONPATH": "notes"}, check=True)
+        """,
+}
+
+
+@pytest.mark.parametrize("is_there", [False, True])
+@pytest.mark.parametrize("way", LOOKS_FOR)
+def test_a_module_that_a_started_process_looks_for(
+    way: str, is_there: bool, root: pathlib.Path, stages: Stages
+) -> None:
+    """The process saw the names in the directory, so it knows that none is that of the module."""
+    if is_there:
+        (root / "notes/plugin.py").write_text("")
+    (one,) = stages(LOOKS_FOR[way])
     assert "notes/plugin" in one["links"]
     assert one["got"].get("notes/plugin", "not known") == ("not known" if is_there else None)
 
@@ -478,27 +704,21 @@ def test_a_program_that_is_not_linked_to_the_c_library_is_named(
     text = 'void _start(void) { __asm__("mov $60, %eax\\n xor %edi, %edi\\n syscall"); }\n'
     alone = compiled(root.parent, text, "-static", "-nostdlib", "-ffreestanding")
     (one,) = stages(f"import subprocess; subprocess.run([{alone!r}], check=True)")
-    assert [line.split(": ")[0] for line in one["missed"]] == [f"nobody watched what {alone} used"]
+    assert [line.split(": ")[0] for line in one["unheard"]] == [f"nobody watched what {alone} used"]
 
 
-def test_a_library_that_calls_the_kernel_itself_is_named(
-    root: pathlib.Path, stages: Stages
-) -> None:
+def test_c_code_of_the_stage_is_named(root: pathlib.Path, stages: Stages) -> None:
+    """Nobody hears what it reads, whether the stage starts a program or not."""
     made = compiled(root.parent, OWN_CALLS, "-shared", "-fPIC")
-    (one,) = stages(f"import ctypes; ctypes.CDLL({made!r}).look(b'words.txt')")
-    assert [line.split(" can use")[0] for line in one["missed"]] == [made]
-
-
-def test_a_library_loaded_before_the_stage_is_named_too(root: pathlib.Path, stages: Stages) -> None:
-    made = compiled(
-        root.parent,
-        OWN_CALLS,
-        "-shared",
-        "-fPIC",
-    )
-    one, two = stages("1", "2", before=f"import ctypes; ctypes.CDLL({made!r})")
-    for record in (one, two):
-        assert [line.split(" can use")[0] for line in record["missed"]] == [made]
+    starts = "import subprocess; subprocess.run(['true'], check=True)"
+    loads = f"import ctypes; ctypes.CDLL({made!r}).look(b'words.txt')"
+    before, *after = stages(starts, loads, starts, "1")
+    assert before["unheard"] == []
+    for one in after:
+        assert "words.txt" not in one["files"]
+        assert one["unheard"] == [
+            "C code that was loaded can have read files, and nobody hears it: made"
+        ]
 
 
 def test_a_program_that_was_not_found_is_not_named(stages: Stages) -> None:
@@ -510,7 +730,7 @@ def test_a_program_that_was_not_found_is_not_named(stages: Stages) -> None:
             pass
         subprocess.run(['sh', 'no-such-script.sh'])
     """)
-    assert one["missed"] == []
+    assert one["missed"] + one["unheard"] == []
     assert one["files"] == ["no-such-program", "no-such-script.sh"]
 
 
@@ -577,7 +797,7 @@ def test_no_value_of_a_variable_is_written(root: pathlib.Path, library: str) -> 
         before=copies,
         LEVEL="a value that nobody else has",
     )
-    assert "LEVEL" in records[0]["of_project"] and "vLEVEL" in raw[1]  # 0 is before the stages
+    assert "LEVEL" in records[0]["of_project"] and "vLEVEL" in raw[0]
     written = {
         str(path): path.read_bytes()
         for path in (root.parent / "scratch").rglob("*")
@@ -691,6 +911,16 @@ def test_what_a_forked_process_reads_after_its_stage_counts_for_the_next_one(
     assert second["missed"] == []
 
 
+def test_a_stage_that_forks_beside_a_process_that_goes_on_is_heard_in_full(
+    library: str, tool: Callable[..., list[watch.Record]]
+) -> None:
+    forks = "import os; os.fork() or os._exit(len(open('words.txt').read()) and 0); os.wait()"
+    line = HELPERS["itself, left behind"]
+    first, second = tool(library, f"import tool; tool.start({line!r})", forks)
+    assert second["files"] == ["words.txt"]
+    assert second["unheard"] == []
+
+
 def test_a_program_that_nobody_hears_is_said_for_each_stage_beside_it(
     root: pathlib.Path, library: str, tool: Callable[..., list[watch.Record]]
 ) -> None:
@@ -706,7 +936,8 @@ def test_a_program_that_nobody_hears_is_said_for_each_stage_beside_it(
     starts = f"import tool; tool.start('exec 3<&0; {alone} <&3 &'); assert tool.ask('a') == 'a'"
     first, second, third = tool(library, starts, "import tool; tool.ask('b'); tool.end()", "1")
     said = _stage._GOES_ON.format(alone)
-    assert [said in one["missed"] for one in (first, second, third)] == [False, True, False]
+    assert [said in one["unheard"] for one in (first, second, third)] == [False, True, False]
+    assert not any(said in one["missed"] for one in (first, second, third))
 
 
 def test_the_notes_go_once_nobody_can_write_into_them(
@@ -717,7 +948,8 @@ def test_the_notes_go_once_nobody_can_write_into_them(
     line = HELPERS["itself, left behind"]
     soon = "import time; time.sleep(0.3)"  # the kernel lets go of what an ended process had a moment after its pipes
     tool(library, f"import tool; tool.start({line!r}); {lists}", lists, f"import tool; {lists}; tool.end()", soon, lists)
-    assert (root / "there").read_text().split() == ["1", "2", "2", "1"]
+    # A stage that starts no program makes no notes: these are the ones of the first stage.
+    assert (root / "there").read_text().split() == ["1", "1", "1", "0"]
 
 
 def test_no_notes_stay_behind(root: pathlib.Path, stages: Stages) -> None:

@@ -25,11 +25,11 @@ use incremental::message::{
     Answer, Asked, Asks, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Own, Question, Ran, Seen, Side,
     Two, Unit, Used,
 };
-use incremental::plugin::{Event, Plugin};
+use incremental::plugin::{Event, Plugin, ReadInRun};
 use incremental::views;
 use incremental::{Error, Result};
 use serde_json::json;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
@@ -75,36 +75,6 @@ enum Work {
     Step(usize),
 }
 
-/// Why no record of a step can be kept, where that is so, for each step of the project. The answer of a step does not
-/// move within a run, so it is found once. It is held only where the tools of every step that it asked could be read: a
-/// failure that comes of the machine says nothing of the tools, and would else make a step look keepable for the rest of
-/// the run. The answer is held by the step, not by the library: the programs of a link come from the linker with that
-/// step's own options, so what one step of a library found says nothing of another.
-#[derive(Debug, Default)]
-struct Unbound(Vec<Mutex<Option<Option<String>>>>);
-
-impl Unbound {
-    /// One for each step.
-    fn of(steps: usize) -> Self {
-        Self((0..steps).map(|_| Mutex::default()).collect())
-    }
-
-    /// The answer of this step, and whether it was told: the one that is held, or else what `find` says, which is held
-    /// where it was told. Who asks while another finds it waits for that one: with the steps in the order of what they need,
-    /// none waits for itself.
-    fn answer(&self, step: usize, find: impl FnOnce() -> (Option<String>, bool)) -> (Option<String>, bool) {
-        let mut held = locked(&self.0[step]);
-        if let Some(why) = &*held {
-            return (why.clone(), true);
-        }
-        let (why, told) = find();
-        if told {
-            *held = Some(why.clone());
-        }
-        (why, told)
-    }
-}
-
 /// What the threads that compile share with the one that answers.
 struct Shared {
     project: Project,
@@ -112,8 +82,6 @@ struct Shared {
     /// The steps that make native code, and their places by name.
     steps: Vec<Step>,
     step_of: HashMap<String, usize>,
-    /// Why no record of a step can be kept, where that is so, for each step: found once in a run ([`Shared::unbound`]).
-    unbound_of: Unbound,
     /// What the compile of a module loads, where it loads something.
     loads: HashMap<usize, Arc<[Load]>>,
     /// See [`lists::led_by_meta`].
@@ -121,6 +89,10 @@ struct Shared {
     steady: OnceLock<Vec<Steady>>,
     heads: Mutex<Heads>,
     compiler: Box<dyn Compiler>,
+    /// The digests that recorders read in this run, as the engine shares them ([`Plugin::read_in_run`]). The recorder of a
+    /// native step takes them, and reads such a file again only where its stamp moved: else each step reads the C compiler's
+    /// programs, headers and libraries once more.
+    read_in_run: Mutex<ReadInRun>,
 }
 
 /// Answers about a module that rest on nothing but the project as it was loaded, so they stay the same for this run.
@@ -137,11 +109,14 @@ pub struct Lake {
     shared: Arc<Shared>,
     jobs: usize,
     work: Option<Sender<Work>>,
-    ran: Receiver<(Work, Ran, Option<&'static str>)>,
+    /// What each unit that ended said: a compile its end, and a step also what the recorder saw of it.
+    ran: Receiver<(Work, Vec<Event>, Option<&'static str>)>,
     /// The requests that are open, each with how many of its units run.
     open: BTreeMap<u64, usize>,
     request_of: HashMap<Work, u64>,
     events: VecDeque<Event>,
+    /// The shared lists that this process gave the engine. Each is given once in a run.
+    given: HashSet<String>,
     ended: u64,
     /// How many compiles gave a record that says less than keys do, by the reason.
     counts: BTreeMap<&'static str, usize>,
@@ -169,15 +144,15 @@ impl Shared {
 
     fn units(&self) -> Vec<Unit> {
         let nodes = &self.graph.nodes;
-        let mut units: Vec<Unit> = Vec::with_capacity(nodes.len());
-        for (at, node) in nodes.iter().enumerate().filter(|(_, node)| node.module.is_some()) {
+        let unit = |at: usize| {
+            let node = Some(&nodes[at]).filter(|node| node.module.is_some())?;
             let needs = node.imports.iter().filter(|edge| nodes[edge.node].module.is_some());
             let mut needs: Vec<String> = needs.map(|edge| nodes[edge.node].name.clone()).collect();
             needs.extend(self.loads.get(&at).into_iter().flat_map(|loads| loads.iter()).map(|load| load.step.clone()));
             needs.sort_unstable();
             needs.dedup();
             let list = self.list_of(at);
-            units.push(Unit {
+            Some(Unit {
                 unit: node.name.clone(),
                 asker: None,
                 standpoint: None,
@@ -191,8 +166,9 @@ impl Shared {
                 writes: Vec::new(),
                 sees: Some(vec![Seen::Asked(Question::View(list.clone()))]),
                 views: BTreeMap::from([(list, self.seen(at))]),
-            });
-        }
+            })
+        };
+        let mut units: Vec<Unit> = side_by_side(nodes.len(), unit).into_iter().flatten().collect();
         // The lists of the toolchain's modules belong to no unit alone.
         if let Some(first) = units.first_mut() {
             let of_toolchain = nodes.iter().enumerate().filter(|(_, node)| node.module.is_none());
@@ -224,65 +200,78 @@ impl Shared {
         self.node(name).map(Work::Module).or_else(|| self.step_of.get(name).copied().map(Work::Step))
     }
 
-    /// What a step does, without what it reads of other units, or that this can not be told. Then it runs each time.
+    /// What the plug-in hands a step's tool, or that this can not be told. Then it runs each time.
     fn native(&self, step: usize) -> Answer {
         native::identity(&self.project, &self.steps[step]).map_or(Answer::Unknown, Answer::Found)
     }
 
-    /// Makes one file of native code.
-    fn make(&self, step: usize) -> Ran {
+    /// Makes one file of native code, under the recorder. Gives what the engine reads of it, as for a run under `--watch`
+    /// ([`incremental::plugin::watched`]), and its end. Where the output holds a path of the project as the step gave it to
+    /// its tool, the step runs once more with whole paths, as Lake gives them ([`native::Paths`]).
+    fn make(&self, step: usize) -> Vec<Event> {
         let step_of = &self.steps[step];
-        // Before it runs: what the C compiler is can change meanwhile.
         let native = self.native(step);
-        let mut ran = not_done(&step_of.name);
-        match native::run(&self.project, step_of) {
-            Err(error) => ran.word = Some(error.to_string()),
-            Ok(linked) => {
-                ran.took_ms = linked.took_ms;
-                ran.word = linked.failed;
-                if ran.word.is_none() {
-                    ran.ended = Ended::Done;
-                    ran.outputs = linked.outputs;
-                    ran.asked = linked.asked;
-                    ran.asked.push(Asked::Got(own("native", &step_of.name), native));
-                    let mut missing = linked.missing;
-                    missing.extend(native::unbound(&self.project, step_of));
-                    ran.complete =
-                        if missing.is_empty() { Complete::Yes } else { Complete::No(missing.join("; ").into()) };
-                    ran.observed_by = Some(Observer::PlugIn);
+        let mut paths = native::paths_of(&self.project, step_of);
+        loop {
+            let mut ran = not_done(&step_of.name);
+            let read_in_run = locked(&self.read_in_run).clone();
+            let linked = match native::run(&self.project, step_of, paths, &read_in_run) {
+                Err(error) => {
+                    ran.word = Some(error.to_string());
+                    return vec![Event::Ran(ran)];
                 }
-            }
-        }
-        ran
-    }
-
-    /// Why no record of this step, or of a step that made one of its inputs, can hold all that made its output, where that
-    /// is so ([`native::unbound`]). Found once for each step in a run: every compile that loads the native code of a
-    /// library asks it of the same steps, and within a run only the files of the tools can move the answer, which
-    /// [`native::replaced`] sees for all that ended.
-    fn unbound(&self, step: usize) -> Option<String> {
-        self.unbound_told(step).0
-    }
-
-    /// What [`Shared::unbound`] says, and whether every step that it asked could tell. Only an answer that was told is
-    /// held for the run: a step whose tools could not be read this time asks anew the next time.
-    fn unbound_told(&self, step: usize) -> (Option<String>, bool) {
-        self.unbound_of.answer(step, || {
-            let of = &self.steps[step];
-            let mut told = match native::told(&self.project, of) {
-                Ok(None) => true,
-                Ok(why) => return (why, true),
-                Err(_) => false,
+                Ok(linked) => linked,
             };
-            for need in of.needs.iter().filter_map(|need| self.step_of.get(need)).filter(|need| **need != step) {
-                let (why, need_told) = self.unbound_told(*need);
-                told &= need_told;
-                if why.is_some() {
-                    return (why, told);
+            ran.took_ms = linked.took_ms;
+            // What a step costs, for the profile: the tool under the recorder, and the reading of what the recorder saw.
+            incremental::profile::note("native_runs", 1);
+            incremental::profile::note("native_run_ms", linked.took_ms);
+            if linked.failed.is_some() {
+                ran.word = linked.failed;
+                return vec![Event::Ran(ran)];
+            }
+            ran.ended = Ended::Done;
+            ran.outputs = linked.outputs;
+            ran.asked = linked.asked;
+            ran.asked.push(Asked::Got(own("native", &step_of.name), native.clone()));
+            let missing = |why: &[String]| Complete::No(format!("{}: {}", step_of.name, why.join("; ")).into());
+            // Nobody saw it: it is not kept, and the next run does it again.
+            let Some(process) = linked.watched else {
+                ran.complete = missing(&linked.missing);
+                ran.observed_by = Some(Observer::PlugIn);
+                return vec![Event::Ran(ran)];
+            };
+            ran.complete = if linked.missing.is_empty() { Complete::Yes } else { missing(&linked.missing) };
+            let (root, scratch) = (&self.project.root, native::scratch(&self.project));
+            let installed = native::installed(&self.project);
+            let hides = native::paths_of(&self.project, step_of) == native::Paths::Whole;
+            let mut record = native::record::Record::new(process, root, &scratch, &step_of.output, installed, hides);
+            let mut events = VecDeque::new();
+            let places: BTreeMap<String, String> = self.project.places.iter().cloned().collect();
+            let reading = Instant::now();
+            let end = incremental::plugin::watched(&mut record, &self.project.root, &places, &mut events, ran);
+            incremental::profile::note("native_record_ms", u64::try_from(reading.elapsed().as_millis()).unwrap_or(0));
+            if let Some(why) = &record.bound {
+                eprintln!("leanplug: {}: its result holds in this checkout alone: {why}", step_of.name);
+            }
+            if paths == native::Paths::FromRoot {
+                let names: Vec<String> = linked.given.iter().chain(&record.read).cloned().collect();
+                match native::holds_a_path(&step_of.output, record.bytes.take(), &names) {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        paths = native::Paths::Whole;
+                        continue;
+                    }
+                    Err(error) => {
+                        let mut ran = not_done(&step_of.name);
+                        ran.word = Some(error.to_string());
+                        return vec![Event::Ran(ran)];
+                    }
                 }
             }
-            (None, told)
-        })
+            events.push_back(cross_check(end, &step_of.name, linked.listed.as_deref(), &record.names));
+            return events.into();
+        }
     }
 
     /// Why this module can not be compiled here, where that is so.
@@ -413,11 +402,6 @@ impl Shared {
             return (ran, None);
         }
         let mut missing = compiled.missing;
-        for load in self.loads.get(&node).into_iter().flat_map(|loads| loads.iter()) {
-            if let Some(why) = self.step_of.get(&load.step).and_then(|step| self.unbound(*step)) {
-                missing.push(format!("it loads the native code of {}, and {why}", load.step));
-            }
-        }
         let mut less = None;
         ran.used = match self.used(node, &below[0], compiled.keys.as_deref(), &mut missing) {
             Ok(Uses::Keys(used)) => Some(used),
@@ -578,18 +562,18 @@ impl Lake {
             loads.extend((0..graph.nodes.len()).filter(|node| graph.nodes[*node].module.is_some()).filter_map(of));
         }
         let step_of = steps.iter().map(|step| step.name.clone()).zip(0..).collect();
-        let unbound_of = Unbound::of(steps.len());
+
         let shared = Arc::new(Shared {
             project,
             graph,
             steps,
             step_of,
-            unbound_of,
             loads,
             is_led,
             steady: OnceLock::new(),
             heads,
             compiler,
+            read_in_run: Mutex::default(),
         });
         let ((work, next), (say, ran)) = (channel::<Work>(), channel());
         let next = Arc::new(Mutex::new(next));
@@ -599,11 +583,14 @@ impl Lake {
                 loop {
                     let work = locked(&next).recv();
                     let Ok(work) = work else { break };
-                    let (ran, less) = match work {
-                        Work::Module(node) => shared.run(node),
+                    let (said, less) = match work {
+                        Work::Module(node) => {
+                            let (ran, less) = shared.run(node);
+                            (vec![Event::Ran(ran)], less)
+                        }
                         Work::Step(step) => (shared.make(step), None),
                     };
-                    if say.send((work, ran, less)).is_err() {
+                    if say.send((work, said, less)).is_err() {
                         break;
                     }
                 }
@@ -617,6 +604,7 @@ impl Lake {
             open: BTreeMap::new(),
             request_of: HashMap::new(),
             events: VecDeque::new(),
+            given: HashSet::new(),
             ended: 0,
             counts: BTreeMap::new(),
             unrecorded: 0,
@@ -781,6 +769,15 @@ impl Plugin for Lake {
         true
     }
 
+    /// The native steps take what earlier ones read. Without them there is nothing to take it.
+    fn asks_read_in_run(&self) -> bool {
+        !self.shared.steps.is_empty()
+    }
+
+    fn read_in_run(&mut self, read: ReadInRun) {
+        *locked(&self.shared.read_in_run) = read;
+    }
+
     fn places(&self) -> BTreeMap<String, String> {
         self.shared.project.places.iter().cloned().collect()
     }
@@ -790,13 +787,8 @@ impl Plugin for Lake {
     }
 
     fn vouch(&mut self, ended: &[&str]) -> Option<String> {
-        // A step that ended after its C compiler or linker changed may have run another one than its identity says, which was
-        // found before that. It is found once more for all that ended, and only where a step did.
-        if ended.iter().any(|unit| self.shared.step_of.contains_key(*unit))
-            && let Some(why) = native::replaced(&self.shared.project)
-        {
-            return Some(why);
-        }
+        // A step's record holds the files of its tools as the recorder saw them read, so a tool that changed afterwards
+        // changes an answer of the record: only a compile of Lean has to be held against the toolchain.
         let file = self.shared.project.toolchain_files.written()?.display();
         self.unrecorded += ended.iter().filter(|unit| self.shared.node(unit).is_some()).count();
         Some(format!("{file} of the toolchain was written while that build ran, so another Lean may have made it"))
@@ -870,7 +862,7 @@ impl Plugin for Lake {
             None => self.ran.recv().map_err(|_| RecvTimeoutError::Disconnected),
             Some(until) => self.ran.recv_timeout(until.saturating_duration_since(Instant::now())),
         };
-        let (work, ran, less) = match said {
+        let (work, said, less) = match said {
             Ok(said) => said,
             Err(RecvTimeoutError::Timeout) => return Ok(None),
             Err(RecvTimeoutError::Disconnected) => {
@@ -888,11 +880,13 @@ impl Plugin for Lake {
         let id = self.request_of.remove(&work).ok_or_else(|| Error::new("a module ended that nobody asked for"))?;
         let left = self.open.get_mut(&id).ok_or_else(|| Error::new("a module of no request ended"))?;
         *left -= 1;
+        // What the recorder saw of a step comes before its end, which names the lists that it shares.
+        self.events.extend(once(&mut self.given, said));
         if *left == 0 {
             self.open.remove(&id);
             self.events.push_back(Event::Done(id));
         }
-        Ok(Some(Event::Ran(ran)))
+        Ok(self.events.pop_front())
     }
 
     fn restart(&mut self) -> Result<()> {
@@ -900,12 +894,31 @@ impl Plugin for Lake {
     }
 }
 
+/// These events without each shared list that this process gave the engine before: the engine has it for the run, and a
+/// second list of one name is a fault. Steps that read the same outside the project share one list by its content.
+fn once(given: &mut HashSet<String>, events: Vec<Event>) -> Vec<Event> {
+    let is_new = |event: &Event| !matches!(event, Event::Shared(name, _) if !given.insert(name.clone()));
+    events.into_iter().filter(is_new).collect()
+}
+
+/// The end of a step, held against the list of what its tool read (`-MD`, `--dependency-file`). A file that the list names
+/// and the record does not is a fault of the recorder's or of the plug-in's: the step is not kept, and the run says so on
+/// its error output, where a test finds it.
+fn cross_check(end: Event, step: &str, listed: Option<&[String]>, names: &HashSet<String>) -> Event {
+    let Event::Watched(mut ran, own, moved) = end else { return end };
+    let unseen: Vec<&String> = listed.unwrap_or_default().iter().filter(|name| !names.contains(*name)).collect();
+    if let Some(first) = unseen.first() {
+        for name in &unseen {
+            eprintln!("leanplug: {step}: its tool listed {name} as read, and the recorder did not see it read");
+        }
+        ran.complete = Complete::No(format!("{step}: its tool read {first}, which the recorder did not see").into());
+    }
+    Event::Watched(ran, own, moved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Barrier;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
 
     /// The records name it, so another one would compile the whole project once.
     #[test]
@@ -919,42 +932,13 @@ mod tests {
         }
     }
 
-    /// A step whose tools could not be read holds nothing: the next compile that asks gets the answer that was told, not
-    /// the silence of the failure. The answer that was told stays.
+    /// A list that the engine has from this process is given once: a step that shares it later only names it.
     #[test]
-    fn an_answer_that_was_not_told_is_not_held() {
-        let (held, script) = (Unbound::of(1), Some("it runs a script".to_owned()));
-        assert_eq!(held.answer(0, || (None, false)), (None, false));
-        assert_eq!(held.answer(0, || (script.clone(), true)), (script.clone(), true), "a failure was held as 'none'");
-        assert_eq!(held.answer(0, || (None, true)), (script, true), "it was asked again");
-    }
-
-    /// The answer of one step says nothing of another, even of the same library: a link runs other programs than a
-    /// compile of an object does.
-    #[test]
-    fn each_step_holds_its_own_answer() {
-        let (held, script) = (Unbound::of(2), Some("it runs a script".to_owned()));
-        assert_eq!(held.answer(0, || (None, true)), (None, true));
-        assert_eq!(held.answer(1, || (script.clone(), true)), (script, true));
-        assert_eq!(held.answer(0, || unreachable!("it is held")), (None, true));
-    }
-
-    /// Compiles that ask one step at the same time get one answer, which one of them finds while the others wait.
-    #[test]
-    fn a_step_that_many_ask_at_once_is_asked_once() {
-        let (held, asked, together) = (Unbound::of(1), AtomicUsize::new(0), Barrier::new(8));
-        std::thread::scope(|scope| {
-            for _ in 0..8 {
-                scope.spawn(|| {
-                    together.wait();
-                    held.answer(0, || {
-                        asked.fetch_add(1, Ordering::Relaxed);
-                        std::thread::sleep(Duration::from_millis(100));
-                        (None, true)
-                    })
-                });
-            }
-        });
-        assert_eq!(asked.into_inner(), 1, "each of them did the work");
+    fn a_shared_list_is_given_once() {
+        let mut given = std::collections::HashSet::new();
+        let list = |name: &str| Event::Shared(name.to_owned(), Vec::new());
+        let events = vec![list("native a"), list("native b"), Event::Done(1)];
+        assert_eq!(once(&mut given, events.clone()), events);
+        assert_eq!(once(&mut given, vec![list("native a"), list("native c")]), vec![list("native c")]);
     }
 }

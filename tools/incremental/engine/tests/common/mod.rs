@@ -10,7 +10,7 @@ use incremental::message::{
     Answer, Asked, Asker, Claim, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Output, PutAnswer,
     Question, Ran, ToPut, Two, Unit, Use, Why,
 };
-use incremental::plugin::{Event, Plugin, StartsLater, WithoutRun};
+use incremental::plugin::{Event, OutOfDate, Plugin, StartsLater, WithoutRun};
 use incremental::store::{Maker, Store};
 use incremental::world::World;
 use serde::Serialize;
@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -40,13 +40,61 @@ pub fn engine_program() -> Command {
     program(env!("CARGO_BIN_EXE_incremental-engine"))
 }
 
+/// The first bytes of a file, mapped for reading and writing. The file itself is closed.
+#[cfg(target_os = "linux")]
+pub struct Map(*mut u8);
+
+#[cfg(target_os = "linux")]
+pub const PAGE: usize = 4096;
+
+#[cfg(target_os = "linux")]
+impl Map {
+    pub fn new(path: &Path) -> Self {
+        let file = fs::File::options().read(true).write(true).open(path).unwrap();
+        let rights = libc::PROT_READ | libc::PROT_WRITE;
+        let at = unsafe {
+            libc::mmap(std::ptr::null_mut(), PAGE, rights, libc::MAP_SHARED, std::os::fd::AsRawFd::as_raw_fd(&file), 0)
+        };
+        assert_ne!(at, libc::MAP_FAILED);
+        Self(at.cast())
+    }
+
+    pub fn put(&self, letter: u8) {
+        unsafe { self.0.write_volatile(letter) };
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Map {
+    fn drop(&mut self) {
+        unsafe { libc::munmap(self.0.cast(), PAGE) };
+    }
+}
+
+/// The time of the last change of a file.
+pub fn time(path: &Path) -> (i64, i64) {
+    let there = fs::metadata(path).unwrap();
+    (std::os::unix::fs::MetadataExt::ctime(&there), std::os::unix::fs::MetadataExt::ctime_nsec(&there))
+}
+
 pub struct Scratch(PathBuf);
 
 impl Scratch {
     pub fn new() -> Self {
+        Self::below(&std::env::temp_dir())
+    }
+
+    /// One in the memory of the machine, for what changes through a [`Map`]. On a disk the kernel can write the page back at any
+    /// moment, and the next change moves the time of the file then.
+    pub fn in_memory() -> Self {
+        let memory = Path::new("/dev/shm");
+        if memory.is_dir() { Self::below(memory) } else { Self::new() }
+    }
+
+    fn below(dir: &Path) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let name = format!("incremental-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let dir = std::env::temp_dir().join(name);
+        let dir = dir.join(name);
         fs::create_dir_all(dir.join("project")).unwrap();
         Self(dir)
     }
@@ -108,6 +156,9 @@ pub type PutBack = (String, String, Vec<(PathBuf, Entry)>, Option<String>, usize
 /// What a plug-in does with the units that the next run starts.
 pub type HearsLater<'a> = Box<dyn FnMut(&[StartsLater]) -> Result<bool> + 'a>;
 
+/// What a plug-in does with the results that may be out of date.
+pub type HearsOutOfDate<'a> = Box<dyn FnMut(&[OutOfDate]) -> Result<bool> + 'a>;
+
 /// Each unit may be kept and nothing is known of it before, except where `answer` says something else than `null`.
 pub struct Closures<'a> {
     pub version: &'a str,
@@ -150,6 +201,8 @@ pub struct Closures<'a> {
     pub claims: RefCell<Vec<String>>,
     /// What it does with the units that the next run starts ([`Plugin::starts_next_run`]). Without it, the engine says a line.
     pub hears_later: Option<HearsLater<'a>>,
+    /// The same for the results that may be out of date ([`Plugin::out_of_date`]).
+    pub hears_out_of_date: Option<HearsOutOfDate<'a>>,
     /// Each unit that ended without a run, with how many requests to run units came before the engine said so.
     pub without_run: RefCell<Vec<(usize, WithoutRun)>>,
     /// What [`Plugin::foresees`] said, in turn.
@@ -199,6 +252,7 @@ impl<'a> Closures<'a> {
             claim: None,
             claims: RefCell::default(),
             hears_later: None,
+            hears_out_of_date: None,
             without_run: RefCell::default(),
             foreseen: Vec::new(),
             before_put: None,
@@ -376,6 +430,10 @@ impl Plugin for Closures<'_> {
 
     fn starts_next_run(&mut self, units: &[StartsLater]) -> Result<bool> {
         self.hears_later.as_mut().map_or(Ok(false), |hears| hears(units))
+    }
+
+    fn out_of_date(&mut self, units: &[OutOfDate]) -> Result<bool> {
+        self.hears_out_of_date.as_mut().map_or(Ok(false), |hears| hears(units))
     }
 
     fn before_put(&mut self, unit: &str, puts: &[ToPut]) -> Result<Option<Vec<PutAnswer>>> {
@@ -561,9 +619,67 @@ pub fn the_next_run_starts(scratch: &Scratch, plugin: &mut Closures, one: &str, 
     assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
 }
 
+pub fn runs_nothing(scratch: &Scratch, plugin: &mut Closures) {
+    let kept = scratch.drive(plugin);
+    assert!(kept.values().all(|end| *end == KEPT), "{kept:?}");
+}
+
 pub fn runs_then_keeps(scratch: &Scratch, plugin: &mut Closures) {
     let first = scratch.drive(plugin);
     assert!(first.values().all(|end| *end == End::Ran(Why::NoRecord, None)), "{first:?}");
     let second = scratch.drive(plugin);
     assert!(second.values().all(|end| *end == KEPT), "{second:?}");
+}
+
+/// Makes a copy of a directory, with its times, in place of what is there.
+pub fn copy(from: &Path, to: &Path) {
+    let _ = fs::remove_dir_all(to);
+    assert!(Command::new("cp").arg("-a").args([from, to]).status().unwrap().success());
+}
+
+/// Runs a collection of what nobody used for a month, as a program of its own, and copies the store each time that another file
+/// is in `records/` or one is not there any more. It is stopped before and after each of its system calls, so these are all
+/// states that another process can find, and all in which this one can be killed. The last one is what it leaves.
+#[cfg(target_os = "linux")]
+pub fn states_of_a_collection(store: &Path, copies: &Path) -> Vec<PathBuf> {
+    use std::os::unix::process::CommandExt as _;
+    let _ = fs::remove_dir_all(copies);
+    fs::create_dir_all(copies).unwrap();
+    let mut collect = engine_program();
+    collect.args(["collect", "--days", "30", "--store"]).arg(store).stdout(Stdio::null());
+    let traced = || {
+        // SAFETY: it takes no memory of this process.
+        let is_traced = unsafe { libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0) } == 0;
+        if is_traced { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    };
+    // SAFETY: between the fork and the start of the program it makes one system call.
+    unsafe { collect.pre_exec(traced) };
+    let child = libc::c_int::try_from(collect.spawn().unwrap().id()).unwrap();
+    let (mut states, mut before) = (Vec::new(), names(&store.join("records")));
+    loop {
+        let mut status = 0;
+        // SAFETY: the status lives until the call returns. Only this thread waits for this child.
+        assert_eq!(unsafe { libc::waitpid(child, &raw mut status, 0) }, child, "{}", std::io::Error::last_os_error());
+        let now = names(&store.join("records"));
+        if now != before {
+            let state = copies.join(states.len().to_string());
+            copy(store, &state);
+            states.push(state);
+            before = now;
+        }
+        if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
+            assert_eq!(status, 0, "the collection failed");
+            return states;
+        }
+        // Its start and each system call say SIGTRAP. Any other signal is its own.
+        let stopped_by = libc::WSTOPSIG(status);
+        let signal = if stopped_by == libc::SIGTRAP { 0 } else { stopped_by };
+        // SAFETY: the child is stopped, and this takes no memory of this process.
+        assert_eq!(
+            unsafe { libc::ptrace(libc::PTRACE_SYSCALL, child, 0, signal) },
+            0,
+            "{}",
+            std::io::Error::last_os_error()
+        );
+    }
 }

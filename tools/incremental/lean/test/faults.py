@@ -178,6 +178,16 @@ FAULTS = {
             )
         ],
     ),
+    "by-name": (
+        "nobody notices that a file changed while a compile ran where the compile named it otherwise: by a hard link or by a link on the way",
+        [
+            (
+                "engine/world.rs",
+                "        let _span = Span::new(Class::Look);\n        // Each of these is the same for as long as this process runs.\n",
+                '        let _span = Span::new(Class::Look);\n        if crate::fault("by-name") && path_of(question).is_some_and(|path| {\n            let (at, root) = (self.place(path), self.root());\n            let real = at.canonicalize().or_else(|_| at.parent().unwrap_or(&at).canonicalize());\n            let is_linked = real.is_ok_and(|real| !at.starts_with(&real));\n            at.starts_with(root) && (is_linked || fs::metadata(&at).is_ok_and(|there| there.is_file() && there.nlink() > 1))\n        }) {\n            return Since::Same;\n        }\n        // Each of these is the same for as long as this process runs.\n',
+            )
+        ],
+    ),
     "late": (
         "nobody notices that anything a compile looked at changed while it ran, nor the rights to it, and what it did not find is asked for once it has ended",
         [
@@ -191,13 +201,20 @@ FAULTS = {
             ("engine/engine.rs", '        if !World::answers(question) || crate::fault("during") {\n', '        if !World::answers(question) || crate::fault("during") || crate::fault("late") {\n'),
         ],
     ),
+    "own-writes": (
+        "what a compile wrote counts as its own whatever another one did there, so nothing is said of the write and nobody notices the change",
+        [
+            ("compile.rs", '            "readdir" => (2, name),\n', '            "readdir" => (2, name),\n            "create" if crate::fault("own-writes") => continue,\n'),
+            ("engine/engine.rs", '        if !World::answers(question) || crate::fault("during") || crate::fault("late") {\n', '        if !World::answers(question) || crate::fault("during") || crate::fault("late") || crate::fault("own-writes") {\n'),
+        ],
+    ),
     "unlooked": (
         "nobody looks once more, at the end of a build, at what the compiles looked at",
         [("main.rs", "    engine.look_back();\n", '    if !leanplug::fault("unlooked") {\n        engine.look_back();\n    }\n')],
     ),
     "meanwhile": (
         "nobody says that something which a module read changed while it compiled",
-        [("engine/say.rs", "        News::Nothing => return None,\n", '        News::Nothing => return None,\n        News::Meanwhile(_) if crate::fault("meanwhile") => return None,\n')],
+        [("engine/say.rs", "        News::Nothing => return None,\n", '        News::Nothing => return None,\n        News::Meanwhile { .. } if crate::fault("meanwhile") => return None,\n')],
     ),
     "not-opened": (
         "a run says that something changed at a path where a module could not open what is there",
@@ -220,7 +237,7 @@ FAULTS = {
     ),
     "answered": (
         "a module that ran in a build does not start again in it for what the plug-in answers, whatever that rests on",
-        [("engine/engine.rs", "                    && below(unit, number).into_iter().any(&mut others_make)\n", '                    && !crate::fault("answered")\n                    && below(unit, number).into_iter().any(&mut others_make)\n')],
+        [("engine/engine.rs", "Question::Own(..) => grounds.have(number, &mut others_make),", 'Question::Own(..) => !crate::fault("answered") && grounds.have(number, &mut others_make),')],
     ),
     "leftover": (
         "what a second compile in one build made counts as what a build from nothing makes, whatever the first one left",
@@ -290,7 +307,7 @@ ARMS        other => panic!("there is no kind {other}"),
 }
 """
 
-OF_SURROUNDINGS = {"rights", "rights-beside", "denied", "programs", "before", "during", "late", "unlooked", "meanwhile", "own-doing", "not-opened", "failed-saw", "all-again", "answered", "leftover", "unread", "settled"}
+OF_SURROUNDINGS = {"by-name", "own-writes", "rights", "rights-beside", "denied", "programs", "before", "during", "late", "unlooked", "meanwhile", "own-doing", "not-opened", "failed-saw", "all-again", "answered", "leftover", "unread", "settled"}
 
 
 def names():

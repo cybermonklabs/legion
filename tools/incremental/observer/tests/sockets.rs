@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{Scratch, apart, free, run, settings};
+use common::{Scratch, apart, free, is_free, run, settings};
 use observer::Way;
 use std::io::Read;
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -170,10 +170,14 @@ fn an_address_that_nobody_keeps_from_the_work_is_no_gap() {
 }
 
 /// Its own server can be the one who keeps an address from the work, and then the record needs nobody else. But it has to
-/// be reason enough: beside it there can be a stranger with another part of the address.
+/// be reason enough: beside it there can be a stranger with another part of the address. Where others come and go all the while,
+/// the recorder rightly says that somebody can be missing, so this has a network in which nobody else is.
 #[test]
 fn its_own_server_is_the_reason_only_where_nobody_else_can_be_one() {
-    let _alone = LISTS.lock().unwrap_or_else(|held| held.into_inner());
+    if !is_in_its_own_network("its_own_server_is_the_reason_only_where_nobody_else_can_be_one") {
+        return;
+    }
+    Change::Up.happens();
     let scratch = Scratch::new("sockets-twice");
     let (tcp, silent, udp) =
         (TcpListener::bind("127.0.0.1:0").unwrap(), silent(false).1, UdpSocket::bind("127.0.0.1:0").unwrap());
@@ -207,10 +211,6 @@ fn is_kept(gaps: &[String], at: &str) -> bool {
     };
     !gaps.is_empty() && gaps.iter().all(is_that)
 }
-
-/// Held by the test that opens and closes thousands of sockets, and by those that need a list which stands still for a
-/// moment: beside the other one the recorder rightly says that somebody can be missing.
-static LISTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// A TCP socket that has a port and does not listen, and the port. It stays until this program ends. One that shares lets
 /// others have the port too who say the same, as long as nobody listens.
@@ -253,7 +253,6 @@ fn whoever_listens_before_the_work_does_is_a_gap() {
 /// A process with a handler is traced already ([`observer`]'s `guard`), and only one can trace it.
 #[test]
 fn a_handler_for_a_signal_changes_nothing_of_that() {
-    let _alone = LISTS.lock().unwrap_or_else(|held| held.into_inner());
     let scratch = Scratch::new("sockets-handled");
     let taken = TcpListener::bind("127.0.0.1:0").unwrap();
     let (_, silent) = silent(false);
@@ -288,6 +287,15 @@ fn ended() -> std::net::SocketAddr {
         assert_eq!(client.read(&mut [0]).unwrap(), 0);
         server.local_addr().unwrap()
     })
+}
+
+/// The kernel keeps the address of a connection for a minute after its end. An earlier run of these tests can have had it, and whoever
+/// asks for it without `SO_REUSEADDR` is told that it is taken.
+#[test]
+fn a_port_of_a_connection_that_has_just_ended_is_not_free() {
+    let port = ended().port();
+    assert!(TcpListener::bind(("127.0.0.1", port)).is_ok(), "the standard library asks for it with that");
+    assert!(!is_free(&port), "{port}");
 }
 
 /// Whoever is there when the recorder looks can come after its look and go before the next one. What the work was told
@@ -348,9 +356,13 @@ fn where_the_work_traces_the_one_who_asks_the_record_says_so() {
     }
 }
 
+/// The others are there all the while. In the network of the machine some could come and go, and then somebody can be missing.
 #[test]
 fn its_own_server_among_many_others_is_no_gap() {
-    let _alone = LISTS.lock().unwrap_or_else(|held| held.into_inner());
+    if !is_in_its_own_network("its_own_server_among_many_others_is_no_gap") {
+        return;
+    }
+    Change::Up.happens();
     let scratch = Scratch::new("sockets-many");
     // More than the kernel gives in one read.
     let _held: Vec<_> =
@@ -371,8 +383,7 @@ fn is_in_its_own_network(test: &str) -> bool {
     }
     let (user, group) = unsafe { (format!("0 {} 1", libc::geteuid()), format!("0 {} 1", libc::getegid())) };
     let mut alone = std::process::Command::new(std::env::current_exe().unwrap());
-    // An ignored test runs there too, where it was named.
-    alone.args(["--exact", test, "--nocapture", "--include-ignored"]).env(INSIDE, "yes");
+    alone.args(["--exact", test, "--nocapture"]).env(INSIDE, "yes");
     let enter = move || {
         if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) } != 0 {
             return Err(std::io::Error::last_os_error());
@@ -469,13 +480,6 @@ fn of_network(seen: &observer::Seen) -> Vec<&observer::Fact> {
     seen.asked.iter().chain(shared).filter(|(ask, _)| is_of_network(ask)).collect()
 }
 
-/// The answer to a fact of the machine among what a record asks of the network: a program that runs as no unit has its facts
-/// among the shared ones.
-fn answer_of(seen: &observer::Seen, what: &str) -> Option<observer::Got> {
-    let ask = observer::Ask::Host(what.to_owned());
-    of_network(seen).into_iter().find(|(one, _)| *one == ask).map(|(_, got)| got.clone())
-}
-
 /// Whether the engine would keep it now: nothing was unseen, and the network is as it was.
 fn still_holds(seen: &observer::Seen) -> bool {
     seen.gaps.is_empty() && of_network(seen).iter().all(|(ask, had)| observer::answer::now(ask) == *had)
@@ -483,9 +487,7 @@ fn still_holds(seen: &observer::Seen) -> bool {
 
 fn is_of_network(ask: &observer::Ask) -> bool {
     match ask {
-        observer::Ask::Host(what) => {
-            what.starts_with("address ") || what.starts_with("listens ") || what == "interfaces"
-        }
+        observer::Ask::Host(what) => what.starts_with("address ") || what == "interfaces",
         observer::Ask::File(path) => path.starts_with("/proc/sys/net/"),
         _ => false,
     }
@@ -555,8 +557,7 @@ fn a_server_at_loopback_asks_nothing_of_the_machine() {
     }
 }
 
-/// Nobody is there, and the port that the work has is another one: at another address, or of the other protocol. Whether
-/// somebody listens there is then a fact of the machine, and no gap.
+/// Nobody is there, and the port that the work has is another one: at another address, or of the other protocol.
 #[test]
 fn a_port_of_its_own_is_its_own_only_where_it_has_it() {
     if !is_in_its_own_network("a_port_of_its_own_is_its_own_only_where_it_has_it") {
@@ -573,13 +574,9 @@ fn a_port_of_its_own_is_its_own_only_where_it_has_it() {
         ] {
             let (said, seen) = net(way, words);
             assert_eq!(said, gets, "{words}, by {way:?}");
-            let to = words.rsplit_once("to=").unwrap().1;
-            let fact = answer_of(&seen, &format!("listens tcp {to}"));
-            assert_eq!(
-                (&seen.gaps, fact),
-                (&Vec::new(), Some(observer::Got::Found("nobody".to_owned()))),
-                "{words}, by {way:?}"
-            );
+            let is_named =
+                seen.gaps.len() == 1 && seen.gaps[0].ends_with("nobody listens there, and that is in no record");
+            assert!(is_named, "{words}, by {way:?}: {:?}", seen.gaps);
         }
         for ip in ["127.0.0.1", "[::]"] {
             let words = format!("tcp={ip}:7001 to=127.0.0.1:7001 close to=127.0.0.1:7001");
@@ -593,136 +590,6 @@ fn a_port_of_its_own_is_its_own_only_where_it_has_it() {
         assert!(is_kept(&seen.gaps, &format!("127.0.0.1:{port}")), "by {way:?}: {:?}", seen.gaps);
         unsafe { libc::close(stranger) };
     }
-}
-
-/// Where nobody listened, a server at that address changes the answer, and so does one at every address: one of IPv6 also for
-/// IPv4, where the machine gives it both, and one of IPv4 for none of IPv6. A client that tries `localhost` calls `[::1]` and
-/// `127.0.0.1` in turn, and each is a fact of its own.
-#[test]
-fn where_nobody_listened_a_server_that_comes_there_changes_the_answer() {
-    if !is_in_its_own_network("where_nobody_listened_a_server_that_comes_there_changes_the_answer") {
-        return;
-    }
-    Change::Up.happens();
-    let (six, four) = ("listens tcp [::1]:7004".to_owned(), "listens tcp 127.0.0.1:7004".to_owned());
-    let nobody = observer::Got::Found("nobody".to_owned());
-    let is_nobody = |what: &str| observer::answer::host(what) == nobody;
-    for way in ways() {
-        let (said, seen) = net(way, "to=[::1]:7004 to=127.0.0.1:7004");
-        assert_eq!((said.as_str(), &seen.gaps), ("111 111", &Vec::new()), "by {way:?}");
-        for what in [&six, &four] {
-            let fact = answer_of(&seen, what);
-            assert_eq!(fact, Some(nobody.clone()), "{what}, by {way:?}");
-        }
-        assert!(still_holds(&seen), "by {way:?}");
-        for (server, at_six, at_four) in [
-            ("[::1]:7004", true, false),
-            ("127.0.0.1:7004", false, true),
-            ("0.0.0.0:7004", false, true),
-            ("[::]:7004", true, true),
-        ] {
-            let held = TcpListener::bind(server).unwrap();
-            assert_eq!((is_nobody(&six), is_nobody(&four)), (!at_six, !at_four), "{server}, by {way:?}");
-            assert!(!still_holds(&seen), "{server}, by {way:?}");
-            drop(held);
-        }
-        assert!(still_holds(&seen), "by {way:?}: the servers are gone");
-    }
-}
-
-/// The look at the call reads the kernel's table, and where that shows nobody at a port of loopback it makes a call too: a
-/// packet rule (REDIRECT or DNAT) can pass the port on to a server that listens elsewhere, and the table does not show that.
-/// Here the planted table is the look at the call, and it misses the server of this test as it misses one behind a rule. The
-/// unit's call reaches that server, and so does the recorder's: what answers the unit is in no record, and no fact says
-/// `nobody`. Whether a later look stands in for the first one is the marks case "a stranger came and is there".
-#[test]
-fn what_the_look_at_the_call_found_is_the_answer() {
-    let scratch = Scratch::new("sockets-look");
-    let whole = scratch.at.join("whole");
-    tables(&whole, false);
-    let held = TcpListener::bind("127.0.0.1:0").unwrap();
-    let at = held.local_addr().unwrap();
-    let what = format!("listens tcp {at}");
-    let mut settings = settings(&scratch.at);
-    settings.sockets = Some(whole);
-    settings.results = vec![scratch.at.join("said")];
-    settings.variables = vec!["PATH".to_owned()];
-    let (_, seen) = run(&scratch.at, &settings, &format!("{ODD} tcp {at} > said"));
-    let said = std::fs::read_to_string(scratch.at.join("said")).expect("what it said");
-    // The control: the call reached the server, so the table was wrong for it.
-    assert_eq!(said.trim(), "Ok(())");
-    assert_ne!(answer_of(&seen, &what), Some(observer::Got::Found("nobody".to_owned())), "{:?}", seen.gaps);
-    assert_eq!(seen.gaps, vec![format!("network: {at}: what it answers is not in the record")]);
-}
-
-/// Makes a packet rule in this network that passes calls over TCP to 127.0.0.1:`from` on to 127.0.0.1:`to`, with the first
-/// program on `PATH` that can: `nft`, or `iptables` of either kind. Gives which rule it made, or why none could be made.
-fn pass_on(from: u16, to: u16) -> Result<String, String> {
-    let (from, to) = (from.to_string(), to.to_string());
-    let nft = format!(
-        "add table ip pass; add chain ip pass out {{ type nat hook output priority -100; }}; \
-         add rule ip pass out ip daddr 127.0.0.1 tcp dport {from} redirect to :{to}"
-    );
-    let iptables = |program: &'static str| -> Vec<String> {
-        let rest =
-            ["-p", "tcp", "-d", "127.0.0.1", "--dport", from.as_str(), "-j", "REDIRECT", "--to-ports", to.as_str()];
-        [program, "-t", "nat", "-A", "OUTPUT"].into_iter().chain(rest).map(str::to_owned).collect()
-    };
-    let mut tried = Vec::new();
-    for rule in
-        [vec!["nft".to_owned(), nft], iptables("iptables-nft"), iptables("iptables-legacy"), iptables("iptables")]
-    {
-        match std::process::Command::new(&rule[0]).args(&rule[1..]).output() {
-            Ok(done) if done.status.success() => return Ok(rule.join(" ")),
-            Ok(done) => tried.push(format!("{}: {}", rule[0], String::from_utf8_lossy(&done.stderr).trim())),
-            Err(error) => tried.push(format!("{}: {error}", rule[0])),
-        }
-    }
-    Err(tried.join("; "))
-}
-
-/// The kernel's list of sockets shows nobody at a port that a packet rule passes on to a server elsewhere, as a container that
-/// publishes a port without a proxy process does, and a call there connects all the same. So `nobody` is an answer only where
-/// a call is refused. A record made before the rule came does not hold after it, and a unit that calls such a port while the
-/// rule is there has the gap of a server that is in no record.
-#[test]
-#[ignore = "it needs nft or iptables, which the build image lacks: a build Job fetches one and runs it with --ignored"]
-fn where_a_rule_passes_the_port_on_nobody_is_no_answer() {
-    if !is_in_its_own_network("where_a_rule_passes_the_port_on_nobody_is_no_answer") {
-        return;
-    }
-    Change::Up.happens();
-    let (from, to) = (7105, 7106);
-    let what = format!("listens tcp 127.0.0.1:{from}");
-    let (nobody, somebody) = (observer::Got::Found("nobody".to_owned()), observer::Got::Found("somebody".to_owned()));
-    let server = TcpListener::bind(("127.0.0.1", to)).unwrap();
-    // Before the rule: the call is refused, and the record holds on `nobody`.
-    let mut made = Vec::new();
-    for way in ways() {
-        let (said, seen) = net(way, &format!("to=127.0.0.1:{from}"));
-        assert_eq!((said.as_str(), &seen.gaps), ("111", &Vec::new()), "by {way:?}");
-        assert_eq!(answer_of(&seen, &what), Some(nobody.clone()), "by {way:?}");
-        assert!(still_holds(&seen), "by {way:?}");
-        made.push((way, seen));
-    }
-    assert_eq!(observer::answer::host(&what), nobody, "before the rule");
-    let rule = pass_on(from, to).unwrap_or_else(|why| panic!("UNKNOWN: no packet rule could be made here: {why}"));
-    // The scene: a plain call connects now, and the kernel's list still shows nobody at that port. Else it shows nothing.
-    assert!(TcpStream::connect(("127.0.0.1", from)).is_ok(), "{rule}: the rule passes nothing on");
-    assert_eq!(observer::answer::listeners_of(&what), Some(Ok(Vec::new())), "{rule}");
-    // So somebody answers there, and the records made before the rule do not hold.
-    assert_eq!(observer::answer::host(&what), somebody, "{rule}");
-    for (way, seen) in &made {
-        assert!(!still_holds(seen), "{rule}: the record made by {way:?} before the rule still holds");
-    }
-    // A unit that calls there now is answered by a server that is in no record.
-    for way in ways() {
-        let (said, seen) = net(way, &format!("to=127.0.0.1:{from}"));
-        let gap = format!("network: 127.0.0.1:{from}: what it answers is not in the record");
-        assert!(said == "0" && seen.gaps == [gap], "{rule}, by {way:?}: {said} {:?}", seen.gaps);
-        assert_ne!(answer_of(&seen, &what), Some(nobody.clone()), "{rule}, by {way:?}");
-    }
-    drop(server);
 }
 
 /// What the kernel refuses for a reason of the machine's own is a question or a gap, and never nothing.

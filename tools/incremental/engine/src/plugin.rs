@@ -9,6 +9,7 @@ use crate::message::{
 };
 use crate::place::Places;
 use crate::profile::{self, Class, Span};
+use crate::reason::News;
 use crate::start::{ACCEPTED, PLUG_IN, Plain, Seen, Start, Started};
 use crate::world::Stamps;
 use crate::{Error, On, Result};
@@ -108,11 +109,18 @@ pub trait Plugin {
     /// These units ran in this run and stay as they ended, and the next run starts them: something that came while they ran or
     /// after it speaks against their records, such as another unit that changed what they read. It comes once, with all of them, when
     /// the run ends, and not where there are none. True says that the plug-in tells it to whoever has to know. Else the engine
-    /// says a line of each, but for those of which nothing shows that somebody changed something ([`crate::engine::News::Nothing`]).
+    /// says a line of each, but for those of which nothing shows that somebody changed something ([`News::Nothing`]).
     /// The next run can start more than these: a unit that failed, and one whose own record misses something as it ends, are not
     /// said here unless they were decided once more, or somebody changed what they had read and the host looks back
     /// ([`crate::engine::Engine::look_back`]).
     fn starts_next_run(&mut self, _units: &[StartsLater]) -> Result<bool> {
+        Ok(false)
+    }
+    /// The results of these units may be out of date as the run ends: each read at a path that another unit changed in this
+    /// run, and holds what was there before, or nobody knows which of the two it holds. Nobody had said that the unit reads there,
+    /// or the run had ordered the two. It comes once, with all of them, when the run ends, and not where there are none. True says that the plug-in tells it to whoever has to know. Else
+    /// the engine says one line of them all. The run is no failure by that.
+    fn out_of_date(&mut self, _units: &[OutOfDate]) -> Result<bool> {
         Ok(false)
     }
     /// Only a status calls this: a run would put this output of `unit` back, which is not in its place now. `entries` is
@@ -157,7 +165,21 @@ pub trait Plugin {
     /// Where it takes the times of the file systems of the outputs when a `ran` line comes ([`Ran::said_at`]). One that
     /// takes none leaves that to the engine, which takes them when it hears of the end.
     fn clock(&mut self, _clock: &Clock) {}
+    /// Whether it takes the digests of the files that recorders read in this run ([`Plugin::read_in_run`]). For one that does
+    /// not, the engine keeps no such list and makes no such call.
+    fn asks_read_in_run(&self) -> bool {
+        false
+    }
+    /// Only where it asks ([`Plugin::asks_read_in_run`]): the digests of the files that recorders read in this run, each by
+    /// its path with the stamp that the file had, which the engine adds to as they come ([`Event::Stamps`]). It comes once,
+    /// before anything starts. It holds within this run alone: it is empty at the start of each run, and nothing in it comes
+    /// from the store or from what the engine read itself. A recorder that a unit starts with it ([`crate::start::Watch`])
+    /// reads such a file again only where its stamp moved.
+    fn read_in_run(&mut self, _read: ReadInRun) {}
 }
+
+/// The digests that recorders read in this run, which the engine shares with a plug-in that asks ([`Plugin::read_in_run`]).
+pub type ReadInRun = Arc<Mutex<Stamps>>;
 
 /// A unit that ran and that the next run starts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -167,6 +189,22 @@ pub struct StartsLater {
     /// Why, as the next run says it to the plug-in with the unit ([`crate::message::Do::why`]), unless something else changes
     /// before that.
     pub why: Why,
+    /// What is known of the change behind that, for whoever says it in words of its own: whether something changed while the unit
+    /// ran, after that, or not at all as far as anybody can tell.
+    pub news: News,
+}
+
+/// A unit whose result may be out of date as the run ends ([`Plugin::out_of_date`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OutOfDate {
+    /// Its name.
+    pub unit: String,
+    /// A path at which it read, as it asked for it: what has to be declared as an input of the unit.
+    pub path: String,
+    /// A unit that writes there.
+    pub by: String,
+    /// How many more such paths it read.
+    pub more: usize,
 }
 
 /// How a unit ended that nobody had to run.

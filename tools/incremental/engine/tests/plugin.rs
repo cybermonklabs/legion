@@ -127,6 +127,19 @@ fn several_requests_are_open_at_once_and_a_unit_that_ends_frees_what_needs_it() 
     assert_eq!(notes[2..], [(file("x"), Answer::Absent), (own("k", "v"), Answer::Found("one".to_owned()))]);
 }
 
+/// A plug-in that gives out the work itself has to know all of it at once, however few processors the machine has.
+#[test]
+fn without_the_word_for_it_the_plug_in_alone_says_how_many_requests_are_open() {
+    let count = std::thread::available_parallelism().unwrap().get() + 1;
+    let scratch = Scratch::new();
+    let mut command = engine_program();
+    command.args(["run", "--store"]).arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
+    let done = command.arg("--").args(program("all at once", count)).arg(count.to_string()).output().unwrap();
+    let said = String::from_utf8_lossy(&done.stdout);
+    let ran = said.lines().filter(|line| line.starts_with("ran ")).count();
+    assert_eq!(ran, count, "{said}{}", String::from_utf8_lossy(&done.stderr));
+}
+
 #[test]
 fn a_unit_that_takes_too_long_fails_and_the_others_go_on() {
     let scratch = Scratch::new();
@@ -1789,7 +1802,9 @@ fn two_units_that_never_settle_end_the_run() {
         with_path(done(name, vec![Asked::Alone(file(other))]), "text", name)
     };
     let mut plugin = Closures::new(vec![unit("a"), unit("b")], |_, asked| yes(asked), run);
-    for _ in 0..3 {
+    // One after the other, and then both at once.
+    for takes in [1, 1, 1, 2, 2, 2] {
+        plugin.takes = takes;
         runs.set(0);
         let ends = scratch.drive(&mut plugin);
         assert!(runs.get() <= 4 && ends.values().all(End::is_good), "each at most twice: {} {ends:?}", runs.get());

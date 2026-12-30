@@ -65,6 +65,8 @@ Four questions exist for every language:
   A record that is gone takes no question away, because each later one has what it carries.
   If the file of a unit's last run is damaged, the engine can't know what that run asked, and each unit with the word runs that has no later record.
   If somebody removes that file, or lets `collect --drop-refused` remove it, nothing is left of the run, and the unit is decided as if it had not been.
+  A result can hold then that did not hold before.
+  So never remove single files of `records` by hand: remove a whole store or nothing of it, and make it smaller with `collect`.
   Say what your own questions rest on: the engine asks a carried one before and after the run, and if nobody can tell whether it changed meanwhile, the record holds for nothing.
 
 - `{"asks": "upper"}`: which questions are known to matter before this unit runs, and whether they are all: `{"value": {"asks": [{"file": "lines.txt"}], "complete": true}}`.
@@ -91,7 +93,7 @@ Any of them can also be `null`, and every one about a path is `false` where noth
 - `{"arguments": null}`: a digest of the arguments that your program has.
 - `{"program": "cc"}`: the first file of this name in `PATH` that somebody may execute, and its content as for `file`; `null` where it can't be read.
 - `{"on_path": "cc"}`: the path of that file alone.
-- `{"host": "cpus"}`: a fact of the machine as text: `uname`, `hostname`, `terminal`, `cpus`, `processors`, `memory`, `identity`, `limits`, `nice` or `interfaces`; `address 10.0.0.5`: `here` or `not here`; and `listens tcp 127.0.0.1:9020`: `nobody` where a call there over TCP is refused in the engine's network, else `somebody`. The engine reads the kernel's list of sockets, and where it shows nobody the engine makes one call, since a packet rule can pass the port on to a server at another port. A call that gets no answer within 2 seconds is no answer.
+- `{"host": "cpus"}`: a fact of the machine as text: `uname`, `hostname`, `terminal`, `cpus`, `processors`, `memory`, `identity`, `limits`, `nice` or `interfaces`; and `address 10.0.0.5`: `here` or `not here`.
 - `{"output": ["upper", "text"]}`: the content of an output of another unit, as it is named there.
 - `{"accepted": "host: cpus"}`: `accepted` while the client accepts this gap, else `false`; the engine puts it into a record itself.
 - `{"place": "lib"}`: where one of your `places` is, or the root with `""`; the engine puts it into a record itself.
@@ -344,8 +346,13 @@ Your reply may depend on nothing but the two answers, because the engine keeps i
 
 ### When there is much to say
 
-- `"takes": 8` in your first line lets the engine have 8 `run` requests open at once, up to its `--jobs`.
+- `"takes": 8` in your first line lets the engine have 8 `run` requests open at once, or fewer where somebody gives a smaller `--jobs`.
+  Without `--jobs` your number alone counts, so say one that fits the machine, unless you give out the work yourself.
   It may ask an `answer` between them.
+  A request is open until the engine has taken its `done` line, and the engine takes your lines in the order in which you wrote them.
+  Until then, change and delete nothing that its units used: the engine still looks at it for their records.
+  The next request alone does not show that moment, because it can have been on its way when you wrote `done`.
+  Count instead: when `run` request number R comes, the engine has taken at least the first R − `takes` of your `done` lines.
 
 - `{"names": [question, …]}` gives numbers to questions, from 0 on.
   Later lines can say the number in place of the question.
@@ -413,7 +420,7 @@ This is right only for what does not know where it is.
 So the engine adds the question `{"place": "lib"}`, or `{"place": ""}` for the root, to the record of each unit that shows that it knows:
 
 - one of its questions names a path in the place, or for the root an absolute path in it, also by a symbolic link that leads there;
-- a call of the unit named a file of the place by its whole path, where the engine watched (see below): a path that it read from a file, one that it put together out of pieces, one through `/proc/self/cwd`, one that is not there, and `getcwd`, by which a program asks where it is;
+- a call of the unit named a file of the place by its whole path, where the engine watched (see below): a path that it read from a file, one that it put together out of pieces, one through `/proc/self/cwd`, one that is not there, and `getcwd`, by which a program asks where it is. What the recorder does to start your program, before it runs, does not count: the path of your program is one of its arguments (below);
 - a process of the unit read `environ`, `maps`, `smaps` or `numa_maps` of itself or of another process of the work in `/proc`, where the engine watched, and the location of the place is in it: in a variable that this process was started with, or as the path of a file that it has mapped, other than its own program;
 - the unit was given a variable that holds the location of the place, where the engine watched: your program started it with one, or a process of the unit started another program with one.
   The engine sees what each program is started with, and not who reads it, and it doesn't see a variable that a process sets for itself.
@@ -531,32 +538,6 @@ No other beginning counts: `--accept "network: 127.0.0.1:5432"` takes neither `n
 An accept that takes nothing in a run while a text begins with it is named at the end of the run, on standard error.
 Each record then has the question `{"accepted": "host: cpus"}` with the text that was taken, and it holds only for a client that still accepts that.
 
-An accepted gap can rest on an answer.
-A unit that talks with a server outside the project has the gap `network: 127.0.0.1:5432: what it answers is not in the record`; a program can still say what that server is, by its version, its settings and the content of its template.
-Name such programs in a file and give it with `--answers <file>`:
-
-```json
-[{"accept": "network: 127.0.0.1:5432: *", "program": ["tools/server-identity.sh", "--port", "5432"],
-  "says": "rest on the server at 127.0.0.1:5432; what one leaves there for another isn't seen"}]
-```
-
-- `accept` is the very text of an `--accept` of the run. A line for any other text is refused at the start, in one line, and its program does not run: only `--accept` accepts.
-- The program's path counts from the root. It runs in the root, with `PATH` and the variables of `--give` and no others, once before the first unit and once after the last, never for each unit.
-- A record that rests on the accept has the answer `accepted <digest>` in place of `accepted`. The digest is of the program's bytes, its arguments and what it said, and it is made with the key of `--key`, or with the store's own key where the run has none, as for a variable. The store has neither what the program said nor a plain digest of it: whoever reads the store can not try outputs against it. So the record holds only while the same program with the same arguments says the same, and a run with another key runs it once more.
-  A record made with the plain answer `accepted`, before the file had that line, runs once more.
-- Where the program fails, says nothing or takes more than 10 seconds, one line says why, and no unit that rests on the accept is kept in that run.
-  For a program that failed, the line gives its exit status or signal, how long it ran and the `says` of its line, and never what it printed on either output: a connection string with a password can stand there.
-- The variables that the program gets are no part of the answer: only what it prints counts. A watched unit asks for each variable of `--give` itself, and its record has a digest of the value made with the key of `--key` (without the key only for a variable of `--plain`), never the value.
-- Where it says something else after the last unit than before the first, a unit of the run changed what it describes: the run withdraws each record that it wrote and that rests on the accept, and says so in one line.
-- A record that rests on an answer holds for another run only once its own run found the same answer after its last unit. The record names its run in `by`, under `answers`, and the run then notes the answers that held in the store, in `answers/<run>`. `--by answers=…` is refused.
-  A run that is killed or stopped before that second look notes nothing: the next run runs each unit that rests on such an answer, and keeps a unit that rests on none. `check` notes nothing, so a record that `check` writes and that rests on an answer holds for no other run.
-- A line that no gap of the run used is named at the end of the run, so that a typing error in it is seen.
-- The run ends with a line for each answer, such as `636 units rest on the server at 127.0.0.1:5432; what one leaves there for another isn't seen`.
-
-Without the file, and for an accept that has no line in it, all is as before: a record has no `answers` in `by`, and the store gets no `answers/`. `--answers` is for `run`, `status` and `check`.
-
-Nothing that counts rests on `--answers` yet. The tests of Legion that use PostgreSQL (`packages/envoy/internal/testpg/server-identity.sh`) rest on it in a run that counts only once Sami has approved the spec; until then, a run with it is a measurement.
-
 Watching costs time, so it is a choice for each run.
 A run without `--watch` still uses the records of watched runs.
 If your program does not vouch for its units, such a run makes results and no record that can be used.
@@ -597,13 +578,42 @@ A link or a mount can lead to the output by another path.
 So before the run ends or a unit starts, the engine finds each answer once more that served on after an output was put back.
 Where one is another answer now, the engine decides all units once more, and from then on it forgets every look at each output that it puts back.
 An edit that somebody makes after the look counts in the next run at the latest: this run may keep a unit on what it saw, and the next run runs it.
+Where a unit read what another one writes and nobody declared that, the two can run in either order, and the result can be out of date as the run ends.
+Then the run ends with one line that says how many such results there are, and of the first three which path to declare and who writes it.
+A host gets all of them in `out_of_date` and can say it in its own way.
+A unit of which the engine knows that it read what is there in the end is not among them, and the exit code is the same as without.
 A file whose times changed and whose bytes, kind, permissions and target did not, as when another environment hard-links it from a shared cache, has not changed.
+A file that somebody has open for writing, such as a database that a notebook uses, does not run its units: only another content does.
+Who has a file mapped in memory can change it without another time, so each run reads such a file once for its decisions, and once more after each unit that had known it before.
+That goes on until a run finds that nobody has it open.
+Three things are not seen: what is written through memory while a unit runs and taken back before the unit ends; what is written so while a unit runs that never used the file before, where the engine does not watch; and, on a file system in memory such as `/dev/shm`, what somebody writes so who opened the file after a run had read it.
+`status` names each such file in a line that begins with `open`.
+A unit whose own output is still open for writing when it ends runs again, as nobody knows what the output will hold.
 `status` looks at each path once as well, since it runs nothing, and so do the reruns of `check`, which the engine starts itself.
 `host` looks anew for each decision: the host runs the units itself.
+
+## The result first, the record afterwards
+
+The recorder makes a run slower.
+With `run --then-record` you do not wait for it.
+The run gives its results without the recorder, and then starts itself once more with it, behind you: in a session of its own, and after all else that wants the processor or the disk.
+Only that second run makes records that are used, so nothing is kept on the word of the first one.
+The run says at its end how many results are not recorded yet, and where the second run writes what it says.
+
+- The next command in the same project ends the recording at once, with all that it started, and then does its own work.
+  What was recorded by then stays, and every other of these units runs again.
+- Where a unit ended in one way without the recorder and in another way with it, the next run says so.
+  One that failed first is not kept as good, though its record says so, and it runs again.
+  An edit between the two runs can be the reason too: the engine does not tell the two apart, and one more run is the price.
+- Your program gets `PATH` and what `--give` names in both runs, or the two would differ for that.
 
 ## Running all again
 
 `incremental-engine run --force` runs each unit that it settles, whatever holds, and `status --force` says so of each.
+Where such a unit fails and an earlier result of it still holds, the same content gave a result once and none now.
+Nobody knows which of the two is right, so the engine withdraws the earlier results, says so on standard error, and the next run starts the unit.
+A result of that next run is kept as any other.
+Where something that the unit uses changed meanwhile, or the unit did not run because of another one, the earlier results stay.
 Do not answer `may_keep` with null for this: null means that the unit can never be kept, so it goes into the record of that run, and the next run cannot use that record.
 
 ## If something else holds the order
@@ -630,6 +640,7 @@ Another mode, owner or access list moves the time.
 One case is not seen: a link on the way that now leads to the same file by another mount, which may only be read.
 `layers` and `stamps` only save time, and can be deleted at any moment.
 `incremental-engine collect` removes the records that nobody used for 30 days, and the objects that nothing names any more.
+Other engines can use the store meanwhile, and it can be killed at any moment: on the way no result holds that did not hold before.
 It also removes `sets` and `loads`, which older engines kept and this one never reads.
 One engine at most works in a project directory at a time; another one ends with an error.
 Several can share a store.

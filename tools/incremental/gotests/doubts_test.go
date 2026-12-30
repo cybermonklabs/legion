@@ -34,7 +34,7 @@ type doubt struct {
 	miss func(h *host)
 	// engine says that the plug-in alone does not see the edit, but the engine that watches: a file or a variable that a
 	// test uses. Where INCREMENTAL_ENGINE names the engine's program, each doubt runs under it. Without it these are
-	// skipped, and the others run under the stand-in host.
+	// skipped, or fail where CI is set (program), and the others run under the stand-in host.
 	engine bool
 	// again says that the plug-in analyses this project in each build, so that no earlier answer is behind a keep.
 	again bool
@@ -499,6 +499,64 @@ func (h *host) proxy(path, version string, files map[string]string) {
 
 // Go starts the packages of a binary in the order of their names where their imports allow it, so a module such as
 // github.com/… starts before the hook.
+// A function without a body can hold no mark, so nothing says which test called it.
+func TestDoubtAnotherFunctionOfTheRuntimeBehindAName(t *testing.T) {
+	doubt{
+		files: map[string]string{
+			"p.go": "package project\n\nimport \"unsafe\"\n\n//go:linkname label runtime/pprof.runtime_getProfLabel\nfunc label() unsafe.Pointer\n\n//go:linkname put runtime/pprof.runtime_setProfLabel\nfunc put(unsafe.Pointer)\n\nfunc want() string { return \"yes no\" }\n",
+			"p_test.go": `package project
+
+import (
+	"context"
+	"runtime/pprof"
+	"testing"
+)
+
+func TestLabel(t *testing.T) {
+	pprof.Do(context.Background(), pprof.Labels("of", "the test"), func(context.Context) {
+		mine := label()
+		put(nil)
+		after := label()
+		put(mine)
+		got := map[bool]string{true: "yes", false: "no"}
+		if got := got[mine != nil] + " " + got[after != nil]; got != want() {
+			t.Error(got)
+		}
+	})
+}
+`,
+		},
+		test: "TestLabel",
+		sees: editing("p.go", `"yes no"`, `"no no"`),
+		miss: editing("p.go", "put runtime/pprof.runtime_setProfLabel", "put runtime/pprof.runtime_getProfLabel"),
+	}.run(t)
+}
+
+// Three functions of the runtime are known. With a fourth one nobody knows what a test can ask, so none is kept.
+func TestAFourthFunctionOfTheRuntimeBehindANameKeepsNoTest(t *testing.T) {
+	h := only(t, map[string]string{
+		"p.go":      "package project\n\nimport \"unsafe\"\n\n//go:linkname label runtime/pprof.runtime_getProfLabel\nfunc label() unsafe.Pointer\n\n//go:linkname put runtime/pprof.runtime_setProfLabel\nfunc put(unsafe.Pointer)\n\ntype stack struct{ of []uintptr }\n\n//go:linkname stacks runtime.pprof_goroutineProfileWithLabels\nfunc stacks(p []stack, labels []unsafe.Pointer) (n int, ok bool)\n",
+		"p_test.go": "package project\n\nimport \"testing\"\n\nfunc TestLabel(t *testing.T) { put(label()) }\n",
+	})
+	engine, store := program(t), t.TempDir()
+	held := false
+	for range 6 {
+		if held, _ = h.keptBy(engine, store, "TestLabel"); held {
+			break
+		}
+	}
+	if !held {
+		t.Fatal("with the three known ones the test is never kept")
+	}
+	h.write("fourth.go", "package project\n\nimport _ \"unsafe\"\n\n//go:linkname now runtime.nanotime\nfunc now() int64\n")
+	for range 2 {
+		lines, said, err := h.try("run", engine, store)
+		if err != nil || !strings.HasPrefix(lines[0], "ran ") || !strings.Contains(said, "joins declarations by //go:linkname in fourth.go") {
+			t.Errorf("with a fourth one: %v\n%s\n%s", err, strings.Join(lines, "\n"), said)
+		}
+	}
+}
+
 func TestDoubtAVariableThatAModuleReadsAsItStarts(t *testing.T) {
 	doubt{
 		files: map[string]string{
@@ -789,6 +847,22 @@ func TestDoubtAProgramThatATestLeavesRunning(t *testing.T) {
 	ran := h.settle()
 	if took := time.Since(began); took > 60*time.Second {
 		t.Errorf("with a limit of 5s the run took %s and says %v", took.Round(time.Second), ran)
+	}
+}
+
+// go test waits a tenth of the time limit for the output, and so for a program that holds it for a while.
+func TestAProgramThatHoldsTheOutputAsLongAsGoTestAllowsFailsNoTest(t *testing.T) {
+	h := only(t, map[string]string{
+		"p.go":      "package project\n",
+		"p_test.go": "package project\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"testing\"\n)\n\nfunc TestStarts(t *testing.T) {\n\tcmd := exec.Command(\"sleep\", \"8\")\n\tcmd.Stdout = os.Stdout\n\tif err := cmd.Start(); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n",
+	})
+	cmd := exec.Command("go", "test", "-count=1", "-vet=off", ".")
+	cmd.Dir, cmd.Env = h.root, h.environ()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go test: %v\n%s", err, out)
+	}
+	if ended := h.settle()["TestStarts"]; ended != "done" {
+		t.Errorf("the test ended as %q", ended)
 	}
 }
 

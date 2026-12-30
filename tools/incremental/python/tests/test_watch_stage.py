@@ -6,9 +6,11 @@ import collections
 import contextlib
 import ctypes
 import enum
+import functools
 import glob
 import importlib.util
 import inspect
+import itertools
 import json
 import logging
 import marshal
@@ -19,6 +21,7 @@ import pathlib
 import pickle
 import posix
 import py_compile
+import random
 import shutil
 import sqlite3
 import subprocess
@@ -31,6 +34,7 @@ import traceback
 import types
 import warnings
 from collections.abc import Callable, Iterable, Iterator
+from typing import Any
 
 import pytest
 
@@ -38,7 +42,10 @@ import incremental_watch as watch
 from incremental_watch import _c_code, _explain, _hooks, _library, _places, _stage
 
 type Finish = Callable[..., watch.Record]
-OF_EACH = {"earlier", "earlier_variables", "earlier_searched", "began", "as_of", "got", "wrote_in"}
+OF_EACH = {
+    *("earlier", "earlier_variables", "earlier_searched", "began", "as_of", "got", "wrote_in"),
+    "found_in",
+}
 
 
 @pytest.fixture
@@ -88,6 +95,16 @@ def used(record: watch.Record) -> dict[str, object]:
     if found.get("variables") == ["TZ"]:
         del found["variables"]
     return found
+
+
+def _tried(look: Callable[[str], object], path: str) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        look(path)
+
+
+def answer(*names: str, **kinds: str) -> str:
+    """The engine's, for a directory with these files."""
+    return _places.answer_of_names({**dict.fromkeys(names, "file"), **kinds})
 
 
 def in_a_new_process(program: str, place: pathlib.Path) -> str:
@@ -274,7 +291,7 @@ def test_what_others_put_into_a_directory_that_it_makes_and_lists_counts(
 
     record = stage(work)
     assert used(record) == {"others_in": {"work": ["deep", "one.txt"], "work/deep": []}}
-    assert record["as_of"].keys() == {"work", "work/deep"}
+    assert record["found_in"] == {"work": answer(), "work/deep": answer()}
     # And now it is there
     assert used(stage(work)) == {"dirs": ["work", "work/deep"], "made_in": {"work": ["one.txt"]}}
 
@@ -289,7 +306,7 @@ def test_what_somebody_else_puts_there_meanwhile_is_not_as_it_saw_it(
 
     record = stage(work)
     assert record["others_in"] == {"work": []}
-    assert record["as_of"] == {}
+    assert record["found_in"] == {"work": answer()}
 
 
 def test_what_it_does_not_find_in_a_directory_that_it_makes_counts(
@@ -542,8 +559,9 @@ def test_what_it_looked_for_in_a_directory_that_it_then_made_counts(
 
     record = stage(work)
     assert used(record) == expected
-    asked = {*record["dirs"], *record["links"]}
-    assert {path for path, at in record["as_of"].items() if at > record["began"]} == asked
+    assert record["found_in"] == {path: answer() for path in record["dirs"]}
+    as_of = {path for path, at in record["as_of"].items() if at > record["began"]}
+    assert as_of == {*record["links"]}
 
 
 def test_what_was_in_a_directory_that_it_removes_gives_it_nothing(
@@ -713,7 +731,8 @@ FOUND = {
     "os.path.exists('words.txt')": {"words.txt": "file"},
     "os.path.exists('led')": {},
     "os.path.exists('led to nothing')": {"led to nothing": "nowhere"},
-    "open('led to nothing')": {},
+    "open('led to nothing')": {"led to nothing": "nowhere"},
+    "os.symlink('nowhere', 'new'); open('new')": {},
     "os.lstat('led to nothing')": {},
     "os.path.exists('led to nothing'); another('nowhere')": {},
     "os.symlink('nowhere', 'new'); os.path.exists('new')": {},
@@ -936,7 +955,11 @@ def test_what_a_change_fails_for_counts(
         record = stage(work)
     finally:
         os.close(names["at"])
-    assert (record["files"], record["links"], record["missed"]) == ([], links, [])
+    assert (record["files"], record["links"], record["missed"] + record["unheard"]) == (
+        [],
+        links,
+        [],
+    )
 
 
 def test_what_is_in_a_file_goes_on_under_its_other_name(root: pathlib.Path, stage: Finish) -> None:
@@ -1412,6 +1435,135 @@ def test_who_writes_many_files_into_its_own_directory_tells_of_it_once(
     assert (record["links"], record["dirs"], record["files"]) == ([], [], [])
 
 
+def test_one_look_at_the_disk_tells_of_a_new_file_in_its_own_directory(
+    stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stage can make a hundred thousand of them. In a directory that was there it takes more."""
+    looks, real = collections.Counter[str](), _hooks.there
+
+    def looks_at(path: str, *, follow: bool = True) -> os.stat_result | None:
+        looks[os.path.basename(path)] += 1
+        return real(path, follow=follow)
+
+    os.mkdir("there")
+
+    def work() -> None:
+        os.mkdir("made")
+        with monkeypatch.context() as patch:
+            for module in (_hooks, _stage):
+                patch.setattr(module, "there", looks_at)
+            for folder in ("there", "made"):
+                pathlib.Path(folder, f"{folder}.txt").write_text("x")
+
+    assert used(stage(work)) == {}
+    assert looks["made.txt"] == 1
+    assert looks["there.txt"] > 1
+
+
+_NAMES = ("a", "b", "a/b", "b/a", "a/b/c", "b/x.txt", "a/x.txt", "a/y.txt", "a/b/x.txt")
+
+
+def _does_anything(pick: random.Random) -> list[tuple[str, str]]:
+    does = "write write add new other read stat list make make remove remove move".split()
+    return [(pick.choice(does), pick.choice(_NAMES)) for _ in range(pick.randrange(4, 25))]
+
+
+_HARD_TO_MEET = [
+    [("make", "a/b"), ("write", "a/b/x.txt"), ("move", "a"), ("write", "a/b/c"), ("move", "a/b/c")],
+    [("make", "a"), ("list", "a"), ("remove", "a"), ("make", "a"), ("write", "a/x.txt")],
+]
+
+
+def _do(steps: list[tuple[str, str]]) -> None:
+    for what, name in steps:
+        with contextlib.suppress(OSError):
+            match what:
+                case "write":
+                    pathlib.Path(name).write_text("x")
+                case "add":
+                    open(name, "a").close()
+                case "other":  # somebody else puts one there
+                    with _hooks.quiet():
+                        pathlib.Path(name).write_text("other")
+                case "new":
+                    open(name, "x").close()
+                case "read":
+                    pathlib.Path(name).read_text()
+                case "stat":
+                    os.stat(name)
+                case "list":
+                    os.listdir(name)
+                case "make":
+                    os.makedirs(name, exist_ok=True)
+                case "remove":
+                    shutil.rmtree(name) if os.path.isdir(name) else os.remove(name)
+                case _:
+                    os.rename(name, name + ".old")
+
+
+def test_the_short_way_of_a_new_file_gives_the_same_record(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As that by which each other file goes, whatever the stage did there before."""
+    is_short = collections.Counter[bool]()
+    real = _stage.Seen.makes_inside
+
+    def counts(self: _stage.Seen, path: str) -> bool:
+        is_short[found := real(self, path)] += 1
+        return found
+
+    place = root / "here"
+
+    def record(steps: list[tuple[str, str]]) -> dict[str, object]:
+        monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
+        monkeypatch.chdir(root)
+        shutil.rmtree(place, ignore_errors=True)
+        (place / "b").mkdir(parents=True)
+        (place / "b/x.txt").write_text("old")
+        for path in (place, place / "b", place / "b/x.txt"):
+            os.utime(path, (1, 1))
+        monkeypatch.chdir(place)
+        found = stage(lambda: _do(steps))
+        return {**found, "began": None, "as_of": [*found["as_of"]]}
+
+    for steps in (
+        *_HARD_TO_MEET,
+        *(_does_anything(random.Random(number)) for number in range(150)),
+    ):
+        monkeypatch.setattr(_stage.Seen, "makes_inside", counts)
+        short = record(steps)
+        monkeypatch.setattr(_stage.Seen, "makes_inside", lambda self, path: False)
+        assert short == record(steps), steps
+    assert min(is_short.values()) > 5 and len(is_short) == 2, is_short
+
+
+def test_what_it_saw_before_it_made_a_directory_is_found_once_for_all() -> None:
+    """Asked as each is made, it is this. That takes the longer the more the stage has read. No
+    directory is made here after one in it, since no disk has that."""
+    names = [
+        "/".join(("", *parts)) for n in (1, 2, 3) for parts in itertools.product("ab", repeat=n)
+    ]
+    sizes = collections.Counter[int]()
+    for number in range(300):
+        pick, seen, before = random.Random(number), _stage.Seen(), set[str]()
+        for _ in range(pick.randrange(2, 14)):
+            path, found = (
+                pick.choice(names),
+                pick.choice((seen.reads, seen.links, seen.lists, None)),
+            )
+            if found is not None:
+                found[path] = None
+            elif not any((made + "/").startswith(path + "/") for made in seen.folders):
+                all_seen = (*seen.reads, *seen.links, *seen.lists)
+                before.update(one for one in all_seen if one.startswith(path + "/"))
+                (before.add if path in seen.lists else before.discard)(path)
+                seen.make(path)
+        seen.find_seen_before()
+        assert seen.before == before, number
+        sizes[len(before)] += 1
+    assert len(sizes) > 3
+
+
 def test_a_directory_that_was_there_counts_however_often_it_is_made(stage: Finish) -> None:
     os.mkdir("there")
     record = stage(lambda: [os.makedirs("there", exist_ok=True) for _ in range(2)])
@@ -1712,7 +1864,7 @@ def test_a_directory_that_it_lists_and_changes_is_as_it_saw_it(
         os.mkdir("data/folder")
         os.listdir("data")
 
-    for _ in range(2):  # and the second time `own` and `folder` were there before
+    for turn in range(2):  # and the second time `own` was there before
         (root / "data/gone").write_text("x")
         grow_older(root / "data")
         with contextlib.suppress(FileExistsError):
@@ -1720,9 +1872,11 @@ def test_a_directory_that_it_lists_and_changes_is_as_it_saw_it(
             record = stage(work)
             assert record["dirs"] == ["data"]
             assert record["wrote_in"] == ["data"]
-            assert set(record["as_of"]) == {"data", "data/maybe", "data/perhaps"}
+            assert record["found_in"] == {"data": answer("given", *["own"] * turn)}
+            assert set(record["as_of"]) == {"data/maybe", "data/perhaps"}
             assert all(began < moment <= time.time_ns() for moment in record["as_of"].values())
-            assert (root / "data").stat().st_mtime_ns + 10_000_000 <= record["as_of"]["data"]
+            changed = (root / "data").stat().st_mtime_ns
+            assert changed + 10_000_000 <= record["as_of"]["data/maybe"]
         (root / "data/folder").rmdir()
 
 
@@ -1747,7 +1901,123 @@ def test_a_directory_that_another_one_changes_meanwhile_is_not(
 
     record = stage(work)
     assert record["dirs"] == ["data"]
-    assert record["as_of"] == {}
+    assert record["found_in"] == {"data": answer()}
+
+
+LISTS: dict[str, Callable[[], object]] = {
+    "listdir": lambda: os.listdir("data"),
+    "listdir of bytes": lambda: os.listdir(b"data"),
+    "listdir of the place": lambda: contextlib.chdir("data").__enter__() or os.listdir(),
+    "scandir": lambda: [*os.scandir("data")],
+    "the first of scandir": lambda: next(os.scandir("data")),
+    "scandir in a block": lambda: any(entry.name for entry in os.scandir("data").__enter__()),
+    "iterdir": lambda: [*pathlib.Path("data").iterdir()],
+    "glob": lambda: glob.glob("data/*"),
+    "walk": lambda: [*os.walk("data")],
+}
+
+
+@pytest.mark.parametrize("way", LISTS)
+def test_what_a_list_gave_is_known_whatever_comes_and_goes_after_it(
+    way: str, root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "data").mkdir()
+    (root / "data/given").write_text("x")
+    grow_older(root / "data")
+
+    def work() -> None:
+        LISTS[way]()
+        os.chdir(root)
+        subprocess.run(["sh", "-c", "touch data/other; rm data/given"], check=True)
+
+    record = stage(work)
+    assert record["dirs"] == ["data"]
+    assert record["found_in"] == {"data": answer("given")}
+
+
+@pytest.mark.parametrize("way", ["listdir", "scandir", "walk", "glob of all"])
+def test_a_list_of_a_directory_that_is_not_there_gave_nothing(
+    way: str, root: pathlib.Path, stage: Finish
+) -> None:
+    """The engine's answer for it is another one than that for an empty directory."""
+    ways: dict[str, Callable[[], object]] = {
+        "listdir": lambda: _tried(os.listdir, "data"),
+        "scandir": lambda: _tried(os.scandir, "data"),
+        "walk": lambda: [*os.walk("data")],
+        "glob of all": lambda: [*pathlib.Path("data").glob("*/")],
+    }
+    record = stage(ways[way])
+    assert (record["dirs"], record["found_in"]) == (["data"], {"data": None})
+
+    def work() -> None:
+        ways[way]()
+        subprocess.run(["mkdir", "data"], check=True)
+
+    record = stage(work)
+    assert (record["dirs"], record["found_in"]) == (["data"], {"data": None})
+
+
+def test_a_directory_that_was_empty_and_is_gone_was_empty(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "data").mkdir()
+
+    def work() -> None:
+        os.listdir("data")
+        subprocess.run(["rmdir", "data"], check=True)
+
+    assert stage(work)["found_in"] == {"data": answer()}
+
+
+@pytest.mark.parametrize("take", ["before", "none"])
+def test_a_list_that_nobody_can_hear_the_names_of_is_as_of_a_moment(
+    take: str, root: pathlib.Path, stage: Finish
+) -> None:
+    """A program lists in its own process, and somebody can have taken `os.listdir` before."""
+    (root / "data").mkdir()
+    grow_older(root / "data")
+
+    def work() -> None:
+        posix.listdir("data") if take == "before" else os.scandir("data").close()
+        replace(root / "data/own")
+
+    record = stage(work)
+    assert (record["dirs"], record["found_in"]) == (["data"], {})
+    assert record["as_of"].keys() == {"data"}
+
+
+def test_a_directory_that_was_not_there_before_its_own_output_had_no_names(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    """The host makes the directory for the output. So it is there in each run after this one, with
+    what others put into it, and that is what the stage would see then."""
+    host: dict[str, Any] = {}
+    source = "import os\ndef put(name): os.makedirs(name)\n"
+    exec(compile(source, str(root / "host/code.py"), "exec"), host)
+
+    def work(make: Callable[[str], object]) -> None:
+        os.path.isdir("out/deep")
+        make("out/deep")
+        (root / "out/deep/own").write_text("x")
+
+    record = stage(functools.partial(work, host["put"]))
+    assert used(record) == {"others_in": {"out/deep": ["own"]}}
+    assert record["found_in"] == {"out/deep": answer()}
+    shutil.rmtree(root / "out")
+    assert used(stage(functools.partial(work, os.makedirs))) == {}, "it asked in order to make it"
+
+
+def test_the_last_list_counts_for_a_stage_that_waited(root: pathlib.Path, stage: Finish) -> None:
+    (root / "data").mkdir()
+    grow_older(root / "data")
+    other = "import sys, time; sys.stdin.read(1); open('data/other', 'w')"
+
+    def work() -> None:
+        with subprocess.Popen([sys.executable, "-c", other], stdin=subprocess.PIPE) as started:
+            while not os.listdir("data"):
+                started.communicate(b"x")
+
+    assert stage(work)["found_in"] == {"data": answer("other")}
 
 
 def test_a_name_that_was_there_only_for_one_look_is_seen(root: pathlib.Path, stage: Finish) -> None:
@@ -1763,7 +2033,7 @@ def test_a_name_that_was_there_only_for_one_look_is_seen(root: pathlib.Path, sta
 
     record = stage(work)
     assert record["dirs"] == ["data"]
-    assert record["as_of"] == {}
+    assert record["found_in"] == {"data": answer("other")}
 
 
 def test_a_change_during_the_check_is_seen(
@@ -1772,8 +2042,8 @@ def test_a_change_during_the_check_is_seen(
     (root / "data").mkdir()
     names, is_over = _stage._names, False
 
-    def and_then_another(folder: str) -> dict[str, str]:
-        found = names(folder)
+    def and_then_another(folder: str, *kind: Any) -> dict[str, str]:
+        found = names(folder, *kind)
         if is_over:
             subprocess.run(["touch", "data/other"], check=True)
         return found
@@ -1786,26 +2056,30 @@ def test_a_change_during_the_check_is_seen(
 
     monkeypatch.setattr(_stage, "_names", and_then_another)
     grow_older(root / "data")
-    assert stage(work)["as_of"] == {}
+    assert stage(work)["found_in"] == {"data": answer()}
 
 
 @pytest.mark.parametrize("command", ["mkdir data/given", "ln -s /etc data/given"])
 def test_a_name_that_is_another_kind_now_is_a_change(
     command: str, root: pathlib.Path, stage: Finish
 ) -> None:
+    """For whoever was told the kind. `os.listdir` gives the names alone."""
+    now = {"mkdir": "directory", "ln": "link"}[command.split()[0]]
     (root / "data").mkdir()
     (root / "data/given").write_text("x")
     grow_older(root / "data")
 
-    def work() -> None:
-        os.listdir("data")
+    def work(lists: Callable[[str], Iterable[object]]) -> None:
+        list(lists("data"))
         replace(root / "data/own")
-        subprocess.run(["rm", "data/given"], check=True)
+        subprocess.run(["rm", "-r", "data/given"], check=True)
         subprocess.run(command.split(), check=True)
 
-    record = stage(work)
-    assert record["dirs"] == ["data"]
-    assert record["as_of"] == {}
+    record = stage(functools.partial(work, os.scandir))
+    assert (record["dirs"], record["found_in"]) == (["data"], {"data": answer("given")})
+    grow_older(root / "data")
+    record = stage(functools.partial(work, os.listdir))
+    assert (record["dirs"], record["found_in"]) == (["data"], {"data": answer("own", given=now)})
 
 
 def test_the_names_of_a_large_directory_are_not_read(
@@ -1814,8 +2088,8 @@ def test_the_names_of_a_large_directory_are_not_read(
     (root / "data").mkdir()
     grow_older(root / "data")
     monkeypatch.setattr(_stage, "_LARGE_DIRECTORY", 1)
-    record = stage(lambda: [os.listdir("data"), replace(root / "data/own")])
-    assert record["dirs"] == ["data"]
+    record = stage(lambda: [os.path.exists("data/no"), replace(root / "data/own")])
+    assert record["links"] == ["data/no"]
     assert record["as_of"] == {}
 
 
@@ -1892,7 +2166,7 @@ def test_only_the_projects_own_code_can_make_a_parameter_of_a_variable(stage: Fi
 
     record = stage(work)
     assert "COLUMNS" in record["variables"]
-    assert record["of_project"] == record["missed"] == []
+    assert record["of_project"] == record["missed"] + record["unheard"] == []
     assert stage(lambda: os.getenv("PWD"))["missed"] == [
         "it asked for PWD, which is not compared: each session has its own"
     ]
@@ -2136,10 +2410,12 @@ def test_an_import_system_that_somebody_changed_is_said(root: pathlib.Path) -> N
         watch.begin(os.getcwd(), "/tmp")
         sys.path.insert(0, None)
         import colorsys
-        print(watch.finish_stage()["missed"])
+        record = watch.finish_stage()
+        print(record["missed"] + record["unheard"])
         watch.begin(os.getcwd(), "/tmp")
         system._path_stat = lambda path, real=system._path_stat: real(path)
-        print(watch.finish_stage()["missed"])
+        record = watch.finish_stage()
+        print(record["missed"] + record["unheard"])
     """
     first, second = in_a_new_process(program, root).splitlines()
     assert first == "[]" and "the import system's look at a directory" in second
@@ -2178,7 +2454,7 @@ def test_a_stage_whose_directory_is_gone_is_heard(root: pathlib.Path, stage: Fin
         record = stage(work)
     finally:
         os.chdir(root)
-    assert (record["files"], record["missed"]) == (["words.txt"], [])
+    assert (record["files"], record["missed"] + record["unheard"]) == (["words.txt"], [])
 
 
 def test_the_code_of_a_path_runs_as_often_as_without_the_watch(stage: Finish) -> None:
@@ -2311,11 +2587,11 @@ def test_without_the_library_a_process_of_multiprocessing_is_said(way: str, stag
 
     name = "a process that it forked" if way == "fork" else sys.executable
     said = _library.UNWATCHED.format(name, _library.NO_LIBRARY)
-    assert said in stage(work)["missed"]
+    assert said in stage(work)["unheard"]
     # The server goes on, and the module that started it holds it.
     after = [_stage._GOES_ON.format(sys.executable), said] if way == "forkserver" else []
     try:
-        assert stage(lambda: None)["missed"] == after
+        assert stage(lambda: None)["unheard"] == after
     finally:
         if way == "forkserver":
             multiprocessing.forkserver._forkserver._stop()
@@ -2329,9 +2605,9 @@ def test_a_program_that_goes_on_after_its_stage_is_said_for_the_next(stage: Fini
 
     stage(starts)
     said = _stage._GOES_ON.format("cat")
-    assert said in stage(lambda: None)["missed"]
+    assert said in stage(lambda: None)["unheard"]
     started[0].communicate()
-    assert said not in stage(lambda: None)["missed"]
+    assert said not in stage(lambda: None)["unheard"]
 
 
 def test_a_program_that_is_over_and_for_which_nobody_waited_does_not_go_on(stage: Finish) -> None:
@@ -2342,7 +2618,7 @@ def test_a_program_that_is_over_and_for_which_nobody_waited_does_not_go_on(stage
         os.waitid(os.P_PID, started[0].pid, os.WEXITED | os.WNOWAIT)
 
     stage(starts)
-    assert not any("still runs" in said for said in stage(lambda: None)["missed"])
+    assert not any("still runs" in said for said in stage(lambda: None)["unheard"])
     started.append(subprocess.Popen(["cat"], stdin=subprocess.PIPE))
     try:
         assert _stage._has_children()
@@ -2371,6 +2647,105 @@ def test_what_took_the_place_of_what_a_look_found_is_not_said(
             (root / "it").write_text("")
 
     assert "it" not in stage(work)["got"]
+
+
+LOOKS_TWICE = """
+import os, pathlib
+
+def is_there():
+    return os.path.exists("it")
+
+def twice(look):
+    look()
+    change()
+    look()
+"""
+
+
+@pytest.mark.parametrize("was_there", [True, False])
+@pytest.mark.parametrize(
+    "look",
+    [
+        "os.path.exists('it')",
+        "pathlib.Path('it').is_file()",
+        "is_there()",
+    ],
+)
+def test_of_a_look_that_waits_the_last_answer_counts(
+    look: str, was_there: bool, root: pathlib.Path, stage: Finish
+) -> None:
+    """What it found before made it look again, and nothing else."""
+    change = _changed_by_others(root / "it", was_there)
+    waits = f"""
+left = 3
+while {"" if was_there else "not "}{look}:
+    left -= 1
+    if left == 1:
+        change()
+"""
+    record = stage(_code_of_a_stage(root, LOOKS_TWICE + waits, change))
+    assert record["got"] == {"it": None if was_there else "file"}
+
+
+@pytest.mark.parametrize("was_there", [True, False])
+@pytest.mark.parametrize(
+    "looks",
+    [
+        "os.path.exists('it')\nchange()\nos.path.exists('it')",
+        "os.path.exists('it'), change(), os.path.exists('it')",
+        "is_there()\nchange()\nis_there()",
+        "twice(is_there)",
+        "os.path.exists('it')\nfor _ in 1, 2:\n    os.path.exists('it')\n    change()",
+        "for _ in 1, 2:\n    is_there() and open('it').close()\n    change()",
+        "for left in 2, 1:\n    try: os.stat('it')\n    except OSError: pass\n    change()",
+    ],
+)
+def test_where_two_looks_found_two_things_neither_is_said(
+    looks: str, was_there: bool, root: pathlib.Path, stage: Finish
+) -> None:
+    """The stage can have gone by the first one."""
+    change = _changed_by_others(root / "it", was_there)
+    record = stage(_code_of_a_stage(root, LOOKS_TWICE + looks, change))
+    assert record["got"] == {}
+
+
+def test_what_the_stage_changed_between_two_looks_is_not_what_it_waited_for(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    (root / "d").mkdir()
+    (root / "d/it").write_text("")
+    looks = "for to in 'e', 'f':\n    os.path.exists('d/it')\n    os.path.exists('d') and os.rename('d', to)"
+    assert "d/it" not in stage(_code_of_a_stage(root, LOOKS_TWICE + looks, print))["got"]
+
+
+def test_each_stage_waits_at_a_place_of_its_own(root: pathlib.Path, stage: Finish) -> None:
+    for lines in 1, 2:
+        change = _changed_by_others(root / "it", was_there=True)
+        waits = "\n" * lines + "while os.path.exists('it'):\n    change()"
+        record = stage(_code_of_a_stage(root, LOOKS_TWICE + waits, change))
+        assert record["got"] == {"it": None}
+
+
+def _changed_by_others(path: pathlib.Path, was_there: bool) -> Callable[[], None]:
+    if was_there:
+        path.write_text("")
+
+    def change() -> None:
+        with _hooks.quiet():
+            if was_there:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_text("")
+
+    return change
+
+
+def _code_of_a_stage(
+    root: pathlib.Path, source: str, change: Callable[[], None]
+) -> Callable[[], None]:
+    code = compile(source, str(root / "waits.py"), "exec")
+    names = {"__file__": str(root / "waits.py"), "__name__": "waits", "change": change}
+    return lambda: exec(code, names)
 
 
 def test_a_place_for_modules_that_was_nowhere_is_said(
@@ -2403,13 +2778,10 @@ def test_a_module_that_is_loaded_before_the_stages_is_the_hosts(
 
 
 def test_without_the_library_a_program_is_said(stage: Finish) -> None:
-    if _stage._held is not None:
-        pytest.skip("this process has the library")
     record = stage(lambda: subprocess.run(["/bin/true"], check=True))
-    (said,) = [one for one in record["missed"] if "/bin/true" in one]
-    assert said == (
+    assert record["unheard"] == [
         "nobody watched what /bin/true used: there is no library here that could hear it"
-    )
+    ]
 
 
 def of_database(name: str, kind: str) -> dict[str, list[str]]:
@@ -2636,11 +3008,9 @@ def test_what_is_not_there_beside_a_database_is_no_line_for_the_user(
 
 
 @pytest.mark.parametrize("opens", ["ctypes.CDLL(None)", "ctypes.CDLL('libm.so.6')"])
-def test_without_the_library_what_ctypes_opens_is_said(opens: str, stage: Finish) -> None:
-    if _stage._held is not None:
-        pytest.skip("this process has the library")
-    assert stage(lambda: None)["missed"] == []
-    assert any("C code" in one for one in stage(lambda: eval(opens))["missed"])
+def test_what_ctypes_opens_is_said(opens: str, stage: Finish) -> None:
+    assert stage(lambda: None)["unheard"] == []
+    assert any("C code" in one for one in stage(lambda: eval(opens))["unheard"])
 
 
 class _SaysItIsAModule:
@@ -2666,14 +3036,12 @@ def test_what_only_says_that_it_is_a_module_is_none(
     assert record["files"] == ["words.txt"]
 
 
-def test_without_the_library_c_code_is_said(stage: Finish, monkeypatch: pytest.MonkeyPatch) -> None:
-    if _stage._held is not None:
-        pytest.skip("this process has the library")
+def test_c_code_is_said(stage: Finish, monkeypatch: pytest.MonkeyPatch) -> None:
     part = types.ModuleType("part")
     part.__file__ = "/lib/site-packages/tables/part.so"
     monkeypatch.setitem(sys.modules, "tables.part", part)
-    (said,) = stage(lambda: None)["missed"]
-    assert said.endswith(watch.NO_LIBRARY + ": tables")
+    (said,) = stage(lambda: None)["unheard"]
+    assert said.endswith("nobody hears it: tables")
 
 
 def test_a_project_in_a_directory_of_the_system() -> None:
@@ -2732,7 +3100,8 @@ def test_the_words_of_a_record() -> None:
         "left": ["held.txt"],
         "searched": ["git"],
         "programs": ["/usr/bin/git"],
-        "missed": ["started docker with image X; nobody watched what the container read"],
+        "missed": ["it took all variables at once; which of them it used is not compared"],
+        "unheard": ["started docker with image X; nobody watched what the container read"],
         "earlier": ["kept.txt"],
         "earlier_variables": [],
         "earlier_searched": [],
@@ -2743,6 +3112,7 @@ def test_the_words_of_a_record() -> None:
         "as_of": {},
         "got": {},
         "wrote_in": [],
+        "found_in": {},
     }
     assert watch.explain(record) == [
         "words.txt: it read; pipeline.input('words.txt') declares it",
@@ -2755,6 +3125,7 @@ def test_the_words_of_a_record() -> None:
         "maybe.txt: it looked whether this is there",
         "the variable LEVEL: it asked for its value; make it a parameter",
         "the variables MODE: a command or script that ran names them",
+        "it took all variables at once; which of them it used is not compared",
         "started docker with image X; nobody watched what the container read",
         _explain.OF_PROGRAMS.format("git"),
     ]
@@ -2942,9 +3313,17 @@ def test_the_process_that_counts_for_multiprocessing_is_no_program_of_the_stage(
         watch.begin(os.getcwd(), ".scratch")
         resource_tracker.ensure_running()
         watch.pause()
-        print(watch.finish_stage()["missed"])
+        record = watch.finish_stage()
+        print(record["missed"] + record["unheard"])
     """
     assert in_a_new_process(program, root) == "[]\n"
+
+
+def test_a_compiled_module_that_one_in_python_replaced_is_named(stage: Finish) -> None:
+    """As `cv2` does. Python announces each compiled module with its path."""
+    file = "/lib/site-packages/fast/fast.so"
+    (said,) = stage(lambda: sys.audit("import", "fast", file, None, None, None))["unheard"]
+    assert said.endswith(": fast")
 
 
 @pytest.mark.parametrize(
@@ -2968,7 +3347,7 @@ def test_the_c_code_beside_pythons_own_library_is_named_by_its_package(
     monkeypatch.setattr(_c_code, "_looked_at", {*sys.modules} - {name})
     monkeypatch.setattr(_c_code, "COMPILED", (".so",))
     monkeypatch.setitem(sys.modules, name, module)
-    names = [one.rpartition(": ")[2] for one in stage(lambda: None)["missed"]]
+    names = [one.rpartition(": ")[2] for one in stage(lambda: None)["unheard"]]
     assert names == ([] if said is None else [said])
 
 

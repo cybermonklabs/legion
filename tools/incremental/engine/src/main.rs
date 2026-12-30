@@ -1,38 +1,36 @@
 //! `incremental`: runs a piece of work again only when something it used changed.
 
 use incremental::accept;
-use incremental::answers::{self, Said};
 use incremental::apart::{self, Opens};
 use incremental::drive::{End, Now, drive, rerun, status};
 use incremental::engine::Engine;
 use incremental::facts::Notes;
 use incremental::hidden::Key;
 use incremental::kit::{change_what_the_plug_in_read, in_another_place, unwaited};
-use incremental::message::{Kept, Load, Question};
+use incremental::message::{Kept, Load};
 use incremental::plugin::{Plugin, Program};
 use incremental::say::{because, line, seen};
-use incremental::start::{PLUG_IN, Plain, Start, Watch, environment, never_compared, recorder};
-use incremental::store::{self, Maker, Record, Store, Withdrawal};
+use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
+use incremental::store::{self, Maker, Store, Withdrawal};
 use incremental::world::World;
-use incremental::{Error, Result, host, profile};
+use incremental::{Error, Result, host, profile, recording};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
-usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--force] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
+usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--force] [--then-record] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine status --store <dir> [--root <dir>] [--force] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n> | --beside <n> | --elsewhere <dir>] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine show --store <dir> <unit>...
        incremental-engine host --store <dir> [--root <dir>] [--by <name>=<text>]... [--maker <name>=<version>] [<watch>] [-- <plug-in>...]
        incremental-engine withdraw --store <dir> (--record <id> | --off | --on) [--why <text>]
        incremental-engine collect --store <dir> [--days <n>] [--drop-refused]
+       incremental-engine version
 
 run       settles the units, or all where none is given, and what they need
 status    says of each unit whether it holds now, and why not, and runs nothing. Of a unit that rests on the load of the
@@ -49,12 +47,18 @@ host      answers the lines of a host that holds the order itself
 withdraw  forbids one record, or switches all reuse off or on
 collect   removes records that nobody used for 30 days or that were replaced 16 times, outputs that no record names, and
           the directories sets and loads that older engines kept
+version   prints the commit from which this program was built, with +dirty where its tree differed from it
 
---force   each unit runs, whatever holds. Its record is as that of any run, so the next run without --force keeps it
+--jobs    so many requests to run units are open at once at most. Without it the plug-in alone says how many it takes
+--force   each unit runs, whatever holds. Its record is as that of any run, so the next run without --force keeps it.
+          One that fails though nothing changed takes its earlier results with it: the next run starts it
+--then-record  without --watch: gives the results without the recorder, and then starts the same run once more behind you,
+          with it. That one makes the records. The next command in this project ends it. Your program gets only the
+          variables that --give names, as with --watch
 --by      who made a record, such as the directory of the project. It is no question: a unit kept on a record made with
           another text for a name given now says that text
 
-<watch> is [--watch] [--give <variable>]... [--key <file>] [--plain <variable>]... [--accept <what>]... [--answers <file>]
+<watch> is [--watch] [--give <variable>]... [--key <file>] [--plain <variable>]... [--accept <what>]...
 --watch   the engine sees what each unit uses. Without it, a unit has a record only if the plug-in vouches for it
 --give    a variable that the plug-in gets, beside PATH. It then gets no other. A watched plug-in never gets one that is not
           named so. Each counts for each unit of a watched run
@@ -63,15 +67,6 @@ collect   removes records that nobody used for 30 days or that were replaced 16 
 --plain   a variable that holds no secret, beside the usual ones such as TZ: its digest needs no key. NAME* names many
 --accept  something that the engine may miss or not compare: a kind, such as \"moved\", or the very text, such as
           \"host: cpus\", or a beginning of the text that ends with *, such as \"moved: /proc/meminfo: *\"
---answers a JSON list of lines {\"accept\": <an --accept of the run>, \"program\": [<path from the root>, <argument>...],
-          \"says\": <text>}: the program says what the accepted gap rests on, such as the version and settings of a server.
-          It runs before the first unit and after the last, in the root, with PATH and the --give variables alone. A record
-          rests on the digest of its bytes, its arguments and what it said, made with the key as for a variable, so one made
-          without that or with another key runs once more. Where it fails, says nothing or takes more than 10 s, no unit
-          that rests on it is kept; the line names its exit, its time and its says, never its output. Where it says
-          something else after the last unit, the run withdraws its records that rest on it. Such a record holds for another
-          run only once its run found the same answer after its last unit: a run killed before then leaves none that holds.
-          The run ends with \"<n> units <says>\" for each line
 
 Exit status 0: every unit has a result, or no answer differs. 1: a unit has none, or an answer differs.
 2: the engine could not do its work, or not all of it, which it says.";
@@ -94,16 +89,16 @@ struct Options {
     beside: usize,
     watch: Watch,
     is_forced: bool,
+    /// The results first and the record afterwards ([`recording`]), and that this is the second of the two runs.
+    then_records: bool,
+    is_recording: bool,
     key: Option<PathBuf>,
     plain: Vec<String>,
-    answers: Option<PathBuf>,
-    /// What the programs of `--answers` said before the first unit.
-    said: Arc<Said>,
 }
 
 fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
-    let jobs = std::thread::available_parallelism().map_or(1, usize::from);
-    let mut options = Options { root: PathBuf::from("."), jobs, days: 30, ..Options::default() };
+    // Without the word, the plug-in alone says how many requests it takes at once.
+    let mut options = Options { root: PathBuf::from("."), jobs: usize::MAX, days: 30, ..Options::default() };
     let text = |value: OsString| value.into_string().map_err(|_| Error::new("an option is not UTF-8"));
     while let Some(option) = given.next() {
         let mut value = || given.next().ok_or_else(|| Error::new(format!("{} needs a value", option.display())));
@@ -123,6 +118,8 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
             Some("--drop-refused") => options.drop_refused = true,
             Some("--force") => options.is_forced = true,
             Some("--watch") => options.is_watched = true,
+            Some(recording::THEN_RECORD) => options.then_records = true,
+            Some(recording::RECORDING) => (options.is_watched, options.is_recording) = (true, true),
             Some("--beside") => {
                 options.beside = text(value()?)?.parse().map_err(|_| Error::new("--beside needs a number"))?;
             }
@@ -131,17 +128,11 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
             Some("--plain") => options.plain.push(text(value()?)?),
             Some("--give") => options.watch.given.push(text(value()?)?),
             Some("--accept") => options.watch.accepted.push(text(value()?)?),
-            Some("--answers") => options.answers = Some(value()?.into()),
             Some("--rerun") => {
                 options.rerun = text(value()?)?.parse().map_err(|_| Error::new("--rerun needs a number"))?;
             }
             Some("--by") => {
                 let (name, text) = pair(text(value()?)?)?;
-                if name == answers::RUN {
-                    return Err(Error::new(format!(
-                        "--by {name}=… is refused: the engine names a run with answers so"
-                    )));
-                }
                 options.maker.by.insert(name, text);
             }
             Some("--maker") => (options.maker.plugin, options.maker.version) = pair(text(value()?)?)?,
@@ -176,18 +167,29 @@ fn open(options: &Options, how: fn(&Path) -> Result<Store>) -> Result<(World, St
     let root =
         options.root.canonicalize().map_err(|error| Error::new(format!("{}: {error}", options.root.display())))?;
     let key = options.key.as_deref().map(key_of).transpose()?;
-    let world = World::new(root).accepting(options.watch.accepted.clone()).answering(options.said.clone());
-    let world = world.hiding(key, options.plain.clone());
+    let world = World::new(root).accepting(options.watch.accepted.clone()).hiding(key, options.plain.clone());
     Ok((world.starting(options.given(), options.plugin.clone()), store))
 }
 
 /// The same, with the project for this engine alone, and as it was before a check that was killed.
 fn enter(options: &Options) -> Result<(World, Store, File)> {
     let _span = profile::Span::new(profile::Class::Open);
+    if !options.is_recording {
+        stop_recording(options)?;
+    }
     let (world, store) = open(options, Store::open_to_run)?;
     let lock = world.lock()?;
     put_back(&world, &store)?;
     Ok((world, store, lock))
+}
+
+/// Ends the recording that an earlier run left behind it in this project: nobody waits for that one.
+fn stop_recording(options: &Options) -> Result<()> {
+    match (&options.store, options.root.canonicalize()) {
+        (Some(store), Ok(root)) => recording::stop(store, &root),
+        // Each of the two is told where it is needed.
+        _ => Ok(()),
+    }
 }
 
 /// Puts the files of the project back that a check changed and that it could not put back, because it was killed.
@@ -207,18 +209,7 @@ fn put_back(world: &World, store: &Store) -> Result<()> {
 impl Options {
     /// The variables that the plug-in gets beside `PATH`, or `None` where it gets all.
     fn given(&self) -> Option<Vec<String>> {
-        (self.is_watched || !self.watch.given.is_empty()).then(|| self.watch.given.clone())
-    }
-
-    /// Who runs an engine of this command. Where a program of `--answers` gave an answer, the engine gets a name of its own
-    /// ([`answers::RUN`]): a record that it writes and that rests on such an answer holds for another run only once its own
-    /// second look found the same answer ([`ask_after`]).
-    fn maker(&self) -> Maker {
-        let mut maker = self.maker.clone();
-        if self.said.lines().any(|(_, digest, _)| digest.is_some()) {
-            maker.by.insert(answers::RUN.to_owned(), answers::run_name());
-        }
-        maker
+        (self.is_watched || self.then_records || !self.watch.given.is_empty()).then(|| self.watch.given.clone())
     }
 }
 
@@ -258,8 +249,13 @@ fn start_load(options: &Options, engine: &mut Engine, load: &Load, root: PathBuf
 }
 
 fn run(options: &Options) -> Result<bool> {
+    if options.then_records && options.is_watched {
+        return Err(Error::new("--then-record is for a run without --watch, which records itself"));
+    }
+    if options.is_recording {
+        recording::step_back();
+    }
     let (world, mut store, _lock) = enter(options)?;
-    let newest = store.newest();
     let mut plugin = start(options, &world, &mut store)?;
     let named = &options.maker;
     if !named.plugin.is_empty() && (named.plugin.as_str(), named.version.as_str()) != (plugin.name(), plugin.version())
@@ -268,15 +264,18 @@ fn run(options: &Options) -> Result<bool> {
         eprintln!("the plug-in is {name} {version}, and --maker says {} {}", named.plugin, named.version);
     }
     let (load, root) = (plugin.load().cloned(), world.place(""));
-    let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker())?;
+    let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     if options.is_forced {
         engine.force_all();
     }
+    let dir = options.store.clone().unwrap_or_default();
+    if !options.is_recording {
+        recording::tell(&mut engine, &dir, &root)?;
+    }
     if let Some(load) = &load {
-        start_load(options, &mut engine, load, root)?;
+        start_load(options, &mut engine, load, root.clone())?;
     }
     let ends = drive(&mut engine, &options.units, options.jobs)?;
-    let last = ask_after(options, &engine, &ends, newest)?;
     tell_clocks(&engine);
     note_counts(&engine);
     let lines = engine.lines();
@@ -288,6 +287,10 @@ fn run(options: &Options) -> Result<bool> {
         Kept::Path(..) => None,
     };
     let words: BTreeMap<String, String> = kept.filter_map(|(unit, _)| word(unit)).collect();
+    let ran = ends.iter().filter(|(unit, end)| {
+        options.then_records && matches!(end, End::Ran(..) | End::Failed(..)) && !engine.is_recorded(unit)
+    });
+    let unrecorded: BTreeMap<String, bool> = ran.map(|(unit, end)| (unit.clone(), end.is_good())).collect();
     {
         let _span = profile::Span::new(profile::Class::Free);
         drop(engine);
@@ -296,98 +299,16 @@ fn run(options: &Options) -> Result<bool> {
     report(&ends, &made_by, &words, &options.maker.by);
     report_lines(&lines);
     tell_unfit();
-    for line in last {
-        eprintln!("{line}");
+    if !unrecorded.is_empty() {
+        let count = unrecorded.len();
+        let log = recording::begin(&dir, &root, unrecorded)?;
+        eprintln!(
+            "{count} results are not recorded yet, so each of these units runs again. They are being recorded now, until the next \
+             command here: {}",
+            log.display()
+        );
     }
     Ok(ends.values().all(End::is_good))
-}
-
-/// Asks each program of `--answers` once, before the plug-in starts. A line whose accept is no `--accept` of the run is
-/// refused, so that only `--accept` accepts. Where a program gives no answer, no unit that rests on its accept is kept. Each
-/// says so in one line.
-fn ask_first(options: &mut Options) -> Result<()> {
-    let Some(file) = options.answers.clone() else { return Ok(()) };
-    let root =
-        options.root.canonicalize().map_err(|error| Error::new(format!("{}: {error}", options.root.display())))?;
-    let variables = environment(Some(options.watch.given.as_slice()), &root);
-    let mut said = Vec::new();
-    for line in answers::read(&file)? {
-        let accept = line.accept.clone();
-        if !options.watch.accepted.contains(&accept) {
-            eprintln!("{}: the line for \"{accept}\" is refused: the run has no --accept \"{accept}\"", file.display());
-            continue;
-        }
-        let digest = answers::ask(&line, &root, &variables);
-        if let Err(why) = &digest {
-            let (program, says) = (line.program(), &line.says);
-            eprintln!("{program}: {why}, so no unit that rests on \"{accept}\" is kept (the units would {says})");
-        }
-        said.push((line, digest.ok()));
-    }
-    options.said = Arc::new(Said::new(said));
-    Ok(())
-}
-
-/// Asks each program of `--answers` again after the last unit, and gives the lines that end the run. Where one says something
-/// else now, or nothing, the records that this run wrote and that rest on its accept are withdrawn. Each line of the file
-/// that no gap of the run used is named, and the last lines count the units that rest on each answer.
-fn ask_after(options: &Options, engine: &Engine, ends: &BTreeMap<String, End>, newest: u64) -> Result<Vec<String>> {
-    let Some(file) = &options.answers else { return Ok(Vec::new()) };
-    let root =
-        options.root.canonicalize().map_err(|error| Error::new(format!("{}: {error}", options.root.display())))?;
-    let variables = environment(Some(options.watch.given.as_slice()), &root);
-    let store = engine.store();
-    // The record on which each unit's result rests: the one that held, or the one that its run wrote, which is newer than all
-    // that were there before.
-    let rested = |(unit, end): (&String, &End)| match end {
-        End::Kept(_) | End::Restored(_) => Some((engine.used(unit)?, false)),
-        _ => store.records(unit).first().filter(|one| one.at_ms > newest).map(|one| (one.clone(), true)),
-    };
-    let records: Vec<(Rc<Record>, bool)> = ends.iter().filter_map(rested).collect();
-    let (mut told, mut counts, mut held) = (Vec::new(), Vec::new(), BTreeSet::new());
-    for (line, digest, used) in options.said.lines() {
-        if !used {
-            told.push(format!("{}: the line for \"{}\" was used by no gap in this run", file.display(), line.accept));
-            continue;
-        }
-        // Nothing rests on a program that gave no answer, and the run said so at its start.
-        let Some(digest) = digest else { continue };
-        let rests_on = |record: &Record| {
-            let mut questions =
-                record.notes.iter().flat_map(|list| list.iter()).map(|note| store.facts.question(*note));
-            questions.any(|question| matches!(question, Question::Accepted(what) if accept::fits(&line.accept, what)))
-        };
-        let resting: Vec<&(Rc<Record>, bool)> = records.iter().filter(|(record, _)| rests_on(record)).collect();
-        let why = match answers::ask(line, &root, &variables) {
-            Ok(again) if again == digest => {
-                // The store notes it as the records have it, with the key.
-                held.insert(engine.world().answer_digest(digest)?);
-                None
-            }
-            Ok(_) => Some("another answer after the last unit".to_owned()),
-            Err(why) => Some(format!("no answer after the last unit: {why}")),
-        };
-        if let Some(why) = why {
-            let why = format!("{}: {why}", line.program());
-            let ran: Vec<&Rc<Record>> =
-                resting.iter().filter(|(_, is_new)| *is_new).map(|(record, _)| record).collect();
-            for record in &ran {
-                store.withdraw(&Withdrawal::Record { id: record.first().to_owned(), why: why.clone() })?;
-            }
-            told.push(format!(
-                "{why}, so the {} records of this run that rest on \"{}\" are withdrawn",
-                ran.len(),
-                line.accept
-            ));
-        }
-        counts.push(format!("{} units {}", resting.len(), line.says));
-    }
-    told.extend(counts);
-    // Only now does a record of this run that rests on one of these answers hold for another run.
-    if let Some(run) = engine.maker().by.get(answers::RUN).filter(|_| !held.is_empty()) {
-        store.confirm(run, &held)?;
-    }
-    Ok(told)
 }
 
 /// For each unit that makes others, the text that the plug-in gave beside them.
@@ -417,12 +338,19 @@ fn note_counts(engine: &Engine) {
 fn say_status(options: &Options) -> Result<()> {
     let (world, mut store, _lock) = enter(options)?;
     let mut plugin = start(options, &world, &mut store)?;
-    let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker())?;
+    let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     if options.is_forced {
         engine.force_all();
     }
     let now = status(&mut engine, &options.units)?;
     engine.keep_digests();
+    for path in engine.held_open() {
+        println!(
+            "open      {}: somebody has it open for writing, so each run reads it. What they write through memory while a \
+             unit runs, and take back before it ends, nobody sees",
+            path.strip_prefix(&options.root).unwrap_or(&path).display()
+        );
+    }
     for (unit, now) in now {
         match now {
             Now::Holds(by) => println!("holds     {unit}: {}", seen(by)),
@@ -448,7 +376,7 @@ fn check_beside(options: &Options) -> Result<bool> {
     let (_, _, _lock) = enter(options)?;
     let (mut open, mut start) =
         (|| open(options, Store::open_to_run), |world: &World, store: &mut Store| start(options, world, store));
-    let report = change_what_the_plug_in_read(&mut open, &mut start, &options.maker(), options.beside, options.jobs)?;
+    let report = change_what_the_plug_in_read(&mut open, &mut start, &options.maker, options.beside, options.jobs)?;
     for one in &report.unsaid {
         let (file, changed, one) = (&one.file, one.change.text(), &one.answer);
         let one = json!({
@@ -496,8 +424,8 @@ fn check_elsewhere(options: &Options, root: &Path) -> Result<bool> {
     let (new_world, mut new_store) = open(&anew, Store::open_to_run)?;
     let mut plugin = start(&there, &world, &mut moved_store)?;
     let mut new_plugin = start(&anew, &new_world, &mut new_store)?;
-    let mut moved = Engine::new(world, moved_store, Some(&mut plugin), options.maker())?;
-    let mut fresh = Engine::new(new_world, new_store, Some(&mut new_plugin), options.maker())?;
+    let mut moved = Engine::new(world, moved_store, Some(&mut plugin), options.maker.clone())?;
+    let mut fresh = Engine::new(new_world, new_store, Some(&mut new_plugin), options.maker.clone())?;
     let done = in_another_place(&mut moved, &mut fresh, options.jobs);
     drop((moved, fresh));
     let removed = std::fs::remove_dir_all(&store).map_err(|error| Error::new(format!("{}: {error}", store.display())));
@@ -524,7 +452,7 @@ fn check(options: &Options) -> Result<bool> {
     }
     let (world, mut store, _lock) = enter(options)?;
     let mut plugin = start(options, &world, &mut store)?;
-    let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker())?;
+    let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     let (answers, differences) = engine.check()?;
     for one in &differences {
         let one = json!({
@@ -616,14 +544,14 @@ fn serve(options: &Options) -> Result<()> {
     let (world, mut store, _lock) = enter(options)?;
     let (from, to) = (std::io::stdin(), std::io::stdout().lock());
     if options.plugin.is_empty() {
-        let mut engine = Engine::new(world, store, None, options.maker())?;
+        let mut engine = Engine::new(world, store, None, options.maker.clone())?;
         let served = host::serve(&mut engine, from, to);
         tell_clocks(&engine);
         return served;
     }
     let mut plugin = start(options, &world, &mut store)?;
     let plugged: &mut dyn Plugin = &mut plugin;
-    let mut engine = Engine::new(world, store, Some(plugged), options.maker())?;
+    let mut engine = Engine::new(world, store, Some(plugged), options.maker.clone())?;
     let served = host::serve(&mut engine, from, to);
     tell_clocks(&engine);
     drop(engine);
@@ -673,24 +601,19 @@ fn main() -> ExitCode {
     apart::set(Opens::Here);
     let mut given = std::env::args_os().skip(1);
     let command = given.next();
-    let command = command.as_deref().and_then(|command| command.to_str());
-    let done = options(given).and_then(|mut options| {
-        if options.answers.is_some() {
-            if !matches!(command, Some("run" | "status" | "check")) {
-                return Err(Error::new("--answers is for run, status and check"));
-            }
-            ask_first(&mut options)?;
+    let done = options(given).and_then(|options| match command.as_deref().and_then(|command| command.to_str()) {
+        Some("run") => run(&options).map(|good| u8::from(!good)),
+        Some("status") => say_status(&options).map(|()| 0),
+        Some("check") => check(&options).map(|good| u8::from(!good)),
+        Some("show") => show(&options).map(|()| 0),
+        Some("host") => serve(&options).map(|()| 0),
+        Some("withdraw") => withdraw(&options).map(|()| 0),
+        Some("collect") => collect(&options).map(|()| 0),
+        Some("version") => {
+            println!("incremental-engine {}", incremental::COMMIT);
+            Ok(0)
         }
-        match command {
-            Some("run") => run(&options).map(|good| u8::from(!good)),
-            Some("status") => say_status(&options).map(|()| 0),
-            Some("check") => check(&options).map(|good| u8::from(!good)),
-            Some("show") => show(&options).map(|()| 0),
-            Some("host") => serve(&options).map(|()| 0),
-            Some("withdraw") => withdraw(&options).map(|()| 0),
-            Some("collect") => collect(&options).map(|()| 0),
-            _ => Err(Error::new(USAGE)),
-        }
+        _ => Err(Error::new(USAGE)),
     });
     if profile::is_on() {
         profile::write(began);

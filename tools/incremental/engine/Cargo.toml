@@ -11,6 +11,10 @@ autoexamples = false
 [lib]
 name = "incremental"
 
+[[test]]
+name = "heap"
+harness = false
+
 [[bin]]
 name = "incremental-engine"
 path = "src/main.rs"

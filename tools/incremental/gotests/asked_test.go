@@ -210,8 +210,9 @@ func TestATestThatAsksWhereACallStandsRestsOnThatPlaceAlone(t *testing.T) {
 		}
 	}
 	again()
-	// These see something of all that is in the binary, and TestChild starts it once more.
-	whole := []string{"TestChild", "TestInlined", "TestText", "TestProfile", "TestEntry", "TestFrameEntry", "TestAmount", "TestMemory"}
+	// These see something of all that is in the binary. TestChild starts it once more, and that only the engine sees, which this
+	// scene is without: TestATestThatUsesItsOwnBinaryIsKeptUntilTheBinaryIsAnotherOne has it. Here it counts what Here says.
+	whole := []string{"TestInlined", "TestText", "TestProfile", "TestEntry", "TestFrameEntry", "TestAmount", "TestMemory"}
 	for _, edit := range []struct {
 		name string
 		make func(h *host)
@@ -220,7 +221,7 @@ func TestATestThatAsksWhereACallStandsRestsOnThatPlaceAlone(t *testing.T) {
 		{"a line more before each place of a file", editing("asks.go", "\nfunc Value()", "\n// A comment.\nfunc Value()"),
 			[]string{"TestValue", "TestInterface", "TestLogs", "TestSlogs", "TestOfAnother", "TestLiteral", "TestGeneric", "TestElsewhere", "TestSubtest"}},
 		{"a line more between two places", editing("first.go", "// between\n", "// between\n// them\n"), []string{"TestAgain"}},
-		{"a line more before both", editing("first.go", "\nfunc Here()", "\n// A comment.\nfunc Here()"), []string{"TestHere", "TestAgain"}},
+		{"a line more before both", editing("first.go", "\nfunc Here()", "\n// A comment.\nfunc Here()"), []string{"TestHere", "TestAgain", "TestChild"}},
 		{"a line more before a function that is built into its caller", editing("inner.go", "\nfunc inner(", "\n// A comment.\nfunc inner("), nil},
 		{"a line more in another package", editing("sub/sub.go", "\nfunc Here()", "\n// A comment.\nfunc Here()"), []string{"TestSub"}},
 		{"a line more where nobody asks", editing("used.go", "\nfunc Used()", "\n// A comment.\nfunc Used()"), nil},
@@ -493,6 +494,7 @@ func TestEachWayToAskTheRuntimeIsTold(t *testing.T) {
 		"GoroutineProfile": {"runtime.GoroutineProfile(make([]runtime.StackRecord, 99))", kindWhole},
 		"Goroutines":       {`pprof.Lookup("goroutine").WriteTo(io.Discard, 0)`, kindWhole},
 		"GoroutineText":    {`pprof.Lookup("goroutine").WriteTo(io.Discard, 2)`, kindWhole},
+		"GoroutineLink":    {"stacks(make([]stack, 99), nil)", kindWhole},
 		"GoroutineLeaks":   {`pprof.Lookup("goroutineleak").WriteTo(io.Discard, 0)`, kindWhole},
 		"ThreadProfile":    {"runtime.ThreadCreateProfile(make([]runtime.StackRecord, 99))", kindWhole},
 		"Threads":          {`pprof.Lookup("threadcreate").WriteTo(io.Discard, 0)`, kindWhole},
@@ -530,7 +532,7 @@ func TestEachWayToAskTheRuntimeIsTold(t *testing.T) {
 	for _, name := range []string{"io", "os", "os/exec", "reflect", "runtime", "runtime/debug", "runtime/metrics", "runtime/pprof", "runtime/trace", "syscall", "testing", "unsafe"} {
 		source += fmt.Sprintf("\t%q\n", name)
 	}
-	source += ")\n"
+	source += ")\n\ntype stack struct{ of []uintptr }\n\n//go:linkname stacks runtime.pprof_goroutineProfileWithLabels\nfunc stacks(p []stack, labels []unsafe.Pointer) (n int, ok bool)\n"
 	for name, way := range ways {
 		source += "\nfunc Test" + name + "(t *testing.T) { " + way.code + " }\n"
 	}

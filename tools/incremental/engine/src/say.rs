@@ -4,9 +4,11 @@
 //! not in part, and what a plug-in answered is shown only as the text that the plug-in gave for a reader.
 
 use crate::drive::End;
-use crate::engine::{Later, News};
+use crate::engine::{Later, name};
 use crate::hidden::are_of_two_keys;
 use crate::message::{Answer, Observer, Question, Why};
+use crate::plugin::OutOfDate;
+use crate::reason::News;
 
 /// Who vouches that a unit is kept rightly.
 pub fn seen(by: Observer) -> &'static str {
@@ -54,10 +56,32 @@ pub fn later(later: &Later, is_last: bool) -> Option<String> {
             let why = because(&later.why);
             format!("it had two starts in this run and gets no third one: {next}, because {why}")
         }
-        News::Meanwhile(name) => format!("{name} changed while it ran: {next}"),
-        News::After(name) => format!("{name} changed after it had run, {once}: {next}"),
+        News::Meanwhile { question } => format!("{} changed while it ran: {next}", name(question)),
+        News::After { question } => format!("{} changed after it had run, {once}: {next}", name(question)),
         News::Why => format!("{}, {once}: {next}", because(&later.why)),
     })
+}
+
+/// The one line of all units whose results may be out of date ([`crate::plugin::Plugin::out_of_date`]): the first few by name.
+pub fn out_of_date(units: &[OutOfDate]) -> String {
+    const NAMED: usize = 3;
+    let named = units.iter().take(NAMED).map(|OutOfDate { unit, path, by, more }| {
+        let more = match more {
+            0 => String::new(),
+            1 => ", and 1 more such path".to_owned(),
+            more => format!(", and {more} more such paths"),
+        };
+        format!("{unit} read {path}, which {by} changed in the same run{more}")
+    });
+    let mut named = named.collect::<Vec<_>>().join("; ");
+    if let Some(more) = units.len().checked_sub(NAMED).filter(|more| *more > 0) {
+        named.push_str(&format!("; and {more} more"));
+    }
+    let results = if units.len() == 1 { "1 result".to_owned() } else { format!("{} results", units.len()) };
+    format!(
+        "{results} may be out of date until what they read is declared: {named}. Declare such a path as an input of the one that \
+         reads it, and it runs after the one that writes it"
+    )
 }
 
 /// How the answer changed, where there is no text for a reader.

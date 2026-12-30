@@ -100,6 +100,18 @@ Before the line that a module ended, the plug-in waits until the clock of the fi
 That takes some milliseconds at most, and modules that end together share one wait.
 `waits` and `waiting_ms` in that line count them; a run that keeps everything has none.
 
+## Native code
+
+Each native step, the compile of a module's C code or the link of a shared library, runs under the engine's recorder (`tools/incremental/observer`), one recorder for each step, and the engine reads its record as that of any run under `--watch`.
+The tool's own list of what it read (`-MD`, `--dependency-file`) is only a cross-check: a file that the list names and the record lacks is said on standard error, and the step runs again in the next build.
+So does a step that the recorder could not start or did not see whole; its outputs are made as Lake makes them all the same.
+
+A step whose programs learned where the project lies, from the current directory or a whole path below it, holds in that checkout alone, unless each such program is a C tool whose use of the directory is known, no argument hides a path in the output (`-gz`, `--compress-debug-sections`, `-flto`), and the output holds neither the project's path nor its real path.
+Those tools are the drivers (`gcc`, `cc`, `g++`, `c++`, `clang`, `clang++`, with a target before the name and a version after it), the compiler proper (`cc1`, `cc1plus`), the assembler and the linkers (`collect2`, `ld.bfd`, `ld.gold`, `ld.lld`, `lld`), where the step's C compiler is installed, each by the name of the program that ran: gcc and ld write the directory into the output as it is (`DW_AT_comp_dir` of `-g`) or not at all.
+Any other program, a script or a wrapper such as `ccache` for example, can use the directory without a trace of it in the output, so its step runs again in another checkout; the plug-in says on standard error which program that was.
+A compiled program that somebody names like one of these tools, and that writes where it runs into its output in another form, is not noticed.
+What the plug-in does to start a step's tool, before that program runs, is not the step's.
+
 ## What it does not do
 
 It builds what `lake build` builds when you name no target, as far as that is modules: a program counts as the module at its root, with what that imports.
@@ -107,7 +119,7 @@ It says on standard error what else `lake build` makes, such as the program itse
 
 A module fails here, with the reason, where this plug-in would not build it as `lake build` does:
 
-- its library is compiled to native code for Lean to load, loads plug-ins of Lean itself, or sets `compiler.postponeCompile`;
+- its library loads native code that it names itself (`dynlibs`, `plugins`), its package has external libraries that its compile loads, or its native code links objects or libraries beside its modules' own or is made by the LLVM backend;
 - its library or package needs targets that are built first (`needs`, `extraDepTargets`); `needs` may name an `input_file` or an `input_dir` that is there, since the engine asks for what a compile reads there;
 - it imports a module that several packages have, or the root of a program;
 - a default target names it as a module of one library, and an import finds it in another one, which compiles it in another way: `lake build` takes the one that it comes to first, which the names of the importers decide, and this plug-in does not follow that;
@@ -150,6 +162,7 @@ A file or directory that a compile makes for itself under a random name is no in
   A program with a fault can be named as a control: then it also fails if that program leaves nothing wrong after any edit of some kind.
 - `test/losses.py` has the edits after which a module no longer gives its importers something: a name, an instance, a notation, an attribute, or an import.
   Each is a small project of its own, and says which modules have to compile, and why, from what the language says.
+- `test/listing.py` compares what the plug-in knows of each module by the short reply of `lakeside` with Lake's own values, in a project with odd names.
 - `test/walks.py` makes random edits of these projects, one on top of the other, and holds each against a build from nothing.
 - `test/by_hand.py` asks the plug-in without an engine, as the engine's own tests ask of every language.
 - `test/controls.py` shows that `test/by_hand.py` can fail: each fault of `test/programs/planted.lean` must fail the check that is there for it.

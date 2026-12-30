@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Scratch, engine_program, program};
+use common::{Map, Scratch, engine_program, program, time};
 use incremental::hidden::{Hidden, Key};
 use incremental::message::{Answer, Question};
 use incremental::world::{World, digest};
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -25,12 +25,6 @@ struct Project {
     hands_out: bool,
     /// A program that starts the engine, with its words, such as `nice -n 1`.
     starter: Vec<&'static str>,
-    /// The file of programs whose answers stand beside what the client accepts (`--answers`).
-    answers: Option<PathBuf>,
-    /// The file of the key with which values are hidden (`--key`).
-    key: Option<PathBuf>,
-    /// More variables that the engine gets.
-    env: Vec<(&'static str, String)>,
 }
 
 impl Project {
@@ -42,9 +36,6 @@ impl Project {
             level: None,
             hands_out: false,
             starter: Vec::new(),
-            answers: None,
-            key: None,
-            env: Vec::new(),
         }
     }
 
@@ -60,7 +51,6 @@ impl Project {
         engine.arg(command).arg("--store").arg(self.scratch.store_dir());
         engine.envs(self.level.map(|level| ("DEMO_LEVEL", level)));
         engine.envs(self.hands_out.then_some(("HAND_OUT", "1")));
-        engine.envs(self.env.iter().map(|(name, value)| (*name, value)));
         engine
     }
 
@@ -70,7 +60,10 @@ impl Project {
 
     /// What [`Project::run`] gives, and what the engine wrote to standard error.
     fn said(&self) -> (BTreeMap<String, String>, String) {
-        let ran = self.output();
+        let mut engine = self.engine("run");
+        engine.arg("--root").arg(self.scratch.path("")).args(&self.options);
+        engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(&self.units);
+        let ran = engine.output().unwrap();
         let errors = String::from_utf8_lossy(&ran.stderr).into_owned();
         assert!(ran.status.success(), "{errors}");
         let lines = String::from_utf8(ran.stdout).unwrap();
@@ -80,20 +73,6 @@ impl Project {
             Some((unit.to_owned(), format!("{word}: {why}")))
         };
         (lines.lines().map(|one| line(one).unwrap()).collect(), errors)
-    }
-
-    /// The end of a run, whether the engine did its work or not.
-    fn output(&self) -> std::process::Output {
-        let mut engine = self.engine("run");
-        engine.arg("--root").arg(self.scratch.path("")).args(&self.options);
-        if let Some(file) = &self.answers {
-            engine.arg("--answers").arg(file);
-        }
-        if let Some(file) = &self.key {
-            engine.arg("--key").arg(file);
-        }
-        engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(&self.units);
-        engine.output().unwrap()
     }
 
     /// The units that ran.
@@ -132,6 +111,27 @@ fn a_change_of_an_undeclared_file_or_variable_runs_what_used_it_and_nothing_else
     // An edit undone finds the older record.
     project.level = Some("2");
     assert_eq!(project.ran(), NONE);
+}
+
+/// The engine has no more requests to run open than the plug-in's first line says. With one, the second request
+/// shows that the engine has taken the `done` of the first, and has looked for the last time at what that one's unit used. The
+/// plug-in names a file here and leaves the answer to the engine, which looks after the run.
+#[test]
+fn a_plug_in_may_change_what_a_unit_used_once_a_later_request_shows_that_its_end_was_taken() {
+    for (word, is_soon) in [("edits:a.txt:after", false), ("edits-soon:a.txt:after", true)] {
+        let project = Project::new(&["named=read:a.txt", "other=read:b.txt", word], &["--watch"]);
+        project.scratch.write("a.txt", "before");
+        project.scratch.write("b.txt", "one");
+        assert_eq!(project.ran(), ["named", "other"], "{word}");
+        let now = fs::read_to_string(project.scratch.path("a.txt")).unwrap();
+        assert_eq!(now, "after", "{word}: the plug-in changed it");
+        // The record is that of the content before, or there is none that counts.
+        project.scratch.write("a.txt", "before");
+        let again = project.run();
+        assert_eq!(again["named"].starts_with("kept"), !is_soon, "{word}: {again:?}");
+        project.scratch.write("a.txt", "after");
+        assert!(project.ran().contains(&"named".to_owned()), "{word}");
+    }
 }
 
 #[test]
@@ -461,388 +461,6 @@ fn an_accept_that_took_nothing_while_a_text_began_with_it_is_named() {
     let record = project.records("name")[0].to_string();
     assert!(record.contains(r#"{"accepted":"host: uname"}"#) && !record.contains(r#"{"host":"uname"}"#), "{record}");
     assert!(!errors.contains("took nothing"), "{errors}");
-}
-
-/// A project whose unit asks for the name of the machine, which the client accepts as long as a program says the same: the
-/// program prints what `server.txt` beside the project holds. The program is in the project, and the unit does not read it.
-fn answered(program: &str) -> Project {
-    let project = Project::new(&["name=shell:uname"], &[]);
-    project.scratch.write("../server.txt", "one\n");
-    project.scratch.write("ident.sh", program);
-    let mode = fs::Permissions::from_mode(0o755);
-    fs::set_permissions(project.scratch.path("ident.sh"), mode).unwrap();
-    let answers = json!([{"accept": "host: uname", "program": ["ident.sh", "an argument"], "says": "rest on the machine's name"}]);
-    project.scratch.write("../answers.json", &answers.to_string());
-    let answers = Some(project.scratch.path("../answers.json"));
-    Project { options: vec!["--watch", "--accept", "host: uname"], answers, ..project }
-}
-
-const SERVER: &str = "#!/bin/sh\ncat ../server.txt\n";
-
-/// The answer of a program stands beside a gap that the client accepts: a record holds only with the same answer.
-#[test]
-fn a_gap_that_is_accepted_with_an_answer_holds_while_the_program_says_the_same() {
-    let project = answered(SERVER);
-    assert_eq!(project.ran(), ["name"]);
-    let (again, errors) = project.said();
-    assert!(again["name"].starts_with("kept"), "{again:?} {errors}");
-    assert!(errors.trim_end().ends_with("1 units rest on the machine's name"), "{errors}");
-    let record = project.records("name")[0].to_string();
-    assert!(record.contains(r#"{"accepted":"host: uname"},"accepted "#), "{record}");
-    project.scratch.write("../server.txt", "two\n");
-    let (changed, _) = project.said();
-    assert!(changed["name"].starts_with("ran") && changed["name"].contains("accepted"), "{changed:?}");
-    assert_eq!(project.ran(), NONE);
-    // The program is part of the question: its bytes, and its arguments.
-    project.scratch.write("ident.sh", &format!("{SERVER}# another line\n"));
-    assert_eq!(project.ran(), ["name"]);
-    assert_eq!(project.ran(), NONE);
-    let answers =
-        json!([{"accept": "host: uname", "program": ["ident.sh", "another"], "says": "rest on the machine's name"}]);
-    project.scratch.write("../answers.json", &answers.to_string());
-    assert_eq!(project.ran(), ["name"]);
-}
-
-/// A record made while the client accepted the gap without an answer does not hold where it wants one.
-#[test]
-fn a_record_without_the_answer_runs_again() {
-    let mut project = answered(SERVER);
-    let answers = project.answers.take();
-    assert_eq!(project.ran(), ["name"]);
-    assert_eq!(project.ran(), NONE);
-    // The control: without the file, the program is nothing that the unit used.
-    project.scratch.write("ident.sh", &format!("{SERVER}# another line\n"));
-    assert_eq!(project.ran(), NONE);
-    project.answers = answers;
-    let (again, errors) = project.said();
-    assert!(again["name"].starts_with("ran") && again["name"].contains("accepted"), "{again:?} {errors}");
-    assert_eq!(project.ran(), NONE);
-}
-
-/// Without the file, and for an accept that has no line in it, the record has the plain answer of today, and what a program
-/// would say is no question.
-#[test]
-fn an_accept_without_a_line_is_as_without_the_file() {
-    // Every Rust program asks how many processors it may use as it starts, so the plug-in rests on `host: cpus`. This
-    // accept is one that no gap of the run uses.
-    const OTHER: &str = "network: 192.0.2.1:9: *";
-    for has_file in [false, true] {
-        let mut project = answered(SERVER);
-        let other = json!([{"accept": OTHER, "program": ["ident.sh"], "says": "rest on a server that nobody asks"}]);
-        project.scratch.write("../other.json", &other.to_string());
-        project.options.extend(["--accept", OTHER]);
-        project.answers = has_file.then(|| project.scratch.path("../other.json"));
-        assert_eq!(project.ran(), ["name"]);
-        let record = project.records("name")[0].to_string();
-        assert!(record.contains(r#"{"accepted":"host: uname"},"accepted"]"#), "{record}");
-        assert!(!record.contains("192.0.2.1"), "{record}");
-        project.scratch.write("../server.txt", "two\n");
-        let (again, errors) = project.said();
-        assert!(again["name"].starts_with("kept"), "{has_file}: {again:?} {errors}");
-        let unused = format!(r#"the line for "{OTHER}" was used by no gap in this run"#);
-        assert_eq!(errors.contains(&unused), has_file, "{errors}");
-    }
-}
-
-/// Only `--accept` accepts: a line of the file whose accept the run does not have is refused, and its program is not asked.
-#[test]
-fn a_line_whose_accept_the_run_does_not_have_is_refused() {
-    let mut project = answered("#!/bin/sh\ntouch ../asked\ncat ../server.txt\n");
-    project.options = vec!["--watch"];
-    let (ran, errors) = project.said();
-    assert!(ran["name"].starts_with("ran"), "{ran:?}");
-    assert!(errors.contains(r#"the line for "host: uname" is refused"#), "{errors}");
-    assert!(!project.scratch.path("../asked").exists());
-    let record = project.records("name")[0].to_string();
-    assert!(record.contains(r#"{"host":"uname"}"#) && !record.contains(r#"{"accepted":"host: uname"}"#), "{record}");
-    // The control: with the accept, the program is asked.
-    project.options = vec!["--watch", "--accept", "host: uname"];
-    let (_, errors) = project.said();
-    assert!(project.scratch.path("../asked").exists(), "{errors}");
-    assert!(!errors.contains("is refused"), "{errors}");
-}
-
-/// A line that no gap of the run used is named at the end of the run, so that a typing error in it is seen.
-#[test]
-fn a_line_that_no_gap_used_is_named() {
-    let project = answered(SERVER);
-    let answers = json!([
-        {"accept": "host: uname", "program": ["ident.sh"], "says": "rest on the machine's name"},
-        {"accept": "host: unmae", "program": ["ident.sh"], "says": "rest on a typing error"},
-    ]);
-    project.scratch.write("../answers.json", &answers.to_string());
-    let project = Project { options: vec!["--watch", "--accept", "host: uname", "--accept", "host: unmae"], ..project };
-    let (_, errors) = project.said();
-    assert!(errors.contains(r#"the line for "host: unmae" was used by no gap in this run"#), "{errors}");
-    // The control: the line that a gap used is not named.
-    assert!(!errors.contains(r#"the line for "host: uname""#), "{errors}");
-    assert!(errors.trim_end().ends_with("1 units rest on the machine's name"), "{errors}");
-}
-
-/// A program that fails, says nothing or takes more than 10 seconds gives no answer: nothing that rests on it is kept, and the
-/// run says why.
-#[test]
-fn without_an_answer_nothing_that_rests_on_it_is_kept() {
-    for (program, why) in [
-        ("#!/bin/sh\nexit 3\n", "it failed"),
-        ("#!/bin/sh\ntrue\n", "it said nothing"),
-        ("#!/bin/sh\nsleep 11\necho late\n", "it took more than 10 s"),
-    ] {
-        let project = answered(program);
-        for _ in 0..2 {
-            let (ran, errors) = project.said();
-            assert!(ran["name"].starts_with("ran"), "{program}: {ran:?} {errors}");
-            assert!(errors.contains("ident.sh") && errors.contains(why), "{program}: {errors}");
-        }
-    }
-}
-
-/// The store has a digest of what the program says, and never its text.
-#[test]
-fn what_the_program_says_is_in_no_record() {
-    let word = format!("plantedword{}", std::process::id());
-    let project = answered(&format!("#!/bin/sh\necho {word}\ncat ../server.txt\n"));
-    assert_eq!(project.ran(), ["name"]);
-    assert_eq!(project.ran(), NONE);
-    let found = store_files(&project);
-    // The control: the walk finds what the store has, the gap that was accepted.
-    assert!(has(&found, "host: uname"), "{} files", found.len());
-    assert!(!has(&found, &word));
-}
-
-/// The bytes of each file in the store.
-fn store_files(project: &Project) -> Vec<Vec<u8>> {
-    let mut found = Vec::new();
-    let mut dirs = vec![project.scratch.store_dir()];
-    while let Some(dir) = dirs.pop() {
-        for entry in fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                dirs.push(path);
-            } else {
-                found.push(fs::read(&path).unwrap());
-            }
-        }
-    }
-    found
-}
-
-/// Whether one of these has this text.
-fn has(all: &[Vec<u8>], text: &str) -> bool {
-    all.iter().any(|bytes| bytes.windows(text.len()).any(|at| at == text.as_bytes()))
-}
-
-/// Where the program says something else after the last unit than before the first, nothing of the run that rests on it holds,
-/// also where it says the first again later.
-#[test]
-fn an_answer_that_changed_during_the_run_keeps_nothing_of_that_run() {
-    let changes = "name=shell:uname; echo two > ../server.txt";
-    // The control: with the accept alone the same steps keep it, so nothing else of the unit makes it run.
-    let plain = Project::new(&[changes], &["--watch", "--accept", "host: uname"]);
-    plain.scratch.write("../server.txt", "one\n");
-    assert_eq!(plain.ran(), ["name"]);
-    plain.scratch.write("../server.txt", "one\n");
-    assert_eq!(plain.ran(), NONE);
-    let mut project = answered(SERVER);
-    project.units = vec![changes];
-    let (first, errors) = project.said();
-    assert!(first["name"].starts_with("ran"), "{first:?}");
-    assert!(errors.contains("ident.sh") && errors.contains("another answer after the last unit"), "{errors}");
-    project.scratch.write("../server.txt", "one\n");
-    let (again, errors) = project.said();
-    assert!(again["name"].starts_with("ran"), "{again:?} {errors}");
-}
-
-/// A program of `--answers` that prints what `server.txt` holds, as [`SERVER`], and on its second call, after the last unit,
-/// sends this signal to the engine that runs it, where `../stop` is there.
-fn stops_the_engine(signal: &str) -> String {
-    format!(
-        "#!/bin/sh\ncat ../server.txt\nn=$(cat ../asked 2>/dev/null || echo 0)\necho $((n + 1)) > ../asked\n\
-         if [ \"$n\" = 1 ] && [ -e ../stop ]; then kill -{signal} $PPID; fi\n"
-    )
-}
-
-/// A run that ends before it asks the programs of `--answers` again, killed after the last unit, keeps nothing that rests on
-/// their answers: only that second look says that the answer held while the units ran. Here the answer changes during the
-/// run, as in [`an_answer_that_changed_during_the_run_keeps_nothing_of_that_run`], and the run is killed before it can see
-/// that.
-#[test]
-fn a_run_killed_before_its_second_look_keeps_nothing_that_rests_on_an_answer() {
-    use std::os::unix::process::ExitStatusExt;
-    // The control: the same program in a run that ends whole, with an answer that holds: the next run keeps the unit.
-    let whole = answered(&stops_the_engine("KILL"));
-    assert_eq!(whole.ran(), ["name"]);
-    assert_eq!(whole.ran(), NONE);
-    let mut project = answered(&stops_the_engine("KILL"));
-    project.units = vec!["name=shell:uname; echo two > ../server.txt"];
-    project.scratch.write("../stop", "");
-    let killed = project.output();
-    assert_eq!(killed.status.signal(), Some(libc::SIGKILL), "{}", String::from_utf8_lossy(&killed.stderr));
-    assert_eq!(fs::read_to_string(project.scratch.path("../asked")).unwrap(), "2\n", "killed at the second look");
-    assert_eq!(project.records("name").len(), 1, "the record of the unit was written before");
-    fs::remove_file(project.scratch.path("../stop")).unwrap();
-    // The answer is the one after the unit, which the record of the killed run does not have.
-    assert_eq!(project.ran(), ["name"]);
-    // The answer is the one of the first look again, which the record of the killed run has.
-    project.scratch.write("../server.txt", "one\n");
-    let (again, errors) = project.said();
-    assert!(again["name"].starts_with("ran"), "{again:?} {errors}");
-}
-
-/// The same where a person stops the run with SIGINT at that moment: the unit that rests on an answer runs the next time, and
-/// one that rests on none stays kept.
-#[test]
-fn a_run_stopped_before_its_second_look_keeps_what_rests_on_no_answer() {
-    use std::os::unix::process::ExitStatusExt;
-    let mut project = answered(&stops_the_engine("INT"));
-    project.units = vec!["name=shell:uname", "plain=read:a.txt"];
-    project.scratch.write("a.txt", "one");
-    project.scratch.write("../stop", "");
-    let stopped = project.output();
-    assert_eq!(stopped.status.signal(), Some(libc::SIGINT), "{}", String::from_utf8_lossy(&stopped.stderr));
-    let plain = project.records("plain")[0].to_string();
-    assert!(!plain.contains(r#"{"accepted":"#), "{plain}");
-    fs::remove_file(project.scratch.path("../stop")).unwrap();
-    assert_eq!(project.ran(), ["name"]);
-    // The control: after a run that ends whole, both are kept.
-    assert_eq!(project.ran(), NONE);
-}
-
-/// A program that fails is named with its exit status, how long it ran and the words of its line, and never with what it
-/// printed: a connection string with a password can stand there. What it printed is in no record, nowhere in the store and
-/// not in the engine's profile, also where it ends well.
-#[test]
-fn what_a_program_printed_is_shown_nowhere() {
-    let secret = format!("madeuppassword{}", std::process::id());
-    let printing = |code: u8| {
-        format!(
-            "#!/bin/sh\necho postgres://tester:{secret}@127.0.0.1:5432/db\n\
-             echo \"connection to postgres://tester:{secret}@127.0.0.1:5432 failed\" >&2\ncat ../server.txt\nexit {code}\n"
-        )
-    };
-    let mut project = answered(&printing(3));
-    let profile = project.scratch.path("../profile");
-    project.env = vec![("INCREMENTAL_PROFILE", profile.to_string_lossy().into_owned())];
-    let failed = project.output();
-    let errors = String::from_utf8_lossy(&failed.stderr).into_owned();
-    assert!(failed.status.success(), "{errors}");
-    let why = errors.lines().find(|line| line.contains("ident.sh")).unwrap_or_default();
-    for part in ["it failed (exit status: 3) after ", " s, ", "rest on the machine's name"] {
-        assert!(why.contains(part), "{part}: {errors}");
-    }
-    let mut said = vec![failed.stdout, failed.stderr];
-    // The same program, ending well: what it printed counts by its digest alone.
-    project.scratch.write("ident.sh", &printing(0));
-    let ended = project.output();
-    assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
-    said.extend([ended.stdout, ended.stderr]);
-    said.push(project.engine("show").arg("name").output().unwrap().stdout);
-    said.push(fs::read(&profile).unwrap());
-    let stored = store_files(&project);
-    // The controls: each has what it is to have.
-    assert!(has(&said, "ident.sh") && has(&said, "accepted ") && has(&said, "\"took_ms\""), "{said:?}");
-    assert!(has(&stored, "host: uname"), "{} files", stored.len());
-    assert!(!has(&said, &secret) && !has(&stored, &secret));
-}
-
-/// The variables of `--give` that the program gets go into no answer: the answer is the digest of the program's bytes, its
-/// arguments and what it printed. A unit that gets such a variable has it as a question, under a digest made with the key of
-/// the store, so no record has its value.
-#[test]
-fn a_variable_that_the_program_gets_is_in_no_record() {
-    let secret = format!("madeuppassword{}", std::process::id());
-    let mut project = answered("#!/bin/sh\n[ -n \"$IDENT_TEST_PASSWORD\" ] || exit 9\ncat ../server.txt\n");
-    project.options.extend(["--give", "IDENT_TEST_PASSWORD"]);
-    project.env = vec![("IDENT_TEST_PASSWORD", secret.clone())];
-    let (ran, errors) = project.said();
-    assert!(ran["name"].starts_with("ran") && errors.contains("1 units rest on"), "{ran:?} {errors}");
-    let (again, errors) = project.said();
-    assert!(again["name"].starts_with("kept"), "{again:?} {errors}");
-    let said = [project.engine("show").arg("name").output().unwrap().stdout, errors.into_bytes()];
-    let stored = store_files(&project);
-    for text in [secret.clone(), digest(secret.as_bytes()), digest(format!("IDENT_TEST_PASSWORD={secret}").as_bytes())]
-    {
-        assert!(!has(&said, &text) && !has(&stored, &text), "{text}");
-    }
-    // The controls: the record has the variable as a question, and without it the program gives no answer.
-    assert!(has(&said, "IDENT_TEST_PASSWORD") && has(&said, "accepted "), "{said:?}");
-    project.env.clear();
-    let (_, errors) = project.said();
-    assert!(errors.contains("it failed (exit status: 9)"), "{errors}");
-}
-
-/// What a program printed can be a connection string with a password, and its bytes and words are in the project. So the
-/// answer that goes into the store is a digest made with the key of `--key`, as for a variable, or with the store's own key
-/// where the run has none: whoever reads the store can not try outputs against it. Two keys give two answers, the plain digest
-/// of before is nowhere in the store, and a record still holds in the next run with the same key.
-#[test]
-fn the_answer_in_the_store_is_made_with_a_key() {
-    // The plain digest: of the program's bytes, its words as Rust writes a list, and what it printed.
-    let mut plain = format!("{}\n{:?}\n", digest(SERVER.as_bytes()), ["ident.sh", "an argument"]).into_bytes();
-    plain.extend_from_slice(b"one\n");
-    let plain = digest(&plain);
-    let stands = r#"{"accepted":"host: uname"},""#;
-    let mut answers = Vec::new();
-    for key in [None, Some("1"), Some("2")] {
-        let mut project = answered(SERVER);
-        if let Some(byte) = key {
-            project.scratch.write("../key", &byte.repeat(32));
-            project.key = Some(project.scratch.path("../key"));
-        }
-        assert_eq!(project.ran(), ["name"], "{key:?}");
-        let (again, errors) = project.said();
-        assert!(again["name"].starts_with("kept"), "{key:?}: {again:?} {errors}");
-        let record = project.records("name")[0].to_string();
-        let at = record.find(stands).unwrap_or_else(|| panic!("{record}")) + stands.len();
-        let answer = record[at..].split('"').next().unwrap_or_default().to_owned();
-        let stored = store_files(&project);
-        // The control: the search finds the answer as the store has it.
-        assert!(answer.starts_with("accepted ") && has(&stored, &answer), "{key:?}: {answer}");
-        assert!(!has(&stored, &plain), "{key:?}: the plain digest {plain} is in the store, in {answer}");
-        answers.push(answer);
-    }
-    assert_ne!(answers[1], answers[2], "two keys, one answer");
-    assert!(answers.iter().all(|answer| answer.starts_with("accepted hmac:")), "{answers:?}");
-}
-
-/// A run without `--answers`, as the runs of Lean and Pivot are, writes what it wrote before: no run in `by` and no `answers`
-/// in the store. The control: the same unit with `--answers` has both.
-#[test]
-fn a_run_without_answers_writes_nothing_new() {
-    let plain = Project::new(&["name=shell:uname"], &["--watch", "--accept", "host: uname"]);
-    assert_eq!(plain.ran(), ["name"]);
-    assert_eq!(plain.ran(), NONE);
-    let record = &plain.records("name")[0];
-    assert_eq!(record["by"], json!({}), "{record}");
-    assert!(!plain.scratch.store_dir().join("answers").exists());
-    let project = answered(SERVER);
-    assert_eq!(project.ran(), ["name"]);
-    let record = &project.records("name")[0];
-    let run = record["by"]["answers"].as_str().unwrap_or_default();
-    assert_eq!(run.len(), 32, "{record}");
-    assert!(project.scratch.store_dir().join("answers").join(run).is_file(), "{record}");
-}
-
-/// `collect` removes the note of a run that no record names any more, once the note is a day old, and leaves the note of a run
-/// whose record is there, however old it is.
-#[test]
-fn collecting_removes_the_note_of_a_run_that_no_record_names() {
-    let project = answered(SERVER);
-    assert_eq!(project.ran(), ["name"]);
-    let dir = project.scratch.store_dir().join("answers");
-    let run = project.records("name")[0]["by"]["answers"].as_str().unwrap().to_owned();
-    let gone = "0123456789abcdef0123456789abcdef".to_owned();
-    fs::write(dir.join(&gone), "").unwrap();
-    let old = std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
-    for name in [&gone, &run] {
-        fs::File::options().append(true).open(dir.join(name)).unwrap().set_modified(old).unwrap();
-    }
-    let collected = project.engine("collect").output().unwrap();
-    assert!(collected.status.success(), "{}", String::from_utf8_lossy(&collected.stderr));
-    assert!(!dir.join(&gone).exists(), "the note of no record's run");
-    assert!(dir.join(&run).is_file(), "the note of the run whose record is there");
-    let (again, errors) = project.said();
-    assert!(again["name"].starts_with("kept"), "{again:?} {errors}");
 }
 
 /// The second run starts with this priority. A unit that asked for its own runs, and one that did not is kept. They write
@@ -1662,4 +1280,295 @@ kill $!
     assert_eq!(project.run()["one"], "ran: it has no record");
     assert_eq!(project.records("one")[0]["complete"], json!(true));
     assert_eq!(project.ran(), NONE);
+}
+
+/// Another program has a file open for writing that a unit reads and nobody declared. The unit is kept for as long as the file
+/// holds the same, and status says that the file is open. A write of the holder runs the unit.
+#[test]
+fn an_undeclared_file_that_somebody_holds_open_keeps_its_unit_until_it_holds_something_else() {
+    let project = Project::new(&["file=read:base", "other=read:other.txt"], &["--watch"]);
+    project.scratch.write("base", "one");
+    project.scratch.write("other.txt", "one");
+    let holder = fs::File::options().write(true).open(project.scratch.path("base")).unwrap();
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(project.ran(), ["file", "other"]);
+    assert_eq!(project.ran(), NONE);
+    let said = |project: &Project| {
+        let mut engine = project.engine("status");
+        engine.arg("--root").arg(project.scratch.path("")).args(&project.options);
+        engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(&project.units);
+        let said = String::from_utf8(engine.output().unwrap().stdout).unwrap();
+        said.lines().filter(|line| line.starts_with("open ")).map(str::to_owned).collect::<Vec<String>>()
+    };
+    let open = said(&project);
+    assert!(open.len() == 1 && open[0].starts_with("open      base: somebody has it open for writing"), "{open:?}");
+    std::os::unix::fs::FileExt::write_all_at(&holder, b"two", 0).unwrap();
+    // While the write is younger than a tick of the clock, the next one can have the same time, so there is no answer yet.
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(project.ran(), ["file"]);
+    assert_eq!(project.ran(), NONE);
+    drop(holder);
+    assert_eq!(project.ran(), NONE);
+    assert_eq!(said(&project), NONE);
+}
+
+/// Somebody has a file mapped for writing that a unit reads and nobody declared. It changes only after the unit ended, and its time
+/// is still the one that it had in the unit. So nothing may stand for that time: the next run reads the file, also where nobody
+/// has it any more by then.
+#[test]
+fn an_undeclared_file_that_changes_through_a_map_after_its_unit_ended_runs_it() {
+    let project = Project { scratch: Scratch::in_memory(), ..Project::new(&["file=read:base"], &["--watch"]) };
+    project.scratch.write("base", "a");
+    let path = project.scratch.path("base");
+    let map = Map::new(&path);
+    map.put(b'b');
+    std::thread::sleep(Duration::from_millis(60));
+    let before = time(&path);
+    assert_eq!(project.ran(), ["file"]);
+    assert_eq!(project.ran(), NONE, "somebody has it, and it holds what it held");
+    map.put(b'c');
+    assert_eq!(project.ran(), ["file"], "a result of the old bytes was kept");
+    assert_eq!(project.ran(), NONE);
+    map.put(b'd');
+    drop(map);
+    assert_eq!(project.ran(), ["file"], "a result of the old bytes was kept, and nobody has the file any more");
+    assert_eq!(project.ran(), NONE);
+    assert_eq!(time(&path), before, "the time moved, so this shows nothing");
+}
+
+/// A unit reads a file twice through links, and nobody declared it. Somebody turns one of the links after the first time and turns it
+/// back after the second. The recorder looks at the file once for the unit, and all is at the end as it was at that look. So only the
+/// time of the link says that the unit can have read something else. The same without a turn, and turned and turned back between two
+/// runs, keeps the unit.
+#[test]
+fn an_undeclared_file_behind_a_link_that_was_turned_and_turned_back_while_the_unit_ran_runs_it() {
+    let waits = |word: &str| format!("while ! test -e memory/{word}; do sleep 0.01; done");
+    for (path, link, [there, elsewhere]) in [
+        ("l/in", "l", ["v1", "v2"]),
+        ("l/s/in", "l", ["v1", "v2"]),
+        ("ll/in", "ll", ["l", "v2"]),
+        ("ll/in", "l", ["v1", "v2"]),
+    ] {
+        let line = format!(
+            "cat {path}; : > memory/first; {}; cat {path}; : > memory/second; {}",
+            waits("turned"),
+            waits("back")
+        );
+        let line: &'static str = format!("twice=shell:{line}").leak();
+        let mut project = Project::new(&[line], &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+        project.hands_out = true;
+        for (dir, text) in [("v1", "1"), ("v2", "2")] {
+            project.scratch.write(&format!("{dir}/in"), text);
+            project.scratch.write(&format!("{dir}/s/in"), text);
+        }
+        for (to, at) in [("v1", "l"), ("l", "ll")] {
+            std::os::unix::fs::symlink(to, project.scratch.path(at)).unwrap();
+        }
+        let turn = |to: &str| {
+            std::os::unix::fs::symlink(to, project.scratch.path("next")).unwrap();
+            fs::rename(project.scratch.path("next"), project.scratch.path(link)).unwrap();
+        };
+        std::thread::sleep(Duration::from_millis(60));
+        // Gives what the unit read, where it ran.
+        let run = |turns: bool| {
+            let _ = fs::remove_dir_all(project.scratch.path("memory"));
+            fs::create_dir(project.scratch.path("memory")).unwrap();
+            let is_over = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    for (seen, done, to) in [("first", "turned", elsewhere), ("second", "back", there)] {
+                        while !project.scratch.path(&format!("memory/{seen}")).exists() {
+                            if is_over.load(std::sync::atomic::Ordering::Relaxed) {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        if turns {
+                            turn(to);
+                        }
+                        project.scratch.write(&format!("memory/{done}"), "");
+                    }
+                });
+                let ran = project.ran();
+                is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+                (!ran.is_empty()).then(|| project.records("twice")[0]["outputs"].to_string())
+            })
+        };
+        let read =
+            |found: Option<String>, what: &str| found.is_some_and(|found| found.contains(&format!("\"{what}\"")));
+        let case = format!("{path} by {link}");
+        assert!(read(run(true), "12"), "{case}: it did not read both, so this shows nothing");
+        assert!(read(run(false), "11"), "{case}: it read something else in between");
+        assert_eq!(run(false), None, "{case}: nothing changed");
+        turn(elsewhere);
+        turn(there);
+        assert_eq!(run(false), None, "{case}: it leads there again");
+        turn(elsewhere);
+        assert!(read(run(false), "22"), "{case}: it leads elsewhere");
+    }
+}
+
+/// The same for a file, which somebody writes, or puts another one in its place, and undoes that. The unit before this one read the file too,
+/// so what it holds is known in this run, and at the end only its time says that it was another one for a while.
+#[test]
+fn a_file_that_was_another_one_for_a_while_while_the_unit_ran_runs_it() {
+    let waits = |word: &str| format!("while ! test -e memory/{word}; do sleep 0.01; done");
+    // The others said before that they need the file, and write it anew with the text that was there at first. For the file of the last
+    // one the plug-in answers, so the recorder says nothing of it.
+    let units =
+        [("in", "shell:", ""), ("in", "needs:in:", "; echo 1 > in"), ("gone", "needs:gone:", "; echo 1 > gone")];
+    let strangers = [
+        ("written", "echo 2 > in", "echo 1 > in"),
+        ("with its old time", "touch -r in old; echo 2 > in; touch -r old in", "echo 1 > in; touch -r old in"),
+        ("another one in its place", "mv in old; echo 2 > in", "mv old in"),
+        ("written, and only the unit writes it back", "echo 2 > in", ":"),
+    ];
+    let cases = units.iter().flat_map(|unit| strangers.iter().map(move |stranger| (unit, stranger)));
+    for ((path, kind, writes), (how, does, undoes)) in cases {
+        if writes.is_empty() && *undoes == ":" {
+            continue; // nobody writes it back
+        }
+        let [does, undoes] = [does, undoes].map(|line| line.replace(" in", &format!(" {path}")));
+        let (changed, back) = (waits("changed"), waits("back"));
+        let line = format!("cat {path}; : > memory/first; {changed}; cat {path}; : > memory/second; {back}{writes}");
+        let line: &'static str = format!("twice={kind}{line}").leak();
+        let how = format!("{kind}, {how}");
+        let mut project =
+            Project::new(&["before=shell:cat in", line], &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+        project.hands_out = true;
+        ["in", path].iter().for_each(|path| project.scratch.write(path, "1\n"));
+        std::thread::sleep(Duration::from_millis(60));
+        // Gives what the unit read, where it ran.
+        let run = |changes: bool| {
+            let _ = fs::remove_dir_all(project.scratch.path("memory"));
+            fs::create_dir(project.scratch.path("memory")).unwrap();
+            let is_over = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    for (seen, done, line) in [("first", "changed", &does), ("second", "back", &undoes)] {
+                        while !project.scratch.path(&format!("memory/{seen}")).exists() {
+                            if is_over.load(std::sync::atomic::Ordering::Relaxed) {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        if changes {
+                            let mut sh = Command::new("/bin/sh");
+                            assert!(
+                                sh.args(["-c", line]).current_dir(project.scratch.path("")).status().unwrap().success()
+                            );
+                        }
+                        project.scratch.write(&format!("memory/{done}"), "");
+                    }
+                });
+                let ran = project.ran();
+                is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+                let has_run = ran.iter().any(|unit| unit == "twice");
+                has_run.then(|| project.records("twice")[0]["outputs"].to_string())
+            })
+        };
+        let read =
+            |found: Option<String>, what: &str| found.is_some_and(|found| found.contains(&format!("\"{what}\"")));
+        assert!(read(run(true), "1\\n2\\n"), "{how}: it did not read both, so this shows nothing");
+        assert!(read(run(false), "1\\n1\\n"), "{how}: it read something else in between");
+        // Where only the plug-in answers for the file, nobody saw what the unit read of it.
+        assert_eq!(run(false).is_none(), *path == "in", "{how}: nothing changed");
+    }
+}
+
+/// A unit can give a file that it reads another name, or another time, and what the file holds stays. So the unit comes to rest, and other
+/// content still runs it.
+#[test]
+fn a_unit_that_gives_its_file_another_stamp_itself_comes_to_rest() {
+    for own in ["ln in k; rm k", "ln in k; mv k j; rm j", "touch in", "chmod 644 in"] {
+        let line: &'static str = format!("own=shell:cat in; {own}; cat in; {own}").leak();
+        let project = Project::new(&[line], &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+        for text in ["1", "2"] {
+            project.scratch.write("in", text);
+            assert_eq!(project.ran(), ["own"], "{own}: the file holds {text}");
+            assert_eq!(project.ran(), Vec::<String>::new(), "{own}: nothing else changed");
+        }
+    }
+}
+
+/// A tool can set its link anew in each run, or change its time or its owner. The link leads where it led, so the unit comes to rest, and
+/// a link that leads elsewhere still runs it.
+#[test]
+fn a_unit_that_changes_a_link_on_its_way_itself_comes_to_rest() {
+    for own in [
+        "rm l; ln -s v1 l",
+        "ln -s v1 next; mv -T next l",
+        "touch -h l",
+        "chown -h $(id -u) l",
+        "ln -P l other; rm other",
+    ] {
+        let line: &'static str = format!("own=shell:cat l/in; {own}; cat l/in; {own}").leak();
+        let project = Project::new(&[line], &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+        for (dir, text) in [("v1", "1"), ("v2", "2")] {
+            project.scratch.write(&format!("{dir}/in"), text);
+        }
+        let turn = |to: &str| {
+            let _ = fs::remove_file(project.scratch.path("l"));
+            std::os::unix::fs::symlink(to, project.scratch.path("l")).unwrap();
+        };
+        turn("v1");
+        assert_eq!(project.ran(), ["own"], "{own}");
+        assert_eq!(project.ran(), Vec::<String>::new(), "{own}: nothing else changed");
+        turn("v1");
+        assert_eq!(project.ran(), Vec::<String>::new(), "{own}: a new link that leads there too");
+        turn("v2");
+        assert_eq!(project.ran(), ["own"], "{own}: it leads elsewhere");
+    }
+}
+
+/// A formatter writes its own input anew, mostly with the text that was there. What the unit read is what the file holds, so it comes to
+/// rest, whether it said before that it needs the file or not.
+#[test]
+fn a_unit_that_writes_what_it_read_anew_with_the_same_text_comes_to_rest() {
+    let mut wrong = Vec::new();
+    for how in ["shell:", "needs:in:"] {
+        for line in [
+            "cat in; echo 1 > in",
+            "cat in; echo 1 > in; cat in",
+            "echo 1 > in",
+            "cat in; echo 1 > next; mv next in",
+            "cat in; touch in",
+        ] {
+            let unit: &'static str = format!("own={how}{line}").leak();
+            let mut project = Project::new(&[unit], &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+            project.hands_out = true;
+            project.scratch.write("in", "1\n");
+            std::thread::sleep(Duration::from_millis(60));
+            let runs: Vec<String> = (0..3).map(|_| project.run()["own"].clone()).collect();
+            project.scratch.write("in", "2\n");
+            let changed = project.run()["own"].clone();
+            println!("{how}{line}: {runs:?}, then {changed}");
+            if !runs[0].starts_with("ran") || !runs[1].starts_with("kept") || !runs[2].starts_with("kept") {
+                wrong.push(format!("{how}{line}: {runs:?}"));
+            }
+            if !changed.starts_with("ran") && line != "echo 1 > in" {
+                wrong.push(format!("{how}{line}: it holds something else: {changed}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A unit that said that it needs a file, and left something else in it than what it read, runs again also where somebody puts back
+/// what it read: what it wrote is gone then.
+#[test]
+fn a_unit_that_wrote_something_else_over_what_it_read_runs_again_where_that_is_put_back() {
+    for line in ["cat in; echo 2 > in", "cat in; echo 2 > next; mv next in"] {
+        let unit: &'static str = format!("own=needs:in:{line}").leak();
+        let mut project = Project::new(&[unit], &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+        project.hands_out = true;
+        project.scratch.write("in", "1\n");
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(project.run()["own"].starts_with("ran"), "{line}: it has no record");
+        project.scratch.write("in", "1\n");
+        std::thread::sleep(Duration::from_millis(60));
+        let back = project.run()["own"].clone();
+        println!("{line}, and 1 is back: {back}");
+        assert!(back.starts_with("ran"), "{line}: {back}");
+    }
 }

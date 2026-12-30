@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import errno
 import functools
+import hashlib
 import importlib.machinery
 import os
 import posix
 import re
+import stat
 import sys
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from stat import S_ISDIR
+from typing import Any
 
 _SYSTEM = (
     "/usr",
@@ -88,6 +91,35 @@ class Places:
         if path.startswith(self.root):
             return path[len(self.root) :]
         return "." if path + "/" == self.root else path
+
+
+def answer_of_names(names: Mapping[str, str]) -> str:
+    """What the engine answers to `dir` for a directory with these names, each with its kind."""
+    kinds = {kind: _part(kind.encode()) for kind in set(names.values())}
+    found = sorted([(os.fsencode(name), kind) for name, kind in names.items()])
+    return hashlib.sha256(b"".join([_part(name) + kinds[kind] for name, kind in found])).hexdigest()
+
+
+def _part(text: bytes) -> bytes:
+    return len(text).to_bytes(8, "little") + text
+
+
+_KINDS = (
+    *((stat.S_ISCHR, "character device"), (stat.S_ISBLK, "block device")),
+    *((stat.S_ISFIFO, "pipe"), (stat.S_ISSOCK, "socket")),
+)
+
+
+def kind_of(entry: os.DirEntry[Any]) -> str:
+    """In the words of the engine. For most it takes no look at the disk."""
+    if entry.is_symlink():
+        return "link"
+    if entry.is_dir(follow_symlinks=False):
+        return "directory"
+    if entry.is_file(follow_symlinks=False):
+        return "file"
+    mode = entry.stat(follow_symlinks=False).st_mode
+    return next((kind for is_it, kind in _KINDS if is_it(mode)), "file")
 
 
 def places(root: str, own: Iterable[str] = ()) -> Places:

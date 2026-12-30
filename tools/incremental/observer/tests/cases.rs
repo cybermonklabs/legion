@@ -249,16 +249,6 @@ fn listen(at: &str) -> std::net::SocketAddr {
     address
 }
 
-/// A server of this test process at this address, for as long as the case runs.
-fn server_at(at: String) -> impl Fn(&Path) + Send + Sync + 'static {
-    move |d| hold(d, std::net::TcpListener::bind(&at).unwrap())
-}
-
-/// Nobody listened for TCP at this address, and now somebody does.
-fn listened(at: &str) -> Want {
-    changed(&format!("the machine's listens tcp {at}: was nobody, is somebody"))
-}
-
 /// Does this once the work says that it is ready for it, with a file.
 fn once_ready(step: impl Fn(&Path) + Send + Sync + 'static) -> impl Fn(&Path) + Send + Sync + 'static {
     move |d| {
@@ -276,7 +266,6 @@ fn cases() -> Vec<Case> {
     let new = || file("a", "new");
     let (tcp, free, again) =
         (listen("127.0.0.1:0").to_string(), common::free().to_string(), common::free().to_string());
-    let (every, other) = (common::free().to_string(), common::free().to_string());
     let udp = udp().local_addr().unwrap().to_string();
     let long = format!("{}/{}", "n".repeat(200), "m".repeat(200));
     let on_path = |mut case: Case| {
@@ -452,16 +441,7 @@ fn cases() -> Vec<Case> {
         odd("a Unix server of its own", &["unix-own", "{d}/sock"], Want::Same).change(remove("sock")).leaves(),
         odd("a Unix socket outside", &["unix", "{d}/sock"], gap("network: unix sock")).setup(serve),
         odd("a Unix socket that is absent", &["unix", "{d}/sock"], changed("file sock: was nothing")).change(serve),
-        // Whether somebody listens at a port of loopback is a fact of the machine: a server there, or at every address, changes
-        // it. From a network of its own the work calls another loopback, and nobody here can say who listens there.
-        odd("a port where nobody listens", &["tcp", &free], listened(&free)).change(server_at(free.clone())),
-        odd("the same, and then a server at every address", &["tcp", &every], listened(&every))
-            .change(server_at(every.replace("127.0.0.1:", "0.0.0.0:"))),
-        odd(
-            "a port where nobody listens, in a network of its own",
-            &["netns-tcp", &other],
-            gap(&format!("network: {other}: nobody listens")),
-        ),
+        odd("a port where nobody listens", &["tcp", &free], gap(&format!("network: {free}: nobody listens"))),
         odd("a stranger on a port that was the work's own", &["port-again", &again], gap(&format!("network: {again}")))
             .during({
                 let again = again.clone();
@@ -602,10 +582,11 @@ fn cases() -> Vec<Case> {
     all.push(odd("a server that no bind named", &["listen-only"], Want::Same));
     let four = common::free().to_string();
     let words = [four.replace("127.0.0.1:", "six="), format!("to={four}")];
-    all.push(
-        odd("nobody on its own port, which it has for IPv6 alone", &["net", &words[0], &words[1]], listened(&four))
-            .change(server_at(four.clone())),
-    );
+    all.push(odd(
+        "nobody on its own port, which it has for IPv6 alone",
+        &["net", &words[0], &words[1]],
+        gap(&format!("network: {four}: nobody listens")),
+    ));
     all.push(odd("another root", &["chroot", "{d}/s"], gap("namespace: ")).setup(file("s/x", "old")));
     all.push(odd("a write into another process", &["vm-write", &me, "4096"], gap("process: it takes hold")));
     all.push(odd(
@@ -613,7 +594,7 @@ fn cases() -> Vec<Case> {
         &["raw", "pidfd_open", &me],
         gap("process: it asks for a process"),
     ));
-    let tables = [forms::rights::forms(), forms::meanwhile::forms(), forms::open::forms()];
+    let tables = [forms::rights::forms(), forms::meanwhile::forms(), forms::open::forms(), forms::starts::forms()];
     all.extend(tables.into_iter().flatten().map(Case::from));
     all.extend(small::cases());
     all.extend(outside::cases());

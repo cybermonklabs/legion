@@ -910,16 +910,6 @@ pub fn main() {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             println!("{:?}", std::net::TcpStream::connect(l.local_addr().unwrap()).map(drop));
         },
-        // A network of its own, and a call in it to the address of the next word.
-        "netns-tcp" => unsafe {
-            must(unshare(CLONE_NEWUSER | CLONE_NEWNET) as _, "unshare");
-            let lo = socket(AF_INET, SOCK_DGRAM, 0);
-            let mut r: ifreq = std::mem::zeroed();
-            r.ifr_name[..2].copy_from_slice(&[b'l' as c_char, b'o' as c_char]);
-            r.ifr_ifru.ifru_flags = (IFF_UP | IFF_RUNNING) as i16;
-            must(ioctl(lo, SIOCSIFFLAGS as _, &r) as _, "ioctl");
-            println!("{:?}", std::net::TcpStream::connect(s(1)).map(drop));
-        },
         // One thread looks for a file at the moment that another makes it, many times.
         "race" => {
             let b = std::sync::Barrier::new(2);
@@ -942,6 +932,49 @@ pub fn main() {
                 }
             });
         }
+        // Reads a file so many times by a link that it made to its own directory, while another thread, or a process that has
+        // the same directory, goes back and forth between two. It says how often it read which one.
+        "beside" => unsafe {
+            let by = std::env::current_dir().unwrap();
+            let (one, two, file) = (c(s(2)), c(s(3)), by.join("l").join(s(4)));
+            let goes = |times: usize| {
+                for _ in 0..times {
+                    chdir(one.as_ptr());
+                    chdir(two.as_ptr());
+                }
+            };
+            let read = || {
+                let mut said = std::collections::BTreeMap::new();
+                for _ in 0..s(5).parse().unwrap() {
+                    *said.entry(std::fs::read_to_string(&file).unwrap_or_else(|e| e.to_string())).or_insert(0) += 1;
+                }
+                println!("{said:?}");
+            };
+            std::os::unix::fs::symlink("/proc/self/cwd", by.join("l")).unwrap();
+            goes(1);
+            if s(1) == "thread" {
+                let ends = std::sync::atomic::AtomicBool::new(false);
+                std::thread::scope(|t| {
+                    t.spawn(|| {
+                        while !ends.load(std::sync::atomic::Ordering::Relaxed) {
+                            goes(1);
+                        }
+                    });
+                    read();
+                    ends.store(true, std::sync::atomic::Ordering::Relaxed);
+                });
+            } else {
+                let child = must(syscall(SYS_clone, CLONE_FS | SIGCHLD, 0, 0, 0, 0), "clone");
+                if child == 0 {
+                    goes(200_000);
+                    _exit(0);
+                }
+                read();
+                kill(child, SIGKILL);
+                waitpid(child, std::ptr::null_mut(), 0);
+            }
+            std::fs::remove_file(by.join("l")).unwrap();
+        },
         "link" => println!("{:?}", std::fs::read_link(s(1))),
         "list" => {
             let mut v: Vec<_> = std::fs::read_dir(s(1)).unwrap().map(|e| e.unwrap().file_name()).collect();
@@ -1150,6 +1183,15 @@ pub fn main() {
         },
         // Looks at a path again and again while a timer sends signals, until one of them ended a look.
         "ended" => unsafe { ended(s(1) == "restart", s(2).parse().unwrap(), s(3)) },
+        // Sets a handler that lets a signal end calls, once it is told to.
+        "handles-when-told" => {
+            println!("ready");
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).unwrap();
+            unsafe { handle(SIGUSR1, false) };
+            println!("done");
+            std::io::stdin().read_line(&mut line).unwrap();
+        }
         // Has a handler for Ctrl-C, as each Python, and waits for the program that it starts.
         "waits" => unsafe {
             handle(SIGINT, false);
@@ -1162,6 +1204,20 @@ pub fn main() {
         "moves" => unsafe { moves(s(1) == "restart") },
         "hears" => unsafe { hears(s(1)) },
         "looks-beside" => unsafe { looks_beside(s(1).parse().unwrap(), s(2) == "after") },
+        // A unit that reads a file, gives it another name and takes that away, so many times.
+        "links-often" => {
+            let at = std::path::PathBuf::from(std::env::var_os("INCREMENTAL_MARK").expect("a mark"));
+            let says = |word: &str| _ = at.join(word).join(s(1)).exists();
+            let (file, other) = (s(2).to_owned(), format!("other-{}", s(1)));
+            says("begin");
+            for _ in 0..s(3).parse::<u32>().unwrap() {
+                std::fs::read(&file).unwrap();
+                std::fs::hard_link(&file, &other).unwrap();
+                std::fs::read(&file).unwrap();
+                std::fs::remove_file(&other).unwrap();
+            }
+            says("end");
+        }
         // Ends while all its threads ask, so that their last calls are lost.
         "ends-asking" => {
             for _ in 0..std::env::args().nth(2).map_or(8, |threads| threads.parse().unwrap()) {

@@ -410,6 +410,15 @@ func TestSays(t *testing.T) {
 	}
 	said["the directory"], _ = os.Getwd()
 	said["the standard input"], _ = os.Readlink("/proc/self/fd/0")
+	// By their numbers: with -test.v=test2json the package testing sets os.Stderr to os.Stdout, whatever the process was given.
+	var output, errors syscall.Stat_t
+	if err := syscall.Fstat(1, &output); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Fstat(2, &errors); err != nil {
+		t.Fatal(err)
+	}
+	said["the two outputs"] = fmt.Sprintf("%o and %o, one file: %t", output.Mode&syscall.S_IFMT, errors.Mode&syscall.S_IFMT, output.Dev == errors.Dev && output.Ino == errors.Ino)
 	for fd := range 64 {
 		if flags, _, gone := syscall.RawSyscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFD, 0); gone == 0 && flags&syscall.FD_CLOEXEC == 0 {
 			said["the open files"] += fmt.Sprint(fd, " ")
@@ -447,10 +456,12 @@ func read(t *testing.T, name string) string {
 	return string(data)
 }
 `})
+	// A go command that is a bash script sets SHLVL where it is not set, and leaves it as it is where it is.
+	environ := append(h.environ(), "GOTESTS_PLUGIN=1", "SHLVL=1")
 	said := func(what string, args ...string) (all map[string]string) {
 		t.Helper()
 		cmd := exec.Command(args[0], args[1:]...)
-		cmd.Dir, cmd.Env = h.root, append(h.environ(), "GOTESTS_PLUGIN=1")
+		cmd.Dir, cmd.Env = h.root, environ
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v\n%s", what, err, out)
 		}
@@ -465,7 +476,7 @@ func read(t *testing.T, name string) string {
 	}
 	// The engine hands over what it is told to, and here that is all.
 	engine := []string{program(t), "run", "--watch", "--store", t.TempDir(), "--root", h.root, "--accept", "plug-in"}
-	for _, one := range append(h.environ(), "GOTESTS_PLUGIN=1") {
+	for _, one := range environ {
 		name, _, _ := strings.Cut(one, "=")
 		engine = append(engine, "--give", name)
 	}

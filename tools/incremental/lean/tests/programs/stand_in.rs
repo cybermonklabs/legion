@@ -38,12 +38,45 @@ const LINKS: &str = "-- links ";
 /// The start of a line of a source whose compile goes on only once this file has this text: `-- waits until FILE has TEXT`.
 const WAITS: &str = "-- waits until ";
 
+/// The start of a line of a source whose compile then waits so many milliseconds: `-- pauses MS`.
+const PAUSES: &str = "-- pauses ";
+
+/// The start of a line of a source whose compile writes a text into a file in place, so that it stays the same file, and
+/// gives it back the time of its bytes: `-- writes FILE with TEXT`.
+const WRITES: &str = "-- writes ";
+
+/// The same, where another file with that text and that time takes the name: `-- replaces FILE with TEXT`.
+const REPLACES: &str = "-- replaces ";
+
+/// The start of a line of a source whose compile lets two paths trade places in one step: `-- trades PATH with PATH`.
+const TRADES: &str = "-- trades ";
+
 /// Makes a link in one step, whatever was there.
 fn link(path: &Path, to: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let new = path.with_extension("new");
     std::os::unix::fs::symlink(to, &new).unwrap();
     fs::rename(new, path).unwrap();
+}
+
+/// Gives a file at a path this text and the time of the bytes that were there: the same file, or another one.
+fn rewrite(path: &Path, text: &str, is_same: bool) {
+    let was = fs::metadata(path).unwrap().modified().unwrap();
+    let at = if is_same { path.to_owned() } else { path.with_extension("new") };
+    let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).open(&at).unwrap();
+    file.write_all(format!("{text}\n").as_bytes()).unwrap();
+    file.set_modified(was).unwrap();
+    if !is_same {
+        fs::rename(at, path).unwrap();
+    }
+}
+
+/// Lets two paths trade places in one step, as `renameat2(2)` does with `RENAME_EXCHANGE`.
+fn trade(one: &Path, other: &Path) {
+    let [one, other] = [one, other].map(|path| std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap());
+    let (at, both) = (libc::AT_FDCWD, libc::RENAME_EXCHANGE);
+    let done = unsafe { libc::renameat2(at, one.as_ptr(), at, other.as_ptr(), both) };
+    assert_eq!(done, 0, "{}", std::io::Error::last_os_error());
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -137,8 +170,19 @@ fn lean(args: &[String]) {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
+    if let Some(pause) = source.lines().find_map(|line| line.strip_prefix(PAUSES)?.parse().ok()) {
+        std::thread::sleep(std::time::Duration::from_millis(pause));
+    }
     for (path, to) in source.lines().filter_map(|line| line.strip_prefix(LINKS)?.split_once(" to ")) {
         link(Path::new(path), to);
+    }
+    for (way, is_same) in [(WRITES, true), (REPLACES, false)] {
+        for (path, text) in source.lines().filter_map(|line| line.strip_prefix(way)?.split_once(" with ")) {
+            rewrite(Path::new(path), text, is_same);
+        }
+    }
+    for (path, other) in source.lines().filter_map(|line| line.strip_prefix(TRADES)?.split_once(" with ")) {
+        trade(Path::new(path), Path::new(other));
     }
     for file in ["-o", "-i", "-c"] {
         fs::write(after(file), &source).unwrap();
@@ -180,60 +224,55 @@ fn named_by(variable: &str) -> Vec<String> {
 
 /// An object is its C file. A shared library is all its objects, and then zeros up to [`LIBRARY`]. It does not say what it is.
 ///
-/// It answers as a driver does to the questions that tell what a C compiler is: `--version`, `-###` for the programs that it
-/// would run, and `-E` for where it looks for headers and what it defines. The programs are this one, with each directory of
-/// `LIBRARY_PATH` that is there for a link, and the assembler that is there in a directory of `-B`. What it looks for and does
-/// not find it does not say, but for a directory of headers.
+/// It reads what a driver reads, so that the recorder sees that: a compile runs the assembler `as` that is there first in a
+/// directory of `-B`, and reads each of [`HEADERS`] in the first directory of headers where it is ([`header_dirs`]); a link
+/// reads each library of `-l` in the first directory of `-L` or of `LIBRARY_PATH` where it is. What is not there it looks
+/// for, as a driver does.
 fn cc(args: &[String]) {
     if args.first().is_some_and(|arg| arg == "--version") {
         println!("a program that stands in for a C compiler 1.0");
         return;
     }
-    if args.first().is_some_and(|arg| arg == "-###") {
-        let me = std::env::current_exe().unwrap();
-        let mut line = vec![me.display().to_string()];
-        if args.iter().any(|arg| arg == "-c") {
-            for tool in args.iter().filter_map(|arg| arg.strip_prefix("-B")).map(|dir| Path::new(dir).join("as")) {
-                if tool.exists() {
-                    eprintln!(" \"{}\" \"-o\" \"it.o\"", tool.display());
-                }
-            }
-            line.extend(["-c".to_owned(), args.last().unwrap().clone()]);
-        } else {
-            line.extend(args[1..].iter().cloned());
-            let there = named_by("LIBRARY_PATH").into_iter().filter(|dir| Path::new(dir).exists());
-            line.extend(there.map(|dir| format!("-L{dir}")));
-        }
-        eprintln!(" \"{}\"", line.join("\" \""));
-        return;
-    }
-    if args.iter().any(|arg| arg == "-E") {
-        let (mut dirs, mut real) = (Vec::new(), Vec::new());
-        let given = args.iter().zip(&args[1..]).filter(|(flag, _)| *flag == "-I").map(|(_, dir)| dir.clone());
-        for dir in given.chain(named_by("CPATH")) {
-            match fs::canonicalize(&dir) {
-                Err(_) => eprintln!("ignoring nonexistent directory \"{dir}\""),
-                Ok(one) if real.contains(&one) => eprintln!("ignoring duplicate directory \"{dir}\""),
-                Ok(one) => {
-                    real.push(one);
-                    dirs.push(dir);
-                }
-            }
-        }
-        eprintln!("#include <...> search starts here:\n {}\nEnd of search list.", dirs.join("\n "));
-        println!("#define STANDS_IN 1");
-        return;
-    }
     let Some(out) = args.iter().position(|arg| arg == "-o").map(|at| &args[at + 1]) else { std::process::exit(1) };
     if args[0] == "-c" {
+        let tools = args.iter().filter_map(|arg| arg.strip_prefix("-B")).map(|dir| Path::new(dir).join("as"));
+        if let Some(tool) = tools.into_iter().find(|tool| tool.exists()) {
+            let _ = std::process::Command::new(tool).status();
+        }
+        let dirs = header_dirs(args);
+        for header in HEADERS {
+            let _ = dirs.iter().find_map(|dir| fs::read(dir.join(header)).ok());
+        }
         fs::copy(&args[3], out).unwrap();
         return;
     }
-    let of = fs::read_to_string(args[3].strip_prefix('@').unwrap()).unwrap();
-    let objects = of.lines().map(|line| line.trim_matches('"')).filter(|arg| arg.ends_with(".export"));
+    let given = args.iter().zip(&args[1..]).filter(|(flag, _)| *flag == "-L").map(|(_, dir)| dir.clone());
+    let dirs: Vec<String> = given.chain(named_by("LIBRARY_PATH")).collect();
+    for name in args.iter().filter_map(|arg| arg.strip_prefix("-l")) {
+        let _ = dirs.iter().find_map(|dir| fs::read(Path::new(dir).join(format!("lib{name}.a"))).ok());
+    }
+    let objects = args.iter().filter(|arg| arg.ends_with(".export"));
     let mut library = fs::File::create(out).unwrap();
     objects.for_each(|object| library.write_all(&fs::read(object).unwrap()).unwrap());
     library.set_len(LIBRARY).unwrap();
+}
+
+/// The headers that each C file includes.
+const HEADERS: [&str; 2] = ["it.h", "new.h"];
+
+/// The directories of headers in the order in which a driver searches them: each of `-I`, and then each of `CPATH`, without
+/// one that is not there or that is an earlier one by another path, by its device and number.
+fn header_dirs(args: &[String]) -> Vec<std::path::PathBuf> {
+    let given = args.iter().zip(&args[1..]).filter(|(flag, _)| *flag == "-I").map(|(_, dir)| dir.clone());
+    let (mut dirs, mut seen) = (Vec::new(), Vec::new());
+    for dir in given.chain(named_by("CPATH")) {
+        let Ok(there) = fs::metadata(&dir) else { continue };
+        if !seen.contains(&(there.dev(), there.ino())) {
+            seen.push((there.dev(), there.ino()));
+            dirs.push(std::path::PathBuf::from(dir));
+        }
+    }
+    dirs
 }
 
 /// Runs a program, and writes to the file `args[0]` how much was read and written until it ended: by it, and by all that it
@@ -250,6 +289,8 @@ fn main() {
         Some("lakeside") => lakeside(),
         Some("lean") => lean(&args[1..]),
         Some("cc") => cc(&args[1..]),
+        // The assembler that a compile runs: what it is matters, and not what it does.
+        Some("as") => {}
         Some("counted") => counted(&args[1..]),
         name => panic!("{name:?} is no program that it stands in for"),
     }

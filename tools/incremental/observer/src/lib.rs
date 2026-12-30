@@ -18,6 +18,7 @@ mod child;
 mod ends;
 mod filter;
 mod guard;
+mod looks;
 mod mem;
 mod name;
 mod net;
@@ -168,6 +169,8 @@ pub struct Settings {
     pub blind: Vec<i64>,
     /// Another planted fault: the tables of sockets are read from this directory and not from `/proc/<number>/net`.
     pub sockets: Option<PathBuf>,
+    /// Whether a piped process writes its standard error into its output too, for a client that keeps the two as one log.
+    pub errors_into_output: bool,
 }
 
 impl Default for Settings {
@@ -184,6 +187,7 @@ impl Default for Settings {
             known: Arc::default(),
             blind: Vec::new(),
             sockets: None,
+            errors_into_output: false,
         }
     }
 }
@@ -217,6 +221,12 @@ pub struct Seen {
     /// The units that ran beside this one and changed something that it looked at. It can have seen what it would not have seen
     /// alone, so its record may not be used either. No order counts: the next time the two must not run beside each other.
     pub raced: Vec<Raced>,
+    /// The programs, each by the real path of its file, that learned where the root is: they asked for the current directory
+    /// below it, named a path below it whole, or read it in what the kernel says of a process. Who starts a program with the
+    /// root in a variable is one of them, and so is the program that got it. Each is why the record has [`Ask::Place`] or
+    /// [`Ask::Told`] of the root; a client that knows what all of them do with the place can judge whether the results hold
+    /// elsewhere. A program that nobody could tell is in it as an empty text.
+    pub knows_root: std::collections::BTreeSet<String>,
 }
 
 /// Another unit that changed what this one looked at while both ran.
@@ -285,17 +295,24 @@ pub fn start(
     let name = format!("watched process {}, list", STARTED.fetch_add(1, Relaxed));
     let world = Arc::new(World::new(settings.clone(), env, name));
     world.given(env);
+    let stop = match way {
+        Way::Notify => Some(filter::RET_USER_NOTIF),
+        Way::Trace => Some(filter::RET_TRACE),
+        Way::Either | Way::None => None,
+    };
+    let filter = || stop.map(|stop| filter::build(stop, &settings.blind));
     let watching = if way == Way::Notify {
-        let filter = || filter::build(filter::RET_USER_NOTIF, &settings.blind);
-        let keeper = child::Keeper::new(filter())?;
-        let _ = world.guard.set(guard::Guard::new(filter()));
-        Some(notify::watch(keeper, &world, settings.threads))
+        let _ = filter().map(|filter| world.guard.set(guard::Guard::new(filter)));
+        Some(notify::Watching::new(settings.threads)?)
     } else {
         None
     };
-    let filter = (way == Way::Trace).then(|| filter::build(filter::RET_TRACE, &settings.blind));
     let keeper = watching.as_ref().map(|watching| &watching.keeper);
-    let mut process = child::start(command, dir, env, keeper, filter, piped)?;
+    let mut process = child::start(command, dir, env, keeper, filter(), piped, settings.errors_into_output)?;
+    // Until it is let go, it makes no call that stops.
+    if let Some((watching, listener)) = watching.as_ref().zip(process.listener.take()) {
+        watching.serve(listener, &world);
+    }
     world.begins(process.pid);
     let tracing = if way == Way::Trace { Some(trace::watch(process.pid, world.clone())?) } else { None };
     world.inherited(piped);
@@ -362,8 +379,9 @@ impl Watched {
     /// Those of these files that the program of this unit used as it started ([`at_start`](Self::at_start)), and that were one
     /// and the same file at each use after that too: with the same number on the disk, and neither its content nor anything
     /// else of it changed, by this unit or by one that ran beside it. Each is named as in the questions. A client can say of
-    /// such a file what stands for its bytes. A directory is none of these, without the look that ends the start there are
-    /// none, and there are none once the record of the unit is made.
+    /// such a file what stands for its bytes. A file that somebody held at the look can be one, so there are also some where nobody
+    /// could tell what was held. A directory is none of these, without the look that ends the start there are none, and there are
+    /// none once the record of the unit is made.
     pub fn unchanged(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
         self.world.unchanged(unit, files)
     }
@@ -430,7 +448,13 @@ impl Watched {
             return Ok(ended);
         }
         let (ended, lives_on) = match (self.watching.take(), self.tracing.take()) {
-            (Some(mut watching), _) => watching.wait(self.process.pid),
+            (Some(mut watching), _) => {
+                let (ended, lives_on) = watching.wait(self.process.pid);
+                if !lives_on {
+                    self.world.is_over();
+                }
+                (ended, lives_on)
+            }
             // Only the thread that traces may wait for it.
             (None, Some(thread)) => thread.join().unwrap_or((125, false)),
             (None, None) => (child::wait(self.process.pid), false),
