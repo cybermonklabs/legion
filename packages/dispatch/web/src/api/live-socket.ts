@@ -342,7 +342,6 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       error: frame.message,
     });
     const query = cache.find({ exact: true, queryKey: sub.queryKey });
-    if (HIDDEN_CODES.has(frame.code)) query?.setState({ ...query.state, data: undefined });
     if (sub.pending !== null) {
       sub.pending.reject(failure);
       sub.pending = null;
