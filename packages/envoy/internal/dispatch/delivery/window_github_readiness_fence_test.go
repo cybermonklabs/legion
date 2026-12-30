@@ -748,6 +748,61 @@ func TestReadinessChecksEventHoldsALateRunWithNoAppAsTheReadDoes(t *testing.T) {
 	}
 }
 
+// TestReadinessChecksLearnTheAppOfALoneRunWithNoApp: the CI writer records passing run 100 of
+// lint with no App id, and no other run of lint. GitHub's rollup shows only App 22's later run
+// 110, and the rule names no App for lint. The read asks GitHub for run 100's App by its id. App
+// 22: run 110 replaced run 100, and the read completes. App 11: the read stays incomplete until
+// the rollup shows App 11's run 100. Fails when the read holds #7's head checks behind a run that
+// GitHub's rollup no longer shows without asking GitHub for the run's App.
+func TestReadinessChecksLearnTheAppOfALoneRunWithNoApp(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		app      int64
+		complete bool
+	}{
+		{"GitHub names App 22", 22, true},
+		{"GitHub names App 11", 11, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			var asked atomic.Int64
+			fake.app.handle("GET /repos/acme/widgets/check-runs/100", func(w http.ResponseWriter, _ *http.Request) {
+				asked.Add(1)
+				answerReadinessCheckRun(t, w, row.app)
+			})
+			later := cistore.CheckRunRef{Name: "lint", ID: 110, Conclusion: "success", AppID: 22}
+			p := readinessTestPull("MERGEABLE", "base")
+			p["statusCheckRollup"] = readinessRollupOf(later)
+			fake.pulls = []map[string]any{p}
+			fake.readinessBranchRules = []any{readinessLintRule()}
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			recordReadinessLintRun(t, r.pool, cistore.CheckRunRef{Name: "lint", ID: 100, Conclusion: "success"}, 1)
+			err := r.sweepGitHubReadiness(ctx)
+			if row.complete && err != nil || !row.complete && !errors.Is(err, errReadinessIncomplete) {
+				t.Fatalf("the read beside lone run 100 with no App ended with %v, want it complete = %t", err, row.complete)
+			}
+			if got := readGitHubReadinessTest(t, r)["head_checks"]; (got != nil) != row.complete {
+				t.Fatalf("#7's head checks = %v, want them read = %t", got, row.complete)
+			}
+			if asked.Load() == 0 {
+				t.Fatal("the read did not ask GitHub for the App of lone run 100")
+			}
+			if row.complete {
+				return
+			}
+			p["statusCheckRollup"] = readinessRollupOf(cistore.CheckRunRef{Name: "lint", ID: 100, Conclusion: "success", AppID: 11}, later)
+			if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["head_checks"] == nil {
+				t.Fatalf("the read after the rollup showed App 11's run 100 did not read #7's head checks: %v", err)
+			}
+		})
+	}
+}
+
 // TestTheWindowStillJudgesLintByTheRunThatReplacedARunWithNoApp: the CI writer records failing run
 // 100 of lint with no App id, then passing run 110 of App 22. The window's check lists and runs,
 // which the snapshot reads and the release before reads after a rollback, judge lint by run 110
