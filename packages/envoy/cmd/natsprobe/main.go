@@ -147,8 +147,7 @@ func credential(c clock.Clock, getenv func(string) string, tokenFile, googleAudi
 		if err != nil {
 			return nil, "", err
 		}
-		option, _ := natscred.Service(reader)
-		return option, "service " + account, nil
+		return natscred.Service(reader), "service " + account, nil
 	}
 	subject, err := cipherclient.MachineIdentity(getenv)
 	if err != nil {

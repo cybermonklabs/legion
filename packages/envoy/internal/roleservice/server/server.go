@@ -39,11 +39,11 @@ func Run(ctx context.Context, values Values, logger *slog.Logger) error {
 	return runOn(ctx, listener, &Shifts{
 		Trusted: values.Trusted, Left: loginLeft, Options: roleservice.Options{Charge: chargeOf(values.Limit)},
 		Calls: func() (*nats.Conn, error) {
-			option, _ := natscred.RoleService(values.credential)
+			option := natscred.RoleService(values.credential)
 			return connect("envoy-role-service", values.NATSURLs, option, natsgrant.RoleServiceInbox, logger)
 		},
 		Stores: func() (*nats.Conn, error) {
-			option, _ := natscred.RoleStorage(values.credential)
+			option := natscred.RoleStorage(values.credential)
 			return connect("envoy-role-service-stores", values.NATSURLs, option, natsgrant.RoleStorageInbox, logger)
 		},
 		Open: rolestore.Open,

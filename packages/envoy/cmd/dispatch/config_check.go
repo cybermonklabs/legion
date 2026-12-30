@@ -325,7 +325,7 @@ func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, credential 
 	}
 	name := credentials[0]
 	if !problems.has(name) {
-		if _, _, err := credential.Option(); err != nil {
+		if _, err := credential.Option(); err != nil {
 			problems.invalid(name, fmt.Errorf("unusable NATS credential"))
 		}
 	}
