@@ -1552,7 +1552,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 }
 
 func readsAs(stored string, declared int, markdown string) bool {
-	if pmdoc.AdmitDeclared(declared) != nil {
+	if pmdoc.AdmitDeclared(declared, stored) != nil {
 		return false
 	}
 	again, rendered := renderAgain(stored)
@@ -1754,6 +1754,9 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 		return EditOutcome{}, err
 	}
 	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+		return EditOutcome{}, err
+	}
+	if err := s.recheckEditPrecondition(ctx, artifactID, ops, precondition); err != nil {
 		return EditOutcome{}, err
 	}
 	if len(ops) == 0 {

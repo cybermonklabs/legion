@@ -8,15 +8,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -25,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -41,23 +41,11 @@ type roomQuestion struct {
 func newServerEditRig(t *testing.T, database *store.Store, customize ...func(*testServerOptions)) *editRig {
 	t.Helper()
 	tracer := &editTracer{}
-	start := func(queryTracer pgx.QueryTracer) *editServer {
-		quiet := slog.New(slog.DiscardHandler)
-		options := testServerOptions{
-			store: database, tracer: queryTracer, settle: time.Hour, logger: quiet,
-			docsTestOptions: docsTestOptions{
-				documentSocket: true, leavesOwedSettlements: true, documentLogger: quiet,
-			},
-			graphTestOptions: graphTestOptions{graphExcerptLogs: quiet},
-		}
-		for _, change := range customize {
-			change(&options)
-		}
-		handler, deps, _, stop := newStoppableTestServer(t, options)
-		testcleanup.Add(t, stop)
-		return &editServer{handler: handler, database: database, documents: deps.Docs.(*docs.Service), stop: stop}
+	return &editRig{
+		editServer: newEditServer(t, database, tracer, customize...),
+		second:     newEditServer(t, database, nil, customize...),
+		tracer:     tracer,
 	}
-	return &editRig{editServer: start(tracer), second: start(nil), tracer: tracer}
 }
 
 func (e timedEdit) phaseAt(when time.Time) editPhase {
@@ -109,40 +97,6 @@ func listenInSilence(t *testing.T, database *store.Store) <-chan roomQuestion {
 	return questions
 }
 
-func runCancelableDocumentRoomSync(t *testing.T, database *store.Store, documentService *docs.Service) {
-	t.Helper()
-	hub := &pglisten.Hub{Owner: "dispatch test", Dial: documentListenerDial(database, documentService)}
-	run := documentService.RegisterRoomSync(hub)
-	listening := make(chan struct{}, 1)
-	hub.OnConnected(func() {
-		select {
-		case listening <- struct{}{}:
-		default:
-		}
-	})
-	ctx, cancel := context.WithCancel(context.Background())
-	var running sync.WaitGroup
-	running.Add(2)
-	go func() {
-		defer running.Done()
-		run(ctx)
-	}()
-	go func() {
-		defer running.Done()
-		hub.Run(ctx)
-	}()
-	testcleanup.Add(t, func() {
-		cancel()
-		ended := make(chan struct{})
-		go func() {
-			defer close(ended)
-			running.Wait()
-		}()
-		testwait.ReceiveInCleanup(t, "the document service's room sync and its listener hub to stop", ended)
-	})
-	testwait.Receive(t, "the document service's listener hub to listen", listening)
-}
-
 type editAnswer struct {
 	edit timedEdit
 	err  error
@@ -176,9 +130,11 @@ func TestAnEditAsksTheOtherServersBeforeItsLock(t *testing.T) {
 		edit        editRequest
 		text        string
 		conditional bool
+		questions   int
 	}{
-		{"without a precondition", editRequest{ops: replaces("The first place.", "The first place again.")}, "The first place again.", false},
-		{"with a precondition", editRequest{ops: replaces("The second place.", "The second place again.")}, "The second place again.", true},
+		{"without a precondition", editRequest{ops: replaces("The first place.", "The first place again.")}, "The first place again.", false, 3},
+		{"with a precondition", editRequest{ops: replaces("The second place.", "The second place again.")}, "The second place again.", true, 3},
+		{"guarded delete", editRequest{ops: []model.EditOp{{Op: "delete", Find: "The second place."}}}, "The first place.", true, 2},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fake := clocktest.New(time.Now())
@@ -191,12 +147,21 @@ func TestAnEditAsksTheOtherServersBeforeItsLock(t *testing.T) {
 			questions := listenInSilence(t, rig.database)
 			answered := rig.sends(t, document, test.edit)
 			var heard []roomQuestion
-			for range 3 {
-				fake.AwaitArmedAt(t, fmt.Sprintf("the wait for the silent server's answer after %d questions", len(heard)), fake.Now().Add(roomQuestionWait))
-				heard = append(heard, testwait.Receive(t, "the question that the edit waits on", questions))
-				fake.Advance(roomQuestionWait)
+			var got editAnswer
+			ctx := testwait.Context(t)
+		waiting:
+			for {
+				select {
+				case question := <-questions:
+					fake.AwaitArmedAt(t, fmt.Sprintf("the wait for the silent server's answer after %d questions", len(heard)), fake.Now().Add(roomQuestionWait))
+					heard = append(heard, question)
+					fake.Advance(roomQuestionWait)
+				case got = <-answered:
+					break waiting
+				case <-ctx.Done():
+					t.Fatal("the edit did not finish after its room questions")
+				}
 			}
-			got := testwait.Receive(t, "the edit's answer once its third wait ended", answered)
 			if got.err != nil {
 				t.Fatal(got.err)
 			}
@@ -204,9 +169,11 @@ func TestAnEditAsksTheOtherServersBeforeItsLock(t *testing.T) {
 			for _, question := range heard {
 				asked = append(asked, question.Kind+" "+string(got.edit.phaseAt(question.heard)))
 			}
-			if want := []string{
-				"flush " + string(beforeTheLock), "share " + string(underTheLock), "flush " + string(afterTheCommit),
-			}; !slices.Equal(asked, want) {
+			want := []string{"flush " + string(beforeTheLock), "share " + string(underTheLock)}
+			if test.questions == 3 {
+				want = append(want, "flush "+string(afterTheCommit))
+			}
+			if !slices.Equal(asked, want) {
 				t.Errorf("the edit asked the silent server %q, want %q", asked, want)
 			}
 			rig.blockWith(t, document, test.text)
@@ -317,6 +284,63 @@ func TestAnEditStoresTheTextTheOtherServerHeld(t *testing.T) {
 
 		held.requireStored(t, "The second place, changed by an agent.", "The first place")
 	})
+	for _, test := range []struct {
+		name string
+		ops  func(string) []model.EditOp
+	}{
+		{"guarded delete", func(block string) []model.EditOp {
+			return []model.EditOp{{Op: "delete", Block: block}}
+		}},
+		{"guarded replacement", func(string) []model.EditOp {
+			return replaces("The first place.", "The agent's replacement.")
+		}},
+	} {
+		for _, resident := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/resident=%t", test.name, resident), func(t *testing.T) {
+				held := openHeldPage(t)
+				rig, document := held.rig, held.document
+				block := rig.blockWith(t, document, "The first place.")
+				guard := rig.guard(t, document, editPlace{block: block})
+				if resident {
+					page := connectBrowserPeer(t, rig.documents, document.id)
+					testcleanup.Add(t, func() { page.closeAndWait(t) })
+				}
+				ctx := testwait.Context(t)
+				holder, err := rig.database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+				if err := store.LockOwner(ctx, holder, store.IssueOwner(document.issue)); err != nil {
+					t.Fatal(err)
+				}
+				answered := rig.sends(t, document, editRequest{ops: test.ops(block), guard: guard})
+				if early, ended, _ := storetest.AwaitOwnerLockWaiter(t, rig.database, "the conditional edit", answered); ended {
+					t.Fatalf("the conditional edit ended (%v) while another transaction held its issue's lock", early.err)
+				}
+				const inserted = "The first place, with the page's insertion."
+				held.changes(t, func(tree *pmdoc.Node) error {
+					if !replaceInTextRun(tree, "The first place.", inserted) {
+						return errors.New("the page's document has no first place")
+					}
+					return nil
+				}, func(text string) bool { return strings.Contains(text, inserted) })
+				before := rig.stored(t, document)
+				versions := countRows(t, rig.database, "select count(*) from artifact_versions where artifact_id = $1", document.id)
+				if err := holder.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				refused := testwait.Receive(t, "the conditional edit's answer after the page's insertion", answered)
+				requireEditRefused(t, "the guard read before the page's insertion", refused.err, apicode.PreconditionFailed)
+				if !bytes.Equal(rig.stored(t, document), before) ||
+					countRows(t, rig.database, "select count(*) from artifact_versions where artifact_id = $1", document.id) != versions {
+					t.Fatal("the refused conditional edit changed stored history or wrote a version")
+				}
+				rig.edit(t, document, editRequest{ops: replaces("The second place.", "The second place again.")})
+				held.requireStored(t, inserted, "The agent's replacement.")
+			})
+		}
+	}
 }
 
 func TestAnEditWithoutAPreconditionIsNotRefusedByAFullQueue(t *testing.T) {
@@ -398,7 +422,7 @@ func TestACanceledRoomQuestionReleasesTheEditsTurn(t *testing.T) {
 			fake := clocktest.New(time.Now())
 			rig := newServerEditRig(t, storetest.Open(t), func(options *testServerOptions) { options.documentClock, options.settle = fake, 0 })
 			document := rig.upload(t, "canceled.md", "# Canceled\n\nThe document.\n")
-			runCancelableDocumentRoomSync(t, rig.database, rig.documents)
+			runDocumentRoomSync(t, rig.database, rig.documents)
 			questions := listenInSilence(t, rig.database)
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
@@ -441,5 +465,105 @@ func TestACanceledRoomQuestionReleasesTheEditsTurn(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+type roomQuestionFaultKey struct{}
+
+type roomQuestionFault struct {
+	err       error
+	statement bool
+	acquires  int
+}
+
+type roomQuestionFaultConn struct{ store.Conn }
+
+func (c roomQuestionFaultConn) CheckContext(ctx context.Context, method string) error {
+	fault, _ := ctx.Value(roomQuestionFaultKey{}).(*roomQuestionFault)
+	if fault != nil && method == "Acquire from the rooms pool" {
+		fault.acquires++
+		if !fault.statement {
+			return fault.err
+		}
+	}
+	return c.Conn.CheckContext(ctx, method)
+}
+
+type roomQuestionFaultTracer struct{}
+
+func (tr *roomQuestionFaultTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	fault, _ := ctx.Value(roomQuestionFaultKey{}).(*roomQuestionFault)
+	if fault != nil && fault.statement && strings.Contains(data.SQL, "array_agg(distinct application_name") {
+		if _, err := conn.Exec(ctx, "set search_path = pg_temp, pg_catalog"); err == nil {
+			_, err = conn.Exec(ctx, "create temporary view pg_stat_activity as select 1 as datname, ''::text as application_name")
+			if err != nil {
+				panic(err)
+			}
+		} else {
+			panic(err)
+		}
+	}
+	return ctx
+}
+
+func (*roomQuestionFaultTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestAFailedRoomQuestionKeepsItsClassificationAndReleasesTheTurn(t *testing.T) {
+	t.Parallel()
+	for _, conditional := range []bool{false, true} {
+		for _, statement := range []bool{false, true} {
+			t.Run(fmt.Sprintf("conditional=%t/statement=%t", conditional, statement), func(t *testing.T) {
+				base := storetest.Open(t)
+				config := base.Pool.Config()
+				tracer := &roomQuestionFaultTracer{}
+				config.ConnConfig.Tracer = tracer
+				raw, err := pgxpool.NewWithConfig(testwait.Context(t), config)
+				if err != nil {
+					t.Fatal(err)
+				}
+				database := &store.Store{Pool: store.NewPool(raw, func(inner store.Conn) store.Conn {
+					return roomQuestionFaultConn{Conn: inner}
+				})}
+				testcleanup.Add(t, database.Pool.Close)
+				server := newEditServer(t, database, nil)
+				document := server.upload(t, "unavailable.md", "# Unavailable\n\nThe first place.\n")
+				block := server.blockWith(t, document, "The first place.")
+				var guard []model.EditBlockPrecondition
+				if conditional {
+					guard = server.guard(t, document, editPlace{block: block})
+				}
+				fault := &roomQuestionFault{err: errors.New("the rooms pool cannot acquire a connection"), statement: statement}
+				ctx := context.WithValue(testwait.Context(t), roomQuestionFaultKey{}, fault)
+				body := map[string]any{"actor": sessionActor(), "ops": replaces("The first place.", "The first place again.")}
+				if conditional {
+					body["precondition"] = map[string]any{"blocks": guard}
+				}
+				request := newDispatchRequest(t, http.MethodPost, "/api/v1/artifacts/"+document.id+"/edits", body, "").WithContext(ctx)
+				request.Header.Set("Authorization", "Bearer agent-token")
+				response := httptest.NewRecorder()
+				server.handler.ServeHTTP(response, request)
+				wantStatus, wantCode := http.StatusServiceUnavailable, "DOC_SERVICE_UNAVAILABLE"
+				if statement {
+					wantStatus, wantCode = http.StatusInternalServerError, "INTERNAL"
+				}
+				if response.Code != wantStatus || !strings.Contains(response.Body.String(), `"`+wantCode+`"`) {
+					t.Fatalf("the failed room question returned status=%d body=%s, want %d %s", response.Code, response.Body.String(), wantStatus, wantCode)
+				}
+				if fault.acquires != 1 {
+					t.Fatalf("the failed room question acquired %d times, want one attempt", fault.acquires)
+				}
+				rooms, err := database.Pool.Rooms()
+				if err != nil {
+					t.Fatal(err)
+				}
+				rooms.Reset()
+				if queued := countRows(t, database, "select coalesce(sum(queued), 0) from doc_conditional_edit_queue where artifact_id = $1", document.id); queued != 0 {
+					t.Fatalf("the failed room question left %d queued conditional edits", queued)
+				}
+				if err := server.send(t, testwait.Context(t), document, replaces("The first place.", "The first place again."), guard); err != nil {
+					t.Fatalf("the edit after the failed room question could not use the released turn: %v", err)
+				}
+			})
+		}
 	}
 }

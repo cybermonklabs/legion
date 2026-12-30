@@ -49,6 +49,8 @@ type liveWrite struct {
 	renamedAskBlockIDs map[string]struct{}
 	carriedAskAuthors  map[string]model.Actor
 	loss               *lossCheck
+	sharedBeforeGuard  bool
+	shared             []roomAnswer
 	lost               []int
 	lostVerdict        bool
 	done               chan struct{}
@@ -84,7 +86,7 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 	if write := ledger.liveWriteFor(artifactID); write != nil {
 		return write, nil
 	}
-	if asked, ok := ctx.Value(askedBeforeLockKey{}).(string); !ok || asked != artifactID {
+	if edit, ok := ctx.Value(preloadedEditKey{}).(*preloadedEdit); !ok || edit.artifactID != artifactID {
 		if err := s.flushOtherRooms(ctx, ledger, artifactID); err != nil {
 			return nil, err
 		}
