@@ -177,6 +177,12 @@ export const READING_PAPER = "bg-page-paper";
     a narrower screen, where a row is a finger's target. */
 export const ROW_SPACE = "py-2 md:py-1.5";
 
+/** A field's name and its words. Whether the Status name shows, and how the names stand, follows
+    the window's width, never a row's own width: a deeper row is narrower, and a name that came and
+    went with the depth left the rows of one page unlike each other. From 80rem the names stand in
+    a column of their own, each after a small square, as in the outliner mockup; below it the
+    Status name is left out, as its words say what they are, and every other name stands on one
+    line with its words after it. */
 function Field({
   name,
   status = false,
@@ -189,15 +195,15 @@ function Field({
   return (
     <div className="group/fit contents" data-tree-field={name}>
       <span
-        className={`gap-2 text-xs text-page-quiet @min-[341px]/fields:whitespace-nowrap ${status ? "hidden h-9 items-center md:h-7 @min-[341px]/fields:flex group-data-[fit-label]/fit:hidden!" : "flex items-start py-1"}`}
+        className={`gap-2 text-xs whitespace-nowrap text-page-quiet ${status ? "hidden h-9 items-center md:h-7 xl:flex" : "flex items-start py-1"}`}
       >
-        <span aria-hidden className="hidden h-4 shrink-0 items-center @min-[341px]/fields:flex">
+        <span aria-hidden className="hidden h-4 shrink-0 items-center xl:flex">
           <span className="size-1 bg-page-bullet" />
         </span>
         {name}
       </span>
       <span
-        className={`min-w-0 text-xs text-page-muted ${status ? "@container/status col-span-full @min-[341px]/fields:col-span-1 group-data-[fit-label]/fit:col-span-full!" : "py-1"}`}
+        className={`min-w-0 text-xs text-page-muted ${status ? "@container/status col-span-full xl:col-span-1" : "py-1"}`}
       >
         {children}
       </span>
@@ -207,8 +213,9 @@ function Field({
 
 /** The steps a line takes to fit, in order. whom drops the person an agent writes for, which is
     the last part of the line that is not the name itself: a line that has dropped it still says
-    who wrote the row, where who leaves no name at all. */
-const FIT_STEPS = ["label", "dot", "tight", "kind", "when", "whom", "who"] as const;
+    who wrote the row, where who leaves no name at all. No step drops the Status name: it shows on
+    every row of a window or on none (Field). */
+const FIT_STEPS = ["dot", "tight", "kind", "when", "whom", "who"] as const;
 
 /** Whether a line's parts pass its right edge, or a part that shrinks cuts its own words. A part
     that does not shrink is as wide as its words, so its scroll width says nothing of a cut: on a
@@ -898,7 +905,7 @@ function TreeRowView({
         className={`@container/fields col-start-1 -col-end-1 row-start-2 mt-1 min-w-0 @min-[300px]/tab:col-start-3 ${personLine ? "pl-3" : ""}`}
         data-tree-fields=""
       >
-        <div className="grid grid-cols-[50px_minmax(0,1fr)] items-start gap-x-2 @min-[341px]/fields:grid-cols-[76px_minmax(0,1fr)]">
+        <div className="grid grid-cols-[max-content_minmax(0,1fr)] items-start gap-x-2 xl:grid-cols-[76px_minmax(0,1fr)]">
           {isProposalKind(row.kind) ? (
             <StatusLine
               hands={hands}
