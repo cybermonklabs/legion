@@ -374,7 +374,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         refuse(`the session moved on while its claim of role ${role} was in flight`);
       }
       if (!result.claimed && !options.soft) {
-        throw new RoleHeldError(role, result.holder);
+        throw new Error(new RoleHeldError(role, result.holder).message);
       }
       if (!result.claimed) {
         if (result.holder === id) return { claimed: false };

@@ -305,7 +305,6 @@ export function createControllerSession(
                 if (ui.setWidget !== undefined) showWaiting(line, error);
               },
               maxAttempts: CONTROLLER_CLAIM_BUSY_ATTEMPTS,
-              claimAgain: heldByOwnSession,
               firstDelayMs: retryFirstDelayMs,
               signal: stopped.signal,
             }

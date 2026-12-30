@@ -235,7 +235,7 @@ export async function claimRoleAgainOnBusy(
         options.claimAgain?.(error) === true ? "did not land" : claimAgainReason(error);
       if (reason === undefined || options.signal?.aborted) throw error;
       if (options.maxAttempts !== undefined && attempt >= options.maxAttempts) throw error;
-      retryState.repeated = true;
+      retryState.conditioned = !retryState.legacy;
       options.log(
         `${words.what} ${reason} at attempt ${attempt}; ${words.again} in ${wait} ms: ${messageFor(error)}`,
         error
@@ -269,7 +269,7 @@ export function claimAgainReason(error: unknown): "was answered 503" | "did not 
     if (failure.name === "EnvoyApiError") {
       return answered503(failure) ? "was answered 503" : undefined;
     }
-    if (CLAIMED_AGAIN[failure.name] === true && !(failure.cause instanceof Error)) {
+    if (CLAIMED_AGAIN[failure.name] === true) {
       return "did not land";
     }
   }
