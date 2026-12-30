@@ -178,6 +178,13 @@ function githubFields(envelope: Record<string, unknown>): string[] {
   return Object.keys(envelope).filter((key) => key.startsWith("github_"));
 }
 
+/** The body subject of raw's repository, where the body copy goes. An own subject can end in
+ *  ".body" too: a push of the tag "body" goes on push.tag.body. */
+function bodySubjectOf(raw: { repository: { full_name: string } }): string {
+  const [owner = "", name = ""] = raw.repository.full_name.split("/");
+  return githubSubject(owner, name, "body");
+}
+
 function expectBodyAsTheRunAsks(stored: StoredDeliveryEnvelope, delivery: SignedDelivery) {
   const { envelope, subject } = stored;
   if (githubBodiesRun && projectedEvents.includes(delivery.event)) {
@@ -194,7 +201,7 @@ function expectBodyAsTheRunAsks(stored: StoredDeliveryEnvelope, delivery: Signed
       expect(projected, `${subject}'s github_body, what ctx-memory reads`).toEqual(
         kept(raw, reads)
       );
-    } else if (subject.endsWith(".body")) {
+    } else if (subject === bodySubjectOf(raw)) {
       const copied = ctxCopyFields[delivery.event] ?? [];
       expect(kept(projected, copied), `${subject}'s github_body, what ctx-memory reads`).toEqual(
         kept(raw, copied)

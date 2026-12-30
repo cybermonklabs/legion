@@ -477,8 +477,14 @@ func ctxKindRows(t *testing.T) []ctxKindRow {
 // these kinds carry the whole projection on their own envelopes, so a copy would repeat them.
 func ctxServe(t *testing.T, event string, body []byte, own []string) []contracts.Envelope {
 	t.Helper()
+	return ctxServeWithin(t, event, body, own, 1<<20)
+}
+
+// ctxServeWithin is ctxServe on a hub whose max payload is maxPayload bytes.
+func ctxServeWithin(t *testing.T, event string, body []byte, own []string, maxPayload int64) []contracts.Envelope {
+	t.Helper()
 	const repository = "notifications.github.scrubbed-login-1.Hello-World."
-	publisher := &bodyPublisher{maxPayload: 1 << 20}
+	publisher := &bodyPublisher{maxPayload: maxPayload}
 	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithBodies(true))
 	if rec := serveSigned(handler, event, uuid.NewString(), body, "", ""); rec.Code != http.StatusOK {
 		t.Fatalf("status = %d %q, want 200", rec.Code, rec.Body.String())
@@ -622,6 +628,67 @@ func TestABodyThatLacksAFieldCtxReadsGoesAsTheMarker(t *testing.T) {
 			for _, item := range ctxServe(t, kind.event, body, kind.own) {
 				if item.GithubBodyOmitted != nil || !reflect.DeepEqual(decodeNumbers(t, []byte(item.GithubBody)), want) {
 					t.Errorf("%s carries marker %+v and body %s, want the projection without %s", item.Topic, item.GithubBodyOmitted, item.GithubBody, row.path)
+				}
+			}
+		})
+	}
+}
+
+// githubBodyMaxRunes is the longest body GitHub takes for an issue or a comment: 65,536 code points
+// (its answer to a longer one: "Body is too long (maximum is 65536 characters)").
+const githubBodyMaxRunes = 65536
+
+// The longest body GitHub allows, of a character that takes the most bytes once escaped twice (< is
+// \u003c in GitHub's JSON, and \\u003c in the envelope, which holds the projection as a string),
+// leaves each envelope of an issue, a comment, a mention and a sub-issue change under the hub's
+// default max payload of 1 MiB less the listener's headroom, with the body whole: the projection
+// cuts no body, and the payload caps its own copy of it. The mention's three envelopes carry the
+// most beside it. Control: on a hub with half that room, each envelope carries the marker in place
+// of the body, so the hub refuses none.
+func TestTheLongestBodyGitHubAllowsFitsTheHubOrGoesAsTheMarker(t *testing.T) {
+	t.Parallel()
+	rows := ctxKindRows(t)
+	for _, row := range []struct {
+		kind       ctxKindRow
+		path, lead string
+	}{
+		{rows[0], "issue.body", ""},
+		{rows[1], "comment.body", ""},
+		{rows[2], "comment.body", "@legion "},
+		{rows[3], "comment.body", ""},
+		{rows[4], "parent_issue.body", ""},
+	} {
+		t.Run(row.kind.name, func(t *testing.T) {
+			t.Parallel()
+			text := row.lead + strings.Repeat("<", githubBodyMaxRunes-len(row.lead))
+			body := ctxVariant(t, row.kind.body, func(body map[string]any) {
+				parent, name, _ := strings.Cut(row.path, ".")
+				body[parent].(map[string]any)[name] = text
+			})
+			if !bytes.Contains(body, []byte(`\u003c`)) {
+				t.Fatalf("the delivery holds its body's < unescaped, want GitHub's longest escape \\u003c")
+			}
+			const hub = 1 << 20
+			var largest int64
+			for _, item := range ctxServeWithin(t, row.kind.event, body, row.kind.own, hub) {
+				size := marshalledSize(t, item)
+				largest = max(largest, size)
+				t.Logf("%s: %d bytes", item.Topic, size)
+				if item.GithubBodyOmitted != nil || strings.Count(item.GithubBody, `\u003c`) != githubBodyMaxRunes-len(row.lead) {
+					t.Errorf("%s carries marker %+v and %d escaped < of the body's %d, want the body whole", item.Topic, item.GithubBodyOmitted, strings.Count(item.GithubBody, `\u003c`), githubBodyMaxRunes-len(row.lead))
+				}
+				if size > hub-contracts.GithubBodyHeadroom {
+					t.Errorf("%s is %d bytes, past the hub's %d less the headroom of %d", item.Topic, size, hub, contracts.GithubBodyHeadroom)
+				}
+			}
+			small := largest / 2
+			for _, item := range ctxServeWithin(t, row.kind.event, body, row.kind.own, small) {
+				marker := item.GithubBodyOmitted
+				if item.GithubBody != "" || marker == nil || marker.BodyBytes != int64(len(body)) {
+					t.Errorf("on a hub of %d bytes %s carries %d bytes of body and marker %+v, want the marker of %d body bytes", small, item.Topic, len(item.GithubBody), marker, len(body))
+				}
+				if size := marshalledSize(t, item); size > small {
+					t.Errorf("on a hub of %d bytes %s is %d bytes", small, item.Topic, size)
 				}
 			}
 		})
