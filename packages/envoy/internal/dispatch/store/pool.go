@@ -2377,8 +2377,9 @@ func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
 // WithBeforeRequestWriteCommit adds a step on every transaction a store.Pool opens under ctx or a
 // context derived from it, but a ReadSnapshot, before ordinary steps. Steps in this slot run in
 // installation order. A transaction that writes none of the request's own work must take
-// WithoutBeforeCommit, which omits them and the ordinary steps: WithoutRequestWriteCommit keeps the
-// step that marks the request's Idempotency-Key committed.
+// WithoutBeforeCommit, which omits them and the ordinary steps: under WithoutRequestWriteCommit it
+// would still mark the request's Idempotency-Key committed, and its commit would end the limit on
+// the request's waits for its turn (WithTurnRequest).
 func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
 	earlier, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))

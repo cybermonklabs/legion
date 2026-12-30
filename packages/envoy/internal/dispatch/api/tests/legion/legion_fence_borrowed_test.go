@@ -463,6 +463,32 @@ func TestAStaleBorrowedWriteNamesItsCaller(t *testing.T) {
 	apitest.Carries(t, lines[0], "caller_kind=session", "caller=legion-daemon:ACME", "credential=broker-token:"+rig.Person, "status=409")
 }
 
+func TestABorrowedTokensFirstWriteWaitsForItsTurnWithinTheLimit(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewDelegationAPIRig(t)
+			limits := rig.Database.Pool.TurnLimits()
+			limits.Wait = time.Second
+			rig.Database.Pool.SetTurnLimitsForTest(limits)
+			project := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Borrowed write behind another")
+			operation := delegationOperations("/api/"+version, apitest.DelegationScene{ProjectFixture: project})[0]
+			borrowedRaise(t, rig, version, 2)
+			borrowedTie(t, rig, false)
+			hold := apitest.HoldIssueElsewhere(t, rig.Database, project.Issue)
+			answered := sentThrough(rig.Handler, borrowedRequest(t, rig, operation, "ACME/2", "borrowed-in-turn"))
+			response := testwait.Receive(t, "the borrowed write behind another process's", answered)
+			if code := apitest.RefusalCode(response.Body.Bytes()); response.Code != http.StatusTooManyRequests || code != "EDIT_QUEUE_FULL" {
+				t.Errorf("the borrowed write past its limit = %d %s, want 429 EDIT_QUEUE_FULL", response.Code, response.Body)
+			}
+			borrowedTie(t, rig, true)
+			hold.Release()
+			borrowedOperationAnswer(t, rig, operation, rig.Serve(borrowedRequest(t, rig, operation, "ACME/2", "borrowed-in-turn")))
+		})
+	}
+}
+
 func TestARaiseOvertakesABorrowedTokensWrite(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
