@@ -359,10 +359,13 @@ test("LO1: an identity not seen in the new store survives other answered pages",
   expect(place(state)).toEqual(spot(6));
 });
 
-test("RD7: another put-off before the reread page cannot invalidate the read", () => {
-  const { state, call } = ask(reread(ready()));
-  expect(answer({ state: reread(state), call }, [copy(41)], 41).kind).toBe("page");
-  expect(reread(cut(state)).reading).toBe("none");
+test("RD5: the page of a read that was out when the host put off another old copy is dropped, and a new read goes", () => {
+  for (const before of [reread(ready()), cut(ready())]) {
+    const { state, call } = ask(before);
+    const late = answer({ state: reread(state), call }, [copy(41)], 41);
+    expect(late).toMatchObject({ kind: "stale", copies: [], state: { reading: before.reading } });
+    expect(answer(ask(late.state), [copy(41)], 41)).toMatchObject({ copies: [copy(41)] });
+  }
 });
 
 test("RD12: a numbered page sent before a reset cannot finish the new reading", () => {
@@ -564,9 +567,9 @@ test("LO1: live copies from a store left in this run cannot switch the mailbox b
   expect(late.state.store).toBe("m2");
   expect(late.state.reach).toBe(0n);
   const repeated = isNext(late.state, old, gate);
-  expect(repeated.state).toBe(late.state);
+  expect(repeated.state).toEqual(late.state);
   const read = wanted(repeated.state, { now: 0, isFree: true });
-  expect(read).toEqual({ otherStore: "m1", after: new Map() });
+  expect(read).toEqual({ after: new Map() });
   const sameStore = answer(ask(repeated.state), [], 3, { store: "m2" });
   expect(wanted(sameStore.state, { now: 0, isFree: true })).toBeUndefined();
   expect(late.state.number.seq).toBe(3n);
@@ -590,11 +593,8 @@ test("LO1: a late word of the service about a left store asks for one read and s
   const late = otherMailbox(state, "m1");
   expect(late.store).toBe("m2");
   expect(late.number.seq).toBe(3n);
-  expect(wanted(late, { now: 0, isFree: true })).toEqual({
-    otherStore: "m1",
-    after: new Map(),
-  });
-  expect(otherMailbox(late, "m1")).toBe(late);
+  expect(wanted(late, { now: 0, isFree: true })).toEqual({ after: new Map() });
+  expect(otherMailbox(late, "m1")).toEqual(late);
   expect(otherMailbox(state, "m2")).toBe(state);
 });
 

@@ -70,7 +70,7 @@ function isReached(
   { log_id, list_seq }: SessionList
 ): boolean {
   if (base?.log_id !== log_id) return true;
-  return named !== null && (named === list_seq || (base.list_seq < named && named < list_seq));
+  return named === null || named === list_seq || (base.list_seq < named && named < list_seq);
 }
 
 function counted(state: Follows): Follows {
@@ -162,7 +162,9 @@ export function afterList(
   const isAddedBack = news.takenOn.some(({ topic }) => !list.topics.includes(topic));
   const isOtherLog = state.base !== undefined && state.base.log_id !== list.log_id;
   return queueNews(
-    tell(adopt(isOtherLog ? signIn(state, "start") : state, list, false), told, removals, list),
+    tell(adopt(isOtherLog ? signIn(state, "start") : state, list, false), told, removals, list, {
+      savedNews,
+    }),
     news,
     { holds: isAddedBack ? "list" : "host" }
   );
@@ -196,7 +198,7 @@ function takeStored(
   const { list } = answer;
   const told = stillTold(state.told, list, call.savedNews, call.add);
   const removals = newRemovals(told, list.taken_off);
-  const adopted = tell(adopt(state, list, true), told, removals, list);
+  const adopted = tell(adopt(state, list, true), told, removals, list, call);
   const { changes, answered, made } = settle(state, call, answer, now, random);
   const news = listNews(state, told, list);
   return queueNews(

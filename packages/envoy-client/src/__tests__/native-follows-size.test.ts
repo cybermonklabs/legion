@@ -6,6 +6,7 @@ import {
   forgotten,
   knownMail,
   list,
+  newFollows,
   nextList,
   remembered,
   saved,
@@ -14,6 +15,7 @@ import {
   stored,
   takeAnswer,
   unfollow,
+  wholeListAfterMark,
 } from "../../test/native/follows-bench";
 import { change, type Follows, heartbeat, signIn } from "../native/follows";
 
@@ -70,7 +72,12 @@ test("rule 7: a part that waits for its time in later holds up no other part", (
 });
 
 test("a list without a change, or a whole one, that is said to be too long changes nothing", () => {
-  for (const state of [signIn(signed(), "start"), change(forgotten(remembered()), [follow("a")])]) {
+  const none = answer(newFollows({ changes: [], isNew: false }), { status: "no_list" });
+  for (const state of [
+    signIn(signed(), "start"),
+    change(forgotten(remembered()), [follow("a")]),
+    wholeListAfterMark(none, [follow("a")]),
+  ]) {
     const sent = send(state);
     expect(takeAnswer(sent.state, sent.call, "list_too_large", 0, () => 0)).toBe(sent.state);
   }

@@ -341,11 +341,12 @@ export function heartbeat(
   word: Extract<HeartbeatMail, { readonly state: "known" }>
 ): Follows {
   if (state.endIsOut || sent.answeredCall !== state.answeredCall) return state;
-  const told = stillTold(state.told, word, sent.savedNews);
+  const unheard = [...state.told].filter(([topic]) => state.trying.has(topic));
+  const told = new Map([...stillTold(state.told, word, sent.savedNews), ...unheard]);
   const takenOff = newRemovals(told, word.taken_off).filter(
     ({ topic }) => !state.trying.has(topic)
   );
-  return queueNews(tell(heard(state, word), told, takenOff, word), {
+  return queueNews(tell(heard(state, word), told, takenOff, word, sent), {
     answered: endedBy(state, takenOff),
     takenOff,
   });
@@ -356,18 +357,19 @@ export function tell(
   state: Follows,
   told: ToldRemovals,
   removals: readonly TakenOff[],
-  { log_id, list_seq }: NamedList
+  { log_id, list_seq }: NamedList,
+  { savedNews, add = [] }: Pick<ListMoment, "savedNews"> & { readonly add?: readonly string[] }
 ): Follows {
   const removal = { notice: state.newsCount + 1, list: { log_id, list_seq } };
   const next = new Map([...told, ...removals.map(({ topic }) => [topic, removal] as const)]);
+  const isOwed = (topic: string, notice: number): boolean =>
+    told.has(topic) ||
+    state.told.get(topic)?.notice !== notice ||
+    (savedNews < notice && !add.includes(topic));
   return {
     ...state,
     told: next,
-    saved: new Map(
-      [...state.saved].filter(
-        ([topic, { notice }]) => told.has(topic) || state.told.get(topic)?.notice !== notice
-      )
-    ),
+    saved: new Map([...state.saved].filter(([topic, { notice }]) => isOwed(topic, notice))),
   };
 }
 

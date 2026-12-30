@@ -357,6 +357,30 @@ test("rule 3: the page after a recovery gives its gap at once, though the host h
   expect(messages(rig.advance(5_000))).toEqual(["m1", "m2", "m2", "m3"]);
 });
 
+test("rule 3: once the sign-in of a recovery is stored a read goes at once, though the tries of an older one are out and their pause runs", () => {
+  const rig = idle();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(2n) }).run();
+  for (const at of [5_000, 15_000, 35_000]) rig.advance(at);
+  const reads = rig.calls("mail").length;
+  const none = { ...known(2n), list_seq: null };
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: none }).run();
+  rig.answer("list", { status: "no_list" });
+  saveAll(rig);
+  expect(rig.calls("mail")).toHaveLength(reads);
+  rig.answer("list", STORED);
+  saveAll(rig);
+  expect(rig.calls("mail")).toHaveLength(reads + 1);
+});
+
+test("rule 3: each message that is put off waits out its own five seconds, whatever the host says of another", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1), copy(2), copy(3), copy(4)]));
+  rig.word("m2", "not-now").advance(3_000).word("m3", "handled").word("m4", "not-now");
+  expect(messages(rig.advance(4_000).word("m1", "handled").advance(4_999))).toHaveLength(4);
+  expect(messages(rig.advance(5_000)).slice(4)).toEqual(["m2"]);
+  expect(messages(rig.advance(7_999)).slice(4)).toEqual(["m2"]);
+  expect(messages(rig.advance(8_000)).slice(4)).toEqual(["m2", "m4"]);
+});
+
 test("rule 9: gaps that came to a full row go at once, in order, when the host puts off a message from before them", () => {
   const full = Array.from({ length: 16 }, (_, n) => copy(n + 1));
   const rig = reconnect(new Rig().start().answer("mail", page(full)));
