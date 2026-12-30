@@ -1496,6 +1496,9 @@ export async function codexResumeSharedTopic(
     const words = marker(label);
     const id = randomUUID();
     const same = {
+      // An agent's event is known by its words too, and a card's words can name the topic.
+      source: "github",
+      source_session: undefined,
       event_id: id,
       source_event_id: id,
       dedupe_key: `host-records-${id}`,
@@ -1506,10 +1509,10 @@ export async function codexResumeSharedTopic(
     for (const each of topics) {
       const floor = relay.deliveries.length;
       await relay.publish(host.id, words, same, each);
-      await waitFor(
+      await reached(
         `the later session to settle the copy on ${each}`,
-        () => relay.answered(left, words, floor) !== undefined,
-        TAKEN_MS
+        () => relay.answered(left, words, floor),
+        SHOWN_MS
       );
       await scenarios.shown(host, words);
       await host.idle();
@@ -1535,6 +1538,13 @@ export async function codexResumeSharedTopic(
   await asSetup(host.idle());
   await host.capture("before-the-resume");
 
+  const follows = async (): Promise<boolean> => {
+    const answer = await fetch(`${rig.listener}/v1/interests/${back}`, { signal: AbortSignal.timeout(5_000) });
+    premise(answer.ok || answer.status === 404, `The listener answered ${answer.status} for the topics of ${back}`);
+    const { topics } = answer.ok ? ((await answer.json()) as Json) : { topics: [] };
+    return (topics as readonly string[]).includes(topic);
+  };
+  note("the-earlier-session-left", { followsTheTopic: await asSetup(follows()) });
   const since = relay.deliveries.length;
   await asSetup(host.type(`/resume ${back}`));
   await reached(
@@ -1555,12 +1565,12 @@ export async function codexResumeSharedTopic(
     try {
       await role.heldBy(back);
     } catch (error) {
-      if (!(error instanceof DeadlineError)) throw error;
+      if (!(error instanceof DeadlineError)) await asSetup(Promise.reject(error));
       assert.fail("The role did not move to the session that a person went back to");
     }
-  premise(
-    (await asSetup(host.interests())).includes(topic),
-    "The listener no longer holds the earlier session's own follow of the topic"
+  assert(
+    await asSetup(follows()),
+    "The session that a person went back to no longer follows the topic that it had followed itself"
   );
 
   const look = (step: string): void =>
@@ -1574,20 +1584,23 @@ export async function codexResumeSharedTopic(
         })
       ),
     });
-  for (const { name, words } of own) {
+  for (const { name, words } of own)
     await waitFor(`${name} to show`, () => shownIn(back, words) > 0, SHOWN_MS);
-    look("own-event");
-    assert(
-      sentTo(back, words, since).length > 0 || shownIn(back, words) > 0,
-      `The session that a person went back to never got ${name} on a topic that it follows itself`
-    );
-    assert(
-      shownIn(back, words) > 0,
-      `The session that a person went back to passed over ${name} on a topic that it follows itself, because the session left had shown it`
-    );
-  }
+  look("own-events");
+  const endOf = (words: string): string => {
+    if (sentTo(back, words, since).length === 0) return "Envoy sent it no copy";
+    if (isQueued(host, back, words)) return "it still waits in Codex's queue";
+    return relay.answered(back, words, since) === undefined
+      ? "the plugin has not settled it"
+      : "the plugin settled it without showing it";
+  };
+  const missing = own.filter(({ words }) => shownIn(back, words) === 0);
+  assert(
+    missing.length === 0,
+    `The session that a person went back to did not show what came on a topic that it follows itself, and the session left had shown: ${missing.map(({ name, words }) => `${name} (${endOf(words)})`).join(", ")}`
+  );
   const next = marker("shared-event-after-the-resume");
-  await asSetup(relay.publish(back, next, {}, topic));
+  await asSetup(scenarios.send(host, next, "card", {}, "", topic));
   await waitFor("the next event to show", () => shownIn(back, next) > 0, SHOWN_MS);
   const judge = (): void => {
     for (const { name, words } of [...own, { name: "the next event", words: next }]) {
