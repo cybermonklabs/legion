@@ -35,14 +35,22 @@ const statedDocumentBlocks = `
 	where b.kind = 'block' and v.value <> ''
 	  and not exists (select from graph_tuples t where t.from_kind = b.kind and t.from_id = b.id and t.kind = v.kind)`
 
-func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
-	t.Parallel()
+const privateBlocksProject = "ASPV"
+
+type blockRead struct{ route, when, target string }
+
+type writtenBlocks struct {
+	rig   *testserver.AsOfRig
+	spec  string
+	reads []blockRead
+}
+
+func writeBlocksToRead(t *testing.T) writtenBlocks {
+	t.Helper()
 	rig := testserver.NewAsOfRig(t)
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	world.SeedHiddenComment(t, rig.Handler, rig.Database)
 	world.SeedAnsweredThenResolved(t, rig.Handler, rig.Database)
-	const privateProject = "ASPV"
-	callers := readersOfBlocks(t, rig, privateProject)
 
 	const requirement = "An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n"
 	const kept, dropped = "# Blocks\n\nA paragraph that stays.\n", "\n:::requirement{#r2}\nA block that goes and comes back.\n:::\n"
@@ -63,18 +71,16 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 		}, apitest.BrokerTestPerson)
 		return w
 	}
-	apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": privateProject, "name": "A private project"}, "alice")
-	public, private := write(apitest.AsOfProject), write(privateProject)
+	apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": privateBlocksProject, "name": "A private project"}, "alice")
+	public, private := write(apitest.AsOfProject), write(privateBlocksProject)
 	apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+world.Parent+"/comments",
 		map[string]any{"body": "It rests on " + public.target + " and " + private.target + "."}, "alice")
 
-	var routes []string
-	targets := map[string][]string{}
-	add := func(route string, reads ...string) {
-		if _, held := targets[route]; !held {
-			routes = append(routes, route)
+	var reads []blockRead
+	add := func(route string, targets ...string) {
+		for _, target := range targets {
+			reads = append(reads, blockRead{route, "now", target})
 		}
-		targets[route] = append(targets[route], reads...)
 	}
 	for _, row := range testserver.AsOfEqualityRows {
 		for _, read := range row.Reads(world) {
@@ -104,122 +110,125 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A block of a later version.\n"}},
 		"summary": "One more block",
 	}, "alice")
-	makePrivate(t, rig, privateProject)
+	makePrivate(t, rig, privateBlocksProject)
 	rig.Settle(t)
 	apitest.FillTextVersionsPast(t, rig.Database, cut)
 
-	readAll := func(what string, rig *testserver.AsOfRig, callers []apitest.AsOfReader, routes ...string) map[string]string {
-		t.Helper()
-		read := make([]map[string]string, len(callers))
-		t.Run(what, func(t *testing.T) {
-			for index, caller := range callers {
-				read[index] = map[string]string{}
-				t.Run(caller.Name, func(t *testing.T) {
-					t.Parallel()
-					ask := func(when, target string) {
-						answer := rig.Read(t, caller, target, false)
-						if answer.Status == http.StatusBadRequest {
-							t.Fatalf("GET %s is refused and compares nothing: %s", target, answer.Body)
-						}
-						read[index][fmt.Sprintf("GET %s as %s, %s", target, caller.Name, when)] = answerWithoutItsReadTime(answer)
-					}
-					for _, route := range routes {
-						for _, target := range targets[route] {
-							ask("now", target)
-							if !strings.HasSuffix(route, "/references") {
-								ask("in the past", testserver.WithAsOf(t, target, cut))
-							}
-						}
-					}
-				})
-			}
-		})
-		answers := map[string]string{}
-		for _, one := range read {
-			maps.Copy(answers, one)
-		}
-		return answers
-	}
-	served := func(answers map[string]string) int {
-		count := 0
-		for _, answer := range answers {
-			if strings.HasPrefix(answer, "200 ") {
-				count++
-			}
-		}
-		return count
-	}
-	differences := func(want, got map[string]string) []string {
-		var differing []string
-		for read, answer := range want {
-			if got[read] != answer {
-				differing = append(differing, fmt.Sprintf("%s\n    first  %s\n    second %s", read, answer, got[read]))
-			}
-		}
-		return differing
-	}
-	requireTheCensusAgrees := func(what string, database *store.Store) {
-		t.Helper()
-		report, err := graphcensus.StoreCensus(t.Context(), database.Pool.Config().ConnString(), false, docs.ReturnDeclined)
-		if err != nil {
-			t.Fatalf("take the census of %s: %v", what, err)
-		}
-		for _, kind := range report.Kinds {
-			if kind.Kind == "block_visibility_project" && kind.Rows == 0 {
-				t.Errorf("the census of %s read no block of a document", what)
-			}
-			if kind.NodeKind == refs.BlockNodeKind && kind.RowDifferences+kind.NodeDifferences != 0 {
-				t.Errorf("the census of %s, kind %s, names %+v and %+v, want no difference", what, kind.Kind, kind.ReportedRows, kind.ReportedNodes)
-			}
+	for _, read := range slices.Clone(reads) {
+		if !strings.HasSuffix(read.route, "/references") {
+			reads = append(reads, blockRead{read.route, "in the past", testserver.WithAsOf(t, read.target, cut)})
 		}
 	}
+	for _, caller := range readersOfBlocks(t, rig) {
+		target := "/api/v1/artifacts/" + private.spec + "/text?blocks=true"
+		if answer := rig.Read(t, caller, target, false); (answer.Status == http.StatusOK) != (caller.Login != "") {
+			t.Fatalf("GET %s as %s answers %d, want 200 for the owner and the member of the private project alone: %s", target, caller.Name, answer.Status, answer.Body)
+		}
+	}
+	return writtenBlocks{rig: rig, spec: public.spec, reads: reads}
+}
 
-	without := readAll("without a block's own values", rig, callers, routes...)
-	for _, caller := range callers {
-		read := fmt.Sprintf("GET /api/v1/artifacts/%s/text?blocks=true as %s, now", private.spec, caller.Name)
-		if answer, member := without[read], caller.Login != ""; strings.HasPrefix(answer, "200 ") != member {
-			t.Errorf("%s answers %q, want 200 for the owner and the member of the private project alone", read, answer)
+func (w writtenBlocks) answers(t *testing.T, what string, rig *testserver.AsOfRig) map[string]string {
+	t.Helper()
+	callers := readersOfBlocks(t, rig)
+	read := make([]map[string]string, len(callers))
+	t.Run(what, func(t *testing.T) {
+		for index, caller := range callers {
+			read[index] = map[string]string{}
+			t.Run(caller.Name, func(t *testing.T) {
+				t.Parallel()
+				for _, one := range w.reads {
+					answer := rig.Read(t, caller, one.target, false)
+					if answer.Status == http.StatusBadRequest {
+						t.Fatalf("GET %s is refused and compares nothing: %s", one.target, answer.Body)
+					}
+					read[index][fmt.Sprintf("GET %s as %s, %s", one.target, caller.Name, one.when)] = answerWithoutItsReadTime(answer)
+				}
+			})
+		}
+	})
+	answers := map[string]string{}
+	for _, one := range read {
+		maps.Copy(answers, one)
+	}
+	return answers
+}
+
+func requireTheSameAnswers(t *testing.T, what string, want, got map[string]string) {
+	t.Helper()
+	served := 0
+	for read, answer := range want {
+		if strings.HasPrefix(answer, "200 ") {
+			served++
+		}
+		if got[read] != answer {
+			t.Errorf("a read answers otherwise %s: %s\n    first  %s\n    second %s", what, read, answer, got[read])
 		}
 	}
-	requireTheCensusAgrees("the database that the server wrote", rig.Database)
-	restored := testserver.NewAsOfRigOn(t, storetest.Restore(t, rig.Database), testserver.TestServerOptions{})
-	for _, differing := range differences(without, readAll("on a restored copy", restored, readersOfBlocks(t, restored, privateProject), routes...)) {
-		t.Errorf("a read answers otherwise on a restored copy: %s", differing)
-	}
-	requireTheCensusAgrees("a restored copy", restored.Database)
+	t.Logf("%d reads compared, %d of them answered 200", len(want), served)
+}
 
-	stated, err := rig.Database.Pool.Exec(t.Context(), statedDocumentBlocks)
+func requireTheCensusAgrees(t *testing.T, what string, database *store.Store) {
+	t.Helper()
+	report, err := graphcensus.StoreCensus(t.Context(), database.Pool.Config().ConnString(), false, docs.ReturnDeclined)
+	if err != nil {
+		t.Fatalf("take the census of %s: %v", what, err)
+	}
+	for _, kind := range report.Kinds {
+		if kind.Kind == "block_visibility_project" && kind.Rows == 0 {
+			t.Errorf("the census of %s read no block of a document", what)
+		}
+		if kind.NodeKind == refs.BlockNodeKind && kind.RowDifferences+kind.NodeDifferences != 0 {
+			t.Errorf("the census of %s, kind %s, names %+v and %+v, want no difference", what, kind.Kind, kind.ReportedRows, kind.ReportedNodes)
+		}
+	}
+}
+
+func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
+	t.Parallel()
+	written := writeBlocksToRead(t)
+	database := written.rig.Database
+	without := written.answers(t, "without a block's own values", written.rig)
+	stated, err := database.Pool.Exec(t.Context(), statedDocumentBlocks)
 	if err != nil {
 		t.Fatalf("state the visibility and the project of each block of a document: %v", err)
 	}
 	if stated.RowsAffected() == 0 {
 		t.Fatal("each block of a document already states its visibility and its project, so the reads were compared with themselves")
 	}
-	with := readAll("with a block's own values", rig, callers, routes...)
-	t.Logf("%d reads of %d routes, %d of them answered 200, before and after %d rows were stated", len(without), len(routes), served(without), stated.RowsAffected())
-	for _, differing := range differences(without, with) {
-		t.Errorf("a read answers otherwise with a block's own values: %s", differing)
-	}
+	with := written.answers(t, "with a block's own values", written.rig)
+	requireTheSameAnswers(t, "with a block's own values", without, with)
 
 	var block string
-	if err := rig.Database.Pool.QueryRow(t.Context(),
-		`select ref_key || '#r1' from artifacts where id = $1::uuid`, public.spec).Scan(&block); err != nil {
+	if err := database.Pool.QueryRow(t.Context(),
+		`select ref_key || '#r1' from artifacts where id = $1::uuid`, written.spec).Scan(&block); err != nil {
 		t.Fatalf("read the requirement's node: %v", err)
 	}
-	if err := pgx.BeginFunc(t.Context(), rig.Database.Pool, func(tx pgx.Tx) error {
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(t.Context(), `update graph_nodes set visibility = 'author', made_by = $3 where kind = $1 and id = $2`,
 			refs.BlockNodeKind, block, model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
 		return err
 	}); err != nil {
 		t.Fatalf("reserve the requirement for its author: %v", err)
 	}
-	reserved := readAll("with a reserved block", rig, callers, "GET /api/v1/references")
+	written.reads = slices.DeleteFunc(written.reads, func(read blockRead) bool { return read.route != "GET /api/v1/references" })
+	reserved := written.answers(t, "with a reserved block", written.rig)
 	if !slices.ContainsFunc(slices.Collect(maps.Keys(reserved)), func(read string) bool { return reserved[read] != with[read] }) {
 		t.Error("no read answers otherwise once a block is its author's alone, so the comparison sees no block's visibility")
 	}
 }
 
-func readersOfBlocks(t *testing.T, rig *testserver.AsOfRig, private string) []apitest.AsOfReader {
+func TestEveryReadOfBlocksWithoutTheirOwnValuesAnswersTheSameOnARestoredCopy(t *testing.T) {
+	t.Parallel()
+	written := writeBlocksToRead(t)
+	first := written.answers(t, "in the first database", written.rig)
+	requireTheCensusAgrees(t, "the database that the server wrote", written.rig.Database)
+	restored := testserver.NewAsOfRigOn(t, storetest.Restore(t, written.rig.Database), testserver.TestServerOptions{})
+	requireTheSameAnswers(t, "on a restored copy", first, written.answers(t, "on a restored copy", restored))
+	requireTheCensusAgrees(t, "a restored copy", restored.Database)
+}
+
+func readersOfBlocks(t *testing.T, rig *testserver.AsOfRig) []apitest.AsOfReader {
 	t.Helper()
 	callers := rig.Callers(t)
 	outsider := slices.IndexFunc(callers, func(caller apitest.AsOfReader) bool { return caller.Name == "a token without person" })
@@ -227,8 +236,8 @@ func readersOfBlocks(t *testing.T, rig *testserver.AsOfRig, private string) []ap
 		t.Fatal("the rig has no token without person, so no reader stands outside the private project")
 	}
 	return []apitest.AsOfReader{
-		rig.CallerNaming(t, apitest.BrokerTestPerson, apitest.BrokerTestSession, private),
-		rig.CallerNaming(t, apitest.AsOfOtherPerson, apitest.AsOfOtherSession, private),
+		rig.CallerNaming(t, apitest.BrokerTestPerson, apitest.BrokerTestSession, privateBlocksProject),
+		rig.CallerNaming(t, apitest.AsOfOtherPerson, apitest.AsOfOtherSession, privateBlocksProject),
 		callers[outsider],
 	}
 }
