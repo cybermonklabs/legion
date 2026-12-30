@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -1589,6 +1590,46 @@ func TestCase_A1_ALateEpochGoesAsTheHostSaidAfterNotAllowed(t *testing.T) {
 					t.Errorf("the releases are %+v, want one by %s", gone, want)
 				}
 				wantHeard(t, r, planner, nativeclient.WordNotAllowed)
+			})
+		})
+	}
+}
+
+func TestCase_A2_NoPageComesWhateverTheClaimsBring(t *testing.T) {
+	t.Parallel()
+	for _, isNew := range []bool{true, false} {
+		t.Run(fmt.Sprintf("each claim gets a new epoch %t", isNew), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				isLost := true
+				r.svc.treat = func(q request, _ int) *treatment {
+					if !isLost || q.Verb != native.RoleCallVerbCatchup {
+						return nil
+					}
+					if isNew {
+						delete(r.svc.leases, reviewer)
+					}
+					return &treatment{answer: catchupAnswer(native.RoleCatchupAnswer{Result: native.RoleCatchupResultClaimAgain})}
+				}
+				r.start(t)
+				after(10 * time.Minute)
+				first := r.svc.nth(native.RoleCallVerbCatchup, reviewer, 1)
+				if n := len(r.svc.sent(native.RoleCallVerbCatchup, reviewer)); n < 5 {
+					t.Fatalf("%d reads of the mail go out in ten minutes, want one behind each claim", n)
+				}
+				still := wordsOf(r, reviewer, nativeclient.WordStill, nativeclient.WordMoves)
+				if len(still) != 1 || still[0].Kind != nativeclient.WordStill || !still[0].Since.Equal(first.At) {
+					t.Fatalf("in ten minutes without a page the host heard %+v, want once that the role stands still since %s", still, first.At)
+				}
+				pushWithin(t, "the host hears it after", still[0].At.Sub(first.At), 2*time.Minute, 2*time.Minute+time.Second)
+				lines := slices.DeleteFunc(logOf(t, r, reviewer), func(l logLine) bool { return l.WaitsFor == "" })
+				if len(lines) != 1 || lines[0].Level != "WARN" || !strings.Contains(lines[0].WaitsFor, "page") {
+					t.Errorf("ten minutes without a page brought the lines %+v, want one warning that names a page", lines)
+				}
+				r.svc.with(func() { isLost = false })
+				after(2 * time.Minute)
+				wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordStill, nativeclient.WordMoves)
 			})
 		})
 	}

@@ -96,6 +96,10 @@ func (h *holder) noteAnswer(key, result string, now time.Time) {
 		h.silences[key] = silence{since: since, isNamed: true}
 		return
 	}
+	if key == native.RoleCallVerbCatchup && result != native.RoleCatchupResultPage {
+		h.silences[key] = silence{since: h.silences[key].since}
+		return
+	}
 	h.endSilence(key, now)
 	h.movedAt = now
 }
@@ -115,6 +119,9 @@ func (h *holder) endSilence(key string, now time.Time) {
 func (h *holder) endSilences(isLost bool, now time.Time) {
 	l := &h.lease
 	isNew, isWanted := l.known.order == l.orders, l.isWanted() && !l.isBarred()
+	if l.heard.kind != heardHeld {
+		h.endSilence(native.RoleCallVerbCatchup, now)
+	}
 	if !isWanted || isNew && (l.known.who == leaseOurs || l.known.who == leaseTwin) {
 		h.endSilence(native.RoleCallVerbClaim, now)
 	}
@@ -202,6 +209,8 @@ func (h *holder) watch(now, due time.Time) {
 	switch {
 	case oldest.isNamed:
 		waitsFor = "a pause that the service named for " + oldest.verb
+	case oldest.key == catchup && isAnswered:
+		waitsFor = "an answer with a page of its mail"
 	case oldest.isUnheard:
 		waitsFor = "a claim that the service grants"
 	case since.IsZero():

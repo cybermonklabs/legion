@@ -664,7 +664,7 @@ func TestCase_K10(t *testing.T) {
 		}
 		tenurePauses(t, append([]request{lost}, claims[0]), 2*lag, 0)
 		tenurePauses(t, claims, 4*lag, 5*time.Second)
-		wantHeard(t, r, reviewer, nativeclient.WordHeld)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordStill, nativeclient.WordMoves)
 	})
 }
 
@@ -706,7 +706,13 @@ func TestCase_K10_APendingRoleLosesItsLeases(t *testing.T) {
 		after(10 * time.Minute)
 		r.svc.with(func() { r.svc.grant(reviewer, mySession, "process-0") })
 		after(91 * time.Second)
-		wantHeard(t, r, reviewer, nativeclient.WordPending, nativeclient.WordHeld, nativeclient.WordPending)
+		var ofTheHold []nativeclient.WordKind
+		for _, w := range wordsOf(r, reviewer, nativeclient.WordPending, nativeclient.WordHeld, nativeclient.WordLost) {
+			ofTheHold = append(ofTheHold, w.Kind)
+		}
+		if want := []nativeclient.WordKind{nativeclient.WordPending, nativeclient.WordHeld, nativeclient.WordPending}; !slices.Equal(ofTheHold, want) {
+			t.Errorf("the host heard %q of who has the role, want %q", ofTheHold, want)
+		}
 		r.svc.with(func() { losing = true })
 		began = time.Now()
 		after(4 * time.Minute)

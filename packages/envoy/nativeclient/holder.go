@@ -291,6 +291,9 @@ func (h *holder) hears(number uint64, verb string, over *link, raw []byte, err e
 	}
 	h.noteAnswer(verb, answer.result, now)
 	out := h.lease.answered(number, answer, now)
+	if answer.result == native.RoleClaimResultRefused && h.lease.epoch() == 0 {
+		h.endSilence(native.RoleCallVerbCatchup, now)
+	}
 	if holderOf(named) == h.lease.known.holder {
 		h.named = named
 	}
@@ -376,9 +379,6 @@ func (h *holder) leave(goesOn bool) {
 	h.suspend(goesOn)
 	h.row.giveUp()
 	clear(h.newer)
-	if !goesOn {
-		h.endSilence(native.RoleCallVerbCatchup, h.now())
-	}
 }
 
 func (h *holder) stopOldRead() {
