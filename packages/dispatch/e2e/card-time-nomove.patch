@@ -1,0 +1,265 @@
+diff --git a/packages/dispatch/web/route-budgets.json b/packages/dispatch/web/route-budgets.json
+index a9e951e7913..4c88de29bf6 100644
+--- a/packages/dispatch/web/route-budgets.json
++++ b/packages/dispatch/web/route-budgets.json
+@@ -1,5 +1,5 @@
+ {
+-  "inbox": 815891,
++  "inbox": 759065,
+   "answers": 20000,
+   "unsent-edits": 20252,
+   "replies": 20000,
+@@ -10,13 +10,13 @@
+   "agent-artifact": 104900,
+   "machines": 24052,
+   "machine": 34340,
+-  "issue": 909100,
++  "issue": 852290,
+   "priorities": 304001,
+   "priority": 317335,
+   "project": 192801,
+-  "project-document": 451928,
++  "project-document": 388103,
+   "machine-login": 20000,
+-  "settings": 123224,
++  "settings": 97785,
+   "delivery": 20000,
+   "person": 22485,
+   "not-found": 20000,
+diff --git a/packages/dispatch/web/src/components/list/priority-badge.tsx b/packages/dispatch/web/src/components/list/priority-badge.tsx
+deleted file mode 100644
+index 671f7d77af8..00000000000
+--- a/packages/dispatch/web/src/components/list/priority-badge.tsx
++++ /dev/null
+@@ -1,80 +0,0 @@
+-import type { ReactNode } from "react";
+-
+-import { badgeSelectBadge } from "../../features/issue/badge-select";
+-import type { PriorityView } from "../../features/issue/issue-priority";
+-import { ReferenceLink } from "../../features/refs/ReferenceLink";
+-import { buildDispatchReference } from "../../features/refs/routes";
+-import { priorityBadge } from "../../theme/classes";
+-import { pageInkText, pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
+-import { usePageWords } from "../tooltips";
+-
+-export function PrioritySource({
+-  className = "",
+-  from,
+-}: {
+-  className?: string;
+-  from: string | null;
+-}): ReactNode {
+-  const page = usePageWords();
+-  if (from === null) return null;
+-  const reference = buildDispatchReference({ key: from, kind: "issue" });
+-  return (
+-    <span
+-      className={`${className} ${page === null ? textMutedOnSurface : pageQuietText}`}
+-      {...page?.pageChrome}
+-    >
+-      {" · "}
+-      {page?.CONTROL_LABELS.priority_from ?? "from"}{" "}
+-      {page === null ? (
+-        <ReferenceLink reference={reference} />
+-      ) : (
+-        <span {...page.authorText}>
+-          <ReferenceLink
+-            className={`dispatch-inline-link underline ${pageInkText} [overflow-wrap:anywhere]`}
+-            reference={reference}
+-          />
+-        </span>
+-      )}
+-    </span>
+-  );
+-}
+-
+-export function PriorityBadge({
+-  linkedSource = false,
+-  priority,
+-}: {
+-  linkedSource?: boolean;
+-  priority: PriorityView;
+-}): ReactNode {
+-  const { from, level } = priority;
+-  if (level === null) return null;
+-  const tone = priorityBadge[level];
+-  const singleBadge = linkedSource && from === null;
+-  const face = linkedSource
+-    ? badgeSelectBadge
+-    : "inline-flex h-5 shrink-0 items-center rounded-md px-1 text-xs font-semibold whitespace-nowrap";
+-  const badge = (
+-    <span
+-      className={`${face} ${tone.bg} ${tone.text}`}
+-      data-list-part={singleBadge ? "priority" : undefined}
+-      data-list-form={singleBadge ? "badge" : undefined}
+-    >
+-      P{level}
+-    </span>
+-  );
+-  if (singleBadge) return badge;
+-  return (
+-    <span
+-      className="inline-flex flex-wrap items-baseline"
+-      data-list-part="priority"
+-      data-list-form="badge"
+-    >
+-      {badge}
+-      {from === null ? null : linkedSource ? (
+-        <PrioritySource className="ml-1 text-xs" from={from} />
+-      ) : (
+-        <span className={`ml-1 text-xs ${textMutedOnSurface}`}>{` · from ${from}`}</span>
+-      )}
+-    </span>
+-  );
+-}
+diff --git a/packages/dispatch/web/src/components/list/priority.test.tsx b/packages/dispatch/web/src/components/list/priority.test.tsx
+index f9dcffc8255..bdf4a9ebd95 100644
+--- a/packages/dispatch/web/src/components/list/priority.test.tsx
++++ b/packages/dispatch/web/src/components/list/priority.test.tsx
+@@ -29,8 +29,13 @@ import { warmMarkdownRenderer } from "../../features/refs/markdown-engine";
+ import { SendStoppedError, stoppedWriteNote } from "../../features/writes/keyed-write";
+ import { badgeLow } from "../../theme/classes";
+ import { textMutedOnSurface } from "../../theme/shell-classes";
+-import { PriorityControl, PriorityEditor, PriorityTag, type PriorityUrgentMark } from "./priority";
+-import { PriorityBadge } from "./priority-badge";
++import {
++  PriorityBadge,
++  PriorityControl,
++  PriorityEditor,
++  PriorityTag,
++  type PriorityUrgentMark,
++} from "./priority";
+ 
+ beforeAll(async () => {
+   await warmMarkdownRenderer();
+diff --git a/packages/dispatch/web/src/components/list/priority.tsx b/packages/dispatch/web/src/components/list/priority.tsx
+index 1b12da8b8ef..55dcfa76b31 100644
+--- a/packages/dispatch/web/src/components/list/priority.tsx
++++ b/packages/dispatch/web/src/components/list/priority.tsx
+@@ -17,6 +17,8 @@ import {
+ } from "../../features/issue/badge-select";
+ import { inheritedPriorityWords, type PriorityView } from "../../features/issue/issue-priority";
+ import { type IssuePriorityWrite, useIssuePriority } from "../../features/issue/useIssuePriority";
++import { ReferenceLink } from "../../features/refs/ReferenceLink";
++import { buildDispatchReference } from "../../features/refs/routes";
+ import { KeptWriteNotice } from "../../features/writes/KeptWriteNotice";
+ import { dsStrokePaper, pageLabelChip, pagePaneBg, priorityBadge } from "../../theme/classes";
+ import {
+@@ -35,7 +37,6 @@ import { type ListMarks, MultiSelect } from "../MultiSelect";
+ import { QueryError } from "../QueryError";
+ import { RefusalHost } from "../refusal-host";
+ import { type PageWords, usePageWords } from "../tooltips";
+-import { PrioritySource } from "./priority-badge";
+ 
+ const UNSET = "";
+ 
+@@ -301,6 +302,37 @@ export function PriorityBars({ priority }: { priority: IssuePriority | null }):
+   );
+ }
+ 
++function PrioritySource({
++  className = "",
++  from,
++}: {
++  className?: string;
++  from: string | null;
++}): ReactNode {
++  const page = usePageWords();
++  if (from === null) return null;
++  const reference = buildDispatchReference({ key: from, kind: "issue" });
++  return (
++    <span
++      className={`${className} ${page === null ? textMutedOnSurface : pageQuietText}`}
++      {...page?.pageChrome}
++    >
++      {" · "}
++      {page?.CONTROL_LABELS.priority_from ?? "from"}{" "}
++      {page === null ? (
++        <ReferenceLink reference={reference} />
++      ) : (
++        <span {...page.authorText}>
++          <ReferenceLink
++            className={`dispatch-inline-link underline ${pageInkText} [overflow-wrap:anywhere]`}
++            reference={reference}
++          />
++        </span>
++      )}
++    </span>
++  );
++}
++
+ export function PriorityTag({
+   priority,
+   tooltip = false,
+@@ -328,6 +360,46 @@ export function PriorityTag({
+   return opensTooltip ? <DeferredTooltip label={words}>{tag}</DeferredTooltip> : tag;
+ }
+ 
++export function PriorityBadge({
++  linkedSource = false,
++  priority,
++}: {
++  linkedSource?: boolean;
++  priority: PriorityView;
++}): ReactNode {
++  const { from, level } = priority;
++  if (level === null) return null;
++  const tone = priorityBadge[level];
++  const singleBadge = linkedSource && from === null;
++  const face = linkedSource
++    ? badgeSelectBadge
++    : "inline-flex h-5 shrink-0 items-center rounded-md px-1 text-xs font-semibold whitespace-nowrap";
++  const badge = (
++    <span
++      className={`${face} ${tone.bg} ${tone.text}`}
++      data-list-part={singleBadge ? "priority" : undefined}
++      data-list-form={singleBadge ? "badge" : undefined}
++    >
++      P{level}
++    </span>
++  );
++  if (singleBadge) return badge;
++  return (
++    <span
++      className="inline-flex flex-wrap items-baseline"
++      data-list-part="priority"
++      data-list-form="badge"
++    >
++      {badge}
++      {from === null ? null : linkedSource ? (
++        <PrioritySource className="ml-1 text-xs" from={from} />
++      ) : (
++        <span className={`ml-1 text-xs ${textMutedOnSurface}`}>{` · from ${from}`}</span>
++      )}
++    </span>
++  );
++}
++
+ export function PriorityDetails({
+   priority,
+   words,
+diff --git a/packages/dispatch/web/src/features/going/PriorityValue.tsx b/packages/dispatch/web/src/features/going/PriorityValue.tsx
+index 6084302b23e..c7330798f6c 100644
+--- a/packages/dispatch/web/src/features/going/PriorityValue.tsx
++++ b/packages/dispatch/web/src/features/going/PriorityValue.tsx
+@@ -1,6 +1,6 @@
+ import type { ReactNode } from "react";
+ 
+-import { PriorityBadge } from "../../components/list/priority-badge";
++import { PriorityBadge } from "../../components/list/priority";
+ import type { PriorityView } from "../issue/issue-priority";
+ import { laneLabel } from "../project/board-model";
+ 
+diff --git a/packages/dispatch/web/src/features/refs/RefPreview.tsx b/packages/dispatch/web/src/features/refs/RefPreview.tsx
+index 9654aeb2f86..9c6e1ae6516 100644
+--- a/packages/dispatch/web/src/features/refs/RefPreview.tsx
++++ b/packages/dispatch/web/src/features/refs/RefPreview.tsx
+@@ -16,7 +16,7 @@ import type { DisplayTree } from "../../api/types";
+ import { AttentionBadge } from "../../components/Badge";
+ import { floatLayer } from "../../components/float-layer";
+ import { LabelsInline } from "../../components/list/labels";
+-import { PriorityBadge } from "../../components/list/priority-badge";
++import { PriorityBadge } from "../../components/list/priority";
+ import { StatusPill } from "../../components/list/status";
+ import { inputMethodKey } from "../../hooks/inputMethodKey";
+ import { textPrimaryOnSurface } from "../../theme/classes";
