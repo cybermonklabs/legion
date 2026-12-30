@@ -96,9 +96,7 @@ export function useCommentActionQueue<TContext = undefined>({
     onError,
     onMutate,
     onSettled: async (answer, error, input) => {
-      setLostId(
-        error === null && input.kind === "accept" && lostAccept(answer) ? input.id : undefined
-      );
+      if (error === null && input.kind === "accept" && lostAccept(answer)) setLostId(input.id);
       if (error !== null) {
         actionGuard.release();
         inFlight.current = undefined;
@@ -133,16 +131,17 @@ export function useCommentActionQueue<TContext = undefined>({
   const failure = useMemo(
     () =>
       failedId === undefined || error === null
-        ? lostId === undefined || action.isPending
+        ? lostId === undefined
           ? undefined
           : { id: lostId, message: LOST_ACCEPT_WORDS, retryable: false }
         : actionFailure(failedId, { error, method }),
-    [action.isPending, error, failedId, lostId, method]
+    [error, failedId, lostId, method]
   );
 
   return {
     actionFailure: failure,
     mutateItem: (input: CommentActionInput) => {
+      if (lostId !== undefined && failedId === undefined) setLostId(undefined);
       if (start(input)) return;
       const current = inFlight.current;
       if (current !== undefined && current.id === input.id && current.kind === input.kind) return;

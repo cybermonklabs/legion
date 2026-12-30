@@ -115,6 +115,32 @@ test("the root turn of an open comment thread offers Resolve and a resolved one 
   expect(reopen.mock.calls[0]?.[0]).toBe(ROOT.id);
 });
 
+test("a press begun on a pending Resolve and let go after the answer sends nothing more, so it does not reopen the thread", async () => {
+  const user = userEvent.setup();
+  const client = seeded(ROOT, { closed_at: null });
+  const answer = Promise.withResolvers<Comment>();
+  const resolve = spyOn(api, "resolveComment").mockReturnValue(answer.promise);
+  const reopen = spyOn(api, "reopenComment").mockResolvedValue(ROOT);
+  drawActions(client);
+  const pressed = screen.getByRole("button", { name: "Resolve" });
+  await user.click(pressed);
+  await waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+  await user.pointer({ keys: "[MouseLeft>]", target: pressed });
+
+  await act(async () => {
+    answer.resolve({ ...ROOT, resolved: true });
+    await answer.promise;
+    client.setQueryData(commentQuery(ROOT.id).queryKey, {
+      ...READ,
+      comment: { ...ROOT, resolved: true },
+    });
+  });
+  expect(await screen.findByRole("button", { name: "Reopen" })).toBeTruthy();
+  await user.pointer({ keys: "[/MouseLeft]" });
+  await act(async () => {});
+  expect(reopen).not.toHaveBeenCalled();
+});
+
 test("an open suggestion offers Accept and Reject in place of Resolve, and each is sent for that comment", async () => {
   const user = userEvent.setup();
   const client = seeded(ANCHORED);

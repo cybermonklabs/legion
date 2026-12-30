@@ -75,12 +75,12 @@ export function useThreadActions(
             </>
           ) : root.resolved ? (
             decided ? null : (
-              <Button onClick={() => act("reopen")} pending={pending} variant="link">
+              <Button key="reopen" onClick={() => act("reopen")} pending={pending} variant="link">
                 Reopen
               </Button>
             )
           ) : (
-            <Button onClick={() => act("resolve")} pending={pending} variant="link">
+            <Button key="resolve" onClick={() => act("resolve")} pending={pending} variant="link">
               Resolve
             </Button>
           )}

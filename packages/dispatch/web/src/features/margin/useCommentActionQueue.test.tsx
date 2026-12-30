@@ -90,3 +90,50 @@ test("an Accept the server answers with its new text lost says so for that comme
     accept.mockRestore();
   }
 });
+
+test("a lost Accept's notice stands while an act queued before its answer runs and settles, and goes at the person's next press", async () => {
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const accepted = Promise.withResolvers<Comment & { lost: boolean }>();
+  const resolved = Promise.withResolvers<Comment>();
+  const accept = spyOn(api, "acceptComment").mockReturnValue(accepted.promise);
+  const resolve = spyOn(api, "resolveComment").mockReturnValue(resolved.promise);
+  const reopen = spyOn(api, "reopenComment").mockResolvedValue({} as Comment);
+  const hook = renderHook(() => useCommentActionQueue({ issue: "CORE-1" }), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  const lost = { id: "gone", message: LOST_ACCEPT_WORDS, retryable: false };
+  try {
+    await act(async () => hook.result.current.mutateItem({ id: "gone", kind: "accept" }));
+    await act(async () => hook.result.current.mutateItem({ id: "other", kind: "resolve" }));
+    await tick(1_000, 100);
+    expect(accept).toHaveBeenCalledTimes(1);
+    expect(resolve).not.toHaveBeenCalled();
+
+    await act(async () =>
+      accepted.resolve({ id: "gone", lost: true } as Comment & { lost: boolean })
+    );
+    await tick(1_000, 100);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.actionFailure, "while the queued Resolve runs").toEqual(lost);
+
+    await act(async () => resolved.resolve({} as Comment));
+    await tick(1_000, 100);
+    expect(hook.result.current.actionFailure, "after the queued Resolve settles").toEqual(lost);
+
+    await act(async () => hook.result.current.mutateItem({ id: "other", kind: "reopen" }));
+    await tick(1_000, 100);
+    expect(reopen).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.actionFailure).toBeUndefined();
+  } finally {
+    hook.unmount();
+    client.clear();
+    accept.mockRestore();
+    resolve.mockRestore();
+    reopen.mockRestore();
+  }
+});
