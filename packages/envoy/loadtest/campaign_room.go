@@ -160,6 +160,7 @@ func (c *campaign) roomFor(ctx context.Context, j *campaignJob, room campaignRoo
 // claim of the recall check that it is to host.
 func (c *campaign) storageLeft(j *campaignJob, room campaignRoom) (bytes, claims float64) {
 	bytes, claims, _, _ = c.roomLeft(room)
+	claims++
 	if recall := c.prospectiveRecallBytes(j); recall > 0 {
 		bytes, claims = bytes-float64(recall), claims-1
 	}
