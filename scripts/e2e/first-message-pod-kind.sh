@@ -31,7 +31,7 @@ cleanup() {
   if docker inspect "$pg" >/dev/null 2>&1; then
     docker rm -f "$pg" >/dev/null || status=1
   fi
-  if docker run --rm --network none --user 0:0 -v "$work:$work" "$kind_busybox" \
+  if docker run --rm --cpus 1 --memory 512m --network none --user 0:0 -v "$work:$work" "$kind_busybox" \
       chown -R "$(id -u):$(id -g)" "$work" &&
       chmod -R u+rwX "$work" && rm -rf "$work"; then
     :
