@@ -35,12 +35,12 @@ import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
-import { focusIsLoose, focusOnDocument } from "../shell/roving";
+import { ENTRY_CONTROLS, focusIsLoose, focusOnDocument } from "../shell/roving";
 import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
 import { useStepsCatchUp } from "../steps/steps-catch-up";
 import { issueAsks } from "./agents-only";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
-import { ENTRY_CONTROLS, SHOW_MORE_CONTROL, ShowMoreWords } from "./details-leaves";
+import { SHOW_MORE_CONTROL, ShowMoreWords } from "./details-leaves";
 import type { HandoffFold } from "./HistoryHandoff";
 import { useHandoffBodies } from "./handoff-band";
 import { Entry, runKeys } from "./history-entries";
@@ -627,13 +627,11 @@ export function IssueHistory({
           {readsPage ? (
             ANSWER_LINES.loading_older
           ) : (
-            <ShowMoreWords
-              count={
-                <span data-history-left="" {...authorText}>
-                  {log.hasNextPage ? `${drawn.left}+` : drawn.left}
-                </span>
-              }
-            />
+            <ShowMoreWords>
+              <span data-history-left="" {...authorText}>
+                {log.hasNextPage ? `${drawn.left}+` : drawn.left}
+              </span>
+            </ShowMoreWords>
           )}
         </button>
       ) : null}

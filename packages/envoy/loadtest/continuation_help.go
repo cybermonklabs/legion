@@ -42,12 +42,13 @@ summary.json. The run has seven steps.
    see no backend of the database active in pg_stat_activity but its own; a read that sees one starts
    the count again. Each later gate takes 5 reads. 30 reads see a loop that issues a statement of a
    few hundred milliseconds every few seconds. After a reset Dispatch's own loops can still be
-   catching up on the seed, and a phase timed beside them measures them too: seed-finish waits for the
-   outbox and the block-index backfill alone, and box-busy reads the whole node's /proc/stat, which a
-   Job shares with other pods. The gate reads as the database's owner, which sees the state and the
-   statement of each backend of its own role, so Dispatch must connect as that role. It keeps the
-   first 80 characters of a statement, cut before its first quote or dollar quote, so it reads no
-   literal, and Dispatch sends its values as parameters, which the text names $1 and the like.
+   catching up on the seed, and a phase timed beside them measures them too: seed-finish waits for
+   the outbox, the block-index backfill and the search windows alone, and box-busy reads the whole
+   node's /proc/stat, which a Job shares with other pods. The gate reads as the database's owner,
+   which sees the state and the statement of each backend of its own role, so Dispatch must connect
+   as that role. It keeps the first 80 characters of a statement, cut before its first quote or
+   dollar quote, so it reads no literal, and Dispatch sends its values as parameters, which the text
+   names $1 and the like.
    The run says that it waits at its first read and then at most once a minute. -quiet-wait bounds all
    its waits together (quiet_wait_bound_s). A database still busy then ends the run with no verdict,
    naming the statements still active. quiet_waits and report.md name each wait: the phase it came
