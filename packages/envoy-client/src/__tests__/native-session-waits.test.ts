@@ -39,19 +39,13 @@ test("HB5: named pauses clamp at one second and one day and survive a break", ()
 });
 
 test("RD8: bad_request rests until the next regular heartbeat", () => {
-  const pace = blocked(
-    sent({}, 1, 0, () => 0),
-    10
-  );
+  const pace = blocked(sent({}, 1, 0, () => 0));
   expect(canGo(pace, 100_000)).toBe(false);
   expect(canGo(regular(pace, 100_000), 100_000)).toBe(true);
 });
 
 test("rule 11: neither an answer nor a regular heartbeat shortens a named wait of a call that rests after bad_request", () => {
-  const pace = blocked(
-    named({}, 60_000, 0, () => 0),
-    10
-  );
+  const pace = blocked(named({}, 60_000, 0, () => 0));
   const open = regular(opened(pace, 20), 30_000);
   expect(canGo(open, 59_999)).toBe(false);
   expect(canGo(open, 60_000)).toBe(true);
@@ -102,7 +96,7 @@ test("rule 11: the regular beat hurries no call that does not rest", () => {
 
 test("RD8: a call that rested goes with the regular beat, keeps its standstill and a named wait, and pauses five seconds again", () => {
   const twice = sent(sent({}, 1, 0, none), 2, 5_000, none);
-  const open = regular(blocked({ ...twice, closedUntil: 60_000 }, 6_000), 30_000);
+  const open = regular(blocked({ ...twice, closedUntil: 60_000 }), 30_000);
   expect(open).toEqual({
     wait: { call: 2, since: 0, missingSince: 0, tries: 0, until: 60_000 },
     closedUntil: 60_000,
@@ -130,7 +124,7 @@ test("rule 12: a call that nothing asks for has no silence before its wait ends,
     wait: { call: 2, since: 15_000, missingSince: 15_000, tries: 0, until: 15_000 },
     closedUntil: 7_000,
   });
-  const resting = blocked(twice, 6_000);
+  const resting = blocked(twice);
   const { wait, ...silent } = resting;
   expect(idle(resting, 6_000)).toEqual(silent);
   const again = { since: 20_000, missingSince: 20_000, tries: 0, until: 20_000 };
@@ -143,7 +137,7 @@ test("rule 12: a wait that a new connection or the regular beat cuts short takes
   const { closedUntil, ...free } = { ...resting, wait: { ...resting.wait, call: 1 } } as Pace;
   const cut = { since: 2_000, missingSince: 2_000, until: 2_000 };
   expect(reconnect(free, 2_000).wait).toMatchObject(cut);
-  expect(regular({ ...free, blockedAt: 1_500 }, 2_000).wait).toMatchObject(cut);
+  expect(regular({ ...free, hold: "blocked" }, 2_000).wait).toMatchObject(cut);
   expect(reconnect(resting, 2_000)).toEqual(resting);
 });
 
@@ -153,7 +147,7 @@ test("rule 11: what sets the tries of a read back sets back how often it has hea
   expect(sent(twice, 2, 5_000, none)).toMatchObject({ refused: 2, wait: { until: 25_000 } });
   for (const pace of [
     reconnect(twice, 1_000),
-    regular(blocked(twice, 1_000), 1_000),
+    regular(blocked(twice), 1_000),
     named(twice, 1_000, 1_000, none),
     opened(twice, 1_000),
     answered(twice, 1_000),

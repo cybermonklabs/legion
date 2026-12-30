@@ -231,7 +231,7 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
   if (!turn.state.unfit.has(verb))
     turn.acts.push({ kind: "tell", notice: { kind: "call-unfit", call: verb } });
   update(turn, { unfit: new Set([...turn.state.unfit, verb]) });
-  defer(turn, attempt, blocked(paceOf(turn, attempt), turn.now));
+  defer(turn, attempt, blocked(paceOf(turn, attempt)));
 }
 
 function hearPast(turn: Turn, call: number, answer: SessionAnswer): void {
@@ -459,7 +459,10 @@ function receiptAnswered(
   const pace = turn.state.lanes.receipt;
   const isOpen = turn.state.attempts.some(({ kind }) => kind === "receipt");
   if (isLower && !isClosed(pace, turn.now))
-    lane(turn, "receipt", { ...heard(pace, turn.now), ...(isOpen ? {} : { isRepair: true }) });
+    lane(turn, "receipt", {
+      ...heard(pace, turn.now),
+      ...(isOpen ? {} : { hold: "repair" as const }),
+    });
   fit(turn, "receipt");
 }
 

@@ -44,7 +44,7 @@ const END_AGAIN_MS = 250;
 
 function can(turn: Turn, pace: Pace): boolean {
   if (canGo(pace, turn.now)) return true;
-  if (pace.blockedAt === undefined) later(turn, pace.wait?.until);
+  if (pace.hold !== "blocked") later(turn, pace.wait?.until);
   return false;
 }
 
@@ -164,7 +164,7 @@ function owed(state: Session): boolean {
     ) ||
     (hasReceipt(state) &&
       ((!isHeld("receipt", mailbox.store) &&
-        (goes(lanes.receipt) || (lanes.receipt.isRepair === true && hasNews(state)))) ||
+        (goes(lanes.receipt) || (lanes.receipt.hold === "repair" && hasNews(state)))) ||
         isOut("receipt")))
   );
 }
@@ -200,10 +200,13 @@ export function callReceipt(turn: Turn): void {
   if (reading === "none" || store === undefined) return;
   const receipt = receiptOf(turn.state);
   if (receipt === undefined || isHeldElsewhere(turn, { kind: "receipt", store })) return;
-  if (turn.state.lanes.receipt.isRepair && isPlaceNew(turn.state.mailbox))
+  if (turn.state.lanes.receipt.hold === "repair" && isPlaceNew(turn.state.mailbox))
     lane(turn, "receipt", {});
   const isNews = receipt.handled !== null || receipt.gaps.length > 0;
-  if (!(turn.state.lanes.receipt.isRepair && isNews) && !can(turn, turn.state.lanes.receipt))
+  if (
+    !(turn.state.lanes.receipt.hold === "repair" && isNews) &&
+    !can(turn, turn.state.lanes.receipt)
+  )
     return;
   const row = turn.state.row.entries.flatMap(({ item }) =>
     "mail" in item ? [{ store: item.store, spot: item.mail }] : []
