@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -20,6 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const pauseIssue = "LEGION-208"
@@ -623,6 +628,139 @@ func TestAPauseStopsEndOfAStartItCutShortRunsTheResumesStartPassAgainWhenTheResu
 	}
 	if got := strings.Count(logs.String(), `"msg":"outbox pause stop's end landed after its pause's resume; the resume's start pass ran again for the claim"`); got != 1 {
 		t.Fatalf("the row's lines that the late end ran the resume's start pass again = %d, want 1; log:\n%s", got, logs.String())
+	}
+}
+
+// TestAStartThePacingMadeLaunchesAgainAfterAPauseStopCutsItShortAndTheResumeLandsMeanwhile: the wake pacing's turn
+// starts a worker that has recorded no process yet. No outbox row stands behind that start, so nothing retries it
+// the way the outbox retries a start row. The pause's stop cuts the start short, and the project is resumed before
+// the stop's end is decided. The end leaves the worker queued; the worker must then launch a second time.
+func TestAStartThePacingMadeLaunchesAgainAfterAPauseStopCutsItShortAndTheResumeLandsMeanwhile(t *testing.T) {
+	t.Parallel()
+	r := newPauseRig(t)
+	var err error
+	r.pauses.service, err = pause.New(pause.Options{Store: r.st, Records: record.NewStore(),
+		Project: r.pauses.project, Effects: r.pauses, Log: r.pauses.log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	handlers := admit.Handlers(records, "LEGION", engine, admit.New(records, engine, 2, "LEGION", quietLogger()))
+	r.pauses.workflow.handlers = handlers
+	sup, rt := r.supervisor()
+	onTheClaimsStore(sup, r.st, false)
+	r.pauses.supervisor = sup
+	sup.deps.PauseStands, sup.deps.PauseLaunchOwed = r.pauses.pauseStands, r.pauses.launchOwed
+	clock := &heldClock{at: time.Now().UTC()}
+	sup.deps.Clock, sup.deps.WakePace, sup.deps.Log = clock, parkedFor(clock, time.Hour), r.pauses.log
+	rt.Now, rt.InPod = clock.Now, true
+	openTree(t, r.pool, "legion", pauseIssue)
+	worker, err := r.st.AdmitClaim(r.ctx, r.claim(claim.RoleImplementer, supervise.StateQueued))
+	if err != nil {
+		t.Fatalf("admit the implementer's claim: %v", err)
+	}
+	machine, _, err := createPinnedForTest(t, sup, r.ctx, worker)
+	if err != nil {
+		t.Fatalf("create the implementer's machine: %v", err)
+	}
+	var calls atomic.Int32
+	entered, cut, resumed := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{})
+	start := func(ctx context.Context) error {
+		if calls.Add(1) > 1 {
+			return nil
+		}
+		entered <- struct{}{}
+		<-ctx.Done()
+		cut <- struct{}{}
+		<-resumed
+		return ctx.Err()
+	}
+	rt.OnSpawn, rt.OnResume = start, start
+	launches := func() int {
+		n := 0
+		for _, method := range []string{"Spawn", "Resume"} {
+			for _, call := range rt.CallsOf(method) {
+				if call.Spec.Claim == worker.Token {
+					n++
+				}
+			}
+		}
+		return n
+	}
+
+	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: worker.Token}); err != nil && !wait.OnlyRoutine(err) {
+		t.Fatalf("ask the implementer's launch: %v", err)
+	}
+	parked := machine.View()
+	if parked.State != supervise.StateLaunching || parked.Locator != nil || parked.WakeWaiting == nil ||
+		parked.WakeWaiting.Kind != supervise.WakeLaunch || launches() != 0 {
+		t.Fatalf("the premise: the implementer is %s recording %+v with wake %+v after %d launches, want it launching with no process while the pacing holds its start",
+			parked.State, parked.Locator, parked.WakeWaiting, launches())
+	}
+	turn := parked.WakeWaiting.At
+	clock.advance(turn.Sub(clock.Now()))
+	fired := make(chan int, 1)
+	go func() { fired <- clock.fireAt(turn) }()
+	testwait.Receive(t, "the pacing's start reaching the runtime", entered)
+	if ev, ok := machine.Deciding().(supervise.Timer); !ok || ev.Kind != supervise.TimerWake {
+		t.Fatalf("the start in flight came from %T (%v), want the wake pacing's turn", machine.Deciding(), machine.Deciding())
+	}
+	if rows := r.starts(claim.RoleImplementer); len(rows) != 0 {
+		t.Fatalf("the premise: the outbox holds start rows %+v for the implementer, want none behind the pacing's start", rows)
+	}
+
+	held := r.pauseLegion()
+	passes, logs := &factCollector{}, &testlog.Buffer{}
+	stopRunner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
+		dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now,
+		handlers:      append([]intake.Handler{passes}, handlers...),
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	stopped := make(chan error, 1)
+	go func() {
+		stopped <- stopRunner.execute(r.ctx, mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,
+			Role: claim.RoleImplementer, Generation: 1, Pause: held.ID, Reason: "project LEGION is paused"}, time.Now()))
+	}()
+	testwait.Receive(t, "the stop cutting the pacing's start short", cut)
+	ended := r.resume()
+	close(resumed)
+	if n := testwait.Receive(t, "the pacing's turn to end", fired); n != 1 {
+		t.Fatalf("timers fired at the implementer's pacing turn = %d, want one", n)
+	}
+	stopErr := testwait.Receive(t, "the stop row's answer", stopped)
+	if c := machine.Claim(); stopErr != nil || c.State != supervise.StateQueued || c.Locator != nil {
+		t.Fatalf("the stop that cut the pacing's start short, with the resume landed meanwhile, answered %v and left the implementer %s with process %+v; want it ended and queued",
+			stopErr, c.State, c.Locator)
+	}
+
+	startRunner := &outbox{pool: r.pool, records: record.NewStore(), trees: r.st, supervisor: sup, project: "legion",
+		dispatchProject: "LEGION", now: time.Now, clock: supervise.RealClock{}, log: r.pauses.log}
+	relaunched := testwait.Holds(pauseWakeWait, testwait.Poll, func() bool {
+		for _, row := range r.starts(claim.RoleImplementer) {
+			if err := startRunner.runRow(r.ctx, record.OutboxRow{ID: row.id, Issue: pauseIssue, Kind: record.OutboxKindSupervise}); err != nil {
+				t.Logf("run the implementer's start row %d: %v", row.id, err)
+			}
+		}
+		if wake := machine.View().WakeWaiting; wake != nil && supervise.StartsProcess(wake.Kind) {
+			if ahead := wake.At.Sub(clock.Now()); ahead > 0 {
+				clock.advance(ahead)
+			}
+			clock.fireAt(wake.At)
+		}
+		return launches() >= 2
+	})
+	if !relaunched {
+		var resumedFor []int64
+		for _, fact := range passes.facts {
+			if resume, ok := fact.(intake.ProjectResumed); ok {
+				resumedFor = append(resumedFor, resume.Pause)
+			}
+		}
+		view := machine.View()
+		t.Fatalf("within %s (%s) of the stop's answer the implementer launched %d time(s), want a second launch after the start pause %d cut short; it is %s with process %+v, wake %+v and start rows %+v; the late resume's pass ran for pauses %v\nstop row log:\n%s\nlog:\n%s",
+			pauseWakeWait, pauseWakeWaitWhy, launches(), ended.ID, view.State, view.Locator, view.WakeWaiting, r.starts(claim.RoleImplementer),
+			resumedFor, logs.String(), r.logs.String())
 	}
 }
 
