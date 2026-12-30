@@ -523,7 +523,7 @@ impl Store {
         let of_unit = self.records.entry(record.unit.clone()).or_default();
         if let Some(place) = of_unit.iter().position(|other| other.first() == record.first()) {
             let other = &of_unit[place];
-            let is_older = (other.at_ms, &other.id) < (record.at_ms, &record.id);
+            let is_older = order(other) < order(&record);
             let older = if is_older { &**other } else { &record };
             if file_of(other) != file_of(&record) {
                 self.stated_again.entry(file_of(older).to_owned()).or_default().insert(older.first().to_owned());
@@ -533,7 +533,7 @@ impl Store {
             }
             of_unit.remove(place);
         }
-        let place = of_unit.partition_point(|other| (other.at_ms, &other.id) > (record.at_ms, &record.id));
+        let place = of_unit.partition_point(|other| order(other) > order(&record));
         of_unit.insert(place, Rc::new(record));
     }
 
@@ -1294,7 +1294,8 @@ impl Store {
     /// What a unit keeps, by the caller's two numbers:
     ///
     /// * `newest`, per unit, plug-in and version: its `newest` newest COMPLETE records, or as many as units of this store rest
-    ///   on where that is more ([`Store::rests_on_runs`]). A record that is not complete does not count towards that number and
+    ///   on where that is more ([`Store::rests_on_runs`]), and each one of the same millisecond as the last of these
+    ///   ([`Ranks`]). A record that is not complete does not count towards that number and
     ///   is kept by nothing, because a decision that rests on an earlier record rests on the complete ones ([`Store::older`]);
     ///   [`LOOKED_AT`] is what a decision itself reads.
     /// * `age`, per UNIT, not per record: where nobody wrote or used ANY record of a unit for `age`, they all go together,
@@ -1333,12 +1334,11 @@ impl Store {
         let mut goes: HashSet<String> = HashSet::new();
         for all in self.records.values() {
             let is_used = all.iter().any(|record| within(record));
-            let mut counted: HashMap<(&str, &str), usize> = HashMap::new();
+            let mut ranks: HashMap<(&str, &str), Ranks> = HashMap::new();
             for record in all {
-                let count = counted.entry((record.maker.plugin.as_str(), record.maker.version.as_str())).or_default();
+                let ranks = ranks.entry((record.maker.plugin.as_str(), record.maker.version.as_str())).or_default();
                 let is_complete = record.complete == Complete::Yes;
-                *count += usize::from(is_complete);
-                if !(is_used && is_complete && *count <= newest) {
+                if !(is_used && is_complete && ranks.newer_than(record) < newest) {
                     goes.insert(record.id.clone());
                 }
             }
@@ -1561,6 +1561,44 @@ fn file_of(record: &Record) -> &str {
 /// Its place in that file.
 fn place_of(record: &Record) -> usize {
     record.id.split_once(':').and_then(|(_, place)| place.parse().ok()).unwrap_or_default()
+}
+
+/// A name of a record, `FILE:PLACE`, with the place as a number: `:10` comes after `:9`.
+fn name_and_place(id: &str) -> (&str, usize) {
+    let (name, place) = id.split_once(':').unwrap_or((id, ""));
+    (name, place.parse().unwrap_or_default())
+}
+
+/// Counts how many of the records of a unit that a decision goes by are surely newer than each of them. It is given them as
+/// [`Store::records`] has them, the newest first.
+///
+/// Two engines at once can write in the same millisecond, and nobody can say later which of the two was the last one. Their
+/// order in the store is always the same one, and it says nothing of that. So neither counts as newer than the other: both
+/// are among the last runs of the unit, or none is.
+#[derive(Debug, Default)]
+pub struct Ranks {
+    counted: usize,
+    newer: usize,
+    at_ms: Option<u64>,
+}
+
+impl Ranks {
+    /// How many of those that it was given are newer than this one, which comes after them.
+    pub fn newer_than(&mut self, record: &Record) -> usize {
+        if self.at_ms.replace(record.at_ms) != Some(record.at_ms) {
+            self.newer = self.counted;
+        }
+        self.counted += 1;
+        self.newer
+    }
+}
+
+/// Where a record stands among the records of its unit, the larger the newer: when it was written, then the record of the run
+/// that it states ([`Record::first`]), then its own name. A file that is written anew keeps the time and the record of the run
+/// of each record in it, and so its place among records of the same millisecond, which two engines at once can write. The own
+/// name decides only between two statements of one record.
+fn order(record: &Record) -> (u64, (&str, usize), (&str, usize)) {
+    (record.at_ms, name_and_place(record.first()), name_and_place(&record.id))
 }
 
 /// Where the layers of a version of a plug-in are.

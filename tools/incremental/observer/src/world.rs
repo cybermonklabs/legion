@@ -3418,6 +3418,33 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// A link on the way to what the work asks for is a look of its own, and an error of it is in the record too. Each case has its
+    /// own link, since what a link says is kept.
+    #[test]
+    fn an_error_at_a_link_on_the_way_is_in_the_record() {
+        let root = std::env::temp_dir().join(format!("observer-lost-way-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("dir")).unwrap();
+        let root = root.canonicalize().unwrap();
+        std::fs::write(root.join("dir/file"), "a").unwrap();
+        for (name, error) in [("fine", None), ("broken", Some(EIO)), ("no-more", Some(EMFILE))] {
+            let link = root.join(name);
+            std::os::unix::fs::symlink("dir", &link).unwrap();
+            let link = link.as_os_str().as_encoded_bytes();
+            let asked = std::ffi::CString::new([link, b"/file"].concat()).unwrap();
+            let world = World::new(Settings::default(), &[], String::new());
+            if let Some(error) = error {
+                looks::tests::plant(looks::TARGET, link, error);
+            }
+            let args = [AT_FDCWD as u64, asked.as_ptr() as u64, 0, 0, 0, 0];
+            world.take(&Call { tid: unsafe { gettid() }, nr: SYS_newfstatat as i32, arch: 0xc000_003e, args });
+            let gaps = world.seen_of(None, &[], &[]).gaps;
+            looks::tests::unplant(link);
+            let is_told = gaps.iter().any(|gap| gap.contains("when the recorder looked"));
+            assert_eq!(is_told, error.is_some(), "{name}: {gaps:?}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     /// Two new links after each other can have one inode, one size and one time. Then what they say tells them apart.
     #[test]
     fn a_new_link_is_another_one_also_where_it_has_the_stamp_of_the_one_before() {

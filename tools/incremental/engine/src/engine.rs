@@ -15,7 +15,7 @@ use crate::profile;
 use crate::races::{Raced, Races};
 use crate::reads::{Places, Reads, ReadsFrom};
 use crate::reason::{Excluded, Gap, Missing, News, NotUsed};
-use crate::store::{Maker, Record, Store, Withdrawal, Withdrawn, output};
+use crate::store::{Maker, Ranks, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found,
 };
@@ -738,7 +738,7 @@ impl<'a> Engine<'a> {
         self.world.moved();
         // One that ran and stays has its word already: the next run starts it.
         for unit in units.filter(|unit| !self.later.contains_key(*unit)) {
-            let Some(record) = self.used(unit).or_else(|| self.store.records(unit).first().cloned()) else { continue };
+            let Some(record) = self.used(unit).or_else(|| self.of_last(unit).cloned()) else { continue };
             let held = self.held.get(unit);
             // What it saw when it was decided, and where it ran, what it saw then can be what it was or what it is now.
             let asked = record.notes.iter().flat_map(|list| list.iter()).map(|note| {
@@ -857,7 +857,7 @@ impl<'a> Engine<'a> {
         let facts = &self.store.facts;
         let mut is_so: Set<NoteNo> = Set::default();
         for (unit, by) in &self.ended_by {
-            let (Some(held), Some(record)) = (self.held.get(unit), self.store.records(unit).first()) else { continue };
+            let (Some(held), Some(record)) = (self.held.get(unit), self.of_last(unit)) else { continue };
             let ended = by.duration_since(SystemTime::UNIX_EPOCH).ok().and_then(|by| as_of(held, by));
             for number in record.notes.iter().flat_map(|list| list.iter()) {
                 if is_so.contains(number) {
@@ -1135,7 +1135,21 @@ impl<'a> Engine<'a> {
         let by = self.wrote_first.as_ref().and_then(|_| self.ended_by.get(unit))?;
         let by = by.duration_since(SystemTime::UNIX_EPOCH).ok()?;
         let of_run = |record: &&Rc<Record>| u128::from(record.at_ms) >= by.as_millis();
-        Some((by, self.store.records(unit).first().filter(of_run)?.clone()))
+        Some((by, self.of_own_run(unit).filter(of_run)?.clone()))
+    }
+
+    /// The record of the last run of a unit in this engine, once it is written, as it was stated last. It need not be the
+    /// newest one of the unit: another engine can have written one since, or one of the same millisecond, and this engine reads
+    /// those too where it works beside others ([`Engine::look_again`]).
+    fn of_own_run(&self, unit: &str) -> Option<&Rc<Record>> {
+        let made = self.made_now.get(unit)?;
+        let mut records = self.store.records(unit).iter().chain(self.store.older(unit));
+        records.find(|record| record.first() == made.first())
+    }
+
+    /// The record by which a unit stands now that this engine did not keep by one: that of its own run, or else its newest.
+    fn of_last(&self, unit: &str) -> Option<&Rc<Record>> {
+        self.of_own_run(unit).or_else(|| self.store.records(unit).first())
     }
 
     /// The units that ran in the last run ([`crate::drive::drive`]) and stay as they ended, though something is wrong with
@@ -1607,7 +1621,7 @@ impl<'a> Engine<'a> {
         let mut open = Vec::new();
         for unit in units {
             let asker = unit.asker.as_deref().map(|asker| self.today.asker(asker));
-            let Some(record) = self.store.records(&unit.unit).first() else { continue };
+            let Some(record) = self.of_last(&unit.unit) else { continue };
             let stands = record.standpoint.filter(|note| unit.standpoint.as_ref() == Some(facts.question(*note)));
             let is_open = |note: &NoteNo| {
                 let Note { question, answer, .. } = facts.notes.get(*note);
@@ -1661,7 +1675,7 @@ impl<'a> Engine<'a> {
         if self.held.get(unit).is_some_and(|held| held.moved) {
             return true;
         }
-        let record = self.used(unit).or_else(|| self.store.records(unit).first().cloned());
+        let record = self.used(unit).or_else(|| self.of_last(unit).cloned());
         let Some(record) = record else { return true };
         let is_theirs = |at: At| {
             let mut places = at.places();
@@ -2125,10 +2139,17 @@ impl<'a> Engine<'a> {
     /// What the last runs of this unit asked, in the lists of their records, each with how many runs before the next one
     /// that was, the latest first ([`Unit::carry_runs`]). It is taken from each record that is there. So a record that is
     /// gone takes nothing away that a later one has, and neither do two runs at once, of which none has what the other asked.
+    ///
+    /// Of two that were written in the same millisecond nobody knows which one was the last, so both count as that
+    /// ([`Ranks`]): then neither holds without what the other one asked.
     fn of_last_runs(&self, unit: &str, runs: usize) -> Vec<(usize, &Notes)> {
         let mut lists = Vec::new();
         let records = self.store.records(unit).iter().chain(self.store.older(unit));
-        for (later, record) in records.filter(|record| self.is_a_run_of_now(record)).take(runs).enumerate() {
+        let mut ranks = Ranks::default();
+        let records = records.filter(|record| self.is_a_run_of_now(record));
+        for (later, record) in
+            records.map(|record| (ranks.newer_than(record), record)).take_while(|(later, _)| *later < runs)
+        {
             let itself = record.notes.len() - record.carried.len();
             let before = std::iter::repeat_n(0, itself).chain(record.carried.iter().copied());
             let before = before.map(|before| before.saturating_add(later + 1));
@@ -2144,7 +2165,7 @@ impl<'a> Engine<'a> {
         let mut records = self.store.records(&unit.unit).iter().chain(self.store.older(&unit.unit));
         let newest = records.find(|record| self.is_a_run_of_now(record))?;
         let why = || format!("{path} is damaged, and it can have the record of a later run");
-        (newest.at_ms < *at).then(|| Excluded::new(NotUsed::Lacks, why()))
+        (newest.at_ms <= *at).then(|| Excluded::new(NotUsed::Lacks, why()))
     }
 
     /// Why this record does not say all that the last runs of the unit asked, where that is so ([`Unit::carry_runs`]).
@@ -2379,10 +2400,11 @@ impl<'a> Engine<'a> {
                 let why_not = |record: &Record| self.excluded(record, withdrawn).or_else(|| lost.clone());
                 let mut records: Vec<_> = records.map(|record| (record.clone(), why_not(record))).collect();
                 let own = self.ran_already(&unit.unit, withdrawn);
-                let ran = records.first_mut().zip(own.clone()).map(|(newest, own)| {
+                let its = own.as_ref().and_then(|own| records.iter_mut().find(|(one, _)| one.first() == own.first()));
+                let ran = its.zip(own.clone()).map(|(its, own)| {
                     let (is_whole, sees) = (own.complete == Complete::Yes, own.sees.clone());
-                    let (record, why) = std::mem::replace(newest, (own, None));
-                    newest.1 = why.clone().filter(|_| !is_whole);
+                    let (record, why) = std::mem::replace(its, (own, None));
+                    its.1 = why.clone().filter(|_| !is_whole);
                     if record.ended == Ended::Done {
                         return (record, why);
                     }
@@ -3696,7 +3718,7 @@ impl<'a> Engine<'a> {
             note(&mut ran.complete);
         } else if let Some(record) = self.pending.iter_mut().rfind(|record| record.unit == unit) {
             note(&mut record.complete);
-        } else if let Some(record) = self.store.records(&unit).first().cloned() {
+        } else if let Some(record) = self.of_own_run(&unit).cloned() {
             let mut complete = record.complete.clone();
             if note(&mut complete) {
                 let (id, of) = (String::new(), Some(record.first().to_owned()));
@@ -4360,20 +4382,27 @@ impl<'a> Engine<'a> {
         self.look_at_seen(&mut records)?;
         let ran = records.iter().filter(|record| record.of.is_none()).map(|record| record.unit.clone());
         let ran: Vec<String> = ran.collect();
-        let mut of_maker: Vec<(Rc<Maker>, Vec<Record>)> = Vec::new();
+        // All records of a file have one time. So a later one of a unit goes into a later file: one that ran twice since the last
+        // time, or that ran after an earlier result of it was stated anew.
+        let mut of_maker: Vec<(Rc<Maker>, HashSet<String>, Vec<Record>)> = Vec::new();
         for record in records {
-            match of_maker.iter_mut().find(|(maker, _)| *maker == record.maker) {
-                Some((_, records)) => records.push(record),
-                None => of_maker.push((record.maker.clone(), vec![record])),
+            let last = of_maker.iter().rposition(|(_, units, _)| units.contains(&record.unit));
+            let mut later = of_maker[last.map_or(0, |last| last + 1)..].iter_mut();
+            match later.find(|(maker, ..)| *maker == record.maker) {
+                Some((_, units, records)) => {
+                    units.insert(record.unit.clone());
+                    records.push(record);
+                }
+                None => of_maker.push((record.maker.clone(), HashSet::from([record.unit.clone()]), vec![record])),
             }
         }
         if self.most_runs > 0 && !of_maker.is_empty() {
             self.store.rests_on_runs(self.most_runs)?;
         }
-        of_maker.into_iter().try_for_each(|(maker, records)| self.store.write(&maker, records))?;
-        // A record that is written is newer than all others of its unit.
+        of_maker.into_iter().try_for_each(|(maker, _, records)| self.store.write(&maker, records))?;
+        // A record that is written is newer than all others that this engine has of its unit.
         for unit in &ran {
-            if let Some(record) = self.store.records(unit).first() {
+            if let Some(record) = self.store.records(unit).iter().find(|record| record.of.is_none()) {
                 self.made_now.insert(unit.clone(), record.clone());
             }
         }

@@ -199,6 +199,7 @@ impl Project {
     /// how often it asked whether a step runs a script (`INCREMENTAL_PROFILE`).
     fn looks_at_tools(&self) -> [u64; 3] {
         let (_, _, said) = self.run_with(&[("INCREMENTAL_PROFILE", "1")]);
+        assert!(!self.0.join("store/runs").exists(), "a module or a native step rests on what its last runs asked");
         let profile: Value = said
             .lines()
             .find_map(|line| serde_json::from_str(line).ok())
