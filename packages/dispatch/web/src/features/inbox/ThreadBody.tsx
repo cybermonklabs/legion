@@ -73,7 +73,6 @@ import { heldSends } from "../conversation/held-sends";
 import { HeldUntilNear } from "../conversation/held-until-near";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
-import { StoredReplies } from "../conversation/reply-delivery";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
 import { placeInView } from "../doc/readers-place";
@@ -780,36 +779,34 @@ function MessageThreadBody({
             parentKind="message"
           />
         ) : (
-          <StoredReplies value={replies}>
-            <MentionComposer
-              box="inbox-thread-reply"
-              closed={issue.data !== undefined && issue.data.closed_at !== null}
-              frame="mt-2"
-              inline
-              key={`composer:${thread.thread_id}`}
-              mutationKey={threadSendKey(thread.thread_id)}
-              onClose={noReturn}
-              onSent={noReturn}
-              owner={{ issueKey, kind: "issue" }}
-              replyParent={root}
-              replyTo={{
-                actor: root.author,
-                excerpt: "",
-                id: root.id,
-                parentKind: "message",
-                questionDocument: root.question_document,
-                ...(root.target === null
-                  ? {}
-                  : {
-                      thread: {
-                        delivery: deliveryMode(last?.delivery ?? "") ?? "steer",
-                        target: root.target,
-                      },
-                    }),
-              }}
-              standing
-            />
-          </StoredReplies>
+          <MentionComposer
+            box="inbox-thread-reply"
+            closed={issue.data !== undefined && issue.data.closed_at !== null}
+            frame="mt-2"
+            inline
+            key={`composer:${thread.thread_id}`}
+            mutationKey={threadSendKey(thread.thread_id)}
+            onClose={noReturn}
+            onSent={noReturn}
+            owner={{ issueKey, kind: "issue" }}
+            replyParent={root}
+            replyTo={{
+              actor: root.author,
+              excerpt: "",
+              id: root.id,
+              parentKind: "message",
+              questionDocument: root.question_document,
+              ...(root.target === null
+                ? {}
+                : {
+                    thread: {
+                      delivery: deliveryMode(last?.delivery ?? "") ?? "steer",
+                      target: root.target,
+                    },
+                  }),
+            }}
+            standing
+          />
         )
       }
       opening={firstRead(messages)}
@@ -1048,20 +1045,18 @@ function AgentThreadBody({
                   </>
                 ) : null}
                 {}
-                <StoredReplies value={replies}>
-                  <AgentMessageComposer
-                    agent={agent}
-                    hold={hold}
-                    key={`composer:${thread.thread_id}`}
-                    onCancelReply={noReturn}
-                    onClose={noReturn}
-                    replyParent={newest}
-                    replyTo={agentReplyTo(agent, read, newest)}
-                    sendKey={sendKey}
-                    standing
-                    thread={new Set(turns.map((shown) => shown.id))}
-                  />
-                </StoredReplies>
+                <AgentMessageComposer
+                  agent={agent}
+                  hold={hold}
+                  key={`composer:${thread.thread_id}`}
+                  onCancelReply={noReturn}
+                  onClose={noReturn}
+                  replyParent={newest}
+                  replyTo={agentReplyTo(agent, read, newest)}
+                  sendKey={sendKey}
+                  standing
+                  thread={new Set(turns.map((shown) => shown.id))}
+                />
               </div>
             )
           }

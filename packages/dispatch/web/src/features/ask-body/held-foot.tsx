@@ -2,7 +2,6 @@ import { createContext, type ReactNode, useContext, useMemo, useState } from "re
 import { createPortal } from "react-dom";
 
 import { useFootInset } from "../../hooks/useFootInset";
-import { type AgentPart, AgentParts } from "../refs/AgentName";
 
 export const HeldFootSlot = createContext<HTMLElement | null>(null);
 
@@ -25,19 +24,10 @@ export function useReplySent(text: string, landedAt: number, held: boolean): boo
   return held && next.sent;
 }
 
-export function ReplySent({
-  className,
-  unsent,
-}: {
-  className: string;
-  unsent?: readonly AgentPart[];
-}): ReactNode {
+export function ReplySent({ className }: { className: string }): ReactNode {
   return (
-    <span
-      className={`min-w-0 text-sm ${unsent === undefined ? "flex-1 basis-0 truncate" : "mt-1 block wrap-anywhere"} ${className}`}
-      role="status"
-    >
-      {unsent === undefined ? "Reply sent" : <AgentParts parts={unsent} />}
+    <span className={`min-w-0 flex-1 basis-0 truncate text-sm ${className}`} role="status">
+      Reply sent
     </span>
   );
 }
