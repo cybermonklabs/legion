@@ -569,3 +569,62 @@ test("a block address with an encoded colon claims its row after a redraw", asyn
     view.unmount();
   }
 });
+
+test("a surviving outline control keeps focus while the addressed row is folded", async () => {
+  const hold = Promise.withResolvers<void>();
+  let hidden = false;
+
+  function Hold(): null {
+    if (hidden) throw hold.promise;
+    return null;
+  }
+
+  function Page() {
+    const main = useRef<HTMLElement>(null);
+    return (
+      <main ref={main}>
+        <Suspense fallback={<p>Route loading</p>}>
+          <PageDrawings page={main}>
+            <Hold />
+            <div data-address-reveal="folded-reply" role="tree">
+              <div data-node-id="comment-1" data-node-row="" role="treeitem" tabIndex={-1}>
+                <button type="button">Let close</button>
+              </div>
+            </div>
+          </PageDrawings>
+        </Suspense>
+      </main>
+    );
+  }
+
+  const view = render(<Page />);
+  try {
+    const control = view.getByRole("button", { name: "Let close" });
+    act(() => control.focus());
+    expect(document.activeElement).toBe(control);
+    await act(async () => {
+      hidden = true;
+      view.rerender(<Page />);
+    });
+    expect(view.getByText("Route loading")).not.toBeNull();
+    expect(control.isConnected).toBe(true);
+    act(() => control.blur());
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => {
+      hidden = false;
+      hold.resolve();
+      view.rerender(<Page />);
+    });
+    expect(view.queryByText("Route loading")).toBeNull();
+    expect(view.getByRole("button", { name: "Let close" })).toBe(control);
+    await waitFor(() =>
+      expect(document.activeElement, "the outline took focus from the surviving control").toBe(
+        control
+      )
+    );
+  } finally {
+    hold.resolve();
+    view.unmount();
+  }
+});

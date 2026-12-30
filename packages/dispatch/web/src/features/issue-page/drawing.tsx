@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 import { READER_ACTS } from "../../components/reader-acts";
+import { nodeRowSelectorOf } from "./tree-focus";
 
 /**
  * The shell hides the page the reader leaves under its one Suspense fallback while a route's code
@@ -55,7 +56,7 @@ function addressedRow(page: HTMLElement, at: { hash: string; search: string }): 
   const named =
     new URLSearchParams(at.search).get("comment") ?? new URLSearchParams(at.search).get("ask");
   if (named === null || named === "") return false;
-  return page.querySelector(`[data-node-row][data-node-id="${CSS.escape(named)}"]`) !== null;
+  return page.querySelector(nodeRowSelectorOf(named)) !== null;
 }
 
 /** Whose placing this drawing is. An address takes its named row where the page draws it; a page
@@ -109,6 +110,17 @@ export function PageDrawings({
       return;
     }
     const left = held.current;
+    const outline = left?.closest<HTMLElement>("[data-address-reveal]");
+    const target = outline?.dataset.addressReveal;
+    if (
+      left?.isConnected === true &&
+      left.matches("[data-node-row]") &&
+      target !== undefined &&
+      outline?.closest("[hidden]") === null &&
+      outline.querySelector(nodeRowSelectorOf(target)) === null
+    ) {
+      return;
+    }
     spent.current = false;
     const ends = new AbortController();
     const end = (): void => {
