@@ -128,12 +128,12 @@ type idleRigOptions struct {
 }
 
 type idleRigSeed struct {
-	name        string
-	roles       []claim.Role
-	pull        bool
-	plan        *idleRigPlan
-	heldBack    bool
-	withoutTask bool
+	name     string
+	roles    []claim.Role
+	pull     bool
+	plan     *idleRigPlan
+	heldBack bool
+	noTask   bool
 }
 
 func newIdleWakeRig(t *testing.T, plans map[string]idleRigPlan, issues ...string) *idleWakeRig {
@@ -504,7 +504,7 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 			r.t.Fatalf("record the queued %s of %s: %v", role, key, err)
 		}
 		writePrompt(r.t, r.cfg, token)
-		if !seed.withoutTask {
+		if !seed.noTask {
 			r.tasks.give(ctx, st, key, role, revision)
 		}
 		if seed.plan != nil {
