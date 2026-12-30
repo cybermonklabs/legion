@@ -41,7 +41,7 @@ import { asSession, OTHER_SESSION, replyRowId, THREAD_SESSION } from "./inbox-th
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, test } from "./test";
-import { expectNothingLater, watchLoad } from "./traffic";
+import { expectNothingLater, expectQueriesSettled, watchLoad } from "./traffic";
 import { asUser } from "./users";
 
 const ISSUE_TITLE = "Mirror catch-up after a restart";
@@ -679,7 +679,12 @@ test("the address of a thread the daemon started, which the list never draws, an
   }
 });
 
-// SLOW(>=2s): it seeds 101 threads and an ask, and runs the page's clock until it starts no request.
+const AFTER_LOAD_MS = 15_000;
+
+const SHELL_POLL = "/api/v1/credential-requests";
+
+// SLOW(>=2s): it seeds 101 threads and an ask, and runs the page's clock until it starts no request,
+// then 15 s more.
 test("a first load of the Threads tab reads one page of each kind of thread, no older page and no list of every ask, in at most 40 requests and 2 MB of JSON, and starts nothing later", async ({
   browser,
 }, testInfo) => {
@@ -723,18 +728,32 @@ test("a first load of the Threads tab reads one page of each kind of thread, no 
     const threadReads = traffic.requests
       .map((sent) => new URL(sent.path, "http://dispatch"))
       .filter((url) => /^\/api\/v1\/issues\/[^/]+\/(asks|comments|messages)$/u.test(url.pathname));
-    expect.soft(
-      threadReads.filter((url) => url.searchParams.has("before")).map(String),
-      "the first load reads no older page"
-    ).toEqual([]);
-    expect.soft(
-      threadReads
-        .filter((url) => url.pathname.endsWith("/asks") && url.searchParams.get("thread") !== "1")
-        .map(String),
-      "the first load reads no list of every ask"
-    ).toEqual([]);
+    expect
+      .soft(
+        threadReads.filter((url) => url.searchParams.has("before")).map(String),
+        "the first load reads no older page"
+      )
+      .toEqual([]);
+    expect
+      .soft(
+        threadReads
+          .filter((url) => url.pathname.endsWith("/asks") && url.searchParams.get("thread") !== "1")
+          .map(String),
+        "the first load reads no list of every ask"
+      )
+      .toEqual([]);
     expect.soft(traffic.total(), `requests under /api/: ${routes}`).toBeLessThanOrEqual(40);
     expect.soft(bytes, "bytes of JSON").toBeLessThanOrEqual(2_000_000);
+    const loaded = traffic.total();
+    await page.clock.runFor(AFTER_LOAD_MS);
+    await expectQueriesSettled(page, traffic, async () => undefined);
+    expect(
+      traffic.requests
+        .slice(loaded)
+        .filter((sent) => sent.route !== SHELL_POLL)
+        .map((sent) => sent.path),
+      `requests besides the shell's own poll started in the ${AFTER_LOAD_MS / 1000} s after the load went quiet`
+    ).toEqual([]);
   } finally {
     await alice.close();
   }
