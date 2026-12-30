@@ -512,6 +512,7 @@ type ItemIndexing struct {
 	written, kept []itemBlockRow
 	removed       []string
 	pairs         []blockPair
+	dropped       []blockPair
 	firstIndexing bool
 	// replyShown reports that a block the item's index held before this one changes what a reply
 	// naming it shows (ReplyBlocks): its text, its type or its excerpt changes, or it is removed or
@@ -695,6 +696,7 @@ func planItemBlocks(
 		pair := blockPairKey{blockID: link.blockID, kind: link.kind, target: link.target}
 		stillHeld[pair] = struct{}{}
 		if _, still := written[pair]; !still {
+			indexing.dropped = append(indexing.dropped, blockPair{blockID: link.blockID, kind: link.kind, target: link.target})
 			indexing.moved = append(indexing.moved, pair.target)
 		}
 	}
@@ -1296,9 +1298,12 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) {
 	if len(i.kept) > 0 {
 		ids, positions, types, _, excerpts, _ := itemBlockColumns(i.kept)
 		b.Queue(fmt.Sprintf("move the unchanged blocks of %s %s", kind, itemID), `
+			with k as materialized (
+				select $1::uuid as item_id, named.*
+				from unnest($2::text[], $3::int[], $4::text[], $5::text[]) as named (id, position, type, excerpt)
+			)
 			update `+tables.blocks+` b set position = k.position, type = k.type, excerpt = k.excerpt
-			from unnest($2::text[], $3::int[], $4::text[], $5::text[]) as k (id, position, type, excerpt)
-			where b.`+tables.item+` = $1::uuid and b.block_id = k.id
+			from k where b.`+tables.item+` = k.item_id and b.block_id = k.id
 		`, itemID, ids, positions, types, excerpts)
 	}
 	if !tables.revisions() || len(i.written)+len(i.removed) == 0 {
@@ -1345,38 +1350,30 @@ func itemBlockPairs(next []itemblocks.Block, ids []string, located []text.Locate
 }
 
 // queueBlockRefs queues the reconciliation of the item's block mentions with the links its blocks
-// hold, matching on the columns of their key: the delete of the links the body dropped and the
-// insert of the ones it holds. A link that survives keeps its created_at and source_seq; a new
-// one takes `at`, or at the item's first indexing the item's own refs row for that target's
-// created_at and source_seq, when one exists. At the first indexing the item holds no block
-// mention, so nothing is deleted. The targets the two statements move are already known
-// (PlanItemIndex), so neither returns its rows.
+// hold: the delete of the links the body dropped and the insert of the ones it holds. A link that
+// survives keeps its created_at and source_seq; a new one takes `at`, or at the item's first
+// indexing the item's own refs row for that target's created_at and source_seq, when one exists.
+// The targets the two statements move are already known (PlanItemIndex), so neither returns its rows.
 func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 	kind, tables, itemID, pairs := i.kind, i.tables, i.itemID, i.pairs
-	blockIDs := make([]string, len(pairs))
-	kinds := make([]string, len(pairs))
-	toKinds := make([]string, len(pairs))
-	toIDs := make([]string, len(pairs))
-	for index, pair := range pairs {
-		blockIDs[index], kinds[index], toKinds[index], toIDs[index] = pair.blockID, pair.kind, pair.target.Kind, pair.target.ID
-	}
-	if !i.firstIndexing {
+	if len(i.dropped) > 0 {
+		blockIDs, kinds, toKinds, toIDs := pairColumns(i.dropped)
 		b.Queue(fmt.Sprintf("delete the block mentions %s %s dropped", kind, itemID), `
-			delete from `+tables.refs+` r
-			where r.`+tables.item+` = $1::uuid and not exists (
-				select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
-				where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
+			`+namedLinks("", "")+`
+			delete from `+tables.refs+` r using p where r.`+tables.item+` = p.owner_id and `+isLinkOfItsBlock+`
 		`, itemID, blockIDs, kinds, toKinds, toIDs)
 	}
 	if len(pairs) == 0 {
 		return
 	}
+	blockIDs, kinds, toKinds, toIDs := pairColumns(pairs)
 	b.Queue(fmt.Sprintf("record the block mentions of %s %s", kind, itemID), `
+		`+namedLinks("", "")+`
 		insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, created_at, source_seq)
 		select $1::uuid, p.block_id, $6::text || '/' || $1::uuid::text || '#' || p.block_id, p.to_kind, p.to_id, p.kind,
 		       coalesce(case when $8::boolean then r.created_at end, $7::timestamptz), case when $8::boolean then r.source_seq end
-		from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
-		left join refs r on r.from_kind = $6 and r.from_id = $1::uuid::text
+		from p
+		left join refs r on r.from_kind = $6 and r.from_id = p.owner_id::text
 		                and r.to_kind = p.to_kind and r.to_id = p.to_id
 		on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
 	`, itemID, blockIDs, kinds, toKinds, toIDs, string(kind), i.at, i.firstIndexing)
