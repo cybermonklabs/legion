@@ -39,8 +39,9 @@ var ErrOwedIndexBuildHeld = errors.New("another session holds the owed index bui
 
 // ErrIndexBuildDeferred is what BuildOwedIndexes, BuildSearchIndexes and BuildMeaningVectorIndexes
 // answer, joined to why, where they left an index for a later round: a search or meaning vector
-// index build holds its key, a session holds OwedIndexLockKey (for a search or meaning vector index
-// build, by its read before each build), the index retirement holds its key or a session holds the
+// index build holds its key, a session holds OwedIndexLockKey (for a search index build, by its read
+// before the first drop or build of each index, and for a meaning vector index build, by its read
+// before each build), the index retirement holds its key or a session holds the
 // key under which a process of the release before this one builds the index migrations it defers
 // (for a search index build), another session builds a partial or expression index, by their
 // earlier read or their read right before the build's statement, an index build of the owed

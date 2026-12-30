@@ -59,6 +59,6 @@ paths:
   - packages/envoy/internal/dispatch/routefile
   - packages/envoy/cmd/dispatch-grant
   - packages/envoy/internal/tests3
-  - packages/envoy/internal/dispatch/api/server_events_state.go
-  - packages/envoy/internal/dispatch/api/server_source_maps_state.go
+  - packages/envoy/internal/dispatch/api/core/server_events_state.go
+  - packages/envoy/internal/dispatch/api/core/server_source_maps_state.go
 ---

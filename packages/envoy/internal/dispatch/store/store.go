@@ -596,8 +596,8 @@ const migrationKeyName = "the migration key"
 // serves: "INBOXIDX" as a 64-bit key. No process of this release takes it. Such a build's CREATE
 // INDEX CONCURRENTLY runs with lock_timeout 0, so it can queue for its table's lock with no bound
 // and no progress row, holding a snapshot that a search index build's last wait would wait for:
-// a search index build reads this key before each build and defers while a session holds it, which
-// a session does only while a process of that release runs.
+// a search index build reads this key before its first drop or build of each index and defers while a
+// session holds it, which a session does only while a process of that release runs.
 const deferredIndexKey int64 = 0x494e424f58494458
 
 const (

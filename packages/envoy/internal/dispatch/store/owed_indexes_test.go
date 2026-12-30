@@ -197,7 +197,7 @@ func jobSessions(t *testing.T, store *Store) []int32 {
 
 func fillScanned(t *testing.T, store *Store) {
 	t.Helper()
-	if _, err := store.Pool.Exec(context.Background(), "create table scanned (id integer); insert into scanned select generate_series(1, 6000)"); err != nil {
+	if _, err := store.Pool.Exec(context.Background(), "create table scanned (id integer); insert into scanned select generate_series(1, 60000)"); err != nil {
 		t.Fatalf("make scanned: %v", err)
 	}
 }
@@ -210,6 +210,9 @@ func startPartialScan(t *testing.T, store *Store, table, column string) (pid uin
 		t.Fatalf("make ib_sleep_row: %v", err)
 	}
 	conn := connectForTest(t, ctx, store)
+	if _, err := conn.Exec(ctx, "set statement_timeout = 0"); err != nil {
+		t.Fatalf("lift the role's statement_timeout from the partial build of %s: %v", table, err)
+	}
 	pid = conn.PgConn().PID()
 	done := startStatement(t, conn, store, "create index concurrently "+table+"_scan on "+table+" ("+column+") where ib_sleep_row("+column+")")
 	if scanning := waitForBuild(t, store, table, "building index: scanning table"); scanning != int32(pid) {

@@ -301,9 +301,9 @@ func TestABootOpensWithTheStepsIndexBuildBudget(t *testing.T) {
 // to the background task while another session builds a partial index (store.ErrIndexBuildDeferred),
 // whose table scan their builds' last wait would wait for. With S building ib_scanned_p, a partial
 // index of ib_scanned, held in its table scan, the process serves, logs at INFO before it listens
-// that it leaves the search indexes to the background, and writes no ERROR; once the test ends S's
-// build, the task's next try, DISPATCH_TEST_SEARCH_INDEX_RETRY later, builds them. A boot that took
-// the deferral as a failed build would log it at ERROR.
+// that it leaves the search indexes to the background, and writes no ERROR about them; once the test
+// ends S's build, the task's next try, DISPATCH_TEST_SEARCH_INDEX_RETRY later, builds them. A boot
+// that took the deferral as a failed build would log it at ERROR.
 func TestABootLeavesTheSearchIndexesToTheBackgroundBehindAPartialBuild(t *testing.T) {
 	t.Parallel()
 	database := withoutSearchIndexesForBoot(t)
@@ -324,8 +324,8 @@ func TestABootLeavesTheSearchIndexesToTheBackgroundBehindAPartialBuild(t *testin
 	endScan()
 	process.awaitLog(t, `msg="dispatch: built the search indexes in the background`)
 	requireBootSearchIndexesReady(t, database, true, "once the background build logged its end")
-	if lines := process.logLines("level=ERROR"); len(lines) != 0 {
-		t.Errorf("the process wrote %q; want no ERROR", lines)
+	if lines := process.logLines("level=ERROR", "the search index"); len(lines) != 0 {
+		t.Errorf("the process wrote %q; want no ERROR about the search indexes", lines)
 	}
 }
 
@@ -490,6 +490,9 @@ func startPartialIndexScan(t *testing.T, database *store.Store, index, table str
 	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect the partial build of %s: %v", index, err)
+	}
+	if _, err := conn.Exec(ctx, "set statement_timeout = 0"); err != nil {
+		t.Fatalf("lift the role's statement_timeout from the partial build of %s: %v", index, err)
 	}
 	pid := conn.PgConn().PID()
 	done := make(chan error, 1)

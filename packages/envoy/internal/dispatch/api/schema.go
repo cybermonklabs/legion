@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -75,19 +76,19 @@ type lensKindSourceRead struct {
 func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 	var answer blockSchemaRead
 	if err := json.Unmarshal(pmdoc.SchemaJSON(), &answer); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read the installed block schema: %w", err))
+		s.WriteHandlerError(w, r, fmt.Errorf("read the installed block schema: %w", err))
 		return
 	}
 	ctx := r.Context()
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("begin the read of the store's types and the lens catalogue: %w", err))
+		s.WriteHandlerError(w, r, fmt.Errorf("begin the read of the store's types and the lens catalogue: %w", err))
 		return
 	}
 	defer tx.Rollback(ctx)
 	types, err := schemanodes.StoreTypesIn(ctx, tx)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	answer.StoreTypes = make([]storeTypeRead, len(types))
@@ -100,17 +101,17 @@ func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 	}
 	catalogue, err := refs.LensCatalogue(ctx, tx, model.Actor{})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(ctx, core.WantsDisplayTrees(r))
 	answer.LensKinds = readLensKinds(catalogue, reader)
 	_ = tx.Rollback(ctx)
-	reader.resolve()
-	WriteJSON(w, http.StatusOK, answer)
+	reader.Resolve()
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func readLensKinds(catalogue []refs.CatalogueKind, reader *displayTreeReader) []lensKindRead {
+func readLensKinds(catalogue []refs.CatalogueKind, reader *core.DisplayTreeReader) []lensKindRead {
 	answer := make([]lensKindRead, len(catalogue))
 	for index, kind := range catalogue {
 		read := &answer[index]
@@ -118,15 +119,15 @@ func readLensKinds(catalogue []refs.CatalogueKind, reader *displayTreeReader) []
 			ID: kind.ID, Ref: refs.StoreRef(graphstore.KindLensKind, kind.ID), Words: kind.Words,
 			Sources: make([]lensKindSourceRead, len(kind.Sources)),
 		}
-		reader.text(&read.WordsTree, read.Words)
+		reader.Text(&read.WordsTree, read.Words)
 		for at, source := range kind.Sources {
 			held := &read.Sources[at]
 			*held = lensKindSourceRead{
 				ID: source.ID, Ref: refs.StoreRef(graphstore.KindConstraint, source.ID),
 				Standard: source.Standard, Reference: source.Reference,
 			}
-			reader.text(&held.StandardTree, held.Standard)
-			reader.text(&held.ReferenceTree, held.Reference)
+			reader.Text(&held.StandardTree, held.Standard)
+			reader.Text(&held.ReferenceTree, held.Reference)
 		}
 	}
 	return answer

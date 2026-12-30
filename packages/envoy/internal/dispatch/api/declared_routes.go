@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -14,7 +15,7 @@ type MountedRoute struct {
 
 func DeclaredRoutes() []MountedRoute {
 	var out []MountedRoute
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{Server: &core.Server{Deps: core.Deps{TestHooksEnabled: true}}}).routes() {
 		out = append(out, MountedRoute{Method: route.Method, Pattern: route.Pattern})
 	}
 	for _, row := range routing.All() {

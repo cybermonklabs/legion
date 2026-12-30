@@ -176,7 +176,8 @@ func TestTheJobIgnoresASearchKeyAndAPartialBuildOfAnotherDatabase(t *testing.T) 
 	other, _ := openStepTestStore(t)
 	holdKey(t, other, SearchIndexLockKey, false)
 	fillScanned(t, other)
-	startPartialScan(t, other, "scanned", "id")
+	_, end := startPartialScan(t, other, "scanned", "id")
+	defer end()
 	if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || !slices.Equal(built, publicIndexes("t_k")) {
 		t.Fatalf("BuildOwedIndexes beside another database's search key and partial build answered %q, %v; want [public.t_k]", built, err)
 	}
