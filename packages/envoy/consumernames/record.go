@@ -245,6 +245,7 @@ var (
 	ErrInvalidKey         = errors.New("consumer names: a logical name no consumer can be named after")
 	ErrKeyTooLong         = errors.New("consumer name is too long, maximum allowed is 255")
 	ErrBusy               = errors.New("consumer names: another process's operation is in flight")
+	ErrOpen               = errors.New("consumer names: the operation is left open for a call that can create its consumer")
 	ErrSentinelFamily     = errors.New("consumer names: the sentinel names another store's family")
 	ErrInvalidFamily      = errors.New("consumer names: no store keeps that family")
 	ErrUnexpectedConsumer = errors.New("consumer names: the consumer is not as its family creates it")

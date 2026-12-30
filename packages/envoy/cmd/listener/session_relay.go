@@ -1690,9 +1690,11 @@ func (m *sessionRelays) relayReturned(ctx context.Context, run *relayRun) {
 // the run's first restart that registration's new epoch would then only wake the run, and the
 // restart's pull would drop the wake (relayRun.dropWake).
 // Each branch starts its call budget (relayRestartCallBudget) on the relay's clock after taking
-// the session's lock. A restart whose last call got no answer has spent that budget with its filter
-// on the consumer, so the check of that filter gets relaySettleLeast more (settleTime), and the lock
-// is held that much longer. The pull it starts is not one of those calls: it lasts as long as the run, so
+// the session's lock. The check of the filter that it wrote runs in what is left of that budget. Where
+// that is less than relaySettleLeast, a restart that succeeded or made a consumer gets that long
+// (settleTime), and the lock is held that much longer. Any other gets no more: its old filter tells the
+// next restart to begin at the floor, and a correction would hide that a waiting pull request has passed
+// a message. The pull it starts is not one of those calls: it lasts as long as the run, so
 // it is started under the run's context, ctx, which only the run's end ends. A pull of a run that
 // has ended sends nothing (bus.SessionConsumers.Pull), and the restart returns relayEnded
 // (restartFailed); a pull started after the budget ran out, which a settle whose read of the
@@ -1815,9 +1817,13 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	var holds bool
 	var settleLost error
 	if err == nil || !consumerCallAnswered(err) {
-		settling, cancelSettle := m.settleTime(ctx, callCtx, callsEnd)
-		holds, settleLost = m.settleFilter(bus.WithLockHeld(settling), sessionID, revision)
+		settling, cancelSettle := m.settleTime(ctx, callCtx, callsEnd, err)
+		holds, settleLost = m.settleFilter(bus.WithLockHeld(settling), sessionID, revision, err != nil)
 		cancelSettle()
+	}
+	if err == nil && settleLost == nil && !holds && start.MadeAgain {
+		streamID, readErr := m.cfg.client.StreamID(locked)
+		holds, settleLost = readErr != nil || streamID != start.StreamID, lostConnection(readErr)
 	}
 	var publish func()
 	if err == nil && settleLost == nil && !holds {
@@ -1873,9 +1879,10 @@ func relayRestartCallBudget() time.Duration {
 
 const relaySettleLeast = time.Second
 
-func (m *sessionRelays) settleTime(ctx, restart context.Context, ends time.Time) (context.Context, context.CancelFunc) {
+func (m *sessionRelays) settleTime(ctx, restart context.Context, ends time.Time, err error) (context.Context, context.CancelFunc) {
 	least := storeRequestWaitOr(relaySettleLeast)
-	if ends.Sub(m.clk().Now()) >= least {
+	var created *bus.UnconfirmedCreateError
+	if err != nil && !errors.As(err, &created) || ends.Sub(m.clk().Now()) >= least {
 		return restart, func() {}
 	}
 	return clock.WithShownTimeout(m.clk(), ctx, least)
@@ -1952,7 +1959,10 @@ func (m *sessionRelays) connectionLost(run *relayRun, doing string, err error, o
 // is the step every writer of the stored row's filter takes (storedFilterStep): a consumer gone
 // by the time a correction is sent is left to the session's next registration, as the restart
 // itself leaves it. A restart whose answer did not come back is settled here too, since it may
-// have created the consumer on the filter it carried (restart, consumerCallAnswered).
+// have created the consumer on the filter it carried (restart, consumerCallAnswered). It can also have
+// left the session's next consumer open, with its start saved, and the correction leaves that to the next
+// restart (bus.SessionConsumers.UpdateFilterLeavingOpen). After a restart that succeeded the relay pulls,
+// so there the filter is set whatever is open.
 //
 // holds says the restart must start no pull: the settle found the row missing, and held over it
 // (errFilterHeld) or could not judge it (errFilterMissingUnjudged). lost is the
@@ -1960,15 +1970,19 @@ func (m *sessionRelays) connectionLost(run *relayRun, doing string, err error, o
 // a correction's or the fence's own read of the bucket after a write, and nil for every other end:
 // on it the restart returns relayReconnected, and the relay restarts once the connection is back,
 // holding no turn and no lock while it waits, which settles the filter again.
-func (m *sessionRelays) settleFilter(ctx context.Context, sessionID string, wrote uint64) (holds bool, lost error) {
+func (m *sessionRelays) settleFilter(ctx context.Context, sessionID string, wrote uint64, failed bool) (holds bool, lost error) {
 	leaders := m.delivery.leaderRow(m.registry, m.sessions, sessionID, filterAfterRestart)
+	update := m.delivery.consumers.UpdateFilter
+	if failed {
+		update = m.delivery.consumers.UpdateFilterLeavingOpen
+	}
 	restart := true
 	end := m.delivery.fenceFilterWrite(ctx, m.registry, sessionID, filterAfterRestart, leaders, func() (uint64, filterWriteOutcome) {
 		if restart {
 			restart = false
 			return wrote, filterWriteLanded
 		}
-		revision, outcome, err := m.delivery.storedFilterStep(ctx, m.registry, sessionID, filterAfterRestart, leaders)
+		revision, outcome, err := m.delivery.storedFilterStepBy(ctx, m.registry, sessionID, filterAfterRestart, leaders, update)
 		lost = cmp.Or(lost, lostConnection(err))
 		return revision, outcome
 	})

@@ -181,6 +181,15 @@ func (n *Names) SelectExisting(ctx context.Context, logical string, create Creat
 	return n.selectRecord(ctx, logical, create, nil, 0, markMissing)
 }
 
+// SelectLeavingOpen is Select for a caller that has nothing to create and leaves an open create or
+// replace to a later call that has. Select gives such an operation up where the server holds no
+// candidate, and with it the start that was saved for the new consumer. This changes nothing there and
+// returns ErrOpen at once. It finishes a delete, and adopts a candidate that the server holds, as Select
+// does.
+func (n *Names) SelectLeavingOpen(ctx context.Context, logical string) (Selection, error) {
+	return n.selectRecord(ctx, logical, nil, nil, 0, leaveOpen)
+}
+
 func (n *Names) Resolve(ctx context.Context, logical string) (Selection, error) {
 	return n.selectRecord(ctx, logical, nil, nil, 0, skipCurrent)
 }
@@ -192,6 +201,7 @@ const (
 	deleteCurrent
 	markMissing
 	createMissing
+	leaveOpen
 )
 
 func (n *Names) selectRecord(ctx context.Context, logical string, create CreateFunc, first func(context.Context) (Start, error), lower uint64, current currentRead) (Selection, error) {
