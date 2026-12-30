@@ -1,9 +1,11 @@
 import type { Database } from "bun:sqlite";
 import { replicaStatusUnavailable } from "../../shared/contract";
+import { replicaProofStampPrefix } from "../sources/replica";
 import { HostCoverageError } from "../sources/store";
 import type { ReadCut } from "../sources/types";
 import { recordExperimentRefusal } from "./experiment-refusals";
 import { type Generation, openReadModel, type ReadModel } from "./index";
+import { uncheckedSurfaceHistory } from "./replica-recovery";
 import {
   announcePublished,
   type HistoryPart,
@@ -22,13 +24,16 @@ type Writer = Pick<ReadModel, "current" | "db">;
 const timeoutReason = "the history read reached the next refresh";
 const noProgress = "no earlier part was ready";
 
-function keepUnknownReplicaCoverage(db: Database, sources: readonly string[]) {
-  if (sources.length === 0) return;
+function keepUnknownReplicaCoverage(db: Database, surface: string, sources: readonly string[]) {
   const insert = db.query(`INSERT INTO coverage (source, state, detail)
     SELECT ?1, 'unknown', ?2 WHERE NOT EXISTS (
       SELECT 1 FROM coverage WHERE source = ?1 AND detail = ?2
     )`);
-  for (const source of sources) insert.run(source, replicaStatusUnavailable);
+  const remember = db.query("INSERT OR IGNORE INTO replica_coverage_notices VALUES (?, ?)");
+  for (const source of sources) {
+    insert.run(source, replicaStatusUnavailable);
+    remember.run(surface, source);
+  }
   db.run("UPDATE generation SET replica_proof_generation_id = NULL");
 }
 
@@ -37,7 +42,7 @@ function publishHistory(
   generation: Generation,
   surface: string,
   before: SurfacePreparation,
-  { write, completeFrom, keepsFrontier, unavailableReplicaSources = [] }: HistoryPart,
+  { write, completeFrom, keepsFrontier, proof }: HistoryPart,
   signal: AbortSignal,
   budgetEndsAt: number
 ) {
@@ -61,15 +66,50 @@ function publishHistory(
         throw new Error("A history checkpoint must move earlier or complete.");
       signal.throwIfAborted();
       if (Date.now() >= budgetEndsAt) return false;
+      const unavailable = typeof proof === "object" ? proof.unavailable : [];
+      if (unavailable.length > 0) {
+        keepUnknownReplicaCoverage(model.db, surface, unavailable);
+        return "unavailable" as const;
+      }
+      const inherited =
+        proof === undefined
+          ? null
+          : model.db
+              .query<
+                { aggregate: string | null; surfaceGeneration: string | null; unverified: number },
+                [string]
+              >(`SELECT g.replica_proof_generation_id AS aggregate, r.generation_id AS surfaceGeneration,
+                   EXISTS (SELECT 1 FROM surface_history_unverified WHERE surface = ?1) AS unverified
+                 FROM generation g LEFT JOIN surface_replica_reads r ON r.surface = ?1`)
+              .get(surface);
       if (write(model.db, generation.id) !== undefined)
         throw new Error("A history step must write synchronously.");
-      keepUnknownReplicaCoverage(model.db, unavailableReplicaSources);
       signal.throwIfAborted();
       if (Date.now() >= budgetEndsAt) throw new Error("The history write passed its budget.");
       model.db.run("UPDATE surface_preparations SET complete_from = ? WHERE surface = ?", [
         completeFrom,
         surface,
       ]);
+      if (inherited !== null) {
+        const matchingSurface =
+          inherited.surfaceGeneration === generation.id && !inherited.unverified;
+        if (matchingSurface)
+          model.db.run("INSERT INTO surface_replica_reads VALUES (?, ?)", [surface, generation.id]);
+        if (!inherited.unverified) {
+          model.db.run("DELETE FROM surface_history_unverified WHERE surface = ?", [surface]);
+          model.db.run("DELETE FROM coverage WHERE source = ? AND detail = ?", [
+            `${surface} history`,
+            uncheckedSurfaceHistory,
+          ]);
+          if (
+            matchingSurface &&
+            inherited.aggregate === `${replicaProofStampPrefix}${generation.id}`
+          )
+            model.db.run("UPDATE generation SET replica_proof_generation_id = ?", [
+              inherited.aggregate,
+            ]);
+        }
+      }
       model.db.run(
         "UPDATE surface_history_status SET failed_waits = 0, last_failed_at = NULL, reason = NULL WHERE surface = ?",
         [surface]
@@ -182,7 +222,20 @@ export async function fillSurfaceHistory(
         if (ready === null) break;
         const part = typeof ready === "function" ? { write: ready, completeFrom: null } : ready;
         try {
-          if (!publishHistory(model, generation, step.surface, last, part, stop, budgetEndsAt)) {
+          const result = publishHistory(
+            model,
+            generation,
+            step.surface,
+            last,
+            part,
+            stop,
+            budgetEndsAt
+          );
+          if (result === "unavailable") {
+            reason = replicaStatusUnavailable;
+            break;
+          }
+          if (!result) {
             reason =
               Date.now() >= budgetEndsAt
                 ? timeoutReason
