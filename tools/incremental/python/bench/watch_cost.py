@@ -43,9 +43,9 @@ SOURCE = CRATE / "watch/watch.c"
 FLAGS = CRATE / ("watch/cflags-aarch64" if platform.machine() == "aarch64" else "watch/cflags")
 CAT = ["/usr/bin/cat", "/dev/null"]
 
-NO_HOOK = ("            look_at_libraries(0);\n            hook_python(0);\n", "            look_at_libraries(0);\n")
-NO_LOOK = ("            look_at_libraries(0);\n", "")
-NO_LOOK_AT_END = ("    if (!in_stage) look_at_libraries(0);\n", "")
+NO_HOOK = ("            look_at_libraries(IF_NEW);\n            hook_python(0);\n", "            look_at_libraries(IF_NEW);\n")
+NO_LOOK = ("            look_at_libraries(IF_NEW);\n", "")
+NO_LOOK_AT_END = ("    if (!in_stage) look_at_libraries(IF_NEW);\n", "")
 NO_DEAF = ("static int deaf(int given, const char *path, int depth) {\n", "static int deaf(int given, const char *path, int depth) {\n    if (path) return 0;\n")
 
 SPAWN = r"""
