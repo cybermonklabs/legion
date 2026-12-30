@@ -39,8 +39,9 @@ func NewPrivate(c clock.Clock) *Private { return &Private{clock: c} }
 
 // List returns the last reading of the private projects, or a new one if that is older than PrivateFor or of another
 // connection. Calls that come together share one reading. It has 5 seconds, so that it outlives one lost answer, which
-// stores waits two seconds for. An unread list has the state visible.ListUnread, and one without its key synced
-// visible.ListPartial. Neither is held for the next call.
+// stores waits two seconds for. An unread list has the state visible.ListUnread. One without its key synced has
+// visible.ListPartial, and so has one where the stored header of synced or of a delete does not show that Dispatch
+// wrote it. Neither is held for the next call.
 //
 // List waits for at most half of the time that ctx has left, so that a store that does not answer holds up only the
 // topics that need it, and not the whole call.
@@ -98,7 +99,7 @@ func (r *reading) read(ctx context.Context, store *stores.Store) {
 	switch {
 	case err == nil:
 		r.list = visible.PrivateList{State: visible.ListWhole, Projects: got.Projects}
-	case errors.Is(err, stores.ErrPrivateProjectsUnsynced):
+	case errors.Is(err, stores.ErrPrivateProjectsUnsynced), errors.Is(err, stores.ErrPrivateProjectsProvenance):
 		r.list.State = visible.ListPartial
 	}
 }

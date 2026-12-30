@@ -131,6 +131,35 @@ func TestAListWithoutItsSyncedKeyIsPartialUntilItHasIt(t *testing.T) {
 	require.Equal(t, whole("AA"), private.List(testnats.Context(t), conn, store))
 }
 
+func TestAListThatDispatchHasNotFinishedIsPartial(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		write func(context.Context, *nats.Conn) error
+	}{
+		{"synced", func(ctx context.Context, conn *nats.Conn) error {
+			_, err := kvpublish.Put(ctx, conn, privateSubjects+bus.PrivateProjectsSyncedKey, []byte("2026-12-30T00:00:00Z"))
+			return err
+		}},
+		{"delete", func(ctx context.Context, conn *nats.Conn) error {
+			return kvpublish.Remove(ctx, conn, privateSubjects+"BB")
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := startHub(t)
+			h.createPrivateProjects(t)
+			h.hide(t, "AA")
+			h.hide(t, "BB")
+			h.finishList(t)
+			require.NoError(t, row.write(testnats.Context(t), h.admin))
+			conn, store := h.connect(t, h.cluster.URL())
+			private := NewPrivate(clocktest.New(time.Date(2026, 12, 30, 5, 0, 0, 0, time.UTC)))
+			require.Equal(t, partial, private.List(testnats.Context(t), conn, store))
+		})
+	}
+}
+
 func TestAReadingGoesOnWithoutTheCallThatBeganIt(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)

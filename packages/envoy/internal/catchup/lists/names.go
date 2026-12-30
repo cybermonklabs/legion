@@ -8,13 +8,14 @@ import (
 )
 
 // Replaces puts names, the newest first, among the sessions that session has replaced, and returns these as they stand
-// then. A name that stands there already keeps its time. Names that a handover has closed stay as they are.
-func (k *Keeper) Replaces(ctx context.Context, store *stores.Store, session string, names []string) (stores.Replaced, error) {
+// then. A name that stands there already keeps its time. One of unfinished that is missing there comes back as the
+// oldest. Names that a handover has closed stay as they are.
+func (k *Keeper) Replaces(ctx context.Context, store *stores.Store, session string, names, unfinished []string) (stores.Replaced, error) {
 	at, held, err := store.ReadReplaced(ctx, session)
 	if err != nil {
 		return held, k.failed(session, "the names of the replaced sessions were not read", err)
 	}
-	next, changed := addNames(session, held, names, k.settings.Clock.Now().UnixMilli())
+	next, changed := addNames(session, held, names, unfinished, k.settings.Clock.Now().UnixMilli())
 	if !changed {
 		return held, nil
 	}
@@ -28,7 +29,7 @@ func (k *Keeper) Replaces(ctx context.Context, store *stores.Store, session stri
 	return next, nil
 }
 
-func addNames(own string, held stores.Replaced, names []string, now int64) (next stores.Replaced, changed bool) {
+func addNames(own string, held stores.Replaced, names, unfinished []string, now int64) (next stores.Replaced, changed bool) {
 	stored := make(map[string]stores.ReplacedName, len(held.Sessions))
 	before := mailrules.Names{LeftOut: held.LeftOut, LeftOutSince: orZero(held.LeftOutSince), ClosedAt: orZero(held.ClosedAt)}
 	for _, name := range held.Sessions {
@@ -42,7 +43,7 @@ func addNames(own string, held stores.Replaced, names []string, now int64) (next
 			taken[i].Since = name.Since
 		}
 	}
-	after, changed := mailrules.TakeNames(own, before, taken)
+	after, changed := mailrules.TakeNames(own, before, taken, unfinished)
 	if !changed {
 		return held, false
 	}

@@ -103,8 +103,10 @@ type ListState uint8
 const (
 	// ListUnread means that no reading is young enough to count. The session's own projects still count.
 	ListUnread ListState = iota
-	// ListPartial means that the list answers without its key synced. That is the sign of a new or a
-	// restored store, so no copy that speaks of a project goes out, not even of the session's own.
+	// ListPartial means that the list answers but does not count as whole: its key synced is missing, or
+	// the stored header of synced or of a delete does not show that Dispatch wrote it. The first is the
+	// sign of a new or a restored store and the second of an older Dispatch, so no copy that speaks of a
+	// project goes out, not even of the session's own.
 	ListPartial
 	// ListWhole means that each project outside the list is public.
 	ListWhole

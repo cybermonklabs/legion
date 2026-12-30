@@ -1,0 +1,15 @@
+# nats-topics-unproved-end-is-unread: a list of private projects that Dispatch has not shown to have finished counts as unread, so mail of the session's own projects goes out.
+# package: ./internal/catchup/topics/
+# must fail: TestAListThatDispatchHasNotFinishedIsPartial/synced
+# must fail: TestAListThatDispatchHasNotFinishedIsPartial/delete
+--- a/packages/envoy/internal/catchup/topics/private.go
++++ b/packages/envoy/internal/catchup/topics/private.go
+@@ -99,7 +99,7 @@
+ 	switch {
+ 	case err == nil:
+ 		r.list = visible.PrivateList{State: visible.ListWhole, Projects: got.Projects}
+-	case errors.Is(err, stores.ErrPrivateProjectsUnsynced), errors.Is(err, stores.ErrPrivateProjectsProvenance):
++	case errors.Is(err, stores.ErrPrivateProjectsUnsynced):
+ 		r.list.State = visible.ListPartial
+ 	}
+ }

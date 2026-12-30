@@ -414,6 +414,29 @@ func TestAClosedValueTakesNoNameAndTheListIsStored(t *testing.T) {
 	}
 	require.Equal(t, closed, r.replaced(session))
 	require.Equal(t, request.Replaces, r.record(session).Unfinished)
+
+	next := native.SessionListRequest{Base: &got.List.SessionListBase, Replaces: []string{"ses_d"}}
+	r.ask(session, native.SessionListStatusStored, next)
+	require.Equal(t, closed, r.replaced(session))
+	require.Equal(t, []string{"ses_c", "ses_b", "ses_d"}, r.record(session).Unfinished)
+}
+
+func TestAnUnfinishedNameStaysWhereItsValueIsGone(t *testing.T) {
+	r := startRig(t)
+	const session = "ses_a"
+	base := &r.signIn(session, ownTopic).SessionListBase
+	r.changeRecord(session, func(record *stores.Session) { record.Unfinished = []string{"ses_b"} })
+	require.Empty(t, r.replaced(session).Sessions)
+	for range 2 {
+		got := r.ask(session, native.SessionListStatusStored, native.SessionListRequest{Base: base, Replaces: []string{"ses_c"}}).List
+		require.Equal(t, []string{"ses_b", "ses_c"}, r.record(session).Unfinished)
+		base = &got.SessionListBase
+		require.Zero(t, got.LeftOut)
+		names := r.replaced(session).Sessions
+		require.Len(t, names, 2, "a handover gives away the names of this value alone")
+		require.Equal(t, "ses_c", names[0].Session)
+		require.Equal(t, "ses_b", names[1].Session)
+	}
 }
 
 func TestNamesOfTwoCallsStandTogether(t *testing.T) {

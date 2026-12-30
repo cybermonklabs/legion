@@ -6,7 +6,7 @@
 @@ -100,6 +100,6 @@
  	case err == nil:
  		r.list = visible.PrivateList{State: visible.ListWhole, Projects: got.Projects}
- 	case errors.Is(err, stores.ErrPrivateProjectsUnsynced):
+ 	case errors.Is(err, stores.ErrPrivateProjectsUnsynced), errors.Is(err, stores.ErrPrivateProjectsProvenance):
 -		r.list.State = visible.ListPartial
 +		r.list.State = visible.ListUnread
  	}

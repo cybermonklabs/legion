@@ -39,6 +39,13 @@ func (s *mailSession) posts() (id string, answer <-chan []byte) {
 }
 
 func TestAFaultOfTheMailPartLeavesThePresence(t *testing.T) {
+	t.Parallel()
+	for _, stream := range []string{bus.Stream, native.MailboxStream, recordsStream, fanoutStream} {
+		t.Run(stream, func(t *testing.T) { aFaultOfOneStoreLeavesThePresence(t, stream) })
+	}
+}
+
+func aFaultOfOneStoreLeavesThePresence(t *testing.T, stream string) {
 	const sessions, waves, well = 250, 5, "ses_well"
 	h := startMailHub(t, everyone)
 	network := testnats.StartProxy(t, h.store.URLs()[0])
@@ -53,56 +60,51 @@ func TestAFaultOfTheMailPartLeavesThePresence(t *testing.T) {
 	alone := crowd.of(well)
 	alone.signIn(ownTopic)
 
-	for _, stream := range []string{bus.Stream, native.MailboxStream, recordsStream, fanoutStream} {
-		t.Run(stream, func(t *testing.T) {
-			away := []*testnats.Withheld{network.Withhold(streamRead+stream, ""), network.Withhold(valueRead+stream, "")}
-			type sent struct {
-				of     *mailSession
-				id     string
-				answer <-chan []byte
-				at     time.Time
-			}
-			var all []sent
-			for wave := range waves {
-				for _, s := range speaks {
-					id, answer := s.posts()
-					all = append(all, sent{s, id, answer, time.Now()})
-				}
-				testwait.Span(t, 500*time.Millisecond, "a wave has the places of the mail before the next one comes")
-				if wave == 0 {
-					testwait.Until(t, "each presence of the first wave to be written", func() (float64, bool) {
-						writes := r.metric(t, "envoy_catchup_writes_under_way")
-						return writes, writes == 0
-					})
-					require.Empty(t, all[0].answer, "a mail that still waits holds no place of the presences")
-				}
-			}
-			for _, each := range all {
-				answer, err := native.DecodeHeartbeatAnswer(testwait.Receive(t, "the answer to a heartbeat of "+each.of.id, each.answer))
-				require.NoError(t, err)
-				require.Less(t, time.Since(each.at), native.HeartbeatAnswerWaitMs*time.Millisecond)
-				require.Equal(t, native.HeartbeatPresenceStands, answer.Presence, "%+v", answer.Refusal)
-				require.Equal(t, native.HeartbeatMailStateUnknown, answer.Mail.State)
-				requireWait(t, answer.Mail.RetryAfterMs, calls.RetryMin, calls.RetryMax)
-			}
-			for range 6 * time.Minute / recordEvery {
-				tryAgain(t, recordEvery, r)
-			}
-			require.Equal(t, native.HeartbeatMailStateUnknown, alone.beats(native.HeartbeatMailRequest{}).State)
-			record := h.record(t)
-			require.True(t, record.StoredAt.After(began.StoredAt), "the service goes on writing its own record")
-			require.True(t, began.Since.Equal(record.Since), "%+v after %+v", record, began)
-			began = record
-			for _, w := range away {
-				w.Drop()
-			}
-			last := all[len(all)-1]
-			held, err := presence.ReadSession(testnats.Context(t), h.js, last.of.id)
-			require.NoError(t, err)
-			require.Equal(t, last.id, held.Entries[0].Record.Title, "the newest heartbeat is the one that stands")
-			alone.comesToStand()
-		})
+	away := []*testnats.Withheld{network.Withhold(streamRead+stream, ""), network.Withhold(valueRead+stream, "")}
+	type sent struct {
+		of     *mailSession
+		id     string
+		answer <-chan []byte
+		at     time.Time
 	}
+	var all []sent
+	for wave := range waves {
+		for _, s := range speaks {
+			id, answer := s.posts()
+			all = append(all, sent{s, id, answer, time.Now()})
+		}
+		testwait.Span(t, 500*time.Millisecond, "a wave has the places of the mail before the next one comes")
+		if wave == 0 {
+			testwait.Until(t, "each presence of the first wave to be written", func() (float64, bool) {
+				writes := r.metric(t, "envoy_catchup_writes_under_way")
+				return writes, writes == 0
+			})
+			require.Empty(t, all[0].answer, "a mail that still waits holds no place of the presences")
+		}
+	}
+	for _, each := range all {
+		answer, err := native.DecodeHeartbeatAnswer(testwait.Receive(t, "the answer to a heartbeat of "+each.of.id, each.answer))
+		require.NoError(t, err)
+		require.Less(t, time.Since(each.at), native.HeartbeatAnswerWaitMs*time.Millisecond)
+		require.Equal(t, native.HeartbeatPresenceStands, answer.Presence, "%+v", answer.Refusal)
+		require.Equal(t, native.HeartbeatMailStateUnknown, answer.Mail.State)
+		requireWait(t, answer.Mail.RetryAfterMs, calls.RetryMin, calls.RetryMax)
+	}
+	for range 6 * time.Minute / recordEvery {
+		tryAgain(t, recordEvery, r)
+	}
+	require.Equal(t, native.HeartbeatMailStateUnknown, alone.beats(native.HeartbeatMailRequest{}).State)
+	record := h.record(t)
+	require.True(t, record.StoredAt.After(began.StoredAt), "the service goes on writing its own record")
+	require.True(t, began.Since.Equal(record.Since), "%+v after %+v", record, began)
+	for _, w := range away {
+		w.Drop()
+	}
+	last := all[len(all)-1]
+	held, err := presence.ReadSession(testnats.Context(t), h.js, last.of.id)
+	require.NoError(t, err)
+	require.Equal(t, last.id, held.Entries[0].Record.Title, "the newest heartbeat is the one that stands")
+	alone.comesToStand()
 
 	t.Run("a mail of no valid form", func(t *testing.T) {
 		record, copied := h.value("session."+well), h.value("list."+well)

@@ -30,8 +30,10 @@ type Names struct {
 // taken stands in the host's order, the newest first, so none of them counts as newer than one before it.
 // Of a session that is named twice the newer name counts.
 // A session of taken is never left out, whatever its age: the host's repeat would add it again and count somebody twice.
-// Closed names take none. write is false where each name stood there already.
-func TakeNames(own string, n Names, taken []Name) (next Names, write bool) {
+// A session of unfinished that n lacks comes back as the oldest, since a handover gives away the names alone.
+// Full names take none of these: they have counted in LeftOut each one that they lack.
+// Closed names take none at all. write is false where each name stood there already.
+func TakeNames(own string, n Names, taken []Name, unfinished []string) (next Names, write bool) {
 	if n.ClosedAt != 0 {
 		return n, false
 	}
@@ -60,6 +62,14 @@ func TakeNames(own string, n Names, taken []Name) (next Names, write bool) {
 		stated[name.Session] = true
 	}
 	delete(stated, own)
+	if len(n.Sessions) < NamesMax {
+		for _, name := range n.Sessions {
+			newest = min(newest, name.Since)
+		}
+		for _, session := range unfinished {
+			add(Name{Session: session, Since: newest})
+		}
+	}
 	slices.SortStableFunc(next.Sessions, func(a, b Name) int { return cmp.Compare(b.Since, a.Since) })
 	room := NamesMax - len(stated)
 	kept := next.Sessions[:0]

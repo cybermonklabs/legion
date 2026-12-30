@@ -3,10 +3,10 @@
 # must fail: TestTheNewest1000NamesCount
 --- a/packages/envoy/internal/catchup/mailrules/names.go
 +++ b/packages/envoy/internal/catchup/mailrules/names.go
-@@ -60,7 +60,7 @@
- 		stated[name.Session] = true
+@@ -70,7 +70,7 @@
+ 			add(Name{Session: session, Since: newest})
+ 		}
  	}
- 	delete(stated, own)
 -	slices.SortStableFunc(next.Sessions, func(a, b Name) int { return cmp.Compare(b.Since, a.Since) })
 +	slices.SortStableFunc(next.Sessions, func(a, b Name) int { return cmp.Compare(a.Since, b.Since) })
  	room := NamesMax - len(stated)

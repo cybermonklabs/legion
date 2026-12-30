@@ -174,11 +174,11 @@ func (c *listCall) take(ctx context.Context, at lists.State, came stay, decision
 	}
 	var replaced stores.Replaced
 	if len(c.names) != 0 {
-		if replaced, err = c.settings.Keeper.Replaces(ctx, c.store, at.Session, c.names); err != nil {
+		if replaced, err = c.settings.Keeper.Replaces(ctx, c.store, at.Session, c.names, at.Record.Unfinished); err != nil {
 			return native.SessionListResult{}, err
 		}
 	}
-	noted, err := c.note(ctx, at, came, decision, replaced.Sessions)
+	noted, err := c.note(ctx, at, came, decision, replaced)
 	if err != nil {
 		return native.SessionListResult{}, err
 	}
@@ -210,7 +210,7 @@ func before(at lists.State) *listentry.List {
 	return &at.NewestList
 }
 
-func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision mailrules.ListDecision, replaced []stores.ReplacedName) (lists.State, error) {
+func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision mailrules.ListDecision, replaced stores.Replaced) (lists.State, error) {
 	edit := func(record *stores.Session) error {
 		record.ContextID = c.caller.ContextID
 		if came.SetPlace {
@@ -242,13 +242,15 @@ func (c *listCall) note(ctx context.Context, at lists.State, came stay, decision
 	return c.settings.Keeper.Note(ctx, c.store, at, edit)
 }
 
-func unfinished(own string, standing, names []string, replaced []stores.ReplacedName) []string {
-	left := make(map[string]bool, len(replaced)+len(names))
-	for _, each := range replaced {
+func unfinished(own string, standing, names []string, replaced stores.Replaced) []string {
+	left := make(map[string]bool, len(replaced.Sessions))
+	for _, each := range replaced.Sessions {
 		left[each.Session] = true
 	}
-	for _, name := range names {
-		left[name] = true
+	if replaced.ClosedAt != nil {
+		for _, name := range slices.Concat(standing, names) {
+			left[name] = true
+		}
 	}
 	delete(left, own)
 	var out []string
