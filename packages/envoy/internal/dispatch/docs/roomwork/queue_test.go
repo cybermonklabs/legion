@@ -302,3 +302,52 @@ func TestAPutWaitingForSpaceEndsWithItsContext(t *testing.T) {
 		t.Fatalf("put with a canceled context = %v, want %v", err, context.Canceled)
 	}
 }
+
+func TestWorkThatOutlivesItsRunTakesNoPlaceOfTheQueue(t *testing.T) {
+	t.Parallel()
+	const places = 8
+	finish, ended := make(chan struct{}), make(chan struct{}, places)
+	ran := make(chan int, places+1)
+	queue := roomwork.New(places+1,
+		func(_, next int) int { return next },
+		func(ctx context.Context, key int, _ int) {
+			defer func() { ran <- key }()
+			if key == places {
+				return
+			}
+			waiting := make(chan struct{})
+			go func() {
+				_ = roomwork.Wait(roomwork.Outside(ctx), func() error {
+					close(waiting)
+					<-finish
+					return nil
+				})
+				ended <- struct{}{}
+			}()
+			<-waiting
+		})
+	ctx, cancel := context.WithCancel(context.Background())
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		queue.Run(ctx)
+	}()
+	testcleanup.Add(t, func() {
+		cancel()
+		testwait.ReceiveInCleanup(t, "the queue's workers to return", returned)
+	})
+	for key := range places {
+		queue.Put(key, 0)
+	}
+	for range places {
+		testwait.Receive(t, "a run to return before the work that it started", ran)
+	}
+	close(finish)
+	for range places {
+		testwait.Receive(t, "the work that outlived its run to end", ended)
+	}
+	queue.Put(places, 0)
+	if key := testwait.Receive(t, "a run after them to get a place", ran); key != places {
+		t.Fatalf("the run of key %d returned, want key %d", key, places)
+	}
+}
