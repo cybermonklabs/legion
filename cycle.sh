@@ -1,4 +1,5 @@
-# cycle.sh, for one look: the small Job of the path with the table runs the repaired switch and its comparison on the database on which it failed. Any other Job does nothing.
-[ "${WAYS:-}" = par ] && [ ! -e /work/tmp/state/diag5 ] || exit 0; touch /work/tmp/state/diag5
+# cycle.sh, for one look: the small Job of the path without the table names each table that its server's past-time reads scan. Any other Job does nothing.
+[ "${WAYS:-}" = rank ] && [ ! -e /work/tmp/state/diag6 ] || exit 0; touch /work/tmp/state/diag6
 sed '/^ready || {/,$d' /work/tmp/live/full.sh > /work/tmp/full-functions.sh; . /work/tmp/full-functions.sh
-echo par > $S/CHOSEN-$T; if switched; then echo "NAMED DIAG5 the switch and its comparison pass"; else echo "NAMED DIAG5 the switch or its comparison fails"; fi; rm -f $S/CHOSEN-$T; echo "NAMED DIAG END5"; exit 0
+F=6; T=$N-${H:0:8}-f6; RP=$O/replay-$N-f6.json; M=$O/$T-matrix.jsonl; T=$T-look
+serve rank rank 18203 Z_REPLAY=$RP && python3 $L/relations.py 18203 "$(dsn)" $M $RP 2>&1 | sed 's/^/NAMED DIAG6 /' | cut -c1-600; down; echo "NAMED DIAG END6"; exit 0
