@@ -9,7 +9,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
 
-// ProseTime is the deadline of one prose call.
+// ProseTime is how long one model call of an answer may go without a piece of its reply: each
+// piece gives the call ProseTime again, so a reply that keeps coming has no limit. The pacer's
+// wait comes before any piece, so a call the pacer cannot serve inside ProseTime is refused.
 const ProseTime = 5 * time.Minute
 
 const proseStreamLimit = 8 << 20
@@ -39,7 +41,7 @@ func (a *Answerer) Prose(ctx context.Context, bound Bound, system, input string,
 	var held *modelpace.Reservation
 	if a.pacer != nil {
 		var err error
-		if held, err = a.pacer.Reserve(ctx, PromptChars(system, messages, nil), bound.OutputTokens); err != nil {
+		if held, err = a.pacer.ReserveBy(ctx, time.Now().Add(ProseTime), PromptChars(system, messages, nil), bound.OutputTokens); err != nil {
 			return "", 0, err
 		}
 	}
@@ -47,7 +49,7 @@ func (a *Answerer) Prose(ctx context.Context, bound Bound, system, input string,
 	model.Effort = bound.Effort
 	result, err := a.loop(ctx, agentloop.Request{
 		Model: model, System: system, Input: messages, CacheSystem: true,
-		Bounds:      agentloop.Bounds{Time: ProseTime, Calls: 1, OutputTokens: bound.OutputTokens},
+		Bounds:      agentloop.Bounds{Time: ProseTime, Restarts: true, Calls: 1, OutputTokens: bound.OutputTokens},
 		StreamLimit: proseStreamLimit, OnText: onText,
 	})
 	spent := 0
