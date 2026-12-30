@@ -60,6 +60,7 @@ import {
   expectStillOnBody,
   nextFrames,
   openAt,
+  paintedBox,
   scrollOffsets,
   settledPageHeight,
   settledScrollTop,
@@ -217,8 +218,7 @@ async function focusedRow(page: Page): Promise<string | null> {
 async function expectFocusedRowClear(page: Page, after: string): Promise<void> {
   const id = await focusedRow(page);
   expect(id, `${after} left the focus on no row`).not.toBeNull();
-  const row = (await drawnRows(page)).find((candidate) => candidate.id === id);
-  const box = row?.box ?? null;
+  const box = await paintedBox(nodeRow(page, id ?? "").first());
   expect(box, `${after} left the focus on a row with no box`).not.toBeNull();
   const header = (await identityBlockBottom(page)) ?? 0;
   expect(
