@@ -45,9 +45,9 @@ func KeepPublishedNotice(ctx context.Context, pool TxPool, key string, offered [
 	})
 }
 
-// KeptPublishedNotice answers the notice kept with key by KeepPublishedNotice where its latest keep is at most age
-// old; offered is nil for a key kept with no notice.
-func KeptPublishedNotice(ctx context.Context, pool TxPool, key string, age time.Duration) (offered []byte, kept bool, err error) {
+// KeptPublishedNotice answers the notice kept with key by KeepPublishedNotice while the key is kept,
+// within PublishedNoticeKeyRetention; offered is nil for a key kept with no notice.
+func KeptPublishedNotice(ctx context.Context, pool TxPool, key string) (offered []byte, kept bool, err error) {
 	type found struct {
 		offered []byte
 		kept    bool
@@ -56,7 +56,7 @@ func KeptPublishedNotice(ctx context.Context, pool TxPool, key string, age time.
 		var offered []byte
 		err := tx.QueryRow(ctx, `select payload from processed_events
 			where source = $1 and event_id = $2 and processed_at >= now() - make_interval(secs => $3)`,
-			publishedNoticeKeySource, key, age.Seconds()).Scan(&offered)
+			publishedNoticeKeySource, key, PublishedNoticeKeyRetention.Seconds()).Scan(&offered)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return found{}, nil

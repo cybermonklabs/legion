@@ -56,9 +56,12 @@ func duringAPass(t *testing.T, pool *store.Pool, pass longPass, write func() err
 func TestAWriteOfWhatACatchUpNamesWaitsForAPassBeforeItsFirstRow(t *testing.T) {
 	t.Parallel()
 	for name, write := range map[string]func(c *publishedCatchUp) func() error{
-		"the copy that the listener's report asks for": func(c *publishedCatchUp) func() error {
-			report := laneReport{"evt-late", "delivery_failed", c.sent.topic, c.sent.message, c.sent.payload, c.sent.key, "ses_infra_architect"}.envelope(c.t)
-			return func() error { return c.runner.rehold(c.t.Context(), report) }
+		"the copy that a receipt timeout asks for": func(c *publishedCatchUp) func() error {
+			row, notice := leaseCatchUp(c.t, c.pool, c.runner.records, "INFRA-12", c.clock)
+			return func() error {
+				return c.runner.noticeAnswered(c.t.Context(), row, notice, treeSnapshot{}, storedArchitect(c.t, "INFRA-12"), c.sent.key,
+					notify.Published{}, confirmedAnswer(notify.ReasonReceiptTimeout, "ses_infra_architect"))
+			}
 		},
 		"the answer that nobody read it": func(c *publishedCatchUp) func() error {
 			row, notice := leaseCatchUp(c.t, c.pool, c.runner.records, "INFRA-12", c.clock)

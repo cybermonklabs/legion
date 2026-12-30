@@ -482,7 +482,7 @@ func (c *publishedCatchUp) rollsBackAndForward() {
 	}
 }
 
-// The listener's report queues a copy, which goes out and settles under the key of its original, twice.
+// A receipt timeout queues a copy, which goes out and settles under the key of its original, twice.
 // What it forgot comes back at the first end alone, whatever happens before the message ends again.
 func TestWhatACopyForgotComesBackWhenItsCatchUpEndsUnread(t *testing.T) {
 	t.Parallel()
