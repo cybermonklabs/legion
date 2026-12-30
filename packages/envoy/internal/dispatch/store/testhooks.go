@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -76,6 +77,22 @@ func observeRequestViewer(ctx context.Context, q Queryer, sql string) error {
 	}
 	observe(ctx, state)
 	return nil
+}
+
+// CutClosedViewerForTest splits the begin of a request's snapshot into the caller's begin and what
+// the request pool sends with it: the request role, with a viewer that sees nothing until the
+// snapshot's own grants replace it. It reports whether begin holds that second part. PostgreSQL
+// answers such a begin twice, once for each part.
+func CutClosedViewerForTest(begin string) (string, bool) {
+	closed := (&viewerSettings{PreparedViewer: closedViewer, form: asRequestRole}).beginQuery(pgx.TxOptions{})
+	return strings.CutSuffix(begin, strings.TrimPrefix(closed, "begin"))
+}
+
+// InstallsRequestViewerForTest reports whether sql is a statement that the request pool adds to a
+// caller's transaction: it installs a viewer, or gives the transaction to the owner or back to the
+// request role.
+func InstallsRequestViewerForTest(sql string) bool {
+	return sql == settingsSQL[asRequestRole] || sql == switchToOwnerSQL || sql == switchBackSQL
 }
 
 // AcquireAllIdleForTest returns the request pool's idle connections for a timing test's inspection

@@ -135,8 +135,9 @@ func RequireCapabilityReadOnlyTransaction(t *testing.T, statements []RequestTrac
 		t.Fatalf("the check began no transaction: %+v", statements)
 	}
 	begin := statements[begun]
-	if NormalizedStatement(begin.Sql) != "begin isolation level repeatable read read only" || begin.Before != 'I' || begin.After != 'T' {
-		t.Errorf("the check began %q (transaction status %c -> %c), want an idle connection opening a healthy repeatable read, read only transaction", begin.Sql, begin.Before, begin.After)
+	opened, closedViewer := store.CutClosedViewerForTest(begin.Sql)
+	if NormalizedStatement(opened) != "begin isolation level repeatable read read only" || !closedViewer || begin.Before != 'I' || begin.After != 'T' {
+		t.Errorf("the check began %q (transaction status %c -> %c), want an idle connection opening a healthy repeatable read, read only transaction of the request role whose viewer sees nothing yet", begin.Sql, begin.Before, begin.After)
 	}
 	for _, statement := range statements {
 		if !statement.Traced {
@@ -176,6 +177,7 @@ func RequireCapabilityReadOnlyTransaction(t *testing.T, statements []RequestTrac
 				t.Errorf("the check ended its transaction with %q (transaction status %c -> %c), want a healthy transaction becoming idle", statement.Sql, statement.Before, statement.After)
 			}
 			ended = true
+		case store.InstallsRequestViewerForTest(statement.Sql):
 		case capabilityTransactionStatement.MatchString(lower):
 			t.Errorf("the check changed its transaction: %q", statement.Sql)
 		case capabilityLockStatement.MatchString(lower):

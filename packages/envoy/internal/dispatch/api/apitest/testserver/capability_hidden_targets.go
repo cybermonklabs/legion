@@ -29,7 +29,7 @@ func WithCallerTx(t *testing.T, rig *BrokerTokenRig, class apitest.CredentialCla
 // server's request role, with the caller that fn takes holding what its person reads.
 func WithCheckTx(t *testing.T, served *api.ServerForTest, caller core.RuleCallerForTest, fn func(context.Context, pgx.Tx, core.RuleCallerForTest)) {
 	t.Helper()
-	ctx, tx, caller, err := api.ServerBeginCapabilityCheckForTest(served, t.Context(), caller)
+	ctx, tx, caller, err := api.ServerBeginCapabilityCheckForTest(served, api.ServerRequestContextForTest(served, t.Context()), caller)
 	if err != nil {
 		t.Fatalf("begin the check's transaction: %v", err)
 	}
