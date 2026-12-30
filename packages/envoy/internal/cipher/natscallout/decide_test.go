@@ -101,7 +101,12 @@ func newJobSession(t testing.TB, id string, life time.Duration, scope string, pr
 
 func (s *session) request(t testing.TB, nonce string) Request {
 	t.Helper()
-	signed, err := cipherclient.ConnectionProof(s.key, s.token, nonce)
+	return s.requestAt(t, nonce, time.Now())
+}
+
+func (s *session) requestAt(t testing.TB, nonce string, at time.Time) Request {
+	t.Helper()
+	signed, err := cipherclient.ConnectionProofAt(s.key, s.token, nonce, at)
 	require.NoError(t, err)
 	return Request{
 		UserNkey: "UUSER", ServerID: "NSERVER", Nonce: nonce, Token: s.token,
@@ -667,7 +672,9 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 		"_INBOX_envoy_edge_host%2Eexample%2Einternal.>",
 		"notifications.envoy.deliver.*",
 		"notifications.envoy.relayreply.host%2Eexample%2Einternal.>",
+		"_INBOX_envoy._session_access_edge.host%2Eexample%2Einternal.>",
 	}, grant.Subscribe)
+	require.Contains(t, grant.Publish, "dispatch.session-access.edge.host%2Eexample%2Einternal.v1")
 	durable := bus.ListenerDurable(machineID)
 	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)

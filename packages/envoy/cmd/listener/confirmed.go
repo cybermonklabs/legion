@@ -413,7 +413,7 @@ func (s *roleSend) kept(result roles.Resolution, kept keptRoleCopy) {
 }
 
 func (s *roleSend) unresolved(err error) {
-	refuseRoleClaimRead(s.w, s.record, s.role, unresolvedHolder(s.scope, s.private, s.role, err, s.d.delivery.logger))
+	refuseRoleClaimRead(s.w, s.record, s.role, err)
 	s.settle(sendFailed)
 }
 
@@ -714,6 +714,5 @@ func (s *roleSend) forwardedTo(holder string) contracts.Envelope {
 	if s.vouched != nil {
 		forwarded.DedupeKey = contracts.RoleForwardDedupeKey(s.item, holder)
 	}
-	forwarded.HolderEpoch = envelopeHolderEpoch(s.holderEpoch)
 	return forwarded
 }

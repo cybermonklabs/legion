@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/pace"
 )
@@ -252,12 +253,15 @@ type sessionRelays struct {
 	reMarking         map[string]bool
 	reMarkAgain       map[string]bool
 
-	ctx        context.Context
-	cancel     context.CancelCauseFunc
-	owned      atomic.Bool
-	stopChange func()
-	runs       inflight
-	loopDone   chan struct{}
+	ctx           context.Context
+	cancel        context.CancelCauseFunc
+	owned         atomic.Bool
+	stopChange    func()
+	runs          inflight
+	loopDone      chan struct{}
+	stopOnce      sync.Once
+	handOverTimer clock.Timer
+	handOverEnded error
 
 	eventsMu             sync.Mutex
 	events               map[string]relayNotice
@@ -274,6 +278,7 @@ type sessionRelays struct {
 	stopped           map[string]*relayRun
 	listed            map[string]*jetstream.ConsumerInfo
 	listedAt          uint64
+	listAsked         time.Time
 	gain              *bindEvidence
 	gaining           bool
 	registering       map[string]struct{}
@@ -288,6 +293,7 @@ type sessionRelays struct {
 	restarts chan struct{}
 
 	framesMu        sync.Mutex
+	repliesClosed   bool
 	frames          map[string]*relayFrame
 	noticeFrames    map[string]string
 	refusedLoggedAt time.Time
@@ -619,6 +625,7 @@ type relayRun struct {
 	listed            *jetstream.ConsumerInfo
 	listedAt          uint64
 	releaseCalls      func()
+	listAsked         time.Time
 	gain              *bindEvidence
 	outstanding       map[string]*relayFrame
 	unanswered        []*relayFrame
@@ -1031,24 +1038,59 @@ func (m *sessionRelays) signal() {
 	}
 }
 
-func (m *sessionRelays) stop(ctx context.Context) {
-	if m == nil {
+func (m *sessionRelays) beginStop(ctx context.Context) {
+	m.stopOnce.Do(func() {
+		m.stopCtx = ctx
+		if m.stopChange != nil {
+			m.stopChange()
+		}
+		m.eventsMu.Lock()
+		m.events = nil
+		m.eventsMu.Unlock()
+		ended := fmt.Errorf("the listener's stop gave its relays' hand-overs %s", m.handOverWait)
+		m.handOverEnded = ended
+		m.handOverTimer = m.clk().AfterFunc(m.handOverWait, func() { m.handOverEnd(ended) })
+		m.cancel(relayCancelListenerStopping)
+	})
+}
+
+func (m *sessionRelays) waitReplyWrites(ctx context.Context) bool {
+	m.framesMu.Lock()
+	m.repliesClosed = true
+	m.framesMu.Unlock()
+	m.retryHeldAnswers()
+	return m.lines.wait(ctx)
+}
+
+func (m *sessionRelays) waitCleanStopWrites(stop context.Context, wait time.Duration) {
+	if m == nil || m.cancel == nil {
 		return
 	}
-	m.stopChange()
-	m.eventsMu.Lock()
-	m.events = nil
-	m.eventsMu.Unlock()
-	ended := fmt.Errorf("the listener's stop gave its relays' hand-overs %s", m.handOverWait)
-	end := m.clk().AfterFunc(m.handOverWait, func() { m.handOverEnd(ended) })
-	defer func() {
-		end.Stop()
-		m.handOverEnd(ended)
-	}()
-	if m.stopCtx == nil {
-		m.stopCtx = ctx
+	m.beginStop(stop)
+	ctx, cancel := context.WithTimeout(stop, wait)
+	defer cancel()
+	if !closedWithin(ctx, m.loopDone) {
+		m.logger.Warn("session relay loop still running before lease release")
+		return
 	}
-	m.cancel(relayCancelListenerStopping)
+	if !m.runs.wait(ctx) {
+		m.logger.Warn("session relays still running before lease release")
+		return
+	}
+	if !m.waitReplyWrites(ctx) {
+		m.logger.Warn("session relay writes still in flight before lease release")
+	}
+}
+
+func (m *sessionRelays) stop(ctx context.Context) {
+	if m == nil || m.cancel == nil {
+		return
+	}
+	m.beginStop(ctx)
+	defer func() {
+		m.handOverTimer.Stop()
+		m.handOverEnd(m.handOverEnded)
+	}()
 	if !closedWithin(ctx, m.loopDone) {
 		m.logger.Warn("session relay loop still running at shutdown")
 		return
@@ -1056,9 +1098,8 @@ func (m *sessionRelays) stop(ctx context.Context) {
 	if !m.runs.wait(ctx) {
 		m.logger.Warn("session relays still running at shutdown")
 	}
-	m.retryHeldAnswers()
 	defer m.endLastTries()
-	if !m.lines.wait(ctx) {
+	if !m.waitReplyWrites(ctx) {
 		m.logger.Warn("session relay lines, acknowledgements or role receipts still out at shutdown")
 	}
 }
@@ -1124,7 +1165,7 @@ func (m *sessionRelays) loop() {
 				}
 			}
 			release = m.looks.holdCalls()
-			m.listedAt = m.delivery.mark()
+			m.listedAt, m.listAsked = m.delivery.mark(), m.clk().Now()
 			var complete bool
 			m.listed, complete = m.listConsumers()
 			m.eventsMu.Lock()
@@ -1433,7 +1474,7 @@ func (m *sessionRelays) start(sessionID string, entry session.SessionEntry, revi
 	}
 	ctx, cancel := context.WithCancelCause(m.ctx)
 	m.runStarts++
-	run := &relayRun{sessionID: sessionID, entry: entry, entryRevision: revision, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, gain: m.gain, startID: m.runStarts}
+	run := &relayRun{sessionID: sessionID, entry: entry, entryRevision: revision, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, listAsked: m.listAsked, gain: m.gain, startID: m.runStarts}
 	m.framesMu.Lock()
 	run.receiptBinding = m.receiptBinding
 	m.framesMu.Unlock()
@@ -1672,7 +1713,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if observeRelayBeforeRestart(ctx, sessionID) && ctx.Err() != nil {
 		return bus.SessionConsumerStart{}, nil, relayEnded
 	}
-	if run.listed != nil && m.mayMeetOwnRequest(run) {
+	if run.listed != nil && run.listAsked.Before(run.requestLeft) {
 		run.dropList()
 	}
 	var newLoss bool
@@ -2616,6 +2657,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			continue
 		}
 		read, _ := roleframe.Read(msg.Data)
+		if strings.HasPrefix(msg.Subject, native.ProgramTopicPrefix) {
+			read.Role = ""
+		}
 		verdict, taken := m.judgeFrame(ctx, sessionID, streamID, msg, read, m.laneVerdict(ctx, sessionID, msg), nil)
 		if taken.handled {
 			if taken.ended {
@@ -2810,6 +2854,12 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, read roleframe.Frame, lane frameVerdict, reserve func() bool) (frameVerdict, roleFrameResult) {
 	if strings.HasPrefix(msg.Subject, bus.ListTopicPrefix) {
 		return frameDrops(withheldSessionList), roleFrameResult{}
+	}
+	if strings.HasPrefix(msg.Subject, native.ProgramTopicPrefix) {
+		topic, _, err := roleframe.Field(msg.Data, "topic")
+		if err != nil || topic != msg.Subject {
+			return frameDrops(withheldProgramTopicMismatch), roleFrameResult{}
+		}
 	}
 	formOf, underForm := formSession(msg.Subject)
 	if underForm && formOf != sessionID {
@@ -3220,8 +3270,10 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	if proofToken, proof := relayProofToken(token); proof {
 		if key, ok := relayFirstHandling(msg.Data); ok {
 			m.framesMu.Lock()
-			if proof := m.settleProofLocked(sessionID, proofToken); proof != nil {
-				m.recordFirstHandlingLocked(proof.key.attempt, proof.key.publication, key, proofToken)
+			if !m.repliesClosed {
+				if proof := m.settleProofLocked(sessionID, proofToken); proof != nil {
+					m.recordFirstHandlingLocked(proof.key.attempt, proof.key.publication, key, proofToken)
+				}
 			}
 			m.framesMu.Unlock()
 		}
@@ -3246,6 +3298,10 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 	}
 	m.framesMu.Lock()
+	if m.repliesClosed {
+		m.framesMu.Unlock()
+		return
+	}
 	awaited, notice := token, false
 	if frameToken, ok := m.noticeFrames[token]; ok {
 		awaited, notice = frameToken, true

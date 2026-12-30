@@ -144,6 +144,40 @@ LOGIN = [
     "TestLoginSizeStartsWithAShortListAndNoHub",
 ]
 
+# keep
+ROLES_AND_LONGEST = [
+    "TestADispatchWhoseMachineIDNoRoleSubjectTakesKeepsItsGrant",
+    "TestAListenerTakesNoSecondCopyOfAHandOver",
+    "TestARoleSendCrossesTheRoleServiceAndOneListenerAndComesBack",
+    "TestASessionOfAPersonWhoseNameJSONEscapesGetsItsRoleSend",
+    "TestASessionPublishesItsOwnRoleSendAndNoOthers",
+    "TestASessionReachesItsOwnRepliesAndNoHandOver",
+    "TestASessionWhoseIDNoRoleSubjectTakesKeepsItsGrant",
+    "TestASessionsRoleSubjectsNameItsVerifiedAuthority",
+    "TestATokenWithNoReadableAuthorityKeepsItsGrantAndSendsToNoRole",
+    "TestAWebhookListenerTakesAHandOverAndStoresItsRoleMessage",
+    "TestAnAuthorityThatCannotBeReadIsLoggedWithItsSession",
+    "TestDispatchPublishesItsOwnRoleSendAndNoOthers",
+    "TestDispatchReceivesItsOwnRoleRepliesAlone",
+    "TestEveryAdmittedUserExpiresWithin900Seconds",
+    "TestOneTokenOfTheReadServiceGetsEachOfItsTwoLogins",
+    "TestOnlyAnAllProjectListenerEntryHoldsTheHandOver",
+    "TestOnlyAnAllProjectListenerTakesAHandOver",
+    "TestOnlyTheReadServicesTokenGetsItsLoginsAndNoOther",
+    "TestOnlyTheRoleServicesUserAndAccountGetItsGrant",
+    "TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable",
+    "TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore",
+    "TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject",
+    "TestTheHandOverGrantsNoLaterOperation",
+    "TestTheHubEndsEachLoginOfTheReadServiceAfterItsLifeAndTakesItsTokenAgain",
+    "TestTheRoleServiceAnswersOnNoOtherInboxOfACaller",
+    "TestTheRoleServiceReachesNoStoreAndNoNotification",
+    "TestTheRoleServicesStorageIsAnsweredWithItsGrantInItsOwnAccount",
+    "TestTheStorageLoginWritesPresencesAndPublishesOnNoReplyAddress",
+    "TestTwoAccountsOfOneDispatchEachSendAndHearTheirAnswer",
+    "TestTwoAccountsOfOneDispatchLoadAndEachGetsItsRights",
+]
+
 go_library(
     name = "natscallout",
     srcs = [
@@ -178,6 +212,7 @@ go_library(
         "//packages/envoy/internal/cipher/natshold",
         "//packages/envoy/internal/cipher/oauth",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/sessionlist",
         "//packages/envoy/internal/cipher/sessionpath",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/metrics",
@@ -249,6 +284,7 @@ go_test(
         "role_test.go",
         "room_grant_test.go",
         "scrape_test.go",
+        "session_list_test.go",
         "session_move_test.go",
         "session_path_test.go",
         "size_cluster_test.go",
@@ -260,7 +296,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_FOLLOW + LEVEL_MOVES + LOGIN),
+        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_FOLLOW + LEVEL_MOVES + LOGIN + ROLES_AND_LONGEST),
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]) + [
@@ -299,6 +335,7 @@ go_test(
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
+            "//packages/envoy/internal/cipher/sessionlist",
             "//packages/envoy/internal/cipher/sessionpath",
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
@@ -347,6 +384,7 @@ go_test(
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
+            "//packages/envoy/internal/cipher/sessionlist",
             "//packages/envoy/internal/cipher/sessionpath",
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
@@ -395,6 +433,7 @@ go_test(
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
+            "//packages/envoy/internal/cipher/sessionlist",
             "//packages/envoy/internal/cipher/sessionpath",
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
@@ -443,6 +482,7 @@ go_test(
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
+            "//packages/envoy/internal/cipher/sessionlist",
             "//packages/envoy/internal/cipher/sessionpath",
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
@@ -491,6 +531,7 @@ go_test(
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
+            "//packages/envoy/internal/cipher/sessionlist",
             "//packages/envoy/internal/cipher/sessionpath",
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
@@ -539,6 +580,7 @@ go_test(
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
+            "//packages/envoy/internal/cipher/sessionlist",
             "//packages/envoy/internal/cipher/sessionpath",
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
@@ -587,6 +629,7 @@ go_test(
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
+            "//packages/envoy/internal/cipher/sessionlist",
             "//packages/envoy/internal/cipher/sessionpath",
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
@@ -635,6 +678,7 @@ go_test(
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
+            "//packages/envoy/internal/cipher/sessionlist",
             "//packages/envoy/internal/cipher/sessionpath",
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
@@ -683,6 +727,7 @@ go_test(
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
+            "//packages/envoy/internal/cipher/sessionlist",
             "//packages/envoy/internal/cipher/sessionpath",
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
@@ -731,6 +776,7 @@ go_test(
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
+            "//packages/envoy/internal/cipher/sessionlist",
             "//packages/envoy/internal/cipher/sessionpath",
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
@@ -779,6 +825,7 @@ go_test(
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
+            "//packages/envoy/internal/cipher/sessionlist",
             "//packages/envoy/internal/cipher/sessionpath",
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
@@ -836,6 +883,19 @@ go_test_part(
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy:docker/Dockerfile",
+    ],
+    race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_roles_and_longest_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(ROLES_AND_LONGEST),
+        "-test.parallel=4",
     ],
     race = "on",
 )
