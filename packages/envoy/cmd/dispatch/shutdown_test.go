@@ -1525,6 +1525,17 @@ func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settl
 	return startDispatchProcessWith(t, databaseURL, dispatchOptions{SettleDelay: settleDelay})
 }
 
+func (p *dispatchProcess) requireListedOutsideTurn(t *testing.T) {
+	t.Helper()
+	listed := storetest.OutsideTurn()
+	for _, line := range p.serverLines() {
+		opener, _ := line.Field("opener")
+		if line.Message == outsideTurnLine && !slices.Contains(listed, opener) {
+			t.Errorf("a server process of the test opened a transaction in %s and waited in it for an owner's lock: open it with store.Pool.BeginInTurn", opener)
+		}
+	}
+}
+
 func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
 	releaseSlot := dispatchSlots.take(t)
@@ -1626,7 +1637,13 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if options.OwnProcessGroup {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
-	process := startJudged(t, cmd, options.EarlierBuild, func() {
+	var process *dispatchProcess
+	t.Cleanup(func() {
+		if process != nil {
+			process.requireListedOutsideTurn(t)
+		}
+	})
+	process = startJudged(t, cmd, options.EarlierBuild, func() {
 		releaseConnections()
 		releaseSlot()
 	})
