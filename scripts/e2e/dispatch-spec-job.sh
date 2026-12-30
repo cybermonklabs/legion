@@ -245,10 +245,10 @@ for pair in "${annotations[@]}"; do
   seen["annotation:$key"]=1
 done
 
-[ -r "$lib/dispatch-spec-job-container.sh" ] ||
-  refuse "lib/dispatch-spec-job-container.sh, the script the Job's container runs, is not beside this script in $lib"
-job_body=$(< "$lib/dispatch-spec-job-container.sh")
-job_body=${job_body#*$'\n\n'}
+for part in pinned-toolchain.sh dispatch-spec-job-container.sh; do
+  [ -r "$lib/$part" ] || refuse "lib/$part, which the Job's container runs, is not beside this script in $lib"
+done
+job_body=$(< "$lib/pinned-toolchain.sh")$'\n'$(< "$lib/dispatch-spec-job-container.sh")
 
 render_manifest() {
   local pair value

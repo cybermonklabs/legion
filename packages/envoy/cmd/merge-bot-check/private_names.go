@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -12,6 +14,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
+
+func privateNamesCommand() subcommand {
+	command := newSubcommand("private-names", "Checks whether private-names caused incorrect omissions from the day's recorded groups.\nEvidence: Dispatch groups, GitHub base-change and force-push timelines and check runs at each omitted head. An unchanged omission is also judged at the next recorded group; unrecorded passes are not judged.",
+		collectPrivateNames, checkPrivateNames)
+	command.flags = func(fs *flag.FlagSet, o *options) {
+		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
+	}
+	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
+		if _, err := time.Parse(time.DateOnly, o.day); err != nil {
+			return errors.New("--day must be YYYY-MM-DD")
+		}
+		return nil
+	}
+	return command
+}
 
 type privateNamesGroup struct {
 	ID      string    `json:"id"`

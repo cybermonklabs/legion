@@ -11,6 +11,7 @@ import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { issue } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites, sameKeyRetryWords } from "../../__tests__/kept-sends-harness";
+import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -27,7 +28,7 @@ import type {
 import { useSending } from "../../hooks/useSending";
 import { switchMessageInput } from "../agent-view/use-session-switch";
 import { AgentMessageComposer, agentSendKey } from "../agents/AgentMessageComposer";
-import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { draftParties } from "../refs/party-references";
@@ -46,7 +47,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  knownRead = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+  knownRead = stubKnownSessions();
 });
 
 afterEach(() => {
@@ -78,10 +79,12 @@ const reviewer = {
 function attempt(
   session: string,
   state: MessageDelivery["state"],
-  error: string | null = null
+  error: string | null = null,
+  times: Pick<MessageDelivery, "first_tried_at" | "stopped_at"> = {}
 ): MessageDelivery {
   return {
     ...messageDeliveryFields(),
+    ...times,
     attempt: 1,
     created_at: new Date().toISOString(),
     delivery: "steer",
@@ -724,6 +727,53 @@ test("the focus goes to Done once a broadcast's answer lands past the write dead
   }
 });
 
+test.each([
+  [1, "Cancel"],
+  [1, "the message box"],
+  [2, "Cancel"],
+  [2, "the message box"],
+] as const)(
+  "the focus goes to Done once a send to %i lands with the focus on %s",
+  async (count, from) => {
+    const user = userEvent.setup();
+    const word = "Status, please.";
+    const sessions = ["planner-session", "reviewer-session"].slice(0, count);
+    const one = Promise.withResolvers<Message>();
+    const many = Promise.withResolvers<BroadcastCreated>();
+    const createAgentMessage = spyOn(api, "createAgentMessage").mockReturnValue(one.promise);
+    const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
+    const createBroadcast = spyOn(api, "createBroadcast").mockReturnValue(many.promise);
+    const getBroadcast = spyOn(api, "getBroadcast").mockReturnValue(new Promise(() => {}));
+    const dialog = renderDialog();
+    try {
+      await pickRecipients(user, ["Planner", "Reviewer"].slice(0, count));
+      const boxName = count === 1 ? "Comment" : "Broadcast message";
+      await write(user, boxName, word);
+      await user.click(screen.getByRole("button", { name: count === 1 ? "Send" : "Send to 2" }));
+      await screen.findByRole("button", { name: "Sending…" });
+      const place =
+        from === "Cancel"
+          ? screen.getByRole("button", { name: from })
+          : screen.getByRole("textbox", { name: boxName });
+      await user.click(place);
+      expect(place).toHaveFocus();
+      await act(async () => {
+        one.resolve(message("planner-session", word, []));
+        many.resolve(broadcast(word, sessions, () => []));
+      });
+      await screen.findByRole("region", { name: "Where your message went" });
+      await afterFrameAndTasks();
+      expect(screen.getByRole("button", { name: "Done" })).toHaveFocus();
+    } finally {
+      dialog.restore();
+      createAgentMessage.mockRestore();
+      getMessageThread.mockRestore();
+      createBroadcast.mockRestore();
+      getBroadcast.mockRestore();
+    }
+  }
+);
+
 test.each([1, 2])("Cancel, Escape and the backdrop hold while sending to %i", async (count) => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<never>();
@@ -745,6 +795,7 @@ test.each([1, 2])("Cancel, Escape and the backdrop hold while sending to %i", as
     if (!(backdrop instanceof HTMLElement)) throw new Error("the dialog draws no backdrop");
 
     await waitFor(() => expect(cancel).toHaveAttribute("aria-disabled", "true"));
+    expect(cancel).toHaveAttribute("aria-busy", "true");
     expect(cancel).not.toBeDisabled();
     const expectKeptOpen = () => {
       expect(pane).toBeVisible();
@@ -1059,14 +1110,19 @@ test("an outcome follows the delivery read after the answer", async () => {
           ? attempt(session, "sent")
           : session === "reviewer-session"
             ? attempt(session, "queued")
-            : attempt(session, "failed", refusedCopy),
+            : attempt(session, "failed", refusedCopy, {
+                first_tried_at: "2026-12-27T10:02:30Z",
+                stopped_at: "2026-12-27T10:02:42Z",
+              }),
       ])
     );
     await waitFor(() => expect(outcomeOf("planner-session")).toContain("Sent"));
     expect(outcomeOf("reviewer-session")).toContain(
       "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
     );
-    expect(outcomeOf("builder-session")).toContain(`Failed: ${refusedCopy}`);
+    expect(outcomeOf("builder-session")).toEndWith(
+      `Failed: ${refusedCopy}. Dispatch tried at ${momentOnPage("2026-12-27T10:02:30Z")} and gave up within a minute.`
+    );
     expect(getBroadcast).toHaveBeenCalledWith("broadcast-1");
   } finally {
     createBroadcast.mockRestore();
@@ -1090,10 +1146,16 @@ test("an outcome follows the delivery read after the answer", async () => {
       "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
     );
     messageRead.resolve({
-      message: message("planner-session", body, [attempt("planner-session", "failed", failure)]),
+      message: message("planner-session", body, [
+        attempt("planner-session", "failed", failure, { stopped_at: "2026-12-28T10:02:42Z" }),
+      ]),
       replies: [],
     });
-    await waitFor(() => expect(outcomeOf("planner-session")).toContain(`Failed: ${failure}`));
+    await waitFor(() =>
+      expect(outcomeOf("planner-session")).toEndWith(
+        `Failed: ${failure}. Dispatch never tried to send it, and gave up at ${momentOnPage("2026-12-28T10:02:42Z")}.`
+      )
+    );
     expect(outcomeOf("planner-session")).not.toContain("Left out");
     expect(outcomeOf("planner-session")).toContain("planner-session");
     expect(getMessageThread).toHaveBeenCalledWith("message-planner-session");

@@ -4,8 +4,8 @@ package api
 // gains `stateSeq`, `stateId` and `stateRun` (api.DaemonInfo's StateSeq, StateID and StateRun,
 // which say what each holds, when the route writes it and how a reader of the daemon's state
 // events, `notifications.legion.<token>.state`, starts from a whole read with them; the contract's
-// `daemonInfo`). A caller whose contract is below this entry's number, whether it states it
-// (`Legion-Plugin-Contract`) or the claims of its pod record it, is served the daemon block without
+// `daemonInfo`). A caller that states a contract below this entry's number in
+// `Legion-Plugin-Contract` is served the daemon block without
 // any of the three (shaping.go's withoutStateSeq, this entry's band of stateNarrowings): one built
 // before sjawhar/legion#2788 reads the state with a strict schema and would refuse the whole body
 // for a key it does not name, and one built after strips the keys instead.
@@ -23,7 +23,8 @@ package api
 // `stepRole` to those members, which a caller below that entry's number is not served. The view is
 // shaping.go's answer AnswerObservedState, which is no row of Answers, served at the caller's
 // contract as observedFor says: a caller below this entry's number reads no `stateSeq`, `stateId`
-// or `stateRun` in either body, and a caller below 51 no `admission.trees` and no issue's `tree`.
+// or `stateRun` in either body. When the serving floor was 46, callers below 51 also received
+// neither `admission.trees` nor the issue's `tree`.
 // A request with no `view` gets the whole state, whose body does not change. A request whose
 // `view` is other than exactly one `observed` gets the whole state too (stateRoute says when the
 // daemon warns of one).

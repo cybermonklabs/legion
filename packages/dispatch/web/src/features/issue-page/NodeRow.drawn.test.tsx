@@ -1255,7 +1255,7 @@ test("before the page's read answers, a chip names another issue's spec as a doc
     node({
       chips: [other, own].map((ref): NodeChip => ({ answered: false, gone: false, ref })),
       id: "plan-md#b-t1",
-      source: { id: "artifact-plan", issue: KEY, kind: "artifact" },
+      source: { document: "artifact-plan", id: "artifact-plan", issue: KEY, kind: "artifact" },
       text: words,
       tree: readingOf(words),
       type: "plan_task",
@@ -2553,10 +2553,10 @@ test("a row whose reference takes its name after it is measured is measured agai
     try {
       await measureNearWords(near);
       const words = () => row.container.querySelector<HTMLElement>("[data-node-words]");
-      expect(words()?.textContent, "the address was not drawn as written").toContain(address);
+      expect(words()?.textContent).toContain(`Read ${NODE_TYPE_NAMES.document} first.`);
       expect(
         row.container.querySelector("[data-node-more]"),
-        "the words written were cut"
+        "the words were cut before the name came"
       ).toBeNull();
       const frames: FrameRequestCallback[] = [];
       const frame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
@@ -2674,7 +2674,7 @@ test("a reference in an option draws no link inside its press, and elsewhere a l
       expect(found?.getAttribute("aria-label")).toBe(name);
       return found;
     });
-    expect(reference?.querySelector('svg[data-status-glyph="◐"]')).not.toBeNull();
+    expect(reference?.querySelector('svg[data-status-glyph="in_progress"]')).not.toBeNull();
     expect(reference?.textContent).toBe(" CORE-7");
     expect(option.textContent).not.toContain("Draw the header");
     expect(option.querySelector("a"), "a reference inside the option's press is a link").toBeNull();
@@ -2727,7 +2727,7 @@ test("a worded link to an issue in a row's words keeps its words with no status 
       expect(found?.getAttribute("aria-label")).toBe("CORE-1, In progress, Fix the thing");
       return found;
     });
-    expect(bare?.querySelector('svg[data-status-glyph="◐"]')).not.toBeNull();
+    expect(bare?.querySelector('svg[data-status-glyph="in_progress"]')).not.toBeNull();
     expect(bare?.textContent).toBe(" CORE-1");
     await waitFor(() =>
       expect(view.queryClient.getQueryData(["issue-summary", "CORE-1"])).toBeDefined()
@@ -3151,6 +3151,24 @@ test("NodeFacts shows Copy failed and not Copied when copying a command fails", 
   } finally {
     view.unmount();
     restoreCopy();
+  }
+});
+
+test("the Copy beside a command is the shared button, drawn in the page's palette", () => {
+  const view = renderRow(
+    node({
+      facts: [{ draw: "command", name: "run", value: "bun run test:web" }],
+      id: "check-1",
+      type: "check",
+    })
+  );
+  try {
+    const copy = view.getByRole("button", { name: CONTROL_LABELS.copy_command });
+    expect(copy.getAttribute("data-palette")).toBe("page");
+    expect(copy.hasAttribute("data-design-focus")).toBe(true);
+    expect(copy.textContent).toBe(CONTROL_LABELS.copy);
+  } finally {
+    view.unmount();
   }
 });
 

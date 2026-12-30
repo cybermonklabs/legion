@@ -17,7 +17,7 @@ test("the project board's columns stay inside the screen @phone @phone-only", as
     const page = await context.newPage();
     await page.goto("/projects/CORE");
     await page.getByRole("button", { name: "Board" }).click();
-    await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
+    await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible();
     const boardCard = page.getByRole("article", { name: `${issue.key} Polish the queue` });
     await boardCard.scrollIntoViewIfNeeded();
     await expect(boardCard).toBeVisible();

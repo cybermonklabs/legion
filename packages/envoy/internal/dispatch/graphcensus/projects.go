@@ -32,7 +32,7 @@ func authorParty(column string) string {
 }
 
 func canonicalLoginSQL(login string) string {
-	return `translate(btrim(` + login + `, '` + whiteSpaceSQL + `'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')`
+	return `translate(btrim(` + login + `, ` + whiteSpaceSQL + `), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')`
 }
 
 var whiteSpaceSQL = func() string {
@@ -47,7 +47,7 @@ var whiteSpaceSQL = func() string {
 			set.WriteRune(r)
 		}
 	}
-	return set.String()
+	return store.QuoteLiteral(set.String())
 }()
 
 func partiesOf(parties ...string) string {
@@ -182,7 +182,7 @@ var classedRows = `,
 
 func refusedPartySQL(parties string) string {
 	return `exists (select 1 from unnest(` + parties + `) as listed(party)
-		where party = '' or translate(party, '` + whiteSpaceSQL + `', '') <> party)`
+		where party = '' or translate(party, ` + whiteSpaceSQL + `, '') <> party)`
 }
 
 type ProjectKindReport struct {

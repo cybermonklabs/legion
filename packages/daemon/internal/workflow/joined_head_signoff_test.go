@@ -40,6 +40,7 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{string(tc.first), "acceptance:owner"}, agents: []claim.Agent{tc.agent, "owner"},
 					needs: []string{"a"}, state: record.TaskWaiting})
+			ranBefore(t, f.pool, f.issue.Key, f.issue.Generation, "b", tc.agent)
 			if tc.pull == "" {
 				seedRecord(t, f.pool, func(tx pgx.Tx) error {
 					return record.NewStore().DeletePullRequest(t.Context(), tx, f.pulls["b"].Repo, f.pulls["b"].Number)
@@ -48,8 +49,9 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 			mustTake(t, "A's implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
 			if tc.pull == "" {
 				pullA := f.pulls["a"]
-				mustTake(t, "a person's merge of A's pull request into main", applyFactsRaw(t, f.pool, f.engine)("merged-a", intake.PullRequestMerged{
-					Repo: pullA.Repo, Number: pullA.Number, HeadSHA: "head-a", MergeSHA: "merge-a", Base: "main", MergedAt: stepClock.Add(time.Hour)}))
+				pullA.State, pullA.MergeSHA, pullA.Base, pullA.MergedAt = record.PullRequestMerged, "merge-a", "main", stepClock.Add(time.Hour)
+				seedPR(t, f.pool, pullA)
+				settleOnce(t, f.pool, f.engine, f.issue.Key)
 			}
 			const originalHead = "head-b"
 			started := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]
@@ -76,10 +78,6 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 				done.Commit = originalHead
 			}
 			done.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "b", tc.first).Entry.Entry
-			if done.Commit != "" {
-				done.AttestationRead = &intake.AttestationRead{Task: "b", Position: 1, Entry: done.Entry, Attempt: started.JoinAttempt,
-					Head: done.Commit, Inputs: map[string]string{"a": "head-a"}}
-			}
 			mustTake(t, "B's "+string(tc.first)+" step", completeRaw(t, f.pool, f.engine, "b-"+string(tc.first), done))
 			if tc.first == claim.RoleReviewer {
 				approvedAt(t, f, "b", "a", forward)

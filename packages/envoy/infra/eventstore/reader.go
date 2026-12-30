@@ -7,11 +7,11 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/reader"
 )
 
 func ReaderConfig() string {
-	return string(telemetry.ReaderNkeyConfig)
+	return string(reader.NkeyConfig)
 }
 
 func ReaderArgs() []string {

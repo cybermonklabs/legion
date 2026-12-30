@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 var ErrRefilling = errors.New("kvwatch: the cache has no complete read of its bucket recent enough to serve")
@@ -31,6 +33,30 @@ func (w *Watcher) servable() error {
 		return nil
 	}
 	return ErrRefilling
+}
+
+var ErrReadIncomplete = errors.New("kvwatch: no read of the bucket completed")
+
+func (w *Watcher) ReadErr() error {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	since := w.incompleteSince
+	if w.incompleteRuns == 0 {
+		since = w.waitSince
+	}
+	if since.IsZero() {
+		return nil
+	}
+	waiting := w.now().Sub(since)
+	if waiting < w.bound {
+		return nil
+	}
+	if w.incompleteRuns == 0 {
+		return fmt.Errorf("%s (KV bucket %s): %w for %s, past the %s stale bound: the read is still waiting for the newest record of its keys",
+			w.name, w.bucket, ErrReadIncomplete, waiting.Round(time.Second), w.bound)
+	}
+	return fmt.Errorf("%s (KV bucket %s): %w for %s over %d reads, past the %s stale bound: %w",
+		w.name, w.bucket, ErrReadIncomplete, waiting.Round(time.Second), w.incompleteRuns, w.bound, w.incompleteErr)
 }
 
 func (w *Watcher) WaitComplete(ctx context.Context) error {
@@ -81,6 +107,7 @@ type Progress struct {
 
 func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progress, error) {
 	state, err := w.KV().ReadStreamState(ctx)
+	eventline.APIError("Watcher.WaitCaughtUp", "STREAM.INFO", err)
 	if err != nil {
 		return Progress{}, err
 	}

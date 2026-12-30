@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -24,10 +27,10 @@ import (
 
 func shortenResumeLookup(t *testing.T) {
 	t.Helper()
-	savedBackoff, savedTimeout := resumeLookupBackoff, resumeLookupTimeout
-	resumeLookupBackoff, resumeLookupTimeout = []time.Duration{100 * time.Millisecond}, 3*time.Second
-	t.Cleanup(func() { resumeLookupBackoff, resumeLookupTimeout = savedBackoff, savedTimeout })
+	withLauncher(t, func(cfg *Config) { cfg.resumeLookup = shortResumeLookup })
 }
+
+var shortResumeLookup = resumeLookup{timeout: 3 * time.Second, backoff: []time.Duration{100 * time.Millisecond}}
 
 func TestStartUnderSQLStorageResumesOnlyASessionTheTableHolds(t *testing.T) {
 	t.Parallel()
@@ -112,8 +115,8 @@ func resumesTold(t *testing.T, told string) []string {
 	return resumes
 }
 
-//nolint:paralleltest // it writes the package variable resumeLookupBackoff (shortenResumeLookup), which parallel tests read.
 func TestStartUnderSQLStorageResumesASessionNamedByItsIDAlone(t *testing.T) {
+	t.Parallel()
 	const (
 		sessions = "/home/legion/.omp/profiles/legion/agent/sessions"
 		folder   = sessions + "/--legion-workspaces-cybermonklabs-legion-infra-4108--"
@@ -135,7 +138,7 @@ func TestStartUnderSQLStorageResumesASessionNamedByItsIDAlone(t *testing.T) {
 		}
 		defer conn.Close(context.Background())
 		for path, at := range rows {
-			if _, err := ompsessions.Import(context.Background(), conn, path, []byte("{}\n"), at); err != nil {
+			if _, err := ompsessions.Import(context.Background(), conn, path, []byte(`{"type":"session","version":3,"id":"`+session+`"}`+"\n"), at); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -168,6 +171,94 @@ func TestStartUnderSQLStorageResumesASessionNamedByItsIDAlone(t *testing.T) {
 			t.Errorf("the child was started with %q, want --resume=%s alone", resumes, newest)
 		}
 		g.stop(1)
+	})
+
+	const idTable = "CREATE TABLE public.omp_session_files_ids (path TEXT PRIMARY KEY, session_id TEXT NOT NULL)"
+	alter := func(t *testing.T, dsnFile, statement string, arguments ...any) {
+		t.Helper()
+		dsn, err := os.ReadFile(dsnFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		admin, err := pgx.Connect(context.Background(), strings.TrimSpace(string(dsn)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer admin.Close(context.Background())
+		if _, err := admin.Exec(context.Background(), statement, arguments...); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+
+	t.Run("a row that only its name leads to is resumed with a warning", func(t *testing.T) {
+		dsnFile := table(t, map[string]time.Time{older: written})
+		alter(t, dsnFile, idTable)
+		g := newRig(t)
+		told := filepath.Join(t.TempDir(), "told")
+		if got := g.startByID(1, dsnFile, session, told); !got.OK {
+			t.Fatalf("the start of session %s = %#v, want generation 1 to run", session, got)
+		}
+		if resumes := resumesTold(t, told); len(resumes) != 1 || resumes[0] != "--resume="+older {
+			t.Errorf("the child was started with %q, want --resume=%s alone", resumes, older)
+		}
+		want := "warning: resume session " + strconv.Quote(session) + ": the id table leads to no file of the session, which was found by its name: " + strconv.Quote(older)
+		if logged := g.stderr.String(); strings.Count(logged, want) != 1 {
+			t.Errorf("the launcher logged %q, want one line with %q", logged, want)
+		}
+		g.stop(1)
+	})
+
+	t.Run("a line break in the file's name starts no second line of the warning", func(t *testing.T) {
+		broken := sessions + "/--a\nlegion launcher: b--/2026-11-19T22-12-27-829Z_" + session + ".jsonl"
+		dsnFile := table(t, map[string]time.Time{broken: written})
+		alter(t, dsnFile, idTable)
+		var log strings.Builder
+		env := []string{ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile}
+		if file, err := sessionByID(context.Background(), env, session, "", shortResumeLookup, &log); err != nil || file != broken {
+			t.Fatalf("sessionByID = %q, %v; want %q", file, err, broken)
+		}
+		if logged := log.String(); strings.Count(logged, "\n") != 1 || !strings.Contains(logged, strconv.Quote(broken)) {
+			t.Errorf("the lookup logged %q, want one line with the quoted file %q", logged, broken)
+		}
+	})
+
+	t.Run("the shim is told the session's id whatever its file is named", func(t *testing.T) {
+		dsnFile := table(t, map[string]time.Time{older: written})
+		current := folder + "/current.jsonl"
+		alter(t, dsnFile, "UPDATE public.omp_session_files SET path = $1", current)
+		alter(t, dsnFile, idTable)
+		alter(t, dsnFile, "INSERT INTO public.omp_session_files_ids (path, session_id) VALUES ($1, $2)", current, session)
+		legion := filepath.Join(t.TempDir(), "legion")
+		if err := testexec.WriteFile(legion, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$TOLD.tmp\" && mv \"$TOLD.tmp\" \"$TOLD\"\nexec sleep 600\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name  string
+			start shimwire.LauncherStart
+			told  []string
+		}{
+			{"by its id", shimwire.LauncherStart{ResumeSession: session, Argv: []string{"--resume=" + session}},
+				[]string{"--resumed-session=" + session, "--resume=" + current}},
+			{"by its recorded file, with the id beside it", shimwire.LauncherStart{ResumeFile: current, ResumeSessionID: session, Argv: []string{"--resume=" + current}},
+				[]string{"--resumed-session=" + session, "--resume=" + current}},
+			{"by its recorded file alone, as an older daemon names it", shimwire.LauncherStart{ResumeFile: current, Argv: []string{"--resume=" + current}},
+				[]string{"--resume=" + current}},
+		} {
+			g := newRig(t)
+			told := filepath.Join(t.TempDir(), "told")
+			start := tc.start
+			start.ID, start.Generation = "start-1", 1
+			start.Argv = append([]string{legion, "worker-shim", "--connect", "tcp://daemon", "--", "omp", "--mode", "rpc"}, start.Argv...)
+			start.Env = []string{"TOLD=" + told, "LEGION_WORKSPACE=" + filepath.Join(t.TempDir(), "workspace"),
+				ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile}
+			if got := g.start(start); !got.OK {
+				t.Fatalf("%s: the start of session %s = %#v, want generation 1 to run", tc.name, session, got)
+			}
+			if resumes := resumesTold(t, told); !slices.Equal(resumes, tc.told) {
+				t.Errorf("%s: the shim was started with %q, want %q", tc.name, resumes, tc.told)
+			}
+			g.stop(1)
+		}
 	})
 
 	t.Run("no row of the session", func(t *testing.T) {
@@ -209,6 +300,7 @@ func TestStartRefusesAResumeWithNoURLFile(t *testing.T) {
 }
 
 func TestAResumeIsToldWhetherItsWorkspaceWasRecreatedSinceTheTableWroteItsSession(t *testing.T) {
+	// Not parallel: it sets the whole process's WorkspaceRecreatedVariable environment variable
 	t.Setenv(WorkspaceRecreatedVariable, "true")
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_recreated_test")
 	g := newRig(t)
@@ -285,7 +377,7 @@ func TestAResumeUnderSQLStorageWaitsOutAnUnreachableSessionDatabase(t *testing.T
 	unreachable := "postgres://legion:unused@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
 	writeURL(unreachable)
 	env := []string{ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile}
-	sessions, err := newSessionDial(env, "")
+	sessions, err := newSessionDial(env, "", resumeLookup{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,8 +434,16 @@ func sessionDatabaseAt(t *testing.T, dsn string) (ompsessions.Database, *session
 	return database, &sessionDialer{addr: address}
 }
 
-//nolint:paralleltest // it writes the package variable resumeLookupBackoff (shortenResumeLookup), which parallel tests read.
+// Under a session database of the pod's own, the launcher's own resume lookup reaches the table
+// through the generation's socket: a session the table holds resumes, and one it does not hold is
+// refused with the same message as under any other SQL storage. The generation's environment points
+// OMP_SESSION_SQL_DSN_FILE at the file the launcher wrote, as the pod manifest does, and that file
+// holds the agent's spelling of the endpoint, which pgx does not read: a launcher that looked there
+// would reach no database at all.
+//
+//nolint:paralleltest // it sets PGPASSWORD for the process (sessionDatabaseAt).
 func TestAResumeUnderASessionDatabaseIsServedThroughTheProxy(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (sessionDatabaseAt).
 	dsn := testdb.PlainDatabase(t, "legion_launcher_proxy_test")
 	database, dialer := sessionDatabaseAt(t, dsn)
 	shortenResumeLookup(t)
@@ -451,12 +551,9 @@ func TestAnAgentKeepsWritingPastItsCredentialsExpiry(t *testing.T) {
 	g.stop(2)
 }
 
-//nolint:paralleltest // it writes the package variable roleFixedRoot, which parallel tests read.
 func TestAnIssuePodsSessionURLNamesTheSocketAsTheRoleSeesIt(t *testing.T) {
+	t.Parallel()
 	fixed := t.TempDir()
-	saved := roleFixedRoot
-	roleFixedRoot = fixed
-	t.Cleanup(func() { roleFixedRoot = saved })
 	if FixedRoot != "/var/run/legion" {
 		t.Fatalf("the role's fixed root is %q, so a deployed role's view is not /var/run/legion", FixedRoot)
 	}
@@ -473,7 +570,7 @@ func TestAnIssuePodsSessionURLNamesTheSocketAsTheRoleSeesIt(t *testing.T) {
 	dialer := &sessionDialer{addr: idleUpstream(t)}
 	managers, err := newManagers(Config{
 		Connect: "tcp://127.0.0.1:1", Sandbox: "legion-legion-legion-208", RolesDir: rolesDir, Roles: []string{role},
-		StopGrace: 2 * time.Second, SessionDatabase: testDatabase, SessionDialer: dialer.build,
+		StopGrace: 2 * time.Second, SessionDatabase: testDatabase, SessionDialer: dialer.build, roleFixedRoot: fixed,
 	}, &pidGuard{})
 	if err != nil {
 		t.Fatal(err)

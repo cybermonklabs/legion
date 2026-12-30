@@ -7,15 +7,15 @@ const ROLES: Readonly<Record<string, string>> = {
   menuitem: "Menu",
   menuitemcheckbox: "Menu",
   menuitemradio: "Menu",
-  listbox: "Select or Combobox",
-  option: "Select or Combobox",
+  listbox: "Select, Combobox or Listbox",
+  option: "Select, Combobox or Listbox",
   dialog: "Dialog",
   alertdialog: "AlertDialog",
   tooltip: "Tooltip",
   tab: "Tabs",
   tablist: "Tabs",
   tabpanel: "Tabs",
-  combobox: "Combobox",
+  combobox: "Combobox or ListboxSearch",
 };
 
 type Finding = { at: ts.Node; text: string };

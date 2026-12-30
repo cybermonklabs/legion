@@ -1,0 +1,15 @@
+# nats-census-nkey-to-name: an nkey-shaped authorized user is replaced by the CONNECT name.
+# package: ./natscensus/
+# must fail: TestTheCensusReturnsAStaticUsersNKeyUnmapped
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -494,6 +494,9 @@
+ 		if account == "" {
+ 			account = globalAccount
+ 		}
++		if len(c.AuthorizedUser) == 56 && strings.HasPrefix(c.AuthorizedUser, "U") {
++			c.AuthorizedUser = c.Name
++		}
+ 		p.connections = append(p.connections, Connection{Server: server, CID: c.CID, Account: account, AuthorizedUser: c.AuthorizedUser, ClientName: c.Name})
+ 	}
+ 	return p, nil

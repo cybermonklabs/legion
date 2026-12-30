@@ -2,13 +2,14 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,9 +25,10 @@ func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 	const reader = "inbox-reader@example.com"
 	ctx := t.Context()
 	database := storetest.Open(t)
+	output := seedOutputFile(t, 1)
 	var stdout, stderr bytes.Buffer
 	if code := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--profile", "expert-press",
-		"--scale", "0.001", "--no-migrate", "--inbox-reader", reader}, &stdout, &stderr); code != 0 {
+		"--scale", "0.001", "--no-migrate", "--inbox-reader", reader}, io.MultiWriter(&stdout, output), &stderr); code != 0 {
 		t.Fatalf("seed exited %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
 	if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ($1, 'full')`, reader); err != nil {
@@ -103,7 +105,7 @@ func unlistedReaderAsks(t *testing.T, database *store.Store, listed []inbox.AskR
 	}
 	rows, err := database.Pool.Query(t.Context(), `
 		select planned.id::text || ' ' || coalesce(a.kind || ' ' || a.state, '<missing>') ||
-		       ' node=' || coalesce(`+asks.NodeStateOf("a")+`, '-') ||
+		       ' node=' || coalesce(`+askrows.NodeStateOf("a")+`, '-') ||
 		       ' asked_of=' || coalesce(a.asked_of, '-') || ' issue ' ||
 		       coalesce(i.key || ' ' || i.status || ' closed_at=' || coalesce(i.closed_at::text, '-'), '-') ||
 		       ' project ' || coalesce(p.key || ' ' || p.visibility, '-')

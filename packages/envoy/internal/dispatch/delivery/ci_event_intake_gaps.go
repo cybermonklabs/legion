@@ -190,8 +190,8 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 	floorUnproved := false
 	if ackAdvance && receiptFloor && !restart {
 		if from := finding.position.lastAppliedSeq + 1; from <= reading.ackFloor {
-			if err := tx.QueryRow(ctx, `select exists (select 1 from generate_series($2::bigint, $3::bigint) s
-				where not exists (select 1 from ci_receipt_commits c where c.stream_epoch = $1 and c.seq = s))`,
+			if err := tx.QueryRow(ctx, `select count(*) <> $3::bigint - $2::bigint + 1
+				from ci_receipt_commits where stream_epoch = $1 and seq between $2 and $3`,
 				reading.epoch, int64(from), int64(reading.ackFloor)).Scan(&floorUnproved); err != nil {
 				return ciGapFinding{}, nil, err
 			}
@@ -294,21 +294,27 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 	var counted []ciGap
 	changed := false
 	for _, gap := range finding.gaps {
+		if gap.reason == ciGapRetentionPrefix {
+			// ci-purge records its loss as a closed operator row before it deletes the copies, so
+			// a prefix that row covers is that recorded loss: it writes no row and extends none.
+			var covered bool
+			if err := tx.QueryRow(ctx, `select exists (select 1 from ci_event_gaps
+				where stream_epoch = $1 and operator_purge and first_seq <= $2 and last_seq >= $3)`,
+				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq)).Scan(&covered); err != nil {
+				return nil, nil, false, err
+			}
+			if covered {
+				continue
+			}
+		}
 		var id int64
 		var updated bool
+		// Only a retention prefix names the lost sequences; the age alarm's fetched_seq+1 is a guess.
 		unmeasured := gap.reason != ciGapRetentionPrefix
 		var unappliedFrom *int64
 		if gap.unappliedFrom != 0 {
 			from := int64(gap.unappliedFrom)
 			unappliedFrom = &from
-		}
-		if unappliedFrom != nil {
-			if _, err := tx.Exec(ctx, `update ci_event_gaps set unmeasured = true, unapplied_from = $3
-				where stream_epoch = $1 and closed_at is null and not operator_purge
-					and unapplied_from is null and first_seq = $2 and last_seq = $2`,
-				gap.epoch, int64(gap.firstSeq), *unappliedFrom); err != nil {
-				return nil, nil, false, err
-			}
 		}
 		// Once a lost prefix is recorded, observing the same range again does not
 		// change its time or invalidate status reads made after it.
@@ -343,7 +349,9 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 			return nil, nil, false, err
 		}
 		if gap.reason == ciGapRetentionPrefix {
-			tag, err := tx.Exec(ctx, `update ci_event_gaps set unmeasured = false, first_seq = $2, last_seq = $3
+			// A lost prefix that holds the copy an age alarm saw wait past the age limit proves that
+			// copy lost, so the alarm's row takes that copy as its extent.
+			tag, err := tx.Exec(ctx, `update ci_event_gaps set unmeasured = false, first_seq = unapplied_from, last_seq = unapplied_from
 				where stream_epoch = $1 and unmeasured and unapplied_from between $2 and $3`,
 				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq))
 			if err != nil {

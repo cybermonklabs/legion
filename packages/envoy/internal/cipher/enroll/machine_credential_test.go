@@ -261,14 +261,29 @@ func TestAPersonsSignInSessionRenewsOnlyWhileItsSignInIsTraded(t *testing.T) {
 		t.Fatalf("CredentialForKey: %v", err)
 	}
 	operator := person
+	before := time.Now()
 	enrolled, err := svc.Create(ctx, cred, Enrollment{Kind: "session", RuntimeID: "box-1", Operator: &operator, Thumbprint: "tp-person-session"})
+	after := time.Now()
 	if err != nil {
 		t.Fatalf("a person's session enrollment on a machine: %v", err)
 	}
+	oneLease := func(what string, answered, before, after time.Time) {
+		t.Helper()
+		recorded := leaseEnd(t, svc, enrolled.ID)
+		within(t, "the end of the lease that "+what+" recorded", recorded, before.Add(svc.Lease).Truncate(time.Microsecond), after.Add(svc.Lease))
+		if !answered.Equal(recorded) {
+			t.Fatalf("%s answered a lease ending %s and recorded one ending %s", what, answered, recorded)
+		}
+	}
+	oneLease("the enrollment", enrolled.LeaseExpires, before, after)
 	id := enrolled.ID.String()
-	if _, err := svc.Renew(ctx, id, ""); err != nil {
+	before = time.Now()
+	renewed, err := svc.Renew(ctx, id, "")
+	after = time.Now()
+	if err != nil {
 		t.Fatalf("the renewal of a person's sign-in session while its credential is live: %v; want it renewed", err)
 	}
+	oneLease("the renewal", renewed.LeaseExpires, before, after)
 
 	if _, err := svc.Store.Pool.Exec(ctx, `update launcher_credentials set expires_at = now() - interval '1 second' where id = $1`, credID); err != nil {
 		t.Fatal(err)

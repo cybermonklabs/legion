@@ -58,14 +58,14 @@ func serviceTokenVerifier(boot bootConfig, options ...oidc.LazyOption) *oidc.Ver
 	if len(boot.OIDCIssuers) == 0 {
 		return nil
 	}
-	return oidc.NewVerifierSet(boot.OIDCIssuers, boot.OIDCAudience, append(oidcDiscoveryRetry(boot), options...)...)
+	return oidc.NewVerifierSet(boot.OIDCIssuers, boot.OIDCAudience, append(oidcOptions(boot), options...)...)
 }
 
-func oidcDiscoveryRetry(boot bootConfig) []oidc.LazyOption {
-	return []oidc.LazyOption{
+func oidcOptions(boot bootConfig) []oidc.LazyOption {
+	return append([]oidc.LazyOption{
 		oidc.WithDiscoveryRetrySpacing(boot.OIDCDiscoveryRetry),
 		oidc.WithDiscoveryRetryFirst(boot.OIDCDiscoveryRetry),
-	}
+	}, oidcGiveUp(boot)...)
 }
 
 func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL string) (*ciphertoken.Verifier, error) {
@@ -82,6 +82,7 @@ func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL strin
 		ServesResults:     true,
 		ServesApproveOnly: true,
 		ServesDelegation:  true,
+		ServesDeploys:     true,
 	})
 }
 

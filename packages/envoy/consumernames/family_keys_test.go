@@ -23,7 +23,14 @@ func TestTheFamilyTableTakesOnlyItsFamilysKeys(t *testing.T) {
 	for _, c := range []struct{ name, family, logical string }{
 		{"the listener's durable in a daemon's store", "daemon/p", "listener-m"},
 		{"another project's durable in a daemon's store", "daemon/p", "legion-go-q-wake"},
+		{"another project's stored-notice durable in a daemon's store", "daemon/p", "legion-go-q-kept"},
 		{"a durable of a project that ends in the project's name", "daemon/p", "legion-go-xp-wake"},
+		{"private dispatch is not the public durable of a suffixed project", "daemon/ACME-private", "legion-go-ACME-private-dispatch"},
+		{"project wake is not the rank durable of a suffixed project", "daemon/ACME-wake", "legion-go-ACME-wake-project"},
+		{"the private project wake is not the rank durable of a suffixed project", "daemon/ACME-wake", "legion-go-ACME-wake-project%2"},
+		{"a third project wake", "daemon/ACME", "legion-go-ACME-wake-project%3"},
+		{"a second name of another kind", "daemon/ACME", "legion-go-ACME-wake%2"},
+		{"another project's access consumer", "daemon/PEER", "legion-go-ACME-project-access"},
 		{"a durable of no daemon kind", "daemon/p", "legion-go-p-other"},
 		{"another project's hand-off durable in a daemon's store", "daemon/p", "legion-go-q-answers"},
 		{"a hand-off durable under the project key, not its token, in a daemon's store", "daemon/A-B", "legion-go-A-B-answers"},
@@ -59,7 +66,12 @@ func TestTheFamilyTableTakesOnlyItsFamilysKeys(t *testing.T) {
 		{"daemon/p", "legion-go-p-github"},
 		{"daemon/p", "legion-go-p-wake"},
 		{"daemon/p", "legion-go-p-ready"},
+		{"daemon/p", "legion-go-p-kept"},
 		{"daemon/a-b", "legion-go-a-b-wake"},
+		{"daemon/ACME", "legion-go-ACME-private-dispatch"},
+		{"daemon/ACME", "legion-go-ACME-wake-project"},
+		{"daemon/ACME", "legion-go-ACME-wake-project%2"},
+		{"daemon/ACME", "legion-go-ACME-project-access"},
 		{"daemon/p", "legion-go-p-answers"},
 		{"daemon/A-B", "legion-go-ab-answers"},
 		{SessionFamily, "ses-A"},
@@ -119,7 +131,7 @@ func TestAReaderOfTheTableDeletesNoConsumerOfAKeyOutsideItsFamily(t *testing.T) 
 					h := plant(t, c.planted, c.plantedFixed)
 					naming, err := FamilyNaming(c.family, c.planted)
 					if err == nil {
-						_, err = reader(h, naming).Cleanup(ctx, c.planted)
+						_, _, err = reader(h, naming).Cleanup(ctx, c.planted)
 					}
 					refused(t, h, err)
 				})
@@ -131,7 +143,7 @@ func TestAReaderOfTheTableDeletesNoConsumerOfAKeyOutsideItsFamily(t *testing.T) 
 					if err != nil {
 						t.Fatal(err)
 					}
-					_, err = reader(h, naming).Cleanup(ctx, c.planted)
+					_, _, err = reader(h, naming).Cleanup(ctx, c.planted)
 					refused(t, h, err)
 				})
 			})
@@ -142,7 +154,7 @@ func TestAReaderOfTheTableDeletesNoConsumerOfAKeyOutsideItsFamily(t *testing.T) 
 					if err != nil {
 						t.Fatal(err)
 					}
-					if _, err := reader(h, naming).Cleanup(ctx, c.own); err != nil || !slices.Equal(h.server.deletes, []string{c.ownFixed}) || h.server.holds(c.ownFixed) {
+					if _, _, err := reader(h, naming).Cleanup(ctx, c.own); err != nil || !slices.Equal(h.server.deletes, []string{c.ownFixed}) || h.server.holds(c.ownFixed) {
 						t.Fatalf("control: the reader's Cleanup of its own %s = %v; deletes sent %v, the server still holds %s: %t; want %s deleted",
 							c.own, err, h.server.deletes, c.ownFixed, h.server.holds(c.ownFixed), c.ownFixed)
 					}

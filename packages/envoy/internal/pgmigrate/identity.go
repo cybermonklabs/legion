@@ -42,6 +42,8 @@ func (m Migration) AppliedChecksum() string {
 	return m.Checksum
 }
 
+// EarlierTexts with FirstText records an edited file's first text as applied whichever text ran, also
+// where the edit changed a statement, so that a release that holds only the first text still starts.
 type EarlierTexts struct {
 	FirstText bool
 	Versions  map[int]string
@@ -99,7 +101,7 @@ func replacesLineFor(id Identity, version int) (string, bool) {
 }
 
 func readReplaces(name string, version int, sql string) ([]Identity, error) {
-	if !containsFold(sql, replacesMarker) {
+	if !containsMarkerFold(sql, replacesMarker) {
 		return nil, nil
 	}
 	var replaces []Identity
@@ -148,9 +150,15 @@ func readReplaces(name string, version int, sql string) ([]Identity, error) {
 	return replaces, nil
 }
 
-func containsFold(s, substr string) bool {
-	for i := 0; i+len(substr) <= len(s); i++ {
-		if strings.EqualFold(s[i:i+len(substr)], substr) {
+func containsMarkerFold(sql, marker string) bool {
+	colon := strings.IndexByte(marker, ':')
+	for at := colon; at < len(sql); at++ {
+		next := strings.IndexByte(sql[at:], ':')
+		if next < 0 {
+			return false
+		}
+		at += next
+		if hasPrefixFold(sql[at-colon:], marker) {
 			return true
 		}
 	}
@@ -281,14 +289,14 @@ func (r *Refusal) Error() string {
 		}
 		declared = ", whose replaces lines name only " + strings.Join(names, ", ")
 	}
-	reset := "if this database ran another branch's or an earlier commit's migration, or an edited schema migration, reset it (drop it, create it empty and let the server migrate it)"
-	const replacesSafe = "a replaces line accepts this database as it is, so it is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's header says and its tests show; otherwise a database that ran an edited schema migration is reset instead"
+	reset := "if this database ran another branch's or an earlier commit's migration, or an edited schema migration, and need not keep its data, reset it (drop it, create it empty and let the server migrate it); otherwise start again the release that last ran on it, unless a migration was applied since"
+	const replacesSafe = "a replaces line is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's tests show; otherwise put the landed file back, or reset a database that need not keep its data"
 	if r.Text {
 		line, ok := replacesLineFor(Identity{Name: file.Name, Checksum: r.Recorded.Applied}, version)
-		head := fmt.Sprintf("version %d is recorded as %s, which this build's file of version %d, %s%s, accepts, but the text applied under it has sha256 %s, which neither that file nor its replaces lines name: %s, which is also the remedy where a later release created this database from empty",
+		head := fmt.Sprintf("version %d is recorded as %s, which this build's file of version %d, %s%s, accepts, but the text applied under it has sha256 %s, which neither that file nor its replaces lines name: %s",
 			version, r.Recorded.Identity, version, file.Identity(), declared, r.Recorded.Applied, reset)
 		if !ok {
-			return head + "; no replaces line can name that text, so a reset is the one remedy"
+			return head + "; no replaces line can name that text"
 		}
 		if first := file.RecordedIdentity(); first == file.Identity() {
 			firstLine, _ := replacesLineFor(first, version)
@@ -298,7 +306,7 @@ func (r *Refusal) Error() string {
 	}
 	line, ok := replacesLineFor(r.Recorded.Identity, version)
 	if !ok {
-		return fmt.Sprintf("version %d is recorded as %q sha256 %q, and this build's file of version %d is %s%s: %s; no replaces line can name what this row records, so a reset is the one remedy",
+		return fmt.Sprintf("version %d is recorded as %q sha256 %q, and this build's file of version %d is %s%s: %s; no replaces line can name what this row records",
 			version, r.Recorded.Identity.Name, r.Recorded.Identity.Checksum, version, file.Identity(), declared, reset)
 	}
 	return fmt.Sprintf("version %d is recorded as %s, and this build's file of version %d is %s%s: %s; if the edit is intended (%s), add this line to %s, after the replaces lines it has (its first replaces line names the identity version %d first shipped with): %s",
@@ -409,9 +417,13 @@ func writeFixes(ctx context.Context, q versionTable, table string, fixes []Fix) 
 
 func Record(ctx context.Context, q versionTable, table string, migration Migration) error {
 	recorded := migration.RecordedIdentity()
-	if _, err := q.Exec(ctx, "insert into "+pgx.Identifier{table}.Sanitize()+" (version, name, checksum, applied_checksum) values ($1::bigint, $2, $3, $4)",
-		pgx.QueryExecModeExec, migration.Version, recorded.Name, recorded.Checksum, migration.AppliedChecksum()); err != nil {
+	tag, err := q.Exec(ctx, "insert into "+pgx.Identifier{table}.Sanitize()+" (version, name, checksum, applied_checksum) values ($1::bigint, $2, $3, $4)",
+		pgx.QueryExecModeExec, migration.Version, recorded.Name, recorded.Checksum, migration.AppliedChecksum())
+	if err != nil {
 		return fmt.Errorf("record migration %s: %w", migration.Name, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("record migration %s: the insert into %s wrote %d rows, want 1: a trigger or rule on that table kept the row out", migration.Name, table, tag.RowsAffected())
 	}
 	return nil
 }

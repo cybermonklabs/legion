@@ -189,6 +189,10 @@ func TestCIServeWaitsForAReceiptLedgerThatCanProveCoverage(t *testing.T) {
 	}
 	serve("with the activation published just after the migration", "more than 5 minutes after the migration")
 	rig.exec(`update ci_lane_receipt_first set migrated_at = migrated_at - interval '1 hour'`)
+	serve("without any stored receipt", "UNKNOWN: ENVOY_CI_RECEIPTS retains no receipt")
+	if serving() {
+		t.Fatal("an empty receipt stream selected event evidence")
+	}
 	rig.storeReceipt(backfillSHA(999))
 	rig.exec(`delete from ci_lane_copy_first`)
 	receipts := func(set string) {
@@ -209,5 +213,32 @@ func TestCIServeWaitsForAReceiptLedgerThatCanProveCoverage(t *testing.T) {
 	serve("with every proof", "")
 	if !serving() {
 		t.Error("the served activation does not select event evidence")
+	}
+	var legacy bytes.Buffer
+	if code := runCILane(t.Context(), []string{"legacy"}, envGetter(rig.env), nil, &legacy, &legacy, nil); code != 0 {
+		t.Fatalf("roll back to legacy: exit %d\n%s", code, legacy.String())
+	}
+	rejected := contracts.Envelope{
+		Source: "envoy", SourceEventID: "refused-receipt",
+		Topic: cievidence.ReceiptsSubjectPrefix + "acme.widgets.status.success", Payload: `{}`,
+	}
+	data, err := json.Marshal(rejected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack, err := rig.js.Publish(rejected.Topic, data)
+	if err != nil || ack.Stream != cievidence.ReceiptsStream {
+		t.Fatalf("publish the malformed receipt: ack=%+v, err=%v", ack, err)
+	}
+	rig.awaitCIAck(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, ack.Sequence)
+	testwait.Until(t, "the receipt intake to record the acknowledgement", func() (int64, bool) {
+		var applied int64
+		err := rig.db.Pool.QueryRow(t.Context(), `select last_applied_seq from ci_event_positions where durable = $1 and worker = 0`,
+			cievidence.ReceiptsDurable).Scan(&applied)
+		return applied, err == nil && applied >= int64(ack.Sequence)
+	})
+	serve("after the intake acknowledged a refused receipt", "passed a receipt the intake never committed")
+	if serving() {
+		t.Error("an acknowledged but refused receipt selected event evidence")
 	}
 }

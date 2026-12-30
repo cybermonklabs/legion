@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,12 +18,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-func signalGeneration(pid int, sig syscall.Signal) error {
-	target := -pid
-	if os.Getpid() == 1 {
-		target = -1
+func signalEverything(sig syscall.Signal) error {
+	if f := fault.ProcKillError(syscall.Kill(-1, sig)); f != nil && f.Class != fault.Gone {
+		return fmt.Errorf("signal role processes: %w", f.Err)
 	}
-	if f := fault.ProcKillError(syscall.Kill(target, sig)); f != nil && f.Class != fault.Gone {
+	return nil
+}
+
+func signalGeneration(pid int, sig syscall.Signal) error {
+	if pid == 0 {
+		return errors.New("signal role processes: no process of the role is named, and process group 0 is the launcher's own")
+	}
+	if os.Getpid() == 1 {
+		return signalEverything(sig)
+	}
+	if f := fault.ProcKillError(syscall.Kill(-pid, sig)); f != nil && f.Class != fault.Gone {
 		return fmt.Errorf("signal role processes: %w", f.Err)
 	}
 	return nil
@@ -34,7 +44,7 @@ func procPIDs(root string) ([]int, error) {
 		return nil, err
 	}
 	pids := make([]int, 0, len(entries))
-	for _, entry := range entries {
+	for _, entry := range fault.ProcEntries(entries) {
 		name := entry.Name()
 		if name == "" || name[0] < '0' || name[0] > '9' {
 			continue
@@ -54,8 +64,14 @@ type namespaceProcesses struct {
 	others []int
 }
 
-func listNamespace(root string, held []int) (namespaceProcesses, error) {
-	pids, err := procPIDs(root)
+func listNamespace(root string, held []int, around func(read func() ([]int, error)) ([]int, error)) (namespaceProcesses, error) {
+	var pids []int
+	var err error
+	if around == nil {
+		pids, err = procPIDs(root)
+	} else {
+		pids, err = around(func() ([]int, error) { return procPIDs(root) })
+	}
 	if err != nil {
 		return namespaceProcesses{}, err
 	}
@@ -99,50 +115,71 @@ func listNamespace(root string, held []int) (namespaceProcesses, error) {
 }
 
 func statStateParentAndGroup(root string, pid int) (state string, ppid, pgid int, ok bool) {
+	state, ppid, pgid, ok, _ = readStat(root, pid)
+	return state, ppid, pgid, ok
+}
+
+func readStat(root string, pid int) (state string, ppid, pgid int, ok bool, err error) {
 	stat, err := os.ReadFile(root + "/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
-		return "", 0, 0, false
+		return "", 0, 0, false, unlessGone(pid, err)
 	}
 	end := strings.LastIndexByte(string(stat), ')')
 	if end < 0 {
-		return "", 0, 0, false
+		return "", 0, 0, false, nil
 	}
 	fields := strings.Fields(string(stat[end+1:]))
 	if len(fields) < 3 {
-		return "", 0, 0, false
+		return "", 0, 0, false, nil
 	}
 	ppid, errParent := strconv.Atoi(fields[1])
 	pgid, errGroup := strconv.Atoi(fields[2])
-	return fields[0], ppid, pgid, errParent == nil && errGroup == nil
+	return fields[0], ppid, pgid, errParent == nil && errGroup == nil, nil
+}
+
+func unlessGone(pid int, err error) error {
+	if f := fault.ProcError(fault.ProcAlive, err); f != nil && f.Class != fault.Gone {
+		return fmt.Errorf("read process %d: %w", pid, f.Err)
+	}
+	return nil
 }
 
 func exitedState(state string) bool { return state == "Z" || state == "X" }
 
 func liveTask(root string, pid int, leader string) int {
+	task, _ := readLiveTask(root, pid, leader)
+	return task
+}
+
+func readLiveTask(root string, pid int, leader string) (int, error) {
 	if !exitedState(leader) {
-		return pid
+		return pid, nil
 	}
 	tasks := root + "/" + strconv.Itoa(pid) + "/task"
 	entries, err := os.ReadDir(tasks)
 	if err != nil {
-		return 0
+		return 0, unlessGone(pid, err)
 	}
+	var unread error
 	for _, entry := range entries {
 		tid, err := strconv.Atoi(entry.Name())
 		if err != nil || tid == pid {
 			continue
 		}
-		if state, _, _, ok := statStateParentAndGroup(tasks, tid); ok && !exitedState(state) {
-			return tid
+		state, _, _, ok, err := readStat(tasks, tid)
+		if ok && !exitedState(state) {
+			return tid, nil
 		}
+		unread = cmp.Or(unread, err)
 	}
-	return 0
+	return 0, unread
 }
 
 type pidGuard struct {
-	mu     sync.Mutex
-	pids   map[int]bool
-	server map[int]bool
+	mu            sync.Mutex
+	pids          map[int]bool
+	server        map[int]bool
+	aroundListing func(read func() ([]int, error)) ([]int, error)
 }
 
 func (g *pidGuard) start(cmd *exec.Cmd) (int, error) {
@@ -220,7 +257,7 @@ func (g *pidGuard) reap() (bool, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	held := g.held()
-	listed, err := listNamespace("/proc", held)
+	listed, err := listNamespace("/proc", held, g.aroundListing)
 	if err != nil {
 		return false, fmt.Errorf("list role namespace processes: %w", err)
 	}
@@ -239,9 +276,12 @@ func (g *pidGuard) signalNamespace(sig syscall.Signal) error {
 	defer g.mu.Unlock()
 	held := g.held()
 	if len(held) == 0 {
-		return signalGeneration(0, sig)
+		if os.Getpid() != 1 {
+			return nil
+		}
+		return signalEverything(sig)
 	}
-	listed, err := listNamespace("/proc", held)
+	listed, err := listNamespace("/proc", held, g.aroundListing)
 	if err != nil {
 		return fmt.Errorf("list role namespace processes: %w", err)
 	}
@@ -335,9 +375,19 @@ func (m *manager) cleanExitedGeneration() {
 	}
 }
 
+func (m *manager) signalling() func(int, syscall.Signal) error {
+	if m.signal != nil {
+		return m.signal
+	}
+	return signalGeneration
+}
+
 func (m *manager) signalChild(active *child, sig syscall.Signal) error {
+	if active.process == nil {
+		return nil
+	}
 	if !m.namespaced {
-		return signalGeneration(active.pid, sig)
+		return m.signalling()(active.pid, sig)
 	}
 	if f := fault.ProcHandleSignalError(active.process.Signal(sig)); f != nil && f.Class != fault.Gone {
 		return fmt.Errorf("signal role %s: %w", m.role, f.Err)
@@ -345,12 +395,19 @@ func (m *manager) signalChild(active *child, sig syscall.Signal) error {
 	return nil
 }
 
+var errRoleMayRun = errors.New("the launcher cannot yet tell that nothing of it still runs")
+
 func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	m.mu.Lock()
 	if active.stopBy.IsZero() {
 		active.stopBy = time.Now().Add(grace)
 	}
+	endRun := active.endRun
 	m.mu.Unlock()
+	if endRun != nil {
+		endRun()
+	}
+	m.endRoleCommands(active.generation)
 	if err := m.signalChild(active, syscall.SIGTERM); err != nil {
 		return err
 	}
@@ -362,10 +419,27 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	var swept error
 	if err := active.sweep(); err != nil {
 		swept = fmt.Errorf("end role %s: %w", m.role, err)
+		if errors.Is(err, errRoleMayRun) {
+			return swept
+		}
 	}
 	if err := m.signalChild(active, syscall.SIGKILL); err != nil {
 		return errors.Join(swept, err)
 	}
-	<-active.done
-	return swept
+	select {
+	case <-active.done:
+		return swept
+	case <-active.unproven:
+	}
+	select {
+	case <-active.done:
+		return swept
+	default:
+		unproven := fmt.Errorf("generation %d of role %s has exited, and %w; it looks again every %s",
+			active.generation, m.role, errRoleMayRun, roleEndRetry)
+		if swept != nil {
+			return fmt.Errorf("%w: %w", unproven, swept)
+		}
+		return unproven
+	}
 }

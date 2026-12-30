@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
+import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
 import {
   commandName,
@@ -16,7 +17,6 @@ import {
   toolForCommand,
 } from "@legion/envoy-client/dispatch-command";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
-import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
 import type * as TypeScript from "typescript";
 import { z } from "zod";
 import type { TranscriptCall } from "./controller-p0-intake";
@@ -65,7 +65,7 @@ import {
   type RunFields,
   runFields,
   scoredRunScenario,
-} from "./run-names";
+} from "./run-names/run-names";
 import {
   controllerP0CaseCell,
   controllerP0Cells,
@@ -116,6 +116,7 @@ import {
   sessionId,
   shellSource,
   subagentSessions,
+  toolCommands,
   toolResults,
   withoutBodies,
 } from "./transcript";
@@ -178,7 +179,7 @@ const DaemonLine = z.looseObject({
 });
 const nonEmpty = z.string().min(1);
 const TEST_HANDOFF_KEYS = {
-  head: z.string().regex(RECORD_HEAD),
+  head: z.string().regex(COMMIT_ID_PATTERN),
   note: z.string().optional(),
   implementerProof: z.looseObject({ verdict: z.enum(["verified", "rejected"]), how: nonEmpty }),
   failures: z.array(z.looseObject({ check: z.string(), evidence: z.string() })).optional(),
@@ -271,7 +272,7 @@ function liveRead(runDir: string, skillsDir: string, logsDir: string) {
     }
     const expected =
       file && existsSync(file) ? [...readFileSync(file, "utf8").replace(/\n$/, "")].length : -1;
-    const spilled = got.includes("artifact://");
+    const spilled = /\b(?:artifact:\/\/|local:\/\/\d+\.log\b)/.test(got);
     const ok = !spilled && [...got].length === expected;
     if (ok) whole += 1;
     console.log(`${target}\t${[...got].length}\t${expected}\t${spilled}\t${ok}`);
@@ -2430,6 +2431,9 @@ function runCalls(runDir: string, matchCallResults = false): RunCall[] {
           if (started !== undefined && ended !== undefined && started <= ended)
             pending.call.window = { sourceSession, started, ended };
         }
+        const window = pending?.call.window;
+        for (const { name, args } of toolCommands(message))
+          calls.push({ tool: name, args, texts: [], ...(window === undefined ? {} : { window }) });
       }
       if (message?.role !== "assistant") continue;
       const started =
@@ -3103,22 +3107,17 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
 
 type AgentPart = { tool: string | undefined; args: unknown; text: string };
 
+function callPart(tool: string, args: unknown): AgentPart {
+  return { tool, args, text: [JSON.stringify(args ?? {}), ...strings(args)].join("\n") };
+}
+
 function agentParts(runDir: string, entries: SessionEntry[]): AgentPart[] {
   return [entries, ...subagentSessions(runDir, true).map((sub) => sub.entries)].flatMap((entries) =>
     entries.flatMap((entry) =>
       entry.message?.role !== "assistant"
-        ? []
+        ? toolCommands(entry.message).map(({ name, args }) => callPart(name, args))
         : (entry.message.content ?? []).flatMap((part): AgentPart[] => {
-            if (part.type === "toolCall")
-              return [
-                {
-                  tool: part.name ?? "tool",
-                  args: part.arguments,
-                  text: [JSON.stringify(part.arguments ?? {}), ...strings(part.arguments)].join(
-                    "\n"
-                  ),
-                },
-              ];
+            if (part.type === "toolCall") return [callPart(part.name ?? "tool", part.arguments)];
             const said = part.type === "thinking" ? field(part, "thinking") : part.text;
             return typeof said === "string"
               ? [{ tool: undefined, args: undefined, text: said }]
@@ -3963,9 +3962,10 @@ function scoreForwardRun(
   console.log(JSON.stringify(writeRunRow(dir, row)));
 }
 
-const FORWARD_CELL_MODELS: Readonly<Record<string, true>> = {
-  "claude-opus-5-5": true,
-  "gpt-6.2-sol": true,
+const FORWARD_CELL_FAMILIES: Readonly<Record<string, "claude" | "gpt">> = {
+  "claude-opus-5-5": "claude",
+  "claude-opus-5-6": "claude",
+  "gpt-6.2-sol": "gpt",
 };
 
 export function forwardCell(
@@ -4026,20 +4026,22 @@ export function forwardCell(
       const [model, ...otherModels] = [
         ...new Set(lines(path.join(dir, "model.txt")).map((line) => line.split("/").at(-1))),
       ];
-      if (
-        model === undefined ||
-        !Object.hasOwn(FORWARD_CELL_MODELS, model) ||
-        otherModels.length > 0
-      )
+      const family =
+        model !== undefined &&
+        otherModels.length === 0 &&
+        Object.hasOwn(FORWARD_CELL_FAMILIES, model)
+          ? FORWARD_CELL_FAMILIES[model]
+          : undefined;
+      if (family === undefined)
         throw new Error("the scored run does not name exactly one of the cell's models");
-      let models = cases.get(rebuilt.case.id);
-      if (models === undefined) {
+      let families = cases.get(rebuilt.case.id);
+      if (families === undefined) {
         if (cases.size >= caseCount) throw new Error(`the cell already has ${caseCount} cases`);
-        models = new Set();
-        cases.set(rebuilt.case.id, models);
+        families = new Set();
+        cases.set(rebuilt.case.id, families);
       }
-      if (models.has(model)) throw new Error(`duplicate ${model} run of ${rebuilt.case.id}`);
-      models.add(model);
+      if (families.has(family)) throw new Error(`duplicate ${family} run of ${rebuilt.case.id}`);
+      families.add(family);
       scored++;
       const from = sources.get(rebuilt.case.source) ?? { pass: 0, fail: 0, pending: 0, noticed: 0 };
       sources.set(rebuilt.case.source, from);

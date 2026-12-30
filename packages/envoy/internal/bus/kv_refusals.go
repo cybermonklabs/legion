@@ -8,6 +8,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 func refusedOn[T any](kv KeyValue, subjects []string, call func() (T, error)) (T, error) {
@@ -59,7 +61,7 @@ func writtenWithin[T any](kv KeyValue, caller context.Context, key string, send 
 	firstCtx := caller
 	if callerDeadline, ok := caller.Deadline(); ok {
 		var cancelFirst context.CancelFunc
-		firstCtx, cancelFirst = context.WithDeadline(caller, callerDeadline.Add(-noStreamMargin))
+		firstCtx, cancelFirst = context.WithDeadline(caller, callerDeadline.Add(-NoStreamMargin))
 		defer cancelFirst()
 	}
 	return refusedAfterOn(kv, kv.keySubjects(key), func() (T, error) {
@@ -73,7 +75,7 @@ func writtenWithin[T any](kv KeyValue, caller context.Context, key string, send 
 		deadline := kv.noStreamDeadlineFrom(caller, started)
 		span, cancelSpan := context.WithDeadline(caller, deadline)
 		defer cancelSpan()
-		retrySends, cancelRetries := context.WithDeadline(caller, deadline.Add(-noStreamMargin))
+		retrySends, cancelRetries := context.WithDeadline(caller, deadline.Add(-NoStreamMargin))
 		defer cancelRetries()
 		return sentAgainOn(kv, span, value, err, func() (T, error) {
 			if retrySends.Err() == nil {
@@ -114,35 +116,48 @@ func sentAgainOn[T any](kv KeyValue, span context.Context, value T, err error, s
 		}
 		return send()
 	}
-	gone := func(ctx context.Context) bool {
-		if kv.streams == nil {
-			return false
-		}
-		stream := "KV_" + kv.Bucket()
-		subject := "$KV." + kv.Bucket() + ".>"
-		return streamGone(ctx, kv.owner,
-			func() error {
-				_, err := kv.streams.Stream(ctx, stream)
-				return err
-			},
-			func(readCtx context.Context) (bool, error) {
-				return refusedOn(kv, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
-					lister := kv.streams.StreamNames(readCtx, jetstream.WithStreamListSubject(subject))
-					found := false
-					for name := range lister.Name() {
-						if name == stream {
-							found = true
-						}
-					}
-					if err := lister.Err(); err != nil {
-						return false, err
-					}
-					return found, nil
-				})
-			},
-		)
+	return sentAgainWhileNoStream(span, replay, kv.StreamGone)
+}
+
+// StreamGone reports whether kv's bucket stream is gone, read within ctx (streamGone): its info
+// read is answered "stream not found", which a lagging member holding the assignment can also give
+// before building its local copy, so it then reads $JS.API.STREAM.NAMES filtered by $KV.<bucket>.>
+// from the meta leader within the same run's read limit, reading the server's refusal as it arrives
+// (refusedOn): listed is a stream that stands, and absent, refused, unanswered or any error is
+// gone. An info read that finds the stream, or draws no answer, or fails otherwise - a stream that
+// is electing a leader, or a connection that is closed - is not gone, and neither is anything a
+// handle with no jetstream context reads. A bucket write that no stream took reads it before it is
+// sent again (sentAgainOn), and cmd/listener's lease before it opens its bucket again on a read
+// answered no responders (lease.reopenBucket).
+func (kv KeyValue) StreamGone(ctx context.Context) bool {
+	if kv.streams == nil {
+		return false
 	}
-	return sentAgainWhileNoStream(span, replay, gone)
+	stream := "KV_" + kv.Bucket()
+	subject := "$KV." + kv.Bucket() + ".>"
+	return streamGone(ctx, kv.owner,
+		func() error {
+			_, err := kv.streams.Stream(ctx, stream)
+			eventline.APIError("KeyValue.StreamGone", "STREAM.INFO", err)
+			return err
+		},
+		func(readCtx context.Context) (bool, error) {
+			return refusedOn(kv, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
+				lister := kv.streams.StreamNames(readCtx, jetstream.WithStreamListSubject(subject))
+				found := false
+				for name := range lister.Name() {
+					if name == stream {
+						found = true
+					}
+				}
+				if err := lister.Err(); err != nil {
+					eventline.APIError("KeyValue.StreamGone", "STREAM.NAMES", err)
+					return false, err
+				}
+				return found, nil
+			})
+		},
+	)
 }
 
 func (kv KeyValue) keySubjects(key string) func() []string {

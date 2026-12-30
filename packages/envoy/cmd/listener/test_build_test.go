@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-const promptListenerBuildFlags = "-X main.promptReconnectBuild=1 -X main.durableBindIntervalBuild=100ms" +
+const promptListenerBuildFlags = "-X main.publishBusCallLinesBuild=1" +
 	" -X main.discoveryRetrySpacingBuild=10ms -X main.discoveryRetryFirstBuild=20ms -X main.ciSummaryTickBuild=10ms"
 
 func listenerTestBinary(t testing.TB, extraFlags string) string {
@@ -22,9 +22,19 @@ func promptListenerBinary(t testing.TB) string {
 	return listenerTestBinary(t, "")
 }
 
+func armedListenerBinary(t testing.TB) string {
+	t.Helper()
+	return listenerTestBinary(t, " -X main.identityGiveUpBuild=none")
+}
+
 func silentCutListenerBinary(t testing.TB) string {
 	t.Helper()
 	return listenerTestBinary(t, " -X main.silentCutPingIntervalBuild=250ms")
+}
+
+func heldInterestScanListenerBinary(t testing.TB) string {
+	t.Helper()
+	return listenerTestBinary(t, " -X main.interestScanIdleBuild=1000h")
 }
 
 func shortGrantBackoffListenerBinary(t testing.TB) string {

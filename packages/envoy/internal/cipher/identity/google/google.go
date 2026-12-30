@@ -106,7 +106,9 @@ type Config struct {
 	// each one carries its account's service (BROKER_VM_SERVICES), the pins (BROKER_VM_PROJECTS
 	// and BROKER_VM_INSTANCES) and, where the two settings name them, the person and the project
 	// or the job's projects, and the session.
-	Machines []GoogleEntry
+	Machines           []GoogleEntry
+	ActorPilot         *exchange.ActorPilot
+	actorPilotAudience string
 	// BROKER_VM_SERVICES: the VM services, whitespace-separated name=<service account email>
 	// entries, such as example-service=example-fleet@example-project.iam.gserviceaccount.com. A name
 	// is lowercase letters, digits and hyphens, at most 64, not shared; the account is a user-managed
@@ -159,7 +161,7 @@ func New(c Config) (*Provider, error) {
 			return nil, fmt.Errorf("exchange: %s: an entry names the person and the project together or neither (project %q, person %q)", where, entry.Project, entry.Person)
 		}
 		if entry.Job.Listed() || entry.Person != "" {
-			if err := exchange.CheckGrant(where, entry.Person, entry.Project, entry.Job, entry.Session, false); err != nil {
+			if err := exchange.CheckGrant(where, entry.Person, entry.Project, entry.Job, exchange.FixedSessions(entry.Session), false); err != nil {
 				return nil, err
 			}
 		} else if entry.Session != "" && !exchange.ValidSession(entry.Session) {
@@ -171,7 +173,7 @@ func New(c Config) (*Provider, error) {
 		p.machines[entry.Account] = entry
 		p.listings = append(p.listings, exchange.Listing{
 			Where: where, Principal: Principal(entry.Account), Person: entry.Person, Project: entry.Project,
-			Session: entry.Session, Service: entry.Service, Job: entry.Job,
+			Session: exchange.FixedSessions(entry.Session), Service: entry.Service, Job: entry.Job,
 		})
 	}
 	return p, nil
@@ -183,8 +185,8 @@ func (p *Provider) TokenTypes() []identity.TokenType {
 	machine := identity.TokenType{Name: SubjectTokenType, Tolerance: tolerance, Launcher: identity.LauncherMachine}
 	person := identity.TokenType{Name: PersonTokenType, Tolerance: tolerance, Actor: ActorTokenTypeMachine, Launcher: identity.LauncherSignIn}
 	actor := identity.TokenType{Name: ActorTokenTypeMachine, Tolerance: tolerance, ActorOnly: true}
-	if p.config.Audience != "" {
-		p.configure(&machine, p.config.Audience)
+	if audience := p.config.exchangeAudience(); audience != "" {
+		p.configure(&machine, audience)
 	}
 	if p.config.PersonAudience != "" {
 		p.configure(&person, p.config.PersonAudience)

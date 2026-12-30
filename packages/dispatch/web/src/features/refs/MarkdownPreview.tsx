@@ -9,6 +9,7 @@ import { RecordIssue } from "./role-holders";
 import { SEARCH_HIGHLIGHT_SELECTOR, SearchHighlightClassName } from "./search-highlight";
 import type { TaskCommentScope } from "./task-comments";
 import type { TextSource } from "./text-references";
+import { sameDisplayTree } from "./tree-fragment";
 import { type DecorateMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
 
@@ -37,7 +38,7 @@ export function MarkdownPreview({
 }: {
   className?: string;
   elementTiming?: string;
-  fullTitle?: boolean;
+  fullTitle?: boolean | string;
   highlightClassName?: string;
   lead?: string;
   lines: 1 | 2 | 3;
@@ -65,7 +66,10 @@ export function MarkdownPreview({
     const element = root.current;
     const drawn = paint.current;
     const mark =
-      drawn?.markdown === markdown && drawn.tree === tree && drawn.lead === lead && drawn.hasWords
+      drawn?.markdown === markdown &&
+      sameDisplayTree(drawn.tree, tree) &&
+      drawn.lead === lead &&
+      drawn.hasWords
         ? (elementTiming ?? null)
         : null;
     if (element === null || element.getAttribute("elementtiming") === mark) return;
@@ -73,7 +77,11 @@ export function MarkdownPreview({
     else element.setAttribute("elementtiming", mark);
   }, [elementTiming, lead, markdown, tree]);
   const textPaint = (current: boolean) => {
-    if (!current) return;
+    if (!current) {
+      paint.current = undefined;
+      syncTiming();
+      return;
+    }
     const element = root.current;
     if (element === null) return;
     const hasWords = Boolean(element.textContent?.trim());
@@ -111,7 +119,7 @@ export function MarkdownPreview({
     {
       pictures: "inline",
       decorate,
-      onRendered: elementTiming === undefined && onTextPaint === undefined ? undefined : textPaint,
+      onRendered: textPaint,
       rawHtml: "text",
       references,
       taskComments,
@@ -120,8 +128,8 @@ export function MarkdownPreview({
   );
   useLayoutEffect(syncTiming, [syncTiming]);
   const { reads, text: title } = usePlainHeadline(
-    fullTitle ? tree : undefined,
-    fullTitle ? markdown : undefined,
+    fullTitle === true ? tree : undefined,
+    fullTitle === true ? markdown : undefined,
     { source, surface, taskComments }
   );
   return (
@@ -131,7 +139,7 @@ export function MarkdownPreview({
       data-markdown-pending={isPending || undefined}
       data-markdown-preview=""
       ref={root}
-      title={title?.text}
+      title={typeof fullTitle === "string" ? fullTitle : title?.text}
     >
       {reads}
       {}

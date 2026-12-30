@@ -9,15 +9,19 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -27,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/push/pushstore"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -45,7 +50,7 @@ const (
 
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
-	storetest.Main(m)
+	os.Exit(storetest.Main(m))
 }
 
 type senderTest struct {
@@ -448,7 +453,7 @@ func TestSlowMembershipCheckDoesNotHoldAnotherRecipientsFirstPush(t *testing.T) 
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(12 * time.Second):
+			case <-f.clock.After(12 * time.Second):
 				return ErrMembershipUnavailable
 			}
 		}
@@ -456,9 +461,16 @@ func TestSlowMembershipCheckDoesNotHoldAnotherRecipientsFirstPush(t *testing.T) 
 	}
 	f.sender = NewSender(cfg)
 	f.reconcile()
-	start := time.Now()
-	f.send()
-	if elapsed := time.Since(start); elapsed >= 10*time.Second {
+	start := f.clock.Now()
+	sent := make(chan error, 1)
+	go func() {
+		_, err := f.sender.sendDue(f.ctx, f.waiting)
+		sent <- err
+	}()
+	armed := f.clock.AwaitArmedAt(t, "the slow membership check's own wait", start.Add(12*time.Second))
+	f.clock.Set(armed[0])
+	checkTest(t, testwait.Receive(t, "the sender's pass", sent))
+	if elapsed := f.clock.Now().Sub(start); elapsed >= 10*time.Second {
 		t.Fatalf("first push to the other recipient took %s, want less than 10s", elapsed)
 	}
 	if !slices.Equal(checked, []string{subscriberLogin, other}) {
@@ -575,7 +587,7 @@ func TestSenderMeetsItsDelayUnderLoad(t *testing.T) {
 	f.pass()
 	hub, listen := f.hub()
 	cfg := f.config()
-	cfg.Events = hub.Wake(api.EventsChannel)
+	cfg.Events = hub.Wake(core.EventsChannel)
 	type receipt struct {
 		ask string
 		at  time.Time
@@ -802,7 +814,7 @@ func (f *senderTest) logout(sessions *peoplestore.PgSessionStore, generation int
 		cancel()
 		f.t.Fatal(err)
 	}
-	handler, background := routes.New(app)
+	handler, background := routes.New(app, api.Register, roles.All)
 	f.t.Cleanup(func() { cancel(); testwait.Returns(f.t, "router background stopped", background.Wait) })
 	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(subscriberLogin, generation, signing, true))
 	checkTest(f.t, err)
@@ -820,17 +832,109 @@ func (f *senderTest) logout(sessions *peoplestore.PgSessionStore, generation int
 func TestEndedMembershipDeletesSubscriptions(t *testing.T) {
 	t.Parallel()
 	f := newSenderTest(t)
-	f.device(canonical, 0)
-	f.device(canonical, 0)
+	sessions := peoplestore.NewPgSessionStore(f.db)
+	first, err := sessions.EnsureSession(f.ctx, subscriberLogin)
+	checkTest(t, err)
+	f.device(canonical, first)
+	f.device(canonical, first)
 	f.pass()
 	cfg := f.config()
-	cfg.ConfirmMembership = func(context.Context, string) error { return ErrMembershipEnded }
+	cfg.ConfirmMembership = func(ctx context.Context, login string) error {
+		checkTest(t, sessions.RevokeSessions(ctx, login))
+		return ErrMembershipEnded
+	}
 	f.sender = NewSender(cfg)
 	f.ask("Membership has lapsed?")
 	f.pass()
 	f.requests(0)
 	if n := f.number(`select count(*) from push_subscriptions`); n != 0 {
 		t.Fatalf("ended membership subscriptions left = %d", n)
+	}
+}
+
+// A person can sign in again between the end of a sign-in and the delete of its subscriptions: the
+// device stored under the new sign-in stays and gets its push once that sign-in is confirmed.
+func TestASignInMadeAfterTheEndedOneKeepsItsDevice(t *testing.T) {
+	t.Parallel()
+	f := newSenderTest(t)
+	sessions := peoplestore.NewPgSessionStore(f.db)
+	first, err := sessions.EnsureSession(f.ctx, subscriberLogin)
+	checkTest(t, err)
+	device := f.device(canonical, first)
+	f.device(canonical, first)
+	f.pass()
+	cfg := f.config()
+	confirmations := 0
+	cfg.ConfirmMembership = func(ctx context.Context, login string) error {
+		if confirmations++; confirmations > 1 {
+			return nil
+		}
+		checkTest(t, sessions.RevokeSessions(ctx, login))
+		current, _, err := sessions.CurrentSessionGeneration(ctx, login)
+		checkTest(t, err)
+		device.SessionGeneration = current
+		checkTest(t, f.storeDevice(ctx, device))
+		return ErrMembershipEnded
+	}
+	f.sender = NewSender(cfg)
+	f.ask("Does the new sign-in keep its device?")
+	f.pass()
+	f.requests(0)
+	if all, kept := f.number(`select count(*) from push_subscriptions`),
+		f.number(`select count(*) from push_subscriptions where endpoint = $1`, device.Endpoint); all != 1 || kept != 1 {
+		t.Fatalf("%d subscriptions left, %d of them the new sign-in's; want that one alone", all, kept)
+	}
+	f.clock.Advance(time.Second)
+	f.pass()
+	if got := f.requests(1)[0].Endpoint; got != device.Endpoint {
+		t.Fatalf("the push went to %q, want the new sign-in's device %q", got, device.Endpoint)
+	}
+}
+
+type duringSend struct {
+	http.RoundTripper
+	run func()
+}
+
+func (d duringSend) RoundTrip(r *http.Request) (*http.Response, error) {
+	d.run()
+	return d.RoundTripper.RoundTrip(r)
+}
+
+// The answer to a push whose wait ended while it was sent says nothing about the delivery of the
+// ask's next wait.
+func TestALateResultOfAPushLeavesTheNextWaitsDelivery(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusCreated, http.StatusBadRequest, http.StatusServiceUnavailable} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			t.Parallel()
+			f := newSenderTest(t)
+			f.device(canonical, 0)
+			f.pass()
+			id := f.ask("Does this ask wait two times?")
+			f.reconcile()
+			f.service.SetStatus(status)
+			waiting := f.waiting
+			cfg := f.config()
+			client := *cfg.Client
+			client.Transport = duringSend{client.Transport, sync.OnceFunc(func() {
+				f.answer(id)
+				f.reconcile()
+				f.clock.Advance(time.Second)
+				f.exec(`update asks set state = 'open', answer = null where id = $1`, id)
+				f.reconcile()
+			})}
+			cfg.Client = &client
+			_, err := NewSender(cfg).sendDue(f.ctx, waiting)
+			checkTest(t, err)
+			f.requests(1)
+			if n := f.number(`select count(*) from push_deliveries where sent_at is null and attempts = 0 and next_attempt_at = found_at`); n != 1 {
+				t.Fatalf("%d deliveries of the second wait are due and untouched after the first one's late %d, want 1", n, status)
+			}
+			f.service.SetStatus(http.StatusCreated)
+			f.send()
+			f.requests(2)
+		})
 	}
 }
 

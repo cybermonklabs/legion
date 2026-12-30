@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A sync of a project's architecture sources whose import Dispatch itself failed to store answers
+  500 and records nothing on the source: `POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync`,
+  `POST …/architecture-sources/sync`, `POST …/architecture-source/sync` and
+  `POST /api/v2/projects/{key}/architecture-syncs`. It answered 200 with the failure as the source's
+  `last_error`, appended `architecture.sync_failed`, and gave a retry under the same
+  `Idempotency-Key` that answer again. The retry now imports what the first try did not. A failure
+  of GitHub, or of the notes, is recorded and answered as before.
+time: 2026-12-28T21:02:00Z
+custom:
+  Issue: INFRA-7486

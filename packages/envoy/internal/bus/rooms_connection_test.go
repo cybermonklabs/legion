@@ -139,7 +139,7 @@ func expectRoomLoss(t *testing.T, sub *bus.RoomSubscription) {
 	select {
 	case <-sub.Lost():
 	default:
-		t.Fatal("no Lost signal after the probe reached the subscription")
+		t.Fatal("no Lost signal")
 	}
 }
 
@@ -320,7 +320,7 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 		events, covered := bus.HookCoverage(rig.client)
 		require.Equal(t, before+1, events)
 		require.Equal(t, before, covered)
-		expectNoRoomLoss(t, sub)
+		expectRoomLoss(t, sub)
 		close(release)
 		require.Equal(t, before+1, waitRoomCoverage(t, rig.client, before))
 		stall, err := rig.client.HookStall()
@@ -329,7 +329,7 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 		flushRoomConnection(t, rig.client.Connection())
 		rig.publish(t, roomRelay, "P1")
 		require.Equal(t, "P1", testwait.Receive(t, "probe P1", got))
-		expectRoomLoss(t, sub)
+		expectNoRoomLoss(t, sub)
 	})
 
 	t.Run("C5", func(t *testing.T) {
@@ -378,7 +378,7 @@ func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 			require.NoError(t, err)
 			flushRoomConnection(t, rig.admin)
 
-			ctx := testwait.Context(t)
+			ctx := testnats.Context(t)
 			type result struct {
 				replies bus.RoomReplies
 				err     error

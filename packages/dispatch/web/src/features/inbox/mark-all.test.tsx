@@ -19,7 +19,7 @@ import {
 } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { DispatchEvent, MyRepliesResponse, MyReplyRow } from "../../api/types";
-import { ControlRow } from "../../components/ControlRow";
+import { ControlRow } from "../../components/list/ControlRow";
 import { dangerText } from "../../theme/shell-classes";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -70,9 +70,7 @@ function Bar({ filters = {} }: { filters?: InboxFilters }): ReactNode {
       <output data-testid="unread">{(read.data?.rows ?? []).filter((t) => t.unread).length}</output>
       <ControlRow
         actions={
-          markAll.offered
-            ? [{ icon: null, label: "Mark all read", more: true, onPress: markAll.markAll }]
-            : []
+          markAll.offered ? [{ label: "Mark all read", more: true, onPress: markAll.markAll }] : []
         }
       />
       {markAll.failure === "refused" ? (

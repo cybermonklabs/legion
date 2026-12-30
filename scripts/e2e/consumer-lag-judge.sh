@@ -23,8 +23,15 @@ if [ "$started_us" -lt "$from_us" ]; then
   exit 1
 fi
 result=$(jq -Rsr --argjson from_us "$from_us" --argjson to_us "$to_us" --arg started "$started" --arg project "$project" '
-  def micros: capture("^(?<s>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.(?<f>[0-9]{1,9}))?Z$") |
+  def parse_micros: capture("^(?<s>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.(?<f>[0-9]{1,9}))?Z$") |
     ((.s + "Z") | fromdateiso8601) * 1000000 + ((.f // "") + "000000" | .[0:6] | tonumber);
+  (split("\n") | if .[-1] == "" then .[:-1] else . end | to_entries |
+    map(.key as $k | .value | (try {ok: true, v: fromjson} catch {ok: false}) + {line: ($k + 1)})) as $lines |
+  [$lines[] | select(.ok | not) | .line] as $unparsed |
+  [$lines[] | select(.ok) | .v] as $parsed |
+  ([$parsed[] | objects | (.at, (.consumers | arrays[] | objects | .lastHandledAt)) | strings]
+    | unique | map({key: ., value: (try parse_micros catch null)}) | from_entries) as $timestamps |
+  def micros: if type == "string" then . as $value | $timestamps[$value] // ($value | parse_micros) else parse_micros end;
   def nonnegative: type == "number" and . >= 0;
   def instant: type == "string" and (try (micros | true) catch false);
   def consumer: type == "object" and (.name | type == "string") and (.waiting | nonnegative) and
@@ -70,10 +77,6 @@ result=$(jq -Rsr --argjson from_us "$from_us" --argjson to_us "$to_us" --arg sta
       {name: $name, from: $earlier.open, to: $later.open, earlier: $earlier.at, later: $later.at, t: $later.t}] |
     min_by(.t) // null;
   def in_range: [.[] | (.at | micros) as $at | select($at >= $from_us and $at < $to_us) | . + {minute: (($at / 60000000) | floor)}];
-  (split("\n") | if .[-1] == "" then .[:-1] else . end | to_entries |
-    map(.key as $k | .value | (try {ok: true, v: fromjson} catch {ok: false}) + {line: ($k + 1)})) as $lines |
-  [$lines[] | select(.ok | not) | .line] as $unparsed |
-  [$lines[] | select(.ok) | .v] as $parsed |
   [$lines[] | select(.ok) | {line, m: (.v | try (.at | micros / 60000000 | floor) catch null)} | select(.m != null)] as $placed |
   [$unparsed[] as $u | {lo: ([$placed[] | select(.line < $u) | .m] | max // -1), hi: ([$placed[] | select(.line > $u) | .m] | min // 1e18)}] as $brackets |
   def unparsed_in($a; $b): [$brackets[] | select(.lo <= $b and .hi >= $a)] | length;
@@ -94,10 +97,19 @@ result=$(jq -Rsr --argjson from_us "$from_us" --argjson to_us "$to_us" --arg sta
       elif missing != null then "FAIL: NATS did not find \(missing)"
       elif over != null then "FAIL: \(over)'"'"'s oldest message is over 300 s old"
       elif longest_gap.length > 5 then "FAIL: \(longest_gap.length) minutes in a row with no counted sample, from \(longest_gap.start * 60 | todate)"
-      elif silent_hour != null then "FAIL: \(silent_hour.name) handled no message in hour \(silent_hour.k) of the window, from \((($from_us / 1000000) | floor) + silent_hour.k * 3600 | todate)"
-      elif give_up_rise != null then "FAIL: \(give_up_rise.name)'"'"'s open give-ups rose from \(give_up_rise.from) to \(give_up_rise.to) between the samples at \(give_up_rise.earlier) and \(give_up_rise.later)"
-      elif ([.[] | select(counted) | .minute] | unique | length) < 1380 then "FAIL: fewer than 1380 distinct minutes"
-      else "PASS: \([.[] | select(counted) | .minute] | unique | length) distinct minutes" end
+      else
+        silent_hour as $hour |
+        if $hour != null then "FAIL: \($hour.name) handled no message in hour \($hour.k) of the window, from \((($from_us / 1000000) | floor) + $hour.k * 3600 | todate)"
+        else
+          give_up_rise as $rise |
+          if $rise != null then "FAIL: \($rise.name)'"'"'s open give-ups rose from \($rise.from) to \($rise.to) between the samples at \($rise.earlier) and \($rise.later)"
+          else
+            ([.[] | select(counted) | .minute] | unique | length) as $minutes |
+            if $minutes < 1380 then "FAIL: fewer than 1380 distinct minutes"
+            else "PASS: \($minutes) distinct minutes" end
+          end
+        end
+      end
     end
   end) |
   if startswith("FAIL") then

@@ -841,13 +841,15 @@ func TestAStatusReceiptSettlesOnlyOnAnAnswerHoldingItsStatus(t *testing.T) {
 
 // The loss repair reads one commit status through GitHub's GraphQL, whose StatusContext names the
 // context's current status and carries no numeric id (its only id is a node id), so the reader's
-// answer holds none. Such an answer settles a status receipt whose status GitHub created no later
-// than the answer's, since the context's current status is the receipt's status or a newer one. An
-// answer older than the receipt's status settles nothing, which is what a stale read looks like.
-// Mutants: an answer with no id settling nothing (ci/x keeps reading ci_copy_not_applied; fails);
-// an answer with no id settling whatever its time (the older answer settles it; fails); the
-// reader's answer carrying an id again (the test's own check of the reader fails).
-func TestAStatusReceiptSettlesOnTheContextsCurrentStatusWithNoID(t *testing.T) {
+// answer holds none. Such an answer settles no receipt of its own second, since GitHub documents no
+// order among the statuses of one second. The receipt settles on an answer that names the receipt's
+// status id as the newest of its second, which the repair reads from the REST status list, and an
+// id-less read of that second with another state does not replace the held status under its id.
+// Mutants: an id-less answer of the receipt's second settling it (fails); an answer with an id
+// settling nothing (ci/x keeps reading ci_copy_not_applied; fails); an id-less read of the held
+// status's second replacing it under the held id (ci/x reads success; fails); the reader's answer
+// carrying an id again (the test's own check of the reader fails).
+func TestAStatusReceiptSettlesOnTheContextsCurrentStatusOnlyWithItsID(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
 	var seq sequence
@@ -900,8 +902,75 @@ func TestAStatusReceiptSettlesOnTheContextsCurrentStatusWithNoID(t *testing.T) {
 		t.Errorf("an answer with no id, holding a status GitHub created before the receipt's, settled the receipt")
 	}
 	read(testStatus{sha, "ci/x", "failure", 0, lost.created, botA}, stamp(61))
+	if !notApplied() {
+		t.Errorf("an answer with no id, holding a status of the receipt's own second, settled the receipt")
+	}
+	byID := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/x", HeadSHA: sha,
+		Reason: contracts.RepairColdStart, Boundary: 6, BoundaryEpoch: copyEpoch, ReadAt: stamp(62), BackfillStartedAt: stamp(62), Status: 200,
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{lost.rest()}),
+	}), testEpoch+100, seq.take())
+	byID.Stream = bus.Stream
+	if r := applyCommitted(t, pool, registry, byID)[0]; r.Refused != "" || r.Parked != "" {
+		t.Fatalf("apply the read of the status by its id: %+v", r)
+	}
 	if gap, ok := readHead(t, pool, testRepo, sha).Touched("ci/x"); ok {
-		t.Errorf("the context's current status, read with no id, left ci/x reading %+v", gap)
+		t.Errorf("the receipt's status read with its id left ci/x reading %+v", gap)
+	}
+	read(testStatus{sha, "ci/x", "success", 0, lost.created, botA}, stamp(63))
+	if got := statusesOf(readHead(t, pool, testRepo, sha), "ci/x"); !reflect.DeepEqual(got, []cievidence.Status{lost.served()}) {
+		t.Errorf("an id-less read of the held status's second with another state left ci/x at %+v, want the held status %+v", got, lost.served())
+	}
+}
+
+// GitHub's GraphQL read of one context names no status id, and GitHub documents no order among a
+// context's statuses within one second, so an id-less answer of the held status's second replaces
+// nothing, whatever boundary its read began at: the late answer of a read begun before the held
+// position, with another state, keeps the held status. Only an id-less answer begun at or after the
+// held position that repeats the held status's state, target and description confirms it.
+// Mutants: the no-replacement rule kept only for a read begun at or after the held position (the
+// earlier read's success replaces the held failure; fails); an id-less repeat confirming the held
+// status whatever its boundary (known_at moves to the earlier read's time; fails).
+func TestAnIDLessReadOfTheHeldSecondReplacesNothingWhateverItsBoundary(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	var seq sequence
+	sha := strings.Repeat("d", 40)
+	idless := func(s testStatus, boundary uint64, readAt time.Time) Message {
+		t.Helper()
+		listed := s.rest()
+		delete(listed, "id")
+		return repairOf(t, contracts.RepairInput{
+			Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: s.context, Need: receiptNeed, HeadSHA: sha,
+			Reason: contracts.RepairOverdue, Boundary: boundary, BoundaryEpoch: testEpoch, ReadAt: readAt, Status: 200,
+			Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{listed}),
+		}, seq.take())
+	}
+	knownAt := func() time.Time {
+		t.Helper()
+		var known time.Time
+		if err := pool.QueryRow(ctx, `select known_at from ci_commit_statuses where head_sha = $1 and context = 'ci/t'`, sha).Scan(&known); err != nil {
+			t.Fatal(err)
+		}
+		return known
+	}
+	held := testStatus{sha, "ci/t", "failure", 0, stamp(50), nil}
+	applyEach(t, pool, idless(held, 20, stamp(60)))
+	if got := statusesOf(readHead(t, pool, testRepo, sha), "ci/t"); !reflect.DeepEqual(got, []cievidence.Status{held.served()}) {
+		t.Fatalf("control: the first id-less answer left ci/t at %+v, want %+v", got, held.served())
+	}
+	applyEach(t, pool, idless(testStatus{sha, "ci/t", "success", 0, stamp(50), nil}, 19, stamp(61)))
+	if got := statusesOf(readHead(t, pool, testRepo, sha), "ci/t"); !reflect.DeepEqual(got, []cievidence.Status{held.served()}) {
+		t.Errorf("an id-less success of the held failure's second, from a read begun at boundary 19 before the held position 20, left ci/t at %+v; want the held failure %+v",
+			got, held.served())
+	}
+	applyEach(t, pool, idless(held, 19, stamp(70)))
+	if got := knownAt(); !got.Equal(stamp(60)) {
+		t.Errorf("an id-less repeat of the held failure from boundary 19, before the held position 20, moved known_at to %s; want %s", got, stamp(60))
+	}
+	applyEach(t, pool, idless(held, 20, stamp(80)))
+	if got := knownAt(); !got.Equal(stamp(80)) {
+		t.Errorf("control: an id-less repeat of the held failure begun at the held position left known_at at %s; want %s", got, stamp(80))
 	}
 }
 
@@ -1193,6 +1262,10 @@ func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
 	}
 	receipt("taken-again", "ci/x", replaced, 6)
 	receipt("taken-again", "ci/x", current, 3)
+	if _, err := pool.Exec(ctx, `update ci_receipt_debts set status_created_at = $2, status_id = 102
+		where delivery_guid = 'taken-again' and stream_epoch = $1`, replaced, stamp(50)); err != nil {
+		t.Fatal(err)
+	}
 	receipt("present", "ci/other", replaced, 7)
 	if got := unread(); got != "present@5 taken-again@5 taken-again@6" {
 		t.Fatalf("control: the receipts read unread as %q, want one row of the delivery in each incarnation and the other delivery's", got)
@@ -1218,6 +1291,17 @@ func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
 	if settled != "taken-again/ci/x" {
 		t.Errorf("the read recorded the settlements %q, want the answered delivery's object alone", settled)
 	}
+	if _, err := pool.Exec(ctx, `update ci_receipt_debts set status_created_at = $2, status_id = 103
+		where delivery_guid = 'taken-again' and stream_epoch = $1`, replaced, stamp(50)); err != nil {
+		t.Fatal(err)
+	}
+	if got := unread(); !strings.Contains(got, "taken-again@5") {
+		t.Errorf("the settlement covered an unproved status version, unread %q", got)
+	}
+	if _, err := pool.Exec(ctx, `update ci_receipt_debts set status_id = 102
+		where delivery_guid = 'taken-again' and stream_epoch = $1`, replaced); err != nil {
+		t.Fatal(err)
+	}
 	receipt("other", "ci/x", replaced, 4)
 	receipt("later", "ci/x", replaced, 2)
 	if got := unread(); got != "later@5 other@5 present@5" {
@@ -1237,6 +1321,25 @@ func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
 	}
 	if got := unread(); strings.Contains(got, "taken-again") {
 		t.Errorf("the row of the settled delivery reads unread as %q once its answered sibling is gone; want the settlement record keeping it settled", got)
+	}
+
+	receipt("timestamp-only", "ci/clock", replaced, 18)
+	receipt("timestamp-only", "ci/clock", current, 12)
+	if _, err := pool.Exec(ctx, `update ci_receipt_debts set status_created_at = $2, status_id = 0
+		where delivery_guid = 'timestamp-only' and stream_epoch = $1`, replaced, stamp(170)); err != nil {
+		t.Fatal(err)
+	}
+	answer := testStatus{sha, "ci/clock", "success", 0, stamp(170), botA}.rest()
+	delete(answer, "id")
+	timestampOnly := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/clock", HeadSHA: sha,
+		Reason: contracts.RepairColdStart, Boundary: 12, BoundaryEpoch: current, ReadAt: stamp(180), BackfillStartedAt: stamp(180), Status: 200,
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{answer}),
+	}), testEpoch+100, seq.take())
+	timestampOnly.Stream = bus.Stream
+	apply(timestampOnly)
+	if got := unread(); !strings.Contains(got, "timestamp-only@5") || strings.Contains(got, "timestamp-only@6") {
+		t.Errorf("an answer without a numeric ID must leave the same-second receipt unread in the replaced epoch alone, got %q", got)
 	}
 }
 
@@ -1294,10 +1397,16 @@ func TestAWindowViewReadBeforeACoveredGapClearsIsNotCurrent(t *testing.T) {
 // but Read serves no status of it while the marker's gap stands (Verification v19 c-one-writer (5)),
 // nor after an answer with no status of the context or a failed answer; another context is
 // untouched; a later delivery, or an answer begun after the marker that holds the context's status,
-// clears the mark. GitHub's GraphQL read of one context gives no status id: such an answer at the
-// held status's created_at, begun at the marker, is the newer read and keeps the held id (plan §5).
+// clears the mark. GitHub's GraphQL read of one context gives no status id, and GitHub documents no
+// order of a context's statuses within one second, while the marker dropped its status's id: such an
+// answer at the held status's created_at, begun at the marker, never clears the marker, even where it
+// repeats the held status's state, target and description, and keeps the held status either way; an
+// answer that names the held status by its id as the context's newest clears it.
 // Mutants: the marker dropped (the context reads whole; fails); an answer with no id ordered by id
-// (the held success stays; fails); the held status served under its marker (fails).
+// (the held success stays; fails); the held status served under its marker (fails); an id-less
+// answer of another state at the held second taken as newer under the held id, or clearing the
+// marker (fails); an id-less answer repeating the held status clearing the marker (fails); an answer
+// naming the held status by its id leaving the marker (fails).
 func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -1371,12 +1480,38 @@ func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 		Reason: contracts.RepairBodyOmitted, Boundary: marker, BoundaryEpoch: testEpoch, ReadAt: stamp(70), Status: 200,
 		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{noID}),
 	}, seq.take()))
-	want := failure.served()
-	want.ID = held.id
 	head = readHead(t, pool, testRepo, sha)
-	if gap, ok := head.Touched("ci/legacy"); ok || !reflect.DeepEqual(statusesOf(head, "ci/legacy"), []cievidence.Status{want}) {
-		t.Errorf("an answer with no id at the held status's created_at, begun at the marker, left gap %+v (%t) and statuses %+v; want cleared and %+v",
-			gap, ok, statusesOf(head, "ci/legacy"), want)
+	if _, ok := head.Touched("ci/legacy"); !ok || len(statusesOf(head, "ci/legacy")) != 0 {
+		t.Errorf("an answer with no id and another state at the held status's created_at, begun at the marker, = statuses %+v, touched %t; want no status served and touched",
+			statusesOf(head, "ci/legacy"), ok)
+	}
+	// The marker dropped its status's id, and GitHub documents no order of a context's statuses
+	// within one second: an id-less answer repeating the held status at its second cannot show that
+	// the marker's status is not a newer one of that second, so it keeps the marker.
+	repeated := held.rest()
+	delete(repeated, "id")
+	applyEach(t, pool, repairOf(t, contracts.RepairInput{
+		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/legacy", Need: "5", HeadSHA: sha,
+		Reason: contracts.RepairBodyOmitted, Boundary: marker, BoundaryEpoch: testEpoch, ReadAt: stamp(80), Status: 200,
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{repeated}),
+	}, seq.take()))
+	head = readHead(t, pool, testRepo, sha)
+	if _, ok := head.Touched("ci/legacy"); !ok || len(statusesOf(head, "ci/legacy")) != 0 {
+		t.Errorf("an answer with no id repeating the held status at its created_at, begun at the marker, = statuses %+v, touched %t; want the marker kept and no status served",
+			statusesOf(head, "ci/legacy"), ok)
+	}
+	// The REST status list names each status with its id, newest first: the held status as the
+	// newest of the context, read after the marker, shows the marker's status is no newer, so it
+	// clears the marker.
+	applyEach(t, pool, repairOf(t, contracts.RepairInput{
+		Kind: contracts.GithubStatusKind, Repo: testRepo, ObjectName: "ci/legacy", Need: "5", HeadSHA: sha,
+		Reason: contracts.RepairBodyOmitted, Boundary: marker, BoundaryEpoch: testEpoch, ReadAt: stamp(90), Status: 200,
+		Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{held.rest()}),
+	}, seq.take()))
+	head = readHead(t, pool, testRepo, sha)
+	if gap, ok := head.Touched("ci/legacy"); ok || !reflect.DeepEqual(statusesOf(head, "ci/legacy"), []cievidence.Status{held.served()}) {
+		t.Errorf("control: an answer with the held status's id, begun at the marker, left gap %+v (%t) and statuses %+v; want cleared and %+v",
+			gap, ok, statusesOf(head, "ci/legacy"), held.served())
 	}
 }
 

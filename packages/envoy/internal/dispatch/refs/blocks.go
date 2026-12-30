@@ -307,7 +307,7 @@ type VersionBlocks struct {
 	Number     int
 	At         time.Time
 	Markdown   string
-	Blocks     []model.ArtifactBlock
+	Blocks     []pmdoc.BlockOffset
 	Located    []text.Located
 	Pointers   []Pointer
 	Origins    text.Origins
@@ -332,6 +332,7 @@ type BlockIndexing struct {
 	firstIndexing  bool
 	publicationSeq *int64
 	won            bool
+	part           bool
 	// form is the database's form, which every read of a stored version the pass makes goes
 	// through (textSince, respelledBlocks): as PlanBlocks took it, and versions.HeadForm for the
 	// typed-node pass's share of an index (planTies, PlanOpenedAskTies), which only the server,
@@ -546,8 +547,8 @@ func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index 
 	stale := index.stand.stale()
 	indexing.won, indexing.namesSurvivingRows = true, index.stand.owed || stale
 	writer := version.Record.Writer
-	nodes, fits := indexing.indexedNodes(version.Blocks)
-	texts := indexing.planBlockTexts(index, version.Markdown, version.Origins, nodes, fits, now)
+	nodes := indexing.indexedNodes(version.Blocks)
+	texts := indexing.planBlockTexts(index, version.Markdown, version.Origins, nodes, now)
 	if err := indexing.planTextSince(ctx, q, index); err != nil {
 		return BlockIndexing{}, err
 	}
@@ -556,7 +557,7 @@ func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index 
 	if err != nil {
 		return BlockIndexing{}, err
 	}
-	parents, placed, err := indexing.planBlockParents(ctx, q, index, nodes, fits, version.Typed.askParents, nil, writer)
+	parents, placed, err := indexing.planBlockParents(ctx, q, index, nodes, version.Typed.askParents, nil, writer)
 	if err != nil {
 		return BlockIndexing{}, err
 	}
@@ -577,33 +578,41 @@ func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index 
 }
 
 // indexedNodes is the step of a pass that reads the version's render (blocks): it answers the
-// version's unique blocks (uniqueBlocks) and, beside each, whether its address fits the store's
-// key (blockFits), which every later step reads rather than asking again, and it logs a warning
-// naming the document and the version for the blocks past either bound.
-func (b *BlockIndexing) indexedNodes(blocks []model.ArtifactBlock) ([]model.ArtifactBlock, []bool) {
+// version's nodes (versionNodes), which every later step reads where they stand rather than
+// from a copy, and it logs a warning naming the document and the version for the blocks past
+// either bound.
+func (b *BlockIndexing) indexedNodes(blocks []pmdoc.BlockOffset) versionNodes {
 	artifactID, version, refKey := b.artifactID, b.version, b.refKey
-	nodes, long, longest := uniqueBlocks(blocks)
+	nodes := versionNodes{blocks: blocks, refKey: refKey, repeated: repeatedBlockIDs(blocks)}
+	long, longest, unaddressable := 0, 0, 0
+	for position, block := range blocks {
+		switch {
+		case longBlockID(block.ID):
+			long, longest = long+1, max(longest, len(block.ID))
+		case nodes.node(position) && !nodes.fits(position):
+			unaddressable++
+		}
+	}
 	if long > 0 {
 		slog.Warn("dispatch: block ids past the bound are not graph nodes; a mention inside one of their blocks starts at the block holding it",
 			"artifact", artifactID, "version", version, "blocks", long, "longest_bytes", longest, "bound_bytes", text.MaxBlockIDBytes)
 	}
-	fits, unaddressable := blockFits(refKey, nodes)
 	if unaddressable > 0 {
 		slog.Warn("dispatch: block addresses past the bound are no nodes of the store; their rows carry no node address and the pass states no fact about them",
 			"artifact", artifactID, "version", version, "blocks", unaddressable, "ref_key_bytes", len(refKey), "bound_bytes", MaxBlockNodeBytes)
 	}
-	return nodes, fits
+	return nodes
 }
 
-// planBlockTexts is the step of a pass that compares each of the version's blocks (nodes, with
-// fits whether each one's address fits the store's key) with the row the index holds of it,
-// reading its text out of markdown: it records on the indexing the blocks whose text this
-// version changed, with their types, sums, excerpts (BlockExcerpt, around the dashboard URLs of
-// origins) and texts, and the blocks it deleted, and answers what the later steps read of them
-// (blockTexts). now is the transaction's now(), the time a row the pass inserts is dated by.
-func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origins text.Origins, nodes []model.ArtifactBlock, fits []bool, now time.Time) blockTexts {
+// planBlockTexts is the step of a pass that compares each of the version's nodes with the row
+// the index holds of it, reading its text out of markdown: it records on the indexing the blocks
+// whose text this version changed, with their types, sums, excerpts (BlockExcerpt, around the
+// dashboard URLs of origins) and texts, and the blocks it deleted, and answers what the later
+// steps read of them (blockTexts). now is the transaction's now(), the time a row the pass
+// inserts is dated by.
+func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origins text.Origins, nodes versionNodes, now time.Time) blockTexts {
 	stored, refKey := maps.Clone(index.blocks), b.refKey
-	b.firstIndexing = len(stored) == 0
+	b.firstIndexing = index.unindexed()
 	// The blocks whose text this version changed (new, changed or restored), and those it
 	// deleted. held is each block's row as the indexing leaves it, which a later indexing of the
 	// document in this transaction plans against (Held): a row the pass writes names its node
@@ -612,7 +621,7 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 	// stamped, may hold its tree in that renderer's spelling, and is a candidate for
 	// KeepRespelled; every other block whose text moved takes this version, which this build
 	// renders, so the index holds it as respellable no longer.
-	held := make(map[string]storedBlock, len(nodes))
+	held := make(map[string]storedBlock, len(nodes.blocks))
 	respellable := maps.Clone(index.respellable)
 	// The blocks of this version whose row names no node, each with the time that row was
 	// written: a pre-store row, which the node step (planBlockNodes) gives its node and its
@@ -626,16 +635,20 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 	// the sum the index holds reads the hex out of one buffer this loop keeps, and only a
 	// block this version writes a row for takes a string of its own.
 	var sum blockSumHex
-	for position, block := range nodes {
+	for position, block := range nodes.blocks {
+		if !nodes.node(position) {
+			continue
+		}
+		fits := nodes.fits(position)
 		body := markdown[block.From:block.To]
 		blockTextSum(&sum, body)
 		previous, kept := stored[block.ID]
 		delete(stored, block.ID)
 		if kept && previous.node == "" {
-			nodeless = append(nodeless, nodelessBlock{id: block.ID, typ: block.Type, joined: previous.joined, fits: fits[position]})
+			nodeless = append(nodeless, nodelessBlock{id: block.ID, typ: block.Type, joined: previous.joined, fits: fits})
 		}
 		if kept && previous.sum == string(sum[:]) {
-			held[block.ID] = storedBlock{sum: previous.sum, joined: previous.joined, node: namedNode(refKey, block.ID, fits[position])}
+			held[block.ID] = storedBlock{sum: previous.sum, joined: previous.joined, node: namedNode(refKey, block.ID, fits)}
 			continue
 		}
 		hexSum := string(sum[:])
@@ -643,7 +656,7 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 		if kept {
 			joined = previous.joined
 		}
-		held[block.ID] = storedBlock{sum: hexSum, joined: joined, node: namedNode(refKey, block.ID, fits[position])}
+		held[block.ID] = storedBlock{sum: hexSum, joined: joined, node: namedNode(refKey, block.ID, fits)}
 		excerpt := BlockExcerpt(body, origins)
 		if storedAt, other := respellable[block.ID]; other {
 			b.candidates = append(b.candidates, respellCandidate{block: block, body: body, sum: hexSum, excerpt: excerpt, storedAt: storedAt})
@@ -652,7 +665,7 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 		b.ids, b.types, b.sums = append(b.ids, block.ID), append(b.types, block.Type), append(b.sums, hexSum)
 		b.excerpts = append(b.excerpts, excerpt)
 		b.textIDs, b.texts = append(b.textIDs, block.ID), append(b.texts, &body)
-		written = append(written, writtenBlock{fits: fits[position], inserted: !kept})
+		written = append(written, writtenBlock{fits: fits, inserted: !kept})
 	}
 	// In id order, so the rows this pass writes and the facts it states come in an order a
 	// reader of the log can predict, which a map's iteration would not give.
@@ -746,8 +759,7 @@ type blockTexts struct {
 }
 
 // writtenBlock is one block whose document_blocks row the pass writes: whether its address fits
-// the store's key, as blockFits answered it once for the version's blocks, and whether the pass
-// inserts its row.
+// the store's key (versionNodes.fits), and whether the pass inserts its row.
 type writtenBlock struct {
 	fits, inserted bool
 }
@@ -891,10 +903,10 @@ func (b BlockIndexing) Held() BlockIndex {
 // nodes of the blocks it states (graphstore.QueueNodes), then the blocks KeepRespelled kept,
 // which take this text's sha256 and excerpt and keep their changed version and time, then the
 // blocks the version deleted, which document_blocks loses, and the blocks it changed, with their
-// excerpts and their node columns; the text each of those blocks has at this version, recorded in
-// document_block_texts, a deleted block's as no text, after which the edges at it stop resolving
-// until a version holds its id again; the parent of each block it places, with its node columns;
-// the links its blocks hold; and the version recorded as indexed (document_indexed_versions). It
+// excerpts, parents, positions and node columns; the text each of those blocks has at this
+// version, a deleted block's as no text, after which the edges at it stop resolving until a
+// version holds its id again; placements on rows not written above; the links its blocks hold;
+// and the version recorded as indexed (document_indexed_versions). It
 // queues no window of its own. A pass that lost the fence queues nothing of its own: only the node
 // write of what the caller had it state beside it (VersionBlocks.Beside), where there is any. One
 // whose row the fence's statement refuses fails the batch there (queueStand). Whether the stand
@@ -914,7 +926,9 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 		return
 	}
 	artifactID, version := b.artifactID, b.version
-	b.queueStand(batch)
+	if !b.part {
+		b.queueStand(batch)
+	}
 	graphstore.QueueNodes(batch, b.stated)
 	if len(b.respelledIDs) > 0 {
 		batch.Queue(fmt.Sprintf("record the blocks version %d of %s holds respelled", version, artifactID), `
@@ -929,22 +943,28 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 		`, artifactID, b.deleted)
 	}
 	if len(b.ids) > 0 {
+		parents, positions := b.takeUpsertPlacements()
 		batch.Queue(fmt.Sprintf("record the blocks version %d of %s changed", version, artifactID), `
-			insert into document_blocks (artifact_id, block_id, node_id, node_kind, node_address, type, text_sha256, excerpt, changed_version, changed_at)
+			insert into document_blocks (artifact_id, block_id, node_id, node_kind, node_address, type, text_sha256, excerpt, changed_version, changed_at, parent_block_id, position)
 			select $1::uuid, b.id, a.ref_key || '#' || b.id,
-			       case when octet_length(a.ref_key || '#' || b.id) <= $9 then $8 end,
-			       case when octet_length(a.ref_key || '#' || b.id) <= $9 then a.ref_key || '#' || b.id end,
-			       b.type, b.sum, b.excerpt, b.since, b.since_at
-			from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::int[], $7::timestamptz[])
-			     as b (id, type, sum, excerpt, since, since_at)
+			       case when b.position is not null or octet_length(a.ref_key || '#' || b.id) <= $9 then $8 end,
+			       case when b.position is not null then $12::text || '#' || b.id
+			            when octet_length(a.ref_key || '#' || b.id) <= $9 then a.ref_key || '#' || b.id end,
+			       b.type, b.sum, b.excerpt, b.since, b.since_at, b.parent, b.position
+			from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::int[], $7::timestamptz[], $10::text[], $11::int[])
+			     as b (id, type, sum, excerpt, since, since_at, parent, position)
 			cross join (select ref_key from artifacts where id = $1::uuid) a
 			on conflict (artifact_id, block_id) do update set
 				type = excluded.type,
 				text_sha256 = excluded.text_sha256,
 				excerpt = excluded.excerpt,
 				changed_version = excluded.changed_version,
-				changed_at = excluded.changed_at
-		`, artifactID, b.ids, b.types, b.sums, b.excerpts, b.since, b.sinceAt, BlockNodeKind, MaxBlockNodeBytes)
+				changed_at = excluded.changed_at,
+				node_kind = case when excluded.position is not null then excluded.node_kind else document_blocks.node_kind end,
+				node_address = case when excluded.position is not null then excluded.node_address else document_blocks.node_address end,
+				parent_block_id = case when excluded.position is not null then excluded.parent_block_id else document_blocks.parent_block_id end,
+				position = coalesce(excluded.position, document_blocks.position)
+		`, artifactID, b.ids, b.types, b.sums, b.excerpts, b.since, b.sinceAt, BlockNodeKind, MaxBlockNodeBytes, parents, positions, b.refKey)
 	}
 	if len(b.textIDs) > 0 {
 		batch.Queue(fmt.Sprintf("record the block texts of version %d of %s", version, artifactID), `
@@ -955,6 +975,9 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	}
 	b.queueBlockParents(batch)
 	b.queueBlockRefs(batch)
+	if b.part {
+		return
+	}
 	batch.Queue(fmt.Sprintf("record version %d of %s indexed", version, artifactID), `
 		insert into document_indexed_versions (artifact_id, version) values ($1, $2)
 		on conflict (artifact_id, version) do nothing
@@ -983,7 +1006,7 @@ func IndexBlocks(
 	version int,
 	versionAt time.Time,
 	markdown string,
-	blocks []model.ArtifactBlock,
+	blocks []pmdoc.BlockOffset,
 	located []text.Located,
 	pointers []Pointer,
 	origins text.Origins,
@@ -1237,7 +1260,7 @@ const EmbeddedTextVersion = 1
 // The title the windows embed is read first, and the one statement that writes them is the only
 // one after it, so the transaction takes its transaction id at that statement and holds it only
 // to the commit.
-func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown string, blocks []model.ArtifactBlock) error {
+func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown string, blocks []pmdoc.BlockOffset) error {
 	title, err := documentTitle(ctx, tx, artifactID)
 	if err != nil {
 		return err
@@ -1288,8 +1311,8 @@ const settleUnindexedDocumentWindowsStatement = `
 
 // DocumentWindows builds the windows for a document in the same order as its block index.
 // Blocks with ids the index does not use are omitted.
-func DocumentWindows(title, markdown string, blocks []model.ArtifactBlock) []itemblocks.Window {
-	nodes, _, _ := uniqueBlocks(blocks)
+func DocumentWindows(title, markdown string, blocks []pmdoc.BlockOffset) []itemblocks.Window {
+	nodes := versionNodes{blocks: blocks, repeated: repeatedBlockIDs(blocks)}
 	return itemblocks.DocumentWindows(title, documentBlockTexts(markdown, nodes))
 }
 
@@ -1303,16 +1326,16 @@ func documentTitle(ctx context.Context, q store.Queryer, artifactID string) (str
 	return title, nil
 }
 
-// documentBlockTexts is each block of nodes holding text of its own, in document order, with
-// that text (markdown[From:To]): a block inside another is left out, since the window of its
-// parent already holds its text and no window should embed one passage twice. nodes are in
+// documentBlockTexts is each of nodes holding text of its own, in document order, with that text
+// (markdown[From:To]): a block inside another is left out, since the window of its parent
+// already holds its text and no window should embed one passage twice. The blocks are in
 // document order, each parent before its children, so a block starting before the last kept one
 // ended is inside it.
-func documentBlockTexts(markdown string, nodes []model.ArtifactBlock) []itemblocks.WindowBlock {
-	blocks := make([]itemblocks.WindowBlock, 0, len(nodes))
+func documentBlockTexts(markdown string, nodes versionNodes) []itemblocks.WindowBlock {
+	blocks := make([]itemblocks.WindowBlock, 0, len(nodes.blocks))
 	end := 0
-	for _, node := range nodes {
-		if node.To <= node.From || node.From < end {
+	for position, node := range nodes.blocks {
+		if !nodes.node(position) || node.To <= node.From || node.From < end {
 			continue
 		}
 		end = node.To
@@ -1341,20 +1364,20 @@ type blockState struct {
 // when none of them changed therefore leaves every row's vector, attempts and wait as they
 // stand, and an owner left with no block loses every window it had.
 //
-// The whole write is one statement, so a document of fifty windows costs one round trip, and the
-// marker that listed the owner is settled in that same round trip, an item's and a document's
-// alike (clearItemWindowsOwed, WriteDocumentWindows). It is the last statement of the
-// transaction that sends it, and everything it writes was decided before it, so the transaction
-// takes its transaction id here and holds it only to the commit (WriteDocumentWindows,
-// WriteItemWindows). The windows go through jsonb_to_recordset in the top-level select; the
-// state query, the stamp of what it returns and the delete are common table expressions, and
-// Postgres runs a data-modifying one exactly once and to completion whether or not the select
-// reads it. The delete cannot race the enqueue: it names only ids the new set does not hold, and
-// the enqueue writes only ids it does.
+// The write is one statement, sent with the lock before it (lockWindows), so a document of fifty
+// windows costs one round trip, and the marker that listed the owner is settled in that same
+// round trip, an item's and a document's alike (clearItemWindowsOwed, WriteDocumentWindows). It is
+// the last statement of the transaction that sends it, and everything it writes was decided before
+// the lock, so the transaction takes its transaction id here and holds it only to the commit
+// (WriteDocumentWindows, WriteItemWindows). The windows go through jsonb_to_recordset in the
+// top-level select; the state query, the stamp of what it returns and the delete are common table
+// expressions, and Postgres runs a data-modifying one exactly once and to completion whether or not
+// the select reads it. The delete cannot race the enqueue: it names only ids the new set does not
+// hold, and the enqueue writes only ids it does.
 //
-// The delete names the kind twice, as the parameter and in the literal list of every window
-// kind, because a generic plan knows nothing of what the parameter holds: the literal list is
-// what lets the planner prove embeddings_window_owner's partial predicate and read the owner's
+// The lock and the delete name the kind twice, as the parameter and in the literal list of every
+// window kind, because a generic plan knows nothing of what the parameter holds: the literal list
+// is what lets the planner prove embeddings_window_owner's partial predicate and read the owner's
 // rows through that index.
 func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
 	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
@@ -1362,6 +1385,7 @@ func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows
 		return err
 	}
 	batch := &pgx.Batch{}
+	store.QueueLockWait(batch, "", lockWindows, kind, ownerKey)
 	restore := store.QueueStatementTimeout(batch, windowsStatementTimeout)
 	batch.Queue(statement, args...)
 	restore()
@@ -1373,20 +1397,27 @@ func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows
 
 const windowsStatementTimeout = 150 * time.Second
 
-// queueWindows is writeWindows' one statement queued on a write phase's batch, for a writer that
-// decides the windows before it writes anything and sends its writes as one batch: the delete of
-// a post, whose item is left with no block and so with no window (TombstoneItem).
+const lockWindows = `
+	select from embeddings
+	where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2
+	order by kind, id
+	for update`
+
+// queueWindows is writeWindows' lock and statement queued on a write phase's batch, for a writer
+// that decides the windows before it writes anything and sends its writes as one batch: the delete
+// of a post, whose item is left with no block and so with no window (TombstoneItem).
 func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
 	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
 	if err != nil {
 		return err
 	}
+	b.QueueLockWait(fmt.Sprintf("lock the windows of %s %s", kind, ownerKey), lockWindows, kind, ownerKey)
 	b.Queue(fmt.Sprintf("write the windows of %s %s", kind, ownerKey), statement, args...)
 	return nil
 }
 
-// windowsStatement is the one statement writeWindows sends and queueWindows queues, with its
-// arguments.
+// windowsStatement is the write that writeWindows sends and queueWindows queues behind the lock,
+// with its arguments.
 func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state blockState) (string, []any, error) {
 	type row struct {
 		Suffix string   `json:"suffix"`
@@ -1604,6 +1635,11 @@ func namedNode(refKey, blockID string, fits bool) string {
 	return blockNodeAddress(refKey, blockID)
 }
 
+func (i BlockIndex) unindexed() bool {
+	return len(i.blocks) == 0 ||
+		i.stand.held && i.stand.version == nil && i.stand.storeVersion == nil && i.stand.latestIndexed == nil
+}
+
 // NodeOf is the node the document_blocks row of block blockID names in the index as it stands -
 // as ReadBlockIndex read it, or as a planned indexing leaves it (BlockIndexing.Held) before its
 // write phase has run - and false where the index holds no row of that block or its row names no
@@ -1746,7 +1782,7 @@ type heldTarget struct {
 // pointer from its typed block (pointerPairs), a mention from the innermost of nodes holding its
 // start. A mention no block holds, and an external URL, write none; nor does a block's mention of
 // a target its own pointers account for (PlanBlocks).
-func blockPairs(nodes []model.ArtifactBlock, located []text.Located, pointers []Pointer) []blockPair {
+func blockPairs(nodes versionNodes, located []text.Located, pointers []Pointer) []blockPair {
 	pairs, pointed := pointerPairs(nodes, pointers)
 	pairs = slices.Grow(pairs, len(located))
 
@@ -1765,7 +1801,7 @@ func blockPairs(nodes []model.ArtifactBlock, located []text.Located, pointers []
 		if !ok {
 			continue
 		}
-		held := heldTarget{blockID: nodes[holders[i]].ID, target: target}
+		held := heldTarget{blockID: nodes.id(holders[i]), target: target}
 		if counts[held] == 0 {
 			mentions = append(mentions, held)
 		}
@@ -1794,7 +1830,7 @@ func blockPairs(nodes []model.ArtifactBlock, located []text.Located, pointers []
 // from that holder. A holder with no offset (a list item, a table cell) is never a node, so a typed
 // block after it is the id's node and keeps its pointers. One whose block is no node (an id past
 // the bound, say) or not its own writes nothing and is charged against no mention.
-func pointerPairs(nodes []model.ArtifactBlock, pointers []Pointer) ([]blockPair, map[heldTarget]int) {
+func pointerPairs(nodes versionNodes, pointers []Pointer) ([]blockPair, map[heldTarget]int) {
 	if len(pointers) == 0 {
 		return nil, nil
 	}
@@ -1803,14 +1839,19 @@ func pointerPairs(nodes []model.ArtifactBlock, pointers []Pointer) ([]blockPair,
 		kind string
 	}
 	written := make(map[pointerKey]struct{}, len(pointers))
-	nodeTypes := make(map[string]string, len(nodes))
-	for _, node := range nodes {
-		nodeTypes[node.ID] = node.Type
+	holders := make(map[string]int, len(pointers))
+	for _, pointer := range pointers {
+		holders[pointer.Block] = -1
+	}
+	for position, block := range nodes.blocks {
+		if at, named := holders[block.ID]; named && at < 0 && nodes.node(position) {
+			holders[block.ID] = position
+		}
 	}
 	pairs := make([]blockPair, 0, len(pointers))
 	pointed := make(map[heldTarget]int, len(pointers))
 	for _, pointer := range pointers {
-		if typ, ok := nodeTypes[pointer.Block]; !ok || typ != pointer.BlockType {
+		if at := holders[pointer.Block]; at < 0 || nodes.blocks[at].Type != pointer.BlockType {
 			continue
 		}
 		target, _ := TargetOf(pointer.Target)
@@ -1881,7 +1922,7 @@ func BlockLinks(ctx context.Context, q store.Queryer, who model.Actor, fromArtif
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list the block links from %s to %s: %w", fromArtifact, toArtifact, err)
 	}
-	nodes, err := resolveNodes(ctx, q, who, true, ends)
+	nodes, err := resolveNodes(ctx, q, who, true, allScopes, ends)
 	if err != nil {
 		return nil, err
 	}
@@ -1979,7 +2020,7 @@ func BlockTargets(
 	q store.Queryer,
 	artifactID string,
 	address DocumentAddress,
-	written []model.ArtifactBlock,
+	written []pmdoc.BlockOffset,
 	pointers []pmdoc.BlockPointer,
 	actor model.Actor,
 ) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
@@ -1990,10 +2031,14 @@ func BlockTargets(
 		own[node.ID] = node.Type
 	}
 	found := make(map[string]pmdoc.BlockTarget, len(pointers))
-	var elsewhere, qualified []string
+	var elsewhere, qualified, issues []string
 	for _, pointer := range pointers {
 		target := pointer.Target
 		nodeID := text.TargetID(target)
+		if target.Kind == "issue" {
+			issues = append(issues, nodeID)
+			continue
+		}
 		// A ref_key holds no '#', so the node id's document part ends at its first one.
 		if document, _, _ := strings.Cut(nodeID, "#"); document != writing.Document {
 			elsewhere = append(elsewhere, nodeID)
@@ -2002,6 +2047,11 @@ func BlockTargets(
 			}
 		} else if typ, ok := own[target.Block]; ok {
 			found[nodeID] = pmdoc.BlockTarget{Types: []string{typ}, Document: writing.Document, Issue: writing.Issue}
+		}
+	}
+	if len(issues) != 0 && writing.Issue != "" && actor.Credential != nil {
+		if err := issueNeedTargets(ctx, q, actor, issues, found); err != nil {
+			return pmdoc.BlockWriting{}, nil, err
 		}
 	}
 	if len(elsewhere) == 0 {
@@ -2075,9 +2125,31 @@ func BlockTargets(
 	return writing, found, nil
 }
 
+func issueNeedTargets(ctx context.Context, q store.Queryer, actor model.Actor, issues []string, found map[string]pmdoc.BlockTarget) error {
+	viewer, err := access.Resolve(ctx, q, actor)
+	if err != nil {
+		return err
+	}
+	rows, err := q.Query(ctx, `select i.key from issues i where i.key = any($1) and `+
+		access.ProjectClause("i.project_key", "$2")+` and `+VisibleKind("issue", "i.key", "$3"),
+		issues, access.VisibilityArgument(viewer), VisibilityArg(actor))
+	if err != nil {
+		return fmt.Errorf("read the issues the plan needs: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var issue string
+		if err := rows.Scan(&issue); err != nil {
+			return err
+		}
+		found[issue] = pmdoc.BlockTarget{Issue: issue}
+	}
+	return rows.Err()
+}
+
 // blockFirstVersion is a left join lateral, aliased alias, over the first version that held block
 // block of document artifact (SQL expressions of the outer row): F, the lowest version
-// document_block_texts records a text of the block in, as alias.version, and F's authors and
+// document_block_history records a text of the block in, as alias.version, and F's authors and
 // time as alias.authors and alias.created_at. alias.known is whether Dispatch knows the block was
 // made in F (madeThereSQL). A block first seen when its document was first indexed, or after a
 // version no block-aware build indexed, may be older than F. A block with no recorded text leaves
@@ -2086,9 +2158,9 @@ func blockFirstVersion(alias, artifact, block string) string {
 	return `left join lateral (
 		select t.version, ` + madeThereSQL("t.artifact_id", "t.version") + ` as known,
 		       v.authors, v.created_at
-		from document_block_texts t
+		from document_block_history t
 		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
-		where t.artifact_id = ` + artifact + ` and t.block_id = ` + block + ` and t.text is not null
+		where t.artifact_id = ` + artifact + ` and t.block_id = ` + block + ` and t.present
 		order by t.version limit 1
 	) ` + alias + ` on true`
 }
@@ -2183,7 +2255,7 @@ func RemovedBlockNode(ctx context.Context, q store.Queryer, document model.Graph
 		MadeAt:        madeAt,
 		ChangedBy:     changedBy,
 		ChangedAt:     removedAt,
-		Parent:        &model.NodeParent{Kind: "artifact", ID: documentID, Ref: document.Ref},
+		Parent:        &model.NodeParent{Kind: "artifact", ID: documentID, Ref: document.Ref, NamedDocument: documentParentNamed(documentID)},
 		ParentVersion: held,
 	}
 	setStored(&node, stored)
@@ -2193,7 +2265,8 @@ func RemovedBlockNode(ctx context.Context, q store.Queryer, document model.Graph
 // OwedBlock is a block of a document whose block index is owed, as OwedBlockNode reads it for a
 // reader.
 type OwedBlock struct {
-	// Seen is whether the reader may see the document, by its kind's predicate (VisibleKind).
+	// Seen is whether the reader may see the document, by its kind's predicate (VisibleKind) and,
+	// where the reader's viewer does not see every row, its access rule (nodeKind.access).
 	// Nothing else is read of a document the reader may not see, and every other field is then
 	// empty.
 	Seen bool
@@ -2236,6 +2309,11 @@ type OwedBlock struct {
 // that document, as Node answers a node reserved for another author (visibility.go).
 func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID string) (block OwedBlock, owed bool, err error) {
 	refKey, blockID, addressed := strings.Cut(nodeID, "#")
+	args := []any{nodeID, refKey, VisibilityArg(who), blockID}
+	readable, err := heldAccess(&args, who, graphstore.KindArtifact, "a.ref_key", true)
+	if err != nil {
+		return OwedBlock{}, false, err
+	}
 	if !addressed {
 		return OwedBlock{}, false, nil
 	}
@@ -2253,7 +2331,7 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 	// built here, at the read, since VisibleKind reads the registry this package's init builds.
 	err = q.QueryRow(ctx, `
 		select `+documentColumns("a")+`,
-		       `+VisibleKind(graphstore.KindArtifact, "a.ref_key", "$3")+`,
+		       `+VisibleKind(graphstore.KindArtifact, "a.ref_key", "$3")+readable+`,
 		       owed.number, owed.created_at, owed.authors, `+madeThereSQL("a.id", "owed.number")+`,
 		       `+blockFirstColumns("first")+`,
 		       coalesce(stated.held, false), `+StoredColumnsOf("stated")+`
@@ -2266,7 +2344,7 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 			where n.kind = '`+BlockNodeKind+`' and n.id = $1 and `+writeStatedBlock("n")+` and `+VisibleKind(BlockNodeKind, "$1", "$3")+`
 		) stated on true
 		where a.ref_key = $2 and `+blockIndexOwedSQL("a", "owed.number"),
-		nodeID, refKey, VisibilityArg(who), blockID).Scan(targets...)
+		args...).Scan(targets...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OwedBlock{}, false, nil
 	}
@@ -2370,45 +2448,43 @@ func indexedBelowSQL(artifact, version string) string {
 		where indexed.artifact_id = ` + artifact + ` and indexed.version < ` + version + `)`
 }
 
-// uniqueBlocks keeps the first block of each id, in order, as the node GET …/blocks addresses by
-// that id: a rendered version can repeat an id (pmdoc/block_ids.go), and document_blocks holds one
-// row per id. It skips an empty id, and one that is not valid UTF-8 or holds a NUL, which a
-// Postgres text[] cannot hold. It skips an id longer than text.MaxBlockIDBytes too, which a
-// B-tree key of the index cannot hold, and reports how many blocks it skipped for that and the
-// longest such id's bytes.
-func uniqueBlocks(blocks []model.ArtifactBlock) (nodes []model.ArtifactBlock, long, longest int) {
-	nodes = make([]model.ArtifactBlock, 0, len(blocks))
-	seen := make(map[string]struct{}, len(blocks))
-	for _, block := range blocks {
-		if block.ID == "" || !text.Storable(block.ID) {
-			continue
-		}
-		if len(block.ID) > text.MaxBlockIDBytes {
+// uniqueBlocks keeps the nodes of blocks (versionNodes.node), in order: the first block of each
+// id, as the node GET …/blocks addresses by that id: a rendered version can repeat an id
+// (pmdoc/block_ids.go), and document_blocks holds one row per id. It skips an empty id, and one
+// that is not valid UTF-8 or holds a NUL, which a Postgres text[] cannot hold. It skips an id
+// longer than text.MaxBlockIDBytes too, which a B-tree key of the index cannot hold, and reports
+// how many blocks it skipped for that and the longest such id's bytes.
+func uniqueBlocks(blocks []pmdoc.BlockOffset) (nodes []pmdoc.BlockOffset, long, longest int) {
+	view := versionNodes{blocks: blocks, repeated: repeatedBlockIDs(blocks)}
+	nodes = make([]pmdoc.BlockOffset, 0, len(blocks))
+	for position, block := range blocks {
+		switch {
+		case view.node(position):
+			nodes = append(nodes, block)
+		case longBlockID(block.ID):
 			long, longest = long+1, max(longest, len(block.ID))
-			continue
 		}
-		if _, dup := seen[block.ID]; dup {
-			continue
-		}
-		seen[block.ID] = struct{}{}
-		nodes = append(nodes, block)
 	}
 	return nodes, long, longest
 }
 
-// innermostBlocks names, for each start (ascending), the index of the tightest block whose
-// [From, To) holds it, or -1. blocks are in document order, each parent before its children.
-func innermostBlocks(blocks []model.ArtifactBlock, starts []int) []int {
+// innermostBlocks names, for each start (ascending), the position among nodes.blocks of the
+// tightest node whose [From, To) holds it, or -1. The blocks are in document order, each parent
+// before its children.
+func innermostBlocks(nodes versionNodes, starts []int) []int {
+	blocks := nodes.blocks
 	holders := make([]int, len(starts))
 	stack := make([]int, 0, 8)
 	next := 0
 	for i, start := range starts {
-		for next < len(blocks) && blocks[next].From <= start {
+		for ; next < len(blocks) && blocks[next].From <= start; next++ {
+			if !nodes.node(next) {
+				continue
+			}
 			for len(stack) > 0 && blocks[stack[len(stack)-1]].To <= blocks[next].From {
 				stack = stack[:len(stack)-1]
 			}
 			stack = append(stack, next)
-			next++
 		}
 		for len(stack) > 0 && blocks[stack[len(stack)-1]].To <= start {
 			stack = stack[:len(stack)-1]

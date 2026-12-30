@@ -32,7 +32,10 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-const forwardRepairAccount = "system:serviceaccount:example-ns:example-dispatch"
+const (
+	forwardRepairAccount = "system:serviceaccount:example-ns:example-dispatch"
+	forwardRepairMachine = "dispatch"
+)
 
 var (
 	forwardRepairCommitPattern = regexp.MustCompile(`(?i)^[0-9a-f]{40}$`)
@@ -158,6 +161,8 @@ func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRe
 		"BROKER_K8S_OIDC_AUDIENCE=example-broker-pod",
 		"BROKER_NATS_URLS=" + hub,
 		"BROKER_NATS_SERVICES=" + services,
+		"BROKER_NATS_LEGION_PROJECTS=FR",
+		"BROKER_NATS_LISTENER_MACHINE_IDS=dispatch example-hub",
 		"BROKER_NATS_K8S_AUDIENCE=envoy-nats",
 		"BROKER_NATS_SEED_FILE=" + file("service.seed", keys.ServiceSeed),
 		"BROKER_NATS_ISSUER_SEED_FILE=" + file("issuer.seed", keys.IssuerSeed),
@@ -364,7 +369,7 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	if !brokerSet {
 		broker.executable.path = forwardRepairBrokerBinary(t)
 	}
-	rig := startForwardRepairCallout(t, broker.executable.path, "dispatch/dispatch/*="+forwardRepairAccount)
+	rig := startForwardRepairCallout(t, broker.executable.path, "dispatch/"+forwardRepairMachine+"/*="+forwardRepairAccount)
 	rig.refuse(t, "unlisted service", nats.UserInfo(natscred.ServiceUser, rig.token(t, "system:serviceaccount:example-ns:example-unlisted")))
 	rig.refuse(t, "anonymous")
 	tokenFile := writeFile(t, "dispatch-token", rig.token(t, forwardRepairAccount))
@@ -374,7 +379,8 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 		t.Helper()
 		process := build.executable.start(t, databaseURL, dispatchOptions{
 			NATSURL: rig.hub, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: build.web,
-			Env: map[string]string{"NATS_SERVICE_TOKEN_FILE": tokenFile},
+			Env:                map[string]string{"NATS_SERVICE_TOKEN_FILE": tokenFile, machineIDSetting: forwardRepairMachine},
+			ListedSettingsOnly: true,
 		})
 		waitTwoBuildHealthy(t, process)
 		testwait.Until(t, "Dispatch to connect through the broker's callout", func() (withOutput[healthBody], bool) {
@@ -548,7 +554,7 @@ func TestForwardRepairDeniesDispatchPublishWithListenerGrant(t *testing.T) {
 	if err := conn.Publish(bus.SessionResumeSubject("ses_forward_repair"), nil); err != nil {
 		t.Fatalf("publish on the listener's resume lane: %v", err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the listener publish: %v", err)
 	}
 	if err := conn.LastError(); err != nil {
@@ -559,7 +565,7 @@ func TestForwardRepairDeniesDispatchPublishWithListenerGrant(t *testing.T) {
 	if err := conn.Publish(subject, nil); err != nil {
 		t.Fatalf("send the Dispatch publish under the listener grant: %v", err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the Dispatch publish: %v", err)
 	}
 	if err := conn.LastError(); !errors.Is(err, nats.ErrPermissionViolation) {

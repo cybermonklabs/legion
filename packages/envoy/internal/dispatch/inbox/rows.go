@@ -80,27 +80,20 @@ type Entry struct {
 // AskRow is one ask entry: the records its item is shaped from, each read by the statement the
 // older read sends for it and scanned by that read's scanner.
 type AskRow struct {
-	ID string
-	// Row is listInbox's row of the ask (inboxsql.AskReadColumns, then its issue's key, title,
-	// assignee and priority, refs.IssuePriorityColumns, its document's project, slug and name, the
-	// reader's snooze, its identity event (events.AskOpenedEventIDSQL) and its priority rank's id,
-	// name and rank).
-	Row Record
-	// Replies are its thread's replies (inboxsql.AskReplyChains), ReplySides their mentions and
-	// attempts (inboxsql.CommentSideTables), AskBlocks and CommentBlocks the blocks of an ask and
-	// of a comment they reply to (refs.ReplyBlocksStatement).
+	ID                                            string
+	Row                                           Record
 	Replies, ReplySides, AskBlocks, CommentBlocks []Record
-	// Edits are its rewordings (inboxsql.AskEdits) and Followers its followers
-	// (inboxsql.AskFollowers).
+	// Edits are its rewordings (asks.EditsStatementUnchecked) and Followers its followers
+	// (askrows.FollowersOfUnchecked).
 	Edits, Followers []Record
-	// Reach is its claimant and route (inboxsql.AskReaches), Parts its part ids
-	// (refs.AskPartRowsStatement), Rewrite its rewrite (inboxsql.AskRewrites) and Backlinks its
+	// Reach is its claimant and route (askrows.ReachesUnchecked), Parts its part ids
+	// (refs.AskPartRowsStatement), Rewrite its rewrite (askrows.RewordingsUnchecked) and Backlinks its
 	// reference count (refs.BacklinkCountRead); each is absent (Held false) where the read holds
 	// none, and Parts, Rewrite and Backlinks are never read at a cut.
 	Reach, Parts, Rewrite, Backlinks Record
 }
 
-// ThreadRow is one thread entry: its row (inboxsql.MyRepliesPageRest), the answer of its ask
+// ThreadRow is one thread entry: its row (inboxsql.MyRepliesPageRestFor), the answer of its ask
 // where its newest write by somebody else is that answer (inboxsql.MyReplyAnswers), and its
 // issue's priority rank.
 type ThreadRow struct {
@@ -160,7 +153,7 @@ type Page struct {
 }
 
 // AbsentAtACut is what a read at a cut leaves out, as members of GET /api/v2/me/inbox's answer
-// (asof.AbsentFields): every thread and agent entry, which user_threads and the agent marks keep
+// (its declaration's AbsentFields): every thread and agent entry, which user_threads and the agent marks keep
 // no history of, the total, which counts those entries too, and every count: the thread counts
 // rest on those marks, and the ask counts on the reader's snoozes, which keep no history either.
 var AbsentAtACut = []string{"/items/*/thread", "/total", "/counts/asks_waiting", "/counts/threads_unread", "/counts/needs_you", "/counts/by_type"}

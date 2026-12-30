@@ -64,16 +64,15 @@ var publishWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second
 // mints o's repository's installation token, reads the selected stream's last sequence and epoch
 // as the read's boundary (the notification stream if RawStream is unset), and reads o with
 // Readers[o.Kind]. It publishes nothing and keeps each answer as GitHub gave it: Publish removes a
-// check run's output.text when it publishes it. A
-// token GitHub refused to mint answers one Answer of phase contracts.RepairPhaseToken with
-// GitHub's status and no body. An error is a read with no answer to publish: no reader for o's
-// kind, the stream's info unread, or no answer from GitHub.
+// check run's output.text when it publishes it. A complete refusal to mint an installation
+// token answers one Answer of phase contracts.RepairPhaseToken with GitHub's status and no
+// body. An error is a read with no answer to publish, including a cut-off token refusal.
 func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read, error) {
 	stream := p.RawStream
 	if stream == "" {
 		stream = bus.Stream
 	}
-	r, _, err := p.readInStream(ctx, o, callerKind, stream, 0, nil)
+	r, _, err := p.readInStream(ctx, o, callerKind, stream, 0, nil, nil)
 	return r, err
 }
 
@@ -82,13 +81,21 @@ func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read
 // independent of token requests.
 func (p *Publisher) ReadInEpoch(ctx context.Context, o Object, callerKind string, epoch int64,
 	claim func(uint64) (bool, error)) (Read, bool, error) {
-	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, claim)
+	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, claim, nil)
+}
+
+// ReadInEpochWith is ReadInEpoch that reads o with reader rather than Readers[o.Kind].
+func (p *Publisher) ReadInEpochWith(ctx context.Context, o Object, callerKind string, epoch int64,
+	claim func(uint64) (bool, error), reader Reader) (Read, bool, error) {
+	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, claim, reader)
 }
 
 func (p *Publisher) readInStream(ctx context.Context, o Object, callerKind, streamName string, epoch int64,
-	claim func(uint64) (bool, error)) (Read, bool, error) {
-	reader, ok := p.Readers[o.Kind]
-	if !ok {
+	claim func(uint64) (bool, error), reader Reader) (Read, bool, error) {
+	if reader == nil {
+		reader = p.Readers[o.Kind]
+	}
+	if reader == nil {
 		return Read{}, false, fmt.Errorf("lanerepair: no reader of %s", o.Kind)
 	}
 	owner, repo, ok := strings.Cut(o.Repo, "/")
@@ -152,7 +159,7 @@ func mintStatus(err error) (int, bool) {
 	if errors.As(err, &status) {
 		return status.Status, true
 	}
-	if limited, ok := githubapp.AsRateLimit(err); ok && !limited.Held && limited.Status != 0 {
+	if limited, ok := githubapp.AsRateLimit(err); ok && !limited.Held && !limited.Incomplete && limited.Status != 0 {
 		return limited.Status, true
 	}
 	if errors.Is(err, githubapp.ErrNoInstallation) {

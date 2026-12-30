@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 func (r *seedRun) writeDocuments(ctx context.Context) error {
@@ -31,7 +32,7 @@ func (r *seedRun) writeDocuments(ctx context.Context) error {
 type indexedVersion struct {
 	number   int
 	markdown string
-	blocks   []model.ArtifactBlock
+	blocks   []pmdoc.BlockOffset
 }
 
 type drawnDocument struct {
@@ -99,11 +100,19 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		return created.Add(time.Duration(number-1) * versionStep)
 	}
 	rows := make([][]any, 0, document.Versions)
+	var starts map[string]int
 	drawn, err := r.drawDocument(index, func(number int, markdown string, schemaVersion int) error {
+		if r.form.HasTaskRunStarts() {
+			var err error
+			starts, err = versions.TaskRunStarts(number, markdown, starts)
+			if err != nil {
+				return fmt.Errorf("version %d task run starts: %w", number, err)
+			}
+		}
 		row, err := r.form.CopyRow(
 			uuidFor("artifact_version", index*versionsPerManyVersionDocument+number),
 			document.ID, number, markdown, "[]", number%7 == 0,
-			versionAt(number), schemaVersion,
+			versionAt(number), schemaVersion, starts,
 		)
 		if err != nil {
 			return fmt.Errorf("version %d row: %w", number, err)
@@ -246,7 +255,7 @@ func queueRecordExcerptsBeforeOwed(b *store.WriteBatch, fromID string, version i
 
 const versionStep = 36 * time.Hour
 
-func renderVersion(markdown string, wantBlocks int) (string, []model.ArtifactBlock, string, *pmdoc.Node, error) {
+func renderVersion(markdown string, wantBlocks int) (string, []pmdoc.BlockOffset, string, *pmdoc.Node, error) {
 	block := 0
 	tree, err := pmdoc.ParseWithBlockIDs(markdown, func() string {
 		block++
@@ -263,11 +272,9 @@ func renderVersion(markdown string, wantBlocks int) (string, []model.ArtifactBlo
 		return "", nil, "", nil, fmt.Errorf("version rendered %d blocks, not the %d the seed lays out",
 			len(offsets), wantBlocks)
 	}
-	blocks := make([]model.ArtifactBlock, len(offsets))
 	tables := 0
 	firstTable := ""
-	for index, offset := range offsets {
-		blocks[index] = model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
+	for _, offset := range offsets {
 		if offset.Type == "table" {
 			tables++
 			if firstTable == "" {
@@ -275,9 +282,9 @@ func renderVersion(markdown string, wantBlocks int) (string, []model.ArtifactBlo
 			}
 		}
 	}
-	if blocks[1].ID != firstParagraphBlock || blocks[1].Type != "paragraph" || tables != tablesPerVersion {
+	if offsets[1].ID != firstParagraphBlock || offsets[1].Type != "paragraph" || tables != tablesPerVersion {
 		return "", nil, "", nil, fmt.Errorf("the version's blocks are not laid out as the seed's mentions expect: block 2 is %s of type %s, and it holds %d tables",
-			blocks[1].ID, blocks[1].Type, tables)
+			offsets[1].ID, offsets[1].Type, tables)
 	}
 	rows, err := pmdoc.TableRows(tree)
 	if err != nil {
@@ -286,7 +293,7 @@ func renderVersion(markdown string, wantBlocks int) (string, []model.ArtifactBlo
 	if len(rows[firstTable]) < 2 {
 		return "", nil, "", nil, fmt.Errorf("the first table of the version has no body row")
 	}
-	return rendered, blocks, rows[firstTable][1].ID, tree, nil
+	return rendered, offsets, rows[firstTable][1].ID, tree, nil
 }
 
 const (

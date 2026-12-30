@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 )
 
-const suiteRunsPageSize = 100
-
 const suiteRunsMaxPages = 30
 
 // Readers are the repair's readers of each object kind it reads (lanerepair.Publisher.Readers):
@@ -67,6 +65,45 @@ func readStatusContext(ctx context.Context, client *githubapp.Client, token stri
 	return answers, nil
 }
 
+// readStatusListFirst reads one commit status context from the first page of its commit's REST
+// status list, newest first, which names each status with its GitHub id, so the loss repair settles
+// a receipt that names its status's version on that one request, whatever second the status has.
+// Only where that page holds no status of the context, spelled as the receipt spells it, does it
+// read the context through GraphQL (readStatusContext), a second request. A page GitHub does not
+// answer 200, or answers past the read's limit, is the answer as it came (lanerepair.AnswerOf).
+func readStatusListFirst(ctx context.Context, client *githubapp.Client, token string, o lanerepair.Object) ([]lanerepair.Answer, error) {
+	answers, err := readOne(o, contracts.GithubStatusKind, func(owner, repo string) ([]byte, int, error) {
+		return client.CommitStatusPageJSON(ctx, token, owner, repo, o.HeadSHA)
+	})
+	if err != nil || answers[0].Status != http.StatusOK || answers[0].TooLarge {
+		return answers, err
+	}
+	var page []struct {
+		ID          int64   `json:"id"`
+		State       string  `json:"state"`
+		Context     string  `json:"context"`
+		CreatedAt   string  `json:"created_at"`
+		TargetURL   *string `json:"target_url"`
+		Description *string `json:"description"`
+	}
+	if err := json.Unmarshal(answers[0].Body, &page); err != nil {
+		return nil, fmt.Errorf("cievents: decode the status list of %s at %s: %w", o.Repo, o.HeadSHA, err)
+	}
+	var listed []map[string]any
+	for _, status := range page {
+		if status.Context != o.Name {
+			continue
+		}
+		listed = append(listed, map[string]any{"id": status.ID, "state": status.State, "context": status.Context,
+			"created_at": status.CreatedAt, "target_url": status.TargetURL, "description": status.Description})
+	}
+	if len(listed) == 0 {
+		return readStatusContext(ctx, client, token, o)
+	}
+	answers[0].Body = contracts.StatusListAnswerBody(listed)
+	return answers, nil
+}
+
 func statusContextAsList(body []byte) ([]map[string]any, error) {
 	var answer struct {
 		Data *struct {
@@ -117,40 +154,45 @@ func readSuiteRuns(ctx context.Context, client *githubapp.Client, token string, 
 		return nil, err
 	}
 	var answers []lanerepair.Answer
-	pages := 1
-	for page := 1; page <= pages; page++ {
-		body, status, err := client.SuiteCheckRunsPageJSON(ctx, token, owner, repo, o.ID, page)
-		pageAnswer, err := lanerepair.AnswerOf(contracts.GithubCheckSuite, o.ID, body, status, err)
+	var failed error
+	page := 0
+	err = client.ListSuiteCheckRuns(ctx, token, owner, repo, o.ID, suiteRunsMaxPages, func(body []byte, status int, readErr error) (bool, error) {
+		page++
+		pageAnswer, err := lanerepair.AnswerOf(contracts.GithubCheckSuite, o.ID, body, status, readErr)
 		if err != nil {
-			return nil, fmt.Errorf("cievents: list the runs of check suite %d of %s, page %d: %w", o.ID, o.Repo, page, err)
+			failed = fmt.Errorf("cievents: list the runs of check suite %d of %s, page %d: %w", o.ID, o.Repo, page, err)
+			return false, failed
 		}
 		if pageAnswer.Status != http.StatusOK || pageAnswer.TooLarge {
-			return append(answers, pageAnswer), nil
+			answers = append(answers, pageAnswer)
+			return true, nil
 		}
 		var listing struct {
-			Total int               `json:"total_count"`
-			Runs  []json.RawMessage `json:"check_runs"`
+			Runs []json.RawMessage `json:"check_runs"`
 		}
 		if err := json.Unmarshal(body, &listing); err != nil {
-			return nil, fmt.Errorf("cievents: decode the runs of check suite %d of %s, page %d: %w", o.ID, o.Repo, page, err)
+			failed = fmt.Errorf("cievents: decode the runs of check suite %d of %s, page %d: %w", o.ID, o.Repo, page, err)
+			return false, failed
 		}
 		for _, run := range listing.Runs {
 			var id struct {
 				ID int64 `json:"id"`
 			}
 			if err := json.Unmarshal(run, &id); err != nil || id.ID <= 0 {
-				return nil, fmt.Errorf("cievents: check suite %d of %s, page %d, lists a run with no id: %s", o.ID, o.Repo, page, run)
+				failed = fmt.Errorf("cievents: check suite %d of %s, page %d, lists a run with no id: %s", o.ID, o.Repo, page, run)
+				return false, failed
 			}
 			answers = append(answers, lanerepair.Answer{
 				Kind: contracts.GithubCheckRun, ID: id.ID, Status: http.StatusOK, Phase: contracts.RepairPhaseObject, Body: run,
 			})
 		}
-		if page == 1 {
-			pages = min(max(1, (listing.Total+suiteRunsPageSize-1)/suiteRunsPageSize), suiteRunsMaxPages)
-		}
-		if len(listing.Runs) < suiteRunsPageSize {
-			break
-		}
+		return false, nil
+	})
+	if failed != nil {
+		return nil, failed
+	}
+	if err != nil {
+		return nil, fmt.Errorf("cievents: list the runs of check suite %d of %s: %w", o.ID, o.Repo, err)
 	}
 	if len(answers) == 0 {
 		answers = append(answers, lanerepair.Answer{

@@ -1,4 +1,5 @@
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "@legion/contracts/github-repository-names";
+import { Button, Field, Input } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
@@ -8,6 +9,7 @@ import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import { pressOfWrite } from "../../components/focus-place";
 import { heldField, heldPress } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import {
   TableBody,
@@ -19,24 +21,20 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { dangerHoverText, textMutedOnCanvas } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
-  linkHoverText,
-  linkText,
   textMutedOnSurface,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { Timestamp } from "../refs/Timestamp";
 import {
   refusedNote,
   stoppedNote,
   useKeyedWrite,
   useRefusalOfSubject,
 } from "../writes/useKeyedWrite";
-import { settingsFieldLabel, settingsMonoInput, settingsSubmitButton } from "./classes";
 import { NoProjectPicked, ProjectSelect } from "./ProjectSelect";
 
 interface SourceKey {
@@ -205,31 +203,36 @@ export function ArchitectureSourcesSection(): ReactNode {
                     </TableCell>
                     {}
                     <TableCell align="right">
-                      <button
-                        aria-label={`Refresh architecture source ${source.repo} for ${source.project}`}
-                        className={`mr-4 font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText} ${linkHoverText}`}
-                        {...heldPress(
-                          refreshSource.isPending || deleteSource.isPending || saveSource.isPending,
-                          () => refreshSource.mutate({ project: source.project, repo: source.repo })
-                        )}
-                        type="button"
-                      >
-                        {refreshSource.isPending &&
-                        refreshSource.variables.project === source.project &&
-                        refreshSource.variables.repo === source.repo
-                          ? "Refreshing…"
-                          : "Refresh"}
-                      </button>
-                      <button
-                        aria-label={`Delete architecture source ${source.repo} for ${source.project}`}
-                        className={`font-medium refused:cursor-not-allowed refused:opacity-50 ${dangerText} ${dangerHoverText}`}
-                        {...heldPress(deleteSource.isPending || saveSource.isPending, () =>
-                          deleteSource.mutate({ project: source.project, repo: source.repo })
-                        )}
-                        type="button"
-                      >
-                        Delete
-                      </button>
+                      <div className="flex items-center justify-end gap-4">
+                        <Button
+                          aria-label={`Refresh architecture source ${source.repo} for ${source.project}`}
+                          onClick={
+                            heldPress(formHeld || refreshSource.isPending, () =>
+                              refreshSource.mutate({ project: source.project, repo: source.repo })
+                            ).onClick
+                          }
+                          pending={formHeld || refreshSource.isPending}
+                          variant="link"
+                        >
+                          {refreshSource.isPending &&
+                          refreshSource.variables.project === source.project &&
+                          refreshSource.variables.repo === source.repo
+                            ? "Refreshing…"
+                            : "Refresh"}
+                        </Button>
+                        <Button
+                          aria-label={`Delete architecture source ${source.repo} for ${source.project}`}
+                          onClick={
+                            heldPress(formHeld, () =>
+                              deleteSource.mutate({ project: source.project, repo: source.repo })
+                            ).onClick
+                          }
+                          pending={formHeld}
+                          variant="link-danger"
+                        >
+                          Delete
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))
@@ -251,12 +254,10 @@ export function ArchitectureSourcesSection(): ReactNode {
               projects={projects.data}
               value={project}
             />
-            <label className={settingsFieldLabel} htmlFor="architecture-source-repository">
-              Source repository
-              <input
+            <Field label="Source repository">
+              <Input
                 {...heldField(saveSource.isPending)}
-                className={settingsMonoInput}
-                id="architecture-source-repository"
+                mono
                 onChange={(event) => setRepository(event.target.value)}
                 pattern={GITHUB_REPOSITORY_NAME_PATTERN}
                 placeholder="owner/repo"
@@ -264,26 +265,20 @@ export function ArchitectureSourcesSection(): ReactNode {
                 title={repository === "" ? undefined : repository}
                 value={repository}
               />
-            </label>
-            <label className={settingsFieldLabel} htmlFor="architecture-source-branch">
-              Branch
-              <input
+            </Field>
+            <Field label="Branch">
+              <Input
                 {...heldField(saveSource.isPending)}
-                className={settingsMonoInput}
-                id="architecture-source-branch"
+                mono
                 onChange={(event) => setBranch(event.target.value)}
                 required
                 title={branch === "" ? undefined : branch}
                 value={branch}
               />
-            </label>
-            <button
-              aria-disabled={formHeld || undefined}
-              className={settingsSubmitButton}
-              type="submit"
-            >
+            </Field>
+            <Button pending={formHeld} type="submit" variant="primary">
               Add source
-            </button>
+            </Button>
           </form>
           {projectMissing ? <NoProjectPicked /> : null}
           {saveSource.isError ? (

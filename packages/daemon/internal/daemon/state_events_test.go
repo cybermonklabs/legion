@@ -290,7 +290,7 @@ func decodeState(t *testing.T, topic, summary, key string, encoded []byte) publi
 		var whole bool
 		switch event.Kind {
 		case "change":
-			whole = claim.IsIssueKey(event.Issue) && len(event.Changes) > 0 && event.Admission == nil && event.Settings == nil && event.SchemaVersion == nil
+			whole = claim.IsIssueKey(event.Issue) && event.Changes != nil && event.Admission == nil && event.Settings == nil && event.SchemaVersion == nil
 		case "admission":
 			whole = isJSONObject(event.Admission) && event.Issue == "" && event.Changes == nil && event.Settings == nil && event.SchemaVersion == nil
 		case "boot":
@@ -440,6 +440,7 @@ func TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence(t *testing.T
 	}
 
 	r.serveState(t, source{runtime: "tmux", admissionCap: 1, startedAt: time.Now()})
+	r.showClaimsAsOf(t, time.Now())
 	var served struct {
 		Daemon struct {
 			StateSeq *int64 `json:"stateSeq"`
@@ -653,6 +654,7 @@ func newAdmissionStateRig(t *testing.T) *admissionStateRig {
 	r.admission = admit.New(r.records, engine, 1, "LEGION", log)
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}
 	r.serveState(t, source{runtime: "tmux", admissionCap: 1, startedAt: time.Now()})
+	r.showClaimsAsOf(t, time.Now())
 	return r
 }
 
@@ -807,7 +809,7 @@ func TestTheAdmissionEventCarriesTheBlockTheStateServes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newAdmissionStateRig(t)
 			tc.seed(t, r)
-			r.apply(t, "entry-sweep", "sweep", intake.EntrySweep{})
+			r.apply(t, "linger", "first-pass", intake.LingerDeadline{})
 			r.drain(t)
 			before := r.publishedBlocks(t)
 			if len(before) == 0 {

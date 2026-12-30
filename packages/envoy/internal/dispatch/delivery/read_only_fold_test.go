@@ -15,37 +15,20 @@ import (
 
 type resultsHeadsRead struct {
 	read      string
-	function  string
 	statement string
 	text      string
 }
 
 var resultsHeadsReads = []resultsHeadsRead{
-	{read: "headsAttributedQuery", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery", text: headsAttributedQuery},
-	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "headStoredAtQuery", text: headStoredAtQuery},
-	{read: "mergeOfIssueQuery", function: "Attributor.MergeOfIssue", statement: "mergeOfIssueQuery", text: mergeOfIssueQuery},
-	{read: "mergeInQuery", function: "Attributor.MergeIn", statement: "mergeInQuery", text: mergeInQuery},
-	{read: "NewestPullRequestHead", function: "NewestPullRequestHead", statement: "newestPullRequestHeadQuery", text: newestPullRequestHeadQuery},
-	{read: "LandingOf", function: "LandingOf", statement: "landingQuery", text: landingQuery},
-	{read: "MergedPullRequestOf", function: "MergedPullRequestOf", statement: "mergedPullRequestOfQuery", text: mergedPullRequestOfQuery},
-	{read: "headForRefresh", function: "headForRefresh", statement: "headForRefreshQuery", text: headForRefreshQuery},
-}
-
-var answeredReads = []string{
-	"headsStatement.query",
-	"readMerged",
-	"Attributor.ReadPullRequestHead",
-	"Branches.PrefetchDefaultBranchCommit",
-	"Branches.ApplyCommitOnBranch",
-	"Branches.readCommitOnBranch",
-	"mergeLearnedOnBranch",
-}
-
-var answerShapes = []string{"HeadAnswers", "BranchCarry", "CommitPulls"}
-
-var processHolds = map[string][]string{
-	"Branches":        {"mu", "known"},
-	"CommitPullReads": {"mu", "holds", "completions"},
+	{read: "headsAttributedQuery", statement: "headsAttributedQuery", text: headsAttributedQuery},
+	{read: "sharedPullRequestHeadRepoQuery", statement: "sharedPullRequestHeadRepoQuery", text: sharedPullRequestHeadRepoQuery},
+	{read: "HeadStoredAt", statement: "headStoredAtQuery", text: headStoredAtQuery},
+	{read: "mergeOfIssueQuery", statement: "mergeOfIssueQuery", text: mergeOfIssueQuery},
+	{read: "mergeInQuery", statement: "mergeInQuery", text: mergeInQuery},
+	{read: "NewestPullRequestHead", statement: "newestPullRequestHeadQuery", text: newestPullRequestHeadQuery},
+	{read: "LandingOf", statement: "landingQuery", text: landingQuery},
+	{read: "MergedPullRequestOf", statement: "mergedPullRequestOfQuery", text: mergedPullRequestOfQuery},
+	{read: "headForRefresh", statement: "headForRefreshQuery", text: headForRefreshQuery},
 }
 
 // If this test fails because it is brittle, delete it.
@@ -77,6 +60,38 @@ func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 					}
 				}
 			})
+		}
+	})
+	t.Run("stored-only shared head read", func(t *testing.T) {
+		t.Parallel()
+		index := slices.IndexFunc(resultsHeadsReads, func(read resultsHeadsRead) bool {
+			return read.read == "sharedPullRequestHeadRepoQuery"
+		})
+		if index < 0 {
+			t.Fatal("resultsHeadsReads does not name the stored pair read")
+		}
+		registered := resultsHeadsReads[index]
+		stored := timed(credited(foldHead("Acme/Widgets", 5, sha("1")), foldIssue), at(1), read(10))
+		pushed := timed(credited(foldHead("Acme/Widgets", 5, sha("2")), foldIssue), at(2), read(20))
+		pushed.FromEvent, pushed.Before = true, sha("1")
+		pool, ctx, _ := foldSetup(t, []foldStep{delivered(stored), delivered(pushed)})
+		recorder := &storetest.StatementRecorder{}
+		traced := storetest.Traced(t, pool, recorder, nil)
+		attributor := NewAttributor()
+		for _, commits := range [][2]string{{sha("1"), sha("2")}, {sha("2"), sha("1")}} {
+			before := len(recorder.Statements())
+			repo, err := attributor.SharedPullRequestHeadRepo(ctx, traced, foldIssue, commits[0], commits[1])
+			if err != nil || repo != "Acme/Widgets" {
+				t.Errorf("shared head repository = %q, %v; want %q, nil", repo, err, "Acme/Widgets")
+			}
+			sent := recorder.Statements()[before:]
+			if len(sent) != 1 || !strings.HasSuffix(sent[0], registered.text) {
+				t.Fatalf("shared head read sent %d statements: %q; want one, %s (resultsHeadsReads)", len(sent), sent, registered.statement)
+			}
+			if strings.HasSuffix(sent[0], headsAttributedQuery) {
+				t.Fatalf("the stored pair read sent the ordinary heads statement without the pair filter: %q", sent[0])
+			}
+			t.Logf("one statement; SQL after the stored heads read: %s", strings.TrimPrefix(sent[0], "with attributed as ("+headsAttributedWriterRead))
 		}
 	})
 }
@@ -178,9 +193,15 @@ func foldStoredAtWants() map[string][]foldStoredAt {
 }
 
 func foldHistories() []foldHistory {
+	stored := timed(credited(foldHead("Acme/Widgets", 5, sha("1")), foldIssue), at(1), read(10))
+	pushed := timed(credited(foldHead("Acme/Widgets", 5, sha("2")), foldIssue), at(2), read(20))
+	pushed.FromEvent, pushed.Before = true, sha("1")
 	return []foldHistory{
 		{"a writer's row and no answer", []foldStep{
 			delivered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
+		}},
+		{"a stored push keeps both heads", []foldStep{
+			delivered(stored), delivered(pushed),
 		}},
 		{"an answer and no row", []foldStep{
 			answered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(20))),
@@ -196,6 +217,22 @@ func foldHistories() []foldHistory {
 		{"an answer whose attribution was incomplete over a row attributed to an issue", []foldStep{
 			delivered(timed(credited(head(5, sha("1")), foldLinkingIssue), at(1), read(10))),
 			answered(timed(incomplete(head(5, sha("2"))), at(2), nil)),
+		}},
+		{"an incomplete answer of another pull request over a row attributed to an issue", []foldStep{
+			delivered(numbered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10)), 501)),
+			answered(numbered(timed(incomplete(head(5, sha("2"))), at(2), nil), 502)),
+		}},
+		{"an incomplete answer of another pull request after the one that attributed it", []foldStep{
+			delivered(numbered(timed(credited(head(5, sha("1")), foldLinkingIssue), at(1), read(10)), 501)),
+			answered(numbered(timed(credited(head(5, sha("2")), foldIssue), at(2), read(20)), 502)),
+			answered(numbered(timed(incomplete(head(5, sha("3"))), at(3), nil), 502)),
+		}},
+		{"an answer that an id could credit, its commits refused, over a row attributed to an issue", []foldStep{
+			delivered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
+			answered(creditableByID(timed(incomplete(head(5, sha("2"))), at(2), read(20)))),
+		}},
+		{"an answer that an id could credit, of a merged pull request with no stored row", []foldStep{
+			answered(creditableByID(timed(merged(head(5, sha("1")), "release", sha("m")), at(1), read(20)))),
 		}},
 		{"two incomplete answers equal but for their read times, the second carrying none", []foldStep{
 			delivered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
@@ -359,6 +396,16 @@ func incomplete(head PullRequestHead) PullRequestHead {
 	return head
 }
 
+func numbered(head PullRequestHead, pullID int64) PullRequestHead {
+	head.PullRepositoryID, head.PullRequestID = creditedRepository, pullID
+	return head
+}
+
+func creditableByID(head PullRequestHead) PullRequestHead {
+	head.creditableByID = true
+	return head
+}
+
 func timed(head PullRequestHead, event time.Time, readAt *time.Time) PullRequestHead {
 	head.EventAt, head.CheckedAt = &event, readAt
 	return head
@@ -446,6 +493,8 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 	var questions []foldQuestion
 	for _, read := range resultsHeadsReads {
 		switch read.read {
+		case "sharedPullRequestHeadRepoQuery":
+			continue
 		case "headsAttributedQuery", "mergeOfIssueQuery", "NewestPullRequestHead":
 			for _, issue := range []string{foldIssue, foldLinkingIssue} {
 				questions = append(questions, foldQuestion{read: read.read, args: []string{issue}})
@@ -560,7 +609,7 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 	args := question.args
 	switch question.read {
 	case "headsAttributedQuery":
-		heads, err := attributor.HeadsAttributedTo(ctx, q, args[0], answers)
+		heads, err := attributor.HeadsAttributedTo(ctx, q, args[0], answers, nil, nil)
 		return describeAttributedHeads(heads), err
 	case "HeadStoredAt":
 		stored, unattributed, err := HeadStoredAt(ctx, q, args[0], args[1], args[2], answers)
@@ -602,8 +651,8 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 func describeAttributedHeads(heads []AttributedHead) string {
 	described := make([]string, 0, len(heads))
 	for _, head := range heads {
-		described = append(described, fmt.Sprintf("#%d from %q at %.7s read %s updated %s linked %q",
-			head.Number, head.HeadRef, head.HeadSHA, describeFoldTime(head.CheckedAt), describeFoldTime(head.EventAt), head.LinkedRepo))
+		described = append(described, fmt.Sprintf("#%d from %q at %.7s read %s under rule %d updated %s linked %q",
+			head.Number, head.HeadRef, head.HeadSHA, describeFoldTime(head.CheckedAt), head.AttributionRule, describeFoldTime(head.EventAt), head.LinkedRepo))
 	}
 	return "[" + strings.Join(described, "; ") + "]"
 }

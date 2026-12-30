@@ -75,13 +75,9 @@ func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead, statuse
 		return false, err
 	}
 	if statusesOnly {
-		return (head.Known || slices.ContainsFunc(head.Missing, heldBehindReceipt)) && !head.Whole(), nil
+		return head.Known && !head.Whole(), nil
 	}
-	return !head.Known || head.StatusOnly || !head.Whole(), nil
-}
-
-func heldBehindReceipt(gap cievents.Gap) bool {
-	return gap.Reason == cievents.GapCICopyNotApplied && gap.FromStatus && gap.Name != ""
+	return !head.Known || !head.Whole(), nil
 }
 
 func heldBehindAnyReceipt(gap cievents.Gap) bool {
@@ -98,7 +94,7 @@ func heldContexts(ctx context.Context, pool *store.Pool, h backfillHead) (map[st
 		want[held.Context] = true
 	}
 	for _, gap := range head.Missing {
-		if heldBehindReceipt(gap) {
+		if gap.Reason == cievents.GapCICopyNotApplied && gap.FromStatus && gap.Name != "" {
 			want[gap.Name] = true
 		}
 	}

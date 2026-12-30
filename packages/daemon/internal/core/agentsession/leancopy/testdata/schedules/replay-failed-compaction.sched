@@ -1,0 +1,13 @@
+# A failed compaction. The window is full while the model is called; no method
+# produces a checkpoint, so the driver writes compaction_failed and the turn ends
+# context_overflow. A failed compaction writes no newer checkpoint, so the next holder replays this
+# turn, and must not call the model for it again.
+input 1 wake
+turn_started 2 1
+reply 3 1 1 more none "call-1" executor
+tool_planned 4 "call-1"
+tool_started 5 "call-1"
+tool_result 6 "call-1" ok
+context_full "shake"
+compact_failed
+turn_ended 7 1 context_overflow

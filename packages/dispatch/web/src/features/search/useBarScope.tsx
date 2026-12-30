@@ -25,16 +25,20 @@ export interface BarScope {
   readonly handleKey: (event: KeyboardEvent<HTMLInputElement>) => boolean;
   readonly header: ReactNode;
   readonly targets: BarTargets;
+  readonly context: { path: string; project: string; issue: string; block: string };
 }
 
 export function useBarScope(query: string): BarScope {
   const address = usePageAddress();
   const newPage = useIssuePageChoice()[0] === "outline";
   const [pageProject] = useState(() =>
-    unknownToShell(address.pathname, newPage) ? undefined : routeProjectOf(address.pathname)
+    unknownToShell(address.pathname, address.search, newPage)
+      ? undefined
+      : routeProjectOf(address.pathname)
   );
-  const [blockScope] = useState(scopeAtCursor);
-  const [projectScope] = useState(() => scopeOfProject(address.pathname, newPage));
+  const [cursor] = useState(scopeAtCursor);
+  const blockScope = cursor?.label;
+  const [projectScope] = useState(() => scopeOfProject(address.pathname, address.search, newPage));
   const [scopeLevel, setScopeLevel] = useState<BarScopeLevel>("page");
   const [selectedIssues] = useState(readSelectedIssues);
   const [documentRoute] = useState(() => documentRouteOf(address.pathname, address.search));
@@ -51,7 +55,18 @@ export function useBarScope(query: string): BarScope {
     scopeLevel === "block" ? blockScope : scopeLevel === "project" ? projectScope : pageScope;
   const canNarrow = blockScope !== undefined && scopeLevel !== "block";
   const canWiden = projectScope !== undefined && scopeLevel !== "project" && scope !== projectScope;
+  const targets = barTargets(scopeLevel, {
+    block: blockScope,
+    issue: pageIssue,
+    project: pageProject,
+  });
   return {
+    context: {
+      block: targets.block === undefined ? "" : (cursor?.id ?? ""),
+      issue: targets.issue ?? "",
+      path: address.pathname,
+      project: targets.project ?? "",
+    },
     handleKey: (event) => {
       if (event.key === "Tab" && !event.shiftKey && canNarrow) {
         setScopeLevel("block");
@@ -87,10 +102,6 @@ export function useBarScope(query: string): BarScope {
           ) : null}
         </div>
       ),
-    targets: barTargets(scopeLevel, {
-      block: blockScope,
-      issue: pageIssue,
-      project: pageProject,
-    }),
+    targets,
   };
 }

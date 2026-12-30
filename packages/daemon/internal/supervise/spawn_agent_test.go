@@ -19,17 +19,17 @@ func TestASpawnOfAReleasedLaunchForAnotherAgentLeavesItsSessionBehind(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			h := newBareHarness(t)
 			uncertain := queuedClaim()
-			uncertain.State, uncertain.Generation = StateLaunchUncertain, 1
+			uncertain.State, uncertain.Generation = StateLaunching, 1
 			uncertain.Session, uncertain.SessionFile, uncertain.SessionAgent = session, sessionFile, stepAgentA
-			if err := h.store.PutClaim(h.ctx, uncertain); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, uncertain); err != nil {
 				t.Fatal(err)
 			}
 			h.start(uncertain)
-			if released, err := h.m.ReleaseUncertainLaunch(h.ctx); err != nil || !released {
+			if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !released {
 				t.Fatalf("release = %t, %v; want the uncertain launch released", released, err)
 			}
-			if c := h.claim(); !c.ReleasedLaunch() || c.Session != session {
-				t.Fatalf("the released claim = %+v, want a released launch that records the session %q", c, session)
+			if c := h.claim(); c.State != StateQueued || c.Session != session {
+				t.Fatalf("the released claim = %+v, want it queued, recording the session %q", c, session)
 			}
 
 			resumes, spawns := h.startsSoFar()
