@@ -24,6 +24,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The required `ci` job checks their results against its own selection of the same merge.
   To repeat a split run, rerun all jobs.
   Results from an earlier attempt cannot complete a later one.
+  A rerun of all jobs tests the head merged into the target branch's current tip, unless that merge conflicts or changes `.github/workflows/ci.yaml`, whose first-attempt copy a rerun runs; `prepare-packages` then says to push a new head.
 
 - The separate `Full CI` workflow runs the changed packages' larger tests without the omissions of the required `ci` job.
   It does not block merging.
