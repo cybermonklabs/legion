@@ -84,8 +84,8 @@ func recordDefaultStatementTimeout(ctx context.Context, conn *pgconn.PgConn) err
 // LiftDefaultStatementTimeout is the set_config, transaction-local, that a lock wait sends before
 // its lock (queueLiftDefaultStatementTimeout): it lifts the statement_timeout in force where that
 // is the session's default, and sets a bound the transaction or the session set of its own again.
-// It is the registry's lift (advisorystore.LiftDefaultStatementTimeout), so a lock wait of the
-// store and one of the registry send one text.
+// It is the registry's set_config (advisorystore.LiftDefaultStatementTimeout); store sends it bare,
+// and the registry's batched wait sends it with clock_timestamp() after it (liftWithClock).
 //
 // Queue it by itself, with no restore after it, only on a connection that holds no transaction: in a
 // transaction the lift can last until the transaction ends.
