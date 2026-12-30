@@ -38,6 +38,7 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidGrant, "The machine login the subject token belongs to has ended.", nil, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The machine login has ended.", nil, "provider.go"},
 	{oauth2.ErrInvalidGrant, "The operator has ended the pod or the account that this trade comes from: trade from another pod, or with a token that was made since.", nil, "origin.go"},
+	{oauth2.ErrTemporarilyUnavailable, "Whether the operator has ended the pod or the account that this trade comes from could not be read; try again.", nil, "origin.go"},
 	{oauth2.ErrInvalidRequest, "The actor token was refused: %s.", []any{"the Google token names no issue time (iat)"}, "origin.go"},
 	{oauth2.ErrInvalidGrant, "Another live machine login holds the key this proof was signed with. A machine makes a key of its own.", nil, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "Another live machine login holds the key this proof was signed with. A sign-in makes a box key of its own.", nil, "exchange.go"},
