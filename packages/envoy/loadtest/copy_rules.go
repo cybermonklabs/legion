@@ -1265,7 +1265,6 @@ var copyRules = map[string]copyTableRule{
 		KeptBy:      "issues_issue_resolved_insert, issue_components_issue_resolved",
 	},
 	"issue_last_event": {
-		FromSource:    true,
 		Table:         copyRuleReplicate,
 		ProjectKeyCol: "project_key",
 		IssueKeyCol:   "key",
