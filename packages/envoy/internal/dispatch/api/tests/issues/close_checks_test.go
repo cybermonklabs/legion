@@ -607,8 +607,9 @@ func TestACloseOfADoneIssueReadsItsChecksUntilItHasAClosingTime(t *testing.T) {
 			if row.closed {
 				return
 			}
-			testserver.CloseCheckResult(t, handler, issue, "k1", "pass", head)
-			apitest.RequireTaken(t, "close once the check passes", send(t, row.closesOncePass, false), http.StatusOK)
+			apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k2", apitest.CiCheckOrdinary))
+			testserver.CloseCheckResult(t, handler, issue, "k2", "pass", head)
+			apitest.RequireTaken(t, "close once its only check passes", send(t, row.closesOncePass, false), http.StatusOK)
 			apitest.CloseCheckStatus(t, database, child, "done", true)
 			apitest.CloseCheckStatus(t, database, issue, "done", true)
 		})

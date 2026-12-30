@@ -50,6 +50,7 @@ func TestAStateWriteRunsAgainAfterAConflictOfThePassThatWrites(t *testing.T) {
 					`update issues set status = 'done', closed_at = null where key = $1`, issue)
 			}
 			before := rig.Quiet(t)
+			stored := apitest.IssueEventCount(t, rig.Database, issue, conflict.event)
 			path, reason := apitest.IssueStatePath(issue), "The work is done."
 			attempts := testserver.MeetConflict(rig.served, http.MethodPut+" "+path, conflict.attempt, conflict.fault)
 			request := apitest.NewDispatchRequest(t, http.MethodPut, path, map[string]any{"state": "done", "reason": reason}, "bob")
@@ -68,9 +69,8 @@ func TestAStateWriteRunsAgainAfterAConflictOfThePassThatWrites(t *testing.T) {
 			}
 			requireIssueStateAnswer(t, response, issue, "done")
 			requireIssueStateReason(t, rig.Database, issue, reason, "bob")
-			if writes := apitest.CountRows(t, rig.Database, `select count(*) from events where issue_key = $1 and type = $2 and payload->>'reason' = $3`,
-				issue, conflict.event, reason); writes != 1 {
-				t.Errorf("the state write of %s stored its reason in %d %s events, want one", issue, writes, conflict.event)
+			if writes := apitest.IssueEventCount(t, rig.Database, issue, conflict.event) - stored; writes != 1 {
+				t.Errorf("the state write of %s stored %d %s events, want one", issue, writes, conflict.event)
 			}
 			apitest.CloseCheckStatus(t, rig.Database, issue, "done", true)
 		})
