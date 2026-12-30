@@ -90,6 +90,9 @@ type leanEnv struct {
 	treeRepo    string
 	treeGroup   int
 	activeTrees map[int]*leanTree
+
+	keyMu sync.Mutex
+	keys  map[string]leanEnvKey
 }
 
 func newLeanEnvFromSettings() (*leanEnv, error) {
@@ -207,7 +210,33 @@ func (entry leanRegistryEntry) packageIdentity() string {
 	return string(pin)
 }
 
+// commitEnvironmentKey reads a commit's environment key once per environment.
+// A commit object ID names its tree and first-parent history, so the key of a
+// commit never changes; resolve asks again for every registry start commit.
 func (e *leanEnv) commitEnvironmentKey(ctx context.Context, dir, commit string) (leanEnvKey, error) {
+	id := dir + "\x00" + commit
+	e.keyMu.Lock()
+	key, ok := e.keys[id]
+	e.keyMu.Unlock()
+	if ok {
+		key.Lakefiles = slices.Clone(key.Lakefiles)
+		return key, nil
+	}
+	key, err := e.readCommitEnvironmentKey(ctx, dir, commit)
+	if err != nil {
+		return leanEnvKey{}, err
+	}
+	e.keyMu.Lock()
+	if e.keys == nil {
+		e.keys = map[string]leanEnvKey{}
+	}
+	e.keys[id] = key
+	e.keyMu.Unlock()
+	key.Lakefiles = slices.Clone(key.Lakefiles)
+	return key, nil
+}
+
+func (e *leanEnv) readCommitEnvironmentKey(ctx context.Context, dir, commit string) (leanEnvKey, error) {
 	var key leanEnvKey
 	if !proofObjectID(commit) {
 		return key, fmt.Errorf("invalid commit object ID %q", commit)
