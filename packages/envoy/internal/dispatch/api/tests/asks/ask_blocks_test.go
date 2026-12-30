@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -44,11 +45,9 @@ func TestAnAnsweredBlockAskReadsAnsweredInTheAsksOfItsDocumentsText(t *testing.T
 		t.Fatalf("create indexed ask: status=%d body=%s", created.Code, created.Body.String())
 	}
 	askID := apitest.DecodeBody[model.Ask](t, created).ID
-	if _, err := database.Pool.Exec(context.Background(), `
+	facts.ExecItems(t, database.Pool, `
 		update asks set block_id = 'ask-1', block_artifact_id = $2 where id = $1
-	`, askID, issue.PrimaryArtifactID); err != nil {
-		t.Fatalf("attach indexed ask to block: %v", err)
-	}
+	`, askID, issue.PrimaryArtifactID)
 	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
 		"selected": []string{}, "text": "Yes.",
 	}, "alice")
@@ -82,11 +81,9 @@ func TestTheTextRoutesServeAReaderOfAsksNoAskAttributeAndEveryOtherReaderTheKept
 		t.Fatalf("create indexed ask: status=%d body=%s", created.Code, created.Body.String())
 	}
 	askID := apitest.DecodeBody[model.Ask](t, created).ID
-	if _, err := database.Pool.Exec(context.Background(), `
+	facts.ExecItems(t, database.Pool, `
 		update asks set block_id = 'ask-1', block_artifact_id = $2 where id = $1
-	`, askID, issue.PrimaryArtifactID); err != nil {
-		t.Fatalf("attach indexed ask to block: %v", err)
-	}
+	`, askID, issue.PrimaryArtifactID)
 	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
 		"selected": []string{"Ship"}, "text": "Ship it now.",
 	}, "alice")

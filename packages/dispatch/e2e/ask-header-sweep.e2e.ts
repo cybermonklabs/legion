@@ -50,9 +50,9 @@ import {
 } from "./ask-header-rows";
 import { expectRootFont } from "./default-font";
 import { documentEditor, indexedBlockAsk, marginCard, setSheet } from "./editor";
+import { changeItems } from "./hand-written-rows";
 import { askCard, DONE, pressChangeAnswer } from "./inbox-pane";
 import { marginResizeHandle } from "./issue-page";
-import { sql } from "./psql";
 import { asUser } from "./users";
 
 test.beforeEach(resetToPlanner);
@@ -339,12 +339,12 @@ test("narrowing the review margin to its minimum and widening it keeps the heade
     { anchor: { artifact: "spec", quote: "replays the ledger" }, question: "Who replays it?" },
     asker
   );
-  await sql(`update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`);
+  await changeItems(`update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`);
   const person = await createAsk(issue.key, {
     anchor: { artifact: "spec", quote: "the budget holds" },
     question: "Which budget?",
   });
-  await sql(`update asks set created_at = now() - interval '45 minutes' where id = '${person.id}'`);
+  await changeItems(`update asks set created_at = now() - interval '45 minutes' where id = '${person.id}'`);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -768,7 +768,7 @@ test("the narrowest review margin fits the German time label and keeps the copy 
     { anchor: { artifact: "spec", quote: "replays the ledger" }, question: "Who replays it?" },
     asker
   );
-  await sql(`update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`);
+  await changeItems(`update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`);
   const alice = await asUser(browser, "alice", { locale: "de-DE" });
   try {
     const page = await alice.newPage();

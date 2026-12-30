@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -35,6 +36,7 @@ var lateLinks = []struct{ table, insert string }{
 func openLateLinkStore(t *testing.T) (*Store, RowSecurityList) {
 	t.Helper()
 	database, classes := openTestStore(t), graphPropagationClasses()
+	facts.LoadHandWrittenRows(t, database.Pool)
 	installPropagation(t, database, classes, graphRowSecurityTables...)
 	const writer = `{"kind":"user","id":"carol"}`
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility) values

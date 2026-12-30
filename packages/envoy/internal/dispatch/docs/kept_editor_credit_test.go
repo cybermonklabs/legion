@@ -114,7 +114,7 @@ func (f keptEditorSweep) reopen(t *testing.T) {
 		if _, err := tx.Exec(ctx, `update issues set closed_at = null where key = 'DOC-1'`); err != nil {
 			return fmt.Errorf("clear the issue's closed_at: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `update asks set state = 'open', answer = null, resolution = null where id = any($1::uuid[])`, restored); err != nil {
+		if _, err := tx.Exec(ctx, `select by_hand.settle(id, 'open') from asks where id = any($1::uuid[])`, restored); err != nil {
 			return fmt.Errorf("restore the withdrawn asks: %w", err)
 		}
 		if err := f.service.WriteIssueAskStates(ctx, "DOC-1", []asks.Ask{f.decision}, reopener, false); err != nil {
