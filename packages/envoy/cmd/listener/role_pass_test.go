@@ -521,7 +521,7 @@ func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t
 			if err != nil {
 				t.Fatal(err)
 			}
-			if senderOf((&http.Request{}).WithContext(ctx), item).mayRead(held) {
+			if senderOf((&http.Request{}).WithContext(ctx), item).answer(held, item).EventID == held.EventID {
 				t.Errorf("the comment counts as the message of %s that names its key", name)
 			}
 		}

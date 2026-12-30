@@ -102,7 +102,7 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 			sure = sure && answer != rolelease.Unknown
 			return answer == rolelease.Yes
 		},
-		SeesUnplaced: seesAll, SeesUnknownQuote: seesAll,
+		SeesUnplaced: seesAll, SeesUnknownQuote: seesAll, SeesCutReferences: seesAll,
 		SeesResult: func(project string) bool {
 			return r.by.SeesAll || project != "" && (project == read.Owner || slices.Contains(r.by.Projects, project))
 		},

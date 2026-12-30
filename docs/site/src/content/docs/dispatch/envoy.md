@@ -1109,8 +1109,9 @@ plugin kept and that record, or at the record alone when the plugin has none, as
 or a fresh install, and never past the stream's end. So it is handed what was published while it
 was away. Its plugin drops a message it already wrote, so each message is written once. An
 Oh My Pi session finds it in the records of its own transcript, which stay as long as the
-conversation. A Claude Code or Codex session finds it in its delivery ledger, within the ledger's
-limits: 72 hours and 20,000 frames (`DELIVERY_LEDGER_TTL_MS` and `DELIVERY_LEDGER_LIMIT` in
+conversation. A Codex session finds it in its record file, which the plugin never removes. A
+Claude Code session finds it in its delivery ledger, within the ledger's limits: 72 hours and
+20,000 frames (`DELIVERY_LEDGER_TTL_MS` and `DELIVERY_LEDGER_LIMIT` in
 `packages/envoy-client/src/delivery-ledger.ts`).
 
 - **What comes this way:** the session's inbox, `notifications.agent.<session_id>` (direct
@@ -1162,9 +1163,10 @@ notification topic.
   session does not take it as the person's turn and does not answer a BTW. A BTW that comes back
   starts no turn at all: an Oh My Pi session shows it as one inert notice once it is idle (a turn
   running when it comes back ends first), and a Claude Code session passes it over.
-- **Once:** the session records what it was shown, in its transcript (Oh My Pi) or in a state
-  file per session (Claude Code), so a restart or resume does not show a message again. Oh My Pi's
-  records stay as long as the conversation; Claude Code's file holds up to 20,000 messages shown in
+- **Once:** the session records what it was shown, in its transcript (Oh My Pi), in a record file
+  (Codex) or in a state file per session (Claude Code), so a restart or resume does not show a
+  message again. Oh My Pi's records stay as long as the conversation, and Codex's plugin never
+  removes its file; Claude Code's file holds up to 20,000 messages shown in
   72 hours. An Oh My Pi session counts a message shown only once its
   transcript holds it: a message handed over while a turn runs waits in memory until the turn
   takes it, and one still waiting when the session stopped is shown after the restart. A
@@ -1176,7 +1178,9 @@ notification topic.
   If it stops again without an answer, its parent gets the message.
   A notice that gives an ended subagent's mail to its parent puts those words in a `repeat:` field instead.
   The line or field also comes with a message that the agent has not had, such as one still waiting when the session stopped, since the session cannot tell the two apart.
-  A Claude Code or Codex session shows again a message that it had shown and not yet recorded, and adds no line.
+  A Codex session shows a message again only where its conversation does not hold it yet, and adds no line.
+  After `/new` or `/resume` outside a pod, a Codex session can also show a message that the session before it had shown, where that session cannot be read for a minute.
+  A Claude Code session shows again a message that it had shown and not yet recorded, and adds no line.
   An agent can act twice on a message that shows again, for example send a mail twice.
 - **A person's message once:** a Claude Code session records each attempt it has handled in
   `${CLAUDE_PLUGIN_DATA}/turns/<session id>.json`, written before it asks Dispatch to accept the
@@ -1791,14 +1795,17 @@ answer is `503` with `Retry-After: 1` and the body `envoy: the stream already kn
 id, and no stored copy of it was read: …`, and the same request again gets the copy once it can
 be read. The stored copy is answered whole, its `event_id` included, to its own request and to
 its own sender: the same `source` and the `source_session` the copy names and, where the request
-presents a secrets-broker token, the session the token proves. A copy that names no session is
-whole only to its own request, since no caller can prove it owns it, with one exception: a Legion
-daemon, proven by its token, that repeats the same message under a daemon's key. Anyone else repeating the key
-gets nothing the other sender wrote. A request that sends the header `Envoy-Reads: key-taken`
-learns only that the key is taken: the copy's `event_id`, its times, its topic, its dedupe key and
-the reply it asks for. Any other request gets the envelope the listener built for it, with
-`duplicate: true`, as every repeat got before this answer existed, so a client of an earlier
-release still reads it. The TypeScript clients (`envoy-client`, and the `pi-envoy` and
+presents a secrets-broker token, the session the token proves. That sender must be allowed to see
+the session and to read the topic the copy names. If it may not see the session, as when the
+session never registered, a repeat of the same message to the same topic or role gets the
+envelope of the request with the copy's `event_id`, its times and the reply it asks for. A copy
+that names no session is whole only to its own request, since no caller can prove it owns it, with
+one exception: a Legion daemon, proven by its token, that repeats the same message under a
+daemon's key. Everyone else who repeats the key gets nothing the sender wrote. A request that sends the header
+`Envoy-Reads: key-taken` learns only that the key is taken: the copy's `event_id`, its times, its
+dedupe key and the reply it asks for, with the topic of the request. Any other request gets the
+envelope the listener built for it, with `duplicate: true`, so a client of an earlier release
+still reads it. The TypeScript clients (`envoy-client`, and the `pi-envoy` and
 `claude-envoy` tools through it) send the header on a send or a publish that names its session,
 and report the shorter answer as not delivered, naming the copy's `event_id`. Dispatch sends it
 and records the answer as a duplicate. The Legion daemon reads only the status.

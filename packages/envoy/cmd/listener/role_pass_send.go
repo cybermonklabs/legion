@@ -40,7 +40,7 @@ func withPassedCaller(ctx context.Context, caller native.VerifiedDelegatedCaller
 		if scope.Scope != native.RoleScopeAll {
 			return nil, errors.New("Dispatch sends to every project, and the hand-over's caller does not")
 		}
-		return ctx, nil
+		return context.WithValue(ctx, dispatchPrivateKey{}, true), nil
 	case native.RoleCallerSession:
 		if caller.Session != caller.Identity || scope.Scope == native.RoleScopeAll {
 			return nil, errors.New("the hand-over's session is not its caller, or holds a service's scope")
@@ -66,13 +66,13 @@ func passedRepeat(ctx context.Context, item contracts.Envelope) func(held contra
 		}
 	case native.RoleCallerSession:
 		return func(held contracts.Envelope) bool {
-			return item.SourceSession == "" && held.SourceSession == "" && !contracts.IsLegionDaemonKey(item.DedupeKey) && sameMessage(item, held)
+			return item.SourceSession == "" && held.SourceSession == "" && !contracts.IsLegionDaemonKey(item.DedupeKey) && sameSend(item, held)
 		}
 	}
 	return nil
 }
 
-func sameMessage(item, held contracts.Envelope) bool {
+func sameSend(item, held contracts.Envelope) bool {
 	return held.Source == item.Source &&
 		held.PayloadSummary == item.PayloadSummary && held.Payload == item.Payload &&
 		held.InReplyTo == item.InReplyTo && held.Supersedes == item.Supersedes &&
