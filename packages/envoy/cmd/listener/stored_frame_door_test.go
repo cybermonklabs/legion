@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
@@ -132,6 +134,47 @@ func TestStoredFrameDoorPaths(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestAForgedFrameThatMeetsTheListenersStopIsLeftForTheNextListener(t *testing.T) {
+	t.Parallel()
+	h := newListenerDeliveryHarness(t)
+	stopping, next := wireTestRoleForwarder(t, h.config), wireTestRoleForwarder(t, h.config)
+	stopping.reports = newTestReportKeeper(t, clock.Real())
+	stopping.reports.raising.CloseAdmission()
+	forged := doorForgedFrames("ses_door_stop")[slices.IndexFunc(doorForgedFrames("ses_door_stop"), func(frame struct{ name, subject, data string }) bool {
+		return frame.subject == contracts.AgentSubject("INFRA", "ses_door_stop")
+	})]
+	stored, err := h.client.JS().Publish(forged.subject, []byte(forged.data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer, err := h.client.JS().PullSubscribe(forged.subject, "door-stop", natsgo.BindStream(bus.Stream), natsgo.StartSequence(stored.Sequence))
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages, err := consumer.Fetch(1, natsgo.Context(testwait.Context(t)))
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("fetch the forged frame: %d messages, %v", len(messages), err)
+	}
+	unacknowledged := func() int {
+		t.Helper()
+		info, err := consumer.ConsumerInfo()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.NumAckPending
+	}
+	jetStreamDeliveryHandler(stopping)(t.Context(), messages[0])
+	coreNATSDeliveryHandler(stopping)(&natsgo.Msg{Subject: forged.subject, Data: []byte(forged.data)})
+	if lines, open := forgedRefusals(h, forged.subject), unacknowledged(); lines != 0 || open != 1 {
+		t.Fatalf("a listener whose stop waits for no more deliveries refused the frame %d times and left %d unacknowledged, want 0 and 1", lines, open)
+	}
+	jetStreamDeliveryHandler(next)(t.Context(), messages[0])
+	testwait.Eventually(t, "the next listener to acknowledge the forged frame", func() bool { return unacknowledged() == 0 })
+	if lines := forgedRefusals(h, forged.subject); lines != 1 {
+		t.Fatalf("the next listener refused the frame %d times, want 1", lines)
 	}
 }
 
