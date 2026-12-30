@@ -211,13 +211,14 @@ check that names no branch keeps no pull request out where its answer at the hea
 and either CI proves no part of it or each absent answer at the head comes from a `ci-ok` run
 that proves no check. An absent answer because no counting run exists still keeps the pull
 request out, including when the check names `ci-ok`. So do a fail at the head, a pass and a fail
-at one commit, a check whose newest result at a head that a push replaced on that pull request is
-a fail, a read that failed, an unfinished CI run, a head whose CI record the gate cannot decide
-(`record_undecided`), a head at which Dispatch read no run of the check, a head that is not the
-pull request's stored open head, and a check whose `ci_repo` Dispatch cannot read as
-`owner/repo`. A result at a commit that is not one of the pull request's heads decides nothing
-here. The interim ends for an issue once any of its checks names branches. The results routes
-still answer such a check.
+at one commit, a read that failed, an unfinished CI run, a head whose CI record the gate cannot
+decide (`record_undecided`), a head at which Dispatch read no run of the check, a head that is not
+the pull request's stored open head, and a check whose `ci_repo` Dispatch cannot read as
+`owner/repo`. So does a check whose newest counted, unretracted result is a fail, where the gate
+takes that one newest result from those at the head and at every head that a push replaced on
+the pull request: a newer pass at another of those heads leaves the exception in force. A result
+at a commit that is not one of the pull request's heads decides nothing here. The interim ends for
+an issue once any of its checks names branches. The results routes still answer such a check.
 
 In stage, drain and land mode the bot reads the design gate only for a Legion pull request.
 The bot reads the gate even when the ruleset requires `Legion verification` or `Dispatch verification`.
