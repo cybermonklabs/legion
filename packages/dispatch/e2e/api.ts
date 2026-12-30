@@ -203,6 +203,7 @@ async function fakeDaemonCredential(project: string): Promise<FakeDaemonCredenti
     projects: [project],
     scope: "legion-status",
     session: `legion-daemon:${project}`,
+    valid_for: 8,
   });
   return { key, token };
 }

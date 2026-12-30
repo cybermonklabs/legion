@@ -1985,6 +1985,7 @@ _LAYOUT_DATA = _BUILT_DATA + _REAL_SERVER_DATA + [
     ":e2e_group_configs",
     ":layout_postgres_template",
     "//:package.json",
+    "//packages/cipher-client:srcs",
     "//packages/contracts:dist",
     "//packages/contracts:srcs",
     "//packages/design:srcs",

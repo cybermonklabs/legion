@@ -94,8 +94,6 @@ func TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer(t *testing.T) {
 	} {
 		var response *httptest.ResponseRecorder
 		switch refused.want {
-		case apicode.IssueNotFound:
-			response = dispatchRequest(t, handler, http.MethodPut, refused.target, refused.body, "alice")
 		case apicode.StepWriter:
 			response = sessionRequest(t, handler, http.MethodPut, refused.target, refused.body)
 		default:

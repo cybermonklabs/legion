@@ -1095,7 +1095,7 @@ func crossProjectRequest(t *testing.T, handler *daemonStepHandler, route apiRout
 			"actor": daemonSessionOf(owned.otherKey), "experiment": "planning", "variant": "b",
 		})
 	case "PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}":
-		return sessionRequest(t, handler, route.Method, target, attestationBody(daemonSessionOf(owned.otherKey), uuid.NewString(), "fail"))
+		return daemonStepRequest(t, handler, target, attestationBody(daemonSessionOf(owned.otherKey), uuid.NewString(), "fail"))
 	case "PUT /issues/{key}/plans/{id}":
 		return daemonStepRequest(t, handler, target, defaultPlanBody(daemonSessionOf(owned.otherKey), 1))
 	case "POST /issues/{key}/artifacts/{slug}/versions", "POST /projects/{key}/artifacts/{slug}/versions":

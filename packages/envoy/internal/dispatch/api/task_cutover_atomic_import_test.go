@@ -835,7 +835,7 @@ func TestTaskCutoverContinuationRequiresTheExactImplementation(t *testing.T) {
 				commits["end_commit"] = taskWorkflowHead
 			}
 			written := rig.send(t, rig.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set"}),
-				stepWriteOf(rig.issue, id.String(), commits), "")
+				rig.provenStepWriteOf(t, rig.issue, id.String(), commits), "")
 			wantStatus(t, "publish the earlier daemon's exact checkout commits", written, http.StatusOK)
 			put := func(a map[string]any) *httptest.ResponseRecorder {
 				return rig.call(t, http.MethodPut, "/workflow/import/continuation", rig.daemon, map[string]any{

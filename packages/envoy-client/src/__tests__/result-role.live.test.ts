@@ -167,6 +167,7 @@ describe.skipIf(!dispatchStackEnabled)(
             projects: [PROJECT],
             scope: "legion-status",
             session: `legion-daemon:${PROJECT}`,
+            valid_for: 8,
           });
         },
       });
