@@ -43,7 +43,7 @@ const STACK = `flex flex-col items-start ${CONTROL_GAP}`;
 
 const SLACK_PX = 0.5;
 
-const CHIPS_ROOM = "min-w-24 flex-1";
+const CHIPS_ROOM = "min-w-[400px] flex-1";
 
 function Slot({
   children,
