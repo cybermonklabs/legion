@@ -1,0 +1,28 @@
+{
+  "type": "ask.rewriting",
+  "payload": {
+    "id": "55555555-5555-4555-8555-555555555555",
+    "issue_key": "ACME-1",
+    "artifact_id": null,
+    "rewrite": {
+      "state": "rewriting",
+      "by": "person",
+      "at": "2026-12-01T10:00:00Z",
+      "original": {
+        "body": "Which widget rollout should we use?",
+        "options": [
+          {
+            "label": "Gradual",
+            "description": "Start with a small group."
+          },
+          {
+            "label": "Immediate"
+          }
+        ],
+        "multiple": true
+      },
+      "instructions": "Name the rollout choices clearly."
+    },
+    "scope_artifact_id": "44444444-4444-4444-8444-444444444444"
+  }
+}

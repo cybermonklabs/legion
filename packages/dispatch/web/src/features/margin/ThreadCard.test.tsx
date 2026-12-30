@@ -408,6 +408,59 @@ test("Resolve is held while a write on its card is out: it keeps the focus, says
   }
 });
 
+test("a press begun on a held Resolve and let go after the thread is resolved does not reopen it", async () => {
+  const user = userEvent.setup();
+  const actions: string[] = [];
+  const onAction = (_id: string, action: string) => actions.push(action);
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const resolved = thread({
+    resolved: true,
+    root: {
+      comment: comment("root-1", "Root comment", "2026-09-10T00:00:00Z", {
+        resolved: true,
+        resolved_at: "2026-09-10T00:02:00Z",
+        resolved_by: { id: "bob", kind: "user" },
+      }),
+      kind: "comment",
+    },
+  });
+  const view = renderCard(undefined, { onAction, pendingAction: true }, client);
+  try {
+    await user.pointer({
+      keys: "[MouseLeft>]",
+      target: screen.getByRole("button", { name: "Resolve" }),
+    });
+    view.rerender(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <EditableCard
+            actionFailure={undefined}
+            artifactSlug="spec"
+            expanded
+            hovered={false}
+            isClosed={false}
+            onAction={onAction}
+            onEdit={async () => undefined}
+            onRetryAction={() => {}}
+            onToggle={() => {}}
+            owner={{ key: "CORE-1", kind: "issue" }}
+            pendingAction={false}
+            thread={resolved}
+            viewerLogin="alice"
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    expect(screen.getByRole("button", { name: "Reopen" })).toBeTruthy();
+    await user.pointer({ keys: "[/MouseLeft]" });
+    expect(actions).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a saving comment edit hides every Edit control across the card", () => {
   const idle = renderCard(undefined, { savingCommentEditId: undefined });
   try {
@@ -455,6 +508,21 @@ test("Escape with an empty inline reply collapses the thread", async () => {
     await user.click(screen.getByLabelText("Reply"));
     await user.keyboard("{Escape}");
     expect(collapsed).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a held Enter that closed the thread does not open it again from its card", () => {
+  const view = renderCard(undefined, { expanded: false });
+  try {
+    const opener = screen.getByRole("button", { expanded: false });
+    const opens = (init: KeyboardEventInit) =>
+      opener.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })
+      );
+    expect(opens({ key: "Enter" })).toBe(true);
+    expect(opens({ key: "Enter", repeat: true })).toBe(false);
   } finally {
     view.unmount();
   }

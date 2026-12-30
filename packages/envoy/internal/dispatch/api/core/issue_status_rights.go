@@ -165,7 +165,7 @@ func (s *Server) AuthorizeManagementWrite(ctx context.Context, q Queryer, writer
 	if step.fold {
 		return authorizeChildFold(ctx, q, writer, step)
 	}
-	changesStatus, changesParent := step.changesStatus(), step.changesParent()
+	changesStatus, changesParent := step.ChangesStatus(), step.ChangesParent()
 	rootDisplay := changesStatus && (*step.StatusAfter == "testing" || *step.StatusAfter == "needs_review") &&
 		(step.ParentBefore == nil || changesParent && step.ParentAfter == nil)
 	listedProject := s.Deps.ParentStatusRule.Holds(step.Project)

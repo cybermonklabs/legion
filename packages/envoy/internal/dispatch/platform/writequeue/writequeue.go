@@ -100,6 +100,23 @@ func (w *Writes) AfterWrites(step Step) error {
 	return nil
 }
 
+// Mark is a place in a queue, for WithoutRunSince.
+type Mark struct{ queued, afterWrites int }
+
+// Mark returns the place where the next step goes.
+func (w *Writes) Mark() Mark {
+	return Mark{queued: len(w.queue), afterWrites: len(w.afterWrites)}
+}
+
+// WithoutRunSince makes each step queued since mark write for no run (store.WriteBatch.WithoutRun).
+func (w *Writes) WithoutRunSince(mark Mark) {
+	for _, steps := range [][]Step{w.queue[mark.queued:], w.afterWrites[mark.afterWrites:]} {
+		for index, step := range steps {
+			steps[index] = func(b *store.WriteBatch) error { return b.WithoutRun(step) }
+		}
+	}
+}
+
 // Require adds a condition that the transaction must meet to commit. Commit asks it after the
 // last write and read, and Send after the queue went; an error of it ends them as a failed write
 // does.
