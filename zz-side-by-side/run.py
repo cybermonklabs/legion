@@ -25,6 +25,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--release", type=commit, action="append", help="a commit without the change; repeat it for another pair")
 parser.add_argument("--newer", type=commit, default=NEWER, help="the commit with the change")
 parser.add_argument("--large", action="store_true", help="run the large documents in place of the small ones, one pair after the other")
+parser.add_argument("--only", choices=LARGE, action="append", help="with --large: one of the large documents; repeat it for another")
 options = parser.parse_args()
 releases = list(dict.fromkeys(options.release or RELEASES))
 
@@ -150,7 +151,8 @@ def end(label, began, process, limit):
 if options.large:
     # One at a time, because each pair measures times.
     for number, release in enumerate(releases, 1):
-        for name, arguments in LARGE.items():
+        for name in options.only or LARGE:
+            arguments = LARGE[name]
             end(*begin(f"{name}-{number}", release, arguments), LARGE_LIMIT)
 else:
     for pair in [begin(f"pair-{number}", release, []) for number, release in enumerate(releases, 1)]:

@@ -130,6 +130,7 @@ type app struct {
 	client               http.Client
 	report               *os.File
 	keptRows             int
+	compactionsTimed     map[string]int
 
 	mu       sync.Mutex
 	findings int
@@ -140,7 +141,8 @@ func main() {
 	a := &app{
 		release: &server{index: 0, name: "release"}, newer: &server{index: 1, name: "newer"},
 		merged: &document{name: "merged"}, control: &document{name: "control"},
-		client: http.Client{Timeout: 2 * time.Minute},
+		client:           http.Client{Timeout: 2 * time.Minute},
+		compactionsTimed: map[string]int{},
 	}
 	a.documents = []*document{a.merged, a.control}
 	flag.StringVar(&a.label, "label", "pair", "the first word of each printed line")
@@ -376,6 +378,16 @@ func (a *app) run() {
 		}
 		a.loseAnEdit()
 	})
+	if a.timed {
+		a.step("a compaction of each server has a time", func() {
+			for _, s := range a.both() {
+				if a.compactionsTimed[s.name] == 0 {
+					a.finding("no compaction of the %s server was timed", s.name)
+				}
+			}
+			a.print("LOG", "compactions timed: %v", a.compactionsTimed)
+		})
+	}
 	a.step("the rows and the logs", func() {
 		a.countRows()
 		a.readLogs()
@@ -1439,9 +1451,10 @@ type memory struct {
 	heap, allocated uint64
 }
 
-// watch samples a server that compacts: the transactions of its compaction connection each 10 ms, and its memory.
+// watch samples a server that compacts: the transactions of its compaction connection, and its memory.
 type watch struct {
-	halt, done chan struct{}
+	halt chan struct{}
+	done sync.WaitGroup
 
 	mu     sync.Mutex
 	spans  []span
@@ -1450,38 +1463,30 @@ type watch struct {
 }
 
 func (a *app) watch(s *server) *watch {
-	w := &watch{halt: make(chan struct{}), done: make(chan struct{})}
+	w := &watch{halt: make(chan struct{})}
 	if !a.timed {
-		close(w.done)
 		return w
 	}
+	// The read of a short history ends within a millisecond or two.
+	pace := 200 * time.Microsecond
+	if a.long > 0 {
+		pace = 10 * time.Millisecond
+	}
 	pid := s.process.Process.Pid
-	go func() {
-		defer close(w.done)
-		var sampled time.Time
-		for {
-			select {
-			case <-w.halt:
-				return
-			case <-time.After(10 * time.Millisecond):
-			}
-			held, err := a.compactionSpans(s)
-			rest := time.Second
-			if slices.ContainsFunc(held, func(now span) bool { return !now.looks() }) {
-				rest = 50 * time.Millisecond
-			}
-			var sample memory
-			taken := err == nil && time.Since(sampled) >= rest
-			if taken {
-				sampled = time.Now()
-				sample, err = a.memoryOf(s, pid)
+	w.done.Go(func() {
+		conn, err := a.pool.Acquire(context.Background())
+		if err != nil {
+			w.fail(err)
+			return
+		}
+		defer conn.Release()
+		for w.rest(pace) {
+			held, err := compactionSpans(conn, s)
+			if err != nil {
+				w.fail(err)
+				continue
 			}
 			w.mu.Lock()
-			if err != nil {
-				w.broken = err
-			} else if taken {
-				w.memory = append(w.memory, sample)
-			}
 			for _, now := range held {
 				if index := slices.IndexFunc(w.spans, func(known span) bool { return known.began.Equal(now.began) }); index >= 0 {
 					w.spans[index] = now
@@ -1491,13 +1496,40 @@ func (a *app) watch(s *server) *watch {
 			}
 			w.mu.Unlock()
 		}
-	}()
+	})
+	w.done.Go(func() {
+		for w.rest(20 * time.Millisecond) {
+			sample, err := a.memoryOf(s, pid)
+			if err != nil {
+				w.fail(err)
+				continue
+			}
+			w.mu.Lock()
+			w.memory = append(w.memory, sample)
+			w.mu.Unlock()
+		}
+	})
 	return w
+}
+
+func (w *watch) rest(pace time.Duration) bool {
+	select {
+	case <-w.halt:
+		return false
+	case <-time.After(pace):
+		return true
+	}
+}
+
+func (w *watch) fail(err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.broken = err
 }
 
 func (w *watch) end() {
 	close(w.halt)
-	<-w.done
+	w.done.Wait()
 }
 
 // folds says whether the server reads a history for a compaction now.
@@ -1509,8 +1541,8 @@ func (w *watch) folds(since time.Time) bool {
 	})
 }
 
-func (a *app) compactionSpans(s *server) ([]span, error) {
-	query, err := a.pool.Query(context.Background(), `
+func compactionSpans(conn *pgxpool.Conn, s *server) ([]span, error) {
+	query, err := conn.Query(context.Background(), `
 		select xact_start, clock_timestamp(), query from pg_stat_activity
 		where datname = current_database() and application_name = $1 and xact_start is not null`, s.name+"/dispatch-compaction")
 	if err != nil {
@@ -1550,6 +1582,7 @@ func (a *app) memoryOf(s *server, pid int) (memory, error) {
 
 // reportTimes prints what the last compaction of d since then took. The trigger names when its write
 // began, and the transaction before that one on the same connection is its read, which folds the history.
+// Each try starts with a look, so a look between the two says that the watch missed the read of this one.
 func (a *app) reportTimes(w *watch, d *document, since time.Time, before, after size) {
 	time.Sleep(200 * time.Millisecond)
 	var began, ended time.Time
@@ -1576,10 +1609,13 @@ func (a *app) reportTimes(w *watch, d *document, since time.Time, before, after 
 			}
 		}
 	}
-	if folds == 0 {
-		a.finding("%s: the watch saw no read of the compaction", d.name)
+	if folds == 0 || slices.ContainsFunc(spans, func(held span) bool {
+		return held.looks() && held.began.After(read.began) && held.began.Before(began)
+	}) {
+		a.print("LOG", "%s: the watch missed the read of this compaction, so it has no time", d.name)
 		return
 	}
+	a.compactionsTimed[a.compactorName(d, since)]++
 	var base, most memory
 	var last uint64
 	for _, held := range samples {
