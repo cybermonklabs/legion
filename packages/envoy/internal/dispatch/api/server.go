@@ -252,7 +252,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	}
 	var directory envoy.Directory
 	if envoyURL := strings.TrimSpace(input.EnvoyURL); envoyURL != "" {
-		options := []envoy.Option{envoy.WithToken(input.EnvoyToken)}
+		options := []envoy.Option{envoy.WithToken(input.EnvoyToken), envoy.WithSessionCopyForm(input.PostsDepsInput.SessionCopyForm)}
 		if input.EnvoyAccountTokenFile != "" {
 			options = append(options, envoy.WithAccountTokenFile(input.EnvoyAccountTokenFile))
 		}

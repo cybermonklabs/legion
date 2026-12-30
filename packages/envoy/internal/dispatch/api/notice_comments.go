@@ -51,7 +51,7 @@ func (input *noticeCommentInput) ValidateJSONBody(_ []byte) error {
 		return core.Errorf(apicode.NoticeArtifactRefusalInvalid, "artifact_refusal must hold only status and code")
 	}
 	if err := decoder.Decode(&refusal); err != nil {
-		return core.Errorf(apicode.NoticeArtifactRefusalInvalid, "invalid artifact_refusal: %v", err)
+		return core.Errorf(apicode.NoticeArtifactRefusalInvalid, "invalid artifact_refusal: %s", core.JSONFaultText(err))
 	}
 	if err := refusal.Validate(); err != nil {
 		return core.Errorf(apicode.NoticeArtifactRefusalInvalid, "invalid artifact_refusal: %v", err)

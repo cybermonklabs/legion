@@ -1508,6 +1508,7 @@ type dispatchOptions struct {
 	OwnProcessGroup bool
 	Without         []string
 	HeldStderr      *os.File
+	Stderr          *os.File
 	// ListedSettingsOnly drops each DISPATCH_TEST_* setting of the start that the binary's
 	// `settings` does not list, for a launcher whose binary is or may be a production build (this
 	// tree's untagged build, or a release's), which refuses each such setting by name. A binary
@@ -1542,6 +1543,10 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		webDist = home
 	}
 	cmd := exec.Command(binary)
+	if options.Stderr != nil {
+		cmd = exec.Command("/bin/sh", "-c", `exec 2>&3 3>&-; exec "$0"`, binary)
+		cmd.ExtraFiles = append(cmd.ExtraFiles, options.Stderr)
+	}
 	port := options.BindPort
 	var held *cmdtest.HeldPort
 	if port == 0 {

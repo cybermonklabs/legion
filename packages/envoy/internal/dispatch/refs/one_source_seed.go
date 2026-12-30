@@ -113,31 +113,33 @@ const oneSourceTextColumns = `case when c.candidate then b.%s end, null::jsonb, 
 // reads the artifacts' keys alone and then, for each, its latest markdown version, the one the
 // drain indexes (docs.Service.latestDocumentVersion), by artifact_versions' primary key; an
 // artifact with no markdown version owes nothing.
-var oneSourceSeedKinds = map[string]oneSourceSeedKind{
-	"ask": oneSourceSeedRead(
-		`select id, block_id, block_artifact_id, question, options, answer from asks %s order by id limit $1`,
-		OneSourceAskOwed,
-		`case when c.candidate then b.question end, case when c.candidate then coalesce(b.options, '[]'::jsonb) end,
+func oneSourceSeedKinds() map[string]oneSourceSeedKind {
+	return map[string]oneSourceSeedKind{
+		"ask": oneSourceSeedRead(
+			`select id, block_id, block_artifact_id, question, options, answer from asks %s order by id limit $1`,
+			OneSourceAskOwed,
+			`case when c.candidate then b.question end, case when c.candidate then coalesce(b.options, '[]'::jsonb) end,
 		 case when c.candidate then b.answer end, coalesce(`+AskBlockHeldSQL("b")+`, false)`),
-	"comment": oneSourceSeedRead(
-		`select id, body from comments %s order by id limit $1`,
-		OneSourceCodeOwed("body"),
-		fmt.Sprintf(oneSourceTextColumns, "body")),
-	"message": oneSourceSeedRead(
-		`select id, issue_key, body from messages %s order by id limit $1`,
-		`issue_key is not null and `+OneSourceCodeOwed("body"),
-		fmt.Sprintf(oneSourceTextColumns, "body")),
-	"artifact": oneSourceSeedRead(
-		`select a.id, v.markdown
+		"comment": oneSourceSeedRead(
+			`select id, body from comments %s order by id limit $1`,
+			OneSourceCodeOwed("body"),
+			fmt.Sprintf(oneSourceTextColumns, "body")),
+		"message": oneSourceSeedRead(
+			`select id, issue_key, body from messages %s order by id limit $1`,
+			`issue_key is not null and `+OneSourceCodeOwed("body"),
+			fmt.Sprintf(oneSourceTextColumns, "body")),
+		"artifact": oneSourceSeedRead(
+			`select a.id, v.markdown
 		   from (select id from artifacts %s order by id limit $1) a
 		   left join lateral (
 		     select `+versions.TextOf("stored")+` as markdown from artifact_versions stored
 		     where stored.artifact_id = a.id and `+versions.IsDocument("stored")+`
 		     order by stored.number desc limit 1
 		   ) v on true`,
-		OneSourceCodeOwed("markdown")+` or (`+fmt.Sprintf(OneSourceAskOpener, "markdown")+`)`,
-		`case when c.candidate then b.markdown end, null::jsonb, null::jsonb, coalesce(`+
-			fmt.Sprintf(OneSourceAskOpener, "b.markdown")+`, false)`),
+			OneSourceCodeOwed("markdown")+` or (`+fmt.Sprintf(OneSourceAskOpener, "markdown")+`)`,
+			`case when c.candidate then b.markdown end, null::jsonb, null::jsonb, coalesce(`+
+				fmt.Sprintf(OneSourceAskOpener, "b.markdown")+`, false)`),
+	}
 }
 
 // oweOneSourceQuery inserts into RefsOneSourceSeedOwed the sources of kind $1 whose ids $2 holds.
@@ -330,7 +332,7 @@ func SeedOneSourceBatch(ctx context.Context, begin func(context.Context) (pgx.Tx
 	case err != nil:
 		return OneSourceSeedBatch{}, fmt.Errorf("take the one source seed's cursor: %w", err)
 	}
-	statements, known := oneSourceSeedKinds[batch.Kind]
+	statements, known := oneSourceSeedKinds()[batch.Kind]
 	if !known {
 		return OneSourceSeedBatch{}, fmt.Errorf("the one source seed's cursor names %q, a kind it does not read", batch.Kind)
 	}

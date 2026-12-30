@@ -2659,6 +2659,7 @@ type renderedTree struct {
 	head     *int64
 
 	droppedLinks int
+	overtaken    bool
 }
 
 func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID string, rendered renderedTree, actor model.Actor, spec *versionWrite) (versionWriteResult, error) {
@@ -2687,7 +2688,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 		return versionWriteResult{}, err
 	}
 	if !spec.closedIssue {
-		if err := moveApprovalAsk(ctx, tx, s.events, artifactID, version, versions.Stored{Text: markdown}, tree, actor, spec.keptEditor, spec.settlement); err != nil {
+		if err := moveApprovalAsk(ctx, tx, s.events, artifactID, version, versions.Stored{Text: markdown}, tree, rendered.overtaken, actor, spec.keptEditor, spec.settlement); err != nil {
 			return versionWriteResult{}, err
 		}
 		if err := s.carryApproval(ctx, tx, artifactID, version, rendered, spec.steps, eventSink(ctx)); err != nil {
@@ -2710,21 +2711,24 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 func (s *Service) stageVersion(ctx context.Context, artifactID string, rendered renderedTree, removals func() error) (stagedVersion, error) {
 	again := false
 	return underDocumentSchema(ctx, artifactID, func() (stagedVersion, error) {
+		if again && !pmdoc.KeptDefaultsSince(ledgerFrom(ctx).schemaOf(artifactID)) {
+			return stagedVersion{}, ErrSchemaChangedDuringWrite
+		}
 		if removals != nil {
 			if err := removals(); err != nil {
 				return stagedVersion{}, err
 			}
 		}
-		made := rendered
+		made := stagedVersion{rendered: rendered, since: pmdoc.DocumentSince(rendered.tree)}
 		if again {
-			made = renderedTree{tree: rendered.tree, head: rendered.head}
+			made.rendered, made.stamp = renderedTree{tree: rendered.tree, head: rendered.head, overtaken: true}, stampWithoutToken()
 			var err error
-			if made.markdown, made.offsets, err = documentMarkdownWithOffsets(rendered.tree); err != nil {
-				return stagedVersion{}, err
-			}
+			made.rendered.markdown, made.rendered.offsets, err = documentMarkdownWithOffsets(rendered.tree)
+			return made, err
 		}
 		again = true
-		return stagedVersion{rendered: made, stamp: renderStampOf(s.logger, artifactID, made.tree), since: pmdoc.DocumentSince(made.tree)}, nil
+		made.stamp = renderStampOf(s.logger, artifactID, rendered.tree)
+		return made, nil
 	})
 }
 
