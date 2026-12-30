@@ -424,12 +424,33 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: check.BlockID, Value: check.CIRepo})
 			}
 			if interim && readable && answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult &&
-				(check.CI == nil || check.CI.Case == core.CiCaseAbsent && ciOKAbsent[check.BlockID]) {
+				(check.CI == nil || check.CI.Case == core.CiCaseAbsent && ciOKAbsent[check.BlockID]) && !newestResultFailed(check) {
 				results.NoBranchNoResult = append(results.NoBranchNoResult, check.BlockID)
 			}
 		}
 	}
 	return results, unread
+}
+
+// newestResultFailed reports whether the newest result of check that stands, at any commit, is a
+// failure. The INFRA-7964 interim waives a check with no result at the head (NoBranchNoResult);
+// after a merge of main a manual check holds no result at the new head, and Dispatch counts no
+// earlier head's result there by itself (INFRA-4843, R41). A check that failed at an earlier head
+// must not pass by that merge, so the waiver leaves it out. A retracted result and one the read
+// does not count are no result.
+func newestResultFailed(check displaymodel.CheckBlock) bool {
+	var newest *displaymodel.CheckResult
+	for i := range check.Results {
+		result := &check.Results[i]
+		if result.Retracted != nil || result.NotCounted != "" {
+			continue
+		}
+		if newest == nil || result.OrderTime().After(newest.OrderTime()) ||
+			result.OrderTime().Equal(newest.OrderTime()) && result.ID > newest.ID {
+			newest = result
+		}
+	}
+	return newest != nil && newest.Verdict == "fail"
 }
 
 func restsOnCI(check displaymodel.CheckBlock) bool {
