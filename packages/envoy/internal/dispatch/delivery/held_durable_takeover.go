@@ -36,6 +36,7 @@ func readHeld[T any](ctx context.Context, d *heldDurable, read func(context.Cont
 
 func (d *heldDurable) takeOver(ctx context.Context) {
 	wanted := d.config(d.tuning)
+	wanted.DeliverSubject = d.nats.NewInbox()
 	if d.refusalFresh() {
 		wanted = d.fallback(wanted)
 	}
