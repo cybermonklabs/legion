@@ -95,21 +95,17 @@ func readBack(doc *Node, spanCells int, kept *WrittenReadBack) (*Node, error) {
 }
 
 func readKept(doc *Node, markdown string, kept *WrittenReadBack) (WrittenReadBack, error) {
-	if kept != nil && kept.Tree != nil && kept.schema == ServedSchema() && kept.Markdown == markdown {
+	schema := ServedSchema()
+	if kept != nil && kept.Tree != nil && kept.schema == schema && kept.Markdown == markdown {
 		return *kept, nil
 	}
-	read, err := readStored(doc, markdown)
-	if err == nil && kept != nil {
+	countReadBack(len(markdown))
+	back, err := ParseRendering(markdown)
+	read := WrittenReadBack{Markdown: markdown, Tree: back, schema: schema}
+	if err = renderedNesting(doc, err); err == nil && kept != nil {
 		*kept = read
 	}
 	return read, err
-}
-
-func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
-	countReadBack(len(markdown))
-	schema := ServedSchema()
-	back, err := ParseRendering(markdown)
-	return WrittenReadBack{Markdown: markdown, Tree: back, schema: schema}, renderedNesting(doc, err)
 }
 
 func NewMisread(before, after *Node) (string, error) {
