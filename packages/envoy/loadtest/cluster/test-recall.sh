@@ -7,7 +7,7 @@ part_recall_prepared() {
   local run=lt-prepared-rc1 claim=lt-prepared-rc1-evidence name version file_version binary_sha got
   local head main image scenario before calls private_dir
   local -a args inputs=() limit_args=()
-  mkdir -p "$root" "$tools" "$source_dir" "$stage/packages/envoy/internal/dispatch/api"
+  mkdir -p "$root" "$tools" "$source_dir" "$stage/packages/envoy/internal/dispatch/api/core"
   cat >"$tools/kubectl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -105,8 +105,8 @@ EOF
     [ "$name" = meaning-recall-check.sh ] || inputs+=(--check-input "$source_dir/$name")
   done
   head -c 140000 /dev/zero | tr '\0' x >>"$source_dir/meaning-recall-check.md"
-  cp "$source_dir/api__meaning_recall_check_test.go" "$stage/packages/envoy/internal/dispatch/api/meaning_recall_check_test.go"
-  cp "$source_dir/meaning_recall_contract_test.go.txt" "$stage/packages/envoy/internal/dispatch/api/meaning_recall_contract_test.go"
+  cp "$source_dir/api__meaning_recall_check_test.go" "$stage/packages/envoy/internal/dispatch/api/core/meaning_recall_check_test.go"
+  cp "$source_dir/meaning_recall_contract_test.go.txt" "$stage/packages/envoy/internal/dispatch/api/core/meaning_recall_contract_test.go"
   version=$(cat "$source_dir/meaning-recall-check.md" "$source_dir/meaning-recall-check.sh" "$source_dir/api__meaning_recall_check_test.go" "$source_dir/meaning_recall_contract_test.go.txt" | sha256sum | cut -d' ' -f1)
   file_version=$(
     for name in meaning-recall-check.md meaning-recall-check.sh api__meaning_recall_check_test.go meaning_recall_contract_test.go.txt; do
@@ -296,7 +296,7 @@ part_recall_observe() {
   local run=lt-observe-rc1 claim=lt-observe-rc1-evidence uid=11111111-2222-3333-4444-555555555555
   local name version file_version binary_sha head main image goarch approved op
   local -a args inputs=()
-  mkdir -p "$root" "$tools" "$source_dir" "$stage/packages/envoy/internal/dispatch/api"
+  mkdir -p "$root" "$tools" "$source_dir" "$stage/packages/envoy/internal/dispatch/api/core"
   cat >"$tools/kubectl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -378,15 +378,15 @@ EOF
   cat >"$source_dir/meaning-recall-check.sh" <<'EOF'
 #!/usr/bin/env bash
 case $1 in contract | observe-contract) printf '%s\n' "$1" >>"$OBS_FAKE_CONTRACTS" ;; *) exit 76 ;; esac
-[ -f "$2/meaning-recall.test" ] && [ -f "$2/packages/envoy/internal/dispatch/api/meaning_recall_check_test.go" ] || exit 77
+[ -f "$2/meaning-recall.test" ] && [ -f "$2/packages/envoy/internal/dispatch/api/core/meaning_recall_check_test.go" ] || exit 77
 EOF
   for name in meaning-recall-check.md api__meaning_recall_check_test.go meaning_recall_contract_test.go.txt; do
     printf 'synthetic original %s\n' "$name" >"$source_dir/$name"
     inputs+=(--check-input "$source_dir/$name")
   done
   head -c 140000 /dev/zero | tr '\0' x >>"$source_dir/meaning-recall-check.md"
-  cp "$source_dir/api__meaning_recall_check_test.go" "$stage/packages/envoy/internal/dispatch/api/meaning_recall_check_test.go"
-  cp "$source_dir/meaning_recall_contract_test.go.txt" "$stage/packages/envoy/internal/dispatch/api/meaning_recall_contract_test.go"
+  cp "$source_dir/api__meaning_recall_check_test.go" "$stage/packages/envoy/internal/dispatch/api/core/meaning_recall_check_test.go"
+  cp "$source_dir/meaning_recall_contract_test.go.txt" "$stage/packages/envoy/internal/dispatch/api/core/meaning_recall_contract_test.go"
   version=$(cat "$source_dir/meaning-recall-check.md" "$source_dir/meaning-recall-check.sh" "$source_dir/api__meaning_recall_check_test.go" "$source_dir/meaning_recall_contract_test.go.txt" | sha256sum | cut -d' ' -f1)
   file_version=$(
     for name in meaning-recall-check.md meaning-recall-check.sh api__meaning_recall_check_test.go meaning_recall_contract_test.go.txt; do
@@ -430,7 +430,7 @@ EOF
     and ([.spec.template.spec.containers[0].env[] | select(.name == "DSN_USER" or .name == "DSN_PASSWORD") | .valueFrom.secretKeyRef.name] == ["scratch-login", "scratch-login"])
     and ([.spec.template.spec.volumes[] | select(.name == "evidence") | .persistentVolumeClaim.claimName] == [$claim])' "$OBS_FAKE_ROOT/Job.$run-observe" >/dev/null ||
     fail "rendered observation writer lost tokenless/image/login/claim boundaries"
-  cmp -s "$source_dir/api__meaning_recall_check_test.go" "$OBS_FAKE_ROOT/$run-observe/stage/packages/envoy/internal/dispatch/api/meaning_recall_check_test.go" ||
+  cmp -s "$source_dir/api__meaning_recall_check_test.go" "$OBS_FAKE_ROOT/$run-observe/stage/packages/envoy/internal/dispatch/api/core/meaning_recall_check_test.go" ||
     fail "stage transfer changed staged Go source bytes"
   run_cluster "${args[@]}" --observe-operation submit
   ((RC != 0)) || fail "duplicate observation writer submission succeeded"
