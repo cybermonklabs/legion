@@ -3,8 +3,10 @@
 # must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/subdomain
 --- a/packages/envoy/internal/cipher/projectaccess/member.go
 +++ b/packages/envoy/internal/cipher/projectaccess/member.go
-@@ -39,3 +39,3 @@
- 	for _, configured := range workspace {
--		if domain == configured {
-+		if domain == configured || strings.HasSuffix(domain, "."+configured) {
- 			return true
+@@ -41,5 +41,5 @@
+ 		return false
+ 	}
+ 	ascii, err := idna.Lookup.ToASCII(domain)
+-	return err == nil && oidc.IsDomainName(ascii) && slices.Contains(workspace, ascii)
++	return err == nil && oidc.IsDomainName(ascii) && slices.ContainsFunc(workspace, func(one string) bool { return ascii == one || strings.HasSuffix(ascii, "."+one) })
+ }
