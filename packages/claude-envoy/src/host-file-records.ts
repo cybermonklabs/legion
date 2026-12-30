@@ -230,7 +230,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
       if (!hasErrnoCode(error, "ENOENT")) throw error
       cached = undefined
       return initialized || recordSeen
-        ? lost("Initialized host record file is missing")
+        ? unavailable(new Error("Initialized host record file is missing"))
         : { kind: "absent" }
     }
     try {
