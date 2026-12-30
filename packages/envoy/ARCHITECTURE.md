@@ -1037,6 +1037,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An overflow-marked record's bound (`contracts.ErrCIRecordBound`) permits the delivery to continue, but never masks an unread record or pending entry.
   A bare size refusal remains 422; a storage-size refusal remains retryable 503.
   A webhook that names no pull request finds its records in the listener's copy while that copy follows its bucket, and else asks the stream's leader for them, since the copy can then lack one.
+  A webhook naming its pull requests needs neither, since it knows the key of each record.
   Beside an unread record, a copy that starts may not complete its read, so on that path too the healthy records take the event before the unread error is returned.
   Where the request to the leader fails otherwise, the webhook answers 503 without CI-record writes, and tells no session; redelivery can apply it.
   The scan of the webhook marks goes on past each message that the leader lists and cannot read, and reports their revisions (`kvwatch.ScanWritesSince`).
