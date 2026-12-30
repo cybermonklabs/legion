@@ -118,8 +118,8 @@ async function expectLongTurn(view: Locator): Promise<void> {
   await expect(view.getByText("Paragraph 59.")).toBeVisible();
 }
 
-async function widthOfPills(page: Page, pills: Locator, wanted: number): Promise<void> {
-  const width = () => pills.evaluate((row) => row.getBoundingClientRect().width);
+async function widthOf(page: Page, box: Locator, wanted: number): Promise<void> {
+  const width = () => box.evaluate((drawn) => drawn.getBoundingClientRect().width);
   const { height, width: windowWidth } = page.viewportSize() ?? { height: 900, width: 1_440 };
   await page.setViewportSize({ height, width: windowWidth + wanted - (await width()) });
   await expect.poll(width).toBe(wanted);
@@ -450,7 +450,7 @@ test("from 768 px the two pills keep one row and a long to-do is cut at a word, 
       return { first, row, second };
     };
 
-    await widthOfPills(page, pills, 1_400);
+    await widthOf(page, pills, 1_400);
     const drawn = (await todo.innerText()).replace(/\s+/gu, " ").trim();
     await expect(todo, "the pill's name leaves out words the pill draws").toHaveAccessibleName(
       drawn
@@ -459,7 +459,7 @@ test("from 768 px the two pills keep one row and a long to-do is cut at a word, 
       `1/2 done · ${CUT_ENTRY}`
     );
 
-    await widthOfPills(page, pills, 768);
+    await widthOf(page, pills, 768);
     await expect(todo).toHaveText(`1/2 done · ${CUT_ENTRY}`, { useInnerText: true });
     await expect(todo).toHaveAccessibleName(`1/2 done · ${CUT_ENTRY}`);
     const wide = await boxes();
@@ -467,7 +467,7 @@ test("from 768 px the two pills keep one row and a long to-do is cut at a word, 
     expect(wide.second.x + wide.second.width).toBeLessThanOrEqual(wide.row.x + wide.row.width);
     expect(wide.row.height).toBe(wide.first.height);
 
-    await widthOfPills(page, pills, 767);
+    await widthOf(page, pills, 767);
     await expect(todo).toHaveText("1/2 done", { useInnerText: true });
     await expect(todo).toHaveAccessibleName("1/2 done");
     const narrow = await boxes();
@@ -539,7 +539,7 @@ test("two pills that wrap in a narrow pane of a wide touch screen each keep a 44
 });
 
 // SLOW(>=2s): a live view opened on a phone's touch screen and a frame waited on
-test("on a phone a touch on the message box beside an open to-do list leaves the focus in the box for the next letter @webkit", async ({
+test("on a phone a touch outside an open to-do sheet closes it, and a touch on the message box then leaves the focus in the box for the next letter @webkit", async ({
   browser,
 }) => {
   const [agent] = await seedWorkspaceAgents(1);
@@ -559,17 +559,19 @@ test("on a phone a touch on the message box beside an open to-do list leaves the
     await expect(pill).toBeVisible();
     const box = view.getByTestId("agent-composer").locator("textarea");
     const edges = await box.boundingBox();
-    if (edges === null) throw new Error("the message box is not drawn");
+    const above = await view.getByTestId("agent-thread").boundingBox();
+    if (edges === null || above === null) throw new Error("the thread or message box is not drawn");
     await pill.tap();
     const list = page.getByRole("dialog", { name: "To-do" });
     await expect(list.getByTestId("agent-todo")).toHaveCount(2);
-    await page.touchscreen.tap(edges.x + edges.width / 2, edges.y + edges.height / 2);
+    await page.touchscreen.tap(above.x + above.width / 2, above.y + 20);
     await expect(list).toHaveCount(0);
     await page.evaluate(() => {
       const frames = Promise.withResolvers<void>();
       requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
       return frames.promise;
     });
+    await page.touchscreen.tap(edges.x + edges.width / 2, edges.y + edges.height / 2);
     await expect(box).toBeFocused();
     await page.keyboard.type("q");
     await expect(box, "the letter typed after the touch").toHaveValue("q");
@@ -692,6 +694,92 @@ test("on a phone Tab from the subagents pill goes into an open list that holds t
     await expect
       .poll(scrolled, { message: "End does not scroll the open list to its end" })
       .toBeGreaterThanOrEqual(end - 1);
+  } finally {
+    await context.close();
+  }
+});
+
+interface Edges {
+  readonly bottom: number;
+  readonly height: number;
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+}
+
+function edgesOf(box: Locator): Promise<Edges> {
+  return box.evaluate((drawn) => {
+    const { bottom, height, left, top, width } = drawn.getBoundingClientRect();
+    return { bottom, height, left, top, width };
+  });
+}
+
+// SLOW(>=2s): a live view opened at two widths, a frame waited on, and a list opened at each
+test("below 768 px of the view's width a pill opens its list in a sheet along the view's bottom and whole width, at most 70% of its height, and at 800 px in a popover above the pill", async ({
+  browser,
+}) => {
+  const [agent] = await seedWorkspaceAgents(1);
+  if (agent === undefined) throw new Error("no agent was seeded");
+  await publishLongTurn(agent.id);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(liveAddress(agent));
+    const view = frontLiveView(page);
+    await expectLongTurn(view);
+    await publishAgentStreamFrame(agent.id, {
+      entries: Array.from({ length: 40 }, (_, index) => ({
+        content: `Step ${index}`,
+        status: index === 0 ? "in_progress" : "pending",
+      })),
+      kind: "plan",
+      seq: 2,
+      v: 1,
+    });
+    const conversation = view.getByTestId("agent-conversation");
+    const pill = view
+      .getByTestId("agent-activity-pills")
+      .getByRole("button", { name: /^0\/40 done/ });
+    await pill.click();
+    const sheet = page.getByRole("dialog", { name: "To-do" });
+    await expect(sheet).toBeFocused();
+    const outer = await edgesOf(conversation);
+    const drawn = await edgesOf(sheet);
+    expect(
+      Math.abs(drawn.left - outer.left),
+      "the sheet starts at the view's left edge"
+    ).toBeLessThan(1);
+    expect(Math.abs(drawn.width - outer.width), "the sheet spans the view's width").toBeLessThan(1);
+    expect(
+      Math.abs(drawn.bottom - outer.bottom),
+      "the sheet rests on the view's bottom"
+    ).toBeLessThan(1);
+    expect(drawn.height, "the sheet takes at most 70% of the view's height").toBeLessThanOrEqual(
+      outer.height * 0.7 + 1
+    );
+    await expectRunsPast(sheet, "the open to-do sheet in a 390 px view", { axis: "y" });
+    await sheet.getByRole("button", { name: "Close To-do" }).click();
+    await expect(sheet).toHaveCount(0);
+    await expect(pill).toBeFocused();
+
+    await page.setViewportSize({ height: 844, width: 1_440 });
+    await widthOf(page, conversation, 800);
+    await view.getByRole("button", { name: "Activity" }).click();
+    await pill.click();
+    const popover = page.getByRole("dialog", { name: "To-do" });
+    await expect(popover).toBeFocused();
+    await expect(popover.getByRole("button", { name: "Close To-do" })).toHaveCount(0);
+    const above = await edgesOf(popover);
+    expect(above.bottom, "the popover is above its pill").toBeLessThanOrEqual(
+      (await edgesOf(pill)).top
+    );
+    expect(above.width, "the popover is narrower than the view").toBeLessThan(
+      (await edgesOf(conversation)).width / 2
+    );
+    await page.keyboard.press("Escape");
+    await expect(popover).toHaveCount(0);
+    await expect(pill).toBeFocused();
   } finally {
     await context.close();
   }
