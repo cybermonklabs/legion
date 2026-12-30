@@ -1245,6 +1245,7 @@ go_tagged_test(
         ] + (["-test.parallel=8"] if name == "dispatch_full_margin_memory_test" else []),
         case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_full_margin_memory_test.tsv" if name == "dispatch_full_margin_memory_test" else None,
         deadline = 120,
+        services = ["postgres_dispatch_disk"] if name == "dispatch_full_margin_memory_test" else None,
         shared = True,
     )
     for name, cases in [

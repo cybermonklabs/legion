@@ -68,7 +68,7 @@ Set `DISPATCH_NATS_DISABLED=1` only where one Dispatch process uses the database
 
 Dispatch never creates or changes `ENVOY_NOTIFICATIONS` and runs no stream keeper.
 Before starting Dispatch on a new bus, start a [shared Envoy listener](/legion/dispatch/envoy/#running-the-listener) and wait for it to provision the stream.
-Dispatch waits up to five seconds to connect, then up to five seconds for a stream read.
+Dispatch waits up to five seconds in all for the connection and a read of the stream.
 If the stream exists, Dispatch starts.
 If NATS confirms it is missing, Dispatch exits with an error before binding a port, naming a restart of the hub's session listener (`envoy-nats-listener`), whose start makes the stream.
 If Dispatch cannot connect or cannot read the stream, it logs the problem and starts serving.
