@@ -1,30 +1,60 @@
 import { afterEach, expect, spyOn } from "bun:test";
-import type { CommentThreadPage } from "@legion/contracts";
+import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  within as inside,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { HttpResponse, http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { answerRequests } from "../../__tests__/network";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { test } from "../../__tests__/unmounting-test";
-import { api } from "../../api/client";
-import { inboxQuery, myRepliesOwnerQuery, whoAmIQuery } from "../../api/queries";
-import type { AskRead, CommentRead, MyReplyRow, MyReplyThreadRow } from "../../api/types";
+import { ApiError, api } from "../../api/client";
+import {
+  handoffQuery,
+  handoffsQuery,
+  inboxQuery,
+  myRepliesOwnerQuery,
+  whoAmIQuery,
+} from "../../api/queries";
+import type {
+  AskRead,
+  CommentRead,
+  Handoff,
+  HandoffSummary,
+  MyReplyRow,
+  MyReplyThreadRow,
+} from "../../api/types";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import askBody from "../issue-page/threads/fixtures/ask.json";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";
 import commentsBody from "../issue-page/threads/fixtures/comments-in.json";
+import agentMessagesBody from "../issue-page/threads/fixtures/messages-none.json";
 import { askQuery, commentQuery } from "../refs/reference-target";
 import { issueThreadRow } from "./issue-thread-rows";
 import ThreadsTab from "./ThreadsTab";
 import {
+  entryRecord,
   issueAskThreadsQuery,
   issueCommentThreadsQuery,
   issueMessageThreadsQuery,
+  useIssueThread,
   useIssueThreads,
 } from "./useIssueThreads";
 
 const ISSUE = { key: "CORE-1", title: "Threads of one issue" };
+const CURSOR = "2026-11-26T11:38:06.000000Z,00000000-0000-0000-0000-000000000001";
 const COMMENTS = (commentsBody as unknown as CommentThreadPage).threads ?? [];
+const AGENT_MESSAGES = (agentMessagesBody as unknown as MessageThreadPage).threads ?? [];
 const clients: QueryClient[] = [];
 
 afterEach(() => {
@@ -33,12 +63,12 @@ afterEach(() => {
   clients.length = 0;
 });
 
-function page<T>(threads: readonly T[], more: boolean) {
+function page<T>(threads: readonly T[], more: boolean, at = CURSOR) {
   return {
     pageParams: [null],
     pages: [
       {
-        before: more ? "2026-11-26T11:38:06.000000Z,00000000-0000-0000-0000-000000000001" : null,
+        before: more ? at : null,
         remaining: more ? 10 : 0,
         threads: [...threads],
       },
@@ -46,9 +76,21 @@ function page<T>(threads: readonly T[], more: boolean) {
   };
 }
 
+function handoff(id: string, created_at: string, issue_key = ISSUE.key): HandoffSummary {
+  return {
+    author: { id: "e2e-implementer", kind: "session", origin: { session_title: "Implementer" } },
+    created_at,
+    id,
+    issue_key,
+    phase: "implement",
+    version: 1,
+  };
+}
+
 function seededClient(seed: {
   readonly asks?: readonly AskRead[];
   readonly comments?: CommentThreadPage["threads"];
+  readonly handoffs?: readonly HandoffSummary[];
   readonly more?: boolean;
   readonly replies?: readonly MyReplyRow[];
   readonly roots?: readonly CommentRead[];
@@ -72,7 +114,12 @@ function seededClient(seed: {
     issueMessageThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
     page([], false)
   );
+  client.setQueryData(
+    issueMessageThreadsQuery(ISSUE.key, { person: "none" }).queryKey,
+    page(AGENT_MESSAGES, false)
+  );
   client.setQueryData(issueAskThreadsQuery(ISSUE.key).queryKey, page([], false));
+  client.setQueryData(handoffsQuery(ISSUE.key).queryKey, [...(seed.handoffs ?? [])]);
   const answer = {
     as_of: "2026-11-26T12:00:00Z",
     limit: 50,
@@ -99,11 +146,14 @@ function within(client: QueryClient) {
   };
 }
 
-function hookOf(section: "all" | "waiting", client: QueryClient) {
+function hookOf(section: "agents" | "all" | "waiting", client: QueryClient) {
   return renderHook(() => useIssueThreads(ISSUE, section, "alice"), within(client)).result;
 }
 
-function readThreads(section: "all" | "waiting", seed: Parameters<typeof seededClient>[0]) {
+function readThreads(
+  section: "agents" | "all" | "waiting",
+  seed: Parameters<typeof seededClient>[0]
+) {
   return hookOf(section, seededClient(seed)).current;
 }
 
@@ -236,10 +286,7 @@ test("Waiting on me draws every row at once while a thread's own record is still
       false,
       false,
     ]);
-    expect(list.current.rows.map((entry) => entry.thread.thread_id)).toEqual([
-      "detail-ask",
-      "healthy-message",
-    ]);
+    expect(list.current.rows.map(entryRecord)).toEqual(["detail-ask", "healthy-message"]);
     expect(list.current.closed.has("detail-ask")).toBe(false);
   } finally {
     held.mockRestore();
@@ -254,10 +301,7 @@ test("a thread whose own record fails to load keeps every row of Waiting on me a
     await waitFor(() => expect(failed).toHaveBeenCalledWith("detail-ask"));
     expect([list.current.pending, list.current.error]).toEqual([false, false]);
     await waitFor(() => expect(list.current.detailFailed).toBe(true));
-    expect(list.current.rows.map((entry) => entry.thread.thread_id)).toEqual([
-      "detail-ask",
-      "healthy-message",
-    ]);
+    expect(list.current.rows.map(entryRecord)).toEqual(["detail-ask", "healthy-message"]);
 
     render(
       <MemoryRouter
@@ -292,7 +336,7 @@ function drawWaiting(client: QueryClient, search = ""): void {
 function focusedTitle(id: string): HTMLAnchorElement {
   const link = document.querySelector<HTMLAnchorElement>(`[data-inbox-row="reply:${id}"] a`);
   if (link === null) throw new Error(`the row of ${id} has no title link`);
-  link.focus();
+  act(() => link.focus());
   expect(document.activeElement).toBe(link);
   return link;
 }
@@ -410,5 +454,824 @@ test("a focused last Waiting row that its record takes out of State: Open hands 
     ).toBe(true);
   } finally {
     held.mockRestore();
+  }
+});
+
+test("Agents holds the issue's handoffs among its agent threads by the time each was written, and All holds none", () => {
+  const message = AGENT_MESSAGES[0];
+  if (message === undefined) throw new Error("the recorded page holds no agent thread");
+  const handoffs = [
+    handoff("handoff-before", "2026-11-26T11:00:00Z"),
+    handoff("handoff-after", "2026-11-26T12:00:00Z"),
+  ];
+
+  const agents = readThreads("agents", { handoffs });
+  const all = readThreads("all", { handoffs });
+
+  expect(agents.pending).toBe(false);
+  expect(agents.rows.map(entryRecord)).toEqual([
+    "handoff-after",
+    message.message.id,
+    "handoff-before",
+  ]);
+  expect(all.rows.filter((entry) => entry.row.kind === "handoff")).toEqual([]);
+});
+
+test("Agents keeps its agent threads when its handoff read fails, says so in one line above them, and Retry draws the handoffs", async () => {
+  const lost = spyOn(api, "listHandoffs").mockRejectedValue(
+    new ApiError(503, { error: "unavailable" })
+  );
+  try {
+    const client = seededClient({});
+    client.removeQueries({ queryKey: handoffsQuery(ISSUE.key).queryKey });
+    const list = hookOf("agents", client);
+    await waitFor(() => expect(list.current.partFailed).toBe(true));
+    expect([list.current.pending, list.current.error]).toEqual([false, false]);
+    expect(list.current.rows.map(entryRecord)).toEqual(
+      AGENT_MESSAGES.map((thread) => thread.message.id)
+    );
+
+    render(
+      <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=agents`]}>
+        <QueryClientProvider client={client}>
+          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    expect(await screen.findByText("Couldn't load some of this issue's threads.")).toBeTruthy();
+    expect(screen.queryByText("Couldn't load this issue's threads.")).toBeNull();
+    const drawn = () =>
+      [...document.querySelectorAll("[data-issue-threads-list] [data-inbox-row]")].map((row) =>
+        row.getAttribute("data-inbox-row")
+      );
+    expect(drawn()).toHaveLength(AGENT_MESSAGES.length);
+
+    lost.mockResolvedValue([handoff("handoff-back", "2026-11-26T12:00:00Z")]);
+    act(() => screen.getByRole("button", { name: "Retry" }).click());
+    await waitFor(() => expect(drawn()).toContain("handoff:handoff-back"));
+    expect(screen.queryByText("Couldn't load some of this issue's threads.")).toBeNull();
+  } finally {
+    lost.mockRestore();
+  }
+});
+
+test("the tab counts a handoff as Closed: State Closed lists it and State Open leaves it out", async () => {
+  const client = seededClient({ handoffs: [handoff("handoff-done", "2026-11-26T12:00:00Z")] });
+  const drawnAt = async (state: string) => {
+    const view = render(
+      <MemoryRouter
+        initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=agents&state=${state}`]}
+      >
+        <QueryClientProvider client={client}>
+          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    await screen.findByRole("list", { name: "Threads" });
+    const rows = [...document.querySelectorAll("[data-issue-threads-list] [data-inbox-row]")].map(
+      (row) => row.getAttribute("data-inbox-row")
+    );
+    view.unmount();
+    return rows;
+  };
+
+  expect(await drawnAt("closed")).toContain("handoff:handoff-done");
+  expect(await drawnAt("open")).not.toContain("handoff:handoff-done");
+});
+
+test("a handoff's address opens it from the list, or from its own record when the list does not hold it, and another issue's handoff says where it is", () => {
+  const listed = handoff("handoff-listed", "2026-11-26T12:00:00Z");
+  const own = handoff("handoff-own", "2026-11-26T11:00:00Z");
+  const other = handoff("handoff-other", "2026-11-26T10:00:00Z", "CORE-2");
+  const absent = () => HttpResponse.json({ error: "not found" }, { status: 404 });
+  answerRequests(
+    http.get("/api/v1/asks/:id", absent),
+    http.get("/api/v1/comments/:id", absent),
+    http.get("/api/v1/issues/:key/messages/:id", absent)
+  );
+  const client = seededClient({});
+  for (const one of [own, other]) {
+    const read: Handoff = { ...one, body: "{}", field_trees: {} };
+    client.setQueryData(handoffQuery(one.id).queryKey, read);
+  }
+  const open = (
+    id: string,
+    entry?: { readonly row: { handoff: HandoffSummary; kind: "handoff" } }
+  ) => renderHook(() => useIssueThread(ISSUE, id, entry), within(client)).result.current;
+
+  expect(open(listed.id, { row: { handoff: listed, kind: "handoff" } })).toEqual({
+    handoff: listed,
+    kind: "handoff",
+  });
+  expect(open(own.id)).toMatchObject({ handoff: { id: own.id }, kind: "handoff" });
+  expect(open(other.id)).toEqual({ issueKey: "CORE-2", kind: "elsewhere", thread: other.id });
+});
+
+function commentThread(id: string, minute: number) {
+  const first = COMMENTS[0];
+  if (first === undefined) throw new Error("the recorded page holds no comment thread");
+  return {
+    ...first,
+    comment: { ...first.comment, author: { id: "alice", kind: "user" as const }, id },
+    last_activity_at: new Date(Date.UTC(2026, 10, 26, 12, minute)).toISOString(),
+  };
+}
+
+function positionOf(id: string, minute: number): string {
+  return `${new Date(Date.UTC(2026, 10, 26, 12, minute)).toISOString()},${id}`;
+}
+
+function absent(): ApiError {
+  return new ApiError(404, { error: "not found" });
+}
+
+test("one failed read of the list keeps the rows the other reads returned and says so in one line", async () => {
+  const failed = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
+  try {
+    const client = seededClient({});
+    client.removeQueries({ queryKey: issueCommentThreadsQuery(ISSUE.key).queryKey });
+    client.setQueryData(
+      issueMessageThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
+      page(AGENT_MESSAGES, false)
+    );
+    const list = hookOf("all", client);
+    await waitFor(() => expect(list.current.partFailed).toBe(true));
+    expect([list.current.pending, list.current.error]).toEqual([false, false]);
+    const message = AGENT_MESSAGES[0]?.message.id;
+    expect(list.current.rows.map(entryRecord)).toEqual([message]);
+
+    render(
+      <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
+        <QueryClientProvider client={client}>
+          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    expect(await screen.findByText("Couldn't load some of this issue's threads.")).toBeTruthy();
+    expect(screen.queryByText("Couldn't load this issue's threads.")).toBeNull();
+    expect(document.querySelectorAll("[data-issue-threads-list] [data-inbox-row]")).toHaveLength(1);
+  } finally {
+    failed.mockRestore();
+  }
+});
+
+test("the list fails as a whole only when every read of it fails", async () => {
+  const spies = [
+    spyOn(api, "listCommentThreads").mockRejectedValue(absent()),
+    spyOn(api, "listMessageThreads").mockRejectedValue(absent()),
+    spyOn(api, "listAskThreads").mockRejectedValue(absent()),
+  ];
+  try {
+    const client = seededClient({});
+    for (const query of [
+      issueCommentThreadsQuery(ISSUE.key),
+      issueMessageThreadsQuery(ISSUE.key, { person: "in" }),
+      issueAskThreadsQuery(ISSUE.key),
+    ]) {
+      client.removeQueries({ queryKey: query.queryKey });
+    }
+    const list = hookOf("all", client);
+    await waitFor(() => expect(list.current.error).toBe(true));
+    expect([list.current.pending, list.current.partFailed]).toEqual([false, false]);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+});
+
+test("rows a refetch pushes past the loaded pages come back with the next page, with no press", async () => {
+  const next = spyOn(api, "listCommentThreads").mockResolvedValue({
+    before: null,
+    remaining: 0,
+    threads: [commentThread("c-3", 3)],
+  });
+  try {
+    const client = seededClient({
+      comments: [commentThread("c-5", 5), commentThread("c-4", 4), commentThread("c-3", 3)],
+      more: true,
+    });
+    client.setQueryData(
+      issueCommentThreadsQuery(ISSUE.key).queryKey,
+      page(
+        [commentThread("c-5", 5), commentThread("c-4", 4), commentThread("c-3", 3)],
+        true,
+        positionOf("c-3", 3)
+      )
+    );
+    const list = hookOf("all", client);
+    expect(list.current.rows.map(entryRecord)).toEqual(["c-5", "c-4", "c-3"]);
+    expect(next).not.toHaveBeenCalled();
+
+    await act(async () => {
+      client.setQueryData(
+        issueCommentThreadsQuery(ISSUE.key).queryKey,
+        page(
+          [commentThread("c-6", 6), commentThread("c-5", 5), commentThread("c-4", 4)],
+          true,
+          positionOf("c-4", 4)
+        )
+      );
+    });
+    await waitFor(() => expect(next).toHaveBeenCalledTimes(1));
+    expect(next.mock.calls[0]?.[1]).toMatchObject({ before: positionOf("c-4", 4) });
+    await waitFor(() =>
+      expect(list.current.rows.map(entryRecord)).toEqual(["c-6", "c-5", "c-4", "c-3"])
+    );
+  } finally {
+    next.mockRestore();
+  }
+});
+
+test("Agents draws its handoffs when its message read fails, and its messages when its handoff read fails", async () => {
+  const lostMessages = spyOn(api, "listMessageThreads").mockRejectedValue(absent());
+  try {
+    const client = seededClient({ handoffs: [handoff("handoff-kept", "2026-11-26T12:00:00Z")] });
+    client.removeQueries({
+      queryKey: issueMessageThreadsQuery(ISSUE.key, { person: "none" }).queryKey,
+    });
+    const list = hookOf("agents", client);
+    await waitFor(() => expect(list.current.partFailed).toBe(true));
+    expect([list.current.pending, list.current.error]).toEqual([false, false]);
+    expect(list.current.rows.map(entryRecord)).toEqual(["handoff-kept"]);
+  } finally {
+    lostMessages.mockRestore();
+  }
+
+  const lostHandoffs = spyOn(api, "listHandoffs").mockRejectedValue(absent());
+  try {
+    const client = seededClient({});
+    client.removeQueries({ queryKey: handoffsQuery(ISSUE.key).queryKey });
+    const list = hookOf("agents", client);
+    await waitFor(() => expect(list.current.partFailed).toBe(true));
+    expect([list.current.pending, list.current.error]).toEqual([false, false]);
+    expect(list.current.rows.map(entryRecord)).toEqual(
+      AGENT_MESSAGES.map((thread) => thread.message.id)
+    );
+  } finally {
+    lostHandoffs.mockRestore();
+  }
+});
+
+test("a list that held every thread loads the next page, with no press, when a refetch says there are more", async () => {
+  const next = spyOn(api, "listCommentThreads").mockResolvedValue({
+    before: null,
+    remaining: 0,
+    threads: [commentThread("c-3", 3)],
+  });
+  try {
+    const client = seededClient({ comments: [commentThread("c-4", 4), commentThread("c-3", 3)] });
+    const list = hookOf("all", client);
+    expect(list.current.rows.map(entryRecord)).toEqual(["c-4", "c-3"]);
+
+    await act(async () => {
+      client.setQueryData(
+        issueCommentThreadsQuery(ISSUE.key).queryKey,
+        page([commentThread("c-5", 5), commentThread("c-4", 4)], true)
+      );
+    });
+    await waitFor(() => expect(next).toHaveBeenCalledTimes(1));
+    expect(next.mock.calls[0]?.[1]).toMatchObject({ before: CURSOR });
+    await waitFor(() => expect(list.current.rows.map(entryRecord)).toEqual(["c-5", "c-4", "c-3"]));
+  } finally {
+    next.mockRestore();
+  }
+});
+
+test("Show more after a failed read loads the next page of the read that answered", async () => {
+  const lost = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
+  const more = spyOn(api, "listMessageThreads").mockResolvedValue({
+    before: null,
+    remaining: 0,
+    threads: [],
+  });
+  try {
+    const client = seededClient({});
+    client.removeQueries({ queryKey: issueCommentThreadsQuery(ISSUE.key).queryKey });
+    client.setQueryData(
+      issueMessageThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
+      page(AGENT_MESSAGES, true)
+    );
+    const list = hookOf("all", client);
+    await waitFor(() => expect(list.current.more).toBeDefined());
+    expect(more).not.toHaveBeenCalled();
+
+    await act(async () => list.current.more?.());
+    await waitFor(() => expect(more).toHaveBeenCalledTimes(1));
+    expect(more.mock.calls[0]?.[1]).toMatchObject({ before: CURSOR });
+  } finally {
+    lost.mockRestore();
+    more.mockRestore();
+  }
+});
+
+test("a page of older threads keeps every entry already drawn as the same object", async () => {
+  const client = seededClient({
+    comments: [commentThread("c-5", 5), commentThread("c-4", 4)],
+    more: true,
+  });
+  const list = hookOf("all", client);
+  const drawn = list.current.rows;
+  expect(drawn.map(entryRecord)).toEqual(["c-5", "c-4"]);
+
+  await act(async () => {
+    client.setQueryData(issueCommentThreadsQuery(ISSUE.key).queryKey, {
+      pageParams: [null, CURSOR],
+      pages: [
+        {
+          before: CURSOR,
+          remaining: 1,
+          threads: [commentThread("c-5", 5), commentThread("c-4", 4)],
+        },
+        { before: null, remaining: 0, threads: [commentThread("c-3", 3)] },
+      ],
+    });
+  });
+
+  expect(list.current.rows.map(entryRecord)).toEqual(["c-5", "c-4", "c-3"]);
+  expect(list.current.rows[0]).toBe(drawn[0]);
+  expect(list.current.rows[1]).toBe(drawn[1]);
+});
+
+test("Retry after one failed read keeps the rows the other reads returned and the failure line until the read answers", async () => {
+  const answer = Promise.withResolvers<CommentThreadPage>();
+  const failed = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
+  try {
+    const client = seededClient({});
+    client.removeQueries({ queryKey: issueCommentThreadsQuery(ISSUE.key).queryKey });
+    client.setQueryData(
+      issueMessageThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
+      page(AGENT_MESSAGES, false)
+    );
+    const message = AGENT_MESSAGES[0]?.message.id;
+    render(
+      <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
+        <QueryClientProvider client={client}>
+          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    expect(await screen.findByText("Couldn't load some of this issue's threads.")).toBeTruthy();
+    const asked = failed.mock.calls.length;
+    failed.mockReturnValue(answer.promise);
+    act(() => screen.getByRole("button", { name: "Retry" }).click());
+    await waitFor(() => expect(failed.mock.calls.length).toBeGreaterThan(asked));
+    expect(screen.getByText("Couldn't load some of this issue's threads.")).toBeTruthy();
+    expect(screen.queryByText("Loading threads…")).toBeNull();
+    expect(
+      [...document.querySelectorAll("[data-issue-threads-list] [data-inbox-row]")].map((row) =>
+        row.getAttribute("data-inbox-row")
+      )
+    ).toEqual([`reply:${message}`]);
+
+    await act(async () => answer.resolve(page([commentThread("c-9", 9)], false).pages[0]));
+    await waitFor(() =>
+      expect(screen.queryByText("Couldn't load some of this issue's threads.")).toBeNull()
+    );
+    expect(document.querySelectorAll("[data-issue-threads-list] [data-inbox-row]")).toHaveLength(2);
+  } finally {
+    failed.mockRestore();
+  }
+
+  const handoffAnswer = Promise.withResolvers<HandoffSummary[]>();
+  const lostHandoffs = spyOn(api, "listHandoffs").mockRejectedValue(absent());
+  try {
+    const client = seededClient({});
+    client.removeQueries({ queryKey: handoffsQuery(ISSUE.key).queryKey });
+    const list = hookOf("agents", client);
+    await waitFor(() => expect(list.current.partFailed).toBe(true));
+    const askedHandoffs = lostHandoffs.mock.calls.length;
+    lostHandoffs.mockReturnValue(handoffAnswer.promise);
+    act(() => list.current.retry());
+    await waitFor(() => expect(lostHandoffs.mock.calls.length).toBeGreaterThan(askedHandoffs));
+    expect([list.current.pending, list.current.partFailed, list.current.retrying]).toEqual([
+      false,
+      true,
+      true,
+    ]);
+    expect(list.current.rows.map(entryRecord)).toEqual(
+      AGENT_MESSAGES.map((thread) => thread.message.id)
+    );
+  } finally {
+    lostHandoffs.mockRestore();
+  }
+});
+
+test("Retry after a lost read whose answer has older pages offers Show more and reads no older page by itself", async () => {
+  const pages: Record<string, CommentThreadPage> = {
+    first: {
+      before: positionOf("c-8", 8),
+      remaining: 4,
+      threads: [commentThread("c-9", 9), commentThread("c-8", 8)],
+    },
+    [positionOf("c-8", 8)]: {
+      before: positionOf("c-6", 6),
+      remaining: 2,
+      threads: [commentThread("c-7", 7), commentThread("c-6", 6)],
+    },
+    [positionOf("c-6", 6)]: {
+      before: null,
+      remaining: 0,
+      threads: [commentThread("c-5", 5), commentThread("c-4", 4)],
+    },
+  };
+  const read = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
+  try {
+    const client = seededClient({});
+    client.removeQueries({ queryKey: issueCommentThreadsQuery(ISSUE.key).queryKey });
+    client.setQueryData(
+      issueMessageThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
+      page(AGENT_MESSAGES, false)
+    );
+    const list = hookOf("all", client);
+    await waitFor(() => expect(list.current.partFailed).toBe(true));
+    read.mockImplementation(async (_key, query) => {
+      const answer = pages[query?.before ?? "first"];
+      if (answer === undefined) throw absent();
+      return answer;
+    });
+    const asked = read.mock.calls.length;
+
+    act(() => list.current.retry());
+    await waitFor(() => expect(list.current.partFailed).toBe(false));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(
+      read.mock.calls.slice(asked).map((call) => call[1]?.before ?? null),
+      "the reads after Retry"
+    ).toEqual([null]);
+    expect(list.current.more).toBeDefined();
+    expect(list.current.rows.map(entryRecord)).toContain("c-8");
+    expect(list.current.rows.map(entryRecord)).not.toContain("c-7");
+  } finally {
+    read.mockRestore();
+  }
+});
+
+test("a refetch that pushes a thread past the loaded page at the same time as the page's last row still loads the next page", async () => {
+  const next = spyOn(api, "listCommentThreads").mockResolvedValue({
+    before: null,
+    remaining: 0,
+    threads: [commentThread("t-1", 3)],
+  });
+  try {
+    const client = seededClient({});
+    client.setQueryData(
+      issueCommentThreadsQuery(ISSUE.key).queryKey,
+      page(
+        [commentThread("new", 5), commentThread("t-9", 3), commentThread("t-1", 3)],
+        true,
+        positionOf("t-1", 3)
+      )
+    );
+    const list = hookOf("all", client);
+    expect(list.current.rows.map(entryRecord)).toEqual(["new", "t-1", "t-9"]);
+
+    await act(async () => {
+      client.setQueryData(
+        issueCommentThreadsQuery(ISSUE.key).queryKey,
+        page(
+          [commentThread("newer", 6), commentThread("new", 5), commentThread("t-9", 3)],
+          true,
+          positionOf("t-9", 3)
+        )
+      );
+    });
+    await waitFor(() => expect(next).toHaveBeenCalledTimes(1));
+    expect(next.mock.calls[0]?.[1]).toMatchObject({ before: positionOf("t-9", 3) });
+    await waitFor(() =>
+      expect(list.current.rows.map(entryRecord)).toEqual(["newer", "new", "t-1", "t-9"])
+    );
+  } finally {
+    next.mockRestore();
+  }
+});
+
+test("rows a refetch pushes past the loaded page stay drawn while the next page loads", async () => {
+  const answer = Promise.withResolvers<CommentThreadPage>();
+  const next = spyOn(api, "listCommentThreads").mockReturnValue(answer.promise);
+  try {
+    const client = seededClient({});
+    client.setQueryData(
+      issueCommentThreadsQuery(ISSUE.key).queryKey,
+      page(
+        [commentThread("c-5", 5), commentThread("c-4", 4), commentThread("c-3", 3)],
+        true,
+        positionOf("c-3", 3)
+      )
+    );
+    const between = AGENT_MESSAGES[0];
+    if (between === undefined) throw new Error("the recorded page holds no message thread");
+    client.setQueryData(
+      issueMessageThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
+      page([{ ...between, last_activity_at: "2026-11-26T12:03:30.000Z" }], false)
+    );
+    const list = hookOf("all", client);
+    const message = between.message.id;
+    const before = list.current.rows.map(entryRecord);
+    expect(before).toContain(message);
+    expect(before).toContain("c-3");
+
+    await act(async () => {
+      client.setQueryData(
+        issueCommentThreadsQuery(ISSUE.key).queryKey,
+        page(
+          [commentThread("c-6", 6), commentThread("c-5", 5), commentThread("c-4", 4)],
+          true,
+          positionOf("c-4", 4)
+        )
+      );
+    });
+    await waitFor(() => expect(next).toHaveBeenCalledTimes(1));
+    expect(list.current.loadingMore).toBe(true);
+    expect([...list.current.rows.map(entryRecord)].sort()).toEqual([...before, "c-6"].sort());
+
+    await act(async () =>
+      answer.resolve({ before: null, remaining: 0, threads: [commentThread("c-3", 3)] })
+    );
+    await waitFor(() => expect(list.current.loadingMore).toBe(false));
+    expect([...list.current.rows.map(entryRecord)].sort()).toEqual([...before, "c-6"].sort());
+  } finally {
+    next.mockRestore();
+  }
+});
+
+test("a resolved thread a refetch pushes past the loaded page stays Closed while the next page loads", async () => {
+  const answer = Promise.withResolvers<CommentThreadPage>();
+  const next = spyOn(api, "listCommentThreads").mockReturnValue(answer.promise);
+  const plain = commentThread("c-3", 3);
+  const resolved = { ...plain, comment: { ...plain.comment, resolved: true } };
+  try {
+    const client = seededClient({});
+    client.setQueryData(
+      issueCommentThreadsQuery(ISSUE.key).queryKey,
+      page([commentThread("c-5", 5), commentThread("c-4", 4), resolved], true, positionOf("c-3", 3))
+    );
+    const list = hookOf("all", client);
+    expect(list.current.closed.has("c-3")).toBe(true);
+
+    await act(async () => {
+      client.setQueryData(
+        issueCommentThreadsQuery(ISSUE.key).queryKey,
+        page(
+          [commentThread("c-6", 6), commentThread("c-5", 5), commentThread("c-4", 4)],
+          true,
+          positionOf("c-4", 4)
+        )
+      );
+    });
+    await waitFor(() => expect(next).toHaveBeenCalledTimes(1));
+    expect(list.current.loadingMore).toBe(true);
+    expect(list.current.rows.map(entryRecord)).toContain("c-3");
+    expect(list.current.closed.has("c-3"), "the pushed thread while the page loads").toBe(true);
+
+    await act(async () => answer.resolve({ before: null, remaining: 0, threads: [resolved] }));
+    await waitFor(() => expect(list.current.loadingMore).toBe(false));
+    expect(list.current.closed.has("c-3")).toBe(true);
+  } finally {
+    next.mockRestore();
+  }
+});
+
+test("a row far from the screen is held as a line of its subject until it comes near, a row on the screen stays drawn, a row that goes far is held again at its drawn height, the newest row is always drawn, and a row keeps its element while it is held and drawn", async () => {
+  const control = installIntersectionObserver();
+  const measure = Element.prototype.getBoundingClientRect;
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this.hasAttribute("data-issue-threads-scroller")) return new DOMRect(0, 0, 800, 600);
+    const row = this.getAttribute("data-inbox-row");
+    if (row === null) return measure.call(this);
+    return new DOMRect(0, row === "reply:far-21" ? 100 : 1_000, 800, 73);
+  };
+  try {
+    const threads = Array.from({ length: 30 }, (_, index) =>
+      commentThread(`far-${index}`, 59 - index)
+    );
+    render(
+      <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
+        <QueryClientProvider client={seededClient({ comments: threads })}>
+          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const held = () =>
+      [...document.querySelectorAll("[data-inbox-row-held]")].map((row) =>
+        row.getAttribute("data-inbox-row")
+      );
+    const rowOf = (id: string) => {
+      const row = document.querySelector<HTMLElement>(`[data-inbox-row="reply:${id}"]`);
+      if (row === null) throw new Error(`${id} has no row`);
+      return row;
+    };
+    await waitFor(() =>
+      expect(held()).toEqual(
+        [20, 22, 23, 24, 25, 26, 27, 28, 29].map((index) => `reply:far-${index}`)
+      )
+    );
+    const far = threads[25];
+    if (far === undefined) throw new Error("the seed has no 26th thread");
+    expect(rowOf("far-25").textContent).toBe(
+      issueThreadRow(ISSUE, { kind: "comment", row: far }).subject
+    );
+
+    const heldRow = rowOf("far-25");
+    act(() => control.show(rowOf("far-25")));
+    await waitFor(() => expect(held()).not.toContain("reply:far-25"));
+    expect(rowOf("far-25").hasAttribute("data-inbox-row-held")).toBe(false);
+    expect(rowOf("far-25"), "the drawn row is the element that was held").toBe(heldRow);
+
+    const scroller = document.querySelector("[data-issue-threads-scroller]");
+    if (scroller === null) throw new Error("the list has no scroller");
+    const drawnRow = rowOf("far-1");
+    act(() => {
+      control.away(rowOf("far-0"), 5, scroller);
+      control.away(rowOf("far-1"), 5, scroller);
+      control.away(rowOf("far-21"), 5, scroller);
+    });
+    await waitFor(() => expect(held()).toContain("reply:far-1"));
+    expect(held()).toContain("reply:far-21");
+    expect(rowOf("far-1").style.height).toBe("73px");
+    expect(rowOf("far-1"), "the held row is the element that was drawn").toBe(drawnRow);
+    expect(held(), "the newest row stays drawn in full").not.toContain("reply:far-0");
+  } finally {
+    Element.prototype.getBoundingClientRect = measure;
+    control.restore();
+  }
+});
+
+function drawThreadsTab(count: number): void {
+  const threads = Array.from({ length: count }, (_, index) =>
+    commentThread(`far-${index}`, 59 - index)
+  );
+  render(
+    <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
+      <QueryClientProvider client={seededClient({ comments: threads })}>
+        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+function heldRows(): (string | null)[] {
+  return [...document.querySelectorAll("[data-inbox-row-held]")].map((row) =>
+    row.getAttribute("data-inbox-row")
+  );
+}
+
+function threadsRow(id: string): HTMLElement {
+  const row = document.querySelector<HTMLElement>(`[data-inbox-row="reply:${id}"]`);
+  if (row === null) throw new Error(`${id} has no row`);
+  return row;
+}
+
+test("a held row stays in the accessibility tree, a held row that takes the focus is drawn, and a row that holds the focus stays drawn and keeps it when it goes far", async () => {
+  const control = installIntersectionObserver();
+  const measure = Element.prototype.getBoundingClientRect;
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this.hasAttribute("data-issue-threads-scroller")) return new DOMRect(0, 0, 800, 600);
+    if (!this.hasAttribute("data-inbox-row")) return measure.call(this);
+    return new DOMRect(0, 1_000, 800, 73);
+  };
+  try {
+    drawThreadsTab(30);
+    await waitFor(() => expect(heldRows()).toHaveLength(10));
+    const list = screen.getByRole("list", { name: "Threads" });
+    expect(
+      inside(list)
+        .getAllByRole("listitem")
+        .filter((item) => item.hasAttribute("data-inbox-row")),
+      "the rows in the accessibility tree"
+    ).toHaveLength(30);
+
+    const heldRow = threadsRow("far-25");
+    act(() => heldRow.focus());
+    await waitFor(() => expect(heldRows()).not.toContain("reply:far-25"));
+    expect(document.activeElement).toBe(heldRow);
+
+    const scroller = document.querySelector("[data-issue-threads-scroller]");
+    if (scroller === null) throw new Error("the list has no scroller");
+    const control2 = threadsRow("far-2");
+    const focused = threadsRow("far-1").querySelector<HTMLElement>("a[href], button");
+    if (focused === null) throw new Error("the drawn row has no control");
+    act(() => focused.focus());
+    act(() => {
+      control.away(threadsRow("far-1"), 5, scroller);
+      control.away(control2, 5, scroller);
+    });
+    await waitFor(() => expect(heldRows()).toContain("reply:far-2"));
+    expect(heldRows(), "the row that holds the focus").not.toContain("reply:far-1");
+    expect(document.activeElement).toBe(focused);
+  } finally {
+    Element.prototype.getBoundingClientRect = measure;
+    control.restore();
+  }
+});
+
+test("a held row takes the height of the rows drawn at the list's new width once the list's width changes", async () => {
+  const control = installIntersectionObserver();
+  const sizes = installResizeObserver();
+  const measure = Element.prototype.getBoundingClientRect;
+  let tall = 73;
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this.hasAttribute("data-issue-threads-scroller")) return new DOMRect(0, 0, 800, 600);
+    if (!this.hasAttribute("data-inbox-row")) return measure.call(this);
+    return new DOMRect(0, 1_000, 800, tall);
+  };
+  try {
+    drawThreadsTab(30);
+    await waitFor(() => expect(heldRows()).toHaveLength(10));
+    const scroller = document.querySelector("[data-issue-threads-scroller]");
+    if (scroller === null) throw new Error("the list has no scroller");
+    act(() => control.away(threadsRow("far-1"), 5, scroller));
+    await waitFor(() => expect(heldRows()).toContain("reply:far-1"));
+    expect(threadsRow("far-1").style.height).toBe("73px");
+
+    const list = screen.getByRole("list", { name: "Threads" });
+    Object.defineProperty(list, "clientWidth", { configurable: true, value: 420 });
+    tall = 40;
+    sizes.resize(list);
+    expect(threadsRow("far-1").style.height, "a row drawn at the old width").toBe("40px");
+    expect(threadsRow("far-25").style.height, "a row never drawn").toBe("40px");
+  } finally {
+    Element.prototype.getBoundingClientRect = measure;
+    control.restore();
+    sizes.restore();
+  }
+});
+
+test("a scroll draws the held rows on the screen and two screens above it before it returns and leaves the scroller where the reader put it, a scroll that reached the end keeps the end in view, and Home and End go to the top and the end at once", async () => {
+  const control = installIntersectionObserver();
+  const measure = Element.prototype.getBoundingClientRect;
+  const tall = (element: Element) => (element.hasAttribute("data-inbox-row-held") ? 40 : 73);
+  const scrollerOf = () => document.querySelector<HTMLElement>("[data-issue-threads-scroller]");
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this.hasAttribute("data-issue-threads-scroller")) return new DOMRect(0, 0, 800, 100);
+    const list = this.parentElement;
+    if (list?.getAttribute("aria-label") !== "Threads") return measure.call(this);
+    let top = -(scrollerOf()?.scrollTop ?? 0);
+    for (const row of Array.from(list.children)) {
+      if (row === this) break;
+      top += tall(row);
+    }
+    return new DOMRect(0, top, 800, tall(this));
+  };
+  try {
+    const threads = Array.from({ length: 30 }, (_, index) =>
+      commentThread(`far-${index}`, 59 - index)
+    );
+    render(
+      <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
+        <QueryClientProvider client={seededClient({ comments: threads })}>
+          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const held = () =>
+      [...document.querySelectorAll("[data-inbox-row-held]")].map((row) =>
+        row.getAttribute("data-inbox-row")
+      );
+    const ids = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, index) => `reply:far-${from + index}`);
+    await waitFor(() => expect(held()).toEqual(ids(20, 29)));
+    const scroller = scrollerOf();
+    if (scroller === null) throw new Error("the list has no scroller");
+    const rows = () => Array.from(scroller.querySelectorAll("ul[aria-label='Threads'] > li"));
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 100 });
+    Object.defineProperty(scroller, "scrollHeight", {
+      configurable: true,
+      get: () => rows().reduce((sum, row) => sum + tall(row), 0),
+    });
+
+    act(() => {
+      scroller.scrollTop = 1_580;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    expect(held(), "the rows on the screen and two screens above it are drawn").toEqual(
+      ids(26, 29)
+    );
+    expect(scroller.scrollTop, "the scroller stays where the reader put it").toBe(1_580);
+
+    act(() => {
+      scroller.scrollTop = scroller.scrollHeight - 100;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    expect(held()).toEqual([]);
+    expect(scroller.scrollTop, "the end stays in view").toBe(scroller.scrollHeight);
+
+    const row = scroller.querySelector("[data-inbox-row]");
+    if (row === null) throw new Error("the list has no row");
+    act(() => {
+      row.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Home" })
+      );
+    });
+    expect(scroller.scrollTop).toBe(0);
+    const end = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "End" });
+    act(() => {
+      row.dispatchEvent(end);
+    });
+    expect(scroller.scrollTop).toBe(scroller.scrollHeight);
+    expect(end.defaultPrevented, "the browser does not also scroll").toBe(true);
+  } finally {
+    Element.prototype.getBoundingClientRect = measure;
+    control.restore();
   }
 });

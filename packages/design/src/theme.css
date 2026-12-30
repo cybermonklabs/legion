@@ -4,6 +4,8 @@
 @source not "./compositions/*.test.tsx";
 @source "./forms";
 @source not "./forms/*.test.tsx";
+@source "./dom";
+@source not "./dom/*.test.tsx";
 
 /* A layer is written `z-(--layer-<name>)`; Tailwind has no theme namespace for z-index, so the
    layers are plain custom properties. */
@@ -28,6 +30,7 @@
   --color-accent: var(--color-sky-500);
   --color-focus: var(--color-sky-600);
   --color-primary: var(--color-sky-700);
+  --color-primary-hover: var(--color-sky-800);
   --color-on-primary: var(--color-white);
   --color-attention: var(--color-amber-500);
   --color-attention-text: var(--color-amber-800);
@@ -39,6 +42,8 @@
   --color-progress: var(--color-sky-500);
   --color-merged: #57534e;
   --color-surface-recessed: var(--color-white);
+  --color-badge-info-raised: var(--color-sky-100);
+  --color-filter-active-ink: var(--color-sky-700);
   /* Issue rings match the issue page's palette. Keep them in @theme so a build that does not
      use the forms does not emit a separate dark-palette override for them. */
   --color-issue-ring-idle: light-dark(#6b7280, #99a1af);
@@ -69,6 +74,8 @@
     --color-callout-success-line: var(--color-emerald-900);
     --color-merged: #cad5e2;
     --color-surface-recessed: var(--color-slate-950);
+    --color-badge-info-raised: var(--color-sky-900);
+    --color-filter-active-ink: var(--color-sky-300);
   }
 }
 
@@ -80,11 +87,14 @@
   }
 }
 
-/* An app's touch floor can give every button a minimum size. A checkbox drawn as a button keeps
-   its own box, as a native checkbox does, where its label is the target: Checkbox's label carries
-   the 44 px target. The rule is unlayered and more specific than a `button` floor, so it takes the
-   floor's minimum back wherever the floor is; outside such a label the button keeps the floor. */
-label:has(input[type="checkbox"]) button[role="checkbox"] {
+/* An app's touch floor can give every button a minimum size. A checkbox, switch or radio drawn as a
+   button keeps its own box, as a native checkbox does, where its label is the target: the label
+   carries the 44 px target. A checkbox with a hidden label has the press area that its place gives
+   it. The rule is unlayered and more specific than a `button` floor, so it takes the floor's minimum
+   back wherever the floor is; outside such a label the button keeps the floor. */
+label:has(input[type="checkbox"]) button:is([role="checkbox"], [role="switch"]),
+label:has(input[type="radio"]) button[role="radio"],
+button[role="checkbox"][data-checkbox-alone] {
   min-width: revert-layer;
   min-height: revert-layer;
 }
