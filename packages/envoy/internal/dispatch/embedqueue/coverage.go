@@ -476,7 +476,7 @@ func Coverage(ctx context.Context, database *store.Store, identity string) (mode
 	if err != nil {
 		return model.SearchCoverage{}, coverageFailed(ctx, err)
 	}
-	if !gate.On && !gate.KeptTriggers {
+	if !gate.On {
 		return model.SearchCoverage{}, ErrCoverageNotFilled
 	}
 	if err := planCoverage(ctx, tx); err != nil {
