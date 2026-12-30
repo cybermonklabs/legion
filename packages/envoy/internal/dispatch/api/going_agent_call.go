@@ -327,6 +327,11 @@ func noteRunReader(ctx context.Context, person model.Actor) {
 }
 
 func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, path string) agentwire.CallAnswer {
+	release, taken := a.s.agentReading.take(ctx)
+	if !taken {
+		return agentwire.CallAnswer{}
+	}
+	defer release()
 	caller.forRun = true
 	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.s.deps.Origins.Canonical()+path, nil)

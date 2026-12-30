@@ -20,6 +20,7 @@ type serverGoingState struct {
 	// goingCallsInUse is how many command-bar calls hold one of an AgentListener's call slots now
 	// (callWith): in production, the slots of the server's planner.
 	goingCallsInUse atomic.Int64
+	agentReading    agentReadQueue
 }
 
 func registerGoingRunEvents(s *server, deps Deps) {
