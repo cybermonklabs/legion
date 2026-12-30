@@ -50,7 +50,7 @@ import { readGraded } from "./graded";
 import { readMerges, time } from "./merges";
 import { idleModelCostSql, messagesInWindowSql } from "./message-presence";
 import { readExperimentRecord } from "./record";
-import { experimentSurface, hourMs, timedCallsThrough } from "./storage";
+import { experimentSurface, hourMs, readToolWindow, timedCallsThrough } from "./storage";
 import type { ExperimentRead } from "./window";
 
 /** The Experiment surface's settings, each from its own variable; an empty variable is unset. */
@@ -372,7 +372,8 @@ export function perProofOf(
 export function readExperimentWithCost(
   db: Database,
   read: ExperimentRead,
-  configuration: ExperimentConfiguration
+  configuration: ExperimentConfiguration,
+  verifiedTools?: ReadonlySet<string> | null
 ) {
   const { scope } = read.receipt;
   if (scope.kind !== "experiments")
@@ -515,11 +516,7 @@ export function readExperimentWithCost(
     : "work sums are unavailable for this read model generation";
 
   const preparation = surfacePreparation(db, experimentSurface);
-  const keptWindow = db
-    .query<{ from: number; to: number }, []>(
-      `SELECT read_from AS "from", read_to AS "to" FROM experiment_read_window WHERE id = 1`
-    )
-    .get();
+  const keptWindow = readToolWindow(db);
   const coveredPreparation =
     preparation !== null && preparation.observedAt !== null && keptWindow != null
       ? {
@@ -534,6 +531,7 @@ export function readExperimentWithCost(
   const through = Math.min(
     read.to,
     keptWindow?.to ?? Infinity,
+    keptWindow?.toolCut ?? Infinity,
     timedThrough ?? observed ?? -Infinity
   );
   const refusals = experimentRefusals(db, preparation);
@@ -542,8 +540,26 @@ export function readExperimentWithCost(
     (!refusals.has("core") && read.receipt.refreshError?.includes(openLoadReason)) ||
     (!refusals.has("foreground") && preparation?.reason?.includes(openLoadReason)) ||
     (!refusals.has("history") && preparation?.historyError?.includes(openLoadReason));
+  const needsTimes =
+    read.from % hourMs !== 0 ||
+    read.to % hourMs !== 0 ||
+    trims.fromTrimNs > 0 ||
+    trims.toTrimNs > 0;
+  const callThrough =
+    timedThrough === null
+      ? null
+      : Math.min(timedThrough, keptWindow?.to ?? Infinity, keptWindow?.toolCut ?? Infinity);
+  const coveredCalls = costedHours(
+    read.from,
+    read.to,
+    coveredPreparation,
+    [],
+    callThrough,
+    needsTimes
+  );
   const unreadByRole = new Map<string, string[]>();
   const unread = new Set<string>();
+  const unverified = new Set<string>();
   const held = new Set(
     db
       .query<{ host: string }, []>("SELECT host FROM experiment_held_call_hosts")
@@ -566,7 +582,14 @@ export function readExperimentWithCost(
         ))
     )
       held.add(host);
-    if (kept && !held.has(host)) continue;
+    if (
+      kept &&
+      coveredCalls.state === "costed" &&
+      verifiedTools !== undefined &&
+      !verifiedTools?.has(host)
+    )
+      unverified.add(host);
+    if (kept && !held.has(host) && !unverified.has(host)) continue;
     const hosts = unreadByRole.get(role) ?? [];
     hosts.push(host);
     unreadByRole.set(role, hosts);
@@ -585,16 +608,15 @@ export function readExperimentWithCost(
     read.receipt.coverage.some(
       ({ source, state }) => source === unknownSessionsSource && state === "unknown"
     );
-  const needsTimes =
-    read.from % hourMs !== 0 ||
-    read.to % hourMs !== 0 ||
-    trims.fromTrimNs > 0 ||
-    trims.toTrimNs > 0;
-  const callThrough =
-    timedThrough === null ? null : Math.min(timedThrough, keptWindow?.to ?? Infinity);
-  const callsRead: CostedHours = unknownCount
-    ? { state: "notRead", hosts: [] }
-    : costedHours(read.from, read.to, coveredPreparation, [], callThrough, needsTimes);
+  const availableCalls = unknownCount ? { state: "notRead" as const, hosts: [] } : coveredCalls;
+  const callsRead: CostedHours =
+    verifiedTools === null && availableCalls.state === "costed"
+      ? { state: "notRead", hosts: unreadHosts }
+      : availableCalls;
+  const toolProofMissing =
+    availableCalls.state === "costed" && (verifiedTools === null || unverified.size > 0);
+  const toolProofReason =
+    "Tool time and model cost are unknown because the store could not verify the saved tool observation.";
   const costed: CostedHours =
     unreadHosts.length > 0 && observed !== null
       ? { state: "notRead", hosts: unreadHosts }
@@ -661,14 +683,21 @@ export function readExperimentWithCost(
       addGap(host, sessionId, role, gap);
     }
   }
-  const globalRefusal = callsRead.state === "costed" ? null : callsReadReason(callsRead, read);
+  const globalRefusal =
+    callsRead.state === "costed"
+      ? null
+      : verifiedTools === null && toolProofMissing
+        ? toolProofReason
+        : callsReadReason(callsRead, read);
   const sessionCost = (host: string, sessionId: string): Total => {
     const key = `${host}\u0000${sessionId}`;
     const gap = gaps.get(key);
     const reason =
       globalRefusal ??
       (unread.has(host)
-        ? callsReadReason({ state: "notRead", hosts: [host] }, read, held)
+        ? unverified.has(host) && !held.has(host)
+          ? toolProofReason
+          : callsReadReason({ state: "notRead", hosts: [host] }, read, held)
         : gap === undefined
           ? null
           : costGap(gap, "session"));
@@ -680,7 +709,9 @@ export function readExperimentWithCost(
     const reason =
       globalRefusal ??
       (hosts !== undefined
-        ? callsReadReason({ state: "notRead", hosts }, read, held)
+        ? hosts.some((host) => unverified.has(host) && !held.has(host))
+          ? toolProofReason
+          : callsReadReason({ state: "notRead", hosts }, read, held)
         : gap === undefined
           ? null
           : costGap(gap, "role"));
@@ -828,7 +859,8 @@ export function readExperimentWithCost(
             hosts: [...costed.hosts],
             reason: unknownCount
               ? "Tool time and model cost are unknown because Experiment membership is unknown."
-              : (toolHoldDetail ?? callsReadReason(costed, read, held)),
+              : (toolHoldDetail ??
+                (toolProofMissing ? toolProofReason : callsReadReason(costed, read, held))),
           };
   const costReason = tools.state === "costed" ? costGap(totalGap, "window") : tools.reason;
   const roundedCost =
@@ -968,7 +1000,7 @@ export function readExperimentWithCost(
       ...read.receipt,
       coverage: [
         ...read.receipt.coverage,
-        ...(showsCallValues
+        ...(showsCallValues && verifiedTools === undefined
           ? [
               {
                 source: toolDaySource,
@@ -976,6 +1008,17 @@ export function readExperimentWithCost(
                 through: read.receipt.window.to,
                 state: "partial" as const,
                 detail: `${toolDayCutLimit} This affects totals by class and role, session tool times, model cost coverage, and cost per delivered proof.`,
+              },
+            ]
+          : []),
+        ...(toolProofMissing && !openToolLoad
+          ? [
+              {
+                source: toolCostCoverageSource,
+                host: null,
+                through: null,
+                state: "unknown" as const,
+                detail: toolProofReason,
               },
             ]
           : []),
@@ -1042,9 +1085,10 @@ export function readExperimentWithCost(
 export function readExperiment(
   db: Database,
   read: ExperimentRead,
-  configuration: ExperimentConfiguration
+  configuration: ExperimentConfiguration,
+  verifiedTools?: ReadonlySet<string> | null
 ): Experiment {
-  return readExperimentWithCost(db, read, configuration).item;
+  return readExperimentWithCost(db, read, configuration, verifiedTools).item;
 }
 
 /**

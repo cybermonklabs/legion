@@ -1,6 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
-import { checkinSchema } from "../../../../server/surfaces/overview/checkin/contract";
+import {
+  buildObservationHeader,
+  checkinSchema,
+} from "../../../../server/surfaces/overview/checkin/contract";
 import { overviewSchema } from "../../../../server/surfaces/overview/contract";
 import { readActivity } from "../../api";
 import { LoadError } from "../../receipt";
@@ -49,7 +52,8 @@ function Overview({ selection, queryParameters, setQueryParameters, onWindowRead
           ...(since === null ? {} : { since }),
           ...(observedAt === null ? {} : { observedAt }),
         },
-        signal
+        signal,
+        { [buildObservationHeader]: "1" }
       );
     },
     enabled: receipt !== undefined,

@@ -23,8 +23,7 @@ export type PullsInput = {
   searched: boolean;
   /** Whether to read how far each merge has reached the running builds of its programs. */
   production: boolean;
-  /** Whether the pull request data is current, so the merge set can be complete. */
-  mergesCurrent: boolean;
+  buildObservation?: boolean;
 };
 
 /** The Not merged group of each kind of hold: the Pulls holds and the Overview's prerequisite. */
@@ -183,22 +182,25 @@ export function readPulls(
   const production = input.production
     ? readProduction(
         db,
-        source.merged.rows.map((row) => ({ repository: row.repo, number: row.number })),
-        // The merge set is complete only when its source is current, every linked pull request
-        // has a known state, and no row shown is one the last read left behind.
-        input.mergesCurrent && source.open.unknown === 0 && source.behind === null
+        source.merged.rows.map((row) => ({ repository: row.repo, number: row.number }))
       )
     : null;
-  const merged: CheckinMerged[] = source.merged.rows.map((row) => ({
-    repository: row.repo,
-    number: row.number,
-    title: row.title,
-    issueKeys: row.issueKeys,
-    href: row.url,
-    creditAtMerge: credits.get(`${row.repo}#${row.number}`) ?? null,
-    mergedAt: row.mergedAt,
-    production: production?.rows.get(`${row.repo.toLowerCase()}#${row.number}`) ?? null,
-  }));
+  const merged: CheckinMerged[] = source.merged.rows.map((row) => {
+    const placement = production?.rows.get(`${row.repo.toLowerCase()}#${row.number}`);
+    return {
+      repository: row.repo,
+      number: row.number,
+      title: row.title,
+      issueKeys: row.issueKeys,
+      href: row.url,
+      creditAtMerge: credits.get(`${row.repo}#${row.number}`) ?? null,
+      mergedAt: row.mergedAt,
+      production:
+        input.buildObservation && placement && production && placement.deployed !== null
+          ? { ...placement, observedAt: iso(production.readThrough) }
+          : (placement ?? null),
+    };
+  });
   return {
     open,
     merged,
