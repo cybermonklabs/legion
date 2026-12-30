@@ -420,13 +420,16 @@ func TestARowRetriedPast24AttemptsIsParkedPoisonWithItsLastError(t *testing.T) {
 		return fmt.Errorf("%w: waiting for the attempt row", RetryLater)
 	})), nil)
 	now := time.Now().Truncate(time.Microsecond)
+	waits := append([]time.Duration{
+		time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 32 * time.Minute,
+	}, slices.Repeat([]time.Duration{time.Hour}, MaxReplayAttempts-6)...)
 	for attempt := 1; attempt <= MaxReplayAttempts; attempt++ {
 		outcome, err := replayer.Batch(t.Context(), pool, now)
 		if err != nil || outcome.Retried != 1 {
 			t.Fatalf("try %d = %+v, %v; want the row left to wait", attempt, outcome, err)
 		}
 		row, ok := readParked(t, pool, applyEpoch, 3)
-		wantWait := min(time.Minute<<(attempt-1), time.Hour)
+		wantWait := waits[attempt-1]
 		if !ok || row.reason != ParkedNoHandler || row.attempts != attempt || !row.notBefore.Equal(now.Add(wantWait).Truncate(time.Microsecond)) {
 			t.Fatalf("after try %d the row is %+v (held %t), want no_handler with attempts %d and not_before %s on",
 				attempt, row, ok, attempt, wantWait)
