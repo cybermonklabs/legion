@@ -2,7 +2,8 @@
 # setup-bazel's remote cache: whether a job uses it, and the bazel-remote process the job owns.
 # decide writes use=true/false to GITHUB_OUTPUT. start takes the verified bazel-remote binary and
 # its version, and starts it reading and writing the R2 bucket straight over HTTPS. GitHub's post
-# action waits for queued uploads before the runner ends the cache process.
+# action runs drain: it waits for queued uploads before the runner ends the cache process, and
+# prints the sizes of the cache's folder and of Bazel's output bases.
 set -euo pipefail
 
 usage() {
@@ -174,12 +175,18 @@ start() {
   # an action result's outputs stays on (its default; no --disable_grpc_ac_deps_check): it serves a
   # result only when every output blob the result names is in its --dir or the bucket, and answers
   # any other lookup as a miss.
+  # --max_size, in GiB, takes the runner's disk from the build, so it is as low as the downloads
+  # allow. A download reserves its blob's uncompressed size until it ends, and one that does not fit
+  # beside the others is refused, which fails Bazel's call; the downloads this repository's builds
+  # run at once reserve up to about 4.3 GiB. An eviction loses no upload: bazel-remote opens a
+  # blob's file before it queues the upload, so it still sends a file it has removed, and that file
+  # keeps its space, beyond --max_size, until it is sent.
   # Never print its log: its lines name the bucket.
   BAZEL_REMOTE_S3_ACCESS_KEY_ID="$LEGION_CACHE_R2_ACCESS_KEY_ID" \
     BAZEL_REMOTE_S3_SECRET_ACCESS_KEY="$LEGION_CACHE_R2_SECRET_ACCESS_KEY" \
     BAZEL_REMOTE_S3_SESSION_TOKEN="" \
     nohup "$binary" \
-      --dir="$RUNNER_TEMP/bazel-remote" --max_size=20 --storage_mode=zstd \
+      --dir="$RUNNER_TEMP/bazel-remote" --max_size=5 --storage_mode=zstd \
       --grpc_address="$grpc" --http_address="$http" --num_uploaders=16 \
       --s3.auth_method=access_key --s3.region=auto \
       --s3.bucket="$LEGION_CACHE_R2_BUCKET" --s3.endpoint="$LEGION_CACHE_R2_ENDPOINT" --s3.prefix="$prefix" \
@@ -318,6 +325,29 @@ drain() {
   done
 }
 
+# A full disk ends a job with no word of what filled it, so each job's log gives these sizes.
+print_sizes() {
+  local seconds=${BAZEL_REMOTE_SIZE_SECONDS:-20} workspace=$GITHUB_WORKSPACE measured size i
+  local -a names=("bazel-remote's folder" "the build's Bazel output base" "the comparison's Bazel output base")
+  local -a folders
+  # ci.yaml and main-cache.yaml build a pull request in source/, beside the checkout they trust.
+  if [ -d "$workspace/source" ]; then workspace+=/source; fi
+  # Bazel names a workspace's output base by the MD5 of its path. `bazel info output_base` would
+  # start a server for it.
+  folders=(
+    "$RUNNER_TEMP/bazel-remote"
+    "$HOME/.cache/bazel/_bazel_$(id -un)/$(printf %s "$workspace" | md5sum | cut -c1-32)"
+    "$RUNNER_TEMP"/bazel-diff.*/base-output
+  )
+  # du prints each folder's line as it finishes that folder, so the time limit loses only the rest.
+  measured=$(timeout "$seconds" du -sm -- "${folders[@]}" 2>/dev/null) || true
+  for i in "${!names[@]}"; do
+    size=$(FOLDER=${folders[i]} awk -F '\t' '$2 == ENVIRON["FOLDER"] { print $1 " MiB" }' <<< "$measured")
+    if [ ! -d "${folders[i]}" ]; then size=absent; fi
+    echo "setup-bazel: ${names[i]}: ${size:-not measured within $seconds s}"
+  done
+}
+
 capture() {
   require RUNNER_TEMP GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_JOB
   local log="$RUNNER_TEMP/bazel-remote.log" output="$RUNNER_TEMP/bazel-bep" scope pending
@@ -334,7 +364,7 @@ verb=${1:-}
 case "$verb" in
   decide) [ "$#" -eq 1 ] || usage; decide ;;
   start) [ "$#" -eq 3 ] || usage; start "$2" "$3" ;;
-  drain) [ "$#" -eq 1 ] || usage; drain ;;
+  drain) [ "$#" -eq 1 ] || usage; drain; print_sizes ;;
   capture) [ "$#" -eq 1 ] || usage; capture ;;
   stop) [ "$#" -eq 1 ] || usage; stop ;;
   *) usage ;;

@@ -244,6 +244,19 @@ tool_harness_test(
 )
 
 # keep
+harness_test(
+    name = "remote_cache_test",
+    size = "small",
+    src = ".github/scripts/remote-cache.test.sh",
+    data = [
+        ".github/actions/setup-bazel/cache-access.py",
+        ".github/actions/setup-bazel/remote-cache.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
 tool_harness_test(
     name = "test_target_cache_test",
     size = "small",
