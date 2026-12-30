@@ -137,7 +137,7 @@ func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, er
 			*sink = guarded
 			return nil
 		}
-		update, err = stateWithGuarded(update, guarded, p.maxPendingItems)
+		update, err = stateWithGuarded(ctx, update, guarded, p.maxPendingItems)
 		return err
 	})
 	if err != nil {
@@ -515,7 +515,7 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 	if err != nil {
 		return nil, err
 	}
-	update, err := stateThrough(ctx, p.logger, room, version, storedUpdates(ctx, tx, room, version, cuts), p.maxPendingItems)
+	update, err := stateThrough(ctx, p.logger, room, version, storedUpdates(tx, room, version, cuts), p.maxPendingItems)
 	if err != nil {
 		return nil, err
 	}
@@ -523,7 +523,7 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 	if err != nil {
 		return nil, err
 	}
-	update, err = stateWithGuarded(update, guarded, p.maxPendingItems)
+	update, err = stateWithGuarded(ctx, update, guarded, p.maxPendingItems)
 	if err != nil {
 		return nil, err
 	}
@@ -582,7 +582,7 @@ func (p *PgVersioned) RestoreSnapshot(ctx context.Context, room, name string) ([
 	}
 	kept, guarded, err := splitGuardedBlob(state, markers)
 	if err == nil {
-		state, err = stateWithGuarded(kept, guarded, p.maxPendingItems)
+		state, err = stateWithGuarded(ctx, kept, guarded, p.maxPendingItems)
 	}
 	if err != nil {
 		return nil, 0, false, fmt.Errorf("read a guarded document snapshot: %w", err)

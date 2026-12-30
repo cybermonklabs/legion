@@ -2102,7 +2102,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 					return
 				}
 			}
-			_, stamped := stampAskBlockIDs(tree, nil)
+			stamped := stampAskBlockIDs(tree)
 			var unguarded []model.EditBlockPrecondition
 			if write.batch, unguarded, err = applyGuardedBatch(start, ops, *precondition, before, working); err != nil {
 				mutationErr = err
@@ -2235,7 +2235,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 			return err
 		}
 		tree := start.node
-		_, stamped := stampAskBlockIDs(tree, nil)
+		stamped := stampAskBlockIDs(tree)
 		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops, working); err != nil {
 			return err
 		}
