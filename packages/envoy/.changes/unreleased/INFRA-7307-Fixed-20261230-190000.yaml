@@ -3,6 +3,11 @@ body: |-
   A comment or an ask that got `409 ANCHOR_MISSING` works when it is sent again under the same
   `Idempotency-Key`, once its mark is saved. Dispatch kept that answer under the key for 24 hours, so
   each repeat got it again. Nothing changes for a request without a key.
+
+  An edit of a decision that asks for what its document already shows no longer keeps words that the
+  document lost. A person can type words into the document, and the same words can then be sent as an
+  edit of the decision. If the person's save failed at that moment, the decision kept words that the
+  document did not hold. The edit now answers `503`, and the decision keeps the words that are stored.
 time: 2026-12-30T19:00:00Z
 custom:
   Issue: INFRA-7307
