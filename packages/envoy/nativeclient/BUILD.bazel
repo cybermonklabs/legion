@@ -81,6 +81,7 @@ go_test(
         "heartbeat_test.go",
         "holder_test.go",
         "inbox_cases_test.go",
+        "inbox_steady_test.go",
         "inbox_test.go",
         "mailbox_test.go",
         "mailcore_loop_test.go",

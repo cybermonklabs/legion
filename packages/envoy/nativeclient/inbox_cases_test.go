@@ -2313,16 +2313,15 @@ func TestInbox_HB4_AnAnswerOfAnotherMailboxResetsTheNextOutageToFiveSeconds(t *t
 			},
 		},
 		"refuse": {
-			store: storeOne,
+			store: storeTwo,
 			goes: func(w *inboxCase) {
 				w.page(pageOf(1, 1))
 				w.says(1, boxNever)
 			},
 			moves: func(w *inboxCase) {
 				w.b.refusalAnswered(nameOf(1), w.b.refusals[nameOf(1)].number, &native.SessionCallAnswer[native.SessionRefuseResult]{Refusal: other}, w.now)
-				w.beats(boxBeat{store: storeOne, newest: 1})
 				w.pump()
-				w.page(pageOf(1, 1))
+				w.page(pageWith(storeTwo, 1, numbered(1, nameOf(1))))
 			},
 		},
 	} {
@@ -5571,9 +5570,10 @@ func TestInbox_RC15_TheNumbersOfAMailboxStandWhenItComesBack(t *testing.T) {
 	back := pageWith(storeOne, 1, numbered(1, x))
 	back.RetryAfterMs = 10_000
 	w.page(back)
+	w.after(5 * time.Second)
 	w.receiptNames(map[string]spot{me: spotOf(1)})
 	w.confirms()
-	w.after(10 * time.Second)
+	w.after(5 * time.Second)
 	w.page(pageWith(storeOne, 2, numbered(2, x)))
 	w.hears("copy 1")
 	w.receiptNames(map[string]spot{me: spotOf(2)})
@@ -6374,8 +6374,11 @@ func TestInbox_RC6_InAMailboxThatComesBackTheGapReceiptPassesNoOpenMessage(t *te
 func TestInbox_RD13_OnlyAnAnswerToANewerCallEndsTheWaitOfAPage(t *testing.T) {
 	t.Parallel()
 	for name, word := range map[string]boxWord{"a receipt": boxHandled, "a refusal": boxNever} {
-		for _, isOlder := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s, it went before the page %t", name, isOlder), func(t *testing.T) {
+		for _, run := range []struct {
+			isOlder bool
+			between time.Duration
+		}{{true, time.Second}, {false, time.Second}, {true, 0}, {false, 0}} {
+			t.Run(fmt.Sprintf("%s, it went before the page %t, with %s between them", name, run.isOlder, run.between), func(t *testing.T) {
 				t.Parallel()
 				w := newInboxCase(t, 16)
 				w.page(pageOf(1))
@@ -6383,16 +6386,16 @@ func TestInbox_RD13_OnlyAnAnswerToANewerCallEndsTheWaitOfAPage(t *testing.T) {
 				w.beats(boxBeat{store: storeTwo})
 				w.pump()
 				w.page(pageWith(storeTwo, 1, numbered(1, "another")))
-				if isOlder {
+				if run.isOlder {
 					w.saysKey("another", word)
 				}
 				w.livesAs(2, 3, "later", storeTwo)
-				w.after(time.Second)
+				w.after(run.between)
 				p := pageWith(storeTwo, 1)
 				p.RetryAfterMs = 600_000
 				w.page(p)
-				w.after(time.Second)
-				if !isOlder {
+				w.after(run.between)
+				if !run.isOlder {
 					w.saysKey("another", word)
 				}
 				w.calls = nil
@@ -6404,8 +6407,8 @@ func TestInbox_RD13_OnlyAnAnswerToANewerCallEndsTheWaitOfAPage(t *testing.T) {
 				}
 				w.pump()
 				goes := slices.ContainsFunc(w.calls, func(c string) bool { return strings.HasPrefix(c, "mail") })
-				if goes == isOlder {
-					t.Fatalf("the calls are %q within the ten minutes that the page named, want a read %t", w.calls, !isOlder)
+				if goes == run.isOlder {
+					t.Fatalf("the calls are %q within the ten minutes that the page named, want a read %t", w.calls, !run.isOlder)
 				}
 			})
 		}
@@ -6478,6 +6481,17 @@ func TestInbox_RD14_ADroppedPageRaisesNoPlaceOfARefusedMessage(t *testing.T) {
 	w.opens()
 	w.confirms()
 	w.getsDropped(pageWith(storeOne, 3, numbered(2, nameOf(1)), numbered(3, nameOf(3))))
+	w.namesNoPlaceFrom(2)
+}
+
+func TestInbox_RD14_AnAnsweredRefusalMakesNoPlaceOfANumberThatWasOnlyHeardOf(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(3, 1, 3))
+	w.says(1, boxNever)
+	w.getsDropped(pageWith(storeOne, 3, numbered(2, nameOf(1)), numbered(3, nameOf(3))))
+	w.page(pageOf(3, 3))
+	w.endsRefusal(1)
 	w.namesNoPlaceFrom(2)
 }
 
@@ -6585,7 +6599,7 @@ func TestInbox_LV12_AMessageThatWasPutOffIsNotConfirmedUnread(t *testing.T) {
 	w.beats(boxBeat{store: storeTwo, newest: 4})
 	w.pump()
 	p := pageWith(storeTwo, 4, numbered(3, nameOf(1)), numbered(4, nameOf(4)))
-	if len(w.mail.After) != 0 {
+	if w.mail != nil && len(w.mail.After) != 0 {
 		p.Copies = p.Copies[1:]
 	}
 	w.page(p)
@@ -6595,4 +6609,231 @@ func TestInbox_LV12_AMessageThatWasPutOffIsNotConfirmedUnread(t *testing.T) {
 	w.receiptStandsAt(spot{LogID: logOne})
 	w.says(1, boxHandled)
 	w.receiptsAt(spotOf(4))
+}
+
+func TestInbox_LV12_WhileTwoServicesDifferEachCallGoesAgainWithGrowingPauses(t *testing.T) {
+	t.Parallel()
+	elsewhere := &native.SessionCallRefusal{Code: native.SessionCallRefusalOtherMailbox, MailboxID: storeOne}
+	for name, run := range map[string]struct {
+		call    string
+		more    bool
+		starts  func(*inboxCase)
+		answers func(w *inboxCase, isElsewhere bool)
+		next    func(*inboxCase)
+	}{
+		"a receipt": {
+			call:   "receipt 1 gaps=0",
+			starts: func(w *inboxCase) { w.says(1, boxHandled) },
+			answers: func(w *inboxCase, isElsewhere bool) {
+				a := &native.SessionCallAnswer[native.SessionPlaces]{Result: &native.SessionPlaces{
+					MailboxID: storeTwo, LogID: logOne, Places: map[string]native.SessionPlace{me: spotOf(1)},
+				}}
+				if isElsewhere {
+					a = &native.SessionCallAnswer[native.SessionPlaces]{Refusal: elsewhere}
+				}
+				w.b.receipted(w.b.receipt.number, a, w.now)
+			},
+		},
+		"a refusal": {
+			call:   "refuse 1 host_refused",
+			starts: func(w *inboxCase) { w.says(1, boxNever) },
+			answers: func(w *inboxCase, isElsewhere bool) {
+				a := &native.SessionCallAnswer[native.SessionRefuseResult]{Result: &native.SessionRefuseResult{Status: native.SessionRefuseStatusRefused}}
+				if isElsewhere {
+					a = &native.SessionCallAnswer[native.SessionRefuseResult]{Refusal: elsewhere}
+				}
+				w.b.refusalAnswered(nameOf(1), w.b.refusals[nameOf(1)].number, a, w.now)
+			},
+		},
+		"an owed read": {
+			call:   "mail after=map[ses_a:1] reach=0",
+			more:   true,
+			starts: func(*inboxCase) {},
+			answers: func(w *inboxCase, isElsewhere bool) {
+				p := pageWith(storeTwo, 2, numbered(2, nameOf(2)))
+				a := &native.SessionCallAnswer[native.SessionMailPage]{Result: &p}
+				if isElsewhere {
+					a = &native.SessionCallAnswer[native.SessionMailPage]{Refusal: elsewhere}
+				}
+				if _, err := w.b.paged(w.b.read.number, a, w.now); err != nil {
+					w.t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newInboxCase(t, 16)
+			shown := pageWith(storeTwo, 1, numbered(1, nameOf(1)))
+			shown.More = run.more
+			w.calls = nil
+			w.page(shown)
+			run.starts(w)
+			w.sees(run.call, "copy 1")
+			for _, pause := range []time.Duration{5, 10, 20, 30, 30} {
+				w.calls = nil
+				run.answers(w, true)
+				w.pump()
+				w.sees("mail after=map[] reach=0", "copy 1")
+				w.page(shown)
+				if at := w.b.wake(w.now); at.IsZero() || at.After(w.now.Add(pause*time.Second)) {
+					t.Fatalf("the library wakes at %s, want it %s after the answer", at, pause*time.Second)
+				}
+				w.after(pause*time.Second - time.Nanosecond)
+				w.sees("mail after=map[] reach=0", "copy 1")
+				w.after(time.Nanosecond)
+				w.sees("mail after=map[] reach=0; "+run.call, "copy 1")
+			}
+			run.answers(w, false)
+			if len(w.b.sentAway) != 0 {
+				t.Fatalf("after an answer that says how it went %+v still waits", w.b.sentAway)
+			}
+		})
+	}
+}
+
+func TestInbox_RD14_ALatePageOfATryThatWasGivenUpGivesNothingAndTakesNothingBack(t *testing.T) {
+	t.Parallel()
+	for name, second := range map[string]native.SessionMailPage{
+		"the second try shows no copy": pageOf(1),
+		"the second try shows 2 alone": pageOf(2, 2),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newInboxCase(t, 16)
+			older := w.b.read.number
+			w.after(5 * time.Second)
+			w.page(second)
+			through := second.Through[me].Seq
+			if through == 2 {
+				w.says(2, boxHandled)
+			}
+			w.receiptsAt(spotOf(through))
+			w.receiptStandsAt(spotOf(through))
+			before := boxState(w.b)
+			w.answersTry(older, pageOf(through, 1))
+			if after := boxState(w.b); after != before {
+				t.Fatalf("the late page of the first try makes of\n%s\nthis:\n%s", before, after)
+			}
+		})
+	}
+}
+
+func TestInbox_LV12_AWordOfAnotherMailboxEndsWhenTheLibraryGoesThere(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	g := caseGap(1)
+	p := pageOf(0)
+	p.Gaps = pageGaps(g)
+	w.page(p)
+	w.b.live(liveCopy{seenCopy: seenCopy{spotOf(1), nameOf(1)}, store: storeTwo, list: w.b.first}, copyOf(1), w.now)
+	w.beats(boxBeat{store: storeTwo})
+	w.pump()
+	w.saysKey(gapKey(g.GapID), boxNotNow)
+	w.calls = nil
+	w.page(pageWith(storeTwo, 1, numbered(1, nameOf(1))))
+	w.after(putOffPause - time.Nanosecond)
+	if len(w.calls) != 0 {
+		t.Fatalf("the calls are %q within the pause of the \"not now\", want none", w.calls)
+	}
+	w.after(time.Nanosecond)
+	if len(w.calls) == 0 {
+		t.Fatal("no read goes after the pause")
+	}
+}
+
+func TestInbox_RI2_APageThatOnlyNamesAWaitLeavesTheReachOfAnOwedRead(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(5))
+	w.livesAs(1, 2, nameOf(2), storeOne)
+	w.calls = nil
+	p := pageOf(0)
+	p.Through, p.RetryAfterMs = nil, 5000
+	w.page(p)
+	w.after(5 * time.Second)
+	w.sees("mail after=map[] reach=5", "")
+}
+
+func TestInbox_GP4_TheReadWaitsOnlyForThePauseOfWhatIsStillPutOff(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	g := caseGap(1)
+	p := pageOf(1, 1)
+	p.Gaps, p.More = pageGaps(g), true
+	w.page(p)
+	w.says(1, boxNotNow)
+	w.after(4 * time.Second)
+	w.saysKey(gapKey(g.GapID), boxNotNow)
+	w.b.answerGapIsSaved(idsOf(g)[0])
+	w.calls = nil
+	w.after(time.Second)
+	w.says(1, boxHandled)
+	if w.mail == nil || w.mail.After[me] != 1 {
+		t.Fatalf("the calls are %q once the message is handled, want the read after 1", w.calls)
+	}
+}
+
+func TestInbox_LV5_NoLiveCopyIsTakenWhileOneIsStillPutOff(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(0))
+	w.live(0, 1)
+	w.live(1, 2)
+	w.says(1, boxNotNow)
+	w.after(4 * time.Second)
+	w.says(2, boxNotNow)
+	w.after(time.Second)
+	w.live(2, 3)
+	if at := w.b.number.Seq; at != 2 {
+		t.Fatalf("the number is %d while 2 is still put off, want 2", at)
+	}
+}
+
+func TestInbox_HB12_TheEndOfAPageStaysAPlaceBesideAMessageThatIsBeingRefused(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(2))
+	w.receiptsAt(spotOf(2))
+	w.live(2, 3)
+	w.live(3, 4)
+	w.says(4, boxNever)
+	w.livesAs(1, 2, nameOf(4), storeOne)
+	w.receiptStandsAt(spotOf(1))
+	w.endsRefusal(4)
+	w.after(5 * time.Second)
+	w.receiptsAt(spotOf(2))
+}
+
+func TestInbox_RC15_ALateNumberOfAnOpenMessageKeepsItKnownInItsMailbox(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(1, 1))
+	w.beats(boxBeat{store: storeTwo})
+	w.pump()
+	w.page(pageWith(storeTwo, 3))
+	w.receiptStandsAt(spotOf(3))
+	w.livesAs(1, 2, nameOf(1), storeTwo)
+	w.says(1, boxHandled)
+	w.beats(boxBeat{store: storeOne})
+	w.pump()
+	w.page(pageOf(1, 1))
+	w.receiptStandsAt(spotOf(1))
+	w.beats(boxBeat{store: storeTwo})
+	w.pump()
+	w.page(pageWith(storeTwo, 3, numbered(2, nameOf(1)), numbered(3, nameOf(3))))
+	w.hears("copy 1; copy 3")
+}
+
+func TestInbox_LV12_ANotNowAsksForTheNumberOfThePresentMailbox(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(41, 41))
+	w.beats(boxBeat{store: storeTwo})
+	w.pump()
+	w.page(pageWith(storeTwo, 2, numbered(2, nameOf(41))))
+	w.says(41, boxNotNow)
+	w.calls = nil
+	w.after(putOffPause)
+	w.sees("mail after=map[] reach=2", "copy 41")
 }

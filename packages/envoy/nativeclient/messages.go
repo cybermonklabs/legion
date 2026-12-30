@@ -53,14 +53,14 @@ func (m *messages) isNew(id string, isHeld func(string) bool) bool {
 	return (k == nil || k.end == endNone) && !isHeld(id)
 }
 
-func (m *messages) isTold(id, store string, at spot, read uint64) *messageCopy {
+func (m *messages) isTold(id, store string, at spot, read uint64, isHeld func(string) bool) *messageCopy {
 	k := m.known[id]
 	if k == nil {
 		k = &message{}
 		m.known[id] = k
 	}
-	if i, found := slices.BinarySearchFunc(m.places, at.Seq, bySeq); found && store == m.store && k.end == endNone {
-		m.places = slices.Delete(m.places, i, i+1)
+	if store == m.store && m.isNew(id, isHeld) {
+		m.losesPlace(at.Seq)
 	}
 	heard := messageCopy{spot: at, store: store, heardWith: read}
 	if i := slices.IndexFunc(k.copies, func(c messageCopy) bool { return c.store == store && c.Seq == at.Seq }); i >= 0 {
@@ -74,8 +74,15 @@ func (m *messages) isTold(id, store string, at spot, read uint64) *messageCopy {
 	return &k.copies[len(k.copies)-1]
 }
 
-func (m *messages) shows(id string, at spot, read uint64) {
-	c := m.isTold(id, m.store, at, read)
+func (m *messages) losesPlace(seq uint64) {
+	if i, found := slices.BinarySearchFunc(m.places, seq, bySeq); found {
+		m.places = slices.Delete(m.places, i, i+1)
+	}
+}
+
+func (m *messages) shows(id string, at spot, read uint64, isHeld func(string) bool) {
+	m.losesPlace(at.Seq)
+	c := m.isTold(id, m.store, at, read, isHeld)
 	c.spot, c.isShown = at, true
 }
 
@@ -113,11 +120,6 @@ func (m *messages) passes(through, read uint64, isHeld func(string) bool) {
 			k.copies[i].isPassed = c.isPassed || c.store == m.store && c.Seq <= through && c.heardWith < read
 		}
 	}
-}
-
-func (m *messages) hasEnded(id string) bool {
-	k := m.known[id]
-	return k != nil && k.end != endNone
 }
 
 func (m *messages) isShownHere(id string) bool {
