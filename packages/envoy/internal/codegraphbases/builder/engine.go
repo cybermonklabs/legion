@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/procgroup"
 )
 
@@ -116,12 +117,10 @@ func PrepareEngine(ctx context.Context, in EngineInputs) (*Codegraph, error) {
 	}
 	var settings []string
 	for name, value := range in.Settings {
-		switch name {
-		case "CODEGRAPH_AMBIGUOUS_NAME_CEILING", "CODEGRAPH_PARSE_TIMEOUT_MS", "CODEGRAPH_VALUE_REFS":
-			settings = append(settings, name+"="+value)
-		default:
-			return nil, fmt.Errorf("unrecognized engine setting %q", name)
+		if err := codegraphbases.CheckEngineSetting(name); err != nil {
+			return nil, err
 		}
+		settings = append(settings, name+"="+value)
 	}
 	slices.Sort(settings)
 
