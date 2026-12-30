@@ -139,6 +139,11 @@ func answeredAtOnce(t *testing.T, hold *lockstep.Hold, handler http.Handler, pid
 	if !early {
 		t.Fatalf("%s queued behind %s, want its answer at once", what, hold.Name)
 	}
+	var testerAnswered struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(answer.Body.Bytes(), &testerAnswered)
+	t.Logf("TESTER_ANSWER\t%s\t%d\t%s", what, answer.Code, testerAnswered.Code)
 	return answer
 }
 

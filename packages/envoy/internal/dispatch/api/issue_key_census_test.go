@@ -197,6 +197,10 @@ func (u *unbornIssues) key(t *testing.T, project string) string {
 func (u *unbornIssues) reachingCaller(t *testing.T, caller tourCaller) tourCaller {
 	t.Helper()
 	answer, told := u.tour.brokerAnswer(caller.Token)
+	t.Logf("TESTER_CALLER\t%s\ttold=%v\tprojects=%v\tscope=%v", caller.Token, told, answer.Projects, answer.ProjectScope)
+	if caller.Token != "" {
+		return caller
+	}
 	if caller.Token == "" || !told || len(answer.Projects) == 0 {
 		return caller
 	}
