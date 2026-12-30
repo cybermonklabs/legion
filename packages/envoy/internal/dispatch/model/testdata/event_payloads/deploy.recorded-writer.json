@@ -1,0 +1,10 @@
+{
+  "type": "deploy.recorded",
+  "payload": {
+    "repo": "acme/widgets",
+    "program": "renderer",
+    "commit": "1111111111111111111111111111111111111111",
+    "deployed_at": "2026-12-20T10:00:00Z",
+    "source": "route"
+  }
+}

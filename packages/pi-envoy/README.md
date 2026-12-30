@@ -47,6 +47,15 @@ LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_T
 LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> bun run test:omp-long
 ```
 
+`saved-lines-omp.test.ts` needs only `LEGION_TEST_OMP`. It uses a SQLite file in its temporary
+directory, holds a write lock, and checks that the pinned program does not report a missing line
+as saved. Once the lock is released, another call saves the same line once. Its second row checks
+that a plain-file save has no promise to wait for. It starts no PostgreSQL or NATS server:
+
+```sh
+LEGION_TEST_OMP=<pinned-omp> bun test --timeout 50000 ./extensions/saved-lines-omp.test.ts
+```
+
 Bazel runs each real-binary file as a target of its own, `bun_test_<file>` (for example
 `//packages/pi-envoy:bun_test_session_answers_omp`), and needs none of the three variables: each
 target runs the pinned Oh My Pi as the declared `omp` tool, a file that starts a session on NATS
@@ -54,9 +63,10 @@ starts a NATS server of its own (the `nats` service), and the tmux place target 
 (the `tmux` tool, which sets `LEGION_TEST_TMUX`). The targets are `small` with `--timeout 50000`.
 Every test file that no other target
 names runs in `bun_test`. `bun_test_lifecycle` and `bun_test_registration` name their files, because
-one 60 s target does not hold them all on a busy machine. `extensions/envoy.test.ts` runs in three
-targets, each a part of its rows by name:
-`bun_test_envoy_host_switches`, `bun_test_envoy_a_rows` and `bun_test_envoy`.
+one 60 s target does not hold them all on a busy machine. `extensions/envoy.test.ts` runs in four
+targets, each a part of its rows by name: `bun_test_envoy_host_switches`, `bun_test_envoy_a_rows`,
+`bun_test_envoy_a_rows_rest` and `bun_test_envoy`. `bun_test_envoy_a_rows_rest` sets no `--timeout`,
+so its rows have Bun's 5 s.
 
 ## Published package
 

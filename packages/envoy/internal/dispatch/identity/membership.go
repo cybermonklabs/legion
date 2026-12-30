@@ -35,6 +35,10 @@ type Membership struct {
 	refreshes singleflight.Group
 }
 
+// Confirm answers how much longer email's membership stands, and asks the issuer again where its
+// confirmation is MembershipMaxAge old. Where the same account's newer sign-in or another process's
+// confirmation replaced the sign-in it asked about, it answers for what the row holds now: the
+// issuer may give a new refresh token with each refresh, after which it refuses the old one.
 func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, error) {
 	return m.confirm(ctx, email, false)
 }
@@ -140,10 +144,6 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 	return MembershipMaxAge, nil
 }
 
-// replacement answers for the sign-in that replaced judged while the issuer answered, once that
-// answer says nothing against the person: it stands for the rest of its own confirmation where the
-// same account holds it, since another process may have confirmed first and the issuer may give a
-// new refresh token with each refresh, after which it refuses the old one.
 func (m *Membership) replacement(ctx context.Context, email string, judged auth.PersonMembership) (time.Duration, error) {
 	current, found, err := m.People.Membership(ctx, email)
 	if err != nil {

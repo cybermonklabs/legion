@@ -155,6 +155,10 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 // loop wraps it. At a 2xx the text carries wording in Body's place, whoever builds the error:
 // GitHub's limit wording or headers, leaving Body empty there.
 //
+// Incomplete marks a refusal whose body GitHub cut off before its end. Body then holds only the
+// bytes that arrived, which are never GitHub's whole refusal: the error's text and Message leave
+// them out, and a reader that decides on Body or Status checks Incomplete first.
+//
 // A held error is a limit for Scope that the client read from the shared ledger or learned
 // from GitHub while a request waited for its REST permit: the request was never sent, Status
 // and Body are empty, Wait is the remaining hold, and Recorded identifies when it was learned.
@@ -171,14 +175,15 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 // RateRefusal reads no limit in it. A held error never reached GitHub, and a GraphQL limit is read
 // by the rule's hold of a query; both leave Refusal false and are always errors.
 type RateLimitError struct {
-	Status   int
-	Wait     time.Duration
-	Body     string
-	Scope    string
-	Held     bool
-	Recorded time.Time
-	Refusal  bool
-	wording  string
+	Status     int
+	Wait       time.Duration
+	Body       string
+	Scope      string
+	Held       bool
+	Incomplete bool
+	Recorded   time.Time
+	Refusal    bool
+	wording    string
 }
 
 func (e *RateLimitError) Error() string {
@@ -189,6 +194,9 @@ func (e *RateLimitError) Error() string {
 	if e.Status/100 == 2 {
 		return withBody(limitAnswered(e.Status, e.Wait), e.wording)
 	}
+	if e.Incomplete {
+		return fmt.Sprintf("%s; GitHub cut its body off after %d bytes", limitAnswered(e.Status, e.Wait), len(e.Body))
+	}
 	return withBody(limitAnswered(e.Status, e.Wait), e.Body)
 }
 
@@ -198,9 +206,23 @@ func limitAnswered(status int, wait time.Duration) string {
 
 // Message is the `message` of Body, the JSON GitHub answers a refused request with, and "" for a
 // body that is not JSON or names none, as a held error's empty Body does, and so does the empty
-// Body of a 2xx GraphQL limit (responseMessage).
+// Body of a 2xx GraphQL limit (responseMessage), and for an Incomplete error's cut-off bytes.
 func (e *RateLimitError) Message() string {
+	if e.Incomplete {
+		return ""
+	}
 	return responseMessage([]byte(e.Body))
+}
+
+// RefusalLogFields is what a refusal's log line may name of the limit (apirefusal.LogFields): the
+// status GitHub answered, the wait in milliseconds, the scope where one is named and whether a
+// recorded limit held the request. Body is GitHub's words and stays out.
+func (e *RateLimitError) RefusalLogFields() []any {
+	fields := []any{"upstream_status", e.Status, "rate_limit_wait_ms", e.Wait.Milliseconds()}
+	if e.Scope != "" {
+		fields = append(fields, "rate_limit_scope", e.Scope)
+	}
+	return append(fields, "rate_limit_held", e.Held)
 }
 
 // AsRateLimit is errors.As(err, &limited) collapsed to one line: delivery's reconcile.go,
@@ -244,19 +266,58 @@ func rateLimitAt(status int, header http.Header, body []byte, now time.Time) *Ra
 	return limited
 }
 
-// classifyLimitAt is the hold of an answer by the shared hold rule (githubrate.HoldOf), the rule
-// the rate counter holds by: a limit, or nil for none, and its kind, which says whether the hold
-// ends at the answer's reset (a primary limit). The limit's Refusal is the shared refusal rule's
-// reading of the same answer (githubrate.ReadBody): whether it refuses for a rate, which decides
-// whether a call is refused with the limit or handed GitHub's status. whole is whether body is
-// the whole body GitHub answered.
 func classifyLimitAt(status int, header http.Header, body []byte, whole bool, now time.Time) (*RateLimitError, githubrate.LimitKind) {
 	kind, wait := githubrate.HoldOf(status, header, body, whole, now)
+	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
+		if text := limitText(body); !bytes.Equal(text, body) {
+			if decodedKind, decodedWait := githubrate.HoldOf(status, header, text, false, now); decodedKind != githubrate.NoLimit &&
+				(kind == githubrate.NoLimit || decodedWait > wait) {
+				kind, wait = decodedKind, decodedWait
+			}
+		}
+	}
 	if kind == githubrate.NoLimit {
 		return nil, kind
 	}
 	refusal := githubrate.ReadBody(status, header, body, whole).Class != ""
 	return &RateLimitError{Status: status, Wait: wait, Body: string(body), Refusal: refusal}, kind
+}
+
+func limitText(body []byte) []byte {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' && trimmed[0] != '[' {
+		return body
+	}
+	reader := json.NewDecoder(bytes.NewReader(body))
+	var text []byte
+	for {
+		token, err := reader.Token()
+		var syntax *json.SyntaxError
+		switch {
+		case errors.As(err, &syntax):
+			return body
+		case err != nil:
+			return append(text, unfinishedString(body[reader.InputOffset():])...)
+		}
+		if value, ok := token.(string); ok {
+			text = append(append(text, value...), '\n')
+		}
+	}
+}
+
+func unfinishedString(rest []byte) []byte {
+	rest = bytes.TrimLeft(rest, " \t\r\n:,")
+	if len(rest) == 0 || rest[0] != '"' {
+		return nil
+	}
+	partial := rest[1:]
+	for cut := len(partial); cut >= 0 && cut >= len(partial)-6; cut-- {
+		var text string
+		if json.Unmarshal(append(append([]byte{'"'}, partial[:cut]...), '"'), &text) == nil {
+			return []byte(text)
+		}
+	}
+	return nil
 }
 
 // GraphQLRateLimit reads whether the response asks Dispatch to wait before the next query and
@@ -296,7 +357,10 @@ func GraphQLRateLimit(status int, header http.Header, body []byte) (limited *Rat
 // graphQLRateLimitAt reads body as the whole body GitHub answered: Client.graphQLAs fails a query
 // whose body it did not read whole before it asks.
 func graphQLRateLimitAt(status int, header http.Header, body []byte, now time.Time) (*RateLimitError, bool) {
-	hold := githubrate.QueryHoldOf(status, header, body, true, now)
+	return graphQLLimitFromHold(status, header, body, githubrate.QueryHoldOf(status, header, body, true, now))
+}
+
+func graphQLLimitFromHold(status int, header http.Header, body []byte, hold githubrate.QueryHold) (*RateLimitError, bool) {
 	if hold.Kind == githubrate.NoLimit {
 		return nil, false
 	}
@@ -309,8 +373,96 @@ func graphQLRateLimitAt(status int, header http.Header, body []byte, now time.Ti
 	return limited, hold.Secondary
 }
 
-// limitWording is the text a limit read in a 2xx shows: the envelope's texts that name the limit,
-// else the rate headers GitHub answered with.
+func cutOffGraphQLRateLimitAt(status int, header http.Header, body []byte, now time.Time) (*RateLimitError, bool) {
+	message, entries := cutOffGraphQLEnvelope(body)
+	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
+		message = string(limitText(body))
+	}
+	envelope, _ := json.Marshal(struct {
+		Message string              `json:"message"`
+		Errors  []graphQLErrorEntry `json:"errors"`
+	}{message, entries})
+	hold := githubrate.QueryHoldOf(status, header, envelope, true, now)
+	if status == http.StatusOK && len(hold.Texts) == 0 {
+		return nil, false
+	}
+	return graphQLLimitFromHold(status, header, body, hold)
+}
+
+type graphQLErrorEntry struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+}
+
+func cutOffGraphQLEnvelope(body []byte) (message string, entries []graphQLErrorEntry) {
+	reader := json.NewDecoder(bytes.NewReader(body))
+	if open, err := reader.Token(); err != nil || open != json.Delim('{') {
+		return "", nil
+	}
+	for {
+		key, err := reader.Token()
+		name, named := key.(string)
+		if err != nil || !named {
+			return message, entries
+		}
+		if name != "errors" {
+			var member json.RawMessage
+			if err := reader.Decode(&member); err != nil {
+				return message, entries
+			}
+			var text string
+			if name == "message" && json.Unmarshal(member, &text) == nil {
+				message = text
+			}
+			continue
+		}
+		if open, err := reader.Token(); err != nil || open != json.Delim('[') {
+			return message, entries
+		}
+		for reader.More() {
+			entry, whole := cutOffGraphQLEntry(reader)
+			if whole || entry != (graphQLErrorEntry{}) {
+				entries = append(entries, entry)
+			}
+			if !whole {
+				return message, entries
+			}
+		}
+		if closed, err := reader.Token(); err != nil || closed != json.Delim(']') {
+			return message, entries
+		}
+	}
+}
+
+func cutOffGraphQLEntry(reader *json.Decoder) (graphQLErrorEntry, bool) {
+	var entry graphQLErrorEntry
+	if open, err := reader.Token(); err != nil || open != json.Delim('{') {
+		return entry, false
+	}
+	for reader.More() {
+		key, err := reader.Token()
+		if err != nil {
+			return entry, false
+		}
+		var value json.RawMessage
+		if err := reader.Decode(&value); err != nil {
+			return entry, false
+		}
+		var text string
+		if json.Unmarshal(value, &text) != nil {
+			continue
+		}
+		switch key {
+		case "type":
+			entry.Type = text
+		case "message":
+			entry.Message = text
+		}
+	}
+	_, err := reader.Token()
+	return entry, err == nil
+}
+
 func limitWording(texts []string, header http.Header) string {
 	if len(texts) != 0 {
 		return strings.Join(texts, "; ")
@@ -348,6 +500,12 @@ func (e *StatusError) Message() string {
 	return responseMessage([]byte(e.Body))
 }
 
+// RefusalLogFields is the status GitHub answered, the one field a refusal's log line holds of
+// this error, and never GitHub's body.
+func (e *StatusError) RefusalLogFields() []any {
+	return []any{"upstream_status", e.Status}
+}
+
 const shownBodyRunes = 512
 
 // ShownBody is body, text GitHub gave, as a line or an error shows it: whole where it is at most
@@ -360,7 +518,7 @@ const shownBodyRunes = 512
 //
 //   - A refusal's body is cut alone, with the body's size. Every error of this package whose text
 //     holds a body GitHub answered holds it as this shows it (withBody). A reader that finds the
-//     body at the end of such a text (api's gitHubErrorText) finds it as this shows it.
+//     body at the end of such a text (ErrorText) finds it as this shows it.
 //   - A value an answer could not decode, in a time parse error or a JSON type error, is cut
 //     alone, with the value's size. The error still names the layout, or the field and the type
 //     (ShownErr). The reason of a time parse error quotes the text after a valid time, and it is

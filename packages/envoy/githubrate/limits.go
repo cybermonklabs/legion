@@ -287,7 +287,7 @@ func QueryHoldOf(status int, header http.Header, body []byte, whole bool, now ti
 // BodyReading.MentionsRateLimit names. A body that mentions none names no limit in its envelope.
 func mentionsLimit(body []byte) bool {
 	return bytes.Contains(body, []byte(GraphQLRateLimitedType)) || containsFold(body, rateLimitPhrase) ||
-		containsFold(body, secondaryRateLimitHyphen) || containsFold(body, abuseDetectionPhrase)
+		containsFold(body, secondaryRateLimitHyphen) || containsFold(body, abuseDetectionPhrase) || bytes.Contains(body, []byte(`\u`))
 }
 
 // queryEnvelope is what QueryHoldOf reads of an envelope: whether an error is typed RATE_LIMITED

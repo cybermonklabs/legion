@@ -496,38 +496,35 @@ func (q *QuotaObserver) recordObservation(answer QuotaResponse, inspected bool) 
 	logObservation(q.log, answer, inspected)
 }
 
-// LogRefusal writes the lines the quota observer writes for an answer GitHub gave with a 401, a
-// 403, a 422 or a 429, in a process that keeps no observer, such as the secrets broker for its own
-// calls and the App operations it relays: QuotaRefusalMsg for a refusal by the refusal rule
-// (ReadAnswer), of class primary, secondary or unclassified, QuotaNonRateRefusalMsg for a refusal
-// of no rate (a 401, a 403 of a non-rate message), and QuotaInspectionGapMsg for a body it could
-// not read whole. A 422 that names no rate limit (a validation failure) writes none of them.
-// installation is as ObserveResponse takes it, app is the App the credential belongs to (empty
-// where the caller cannot name it), and body holds the body's first bytes, all of them when
-// complete: an answer whose body is not complete is read from its headers alone.
-func LogRefusal(log *slog.Logger, installation, app, path string, status int, header http.Header, body []byte, complete bool, at time.Time) {
+// LogRefusal writes the dispositions and inspection gaps the quota observer writes for broker
+// calls and relayed App operations. It reports whether it wrote a refusal disposition.
+// Fields enrich the disposition and leave out request and response contents.
+func LogRefusal(log *slog.Logger, installation, app, path string, status int, header http.Header, body []byte, complete bool, at time.Time, fields ...slog.Attr) bool {
 	if !isRuleRefusalStatus(status) {
-		return
+		return false
 	}
 	response := &http.Response{StatusCode: status, Header: header, Body: snapshotBody(body, complete)}
 	answer := quotaResponseHeaders(installation, path, response, at)
 	answer.App = app
+	recorded := false
 	readRefusal(response, false, observeReading(answer, header, func(answer QuotaResponse, inspected bool) {
-		logObservation(log, answer, inspected)
+		recorded = logObservation(log, answer, inspected, fields...)
 	}))
+	return recorded
 }
 
-func logObservation(log *slog.Logger, answer QuotaResponse, inspected bool) {
+func logObservation(log *slog.Logger, answer QuotaResponse, inspected bool, fields ...slog.Attr) bool {
 	log = quotaLog(log)
-	if class := answer.Kind.RefusalClass(); class != "" {
-		attrs := make([]slog.Attr, 0, 7)
+	class := answer.Kind.RefusalClass()
+	if class != "" {
+		attrs := make([]slog.Attr, 0, 7+len(fields))
 		attrs = append(attrs, slog.String("resource", answer.Resource), slog.String("class", class),
 			slog.Int("status", answer.Status), slog.Int64("observed_timestamp_seconds", answer.At.Unix()))
 		attrs = credentialAttrs(attrs, answer.QuotaSource)
 		if answer.RequestID != "" {
 			attrs = append(attrs, slog.String("request_id", answer.RequestID))
 		}
-		log.LogAttrs(context.Background(), slog.LevelWarn, QuotaRefusalMsg, attrs...)
+		log.LogAttrs(context.Background(), slog.LevelWarn, QuotaRefusalMsg, append(attrs, fields...)...)
 	}
 	if answer.NonRate != "" {
 		attrs := make([]slog.Attr, 0, 7)
@@ -537,7 +534,7 @@ func logObservation(log *slog.Logger, answer QuotaResponse, inspected bool) {
 		if answer.RequestID != "" {
 			attrs = append(attrs, slog.String("request_id", answer.RequestID))
 		}
-		log.LogAttrs(context.Background(), slog.LevelWarn, QuotaNonRateRefusalMsg, attrs...)
+		log.LogAttrs(context.Background(), slog.LevelWarn, QuotaNonRateRefusalMsg, append(attrs, fields...)...)
 	}
 	if !inspected {
 		attrs := credentialAttrs(make([]slog.Attr, 0, 5), answer.QuotaSource)
@@ -545,6 +542,7 @@ func logObservation(log *slog.Logger, answer QuotaResponse, inspected bool) {
 			slog.Int64("observed_timestamp_seconds", answer.At.Unix()))
 		log.LogAttrs(context.Background(), slog.LevelWarn, QuotaInspectionGapMsg, attrs...)
 	}
+	return class != "" || answer.NonRate != ""
 }
 
 func safeQuotaRequestID(id string) bool {

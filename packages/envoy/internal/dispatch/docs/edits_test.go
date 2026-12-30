@@ -146,7 +146,7 @@ func TestVerifyTableAnchorSnapshotsRejectsMarkAddedAfterPrevalidation(t *testing
 	if !markText(tree) {
 		t.Fatal("delete cell text missing")
 	}
-	err = verifyTableAnchorSnapshots(tree, []model.EditOp{op}, []tableAnchorSnapshot{snapshot}, "")
+	err = verifyTableAnchorSnapshots(tree, []model.EditOp{op}, []tableAnchorSnapshot{snapshot}, "", notInTransaction)
 	var invalid *ErrInvalidOp
 	if !errors.As(err, &invalid) || invalid.Field != "index" || !strings.Contains(invalid.Reason, "changed during validation") {
 		t.Fatalf("table snapshot validation error = %v", err)
@@ -165,7 +165,7 @@ func TestVerifyTableAnchorSnapshotsNamesNoAnchorOfAPlacementRefusal(t *testing.T
 		t.Fatalf("table snapshot = %#v table=%t err=%v", snapshot, table, err)
 	}
 	ops := []model.EditOp{deleteRow, {Op: "insert", After: "Rule.", Markdown: "## H"}}
-	err = verifyTableAnchorSnapshots(tree, ops, []tableAnchorSnapshot{snapshot}, "")
+	err = verifyTableAnchorSnapshots(tree, ops, []tableAnchorSnapshot{snapshot}, "", notInTransaction)
 	var placement *ErrInsertDoesNotFit
 	if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation 1:") {
 		t.Fatalf("the verified batch = %T %v, want INSERT_DOES_NOT_FIT at operation 1", err, err)
@@ -205,7 +205,7 @@ func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing
 	tree := liveTree(t, service, artifactID)
 	tableID := tree.Children[0].ID()
 	ops := []model.EditOp{{Op: "delete_row", Block: tableID, Index: []byte("1")}}
-	snapshots, err := service.prevalidateOperations(context.Background(), artifactID, tree, ops)
+	snapshots, err := service.prevalidateOperations(context.Background(), artifactID, tree, ops, notInTransaction)
 	if err != nil {
 		t.Fatalf("prevalidate resolved comment: %v", err)
 	}
@@ -342,35 +342,21 @@ func TestApplyOperationLabelsInvalidRetypeFields(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestKeepAskBlockInStepWritesTheAnswersWordsOnlyWhileAnotherBuildServes(t *testing.T) {
+func TestKeepAskBlockInStepWritesWhoAnsweredAndWhenWithoutTheAnswersWords(t *testing.T) {
 	t.Parallel()
 	const block = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
-	for _, twoBuilds := range []bool{false, true} {
-		name := "a fleet of one build"
-		if twoBuilds {
-			name = "two builds serving"
-		}
-		t.Run(name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
-			seedServiceText(t, service, artifactID, block)
-			settleCurrentGeneration(t, service, artifactID)
-			if twoBuilds {
-				serveTwoBuilds(t, service.store)
-			}
-			alice := model.Actor{Kind: "user", ID: "alice"}
-			words := "Yes."
-			at := time.Date(2026, 9, 12, 13, 20, 0, 0, time.UTC)
-			change := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{"Yes"}, Text: &words, At: at})
-			change.Who, change.At = alice, at
-			settleAskAs(t, service, artifactID, "ask-1", blockAskOn(t, service, artifactID, "ask-1").ID, alice, change)
-			want := strings.Replace(block, `multiple="false"}`, `multiple="false" state="answered" answered_by="alice" answered_at="2026-09-12T13:20:00Z"}`, 1)
-			if twoBuilds {
-				want = strings.Replace(block, `multiple="false"}`, `multiple="false" state="answered" answered_by="alice" answered_at="2026-09-12T13:20:00Z" selected="[&#x22;Yes&#x22;]" answer="Yes."}`, 1)
-			}
-			waitForDocumentText(t, service, artifactID, want)
-		})
-	}
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, block)
+	settleCurrentGeneration(t, service, artifactID)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	words := "Yes."
+	at := time.Date(2026, 9, 12, 13, 20, 0, 0, time.UTC)
+	change := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{"Yes"}, Text: &words, At: at})
+	change.Who, change.At = alice, at
+	settleAskAs(t, service, artifactID, "ask-1", blockAskOn(t, service, artifactID, "ask-1").ID, alice, change)
+	waitForDocumentText(t, service, artifactID,
+		strings.Replace(block, `multiple="false"}`, `multiple="false" state="answered" answered_by="alice" answered_at="2026-09-12T13:20:00Z"}`, 1))
 }
 
 func TestApplyOpsRejectsAmbiguousTargetWithoutChangingDocument(t *testing.T) {

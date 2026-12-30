@@ -142,7 +142,7 @@ func TestTransportCountsByInstallationCounterAndCaller(t *testing.T) {
 
 	core, graphql := counter.Own("101")
 	wantCounts(t, "installation 101's core", core, map[string]int{"outbox": 2, "pull_request_reads": 1})
-	wantCounts(t, "installation 101's graphql", graphql, map[string]int{"other": 1})
+	wantCounts(t, "installation 101's graphql", graphql, map[string]int{"UNKNOWN": 1})
 	core, graphql = counter.Own("202")
 	wantCounts(t, "installation 202's core", core, map[string]int{"outbox": 1})
 	wantCounts(t, "installation 202's graphql", graphql, map[string]int{})

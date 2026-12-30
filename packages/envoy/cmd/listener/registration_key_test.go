@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -208,7 +209,7 @@ func TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange(t *testing.
 			dispatch := roleRouteDispatchMux(t, migratedDispatchDatabase(t), listener.URL, rig.deps.client, func(in *dispatchapi.DepsInput) {
 				presentAccountToken(in, account)
 				in.BrokerTokens = verifier
-				in.SessionMoveConsumers = []dispatchapi.ServiceSubject{{Subject: "system:serviceaccount:agent-sessions:watch"}}
+				in.SessionMoveConsumers = []core.ServiceSubject{{Subject: "system:serviceaccount:agent-sessions:watch"}}
 			})
 			body := mustJSON(t, map[string]string{"sandbox_uid": sandbox, "registration_proof": proof})
 			signed := next.Signed(t, http.MethodPost, origin+path, reservingToken)
