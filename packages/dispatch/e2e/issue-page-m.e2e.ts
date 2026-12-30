@@ -78,7 +78,7 @@ import {
   uploadIssueFile,
   withOpenedAsk,
 } from "./api";
-import { coveredPresses, PRESS_SQUARE } from "./design-audits";
+import { coveredPresses, PRESS_SQUARE, wordsUnder } from "./design-audits";
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, holdFirstRequest, indexedBlockAsk, needsYouCards } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -5593,6 +5593,74 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       ).toBeLessThanOrEqual(most);
     }
   );
+});
+
+// SLOW(>=2s): a question written, and one load of the issue and six copies at each of four sizes.
+test("the note of a copy from a question's asker covers no words, with a mouse, on a phone, on a wide touch screen and with a 32 px font at 280 px", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A question and its asker" });
+  const asker = {
+    ...factsAsker,
+    actor: {
+      ...factsAsker.actor,
+      origin: {
+        ...factsAsker.actor.origin,
+        tmux: "legion-workspace-for-the-nightly-release-pipeline:12.3",
+      },
+    },
+  };
+  const ask = await createAsk(issue.key, { question: "Which store holds the drafts?" }, asker);
+  for (const [hasTouch, width, font] of [
+    [false, DESKTOP.width, 16],
+    [true, 390, 16],
+    [true, DESKTOP.width, 16],
+    [true, 280, 32],
+  ] as const) {
+    const alice = await asUser(browser, "alice", { hasTouch });
+    try {
+      await withIssuePage(alice, "alice");
+      const page = await alice.newPage();
+      await page.addInitScript(() => {
+        navigator.clipboard.writeText = () =>
+          document.documentElement.hasAttribute("data-refuse-copies")
+            ? Promise.reject(new Error("refused"))
+            : Promise.resolve();
+        document.execCommand = () => false;
+      });
+      await page.setViewportSize({ height: DESKTOP.height, width });
+      await gotoIssue(page, `/issues/${issue.key}/conversation`);
+      await nodeRow(page, ask.id).first().focus();
+      await openDetails(page);
+      const facts = focusedNodeFacts(page);
+      await facts
+        .getByRole("button", { expanded: false, name: factsAsker.actor.origin.session_title })
+        .click();
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = `${size}px`;
+      }, font);
+      for (const says of ["Copied", "Copy failed"]) {
+        await page.evaluate(
+          (refuse) => document.documentElement.toggleAttribute("data-refuse-copies", refuse),
+          says === "Copy failed"
+        );
+        for (const copy of ["Copy session ID ", "Copy session title ", "Copy tmux target "]) {
+          const button = facts.getByRole("button", { name: new RegExp(`^${copy}`) });
+          const part = button.locator("..");
+          await button.click();
+          const note = part.getByRole("status");
+          await expect(note).toHaveText(says);
+          const said = `at ${width} px ${hasTouch ? "by touch" : "with a mouse"} with a font of ${font} px, "${says}" of "${copy.trim()}"`;
+          expect.soft(await wordsUnder(note), said).toEqual([]);
+          if (says === "Copied") continue;
+          expect.soft(await wordsUnder(part.locator("code")), `${said}, its text`).toEqual([]);
+        }
+      }
+    } finally {
+      await alice.close();
+    }
+  }
 });
 
 // SLOW(>=2s): a question written, and one load of the issue on a wide touch screen.

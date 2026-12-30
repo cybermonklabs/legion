@@ -37,7 +37,7 @@ export { buttonLook };
 const WRAPS =
   "h-auto! min-h-9 min-w-0 max-w-full shrink! whitespace-normal! text-left wrap-anywhere md:min-h-7";
 
-const WRAPS_WITH_NARROW_SIDES = `${WRAPS} max-md:px-2!`;
+const WRAPS_OVER_A_NOTE = `${WRAPS} py-[calc(0.5rem-1px)] max-md:px-2! md:py-[calc(0.25rem-1px)]`;
 
 interface ShownReason {
   readonly id: string;
@@ -72,7 +72,7 @@ export function PressButton({
     | {
         readonly square: false;
         readonly variant?: ButtonVariant | TextVariant;
-        readonly wrap?: boolean | "narrow-sides";
+        readonly wrap?: boolean | "over-a-note";
       }
   ) & { readonly children: ReactNode }) {
   const ownReasonId = useId();
@@ -80,7 +80,7 @@ export function PressButton({
   const tooltips = useTooltipsOn();
   const held = pending || reason !== undefined;
   const nativeFocus = variant === "secondary-compact" || variant === "secondary-small";
-  const wraps = wrap === "narrow-sides" ? WRAPS_WITH_NARROW_SIDES : WRAPS;
+  const wraps = wrap === "over-a-note" ? WRAPS_OVER_A_NOTE : WRAPS;
   const description = [describedBy, reason?.id].filter((id) => id !== undefined).join(" ");
   return (
     <>

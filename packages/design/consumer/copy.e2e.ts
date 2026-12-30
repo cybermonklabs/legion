@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { openPage, SCHEMES, type Scheme, seriousAxeFindings } from "./rows";
+import { openPage, SCHEMES, type Scheme, seriousAxeFindings, setRootFont } from "./rows";
 
 const open = (page: Page, width: number, scheme: Scheme = "light") =>
   openPage(page, { hash: "copy", heading: "Copy buttons", scheme, width });
@@ -48,8 +48,36 @@ test("a copy button with words copies by keyboard and says Copied under itself",
   await expect(button).toBeFocused();
   await expect(page.locator("html")).toHaveAttribute("data-copied-text", "planner-0001");
   expect(await box(button)).toEqual(before);
-  expect((await box(said)).y).toBeGreaterThanOrEqual(before.bottom);
+  expect((await box(said)).y).toBeGreaterThanOrEqual(
+    (await box(button.getByText("Session ID"))).bottom
+  );
 });
+
+for (const [width, font] of [
+  [390, 16],
+  [1440, 16],
+  [280, 32],
+] as const) {
+  test(`at ${width} px with a font of ${font} px Copied stands between the words of its button and the words under it`, async ({
+    browserName,
+    page,
+  }) => {
+    await recordCopies(page, browserName);
+    await open(page, width);
+    await setRootFont(page, font);
+    const under = page.getByTestId("narrow").getByRole("button");
+    const said = page.getByRole("status").filter({ hasText: "Copied" });
+    await sessionId(page).click();
+    const first = await box(said);
+    expect(first.y).toBeGreaterThanOrEqual(
+      (await box(sessionId(page).getByText("Session ID"))).bottom
+    );
+    expect(first.bottom).toBeLessThanOrEqual((await box(under.locator("span"))).y);
+    await expect(said).toHaveCount(0);
+    await under.click();
+    expect((await box(said)).y).toBeGreaterThanOrEqual((await box(under.locator("span"))).bottom);
+  });
+}
 
 test("a press on Copied reaches the button under it", async ({ browserName, page }) => {
   await recordCopies(page, browserName);

@@ -24,7 +24,7 @@ import {
   patchIssue,
   replyToMessageDelivery,
 } from "./api";
-import { coveredPresses } from "./design-audits";
+import { coveredPresses, wordsUnder } from "./design-audits";
 import { expectFootClear } from "./foot-probe";
 import { pendingWrites } from "./keyed-writes";
 import { expectRailAgents } from "./rail";
@@ -503,6 +503,60 @@ test("on a phone the copy buttons of an agent row stand beside a short name, and
             .toBeGreaterThanOrEqual(44);
         }
         expect.soft(await coveredPresses(page, `[data-agent-row="${id}"]`), said).toEqual([]);
+      }
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): two sessions seeded, and one page load and eight copies at each of three sizes.
+test("the note of a copy in an agent row covers no words, on a phone, on a wide touch screen and with a 32 px font at 280 px @phone @phone-only", async ({
+  browser,
+}) => {
+  const named = [
+    [TALKER, "Planner"],
+    [SILENT, "Release coordinator of the nightly pipeline"],
+  ] as const;
+  await setLiveSessions(named.map(([id, title]) => session(id, title)));
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      navigator.clipboard.writeText = () =>
+        document.documentElement.hasAttribute("data-refuse-copies")
+          ? Promise.reject(new Error("refused"))
+          : Promise.resolve();
+      document.execCommand = () => false;
+    });
+    for (const [width, font] of [
+      [390, 16],
+      [1280, 16],
+      [280, 32],
+    ] as const) {
+      await page.setViewportSize({ height: 844, width });
+      await page.goto("/agents");
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = `${size}px`;
+      }, font);
+      for (const says of ["Copied", "Copy failed"]) {
+        await page.evaluate(
+          (refuse) => document.documentElement.toggleAttribute("data-refuse-copies", refuse),
+          says === "Copy failed"
+        );
+        for (const [id, title] of named) {
+          for (const copy of [`Copy session ID ${id}`, `Copy session title ${title}`]) {
+            const button = agentRow(page, id).getByRole("button", { exact: true, name: copy });
+            const part = button.locator("..");
+            await button.tap();
+            const note = part.getByRole("status");
+            await expect(note).toHaveText(says);
+            const said = `at ${width} px with a font of ${font} px, "${says}" of "${copy}"`;
+            expect.soft(await wordsUnder(note), said).toEqual([]);
+            if (says === "Copied") continue;
+            expect.soft(await wordsUnder(part.locator("code")), `${said}, its text`).toEqual([]);
+          }
+        }
       }
     }
   } finally {
