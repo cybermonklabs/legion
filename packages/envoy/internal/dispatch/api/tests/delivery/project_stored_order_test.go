@@ -791,34 +791,39 @@ func storedOrderAnnouncesAReturnAtItsNewRevision(t *testing.T) {
 func storedOrderAnnouncesTheRevisionOfAnUnreadOrder(t *testing.T) {
 	t.Parallel()
 	r := newStoredOrderRig(t)
+	apitest.EnablePlannedBlockerDelivery(t, r.Database)
 	q := r.issues(t, "QUEUE", "m", "n")
 	h := r.issues(t, "HIDE", "a")
 	r.patch(t, apitest.AccessOwner, h[0], map[string]any{"needs_add": []string{q[1]}})
-	apitest.SeedExec(t, r.Database, "blockers in a circle, which the API refuses", `insert into issue_links (issue_key, kind, target_key)
-		values ($1, 'blocked_by', $2), ($2, 'blocked_by', $1)`, q[0], q[1])
-	r.publishOrders(t)
+	r.patch(t, apitest.AccessOwner, q[1], map[string]any{"needs_add": []string{q[0]}})
+	closeCircle := func() {
+		t.Helper()
+		apitest.SeedExec(t, r.Database, "blockers in a circle, which the API refuses", `insert into issue_links (issue_key, kind, target_key)
+			values ($1, 'blocked_by', $2)`, q[0], q[1])
+		r.publishOrders(t)
+	}
 
 	type update struct {
-		notify   bool
-		revision int64
-		order    *model.ProjectRankOrder
-		stored   string
+		Changed      []string                `json:"changed"`
+		RankRevision int64                   `json:"rank_revision"`
+		RankOrder    *model.ProjectRankOrder `json:"rank_order"`
+		Withheld     []string                `json:"withheld"`
 	}
-	updatesAfter := func(head int64) []update {
+	updatesAfter := func(head int64, viewer model.Viewer) (updates []update) {
 		t.Helper()
-		rows, err := r.Database.Pool.Query(t.Context(), `
-			select notify, (payload->>'rank_revision')::bigint, payload->'rank_order', row_to_json(e)::text from events e
-			where id > $1 and project_key = 'QUEUE' and type = 'project.updated' order by seq`, head)
-		if err != nil {
-			t.Fatal(err)
-		}
-		updates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (update, error) {
-			var u update
-			err := row.Scan(&u.notify, &u.revision, &u.order, &u.stored)
-			return u, err
-		})
-		if err != nil {
-			t.Fatal(err)
+		for _, event := range r.orderEvents(t, viewer, head) {
+			encoded, err := json.Marshal(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if event.Notify || strings.Contains(string(encoded), "HIDE") {
+				t.Errorf("the message %s is not quiet or names HIDE", encoded)
+			}
+			var sent struct{ Payload update }
+			if err := json.Unmarshal(encoded, &sent); err != nil {
+				t.Fatal(err)
+			}
+			updates = append(updates, sent.Payload)
 		}
 		return updates
 	}
@@ -834,41 +839,62 @@ func storedOrderAnnouncesTheRevisionOfAnUnreadOrder(t *testing.T) {
 		}
 		return revision
 	}
-	requireRevisionAlone := func(what string, head, before int64) (revision int64) {
+	limited := model.Viewer{Person: apitest.AccessRestricted, Restricted: true, AnyPrivate: true, Sees: []string{"QUEUE"}}
+	requireRevisionAlone := func(what string, act func()) {
 		t.Helper()
-		revision = settled(what)
-		updates := updatesAfter(head)
-		if len(updates) != 1 {
-			t.Fatalf("%s sent %d messages %+v, want one", what, len(updates), updates)
+		head, before := apitest.EventHead(t, r.Database), settled("the write before "+what)
+		act()
+		revision := settled(what)
+		if revision <= before {
+			t.Errorf("%s left QUEUE at revision %d, was %d", what, revision, before)
 		}
-		if u := updates[0]; u.order != nil || u.notify || u.revision != revision || revision <= before || strings.Contains(u.stored, "HIDE") {
-			t.Errorf("%s sent %+v at revision %d, was %d; want a quiet message of the new revision with no order and no word of HIDE", what, u, revision, before)
+		for _, reader := range []struct {
+			viewer   model.Viewer
+			withheld []string
+		}{{*model.ServerViewer, nil}, {limited, []string{"rank_order"}}} {
+			updates := updatesAfter(head, reader.viewer)
+			if len(updates) != 1 || updates[0].RankOrder != nil || updates[0].RankRevision != revision ||
+				!slices.Equal(updates[0].Changed, []string{"rank_order"}) || !slices.Equal(updates[0].Withheld, reader.withheld) {
+				t.Errorf("%s sent %+v to %q, want one message of revision %d with no order and %v withheld", what, updates, reader.viewer.Person, revision, reader.withheld)
+			}
 		}
-		return revision
+	}
+	requireNothing := func(what string, act func()) {
+		t.Helper()
+		head := apitest.EventHead(t, r.Database)
+		act()
+		settled(what)
+		if updates := updatesAfter(head, *model.ServerViewer); len(updates) != 0 {
+			t.Errorf("%s, with no private project, sent %+v; want no message", what, updates)
+		}
+	}
+	planMerge := func(task string) func() {
+		return func() {
+			apitest.SeedExec(t, r.Database, "a planned merge of "+q[1], `insert into workflow_task_slots (issue_key, task_key, task_id, merges)
+				values ($1, 'default/' || $2::text, $2, true)`, q[1], task)
+			r.publishOrders(t)
+		}
 	}
 
-	head, before := apitest.EventHead(t, r.Database), settled("the first order")
-	r.turnPrivate(t, "HIDE")
-	private := requireRevisionAlone("HIDE's switch to private", head, before)
+	closeCircle()
+	requireRevisionAlone("HIDE's switch to private", func() { r.turnPrivate(t, "HIDE") })
+	requireRevisionAlone("a delivery input beside private HIDE", planMerge("one"))
 
-	head = apitest.EventHead(t, r.Database)
-	r.turnPublic(t, "HIDE")
-	public := settled("HIDE's switch to public")
-	if updates := updatesAfter(head); len(updates) != 0 || public <= private {
-		t.Errorf("HIDE's switch to public, after which no project is private, sent %+v at revision %d after %d; want no message", updates, public, private)
-	}
-
-	head = apitest.EventHead(t, r.Database)
-	r.turnPrivate(t, "HIDE")
-	private = requireRevisionAlone("HIDE's second switch to private", head, public)
-
-	head = apitest.EventHead(t, r.Database)
+	head, before := apitest.EventHead(t, r.Database), settled("the delivery input")
 	r.patch(t, apitest.AccessOwner, q[0], map[string]any{"needs_remove": []string{q[1]}})
 	r.publishOrders(t)
-	updates := updatesAfter(head)
-	if len(updates) != 1 || updates[0].order == nil || updates[0].order.Revision <= private || !slices.Equal(updates[0].order.Keys, []string{q[0], q[1]}) {
-		t.Errorf("the change that opens the circle sent %+v; want one message with the order %v after revision %d", updates, q, private)
+	updates := updatesAfter(head, *model.ServerViewer)
+	if len(updates) != 1 || updates[0].RankOrder == nil || updates[0].RankOrder.Revision <= before || !slices.Equal(updates[0].RankOrder.Keys, q) {
+		t.Errorf("the change that opens the circle sent %+v; want one message with the order %v after revision %d", updates, q, before)
 	}
+
+	closeCircle()
+	requireNothing("HIDE's switch to public", func() { r.turnPublic(t, "HIDE") })
+	requireNothing("a delivery input beside public HIDE", planMerge("two"))
+	requireRevisionAlone("HIDE's second switch to private", func() { r.turnPrivate(t, "HIDE") })
+	r.issues(t, "VAULT", "a")
+	r.turnPrivate(t, "VAULT")
+	requireRevisionAlone("HIDE's switch to public beside private VAULT", func() { r.turnPublic(t, "HIDE") })
 }
 
 func storedOrderAnnouncesDeliveriesThatReturnIt(t *testing.T) {
@@ -934,6 +960,16 @@ func storedOrderReadCountsWhatItsReaderSees(t *testing.T) {
 	}
 }
 
+func (r storedOrderRig) orderEvents(t *testing.T, viewer model.Viewer, after int64) []model.Event {
+	t.Helper()
+	rows, err := r.served.ReadEventRows(core.WithHeldViewerForTest(t.Context(), viewer), model.Actor{}, core.EventSelectForTest+`
+		where e.id > $1 and e.project_key = 'QUEUE' and e.type = 'project.updated' order by e.id`, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
 type orderFrames struct{ sent []core.QueuedLiveEventForTest }
 
 func (f *orderFrames) SendWait(_ context.Context, frame any) error {
@@ -973,18 +1009,10 @@ func storedOrderEventIsCutForItsReader(t *testing.T) {
 			Withheld     []string                `json:"withheld"`
 		} `json:"payload"`
 	}
-	listed := func(t *testing.T, viewer model.Viewer) []model.Event {
-		t.Helper()
-		rows, err := r.served.ReadEventRows(core.WithHeldViewerForTest(t.Context(), viewer), model.Actor{}, core.EventSelectForTest+`
-			where e.id > $1 and e.project_key = 'QUEUE' and e.type = 'project.updated' order by e.id`, first)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return rows
-	}
+
 	live := func(t *testing.T, viewer model.Viewer) []json.RawMessage {
 		t.Helper()
-		stored := listed(t, *model.ServerViewer)
+		stored := r.orderEvents(t, *model.ServerViewer, first)
 		page := make([]core.RelayedEventForTest, len(stored))
 		for index, event := range stored {
 			encoded, err := core.EncodeLiveEventForTest(event)
@@ -1048,7 +1076,7 @@ func storedOrderEventIsCutForItsReader(t *testing.T) {
 			}
 		}
 		t.Run(reader.name+", listed", func(t *testing.T) {
-			rows := listed(t, reader.viewer)
+			rows := r.orderEvents(t, reader.viewer, first)
 			frames := make([]json.RawMessage, len(rows))
 			for index, row := range rows {
 				encoded, err := json.Marshal(row)
