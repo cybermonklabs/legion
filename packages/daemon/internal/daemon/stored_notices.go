@@ -21,13 +21,21 @@ func (r *outbox) settleStoredNotice(ctx context.Context, stored intake.KeptNotic
 		return fmt.Errorf("read whether this daemon published the notice of stored notice %s: %w", stored.ID, err)
 	}
 	if exception.Reason != listenerwire.ReasonExpired && exception.Reason != listenerwire.ReasonRecipientRefused {
-		if ok {
-			pg.OnCommit(ctx, func() {
-				r.log.Warn("stored notice of a reason this daemon does not know: nothing is queued again and nothing ends",
-					"reason", exception.Reason, "key", exception.DedupeKey, "topic", exception.OriginalTopic, "notice", stored.ID)
-			})
+		if !ok {
+			return nil
 		}
-		return nil
+		// A task end is kept below (keepReportedTaskEnd), so its line says so; any other notice is
+		// only logged.
+		line := "stored notice of a reason this daemon does not know: nothing is queued again and nothing ends"
+		if isTaskEnd(reported.notice) {
+			line = "stored notice of a reason this daemon does not know: the task end stays owed, and a copy of it is queued unless a row of it is still queued"
+		}
+		pg.OnCommit(ctx, func() {
+			r.log.Warn(line, "reason", exception.Reason, "key", exception.DedupeKey, "topic", exception.OriginalTopic, "notice", stored.ID)
+		})
+		// A stored notice reports a message that was not delivered, whatever its reason, and a
+		// task end is owed until one is.
+		return r.keepReportedTaskEnd(ctx, reported, exception.Reason)
 	}
 	if !ok {
 		r.unsettledOwnSend(ctx, stored)
@@ -40,7 +48,11 @@ func (r *outbox) settleStoredNotice(ctx context.Context, stored intake.KeptNotic
 	if catchUp := reported.notice.CatchUp; catchUp != nil && catchUp.Kept != nil {
 		return r.unreadKept(ctx, reported, exception.Reason)
 	}
-	return r.endNotice(ctx, reported, fmt.Sprintf("not delivered: its stored notice ended it (%s)", exception.Reason))
+	if err := r.endNotice(ctx, reported, fmt.Sprintf("not delivered: its stored notice ended it (%s)", exception.Reason)); err != nil {
+		return err
+	}
+	// Ending a stored notice keeps nothing of a task end, so it is kept after the end.
+	return r.keepReportedTaskEnd(ctx, reported, exception.Reason)
 }
 
 func (r *outbox) unsettledOwnSend(ctx context.Context, stored intake.KeptNotice) {

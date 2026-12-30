@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -155,6 +157,11 @@ func currentOutsideTask(source dispatch.WorkflowSnapshot, slot dispatch.Workflow
 	return dispatch.WorkflowAttempt{}, false
 }
 
+// releaseUnstartedOutsideTasks gives back each outside task whose one launch the team's stop ended
+// before it started. Dispatch takes the task back open in one write, so the source never sees a
+// stop. When Dispatch refuses because the state it holds differs, or does not serve the hand
+// back, the daemon closes the task instead: a real stop, which the source's architect is told.
+// The open then follows once every launch of the release has its recorded end.
 func (w *workflowRuntime) releaseUnstartedOutsideTasks(ctx context.Context, client dispatch.TaskWorkflowClient, issue string, launches []store.SavedTaskLaunch) error {
 	for _, launch := range launches {
 		source := launch.Issue
@@ -181,7 +188,8 @@ func (w *workflowRuntime) releaseUnstartedOutsideTasks(ctx context.Context, clie
 			}
 			continue
 		}
-		if slot.Attempt != launch.Attempt || !onlyUnregisteredOutsideLaunch(snapshot, launch) {
+		registered, unstarted := unstartedOutsideLaunch(snapshot, launch)
+		if slot.ClosedAt != nil || slot.Attempt != launch.Attempt || !unstarted {
 			continue
 		}
 		attempt, found := currentOutsideTask(snapshot, slot)
@@ -189,30 +197,26 @@ func (w *workflowRuntime) releaseUnstartedOutsideTasks(ctx context.Context, clie
 			!outsideAttemptMatches(w.dispatchProject, source, slot, attempt) {
 			continue
 		}
-		receipt, owned, err := closeOwnedOutsideTaskGrant(ctx, client, source, slot, id)
+		given, err := handBackUnstartedTask(ctx, client, source, slot, launch, registered, id)
 		if taskCustodyRefusal(err) {
 			continue
 		}
 		if err != nil {
 			return err
 		}
-		if !owned || len(receipt.RetiredWithoutEnd) != 0 || len(receipt.Launches) != 1 || receipt.Launches[0].Attempt != launch.Attempt ||
-			receipt.Launches[0].Number != launch.Launch ||
-			receipt.Launches[0].BindingID != "" && receipt.Launches[0].BindingID != launch.BindingID {
+		if !given {
 			continue
 		}
-		if err := w.openEndedTaskGrant(ctx, client, source, attempt.TeamRun, receipt); err != nil {
-			return err
-		}
-		if err := w.bootStore.RecordOutsideTaskRelease(ctx, outsideTaskGrantOf(source, attempt), receipt.ReleaseID); err != nil {
+		if err := w.bootStore.RecordOutsideTaskRelease(ctx, outsideTaskGrantOf(source, attempt), id); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func onlyUnregisteredOutsideLaunch(snapshot dispatch.WorkflowSnapshot, stopped store.SavedTaskLaunch) bool {
-	count := 0
+// unstartedOutsideLaunch reports whether Dispatch shows no active launch of the stopped task but
+// the stopped one, with no session, and whether it shows that one at all.
+func unstartedOutsideLaunch(snapshot dispatch.WorkflowSnapshot, stopped store.SavedTaskLaunch) (registered, unstarted bool) {
 	for _, attempt := range snapshot.Attempts {
 		if attempt.TaskKey != stopped.Task {
 			continue
@@ -221,13 +225,49 @@ func onlyUnregisteredOutsideLaunch(snapshot dispatch.WorkflowSnapshot, stopped s
 			if launch.Retired {
 				continue
 			}
-			if attempt.ID != stopped.Attempt || launch.Number != stopped.Launch || launch.Session != "" {
-				return false
+			if registered || attempt.ID != stopped.Attempt || launch.Number != stopped.Launch || launch.Session != "" {
+				return false, false
 			}
-			count++
+			registered = true
 		}
 	}
-	return count == 1
+	return registered, true
+}
+
+// handBackUnstartedTask gives the source's task back open when the team's stop ended the one launch
+// it reserved before that launch started. Where Dispatch holds the launch, the daemon first records
+// its not-started end there. It reports whether Dispatch took the task back. After
+// TASK_HANDBACK_MISMATCH, from a Dispatch without the hand back, or for a launch with no local
+// not-started end, it closes the task instead and reports false.
+func handBackUnstartedTask(ctx context.Context, client dispatch.TaskWorkflowClient, source string, slot dispatch.WorkflowTaskSlot,
+	stopped store.SavedTaskLaunch, registered bool, id string) (bool, error) {
+	handback, ok := client.(dispatch.TaskHandbackClient)
+	execution, records := client.(dispatch.TaskLaunchExecutionClient)
+	if !ok || registered && !records || stopped.ScopeEnd == nil || stopped.ScopeEnd.Kind != report.TaskScopeNotStarted {
+		_, _, err := closeOwnedOutsideTaskGrant(ctx, client, source, slot, id)
+		return false, err
+	}
+	if registered {
+		if err := execution.PutTaskLaunchExecution(ctx, source, stopped.Attempt, stopped.Launch, report.LaunchExecution{
+			TeamRun: stopped.TeamRun, BindingID: stopped.BindingID, ScopeEnd: stopped.ScopeEnd,
+		}); err != nil && !taskCustodyRefusal(err) {
+			return false, fmt.Errorf("record the not-started end of %s task %s launch %d: %w", source, stopped.Task, stopped.Launch, err)
+		}
+	}
+	given, err := handback.HandBackTaskRelease(ctx, source, slot.Key, dispatch.TaskReleaseHandback{
+		TeamRun: stopped.TeamRun, Attempt: stopped.Attempt, Launch: stopped.Launch, BindingID: stopped.BindingID, ReleaseID: id,
+	})
+	switch {
+	case err == nil && (given.ClosedAt != nil || given.ReleaseID != id):
+		return false, fmt.Errorf("Dispatch did not give back %s task %s under release %s", source, slot.Key, id)
+	case err == nil:
+		return true, nil
+	case !dispatch.HandbackMismatch(err) && !dispatch.NoRoute(err):
+		return false, err
+	}
+	// The close is a real stop, and the source's architect is told it.
+	_, _, err = closeOwnedOutsideTaskGrant(ctx, client, source, slot, id)
+	return false, err
 }
 
 func (w *workflowRuntime) releaseExecutingTeamTasks(ctx context.Context, row record.OutboxRow, mayClose bool) error {

@@ -177,6 +177,20 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 	}); err != nil {
 		return record.Issue{}, treeSnapshot{}, nil, fmt.Errorf("read the tree of notice row %d: %w", row.ID, err)
 	}
+	if payload.GoalCheck != nil && row.FirstPublish == nil {
+		if client, ok := r.dispatch.(dispatch.WorkflowSnapshotReader); ok {
+			snapshot, err := client.WorkflowSnapshot(ctx, row.Issue)
+			if err != nil && !dispatch.NoRoute(err) {
+				return record.Issue{}, treeSnapshot{}, nil, fmt.Errorf("read the selected plan of goal-check notice %d: %w", row.ID, err)
+			}
+			if plan := snapshot.NativePlan(); plan != nil {
+				tree.goalPlan = record.PlanVersion{}
+				if plan.ArtifactID != nil && plan.Version != nil {
+					tree.goalPlan.ArtifactID, tree.goalPlan.Version = *plan.ArtifactID, *plan.Version
+				}
+			}
+		}
+	}
 	return issue, tree, recomposed, nil
 }
 
@@ -237,6 +251,10 @@ func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, rou
 	return route.issues[key], route, nil
 }
 
+// earlierNoticeFor finds the earliest notice row before tree's own that its architect is told first.
+// A task end whose close is freed is not waited for: the first attempt that did not deliver it, or
+// its bound, freed it (keepTaskEnd), so it holds no close and is retried on its own, maybe for good,
+// like a message the listener refuses as too large; the notices behind it go on.
 func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.Token) bool) (earlier int64, due time.Time, held bool) {
 	for _, other := range tree.earlier {
 		payload, err := record.DecodeOutboxPayload(other)
@@ -244,7 +262,7 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 			continue
 		}
 		notice, ok := payload.(record.Notice)
-		if !ok {
+		if !ok || isTaskEnd(notice) && notice.TaskFinished.CloseFreed {
 			continue
 		}
 		issue, ok := tree.issues[other.Issue]

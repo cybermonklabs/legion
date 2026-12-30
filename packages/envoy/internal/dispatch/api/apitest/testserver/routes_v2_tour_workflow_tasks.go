@@ -39,7 +39,7 @@ func taskWorkflowTourSteps() []TourStep {
 		}})
 	for _, operation := range []struct{ method, path string }{
 		{http.MethodPost, task + "/take"}, {http.MethodPost, task + "/release/close"},
-		{http.MethodPost, task + "/release/open"}, {http.MethodGet, launch},
+		{http.MethodPost, task + "/release/open"}, {http.MethodPost, task + "/release/handback"}, {http.MethodGet, launch},
 		{http.MethodPut, launch + "/execution"}, {http.MethodPost, launch + "/task-text"},
 	} {
 		missing := TourMissing{Param: "task", Value: "unwritten", Code: apicode.RunReportMissing}
@@ -79,6 +79,12 @@ func taskWorkflowTourSteps() []TourStep {
 				body := map[string]string{"team_run": team, "attempt": attempt}
 				if operation.path == task+"/release/close" {
 					request.Body = body
+					return request
+				}
+				if operation.path == task+"/release/handback" {
+					// The team never confirmed its launch, so Dispatch holds no binding for it.
+					request.Body = map[string]any{"team_run": team, "attempt": attempt, "launch": 1,
+						"binding_id": uuid.NewString(), "release_id": uuid.NewString()}
 					return request
 				}
 				closed := apitest.DecodeBody[struct {

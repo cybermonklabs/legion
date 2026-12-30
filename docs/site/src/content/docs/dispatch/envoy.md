@@ -661,6 +661,13 @@ Until the report, the subscriber lists show the session with `unsubscribe_reques
 A reader who may not see a session, by the rule of the agents list, gets its row with no title and no state, and with `last_seen` the time of its newest open request, or 0 where it has none.
 A `subscription.removed` event without `reported: true` is a request too, and no sign that the agent has stopped.
 
+## Plan cancellation history
+
+`GET /api/v2/issues/{key}/workflow/cancellations` lists the cancellations recorded for an issue's plans, including reasons for tasks a later plan adds back.
+Each entry gives the plan ID, source, generation, version, task, and reason.
+The version is zero for a default plan.
+The history is available to readers who can see the issue.
+
 ## Topics and subscriptions
 
 | Topic | What it is |

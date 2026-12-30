@@ -53,6 +53,7 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	tour.Ask(t, issue)
 	tour.Decision(t, issue)
 	tour.WriteTwoTasks(t, issue)
+	seedHiddenPlanCancellation(t, tour, f)
 	seedHiddenReportReads(t, tour, f)
 	tour.PublishRoleHolders(t, issue, testserver.TourHolders)
 	tour.PublishRoleHolderSessionSet(t, issue, testserver.TourSessionHolders(issue))
@@ -254,8 +255,35 @@ func seedBoundReportReads(t *testing.T, tour *testserver.RouteTour, issue, sessi
 	return worker, launch, reported, receipt
 }
 
+// seedHiddenPlanCancellation removes one task of HIDDEN's issue on a later plan version, with its
+// reason, so the plan cancellation history of HIDDEN's issue holds a row. The walk's control read
+// of GET /api/v2/issues/{key}/workflow/cancellations answers that reason for HIDDEN and an empty
+// history for EMPTY, which is what holds the row to reading a project's rows at all.
+func seedHiddenPlanCancellation(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
+	t.Helper()
+	daemon := testserver.NewBrokerCaller(t)
+	token := "plan-cancellation-daemon-" + f.Hidden.Issue
+	tour.BrokerSays(token, testserver.LiveDaemonTokenOf(daemon.Jkt, f.Hidden.Key))
+	rig := testserver.TaskWorkflowRig{RouteTour: tour, Issue: apitest.TourIssue{Key: f.Hidden.Issue},
+		Daemon: testserver.TourCaller{Token: token, Broker: daemon}}
+	plan := func(what string, body map[string]any) {
+		t.Helper()
+		body["source"], body["generation"] = "default", 2
+		apitest.WantStatus(t, what, rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, body), http.StatusOK)
+	}
+	kept := map[string]any{"id": sightKeptTask, "role": "implementer"}
+	plan("plan HIDDEN's task that a later plan cancels",
+		map[string]any{"tasks": []map[string]any{kept, {"id": sightCancelledTask, "role": "implementer"}}})
+	plan("cancel HIDDEN's task with its reason", map[string]any{"tasks": []map[string]any{kept},
+		"cancellations": []core.PlanTaskCancellation{{Task: sightCancelledTask, Reason: sightCancelReason}}})
+	f.WalkMarkers = append(f.WalkMarkers, sightCancelReason)
+}
+
 const (
-	sightReportTask = "report-work"
+	sightKeptTask      = "kept-work"
+	sightCancelledTask = "cancelled-work"
+	sightCancelReason  = "private-cancellation-reason-for-sight"
+	sightReportTask    = "report-work"
 )
 
 func seedHiddenRunReport(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {

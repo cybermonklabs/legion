@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Readers who can see an issue can read its plan cancellation history at
+  `GET /api/v2/issues/{key}/workflow/cancellations`, including task cancellation reasons after a
+  later plan adds the tasks back.
+time: 2026-12-29T13:04:07Z

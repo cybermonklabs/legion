@@ -17,6 +17,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/listenerwire"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -1106,4 +1108,148 @@ func TestAGoalCheckNoticeItsArchitectsSessionDidNotConfirmIsQueuedAgain(t *testi
 		!strings.Contains(got[0], opening) {
 		t.Fatalf("queued %v; want the one copy of row %d of opening %s, counted as one re-send", got, original, opening)
 	}
+}
+
+// TestATaskEndWhoseCopyIsRefusedAtCommitStaysOwedToTheTryThatCommits drives the copy that the outbox
+// queues when the receipt of a task end is not confirmed (noticeAnswered, reholdNotice,
+// queueNoticeCopy) into a commit that fails. A deferred trigger refuses the first commit that would
+// queue a copy with a serialization failure (SQLSTATE 40001), after the copy's write ran to its end
+// and recorded that a copy holds the end. Nothing inside queueNoticeCopy runs that write again: the
+// error goes back to the outbox, which retries the row. That retry is the next attempt, made once
+// the session takes the role again, so it delivers the end and queues no copy. The refused commit
+// must leave no copy, no spent mark of the copy and no line of a re-hold, and it must not settle
+// the end on the copy it did not commit: the end stays in its own row, which the next attempt
+// delivers once. The regression it catches is a failed copy commit treated as a delivery: an attempt
+// that answered no error with the end settled on the uncommitted copy would finish the row
+// (keepTaskEnd settles only on that), so the end would be held nowhere.
+func TestATaskEndWhoseCopyIsRefusedAtCommitStaysOwedToTheTryThatCommits(t *testing.T) {
+	t.Parallel()
+	rig := newTaskFinishedBoundRig(t)
+	ctx := t.Context()
+	commits := refuseTheFirstCopyCommit(t, rig.pool)
+	marks := func() int {
+		t.Helper()
+		var n int
+		if err := rig.pool.QueryRow(ctx, `select count(*) from processed_events where source = $1`, reholdMarks).Scan(&n); err != nil {
+			t.Fatalf("count the spent marks of copies: %v", err)
+		}
+		return n
+	}
+	lastError := func() string {
+		t.Helper()
+		var failed string
+		if err := rig.pool.QueryRow(ctx, `select coalesce((select last_error from outbox where id = $1), '')`, rig.notice).Scan(&failed); err != nil {
+			t.Fatalf("read the last error of the task end's row: %v", err)
+		}
+		return failed
+	}
+	const reheldLine = "outbox notice re-held: the listener could not forward it to its architect's session"
+
+	rig.publisher.unconfirmed.Store(true)
+	rig.run("at the attempt whose copy's commit is refused")
+	if n := commits(); n != 1 {
+		t.Fatalf("the refusing trigger fired %d times at the first attempt, want once: the copy's write ran to its commit once, and nothing inside the attempt ran it again:\n%s",
+			n, rig.logs.String())
+	}
+	if rows, copies, failed := rig.noticeRows(), rig.noticeCopies(), lastError(); rows != 1 || len(copies) != 0 || !strings.Contains(failed, "SQLSTATE 40001") {
+		t.Fatalf("after the refused commit the outbox holds %d notice rows, the copies %+v and the last error %q of the end's row; want the task end in its own row alone, "+
+			"retried on the refusal (SQLSTATE 40001): no copy committed, so the end is settled on none:\n%s", rows, copies, failed, rig.logs.String())
+	}
+	if spent, lines := marks(), linesOf(t, rig.logs, reheldLine); spent != 0 || len(lines) != 0 {
+		t.Fatalf("after the refused commit %d marks of a copy are spent and %d lines say the end was re-held, want neither: the commit that spends the mark and logs the line did not happen",
+			spent, len(lines))
+	}
+
+	rig.wantTakenOnce("at the next attempt, once the session takes the role", rig.noticeNextAt())
+	if n, copies, spent, lines := commits(), rig.noticeCopies(), marks(), linesOf(t, rig.logs, reheldLine); n != 1 || len(copies) != 0 || spent != 0 || len(lines) != 0 {
+		t.Fatalf("after the next attempt %d commits queued a copy, the copies are %+v, %d marks of a copy are spent and %d lines say the end was re-held; "+
+			"want the one refused commit, no copy, no mark and no line: the attempt that committed delivered the end, and only its effects stand", n, copies, spent, len(lines))
+	}
+}
+
+// refuseTheFirstCopyCommit plants, in the test's own database, a deferred trigger that refuses
+// the first commit that queues a copy of a notice with a serialization failure (SQLSTATE 40001),
+// and gives the count of commits that queued a copy so far, the refused one among them. The trigger
+// fires at the commit, after the copy's write ran to its end, and counts in a sequence, which a
+// rollback does not undo.
+func refuseTheFirstCopyCommit(t *testing.T, pool *store.Pool) func() int64 {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, `
+		create sequence gapretry_copy_commits;
+		create function gapretry_refuse_first_copy_commit() returns trigger language plpgsql as $$
+		begin
+			if nextval('gapretry_copy_commits') = 1 then
+				raise exception using errcode = '40001', message = 'the test refuses the first commit that queues a copy';
+			end if;
+			return null;
+		end $$;
+		create constraint trigger gapretry_refuse_first_copy_commit after insert on outbox
+			deferrable initially deferred for each row
+			when (new.kind = 'notice' and new.payload->>'resend_of' is not null)
+			execute function gapretry_refuse_first_copy_commit();
+	`); err != nil {
+		t.Fatalf("plant the refusal of the first commit that queues a copy: %v", err)
+	}
+	return func() int64 {
+		t.Helper()
+		var n int64
+		if err := pool.QueryRow(ctx, `select case when is_called then last_value else 0 end from gapretry_copy_commits`).Scan(&n); err != nil {
+			t.Fatalf("count the commits that queued a copy: %v", err)
+		}
+		return n
+	}
+}
+
+// TestAStoredNoticeOfATaskEndLogsItsCopyOnlyOnceItsFactCommits drives the listener's stored notice
+// that ends a task end the role's store kept (settleStoredNotice, keepReportedTaskEnd,
+// queueNoticeCopy). The daemon applies a stored notice as a fact, and the copy's write joins the
+// fact's commit, so that commit is the one that queues the copy. A deferred trigger refuses it once
+// with a serialization failure (SQLSTATE 40001), after the copy's write ran to its end and recorded
+// that a copy holds the end. That delivery must queue no copy and log no line that a copy holds the
+// end. The stored notice is then delivered again, as intake does after a fact that did not commit,
+// and that delivery commits: it queues the one copy and logs the line once.
+func TestAStoredNoticeOfATaskEndLogsItsCopyOnlyOnceItsFactCommits(t *testing.T) {
+	t.Parallel()
+	rig := newTaskFinishedBoundRig(t)
+	sent := rig.settleAsStored()
+	commits := refuseTheFirstCopyCommit(t, rig.pool)
+
+	err := rig.applyStored(listenerwire.ReasonExpired, sent.offered, sent.bytes)
+	if n := commits(); n != 1 || err == nil || !strings.Contains(err.Error(), "SQLSTATE 40001") {
+		t.Fatalf("the first delivery of the stored notice = %v, and %d commits queued a copy; want the commit of its fact refused once (SQLSTATE 40001)", err, n)
+	}
+	if copies := rig.noticeCopies(); len(copies) != 0 {
+		t.Fatalf("after the refused commit of the stored notice's fact the notice's copies are %+v, want none:\n%s", copies, rig.logs.String())
+	}
+	rig.wantLine("after the refused commit of the stored notice's fact", taskEndCopiedLine, 0)
+
+	rig.stored(listenerwire.ReasonExpired, sent)
+	if n := commits(); n != 2 {
+		t.Fatalf("%d commits queued a copy once the stored notice was delivered again, want the refused one and the one that queued its copy", n)
+	}
+	rig.onlyCopy("after the stored notice was delivered again", 1)
+	rig.wantLine("after the stored notice was delivered again", taskEndCopiedLine, 1)
+}
+
+// TestATaskEndKeptOutsideAnyCommitLogsItsCopyAtOnce calls keepReportedTaskEnd outside any commit,
+// with the end that the listener's stored notice reports as the daemon reads it
+// (exceptionNotice). No stored notice is settled that way today: each is settled inside the
+// commit of its fact. A caller outside any commit has no commit to wait for, so the copy's own
+// commit is the last, and the line that a copy holds the end is logged once, at once.
+func TestATaskEndKeptOutsideAnyCommitLogsItsCopyAtOnce(t *testing.T) {
+	t.Parallel()
+	rig := newTaskFinishedBoundRig(t)
+	sent := rig.settleAsStored()
+	reported, ok, err := rig.runner.exceptionNotice(t.Context(), listenerwire.RoleLaneException{OriginalTopic: sent.offered.topic,
+		EventID: "evt-original", Reason: listenerwire.ReasonExpired, PayloadSummary: sent.offered.message, Payload: string(sent.bytes),
+		DedupeKey: sent.offered.key})
+	if err != nil || !ok {
+		t.Fatalf("read the end the stored notice reports = %t, %v; want the daemon's own task end", ok, err)
+	}
+	if err := rig.runner.keepReportedTaskEnd(t.Context(), reported, listenerwire.ReasonExpired); err != nil {
+		t.Fatalf("keep the end outside any commit: %v", err)
+	}
+	rig.onlyCopy("after the end was kept outside any commit", 1)
+	rig.wantLine("after the end was kept outside any commit", taskEndCopiedLine, 1)
 }

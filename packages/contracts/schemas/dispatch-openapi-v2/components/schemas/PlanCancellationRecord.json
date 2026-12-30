@@ -1,0 +1,39 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "generation": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "plan_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "source": {
+      "enum": [
+        "default",
+        "owner"
+      ],
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    },
+    "version": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "plan_id",
+    "source",
+    "generation",
+    "version",
+    "task",
+    "reason"
+  ],
+  "type": "object"
+}

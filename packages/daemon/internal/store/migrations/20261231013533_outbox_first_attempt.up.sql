@@ -1,0 +1,68 @@
+-- 20261231013533_outbox_first_attempt.up.sql — when the outbox first took a row to run it, on the
+-- daemon's clock. The claim that starts an attempt writes it once (record's claimRowSQL:
+-- coalesce of the column and the claim's time), so it holds the moment of the first attempt and no
+-- later one, and a finish that frees a row queued again during its run clears it with the row's
+-- attempts, as the fresh row that enqueue stands for has made none. A bound on how long a delivery
+-- has been asked for counts from it (internal/daemon's taskFinishedUndeliveredAge): the time
+-- before the first attempt is time the daemon asked no one, as a pause of the project, a daemon
+-- that was down, a backlog of due rows or a stalled runner leave it.
+--
+-- It is null on every row the table holds now, also on a row that has attempts. Such a row's next
+-- claim writes that claim's time, so from then on a bound counts its asking from its first attempt
+-- under this release. While it is still null, the bound falls back to the row's created_at, the
+-- earliest its first attempt could have been, so the row reads the longest age it could honestly
+-- have: a legacy row whose holder is already unresponsive frees its close at its first failure
+-- after the deploy rather than holding one for good. A null is never read as the zero time, and a
+-- row with neither a first attempt nor a created_at keeps its hold rather than being freed by a
+-- time that was never recorded.
+--
+-- The release before this one names each column of outbox it reads and writes (record's
+-- outboxColumns and its statements), so it neither reads nor writes this one.
+--
+-- The release before has no task-finished notice. Its outbox decodes a payload with unknown fields
+-- refused (record's decodeOutboxJSON) and knows no notice kind task-finished, so it can neither
+-- read nor deliver such a row: it fails the row at each attempt and retries it for good. Every such
+-- row is this release's (internal/daemon's task_finished.go), a fresh one or a re-held copy, still
+-- queued because no session has taken it, and the close it held is a close only this release
+-- holds. So the way back deletes each one, and unspends the mark its end spent when it was queued
+-- (source dispatch-task-finished, keyed as the notice's taskFinished.mark): the roll-forward then
+-- reads that end as one it has not told, and tells it again while Dispatch still shows the slot in
+-- that end. Under the same key it unspends the mark that the close of that end was freed (source
+-- task-finished-close-freed, internal/daemon's taskEndCloseFreedMarks), so the end told again is a
+-- fresh end: its row holds the close for at most one more bound, and a copy queued from that row
+-- carries the close the row carries. A rollback delays an undelivered end; it does not lose it. An
+-- end the slot left during the rollback, by a restore and a new run, is no longer shown, and is not
+-- told again. Each deleted row is named in a warning, with its issue, task, end and mark, so whoever
+-- rolls back has a record of what waited; a row that carries no mark is named as one the
+-- roll-forward does not tell again.
+-- The way back does not refuse while an end waits: an end waits for the next session to hold its
+-- role, which may never come, and a way back that waited for it could wait for good.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
+-- release before starts. With the column dropped and this migration's row deleted, store.apply runs
+-- this file again at the roll-forward, which adds the column again, null on every row, and the next
+-- claim of each row writes it.
+--
+-- begin;
+-- lock table outbox in exclusive mode;
+-- do $way_back$
+-- declare
+--   gone record;
+-- begin
+--   for gone in delete from outbox where kind = 'notice' and payload->>'kind' = 'task-finished'
+--       returning id, issue, payload->'taskFinished'->>'task' as task, payload->'taskFinished'->>'ended' as ended,
+--         nullif(payload->'taskFinished'->>'mark', '') as mark loop
+--     if gone.mark is null then
+--       raise warning 'deleted task-finished notice row % of %: task % ended %, which the release before cannot read; it carries no mark, so the roll-forward does not tell it again: tell its architect by hand', gone.id, gone.issue, gone.task, gone.ended;
+--     else
+--       delete from processed_events where source in ('dispatch-task-finished', 'task-finished-close-freed') and event_id = gone.mark;
+--       raise warning 'deleted task-finished notice row % of %: task % ended %, which the release before cannot read; unspent its mark %, so the roll-forward tells it again', gone.id, gone.issue, gone.task, gone.ended, gone.mark;
+--     end if;
+--   end loop;
+-- end $way_back$;
+-- alter table outbox drop column if exists first_attempt_at;
+-- delete from schema_version where version = 20261231013533;
+-- commit;
+alter table outbox add column first_attempt_at timestamptz;

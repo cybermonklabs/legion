@@ -96,6 +96,11 @@ func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow,
 
 const queuedAgainMark = "+queued-again"
 
+// QueuedAgainMark ends the lease token of a row queued again while an attempt held it. The
+// attempt's finish frees such a row to run again rather than deleting it (finishLease), so the row
+// stays queued whatever answer the attempt holds.
+const QueuedAgainMark = queuedAgainMark
+
 const queueAgainLeaseSQL = `case when outbox.lease_token = '' or outbox.lease_token like '%` + queuedAgainMark + `'
 			then outbox.lease_token else outbox.lease_token || '` + queuedAgainMark + `' end`
 
@@ -112,7 +117,7 @@ func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (b
 		return true, nil
 	}
 	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null,
-		first_publish = null
+		first_publish = null, first_attempt_at = null
 		where id = $1 and lease_token = $2::text || '`+queuedAgainMark+`'`, id, leaseToken)
 	if err != nil {
 		return false, fmt.Errorf("free outbox row %d, queued again while it ran: %w", id, err)
@@ -232,6 +237,21 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 		return fmt.Errorf("retry outbox row %d: %w", id, err)
 	}
 	return nil
+}
+
+// FreeTaskFinishedClose marks the task-finished notice of row id, which the caller holds under
+// leaseToken, as one that no longer holds its issue's close (taskFinishedHoldsClose). The row stays
+// queued for delivery as it is. It reports whether this call set the mark: false where the row is
+// not such a notice, the lease is not held, or the mark was set before.
+func (s *Postgres) FreeTaskFinishedClose(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error) {
+	tag, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{taskFinished,closeFreed}', 'true'::jsonb)
+		where id = $1 and `+heldUnder("$2")+` and kind = $3 and payload->>'kind' = $4 and jsonb_typeof(payload->'taskFinished') = 'object'
+		and not coalesce((payload->'taskFinished'->>'closeFreed')::boolean, false)`,
+		id, leaseToken, string(OutboxKindNotice), string(TaskFinishedNotice))
+	if err != nil {
+		return false, fmt.Errorf("free the close the task-finished notice of outbox row %d holds: %w", id, err)
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 func (s *Postgres) NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error {

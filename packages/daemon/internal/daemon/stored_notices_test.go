@@ -195,7 +195,7 @@ func (r *storedNoticeRig) publish(c storedNoticeCase) uint64 {
 }
 
 func (r *storedNoticeRig) keptConsumer() string {
-	return "legion-go-" + storedNoticeProject + "-kept"
+	return "legion-go-" + r.spec.Project + "-kept"
 }
 
 func (r *storedNoticeRig) keptInfo() *jetstream.ConsumerInfo {
@@ -1453,6 +1453,157 @@ func TestTheDaemonAppliesAStoredExpiryNoticeOnce(t *testing.T) {
 	endedTimes("after a notice whose id differs in its last character", 2)
 	if got := r.processed(); !slices.Equal(got, slices.Sorted(slices.Values([]string{first.id, again.id}))) {
 		t.Errorf("the stored notices marked processed are %q, want both ids whole, %q and %q", got, first.id, again.id)
+	}
+}
+
+// keptDurableOfTheTaskEndRig opens the stored notices' durable of the daemon whose outbox is rig's, on a
+// NATS server of the test's own, as newStoredNoticeRigWithin opens INFRA's: the durable reads the
+// listener's stored notices of rig's Dispatch project, rig's outbox settles each one inside the
+// commit that applies it, and both write rig's log lines. A first boot creates the durable before
+// any notice is stored, and its acknowledgement window is ackWait.
+func keptDurableOfTheTaskEndRig(t *testing.T, rig *taskFinishedBoundRig, ackWait time.Duration) *storedNoticeRig {
+	t.Helper()
+	url := workflowNATS(t)
+	admin, err := jetstream.New(testnats.Connect(t, url))
+	if err != nil {
+		t.Fatalf("open JetStream as the publisher: %v", err)
+	}
+	stream, err := admin.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("read the notification stream: %v", err)
+	}
+	r := &storedNoticeRig{t: t, pool: rig.pool, sup: rig.sup, url: url, admin: admin, stream: stream, runner: rig.runner, logs: rig.logs, clock: rig.clock}
+	r.spec = intake.ConsumerSpec{Project: rig.runner.dispatchProject, AckWait: ackWait, NakDelay: 25 * time.Millisecond, Logger: rig.runner.log,
+		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the task end's daemon"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the task end's daemon")}
+	first := r.connect()
+	js, err := jetstream.New(first)
+	if err != nil {
+		t.Fatalf("open the first boot's JetStream: %v", err)
+	}
+	if _, err := intake.OpenConsumers(t.Context(), js, r.pool, r.spec); err != nil {
+		t.Fatalf("the first boot's OpenConsumers: %v", err)
+	}
+	first.Close()
+	return r
+}
+
+// storedTaskEndCase is the listener's stored notice of reason that ends sent, as the listener
+// stores it on the kept subject of project under the whole id id: the body applyStored hands
+// intake, here for the durable to deliver.
+func storedTaskEndCase(t *testing.T, project, reason, id string, sent carriedSend) storedNoticeCase {
+	t.Helper()
+	lane, ok := strings.CutPrefix(sent.offered.topic, notify.RoleTopicPrefix)
+	if !ok {
+		t.Fatalf("the listener carried the send to %s, want a role topic", sent.offered.topic)
+	}
+	body, err := json.Marshal(listenerwire.RoleLaneException{OriginalTopic: sent.offered.topic, EventID: "evt-original", Reason: reason,
+		PayloadSummary: sent.offered.message, Payload: string(sent.bytes), DedupeKey: sent.offered.key})
+	if err != nil {
+		t.Fatalf("encode the stored notice %s of the send under %s: %v", reason, sent.offered.key, err)
+	}
+	return storedNoticeCase{name: "the stored notice " + reason + " of the task end", subject: "notifications.envoy.kept.daemon." + project + "." + lane,
+		id: id, stored: string(body)}
+}
+
+// applyStoredNoticeLosingTheAcknowledgement has the durable deliver and apply the stored notice at
+// stream sequence seq, and closes the daemon's connection once the notice's commit is in and before
+// its acknowledgement goes, as TestTheDaemonAppliesAStoredExpiryNoticeOnce stops its daemon.
+func applyStoredNoticeLosingTheAcknowledgement(t *testing.T, kept *storedNoticeRig, seq uint64) {
+	t.Helper()
+	conn := kept.connect()
+	committed, closed, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(ended) })
+	go func() {
+		select {
+		case <-committed:
+		case <-ended:
+		}
+		conn.Close()
+		close(closed)
+	}()
+	done, _ := kept.run(conn, kept.handler(), loseTheAcknowledgement{afterCommit: sync.OnceFunc(func() {
+		close(committed)
+		<-closed
+	})})
+	if err := testwait.Receive(t, "the daemon's consumers ending as its connection closes after the stored notice's commit", done); err == nil {
+		t.Fatal("the consumers whose connection closed ended with no error")
+	}
+	if info := kept.keptInfo(); info.AckFloor.Stream >= seq {
+		t.Fatalf("the stored notice's acknowledgement reached the server (floor %d at sequence %d), want it lost with the connection", info.AckFloor.Stream, seq)
+	}
+}
+
+// TestAStoredTaskEndDeliveredAgainAfterARestartIsToldOnce drives a task end through the stored
+// notices' durable as the daemon consumes it. The role's store keeps the end's send
+// (settleAsStored), and the durable delivers the listener's stored notice that the kept copy
+// expired. One commit applies it: intake marks the notice's whole id processed under
+// intake.KeptNoticeSource (ApplyFact), and the stored notices handler ends the send and queues one
+// copy of the end (keepReportedTaskEnd). The daemon stops before the notice's acknowledgement
+// reaches the server. The restarted daemon is delivered the same notice under the same id, finds
+// the id processed and drops it as applied, so the end is copied once and a session is told it
+// once. The second delivery comes while the copy is still queued, and after a session took the
+// copy. In the second case no row of the end is queued, so only the processed mark keeps the
+// second delivery from queuing the end again and telling the role twice.
+func TestAStoredTaskEndDeliveredAgainAfterARestartIsToldOnce(t *testing.T) {
+	t.Parallel()
+	const dropped = "an intake fact was delivered again and dropped as already applied"
+	for _, arm := range []struct {
+		name       string
+		takenFirst bool
+	}{
+		{name: "while its copy is queued"},
+		{name: "after a session took its copy", takenFirst: true},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskFinishedBoundRig(t)
+			kept := keptDurableOfTheTaskEndRig(t, rig, time.Second)
+			stored := storedTaskEndCase(t, rig.runner.dispatchProject, listenerwire.ReasonExpired, "a-stored-notice-of-the-task-end", rig.settleAsStored())
+			seq := kept.publish(stored)
+			applyStoredNoticeLosingTheAcknowledgement(t, kept, seq)
+			rig.wantLine("after the stored notice", taskEndStoredEndLine+listenerwire.ReasonExpired, 1)
+			rig.wantLine("after the stored notice", taskEndCopiedLine, 1)
+			copied := rig.onlyCopy("after the stored notice", 1)
+			due := copied.due
+			if arm.takenFirst {
+				rig.wantTakenOnce("once a session takes the role before the restart", due)
+				due = rig.clock.Add(noticeReholdDelays[len(noticeReholdDelays)-1])
+			}
+
+			kept.run(kept.connect(), kept.handler())
+			kept.acknowledged(seq)
+			after := "after the restart's delivery of the same notice"
+			want := 1
+			if arm.takenFirst {
+				want = 0
+			}
+			if copies := rig.noticeCopies(); len(copies) != want {
+				t.Errorf("%s the outbox holds the copies %+v, want %d: the end is copied once", after, copies, want)
+			}
+			rig.wantTakenOnce("once a session takes the role after the restart", due)
+			for _, line := range []struct {
+				msg   string
+				count int
+			}{
+				{taskEndStoredEndLine + listenerwire.ReasonExpired, 1},
+				{taskEndCopiedLine, 1},
+				{taskEndRequeuedLine, 0},
+			} {
+				if got := linesOf(t, rig.logs, line.msg); len(got) != line.count {
+					t.Errorf("%s the outbox logged %d lines %q, want %d", after, len(got), line.msg, line.count)
+				}
+			}
+			if lines := slices.DeleteFunc(kept.lines(), func(line map[string]any) bool {
+				delivered, _ := line["delivered"].(float64)
+				return line["msg"] != dropped || line["source"] != intake.KeptNoticeSource || line["event_id"] != stored.id || delivered < 2
+			}); len(lines) == 0 {
+				t.Errorf("%s no line dropped the notice's second delivery as applied under its id, want one", after)
+			}
+			if got := kept.processed(); !slices.Equal(got, []string{stored.id}) {
+				t.Errorf("%s the stored notices marked processed are %q, want its id %q alone", after, got, stored.id)
+			}
+		})
 	}
 }
 

@@ -218,6 +218,12 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	if snapshot.Revision < hint.Revision {
 		return fmt.Errorf("workflow of %s is at revision %d, need at least %d", hint.Issue, snapshot.Revision, hint.Revision)
 	}
+	// Keep task notices before any close based on this snapshot queues a session end.
+	if snapshot.Project == q.work.dispatchProject {
+		if err := q.work.noticeTaskFinishes(ctx, snapshot); err != nil {
+			return err
+		}
+	}
 	if !snapshot.PositionalPlan() {
 		ctx = blockers.WithNativeAdmission(ctx, func(_ context.Context, key string) bool { return key == snapshot.Issue })
 		snapshot.Admission.BlockedBy = nil
@@ -2480,7 +2486,34 @@ func taskPlanAttempt(snapshot dispatch.WorkflowSnapshot) string {
 	return snapshot.PlanTask.Attempt
 }
 
-func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettlement {
+// selectedTaskSettlement is how one task of the selected plan settles. task is that task, and attempt
+// is the attempt whose result stands for the slot, empty where none does: a completion without a
+// commit and the end of a child issue stand on no attempt of the slot.
+type selectedTaskSettlement struct {
+	task    dispatch.WorkflowTask
+	slot    dispatch.WorkflowTaskSlot
+	attempt string
+	taskgraph.TaskSettlement
+}
+
+// taskWorkDone reports whether task, in slot, has done its work, read apart from whether the slot is
+// open: attempt, the result that stands for the slot (nil where none does), is delivered as the task
+// asks, and Dispatch readies neither the slot nor a launch of it again. A child issue's slot has done
+// its work once the child closed done. Finished is this for an open slot, or a completion without a
+// commit.
+func taskWorkDone(task dispatch.WorkflowTask, slot dispatch.WorkflowTaskSlot, attempt *dispatch.WorkflowAttempt) bool {
+	if child := slot.Child; child != nil {
+		return !child.Open && child.Status == "done"
+	}
+	// Older Dispatch versions omit the selected delivery decision.
+	deliveryReady := task.Merges == nil || !*task.Merges || attempt != nil && attempt.Delivered
+	if slot.DeliveryReady != nil {
+		deliveryReady = *slot.DeliveryReady
+	}
+	return !slot.Ready && !slot.LaunchReady && attempt != nil && deliveryReady
+}
+
+func selectedTaskSettlements(snapshot dispatch.WorkflowSnapshot) []selectedTaskSettlement {
 	if snapshot.Plan == nil {
 		return nil
 	}
@@ -2508,9 +2541,12 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 	}
 	slots := make(map[string]dispatch.WorkflowTaskSlot, len(snapshot.Tasks))
 	for _, slot := range snapshot.Tasks {
-		slots[slot.ID] = slot
+		// A retired slot can have the same slug as a task in the selected plan.
+		if _, found := slots[slot.ID]; !found || !slot.Cancelled {
+			slots[slot.ID] = slot
+		}
 	}
-	selected := make([]taskgraph.TaskSettlement, 0, len(snapshot.Plan.Tasks))
+	selected := make([]selectedTaskSettlement, 0, len(snapshot.Plan.Tasks))
 	for _, task := range snapshot.Plan.Tasks {
 		if task.Role == "retro" {
 			continue
@@ -2521,18 +2557,28 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 		if attempt != nil && (attempt.Current != held || held && attempt.ID != slot.Attempt) {
 			attempt = nil
 		}
-		// Older Dispatch versions omit the selected delivery decision.
-		deliveryReady := task.Merges == nil || !*task.Merges || attempt != nil && attempt.Delivered
-		if slot.DeliveryReady != nil {
-			deliveryReady = *slot.DeliveryReady
+		done := taskWorkDone(task, slot, attempt)
+		settled := ""
+		if attempt != nil {
+			settled = attempt.ID
 		}
-		done := !slot.Ready && !slot.LaunchReady && attempt != nil && deliveryReady
-		if child := slot.Child; child != nil {
-			done = !child.Open && child.Status == "done"
-		}
-		selected = append(selected, taskgraph.TaskSettlement{
-			Finished: slot.CompletedWithoutCommit || done && slot.ClosedAt == nil, Cancelled: slot.Cancelled,
+		selected = append(selected, selectedTaskSettlement{
+			task: task, slot: slot, attempt: settled, TaskSettlement: taskgraph.TaskSettlement{
+				Finished: slot.CompletedWithoutCommit || done && slot.ClosedAt == nil, Cancelled: slot.Cancelled,
+			},
 		})
+	}
+	return selected
+}
+
+func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettlement {
+	if snapshot.Plan == nil {
+		return nil
+	}
+	standing := selectedTaskSettlements(snapshot)
+	selected := make([]taskgraph.TaskSettlement, 0, len(standing))
+	for _, task := range standing {
+		selected = append(selected, task.TaskSettlement)
 	}
 	for _, slot := range snapshot.Tasks {
 		if slot.Role != "merger" || slot.Serves == nil || slot.Cancelled || slot.ClosedAt != nil || slot.ReleaseID != "" {

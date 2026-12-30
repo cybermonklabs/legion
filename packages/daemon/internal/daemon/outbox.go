@@ -195,8 +195,14 @@ func (r *outbox) sendAttempt(ctx context.Context, row record.OutboxRow, topic, m
 	return r.sendPublication(ctx, row, topic, first, payload, keep, roles)
 }
 
+// sendPublication publishes first, or gives the answer an earlier attempt of the row got where the
+// worker lane has not recorded it yet (sentBefore). A task end asks the listener again all the
+// same: it settles only on an answer about the end now (keepTaskEnd), and the answer kept from
+// before can name a copy the role's store has ended since, a stored notice that left the end to
+// this queued row. The listener answers a repeat under the same key from the copy it holds, and
+// keeps the message anew where that copy has ended.
 func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, payload any, keep bool, roles []claim.Role) (notify.Published, error) {
-	if before, sent := r.sentBefore(ctx, row); sent {
+	if before, sent := r.sentBefore(ctx, row); sent && taskEndOutcomeOf(ctx) == nil {
 		return before.published, nil
 	}
 	if row.Kind == record.OutboxKindUpdateAsk {
@@ -439,6 +445,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 			}
 			return
 		}
+		r.freeUndeliveredTaskFinishedClose(ctx, row, err)
 		if r.endsLeftover(ctx, row, err) {
 			return
 		}
@@ -2099,7 +2106,18 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 	return nil, nil
 }
 
+// notice runs one attempt of a notice row. A task end is settled only on the proof its attempt
+// records (keepTaskEnd); every other notice settles as its delivery returns.
 func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
+	if !isTaskEnd(payload) {
+		return r.deliverAndSettleNotice(ctx, row, payload)
+	}
+	outcome := &taskEndOutcome{}
+	err := r.deliverAndSettleNotice(withTaskEndOutcome(ctx, outcome), row, payload)
+	return r.keepTaskEnd(ctx, row, payload, outcome, err)
+}
+
+func (r *outbox) deliverAndSettleNotice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if err := r.deliverNotice(ctx, row, payload); err != nil {
 		return err
 	}
@@ -2129,6 +2147,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	issue, tree, recomposed, err := r.readNoticeTree(ctx, row, payload)
 	if errors.Is(err, errNoticeRowGone) {
+		// No row is left to keep: what deleted it under its lease took its end with it.
+		taskEndOutcomeOf(ctx).settle("its row was deleted under its lease")
 		r.log.Info("outbox notice finished without publishing: its row was deleted under its lease", "row", row.ID, "kind", payload.Kind, "issue", row.Issue)
 		return nil
 	}

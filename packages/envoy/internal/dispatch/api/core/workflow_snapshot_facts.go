@@ -117,8 +117,13 @@ func readWorkflowChildren(ctx context.Context, tx pgx.Tx, workflow *workflowstor
 	if err != nil || len(keys) == 0 {
 		return err
 	}
+	// closed_seq names the closure of a done child: the issue.closed event of its last move to
+	// done. A write that leaves a done child done records no such event and moves closed_at, so
+	// closed_at does not name the closure and the event does.
 	rows, err := tx.Query(ctx, `
-		select i.key, i.status, i.closed_at is null, exists(select 1 from unnest(i.labels) as label where `+legion.LabelSQL+`)
+		select i.key, i.status, i.closed_at is null, exists(select 1 from unnest(i.labels) as label where `+legion.LabelSQL+`),
+			case when i.status = 'done' then (select max(e.seq)::bigint from events e
+				where e.issue_key = i.key and e.type = 'issue.closed' and e.seq <= i.last_seq) end
 		from issues i where i.parent_key = $1 and i.key = any($2) order by i.key`, workflow.Issue, keys)
 	if err != nil {
 		return err
@@ -126,7 +131,7 @@ func readWorkflowChildren(ctx context.Context, tx pgx.Tx, workflow *workflowstor
 	defer rows.Close()
 	for rows.Next() {
 		var child report.WorkflowChildSnapshot
-		if err := rows.Scan(&child.Issue, &child.Status, &child.Open, &child.Labeled); err != nil {
+		if err := rows.Scan(&child.Issue, &child.Status, &child.Open, &child.Labeled, &child.ClosedSeq); err != nil {
 			return err
 		}
 		child.TaskKey = owned[child.Issue]

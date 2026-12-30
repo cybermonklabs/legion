@@ -210,7 +210,7 @@ var validNoticeKinds = []NoticeKind{
 	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,
 	ClaimWriteRefusedNotice,
 	RefreshHeldNotice,
-	"task-stopped", "plan-not-taken",
+	"task-stopped", TaskFinishedNotice, "plan-not-taken",
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace", "worker-restarts-stopped",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
@@ -271,6 +271,8 @@ type OutboxRow struct {
 	StateAt        time.Time
 	StateTx        int64
 	FirstPublish   *FirstPublish
+	// FirstAttemptAt is when the outbox first took the row to run it (claimRowSQL), nil until then.
+	FirstAttemptAt *time.Time
 }
 
 // FirstPublish is a row's first publication, which each later attempt sends again. Launch is the launch of the role

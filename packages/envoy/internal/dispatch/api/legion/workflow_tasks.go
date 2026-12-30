@@ -59,6 +59,7 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	answer.TaskWorkflow.ProjectGoalTasks()
 	if !reader.ProvesProjectDaemon(answer.TaskWorkflow.Project) {
 		answer.People.Waits = slices.DeleteFunc(answer.People.Waits, func(wait workflowstore.WorkflowWait) bool {
 			if wait.TaskWait == nil {
@@ -425,5 +426,40 @@ func (s *Server) openTask(w http.ResponseWriter, r *http.Request) {
 			return nil, false, core.Errorf(apicode.RunReportConflict, "a person must verify the executing daemon and the task processes have stopped before attesting a release")
 		}
 		return workflow.OpenTask(ctx, tx, slot, release, input.Ended, input.VerifiedTeamStop)
+	})
+}
+
+var taskHandbackMismatchRefusal = apicode.Refusal{Condition: apicode.TaskHandbackCensusDiffers, Code: apicode.TaskHandbackMismatch}
+
+// handBackTask gives a held task back open, in one write, after its team stopped before the one
+// launch it reserved started. Only the executing team's proven daemon may. A held state that
+// differs refuses with TASK_HANDBACK_MISMATCH and writes nothing; the team then closes the task.
+func (s *Server) handBackTask(w http.ResponseWriter, r *http.Request) {
+	s.mutateTask(w, r, false, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
+		input := core.V2Body[report.TaskHandbackInput](r)
+		team, err := core.RunReportUUID("team_run", input.TeamRun)
+		if err != nil {
+			return nil, false, err
+		}
+		attempt, err := core.RunReportUUID("attempt", input.Attempt)
+		if err != nil {
+			return nil, false, err
+		}
+		binding, err := core.RunReportUUID("binding_id", input.BindingID)
+		if err != nil {
+			return nil, false, err
+		}
+		release, err := core.RunReportUUID("release_id", input.ReleaseID)
+		if err != nil {
+			return nil, false, err
+		}
+		if input.Launch < 1 {
+			return nil, false, core.Errorf(apicode.RunReportInput, "launch must be positive")
+		}
+		slot, err := heldTaskRelease(writer, workflow, task, team)
+		if err != nil {
+			return nil, false, err
+		}
+		return workflow.HandBackTask(ctx, tx, slot, release, workflowstore.LaunchEnd{Attempt: attempt, Number: input.Launch, BindingID: binding})
 	})
 }

@@ -306,6 +306,10 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([["POST", "/api/v2/issues/{key}/tasks/{task}/release/handback"]]),
+    fields: exclusions(["attempt binding_id release_id", "references to other records"]),
+  },
+  {
     match: routes([["POST", "/api/v2/issues/{key}/workflow/prepared-pull-check"]]),
     fields: exclusions([
       "head inputs.* repository",

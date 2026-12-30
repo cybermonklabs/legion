@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cancellations": {
+      "items": {
+        "$ref": "#/components/schemas/PlanCancellationRecord"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "cancellations"
+  ],
+  "type": "object"
+}

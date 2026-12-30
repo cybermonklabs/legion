@@ -70,6 +70,7 @@ type tasksRig struct {
 	changesAsked    map[string]int
 	afterStep       func(c *stepClaimant, step taskStep)
 	ended           map[claim.Token]bool
+	passed          map[string]bool
 	done            bool
 }
 
@@ -130,6 +131,9 @@ func (r *tasksRig) boot() {
 	o.githubAPI = r.githubURL
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
+	if r.tune != nil {
+		r.tune(&o)
+	}
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
@@ -557,15 +561,23 @@ func (r *tasksRig) attach() {
 	}
 	for _, token := range order {
 		spec := last[token]
+		if r.passed[spec.BootToken] {
+			continue
+		}
 		c, ok := r.claims[token]
 		switch {
 		case !ok:
 			r.agentOf(spec)
 		case c.bootToken == spec.BootToken:
 		case r.ended[token]:
-			delete(r.ended, token)
+			// The claim's next launch replaces the claimant the test ended. The ended mark is spent
+			// only once that launch's agent registers: where the daemon ended the launch before its
+			// agent did (agentOf returns nil), the ended claimant is still the one the rig holds, and
+			// the claim's launch after it must replace it too.
 			c.closeConn()
-			r.agentOf(spec)
+			if r.agentOf(spec) != nil {
+				delete(r.ended, token)
+			}
 		case restartsReviewer(calls, c, spec):
 			r.paneAgain(c)
 		default:
@@ -598,6 +610,10 @@ func resumedSession(spec runtime.SpawnSpec) string {
 	return strings.TrimSuffix(path.Base(spec.ResumeSessionFile), ".jsonl")
 }
 
+// agentOf meets the launch spec names with an agent of its own: the agent registers its session
+// and says it is ready. A launch the daemon ended before the agent registered or said it was ready
+// is passed: no agent of it runs, as none would where its process ended before it reached the
+// daemon, and the rig meets the claim's next launch instead. agentOf returns nil for it.
 func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 	t := r.t
 	t.Helper()
@@ -615,12 +631,39 @@ func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 		bootToken: spec.BootToken, sh: dialCountingShim(t, address, spec.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	c.walksSteps.Store(spec.Role == claim.RoleArchitect)
 	c.turnsAtArrival.Store(true)
-	c.secret = c.register(spec.BootToken)
+	secret, status, body := c.registered(spec.BootToken)
+	if status != http.StatusOK {
+		r.passEnded(c, spec, fmt.Sprintf("register %s = %d %s, want 200", c.token, status, body))
+		return nil
+	}
+	c.secret = secret
 	sh, d := c.sh, r.d
 	sh.serve(func() { c.serve(sh, d) })
-	c.ready(spec.Generation)
+	if status, body := c.readied(spec.Generation); status != http.StatusNoContent {
+		r.passEnded(c, spec, fmt.Sprintf("ready %s = %d %s, want 204", c.token, status, body))
+		return nil
+	}
 	r.claims[spec.Claim] = c
 	return c
+}
+
+// passEnded passes the launch spec names after the daemon refused its agent's registration or
+// ready, where the daemon no longer holds that launch: the claim is queued, as a launch the daemon
+// ended leaves it, or it is at another generation. A refusal of a launch the daemon still holds
+// fails the test with refused.
+func (r *tasksRig) passEnded(c *stepClaimant, spec runtime.SpawnSpec, refused string) {
+	r.t.Helper()
+	held := r.d.claim(spec.Claim)
+	if held.State != string(api.ClaimWordOf(supervise.StateQueued)) && held.Generation == spec.Generation {
+		r.t.Fatalf("%s: the daemon holds %s %s at generation %d, the launch it refused", refused, spec.Claim, held.State, held.Generation)
+	}
+	c.closeConn()
+	if r.passed == nil {
+		r.passed = map[string]bool{}
+	}
+	r.passed[spec.BootToken] = true
+	r.t.Logf("the rig passes launch %d of %s: %s, and the daemon holds the claim %s at generation %d, so it ended that launch",
+		spec.Generation, spec.Claim, refused, held.State, held.Generation)
 }
 
 func (r *tasksRig) keepSessionFile(issue, session string) {
@@ -1063,8 +1106,20 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 		preparedHeads: map[string]string{}, lasts: map[string]string{}, tested: map[string]string{},
 		changesAsked: map[string]int{}, ended: map[claim.Token]bool{}}
 	r.repo.Commit(t, "main", map[string]string{"x.txt": tasksMainLine}, "x.txt holds one line")
+	permissions := map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read"}
 	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
-		if !r.repo.Handler(w, req) {
+		if r.repo.Handler(w, req) {
+			return
+		}
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/acme/widgets/installation":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": 1, "account": map[string]string{"login": "acme"}, "permissions": permissions,
+			})
+		case req.Method == http.MethodPost && req.URL.Path == "/app/installations/1/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			mintedToken(w, "tasks-rig-installation-token", permissions)
+		default:
 			r.githubMu.Lock()
 			r.unserved = append(r.unserved, req.Method+" "+req.URL.String())
 			r.githubMu.Unlock()

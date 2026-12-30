@@ -3,6 +3,9 @@
 package asks_test
 
 import (
+	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -47,10 +51,18 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 				return rig.Serve(rig.Request(t, route, testserver.TourRequest{As: rig.Daemon, Body: body, Key: key}, ""))
 			}
 			put := func(body map[string]any) *httptest.ResponseRecorder { return putWithKey(body, "") }
-			first := apitest.WantStatus(t, "remove the task with its reason", put(removal), http.StatusOK).Body.String()
+			response := apitest.WantStatus(t, "remove the task with its reason", put(removal), http.StatusOK)
+			first := response.Body.String()
+			wantPlanMembers(t, version+" plan route answer to the cancellation", response.Body.Bytes(), planAnswerMembers, defaultPlanTaskMembers)
 			before := planEvents()
 			if len(before) != planned+1 {
 				t.Fatalf("the removal left %d plan events about the issue, want the %d before it and its own", len(before), planned)
+			}
+			want := fmt.Sprintf(`{"id":%q,"issue":%q,"generation":2,"source":"default","artifact_id":null,"version":null,`+
+				`"tasks":[{"id":"keep","needs":null,"attesters":null,"role":"implementer","guidance":{"skills":"","docs":""},"role_prompt":null}],`+
+				`"write_recipients":{"known":false,"items":[],"event_ids":[%d]}}`+"\n", plan, rig.Issue.Key, before[planned].ID)
+			if first != want {
+				t.Errorf("%s cancellation returned %s, want existing plan answer %s", version, first, want)
 			}
 			for _, event := range before {
 				if event.IssueKey != nil || event.Seq != 0 || event.Notify {
@@ -97,13 +109,340 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 			if after := planEvents(); len(after) != len(before) {
 				t.Errorf("replays left %d plan events, want the original %d", len(after), len(before))
 			}
-			document := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", ":::plan_task{#keep}\nKeep the work.\n:::\n")
-			apitest.WantStatus(t, "select a new document version under the same plan id", put(map[string]any{
-				"source": "owner", "generation": 2, "artifact_id": document, "version": 1, "tasks": []any{keep},
+			const blocks = ":::plan_task{#keep}\nKeep the work.\n:::\n\n:::plan_task{#drop}\nReview the work.\n:::\n"
+			document := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", blocks, blocks+"\nSecond selection.\n")
+			apitest.WantStatus(t, "select the owner's plan under the same plan id and restore the task", put(map[string]any{
+				"source": "owner", "generation": 2, "artifact_id": document, "version": 1, "tasks": []any{keep, drop},
 			}), http.StatusOK)
 			assertReplay()
+			const ownerReason = "The owner's plan no longer needs the review."
+			apitest.WantStatus(t, "cancel the task again on the owner's plan", put(map[string]any{
+				"source": "owner", "generation": 2, "artifact_id": document, "version": 2, "tasks": []any{keep},
+				"cancellations": []core.PlanTaskCancellationForTest{{Task: "drop", Reason: ownerReason}},
+			}), http.StatusOK)
+			answer := apitest.WantStatus(t, "read cancellation history after the plan source changes",
+				rig.Call(t, http.MethodGet, "/workflow/cancellations", testserver.TourPerson("alice"), nil), http.StatusOK)
+			history := apitest.DecodeBody[legion.PlanCancellationHistoryForTest](t, answer)
+			expected := []legion.PlanCancellationRecordForTest{
+				{PlanID: plan, Source: "default", Generation: 2, Version: 0, PlanTaskCancellation: core.PlanTaskCancellationForTest{Task: "drop", Reason: reason}},
+				{PlanID: plan, Source: "owner", Generation: 2, Version: 2, PlanTaskCancellation: core.PlanTaskCancellationForTest{Task: "drop", Reason: ownerReason}},
+			}
+			if !slices.Equal(history.Cancellations, expected) {
+				t.Errorf("history after the plan source changes = %+v, want %+v", history.Cancellations, expected)
+			}
 		})
 	}
+}
+
+func TestPlanCancellationHistorySurvivesRestore(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, source string
+		two, retry   bool
+	}{
+		{name: "default", source: "default"},
+		{name: "owner", source: "owner"},
+		{name: "two tasks", source: "owner", two: true},
+		{name: "retry", source: "default", retry: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			plans := [3]string{uuid.NewString(), uuid.NewString(), uuid.NewString()}
+			var document string
+			if test.source == "owner" {
+				plans[1], plans[2] = plans[0], plans[0]
+				const blocks = ":::plan_task{#keep}\nKeep the work.\n:::\n\n" +
+					":::plan_task{#drop}\nUpdate the index.\n:::\n\n" +
+					":::plan_task{#extra}\nUpdate the appendix.\n:::\n"
+				document = apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
+					blocks, blocks+"\nSecond selection.\n", blocks+"\nThird selection.\n")
+			}
+			keep := map[string]any{"id": "keep", "role": "implementer"}
+			all := []map[string]any{keep, {"id": "drop", "role": "implementer"}}
+			cancellations := []core.PlanTaskCancellationForTest{{Task: "drop", Reason: "Another task now updates the index.\nKeep its test coverage."}}
+			if test.two {
+				all = append(all, map[string]any{"id": "extra", "role": "implementer"})
+				cancellations = append(cancellations, core.PlanTaskCancellationForTest{Task: "extra", Reason: "The appendix is out of scope."})
+			}
+			selectPlan := func(position int, tasks []map[string]any, removed []core.PlanTaskCancellationForTest) string {
+				t.Helper()
+				body := map[string]any{"source": test.source, "generation": position, "tasks": tasks}
+				taskMembers := defaultPlanTaskMembers
+				if document != "" {
+					body["generation"], body["artifact_id"], body["version"] = 1, document, position
+					taskMembers = ownerPlanTaskMembers
+				}
+				if len(removed) > 0 {
+					inWriteOrder := slices.Clone(removed)
+					slices.Reverse(inWriteOrder)
+					body["cancellations"] = inWriteOrder
+				}
+				answer := apitest.WantStatus(t, fmt.Sprintf("select plan %d", position),
+					rig.Call(t, http.MethodPut, "/plans/"+plans[position-1], rig.Daemon, body), http.StatusOK).Body
+				wantPlanMembers(t, fmt.Sprintf("v2 plan route answer to selection %d", position), answer.Bytes(), planAnswerMembers, taskMembers)
+				return answer.String()
+			}
+			type slot struct {
+				workflowstore.TaskSlot
+				Reason json.RawMessage `json:"cancel_reason"`
+			}
+			dropSlot := func() slot {
+				t.Helper()
+				response := apitest.WantStatus(t, "read the workflow snapshot",
+					rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)
+				snapshot := apitest.DecodeBody[struct {
+					Tasks []slot `json:"tasks"`
+				}](t, response)
+				for _, task := range snapshot.Tasks {
+					if task.ID == "drop" {
+						return task
+					}
+				}
+				t.Fatal("workflow snapshot has no drop task")
+				return slot{}
+			}
+
+			selectPlan(1, all, nil)
+			original := dropSlot()
+			first := selectPlan(2, []map[string]any{keep}, cancellations)
+			removed := dropSlot()
+			var reason string
+			if err := json.Unmarshal(removed.Reason, &reason); err != nil {
+				t.Fatalf("read the removed slot's reason: %v", err)
+			}
+			if removed.Key != original.Key || !removed.Cancelled || reason != cancellations[0].Reason {
+				t.Fatalf("removed slot %s was cancelled=%t with reason %s, want original slot %s cancelled with its exact reason",
+					removed.Key, removed.Cancelled, removed.Reason, original.Key)
+			}
+			selectPlan(3, all, nil)
+			restored := dropSlot()
+			if restored.Key != original.Key || restored.Cancelled || string(restored.Reason) != "null" {
+				t.Fatalf("restored slot %s was cancelled=%t with reason %s, want original slot %s active with a null reason",
+					restored.Key, restored.Cancelled, restored.Reason, original.Key)
+			}
+			if test.retry {
+				if again := selectPlan(2, []map[string]any{keep}, cancellations); again != first {
+					t.Errorf("identical retry returned %s, want first answer %s", again, first)
+				}
+			}
+			reply := apitest.WantStatus(t, "read the issue's cancellation history",
+				rig.Call(t, http.MethodGet, "/workflow/cancellations", testserver.TourPerson("alice"), nil), http.StatusOK)
+			history := apitest.DecodeBody[legion.PlanCancellationHistoryForTest](t, reply)
+			generation, version := int64(2), int64(0)
+			if document != "" {
+				generation, version = 1, 2
+			}
+			record := func(cancellation core.PlanTaskCancellationForTest) legion.PlanCancellationRecordForTest {
+				return legion.PlanCancellationRecordForTest{
+					PlanID: plans[1], Source: test.source, Generation: generation, Version: version,
+					PlanTaskCancellation: cancellation,
+				}
+			}
+			want := []legion.PlanCancellationRecordForTest{record(cancellations[0])}
+			if test.two {
+				want = append(want, record(cancellations[1]))
+			}
+			if !slices.Equal(history.Cancellations, want) {
+				t.Errorf("cancellation history = %+v, want %+v", history.Cancellations, want)
+			}
+			if document == "" && len(history.Cancellations) == 1 {
+				wire := apitest.DecodeBody[struct {
+					Cancellations []struct {
+						Version json.RawMessage `json:"version"`
+					} `json:"cancellations"`
+				}](t, reply)
+				if got := string(wire.Cancellations[0].Version); got != "0" {
+					t.Errorf("default plan history has version %q, want the JSON number 0", got)
+				}
+			}
+
+			marker := rig.RouteTour.Issue(t)
+			taskMembers := defaultPlanTaskMembers
+			if document != "" {
+				taskMembers = ownerPlanTaskMembers
+			}
+			for _, path := range []string{"/api/v1/events/log?limit=1000", "/api/v2/events?limit=1000"} {
+				t.Run(path, func(t *testing.T) {
+					events := readPlanCancellationLog(t, rig, path, marker.Key)
+					if len(events) != 3 {
+						t.Fatalf("event log has %d plan.recorded events for the issue, want exactly three (%s, %s, %s)", len(events), plans[0], plans[1], plans[2])
+					}
+					for i, event := range events {
+						if event.Plan.ID != plans[i] || event.Plan.Source != test.source {
+							t.Fatalf("plan.recorded at selection %d has the wrong plan identity: %+v", i+1, event.Plan)
+						}
+						wantPlanMembers(t, fmt.Sprintf("%s plan.recorded payload at selection %d", path, i+1), event.Payload,
+							planRecordedMembers, taskMembers)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestPlanCancellationHistoryAnswersForHiddenIssueAsForMissing(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	issue := rig.Issue(t, apitest.PrivateTestProject, "Private plan history", nil)
+	public := rig.Issue(t, apitest.BrokerTestProject, "Public issue without cancellations", nil)
+	keep := map[string]any{"id": "keep", "role": "implementer"}
+	drop := map[string]any{"id": "drop", "role": "implementer"}
+	writePlanSightControl(t, rig, apitest.PrivateTestProject, issue, "v2", []map[string]any{keep, drop})
+	plan := uuid.NewString()
+	const reason = "The private rollout no longer needs this task."
+	apitest.RequireTaken(t, "write a cancellation on the private issue",
+		rig.Send(t, "plan-event-daemon-"+apitest.PrivateTestProject, http.MethodPut, "/api/v2/issues/"+issue+"/plans/"+plan, map[string]any{
+			"source": "default", "generation": 2, "tasks": []map[string]any{keep},
+			"cancellations": []core.PlanTaskCancellationForTest{{Task: "drop", Reason: reason}},
+		}), http.StatusOK)
+	rig.MakePrivate(t)
+
+	path := func(key string) string { return "/api/v2/issues/" + key + "/workflow/cancellations" }
+	allowed := rig.Send(t, apitest.NamingToken, http.MethodGet, path(issue), nil)
+	apitest.RequireTaken(t, "read the private history with access", allowed, http.StatusOK)
+	records := apitest.DecodeBody[legion.PlanCancellationHistoryForTest](t, allowed).Cancellations
+	if len(records) != 1 || records[0].PlanID != plan || records[0].Task != "drop" || records[0].Reason != reason {
+		t.Fatalf("the authorized history = %+v, want the private cancellation and its reason", records)
+	}
+	publicAnswer := rig.Send(t, apitest.NamingToken, http.MethodGet, path(public), nil)
+	apitest.RequireTaken(t, "read an empty history with the same credential that can see the private cancellation", publicAnswer, http.StatusOK)
+	if records := apitest.DecodeBody[legion.PlanCancellationHistoryForTest](t, publicAnswer).Cancellations; records == nil || len(records) != 0 {
+		t.Errorf("visible issue's history = %#v, want an empty array", records)
+	}
+	hidden := rig.Send(t, apitest.ScopedToken, http.MethodGet, path(issue), nil)
+	missing := rig.Send(t, apitest.ScopedToken, http.MethodGet, path(apitest.PrivateTestProject+"-1999999999"), nil)
+	if hidden.Code != http.StatusNotFound || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
+		t.Errorf("private history %d %s, missing history %d %s; want the same 404",
+			hidden.Code, hidden.Body, missing.Code, missing.Body)
+	}
+	if differ := headersThatDiffer(hidden.Header(), missing.Header()); len(differ) > 0 {
+		t.Errorf("private history 404 and missing history 404 differ on headers %q (private %v, missing %v); "+
+			"a header only the private issue's answer carries tells the reader the issue exists", differ, hidden.Header(), missing.Header())
+	}
+	session := rig.Send(t, apitest.NamingToken, http.MethodGet, path(issue)+"?session=another-session", nil)
+	apitest.RequireTaken(t, "refuse a session selector", session, http.StatusBadRequest)
+	if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, session); refusal.Code != apicode.QueryKeyUnknown.Name() {
+		t.Errorf("history with a session selector answered %+v, want QUERY_KEY_UNKNOWN", refusal)
+	}
+}
+
+// The members a plan route answer, a plan.recorded payload and each of their tasks held before
+// cancellation history existed, and hold on v1 and v2 alike. v1 stays as it was: a cancellation is
+// read from GET /api/v2/issues/{key}/workflow/cancellations alone, so neither the answer nor the
+// payload gains a member under any name, or loses one.
+var (
+	planAnswerMembers      = []string{"id", "issue", "generation", "source", "artifact_id", "version", "tasks", "write_recipients"}
+	planRecordedMembers    = []string{"id", "issue", "generation", "source", "artifact_id", "version", "tasks", "changed"}
+	defaultPlanTaskMembers = []string{"id", "needs", "attesters", "role", "guidance", "role_prompt"}
+	ownerPlanTaskMembers   = []string{"id", "block_id", "needs", "attesters", "role", "text", "guidance", "role_prompt"}
+)
+
+// wantPlanMembers fails, naming them, on each member plan holds beyond members or lacks from them,
+// and on each member one of its tasks holds beyond taskMembers or lacks from them.
+func wantPlanMembers(t *testing.T, what string, plan json.RawMessage, members, taskMembers []string) {
+	t.Helper()
+	wantExactMembers(t, what, plan, members)
+	var held struct {
+		Tasks []json.RawMessage `json:"tasks"`
+	}
+	if err := json.Unmarshal(plan, &held); err != nil {
+		t.Fatalf("%s has no task list: %v: %s", what, err, plan)
+	}
+	for i, task := range held.Tasks {
+		wantExactMembers(t, fmt.Sprintf("%s task %d", what, i+1), task, taskMembers)
+	}
+}
+
+func wantExactMembers(t *testing.T, what string, object json.RawMessage, want []string) {
+	t.Helper()
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(object, &members); err != nil {
+		t.Fatalf("%s is not a JSON object: %v: %s", what, err, object)
+	}
+	var unexpected, missing []string
+	for _, name := range slices.Sorted(maps.Keys(members)) {
+		if !slices.Contains(want, name) {
+			unexpected = append(unexpected, name)
+		}
+	}
+	for _, name := range want {
+		if _, found := members[name]; !found {
+			missing = append(missing, name)
+		}
+	}
+	if len(unexpected) > 0 || len(missing) > 0 {
+		t.Errorf("%s has unexpected members %q and lacks members %q, want exactly %q: %s", what, unexpected, missing, want, object)
+	}
+}
+
+// headersThatDiffer names each header a and b do not hold alike. Date, X-Request-Id and
+// Server-Timing compare by presence and count alone: no handler on this route sets one today
+// (and httptest.ResponseRecorder adds no Date), so each compares as absent, but by definition
+// each value is the response's own (a clock reading, a per-request ID, measured durations), and
+// would differ between two answers that tell the reader the same. Every other header compares
+// by its exact values, Content-Length too: the two bodies must be equal, so their lengths must be.
+func headersThatDiffer(a, b http.Header) []string {
+	names := slices.Collect(maps.Keys(a))
+	for name := range b {
+		if _, found := a[name]; !found {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	var differ []string
+	for _, name := range names {
+		switch name {
+		case "Date", "X-Request-Id", "Server-Timing":
+			if len(a[name]) != len(b[name]) {
+				differ = append(differ, name)
+			}
+		default:
+			if !slices.Equal(a[name], b[name]) {
+				differ = append(differ, name)
+			}
+		}
+	}
+	return differ
+}
+
+// recordedPlan is one plan.recorded event of an issue: its plan, and its payload as the log sent it.
+type recordedPlan struct {
+	Plan    model.PlanRecord
+	Payload json.RawMessage
+}
+
+func readPlanCancellationLog(t *testing.T, rig testserver.TaskWorkflowRig, path, marker string) []recordedPlan {
+	t.Helper()
+	type row struct {
+		apitest.EventLogRow
+		Payload json.RawMessage `json:"payload"`
+	}
+	rows := apitest.AwaitHorizonRead(t, rig.Database, path, func() []row {
+		answer := apitest.WantStatus(t, "read the event log", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "alice"), http.StatusOK)
+		if path == "/api/v2/events?limit=1000" {
+			return apitest.DecodeBody[core.LogPage[row]](t, answer).Items
+		}
+		return apitest.DecodeBody[[]row](t, answer)
+	}, func(rows []row) bool {
+		return slices.ContainsFunc(rows, func(r row) bool {
+			return r.Type == "issue.created" && r.IssueKey != nil && *r.IssueKey == marker
+		})
+	}, func(rows []row) string { return fmt.Sprintf("%d events", len(rows)) })
+	var records []recordedPlan
+	for _, row := range rows {
+		if row.Type != model.PlanRecordedEventType {
+			continue
+		}
+		record := recordedPlan{Payload: row.Payload}
+		if err := json.Unmarshal(row.Payload, &record.Plan); err != nil {
+			t.Fatal(err)
+		}
+		if record.Plan.Issue == rig.Issue.Key {
+			records = append(records, record)
+		}
+	}
+	return records
 }
 
 func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {

@@ -81,6 +81,10 @@ var (
 	TaskTextMissing                  = v2Only("TASK_TEXT_NOT_FOUND", http.StatusNotFound, "The launch has no saved task text: its daemon sends the worker the text itself.")
 	WorkflowWaitMissing              = v2Only("WORKFLOW_WAIT_NOT_FOUND", http.StatusNotFound, "The issue has no workflow wait with the id the request names.")
 
+	// TaskHandbackMismatch refuses a hand back whose held attempt, launches or binding differ from
+	// what the team names. Nothing is written; the team closes the task instead.
+	TaskHandbackMismatch = v2Only("TASK_HANDBACK_MISMATCH", http.StatusConflict, "The task cannot be given back: it is closed, another attempt holds it, or its launches or launch binding differ from the ones the hand back names. Nothing is written; close the task instead.")
+
 	// TaskTakeFleetBehind refuses a cross-issue take until the deployment confirms that every
 	// serving process shares the plan and issue dependency graph. The caller can retry the same take.
 	TaskTakeFleetBehind = v2Only("TASK_TAKE_FLEET_BEHIND", http.StatusServiceUnavailable, "The task needs work of another issue, and the deployment has not confirmed that every serving process shares the plan and issue dependency graph. Retry the same take later.")

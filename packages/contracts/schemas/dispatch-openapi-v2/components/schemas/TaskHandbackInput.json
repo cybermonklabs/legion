@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "attempt": {
+      "type": "string"
+    },
+    "binding_id": {
+      "type": "string"
+    },
+    "launch": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "release_id": {
+      "type": "string"
+    },
+    "team_run": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "team_run",
+    "attempt",
+    "launch",
+    "binding_id",
+    "release_id"
+  ],
+  "type": "object"
+}

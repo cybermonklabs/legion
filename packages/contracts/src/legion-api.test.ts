@@ -42,6 +42,7 @@ import {
   LegionEscalateRequest,
   LegionFreshSessionResponse,
   LegionGateRegisterRequest,
+  LegionGoalStateResponse,
   LegionGrantRequest,
   LegionGrantResponse,
   LegionHandoffCompleteRequest,
@@ -518,6 +519,29 @@ test("a served issue whose starts are bare roles still parses", () => {
   expect(LegionStateResponse.parse(state).issues["LEGION-220"]?.startWaitsForPod).toEqual([
     "checker",
   ]);
+});
+
+test("the goal read's state schema reads each issue's tree, goal, plan and task fields as the state schema does", () => {
+  const defined = (value: Readonly<Record<string, unknown>>) =>
+    Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined));
+  let inTurn = 0;
+  for (const name of ["state.json", "state-paused.json", "state-tasks.json"]) {
+    const file = fixture(name);
+    const full = LegionStateResponse.parse(file);
+    const narrow = LegionGoalStateResponse.parse(file);
+    expect(Object.keys(narrow.issues), name).toEqual(Object.keys(full.issues));
+    for (const [key, issue] of Object.entries(full.issues)) {
+      const { tree, goal, plan } = issue;
+      const tasks = issue.tasks?.map(({ id, state, workerInTurn, lastMovedAt }) =>
+        defined({ id, state, workerInTurn, lastMovedAt })
+      );
+      expect(narrow.issues[key], `${name} ${key}`).toEqual(defined({ tree, goal, plan, tasks }));
+      inTurn += (issue.tasks ?? []).filter((task) => task.workerInTurn !== undefined).length;
+    }
+  }
+  expect(inTurn, "no fixture task carries workerInTurn, so this test reads none").toBeGreaterThan(
+    0
+  );
 });
 
 test("every message of a Go-written run parses to a value equal to its payload, and every state to the state", () => {

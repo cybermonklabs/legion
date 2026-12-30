@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "closed_seq": {
+      "type": "integer"
+    },
     "issue": {
       "type": "string"
     },

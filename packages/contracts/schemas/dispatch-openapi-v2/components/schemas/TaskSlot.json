@@ -7,11 +7,17 @@
     "attempt": {
       "type": "string"
     },
+    "authored": {
+      "type": "boolean"
+    },
     "cancel_reason": {
       "type": [
         "null",
         "string"
       ]
+    },
+    "cancellation": {
+      "$ref": "#/components/schemas/TaskCancellation"
     },
     "cancelled": {
       "type": "boolean"
@@ -51,6 +57,10 @@
     "key": {
       "type": "string"
     },
+    "last_moved_at": {
+      "format": "date-time",
+      "type": "string"
+    },
     "launch_ready": {
       "type": "boolean"
     },
@@ -81,6 +91,18 @@
         "null",
         "string"
       ]
+    },
+    "state": {
+      "enum": [
+        "waiting",
+        "running",
+        "held",
+        "passed",
+        "done",
+        "stopped",
+        "left"
+      ],
+      "type": "string"
     },
     "team_run": {
       "type": "string"

@@ -1329,7 +1329,9 @@ const v34OutboxSnapshot = `jsonb_build_object('row', to_jsonb(o), 'first_publish
 // joinedWayBack rolls back the two branch-removal migrations and the later changes
 // to refusal keys, outbox send faults and retained task history.
 // The live schema has retired write_mark, which a full rollback recreates with new
-// values. Compare the original and restored rows without it.
+// values. Compare the original and restored rows without it. The live schema also has
+// outbox.first_attempt_at, null on every row its migration found, and these ways back
+// leave it, so a restored row carries it as null.
 func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key string, queuedBeforeBoot map[string]string) {
 	t.Helper()
 	pool := st.Pool()
@@ -1373,7 +1375,7 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 		t.Fatal("the ways back must leave migration 20261225235303 applied and outbox.write_mark absent")
 	}
 	for id, whole := range queuedBeforeBoot {
-		want := textRows(t, pool, `select ($1::jsonb #- '{row,write_mark}')::text`, whole)
+		want := textRows(t, pool, `select jsonb_set($1::jsonb #- '{row,write_mark}', '{row,first_attempt_at}', 'null')::text`, whole)
 		if got := textRows(t, pool, `select `+v34OutboxSnapshot+` from outbox o where id = $1::bigint`, id); !slices.Equal(got, want) {
 			t.Fatalf("the way back restored queued row %s as %q, want %q", id, got, want)
 		}

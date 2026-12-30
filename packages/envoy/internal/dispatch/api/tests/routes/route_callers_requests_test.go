@@ -62,6 +62,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		"POST /api/v2/issues/{key}/tasks/{task}/take",
 		"POST /api/v2/issues/{key}/tasks/{task}/release/close",
 		"POST /api/v2/issues/{key}/tasks/{task}/release/open",
+		"POST /api/v2/issues/{key}/tasks/{task}/release/handback",
 		"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution",
 		apitest.TaskTextReadRow,
 	} {
@@ -343,6 +344,11 @@ func callerTaskWrite(_ *testing.T, w *callerWorld, mount callerMount) func(*test
 			}
 			send.target += "/tasks/" + task + "/release/open"
 			send.body = map[string]any{"team_run": team, "release_id": release, "ended": []any{}}
+		case "POST /api/v2/issues/{key}/tasks/{task}/release/handback":
+			// The team never confirmed its launch, so Dispatch holds no binding for it.
+			send.target += "/tasks/" + task + "/release/handback"
+			send.body = map[string]any{"team_run": team, "attempt": rig.Take(t, task, team), "launch": 1,
+				"binding_id": uuid.NewString(), "release_id": uuid.NewString()}
 		case "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution":
 			attempt := rig.Take(t, task, team)
 			binding := rig.Confirm(t, attempt, team, testserver.TourCaller{Token: w.session})

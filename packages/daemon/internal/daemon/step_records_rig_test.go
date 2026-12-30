@@ -1535,18 +1535,30 @@ func (c *stepClaimant) grant() string {
 func (c *stepClaimant) register(bootToken string) string {
 	t := c.r.t
 	t.Helper()
+	secret, status, body := c.registered(bootToken)
+	if status != http.StatusOK {
+		t.Fatalf("register %s = %d %s, want 200", c.token, status, body)
+	}
+	return secret
+}
+
+// registered registers the claimant's session under bootToken and returns the secret the daemon
+// gave it, or the daemon's refusal.
+func (c *stepClaimant) registered(bootToken string) (string, int, []byte) {
+	t := c.r.t
+	t.Helper()
 	status, body := c.r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: bootToken, SessionID: c.session, OmpSessionFile: sessionFile(c.session),
 		AgentID: c.session, PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	if status != http.StatusOK {
-		t.Fatalf("register %s = %d %s, want 200", c.token, status, body)
+		return "", status, body
 	}
 	var registered claim.RegisterResponse
 	if err := json.Unmarshal(body, &registered); err != nil {
 		t.Fatalf("decode the registration of %s: %v", c.token, err)
 	}
-	return registered.Secret
+	return registered.Secret, status, body
 }
 
 func sessionFile(session string) string { return "/sessions/" + session + ".jsonl" }
@@ -1558,11 +1570,16 @@ func (r *stepRecordsRig) newSession(name string) string {
 func (c *stepClaimant) ready(generation uint64) {
 	t := c.r.t
 	t.Helper()
-	if status, body := c.r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: c.token, SessionID: c.session, Secret: c.secret, Generation: generation,
-	}, false); status != http.StatusNoContent {
+	if status, body := c.readied(generation); status != http.StatusNoContent {
 		t.Fatalf("ready %s = %d %s, want 204", c.token, status, body)
 	}
+}
+
+// readied says the claimant's session is ready for generation and returns the daemon's answer.
+func (c *stepClaimant) readied(generation uint64) (int, []byte) {
+	return c.r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: c.token, SessionID: c.session, Secret: c.secret, Generation: generation,
+	}, false)
 }
 
 func (c *stepClaimant) count(provider, model string) {

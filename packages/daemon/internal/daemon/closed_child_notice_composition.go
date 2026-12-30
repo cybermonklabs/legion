@@ -142,7 +142,8 @@ type publishedClosedChildNotice struct {
 // keepClosedChildNotice keeps the key the notice goes out under, before each attempt, with the notice
 // as it was offered: the publish carries the plain notice alone and the row is gone once published,
 // so Envoy's stored notice of the publish is held to what the key keeps (closedChildException).
-// Each attempt keeps the same notice, so the key and its notice live 7 days from the latest.
+// Each attempt keeps the same notice, so the key and its notice live 7 days from the latest
+// (store.PublishedNoticeKeyRetention).
 func (r *outbox) keepClosedChildNotice(ctx context.Context, row record.OutboxRow, queued record.ClosedChildCheckNotice) error {
 	offered, _ := queued.Notice.Published(row.ID)
 	offered.Resends = 0

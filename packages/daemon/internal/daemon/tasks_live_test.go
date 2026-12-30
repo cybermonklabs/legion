@@ -585,15 +585,22 @@ func (l *liveTasksRun) attachOn() {
 	}
 	for _, token := range order {
 		spec := last[token]
+		if l.passed[spec.BootToken] {
+			continue
+		}
 		c, ok := l.claims[token]
 		switch {
 		case !ok:
 			l.agentOf(spec)
 		case c.bootToken == spec.BootToken:
 		case l.ended[token]:
-			delete(l.ended, token)
+			// As in attach: the ended mark is spent only once the replacing launch's agent
+			// registers, so a launch the daemon ended first leaves the claim's next launch to
+			// replace the ended claimant.
 			c.closeConn()
-			l.agentOf(spec)
+			if l.agentOf(spec) != nil {
+				delete(l.ended, token)
+			}
 		case restartsReviewer(calls, c, spec):
 			l.paneAgain(c)
 		default:

@@ -21,6 +21,9 @@ var (
 	ErrTaskExecutionConflict  = errors.New("the launch already holds a different execution observation")
 	ErrTaskScopeInput         = errors.New("scope evidence requires a stopped generation or a launch that never started")
 	ErrTaskScopeConflict      = errors.New("the launch already holds different scope evidence")
+	// ErrTaskHandbackMismatch refuses a hand back whose attempt, launch or binding differs from
+	// what Dispatch holds; the team closes the task instead.
+	ErrTaskHandbackMismatch = errors.New("the task's held attempt, launches or binding differ from the hand back")
 )
 
 // PlanningTaskKey identifies the issue's plan independently of its selected version.
@@ -615,35 +618,89 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 			return result, false, err
 		}
 	}
+	result.Launches = recorded
+	return result, true, w.clearTaskCustody(ctx, tx, slot, "")
+}
+
+// HandBackTask ends a team's custody of a task whose launch never started, and leaves the slot
+// open for a fresh take in the same write. The slot is never closed, so no reader sees a stop.
+// launch names the attempt the team holds, the one launch it reserved and that launch's binding
+// ID. Dispatch either holds that launch unregistered, with the same binding and a recorded
+// not-started end, or never received it, and then holds no binding to compare. Any other state
+// refuses with ErrTaskHandbackMismatch and writes nothing; the team then closes the task. A
+// replay after the hand back answers the same release and changes nothing.
+func (w *TaskWorkflow) HandBackTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, releaseID string, launch LaunchEnd) (TaskRelease, bool, error) {
+	result := TaskRelease{Task: slot.Key, ReleaseID: releaseID, Launches: []LaunchEnd{}, ScopeEndCensus: true}
+	if slot.Cancelled {
+		return result, false, ErrTaskStale
+	}
+	if slot.Attempt == "" && slot.ClosedAt == nil && slot.ReleaseID == releaseID {
+		return result, false, nil
+	}
+	if slot.ClosedAt != nil || slot.Attempt != launch.Attempt {
+		return result, false, fmt.Errorf("%w: the task is closed or another attempt holds it", ErrTaskHandbackMismatch)
+	}
+	if len(w.retiredOutsideLaunchesWithoutEnd(slot)) != 0 {
+		return result, false, fmt.Errorf("%w: a retired launch of the team has no recorded end", ErrTaskHandbackMismatch)
+	}
+	active, _ := w.taskLaunchEnds(slot.Key)
+	switch {
+	case len(active) == 0:
+		held := w.Attempt(launch.Attempt)
+		if held == nil || slices.ContainsFunc(held.Launches, func(saved AttemptLaunch) bool { return saved.Number >= launch.Number }) {
+			return result, false, fmt.Errorf("%w: Dispatch holds launch %d or a later one of the attempt", ErrTaskHandbackMismatch, launch.Number)
+		}
+	case len(active) == 1 && active[0].Attempt == launch.Attempt && active[0].Number == launch.Number:
+		stored, err := ReadTaskLaunchExecution(ctx, tx, w.Issue, launch.Attempt, launch.Number)
+		if err != nil {
+			return result, false, err
+		}
+		if stored.BindingID != launch.BindingID || stored.Session != "" || stored.ScopeEnd == nil || stored.ScopeEnd.Kind != report.TaskScopeNotStarted {
+			return result, false, fmt.Errorf("%w: the launch has another binding, has started, or has no recorded not-started end", ErrTaskHandbackMismatch)
+		}
+		result.Launches = active
+	default:
+		return result, false, fmt.Errorf("%w: the task's launches are not the one launch named", ErrTaskHandbackMismatch)
+	}
+	return result, true, w.clearTaskCustody(ctx, tx, slot, releaseID)
+}
+
+// clearTaskCustody retires every launch of the task and frees the slot for a fresh take, keeping
+// an accepted result. A non-empty releaseID names the release in the same write. It never closes
+// the slot.
+func (w *TaskWorkflow) clearTaskCustody(ctx context.Context, tx pgx.Tx, slot *TaskSlot, releaseID string) error {
 	if _, err := tx.Exec(ctx, `update workflow_run_launches l set retired = true
 		from workflow_task_attempts a where a.issue_key = $1 and a.task_key = $2 and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired`, w.Issue, slot.Key); err != nil {
-		return result, false, err
+		return err
 	}
 	kept := w.byTaskKey[slot.Key].resultAttempt
 	// The releasing team's view of dependencies cannot erase an accepted result.
 	if a := w.Attempt(slot.Attempt); slot.Key != PlanningTaskKey && a != nil && (w.byAttempt[a.ID].decision == report.TaskPass || a.Delivered) {
 		kept = a.ID
 	}
-	if _, err := tx.Exec(ctx, `update workflow_task_slots set closed_at = null, attempt = null, result_attempt = nullif($3::text, '')::uuid
-		where issue_key = $1 and task_key = $2`, w.Issue, slot.Key, kept); err != nil {
-		return result, false, err
+	if _, err := tx.Exec(ctx, `update workflow_task_slots set closed_at = null, attempt = null, result_attempt = nullif($3::text, '')::uuid,
+			release_id = coalesce(nullif($4::text, '')::uuid, release_id)
+		where issue_key = $1 and task_key = $2`, w.Issue, slot.Key, kept, releaseID); err != nil {
+		return err
 	}
 	for i := range w.FailureRounds {
 		r := &w.FailureRounds[i]
 		if slices.Contains(r.Members, slot.Attempt) && !slices.Contains(r.Released, slot.Attempt) {
 			r.Released = append(r.Released, slot.Attempt)
 			if err := w.saveFailureRound(ctx, tx, *r); err != nil {
-				return result, false, err
+				return err
 			}
 		}
 	}
 	slot.Attempt, slot.ClosedAt = "", nil
+	if releaseID != "" {
+		slot.ReleaseID = releaseID
+	}
 	w.setSlotResultAttempt(slot, kept)
 	if err := w.FinishFailureRounds(ctx, tx); err != nil {
-		return result, false, err
+		return err
 	}
-	result.Launches = recorded
-	return result, true, w.custodyChanged(ctx, tx, slot)
+	return w.custodyChanged(ctx, tx, slot)
 }
 
 func (w *TaskWorkflow) acceptPersonTaskStop(ctx context.Context, tx pgx.Tx, end LaunchEnd, ended []LaunchEnd, requireBinding bool) error {
