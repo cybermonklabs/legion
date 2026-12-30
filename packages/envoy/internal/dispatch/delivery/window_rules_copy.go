@@ -32,8 +32,9 @@ import (
 //
 // Row windowRulesReadID records that a read at a server start wrote the copy: a repository without
 // it, or whose row says the read at a start failed (windowRulesUnreadAction), has no copy that can
-// say what its rules require, and its rules are not read. Its updated_at is the boundary of the
-// copy: when the latest read at a server start that succeeded began. The rule columns of
+// say what its rules require, and its rules are not read. Its updated_at and listed_until are the
+// boundary of the copy: when the latest read at a server start that succeeded began, and when its
+// list of the rulesets had come back (recordWindowRulesRead). The rule columns of
 // merge_window_repositories are written from the copy alone (refreshWindowRepositoryRules and
 // readRepository), and the merge bot and the window read them there.
 const (
@@ -145,24 +146,38 @@ func sameRuleset(a, b windowReadinessPolicy) bool {
 	return valuesA != nil && valuesB != nil && slices.Equal(valuesA, valuesB)
 }
 
-// recordWindowRulesRead writes the rulesets that a read at a server start, begun at started, gave
-// into repo's copy. A row recorded at or after started is an event the read may not show, and stays.
-// Of the rows before it, each whose ruleset the read gave unchanged stays as it is, so its
-// recorded_at does not move; a deletion, or a newer revision than the read's, stays too. Each other
-// ruleset the read gave is written, and each row of a ruleset the read did not give goes: GitHub no
-// longer applies it. A deletion the read did not give stays, so that an edit of the ruleset delivered
-// later finds it and does not bring the ruleset back (recordReadinessPolicy). The copy's boundary
-// moves on to started, so that an event older than this read, of a ruleset the read did not give,
-// does not bring it back either; it moves without the copy's version (policyAt), since the rules did
-// not change. Where the copy changed, or a read at a start had failed before, row windowRulesReadID
-// takes the time of the write, so the copy's version moves on. It reports whether the copy changed.
-func recordWindowRulesRead(ctx context.Context, tx pgx.Tx, repo string, started time.Time, rulesets []githubapp.BranchRulesetSnapshot) (bool, error) {
+// recordWindowRulesRead writes the rulesets that a read at a server start gave into repo's copy. The
+// read began at started, and GitHub's list of the rulesets had come back by listed; GitHub's
+// revisions have whole seconds.
+//
+// A read that began before the copy's boundary writes nothing: a read that began later wrote the
+// copy, and this read's list is older than that one's. Of the rows of the copy:
+//
+//   - a ruleset the read gave stays as it is where it is the same version, a deletion, or a newer
+//     revision (an event the read did not see), so its recorded_at does not move; else the read's
+//     version is written;
+//   - a deletion the read did not give stays, so that a late edit finds it (recordReadinessPolicy);
+//   - a row of a ruleset the read did not give, recorded by an event since the read began, stays
+//     where it is a ruleset's id alone or its revision is later than the list: the list may not show
+//     it. Where its revision is within the read's seconds, before the list or after it, the copy
+//     keeps the ruleset's id alone, so the next pass reads the rulesets again and settles it;
+//   - each other row of a ruleset the read did not give goes: GitHub no longer applies it.
+//
+// The copy's boundary becomes [started, listed], so that an older event of a ruleset the read did
+// not give does not bring it back either (recordReadinessPolicy). It moves without the copy's version
+// (policyAt) where the rules did not change. Where the copy changed, or a read at a start had failed
+// before, row windowRulesReadID takes the time of the write, so the copy's version moves on. It
+// reports whether the copy changed.
+func recordWindowRulesRead(ctx context.Context, tx pgx.Tx, repo string, started, listed time.Time, rulesets []githubapp.BranchRulesetSnapshot) (bool, error) {
 	if err := lockReadinessPolicy(ctx, tx, repo); err != nil {
 		return false, err
 	}
 	stored, err := readWindowRulesCopy(ctx, tx, repo)
 	if err != nil {
 		return false, err
+	}
+	if stored.boundary.After(started) {
+		return false, nil
 	}
 	want := make(map[int64]windowReadinessPolicy, len(rulesets))
 	for _, s := range rulesets {
@@ -171,12 +186,17 @@ func recordWindowRulesRead(ctx context.Context, tx pgx.Tx, repo string, started 
 	changed := !stored.read
 	for _, p := range stored.rulesets {
 		next, found := want[p.ID]
+		since := !stored.recorded[p.ID].Before(started)
 		switch {
-		case !stored.recorded[p.ID].Before(started):
-			delete(want, p.ID)
-		case found && (sameRuleset(p, next) || p.Action == "deleted" || p.UpdatedAt.After(next.UpdatedAt)):
-			delete(want, p.ID)
-		case !found && p.Action != "deleted":
+		case found:
+			if sameRuleset(p, next) || p.Action == "deleted" || p.UpdatedAt.After(next.UpdatedAt) {
+				delete(want, p.ID)
+			}
+		case p.Action == "deleted" || since && (p.Enforcement == "" || p.UpdatedAt.After(listed)):
+			// stays
+		case since && !p.UpdatedAt.Before(started.Truncate(time.Second)):
+			want[p.ID] = windowReadinessPolicy{Action: p.Action, BranchRulesetSnapshot: githubapp.BranchRulesetSnapshot{ID: p.ID, UpdatedAt: p.UpdatedAt}}
+		default:
 			if _, err := tx.Exec(ctx, `delete from merge_window_readiness_policy_fences where repo = $1 and ruleset_id = $2`, repo, p.ID); err != nil {
 				return false, err
 			}
@@ -197,33 +217,36 @@ func recordWindowRulesRead(ctx context.Context, tx pgx.Tx, repo string, started 
 		}
 		changed = true
 	}
-	boundary := started
-	if stored.boundary.After(boundary) {
-		boundary = stored.boundary // a read on another process began later and wrote the copy first
-	}
-	marker := windowReadinessPolicy{Action: windowRulesReadAction, BranchRulesetSnapshot: githubapp.BranchRulesetSnapshot{UpdatedAt: boundary}}
+	marker := windowReadinessPolicy{Action: windowRulesReadAction, BranchRulesetSnapshot: githubapp.BranchRulesetSnapshot{UpdatedAt: started}}
 	if !changed {
-		_, err = tx.Exec(ctx, `update merge_window_readiness_policy_fences set witness = $3 where repo = $1 and ruleset_id = $2`,
-			repo, windowRulesReadID, marker)
+		_, err = tx.Exec(ctx, `update merge_window_readiness_policy_fences
+			set witness = $3::jsonb || jsonb_build_object('listed_until', $4::timestamptz)
+			where repo = $1 and ruleset_id = $2`,
+			repo, windowRulesReadID, marker, listed)
 		return false, err
 	}
 	_, err = tx.Exec(ctx, `insert into merge_window_readiness_policy_fences (repo, ruleset_id, recorded_at, witness)
-		values ($1, $2, clock_timestamp(), $3)
+		values ($1, $2, clock_timestamp(), $3::jsonb || jsonb_build_object('listed_until', $4::timestamptz))
 		on conflict (repo, ruleset_id) do update set recorded_at = excluded.recorded_at, witness = excluded.witness`,
-		repo, windowRulesReadID, marker)
+		repo, windowRulesReadID, marker, listed)
 	return true, err
 }
 
 // readWindowRules reads repo's rulesets from GitHub at a server start, begun at started, and writes
-// them into its copy (recordWindowRulesRead). Where the copy changed, it writes the repository's
-// rule columns from it and has the readiness of its pull requests read again, as a
-// repository_ruleset event does.
+// them into its copy (recordWindowRulesRead), with the time GitHub's list had come back. Where the
+// copy changed, it writes the repository's rule columns from it and has the readiness of its pull
+// requests read again, as a repository_ruleset event does.
 func (r *WindowReconcile) readWindowRules(ctx context.Context, repo windowRepo, started time.Time) error {
 	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 	if err != nil {
 		return err
 	}
-	rulesets, err := r.github.BranchRulesets(ctx, token, repo.owner, repo.name, windowRulePages, pageRetry(r.clock))
+	var listed time.Time
+	rulesets, err := r.github.BranchRulesets(ctx, token, repo.owner, repo.name, windowRulePages, pageRetry(r.clock), func() error {
+		var err error
+		listed, err = r.windowClock(ctx)
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -232,7 +255,7 @@ func (r *WindowReconcile) readWindowRules(ctx context.Context, repo windowRepo, 
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	changed, err := recordWindowRulesRead(ctx, tx, repo.full, started, rulesets)
+	changed, err := recordWindowRulesRead(ctx, tx, repo.full, started, listed, rulesets)
 	if err != nil {
 		return err
 	}

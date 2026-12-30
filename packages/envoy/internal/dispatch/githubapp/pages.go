@@ -688,15 +688,17 @@ func (c *Client) BranchRuleset(ctx context.Context, token, owner, repo string, i
 // those of higher levels (includes_parents), in the order GitHub lists them. It reads each active
 // one in full (BranchRuleset): its ref_name condition and its rules. A ruleset that is not active
 // keeps what the list gives, with no rules; no branch has to meet it. It reads no classic branch
-// protection.
-func (c *Client) BranchRulesets(ctx context.Context, token, owner, repo string, maxPages int, retry PageRetry) ([]BranchRulesetSnapshot, error) {
+// protection. listed, where not nil, runs once the whole list is read and before the reads of single
+// rulesets, so that the caller can note when GitHub said which rulesets apply; an error from it ends
+// the read.
+func (c *Client) BranchRulesets(ctx context.Context, token, owner, repo string, maxPages int, retry PageRetry, listed func() error) ([]BranchRulesetSnapshot, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
 	}
 	ctx = Unconditional(ctx)
 	const pageSize = 100
 	path := RepoPath(owner, repo) + "/rulesets?includes_parents=true&targets=branch"
-	var listed []BranchRulesetSnapshot
+	var items []BranchRulesetSnapshot
 	capped := fmt.Errorf("rulesets of %s/%s: more than %d pages", owner, repo, maxPages)
 	err := c.walkPages(path, pageWalk{perPage: pageSize, maxPages: maxPages, capped: capped}, func(target string, _ int) (*github.Response, bool, error) {
 		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, retry)
@@ -713,14 +715,19 @@ func (c *Client) BranchRulesets(ctx context.Context, token, owner, repo string, 
 		if page == nil {
 			return nil, false, fmt.Errorf("rulesets of %s/%s: expected a rulesets array", owner, repo)
 		}
-		listed = append(listed, page...)
+		items = append(items, page...)
 		return response, false, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	rulesets := make([]BranchRulesetSnapshot, 0, len(listed))
-	for _, item := range listed {
+	if listed != nil {
+		if err := listed(); err != nil {
+			return nil, err
+		}
+	}
+	rulesets := make([]BranchRulesetSnapshot, 0, len(items))
+	for _, item := range items {
 		if item.ID <= 0 || item.Target != "branch" {
 			return nil, fmt.Errorf("rulesets of %s/%s: the list gave ruleset %d of target %q among the rulesets of branches", owner, repo, item.ID, item.Target)
 		}

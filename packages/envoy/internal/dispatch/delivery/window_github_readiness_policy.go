@@ -33,13 +33,20 @@ type windowReadinessPolicy struct {
 // nothing replaces a deletion: GitHub gives a deleted ruleset's id to no other ruleset, so an edit
 // delivered after the deletion is older than it, whatever revision it names. A witness of the same
 // revision replaces it only where it carries the ruleset, not its id alone, and carries its rules
-// where the stored witness does. A ruleset the copy holds no row of is written only where its
-// revision is not older than the copy's boundary (recordWindowRulesRead): the latest read at a
-// server start did not list it, so an older edit or creation of it, delivered after that read, names
-// a ruleset GitHub had deleted or applied to no branch by then. GitHub's revisions have whole
-// seconds, so the boundary is the second the read began in. A deletion, and a witness of the
-// ruleset's id alone, are written whatever their revision: the id alone leaves the copy unable to
-// say what the rules require, so the next pass reads the rulesets again and settles it.
+// where the stored witness does.
+//
+// A ruleset the copy holds no row of is one the latest read at a server start did not list, or one
+// GitHub made since. Against the copy's boundary (recordWindowRulesRead), the read that began at
+// updated_at and whose list had come back by listed_until, its event is:
+//
+//   - older than the second that read began in: not written. The read's list came after it and did
+//     not hold the ruleset, so GitHub had deleted it or applied it to no branch by then;
+//   - later than listed_until: written. GitHub's list may have come before it;
+//   - else: written as the ruleset's id alone. Whole-second revisions cannot say whether the list
+//     came before or after it, and the id alone leaves the copy unable to say what the rules require,
+//     so the next pass reads the rulesets again and settles it.
+//
+// A deletion, and a witness of the ruleset's id alone, are written whatever their revision.
 func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) error {
 	witness := rulesetWitness(source)
 	if witness.ID <= 0 {
@@ -49,11 +56,15 @@ func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) 
 		return err
 	}
 	_, err := tx.Exec(ctx, `insert into merge_window_readiness_policy_fences (repo, ruleset_id, recorded_at, witness)
-		select $1, $2, clock_timestamp(), $3::jsonb
-		where $3::jsonb->>'action' = 'deleted' or coalesce($3::jsonb->>'enforcement', '') = ''
-			or exists (select from merge_window_readiness_policy_fences s where s.repo = $1 and s.ruleset_id = $2)
-			or not exists (select from merge_window_readiness_policy_fences b where b.repo = $1 and b.ruleset_id = $4
-				and ($3::jsonb->>'updated_at')::timestamptz < date_trunc('second', (b.witness->>'updated_at')::timestamptz))
+		select $1, $2, clock_timestamp(),
+			case when not e.loose and not e.held and b.since is not null and e.revision <= coalesce(b.until, '-infinity')
+				then $3::jsonb - 'enforcement' - 'rules' else $3::jsonb end
+		from (select $3::jsonb->>'action' = 'deleted' or coalesce($3::jsonb->>'enforcement', '') = '' as loose,
+				exists (select from merge_window_readiness_policy_fences s where s.repo = $1 and s.ruleset_id = $2) as held,
+				($3::jsonb->>'updated_at')::timestamptz as revision) e
+		left join lateral (select (m.witness->>'updated_at')::timestamptz as since, (m.witness->>'listed_until')::timestamptz as until
+			from merge_window_readiness_policy_fences m where m.repo = $1 and m.ruleset_id = $4) b on true
+		where e.loose or e.held or b.since is null or e.revision >= date_trunc('second', b.since)
 		on conflict (repo, ruleset_id) do update set recorded_at = excluded.recorded_at, witness = excluded.witness
 		where excluded.witness->>'action' = 'deleted'
 			or merge_window_readiness_policy_fences.witness->>'action' is distinct from 'deleted' and (
