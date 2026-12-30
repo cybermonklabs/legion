@@ -171,6 +171,15 @@ func consumerRegistration(sessionID, epoch string, topics ...string) string {
 	return string(body)
 }
 
+func (r *relayRig) storeProjects(t *testing.T, sessionID string, projects ...string) {
+	t.Helper()
+	entry := r.entry(t, sessionID)
+	entry.Projects, entry.BrokerToken = projects, true
+	if err := r.deps.sessions.Put(sessionID, entry); err != nil {
+		t.Fatalf("store the projects %v of %s: %v", projects, sessionID, err)
+	}
+}
+
 func (rig *relayRig) storeEvent(t *testing.T, subject string) (contracts.Envelope, uint64) {
 	t.Helper()
 	item := listenerTestEnvelope(subject, "relay-test-"+id.New())
@@ -2031,6 +2040,9 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 		rig.deps.consumers.admissions.admit(sessionID, []string{"PRIV"})
 	}
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	if change == "admission" {
+		rig.storeProjects(t, sessionID, "PRIV")
+	}
 	old, _ := rig.storeEvent(t, agent)
 	rig.relays.setOwned(true)
 	frame := standIn.receive(t, 1)[0]
