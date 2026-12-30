@@ -5,6 +5,8 @@ package apicode
 import (
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -17,6 +19,9 @@ func hookNameClashes(hooks []Code) []string {
 		}
 	}
 	for _, hook := range hooks {
+		if !hook.InV2() {
+			continue
+		}
 		if other, taken := named[hook.Name()]; taken {
 			clashes = append(clashes, fmt.Sprintf("the test hooks' code %s has the name of %s", hook, other))
 		}
@@ -42,6 +47,7 @@ func TestAHookCodesNameIsNoOtherCodes(t *testing.T) {
 		scratch Code
 	}{
 		{"a second hook code of a name", hooks[0]},
+		{"a second hook server code of a name", TestHookTimeout},
 		{"a hook code of an API code's name", sameInBoth(IssueNotFound.Name(), http.StatusNotFound)},
 		{"a hook code of a server code's name", sameInBoth(SigninFailed.ServerName(), http.StatusBadRequest)},
 	} {
@@ -57,8 +63,8 @@ func TestByNameAndASetKnowEachHookCode(t *testing.T) {
 	t.Parallel()
 	last := NewSet(all[len(all)-1])
 	for _, hook := range HookCodes() {
-		if named, found := ByName(hook.Name()); !found || named != hook {
-			t.Errorf("ByName(%q) = %s, %t, want the test hooks' code of that name", hook.Name(), named, found)
+		if named, found := ByName(hook.Name()); found != hook.InV2() || found && named != hook {
+			t.Errorf("ByName(%q) = %s, %t, want %s where /api/v2 answers it, else no code", hook.Name(), named, found, hook)
 			continue
 		}
 		if last.Has(hook) {
@@ -70,5 +76,20 @@ func TestByNameAndASetKnowEachHookCode(t *testing.T) {
 				t.Errorf("a set of %s alone: Has(%s) = %t", hook, other, set.Has(other))
 			}
 		}
+	}
+}
+
+func isTestHookName(code Code) bool { return strings.Contains(code.String(), "TEST_HOOK") }
+
+// The production build declares every code of All, and it holds nothing of a test hook.
+func TestAllHoldsNoCodeOfATestHook(t *testing.T) {
+	t.Parallel()
+	for _, code := range All() {
+		if isTestHookName(code) {
+			t.Errorf("All holds %s: declare a test hook's code in codes_testhooks.go", code)
+		}
+	}
+	if !slices.ContainsFunc(HookCodes(), isTestHookName) {
+		t.Error("no code of HookCodes has a test hook's name, so this walk could find none in All")
 	}
 }
