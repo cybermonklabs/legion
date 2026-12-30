@@ -309,7 +309,7 @@ func TestTheListingAtACutReadsBlocksInProportionToItsPage(t *testing.T) {
 	oracleBefore, _ := apitest.SharedBlocks(t, database, oracle, args...)
 	t.Logf("before the noise: %d issues; the listing read %.0f shared blocks, the grouped oracle %.0f", issues, headBefore, oracleBefore)
 
-	each := 5*int(issues) + 1
+	each := 5*int(issues) - 1
 	seedStarted = time.Now()
 	seed("AOLN", int(boundedSeedIssues)+1, each)
 	seed("AOLM", 1, each)
