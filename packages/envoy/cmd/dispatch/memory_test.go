@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"os"
@@ -952,16 +953,85 @@ func requireWriteLimits(t *testing.T) {
 		}
 		t.Run(shape.name, func(t *testing.T) {
 			t.Parallel()
+			began := time.Now()
+			probe := func(format string, args ...any) {
+				t.Logf("probe %7.3fs: %s", time.Since(began).Seconds(), fmt.Sprintf(format, args...))
+			}
+			accessLines := func(who string, output string) {
+				for _, line := range strings.Split(output, "\n") {
+					if strings.Contains(line, `"message":"dispatch: request"`) && !strings.Contains(line, "/healthz") {
+						t.Logf("probe access %s: %.900s", who, line)
+					}
+				}
+			}
 			memory := newMemoryHarness(t)
+			probe("harness cloned")
 			insert := map[string]any{"op": "insert", "after": shape.after, "markdown": shape.chunk}
-			server := memory.startIndexWokenWriter(t)
+			server := memory.startWriter(t, blockIndexWakeSetting+"=1", "DISPATCH_PPROF_PORT=0", "GODEBUG=gctrace=1")
+			server.indexWoken = true
+			probe("growth server ready, pid %d", server.pid)
+			var address string
+			var listening bool
+			testwait.Eventually(t, "the growth server's line naming its profiler's address, or its exit", func() bool {
+				address, listening = pprofListeningAddress(server.output.String())
+				select {
+				case <-server.exited:
+					return true
+				default:
+					return listening
+				}
+			})
+			if !listening {
+				t.Fatalf("the growth server logged no profiler address:\n%s", server.outputTail())
+			}
 			issue := server.createIssue(t, "Growth by "+shape.name, shape.spec)
+			probe("issue created")
 			before := server.text(t, issue.PrimaryArtifactID)
+			probe("text read")
 			refused, taken := false, 0
 			var refusal []byte
+			profiles := filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "headings-growth")
+			if err := os.MkdirAll(profiles, 0o755); err != nil {
+				t.Logf("probe: make %s: %v", profiles, err)
+			}
+			loopStart := 0
 			server.unindexed(t, func() {
+				probe("lease held and the worker's skip seen")
+				loopStart = server.output.Len()
+				stopProfiles := make(chan struct{})
+				var profiling sync.WaitGroup
+				profiling.Add(1)
+				go func() {
+					defer profiling.Done()
+					for index := 0; ; index++ {
+						select {
+						case <-stopProfiles:
+							return
+						default:
+						}
+						from := time.Since(began)
+						response, err := http.Get("http://" + address + "/debug/pprof/profile?seconds=3")
+						if err != nil {
+							t.Logf("probe: profile %d: %v", index, err)
+							return
+						}
+						body, readErr := io.ReadAll(response.Body)
+						_ = response.Body.Close()
+						name := filepath.Join(profiles, fmt.Sprintf("cpu-%02d.pprof", index))
+						writeErr := os.WriteFile(name, body, 0o644)
+						t.Logf("probe: profile %d covers %.3fs-%.3fs: status %d, %d bytes, read %v, write %v, %s", index, from.Seconds(), time.Since(began).Seconds(), response.StatusCode, len(body), readErr, writeErr, name)
+					}
+				}()
+				defer func() {
+					close(stopProfiles)
+					profiling.Wait()
+					probe("profiles done")
+				}()
 				for index := range shape.inserts {
+					cpuBefore := readProcCPUSeconds(server.pid)
+					sent := time.Now()
 					answer := server.edit(t, issue.PrimaryArtifactID, insert)
+					probe("insert %d answered %d in %s, server cpu %.3fs", index+1, answer.status, time.Since(sent).Round(time.Millisecond), readProcCPUSeconds(server.pid)-cpuBefore)
 					t.Logf("insert %d: %d: %.200s", index+1, answer.status, answer.body)
 					switch {
 					case answer.status == http.StatusOK && !refused:
@@ -987,6 +1057,19 @@ func requireWriteLimits(t *testing.T) {
 					}
 				}
 			})
+			probe("lease released; no block-index pass in the window")
+			gcs, lastGC := 0, ""
+			for _, line := range strings.Split(server.outputFrom(loopStart), "\n") {
+				if strings.HasPrefix(line, "gc ") {
+					gcs++
+					if gcs == 1 {
+						t.Logf("probe first gc of the inserts: %s", line)
+					}
+					lastGC = line
+				}
+			}
+			t.Logf("probe: %d collections in the inserts' window; last: %s", gcs, lastGC)
+			accessLines("growth", server.outputFrom(loopStart))
 			if !refused {
 				t.Errorf("all %d inserts were taken, want the document's growth refused", shape.inserts)
 			}
@@ -994,7 +1077,9 @@ func requireWriteLimits(t *testing.T) {
 				t.Errorf("no insert of %d bytes grew the document before the first refusal (%s), want the growth to reach the cap: a refusal of the first insert proves no growth", len(shape.chunk), refusal)
 			}
 			server.get(t, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks")
+			probe("blocks read")
 			text := server.text(t, issue.PrimaryArtifactID)
+			probe("text read, %d bytes", len(text))
 			if taken > 0 && len(text) <= len(before) {
 				t.Errorf("after %d inserts reported a change, the stored document has %d bytes, want more than the original %d", taken, len(text), len(before))
 			}
@@ -1008,6 +1093,7 @@ func requireWriteLimits(t *testing.T) {
 				text = server.text(t, issue.PrimaryArtifactID)
 			}
 			server.stop(t)
+			probe("growth server stopped")
 			for _, write := range []struct {
 				name string
 				op   map[string]any
@@ -1017,9 +1103,13 @@ func requireWriteLimits(t *testing.T) {
 				{"a one-word edit", map[string]any{"op": "replace", "find": "sentinel", "with": "marker"}, func(answer response) bool { return answer.status == http.StatusOK }},
 			} {
 				cold := memory.start(t)
+				probe("cold server ready for %s", write.name)
 				var answer response
 				peak := cold.peakAboveIdle(t, func() { answer = cold.edit(t, issue.PrimaryArtifactID, write.op) })
+				probe("%s measured", write.name)
 				cold.stop(t)
+				probe("cold server stopped")
+				accessLines("cold", cold.output.String())
 				t.Logf("%s: %s of the %d-byte document answered %d, %d MiB above idle: %.200s", shape.name, write.name, len(text), answer.status, peak>>20, answer.body)
 				if !write.want(answer) {
 					t.Errorf("%s answered %d %.300s", write.name, answer.status, answer.body)
@@ -1029,8 +1119,11 @@ func requireWriteLimits(t *testing.T) {
 				}
 			}
 			reader := memory.start(t)
+			probe("reader ready")
 			text = reader.text(t, issue.PrimaryArtifactID)
+			probe("reader text read")
 			upload, err := reader.tryUploadNamed("multipart", issue.Key, "spec.md", text)
+			probe("upload answered")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1039,7 +1132,10 @@ func requireWriteLimits(t *testing.T) {
 				t.Errorf("an upload of the document's own %d-byte text answered %d %.300s, want 201", len(text), upload.status, upload.body)
 			}
 			memory.waitForSettlement(t, upload)
+			probe("upload settled")
+			accessLines("reader", reader.output.String())
 			reader.kill(t)
+			probe("reader killed")
 		})
 	}
 }
