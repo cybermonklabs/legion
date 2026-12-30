@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -372,6 +373,7 @@ type fenceRig struct {
 	ctx          context.Context
 	pool         *store.Pool
 	st           *store.Store
+	sup          *supervisor
 	api          *issueSandboxAPI
 	engine       *workflow.Engine
 	admission    *admit.Admission
@@ -447,6 +449,7 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	sup := newSupervisor(runtimeCtx, st, "legion", "LEGION", t.TempDir(), logger)
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: issueLaunchSpecs{prompt: prompt}, Clock: stillClock{}, Log: logger,
+		TaskClaim: st.HasTaskClaim, TaskProcessHeld: st.TaskProcessHeld,
 		Limits:         supervise.Limits{LaunchFailures: 1, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 24,
@@ -487,7 +490,7 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 		handlers: []intake.Handler{engine, admission}, log: logger, now: func() time.Time { return clock },
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
-	rig := &fenceRig{ctx: ctx, pool: pool, st: st, api: api, engine: engine, admission: admission, logs: logs,
+	rig := &fenceRig{ctx: ctx, pool: pool, st: st, sup: sup, api: api, engine: engine, admission: admission, logs: logs,
 		root: root, rootSandbox: rootSandbox, architect: architect, children: children, base: base}
 	rig.run = func(what string) {
 		t.Helper()
@@ -662,34 +665,26 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 
 		applyFact(t, rig.pool, "dispatch", "child-todo", asTheIssueWorkerReads(t, rig.pool, intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.Repo, Seq: 3, Type: "issue.updated", Status: "todo", Title: child.Title, Parent: rig.root.Key, Rank: "V"}), rig.engine, rig.admission)
 		admitTheReenteredChild(t, rig.ctx, rig.pool, rig.engine, rig.admission, rig.root.Key, child.Key, 3)
-		startFirstPhaseOf(t, rig.pool, rig.engine, child.Key)
 		back := readIssue(t, rig.pool, child.Key)
 		if back == nil {
 			t.Fatalf("the re-entered child %s is gone from the records", child.Key)
 		}
-		if back.Generation != child.Generation+1 || back.Phase != phase.Planning || back.Tree != rig.root.Key {
-			t.Fatalf("the re-entered child = %s at generation %d in tree %s, want its first phase at generation %d under the tree it was parked in",
-				back.Phase, back.Generation, back.Tree, child.Generation+1)
+		if back.Generation != child.Generation+1 || back.Phase != phase.Admitted || back.Status != "in_progress" || back.Tree != rig.root.Key {
+			t.Fatalf("the re-entered child = %s, %q at generation %d in tree %s, want it admitted and in progress at generation %d under the tree it was parked in",
+				back.Phase, back.Status, back.Generation, back.Tree, child.Generation+1)
 		}
-		var planners []record.SuperviseRequest
+		w, board := nativeTaskRuntime(rig.st, rig.sup)
+		read := takeFromTheTaskRead(t, rig.ctx, w, board, *back, dispatch.WorkflowTask{ID: "plan", Role: string(claim.RolePlanner), Agent: string(claim.RolePlanner)})
 		for _, row := range startRequestsOf(t, rig.pool, child.Key) {
 			if row.Role == claim.RolePlanner {
-				planners = append(planners, row)
+				t.Fatalf("the re-entry queued %+v, want no outbox start of the planner: the read of the child's tasks launches it", row)
 			}
-		}
-		if len(planners) != 1 {
-			t.Fatalf("the read of the re-entered child's tasks queued %d starts of its planner, want the one of its first phase: %+v", len(planners), planners)
-		}
-		if row := planners[0]; row.Generation != back.Generation || row.Phase != phase.Planning || row.ResumeTask {
-			t.Fatalf("the re-entry queued %+v, want a start of the planner at %s generation %d carrying no resume of the old run", row, phase.Planning, back.Generation)
-		}
-		if row := planners[0]; row.Task == "" || row.Entry == 0 {
-			t.Fatalf("the re-entry's start = %+v, want it carrying the phase's own task at the entry the transition raised", row)
 		}
 
 		stopController := rig.api.runSuspensionOnly(t)
 		rig.run("the re-entered child's branch and status")
-		rig.run("the re-entered child's planner start")
+		rig.run("the re-entered child's architect start")
+		launch, launched := read.launch()
 		stopController()
 		if !slices.Contains(rig.api.created, child.sandbox) {
 			t.Fatalf("the re-entered child's start created %v, want the Sandbox %s built again: the way back is the way in", rig.api.created, child.sandbox)
@@ -697,8 +692,12 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		if uid := rig.api.uid(child.sandbox); uid == "" || uid == "sandbox-uid-child" {
 			t.Fatalf("the re-entered child's Sandbox uid = %q, want one other than the Sandbox its park deleted", uid)
 		}
-		if got := rig.storedClaim("legion-legion-legion-209-planner"); got.LastStartRow == 0 || got.SessionFile != "" {
-			t.Fatalf("the re-entered child's planner = %+v, want a fresh launch of the new run's first phase", got)
+		planner := mustClaimToken(t, child.Key, claim.RolePlanner)
+		if !launched || launch.Claim != planner {
+			t.Fatalf("the read of the re-entered child's tasks launched %+v (found %t), want its attempt launched on the planner %s", launch, launched, planner)
+		}
+		if got := rig.storedClaim(planner); got.LastStartRow != 0 || got.SessionFile != "" || got.Locator == nil || got.State == supervise.StateFailed {
+			t.Fatalf("the re-entered child's planner = %+v, want a fresh process its task launch started, with no outbox start recorded against it", got)
 		}
 		if got := rig.storedClaim(child.suspended.Token); got.LastStartRow != 0 || got.State != supervise.StateQueued || got.Session != child.suspended.Session {
 			t.Fatalf("the re-entered child's implementer = %+v, want the old run's role left suspended with its session and no start recorded against it", got)
@@ -816,28 +815,24 @@ func checkReopenedMembers(t *testing.T) {
 	if queued := startRequestsOf(t, pool, member.Key); asked == 0 || len(queued) != 0 {
 		t.Fatalf("the re-admission asked for %d reads of the member's tasks and queued %+v for it, want a read and no start: the read of its tasks starts its step's worker", asked, queued)
 	}
-	resume := resumeTaskOf(t, pool, engine, member.Key)
-	if err := startPromoted(ctx, pool, engine, *carried, claim.RoleImplementer); err != nil {
-		t.Fatalf("start the member's implementer from the read of its tasks: %v", err)
-	}
-	var owed *record.SuperviseRequest
-	for _, row := range startRequestsOf(t, pool, member.Key) {
-		if row.Role != claim.RoleImplementer || row.Generation != carried.Generation || row.Phase != carried.Phase || row.Tree != root.Tree {
-			t.Fatalf("the read of the member's tasks queued %+v, want its implementer's start alone, in its own run, tree and phase %q", row, carried.Phase)
-		}
-		if owed != nil {
-			t.Fatalf("the read of the member's tasks queued a second start of its implementer, %+v: its start is one row that carries the task", row)
-		}
-		owed = &row
-	}
-	if owed == nil || !implementerStartHolds(owed.Task, resume, claim.IssueBranch(member.Key)) || !owed.ResumeTask || !owed.NeedsSlot {
-		t.Fatalf("the member's start row = %+v, want the phase's resume task %q with the implementer's branch preparation, held for the member's slot", owed, resume)
-	}
+	w, board := nativeTaskRuntime(trees, sup)
+	implement := dispatch.WorkflowTask{ID: "implement", Role: string(claim.RoleImplementer), Agent: string(claim.RoleImplementer)}
 
 	run("the re-admitted tree's branches and relaunches")
 	run("the relaunches left over the branches")
+	var slots int
+	if err := pool.QueryRow(ctx, `select count(*) from slots where issue = $1`, member.Key).Scan(&slots); err != nil || slots != 0 {
+		t.Fatalf("the member holds %d admission slots before the controller's tick, %v; want none yet", slots, err)
+	}
+	if err := w.applyTaskSnapshot(ctx, taskReadSnapshot(*carried, implement), nil, nil); err != nil || len(board.taken()) != 0 {
+		t.Fatalf("the read of the member's tasks before its slot = %v and took %+v, want nothing taken: a task launches only for an admitted issue", err, board.taken())
+	}
 	applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
-	run("the member's resume task, once its slot came")
+	run("the rows of the member's admission")
+	launch, launched := takeFromTheTaskRead(t, ctx, w, board, *readIssue(t, pool, member.Key), implement).launch()
+	if !launched || launch.Claim != worker {
+		t.Fatalf("the read of the member's tasks launched %+v (found %t), want its attempt launched on the implementer %s", launch, launched, worker)
+	}
 	for _, tc := range []struct {
 		token   claim.Token
 		session string
@@ -854,8 +849,9 @@ func checkReopenedMembers(t *testing.T) {
 	}
 	machine, _ := sup.Machine(worker)
 	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
-	if got := machine.Claim(); got.Pending == nil || !implementerStartHolds(got.Pending.Task, resume, claim.IssueBranch(member.Key)) || got.Pending.Phase != carried.Phase {
-		t.Fatalf("the member's implementer holds %+v, want the phase's resume task with its branch preparation, carried by the row that waited for the slot", got.Pending)
+	bound, found, err := trees.LatestTaskLaunch(ctx, member.Key, implement.ID, launch.Attempt)
+	if got := machine.Claim(); err != nil || !found || bound.ProcessGeneration != got.Generation || bound.EndedAt != nil {
+		t.Fatalf("the member's task launch = %+v (found %t, %v) and its implementer = %+v, want the launch bound to the process its resume started", bound, found, err, got)
 	}
 	if resumes := resumesOf(rt, earlier); len(resumes) != 0 {
 		t.Fatalf("the member's planner came back on %+v, want it left down: no read of the member's tasks names a task of the planner", resumes)
@@ -942,6 +938,93 @@ func admitTheReenteredChild(t *testing.T, ctx context.Context, pool *store.Pool,
 	if asked == 0 {
 		t.Fatalf("the admission of the re-entered child %s asked for no read of its tasks, want the read that starts its worker", key)
 	}
+}
+
+type nativeTaskBoard struct {
+	dispatch.Client
+	dispatch.TaskWorkflowClient
+	mu     sync.Mutex
+	grants []dispatch.TaskGrant
+}
+
+func (b *nativeTaskBoard) TakeTask(_ context.Context, issue, task string, take dispatch.TaskTake) (dispatch.TaskGrant, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if take.RequestID == "" || take.TeamRun == "" {
+		return dispatch.TaskGrant{}, fmt.Errorf("a take of %s task %s names no request or team: %+v", issue, task, take)
+	}
+	grant := dispatch.TaskGrant{Task: task, TeamRun: take.TeamRun, Attempt: fmt.Sprintf("6f0c2b1e-4a7d-4c3e-8b9f-%012d", len(b.grants)+1)}
+	b.grants = append(b.grants, grant)
+	return grant, nil
+}
+
+func (b *nativeTaskBoard) ConfirmTaskLaunch(_ context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	if binding.BindingID == "" || binding.TeamRun == "" {
+		return report.Confirmation{}, fmt.Errorf("a confirmation of %s attempt %s launch %d names no binding or team: %+v", issue, attempt, number, binding)
+	}
+	return report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{Workspace: "issue", PlaceKey: issue}}, nil
+}
+
+func (b *nativeTaskBoard) taken() []dispatch.TaskGrant {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.grants)
+}
+
+func nativeTaskRuntime(st *store.Store, sup *supervisor) (*workflowRuntime, *nativeTaskBoard) {
+	board := &nativeTaskBoard{}
+	return &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: board, dispatchProject: "LEGION", projectID: "legion",
+		outbox: &outbox{supervisor: sup}, log: quietLogger()}, board
+}
+
+func taskReadSnapshot(issue record.Issue, task dispatch.WorkflowTask) dispatch.WorkflowSnapshot {
+	snapshot := dispatch.WorkflowSnapshot{Issue: issue.Key, Project: "LEGION", Revision: issue.LastDispatchSeq, Status: issue.Status,
+		Open: true, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true},
+		Plan:  &dispatch.WorkflowPlan{ID: "plan-" + issue.Key, Tasks: []dispatch.WorkflowTask{task}},
+		Tasks: []dispatch.WorkflowTaskSlot{{ID: task.ID, Key: task.ID, Role: task.Role, Ready: true, ReadinessRevision: issue.LastDispatchSeq}}}
+	if parent := intake.ParentKey(issue.Parent); parent != "" {
+		snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "default/" + issue.Key}
+	}
+	return snapshot
+}
+
+type taskRead struct {
+	t        *testing.T
+	ctx      context.Context
+	w        *workflowRuntime
+	snapshot dispatch.WorkflowSnapshot
+	task     dispatch.WorkflowTask
+	grant    dispatch.TaskGrant
+}
+
+func takeFromTheTaskRead(t *testing.T, ctx context.Context, w *workflowRuntime, board *nativeTaskBoard, issue record.Issue, task dispatch.WorkflowTask) *taskRead {
+	t.Helper()
+	snapshot := taskReadSnapshot(issue, task)
+	granted := len(board.taken())
+	if err := w.applyTaskSnapshot(ctx, snapshot, nil, nil); err != nil {
+		t.Fatalf("apply the read of %s's tasks with task %s ready: %v", issue.Key, task.ID, err)
+	}
+	grants := board.taken()
+	if len(grants) != granted+1 || grants[granted].Task != task.ID {
+		t.Fatalf("the read of %s (%q) with task %s ready took %+v, want that task taken once", issue.Key, issue.Status, task.ID, grants[granted:])
+	}
+	return &taskRead{t: t, ctx: ctx, w: w, snapshot: snapshot, task: task, grant: grants[granted]}
+}
+
+func (r *taskRead) launch() (store.SavedTaskLaunch, bool) {
+	r.t.Helper()
+	r.snapshot.Revision++
+	r.snapshot.Tasks = []dispatch.WorkflowTaskSlot{{ID: r.task.ID, Key: r.task.ID, Role: r.task.Role, TeamRun: r.grant.TeamRun,
+		Attempt: r.grant.Attempt, LaunchReady: true, ReadinessRevision: r.snapshot.Revision}}
+	r.snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: r.grant.Attempt, TaskKey: r.task.ID, TeamRun: r.grant.TeamRun, Current: true, Definition: r.task}}
+	if err := r.w.applyTaskSnapshot(r.ctx, r.snapshot, nil, nil); err != nil {
+		r.t.Fatalf("apply the read of %s's tasks with attempt %s of task %s ready to launch: %v", r.snapshot.Issue, r.grant.Attempt, r.task.ID, err)
+	}
+	launch, found, err := r.w.bootStore.LatestTaskLaunch(r.ctx, r.snapshot.Issue, r.task.ID, r.grant.Attempt)
+	if err != nil {
+		r.t.Fatalf("read the launch of %s attempt %s: %v", r.snapshot.Issue, r.grant.Attempt, err)
+	}
+	return launch, found
 }
 
 func TestAProductionCheckLookStillStartsItsRole(t *testing.T) {
