@@ -30,18 +30,22 @@ func (c *StatementCounter) Record(statements ...SentStatement) {
 type StatementCounterHookKey struct{}
 
 func (c *StatementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	c.recordAndHook(ctx, data)
+	return ctx
+}
+
+func (c *StatementCounter) recordAndHook(ctx context.Context, data pgx.TraceQueryStartData) {
 	c.Record(SentStatement{Sql: data.SQL, Args: data.Args})
 	if hook, ok := ctx.Value(StatementCounterHookKey{}).(func(pgx.TraceQueryStartData)); ok {
 		hook(data)
 	}
-	return ctx
 }
 
 func (c *StatementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (c *StatementCounter) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	for _, queued := range data.Batch.QueuedQueries {
-		c.Record(SentStatement{Sql: queued.SQL, Args: queued.Arguments})
+		c.recordAndHook(ctx, pgx.TraceQueryStartData{SQL: queued.SQL, Args: queued.Arguments})
 	}
 	return ctx
 }
