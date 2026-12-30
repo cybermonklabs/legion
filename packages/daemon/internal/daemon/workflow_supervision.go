@@ -79,9 +79,26 @@ func failedChildArchitect(c supervise.Claim, state supervise.ClaimState) bool {
 	return state == supervise.StateFailed && ownChildArchitect(c)
 }
 
+func failedUnnamedArchitect(c supervise.Claim) bool {
+	return c.State == supervise.StateFailed && c.Role == claim.RoleArchitect && intake.NamedClaim(c) == ""
+}
+
+func (w *workflowRuntime) childArchitectInItsOwnTree(ctx context.Context, c supervise.Claim) (bool, error) {
+	if c.Role != claim.RoleArchitect || !claim.IsTreeRoot(c.Issue, c.Tree) || intake.NamedClaim(c) != "" || w.pool == nil || w.records == nil {
+		return false, nil
+	}
+	return store.ReadOnly(ctx, w.pool, "read whether the architect's issue is a child", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		issue, err := w.records.Issue(ctx, tx, c.Issue)
+		return err == nil && issue != nil && !claim.IsTreeRoot(issue.Key, issue.Tree), err
+	})
+}
+
 func (w *workflowRuntime) ownsChildArchitectTerminal(ctx context.Context, c supervise.Claim, state supervise.ClaimState) (bool, error) {
 	if failedChildArchitect(c, state) {
 		return true, nil
+	}
+	if state == supervise.StateFailed {
+		return w.childArchitectInItsOwnTree(ctx, c)
 	}
 	if state != supervise.StateReady || !ownChildArchitect(c) ||
 		c.NativeTaskStartBinding != "" || (c.Pending != nil && c.Pending.TaskLaunch != nil) {

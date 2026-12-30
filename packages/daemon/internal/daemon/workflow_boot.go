@@ -196,7 +196,7 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 	for i, c := range owed {
 		if !applied[ids[i]] {
 			unapplied = append(unapplied, c)
-		} else if w.engine != nil && failedChildArchitect(c, c.State) {
+		} else if w.engine != nil && failedUnnamedArchitect(c) {
 			repairing, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 			err := store.TransactScoped(w.engine.OpenFact(repairing), w.pool, "retry a failed child architect at boot", treelock.Exclusive(),
 				func(ctx context.Context, tx pgx.Tx) error {

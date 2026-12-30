@@ -167,7 +167,7 @@ sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/<name>_way_back.sql |
 
 - `child_architect_retry_way_back.sql`, for a rollback below the release that automatically retries a failed child architect.
   The earlier daemon rejects `retryFailedLaunch` on starts, `childArchitectFailure` on notices, and `claim` on `worker-died` notices.
-  Run the procedure with the database's daemons stopped before pinning the earlier image. It removes the project's automatic retries, child architect failure notices and saved publication keys for those notices. It keeps named architect worker failure notices and strips their `claim` field so the earlier daemon can read them.
+  Run the procedure with the database's daemons stopped before pinning the earlier image. It removes the project's automatic retries, child architect failure notices and saved publication keys for those notices. It keeps named architect worker failure notices, strips their `claim` field, and clears the message their first publish kept (`outbox.first_publish`), so the earlier daemon composes them again without the field and can read them.
   The earlier daemon can still start the child architect on an operator retry. When you roll forward, the daemon checks the stored failed claims and queues retries for eligible child architects again.
 
 - `plan_needs_way_back.sql`, for a rollback below the release that records each task's needs.
