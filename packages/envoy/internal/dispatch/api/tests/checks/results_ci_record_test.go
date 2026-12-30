@@ -405,7 +405,7 @@ func ciOneAnswerRows(t *testing.T) []ciOneAnswerRow {
 
 func storeOneAnswerMap(t *testing.T, database *store.Store) {
 	t.Helper()
-	apitest.StoreCIChecksMapWith(t, database, "acme/entries", ciMapCommit, nil, nil, nil, map[string]string{
+	apitest.StoreCIChecksMapWith(t, database, "acme/entries", apitest.CiMapCommit, nil, nil, nil, map[string]string{
 		"unit-tests-2 / test": ".github/workflows/run-required-jobs.yaml",
 		ciSkippedShareJob:     ciDispatchedFile,
 	})

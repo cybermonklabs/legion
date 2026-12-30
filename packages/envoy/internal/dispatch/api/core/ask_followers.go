@@ -26,26 +26,33 @@ const (
 	AskOwnerByID    = `from asks a where a.id = $1`
 )
 
-func FollowerPathSession(w http.ResponseWriter, r *http.Request, follow bool) (string, bool) {
+func (s *Server) FollowerPathSession(w http.ResponseWriter, r *http.Request, follow bool) (string, bool) {
 	sent := r.PathValue("session_id")
 	WarnOfALoneCR(r, "session_id", sent)
-	sessionID := strings.TrimSpace(sent)
-	if sessionID == "" {
-		WriteError(w, r, apicode.FollowerInput, "follower session id is required")
-		return "", false
-	}
-	if follow && !native.ValidSubjectToken(sessionID) {
-		WriteError(w, r, apicode.FollowerInput, "follower session id must be one literal notification address token")
+	sessionID, err := FollowerSessionOf(sent, follow)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return "", false
 	}
 	return sessionID, true
+}
+
+func FollowerSessionOf(sent string, follow bool) (string, error) {
+	sessionID := strings.TrimSpace(sent)
+	if sessionID == "" {
+		return "", Errorf(apicode.FollowerInput, "follower session id is required")
+	}
+	if follow && !native.ValidSubjectToken(sessionID) {
+		return "", Errorf(apicode.FollowerInput, "follower session id must be one literal notification address token")
+	}
+	return sessionID, nil
 }
 
 func (s *Server) AskFollowerActor(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, person bool, sessionID string, named *model.Actor,
 ) (model.Actor, bool) {
 	asTheSession, sessionErr := s.BearerSessionActor(r, actor, named)
-	if person && (sessionErr != nil || asTheSession.ID != sessionID) {
+	if AskFollowerActsAsPerson(asTheSession, sessionErr, person, sessionID) {
 		acting, ok := s.ActingPerson(w, r)
 		if !ok || !s.pathSessionOfThePerson(w, r, acting, sessionID) {
 			return model.Actor{}, false
@@ -61,6 +68,10 @@ func (s *Server) AskFollowerActor(
 		return model.Actor{}, false
 	}
 	return asTheSession, true
+}
+
+func AskFollowerActsAsPerson(asTheSession model.Actor, sessionErr error, person bool, sessionID string) bool {
+	return person && (sessionErr != nil || asTheSession.ID != sessionID)
 }
 
 var errFollowerOfAnotherSession = errors.New("api: a follower write reached its handler acting as a session other than the path's, which its caller rule refuses")
