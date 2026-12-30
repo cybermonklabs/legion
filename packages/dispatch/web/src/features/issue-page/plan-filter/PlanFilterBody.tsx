@@ -76,6 +76,7 @@ export type PlanReads =
     };
 
 export function PlanFilterBody({
+  children,
   due,
   emptyLine,
   filtered,
@@ -88,6 +89,7 @@ export function PlanFilterBody({
   stepsRead,
   ...tree
 }: ComponentProps<typeof IssueTree> & {
+  children?: (steps: boolean) => ReactNode;
   /** The issue's due date, `YYYY-MM-DD`: the chart marks the end of that day in the
    *  reader's zone, and nothing where none is given. */
   due?: string | undefined;
@@ -311,7 +313,7 @@ export function PlanFilterBody({
             onClick={() => show(true)}
             variant={steps ? "primary" : "secondary"}
           >
-            {PLAN_WORDS.steps}
+            {PLAN_WORDS.tasks}
           </Button>
         </div>
       )}
@@ -384,6 +386,7 @@ export function PlanFilterBody({
           timeZone={timeZone}
         />
       )}
+      {children?.(steps)}
     </div>
   );
   return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;

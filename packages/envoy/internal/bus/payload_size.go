@@ -6,25 +6,45 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func (c *Client) checkSend(msg *nats.Msg) error {
 	return payloadTooLarge(int64(MessageBytes(msg)), c.payloadLimit())
 }
 
+func windowSendTooLarge(msg *nats.Msg, laterCopy bool, limit int64) error {
+	room := int64(0)
+	if !laterCopy && leavesOriginRoom(msg.Subject) {
+		room = native.OriginHeaderRoomBytes
+	}
+	return tooLargeLeaving(room, int64(MessageBytes(msg)), limit)
+}
+
+func leavesOriginRoom(subject string) bool {
+	_, perSession := contracts.PerSessionFormOf(subject)
+	return perSession || strings.HasPrefix(subject, contracts.AgentTopicPrefix) || strings.HasPrefix(subject, KeptRoleSubjectPrefix)
+}
+
 func (c *Client) payloadLimit() int64 {
-	limit, answered := readPayloadLimit(context.Background(), c.Connection())
+	limit, _ := c.payloadLimitOf(c.Connection())
+	return limit
+}
+
+func (c *Client) payloadLimitOf(conn *nats.Conn) (limit int64, answered bool) {
+	limit, answered = readPayloadLimit(context.Background(), conn)
 	if !answered {
 		limit = c.maxPayload.Load()
 	}
 	if c.maxPayloadCap > 0 && limit > c.maxPayloadCap {
-		return c.maxPayloadCap
+		limit = c.maxPayloadCap
 	}
-	return limit
+	return limit, answered
 }
 
 func (c *Client) PayloadLimit() int64 { return c.payloadLimit() }
@@ -43,14 +63,11 @@ func readPayloadLimit(ctx context.Context, conn *nats.Conn) (int64, bool) {
 }
 
 func (c *Client) TooLargeToPublish(item contracts.Envelope) error {
-	return c.tooLargeUnder(item, StoredMsgID(item))
+	return c.TooLargeToPublishAs(item, StoredMsgID(item))
 }
 
-func (c *Client) TooLargeToPublishByKey(item contracts.Envelope) error {
-	return c.tooLargeUnder(item, KeyedMsgID(item, item.Topic))
-}
-
-func (c *Client) tooLargeUnder(item contracts.Envelope, msgID string) error {
+// TooLargeToPublishAs refuses item where its own publish on its topic, stored under msgID, would be too large.
+func (c *Client) TooLargeToPublishAs(item contracts.Envelope, msgID string) error {
 	size, maxPayload, measured := c.measured(item)
 	if !measured {
 		return nil
@@ -61,13 +78,19 @@ func (c *Client) tooLargeUnder(item contracts.Envelope, msgID string) error {
 	return ownTopicTooLarge(size, msgIDHeader(msgID), item.Topic, maxPayload)
 }
 
-func (c *Client) TooLargeToStore(item contracts.Envelope, msgID string) error {
+// SessionCopyTooLarge refuses a copy of item, stored under msgID, that leaves less than
+// native.OriginHeaderRoomBytes free under the server's max payload: the size check of a publisher's copy
+// for one session or for a role.
+func (c *Client) SessionCopyTooLarge(item contracts.Envelope, msgID string) error {
+	return c.sessionCopyTooLarge(item, msgIDHeader(msgID))
+}
+
+func (c *Client) sessionCopyTooLarge(item contracts.Envelope, header nats.Header) error {
 	size, maxPayload, measured := c.measured(item)
 	if !measured {
 		return nil
 	}
-	header := msgIDHeader(msgID)
-	return payloadTooLarge(size+int64(MessageBytes(&nats.Msg{Header: header})), maxPayload)
+	return tooLargeLeaving(native.OriginHeaderRoomBytes, size+int64(MessageBytes(&nats.Msg{Header: header})), maxPayload)
 }
 
 func (c *Client) RelayFrameTooLarge(subject string, item contracts.Envelope, msgID string, keep Keep) error {
@@ -121,10 +144,14 @@ func (c *Client) refused(err error, msg *nats.Msg) error {
 }
 
 func payloadTooLarge(size, maxPayload int64) error {
-	if maxPayload <= 0 || size <= maxPayload {
+	return tooLargeLeaving(0, size, maxPayload)
+}
+
+func tooLargeLeaving(room, size, maxPayload int64) error {
+	if maxPayload <= 0 || size+room <= maxPayload {
 		return nil
 	}
-	return pastMaxPayload(size, maxPayload)
+	return &MessageTooLargeError{Size: size, MaxPayload: maxPayload, Room: room}
 }
 
 func pastMaxPayload(size, maxPayload int64) error {
@@ -132,7 +159,7 @@ func pastMaxPayload(size, maxPayload int64) error {
 }
 
 type MessageTooLargeError struct {
-	Size, Data, MaxPayload int64
+	Size, Data, MaxPayload, Room int64
 }
 
 func (e *MessageTooLargeError) Error() string {
@@ -140,7 +167,11 @@ func (e *MessageTooLargeError) Error() string {
 		return fmt.Sprintf("%s: a message of %d bytes, which reaches a session in a relay frame of %d bytes with the relay's headers, against the server's max payload of %d bytes",
 			ErrTooLarge, e.Data, e.Size, e.MaxPayload)
 	}
-	return fmt.Sprintf("%s: a message of %d bytes, its headers included, against the server's max payload of %d bytes", ErrTooLarge, e.Size, e.MaxPayload)
+	refusal := fmt.Sprintf("%s: a message of %d bytes, its headers included, against the server's max payload of %d bytes", ErrTooLarge, e.Size, e.MaxPayload)
+	if e.Room > 0 {
+		refusal += fmt.Sprintf(", of which a copy for a session leaves %d bytes free for a later copy's headers", e.Room)
+	}
+	return refusal
 }
 
 func (e *MessageTooLargeError) Unwrap() error { return ErrTooLarge }

@@ -9,12 +9,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -282,6 +284,14 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 	for _, recipient := range broadcast.Recipients {
 		owed[recipient.Message.ID] = "the broadcast's copy for " + recipient.SessionID
 	}
+	allStored := func() ([]intentSend, bool) {
+		for id := range owed {
+			if len(listener.storedOf(id)) == 0 {
+				return listener.sends(), false
+			}
+		}
+		return listener.sends(), true
+	}
 
 	for _, repeat := range []struct {
 		what, path, body, key string
@@ -303,13 +313,7 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 			t.Errorf("the %s's keyed repeat on the %s answered %s", repeat.what, builds.previousName(), again)
 		}
 	}
-	testwait.Until(t, "the "+builds.previousName()+", which knows delivery intents and holds the publisher hold, to relay every delivery this build committed", func() ([]intentSend, bool) {
-		stored := 0
-		for id := range owed {
-			stored += len(listener.storedOf(id))
-		}
-		return listener.sends(), stored >= len(owed)
-	})
+	testwait.Until(t, "the "+builds.previousName()+", which knows delivery intents and holds the publisher hold, to relay every delivery this build committed", allStored)
 
 	for _, retry := range []struct {
 		what, path, body string
@@ -330,21 +334,18 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 	}
 
 	stop(t, previous)
-	testwait.Until(t, "this build to relay every delivery it committed", func() ([]intentSend, bool) {
-		sends := listener.sends()
-		stored := 0
-		for id := range owed {
-			stored += len(listener.storedOf(id))
-		}
-		return sends, stored >= len(owed)
-	})
+	testwait.Until(t, "this build to relay every delivery it committed", allStored)
 	testwait.Span(t, 3*intentSweep, "No test state can show that this build stores no second copy: its "+
 		"relay and its sweep run in its own process, outside synctest, and a second store would show only "+
 		"at the listener. The span is three of the maintenance loop's passes (intentSweep), which give the "+
 		"relay and the sweep a second pass each.")
+	retryKey := model.CommentMentionIdempotencyKey(comment.ID, "session:"+intentSessionOne, "steer", 2)
 	for id, what := range owed {
-		if stored := listener.storedOf(id); len(stored) != 1 {
-			t.Errorf("%s (%s) was stored %d times, want once: %+v", what, id, len(stored), listener.sendsOf(id))
+		stored := listener.storedOf(id)
+		first := slices.DeleteFunc(slices.Clone(stored), func(send intentSend) bool { return send.key == retryKey })
+		if len(first) != 1 || len(stored) > 2 {
+			t.Errorf("%s (%s) was stored %d times, want once, and once more only under a Retry's key %s: %+v",
+				what, id, len(stored), retryKey, listener.sendsOf(id))
 		}
 	}
 	if t.Failed() {
@@ -415,8 +416,7 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 	}
 	testwait.Span(t, 5*time.Second, "No test state can show that this build sends no delivery twice: its "+
 		"relay runs in its own process, outside synctest, and a second send would show only at the "+
-		"listener. The span is the five seconds this row held for a second send before testsleep, more "+
-		"than two of the maintenance loop's passes (intentSweep).")
+		"listener. The span is five seconds, more than two of the maintenance loop's passes (intentSweep).")
 	if sends := listener.sends(); len(sends) != len(owed) {
 		t.Errorf("the listener took %d sends in all, want %d (one per delivery): %+v", len(sends), len(owed), sends)
 	}

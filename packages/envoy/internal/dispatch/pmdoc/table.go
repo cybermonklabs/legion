@@ -79,12 +79,17 @@ func (p tablePadding) cells() int {
 }
 
 type WriteBudget struct {
-	cells    int
-	tables   int
-	limit    int
-	scope    string
-	elements elementCount
+	cells        int
+	tables       int
+	limit        int
+	scope        string
+	elements     elementCount
+	inlinedBytes int
+	definitions  bool
 }
+
+// ReadLinkDefinition reports whether a write charged to b read a link reference definition.
+func (b *WriteBudget) ReadLinkDefinition() bool { return b.definitions }
 
 func NewWriteBudget() *WriteBudget {
 	return &WriteBudget{limit: maxTablePaddingCells, scope: "this write", elements: newElementCount(MaxDocumentElements)}

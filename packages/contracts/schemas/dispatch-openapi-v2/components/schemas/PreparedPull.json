@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "base_ref": {
+      "type": "string"
+    },
+    "branch": {
+      "type": "string"
+    },
+    "head": {
+      "type": "string"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "repository": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repository",
+    "number",
+    "branch",
+    "head",
+    "base_ref"
+  ],
+  "type": "object"
+}

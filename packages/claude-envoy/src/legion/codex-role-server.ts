@@ -4,7 +4,10 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { holdSecret, scrub, scrubError } from "@legion/contracts/held-secrets"
 import { LegionRegisterResponse } from "@legion/contracts/legion-api"
+import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
+import { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { readSecretFile } from "@legion/envoy-client/secret-file"
+import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings"
 import {
   callReadyWithRetry,
   createLegionDaemonClient,
@@ -18,6 +21,7 @@ import {
   executePhaseOp,
   phaseOpParameters,
   pluginBuildOf,
+  replayPendingTaskReports,
 } from "@legion/pi-shared/legion-phase-ops"
 import { REGISTER_RETRY_BUDGET_MS } from "@legion/pi-shared/register-retry-budget"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
@@ -44,6 +48,7 @@ import {
 import { codexWorkspaceJj, prepareWorkingCopy, WORKING_COPY_PARAMETERS } from "./codex-working-copy"
 
 const BUILD = pluginBuildOf(pkg, import.meta.dir)
+const CLAIM_READY_POLL_MS = 1_000
 const ROLE = "implementer"
 const BoundClaim = z.strictObject({
   marker: CodexThreadMarker,
@@ -61,22 +66,16 @@ const ImplementerOp = z.enum([
   "report_defect",
 ])
 const ToolOp = z.object({ op: ImplementerOp })
-const ToolInput = ToolOp.extend({ ...phaseOpParameters(z), ...WORKING_COPY_PARAMETERS }).omit({
-  body: true,
-  comments: true,
-  event: true,
-  pull_request: true,
-  merged_pull_request: true,
-})
+const ToolInput = ToolOp.extend({ ...phaseOpParameters(z), ...WORKING_COPY_PARAMETERS })
 const tool = {
   name: "legion",
   description:
     "Perform a workflow operation for this Legion implementer. " +
     "Use read_record to read the daemon's issue record. " +
-    "Use prepare_working_copy to open your assigned branch and use the workspace it returns as your working directory. " +
+    "Use prepare_working_copy to open your assigned branch. Use the returned workspace when preparation succeeds. Follow the role's recovery instructions when it fails. " +
     "Pass from when the task names a branch's starting revision, or base and merged_head when it names the merge a next change starts from. " +
-    "Call handoff_complete with a summary and the implementation report as JSON text after pushing the " +
-    "commit the report names in head and opening its pull request. A refused completion moves nothing. " +
+    "Call handoff_complete with a summary and the implementation report as JSON text after pushing the commit you name in head on the assigned branch. " +
+    "Open or reuse a pull request only when the assignment calls for one. Give the exact pushed head and omit pull_request when the assignment calls only for a push. A refused completion moves nothing. " +
     "Follow its remedy and retry only when the response tells you to. " +
     "Use request_backward_move to request an earlier phase of your own task. " +
     "Use declare_wait to tell the daemon what you are waiting on and when to wake you. " +
@@ -243,6 +242,16 @@ async function authorizedClaim(
   return { ...registration, secret: holdSecret(registration.secret), sessionID: marker.threadId }
 }
 
+async function roleDispatch(session: string): Promise<DispatchClient | undefined> {
+  const env = process.env
+  const settings = await sessionDispatchSettings(sessionConfigFile("codex", env), env, {
+    cwd: process.cwd(),
+    session,
+  })
+  const active = activeDispatchSettings(settings.dispatch)
+  return active === null ? undefined : new DispatchClient(active.url, active.credential)
+}
+
 async function serveRole(config: RoleConfig): Promise<void> {
   const server = new Server(
     { name: "legion", version: BUILD.version },
@@ -252,6 +261,17 @@ async function serveRole(config: RoleConfig): Promise<void> {
   server.onclose = () => stopping.abort()
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [tool] }))
   let waitDeclaration = Promise.resolve()
+  let replayed = false
+  const replayReports = ({ sessionID }: ClaimCapability): void => {
+    if (replayed) return
+    replayed = true
+    void replayPendingTaskReports({
+      session: sessionID,
+      dispatch: () => roleDispatch(sessionID),
+      signal: stopping.signal,
+      warn: (message) => process.stderr.write(`legion: ${scrub(message)}\n`),
+    })
+  }
   server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     if (request.params.name !== tool.name) throw new Error("Unknown Legion tool")
     const operation = ToolOp.safeParse(request.params.arguments)
@@ -259,6 +279,7 @@ async function serveRole(config: RoleConfig): Promise<void> {
       throw new Error("This operation is unavailable to the Codex implementer")
     }
     const claim = await authorizedClaim(config, request.params._meta?.["threadId"])
+    replayReports(claim)
     const daemon = config.daemon
     const cancelled = AbortSignal.any([signal, stopping.signal])
     const untilCancelled = { home: config.home, ...claim, retryLockedUntil: cancelled }
@@ -299,6 +320,7 @@ async function serveRole(config: RoleConfig): Promise<void> {
               build: BUILD,
               handoffReport: paneHandoffReport(process.env, jj),
               branchHead: (step) => findPushedBranchHead({ env: process.env, step, jj }),
+              dispatch: () => roleDispatch(claim.sessionID),
               restart: { signal },
             },
             args,
@@ -324,6 +346,16 @@ async function serveRole(config: RoleConfig): Promise<void> {
   })
   await server.connect(new StdioServerTransport())
   process.stdin.once("end", () => stopping.abort())
+  while (!replayed && !stopping.signal.aborted) {
+    try {
+      const { threadId } = await readCodexThreadMarker(config.markerFile)
+      replayReports(await authorizedClaim(config, threadId))
+    } catch {
+      await delay(CLAIM_READY_POLL_MS, undefined, { signal: stopping.signal }).catch(
+        () => undefined,
+      )
+    }
+  }
 }
 
 if (import.meta.main) {

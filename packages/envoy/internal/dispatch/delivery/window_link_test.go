@@ -37,16 +37,23 @@ func seedLinkIssues(t *testing.T, ctx context.Context, pool *store.Pool, count i
 	}
 }
 
+// seedReadHead stores repo#number's head row as a complete read stores it, with GitHub's ids of
+// the pull request (withTestHeadIDs), the ones linkTestPull answers for it: every read and event
+// that writes a read row carries them.
 func seedReadHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, state, issue string) {
 	t.Helper()
 	read := time.Now()
+	marks, err := unreadMarksMade(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
 	head := PullRequestHead{Repo: repo, Number: number, HeadSHA: fmt.Sprintf("head-%d", number), HeadRef: fmt.Sprintf("branch-%d", number),
 		BaseRef: "main", State: state, AttributionSource: "none", AttributionComplete: true,
-		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), CheckedAt: &read}
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), CheckedAt: &read, unreadMarks: marks}
 	if issue != "" {
 		head.IssueKey, head.AttributionSource, head.Title = &issue, string(sourceTitleBody), issue+": the work"
 	}
-	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+	if err := UpsertPullRequestHead(ctx, pool, nil, withTestHeadIDs(head)); err != nil {
 		t.Fatalf("seed the head row of %s#%d: %v", repo, number, err)
 	}
 }
@@ -165,7 +172,7 @@ func testHeadAndUncommittedLink(t *testing.T, reopen bool) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := windowVerdicts(t, ctx, r.pool)["head-41"], "failure Not judged: the Dispatch issue of #40"; got != want {
+	if got, want := windowVerdicts(t, ctx, r.pool)["head-41"], "failure Not judged: #41 waits for whether #40 holds it; the Dispatch issue of #40"; got != want {
 		t.Fatalf("#41 after the attribution changed: %q, want %q", got, want)
 	}
 	if err := r.Refresh(ctx); err != nil {
@@ -233,13 +240,23 @@ func TestALinkMarkWakesTheWindowRefreshOfItsRepositoryAlone(t *testing.T) {
 	}
 }
 
+// linkTestPull is GitHub's REST read of acme/widgets#number with its ids, as GitHub always
+// answers it: the pull request's own (testPullRequestID) and its base repository's
+// (windowRESTBase), the id seedProjectRepository records for the project.
 func linkTestPull(number int, title string) map[string]any {
 	return map[string]any{
-		"number": number, "title": title, "body": "", "html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
-		"state": "open", "merged": false, "updated_at": "2026-03-01T00:00:00Z",
+		"id": testPullRequestID("acme/widgets", number), "number": number, "title": title, "body": "",
+		"html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
+		"state":    "open", "merged": false, "updated_at": "2026-03-01T00:00:00Z",
 		"head": map[string]any{"ref": fmt.Sprintf("branch-%d", number), "sha": fmt.Sprintf("head-%d", number), "repo": map[string]any{"full_name": "acme/widgets"}},
-		"base": map[string]any{"ref": "main"},
+		"base": windowRESTBase("main"),
 	}
+}
+
+// windowRESTBase is the base of a REST read of an acme/widgets pull request on ref: the ref and
+// the base repository with GitHub's id of it (testRepositoryID).
+func windowRESTBase(ref string) map[string]any {
+	return map[string]any{"ref": ref, "repo": map[string]any{"id": testRepositoryID("acme/widgets"), "full_name": "acme/widgets"}}
 }
 
 func windowRESTReads(fake *windowTestGitHub) map[string]int {
@@ -403,6 +420,7 @@ func TestALinkThatOvertakesTheWindowsReadIsReadAgain(t *testing.T) {
 
 type pauseAfterQuery struct {
 	sql     string
+	skip    atomic.Int32
 	once    sync.Once
 	paused  chan struct{}
 	release chan struct{}
@@ -437,6 +455,9 @@ func (p *pauseAfterQuery) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data p
 func (p *pauseAfterQuery) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func (p *pauseAfterQuery) pause() {
+	if p.skip.Add(-1) >= 0 {
+		return
+	}
 	p.once.Do(func() {
 		close(p.paused)
 		<-p.release
@@ -462,13 +483,13 @@ func TestAnOlderEventCannotReplaceACompletedLinkRead(t *testing.T) {
 			seedReadyPull(t, ctx, pool, 20, "LINK-3")
 			seedReadyPull(t, ctx, pool, 30, "LINK-2")
 			const updated = "2026-03-01T00:00:00Z"
-			payload := map[string]string{
+			payload := withTestIDs(map[string]string{
 				"kind": "pr", "action": "edited", "repo": "acme/widgets", "number": "20",
 				"title": "LINK-3: the work", "body": "", "head_ref": "branch-20",
 				"head_repo": "acme/widgets", "head_sha": "head-20", "base_ref": "main",
 				"state": "open", "merged": "false", "url": "https://github.com/acme/widgets/pull/20",
 				"updated_at": updated,
-			}
+			}, "acme/widgets", 20)
 			fake.mu.Lock()
 			fake.rest[20] = linkTestPull(20, payload["title"])
 			fake.rest[20]["updated_at"] = updated
@@ -591,13 +612,13 @@ func TestAnEventRechecksAttributionAfterWaitingForTheHeadLock(t *testing.T) {
 	intake := newIntake(tuningFor(t), nil, pool, nil, r.github, events.NewBroker(), nil, r.attributor)
 	done := make(chan error, 1)
 	go func() {
-		_, err := intake.recordPullRequestHead(ctx, map[string]string{
+		_, err := intake.recordPullRequestHead(ctx, withTestIDs(map[string]string{
 			"kind": "pr", "action": "edited", "repo": "acme/widgets", "number": "20",
 			"title": "LINK-3: the work", "body": "", "head_ref": "branch-20",
 			"head_repo": "acme/widgets", "head_sha": "head-20", "base_ref": "main",
 			"state": "open", "merged": "false", "url": "https://github.com/acme/widgets/pull/20",
 			"updated_at": "2026-03-01T00:00:00Z",
-		}, 20)
+		}, "acme/widgets", 20), 20)
 		done <- err
 	}()
 	storetest.WaitForLockWaiters(t, holder, 1)
@@ -673,10 +694,10 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 			fake.handle("GET /repos/acme/widgets/pulls/40", func(w http.ResponseWriter, _ *http.Request) {
 				reads.Add(1)
 				mustEncode(t, w, map[string]any{
-					"number": 40, "title": "LINK-1: the work", "body": "", "html_url": url,
+					"id": testPullRequestID("acme/widgets", 40), "number": 40, "title": "LINK-1: the work", "body": "", "html_url": url,
 					"state": "open", "merged": false, "updated_at": "2026-03-01T00:00:00Z",
 					"head": map[string]any{"ref": "branch-40", "sha": "head-40", "repo": map[string]any{"full_name": "acme/widgets"}},
-					"base": map[string]any{"ref": "main"},
+					"base": windowRESTBase("main"),
 				})
 			})
 			fake.handle("GET /repos/acme/widgets/pulls/40/commits", func(w http.ResponseWriter, _ *http.Request) {
@@ -842,7 +863,7 @@ func TestACloseBeforeAnUnlinksMarkCommitsEndsOnTheIssueThatDecidesThen(t *testin
 				t.Fatal(err)
 			}
 			defer rollbackOnItsOwnContext(ctx, mark)
-			if tag, err := mark.Exec(ctx, leaveHeadsUnread, []string{gadgetsRepo}, []int64{number}); err != nil || tag.RowsAffected() != 1 {
+			if tag, err := mark.Exec(ctx, leaveHeadUnread, gadgetsRepo, number); err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("leave #%d unread, uncommitted: %v (%v)", number, err, tag)
 			}
 			pull := headReadPullJSON(number, false)
@@ -958,9 +979,10 @@ func windowFree(n int) string {
 func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 	t.Parallel()
 	const (
-		q, p    = "head-20", "head-30"
-		qURL    = "https://github.com/acme/widgets/pull/20"
-		pending = "failure Not judged: the Dispatch issue of #20"
+		q, p     = "head-20", "head-30"
+		qURL     = "https://github.com/acme/widgets/pull/20"
+		qPending = "failure Not judged: #20 waits for its Dispatch issue"
+		pPending = "failure Not judged: #30 waits for whether #20 holds it; the Dispatch issue of #20"
 	)
 	for _, row := range []struct {
 		name              string
@@ -1012,7 +1034,7 @@ func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 				t.Fatal("setup: #20 owes the window no read after a read its link overtook")
 			}
 			requireVerdicts(t, "while the read #20's links owe is pending, #20's row naming the overtaken "+row.overtaken,
-				windowVerdicts(t, ctx, pool), map[string]string{q: pending, p: pending})
+				windowVerdicts(t, ctx, pool), map[string]string{q: qPending, p: pPending})
 
 			if err := r.Refresh(ctx); err != nil {
 				t.Fatalf("the next refresh: %v", err)
@@ -1053,7 +1075,8 @@ func TestAQueuedPullRequestKeepsItsVerdictWhileItsLinkReadIsOwed(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireVerdicts(t, "with #20 dequeued and its link's read still owed", windowVerdicts(t, ctx, r.pool),
-		map[string]string{"head-20": "failure Not judged: the Dispatch issue of #20", "head-30": "failure Not judged: the Dispatch issue of #20"})
+		map[string]string{"head-20": "failure Not judged: #20 waits for its Dispatch issue",
+			"head-30": "failure Not judged: #30 waits for whether #20 holds it; the Dispatch issue of #20"})
 }
 
 func TestTheWindowsEvaluatorWakesWhenALinkReadIsOwedAndWhenItEnds(t *testing.T) {
@@ -1236,8 +1259,9 @@ func TestALinkOwesNoReadToARepositoryTheWindowDoesNotRunFor(t *testing.T) {
 func TestAStampOnlyAnswerLeavesTheLinkReadOwed(t *testing.T) {
 	t.Parallel()
 	const (
-		q, p    = "head-20", "head-30"
-		pending = "failure Not judged: the Dispatch issue of #20"
+		q, p     = "head-20", "head-30"
+		qPending = "failure Not judged: #20 waits for its Dispatch issue"
+		pPending = "failure Not judged: #30 waits for whether #20 holds it; the Dispatch issue of #20"
 	)
 	for _, row := range []struct {
 		name    string
@@ -1280,7 +1304,7 @@ func TestAStampOnlyAnswerLeavesTheLinkReadOwed(t *testing.T) {
 			if !linkReadOwed(t, ctx, r.pool, "acme/widgets", 20) {
 				t.Fatalf("after GitHub answered the read of #20 with %s, the window owes no read of #20: an answer with nothing to attribute ended the read the link owes", row.name)
 			}
-			requireVerdicts(t, "while GitHub answers the read of #20 with "+row.name, windowVerdicts(t, ctx, r.pool), map[string]string{q: pending, p: pending})
+			requireVerdicts(t, "while GitHub answers the read of #20 with "+row.name, windowVerdicts(t, ctx, r.pool), map[string]string{q: qPending, p: pPending})
 
 			fake.mu.Lock()
 			row.restore(fake)
@@ -1322,7 +1346,7 @@ func TestARefusedHeadStampDoesNotDecideAnUnknownIssue(t *testing.T) {
 	fake.restForbidden = true
 	fake.mu.Unlock()
 
-	const want = "failure Not judged: the Dispatch issue of #20"
+	const want = "failure Not judged: #30 waits for whether #20 holds it; the Dispatch issue of #20"
 	if got := windowVerdicts(t, ctx, r.pool)["head-30"]; got != want {
 		t.Fatalf("before any read of #20: %q, want %q", got, want)
 	}
@@ -1393,8 +1417,11 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 	if reads := commitReads.Load(); reads != githubPageAttempts {
 		t.Fatalf("#20's commit messages were requested %d times, want %d: one read GitHub did not answer, in its attempts", reads, githubPageAttempts)
 	}
-	const pending = "failure Not judged: the Dispatch issue of #20"
-	requireVerdicts(t, "when the only remaining attribution read is refused", windowVerdicts(t, ctx, r.pool), map[string]string{q: pending, p: pending})
+	const (
+		qPending = "failure Not judged: #20 waits for its Dispatch issue"
+		pPending = "failure Not judged: #30 waits for whether #20 holds it; the Dispatch issue of #20"
+	)
+	requireVerdicts(t, "when the only remaining attribution read is refused", windowVerdicts(t, ctx, r.pool), map[string]string{q: qPending, p: pPending})
 
 	refused.Store(false)
 	if _, err := r.pool.Exec(ctx, `update pull_request_link_reads set due_at = now() - interval '1 second' where repo = 'acme/widgets' and number = 20`); err != nil {

@@ -114,7 +114,8 @@ vwsd serves two unix sockets, mode 0666, framed as `lattice.vws.v1` (`packages/d
 - `/vws/run/record.sock` answers `changes`, which jj's `vws` working copy reads a workspace's upper layer through, and stays reachable from every role.
 
 Each call names the session that makes it.
-The shim tells the agent the session id it starts Oh My Pi with as `LEGION_SESSION_ID`: the id of `--session-id` or `--resume`, or the id a resumed session file's name holds.
+The shim tells the agent the session id it starts Oh My Pi with as `LEGION_SESSION_ID`: the id of `--session-id` or `--resume`, or, where that names a file, the id the launch resumes.
+A launch that names a file and no id leaves the id to the file's name.
 Where the launch names no session, the shim of a virtual-mode pod chooses one and starts Oh My Pi with `--session-id <id>`; the image probe holds a virtual deployment's Oh My Pi to that flag (`legion probe-image --virtual-workspace`).
 
 ## When vwsd cannot mount

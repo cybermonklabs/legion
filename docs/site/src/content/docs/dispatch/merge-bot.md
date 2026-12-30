@@ -281,7 +281,8 @@ serving, each read at a head where a check CI proves selected a head logs
 `dispatch: merge gate: read the listener's CI record at a head` with `ci_heads` and the record's
 `listings` and `gets`, counted at each listing of a head's keys and each get of a key that the
 record's reader sends: one listing of the keys of each of the issue's pull requests at the head and
-one get of each key the listings find.
+one get of each key the listings find. What the reader asks again where such a get finds no message
+is not counted.
 
 The bot requires at a pull request only the checks that apply to it. It takes the pull request's
 branch from the issue's stored pull request heads, with no read of GitHub: a check that names
@@ -373,8 +374,10 @@ and [StagingRefsToDelete](https://github.com/cybermonklabs/legion/blob/main/pack
 The `/v1/staging` and `/v1/staging-refs/delete` endpoints are in-cluster worker operations, not
 public API routes.
 
-Legion's `.github/workflows/ci.yaml` runs its one job, `ci`, on pull requests and on the bot's
-pushes to `automation/merge-bot/**`. On a staging push, `ci` builds the targets the group affects
+Legion's `.github/workflows/ci.yaml` reports one required `ci` result on ready pull requests
+and on the bot's pushes to `automation/merge-bot/**`. On a pull request, `prepare-packages`
+can divide the tests among `package-part` jobs. On a staging push, both helpers must be skipped.
+Only `ci` builds the targets the group affects
 against the `main` commit the group is built on and runs their small tests.
 `.github/workflows/main-cache.yaml` runs the same steps on pushes to `main`: its `select` job
 selects the affected targets, and one `main-cache` job builds and tests each part of them.
@@ -382,7 +385,7 @@ selects the affected targets, and one `main-cache` job builds and tests each par
 
 For a repository that publishes GitHub Actions CI on staging pushes, the staging reader binds to a
 `push` run of `ci.yaml` on the intended branch and staged commit, chooses the lowest matching run
-ID and reads attempt 1. It reads `ci-ok` for a split workflow or `ci` for a one-job workflow.
+ID and reads attempt 1. It reads `ci-ok` for the older split workflow and `ci` for Legion's workflow.
 A completed failed run is red even when it published no verdict job. With no matching run after
 **10 database-time minutes** from the send, the reader takes the `start` restart below. Before
 accepting a verdict, it records the run's completion using database time and rereads readiness
@@ -652,34 +655,59 @@ each unit not merged yet it:
 4. Starts the unit only with at least 30 seconds of the merge-window lease left; the lease ends the
    step a minute after it starts, and a unit the bot does not start waits for the next step. A
    unit it starts runs from here to its merge, or to the reset of its `merge-bot` success, on a
-   context of its own bounded at 30 seconds, so the end of the lease cannot leave a success
-   standing on a head that did not merge.
+   context of its own bounded at 30 seconds, so the lease's one-minute limit cannot leave a success
+   standing on a head that did not merge. When another process took the lease, such a success can
+   stand until that process's next step takes it back.
 5. Takes the merge's grant from the secrets broker, of `GITHUB_MERGE_BOT_LAND` or, for a unit
    that changes a workflow file, its `_WORKFLOWS` profile, then journals the unit, one row with
    each of its layers and the commit it read, then posts the `merge-bot` check as success on each
    of the unit's heads, and records the post on the row. The merge uses the grant
    taken first. Each head's post takes the grant of `GITHUB_DISPATCH_CHECKS`, which Dispatch asks the
    broker for again once its last release of it is past its reuse, so in a stack's unit such a
-   request can fall between the first head's post and the merge.
+   request can fall between the first head's post and the merge. Right before each of those posts
+   the bot asks the database whether the row still stands and whether a later pass took the
+   merge-window lease. If either is so, it posts no further success and ends the step. If the
+   database gives no answer, it also tries to post failure on the unit's unmerged heads. That post
+   needs the database too, so while the database stays away, a later step posts it. A pass that lost
+   the lease records nothing more of the landing, except what GitHub did with its merges: a refusal,
+   a stack merge's request, that the call was never sent, that a layer merged, that the unit merged,
+   or that it merged on another commit than the one the bot read.
 6. Merges. A plain pull request merges through `PUT /repos/{owner}/{repo}/pulls/{number}/merge`
    with `merge_method` `squash`, `sha` pinned to the tested head, and `commit_message` of two
    lines, `Train-Run: <run>` and `Train-Member: #<number> <tested head>`, where the run is the run
    of the staging's last push, whose result the staging ended on. The title stays the
    repository's squash setting's. These are the trailers `main-bypass-check.sh` reads (its part
-   14, exactly one of each). Where that push has no run, the request sends no `commit_message`,
-   and the bot logs that at Info before the call. GitHub squashes onto the branch as it stands at
+   14, exactly one of each). A pull request with the label `urgent-release`, in any capitals, gets
+   a last line `Release-Lane: urgent` after them. `release.yaml` reads only the last line of the
+   message, in any capitals and with LF, CR or CRLF after it or nothing, so the title, a line
+   with more words, or a marker line that other lines follow does not count. The bot always
+   sends its own `commit_message`, so pull request text never reaches the message body, and the
+   pull request title, the first line, never counts: GitHub writes the body from the repository's
+   squash setting only when the request carries none. Such a push
+   runs its release in `release.yaml`'s second group, beside the release build under way.
+   Planning, and each package's publication, Legion's included, still run one release at a time
+   across both groups. Where that push has no run, the `commit_message` is the `Train-Member`
+   line, and the `Release-Lane: urgent` line after it for such a pull request, and the bot logs
+   at Info before the call that the merge goes with no `Train-Run` trailer. GitHub squashes onto
+   the branch as it stands at
    the call, so the bot reads its squash commit's parent: where it is not the commit the bot read,
-   the merge is still the bot's own, and the landing stops there. A GitHub stack's unit merges
+   the merge is still the bot's own, and the landing stops there. The bot records that merge and the
+   stop together, also after it lost the lease, so no later pass merges the next unit on that commit.
+   A GitHub stack's unit merges
    through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call on its top layer, squash
    and pinned the same way, with no `merge_action` and no `commit_message`: `merge-async` takes
    one message for every layer, so it cannot name each layer's member, and the layers' squash
-   commits carry no trailers. The bot logs that at Info before the call. GitHub lands one squash
+   commits carry no trailers. GitHub writes each layer's body from the repository's squash
+   setting, so a stack layer never takes the urgent release lane while that setting writes no
+   pull request text (`BLANK` in cybermonklabs/legion). The bot logs that at Info before the
+   call. GitHub lands one squash
    commit per layer, in stack order. The bot makes no call for a lower layer, and reads the request
    at each later step until GitHub answers `merged` or `failed`. When the bot confirms a unit
-   on the expected base, it checks the squash commit messages it already read. If a message
-   does not end with that pull request's trailer pair, it logs `a pull request landed with no
+   on the expected base, it checks the squash commit messages it already read. If a message,
+   without a last `Release-Lane: urgent` line, does not end with that pull request's trailer
+   pair, or the staging's last push has no run, it logs `a pull request landed with no
    Train-Run or Train-Member trailer` at Info. This includes direct squashes sent without
-   trailers, stack layers, and merges GitHub's auto-merge made on the bot's post. A later
+   a run, stack layers, and merges GitHub's auto-merge made on the bot's post. A later
    sweep or rollback confirms such a merge first, then reads its staging for the run. Where
    that read fails it logs `a settled merge is confirmed with its trailers unjudged, since its
    staging's run is unknown` once, at Warn with the error, and where the store no longer holds the
@@ -740,6 +768,11 @@ another base, or a member no longer ready), that member leaves with a `not_ready
 on its issue. Each failure names why the pull request did not merge, and says that it waits to be
 tested again in a later group, before which no success stands on its head.
 
+A refused merge and a failed stack merge stay on their journal row. So where the process stopped or
+lost the lease before it recorded the stop, the next step stops the landing from that row and does
+not ask GitHub for that merge again. If the bot sees that a refused unit's heads merged in another
+way before it posts the failure, the landing goes on.
+
 A failed check post or a plain merge whose outcome is unknown stops that step. The bot clears
 successes on heads that did not merge. The next step reads the pull requests again and checks any
 merge it finds against the tested head and the recorded parent.
@@ -790,7 +823,19 @@ It records the matching GitHub run ID as the acknowledgement. If a complete list
 landing and drain wait until two minutes after that POST attempt before sending it again. The
 bot logs the unresolved head and the time it may retry. The row stays unsettled until all
 failure posts are acknowledged.
+A row that records no success posted (`merge`) can be the work of a process that stopped, or lost the
+lease, while a success was on its way. A later step posts failure on such a head once that success
+shows there, or two minutes after the row's intent. Until then the row stays unsettled, its own
+landing merges nothing more, another landing merges no unit that holds a head still waiting for its
+failure post, and the bot logs the head it waits for. The step that sent the success
+itself does not wait. Two minutes is the bound the bot works with, since a unit sends its calls within
+its 30 seconds. A success can come still later, from a process that was frozen right before it sent
+the call, or over a connection that was cut for longer. A success whose post got no answer can also
+come after its failure, since the step that sent it posts that failure at once. Such a success stands
+until the sweep at the next start of a process takes it back.
 The startup and drain sweeps preserve any success for a tested head whose merge the journal records.
+Right before each failure that a sweep posts, it asks the database whether a later pass took the
+merge-window lease, and ends if one did.
 A closed pull request settles nothing, since GitHub's documentation gives no outcome for a pending
 merge of a pull request that closes. If GitHub never ran or failed the call, its heads stay as they
 are until a person merges the top layer or pushes to it. The bot logs each step that finds the row
@@ -849,8 +894,8 @@ completed history. Ref retention walks a partial index of ended stagings with un
 ordered by repository, ending time and id.
 
 All five routes are read-only with respect to GitHub. Their `repo` is `owner/name`; `day` is a real
-UTC date in `YYYY-MM-DD` form. The [HTTP API reference](/legion/dispatch/reference/api/) is generated
-from the operation descriptions and response schemas:
+UTC date in `YYYY-MM-DD` form.
+The [HTTP API reference](/legion/dispatch/reference/api/) describes each operation and its response.
 
 - `GET /api/v2/merge-bot/groups` reads proposals on that day, oldest first, including N and fixed
   reasons for omitted pull requests. For `stack_not_proven`, `own_readiness` gives `ready` or a
@@ -920,7 +965,8 @@ In a repository of `DISPATCH_MERGE_WINDOW_CI_GATE`, the window journals each wri
 `merge-window:held` (`merge_window_label_writes`): the pull request, the head it judged, `add` or
 `remove`, its time and its outcome (`written`; `absent` for a removal of a label the pull request
 did not hold; `failed` for a write GitHub refused or one never sent; or `unknown` for one with no
-answer that tells whether it landed). The next pass sends again each label a failed write, or one
+answer that tells whether it landed). A write whose journal insert fails is logged and has no row.
+The next pass sends again each label a failed write, or one
 of unknown outcome, left unmatched. The last counted write of each pull request is kept; every
 other write past 30 days is deleted.
 `GET /api/v2/merge-window/labels?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's writes,
@@ -1077,9 +1123,10 @@ retains the collected evidence, including an unsuccessful check.
   from classic branch protection. It verifies the selected workflow by its Git blob hash. The
   workflow must trigger on pull requests and, under every profile but `trigger-removed`, on
   pushes to `automation/merge-bot/**` alone, and
-  `ci` must be its one job, since GitHub lists a skipped job in a run and the bot judges a staging
-  run only when it lists
-  `ci` alone. The current workflow runs `ci` on every staging push and on pull requests that are
+  the bot accepts either `ci` alone or `ci` with precisely the two pull-request helpers.
+  GitHub lists skipped jobs. On a staging push, both helpers must be complete, skipped, without steps
+  and on the same commit as `ci`. A successful run with the helpers needs complete build and test records.
+  The current workflow runs `ci` on every staging push and on pull requests that are
   not drafts. A draft's skipped `ci` job carries no check named `ci`, since GitHub evaluates the
   job's name expression only when the job runs. The check refuses a `ci` job that could pass a
   skipped run as `ci`, or never start at a staging push or a head of a pull request that is not a

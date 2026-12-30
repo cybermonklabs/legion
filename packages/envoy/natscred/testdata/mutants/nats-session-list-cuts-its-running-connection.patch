@@ -1,0 +1,14 @@
+# nats-session-list-cuts-its-running-connection: a session whose own list was changed ends its running connection, and is then shut out by it.
+# package: ./natscred/
+# must fail: TestTheSessionKeeperLeavesARunningConnectionWhileAnotherListIsHeld
+--- a/packages/envoy/natscred/session.go
++++ b/packages/envoy/natscred/session.go
+@@ -218,7 +218,7 @@
+ func (c *sessionCredential) onToken(conn reconnector) func(context.Context, *cipherclient.Token) error {
+ 	first := true
+ 	return func(_ context.Context, token *cipherclient.Token) error {
+-		if token.PathProblem == cipherclient.PathTryAgain || token.PathProblem == cipherclient.PathAnotherList {
++		if token.PathProblem == cipherclient.PathTryAgain {
+ 			return nil
+ 		}
+ 		presented, expiry := c.presentedToken()

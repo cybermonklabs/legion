@@ -5,31 +5,36 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var issueMapWalkStatement = `
 	with recursive map_subtree as (
 		select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
-		       ` + issueClaimColumns + `, i.updated_at, 1 as depth, array[$1::text, i.key] as path
+		       ` + core.IssueClaimColumns + `, i.updated_at, 1 as depth, array[$1::text, i.key] as path
 		from issues i where i.parent_key = $1 and i.key <> $1
 		union all
 		select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
-		       ` + issueClaimColumns + `, i.updated_at, s.depth + 1, s.path || i.key
+		       ` + core.IssueClaimColumns + `, i.updated_at, s.depth + 1, s.path || i.key
 		from map_subtree s
 		join lateral (
 			select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
-			       ` + issueClaimColumns + `, i.updated_at
+			       ` + core.IssueClaimColumns + `, i.updated_at
 			from issues i where i.parent_key = s.key
 			offset 0
 		) i on true
-		where s.depth < ` + parentDepthCapSQL + ` and not (i.key = any(s.path))
+		where s.depth < ` + core.ParentDepthCapSQL + ` and not (i.key = any(s.path))
 	)
 	select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
-	       ` + issueClaimColumns + `, i.updated_at, i.depth
+	       ` + core.IssueClaimColumns + `, i.updated_at, i.depth
 	from map_subtree i limit $2`
 
 var issueMapPrioritiesStatement = `
@@ -56,21 +61,23 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 	ctx, key := r.Context(), r.PathValue("key")
 	rows, err := s.readIssueMap(ctx, key)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if len(rows.nodes) > s.issueMapWalkLimit {
-		code, status := refusalPair(r, apicode.MapTooLarge)
-		WriteJSON(w, status, issueMapTooLarge{Code: code,
-			Error: fmt.Sprintf("issue map walk found %d issues, above the limit of %d", len(rows.nodes), s.issueMapWalkLimit),
-			Found: len(rows.nodes), Limit: s.issueMapWalkLimit})
+	if len(rows.nodes) > s.IssueMapWalkLimit {
+		found, limit := len(rows.nodes), s.IssueMapWalkLimit
+		core.WriteBody(w, r, apicode.MapTooLarge, 0, func(name string) any {
+			return issueMapTooLarge{Code: name,
+				Error: fmt.Sprintf("issue map walk found %d issues, above the limit of %d", found, limit),
+				Found: found, Limit: limit}
+		})
 		return
 	}
-	WriteJSON(w, http.StatusOK, layoutIssueMap(key, rows.nodes, rows.links, rows.outside))
+	core.WriteJSON(w, http.StatusOK, layoutIssueMap(key, rows.nodes, rows.links, rows.outside))
 }
 
 func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, error) {
-	pool := s.deps.Store.Pool
+	pool := s.Deps.Store.Pool
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return issueMapRows{}, err
@@ -84,22 +91,22 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		var found string
 		err := row.Scan(&found)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return errorf(apicode.IssueNotFound, "issue not found")
+			return core.Errorf(apicode.IssueNotFound, "issue not found")
 		}
 		return err
 	})
-	first.Queue(issueMapWalkStatement, key, s.issueMapWalkLimit+1).Query(func(rows pgx.Rows) error {
+	first.Queue(issueMapWalkStatement, key, s.IssueMapWalkLimit+1).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var node issueMapNode
-			var claim claimScan
+			var claim core.ClaimScan
 			var depth int
 			if err := rows.Scan(&node.Key, &node.Parent, &node.Title, &node.Status,
-				&node.Priority, &node.Rank, &claim.actor, &claim.at, &node.UpdatedAt, &depth); err != nil {
+				&node.Priority, &node.Rank, &claim.Actor, &claim.At, &node.UpdatedAt, &depth); err != nil {
 				return err
 			}
 			if depth <= 2 {
 				var err error
-				node.Claim, err = claim.resolve(node.Key)
+				node.Claim, err = claim.Resolve(node.Key)
 				if err != nil {
 					return err
 				}
@@ -114,7 +121,7 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 	if err := tx.SendBatch(ctx, first).Close(); err != nil {
 		return issueMapRows{}, err
 	}
-	if len(nodes) > s.issueMapWalkLimit || len(drawn) == 0 || len(drawn) > issueMapCardBound {
+	if len(nodes) > s.IssueMapWalkLimit || len(drawn) == 0 || len(drawn) > issueMapCardBound {
 		return issueMapRows{nodes: nodes}, nil
 	}
 
@@ -152,8 +159,28 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		}
 		return rows.Err()
 	})
+	// The stored qualified needs of the walked issues' selected plans are waits as blocked_by
+	// links are: each gives an arrow of its own kind, or names its target outside the walk.
+	var planNeeds []workflowstore.QualifiedNeedEdge
+	second.Queue(workflowstore.QualifiedNeedsOfStatement, walked).Query(func(rows pgx.Rows) error {
+		var err error
+		planNeeds, err = workflowstore.ScanQualifiedNeedEdges(rows)
+		return err
+	})
 	if err := tx.SendBatch(ctx, second).Close(); err != nil {
 		return issueMapRows{}, err
+	}
+	// A need that names an issue the viewer may not see gives no arrow, no outside card and no
+	// plan_needed_by entry, and counts in no arrow's links.
+	planNeeds, err = withoutUnseenQualifiedNeeds(ctx, tx, planNeeds)
+	if err != nil {
+		return issueMapRows{}, err
+	}
+	for _, edge := range planNeeds {
+		links = append(links, issueMapLink{Waiter: edge.Waiter, Target: edge.Target, Kind: issueMapPlanNeedsKind})
+		if _, reached := indexes[edge.Target]; !reached {
+			outsideKeys[edge.Target] = true
+		}
 	}
 	outside := map[string]issueMapOutsideIssue{}
 	if len(outsideKeys) > 0 {
@@ -178,4 +205,24 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		}
 	}
 	return issueMapRows{nodes: nodes, links: links, outside: outside}, nil
+}
+
+// withoutUnseenQualifiedNeeds takes out of edges each stored qualified need whose waiter or target
+// the request's viewer may not see (hiddenIssueKeys), and keeps the rest in their order. It reads
+// sight once, and only for a viewer who does not see every row and an edge to check.
+func withoutUnseenQualifiedNeeds(ctx context.Context, q store.Queryer, edges []workflowstore.QualifiedNeedEdge) ([]workflowstore.QualifiedNeedEdge, error) {
+	if len(edges) == 0 || !core.ViewerHidesRows(ctx) {
+		return edges, nil
+	}
+	keys := make([]string, 0, 2*len(edges))
+	for _, edge := range edges {
+		keys = append(keys, edge.Waiter, edge.Target)
+	}
+	hidden, err := core.HiddenIssueKeys(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(edges, func(edge workflowstore.QualifiedNeedEdge) bool {
+		return hidden[edge.Waiter] || hidden[edge.Target]
+	}), nil
 }

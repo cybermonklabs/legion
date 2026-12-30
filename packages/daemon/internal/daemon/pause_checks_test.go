@@ -45,8 +45,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	a.Pending = &planning
 	r.seed(r.root(X, phase.Planning), a, r.running(X, claim.RoleArchitect, supervise.StateIdle))
 	r.seed(r.root(Y, phase.Implementing), r.stopped(Y, claim.RoleImplementer))
-	head := strings.Repeat("c", 40)
-	r.pullRequest(Y, 4201, head)
 	r.seed(r.root(W, phase.Implementing), r.running(W, claim.RoleImplementer, supervise.StateReady))
 	r.seed(r.root(V, phase.Implementing), r.unfinished(V, claim.RoleImplementer))
 	q := "Q" + randomSuffix(t)
@@ -100,7 +98,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	}
 
 	r.applyFact("listener", "wake-b", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(B), At: r.clock.Now(), Report: "report-b"})
-	r.applyFact("github", "checks-c", intake.PullRequestChecks{Repo: liveRepo, Number: 4201, HeadSHA: head, Failing: []string{"build"}})
+	r.enqueue(Y, record.RoleMessage{Role: string(C), Body: "Read the issue before you continue."})
 	r.enqueue(X, record.HookPrompt{Hook: "back-to-planning", Role: claim.RolePlanner, From: phase.Implementing, To: phase.Planning,
 		Count: 1, Counts: map[string]int{phase.Pair(phase.Implementing, phase.Planning): 1}, Prompt: "Read the thread first."})
 	r.applyFact("api", "handoff-a", intake.HandoffComplete{Issue: X, Role: claim.RolePlanner, Claim: A, Generation: 1,
@@ -134,7 +132,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 			claim             claim.Token
 		}{
 			{"B's wake", X, string(record.OutboxKindSupervise), B},
-			{"C's CI settlement", Y, string(record.OutboxKindRoleMessage), C},
+			{"C's role message", Y, string(record.OutboxKindRoleMessage), C},
 			{"A's notice", X, string(record.OutboxKindHookPrompt), A},
 			{"the start of X's next phase", X, string(record.OutboxKindSupervise), implementerOfX},
 		} {
@@ -144,7 +142,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		}
 		r.noneDue(state.Paused.Held)
 		if starts := r.startRows(Y, claim.RoleImplementer); len(starts) != 0 {
-			return fmt.Sprintf("C's starts = %v, want none: its CI settlement is a role message the pause holds", starts)
+			return fmt.Sprintf("C's starts = %v, want none: its role message is work the pause holds", starts)
 		}
 		return ""
 	}
@@ -191,8 +189,9 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	if launched := r.rt.launchesOf(E); len(launched) != 1 {
 		t.Fatalf("E was launched %d times, want only its boot launch: its parked relaunch does not run", len(launched))
 	}
-	if declined := r.count(`select count(*) from idle_release_declines`); declined != 0 {
-		t.Fatalf("%d releases declined while the project is paused, want none: the pause marks no release", declined)
+
+	if deleted := r.rt.deletedPods(); len(deleted) != 0 {
+		t.Fatalf("the runtime deleted the pods of %v while the project is paused, want none", deleted)
 	}
 	held := r.state().Paused.Held
 
@@ -249,13 +248,12 @@ func TestAQueuedPauseWaveIsPacedOnlyAtAConfiguredRate(t *testing.T) {
 				cfg.AdmissionCap = waveSize
 			})
 			tokens := make(map[claim.Token]int, waveSize)
+			issues := make([]string, 0, waveSize)
 			for n := 1; n <= waveSize; n++ {
-				issue := r.issue(n)
-				c := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
-				r.seed(r.root(issue, phase.Implementing), c)
-				tokens[c.Token] = 0
+				issues = append(issues, r.issue(n))
+				tokens[r.token(r.issue(n), claim.RoleImplementer)] = 0
 			}
-			r.boot()
+			r.bootTaskImplementers(issues...)
 			r.pauseProject()
 			testwait.Eventually(t, "the pause to stop every role", func() bool {
 				return r.count(`select count(*) from claims where project = $1 and role = $2 and state = 'queued' and locator is null`,
@@ -323,21 +321,45 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	worker := func(n int) claim.Token { return r.token(r.issue(n), claim.RoleImplementer) }
 	noticed := []int{1, 2, 3, noticeOnly}
 	for n := 1; n <= roles; n++ {
-		c := r.running(r.issue(n), claim.RoleImplementer, supervise.StateIdle)
+		c := inIssueWorkspace(r.running(r.issue(n), claim.RoleImplementer, supervise.StateIdle))
 		switch n {
 		case unfinished:
-			c = r.running(r.issue(n), claim.RoleImplementer, supervise.StateReady)
+			c = r.readyInIssueWorkspace(r.issue(n), claim.RoleImplementer)
 		case parked:
 			c = r.unfinished(r.issue(n), claim.RoleImplementer)
 		}
-		r.seed(r.root(r.issue(n), phase.Implementing), c)
+		root := r.root(r.issue(n), phase.Implementing)
+		root.LastDispatchSeq = pauseTaskWorkRevision
+		r.seed(root, c)
 	}
 	queued := r.issue(roles + 1)
 	queuedArchitect := r.token(queued, claim.RoleArchitect)
+	// Each role's work but the parked one's comes by task launch: the task workflow owns its step
+	// (workflow/catch_up.go claimReady), and the task-synchronized engine resumes no positional step by
+	// rule (workflow/resume.go).
+	work := r.taskWork()
+	for n := 1; n <= roles; n++ {
+		if n != parked {
+			work.give(r.issue(n), claim.RoleImplementer)
+		}
+	}
 	trace := r.traced()
 	r.boot()
 
-	testwait.Eventually(t, "the boot to hand role 92 its phase's task", func() bool { return r.claim(worker(unfinished)).Pending != nil })
+	testwait.WithinPolling(t, 3*time.Minute, 500*time.Millisecond, "the boot to give each role but the parked one its task's launch", func() bool {
+		for n := 1; n <= roles; n++ {
+			if n == parked {
+				continue
+			}
+			if !work.bound(r.issue(n), "ses-"+string(worker(n))) {
+				return false
+			}
+			if c := r.claim(worker(n)); c.Pending == nil || c.Pending.TaskLaunch == nil {
+				return false
+			}
+		}
+		return true
+	})
 	r.parkRelaunch(worker(parked))
 
 	r.pauseProject()
@@ -371,9 +393,9 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		t.Fatalf("the resume released %d held rows, want the %d the pause held", resumed.Released, len(held))
 	}
 
-	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "every held row to run and raise its launch", func() bool {
-		return len(r.rt.launches())-before+len(r.state().WakesWaiting) == launches
-	})
+	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "every held row to run and raise its launch", r.d.stateMeets(func(s api.State) bool {
+		return len(r.rt.launches())-before+len(s.WakesWaiting) == launches
+	}))
 	r.runPacing(before, launches, func(launch waveLaunch) {
 		for _, n := range noticed {
 			if launch.claim == worker(n) {
@@ -554,13 +576,18 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 		Entry: 1, QueuedAt: now, DeliveredAt: now, ConfirmedAt: now}
 	r.seed(r.root(issues[0], phase.Implementing), g)
 	r.seed(r.root(issues[1], phase.Implementing), r.running(issues[1], claim.RoleArchitect, supervise.StateIdle))
-	r.seed(r.root(issues[2], phase.Implementing), r.running(issues[2], claim.RoleImplementer, supervise.StateIdle))
-	r.seed(r.root(issues[3], phase.Implementing), r.running(issues[3], claim.RoleImplementer, supervise.StateReady))
+	r.seed(r.taskRoot(issues[2]), inIssueWorkspace(r.running(issues[2], claim.RoleImplementer, supervise.StateIdle)))
+	r.seed(r.taskRoot(issues[3]), r.readyInIssueWorkspace(issues[3], claim.RoleImplementer))
 	r.seed(r.root(issues[4], phase.Implementing), r.unfinished(issues[4], claim.RoleImplementer))
+	// S's and T's work comes by task launch: the task-synchronized engine resumes no positional step by
+	// rule (workflow/resume.go).
+	work := r.taskWork()
+	work.give(issues[2], claim.RoleImplementer)
+	work.give(issues[3], claim.RoleImplementer)
 	trace := r.traced()
 	r.boot()
 
-	testwait.Eventually(t, "the boot to hand T its phase's task", func() bool { return r.claim(T).Pending != nil })
+	work.awaitGiven(claim.RoleImplementer, issues[2], issues[3])
 	r.parkRelaunch(R)
 
 	pause := r.pauseProject()
@@ -592,9 +619,13 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 		if p == nil || p.ID != pause.ID || !p.Since.Equal(pause.Since) || p.By != pause.By || p.Reason != pause.Reason {
 			return fmt.Sprintf("the state's pause after the restart = %+v, want pause %+v", p, pause)
 		}
-		for _, token := range []claim.Token{H, S, T, R} {
-			if !slices.ContainsFunc(p.Held, func(row api.PauseHeldView) bool { return row.Claim == token }) {
-				return fmt.Sprintf("%s's start is not among the rows the pause holds after the restart: %+v", token, p.Held)
+		if !slices.ContainsFunc(p.Held, func(row api.PauseHeldView) bool { return row.Claim == H }) {
+			return fmt.Sprintf("H's wake is not among the rows the pause holds after the restart: %+v", p.Held)
+		}
+		for _, token := range []claim.Token{S, T, R} {
+			if n := r.count(`select count(*) from project_pause_stops where pause_id = $1 and claim = $2 and launch_owed`,
+				pause.ID, string(token)); n != 1 {
+				return fmt.Sprintf("the pause owes %s its launch %d times after the restart, want once", token, n)
 			}
 		}
 		return ""
@@ -605,8 +636,8 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 				return fmt.Sprintf("the restarted daemon launched %s, want no role launched but the controller", launch.claim)
 			}
 		}
-		if starts := r.startRows(issues[2], claim.RoleImplementer); len(starts) != 1 {
-			return fmt.Sprintf("the restart queued the starts %v for S, want the one start of the boot's resume by rule", starts)
+		if starts := r.startRows(issues[2], claim.RoleImplementer); len(starts) != 0 {
+			return fmt.Sprintf("S has the starts %v after the restart, want none: its task launch gave it its work, and the boot resumes no step by rule", starts)
 		}
 		if s := r.claim(S); s.State != supervise.StateQueued {
 			return fmt.Sprintf("S after the restart is %s, want it still stopped by the pause", s.State)
@@ -633,15 +664,10 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 	}
 	bootLaunches := r.rt.launches()[restarted:]
 
+	if fault := pauseHeld(); fault != "" {
+		t.Fatal(fault)
+	}
 	state := r.state()
-	if p := state.Paused; p == nil || p.ID != pause.ID || !p.Since.Equal(pause.Since) || p.By != pause.By || p.Reason != pause.Reason {
-		t.Fatalf("the state's pause after the restart = %+v, want pause %+v", p, pause)
-	}
-	for _, token := range []claim.Token{H, S, T, R} {
-		if !slices.ContainsFunc(state.Paused.Held, func(row api.PauseHeldView) bool { return row.Claim == token }) {
-			t.Fatalf("%s's start is not among the rows the pause holds after the restart: %+v", token, state.Paused.Held)
-		}
-	}
 
 	r.handle(G, supervise.StreamTurnEnd{Claim: G})
 	if c := r.claim(G); c.State != supervise.StateIdle || c.Pending == nil || c.Pending.ID != "outbox:201" {
@@ -798,10 +824,8 @@ func TestTheResumeLetsAnArchitectOnlyPodsOpenRoundReleaseItsCleanDisk(t *testing
 		t.Fatal(fault)
 	}
 	calls := r.rt.Calls()
-	read := slices.IndexFunc(calls, func(call fake.Call) bool { return call.Method == "PodWorkspaceWork" && call.Issue == issue })
-	replaced := slices.IndexFunc(calls, func(call fake.Call) bool { return call.Method == "ReplaceIssuePod" && call.Issue == issue })
-	if read < 0 || read > replaced {
-		t.Fatalf("the round's first read of the disk is call %d and its replacement call %d, want the read first", read, replaced)
+	if read := slices.IndexFunc(calls, func(call fake.Call) bool { return call.Method == "PodWorkspaceWork" && call.Issue == issue }); read >= 0 {
+		t.Fatalf("the round read the architect's disk at call %d, want its pod replaced with no read of the workspace", read)
 	}
 }
 

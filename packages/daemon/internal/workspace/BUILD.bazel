@@ -59,6 +59,7 @@ go_library(
         "//packages/daemon/stockgit",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/httpoutage",
         "//packages/envoy/natsurl",
         "//packages/envoy/programfile",
@@ -102,6 +103,7 @@ go_test(
         "realtools_test.go",
         "removals_links_test.go",
         "review_ancestry_test.go",
+        "review_checkout_test.go",
         "review_format_test.go",
         "review_object_test.go",
         "review_prepare_test.go",
@@ -126,6 +128,7 @@ go_test(
         "task_suffix_test.go",
         "taskdir_fixture_test.go",
         "testhelpers_test.go",
+        "update_stale_test.go",
         "verified_history_test.go",
         "virtual_gitcache_test.go",
         "virtual_gitworktree_test.go",
@@ -150,6 +153,7 @@ go_test(
         "x86_64",
     ],  # keep
     tools = [
+        "codegraph",
         "git",
         "jj",
     ],  # keep

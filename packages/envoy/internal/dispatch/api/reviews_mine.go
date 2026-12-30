@@ -7,84 +7,99 @@ import (
 	"net/url"
 	"strconv"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-type myReviewRead struct {
-	artifactReviewRead
-	Document model.MyReviewDocument `json:"document"`
-	Ref      string                 `json:"ref"`
-	Project  string                 `json:"project,omitempty"`
-	Root     string                 `json:"root,omitempty"`
-}
-
-type myReviewsRead struct {
-	Rows   []myReviewRead `json:"rows"`
-	Total  int            `json:"total"`
-	Limit  int            `json:"limit"`
-	Offset int            `json:"offset"`
-}
-
 func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.actingPerson(w, r)
+	caller, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	limit, offset, err := parseMyAnswersPage(r)
+	limit, offset, err := ownhistory.Page(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	response, err := s.readMyReviews(r, caller, limit, offset)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	for index := range response.Rows {
-		response.Rows[index].shape(reader)
+		response.Rows[index].Shape(reader)
 	}
-	reader.resolve()
-	WriteJSON(w, http.StatusOK, response)
+	reader.Resolve()
+	core.WriteJSON(w, http.StatusOK, response)
 }
 
-func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (myReviewsRead, error) {
-	response := myReviewsRead{Rows: []myReviewRead{}, Limit: limit, Offset: offset}
-	filters, err := parseHistoryFilters(r)
+func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (core.MyReviewsRead, error) {
+	filters, err := ownhistory.Parse(r)
 	if err != nil {
-		return response, err
+		return core.MyReviewsRead{}, err
 	}
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
-	where := filters.where(&args, "ar.project_key", "ar.issue_key", "review.actor->'act'", "coalesce(e.created_at, review.created_at)")
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+	where := filters.Where(&args, ownhistory.Columns{
+		Project: "ar.project_key", Issue: "ar.issue_key",
+		ActRecorded: "coalesce(review.actor->'act', 'null'::jsonb) <> 'null'::jsonb", TokenName: "review.actor->'act'->>'token_name'",
+		At: "review.created_at",
+	}, refs.IssuesUnder)
+	ownDocument := ""
+	if filters.ByPlace() {
+		ownDocument = "join artifacts ar on ar.id = review.artifact_id"
+	}
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
+ with mine as materialized (
+   select review.id, review.created_at
+   from artifact_reviews review `+ownDocument+`
+   where review.ask_id is null and review.kind = 'person'
+     and review.actor->>'kind' = 'user' and user_threads_login(review.actor->>'id') = $1 `+where+`
+   union all
+   select review.id, review.created_at
+   from artifact_reviews review
+   join artifacts ar on ar.id = review.artifact_id
+   left join issues child on child.key = ar.issue_key
+   left join projects p on p.key = ar.project_key
+   where review.kind = 'parent_owner'
+     and user_threads_login(coalesce(child.assignee, p.default_assignee)) = $1 `+where+`
+ ), page as materialized (
+   select min(created_at) as oldest, max(created_at) as newest
+   from (select created_at from mine order by created_at desc limit $2 offset $3) cut
+ )
  select review.id::text, review.artifact_id::text, review.version, review.state,
-        review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, coalesce(e.created_at, review.created_at),
+        review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, review.created_at,
         review.content_sha256, review.content_sha256_source, review.parent_issue_key,
         ar.project_key, ar.slug, ar.name, ar.issue_key,
-        `+historyRoot("ar.issue_key")+`, count(*) over ()
- from artifact_reviews review
+        `+refs.TopIssueOf("ar.issue_key")+`, (select count(*) from mine)
+ from mine
+ join artifact_reviews review on review.id = mine.id
  join artifacts ar on ar.id = review.artifact_id
- left join issues child on child.key = ar.issue_key
- left join projects p on p.key = ar.project_key
  left join lateral (
-   select id, created_at from events where issue_key = ar.issue_key and seq = review.event_seq
+   select id from events where issue_key = ar.issue_key and seq = review.event_seq
    union all
-   select id, created_at from events
+   select id from events
    where ar.issue_key is null and artifact_id = ar.id and seq = review.event_seq
  ) e on true
- where (
-   (review.ask_id is null and review.kind = 'person'
-     and review.actor->>'kind' = 'user' and user_threads_login(review.actor->>'id') = $1)
-   or (review.kind = 'parent_owner' and user_threads_login(coalesce(child.assignee, p.default_assignee)) = $1)
- ) `+where+`
- order by coalesce(e.created_at, review.created_at) desc, e.id desc nulls last, review.id desc
- limit $2 offset $3`, args...)
+ where mine.created_at between (select oldest from page) and (select newest from page)
+ order by review.created_at desc, e.id desc nulls last, review.id desc
+ limit $2 offset $3 - (select count(*) from mine where created_at > (select newest from page))`, args...)
 	if err != nil {
-		return response, err
+		return core.MyReviewsRead{}, err
 	}
+	return collectMyReviews(rows, limit, offset)
+}
+
+func collectMyReviews(rows pgx.Rows, limit, offset int) (core.MyReviewsRead, error) {
 	defer rows.Close()
+	response := core.MyReviewsRead{Rows: []core.MyReviewRead{}, Limit: limit, Offset: offset}
 	for rows.Next() {
-		var row myReviewRead
+		var row core.MyReviewRead
 		var actor []byte
 		var issue, root *string
 		if err := rows.Scan(&row.ID, &row.ArtifactID, &row.Version, &row.State, &row.Kind, &row.CarriesVersion,

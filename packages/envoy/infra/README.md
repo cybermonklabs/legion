@@ -1,72 +1,45 @@
 # envoy-infra
 
-`envoy-infra` provides Pulumi components for deploying Envoy and Dispatch, and a command for
-operations outside Pulumi. The components ship as the `pulumi-resource-envoy-infra` executable
-plugin and work with any Pulumi language.
-
 ## Deployment components
 
 | Component | What it deploys |
 | --- | --- |
-| <a name="hostlistener"></a>[`host:Listener`](docs/host-listener.md) | A listener on a Docker host. |
-| <a name="the-aws-components"></a>[`aws:NatsService`](docs/aws-nats-and-webhooks.md#what-awsnatsservice-deploys) | NATS with JetStream on Amazon ECS Fargate, reachable through Cloud Map and Tailscale. |
-| [`aws:WebhookListener`](docs/aws-nats-and-webhooks.md#what-awswebhooklistener-deploys) | The webhook listener on Fargate, with a load balancer target and alarms. |
-| <a name="awsdispatch"></a>[`aws:Dispatch`](docs/aws-dispatch.md) | Dispatch on Fargate, with PostgreSQL, object storage, and backups. |
-| <a name="awssecretsbroker"></a>[`aws:SecretsBroker`](docs/aws-secrets-broker.md) | The secrets broker on Fargate, with Aurora PostgreSQL and nightly dumps. |
-| <a name="awseventstore"></a>[`aws:EventStore`](docs/aws-event-store.md) | ClickHouse and its event reader on one Amazon EC2 instance, with a retained disk. |
-| [`gcp:NatsHub`](docs/nats-hub.md) | NATS with JetStream on one Google Cloud virtual machine on a tailnet. |
-| <a name="gcpclusterednatshub"></a>[`gcp:ClusteredNatsHub`](docs/clustered-nats-hub.md) | Three NATS servers on Google Kubernetes Engine (GKE), with an optional session listener and tailnet entry. |
-| <a name="gcpdispatch"></a>[`gcp:Dispatch`](docs/gcp-dispatch.md) | Dispatch on GKE with Cloud SQL. Configure [inputs](docs/gcp-dispatch-inputs.md#inputs) or follow the [deployment runbooks](docs/gcp-dispatch-operations.md). |
-| <a name="gcpeventstore"></a>[`gcp:EventStore`](docs/gcp-event-store.md) | ClickHouse and its event reader on GKE, with optional replication and Cloud Storage backups. |
+| <a name="hostlistener"></a>`host:Listener` | A listener on a Docker host. |
+| <a name="the-aws-components"></a>`aws:NatsService` | NATS with JetStream on Amazon ECS Fargate, reachable through Cloud Map and Tailscale. |
+| `aws:WebhookListener` | The webhook listener on Fargate, with a load balancer target and alarms. |
+| <a name="awsdispatch"></a>`aws:Dispatch` | Dispatch on Fargate, with PostgreSQL, object storage, and backups. See [database role setup](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
+| <a name="awssecretsbroker"></a>`aws:SecretsBroker` | The secrets broker on Fargate, with Aurora PostgreSQL and nightly dumps. |
+| <a name="awseventstore"></a>`aws:EventStore` | ClickHouse and its event reader on one Amazon EC2 instance, with a retained disk. |
+| `gcp:NatsHub` | NATS with JetStream on one Google Cloud virtual machine on a tailnet. |
+| <a name="gcpclusterednatshub"></a>`gcp:ClusteredNatsHub` | Three NATS servers on Google Kubernetes Engine (GKE), with an optional session listener and tailnet entry. |
+| <a name="gcpdispatch"></a>[`gcp:Dispatch`](docs/gcp-dispatch-inputs.md) | Dispatch on GKE with Cloud SQL. Configure [inputs](docs/gcp-dispatch-inputs.md#inputs) and [database roles](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
+| <a name="gcpeventstore"></a>`gcp:EventStore` | ClickHouse and its event reader on GKE, with optional replication and Cloud Storage backups. |
 
 Component names use the `envoy-infra:` prefix in Pulumi, for example `envoy-infra:gcp:Dispatch`.
 Both GCP hubs take `protectedConsumers {projects, listenerMachineIds}` beside a static listener, daemon or seeded hub listener.
-The two nonempty lists build each user's protected-consumer denies; the [hub input reference](docs/nats-hub.md#the-hubs-inputs) and [permission sets](docs/nats-permissions.md#permission-sets) describe their refusals and owner rules.
 
 ## Commands and runbooks
 
 - <a name="envoy-infra-buckets"></a>[`envoy-infra buckets`](docs/buckets.md): create copied key-value buckets, diagnose missing buckets, and prepare a restore. See also [break-glass creation](docs/buckets.md#until-the-cutover-create---break-glass).
-- <a name="envoy-infra-topology"></a>[`envoy-infra topology`](docs/topology.md): list, check and apply declared JetStream stores and consumers.
-- [`envoy-infra routes`](docs/nats-hub.md#route-authorization): check a clustered hub's routes after an authorization change.
-- [`envoy-infra barrier-read` and `step-read`](docs/barrier-read.md): check a clustered hub stack, read-only, before a barrier capture or a layout step.
-- [`envoy-infra census read`](#census-read): start one UID-fenced census and report a reading or a no-reading reason.
-- [Role holder generation](docs/roles-generation.md): advance or read the generation in Cloud Storage before recovery.
-- <a name="envoy-infra-fanout"></a>[`envoy-infra fanout marks`](docs/fanout-marks.md): end the mark of a suspended session, or close the wait for an owner that is gone, where the owner does not do it itself.
-- <a name="nats-seeds"></a>[NATS seeds](docs/nats-seeds.md): create a seed in a secret store and verify the stored key.
-- <a name="envoy-infra-render"></a>[`envoy-infra render`](docs/render.md): print AWS startup scripts, listener environment or metric filters without Pulumi.
-- <a name="nats-authorization"></a>[NATS authorization](docs/nats-authorization.md) and <a name="permission-sets"></a>[permission sets](docs/nats-permissions.md): configure static users and the broker's authorization callout.
-- <a name="the-listeners-sender-limit"></a>[Listener sender limits](docs/listener-tuning.md): set a rate and burst per session.
-- <a name="the-consumer-name-mode-and-the-writer-holds-update-rule"></a>[Writer hold and consumer names](docs/writer-hold.md): configure deployments for a writer hold; see also [hold recovery](#restoring-a-lost-hold-row) and [hold signing-key rotation](#rotating-the-hold-signing-key).
-- <a name="proving-a-move-with-a-preview"></a>[Adopting resources with Pulumi](docs/pulumi-adoption.md): read the preview before applying a move.
-- <a name="changing-the-module"></a>[Changing the module](docs/development.md): build and test the module and find the release inputs.
-
-### Deployment references
-
-- <a name="providers"></a>[Pulumi providers](docs/host-listener.md#providers) and <a name="providers-and-transformations"></a>[resource transforms](docs/aws-nats-and-webhooks.md#providers-and-transformations).
-- <a name="yaml"></a>[Docker listener YAML example](docs/host-listener.md#yaml) and <a name="python-example"></a>[AWS NATS service and listener Python examples](docs/aws-nats-and-webhooks.md#python-example).
-- <a name="inputs-1"></a>[Google Cloud Dispatch inputs](docs/gcp-dispatch-inputs.md#inputs),
-  <a name="the-pods"></a>[the pods](docs/gcp-dispatch-operations.md#the-pods), and
-  <a name="the-front-door"></a>[the front door](docs/gcp-dispatch-operations.md#the-front-door).
-- Google Cloud Dispatch migrations: <a name="moving-from-a-single-front-door-node"></a>[move from
-  one front-door node](docs/gcp-dispatch-operations.md#moving-from-a-single-front-door-node),
-  <a name="moving-a-stack-that-declares-the-service-itself"></a>[adopt a Tailscale Service](docs/gcp-dispatch-operations.md#moving-a-stack-that-declares-the-service-itself),
-  or <a name="moving-from-the-tailnet-address-to-a-load-balancers-address"></a>[move to a load balancer](docs/gcp-dispatch-operations.md#moving-from-the-tailnet-address-to-a-load-balancers-address).
-- <a name="the-session-listener"></a>[Clustered hub session listener](docs/clustered-nats-hub.md#the-session-listener) and <a name="the-protected-statefulset"></a>[growing its disk](docs/clustered-nats-hub.md#the-protected-statefulset).
-- <a name="making-a-seed"></a>[Making a NATS seed](docs/nats-seeds.md#making-a-seed), <a name="what-check-and-verify-print"></a>[checking a stored seed](docs/nats-seeds.md#what-check-and-verify-print), and <a name="what-a-mounted-seed-shows"></a>[checking a mounted seed](docs/nats-seeds.md#what-a-mounted-seed-shows).
-- <a name="until-the-cutover-create---break-glass"></a>[Creating a bucket with a listener credential](docs/buckets.md#until-the-cutover-create---break-glass).
-- <a name="standalone-intake-receiver-permissions"></a>[Standalone intake receiver permissions](docs/nats-permissions.md#standalone-intake-receiver-permissions).
+- <a name="envoy-infra-topology"></a>`envoy-infra topology`: list, check and apply declared JetStream stores and consumers.
+- `envoy-infra routes`: check a clustered hub's routes after an authorization change.
+- `envoy-infra barrier-read` and `step-read`: check a clustered hub stack with a census that they start, before a barrier capture or a layout step.
+- `envoy-infra census read`: start one UID-fenced census and report a reading or a no-reading reason.
+  The `envoy-infra:index:CensusGate` resource refuses an envelope with a field that its release does not know, so take this command and the provider from one release.
+  Every command outcome exits zero, including a refused read and a failed stdout write.
+  An exit of zero is not a usable reading.
+  A gate protects only a resource that depends on it (`dependsOn`): with `--continue-on-error`, an update whose gate is refused still applies each resource that does not.
+- [`envoy-infra census readers`](#census-readers): name each reader whose deliveries a store of the hub takes, before a NATS server build refuses such readers.
+- <a name="envoy-infra-fanout"></a>`envoy-infra fanout marks`: end the mark of a suspended session, or close the wait for an owner that is gone, where the owner does not do it itself.
+- <a name="envoy-infra-render"></a>`envoy-infra render`: print AWS startup scripts, listener environment or metric filters without Pulumi.
 
 ## Install
-
-- <a name="the-plugin"></a>[Install and verify the Pulumi plugin](docs/install.md#the-plugin).
-- <a name="the-command"></a>[Install and verify the `envoy-infra` command](docs/install.md#the-command).
-- [Install and verify the corrected AWS provider](docs/install.md#the-aws-provider-for-awsnatsservice) required by `aws:NatsService`.
 
 ### The AWS provider for `aws:NatsService`
 
 #### The consumer contract
 
-Set both the version and the download URL of the corrected provider on the consumer's existing explicit AWS provider registration, as the [Python example](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#python-example) of `packages/envoy/infra/README.md` shows.
+Set both the version and the download URL of the corrected provider on the consumer's existing explicit AWS provider registration.
 Pass that provider in the component's `providers` option.
 Installing an archive or changing the Envoy-infra SDK pin alone does not select an AWS provider for the component.
 
@@ -79,63 +52,71 @@ Every other resource that uses the same registration moves to the corrected prov
 Nothing here proves that move for those resources: for a registration on a newer AWS provider it can be a downgrade, so read their part of the preview as well.
 A separate `aws` provider instance for the component suits a new stack only: moving an existing component's children to another provider instance is a change no proof covers.
 
-## Census read
+## Census readers
 
-`envoy-infra census read` uses explicit Kubernetes and external-account credentials:
+`envoy-infra census readers` names each reader that delivers to a subject that a store of the same account takes.
+A reader is a JetStream consumer, and a store is a stream.
+The command asks each NATS server's monitoring port, changes nothing and needs no credential:
 
 ```sh
-envoy-infra census read \
-  --kubeconfig <file> \
-  --hub-namespace <namespace> \
-  --census-namespace <namespace> \
-  --statefulset <name> \
-  --broker-url <url> \
-  --credentials-file <file> \
-  --reader-service-account <email> \
-  --broker-audience <audience> \
-  --run-id <id> --attempt <attempt> --commit <sha>
+envoy-infra census readers \
+  --server n-0=http://<address of n-0>:8222 \
+  --server n-1=http://<address of n-1>:8222 \
+  --server n-2=http://<address of n-2>:8222
 ```
 
-The command clones the live `nats-census` CronJob into the fixed Job `nats-census-read`.
-It waits for conflicting runs and deletes only a Job whose observed UID still matches.
-Before and after its run it reads the broker's verified hold row and the hub's StatefulSet, and it reads no ConfigMap and no pod of the hub.
-Every server that the StatefulSet declares must answer, under the caller's own hold too.
-A server that `replicas` or `ordinals.start` leaves out counts as stopped only once the StatefulSet's status is settled: `observedGeneration` is the object's generation, and `status.replicas` is the declared count.
-Until then, or where the declared servers change during the run, the read gives `server_missing`.
-Every census hold read sends `X-Envoy-Hold-Snapshot: 1` on `GET /v1/nats-hold` and requires the broker's matching `X-Envoy-Hold-Snapshot: 1` acknowledgment on `200` or `404 no_row`.
-The broker must support verified snapshots before census reads can succeed: during a mixed fleet, a read reaching an older broker gives `hold_unreadable`, and a broker-only upgrade does not repair an older census client that never requests or checks the marker.
-The broker reader must be listed in `BROKER_NATS_HOLD_READERS`, and its token must use `BROKER_GOOGLE_OIDC_AUDIENCE`.
-The broker URL must be `https`, or `http` on a loopback host, and the command follows no redirect, since it sends the minted token there.
-A request over `http`, to the broker or for a credential, uses no proxy, whatever the environment sets: the census sends one only to a loopback address or to `localhost` in lower case.
-An operator census applies the same transport rule to its explicit kubeconfig cluster for `TokenRequest`, refuses `insecure-skip-tls-verify` off loopback before any mint, and follows no redirect.
-The loopback HTTP and insecure-TLS exceptions require a direct connection: an explicit `proxy-url` is refused before minting.
-Certificate-verified HTTPS cluster endpoints retain proxy support.
-The credentials file's `credential_source` must be a `file` or a `url` source: a source that reads an ambient cloud credential or runs a program is refused before any exchange.
-The file's `token_url` and a `url` source's address must be `https`, or `http` on a loopback host: any other address, a cloud metadata address over `http` included, receives nothing, and the read gives `token_mint`.
-No ambient kubeconfig, cloud identity, bearer token or hold ID is selected.
+Name every server of the hub, each by the address of its own port and never by an address that they share.
+From outside the cluster, forward port 8222 of each pod to a port of its own.
+Use the release that you are going to deploy, because the command compares the readers with the stores that this release declares too.
 
-Every command outcome exits zero, including a refused read and a failed stdout write.
-Where stdout works, it contains one versioned JSON envelope with either a compressed reading or a typed reason.
-An exit of zero is not a usable reading.
-The `envoy-infra:index:CensusGate` resource refuses missing or unusable output, another run's provenance, or a connection of a dropped identity.
-Its preview starts no Job and reads no credential.
-A gate protects only a resource that depends on it (`dependsOn`): with `--continue-on-error`, an update whose gate is refused still applies each resource that does not.
-Its live mode and this command use the same starter and connection evaluator.
+### What a finding means
 
-A reading requires the versioned census machine record and complete connection-window evidence.
-Older census logs give no reading.
-In a hold (`census.Request.HoldID`), a census also gives no reading where a server runs a build that the hub rule does not mark with `fix-closed-client-teardown`: without that fix a server can hide a program that the hold ended and that still writes.
-A census with no hold's id and the gate take a reading from any build, and each reading names each server's build.
-The command retains every open connection and each required recent closed connection.
-Output above the transport bound gives no reading rather than truncated evidence.
+The store stores each message that the reader delivers as a new message.
+A NATS server with the rule against this refuses to make such a reader, and refuses to give a store a subject to which a reader delivers.
+A reader from before that rule goes on, but nobody can make it again after it ends.
+So find these readers before you roll out a server build with the rule.
 
-The same plugin exposes `envoy-infra:index:declaredGraphDigest`, which takes secret `authConf` content, calls the shared declared-graph helper and reads no cluster.
-The [released-interface proof](../../../scripts/e2e/docs/early-provider-release-check.md) checks published plugin, command and broker artifacts against isolated fixtures without applying a stack.
+| The line begins with | Meaning |
+| --- | --- |
+| `found, now:` | A store takes the subject now. |
+| `found, only after the deploy:` | No store takes the subject now, but a store of this release does: the notification stream or a store of `envoy-infra topology list --json`. |
+
+Each line gives the account, the store, the subject, the reader, the stream that it reads and a server that knows it.
+A reader's name and its subject can hold the name of a project or a session, so keep the output out of public places.
+
+### What to do with a finding
+
+1. Find the program that made the reader, from the reader's name and subject.
+2. Change the program so that it delivers to a subject that no store takes, such as an inbox, or stop it if nobody needs it.
+3. Delete a reader that stays: `nats consumer rm <stream> <reader>`.
+   A cluster does not find a direct reader by its name.
+   A direct reader is only in the memory of the server that the line names, so restart that server to end it.
+4. Run the command again until its last line says `total: 0 found`.
+
+### When the command gives no result
+
+It exits 0 when every server answered, also when it found readers.
+It exits 1 when the reading is not complete, names the reason and says nothing of the readers.
+Then correct the cause and run it again:
+
+- A server did not answer.
+- The cluster has more JetStream servers than `--server` names.
+- Two names lead to one server.
+- JetStream is off on a server, or its answer has no accounts, streams, consumers or configuration.
+
+It exits 2 for a flag that it cannot use.
+
+### What the command cannot show
+
+- An answer does not show that direct readers were left out, because nats-server does not count them.
+  The command always asks for them.
+  A program that gives its own answers to `natscensus.FindStoredReaders` must ask for them too: `direct-consumers=true` at `/jsz`, or `direct_consumer` in the request to the system account.
+- The reading is of one moment.
+  A server that still loads its stores reports only a part of them, so run the command when each server's `/healthz` is good.
+- On a hub with an account layout, a store that moves to another account is compared only where it is now.
+  A store that no account has yet is compared in every account.
 
 ## `envoy-infra roles generation`
-
-See [the role generation command reference](docs/roles-generation.md) for `advance`, `show`, and the
-Cloud Storage object format.
 
 ### How the commands are proved
 
@@ -162,7 +143,7 @@ Its three inputs, all required, come from the environment: `GENERATION_TEST_RELE
 
 Before it extracts anything, it fetches the tag's history without trees, with no token, takes the tag's commit from it, and checks that the merge commit is an ancestor of that commit.
 It downloads this machine's archive and `SHA256SUMS` with `gh release download`, and checks the archive's SHA-256 against its one line of `SHA256SUMS`.
-Then it verifies the archive's provenance with the constraints of [The command](#the-command), plus `--source-digest` set to the tag's commit.
+Then it verifies the archive's provenance with `--repo cybermonklabs/legion`, `--cert-identity` set to this repository's `release-envoy-infra.yaml` read from `main`, `--source-ref refs/heads/main` and `--deny-self-hosted-runners`, plus `--source-digest` set to the tag's commit.
 `gh attestation verify` fetches attestations only with a token, so the script fetches the archive's attestation bundles itself, with no token, from the public endpoint `https://api.github.com/repos/cybermonklabs/legion/attestations/sha256:<digest>`, and verifies the archive against them with `--bundle`.
 Each attestation of that answer holds its bundle inline or names a `bundle_url` in its place; for the latter the script downloads the bundle with no token, at most 16 MiB of raw Snappy, and decodes it with `python3`, which only that form needs.
 A failed download, bytes that do not decode, or a decoded bundle that is not one JSON object fails the check before anything is extracted; the downloaded bundle is verified like an inline one.
@@ -186,12 +167,8 @@ The sequence:
 It prints an evidence block: the merge commit, the tag and its commit, the archive's SHA-256, the verified certificates, the binary's version, the object, every command with its exit status, stdout and stderr, each read's generation and bytes, and each comparison's result.
 It prints no credential and no token.
 It exits 0 when every step held, 1 with `generation-release-check: FAIL: <reason>` when one did not, and 2 on a missing or malformed input, a missing tool or a platform with no archive.
-Its header lists the negative controls, the faults its checks catch.
 
 ## Writer hold recovery
-
-See [the writer hold guide](docs/writer-hold.md) for deployment settings, the operator audit, and
-how broker replicas read the hold row and journal.
 
 ### Restoring a lost hold row
 
@@ -279,7 +256,7 @@ because of the binding but because that entry ends the hold by the rule for a `r
 above: its journal shows `hold release`'s intent as that command's latest entry, cut before its
 done entry. Any copy of the hold tables taken while a hold was live is the third case's input, so
 a saved copy of them from mid-hold is as sensitive as a writer's access. A floor both
-replicas share, kept outside the database, is the remedy for this case (see [broker replica floors](docs/writer-hold.md#broker-replica-floors)).
+replicas share, kept outside the database, is the remedy for this case.
 
 The residual: a database writer can leave the operator no restore on any route, and that lasts
 after the writer stops. Each of these does it: one unsigned insert of a done record under a hold
@@ -301,7 +278,7 @@ latest entry, named by its phase, gen and hold id, is not that hold's, and when 
 hold released, the released entry's gen with the two causes the route cannot tell apart: that
 entry put back from another history, or an older version of this hold's journal put back; or 400
 `bad_transition` naming the hold of a latest `held` entry that has no done record. The hand repair,
-by a database admin, starts by reading the named hold's rows (`select * from nats_hold_records
+by an admin of the database that holds the hold's rows, starts by reading the named hold's rows (`select * from nats_hold_records
 where hold_id = '<hold>'` and `select * from nats_hold_log where hold_id = '<hold>' order by gen`),
 then by cause:
 
@@ -345,7 +322,9 @@ takes any write a listed key signs. So a rotation goes in this order:
    the newest private key. Then, in a routine rotation, run one hold under the new key, which
    re-signs the hold row, and within it re-sign each family's cutover row with `PutCutover` at the
    state it holds, so the first read in step 3 lists neither and step 4 deletes neither.
-3. Read which stored rows the old key signed, by its id (`<old>` below). A signature written before
+3. Read which stored rows the old key signed, by its id (`<old>` below), in the login's database: the
+   one that `BROKER_NATS_LOGIN_DATABASE_URL` names, or the broker's own where it is unset. In the
+   other one the read lists nothing, or rows that nobody reads any more. A signature written before
    signatures named their key has no dot, so `split_part` gives the whole signature and the read
    lists it too:
 
@@ -372,11 +351,12 @@ takes any write a listed key signs. So a rotation goes in this order:
    grep -rlE --include=manifest.sig '^(<old>\.|[^.]+$)' <copies> )
    ```
 
-4. The hand repair, which removes the old key. With no hold live, a database admin deletes by name
-   every row the first read lists, the hold row and the cutover rows included, and for each log
-   entry it lists, first the journal of that entry's hold, since the journal names the entry (one
-   the new key wrote last, of a hold that began under the old key, still names rows the old key
-   signed, and the restore reads a journal naming rows its log does not hold as unknown):
+4. The hand repair, which removes the old key. With no hold live, a database admin deletes by name,
+   in the same database, every row the first read lists, the hold row and the cutover rows included,
+   and for each log entry it lists, first the journal of that entry's hold, since the journal names
+   the entry (one the new key wrote last, of a hold that began under the old key, still names rows
+   the old key signed, and the restore reads a journal naming rows its log does not hold as
+   unknown):
 
    ```sql
    delete from nats_hold where gen = <gen>;

@@ -1,4 +1,4 @@
-"""Explicit tools for a test: with_tools_test(name, test, tools), tool_harness_test, tool_step_test.
+"""Explicit tools for a test: with_tools_test(name, test, tools) and tool_harness_test.
 
 with_tools_test makes the test `name`, an sh_test that runs with-tools.sh: the script resolves the
 runfiles of the named tools (tool_attributes), then execs `test`, a wrapped executable, with this
@@ -11,10 +11,8 @@ with-tools.sh puts the tools it declares first. LEGION_PLATFORM keys system runt
 the Debian-format tool repositories also record their resolved host library digests.
 tool_harness_test is harness_test's default runner (bazel/sh/harness.sh: a copy of the runfiles,
 the harness run there), or with checkout its checkout runner (bazel/sh/checkout.sh), under
-with-tools.sh, for a harness that runs tools. tool_step_test is step_test (bazel/sh/checkout.sh
-running a job's step from the checkout) under with-tools.sh, for a step that runs tools. A step
-or a checkout harness that runs Bun or Playwright over the workspace names bun_checkout, which
-publishes the declared install into that checkout first.
+with-tools.sh, for a harness that runs tools. A checkout harness that runs Bun or Playwright over
+the workspace names bun_checkout, which publishes the declared install into that checkout first.
 with_tools_test also takes the images of a requires-docker test (bazel/sh/defs.bzl), which
 with-tools.sh loads into the test's Docker before it runs the test, and race_memory_limit_kb, a
 memory cap in kB: with-tools.sh then runs the test under race_memory.py, which fails the test when
@@ -38,17 +36,21 @@ reads, and @go_module_proxy//:proxy, the modules those files name (bazel/go/modu
 which with-tools.sh makes go's only module source: GOPROXY=file://<that tree>, GOSUMDB=off (the
 tree's bytes are those go.sum pins), GOTOOLCHAIN=local, GOFLAGS=-modcacherw, and GOMODCACHE,
 GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or build-cache byte
-comes from the runner. go_stdlib and go_stdlib_cgo add a seed that a build action compiled
+comes from the runner. go_legion_release uses the same module input variable. The wrapper sets
+GOPROXY=off and points GOMODCACHE at @legion_release_modules//:modcache, the modules that listing
+cmd/legion and cmd/legiond for each release platform reads (bazel/go/module_cache.bzl). These
+listings fetch and unzip nothing. go_stdlib and go_stdlib_cgo add a seed that a build action compiled
 (bazel/go/stdlib_cache.bzl), which go reads in place through seedcache, a GOCACHEPROG
 (bazel/go/internal/seedcache), so a test that compiles a temporary module reuses the standard
 library entries whose cache keys match; go_stdlib_cgo also seeds zig-cc.sh's Zig cache.
 """
 
-load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "step_args", "test_tags")
+load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "test_tags")
 
 TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
     "bazel": struct(path = ["//bazel/tools:bazel"]),
+    "bubblewrap": struct(path = ["@bubblewrap//:bwrap"], files = {"LEGION_TEST_BWRAP": "@bubblewrap//:bwrap"}),
     "bun": struct(path = ["@bun//:bun"], data = ["@bun//:bunx"]),
     "bun_checkout": struct(
         path = ["@tar//:tar"],
@@ -90,6 +92,13 @@ TOOLS = {
         "CLUSTERED_HUB_NATS_SERVER": "//bazel/tools:nats_server_2_15_4",
         "CLUSTERED_HUB_RELOADER": "//bazel/tools:nats_server_config_reloader",
     }),
+    "codegraph": struct(
+        path = ["//bazel/tools:codegraph"],
+        data = [
+            "@codegraph_cli_checkout//:members.txt",
+            "@codegraph_cli_checkout//:store",
+        ],
+    ),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "conftest": struct(path = ["//bazel/tools:conftest"]),
     "crane": struct(path = ["//bazel/tools:crane"]),
@@ -111,10 +120,11 @@ TOOLS = {
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
         data = ["//:go_work"],
     ),
-    "go_module_graph": struct(
+    "go_legion_release": struct(
         path = ["//bazel/tools:go"],
-        files = {"LEGION_GO_PROXY": "@go_module_proxy_graph//:proxy"},
+        files = {"LEGION_GO_PROXY": "@legion_release_modules//:modcache"},
         data = ["//:go_work"],
+        env = {"LEGION_GO_RELEASE_CACHE": "1"},
     ),
     "go_stdlib": struct(
         path = ["//bazel/tools:go"],
@@ -144,6 +154,14 @@ TOOLS = {
         path = ["//bazel/tools:lean", "//bazel/tools:lake"],
         files = {"MODELS_LAKE": "//bazel/tools:lake"},
         data = ["//bazel/tools:lean_toolchain"],
+    ),
+    "lean_machcsl_r24": struct(
+        files = {"LEAN_READER_R24": "//bazel/tools:lean_machcsl_r24"},
+        data = ["//bazel/tools:lean_machcsl_r24_toolchain"],
+    ),
+    "lean_machcsl_r26": struct(
+        files = {"LEAN_READER_R26": "//bazel/tools:lean_machcsl_r26"},
+        data = ["//bazel/tools:lean_machcsl_r26_toolchain"],
     ),
     "loopback_libpq": struct(files = {"LOOPBACK_LIBPQ": "@postgresql//:libpq"}),
     "nats_servers": struct(files = {
@@ -289,8 +307,7 @@ def linux_tool(name, repository, target, arm64 = True, row = True, macos = False
         )
 
 def tools_refusal(tools):
-    """Why a target may not name these tools together, or "" where it may: a tool whose struct
-    lists requires is named only beside each of those tools."""
+    """Why a target may not name these tools together, or "" if all required tools are present."""
     for name in tools:
         for needed in getattr(TOOLS.get(name, struct()), "requires", []):
             if needed not in tools:
@@ -483,26 +500,6 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
         tools = tools,
         args = runner_args + args,
         data = runner_data + data + ["//:bazel_pins"],
-        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
-        tags = tags,
-        cacheable = cacheable,
-        **kwargs
-    )
-
-def tool_step_test(name, command, tools, directory = ".", data = [], tags = [], cacheable = False, **kwargs):
-    """A job's step that runs tools: step_test (bazel/sh/defs.bzl), the step's command run by
-    //bazel/sh:checkout.sh from the checkout outside the sandbox, under with-tools.sh, which puts
-    the tools first on PATH and sets their variables before the step. command, directory, data,
-    tags and cacheable are step_test's, and tags must hold no-sandbox; deadline, among kwargs,
-    bounds the whole run (with_tools_test)."""
-    if "no-sandbox" not in tags:
-        fail("%s: a step run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
-    with_tools_test(
-        name = name,
-        test = "//bazel/sh:checkout.sh",
-        tools = tools,
-        args = step_args(command, directory),
-        data = data + ["//:bazel_pins"],
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
         tags = tags,
         cacheable = cacheable,

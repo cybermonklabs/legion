@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -45,6 +47,27 @@ func (b *Broker) LockOwners(ctx context.Context, tx pgx.Tx, owners ...model.Even
 	return store.LockOwners(ctx, tx, locks...)
 }
 
+func IssueEligibilityNotices(ctx context.Context, db store.Queryer, blockers []string, actor model.Actor) ([]model.Event, error) {
+	if len(blockers) == 0 {
+		return nil, nil
+	}
+	rows, err := db.Query(ctx, `
+		select distinct l.issue_key from issue_links l join issues dependent on dependent.key = l.issue_key
+		where l.kind = 'blocked_by' and l.target_key = any($1) and dependent.status <> 'done'
+		order by l.issue_key`, blockers)
+	if err != nil {
+		return nil, fmt.Errorf("read the issues blocked by %v: %w", blockers, err)
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Event, error) {
+		var key string
+		if err := row.Scan(&key); err != nil {
+			return model.Event{}, err
+		}
+		return model.Event{IssueKey: &key, Type: model.IssueEligibilityChangedEventType, Actor: actor,
+			Payload: model.IssueEligibilityChangedEventPayload{Key: key}}, nil
+	})
+}
+
 func (b *Broker) Append(ctx context.Context, tx pgx.Tx, e model.Event) (model.Event, error) {
 	var appended model.Event
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
@@ -65,12 +88,28 @@ type ownerLastSeqPayload interface {
 	WithOwnerLastSeq(seq int) any
 }
 
+// stopSourceSeqPayload is a payload whose source sequence the insert fills from the stopped
+// issue's own row, the way ownerLastSeqPayload fills the owner's. The two differ in whose
+// sequence they name: this one names an issue that is not the event's owner and, where the stop
+// crosses projects, not even of the event owner's project.
+type stopSourceSeqPayload interface {
+	StopSourceIssue() string
+}
+
 type ownerRankRevisionPayload interface {
 	WithRankRevision(revision *int64) any
 }
 
 type ownerClosedAtPayload interface {
 	WithOwnerClosedAt(closedAt *time.Time) any
+}
+
+type optionalOwnerClosedAtPayload interface {
+	TakesOwnerClosedAt() bool
+}
+
+type ownerEligibilityPayload interface {
+	WithEligibility(unmet []string) any
 }
 
 const ownerClosedAtJSON = `coalesce((
@@ -89,6 +128,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		return fmt.Errorf("event broker required")
 	}
 	if _, err := eventOwnerKey(e); err != nil {
+		return err
+	}
+	if err := model.CheckEventPayload(e.Type, e.Payload); err != nil {
 		return err
 	}
 	if logins != nil {
@@ -125,20 +167,40 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	if _, carriesOwnerSeq := e.Payload.(ownerLastSeqPayload); carriesOwnerSeq {
 		storedPayload = `jsonb_set(` + storedPayload + `, '{last_seq}', to_jsonb(` + nextOwnerSeq + `))`
 	}
+	if carrier, carriesStopSource := e.Payload.(stopSourceSeqPayload); carriesStopSource {
+		// The stopping event on the source issue is queued earlier in this same batch and has
+		// already moved `issues.last_seq`, so reading it here is that event's own sequence rather
+		// than a guess at it. Filling it in Go is not possible: the payload is encoded when the
+		// statement is queued, before any of the batch has run.
+		args = append(args, carrier.StopSourceIssue())
+		storedPayload = `jsonb_set(` + storedPayload + `, '{` + contracts.DispatchStopBySeqField +
+			`}', to_jsonb(coalesce((select last_seq from issues where key = $` + strconv.Itoa(len(args)) + `), 0)))`
+	}
 	storedRankRevision := `null::bigint`
 	if _, carriesRankRevision := e.Payload.(ownerRankRevisionPayload); carriesRankRevision {
-		ownerRevision := store.ProjectRankRevisionOf("$3")
+		ownerRevision := store.StoredProjectRankRevision("$3")
 		if e.IssueKey != nil {
-			ownerRevision = store.IssueRankRevisionOf("$1")
+			ownerRevision = store.StoredIssueRankRevision("$1")
 		}
 		storedPayload = `jsonb_set(` + storedPayload + `, '{rank_revision}', to_jsonb(` + ownerRevision + `))`
 		storedRankRevision = `(payload->>'rank_revision')::bigint`
 	}
 	_, takesClosedAt := e.Payload.(ownerClosedAtPayload)
-	takesClosedAt = takesClosedAt && e.Type == "issue.closed"
+	if takesClosedAt && e.Type != "issue.closed" {
+		stamped, ok := e.Payload.(optionalOwnerClosedAtPayload)
+		takesClosedAt = ok && stamped.TakesOwnerClosedAt()
+	}
 	if takesClosedAt {
 		storedPayload = `jsonb_set(` + storedPayload + `, '{closed_at}', ` + ownerClosedAtJSON + `)`
 		storedClosedAt = `(payload->>'closed_at')::timestamptz`
+	}
+	storedUnmet := `null::jsonb`
+	_, takesEligibility := e.Payload.(ownerEligibilityPayload)
+	takesEligibility = takesEligibility && e.IssueKey != nil
+	if takesEligibility {
+		storedPayload = `(` + storedPayload + `) || (select jsonb_build_object('unmet_blockers', stood.unmet, 'eligible', cardinality(stood.unmet) = 0)
+			from (select ` + store.IssueUnmetBlockersOf("$1") + ` as unmet offset 0) stood)`
+		storedUnmet = `payload->'unmet_blockers'`
 	}
 	batch.Queue("", `
 		with appended as (
@@ -146,7 +208,7 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
 				case when $8::boolean then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
-				`+storedRankRevision+` as rank_revision
+				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers
 		), issue as (
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
 				updated_at = greatest(issues.updated_at, appended.created_at)
@@ -163,12 +225,13 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		), project as (
 			update projects set last_seq = appended.seq from appended where projects.key = $3
 		)
-		select id, seq, created_at, thread_logins, closed_at, rank_revision from appended
+		select id, seq, created_at, thread_logins, closed_at, rank_revision, unmet_blockers from appended
 	`, args...).QueryRow(func(row pgx.Row) error {
 		var threadLogins []string
 		var closedAt *time.Time
 		var rankRevision *int64
-		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision); err != nil {
+		var unmet []string
+		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision, &unmet); err != nil {
 			return fmt.Errorf("insert event: %w", err)
 		}
 		if logins != nil {
@@ -187,6 +250,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		}
 		if carrier, ok := event.Payload.(ownerClosedAtPayload); ok && takesClosedAt {
 			event.Payload = carrier.WithOwnerClosedAt(closedAt)
+		}
+		if takesEligibility {
+			event.Payload = event.Payload.(ownerEligibilityPayload).WithEligibility(unmet)
 		}
 		if event.Type != "ask.opened" {
 			appended(*event)
@@ -239,9 +305,9 @@ func eventOwnerKey(e model.Event) (string, error) {
 				return "", fmt.Errorf("ownerless references event requires type references.published and an artifact id")
 			}
 			return "references:" + payload.ArtifactID, nil
-		case model.GitHubRepositoryInvalidatedEventPayload:
-			if e.Type != model.GitHubRepositoryInvalidatedEvent || (len(payload.RepositoryIDs) == 0 && !payload.EveryRepository) {
-				return "", fmt.Errorf("ownerless repository event requires type %s and a repository", model.GitHubRepositoryInvalidatedEvent)
+		case wireevents.GitHubRepositoryInvalidatedEventPayload:
+			if e.Type != wireevents.GitHubRepositoryInvalidatedEvent || (len(payload.RepositoryIDs) == 0 && !payload.EveryRepository) {
+				return "", fmt.Errorf("ownerless repository event requires type %s and a repository", wireevents.GitHubRepositoryInvalidatedEvent)
 			}
 			if payload.EveryRepository {
 				return "github_repository:*", nil
@@ -382,6 +448,8 @@ func Quiet(e model.Event) bool {
 		if rankCaused(e.Payload) {
 			return true
 		}
+	case "project.updated":
+		return rankOrderOnly(e)
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
 		return true
 	case "ask.rewriting", "ask.rewrite_failed":
@@ -391,8 +459,8 @@ func Quiet(e model.Event) bool {
 		"architecture.synced", "architecture.sync_failed", "user_state.updated", "user_agent_state.updated",
 		"user_thread_state.updated", "decision.kept", "priority.updated",
 		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed",
-		"deploy.written", "merge_bot.group_recorded", "merge_window.stack_lending_changed", model.GitHubRepositoryInvalidatedEvent,
-		model.StepRecordedEventType, model.PlanRecordedEventType:
+		"deploy.written", "merge_bot.group_recorded", "merge_window.stack_lending_changed", wireevents.GitHubRepositoryInvalidatedEvent,
+		model.StepRecordedEventType, model.PlanRecordedEventType, model.IssueEligibilityChangedEventType:
 		return true
 	case "ask.edited":
 		if quietAskEdit(e.Payload) {
@@ -406,6 +474,8 @@ func Quiet(e model.Event) bool {
 		if quietCheckState(e.Payload) {
 			return true
 		}
+	case model.NodeChangedEventType:
+		return !nodeChangedByPerson(e.Payload)
 	case "artifact.version":
 		return !namedVersion(e.Payload)
 	}
@@ -450,6 +520,8 @@ func targetedMessage(payload any) bool {
 	case map[string]any:
 		_, targeted := message["target"].(string)
 		return targeted
+	case model.UndecodedEventPayload:
+		return model.StoredPayloadString(message, "target") != ""
 	default:
 		return false
 	}
@@ -474,6 +546,20 @@ func quietAskResolution(payload any) bool {
 	case map[string]any:
 		quiet, _ := resolution["quiet"].(bool)
 		return quiet
+	default:
+		return false
+	}
+}
+
+func nodeChangedByPerson(payload any) bool {
+	switch changed := payload.(type) {
+	case model.NodeChangedEventPayload:
+		return changed.ByPerson
+	case *model.NodeChangedEventPayload:
+		return changed != nil && changed.ByPerson
+	case map[string]any:
+		byPerson, _ := changed["by_person"].(bool)
+		return byPerson
 	default:
 		return false
 	}
@@ -530,6 +616,18 @@ func rankCaused(payload any) bool {
 	default:
 		return false
 	}
+}
+
+func rankOrderOnly(e model.Event) bool {
+	var changed []string
+	if stored, undecoded := e.Payload.(model.UndecodedEventPayload); undecoded {
+		var members map[string]json.RawMessage
+		_ = json.Unmarshal(stored, &members)
+		_ = json.Unmarshal(members["changed"], &changed)
+	} else if update, err := model.ProjectUpdated.Payload(e); err == nil {
+		changed = update.Changed
+	}
+	return len(changed) == 1 && changed[0] == model.ProjectRankOrderField
 }
 
 func resolvedPriorityField(field string) bool {

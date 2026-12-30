@@ -105,44 +105,6 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 	return nil
 }
 
-const keptPodControllerSource = "workspace-kept-controller"
-
-func diskNotice(kind record.NoticeKind) bool {
-	return kind == record.WorkspaceKeptNotice || kind == record.WorkspaceTakenNotice
-}
-
-func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row int64, notice record.Notice, key string,
-	architect claim.Token, why string) error {
-	if !diskNotice(notice.Kind) {
-		return nil
-	}
-	copied, err := record.NewOutboxRow(issue, record.ControllerNotice(notice), r.now().UTC())
-	if err != nil {
-		return fmt.Errorf("the controller's copy of the %s notice of %s is a row the outbox refuses: %w", notice.Kind, issue, err)
-	}
-	args := []any{"row", row, "kind", notice.Kind, "issue", issue, "architect", architect, "because", why, "key", key}
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := r.records.MarkProcessed(ctx, tx, keptPodControllerSource, key)
-		if err != nil {
-			return err
-		}
-		pg.OnCommit(ctx, func() {
-			if !fresh {
-				r.log.Info("outbox disk notice handed to the controller before under this key", args...)
-				return
-			}
-			r.log.Info("outbox disk notice sent to the controller: no architect will hear it", args...)
-		})
-		if !fresh {
-			return nil
-		}
-		return r.records.Enqueue(ctx, tx, copied)
-	}); err != nil {
-		return fmt.Errorf("send the controller the %s notice of %s: %w", notice.Kind, issue, err)
-	}
-	return nil
-}
-
 func (r *outbox) settleKept(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, gave bool) error {
 	if payload.Kept == nil {
 		return nil
@@ -183,7 +145,7 @@ func (r *outbox) workflowEngine() (*workflow.Engine, error) {
 }
 
 func (r *outbox) writeSettlement(ctx context.Context, root string, row int64, write func(context.Context, pgx.Tx) error) error {
-	if err := r.settleUnderFacts(ctx, write); err != nil {
+	if err := store.TransactKept(ctx, r.pool, "write a settlement", write); err != nil {
 		return fmt.Errorf("settle the decisions outbox row %d named to %s: %w", row, root, err)
 	}
 	return nil
@@ -200,8 +162,7 @@ func (r *outbox) settleUnderFacts(ctx context.Context, write func(context.Contex
 
 func (r *outbox) toldKept(ctx context.Context, root, key string) error {
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := r.records.MarkProcessed(ctx, tx, record.KeptToldSource, key)
-		return err
+		return record.MarkKeptTold(ctx, tx, r.records, key)
 	}); err != nil {
 		return fmt.Errorf("record that the catch-up of %s told the decisions it named: %w", root, err)
 	}
@@ -222,19 +183,37 @@ func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload r
 		if unread, err := r.records.Processed(ctx, tx, record.KeptUnreadSource, key); err != nil || unread {
 			return err
 		}
-		tree, err := r.treeOfIssue(ctx, tx, root)
+		stored, err := r.records.Issue(ctx, tx, root)
 		if err != nil {
 			return err
 		}
-		named := *payload.CatchUp.Kept
 		withheld, err := r.records.Processed(ctx, tx, record.KeptApprovalWithheldSource, key)
 		if err != nil {
 			return err
 		}
-		if withheld {
+		tree, named, earlierRun := root, *payload.CatchUp.Kept, false
+		if stored != nil {
+			tree, earlierRun = stored.Tree, payload.CatchUp.Generation < stored.TreeRun()
+			withheld = withheld || !claim.IsTreeRoot(stored.Key, stored.Tree)
+		}
+		approval := named.KeptApproval
+		if withheld || earlierRun {
 			named.KeptApproval = record.KeptApproval{}
 		}
-		if err := r.records.ForgetKeptDecisions(ctx, tx, tree, named, row.ID); err != nil || !withheld {
+		forgotten, err := r.records.ForgetKeptDecisions(ctx, tx, tree, named, row.ID)
+		if err != nil {
+			return err
+		}
+		if earlierRun && !withheld && approval.Approved > 0 {
+			claimed, err := r.records.ForgetClaimedApproval(ctx, tx, root, approval, row.ID)
+			if err != nil {
+				return err
+			}
+			if claimed {
+				forgotten.KeptApproval = approval
+			}
+		}
+		if err := record.MarkKeptForgotten(ctx, tx, r.records, root, key, payload.CatchUp.Generation, forgotten); err != nil || !withheld {
 			return err
 		}
 		_, err = r.records.ReleaseKeptClaims(ctx, tx, row.ID)
@@ -242,15 +221,7 @@ func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload r
 	})
 }
 
-func (r *outbox) treeOfIssue(ctx context.Context, tx pgx.Tx, issue string) (string, error) {
-	stored, err := r.records.Issue(ctx, tx, issue)
-	if err != nil || stored == nil {
-		return issue, err
-	}
-	return stored.Tree, nil
-}
-
-func (r *outbox) supersededKept(ctx context.Context, root string, row int64, key string) error {
+func (r *outbox) handOverUntold(ctx context.Context, root string, row int64, key string) error {
 	return r.writeSettlement(ctx, root, row, func(ctx context.Context, tx pgx.Tx) error {
 		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
 		if err != nil || told {
@@ -264,32 +235,13 @@ func (r *outbox) supersededKept(ctx context.Context, root string, row int64, key
 	})
 }
 
-func (r *outbox) spentKept(ctx context.Context, root string, claims int64, key string) error {
-	return r.writeSettlement(ctx, root, claims, func(ctx context.Context, tx pgx.Tx) error {
-		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
-		if err != nil || told {
-			return err
-		}
-		if claims != 0 {
-			engine, err := r.workflowEngine()
-			if err != nil {
-				return err
-			}
-			return engine.HandOverKept(ctx, tx, claims, r.now().UTC())
-		}
-		tree, err := r.treeOfIssue(ctx, tx, root)
-		if err != nil {
-			return err
-		}
-		decisions, approval, err := r.records.UnclaimedKept(ctx, tx, tree)
-		if err != nil || len(decisions) == 0 && approval.Approved == 0 {
-			return err
-		}
-		engine, err := r.workflowEngine()
-		if err != nil {
-			return err
-		}
-		return engine.CatchUpTheTreesOwed(ctx, tx, []string{tree}, r.now().UTC())
+func (r *outbox) endedUnread(ctx context.Context, row record.OutboxRow, notice record.Notice) (bool, error) {
+	if notice.CatchUp.Kept == nil {
+		return false, nil
+	}
+	_, key := notice.Published(row.ID)
+	return store.ReadOnly(ctx, r.pool, "read whether a catch-up ended unread", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return r.records.Processed(ctx, tx, record.KeptUnreadSource, key)
 	})
 }
 
@@ -300,21 +252,38 @@ func (r *outbox) unreadKept(ctx context.Context, reported reportedNotice, reason
 	}
 	key := record.OutboxKey(source)
 	return r.writeSettlement(ctx, reported.issue, source, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := r.records.MarkProcessed(ctx, tx, record.KeptUnreadSource, key); err != nil {
-			return err
-		}
-		named := *reported.notice.CatchUp.Kept
-		withheld, err := r.records.Processed(ctx, tx, record.KeptApprovalWithheldSource, key)
+		first, err := r.records.MarkProcessed(ctx, tx, record.KeptUnreadSource, key)
 		if err != nil {
 			return err
 		}
-		if withheld {
-			named.KeptApproval = record.KeptApproval{}
-		}
-		engine, err := r.workflowEngine()
-		if err != nil {
+		if err := r.records.ReleaseNoticeClaims(ctx, tx, reported.issue, source, *reported.notice.CatchUp.Kept); err != nil {
 			return err
 		}
-		return engine.ReturnUnreadKept(ctx, tx, reported.issue, reported.notice.CatchUp.Generation, named, reason != listenerwire.ReasonRecipientRefused, r.now().UTC())
+		var forgotten record.KeptDecisions
+		if first {
+			if forgotten, err = r.forgottenFor(ctx, tx, reported.issue, key, *reported.notice.CatchUp); err != nil {
+				return err
+			}
+		}
+		return r.returnUnread(ctx, tx, reported.issue, reported.notice, forgotten, reason != listenerwire.ReasonRecipientRefused)
 	})
+}
+
+func (r *outbox) forgottenFor(ctx context.Context, tx pgx.Tx, issue, key string, catchUp record.CatchUp) (record.KeptDecisions, error) {
+	forgotten, unrecorded, err := record.KeptForgotten(ctx, tx, r.records, issue, key, catchUp)
+	if err == nil && unrecorded {
+		pg.OnCommit(ctx, func() {
+			r.log.Warn("a catch-up ended unread, and no record says what the daemon forgot for it: all that it told is owed again",
+				"issue", issue, "key", key, "decisions", len(forgotten.Decisions), "approval", forgotten.Approved)
+		})
+	}
+	return forgotten, err
+}
+
+func (r *outbox) returnUnread(ctx context.Context, tx pgx.Tx, issue string, notice record.Notice, forgotten record.KeptDecisions, catchUp bool) error {
+	engine, err := r.workflowEngine()
+	if err != nil {
+		return err
+	}
+	return engine.ReturnUnreadKept(ctx, tx, issue, *notice.CatchUp.Kept, forgotten, catchUp, r.now().UTC())
 }

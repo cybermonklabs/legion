@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  An entry of the broker's `BROKER_EXCHANGE_JOB_ACCOUNTS` may fix several sessions for its
+  service account, joined by `>` in its session field, such as
+  `system:serviceaccount:example-ns:example-probe=public=example-probe>example-probe-sender`.
+  Each trade of the account names one session of the list and gets a token of that session alone,
+  and the broker refuses a trade that names any other session or none. The broker refuses to start
+  on a list with an empty name or one name twice, and on a name that another entry fixes too. An
+  entry that fixes one session, or none, reads as before. A broker of an earlier release refuses to
+  start on a list, so move the broker first, and take the list out before you move back.
+time: 2026-12-29T11:00:00Z
+custom:
+  Issue: INFRA-9477

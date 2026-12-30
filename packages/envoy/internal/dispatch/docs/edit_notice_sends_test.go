@@ -668,7 +668,7 @@ func settleAskAs(t *testing.T, service *Service, artifactID, blockID, askID stri
 	t.Helper()
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		tx, _ := txFromContext(ctx)
-		ask, err := asks.Settle(ctx, tx, askID, change)
+		ask, err := asks.SettleAtOnce(ctx, tx, askID, change)
 		if err != nil {
 			return err
 		}
@@ -682,7 +682,6 @@ func settleAskAs(t *testing.T, service *Service, artifactID, blockID, askID stri
 func TestEditNoticeAnAnswerAloneSendsNone(t *testing.T) {
 	t.Parallel()
 	service, artifactID, askID, settle, _ := blockAskHarness(t)
-	serveTwoBuilds(t, service.store)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
 	answerDecision(t, service, artifactID, askID, alice)
 	settle()
@@ -704,7 +703,6 @@ func TestEditNoticeAnAnswerAloneSendsNone(t *testing.T) {
 func TestEditNoticeAResolveAloneSendsNone(t *testing.T) {
 	t.Parallel()
 	service, artifactID, askID, settle, _ := blockAskHarness(t)
-	serveTwoBuilds(t, service.store)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
 	change := asks.Resolved(model.AskResolution{Kind: "resolved", Reason: "Waived.", Actor: alice, At: time.Now().UTC()})
 	change.Who, change.At = alice, time.Now().UTC()

@@ -45,47 +45,33 @@ func joinedNotices(t *testing.T, pool *pgxpool.Pool, child string) []string {
 	return reasons
 }
 
-const childStartedOwnership = ". Its own architect starts with it and owns it while that architect holds its role: its " +
-	"decomposition, its children and its acceptance. You hear its child-status and child-closed notices, a worker-died or " +
-	"worker-stalled of its architect, and its other notices while its architect does not hold its role, which the daemon's " +
-	"holdsRole decides"
+const childAdmittedOwnership = ". Its own architect is queued and owns its decomposition, children and acceptance while holding the role. " +
+	"You hear its child-status and child-closed notices, a worker-died or worker-stalled of its architect, and its other notices while its architect does not hold the role"
 
-func assertJoinedAndPlanning(t *testing.T, pool *pgxpool.Pool, child, tree string, generation uint64) {
+func assertJoinedAndStarted(t *testing.T, pool *pgxpool.Pool, child, tree string, generation uint64) {
 	t.Helper()
 	if got := issue(t, pool, child); got.Tree != tree || got.Generation != generation {
 		t.Fatalf("%s = %#v, want it in the tree of %s at generation %d", child, got, tree, generation)
 	}
 	spare := newAdmission(t, 3, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	applyFact(t, pool, spare, "tick-after-"+child, intake.ControllerTick{})
-	if got := issue(t, pool, child); got.Tree != tree || got.Generation != generation || got.Phase != phase.Planning {
-		t.Fatalf("%s at its slot = %#v, want it planning in the tree of %s at generation %d", child, got, tree, generation)
+	if got := issue(t, pool, child); got.Tree != tree || got.Generation != generation || got.Status != "in_progress" {
+		t.Fatalf("%s at its slot = %#v, want it active in the tree of %s at generation %d", child, got, tree, generation)
 	}
-	planners := 0
-	for _, effect := range effects(t, pool) {
-		if request, ok := effect.payload.(record.SuperviseRequest); ok && effect.issue == child && request.Op == "start" && request.Role == claim.RolePlanner {
-			if request.Tree != tree || request.Generation != generation || request.Phase != phase.Planning {
-				t.Fatalf("planner start of %s = %#v, want it in the tree of %s at generation %d", child, request, tree, generation)
-			}
-			planners++
-		}
+	if starts := architectStartsOf(t, pool, child); len(starts) != 1 || starts[0].Tree != tree || starts[0].Generation != generation {
+		t.Fatalf("starts of %s = %+v, want one architect of generation %d in %s", child, starts, generation, tree)
 	}
-	if planners != 1 {
-		t.Fatalf("%s has %d planner starts queued, want one", child, planners)
-	}
-	if starts := architectStarts(t, pool, child); starts != 1 {
-		t.Fatalf("%s has %d architect starts queued, want one: its own architect starts with its first phase", child, starts)
-	}
-	if want := []string{child + " joined the tree of " + tree + " from the admission queue",
-		child + " starts planning under " + tree + ": it reached the front of the waiting line and took an admission slot" + childStartedOwnership}; !reflect.DeepEqual(joinedNotices(t, pool, child), want) {
+	want := []string{child + " joined the tree of " + tree + " from the admission queue",
+		child + " was admitted under " + tree + ": it reached the front of the waiting line and took an admission slot" + childAdmittedOwnership}
+	if !reflect.DeepEqual(joinedNotices(t, pool, child), want) {
 		t.Fatalf("child-status notices of %s = %q, want %q", child, joinedNotices(t, pool, child), want)
 	}
-	assertWaiting(t, pool, nil)
-	held := false
-	for _, slot := range slots(t, pool) {
-		held = held || slot.Issue == child
+	if writes := writesOf(t, pool, child); len(writes) != 1 || writes[0].Status != "in_progress" || writes[0].ObservedStatus != "todo" {
+		t.Fatalf("status writes of %s = %+v, want one move from todo to in_progress", child, writes)
 	}
-	if !held {
-		t.Fatalf("%s holds no slot, want one of its own: it is an issue at work in the tree of %s", child, tree)
+	assertWaitingForSlot(t, pool, nil)
+	if !holdsSlot(t, pool, child) {
+		t.Fatalf("%s holds no slot of its own in %s", child, tree)
 	}
 	var lifecycles int
 	if err := pool.QueryRow(context.Background(), `select count(*) from tree_lifecycles where tree = $1`, child).Scan(&lifecycles); err != nil {
@@ -101,6 +87,20 @@ func assertJoinedAndPlanning(t *testing.T, pool *pgxpool.Pool, child, tree strin
 	}
 }
 
+func assertWaitingForSlot(t *testing.T, pool *pgxpool.Pool, want []string) {
+	t.Helper()
+	held := slottedKeys(t, pool)
+	var waiting []string
+	for _, key := range waitingLine(t, pool, testProject, nil) {
+		if !slices.Contains(held, key) {
+			waiting = append(waiting, key)
+		}
+	}
+	if !slices.Equal(waiting, want) {
+		t.Fatalf("waiting for a slot = %v, want %v", waiting, want)
+	}
+}
+
 func TestAQueuedRootReparentedUnderALiveTreeJoinsItAndTakesNoTreeOfItsOwn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -109,13 +109,13 @@ func TestAQueuedRootReparentedUnderALiveTreeJoinsItAndTakesNoTreeOfItsOwn(t *tes
 	seedOpenTree(t, pool, tree)
 
 	apply(t, pool, admission, "queued", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: child, Rank: "B", HandedOver: handed}, admission.engine)
-	assertWaiting(t, pool, []string{child})
+	assertWaitingForSlot(t, pool, []string{child})
 
 	apply(t, pool, admission, "reparented", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: tree, Rank: "B", HandedOver: handed}, admission.engine)
 	if got := issue(t, pool, child); got.Parent == nil || *got.Parent != tree {
 		t.Fatalf("%s = %#v, want its parent recorded as %s", child, got, tree)
 	}
-	assertJoinedAndPlanning(t, pool, child, tree, 2)
+	assertJoinedAndStarted(t, pool, child, tree, 2)
 }
 
 func TestAQueuedRootUnderAFinishedChildOfALiveTreeJoinsTheTree(t *testing.T) {
@@ -129,7 +129,7 @@ func TestAQueuedRootUnderAFinishedChildOfALiveTreeJoinsTheTree(t *testing.T) {
 	putIssue(t, pool, queuedRoot(child, finished, "B", 1))
 
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
-	assertJoinedAndPlanning(t, pool, child, tree, 2)
+	assertJoinedAndStarted(t, pool, child, tree, 2)
 }
 
 func TestBootReconcileAdoptsAQueuedRootUnderALiveTree(t *testing.T) {
@@ -144,7 +144,7 @@ func TestBootReconcileAdoptsAQueuedRootUnderALiveTree(t *testing.T) {
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: child, ResolvedRepo: "acme/widgets", Title: child, Status: "todo", Parent: &parent, Rank: "B", HandedOver: handed, LastSeq: 2},
 	}, 10, 10, true)
-	assertJoinedAndPlanning(t, pool, child, tree, 2)
+	assertJoinedAndStarted(t, pool, child, tree, 2)
 }
 
 func TestARootThatRanAsATreeOfItsOwnKeepsQueueingUnderALiveTree(t *testing.T) {
@@ -162,7 +162,7 @@ func TestARootThatRanAsATreeOfItsOwnKeepsQueueingUnderALiveTree(t *testing.T) {
 	if got := issue(t, pool, child); got.Tree != child || got.Generation != 1 {
 		t.Fatalf("%s = %#v, want it still its own root at generation 1", child, got)
 	}
-	assertWaiting(t, pool, []string{child})
+	assertWaitingForSlot(t, pool, []string{child})
 
 	if _, err := applyRankedFact(t, context.Background(), pool, "test", "tree-done", intake.ControllerTick{}, engineStub{store: record.NewStore(), done: tree}, admission); err != nil {
 		t.Fatalf("ApplyFact tree-done: %v", err)
@@ -207,11 +207,14 @@ func TestNestedQueuedRootsJoinTheLiveTreeAtTheTop(t *testing.T) {
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
 	for _, key := range []string{middle, leaf} {
 		got := issue(t, pool, key)
-		if got.Tree != tree || got.Generation != 2 || got.Phase != phase.Planning {
-			t.Fatalf("%s = %#v, want it planning in the tree of %s at generation 2", key, got, tree)
+		if got.Tree != tree || got.Generation != 2 || got.Status != "in_progress" {
+			t.Fatalf("%s = %#v, want it active in the tree of %s at generation 2", key, got, tree)
+		}
+		if starts := architectStartsOf(t, pool, key); len(starts) != 1 || starts[0].Tree != tree || starts[0].Generation != 2 {
+			t.Fatalf("starts of %s = %+v, want one architect of generation 2 in %s", key, starts, tree)
 		}
 		want := []string{key + " joined the tree of " + tree + " from the admission queue",
-			key + " starts planning under " + tree + ": it reached the front of the waiting line and took an admission slot" + childStartedOwnership}
+			key + " was admitted under " + tree + ": it reached the front of the waiting line and took an admission slot" + childAdmittedOwnership}
 		if !reflect.DeepEqual(joinedNotices(t, pool, key), want) {
 			t.Fatalf("child-status notices of %s = %q, want %q", key, joinedNotices(t, pool, key), want)
 		}
@@ -219,7 +222,7 @@ func TestNestedQueuedRootsJoinTheLiveTreeAtTheTop(t *testing.T) {
 	if got := issue(t, pool, leaf); got.Parent == nil || *got.Parent != middle {
 		t.Fatalf("%s = %#v, want its parent kept as %s", leaf, got, middle)
 	}
-	assertWaiting(t, pool, nil)
+	assertWaitingForSlot(t, pool, nil)
 	assertSlots(t, pool, []record.Slot{{Issue: tree, Index: 0, AdmittedAt: fixedNow},
 		{Issue: middle, Index: 1, AdmittedAt: fixedNow}, {Issue: leaf, Index: 2, AdmittedAt: fixedNow}})
 }
@@ -241,13 +244,19 @@ func TestAQueuedRootThatWaitsOnAnUnfinishedIssueJoinsTheLiveTreeAndIsHeldThere(t
 	if want := []string{root + " joined the tree of " + tree + " from the admission queue"}; !reflect.DeepEqual(joinedNotices(t, pool, root), want) {
 		t.Fatalf("child-status notices of %s = %q, want %q", root, joinedNotices(t, pool, root), want)
 	}
-	assertWaiting(t, pool, nil)
+	assertWaitingForSlot(t, pool, nil)
 	assertSlots(t, pool, []record.Slot{{Issue: tree, Index: 0, AdmittedAt: fixedNow}})
 
 	applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 		Status: "done", Title: blocker, Rank: "Z"}, admission.engine)
-	if got := issue(t, pool, root); got.Tree != tree || got.Phase != phase.Planning {
-		t.Fatalf("%s = %#v once %s is done, want it planning in the tree of %s", root, got, blocker, tree)
+	if got := issue(t, pool, root); got.Tree != tree || got.Status != "in_progress" || architectStarts(t, pool, root) != 1 {
+		t.Fatalf("%s = %#v once %s is done, want it active with one architect in %s", root, got, blocker, tree)
+	}
+	want := []string{root + " joined the tree of " + tree + " from the admission queue",
+		root + " was admitted under " + tree + ": it no longer waits on " + blocker +
+			": each is done or has its required merges on the default branch" + childAdmittedOwnership}
+	if got := joinedNotices(t, pool, root); !reflect.DeepEqual(got, want) {
+		t.Fatalf("child-status notices after the blocker cleared = %q, want %q", got, want)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: tree, Index: 0, AdmittedAt: fixedNow}, {Issue: root, Index: 1, AdmittedAt: fixedNow}})
 }
@@ -265,7 +274,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 			unstarted.Phase = phase.Admitted
 			putIssue(t, pool, unstarted)
 			applyMirrored(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
-				Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
+				Seq: 2, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
 				HandedOver: handed, DaemonActor: true, Blockers: []string{blocker}}, admission.engine)
 		}},
 		{name: "a closed child a person set back to todo", leave: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
@@ -278,7 +287,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 				DispatchStatus: "done", Rank: "B", TakenBack: true, LastDispatchSeq: 1})
 			confirmNeverMerged(t, pool, child)
 			applyMirrored(t, pool, admission, "person-reopens", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
-				Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
+				Seq: 2, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
 				HandedOver: handed, Blockers: []string{blocker}}, admission.engine)
 		}},
 	} {
@@ -298,7 +307,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 
 			confirmNeverMerged(t, pool, old)
 			applyMirrored(t, pool, admission, "old-readmitted", intake.DispatchIssue{Key: old, ResolvedRepo: "acme/widgets", Seq: 3,
-				Type: "issue.updated", Status: "todo", Title: old, Rank: "A", HandedOver: handed}, admission.engine)
+				Type: "issue.updated", Status: "todo", StatusChanged: true, Title: old, Rank: "A", HandedOver: handed}, admission.engine)
 			if got := issue(t, pool, child); !reflect.DeepEqual(got, left) {
 				t.Fatalf("%s after %s's re-admission = %#v, want it untouched as %#v", child, old, got, left)
 			}
@@ -354,7 +363,7 @@ func TestAHeldQueuedRootIsAdoptedOnlyOnceTheHoldReleases(t *testing.T) {
 	if admission.Held() {
 		t.Fatal("the hold is still standing once the consumer reached its position")
 	}
-	assertJoinedAndPlanning(t, pool, child, tree, 2)
+	assertJoinedAndStarted(t, pool, child, tree, 2)
 }
 
 func TestAQueuedRootUnderAnUnreleasedChildOfALiveTreeTakesNoSlot(t *testing.T) {
@@ -369,9 +378,9 @@ func TestAQueuedRootUnderAnUnreleasedChildOfALiveTreeTakesNoSlot(t *testing.T) {
 	if got := issue(t, pool, child); got.Tree != child || got.Status != "todo" || got.Parent == nil || *got.Parent != parent {
 		t.Fatalf("%s = %#v, want it recorded todo as a root of its own under %s", child, got, parent)
 	}
-	assertWaiting(t, pool, nil)
+	assertWaitingForSlot(t, pool, nil)
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
-	assertWaiting(t, pool, nil)
+	assertWaitingForSlot(t, pool, nil)
 	assertSlots(t, pool, []record.Slot{{Issue: tree, Index: 0, AdmittedAt: fixedNow}})
 	if starts := architectStarts(t, pool, child); starts != 0 {
 		t.Fatalf("%s has %d architect starts queued, want none while %s runs", child, starts, tree)
@@ -412,7 +421,7 @@ func TestAnAncestryHoldStandsWhileAQueuedRootOnItsChainIsAdoptedIntoTheLiveTree(
 		t.Fatalf("%s = %#v, want it recorded todo as a root of its own under %v", child, got, chain)
 	}
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
-	assertWaiting(t, pool, nil)
+	assertWaitingForSlot(t, pool, nil)
 	assertSlots(t, pool, []record.Slot{{Issue: tree, Index: 0, AdmittedAt: fixedNow}, {Issue: ancestor, Index: 1, AdmittedAt: fixedNow}})
 	if starts := architectStarts(t, pool, child); starts != 0 {
 		t.Fatalf("%s has %d architect starts queued, want none while %s runs with %s in it", child, starts, tree, ancestor)
@@ -445,7 +454,7 @@ func TestARootHeldPastAParkedRootOnItsChainQueuesOnceTheTreeLingers(t *testing.T
 	apply(t, pool, admission, "queued", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo",
 		Title: child, Parent: parent, Rank: "B", HandedOver: handed, Ancestry: []string{parent, parked, tree}}, admission.engine)
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
-	assertWaiting(t, pool, nil)
+	assertWaitingForSlot(t, pool, nil)
 	assertSlots(t, pool, []record.Slot{{Issue: tree, Index: 0, AdmittedAt: fixedNow}})
 	if starts := architectStarts(t, pool, child); starts != 0 {
 		t.Fatalf("%s has %d architect starts queued, want none while %s runs above %s", child, starts, tree, parked)
@@ -468,6 +477,8 @@ func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 	admission := newAdmission(t, 3, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	const tree, parent, held, child = "LEGION-168", "LEGION-169", "LEGION-214", "LEGION-300"
 	seedOpenTree(t, pool, tree)
+	var reads []string
+	admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 
 	apply(t, pool, admission, "held", intake.DispatchIssue{Key: held, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo",
 		Title: held, Parent: parent, Rank: "B", HandedOver: handed, Ancestry: []string{parent, tree}}, admission.engine)
@@ -477,75 +488,37 @@ func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 		t.Fatalf("%s = %#v, want it recorded todo and admitted in the tree of %s", child, got, held)
 	}
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
-	assertWaiting(t, pool, nil)
 	assertSlots(t, pool, []record.Slot{{Issue: tree, Index: 0, AdmittedAt: fixedNow}})
 	for _, key := range []string{held, child} {
+		if entry, waits := lineEntryOf(t, pool, key); waits {
+			t.Fatalf("%s entered the admission line as %s while %s still holds the ancestry", key, entry.Kind, tree)
+		}
+		if slices.Contains(reads, key) {
+			t.Fatalf("admission asked Dispatch to refresh %s while %s still holds the ancestry", key, tree)
+		}
 		if starts := architectStarts(t, pool, key); starts != 0 {
 			t.Fatalf("%s has %d architect starts queued, want none while %s runs", key, starts, tree)
 		}
 	}
 
-	applyFact(t, pool, admission, "release", intake.ChildAdoption{Tree: tree, Children: []intake.AdoptedChild{{Issue: held, Parent: parent}}})
+	reparent := intake.DispatchIssue{Key: held, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "todo", Title: held, Parent: tree, Rank: "B", HandedOver: handed, Ancestry: []string{tree}}
+	apply(t, pool, admission, "reparent-held-root", reparent, admission.engine)
+	apply(t, pool, admission, "reparent-held-root-again", reparent, admission.engine)
 	for _, key := range []string{held, child} {
-		if got := issue(t, pool, key); got.Tree != tree || got.Generation != 2 || got.Phase != phase.Planning {
-			t.Fatalf("%s = %#v, want it planning in the tree of %s at generation 2", key, got, tree)
+		if got := issue(t, pool, key); got.Tree != tree || got.Generation != 2 || got.Status != "in_progress" {
+			t.Fatalf("%s = %#v, want it active in the tree of %s at generation 2", key, got, tree)
+		}
+		if !slices.Contains(reads, key) {
+			t.Fatalf("admission asked Dispatch to refresh %v, want the adopted child %s", reads, key)
 		}
 	}
-	assertWaiting(t, pool, nil)
 	assertSlots(t, pool, []record.Slot{{Issue: tree, Index: 0, AdmittedAt: fixedNow},
 		{Issue: child, Index: 1, AdmittedAt: fixedNow}, {Issue: held, Index: 2, AdmittedAt: fixedNow}})
-	if starts := architectStarts(t, pool, child); starts != 1 {
-		t.Fatalf("%s has %d architect starts queued, want one: its own architect starts with its first phase in the tree of %s", child, starts, tree)
-	}
-}
-
-func TestARootThatRanKeepsQueueingUnderAnUnreleasedChild(t *testing.T) {
-	t.Parallel()
-	const tree, parent, root = "LEGION-168", "LEGION-169", "LEGION-214"
-	for _, tc := range []struct {
-		name string
-		seed func(t *testing.T, pool *pgxpool.Pool) record.Issue
-	}{
-		{name: "a tree lifecycle under its key", seed: func(t *testing.T, pool *pgxpool.Pool) record.Issue {
-			ran := queuedRoot(root, "", "B", 1)
-			putIssue(t, pool, ran)
-			if _, err := pool.Exec(context.Background(), `insert into tree_lifecycles (project, tree, epoch, authority) values ('legion', $1, 1, 'workflow')`, root); err != nil {
-				t.Fatalf("seed lifecycle: %v", err)
-			}
-			return ran
-		}},
-		{name: "a carried orphan", seed: func(t *testing.T, pool *pgxpool.Pool) record.Issue {
-			carried := queuedRoot(root, "", "B", 1)
-			carried.Phase, carried.Generation, carried.HandedOverFrom = phase.Planning, 2, "LEGION-700"
-			putIssue(t, pool, carried)
-			inTx(t, pool, func(tx pgx.Tx) {
-				if err := record.NewStore().PutHandedOverRoot(context.Background(), tx, record.HandedOverRoot{Issue: root, Generation: 2}); err != nil {
-					t.Fatalf("seed handed-over root: %v", err)
-				}
-			})
-			return carried
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			seedOpenTree(t, pool, tree)
-			seeded := tc.seed(t, pool)
-
-			apply(t, pool, admission, "reparented", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-				Title: root, Parent: parent, Rank: "B", HandedOver: handed, Ancestry: []string{parent, tree}}, admission.engine)
-			got := issue(t, pool, root)
-			if got.Tree != root || got.Generation != seeded.Generation || got.Status != "in_progress" || len(got.Ancestry) != 0 {
-				t.Fatalf("%s = %#v, want it promoted as its own root at generation %d with no Dispatch chain", root, got, seeded.Generation)
-			}
-			if got.Parent == nil || *got.Parent != parent {
-				t.Fatalf("%s = %#v, want its parent recorded as %s", root, got, parent)
-			}
-			assertSlots(t, pool, []record.Slot{{Issue: tree, Index: 0, AdmittedAt: fixedNow}, {Issue: root, Index: 1, AdmittedAt: fixedNow}})
-			if starts := architectStarts(t, pool, root); starts != 1 {
-				t.Fatalf("%s has %d architect starts queued, want one once it took the slot", root, starts)
-			}
-		})
+	for _, key := range []string{held, child} {
+		if starts := architectStartsOf(t, pool, key); len(starts) != 1 || starts[0].Tree != tree || starts[0].Generation != 2 {
+			t.Fatalf("%s has starts %+v, want one architect of generation 2 in %s after replaying the reparent", key, starts, tree)
+		}
 	}
 }
 

@@ -69,6 +69,7 @@ func throughTheEdgeSocket(t *testing.T, sessionID string) handedRoute {
 	rig := newRelayScopeRig(t, func(relays *sessionRelays) { relays.repositories.withheld = newEdgeWithheldCounter(met) })
 	client, _ := rig.open(t, sessionID, []string{holds}, []string{holds})
 	rig.owner.subscribe(t, consumerRegistration(sessionID, "epoch-1", handedIssueSubject(holds)))
+	rig.owner.storeProjects(t, sessionID, holds)
 	return handedRoute{client: rig.owner.harness.client, cfg: rig.cfg, holds: holds, lacks: lacks, notHeld: withheldProjectNotHeld,
 		withheld: withheldByReason(met, "envoy_edge_github_withheld_total"),
 		mark: func(t *testing.T) string {
@@ -120,12 +121,7 @@ func (r handedRoute) handOver(t *testing.T, previous, successor string, message 
 
 func personsMessage(t *testing.T, target, thread, topic string) contracts.Envelope {
 	t.Helper()
-	payload := message("", "Look at the build.", "session:"+target)
-	if thread != "" {
-		payload.ThreadTarget = "session:" + thread
-	}
-	return formsEnvelope(t, withTopic(t, edgeDispatchPayloadTo(t, target, apiEvent("", "message.created", payload),
-		map[string]any{"attempt": 1, "mode": "steer"}, id.New()+":steer", ""), topic))
+	return formsEnvelope(t, withTopic(t, personsSend(t, target, target, "", "Look at the build.", thread, id.New()+":steer"), topic))
 }
 
 func TestAPersonsDirectMessageReachesTheSuccessorOfTheSessionItNames(t *testing.T) {
