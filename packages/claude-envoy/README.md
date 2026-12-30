@@ -604,6 +604,14 @@ and does not register.
   live frame of the call. The live view keeps these facts for the newest 16,384 calls, and the
   hunks and plan changes for the newest 256 patches and plan updates. A subagent's pages read
   these records from that subagent's own rollout only.
+  A call that a code-mode `exec` script runs has no row of its own in the rollout, only its
+  `item_completed` record. The live view draws a call row and a result row where that record
+  stands, with the name and arguments of the direct call of the same kind (`exec_command`,
+  `apply_patch`, an MCP or dynamic tool) and the record's times, exit code and output, also in the
+  live frames. An `apply_patch` row's patch is written from the changes Codex recorded, so its
+  paths and hunk headers can differ from the patch in the script. A record of a call that has its
+  own row, a collaboration or subagent record, and a command the person ran in Codex's own shell
+  draw no row.
 - Agents reach Dispatch through the server's `dispatch` tool, which takes the command's words as
   `args` and its standard input as `stdin` and runs `dist/dispatch.js` as the session: Codex puts no
   plugin command on the shell's `PATH`, and its default sandbox keeps shell commands off the
@@ -932,8 +940,10 @@ under either runtime (see `docs/deployment.md`, "Phase workers on Claude Code").
 role's three generated plugins under `legion/roles/<role>/`, and a per-claim
 `CLAUDE_CONFIG_DIR`. In that pane the MCP server:
 
-- registers the session with the daemon once its transcript exists, claims the issue's Envoy role
-  and reports ready (`src/legion-claim.ts`, over the claim boot `@sjawhar/pi-legion` shares);
+- registers the session with the daemon once its transcript exists, reports ready and claims the
+  issue's Envoy role at the first turn or its configured bound (`src/legion-claim.ts`, over the
+  claim boot `@sjawhar/pi-legion` shares); with `ENVOY_LAUNCHER_SOCKET`, registers without a
+  transcript path and reports ready before the first message, while keeping the role claim's wait;
 - serves the `legion` tool: `read_record`, `handoff_complete` and `request_backward_move`, the
   phase ops `@sjawhar/pi-legion`'s tool serves, on the same schema and executor
   (`src/legion-tool.ts`);
@@ -1113,7 +1123,11 @@ open to anyone else, rather than binding in it, and a session whose environment 
 its own gets no link at all, with the reason on stderr. The name is the session id's hash
 because the whole path has 100 bytes to fit in (Claude Code's bound on `HttpInit.socketPath`):
 a macOS `/Users/<name>/.claude` comes to 62 bytes and a Legion pod's `CLAUDE_CONFIG_DIR` to 78,
-where the id spelled out passed 100 on a macOS temp directory. A base whose path passes that bound
+where the id spelled out passed 100 on a macOS temp directory. In a Legion issue pod the base is
+the first of the three: the runtime tells a role on Claude Code
+`XDG_RUNTIME_DIR=/var/run/legion/state/claude-run`, a directory of the role's own off the issue
+volume, whose 9p reports two links for every socket where Claude Code binds one and holds to one.
+A base whose path passes that bound
 is passed over for the next, and the server says on stderr which path it passed over and where
 the socket is: a Legion pane under tmux, whose `CLAUDE_CONFIG_DIR` is
 `<state_dir>/claude/<claim token>`, passes the bound once the state directory and the claim token

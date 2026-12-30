@@ -258,6 +258,8 @@ type SearchBM25ParamsForTest = searchBM25Params
 
 func SearchBM25ParamsMustOfForTest(v searchBM25Params) int { return v.must }
 
+func SearchBM25ParamsSeenOfForTest(v searchBM25Params) int { return v.seen }
+
 func SearchBM25ParamsViewerOfForTest(v searchBM25Params) int { return v.viewer }
 
 func SearchBM25ParamsWordsOfForTest(v searchBM25Params) int { return v.words }
@@ -743,3 +745,35 @@ func ServerRecordRelatedCheckForTest(s *Server, ctx context.Context, source sugg
 		record:      relatedRecord{project: project, terms: terms, crossProject: outcome},
 	})
 }
+
+type SearchExactNumberSourceFieldsForTest struct {
+	Fields []string
+	Id     string
+	Kind   string
+}
+
+func NewSearchExactNumberSourceForTest(fields SearchExactNumberSourceFieldsForTest) *searchExactNumberSource {
+	return &searchExactNumberSource{fields: fields.Fields, id: fields.Id, kind: fields.Kind}
+}
+
+var ProjectSearchExactNumberSourcesForTest = projectSearchExactNumberSources
+
+var SearchExactNumberPageSQLForTest = searchExactNumberPageSQL
+
+func SearchExactNumberProjectionIdsForTest(v searchExactNumberProjection) []string { return v.ids }
+
+func SearchExactNumberProjectionKindsForTest(v searchExactNumberProjection) []string { return v.kinds }
+
+func SearchExactNumberProjectionTextsForTest(v searchExactNumberProjection) []string { return v.texts }
+
+type SearchExactNumberSourceForTest = searchExactNumberSource
+
+var SearchExactNumberSourcesSQLForTest = searchExactNumberSourcesSQL
+
+const SearchIssuesAloneForTest = searchIssuesAlone
+
+var SearchKeyProjectReadableSQLForTest = searchKeyProjectReadableSQL
+
+var SearchParametersIssueKeyStatementForTest = SearchParameters.issueKeyStatement
+
+func SearchStatementsExactNumberForTest(v *searchStatements) *searchStatements { return v.exactNumber }

@@ -188,19 +188,20 @@ func KeptRewrite(t *testing.T) string {
 }
 
 type RewriteRigOptions struct {
-	Clock       clock.Clock
-	Settle      time.Duration
-	Deployment  string
-	Anthropic   bool
-	Pace        *modelpace.Caller
-	Timeout     time.Duration
-	Rules       []modeltest.Rule
-	Served      string
-	DefineBound time.Duration
-	Logger      *slog.Logger
-	BuildCommit string
-	Kind        agentloop.Kind
-	TestHooks   bool
+	Clock           clock.Clock
+	Settle          time.Duration
+	Deployment      string
+	Anthropic       bool
+	Pace            *modelpace.Caller
+	Timeout         time.Duration
+	Rules           []modeltest.Rule
+	Served          string
+	DefineBound     time.Duration
+	Logger          *slog.Logger
+	BuildCommit     string
+	Kind            agentloop.Kind
+	TestHooks       bool
+	DocsTestOptions DocsTestOptions
 }
 
 func WaitAskRewrite(t *testing.T, database *store.Store, id, state string) string {
