@@ -111,6 +111,9 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 	if answer.NotHeldUntil > 0 {
 		caller.NotHeldUntil = time.Unix(answer.NotHeldUntil, 0).UTC()
 	}
+	if answer.IssuedAt > 0 {
+		caller.IssuedAt = time.Unix(answer.IssuedAt, 0).UTC()
+	}
 	if answer.ProjectScope == oauthwire.ProjectScopeConsented {
 		caller.Consented, caller.SignIn = []string{}, answer.SignIn
 		for word := range strings.FieldsSeq(answer.Scope) {

@@ -80,6 +80,7 @@ type Caller struct {
 	SandboxUID    string
 	BoxMachine    string
 	KeyThumbprint string `json:"-"`
+	IssuedAt      time.Time
 	Service       string
 	Projects      []string
 	ProjectScope  string

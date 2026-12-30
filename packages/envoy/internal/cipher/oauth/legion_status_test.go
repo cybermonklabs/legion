@@ -132,6 +132,7 @@ func TestTheBrokerGivesLegionStatusToTheDaemonAlone(t *testing.T) {
 			}
 			broker.Says(token, answer)
 			caller := liveCaller(t, verifier, token)
+			c.caller.IssuedAt = time.Unix(answer.IssuedAt, 0).UTC()
 			switch {
 			case caller.LegionStatus != c.caller.LegionStatus:
 				t.Errorf("Dispatch's verifier read LegionStatus %t from %+v, want %t", caller.LegionStatus, answer, c.caller.LegionStatus)
