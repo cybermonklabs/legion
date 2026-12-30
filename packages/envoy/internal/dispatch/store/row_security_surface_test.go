@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type rowSecurityKeyCase struct {
@@ -86,6 +88,7 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 		for _, declaration := range declared {
 			t.Run(surface+"/"+declaration.Name, func(t *testing.T) {
 				database := openTestStore(t)
+				facts.LoadHandWrittenRows(t, database.Pool)
 				fixtures := provider(t, database)
 				at := slices.IndexFunc(fixtures, func(fixture rowSecurityKeyCase) bool { return fixture.Name == declaration.Name })
 				if at < 0 || !slices.Equal(fixtures[at].Tables, declaration.Tables) {

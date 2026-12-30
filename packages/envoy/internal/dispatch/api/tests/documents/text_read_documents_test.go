@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -205,7 +206,7 @@ func requireReservedShortIDCandidates(t *testing.T, rig *testserver.LiveSocketRi
 	t.Helper()
 	apitest.SeedExec(t, rig.Database, "a short-id reply to a comment on the reserved document",
 		`update comments set reply_to = $1::uuid where id = $2::uuid`, f.id("cD3"), f.id("pc2"))
-	apitest.SeedExec(t, rig.Database, "a short-id ask on the reserved document", `
+	facts.ExecItems(t, rig.Database.Pool, `
 		update asks candidate set anchor = source.anchor
 		from asks source where candidate.id = $1::uuid and source.id = $2::uuid
 	`, f.id("pa2"), f.id("aD3"))

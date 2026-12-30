@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func deleteTuples(t *testing.T, database *store.Store, fromKind, fromID, kind string) {
@@ -114,6 +115,7 @@ func TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt(t *testing.T) {
 	}} {
 		t.Run(test.name, func(t *testing.T) {
 			database := storetest.Open(t)
+			facts.LetRowsDiffer(t, database.Pool)
 			seeded := seedAgreeingStore(t, database)
 			test.lose(t, database, seeded)
 			report := storeCensusOf(t, database)

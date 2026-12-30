@@ -329,7 +329,7 @@ func TestASendWhoseDeliveryIsFoundAgainLeavesTheNewDeliveryToBeSent(t *testing.T
 				response, err := base.RoundTrip(req)
 				f.answer(ask)
 				f.reconcile()
-				f.exec(`update asks set state = 'open', answer = null where id = $1`, ask)
+				f.exec(`select by_hand.settle($1, 'open')`, ask)
 				f.clock.Advance(time.Microsecond)
 				f.reconcile()
 				due = f.clock.Now()

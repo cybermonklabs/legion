@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
@@ -980,6 +981,7 @@ func TestTheTraceWritesItsFiveSectionsInOrder(t *testing.T) {
 // state that was taken back.
 func TestTheTraceStatesAnAskAsAReadOfItDoes(t *testing.T) {
 	r := newRig(t)
+	facts.LetRowsDiffer(t, r.database.Pool)
 	r.call(t, http.MethodPost, "/api/v1/projects", "alice", "", map[string]any{"key": "ACME", "name": "Acme"}, http.StatusCreated)
 	issue, _ := createIssue(t, r, "ACME", "Ask", "An ask.\n")
 	ctx := context.Background()
