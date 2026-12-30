@@ -80,8 +80,8 @@ Move in this order, so that each program finds what it uses:
 
 1. The auth service, first with the new release and then with the new entries.
 
-   Only from login level 2 on is every other login denied the role service's stores (`packages/envoy/natslevel/records/2.json`): below it, an auth service of an older release can still answer a sign-in, without those denies.
-   A deployment that relies on these denies needs its hub's `loginLevel` at 2 or more.
+   Only from login level 3 on is every other login denied the role service's stores (`packages/envoy/natslevel/records/3.json`): below it, an auth service of an older release can still answer a sign-in, without those denies.
+   A deployment that relies on these denies needs its hub's `loginLevel` at 3 or more.
    `packages/envoy/infra/docs/nats-hub.md`, "The login level", says how to raise it and what to check first.
 
 2. The listeners.
@@ -114,7 +114,7 @@ Go back in the other order:
 4. The auth service, first its entries and then its release.
    Take `role-service/-/*=…` and `role-storage/-/*=…` out of `BROKER_NATS_SERVICES` **before** the auth service goes back.
    A release from before the role service refuses to start on either entry, and while the auth service is down, no program that signs in through it can connect to NATS.
-   A hub at login level 2 takes no answer from a release that offers only lower levels, and "The login level" says when a level may go down again.
+   A hub at login level 3 takes no answer from a release that offers only lower levels, and "The login level" says when a level may go down again.
 
 ## Connections and stores
 

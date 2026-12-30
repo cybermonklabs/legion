@@ -19,7 +19,7 @@ const withheldFrameUnread = "frame_unread"
 
 func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_private_frames_withheld_total",
-		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; project_not_held, a frame under a private subject that is no record's subject; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name, and at any time a frame under a private subject that is no valid record of its project; another_session_form, a copy on a per-session form that names another session or none; session_list, a session's list of topics and rights, the session's own included; dispatch_project_unread too, a role.undelivered of an event whose projects it does not say or that token does not name; program_topic_mismatch, a message on a program's topic whose envelope names another topic")
+		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; project_not_held, a frame under a private subject that is no event's and no record's subject; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name, and at any time a frame under a private subject that is no valid event or record of its project; another_session_form, a copy on a per-session form that names another session or none; session_list, a session's list of topics and rights, the session's own included; dispatch_project_unread too, a role.undelivered of an event whose projects it does not say or that token does not name; program_topic_mismatch, a message on a program's topic whose envelope names another topic")
 }
 
 func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
@@ -34,8 +34,10 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 	}
 	scope := copyScopeOf(sessionID, msg.Subject, origin, msg.Data)
 	if verdict, record := privateRecordVerdict(scope, held.projects); record {
-		return m.privateRecordAccess(held, service, verdict, func(reader *privateReader) frameVerdict {
-			return reader.cut(sessionID, scope.readableText())
+		text := scope.readableText()
+		named, _ := text.EventProjects()
+		return m.privateRecordAccess(held, service, verdict, named, func(reader *privateReader) frameVerdict {
+			return reader.cut(sessionID, text)
 		})
 	}
 	return privateFrameVerdict(held, m.private.current, scope)
@@ -53,7 +55,7 @@ func (m *sessionRelays) privateScope(sessionID string) (scope sessionScope, serv
 	return scope, scope.known && !entry.BrokerToken && len(entry.Projects) == 0
 }
 
-func (m *sessionRelays) privateRecordAccess(held sessionScope, service bool, verdict frameVerdict, checkEvent func(*privateReader) frameVerdict) frameVerdict {
+func (m *sessionRelays) privateRecordAccess(held sessionScope, service bool, verdict frameVerdict, named []string, checkEvent func(*privateReader) frameVerdict) frameVerdict {
 	switch {
 	case verdict.action != framePass && verdict.reason != withheldPrivateProject:
 		return verdict
@@ -64,8 +66,7 @@ func (m *sessionRelays) privateRecordAccess(held sessionScope, service bool, ver
 	case verdict.action != framePass || m.private == nil:
 		return verdict
 	}
-	private, readable := m.private.current()
-	return privateEventVerdict(held, private, readable, checkEvent)
+	return privateAccessVerdict(held, m.private.current, named, "", checkEvent)
 }
 
 func privateFrameVerdict(held sessionScope, current func() (private []string, readable bool), scope copyScope) frameVerdict {
@@ -153,7 +154,7 @@ func privateRecordFrame(scope copyScope) (string, frameVerdict, bool) {
 	if private == "" {
 		return "", framePasses(), false
 	}
-	project, issue, typ, valid := contracts.DispatchRecordSubjectParts(private)
+	owner, valid := privateEventOwnerOf(private)
 	if !valid {
 		return "", frameDrops(withheldProjectNotHeld), true
 	}
@@ -166,14 +167,14 @@ func privateRecordFrame(scope copyScope) (string, frameVerdict, bool) {
 	if (text.Topic != private && text.Topic != contracts.PublicForm(private)) || text.Source != "dispatch" || text.RoleMark != "" {
 		return "", frameDrops(withheldDispatchProjectUnread), true
 	}
-	if text.EventErr != nil && !errors.Is(text.EventErr, frameprojects.ErrDispatchProjectUnread) {
+	if text.EventErr != nil && (!owner.record || !errors.Is(text.EventErr, frameprojects.ErrDispatchProjectUnread)) {
 		return "", frameUnread(text.EventErr), true
 	}
-	if text.Delivery != nil || roleframe.JSONText(text.Event["project"]) != project ||
-		roleframe.JSONText(text.Event["issue_key"]) != issue || roleframe.JSONText(text.Event["type"]) != typ {
+	if text.Delivery != nil || !owner.owns(text.Event) ||
+		owner.kind == contracts.TaskDependencyChangedEvent && !isTaskDependencyWake(private, text.Data) {
 		return "", frameDrops(withheldDispatchProjectUnread), true
 	}
-	return project, framePasses(), true
+	return owner.project, framePasses(), true
 }
 
 type privateReader struct {

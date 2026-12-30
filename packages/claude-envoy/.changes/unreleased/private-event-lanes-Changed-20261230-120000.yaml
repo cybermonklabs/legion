@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The plugin can read an event of a private project on a subject of its own, under
+  `private.<PROJECT>.`. A session that follows the public topic of an issue, a project, a
+  document or a Legion record gets such an event once. A frame whose private subject and
+  payload name different owners is not shown. No program publishes on these subjects yet.
+time: 2026-12-30T12:00:00Z
+custom:
+  Issue: private-event-lanes

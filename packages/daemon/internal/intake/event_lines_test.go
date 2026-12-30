@@ -132,7 +132,7 @@ func TestAScopedIntakeWritesOneLineForAnEventItSkipsAndForAPrivateOne(t *testing
 
 	projectSubject, projectEvent := capturedProjectEnvelope(t)
 	skipped := publish(t, js, projectSubject, projectEvent)
-	private := publish(t, js, "private."+spec.Project+".notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
+	private := publish(t, js, "private."+spec.Project+".notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
 	projects := consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonProject)
 	privates := consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonPrivateDispatch)
 	assertAcknowledgedThrough(t, stream, projects, skipped)
