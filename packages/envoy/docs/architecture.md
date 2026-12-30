@@ -2706,7 +2706,7 @@ logs the drop at ERROR and counts one failed delivery. The drain continues with 
 The same owned event is an exception to a words mismatch: a shortened recovery copy can recover the full holder message when its event id, source, source event id and sender match.
 Another sender or source gains no recovery by copying an event id.
 The kept drain takes the recovered message from the stored holder copy, but the origin and origin-drop report from the kept copy it is walking, except that a copy on Dispatch's per-session form keeps that form and gets its own origin-drop report.
-Where the marked forward of a key of the minted form, whether its sender or Envoy chose it, is too large for the bus, the drain tries the unmarked forward form under its own key id and checks duplicates the same way; if that form does not fit either, the message waits and ends with the expiry letter.
+Where the marked forward of a key of the minted form, whether its sender or Envoy chose it, is too large for the bus, the drain tries the unmarked forward form under its own key id and checks duplicates the same way; if that form does not fit either, the message ends at once with a `too_large` letter, and holds up no message behind it.
 
 A retry under the same key is the same request, which can be answered as the first send was. So when a frame's
 copy on the kept lane ended its hour with no holder taking it, a later retry that meets the frame

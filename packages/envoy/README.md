@@ -5,7 +5,7 @@ The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the 
 `ARCHITECTURE.md` holds the components, their dependency rules and their architecture notes, and `AGENTS.md` holds the local checks and the traps of a change here.
 
 A kept message at the size limit can arrive twice if its sender sends it again.
-One exception: a message whose key has the form that the listener mints, whether its sender or Envoy chose the key, and which is so near the limit that only a form under its event id would fit, waits and ends with the expiry letter.
+One exception: a message whose key has the form that the listener mints, whether its sender or Envoy chose the key, and which is so near the limit that only a form under its event id would fit, ends at once with a letter that says it was too large.
 
 ## The programs that ship
 

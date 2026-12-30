@@ -692,7 +692,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A marked copy whose ordinary key does not fit uses the same event-id fallback and fitting envelope form; a repeat can arrive a second time.
   A key of the minted form, whether its sender or Envoy chose it, uses a keyed storage id even without the mark, because the host deduplicates that key regardless of its storage id.
   Where the marked form of such a copy is too large, the drain sends the unmarked form under that form's own keyed storage id and compares a duplicate in the same way.
-  Where that form does not fit either, the copy waits and ends with the expiry letter.
+  Where that form does not fit either, the copy ends at once with a `too_large` letter, and holds up no message behind it.
   A listener's record of a forward under a logical caller-chosen key points to the actual stored holder copy; the record alone does not prove that a matching copy exists.
   The drain validates that copy's stored key form, holder and sequence, then compares its sender, words and reply metadata before suppressing a repeat, even where the caller chose a minted-looking key.
   A shortened recovery copy can recover the full stored holder message past a withdrawn forward when its event id, source, source event id and sender match.
