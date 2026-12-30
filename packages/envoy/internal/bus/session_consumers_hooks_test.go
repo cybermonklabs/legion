@@ -6,9 +6,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -139,4 +145,48 @@ func TestARestartLeavesNoShortAckWaitUnderAnotherRelaysPull(t *testing.T) {
 		t.Fatalf("RestartAtFloor stopped between its two updates = %+v, %v; want its caller's cancellation", start, err)
 	}
 	requireAckWait(t, consumers, session, consumers.ackWait)
+}
+
+func TestARestartWaitsForASecondUpdateThatTakesTheServerThreeSeconds(t *testing.T) {
+	t.Parallel()
+	const session, took = "ses_slow_second_update", 3100 * time.Millisecond
+	ctx := testwait.Context(t)
+	uri := testnats.URL(t)
+	relay := testnats.StartUnansweredRelayOn(t, uri, consumerAPI("CREATE", fixedName(t, session)))
+	fake := clocktest.New(time.Now())
+	owner, consumers := sessionConsumersThrough(t, uri, relay.URL(), WithClock(fake))
+	filters := []string{contracts.LegacyAgentSubject(session)}
+	held := leaveOneUnconfirmed(t, owner, consumers, session, filters)
+
+	holding, release := make(chan struct{}), make(chan struct{})
+	unhold := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unhold)
+	consumers.SetRequeueHold(func(ctx context.Context) error {
+		relay.HoldNext(release)
+		close(holding)
+		return clock.Real().Sleep(ctx, requeueWait)
+	})
+	var start SessionConsumerStart
+	ended := make(chan error, 1)
+	go func() {
+		var err error
+		start, err = consumers.RestartAtFloor(ctx, session, filters)
+		ended <- err
+	}()
+	testwait.Receive(t, "the server to answer the first update", holding)
+	awaitSent(t, relay, 1, "the second update")
+	if end, armed := fake.Now().Add(SessionConsumerCallTimeout), fake.Armed(); !slices.ContainsFunc(armed, end.Equal) {
+		t.Fatalf("the second update's wait for its answer is not among the timers %v, want one at %v", armed, end)
+	}
+	fake.Advance(took)
+	unhold()
+	if err := testwait.Receive(t, "the restart to end once the server made its second update", ended); err != nil {
+		t.Fatalf("the restart whose second update took the server %s = %v, want it done: each restart sends that update again, so the session would receive nothing", took, err)
+	}
+	consumers.SetRequeueHold(nil)
+	if start.Created || !start.Redeliver || start.Requeued != 1 {
+		t.Fatalf("the restart = %+v, want the consumer kept with its one message put back", start)
+	}
+	requireAckWait(t, consumers, session, consumers.ackWait)
+	requirePutBack(t, consumers, session, filters, start, held)
 }
