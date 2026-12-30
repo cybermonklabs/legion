@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -96,6 +97,82 @@ func TestADocumentsWindowsAnInstallOvertakesAreLeftForTheNextPass(t *testing.T) 
 	}
 	if windowed, err := service.windowDocument(context.Background(), id); err != nil || !windowed {
 		t.Fatalf("the next window pass = %v (%v), want the windows written", windowed, err)
+	}
+}
+
+// A repair of an owner's window block IDs that an install overtakes stores neither windows nor a
+// reason, and leaves the owner listed; the next repair of the owner settles or refuses it.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAWindowMembershipRepairAnInstallOvertakesIsLeftForTheNextStep(t *testing.T) {
+	document := func(t *testing.T, database *store.Store, service *Service) (string, string) {
+		id := writeIndexedDocument(t, database, service, "overtaken", calloutsDocument)
+		settle(t, database, id)
+		if windowed, err := service.windowDocument(t.Context(), id); err != nil || !windowed {
+			t.Fatalf("initial windows = %t, %v", windowed, err)
+		}
+		return id, id
+	}
+	for _, test := range []struct {
+		name, kind, windowKind string
+		make                   func(t *testing.T, database *store.Store, service *Service) (id, ownerKey string)
+		refused                lastingRefusal
+	}{
+		{name: "a document", kind: "document", windowKind: refs.DocumentWindowKind, make: document},
+		{name: "a document that the repair refuses", kind: "document", windowKind: refs.DocumentWindowKind, refused: refusedRetiredIndex,
+			make: func(t *testing.T, database *store.Store, service *Service) (string, string) {
+				id, key := document(t, database, service)
+				retireCommitted(t, database, id)
+				membershipExec(t, database, `delete from document_block_versions where artifact_id = $1`, id)
+				return id, key
+			}},
+		{name: "a comment", kind: "comment", windowKind: "comment_block",
+			make: func(t *testing.T, database *store.Store, service *Service) (string, string) {
+				comment, _, _ := seedItemsWithBlocks(t, database)
+				reconcileBlockIndex(t, service, "")
+				return comment, "comment/" + comment
+			}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			useCalloutKindUncreatable(t)
+			database, service := blockIndexService(t)
+			id, key := test.make(t, database, service)
+			want := windowsOf(t, database, test.windowKind, key)
+			if len(want) == 0 {
+				t.Fatal("the owner has no windows to repair")
+			}
+			membershipExec(t, database, `update embeddings set covers = array['obsolete'] where kind = $1`, test.windowKind)
+			membershipExec(t, database, `update embedding_queue set covers = array['obsolete'] where kind = $1`, test.windowKind)
+			membershipExec(t, database, `insert into embedding_window_membership_owed (kind, id) values ($1, $2)`, test.kind, id)
+			before := windowsOf(t, database, test.windowKind, key)
+			installed := false
+			service.beforeIndexCheck = func(owner string) {
+				if owner == id && !installed {
+					installed = true
+					installRespellingSchema(t)
+				}
+			}
+			if settled, err := service.repairWindowOwner(t.Context(), test.kind, id); err != nil || settled || !installed {
+				t.Fatalf("a repair an install overtook = %t (%v), installed %t; want nothing settled and no failure", settled, err, installed)
+			}
+			if reason, owed := membershipReasons(t, database)[id]; !owed || reason != "" {
+				t.Fatalf("after the overtaken repair the owner is listed %t with the reason %q, want it listed with none", owed, reason)
+			}
+			if after := windowsOf(t, database, test.windowKind, key); !reflect.DeepEqual(after, before) {
+				t.Fatalf("the overtaken repair left windows that cover %v, want what they covered before, %v", after, before)
+			}
+			settled, err := service.repairWindowOwner(t.Context(), test.kind, id)
+			var refused lastingRefusal
+			if errors.As(err, &refused); refused != test.refused || settled == (test.refused != "") || test.refused == "" && err != nil {
+				t.Fatalf("the next repair = %t (%v), want it settled or refused with %q", settled, err, test.refused)
+			}
+			if test.refused != "" {
+				want = before
+			}
+			if after := windowsOf(t, database, test.windowKind, key); !reflect.DeepEqual(after, want) {
+				t.Errorf("after the next repair the windows cover %v, want %v", after, want)
+			}
+		})
 	}
 }
 

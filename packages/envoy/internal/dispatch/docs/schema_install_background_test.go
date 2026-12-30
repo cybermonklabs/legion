@@ -111,11 +111,14 @@ func TestBlockIndexReadsTwoInstallsOvertakeLeaveTheDocumentWithNoFailure(t *test
 	if windowed, err := service.windowDocument(context.Background(), id); err != nil || windowed {
 		t.Errorf("a window pass whose read two installs overtook = %v (%v), want nothing written and no failure", windowed, err)
 	}
+	if settled, err := service.repairWindowOwner(context.Background(), "document", id); err != nil || settled {
+		t.Errorf("a window repair whose read two installs overtook = %v (%v), want nothing settled and no failure", settled, err)
+	}
 	if indexed, ahead, err := service.indexOwedDocument(context.Background(), owedDocument{id: id, version: 1}, nil); err != nil || indexed || ahead {
 		t.Errorf("a document index whose read two installs overtook = %v, %v (%v), want nothing indexed and no failure", indexed, ahead, err)
 	}
-	if builds < 4 {
-		t.Errorf("the two reads built %d resident entries, want each read built twice", builds)
+	if builds < 6 {
+		t.Errorf("the three reads built %d resident entries, want each read built twice", builds)
 	}
 }
 
