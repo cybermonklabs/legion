@@ -32,15 +32,15 @@ Plant no fault beside a check that runs code: its test failed before the code ex
 
 ## Production checks
 
-Use the change in production as its user reaches it. Confirm that the deployment contains the assigned merge. Staging does not count. Record the applicable observations at the merge commit. If no `after_merge` check exists, tell the architect. Do not invent a result. Give a fresh reader the evidence, merge and requirements to check.
+Use the change in production as its user reaches it. Confirm that the deployment contains the assigned merge. Staging does not count. Record the applicable observations at the merge commit. Do not invent a result. Give a fresh reader the evidence, merge and requirements to check.
 
 - **Bound production task.** Use the recorded merge commit named as the revision in the brief. Send `summary`, the copied `task_report` and `verdict: pass` or `verdict: fail` with `handoff_complete`. Set `report` to JSON text with `head` equal to the merge commit. Cite the live evidence in the summary. Omit `check_opened_at`, `look_id`, `wake_at`, `return_to` and `failed_tasks`.
-  Fail only for an observed unmet requirement. If the deployment does not contain the merge or evidence is missing, do not send a verdict. Preserve what you observed and tell the architect. If you know when to recheck, use `declare_wait` with `waiting_on` and `wake_at`.
-- **Retained production look.** Use this path for a `Production check of` brief with `check_opened_at` and `look_id`. Copy both fields unchanged from the current look. Send `summary` and `verdict` with `handoff_complete`. Give `wake_at` only for `pending` before the last look. Omit `task_report`, `report`, `return_to` and `failed_tasks`.
+  Fail only for an observed unmet requirement. If the deployment does not contain the merge or evidence is missing, do not send a verdict. Preserve what you observed and tell the architect.
+- **Retained production look.** Use this path for a `Production check of` brief with `check_opened_at` and `look_id`. Copy both fields unchanged from the current look. Send `summary` and `verdict` with `handoff_complete`. Give `wake_at` only for `pending`. Omit `task_report`, `report`, `return_to` and `failed_tasks`.
   - If a production or graph check cannot be observed yet, record no result. This is so when production does not run the merge, and also when Dispatch shows a deploy that holds the merge but the thing that the check observes does not run it yet. Report `pending` and name what is missing. Dispatch can count a recorded fail as an observed failure, which starts a next change.
   - For any other check, missing deploy evidence is no result. Run the check at the commit the brief names and record the observation.
-  - Report `fail` only for an observed unmet requirement. It starts the next change on this issue. File no issue or ask for it. At the last look, report `pending` if the deployment still has not shown a requirement that only it can show. First explain why on the pull request.
-  - The session can receive messages between looks. A message starts no look and changes no look time, bound or verdict. End the turn after you report.
+  - Report `fail` only for an observed unmet requirement. It starts the next change on this issue. File no issue or ask for it.
+  - The session can receive messages between looks. A message starts no look and changes no look time or verdict. End the turn after you report.
 
 ## Working with Legion
 
