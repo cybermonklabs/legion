@@ -316,8 +316,8 @@ func (r *WindowReconcile) resolveReadinessRunApps(ctx context.Context, repo wind
 		return fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo.full, number, o.Head, err)
 	}
 	var named []cistore.CheckRunRef
-	for _, run := range held.RunsWithoutApp {
-		if !slices.Contains(o.Rules.Required, run.Name) || slices.ContainsFunc(o.HeadChecks.Contexts, func(g mergewindow.GitHubCheckEvidence) bool {
+	for _, run := range held.evidence() {
+		if run.AppID != 0 || !slices.Contains(o.Rules.Required, run.Name) || slices.ContainsFunc(o.HeadChecks.Contexts, func(g mergewindow.GitHubCheckEvidence) bool {
 			return g.Name == run.Name && uint64(g.Run) == run.ID
 		}) {
 			continue
