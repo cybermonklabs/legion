@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -88,7 +87,7 @@ func TestAnEarlierBuildNeverServesBesideAFence(t *testing.T) {
 		raised(t, "the raise to 1 once the "+builds.previousName()+"'s row is gone", raise(t))
 
 		options := builds.options(nil)
-		options.Binary, options.WebDist = builds.build.path("envoy-dispatch"), builds.build.path("web")
+		options.Binary, options.EarlierBuild, options.WebDist = builds.build.path("envoy-dispatch"), true, builds.build.path("web")
 		again := startDispatchProcessWith(t, builds.databaseURL(t), options)
 		ended := testwait.Until(t, "the "+builds.previousName()+"'s second boot to exit or to serve", func() (string, bool) {
 			select {
@@ -96,21 +95,19 @@ func TestAnEarlierBuildNeverServesBesideAFence(t *testing.T) {
 				return "exited", true
 			default:
 			}
-			return "serving", strings.Contains(again.Output.String(), again.listeningLine())
+			return "serving", again.listening()
 		})
 		output := again.Output.String()
 		if ended == "serving" {
 			t.Fatalf("the %s started again beside FENCEA's fence at 1 and serves: the registry took its row, which registered no fence protocol:\n%s", builds.previousName(), output)
 		}
-		if code := again.Cmd.ProcessState.ExitCode(); code == 0 ||
-			!strings.Contains(output, `msg="dispatch: register this server process"`) || !strings.Contains(output, "SQLSTATE LF002") {
+		refusals := again.linesMatching(logLine("dispatch: register this server process").holding("error", "SQLSTATE LF002"))
+		if code := again.Cmd.ProcessState.ExitCode(); code == 0 || len(refusals) == 0 {
 			t.Errorf("the %s's second boot exited %d; want it to fail at the registration of its process, which the fence's trigger refuses (SQLSTATE LF002):\n%s",
 				builds.previousName(), code, output)
 		}
-		for line := range strings.Lines(output) {
-			if strings.Contains(line, `msg="dispatch: register this server process"`) {
-				t.Logf("the %s's second boot exited %d after: %s", builds.previousName(), again.Cmd.ProcessState.ExitCode(), strings.TrimSpace(line))
-			}
+		if len(refusals) > 0 {
+			t.Logf("the %s's second boot exited %d after: %s", builds.previousName(), again.Cmd.ProcessState.ExitCode(), rawLines(refusals))
 		}
 		if health := current.send(t, http.MethodGet, "/healthz", "", nil); health.status != http.StatusOK {
 			t.Errorf("this tree's process answered /healthz %s after the %s's refused boot, want 200", health, builds.previousName())
