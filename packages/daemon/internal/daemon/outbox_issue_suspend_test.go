@@ -719,17 +719,26 @@ func checkReopenedMembers(t *testing.T) {
 	for _, issue := range []record.Issue{root, member} {
 		putOutboxIssue(t, pool, records, issue)
 	}
+	// The tree ran its member's implementation, so a person had approved its spec.
+	seedApprovedSpec(t, pool, records, root.Key)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	logs := &syncBuffer{}
+	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Clock: func() time.Time { return clock }}, quietLogger(), workflowtest.Core)
-	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
+		Linger: time.Hour, Clock: func() time.Time { return clock }}, logger, workflowtest.Core)
+	admission := admit.New(records, engine, 2, "LEGION", logger)
 	trees := outboxTreeStore(t, pool, root.Key)
 	onTheClaimsStore(sup, trees, false)
+	definition := dispatch.WorkflowTask{ID: string(claim.RoleImplementer), Role: string(claim.RoleImplementer), Agent: string(claim.RoleImplementer),
+		Type: "implementation", Repository: member.Repo}
+	board := newRetainedBoard(root, member, definition)
+	outboxClient := &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}
+	outboxClient.issueRow, outboxClient.statusWritten = board.IssueRow, board.daemonWrite
 	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup,
 		trees: trees, tokens: outboxTokens{}, stateDir: t.TempDir(),
 		githubAPI: newBranchGitHub(t, nil, branchExists).url, notices: &outboxPublisher{},
-		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}},
-		handlers: []intake.Handler{engine, admission}, log: quietLogger(), now: func() time.Time { return clock },
+		dispatch: retainedOutboxDispatch{outboxDispatch: outboxClient, board: board},
+		handlers: []intake.Handler{engine, admission}, log: logger, now: func() time.Time { return clock },
 		acts: outboxActs{
 			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + member.Key}, nil
@@ -737,6 +746,7 @@ func checkReopenedMembers(t *testing.T) {
 		},
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
+	daemon := newReadmissionDaemon(t, pool, records, engine, admission, board, trees, runner, logs, logger, root)
 	run := func(what string) {
 		t.Helper()
 		clock = clock.Add(2 * time.Second)
@@ -767,11 +777,12 @@ func checkReopenedMembers(t *testing.T) {
 		release()
 		return tok
 	}
-	started(root.Key, claim.RoleArchitect, root.Generation, "/tmp/architect.jsonl")
+	architect := started(root.Key, claim.RoleArchitect, root.Generation, "/tmp/architect.jsonl")
 	worker := started(member.Key, claim.RoleImplementer, member.Generation, "/tmp/implementer.jsonl")
 	earlier := started(member.Key, claim.RolePlanner, member.Generation, "/tmp/planner.jsonl")
 
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: root.Rank}, engine, admission); err != nil {
+	backlog := board.personMove(t, root.Key, "backlog")
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: backlog, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: root.Rank}, engine, admission); err != nil {
 		t.Fatal(err)
 	}
 	run("the root's park")
@@ -795,14 +806,24 @@ func checkReopenedMembers(t *testing.T) {
 		}
 	}
 
-	var mu sync.Mutex
-	reads := map[string]int{}
-	admission.UseTaskReader(func(key string) {
-		mu.Lock()
-		defer mu.Unlock()
-		reads[key]++
-	})
-	applyFact(t, pool, "dispatch", "root-todo", asTheIssueWorkerReads(t, pool, intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}), engine, admission)
+	if daemon.readAsked(member.Key, 0) {
+		t.Fatalf("the issue worker holds or applied a read of %s's tasks before the re-admission, want none: the re-admission asks for it", member.Key)
+	}
+	todo := board.personMove(t, root.Key, "todo")
+	applyFact(t, pool, "dispatch", "root-todo", asTheIssueWorkerReads(t, pool, intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: todo, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}), engine, admission)
+	tick := func() {
+		t.Helper()
+		run("the re-admitted tree's starts")
+		for _, tok := range []claim.Token{architect, worker} {
+			if machine, found := sup.Machine(tok); found {
+				testwait.Returns(t, string(tok)+"'s machine's decisions in flight to end", machine.Wait)
+			}
+		}
+	}
+	daemon.settle(t, sup, rt, root, architect, todo, "the re-admission of "+root.Key+" into its admission slot", func() bool {
+		back := readIssue(t, pool, root.Key)
+		return back != nil && back.Generation > root.Generation && slotHeld(t, pool, root.Key)
+	}, tick)
 	carried := readIssue(t, pool, member.Key)
 	if carried == nil {
 		t.Fatalf("the member %s is gone from the records after the re-admission", member.Key)
@@ -810,34 +831,14 @@ func checkReopenedMembers(t *testing.T) {
 	if carried.Phase != phase.Implementing || carried.Generation != member.Generation {
 		t.Fatalf("the member after the re-admission = %s at generation %d, want it still standing where the linger left it", carried.Phase, carried.Generation)
 	}
-	mu.Lock()
-	asked := reads[member.Key]
-	mu.Unlock()
-	if queued := startRequestsOf(t, pool, member.Key); asked == 0 || len(queued) != 0 {
-		t.Fatalf("the re-admission asked for %d reads of the member's tasks and queued %+v for it, want a read and no start: the read of its tasks starts its step's worker", asked, queued)
-	}
-	resume := resumeTaskOf(t, pool, engine, member.Key)
-	if err := startPromoted(ctx, pool, engine, *carried, claim.RoleImplementer); err != nil {
-		t.Fatalf("start the member's implementer from the read of its tasks: %v", err)
-	}
-	var owed *record.SuperviseRequest
-	for _, row := range startRequestsOf(t, pool, member.Key) {
-		if row.Role != claim.RoleImplementer || row.Generation != carried.Generation || row.Phase != carried.Phase || row.Tree != root.Tree {
-			t.Fatalf("the read of the member's tasks queued %+v, want its implementer's start alone, in its own run, tree and phase %q", row, carried.Phase)
-		}
-		if owed != nil {
-			t.Fatalf("the read of the member's tasks queued a second start of its implementer, %+v: its start is one row that carries the task", row)
-		}
-		owed = &row
-	}
-	if owed == nil || !implementerStartHolds(owed.Task, resume, claim.IssueBranch(member.Key)) || !owed.ResumeTask || !owed.NeedsSlot {
-		t.Fatalf("the member's start row = %+v, want the phase's resume task %q with the implementer's branch preparation, held for the member's slot", owed, resume)
+	if queued := startRequestsOf(t, pool, member.Key); !daemon.readAsked(member.Key, 0) || len(queued) != 0 {
+		t.Fatalf("the re-admission asked for a read of the member's tasks: %t, and queued %+v for it, want a read and no start: the read of its tasks starts its step's worker",
+			daemon.readAsked(member.Key, 0), queued)
 	}
 
-	run("the re-admitted tree's branches and relaunches")
-	run("the relaunches left over the branches")
 	applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
-	run("the member's resume task, once its slot came")
+	daemon.settle(t, sup, rt, root, architect, todo, "the daemon to settle with Dispatch holding the launch of "+member.Key+"'s task", daemon.launched, tick)
+	tick()
 	for _, tc := range []struct {
 		token   claim.Token
 		session string
@@ -852,10 +853,16 @@ func checkReopenedMembers(t *testing.T) {
 			t.Fatalf("%s came back on %+v, want its kept session %s relaunched exactly once", tc.token, resumes, tc.session)
 		}
 	}
-	machine, _ := sup.Machine(worker)
-	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
-	if got := machine.Claim(); got.Pending == nil || !implementerStartHolds(got.Pending.Task, resume, claim.IssueBranch(member.Key)) || got.Pending.Phase != carried.Phase {
-		t.Fatalf("the member's implementer holds %+v, want the phase's resume task with its branch preparation, carried by the row that waited for the slot", got.Pending)
+	// The launch delivers the brief rendered from Dispatch's attempt, not the positional start's resume
+	// task (INFRA-3570 spec v193 R16: the next brief uses the task text, including on resume).
+	granted := board.granted()
+	if len(granted) != 1 {
+		t.Fatalf("Dispatch granted %v for %s's task, want one attempt", granted, member.Key)
+	}
+	launch, found, err := trees.LatestTaskLaunch(ctx, member.Key, importedTaskKey(definition), granted[0])
+	if err != nil || !found || launch.Claim != worker {
+		t.Fatalf("the launch of attempt %s of %s's task %s = %+v, found=%t err=%v; want it recorded for the member's implementer %s",
+			granted[0], member.Key, importedTaskKey(definition), launch, found, err, worker)
 	}
 	if resumes := resumesOf(rt, earlier); len(resumes) != 0 {
 		t.Fatalf("the member's planner came back on %+v, want it left down: no read of the member's tasks names a task of the planner", resumes)
