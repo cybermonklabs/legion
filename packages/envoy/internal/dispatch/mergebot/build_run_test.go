@@ -375,13 +375,14 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			name          string
 			afterDeadline time.Duration
 			dropWorkload  bool
+			noCompletion  bool
 			wantLoss      string
 		}{
 			{name: "within_grace", afterDeadline: 14 * time.Minute},
 			{name: "within_grace_without_workload", afterDeadline: 14 * time.Minute, dropWorkload: true},
 			{name: "past_grace", afterDeadline: 16 * time.Minute, wantLoss: "the Job reached its terminal condition 16m0s after its deadline, past the limit of 15m0s"},
 			{name: "past_grace_without_workload", afterDeadline: 16 * time.Minute, dropWorkload: true, wantLoss: "the Job reached its terminal condition 16m0s after its deadline, past the limit of 15m0s"},
-			{name: "completion_condition_time", afterDeadline: 16 * time.Minute, wantLoss: "the Job reached its terminal condition 16m0s after its deadline, past the limit of 15m0s"},
+			{name: "no_completion_time", afterDeadline: 16 * time.Minute, noCompletion: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				r := newBuildRig(t)
@@ -395,6 +396,9 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 				name, uid := r.jobName(plan), r.jobUID(plan)
 				if tc.dropWorkload {
 					r.mgr.edit(name, func(j *fakeBuildJob) { j.workload = BuildWorkload{} })
+				}
+				if tc.noCompletion {
+					r.mgr.edit(name, func(j *fakeBuildJob) { j.job.CompletedAt = time.Time{} })
 				}
 				r.now = deadline.Add(17 * time.Minute)
 				read := r.read()

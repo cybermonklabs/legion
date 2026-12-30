@@ -113,7 +113,6 @@ func TestBuildConfigRefusesAnIncompleteFile(t *testing.T) {
 			c["workers"] = map[string]any{"dispatch": map[string]any{"server": "https://worker.example.invalid"}}
 		}},
 		{"a read interval", "unknown field \"interval\"", func(c map[string]any) { c["interval"] = "30s" }},
-		{"a cluster annotation", "unknown field \"cluster_annotation\"", func(c map[string]any) { c["cluster_annotation"] = "example.invalid/cluster" }},
 		{"an unknown field", "unknown field", func(c map[string]any) { c["namespcae"] = "builds" }},
 		{"a bad duration", "is not a positive duration", func(c map[string]any) { c["admit_limit"] = "soon" }},
 		{"too many parts", "parts", func(c map[string]any) { c["parts"] = 13 }},

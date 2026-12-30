@@ -317,7 +317,6 @@ type fakeWatchStream struct {
 	lists      int
 	listErrors []error
 	endEmpty   int
-	expire     bool
 	lose       bool
 	active     int
 }
@@ -398,10 +397,6 @@ func (w *fakeWatch) Watch(ctx context.Context, q BuildWatchQuery, version string
 	for ctx.Err() == nil {
 		w.mu.Lock()
 		switch {
-		case s.expire:
-			s.expire = false
-			w.mu.Unlock()
-			return ErrBuildWatchExpired
 		case s.lose:
 			s.lose = false
 			w.mu.Unlock()
