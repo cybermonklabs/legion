@@ -73,16 +73,23 @@ export function PlanLine({
   );
 }
 
+function ended(subagent: AgentStreamSubagent | undefined): AgentStreamSubagent | undefined {
+  return subagent === undefined || subagent.state === "pending" || subagent.state === "running"
+    ? undefined
+    : subagent;
+}
+
 export function joinedChildren(
   sent: readonly AgentStreamToolChild[],
   live: readonly AgentStreamSubagent[],
+  seen: ReadonlyMap<string, AgentStreamSubagent>,
   toolCallId: string
 ): AgentStreamSubagent[] {
   const joined = live.filter((subagent) => subagent.toolCallId === toolCallId);
   const newer = new Map(joined.map((subagent) => [subagent.id, subagent]));
   const known = new Set(sent.map(({ id }) => id));
   return [
-    ...sent.map((child) => newer.get(child.id) ?? child),
+    ...sent.map((child) => newer.get(child.id) ?? ended(seen.get(child.id)) ?? child),
     ...joined.filter(({ id }) => !known.has(id)),
   ];
 }
