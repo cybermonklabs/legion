@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/bootwork"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func imageFixtureExec(t *testing.T, db *store.Store, sql string) {
@@ -133,6 +134,9 @@ func TestImageSeedFinishTargetSchemasWaitAndRefuseEachOwedItem(t *testing.T) {
 					switch work.name {
 					case "meaning_vectors_fill":
 						breakSQL, repairSQL, named = "update meaning_vectors_fill set done = false", "update meaning_vectors_fill set done = true", "meaning_vectors_fill"
+					case owedIndexesWork.name:
+						breakSQL = "drop index if exists events_owed_fixture; " + declarationsTableSQL + "; insert into index_build_declarations values (1, 'public', 'events', 'events_owed_fixture', false, now()) on conflict do nothing"
+						repairSQL, named = "create index events_owed_fixture on events (seq)", "public.events_owed_fixture on events is missing"
 					case "meaning_vectors":
 						breakSQL = "update pg_index set indisvalid = false where indexrelid = '" + graph + "'::regclass"
 						repairSQL = "update pg_index set indisvalid = true where indexrelid = '" + graph + "'::regclass"
@@ -193,6 +197,71 @@ func TestImageSeedFinishTargetSchemasWaitAndRefuseEachOwedItem(t *testing.T) {
 			}
 		})
 	}
+}
+
+// declarationsTableSQL makes the table as Dispatch's migration runner makes it (store/index_builds.go), where the server
+// that migrated the database is older than the table.
+const declarationsTableSQL = `create table if not exists public.index_build_declarations (
+	version bigint not null,
+	schema text not null,
+	table_name text not null,
+	index_name text not null,
+	unique_build boolean not null default false,
+	owed_since timestamptz not null,
+	primary key (schema, index_name)
+)`
+
+func TestTheWaitForDeclaredIndexesReadsTheCatalog(t *testing.T) {
+	db := storetest.Open(t)
+	var logged strings.Builder
+	fin := seedFinisher{lg: log.New(&logged, "", 0)}
+	wantOwed := func(state, want string) {
+		t.Helper()
+		owed, err := fin.imageWorkOwed(t.Context(), db.Pool, owedIndexesWork)
+		if err != nil || owed != want {
+			t.Fatalf("%s: owed %q, %v, want %q", state, owed, err, want)
+		}
+	}
+
+	imageFixtureExec(t, db, "drop table if exists public.index_build_declarations")
+	wantOwed("no table", "")
+	if !strings.Contains(logged.String(), "owed_indexes is absent: no public.index_build_declarations") {
+		t.Fatalf("the log does not say that the table is absent: %s", &logged)
+	}
+
+	imageFixtureExec(t, db, declarationsTableSQL)
+	imageFixtureExec(t, db, "create table public.declared_fixture (n int); insert into public.declared_fixture values (1), (1)")
+	wantOwed("no row", "")
+	imageFixtureExec(t, db, "insert into index_build_declarations values (1, 'public', 'declared_fixture', 'declared_fixture_n', true, now())")
+	wantOwed("no index", "public.declared_fixture_n on declared_fixture is missing")
+
+	const build = "create unique index concurrently declared_fixture_n on public.declared_fixture (n)"
+	if _, err := db.Pool.Exec(t.Context(), build); err == nil {
+		t.Fatal("the unique build passed over a duplicate, so it left no invalid index")
+	}
+	wantOwed("a failed build's index", "public.declared_fixture_n on declared_fixture is invalid, or its build still runs")
+	imageFixtureExec(t, db, "drop index public.declared_fixture_n")
+	imageFixtureExec(t, db, "create index declared_fixture_n on public.declared_fixture (n)")
+	wantOwed("an index of the name that is not unique", "public.declared_fixture_n on declared_fixture is not unique")
+	imageFixtureExec(t, db, "drop index public.declared_fixture_n")
+	imageFixtureExec(t, db, "truncate public.declared_fixture")
+	imageFixtureExec(t, db, build)
+	wantOwed("the index is built and its row stands", "")
+
+	job, err := db.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer job.Release()
+	const jobKey int64 = 0x4F57454449445842
+	if _, err := job.Exec(t.Context(), "select pg_advisory_lock($1)", jobKey); err != nil {
+		t.Fatal(err)
+	}
+	wantOwed("the job builds an index that no row declares", "a session holds the owed index build's advisory lock")
+	if _, err := job.Exec(t.Context(), "select pg_advisory_unlock($1)", jobKey); err != nil {
+		t.Fatal(err)
+	}
+	wantOwed("the job is done", "")
 }
 
 func TestImageGraphCommandReadsTargetSchemaAndRequiresFreshEpoch(t *testing.T) {

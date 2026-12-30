@@ -3842,6 +3842,9 @@ case $sql in
   "with parts as ("*)
     echo "${FAKE_READY_GRAPHS:-ready}"
     ;;
+  "with declared as ("*)
+    echo "${FAKE_READY_OWED:-ready}"
+    ;;
   "with missing as ("*)
     echo "${FAKE_READY_RESIDENCY:-ready}"
     ;;
@@ -5136,7 +5139,7 @@ part_units() {
       echo ready
     fi
   }
-  for stage in graphs residency search word-counts bm25-counts; do
+  for stage in owed-indexes graphs residency search word-counts bm25-counts; do
     echo 0 >"$RUN_DIR/clock"
     echo "pending:$stage" >"$RUN_DIR/pending"
     READY_SETTLES=yes copy_ready_wait "$stage" "select '$stage'" 60 unit >"$RUN_DIR/control" 2>&1 ||
@@ -5163,6 +5166,69 @@ part_units() {
     fail "a refused readiness read was mistaken for ready or pending: $(cat "$RUN_DIR/read-error")"
 ) || exit 1
 pass "each copy readiness stage waits for its settled control, refuses pending work at its own bound, and reports a failed database read"
+
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  RUN_DIR=$tmp/owed-units
+  mkdir -p "$RUN_DIR/logs"
+  PREPARE_FILL_SECONDS=60 PREPARE_FILL_POLL_SECONDS=30 SEED_MANIFEST=""
+  missing="public.events_owed on events is missing"
+  now() { cat "$RUN_DIR/clock"; }
+  sleep() { echo "$(( $(now) + $1 ))" >"$RUN_DIR/clock"; }
+  sql_pod_psql() {
+    case $* in
+      *"-c select to_regclass("*)
+        printf '%s\n' "$*" >>"$RUN_DIR/tables"
+        echo "${READY_TABLES:-t}"
+        ;;
+      *"with declared"*)
+        cat "$RUN_DIR/owed"
+        [ "${READY_SETTLES:-}" != yes ] || echo ready >"$RUN_DIR/owed"
+        ;;
+      *) echo ready ;;
+    esac
+  }
+  copy_guard() { :; }
+  sql_pod_up() { :; }
+  restore_delete() { :; }
+  state() { :; }
+  scale_to() { :; }
+  scratch_step() { :; }
+  prepare_natsfree_apply() { :; }
+  prepare_fill_read() { PREPARE_FILL_STATE="done"; }
+  prepare_search_build_wait() { echo search-build >"$RUN_DIR/order"; }
+  prepare_natsfree_delete() { echo deleted >>"$RUN_DIR/order"; }
+  owed_reset() {
+    echo 0 >"$RUN_DIR/clock"
+    : >"$RUN_DIR/tables"
+    echo "pending:$missing" >"$RUN_DIR/owed"
+  }
+
+  owed_reset
+  (READY_SETTLES=yes copy_ready_all 60 unit) >"$RUN_DIR/out" 2>&1 || fail "copy_ready_all refused a copy whose declared index was built while it waited: $(cat "$RUN_DIR/out")"
+  read -r -d '' first second _ < <(grep -oE 'public\.(index_build_declarations|meaning_vectors)\b' "$RUN_DIR/tables") || true
+  [ "$first $second" = "public.index_build_declarations public.meaning_vectors" ] ||
+    fail "copy_ready_all did not read the declared indexes before the graphs, whose build waits for theirs: $first $second"
+
+  for migrated in 0 1; do
+    copy_image_migrated() { return "$migrated"; }
+    owed_reset
+    rc=0
+    (prepare_fill) >"$RUN_DIR/out" 2>&1 || rc=$?
+    ((rc == 1)) && grep -qF "$missing" "$RUN_DIR/out" && grep -qF '60 s' "$RUN_DIR/out" && [ "$(cat "$RUN_DIR/order")" = search-build ] ||
+      fail "prepare did not stop at its bound, with the index's name and dispatch-fill still there, while a declared index was missing (copy_image_migrated $migrated): exit $rc, $(cat "$RUN_DIR/out" "$RUN_DIR/order")"
+    owed_reset
+    (READY_SETTLES=yes prepare_fill) >"$RUN_DIR/out" 2>&1 || fail "prepare refused a copy whose declared index was built while it waited (copy_image_migrated $migrated): $(cat "$RUN_DIR/out")"
+    [ "$(cat "$RUN_DIR/clock")" = 30 ] && [ "$(paste -sd' ' "$RUN_DIR/order")" = "search-build deleted" ] ||
+      fail "prepare did not wait for the declared index before it deleted dispatch-fill (copy_image_migrated $migrated): $(cat "$RUN_DIR/clock" "$RUN_DIR/order")"
+  done
+
+  owed_reset
+  (READY_TABLES=f copy_ready_owed 60 unit) >"$RUN_DIR/out" 2>&1 && grep -qF 'is absent: no public.index_build_declarations' "$RUN_DIR/out" ||
+    fail "a server without the declarations' table was not passed over: $(cat "$RUN_DIR/out")"
+) || exit 1
+pass "prepare and the copy wait until each index a release declared is built, before the graphs and before dispatch-fill is deleted, name the one that is missing at the bound, and pass over a server without the table"
 
 (
   source "$cluster"
