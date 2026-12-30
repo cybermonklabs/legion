@@ -651,8 +651,7 @@ func TestASchemaWithoutTheBoundaryIsMultipliedAsBefore(t *testing.T) {
 		want = append(want, slices.Repeat([]string{launch}, launchMultiple)...)
 	}
 	const byName = ` order by (table_name || '.' || name) collate "C"`
-	quiet := read(`select table_name || '.' || name from (`+copyQuietTriggersSQL+`) q`+byName, copyQuietTables,
-		slices.Concat(copyVectorTriggers(), copyOwedTriggers, copyReviewPinTriggers, copyWrittenVersionTriggers))
+	quiet := read(`select table_name || '.' || name from (`+copyQuietTriggersSQL+`) q`+byName, copyQuietTables, copyQuietTriggers())
 	stopLaunches(t, db, copyOptions{StopAfterSteps: 1})
 	if paused := read(`select table_name || '.' || name from loadtest_copy.paused_triggers` + byName); len(paused) == 0 || !slices.Equal(paused, quiet) {
 		t.Errorf("the multiply pauses %v, want %v", paused, quiet)

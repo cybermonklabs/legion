@@ -60,6 +60,12 @@ var copyWrittenVersionTriggers = []string{"asks_written_version", "comments_writ
 // source.
 var copyBoundaryTriggers = []string{"workflow_run_launch_team_lifecycle"}
 
+var copyStepOrderTriggers = []string{"workflow_step_link_insert", "workflow_step_node_insert"}
+
+func copyQuietTriggers() []string {
+	return slices.Concat(copyVectorTriggers(), copyBoundaryTriggers, copyOwedTriggers, copyReviewPinTriggers, copyStepOrderTriggers, copyWrittenVersionTriggers)
+}
+
 // pauseQuietTriggers commits the triggers' pause, which every connection of the multiply then
 // reads, and keeps the mode of each for resumeQuietTriggers.
 func (mp *copyMultiplier) pauseQuietTriggers(ctx context.Context) error {
@@ -67,7 +73,7 @@ func (mp *copyMultiplier) pauseQuietTriggers(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, "create table loadtest_copy.paused_triggers (table_name text, name text, enabled text)"); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "insert into loadtest_copy.paused_triggers "+copyQuietTriggersSQL, copyQuietTables, slices.Concat(copyVectorTriggers(), copyBoundaryTriggers, copyOwedTriggers, copyReviewPinTriggers, copyWrittenVersionTriggers)); err != nil {
+		if _, err := tx.Exec(ctx, "insert into loadtest_copy.paused_triggers "+copyQuietTriggersSQL, copyQuietTables, copyQuietTriggers()); err != nil {
 			return fmt.Errorf("list the triggers the multiply pauses: %w", err)
 		}
 		return eachPausedTrigger(ctx, tx, func(p pausedTrigger) string { return "disable" })
