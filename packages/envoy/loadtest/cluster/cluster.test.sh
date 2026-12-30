@@ -218,7 +218,7 @@ fi
 
 part_stored_order_overlays() (
   local test_here root real_go layout source_layout tree metadata other_metadata selected_module other_module source_prefix
-  local selected overlay linked output printed status failed=0 builds tool tool_first="" sentinel
+  local selected overlay linked output printed status failed=0 builds tool tool_first="" sentinel opener
   test_here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
   real_go=$(command -v go)
   root=$(mktemp -d "${TMPDIR:-/tmp}/cluster-stored-order.XXXXXX")
@@ -243,10 +243,12 @@ part_stored_order_overlays() (
       source_layout=root metadata=packages/envoy/go.mod other_metadata=go.mod
       selected_module=github.com/sjawhar/envoy other_module=github.com/cybermonklabs/legion
       source_prefix=$other_module/packages/envoy
+      opener='{name: "stored-order", run: func('
     else
       source_layout=old metadata=go.mod other_metadata=packages/envoy/go.mod
       selected_module=github.com/cybermonklabs/legion other_module=github.com/sjawhar/envoy
       source_prefix=$other_module
+      opener='{"stored-order", func('
     fi
     mkdir -p "$tree/packages/envoy/internal/identity" "$tree/packages/envoy/internal/dispatch/docs" \
       "$tree/packages/envoy/cmd/dispatch"
@@ -303,7 +305,7 @@ import (
 
 func storedOrder(_ []string) { fmt.Println(d.Selected(), d.Literal) }
 EOF
-    subcommand_table $'\t{"stored-order", func(args []string) {' $'\t\tstoredOrder(args)' $'\t}},' \
+    subcommand_table $'\t'"${opener}args []string) {" $'\t\tstoredOrder(args)' $'\t}},' \
       >"$tree/packages/envoy/cmd/dispatch/subcommands.go"
     git -C "$tree" add -A
     git -C "$tree" commit -qm overlay-source
@@ -342,7 +344,8 @@ EOF
       printf 'FAIL: the %s-layout overlay build created packages/daemon in the fixture\n' "$layout" >&2
       failed=1
     else
-      printf 'PASS: a stored-order overlay of %s-layout source compiles in the %s-layout selected archive\n' "$source_layout" "$layout"
+      printf 'PASS: a stored-order overlay of %s-layout source, whose entry starts %s, compiles in the %s-layout selected archive\n' \
+        "$source_layout" "$opener" "$layout"
     fi
   done
 
