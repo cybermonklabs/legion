@@ -193,6 +193,43 @@ func TestTheFederationGrantStopsBeforeIAMWhenTheCutoffPassesDuringDial(t *testin
 	}
 }
 
+func TestFederationGuardNegotiatesHTTP1OnANewTLSConnectionPerSend(t *testing.T) {
+	r := newFederationRig(t)
+	type send struct {
+		protocol   int
+		connection string
+	}
+	sends := make(chan send, 3)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		sends <- send{req.ProtoMajor, req.RemoteAddr}
+		r.anthropic.server.Config.Handler.ServeHTTP(w, req)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	r.minter.HTTP = server.Client()
+	r.minter.TokenURL = server.URL + "/v1/oauth/token"
+	if _, err := r.mint(t, federationValue(federationAccount, "")); err != nil {
+		t.Fatalf("ordinary mint: %v", err)
+	}
+	if got := testwait.Receive(t, "the ordinary provider send", sends); got.protocol != 2 {
+		t.Fatalf("ordinary protocol was HTTP/%d, want HTTP/2", got.protocol)
+	}
+	ctx := secrets.WithMintSendCheck(t.Context(), func() error { return nil })
+	mint := secrets.MintRequest{Name: "FED_ADMIN", Source: "FED_ADMIN", Type: "anthropic-federation", HumanTier: true, Value: federationValue(federationAccount, "")}
+	var first string
+	for i := range 2 {
+		if _, err := r.minter.Mint(ctx, mint); err != nil {
+			t.Fatalf("guarded mint %d: %v", i+1, err)
+		}
+		got := testwait.Receive(t, "the guarded provider send", sends)
+		if got.protocol != 1 || got.connection == first {
+			t.Fatalf("guarded mint %d used HTTP/%d and reused its connection %t, want HTTP/1 on a new connection", i+1, got.protocol, got.connection == first)
+		}
+		first = got.connection
+	}
+}
+
 func TestTheFederationExchangeSendsTheRequiredFields(t *testing.T) {
 	r := newFederationRig(t)
 	for _, workspace := range []string{"", federationSpace} {
