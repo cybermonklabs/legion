@@ -1,7 +1,8 @@
 // The watch of a stage in C: a library that each program of a stage loads before all others (LD_PRELOAD), and that the
-// process of the stage loads as it starts the first one. It stands in for the functions of the C library that open, look
-// at, list, make, rename or link something by its name, read a variable or start a program, notes what they were asked, and
-// calls the real one. It hands itself on to each program that is started while a stage runs.
+// process of the stage loads before its first one: there its functions go into the tables of each library. It stands in
+// for the functions of the C library that open, look at, list, make, rename or link something by its name, read a variable
+// or start a program, notes what they were asked, and calls the real one. It hands itself on to each program that is
+// started while a stage runs.
 //
 // The notes: one file for each stage, mapped shared by the process of the stage and by each program that it starts. A note
 // is a copy into that memory, with no system call, and survives a process that is killed.
@@ -20,9 +21,12 @@
 // of size is set as the place is taken; when kind and text are there, size is written again without it, with release
 // order. A record whose bit 31 stays set had a writer that was killed: a reader steps over it and counts it as lost.
 //
-//   r w b                  a file opened to read, to write anew, or to change (for both, or to append), after the call;
+//   r w b                  a file opened to read, to write anew, or to change (for both, or to append), after the call,
+//                          and r also what could not be opened to read. A directory that was opened is an l (or a y);
 //                          w only where it worked. w is also the new name of a rename or a link, after the call, where
-//                          it worked, and the r before it its old name. A truncate is w where it cut to nothing, else b
+//                          it worked. A truncate is w where it cut to nothing, else b
+//   h                      the old name of a rename or a link that worked: what is in the file goes on under the new one
+//   H <old>\0<new>         two names of one file, after a link that worked, also where Python announced it
 //   d                      a directory listed, after the call; by fts, as fts_read gives the directory. Also one that a
 //                          call failed to take away or to put in place of, since it was not empty
 //   D                      a directory listed, as d, where the code of a started Python itself asked for it (os.listdir,
@@ -33,6 +37,7 @@
 //                          of an unnamed file (O_TMPFILE), after the call. Also a name that a call failed to make, change
 //                          or take away, where something is there after the call, and a symbolic link that an open for
 //                          writing went through: its w, a or b is for the file that it led to
+//   y z                    as l, where a directory (y) or a regular file (z) was at the path right after the call
 //   a                      a file opened only to write at its end (O_WRONLY and O_APPEND, without O_TRUNC or O_EXCL),
 //                          after the call, where it worked: it was written and not read
 //   m                      a directory that was made, after the call, where it was
@@ -47,13 +52,24 @@
 //                          the names in a directory, before a call that gives one there or takes one away, where nobody
 //                          changed them since the stage began. An entry is d (a directory), l (a link) or f, then its
 //                          name and \0
+//   o <rights><given><path>
+//                          two digits, then the path: the rights that were asked for (4 to read, 2 to write, 1 to run, or
+//                          a sum), and 1 where they were given, else 0. 20 also where the kernel refused an open for writing
+//                          or a truncate, for what is there, and for the directory where nothing is there or a call was to
+//                          change its names. 10 where a program that was to start may not be run, and for the first
+//                          directory on the way to a path that may not be searched; 1 for a program's interpreter, and
+//                          for each file that a shell or a program which looks along PATH found. Not where nothing was found. The l of the
+//                          same look stays beside it. A forked process says so of what Python asked there (watch_note)
+//   t <path>               a name whose rights were set (chmod), after the call, where it worked
 //   v                      a variable asked for
 //   p <name>               a program asked for by a name that PATH gives nowhere (execvp, posix_spawnp and the like)
 //   P <process> <parent>   a program has this library
 //   X <process> <path>     that process is about to become this program; x: it did not
 //   S <process> <path>     a program was started as that process
 //   C <process> /bin/sh    that process starts a shell (system, popen)
-//   U <path>: <why>        a program that this library can't hear, or no longer: it begins notes of its own
+//   U <path>: <why>        a program that this library can't hear, or no longer: it begins notes of its own. Also a library
+//                          that did something before anybody could hear it, and a process that C code forked
+//   k <text>               a forked process in which Python's own hooks say what they hear (watch_note)
 //   L <path>               a loaded library whose machine code calls the kernel itself
 //   A <words>              the words of a docker, podman or nerdctl that is started, separated by \x1f
 //
@@ -75,10 +91,12 @@
 // - a process that unmaps the notes, which it did not map, is killed by SIGSEGV at its next call of these functions;
 // - a relative path costs a getcwd(2), and the first new name in a directory a getdents64(2), which a seccomp filter of the
 //   program may forbid;
+// - of a directory a right counts as it is when the notes are read, not as the program was told: what is made or taken away
+//   in it moves its times too, so they do not say whether somebody set other rights since;
 // - a lock (fcntl) that a program holds on a directory itself is let go when its names are noted;
 // - constructors that run before this library's, a program that was linked without the C library, and whoever reads
 //   /proc/<process>/environ, see INCREMENTAL_WATCH and this library in LD_PRELOAD;
-// - of a process that called watch_programs, only the programs that it starts;
+// - what a library does while it is loaded into the process of a stage: its functions come into its tables after that;
 // - what a process that outlives watch_end of its stage answers a later one from its memory (what it uses anew is noted);
 // - a library that dlopen looks for by a name without a slash, along its own search path, and does not find;
 // - an open for writing that posix_spawn_file_actions_addopen gives the child through a symbolic link: it is noted for the
@@ -96,6 +114,7 @@
 #include <glob.h>
 #include <limits.h>
 #include <link.h>
+#include <pthread.h>
 #include <spawn.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -432,10 +451,14 @@ static void forget(uint64_t hash) {
     if (table) atomic_compare_exchange_strong_explicit(&table[hash >> 48], &hash, 0, memory_order_relaxed, memory_order_relaxed);
 }
 
-// A path that is made after it was taken away, or taken away after it was made, is noted again: the order counts.
+// The order counts: a path that is made after it was taken away, or taken away after it was made, is noted again, and so
+// is a look at it, or at the names in its directory, after it was changed.
 static void forget_the_other_side(uint64_t seed, char kind, const char *whole, size_t size) {
-    const char *other = kind == 'g' ? "wabm" : kind == 'w' || kind == 'a' || kind == 'b' || kind == 'm' ? "g" : "";
-    for (; *other; other++) forget(hash_of(seed ^ (unsigned char)*other, whole, size));
+    int is_made = kind == 'w' || kind == 'a' || kind == 'b' || kind == 'm';
+    if (!is_made && kind != 'g') return;
+    for (const char *other = is_made ? "grls" : "wabmrls"; *other; other++) forget(hash_of(seed ^ (unsigned char)*other, whole, size));
+    while (size > 1 && whole[size - 1] != '/') size--;
+    for (const char *other = "dD"; *other; other++) forget(hash_of(seed ^ (unsigned char)*other, whole, size > 1 ? size - 1 : size));
 }
 
 static int is_seen(uint64_t hash) {
@@ -461,7 +484,7 @@ enum announced {
 static __thread unsigned announced __attribute__((tls_model("initial-exec")));
 static int hooked = -1;
 static int in_stage;
-static int only_programs;  // of this process itself only the programs that it starts are noted
+static int is_unknown_fork;  // a process that was forked, until Python's hooks there say that they know (k)
 static struct {
     uintptr_t from, to;
 } interpreter[8];
@@ -509,10 +532,16 @@ static unsigned asked_by_import(void) {
     return found;
 }
 
-// Python's own hooks ask who called (sys._getframe, frame.f_code); those events do nothing else, so they keep the mark.
+// The hooks in Python ask who called, and what that one holds (sys._getframe, frame.f_code, gc.get_referents). Those
+// events do nothing else, so they keep the mark.
 static int hear_python(const char *event, void *args, void *data) {
     (void)args, (void)data;
     unsigned now = 0;
+    if (is_unknown_fork && in_stage) {
+        is_unknown_fork = 0;
+        static const char text[] = "a process that C code forked: Python there does not know of it";
+        put('U', &(struct part){text, sizeof text - 1}, 1);
+    }
     if (event[0] == 'o') {
         if (!strcmp(event, "open")) now = OPENS;
         else if (event[1] == 's' && event[2] == '.') {
@@ -526,6 +555,8 @@ static int hear_python(const char *event, void *args, void *data) {
             else if (!strcmp(rest, "truncate")) now = CUTS;
         } else if (!strcmp(event, "object.__getattr__")) return 0;
     } else if (event[0] == 's' && (!strcmp(event, "sys._getframe") || !strcmp(event, "sys._getframemodulename"))) {
+        return 0;
+    } else if (event[0] == 'g' && !strcmp(event, "gc.get_referents")) {
         return 0;
     }
     if (announced != now) announced = now;
@@ -604,18 +635,122 @@ static void note_at(char kind, unsigned what, int dir, const char *path, const v
     char *room = as_named ? NULL : take_room();
     long size = !room ? (as_named ? (long)strnlen(path, PATH_MAX) : -2) : whole_path(dir, path, room);
     const char *whole = room ? room : path;
-    if (size >= 0 && !seen_before(hash_of(hash_of(hash, whole, (size_t)size), more, strlen(more))))
-        put(kind, (struct part[]){{whole, (size_t)size}, {more, strlen(more)}}, 1 + (out == 2));
+    if (size >= 0 && !seen_before(hash_of(hash_of(hash, whole, (size_t)size), more, strlen(more)))) {
+        struct stat s;
+        int is_known = kind == 'l' && !K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW);
+        put(is_known && S_ISDIR(s.st_mode) ? 'y' : is_known && S_ISREG(s.st_mode) ? 'z' : kind,
+            (struct part[]){{whole, (size_t)size}, {more, strlen(more)}}, 1 + (out == 2));
+    }
     else if (size == -1) lose();
     if (size >= 0) forget_the_other_side(1469598103934665603u, kind, whole, (size_t)size);
     give_room(room);
     errno = before;
 }
 
-// After a look: s where it found nothing, l where it found something.
+// Whether the kernel kept a call from what is there, and did not find nothing.
+static int refused(int error) { return error == EACCES || error == EPERM || error == EROFS; }
+
+static long without_last_name(const char *whole, long size) {
+    while (size > 1 && whole[size - 1] == '/') size--;
+    while (size > 1 && whole[size - 1] != '/') size--;
+    while (size > 1 && whole[size - 1] == '/') size--;
+    return size;
+}
+
+// An o for the path or, for a change of its `names`, for its directory. In the process of a stage Python's hooks hear what
+// Python asks. This leaves what Python announced as it is: the note of the call itself takes it off.
+static void note_rights(int asked, int given, int names, int dir, const char *path, const void *from) {
+    int before = errno;
+    char *room = listening() && path && *path && !left_out(LOOKS, dir, from) ? take_room() : NULL;
+    long size = room ? whole_path(dir, path, room) : -2;
+    if (size > 0 && names) size = without_last_name(room, size);
+    const char said[2] = {(char)('0' + asked), given ? '1' : '0'};
+    if (size > 0 && !seen_before(hash_of(hash_of(1469598103934665603u ^ 'o', said, sizeof said), room, (size_t)size)))
+        put('o', (struct part[]){{said, sizeof said}, {room, (size_t)size}}, 2);
+    else if (size == -1) lose();
+    give_room(room);
+    errno = before;
+}
+
+// After a call that failed with EACCES: where a directory on the way to what the path leads to may not be searched, an o for
+// the first of these, and an l for each link at the end of the path that led there. Whether there is one.
+static int closed_above(int error, int dir, const char *path, const void *from) {
+    struct stat s;
+    if (error != EACCES || !path || K4(SYS_newfstatat, dir, path, &s, 0) != -EACCES) return 0;
+    char *room = listening() ? take_room() : NULL, *next = room ? room + ROOM / 2 : NULL;
+    long size = room ? whole_path(dir, path, room) : -1;
+    int found = 0;
+    if (size > 0) room[size] = 0;
+    for (int links = 0; size > 0 && links < 40; links++) {
+        for (long i = 1; i < size && !found; i++)
+            if (room[i] == '/') {
+                room[i] = 0;
+                if (K4(SYS_faccessat, AT_FDCWD, room, X_OK, 0) == -EACCES) found = 1, note_rights(X_OK, 0, 0, AT_FDCWD, room, from);
+                room[i] = '/';
+            }
+        long n = found ? 0 : K4(SYS_readlinkat, AT_FDCWD, room, next, PATH_MAX);
+        if (n <= 0) break;
+        note_at('l', LOOKS, AT_FDCWD, room, from);
+        long folder = *next == '/' ? 0 : without_last_name(room, size);
+        if (folder + n + 2 > ROOM / 2) break;
+        if (folder > 1) room[folder++] = '/';
+        memcpy(room + folder, next, (size_t)n), size = folder + n, room[size] = 0;
+    }
+    give_room(room);
+    return found;
+}
+
+// After an open for writing or a truncate that failed: where it was refused, the right to write what is there, or to make it.
+static void refused_to_write(int error, int dir, const char *path, const void *from) {
+    struct stat s;
+    if (refused(error) && path && !closed_above(error, dir, path, from))
+        note_rights(W_OK, 0, K4(SYS_newfstatat, dir, path, &s, 0) == -ENOENT, dir, path, from);
+}
+
+static const char *value_in(char *const *envp, const char *name, size_t size);
+
+// Whether the path is a name in a directory of PATH, written as whoever looks for a program there writes it.
+static int in_a_place_for_programs(const char *path) {
+    const char *at = value_in(environ, "PATH=", 5), *slash = at && path ? strrchr(path, '/') : NULL;
+    size_t length = slash ? (size_t)(slash - path) : 0;
+    while (length) {
+        size_t n = strcspn(at, ":");
+        if (n == length && !memcmp(at, path, n)) return 1;
+        if (!at[n]) break;
+        at += n + 1;
+    }
+    return 0;
+}
+
+// Whether this program is a shell that looks for programs by their mode, in a PATH of its own that no variable tells: dash.
+static int is_plain_shell(void) {
+    const char *name = program_invocation_short_name;
+    return name && (!strcmp(name, "sh") || !strcmp(name, "dash"));
+}
+
+// After a look: s where it found nothing, l where it found something. A program that looks for another one by its name takes
+// the mode of a file too, and goes on to the next place where it may not be run: so that is noted beside.
 static long looked(long answer, int dir, const char *path, const void *from) {
-    if (answer >= 0) note_at('l', LOOKS, dir, path, from);
-    else if (errno == ENOENT || errno == ENOTDIR) note_at('s', LOOKS, dir, path, from);
+    int error = errno;
+    if (answer >= 0) {
+        note_at('l', LOOKS, dir, path, from);
+        struct stat s;
+        if (!in_stage && listening() && path && strchr(path, '/') && (is_plain_shell() || in_a_place_for_programs(path))
+            && !K4(SYS_newfstatat, dir, path, &s, 0) && S_ISREG(s.st_mode))
+            note_rights(X_OK, K4(SYS_faccessat, dir, path, X_OK, 0) == 0, 0, dir, path, from);
+    } else if (error == ENOENT || error == ENOTDIR) note_at('s', LOOKS, dir, path, from);
+    else closed_above(error, dir, path, from);
+    errno = error;
+    return answer;
+}
+
+// After access and the calls like it: as a look, and which rights it asked for.
+static long asked_rights(long answer, int rights, int dir, const char *path, const void *from) {
+    int error = errno;
+    looked(answer, dir, path, from);
+    if ((rights & (R_OK | W_OK | X_OK)) && (!answer || refused(error)))
+        note_rights(rights & (R_OK | W_OK | X_OK), !answer, 0, dir, path, from);
+    errno = error;
     return answer;
 }
 
@@ -750,13 +885,14 @@ static long looked_stat(long answer, mode_t mode, int dir, const char *path, con
 static long answered(int worked, int dir, const char *path, const void *from) {
     if (worked) note_at('l', LOOKS, dir, path, from);
     else if (errno == ENOENT || errno == ENOTDIR) note_at('s', LOOKS, dir, path, from);
+    else closed_above(errno, dir, path, from);
     return worked;
 }
 
 // After a call that failed to make, change or take away a name: what the failure depended on. ENOENT and ENOTDIR can be
 // about another part of the path or the other name, so an s only where nothing is there when this looks, else an l. An
-// l for a name that was there (EEXIST, EISDIR), a d for a directory that was not empty where it is the one that `lists`.
-// Nothing where the arguments were bad.
+// l for a name that was there (EEXIST, EISDIR), a d for a directory that was not empty where it is the one that `lists`, an
+// o for a directory on the way that may not be searched. Nothing where the arguments were bad.
 static void failed_at(int error, int lists, unsigned what, int dir, const char *path, const void *from) {
     char kind = 0;
     if (error == ENOENT || error == ENOTDIR) {
@@ -765,38 +901,58 @@ static void failed_at(int error, int lists, unsigned what, int dir, const char *
         kind = there == -ENOENT || there == -ENOTDIR ? 's' : 'l';
     } else if (error == EEXIST || error == EISDIR || (error == ENOTEMPTY && !lists)) kind = 'l';
     else if (error == ENOTEMPTY) kind = 'd';
+    if (!(what & OPENS)) closed_above(error, dir, path, from);
     if (kind) note_at(kind, what, dir, path, from);
     else left_out(what, dir, from);
 }
 
+// The same where the call was to change the names in the directory of the path: an o for that directory where it was refused.
+static void not_changed(int error, int lists, unsigned what, int dir, const char *path, const void *from) {
+    if (refused(error)) note_rights(W_OK, 0, 1, dir, path, from);
+    failed_at(error, lists, what, dir, path, from);
+}
+
 static long made(long answer, char kind, unsigned what, int dir, const char *path, const void *from) {
     if (answer == 0) note_at(kind, what, dir, path, from);
-    else failed_at(errno, kind == 'g', what, dir, path, from);
+    else not_changed(errno, kind == 'g', what, dir, path, from);
     return answer;
 }
 
-// After a rename that worked: an r for the old name, whose file the new name now has, the new name w, and the old one g;
-// where the two were swapped (RENAME_EXCHANGE), each is read and written. Where it failed, what that depended on, of both
-// names.
+// After a rename that worked: an h for the old name, whose file the new name now has, the new name w, and the old one g;
+// where the two were swapped (RENAME_EXCHANGE), each is handed on and written. Where it failed, what that depended on, of
+// both names.
 static long moved(long answer, int od, const char *old, int nd, const char *new, unsigned flags, const void *from) {
     int error = errno, swapped = !!(flags & RENAME_EXCHANGE);
     if (left_out(RENAMES, nd, from)) return answer;
     if (answer == 0) {
-        note_at('r', 0, od, old, from);
-        if (swapped) note_at('r', 0, nd, new, from);
+        note_at('h', 0, od, old, from);
+        if (swapped) note_at('h', 0, nd, new, from);
         note_at('w', 0, nd, new, from);
         note_at(swapped ? 'w' : 'g', 0, od, old, from);
-    } else failed_at(error, 0, 0, od, old, from), failed_at(error, 1, 0, nd, new, from);
+    } else not_changed(error, 0, 0, od, old, from), not_changed(error, 1, 0, nd, new, from);
     return answer;
 }
 
-// After a link that worked: an r for the old name, whose file the new name now has too, and a w for the new name. A link
-// of a descriptor (AT_EMPTY_PATH) has no old name. Where it failed, what that depended on, of both names.
+static void say_one_file(int od, const char *old, int nd, const char *new) {
+    char *room = take_room();
+    if (!room) return;
+    long size = is_whole(old) ? (long)strnlen(old, PATH_MAX - 1) : whole_path(od, old, room);
+    if (size > 0) {
+        if (is_whole(old)) memcpy(room, old, (size_t)size);
+        room[size] = 0;
+        say_whole('H', (struct part){room, (size_t)size + 1}, nd, new, NULL);
+    }
+    give_room(room);
+}
+
+// After a link that worked: an h for the old name, whose file the new name now has too, a w for the new name, and an H for
+// both. A link of a descriptor (AT_EMPTY_PATH) has no old name. Where it failed, what that depended on, of both names.
 static long linked(long answer, int od, const char *old, int nd, const char *new, const void *from) {
     int error = errno;
+    if (answer == 0 && listening() && old && *old && new) say_one_file(od, old, nd, new), errno = error;
     if (left_out(LINKS, nd, from)) return answer;
-    if (answer == 0) note_at('r', 0, od, old, from), note_at('w', 0, nd, new, from);
-    else failed_at(error, 0, 0, od, old, from), failed_at(error, 0, 0, nd, new, from);
+    if (answer == 0) note_at('h', 0, od, old, from), note_at('w', 0, nd, new, from);
+    else failed_at(error, 0, 0, od, old, from), not_changed(error, 0, 0, nd, new, from);
     return answer;
 }
 
@@ -809,8 +965,11 @@ static long took(long answer, char kind, unsigned what, int dir, const char *pat
     return answer;
 }
 
+// Without O_CREAT, O_TRUNC and O_APPEND it changes a part of what somebody made before, so that counts as used too (b). With
+// O_TRUNC it does not: so `cp` opens what is there, and where nothing is there it makes the file.
 #define KIND(flags) \
     (((flags) & O_ACCMODE) == O_RDONLY ? 'r' \
+     : !((flags) & (O_CREAT | O_TRUNC | O_APPEND)) ? 'b' \
      : ((flags) & (O_TRUNC | O_EXCL)) || (((flags) & O_ACCMODE) == O_WRONLY && !((flags) & O_APPEND)) ? 'w' \
      : ((flags) & O_ACCMODE) == O_WRONLY ? 'a' \
      : 'b')
@@ -880,10 +1039,7 @@ static void names_before(int dir, const char *path, int replaces, const void *fr
     long there = K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW);  // the kernel can read the path, or it is left alone
     if (there != -ENOENT && (there || !replaces)) return;
     char *room = free_room();
-    long size = room ? whole_path(dir, path, room) : -1;
-    while (size > 1 && room[size - 1] == '/') size--;
-    while (size > 1 && room[size - 1] != '/') size--;
-    while (size > 1 && room[size - 1] == '/') size--;
+    long size = room ? without_last_name(room, whole_path(dir, path, room)) : -1;
     if (size > 0) {
         room[size] = 0;
         uint64_t hash = hash_of(1469598103934665603u ^ 'n', room, (size_t)size);
@@ -912,13 +1068,18 @@ static int through_link(long fd, int flags, int dir, const char *path, const voi
 
 // After an open that gave the descriptor `fd`, or -1 where it is not in this process: what it opened for, but a file to
 // write anew only where it worked, since one that was there is not new; where it failed, what that depended on. One that
-// asks for a directory and finds none reads nothing: it is a look. An unnamed file (O_TMPFILE) asks for its directory.
+// asks for a directory and finds none reads nothing: it is a look, and so is one that finds a directory, whose names a
+// list gives. An unnamed file (O_TMPFILE) asks for its directory.
 static long opened_as(long answer, long fd, int flags, int dir, const char *path, const void *from) {
+    struct stat s;
     int unnamed = (flags & O_TMPFILE) == O_TMPFILE, error = errno;
-    int looks = (flags & O_DIRECTORY) && (error == ENOTDIR || error == ENOENT);
+    int looks = error == EISDIR || ((flags & O_DIRECTORY) && (error == ENOTDIR || error == ENOENT));
+    if (answer < 0 && (unnamed || KIND(flags) != 'r')) refused_to_write(error, dir, path, from), errno = error;
     if (unnamed && answer >= 0) note_at('l', OPENS, dir, path, from);
-    else if (answer < 0 && (unnamed || looks || KIND(flags) == 'w' || KIND(flags) == 'a'))
+    else if (answer < 0 && (unnamed || looks || (flags & O_ACCMODE) == O_WRONLY || KIND(flags) == 'w'))
         failed_at(error, 0, OPENS, dir, path, from);
+    else if (fd >= 0 && KIND(flags) == 'r' && listening() && !K2(SYS_fstat, fd, &s) && S_ISDIR(s.st_mode))
+        took(answer, 'l', OPENS, dir, path, from);
     else if (!through_link(fd, flags, dir, path, from)) took(answer, KIND(flags), OPENS, dir, path, from);
     return answer;
 }
@@ -1119,6 +1280,7 @@ static int deaf(int given, const char *path, int depth) {
         if (*at) {
             if (p) leave(), p = NULL;
             note_at('r', 0, AT_FDCWD, at, NULL);
+            if (!installed(at) && K4(SYS_faccessat, AT_FDCWD, at, X_OK, 0) == 0) note_rights(X_OK, 1, 0, AT_FDCWD, at, NULL);
             verdict = deaf(-1, at, depth + 1);
         }
     }
@@ -1134,13 +1296,24 @@ static int deaf(int given, const char *path, int depth) {
 
 static char self[PATH_MAX];
 static size_t self_size;
-static struct {
+
+// The libraries of this process, in the order in which dl_iterate_phdr has them. A pass over them finds each where it was
+// in the last one, and only one that came since is looked at.
+struct library {
     uintptr_t base;
     const void *headers;
-    int marked, project;
-} libraries[1024];
+    uint64_t name;   // its hash: another library can come to the place of one that was closed
+    uintptr_t slot;  // of its tables, one that holds ours, to see that it still does
+    void *ours;
+    int marked, project, deaf;
+};
+static struct library libraries[4096];
 static int library_count;
-static unsigned long long library_adds;
+static unsigned long long library_adds, library_subs;
+static _Atomic int is_due;  // one was loaded, and there was no pass since
+static pthread_mutex_t loads = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;  // see dlopen_first
+
+static int put_in_tables(const struct dl_phdr_info *info, int is_interpreter, struct library *one);
 
 static uint64_t build_id_key(const struct dl_phdr_info *info) {
     for (int i = 0; i < info->dlpi_phnum; i++) {
@@ -1160,9 +1333,11 @@ static uint64_t build_id_key(const struct dl_phdr_info *info) {
     return 0;
 }
 
-static int is_the_c_library(const struct dl_phdr_info *info) {
+// Or one that it loads for itself, at any time and in any thread: those read what is the system's alone.
+static int is_of_the_c_library(const struct dl_phdr_info *info) {
     const char *name = strrchr(info->dlpi_name, '/');
-    return name && (!strcmp(name, "/libc.so.6") || !strncmp(name, "/ld-linux", 9));
+    return name && (!strcmp(name, "/libc.so.6") || !strncmp(name, "/ld-linux", 9) || !strncmp(name, "/libnss_", 8) ||
+                    !strcmp(name, "/libgcc_s.so.1") || strstr(info->dlpi_name, "/gconv/"));
 }
 
 static int memory_has_mark(const struct dl_phdr_info *info) {
@@ -1174,29 +1349,33 @@ static int memory_has_mark(const struct dl_phdr_info *info) {
     return 0;
 }
 
+// In the process of a stage, what the host says: the root, and then each place where something is installed, each with a
+// null at its end (watch_places).
+static char places[65536];
+static int places_changed;
+
 static int installed(const char *path) {
-    return !strncmp(path, "/usr/", 5) || !strncmp(path, "/lib/", 5) || !strncmp(path, "/lib64/", 7);
+    if (!*places) return !strncmp(path, "/usr/", 5) || !strncmp(path, "/lib/", 5) || !strncmp(path, "/lib64/", 7);
+    size_t size = strlen(places);
+    int inside = !strncmp(path, places, size);
+    for (const char *place = places + size + 1; *place; place += strlen(place) + 1)
+        if ((!inside || !strncmp(place, places, size)) && !strncmp(path, place, strlen(place))) return 1;
+    return 0;
 }
 
-static void say_library(const char *path, int marked, int project) {
-    if (marked) note_at('L', 0, AT_FDCWD, path, NULL);
-    if (project) note_at('r', 0, AT_FDCWD, path, NULL);
+#define NO_TABLE "its table of functions can't be changed"
+#define TOO_LATE "it was loaded by its name alone, and what it did before anybody saw that is not known"
+
+static void say_library(const char *path, const struct library *one) {
+    if (one->marked) note_at('L', 0, AT_FDCWD, path, NULL);
+    if (one->project) note_at('r', 0, AT_FDCWD, path, NULL);
+    if (one->deaf) say_whole('U', (struct part){"", 0}, AT_FDCWD, path, NO_TABLE);
 }
 
 static int read_kept(struct place *p);
-static int asks_kept;  // this look has not yet asked what other processes found
+static int asks_kept;  // this pass has not yet asked what other processes found
 
-static int look_at_library(struct dl_phdr_info *info, size_t size, void *again) {
-    (void)size;
-    if (info->dlpi_adds == library_adds && !*(int *)again) return 1;
-    if (!strchr(info->dlpi_name, '/') || info->dlpi_addr == (uintptr_t)__ehdr_start ||
-        info->dlpi_addr == getauxval(AT_BASE) || is_the_c_library(info))
-        return 0;
-    for (int i = 0; i < library_count; i++)
-        if (libraries[i].base == info->dlpi_addr && libraries[i].headers == info->dlpi_phdr) {
-            if (*(int *)again) say_library(info->dlpi_name, libraries[i].marked, libraries[i].project);
-            return 0;
-        }
+static int calls_the_kernel(const struct dl_phdr_info *info) {
     uint64_t key = build_id_key(info);
     struct stat s;
     if (!key && K4(SYS_newfstatat, AT_FDCWD, info->dlpi_name, &s, 0) == 0) key = stamp_key(&s);
@@ -1211,26 +1390,83 @@ static int look_at_library(struct dl_phdr_info *info, size_t size, void *again) 
         if (p && key) keep_verdict(p->notes->known, key, verdict);
     }
     if (p) leave();
-    int project = !installed(info->dlpi_name);
-    if (library_count < (int)(sizeof libraries / sizeof *libraries))
-        libraries[library_count++] = (__typeof__(libraries[0])){info->dlpi_addr, info->dlpi_phdr, verdict == OWN_CALLS, project};
-    say_library(info->dlpi_name, verdict == OWN_CALLS, project);
+    return verdict == OWN_CALLS;
+}
+
+// IF_NEW: where nothing was loaded or closed since the last pass, there is none. LOADED: this thread loaded one, which
+// another thread may have seen half done. BEGIN: the notes of a new stage get what is known of each. LAST: whatever is
+// new came where nobody could see it.
+enum when { IF_NEW, LOADED, BEGIN, LAST };
+struct pass {
+    enum when when;
+    int at, is_closed;
+};
+
+static int look_at_library(struct dl_phdr_info *info, size_t size, void *state) {
+    (void)size;
+    struct pass *pass = state;
+    int at = pass->at++, is_program = at == 0;
+    if (is_program) {
+        if (pass->when != LOADED && pass->when != BEGIN && info->dlpi_adds == library_adds && info->dlpi_subs == library_subs) return 1;
+        pass->is_closed = info->dlpi_subs != library_subs;
+        library_adds = info->dlpi_adds, library_subs = info->dlpi_subs;
+    }
+    if (at >= (int)(sizeof libraries / sizeof *libraries)) return lose(), 1;
+    struct library *one = &libraries[at];
+    uint64_t name = 0;
+    int is_known = 0;
+    for (int i = at; i < library_count && !is_known; i++) {
+        if (libraries[i].base != info->dlpi_addr || libraries[i].headers != info->dlpi_phdr) continue;
+        if (pass->is_closed && libraries[i].name != (name = hash_of(0, info->dlpi_name, strlen(info->dlpi_name)))) continue;
+        struct library found = libraries[i];
+        libraries[i] = *one, *one = found;
+        is_known = 1;
+    }
+    int is_whole = is_known && (!one->slot || *(void **)one->slot == one->ours);
+    if (is_whole && (pass->when != BEGIN || !(one->name || one->slot))) return 0;
+    int is_file = strchr(info->dlpi_name, '/') != NULL;
+    if (!is_known) *one = (struct library){.base = info->dlpi_addr, .headers = info->dlpi_phdr};
+    if (at >= library_count) library_count = at + 1;
+    if (info->dlpi_addr == (uintptr_t)__ehdr_start || info->dlpi_addr == getauxval(AT_BASE) || is_of_the_c_library(info) ||
+        (!is_file && !is_program))
+        return 0;
+    int is_interpreter = is_program || strstr(info->dlpi_name, "/libpython") != NULL;
+    if (in_stage && !is_whole) one->deaf = put_in_tables(info, is_interpreter, one);
+    if (!is_file) return 0;
+    if (!is_known) {
+        one->name = name ? name : hash_of(0, info->dlpi_name, strlen(info->dlpi_name));
+        one->marked = calls_the_kernel(info);
+    }
+    if (!is_known || places_changed) one->project = !installed(info->dlpi_name);
+    if (!is_known || pass->when == BEGIN) say_library(info->dlpi_name, one);
+    if (!is_known && in_stage && pass->when == LAST)
+        say_whole('U', (struct part){"", 0}, AT_FDCWD, info->dlpi_name, TOO_LATE);
     return 0;
 }
 
-static int note_adds(struct dl_phdr_info *info, size_t size, void *unused) {
-    (void)size, (void)unused;
-    library_adds = info->dlpi_adds;
-    return 1;
+extern int __register_atfork(void (*)(void), void (*)(void), void (*)(void), void *);  // pthread_atfork, without its start files
+static void in_a_fork(void) {
+    loads = (pthread_mutex_t)PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+    is_unknown_fork = 1;
 }
 
-// `again`: note those that were noted before too, for the notes of a new stage.
-static void look_at_libraries(int again) {
-    if (!listening() || only_programs) return;
+static void look_at_libraries(enum when when) {
+    if (!listening()) return;
     int before = errno;
+    // A dlsym can come from what a library does as it is loaded, with the loader's own lock: it waits for nobody who may
+    // wait for that one. The pass stays due then.
+    if (in_stage && when == IF_NEW) {
+        if (pthread_mutex_trylock(&loads)) return;
+    } else if (in_stage) {
+        pthread_mutex_lock(&loads);
+    }
+    atomic_store(&is_due, 0);
     asks_kept = 1;
-    dl_iterate_phdr(look_at_library, &again);
-    dl_iterate_phdr(note_adds, NULL);
+    struct pass pass = {when, 0, 0};
+    dl_iterate_phdr(look_at_library, &pass);
+    if (pass.at > 1) library_count = pass.at;
+    if (when == BEGIN) places_changed = 0;
+    if (in_stage) pthread_mutex_unlock(&loads);
     errno = before;
 }
 
@@ -1328,8 +1564,10 @@ static char *const *made_variables(long me, struct place *p, char *const *envp, 
     *start = length;
     char **with = (char **)(start + 1), *preload = (char *)(with + count + 3), *at = preload;
     memcpy(at, PRELOAD, sizeof PRELOAD - 1), at += sizeof PRELOAD - 1;
-    memcpy(at, self, self_size), at += self_size;
-    if (theirs) *at++ = ':', memcpy(at, room, (size_t)size), at += size;
+    int is_first = theirs && !strncmp(room, self, self_size) && (!room[self_size] || room[self_size] == ':');
+    if (!is_first) memcpy(at, self, self_size), at += self_size;
+    if (theirs && !is_first) *at++ = ':';
+    if (theirs) memcpy(at, room, (size_t)size), at += size;
     *at = 0;
     size_t have = 0;
     for (long i = 0; i < count; i++)
@@ -1470,6 +1708,59 @@ static void *next_of(const char *name, const char *version, _Atomic(void *) *slo
     REAL_IN(found_, name, version, __VA_ARGS__)
 #define REAL(name, ...) REAL_OF(name, NULL, __VA_ARGS__)
 
+// The program that a file names to run it: the interpreter of its first line, or the loader of an ELF file. NULL where it
+// names none, "" where the file can't be read.
+static const char *runs_by(int dir, const char *path, char *room) {
+    int fd = (int)K4(SYS_openat, dir, path, O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC, 0);
+    if (fd < 0) return "";
+    long n = K4(SYS_pread64, fd, room, 4095, 0);
+    char *name = NULL;
+    if (n > 2 && room[0] == '#' && room[1] == '!') {
+        room[n] = 0;
+        name = room + 2 + strspn(room + 2, " \t");
+        name[strcspn(name, " \t\n")] = 0;
+    } else if (n >= (long)sizeof(Elf64_Ehdr) && !memcmp(room, ELFMAG, 4) && room[EI_CLASS] == ELFCLASS64) {
+        const Elf64_Ehdr *e = (const void *)room;
+        const Elf64_Phdr *h = (const void *)(room + e->e_phoff);
+        for (int i = 0; !name && e->e_phoff + (size_t)e->e_phnum * sizeof *h <= (size_t)n && i < e->e_phnum; i++)
+            if (h[i].p_type == PT_INTERP && h[i].p_filesz < PATH_MAX) {
+                name = room + 4096;
+                long m = K4(SYS_pread64, fd, name, h[i].p_filesz, h[i].p_offset);
+                name[m > 0 ? m : 0] = 0;
+            }
+    }
+    K1(SYS_close, fd);
+    return name;
+}
+
+// Whether the kernel can start this program, as far as its file and what that names to run it say. Where not, what that
+// depends on is noted: an s for a name with nothing there, an o for the right to run it or to search a directory on the way,
+// and an r for each file that names the next one. A file that this process has open is not opened here: to close it would
+// give up its locks.
+static int can_start(int dir, const char *path, int depth) {
+    struct stat s;
+    long got = K4(SYS_newfstatat, dir, path, &s, 0);
+    if (got) return failed_at((int)-got, 0, 0, dir, path, NULL), 0;
+    if (!S_ISREG(s.st_mode)) return note_at('l', 0, dir, path, NULL), 0;
+    if (K4(SYS_faccessat, dir, path, X_OK, 0)) return note_rights(X_OK, 0, 0, dir, path, NULL), 0;
+    char *room = depth < 5 ? take_room() : NULL;
+    const char *next = room && !held_here(&s, room) ? runs_by(dir, path, room) : NULL;
+    int can = !next || !*next || can_start(AT_FDCWD, next, depth + 1);
+    if (!can) note_at('r', 0, dir, path, NULL);
+    give_room(room);
+    return can;
+}
+
+static const char NOT_STARTED[] = "it did not start, and nobody knows what that depends on";  // as in _library.py
+
+// After a start that failed. A file in a format that the kernel does not know (ENOEXEC) is what it is by its content.
+static void not_started(int error, int dir, const char *path) {
+    if (!path || error == EFAULT || !*path) return;
+    if (!can_start(dir, path, 0)) return;
+    note_at('r', 0, dir, path, NULL);
+    if (error != ENOEXEC) say_whole('U', (struct part){"", 0}, dir, path, NOT_STARTED);
+}
+
 static _Atomic(void *) found_execve;
 
 static int run_execve(const char *path, char *const argv[], char *const envp[]) {
@@ -1483,13 +1774,13 @@ static int run_execve(const char *path, char *const argv[], char *const envp[]) 
     before = errno;
     if (env != envp) let_go(env);
     if (me && verdict >= 0) say('x', me, AT_FDCWD, path);
-    if (me) failed_at(before, 0, 0, AT_FDCWD, path, NULL);
+    if (me) not_started(before, AT_FDCWD, path);
     errno = before;
     return -1;
 }
 
-// Where PATH leads for a name, as execvp does it. Each place where no program was is noted, s or l, and a name that it gives
-// nowhere (p): a program that comes there later changes what runs.
+// Where PATH leads for a name, as execvp does it. Of each place where no program can start it is noted why (can_start), and a
+// name that PATH gives nowhere (p): a program that can start there later changes what runs.
 static int find(const char *file, char *into) {
     if (strchr(file, '/')) {
         size_t n = strnlen(file, PATH_MAX - 1);
@@ -1505,10 +1796,8 @@ static int find(const char *file, char *into) {
             memcpy(into, at, n);
             size_t m = n ? (into[n] = '/', n + 1) : 0;
             memcpy(into + m, file, length + 1);
-            long got = K4(SYS_faccessat, AT_FDCWD, into, X_OK, 0);
-            if (got == 0) return 1;
-            if (got == -ENOENT || got == -ENOTDIR) failed_at((int)-got, 0, 0, AT_FDCWD, into, NULL);
-            else note_at('l', 0, AT_FDCWD, into, NULL);
+            if (installed(into) && K4(SYS_faccessat, AT_FDCWD, into, X_OK, 0) == 0) return 1;
+            if (can_start(AT_FDCWD, into, 0)) return 1;
         }
         if (!at[n]) return put('p', &(struct part){file, length}, 1), 0;
         at += n + 1;
@@ -1531,7 +1820,7 @@ static int run_execvpe(const char *file, char *const argv[], char *const envp[])
     if (me && (path = take_room())) {
         if (find(file, path)) {
             if (verdict >= 0) say('x', me, AT_FDCWD, path);
-            failed_at(before, 0, 0, AT_FDCWD, path, NULL);
+            not_started(before, AT_FDCWD, path);
         }
         give_room(path);
     }
@@ -1563,7 +1852,7 @@ static int run_execveat(int dir, const char *path, char *const argv[], char *con
     before = errno;
     if (env != envp) let_go(env);
     if (me && verdict >= 0) say('x', me, dir, path);
-    if (me) failed_at(before, 0, 0, dir, path, NULL);
+    if (me) not_started(before, dir, path);
     errno = before;
     return -1;
 }
@@ -1617,7 +1906,7 @@ static int spawn(__typeof__(&posix_spawn) real, int search, pid_t *pid, const ch
     before = errno;
     if (env != envp) let_go(env);
     if (!answer && path && listening() && verdict >= 0) say('S', child, AT_FDCWD, path);
-    if (answer && path && listening()) failed_at(answer, 0, 0, AT_FDCWD, path, NULL);
+    if (answer && path && listening()) not_started(answer, AT_FDCWD, path);
     give_room(room);
     if (pid) *pid = child;
     errno = before;
@@ -1738,18 +2027,32 @@ static void look_before_load(const char *file) {
     else if (!there && !installed(file)) note_at('r', 0, AT_FDCWD, file, NULL);
 }
 
-__attribute__((used)) void *dlopen_first(const char *file) {
-    REAL(dlopen, (void *)no_dlopen);
+// Where to go on, or NULL and then the answer.
+struct loaded {
+    void *next, *answer;
+};
+
+// In the process of a stage a library is loaded here where its name has a directory: then the caller tells the loader
+// nothing, and our functions are in its tables before anybody calls it. While a pass changes tables, no other thread may
+// load, or it would find a table read-only that it has not filled yet.
+__attribute__((used)) struct loaded dlopen_first(const char *file, int mode) {
+    REAL(dlopen, (struct loaded){(void *)no_dlopen, NULL});
     int before = errno;
     look_before_load(file);
     errno = before;
-    return (void *)real_;
+    if (!in_stage || !file || !listening()) return (struct loaded){(void *)real_, NULL};
+    if (!strchr(file, '/') || strchr(file, '$')) return atomic_store(&is_due, 1), (struct loaded){(void *)real_, NULL};
+    pthread_mutex_lock(&loads);
+    void *answer = real_(file, mode);
+    if (answer) look_at_libraries(LOADED);
+    pthread_mutex_unlock(&loads);
+    return (struct loaded){NULL, answer};
 }
 
 __attribute__((used)) void *dlmopen_first(Lmid_t space, const char *file) {
     REAL(dlmopen, (void *)no_dlmopen);
     int before = errno;
-    if (space == LM_ID_BASE) look_before_load(file);
+    if (space == LM_ID_BASE) look_before_load(file), atomic_store(&is_due, 1);
     else if (listening() && file && strchr(file, '/')) say_whole('U', (struct part){"", 0}, AT_FDCWD, file, IN_NAMESPACE);
     else if (listening() && file)
         put('U', (struct part[]){{file, strlen(file)}, {": ", 2}, {IN_NAMESPACE, sizeof IN_NAMESPACE - 1}}, 3);
@@ -1770,7 +2073,11 @@ __asm__(".text\n"
         "    add $8, %rsp\n"
         "    pop %rsi\n"
         "    pop %rdi\n"
+        "    test %rax, %rax\n"
+        "    jz 1f\n"
         "    jmp *%rax\n"
+        "1:  mov %rdx, %rax\n"
+        "    ret\n"
         ".size dlopen, .-dlopen\n"
         ".p2align 4\n"
         ".globl dlmopen\n"
@@ -1854,7 +2161,7 @@ OUT int __open64(const char *p, int flags, ...) {
 }
 
 static int flags_of(const char *mode) {
-    int flags = !mode || *mode == 'r' ? O_RDONLY : *mode == 'a' ? O_WRONLY | O_APPEND : O_WRONLY | O_TRUNC;
+    int flags = !mode || *mode == 'r' ? O_RDONLY : *mode == 'a' ? O_WRONLY | O_CREAT | O_APPEND : O_WRONLY | O_CREAT | O_TRUNC;
     if (mode && strchr(mode, '+')) flags = (flags & ~O_ACCMODE) | O_RDWR;
     return mode && strchr(mode, 'x') ? flags | O_EXCL : flags;
 }
@@ -2081,19 +2388,19 @@ OLD_AT(__fxstatat, stat)
 OLD_AT(__fxstatat64, stat64)
 OUT int access(const char *p, int m) {
     REAL(access, -1);
-    return (int)looked(real_(p, m), AT_FDCWD, p, FROM);
+    return (int)asked_rights(real_(p, m), m, AT_FDCWD, p, FROM);
 }
 OUT int faccessat(int d, const char *p, int m, int f) {
     REAL(faccessat, -1);
-    return (int)looked(real_(d, p, m, f), d, p, FROM);
+    return (int)asked_rights(real_(d, p, m, f), m, d, p, FROM);
 }
 OUT int euidaccess(const char *p, int m) {
     REAL(euidaccess, -1);
-    return (int)looked(real_(p, m), AT_FDCWD, p, FROM);
+    return (int)asked_rights(real_(p, m), m, AT_FDCWD, p, FROM);
 }
 OUT int eaccess(const char *p, int m) {
     REAL(eaccess, -1);
-    return (int)looked(real_(p, m), AT_FDCWD, p, FROM);
+    return (int)asked_rights(real_(p, m), m, AT_FDCWD, p, FROM);
 }
 OUT ssize_t readlink(const char *restrict p, char *restrict b, size_t n) {
     REAL(readlink, -1);
@@ -2231,6 +2538,7 @@ OUT int chdir(const char *p) {
 // and the path (N: the directory itself); what the answer tells; the type of the answer and the arguments. A kernel's call that no function of the C library makes is a row of NUMBERS.
 //
 //   LOOK     l where it worked, else what the failure depended on (failed_at)
+//   SETS     as LOOK, and t where it worked
 //   LINK     as readlink: l where it had an answer or found what is no link (EINVAL)
 //   MAKE     w for the new name where it worked, else what the failure depended on; the names of the directory before
 //   LIST     d for the directory
@@ -2238,15 +2546,15 @@ OUT int chdir(const char *p) {
 //   TEMPDIR  m for the directory that the template became, as TEMP
 //   NAME     s for the name that the template became, which was not there
 //   RING     the program is named (U): what it reads and writes through io_uring is not heard
-enum heard_as { LOOK, LINK, MAKE, LIST, TEMP, TEMPDIR, NAME, RING };
+enum heard_as { LOOK, SETS, LINK, MAKE, LIST, TEMP, TEMPDIR, NAME, RING };
 #define NO_NUMBER (-1)
 #define ROWS(ROW) \
     ROW(__readlink_chk, NO_NUMBER, N, 0, LINK, ssize_t, (const char *a0, char *a1, size_t a2, size_t a3), (a0, a1, a2, a3)) \
     ROW(__readlinkat_chk, NO_NUMBER, 0, 1, LINK, ssize_t, (int a0, const char *a1, char *a2, size_t a3, size_t a4), \
         (a0, a1, a2, a3, a4)) \
-    ROW(chmod, SYS_chmod, N, 0, LOOK, int, (const char *a0, mode_t a1), (a0, a1)) \
+    ROW(chmod, SYS_chmod, N, 0, SETS, int, (const char *a0, mode_t a1), (a0, a1)) \
     ROW(chown, SYS_chown, N, 0, LOOK, int, (const char *a0, uid_t a1, gid_t a2), (a0, a1, a2)) \
-    ROW(fchmodat, SYS_fchmodat, 0, 1, LOOK, int, (int a0, const char *a1, mode_t a2, int a3), (a0, a1, a2, a3)) \
+    ROW(fchmodat, SYS_fchmodat, 0, 1, SETS, int, (int a0, const char *a1, mode_t a2, int a3), (a0, a1, a2, a3)) \
     ROW(fchownat, SYS_fchownat, 0, 1, LOOK, int, (int a0, const char *a1, uid_t a2, gid_t a3, int a4), (a0, a1, a2, a3, a4)) \
     ROW(futimesat, SYS_futimesat, 0, 1, LOOK, int, (int a0, const char *a1, const struct timeval a2[2]), (a0, a1, a2)) \
     ROW(getdirentries, NO_NUMBER, 0, N, LIST, ssize_t, (int a0, char *a1, size_t a2, off_t *a3), (a0, a1, a2, a3)) \
@@ -2304,6 +2612,7 @@ static void name_ring(void) {
 static long heard(enum heard_as as, long answer, int dir, const char *path, const void *from) {
     int error = errno;
     switch (as) {
+    case SETS: if (answer >= 0) note_at('t', LOOKS, dir, path, from); __attribute__((fallthrough));
     case LOOK:
         if (answer >= 0) note_at('l', LOOKS, dir, path, from);
         else failed_at(error, 0, LOOKS, dir, path, from);
@@ -2314,7 +2623,7 @@ static long heard(enum heard_as as, long answer, int dir, const char *path, cons
     case TEMP:
     case TEMPDIR:
         if (as == TEMP ? answer >= 0 : answer != 0) note_at(as == TEMP ? 'w' : 'm', 0, dir, path, from);
-        else failed_at(error, 0, 0, dir, path, from);
+        else not_changed(error, 0, 0, dir, path, from);
         break;
     case NAME: if (answer && path && *path) failed_at(ENOENT, 0, 0, dir, path, from); break;
     case RING: if (answer >= 0) name_ring(); break;
@@ -2329,6 +2638,7 @@ static long heard(enum heard_as as, long answer, int dir, const char *path, cons
 #define PATH_0 (const char *)a0
 #define PATH_1 (const char *)a1
 #define NONE_LOOK -1
+#define NONE_SETS -1
 #define NONE_LINK -1
 #define NONE_MAKE -1
 #define NONE_LIST -1
@@ -2367,8 +2677,10 @@ static const struct numbered *numbered_as(long number) {
 
 // After truncate: as an open that cuts the file to nothing (w), or that keeps some of it (b).
 static long cut(long answer, const char *path, long long length, const void *from) {
+    int error = errno;
     if (answer == 0) note_at(length ? 'b' : 'w', CUTS, AT_FDCWD, path, from);
-    else failed_at(errno, 0, CUTS, AT_FDCWD, path, from);
+    else refused_to_write(error, AT_FDCWD, path, from), failed_at(error, 0, CUTS, AT_FDCWD, path, from);
+    errno = error;
     return answer;
 }
 OUT int truncate(const char *p, off_t n) {
@@ -2481,8 +2793,10 @@ long watched_syscall(long number, ...) {
             opened(answer, (int)((const struct open_how *)a[2])->flags, dir, second, from);
         else left_out(OPENS, dir, from);
         break;
-    case SYS_stat: case SYS_lstat: case SYS_access: looked(answer, AT_FDCWD, first, from); break;
-    case SYS_newfstatat: case SYS_statx: case SYS_faccessat: case SYS_faccessat2: looked(answer, dir, second, from); break;
+    case SYS_stat: case SYS_lstat: looked(answer, AT_FDCWD, first, from); break;
+    case SYS_newfstatat: case SYS_statx: looked(answer, dir, second, from); break;
+    case SYS_access: asked_rights(answer, (int)a[1], AT_FDCWD, first, from); break;
+    case SYS_faccessat: case SYS_faccessat2: asked_rights(answer, (int)a[2], dir, second, from); break;
     case SYS_readlink: answered(answer >= 0 || errno == EINVAL, AT_FDCWD, first, from); break;
     case SYS_readlinkat: answered(answer >= 0 || errno == EINVAL, dir, second, from); break;
     case SYS_mkdir: made(answer, 'm', MAKES, AT_FDCWD, first, from); break;
@@ -2561,7 +2875,7 @@ __attribute__((constructor)) static void start(void) {
             put('P', &(struct part){line, n}, 1);
             const char *program = (const char *)getauxval(AT_EXECFN);
             if (program) note_at('r', 0, AT_FDCWD, program, NULL);
-            look_at_libraries(0);
+            look_at_libraries(IF_NEW);
             hook_python(0);
         }
     }
@@ -2569,7 +2883,7 @@ __attribute__((constructor)) static void start(void) {
 }
 
 __attribute__((destructor)) static void stop(void) {
-    if (!in_stage) look_at_libraries(0);
+    if (!in_stage) look_at_libraries(IF_NEW);
 }
 
 // What Python calls.
@@ -2636,7 +2950,7 @@ static void write_kept(struct place *p) {
 static void end(void) {
     struct place *p = atomic_load(&here);
     if (!p) return;
-    look_at_libraries(0);
+    look_at_libraries(LAST);
     write_kept(p);
     atomic_store(&here, NULL);
     in_stage = 0;
@@ -2662,7 +2976,12 @@ static void leave_others(void) {
     is_other ? theirs('U', text) : watch_note('U', text);
 }
 
-static int begin(const char *notes, int64_t began) {
+/// Makes the notes at `notes` (anew, where a file was there), maps them, and notes from now on in this process and in each
+/// program that it starts. A stage that was noted before ends. The first call puts an audit hook into Python, where this
+/// process has Python, and this library's functions into the tables of each library that is there: the interpreter (main
+/// program and libpython) gets all but the looks, the C library, the loader and this library none. A call of `dlsym` for one
+/// of these names from such a library finds ours. 0, or errno.
+OUT int watch_begin(const char *notes) {
     int before = errno;
     if (!notes || !*notes) return EINVAL;
     leave_others();
@@ -2696,23 +3015,20 @@ static int begin(const char *notes, int64_t began) {
     atomic_store(&n->first, first);
     fill_known(n->known);
     struct timespec now;
-    n->began = began ? began : clock_gettime(CLOCK_REALTIME, &now) ? 0 : nanoseconds(now);
+    n->began = clock_gettime(CLOCK_REALTIME, &now) ? 0 : nanoseconds(now);
     atomic_thread_fence(memory_order_release);
     memcpy(n->magic, MAGIC, 8);
     _Atomic uint64_t *table = atomic_load(&noted);
     if (table) K6(SYS_mmap, table, NOTED * 8, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
-    if (!only_programs) hook_python(1);
+    hook_python(1);
+    static int once;
+    if (!once++) __register_atfork(NULL, NULL, in_a_fork, NULL);
     in_stage = 1;
     atomic_store(&here, p);
-    look_at_libraries(1);
+    look_at_libraries(BEGIN);
     errno = before;
     return 0;
 }
-
-/// Makes the notes at `notes` (anew, where a file was there), maps them, and notes from now on in this process and in each
-/// program that it starts. A stage that was noted before ends. The first call puts an audit hook into Python, where this
-/// process has Python. 0, or errno.
-OUT int watch_begin(const char *notes) { return begin(notes, 0); }
 
 /// Stops noting in this process. The file stays for the reader. Threads, forked processes and programs of the stage may
 /// still write into it, never into the notes of the next stage that they can be told apart from. A program that one of them
@@ -2727,6 +3043,7 @@ OUT void watch_end(void) {
 /// but a path that was taken away (g) and is made again (w, b, m), or the other way round, is noted again. These tell a new
 /// name before it is made.
 OUT void watch_note(char kind, const char *text) {
+    if (kind == 'k') is_unknown_fork = 0;
     if (!listening() || !text) return;
     int before = errno;
     if (kind == 'w' || kind == 'b' || kind == 'm' || kind == 'g') names_before(AT_FDCWD, text, kind == 'w' || kind == 'g', NULL);
@@ -2735,6 +3052,24 @@ OUT void watch_note(char kind, const char *text) {
     if (!seen_before(hash_of(seed ^ (unsigned char)kind, text, size))) put(kind, &(struct part){text, size}, 1);
     forget_the_other_side(seed, kind, text, size);
     errno = before;
+}
+
+/// Between watch_own_listing(1) and watch_own_listing(0), the calls of this thread are the watch's own, made inside one of
+/// Python's audit hooks: what Python had announced before is kept aside for the call that it announced.
+OUT void watch_own_listing(int on) {
+    static __thread unsigned before __attribute__((tls_model("initial-exec")));
+    if (on) before = announced;
+    else announced = before;
+}
+
+/// What is installed for this process, from the next watch_begin on: the root of the project, and then each place where
+/// something is installed, each with a slash and a null at its end. Below the root only a place below it counts. 0, or
+/// errno.
+OUT int watch_places(const char *all, uint64_t size) {
+    if (!all || !size || all[size - 1] || size >= sizeof places) return EINVAL;
+    memcpy(places, all, size), places[size] = 0;
+    places_changed = 1;
+    return 0;
 }
 
 /// Where the answers about programs and libraries are kept from one run to the next. 0, or errno.
@@ -2755,14 +3090,12 @@ OUT int watch_keep(const char *directory) {
     return 0;
 }
 
-// For a process that was not started with this library: our functions go into the tables of each library.
+// In the process of a stage our functions go into the tables of each library.
 
 struct stand_in {
     const char *name;
     void *ours;
-    // 1: it goes into the interpreter's tables too, as all but the looks that no entry of os.scandir makes. 2: it starts a
-    // program, and is the only kind that goes into tables where only the programs of a process are noted
-    int goes;
+    int goes;  // into the interpreter's tables too, as all but the looks: Python's own are left out in any case
 };
 
 void *watch_dlsym(void *, const char *);
@@ -2790,35 +3123,36 @@ __asm__(".text\n"
 
 #define STAND(name, goes) {#name, (void *)name, goes}
 static const struct stand_in stand_ins[] = {
-    STAND(__fxstatat, 1), STAND(__fxstatat64, 1), STAND(__lxstat, 1), STAND(__lxstat64, 1), STAND(__open, 1),
+    STAND(__fxstatat, 0), STAND(__fxstatat64, 0), STAND(__lxstat, 0), STAND(__lxstat64, 0), STAND(__open, 1),
     STAND(__open64, 1), STAND(__open64_2, 1), STAND(__open_2, 1), STAND(__openat64_2, 1), STAND(__openat_2, 1),
-    STAND(__readlink_chk, 0), STAND(__readlinkat_chk, 0), STAND(__realpath_chk, 0), STAND(__xstat, 1),
-    STAND(__xstat64, 1), STAND(access, 0), STAND(canonicalize_file_name, 0), STAND(chdir, 1), STAND(chmod, 0),
+    STAND(__readlink_chk, 0), STAND(__readlinkat_chk, 0), STAND(__realpath_chk, 0), STAND(__xstat, 0),
+    STAND(__xstat64, 0), STAND(access, 0), STAND(canonicalize_file_name, 0), STAND(chdir, 1), STAND(chmod, 0),
     STAND(chown, 0), STAND(creat, 1), STAND(creat64, 1), STAND(dlmopen, 1), STAND(dlopen, 1),
-    {"dlsym", (void *)watch_dlsym, 0}, STAND(eaccess, 0), STAND(euidaccess, 0), STAND(execl, 2), STAND(execle, 2),
-    STAND(execlp, 2), STAND(execv, 2), STAND(execve, 2), STAND(execveat, 2), STAND(execvp, 2), STAND(execvpe, 2),
-    STAND(faccessat, 0), STAND(fchmodat, 0), STAND(fchownat, 0), STAND(fdopendir, 1), STAND(fexecve, 2),
-    STAND(fopen, 1), STAND(fopen64, 1), STAND(freopen, 1), STAND(freopen64, 1), STAND(fstatat, 1), STAND(fstatat64, 1),
+    {"dlsym", (void *)watch_dlsym, 1}, STAND(eaccess, 0), STAND(euidaccess, 0), STAND(execl, 1), STAND(execle, 1),
+    STAND(execlp, 1), STAND(execv, 1), STAND(execve, 1), STAND(execveat, 1), STAND(execvp, 1), STAND(execvpe, 1),
+    STAND(faccessat, 0), STAND(fchmodat, 0), STAND(fchownat, 0), STAND(fdopendir, 1), STAND(fexecve, 1),
+    STAND(fopen, 1), STAND(fopen64, 1), STAND(freopen, 1), STAND(freopen64, 1), STAND(fstatat, 0), STAND(fstatat64, 0),
     STAND(fts64_read, 1), STAND(fts_read, 1), STAND(ftw, 1), STAND(ftw64, 1), STAND(futimesat, 0), STAND(getdents64, 1),
     STAND(getdirentries, 1), STAND(getdirentries64, 1), STAND(getenv, 1), STAND(getxattr, 0), STAND(glob, 1),
     STAND(glob64, 1), STAND(inotify_add_watch, 0), STAND(lchown, 0), STAND(lgetxattr, 0), STAND(link, 1),
     STAND(linkat, 1), STAND(listxattr, 0), STAND(llistxattr, 0), STAND(lremovexattr, 0), STAND(lsetxattr, 0),
-    STAND(lstat, 1), STAND(lstat64, 1), STAND(lutimes, 0), STAND(mkdir, 1), STAND(mkdirat, 1), STAND(mkdtemp, 1),
+    STAND(lstat, 0), STAND(lstat64, 0), STAND(lutimes, 0), STAND(mkdir, 1), STAND(mkdirat, 1), STAND(mkdtemp, 1),
     STAND(mkfifo, 1), STAND(mkfifoat, 1), STAND(mknod, 1), STAND(mknodat, 1), STAND(mkostemp, 1), STAND(mkostemp64, 1),
     STAND(mkostemps, 1), STAND(mkostemps64, 1), STAND(mkstemp, 1), STAND(mkstemp64, 1), STAND(mkstemps, 1),
     STAND(mkstemps64, 1), STAND(mktemp, 1), STAND(name_to_handle_at, 0), STAND(nftw, 1), STAND(nftw64, 1),
     STAND(open, 1), STAND(open64, 1), STAND(openat, 1), STAND(openat64, 1), STAND(opendir, 1), STAND(pathconf, 0),
-    STAND(popen, 2), STAND(posix_spawn, 2), STAND(posix_spawn_file_actions_addopen, 2), STAND(posix_spawnp, 2),
+    STAND(popen, 1), STAND(posix_spawn, 1), STAND(posix_spawn_file_actions_addopen, 1), STAND(posix_spawnp, 1),
     STAND(readlink, 0), STAND(readlinkat, 0), STAND(realpath, 0), STAND(remove, 1), STAND(removexattr, 0),
     STAND(rename, 1), STAND(renameat, 1), STAND(renameat2, 1), STAND(rmdir, 1), STAND(scandir, 1), STAND(scandir64, 1),
-    STAND(scandirat, 1), STAND(scandirat64, 1), STAND(secure_getenv, 1), STAND(setxattr, 0), STAND(stat, 1),
-    STAND(stat64, 1), STAND(statfs, 0), STAND(statfs64, 0), STAND(statvfs, 0), STAND(statvfs64, 0), STAND(statx, 0),
-    STAND(symlink, 1), STAND(symlinkat, 1), STAND(syscall, 0), STAND(system, 2), STAND(truncate, 1),
+    STAND(scandirat, 1), STAND(scandirat64, 1), STAND(secure_getenv, 1), STAND(setxattr, 0), STAND(stat, 0),
+    STAND(stat64, 0), STAND(statfs, 0), STAND(statfs64, 0), STAND(statvfs, 0), STAND(statvfs64, 0), STAND(statx, 0),
+    STAND(symlink, 1), STAND(symlinkat, 1), STAND(syscall, 0), STAND(system, 1), STAND(truncate, 1),
     STAND(truncate64, 1), STAND(unlink, 1), STAND(unlinkat, 1), STAND(utime, 0), STAND(utimensat, 0), STAND(utimes, 0),
 };
 #define STAND_INS ((int)(sizeof stand_ins / sizeof *stand_ins))
 
 static const struct stand_in *stand_in_named(const char *name) {
+    if (name[0] == '_' ? name[1] != '_' : name[0] < 'a') return NULL;  // as most of Python's and of C++
     int low = 0, high = STAND_INS - 1;
     while (low <= high) {
         int middle = (low + high) / 2, order = strcmp(name, stand_ins[middle].name);
@@ -2829,7 +3163,9 @@ static const struct stand_in *stand_in_named(const char *name) {
     return NULL;
 }
 
+// Whoever loaded a library by its name alone asks for its functions next.
 __attribute__((used)) void *stand_in_for(const char *name) {
+    if (atomic_load_explicit(&is_due, memory_order_relaxed)) look_at_libraries(IF_NEW);
     const struct stand_in *one = name ? stand_in_named(name) : NULL;
     return one && one->ours != (void *)watch_dlsym ? one->ours : NULL;
 }
@@ -2859,18 +3195,6 @@ static void *ours_for(const struct stand_in *one, const char *version) {
     return one->ours;
 }
 
-static struct {
-    uintptr_t base;
-    const void *headers;
-    uintptr_t slot;  // one that holds ours, to see that it still does
-    void *ours;
-} tabled[1024];
-static int tabled_count;
-
-struct tables {
-    int changed, error, first;
-};
-
 // A slot in a part that the loader made read-only after it filled it, or in one that may be written.
 static int writable(const struct dl_phdr_info *info, uintptr_t offset, uintptr_t relro, uintptr_t relro_end) {
     uintptr_t slot = info->dlpi_addr + offset;
@@ -2883,19 +3207,8 @@ static int writable(const struct dl_phdr_info *info, uintptr_t offset, uintptr_t
     return 0;
 }
 
-static int put_in_tables(struct dl_phdr_info *info, size_t size, void *state) {
-    (void)size;
-    struct tables *t = state;
-    int main_program = t->first;
-    t->first = 0;
-    if (!main_program && (info->dlpi_name[0] != '/' || info->dlpi_addr == (uintptr_t)__ehdr_start ||
-                          info->dlpi_addr == getauxval(AT_BASE) || is_the_c_library(info)))
-        return 0;
-    for (int i = 0; i < tabled_count; i++)
-        if (tabled[i].base == info->dlpi_addr && tabled[i].headers == info->dlpi_phdr &&
-            (!tabled[i].slot || *(void **)tabled[i].slot == tabled[i].ours))
-            return 0;
-    int interpreter_only = main_program || strstr(info->dlpi_name, "/libpython") != NULL;
+// Whether a part of it could not be changed.
+static int put_in_tables(const struct dl_phdr_info *info, int is_interpreter, struct library *library) {
     const ElfW(Dyn) *dynamic = NULL;
     uintptr_t relro = 0, relro_end = 0;
     for (int i = 0; i < info->dlpi_phnum; i++) {
@@ -2905,7 +3218,7 @@ static int put_in_tables(struct dl_phdr_info *info, size_t size, void *state) {
     }
     if (!dynamic) return 0;
     uintptr_t strtab = 0, symtab = 0, jmprel = 0, rela = 0, versym = 0, verneed = 0;
-    size_t pltrelsz = 0, relasz = 0;
+    size_t pltrelsz = 0, relasz = 0, relative = 0;
     for (const ElfW(Dyn) *d = dynamic; d->d_tag != DT_NULL; d++) switch (d->d_tag) {
         case DT_STRTAB: strtab = table_address(info, d->d_un.d_ptr); break;
         case DT_SYMTAB: symtab = table_address(info, d->d_un.d_ptr); break;
@@ -2913,72 +3226,45 @@ static int put_in_tables(struct dl_phdr_info *info, size_t size, void *state) {
         case DT_PLTRELSZ: pltrelsz = d->d_un.d_val; break;
         case DT_RELA: rela = table_address(info, d->d_un.d_ptr); break;
         case DT_RELASZ: relasz = d->d_un.d_val; break;
+        case DT_RELACOUNT: relative = d->d_un.d_val; break;  // so many at its start name no symbol
         case DT_VERSYM: versym = table_address(info, d->d_un.d_ptr); break;
         case DT_VERNEED: verneed = table_address(info, d->d_un.d_ptr); break;
         }
     if (!strtab || !symtab) return 0;
     long page = 4096;
-    uintptr_t opened = 0, last_slot = 0;
-    void *last_ours = NULL;
+    uintptr_t opened = 0;
+    int is_deaf = 0;
     const struct {
         uintptr_t table;
-        size_t size;
-    } parts[2] = {{jmprel, pltrelsz}, {rela, relasz}};
+        size_t size, skip;
+    } parts[2] = {{jmprel, pltrelsz, 0}, {rela, relasz, relative}};
     for (int part = 0; part < 2; part++) {
         if (!parts[part].table) continue;
         const ElfW(Rela) *r = (const void *)parts[part].table, *end = (const void *)(parts[part].table + parts[part].size);
-        for (; r < end; r++) {
+        for (r += parts[part].skip; r < end; r++) {
             unsigned type = ELF64_R_TYPE(r->r_info), symbol = ELF64_R_SYM(r->r_info);
             if (!symbol || (type != R_X86_64_JUMP_SLOT && type != R_X86_64_GLOB_DAT && type != R_X86_64_64) || r->r_addend) continue;
             const ElfW(Sym) *s = (const ElfW(Sym) *)symtab + symbol;
             if (s->st_shndx != SHN_UNDEF) continue;
             const struct stand_in *one = stand_in_named((const char *)strtab + s->st_name);
-            if (!one || (only_programs ? one->goes != 2 : interpreter_only && !one->goes)) continue;
+            if (!one || (is_interpreter && !one->goes)) continue;
             uintptr_t slot = info->dlpi_addr + r->r_offset;
             void *ours = ours_for(one, version_needed(strtab, versym, verneed, symbol));
-            if (*(void **)slot == ours || !writable(info, r->r_offset, relro, relro_end)) continue;
+            if (*(void **)slot != ours && !writable(info, r->r_offset, relro, relro_end)) continue;
+            library->slot = slot, library->ours = ours;
+            if (*(void **)slot == ours) continue;
             if (slot >= relro && slot < relro_end && (slot & -page) != opened) {
                 if (opened) K3(SYS_mprotect, opened, page, PROT_READ);
                 long got = K3(SYS_mprotect, slot & -page, page, PROT_READ | PROT_WRITE);
                 if (got < 0) {
-                    t->error = (int)-got, opened = 0;
+                    opened = 0, library->slot = 0, is_deaf = 1;
                     continue;
                 }
                 opened = slot & -page;
             }
             *(void **)slot = ours;
-            last_slot = slot, last_ours = ours;
         }
     }
     if (opened) K3(SYS_mprotect, opened, page, PROT_READ);
-    if (last_slot) t->changed++;
-    int at = tabled_count;
-    for (int i = 0; i < tabled_count; i++)
-        if (tabled[i].base == info->dlpi_addr && tabled[i].headers == info->dlpi_phdr) at = i;
-    if (at < (int)(sizeof tabled / sizeof *tabled)) {
-        tabled[at] = (__typeof__(tabled[0])){info->dlpi_addr, info->dlpi_phdr, last_slot, last_ours};
-        if (at == tabled_count) tabled_count++;
-    }
-    return 0;
-}
-
-/// Puts this library's functions into the tables of each library that was loaded since the last call, for a process that
-/// was not started with it: the interpreter (main program and libpython) gets all but the looks that no entry of os.scandir
-/// makes, the C library, the loader and this library none. A call of `dlsym` for one of these names from such a library finds ours. How many libraries were
-/// changed, or -errno.
-OUT int watch_tables(void) {
-    int before = errno;
-    struct tables t = {0, 0, 1};
-    dl_iterate_phdr(put_in_tables, &t);
-    errno = before;
-    return t.error ? -t.error : t.changed;
-}
-
-/// As watch_begin, where of this process itself only the programs that it starts are to be noted: no audit hook goes into
-/// Python, and nobody looks at its libraries. `began` is when the stage began, by the system's clock in nanoseconds. The
-/// functions that start a program go into the tables as watch_tables puts them. 0, or errno.
-OUT int watch_programs(const char *notes, int64_t began) {
-    only_programs = 1;
-    int error = begin(notes, began), changed = error ? 0 : watch_tables();
-    return changed < 0 ? -changed : error;
+    return is_deaf;
 }
