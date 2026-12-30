@@ -3647,9 +3647,9 @@ role bucket here either. A role with no claim, and one whose holder is `gone`, i
 role's kept lane for one hour for the holder that claims it next, as the listener's own copies
 are, and the `gone` holder's claim is left where it is for the role claim reaper. An event for a live
 holder is kept there too while an earlier copy waits on that lane, and the outbox then hands both to the
-holder in the lane's order (`ARCHITECTURE.md`). If the listener's walk reaches an event that is too large
-to forward before Dispatch gives it, the holder still gets the event, but a later event can arrive
-first. When an outbox
+holder in the lane's order (`ARCHITECTURE.md`). The listener's walk can end a waiting copy before
+Dispatch gives it, because the copy is too large to forward or its hour has ended: the holder still
+gets that event, but a later event can arrive first. When an outbox
 copy's hour ends with no session taking it, or inside that hour the role's live holder does not take
 its delivery mode or its forward is too large for the bus, the walk that drops it sends no dead letter: it stores
 an expiry notice on `notifications.envoy.kept.expired.<role>` instead (`bus.KeptCopyExpiry`: the
