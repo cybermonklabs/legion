@@ -3,8 +3,7 @@
 use std::process::Command;
 
 /// `version` says the commit that the build was given, or the one that git says, maybe with `+dirty`, or `unknown`. Where the
-/// tests run with `INCREMENTAL_COMMIT` set, as a build of a named commit does, it is that one. That is read here as the
-/// tests run: at the build of this test the build script of the package sets the same name.
+/// tests run with `INCREMENTAL_COMMIT` set, as a build of a named commit does, it is that one.
 #[test]
 fn the_program_names_the_commit_of_its_build() {
     let out = Command::new(env!("CARGO_BIN_EXE_incremental-engine")).arg("version").output().unwrap();

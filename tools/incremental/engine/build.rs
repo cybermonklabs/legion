@@ -15,7 +15,9 @@ fn main() {
     }
     let given = env::var("INCREMENTAL_COMMIT").ok().filter(|commit| !commit.trim().is_empty());
     let commit = given.or_else(from_git).unwrap_or_else(|| "unknown".to_owned());
-    println!("cargo::rustc-env=INCREMENTAL_COMMIT={commit}");
+    // Under a name of its own: cargo sets this name for the crate's tests as they are built and as they run, so the name
+    // that the build was given stays what it was given, and a test can compare the two.
+    println!("cargo::rustc-env=INCREMENTAL_BUILT_COMMIT={commit}");
 }
 
 /// The commit at which git's checkout is, and whether the tree of the engine and its neighbours differs from it.

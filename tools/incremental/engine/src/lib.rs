@@ -4,7 +4,7 @@
 //! are, runs them, and answers the questions that only the plug-in understands.
 
 /// The commit from which this program was built, with `+dirty` where its tree differed from it, or `unknown` (`build.rs`).
-pub const COMMIT: &str = env!("INCREMENTAL_COMMIT");
+pub const COMMIT: &str = env!("INCREMENTAL_BUILT_COMMIT");
 
 pub mod accept;
 pub mod apart;
