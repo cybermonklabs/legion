@@ -35,6 +35,7 @@ func TestBlockTextCompactionKeepsTheRuleAndReadsEveryOriginalByte(t *testing.T) 
 				{"newest", strings.Repeat("n", 5000), false, false},
 				{"missing", strings.Repeat("missing", 800), false, true},
 				{"removed", strings.Repeat("r", 5000), true, true},
+				{"restored", strings.Repeat("back", 1250), true, true},
 				{"now-typed", strings.Repeat("plain", 1000), true, true},
 			}
 			for _, kind := range []string{"check", "requirement", "decision", "ask", "plan_task"} {
@@ -48,7 +49,7 @@ func TestBlockTextCompactionKeepsTheRuleAndReadsEveryOriginalByte(t *testing.T) 
 				}
 			}
 			whole := markdown.String()
-			for version := 1; version <= 2; version++ {
+			for version := 1; version <= 3; version++ {
 				if _, err := tx.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
 					values ($1, $2, $3, '[]', now() - interval '13 hours')`, artifact, version, whole); err != nil {
 					t.Fatal(err)
@@ -71,7 +72,7 @@ func TestBlockTextCompactionKeepsTheRuleAndReadsEveryOriginalByte(t *testing.T) 
 				}
 				if b.later {
 					var next *string
-					if b.id != "removed" && b.id != "check" {
+					if b.id != "removed" && b.id != "restored" && b.id != "check" {
 						next = new(":::check{#" + b.id + "}\nnew\n:::")
 					}
 					if _, err := tx.Exec(ctx, `insert into document_block_text_store (artifact_id, block_id, version, kept_text)
@@ -79,6 +80,10 @@ func TestBlockTextCompactionKeepsTheRuleAndReadsEveryOriginalByte(t *testing.T) 
 						t.Fatal(err)
 					}
 				}
+			}
+			if _, err := tx.Exec(ctx, `insert into document_block_text_store (artifact_id, block_id, version, kept_text)
+				select artifact_id, block_id, 3, kept_text from document_block_text_store where artifact_id = $1 and block_id = 'restored' and version = 1`, artifact); err != nil {
+				t.Fatal(err)
 			}
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
@@ -132,10 +137,13 @@ func TestBlockTextCompactionKeepsTheRuleAndReadsEveryOriginalByte(t *testing.T) 
 			if shortened != wantShortened {
 				t.Errorf("shortened %d rows, want %d", shortened, wantShortened)
 			}
-			var removed bool
-			if err := database.Pool.QueryRow(ctx, `select not present from document_block_history
-				where artifact_id = $1 and block_id = 'removed' and version = 2`, artifact).Scan(&removed); err != nil || !removed {
-				t.Errorf("removal changed: %v %v", removed, err)
+			var removals int
+			var returned bool
+			if err := database.Pool.QueryRow(ctx, `select count(*) filter (where h.version = 2 and not h.present and h.text is null),
+				coalesce(bool_or(h.version = 3 and h.text = repeat('back', 1250) and b.kept_text = h.text), false)
+				from document_block_history h join document_block_texts b using (artifact_id, block_id, version)
+				where h.artifact_id = $1 and h.block_id in ('removed', 'restored')`, artifact).Scan(&removals, &returned); err != nil || removals != 2 || !returned {
+				t.Errorf("after the pass %d of the two removals read as removed and the restored text stands whole=%v, %v", removals, returned, err)
 			}
 			if _, err := database.Pool.Exec(ctx, `update document_block_text_compaction set paused = true`); err != nil {
 				t.Fatal(err)
