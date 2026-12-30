@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,11 +24,12 @@ type WorkingCopyStart struct {
 	Clock                          Clock
 	Log                            func(line string)
 	Deadline                       time.Time
-	// RunDirect runs a command as Prepare's run does, without the pod's git includes
-	// (WithoutPodGitIncludes), so git reads GitHub without the git cache's route. A git transfer
-	// that cannot reach the cache's front runs again through it at once (runPastGitCache). Nil, as
-	// when the environment includes nothing of the pod's, leaves each command to run once.
-	RunDirect func(args ...string) (string, error)
+	// Environ is the environment Prepare's run runs its commands in, and RunIn runs a command as
+	// run does, in another environment. With RunIn, a git transfer that cannot reach the git
+	// cache's front runs again at once without the includes of Environ that route to the front
+	// (runPastGitCache). Nil RunIn leaves each command to run once.
+	Environ []string
+	RunIn   func(env []string) func(args ...string) (string, error)
 }
 
 func CheckedWorkingCopy(issueDir, dir string) (Workspace, error) {
@@ -62,7 +64,7 @@ func (s WorkingCopyStart) Prepare(ctx context.Context, run func(args ...string) 
 	if s.Clock == nil || s.Log == nil || s.Deadline.IsZero() {
 		return StartedAt{}, errors.New("the working copy start needs a clock, a log and a deadline for its fetch retries")
 	}
-	run = runPastGitCache(s.Log, run, s.RunDirect)
+	run = runPastGitCache(s.Log, git, run, s.Environ, s.RunIn)
 	issue, err := locationOf(dir)
 	if err != nil {
 		return StartedAt{}, err
@@ -324,11 +326,12 @@ func needOriginCommit(ctx context.Context, git func(args ...string) (string, err
 }
 
 // runPastGitCache is run, except that a git transfer that could not reach the git cache's front, or
-// resolve its name, runs again at once and once through direct (pastGitCache), as a pod runner runs
-// it (execRunner.Run). `legion working-copy` runs its commands through RunCommand, not a Runner, so
-// this applies the same rule to its closures; direct shares run's budget and deadline.
-func runPastGitCache(log func(string), run, direct func(args ...string) (string, error)) func(args ...string) (string, error) {
-	if direct == nil {
+// resolve its name, runs again at once and once, through runIn, in env without the includes that
+// route to the front (pastGitCache, gitCacheRouteFiles), as a pod runner runs it (execRunner.Run).
+// `legion working-copy` runs its commands through RunCommand closures, not a Runner, so this
+// applies the same rule to them; the second run shares run's budget and deadline.
+func runPastGitCache(log func(string), git string, run func(args ...string) (string, error), env []string, runIn func(env []string) func(args ...string) (string, error)) func(args ...string) (string, error) {
+	if runIn == nil {
 		return run
 	}
 	return func(args ...string) (string, error) {
@@ -340,8 +343,16 @@ func runPastGitCache(log func(string), run, direct func(args ...string) (string,
 		if !past {
 			return out, err
 		}
+		probe, probeErr := run(slices.Concat([]string{git}, gitCacheRouteProbe[1:])...)
+		if probeErr != nil {
+			return out, err
+		}
+		direct, routes, envErr := withoutIncludes(env, gitCacheRouteFiles(probe))
+		if envErr != nil || len(routes) == 0 {
+			return out, err
+		}
 		log(pastGitCacheLine(transfer))
-		return direct(args...)
+		return runIn(direct)(args...)
 	}
 }
 

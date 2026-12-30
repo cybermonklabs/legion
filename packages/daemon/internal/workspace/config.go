@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,9 +53,9 @@ type Command struct {
 	Timeout     time.Duration
 	stdoutLimit int64
 	Clone       string
-	// withoutPodIncludes leaves out of a pod runner's git configuration the includes the pod's
-	// container named (PodGitIncludesEnv), as a push leaves them out (GitPushEnvironment).
-	withoutPodIncludes bool
+	// leaveOut is the include files a pod runner leaves out of the command's git configuration:
+	// the routes to the git cache's front it runs the command again past (pastGitCache).
+	leaveOut []string
 }
 
 var exitedHook atomic.Pointer[func(Command, *os.ProcessState)]
@@ -188,24 +189,24 @@ func (r execRunner) Timeout() time.Duration {
 	return r.timeout
 }
 
-// Run runs command. A pod runner runs a git transfer once more, at once and within what is left of
-// the command's own time limit, without the pod's git includes, when git could not reach the git
-// cache's front (pastGitCache) and the command's git configuration includes such an include; the
-// caller gets the second run's result.
+// Run runs command. When a pod runner's git transfer could not reach the git cache's front
+// (pastGitCache), Run runs it once more at once, without the includes of its git configuration
+// that send a URL to the front (gitCacheRoutes), and within the deadline the command's own time
+// limit set at its start. The caller gets the second run's result.
 func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
-	began := time.Now()
+	deadline := time.Now().Add(command.Timeout)
 	result, err := r.runOnce(ctx, command)
-	if err != nil || !r.podGitConfig || command.withoutPodIncludes || ctx.Err() != nil {
+	if err != nil || !r.podGitConfig || len(command.leaveOut) != 0 || ctx.Err() != nil {
 		return result, err
 	}
 	transfer, past := pastGitCache(command.Argv, result)
-	left := command.Timeout - time.Since(began)
-	if !past || left <= 0 {
+	if !past {
 		return result, err
 	}
-	if routed, envErr := r.env(command); envErr != nil {
-		return result, err
-	} else if _, leftOut, envErr := WithoutPodGitIncludes(routed); envErr != nil || !leftOut {
+	bounded, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	command.leaveOut = r.gitCacheRoutes(bounded, command, deadline)
+	if command.Timeout = time.Until(deadline); len(command.leaveOut) == 0 || command.Timeout <= 0 {
 		return result, err
 	}
 	log := r.log
@@ -213,8 +214,30 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 		log = func(line string) { fmt.Fprintln(os.Stderr, "workspace: "+line) }
 	}
 	log(pastGitCacheLine(transfer))
-	command.withoutPodIncludes, command.Timeout = true, left
-	return r.runOnce(ctx, command)
+	return r.runOnce(bounded, command)
+}
+
+// gitCacheRoutes is the includes among command's git pairs whose files send a URL to the git
+// cache's front, as git reads them (gitCacheRouteProbe, gitCacheRouteFiles). It is empty when git
+// cannot say before deadline, or when no such include is a pair the command's configuration holds.
+func (r execRunner) gitCacheRoutes(ctx context.Context, command Command, deadline time.Time) []string {
+	left := time.Until(deadline)
+	if left <= 0 {
+		return nil
+	}
+	probe, err := r.runOnce(ctx, Command{Argv: gitCacheRouteProbe, Env: command.Env, Dir: command.Dir, Timeout: left})
+	if err != nil || probe.TimedOut || probe.ExitCode != 0 {
+		return nil
+	}
+	routed, err := r.env(command)
+	if err != nil {
+		return nil
+	}
+	_, routes, err := withoutIncludes(routed, gitCacheRouteFiles(probe.Stdout))
+	if err != nil {
+		return nil
+	}
+	return routes
 }
 
 func (r execRunner) runOnce(ctx context.Context, command Command) (Result, error) {
@@ -325,8 +348,8 @@ func (r execRunner) env(command Command) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if command.withoutPodIncludes {
-		env, _, err = WithoutPodGitIncludes(env)
+	if len(command.leaveOut) != 0 {
+		env, _, err = withoutIncludes(env, command.leaveOut)
 	}
 	return env, err
 }
@@ -579,13 +602,6 @@ func RoleGitEnvironment(container, launch []string) ([]string, error) {
 // itself goes: a further `-c include.path=/dev/null` adds an include and leaves the route's
 // (TestOnlyLeavingThePairOutTakesTheRouteAway). env itself is not changed.
 func GitPushEnvironment(env []string) ([]string, error) {
-	direct, _, err := WithoutPodGitIncludes(env)
-	return direct, err
-}
-
-// WithoutPodGitIncludes is GitPushEnvironment(env), and whether that left out an include env's git
-// configuration held: whether git reads it without a route of the pod's.
-func WithoutPodGitIncludes(env []string) (direct []string, leftOut bool, err error) {
 	var marker string
 	for _, entry := range env {
 		if value, ok := strings.CutPrefix(entry, PodGitIncludesEnv+"="); ok {
@@ -593,56 +609,93 @@ func WithoutPodGitIncludes(env []string) (direct []string, leftOut bool, err err
 		}
 	}
 	if marker == "" {
-		return env, false, nil
+		return env, nil
 	}
 	var includes []string
 	if err := json.Unmarshal([]byte(marker), &includes); err != nil {
-		return nil, false, errors.New("invalid pod Git include list")
+		return nil, errors.New("invalid pod Git include list")
 	}
+	direct, _, err := withoutIncludes(env, includes)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(direct, func(entry string) bool { return strings.HasPrefix(entry, PodGitIncludesEnv+"=") }), nil
+}
+
+// withoutIncludes is env without the GIT_CONFIG pairs that include one of files, and the files it
+// left out. env itself is not changed.
+func withoutIncludes(env, files []string) (direct, leftOut []string, err error) {
 	count, err := gitConfigCount(env)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	pairs, err := readGitConfigPairs(env, count)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	kept := slices.DeleteFunc(slices.Clone(pairs), func(pair [2]string) bool {
-		return strings.EqualFold(pair[0], "include.path") && slices.Contains(includes, pair[1])
+		if !strings.EqualFold(pair[0], "include.path") || !slices.Contains(files, pair[1]) {
+			return false
+		}
+		if !slices.Contains(leftOut, pair[1]) {
+			leftOut = append(leftOut, pair[1])
+		}
+		return true
 	})
-	base := slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
-		return isGitConfigPair(entry) || strings.HasPrefix(entry, PodGitIncludesEnv+"=")
-	})
-	return appendGitConfig(base, 0, kept), len(kept) < len(pairs), nil
+	base := slices.DeleteFunc(slices.Clone(env), isGitConfigPair)
+	return appendGitConfig(base, 0, kept), leftOut, nil
 }
 
 // gitCacheFrontHost is the host of the git cache's front, where the route a routed pod includes
 // sends every https://github.com/ URL (lattice gitcache/client/routes.on.gitconfig).
 const gitCacheFrontHost = "git-cache.git-cache.svc.cluster.local"
 
+// gitCacheRouteProbe lists, with the file each comes from, the URL rewrites git reads.
+var gitCacheRouteProbe = []string{"git", "config", "--show-origin", "-z", "--get-regexp", `^url\..*\.insteadof$`}
+
+// gitCacheRouteFiles is the files in out, gitCacheRouteProbe's output, that rewrite a URL to the
+// git cache's front: the route a routed pod's admission includes, and nothing else it includes.
+func gitCacheRouteFiles(out string) []string {
+	var files []string
+	fields := strings.Split(out, "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		file, fromFile := strings.CutPrefix(fields[i], "file:")
+		key, _, _ := strings.Cut(fields[i+1], "\n")
+		base, rewrite := strings.CutPrefix(key, "url.")
+		base, insteadOf := strings.CutSuffix(base, ".insteadof")
+		to, err := url.Parse(base)
+		if fromFile && rewrite && insteadOf && err == nil && strings.EqualFold(to.Hostname(), gitCacheFrontHost) && !slices.Contains(files, file) {
+			files = append(files, file)
+		}
+	}
+	return files
+}
+
 // frontUnreached matches libcurl's report that it could not connect to the cache's front, or could
-// not resolve its name. libcurl prints the first for a refused connection and for a connect that
-// timed out alike, and translates neither.
+// not resolve its name. libcurl (7.80 and later) prints the first, with the time it tried, for a
+// refused connection and for a connect that timed out alike, and translates neither.
 var frontUnreached = regexp.MustCompile(`(?:Failed to connect to ` + regexp.QuoteMeta(gitCacheFrontHost) +
-	` port |Could not resolve host: ` + regexp.QuoteMeta(gitCacheFrontHost) + `(?:\s|$))`)
+	` port \d+ after \d+ ms: |Could not resolve host: ` + regexp.QuoteMeta(gitCacheFrontHost) + `(?:\s|$))`)
 
 // gitCacheFrontUnreached says whether a line of stderr reports that git could not reach the cache's
-// front (frontUnreached). A line the remote sent (remote: …) does not count. jj passes git's report
-// on after a line of its own and exits 1, where git exits 128.
+// front (frontUnreached). A line the remote sent does not count: one that begins remote:, or git's
+// remote error: of a server that answered. jj passes git's report on after a line of its own and
+// exits 1, where git exits 128.
 func gitCacheFrontUnreached(stderr string) bool {
 	for _, line := range strings.FieldsFunc(stderr, func(r rune) bool { return r == '\n' || r == '\r' }) {
-		if !strings.HasPrefix(line, "remote:") && frontUnreached.MatchString(line) {
+		if !strings.HasPrefix(line, "remote:") && !strings.Contains(line, "remote error:") && frontUnreached.MatchString(line) {
 			return true
 		}
 	}
 	return false
 }
 
-// pastGitCache says whether argv, which finished as result, runs again at once without the pod's
-// git includes (WithoutPodGitIncludes): it is a git transfer (gitTransfer), and git could not
-// connect to the git cache's front or resolve its name. The second run reads GitHub directly, and
-// a caller's retries back off only on its failure, or on a failure of the route other than an
-// unreached front: a timeout, a cut stream or a 5xx. It names the transfer for the log line.
+// pastGitCache says whether argv, which finished as result, runs again at once without the
+// includes that route to the git cache's front (execRunner.Run, runPastGitCache): it is a git
+// transfer (gitTransfer), and git could not connect to the front or resolve its name. The second
+// run reads GitHub directly, and a caller's retries back off only on its failure, or on a failure
+// of the route other than an unreached front: a timeout, a cut stream or a 5xx. It names the
+// transfer for the log line.
 func pastGitCache(argv []string, result Result) (string, bool) {
 	transfer, ok := gitTransfer(argv)
 	return transfer, ok && !result.TimedOut && result.ExitCode != 0 && gitCacheFrontUnreached(result.Stderr)
@@ -652,7 +705,7 @@ func pastGitCache(argv []string, result Result) (string, bool) {
 // output of git's: the caller scrubs the second run's output of credentials, and this line goes
 // out before that.
 func pastGitCacheLine(transfer string) string {
-	return transfer + " could not reach the git cache's front at " + gitCacheFrontHost + "; running it again at once without the pod's git includes"
+	return transfer + " could not reach the git cache's front at " + gitCacheFrontHost + "; running it again at once without the route to it"
 }
 
 // gitTransfer names the transfer argv runs when it reads a remote through git's HTTP transport: git

@@ -126,7 +126,7 @@ func (store *reviewObjectStore) workerReviewOrigin(start procgroup.Starter, git,
 			values[name] = value
 		case "PATH", "GH_CONFIG_DIR", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH",
 			"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy",
-			"SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", PodGitIncludesEnv:
+			"SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH":
 			transport = append(transport, entry)
 		default:
 			if isGitConfigPair(entry) {

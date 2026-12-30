@@ -104,13 +104,7 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 				}
 			}
 			run := runIn(ws.environ)
-			direct, leftOut, err := workspace.WithoutPodGitIncludes(ws.environ)
-			if err != nil {
-				return err
-			}
-			if leftOut {
-				start.RunDirect = runIn(direct)
-			}
+			start.Environ, start.RunIn = ws.environ, runIn
 			create := func(repo, ref, commit string) (bool, error) {
 				gh, ok := lookpath.On(ws.getenv("PATH"), "gh")
 				if !ok {

@@ -3,8 +3,11 @@ package workspace
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,17 +42,18 @@ func refusedFrontRoute(t *testing.T) string {
 	return route
 }
 
-// withPodRoute is env with a routed pod's git pairs: the pod's own (GitHubCredentialPairs), then
-// route, the include the pod's container names (PodGitIncludesEnv), as admission adds it, then
-// github, an include of the test's own that stands in for github.com. Both send https://github.com/
-// elsewhere, and git takes the first of two rewrites of one prefix, so route wins while it is there.
+// withPodRoute is env with a routed pod's git pairs, as admission gives them: the pod's own
+// (GitHubCredentialPairs), then route, then github, an include of the test's own that stands in
+// for github.com. Both send https://github.com/ elsewhere, and git takes the first of two
+// rewrites of one prefix, so route wins while it is there.
 func withPodRoute(t *testing.T, env []string, route, github string) []string {
 	t.Helper()
 	pairs := append(GitHubCredentialPairs(), [2]string{"include.path", route}, [2]string{"include.path", github})
-	return append(appendGitConfig(slices.DeleteFunc(slices.Clone(env), isGitConfigPair), 0, pairs), podIncludes(t, route))
+	return appendGitConfig(slices.DeleteFunc(slices.Clone(env), isGitConfigPair), 0, pairs)
 }
 
-// podIncludes is the marker that names route as the include of the pod's container.
+// podIncludes is the marker that names route as the include of the pod's container, as the role
+// launcher writes it for the image's git to push without it (GitPushEnvironment).
 func podIncludes(t *testing.T, route string) string {
 	t.Helper()
 	marker, err := json.Marshal([]string{route})
@@ -116,23 +120,54 @@ func TestOnlyLeavingThePairOutTakesTheRouteAway(t *testing.T) {
 	if got := rewrites(env, "-c", "include.path=/dev/null"); !strings.Contains(got, routed) {
 		t.Fatalf("git -c include.path=/dev/null reads the rewrites %q, want the route still there: the setting adds an include and removes none", got)
 	}
-	direct, leftOut, err := WithoutPodGitIncludes(env)
-	if err != nil || !leftOut {
-		t.Fatalf("WithoutPodGitIncludes = left out %t, %v; want the route left out", leftOut, err)
+	probe, err := RunCommand(t.Context(), procgroup.NoReaper, time.Minute, time.Now(), env, dir, nil, slices.Concat([]string{git}, gitCacheRouteProbe[1:]))
+	if err != nil {
+		t.Fatalf("read where git's rewrites come from: %v", err)
+	}
+	if got := gitCacheRouteFiles(probe); !slices.Equal(got, []string{route}) {
+		t.Fatalf("the routes to the front are %q, want the route %s alone", got, route)
+	}
+	direct, leftOut, err := withoutIncludes(env, gitCacheRouteFiles(probe))
+	if err != nil || !slices.Equal(leftOut, []string{route}) {
+		t.Fatalf("withoutIncludes = left out %q, %v; want the route", leftOut, err)
 	}
 	if got := rewrites(direct); got != "" {
-		t.Fatalf("git reads the rewrites %q without the pod's includes, want none", got)
+		t.Fatalf("git reads the rewrites %q without the route, want none", got)
+	}
+	if _, kept, err := withoutIncludes(direct, []string{empty}); err != nil || !slices.Equal(kept, []string{empty}) {
+		t.Fatalf("the environment without the route includes %q of the other include %s, %v; want it kept", kept, empty, err)
 	}
 	if !slices.Equal(env, held) {
-		t.Fatal("WithoutPodGitIncludes changed the environment it was given")
+		t.Fatal("withoutIncludes changed the environment it was given")
 	}
-	for name, env := range map[string][]string{
-		"the environment it gave":       direct,
-		"no marker":                     slices.DeleteFunc(slices.Clone(env), func(entry string) bool { return strings.HasPrefix(entry, PodGitIncludesEnv+"=") }),
-		"a marker and no include of it": append(fixtureenv.Isolated(dir), podIncludes(t, route)),
+	marked := append(slices.Clone(env), podIncludes(t, route))
+	pushed, err := GitPushEnvironment(marked)
+	if err != nil || !slices.Equal(pushed, direct) {
+		t.Fatalf("GitPushEnvironment = %q, %v; want the environment without the route or its marker, %q", pushed, err, direct)
+	}
+}
+
+func TestOnlyARewriteToTheCacheFrontIsARoute(t *testing.T) {
+	t.Parallel()
+	entry := func(origin, base string) string {
+		return origin + "\x00url." + base + ".insteadof\nhttps://github.com/\x00"
+	}
+	front := "https://" + gitCacheFrontHost + "/"
+	for _, tc := range []struct {
+		name string
+		out  string
+		want []string
+	}{
+		{"the route", entry("file:/etc/git-cache/routes.gitconfig", front), []string{"/etc/git-cache/routes.gitconfig"}},
+		{"the route at a port", entry("file:/r", "https://"+gitCacheFrontHost+":8443/"), []string{"/r"}},
+		{"a rewrite to another host", entry("file:/other", "https://cache.example/"), nil},
+		{"a rewrite to a host whose name starts with the front's", entry("file:/other", "https://"+gitCacheFrontHost+".example/"), nil},
+		{"the route among others", entry("file:/other", "https://cache.example/") + entry("file:/r", front) + entry("file:/r", front), []string{"/r"}},
+		{"a rewrite set on git's command line", entry("command line:", front), nil},
+		{"no rewrite", "", nil},
 	} {
-		if _, leftOut, err := WithoutPodGitIncludes(env); err != nil || leftOut {
-			t.Errorf("WithoutPodGitIncludes of %s = left out %t, %v; want nothing left out", name, leftOut, err)
+		if got := gitCacheRouteFiles(tc.out); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: gitCacheRouteFiles = %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }
@@ -177,6 +212,8 @@ func TestOnlyAGitTransferThatCouldNotReachTheCacheFrontRunsAgain(t *testing.T) {
 			gitCacheFrontHost + " port 443 after 1 ms: Couldn't connect to server\nerror: some refs were not updated\n"}, ""},
 		{"a line the remote sent after progress", fetch, Result{ExitCode: 1, Stderr: "Receiving objects:  10%\rremote: Failed to connect to " +
 			gitCacheFrontHost + " port 443 after 1 ms\n"}, ""},
+		{"a server's remote error", fetch, failed("fatal: remote error: Failed to connect to " + gitCacheFrontHost + " port 443 after 1 ms: Couldn't connect to server\n"), ""},
+		{"words that are not curl's report", fetch, failed("fatal: Failed to connect to " + gitCacheFrontHost + " port 443\n"), ""},
 		{"a command its bound stopped", fetch, Result{TimedOut: true, ExitCode: -1, Stderr: refused.Stderr}, ""},
 		{"a success", fetch, Result{Stderr: refused.Stderr}, ""},
 	} {
@@ -190,22 +227,47 @@ func TestOnlyAGitTransferThatCouldNotReachTheCacheFrontRunsAgain(t *testing.T) {
 	}
 }
 
-// fakeTransportGit stands in for git on both of a pod's paths. With the pod's include marker it is
-// routed and fails as git does when the cache's front refuses; without it, as a pod runner runs it
-// past the front, it is direct and gives what FAKE_DIRECT_STDERR and FAKE_DIRECT_EXIT say. Each run
-// appends its path to the file FAKE_RUNS names.
+// fakeTransportGit stands in for git on both of a pod's paths, and asks the real git
+// (FAKE_REAL_GIT) what its configuration holds. While git reads a rewrite to the cache's front it
+// is routed and fails as git does when the front refuses; without one it is direct and gives what
+// FAKE_DIRECT_STDERR and FAKE_DIRECT_EXIT say. Each run appends its path to the file FAKE_RUNS
+// names, with +other while git reads the unrelated include (other.gitconfig). git config runs the
+// real git, as the runner's route probe does.
 const fakeTransportGit = `#!/bin/sh
-if [ -n "${LEGION_POD_GIT_INCLUDES-}" ]; then
-	printf 'routed\n' >>"$FAKE_RUNS"
+if [ "$1" = config ]; then
+	exec "$FAKE_REAL_GIT" "$@"
+fi
+path=direct
+case "$("$FAKE_REAL_GIT" config --get-regexp '^url\..*\.insteadof$')" in
+*"$FAKE_FRONT"*) path=routed ;;
+esac
+other=
+[ "$("$FAKE_REAL_GIT" config --get user.name)" = other ] && other=+other
+printf '%s%s\n' "$path" "$other" >>"$FAKE_RUNS"
+if [ "$path" = routed ]; then
 	sleep "${FAKE_ROUTED_SLEEP:-0}"
 	printf "fatal: unable to access 'https://%s/acme/widgets/': Failed to connect to %s port 443 after 1 ms: Couldn't connect to server\n" "$FAKE_FRONT" "$FAKE_FRONT" >&2
 	exit 128
 fi
-printf 'direct\n' >>"$FAKE_RUNS"
 sleep "${FAKE_DIRECT_SLEEP:-0}"
 printf '%s' "${FAKE_DIRECT_STDERR-}" >&2
 exit "${FAKE_DIRECT_EXIT:-0}"
 `
+
+// fakeGitConfig names the files of a fake transport's directory its git includes through
+// GIT_CONFIG pairs, as a routed pod's admission adds them, and the file it reads as its global
+// configuration. routes sends https://github.com/ to the cache's front, elsewhere sends it to
+// another host, and other sets user.name alone.
+type fakeGitConfig struct {
+	pairs  []string
+	global string
+}
+
+var fakeGitConfigFiles = map[string]string{
+	"routes":    "[url \"https://" + gitCacheFrontHost + "/\"]\n\tinsteadOf = https://github.com/\n",
+	"elsewhere": "[url \"https://cache.example/\"]\n\tinsteadOf = https://github.com/\n",
+	"other":     "[user]\n\tname = other\n",
+}
 
 type fakeTransport struct {
 	runner   execRunner
@@ -215,22 +277,31 @@ type fakeTransport struct {
 	logged   []string
 }
 
-// newFakeTransport is a runner of newRunner's over fakeTransportGit. include puts the route the
-// marker names among the environment's git pairs, as a routed pod's admission does.
-func newFakeTransport(t *testing.T, newRunner func(procgroup.Starter, []string, time.Duration, map[string]string) Runner, include bool, env ...string) *fakeTransport {
+// newFakeTransport is a runner of newRunner's over fakeTransportGit, whose git reads config.
+func newFakeTransport(t *testing.T, newRunner func(procgroup.Starter, []string, time.Duration, map[string]string) Runner, config fakeGitConfig, env ...string) *fakeTransport {
 	t.Helper()
 	dir := t.TempDir()
 	git := filepath.Join(dir, "git")
 	if err := execfile.Write(git, []byte(fakeTransportGit), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	route := filepath.Join(dir, "routes.gitconfig")
-	f := &fakeTransport{dir: dir, runsFile: filepath.Join(dir, "runs")}
-	base := []string{"PATH=" + os.Getenv("PATH"), "FAKE_RUNS=" + f.runsFile, "FAKE_FRONT=" + gitCacheFrontHost, podIncludes(t, route)}
-	if include {
-		base = append(base, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0="+route)
+	for name, body := range fakeGitConfigFiles {
+		if err := os.WriteFile(filepath.Join(dir, name+".gitconfig"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	f.runner = newRunner(procgroup.NoReaper, merge(base, env), time.Minute, map[string]string{"git": git}).(execRunner)
+	global := os.DevNull
+	if config.global != "" {
+		global = filepath.Join(dir, config.global+".gitconfig")
+	}
+	f := &fakeTransport{dir: dir, runsFile: filepath.Join(dir, "runs")}
+	base := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + global,
+		"FAKE_RUNS=" + f.runsFile, "FAKE_FRONT=" + gitCacheFrontHost, "FAKE_REAL_GIT=" + fixturegit.CompiledGit(t)}
+	var pairs [][2]string
+	for _, name := range config.pairs {
+		pairs = append(pairs, [2]string{"include.path", filepath.Join(dir, name+".gitconfig")})
+	}
+	f.runner = newRunner(procgroup.NoReaper, appendGitConfig(merge(base, env), 0, pairs), time.Minute, map[string]string{"git": git}).(execRunner)
 	f.runner.log = func(line string) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -253,29 +324,38 @@ func (f *fakeTransport) runs(t *testing.T) []string {
 	return strings.Fields(string(body))
 }
 
+var routedPod = fakeGitConfig{pairs: []string{"routes"}}
+
 func TestAPodRunnerRunsAGitTransferAgainPastAnUnreachedCacheFront(t *testing.T) {
 	t.Parallel()
 	gitHubRefused := "fatal: unable to access 'https://github.com/acme/widgets/': Failed to connect to github.com port 443 after 2 ms: Couldn't connect to server\n"
 	frontRefused := "fatal: unable to access 'https://" + gitCacheFrontHost + "/acme/widgets/': Failed to connect to " + gitCacheFrontHost + " port 443 after 1 ms: Couldn't connect to server\n"
 	for _, tc := range []struct {
 		name         string
+		config       fakeGitConfig
 		env          []string
 		exit         int
 		directStderr string
+		runs         []string
 	}{
-		{name: "a direct attempt that succeeds"},
-		{name: "a direct attempt GitHub refuses", env: []string{"FAKE_DIRECT_EXIT=128", "FAKE_DIRECT_STDERR=" + gitHubRefused}, exit: gitFatalExit, directStderr: gitHubRefused},
-		{name: "a direct attempt that cannot reach the front either", env: []string{"FAKE_DIRECT_EXIT=128", "FAKE_DIRECT_STDERR=" + frontRefused}, exit: gitFatalExit, directStderr: frontRefused},
+		{name: "a direct attempt that succeeds", config: routedPod},
+		{name: "a direct attempt GitHub refuses", config: routedPod, env: []string{"FAKE_DIRECT_EXIT=128", "FAKE_DIRECT_STDERR=" + gitHubRefused}, exit: gitFatalExit, directStderr: gitHubRefused},
+		{name: "a direct attempt that cannot reach the front either", config: routedPod, env: []string{"FAKE_DIRECT_EXIT=128", "FAKE_DIRECT_STDERR=" + frontRefused}, exit: gitFatalExit, directStderr: frontRefused},
+		{name: "a pod that includes another file as well", config: fakeGitConfig{pairs: []string{"other", "routes"}}, runs: []string{"routed+other", "direct+other"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := newFakeTransport(t, NewPodRunner, true, tc.env...)
+			f := newFakeTransport(t, NewPodRunner, tc.config, tc.env...)
 			result, err := f.run(t, time.Minute, "git", "fetch", "origin")
 			if err != nil || result.ExitCode != tc.exit || result.Stderr != tc.directStderr {
 				t.Fatalf("Run = exit %d, stderr %q, %v; want the direct attempt's exit %d and stderr %q", result.ExitCode, result.Stderr, err, tc.exit, tc.directStderr)
 			}
-			if got := f.runs(t); !slices.Equal(got, []string{"routed", "direct"}) {
-				t.Fatalf("the fetch ran %q, want once routed and once direct", got)
+			want := tc.runs
+			if want == nil {
+				want = []string{"routed", "direct"}
+			}
+			if got := f.runs(t); !slices.Equal(got, want) {
+				t.Fatalf("the fetch ran %q, want %q: once routed, then once without the route alone", got, want)
 			}
 			if !slices.Equal(f.logged, pastFront("git fetch")) {
 				t.Fatalf("the runner logged %q, want %q", f.logged, pastFront("git fetch"))
@@ -286,22 +366,24 @@ func TestAPodRunnerRunsAGitTransferAgainPastAnUnreachedCacheFront(t *testing.T) 
 
 func TestAPodRunnerRunsOnceWhatItCannotTakePastTheCacheFront(t *testing.T) {
 	t.Parallel()
+	outside := func(start procgroup.Starter, env []string, timeout time.Duration, tools map[string]string) Runner {
+		return NewRunnerIn(start, env, timeout, tools)
+	}
 	for _, tc := range []struct {
 		name      string
 		newRunner func(procgroup.Starter, []string, time.Duration, map[string]string) Runner
-		include   bool
+		config    fakeGitConfig
 		argv      []string
 	}{
-		{"a command that reads no remote", NewPodRunner, true, []string{"git", "cat-file", "-e", "HEAD"}},
-		{"a push", NewPodRunner, true, []string{"git", "push", "origin", "HEAD"}},
-		{"a runner outside a pod", func(start procgroup.Starter, env []string, timeout time.Duration, tools map[string]string) Runner {
-			return NewRunnerIn(start, env, timeout, tools)
-		}, true, []string{"git", "fetch", "origin"}},
-		{"a pod whose git includes nothing of its container's", NewPodRunner, false, []string{"git", "fetch", "origin"}},
+		{"a command that reads no remote", NewPodRunner, routedPod, []string{"git", "cat-file", "-e", "HEAD"}},
+		{"a push", NewPodRunner, routedPod, []string{"git", "push", "origin", "HEAD"}},
+		{"a runner outside a pod", outside, fakeGitConfig{pairs: []string{"routes"}, global: "routes"}, []string{"git", "fetch", "origin"}},
+		{"a route git reads from a file no pair includes", NewPodRunner, fakeGitConfig{global: "routes"}, []string{"git", "fetch", "origin"}},
+		{"a pair whose file sends GitHub to another host", NewPodRunner, fakeGitConfig{pairs: []string{"elsewhere"}, global: "routes"}, []string{"git", "fetch", "origin"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := newFakeTransport(t, tc.newRunner, tc.include)
+			f := newFakeTransport(t, tc.newRunner, tc.config)
 			result, err := f.run(t, time.Minute, tc.argv...)
 			if err != nil || result.ExitCode != gitFatalExit || !strings.Contains(result.Stderr, "Failed to connect to "+gitCacheFrontHost) {
 				t.Fatalf("Run = exit %d, stderr %q, %v; want the routed failure", result.ExitCode, result.Stderr, err)
@@ -316,7 +398,7 @@ func TestAPodRunnerRunsOnceWhatItCannotTakePastTheCacheFront(t *testing.T) {
 func TestAPodRunnersSecondRunEndsWithinTheCommandsOwnTimeLimit(t *testing.T) {
 	t.Parallel()
 	const limit = 4 * time.Second
-	f := newFakeTransport(t, NewPodRunner, true, "FAKE_ROUTED_SLEEP=3", "FAKE_DIRECT_SLEEP=30")
+	f := newFakeTransport(t, NewPodRunner, routedPod, "FAKE_ROUTED_SLEEP=3", "FAKE_DIRECT_SLEEP=30")
 	began := time.Now()
 	result, err := f.run(t, limit, "git", "fetch", "origin")
 	took := time.Since(began)
@@ -337,7 +419,7 @@ func TestAPodRunnersSecondRunEndsWithinTheCommandsOwnTimeLimit(t *testing.T) {
 func TestARunPastTheCacheFrontEndsWithinItsCallersLimit(t *testing.T) {
 	t.Parallel()
 	const limit = 4 * time.Second
-	f := newFakeTransport(t, NewPodRunner, true, "FAKE_ROUTED_SLEEP=3", "FAKE_DIRECT_SLEEP=30")
+	f := newFakeTransport(t, NewPodRunner, routedPod, "FAKE_ROUTED_SLEEP=3", "FAKE_DIRECT_SLEEP=30")
 	clock := newTestClock()
 	steps := cloneSteps{clock: clock, deadline: clock.Now().Add(limit), bound: limit, dir: f.dir}
 	began := time.Now()
@@ -372,7 +454,7 @@ func TestAnIssueCloneScrubsTheTokenFromTheDirectAttemptsError(t *testing.T) {
 	route := refusedFrontRoute(t)
 	env := merge(merge(os.Environ(), testIdentity), []string{"no_proxy=127.0.0.1," + gitCacheFrontHost, "NO_PROXY=127.0.0.1," + gitCacheFrontHost,
 		"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=" + route,
-		"GIT_CONFIG_KEY_1=include.path", "GIT_CONFIG_VALUE_1=" + github, podIncludes(t, route)})
+		"GIT_CONFIG_KEY_1=include.path", "GIT_CONFIG_VALUE_1=" + github})
 	var mu sync.Mutex
 	var logged, past []string
 	keep := func(lines *[]string) func(string) {
@@ -404,8 +486,9 @@ func TestAnIssueCloneScrubsTheTokenFromTheDirectAttemptsError(t *testing.T) {
 
 // routedIssueClone fills an issue pod's clone as provisioning does (ensureRepoClone with
 // issuePodRemote) through a pod runner whose git configuration includes the route routeTo writes,
-// as the pod's container names it. A server that takes the provisioning token alone stands in for
-// github.com; routeTo also gives the certificate authority its route needs.
+// as admission adds it to the init container, which names no include of its own. A server that
+// takes the provisioning token alone stands in for github.com; routeTo also gives the certificate
+// authority its route needs.
 type routedIssueClone struct {
 	repo, clone string
 	upstream    *fixturegit.GitHubStandIn
@@ -429,7 +512,7 @@ func cloneIssueThroughRoute(t *testing.T, routeTo func(repo string) (route strin
 	}
 	env := merge(merge(os.Environ(), testIdentity), c.upstream.Env)
 	env = merge(env, []string{"no_proxy=127.0.0.1," + gitCacheFrontHost, "NO_PROXY=127.0.0.1," + gitCacheFrontHost, "GIT_SSL_CAINFO=" + ca,
-		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=" + route, podIncludes(t, route)})
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=" + route})
 	run := NewPodRunner(procgroup.NoReaper, env, testTimeout, testTools(t)).(execRunner)
 	run.log = func(line string) {
 		c.mu.Lock()
@@ -477,8 +560,8 @@ func TestAnIssueCloneKeepsAWorkingCacheRoute(t *testing.T) {
 	if got := cache.Presented(); len(got) == 0 || slices.ContainsFunc(got, func(password string) bool { return password != testInstallationToken }) {
 		t.Fatalf("the cache received %d credentials, want the provisioning credential", len(got))
 	}
-	if got := c.upstream.Presented(); len(got) != 0 {
-		t.Fatalf("GitHub received %d authenticated requests, want none while the route works", len(got))
+	if got := c.upstream.Requests(); got != 0 {
+		t.Fatalf("GitHub received %d requests, want none while the route works", got)
 	}
 }
 
@@ -584,59 +667,139 @@ func TestAReviewFetchKeepsAWorkingCacheRoute(t *testing.T) {
 	if got := cache.Presented(); len(got) == 0 || slices.ContainsFunc(got, func(password string) bool { return password != testInstallationToken }) {
 		t.Fatalf("the cache received %d credentials, want the review role's credential", len(got))
 	}
-	if got := github.Presented(); len(got) != 0 {
-		t.Fatalf("GitHub received %d requests, want none while the route works", len(got))
+	if got := github.Requests(); got != 0 {
+		t.Fatalf("GitHub received %d requests, want none while the route works", got)
 	}
 }
 
-func TestARefusedReviewFetchWithANegotiationTipRunsOneSeriesOfRetries(t *testing.T) {
+func TestAReviewersFetchThroughTheWorkerRouteGoesToGitHubAtOnceWhenTheCacheFrontRefuses(t *testing.T) {
+	t.Parallel()
+	h := newReviewHistoryFixture(t, 10, 1)
+	const branch = "refs/heads/routed-review"
+	parent := addReviewOriginCommit(t, h, branch, h.base, "parent", 20)
+	head := addReviewOriginCommit(t, h, branch, parent, "head", 21)
+	if err := PrepareReviewSnapshots(t.Context(), h.run, h.ws.Dir, h.base, head, h.originRead()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.fixture.Try(h.ws.Clone, h.git, "cat-file", "-e", parent); err == nil {
+		t.Fatalf("control: the launch fetched history at %s", parent)
+	}
+	const served = "renamed/review"
+	github := fixturegit.NewHTTPOrigin(t, h.origin, served, testInstallationToken)
+	bin := t.TempDir()
+	worker := filepath.Join(bin, "legion")
+	if err := execfile.Write(worker, []byte("#!/bin/sh\n[ \"$1 $2\" = 'git-credential get' ] || exit 0\n"+
+		"printf 'username=x-access-token\\npassword=%s\\n' '"+testInstallationToken+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env := withPodRoute(t, []string{"PATH=" + bin + ":" + filepath.Dir(h.git) + ":/usr/bin:/bin", ReviewFetchRepoEnv + "=" + served,
+		"https_proxy=http://127.0.0.1:1", "no_proxy=127.0.0.1," + gitCacheFrontHost}, refusedFrontRoute(t), writeGitRoute(t, github))
+	began := time.Now()
+
+	diff, err := readReviewPullDiff(t.Context(), procgroup.NoReaper, h.git, h.ws.Dir, h.base, head, "", worker, env)
+	took := time.Since(began)
+	if err != nil || diff.From != h.base || !strings.Contains(string(diff.Patch), "+head\n") {
+		t.Fatalf("review diff through the worker's route with the cache's front refusing = %+v, %v", diff, err)
+	}
+	if got := github.Presented(); len(got) == 0 || slices.ContainsFunc(got, func(password string) bool { return password != testInstallationToken }) {
+		t.Fatalf("GitHub received %d credentials, want the review worker's credential", len(got))
+	}
+	// The fetch's first retry waits fetchBackoff[0]; a diff read sooner ran none.
+	if took >= fetchBackoff[0] {
+		t.Fatalf("the diff took %s, want it read before the first retry's %s wait", took, fetchBackoff[0])
+	}
+	t.Logf("the worker's review fetch went past the refused front to GitHub; the diff took %s", took)
+}
+
+// arrivingClock is a test clock whose first wait runs arrive, as another fetch into the shared
+// clone would while a fetch waits between its attempts.
+type arrivingClock struct {
+	*testClock
+	arrive func()
+}
+
+func (c *arrivingClock) Sleep(ctx context.Context, d time.Duration) error {
+	if arrive := c.arrive; arrive != nil {
+		c.arrive = nil
+		arrive()
+	}
+	return c.testClock.Sleep(ctx, d)
+}
+
+// forbiddingOrigin is the base URL of a server that answers each request 403, as GitHub does for
+// a credential it does not accept for the repository, and the certificate authority git needs.
+func forbiddingOrigin(t *testing.T) (base string, ca string) {
+	t.Helper()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "Permission denied.", http.StatusForbidden)
+	}))
+	t.Cleanup(server.Close)
+	ca = filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return server.URL, ca
+}
+
+func TestAReviewFetchWithANegotiationTipThatFailsInItsTransportRunsNoTiplessFetch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		present bool
+		name      string
+		forbidden bool
+		arrives   bool
+		waits     []time.Duration
+		failure   string
 	}{
-		{"commits still absent", false},
-		{"commits another fetch brought", true},
+		{name: "a refused connection", waits: fetchBackoff, failure: "Failed to connect to 127.0.0.1 port "},
+		{name: "a refused connection while another fetch brings the commits", arrives: true, waits: fetchBackoff},
+		{name: "an HTTP status", forbidden: true, failure: "The requested URL returned error: 403"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f, base, head, _ := routedReview(t)
-			run := newFrontFetches(merge(f.fixture.Env, []string{"https_proxy=http://127.0.0.1:1", "no_proxy=127.0.0.1"}), f.git)
+			f, base, head, remote := routedReview(t)
+			env := merge(f.fixture.Env, []string{"https_proxy=http://127.0.0.1:1", "no_proxy=127.0.0.1"})
+			origin := originWithHelper("https://"+testport.Refused(t)+"/"+f.ws.Repo.String(), GitHubCredentialHelper)
+			if tc.forbidden {
+				url, ca := forbiddingOrigin(t)
+				env = merge(env, []string{"GIT_SSL_CAINFO=" + ca})
+				origin = originWithHelper(url+"/"+f.ws.Repo.String(), GitHubCredentialHelper)
+			}
+			run := newFrontFetches(env, f.git)
 			store, err := openReviewPreparation(t.Context(), run, f.ws.Dir, base, head)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer store.close()
-			clock := newTestClock()
+			clock := &arrivingClock{testClock: newTestClock()}
+			if tc.arrives {
+				clock.arrive = func() { f.fixture.Run(f.ws.Clone, f.git, "fetch", remote, "review-head") }
+			}
 			store.clock, store.log = clock, func(string) {}
-			origin := originWithHelper("https://"+testport.Refused(t)+"/"+f.ws.Repo.String(), GitHubCredentialHelper)
-			want := head
-			if tc.present {
-				want = base
-			}
 
-			err = store.fetchAbsentCommits(t.Context(), origin, reviewFetch{ids: []string{want}, have: base, depth: 1, deadline: clock.Now().Add(CloneTimeout)})
-			if tc.present && err != nil {
-				t.Fatalf("fetch of commits the clone holds = %v, want nil once the fetch's retries end", err)
+			err = store.fetchAbsentCommits(t.Context(), origin, reviewFetch{ids: []string{head}, have: base, depth: 1, deadline: clock.Now().Add(CloneTimeout)})
+			if tc.failure == "" && err != nil {
+				t.Fatalf("fetch of commits another fetch brought = %v, want nil once the fetch's retries end", err)
 			}
-			if !tc.present && (err == nil || !strings.Contains(err.Error(), "Failed to connect to 127.0.0.1 port ")) {
-				t.Fatalf("fetch from a refusing origin = %v, want its refused connection", err)
+			if tc.failure != "" && (err == nil || !strings.Contains(err.Error(), tc.failure)) {
+				t.Fatalf("fetch = %v, want its failure %q", err, tc.failure)
 			}
-			if n := len(fetchBackoff) + 1; run.withTip != n || run.withoutTip != 0 || !slices.Equal(clock.waits, fetchBackoff) {
-				t.Fatalf("the fetch ran %d times with its negotiation tip and %d without and waited %v; want %d with it, none without and the waits %v once",
-					run.withTip, run.withoutTip, clock.waits, n, fetchBackoff)
+			if n := len(tc.waits) + 1; run.withTip != n || run.withoutTip != 0 || !slices.Equal(clock.waits, tc.waits) {
+				t.Fatalf("the fetch ran %d times with its negotiation tip and %d without and waited %v; want %d with it, none without and the waits %v",
+					run.withTip, run.withoutTip, clock.waits, n, tc.waits)
 			}
 		})
 	}
 }
 
 // routedStart is newBranchFixture's issue clone with origin at its GitHub URL, as a pod's clone
-// has it, and runners that read git's configuration as `legion working-copy` in a routed pod does.
+// has it, and runners that read git's configuration as `legion working-copy` in a routed pod does:
+// in env, the container's environment, or in another environment the start gives.
 type routedStart struct {
 	f              *branchFixture
+	env            []string
 	mu             sync.Mutex
 	routed, direct []string
-	run, runDirect func(args ...string) (string, error)
+	runIn          func(env []string) func(args ...string) (string, error)
 }
 
 func newRoutedStart(t *testing.T, routeTo func(f *branchFixture) string) *routedStart {
@@ -657,17 +820,24 @@ func newRoutedStart(t *testing.T, routeTo func(f *branchFixture) string) *routed
 		t.Fatal(err)
 	}
 	env := withPodRoute(t, merge(fixtureenv.Isolated(f.home), append(routedTransport(t), "GIT_ALLOW_PROTOCOL=file:https")), route, github)
-	direct, leftOut, err := WithoutPodGitIncludes(env)
-	if err != nil || !leftOut {
-		t.Fatalf("WithoutPodGitIncludes = left out %t, %v; want the route left out", leftOut, err)
-	}
-	s := &routedStart{f: f}
+	// The role launcher names the container's includes for the image's git (docker/git), which
+	// pushes without them (GitPushEnvironment).
+	env = append(env, podIncludes(t, route))
+	s := &routedStart{f: f, env: env}
 	ctx := t.Context()
-	runIn := func(env []string, calls *[]string) func(args ...string) (string, error) {
+	s.runIn = func(use []string) func(args ...string) (string, error) {
+		calls := &s.routed
+		if !slices.Equal(use, env) {
+			calls = &s.direct
+		}
 		return func(args ...string) (string, error) {
-			use := env
+			use := use
 			if filepath.Base(args[0]) == "git" && slices.Contains(args, "push") {
-				use = direct // The image's git (docker/git) pushes without the pod's includes.
+				pushed, err := GitPushEnvironment(use)
+				if err != nil {
+					return "", err
+				}
+				use = pushed
 			}
 			s.mu.Lock()
 			*calls = append(*calls, strings.Join(args, " "))
@@ -675,15 +845,15 @@ func newRoutedStart(t *testing.T, routeTo func(f *branchFixture) string) *routed
 			return RunCommand(ctx, procgroup.NoReaper, time.Minute, time.Now(), use, f.ws, nil, args)
 		}
 	}
-	s.run, s.runDirect = runIn(env, &s.routed), runIn(direct, &s.direct)
 	return s
 }
 
 func (s *routedStart) prepare(t *testing.T, clock *testClock, logged *[]string) (StartedAt, error) {
 	t.Helper()
 	start := WorkingCopyStart{Branch: nextBranch, Base: "main", MergedHead: s.f.mergedHead,
-		Clock: clock, Log: func(line string) { *logged = append(*logged, line) }, Deadline: clock.Now().Add(time.Minute), RunDirect: s.runDirect}
-	return start.Prepare(t.Context(), s.run, nil, "git", s.f.jj, s.f.ws)
+		Clock: clock, Log: func(line string) { *logged = append(*logged, line) }, Deadline: clock.Now().Add(time.Minute),
+		Environ: s.env, RunIn: s.runIn}
+	return start.Prepare(t.Context(), s.runIn(s.env), nil, "git", s.f.jj, s.f.ws)
 }
 
 func countRuns(calls []string, command string) int {

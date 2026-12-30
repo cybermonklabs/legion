@@ -463,7 +463,7 @@ func (store *reviewObjectStore) fetchAbsentCommits(ctx context.Context, origin R
 	for _, id := range fetch.ids {
 		result, checkErr := store.gitRun(ctx, store.objects, "", "cat-file", "-e", id)
 		if checkErr != nil || result.ExitCode != 0 {
-			if fetch.have == "" || rejected.network {
+			if fetch.have == "" || rejected.transport {
 				return err
 			}
 			fetch.have = ""
@@ -482,11 +482,19 @@ type reviewFetch struct {
 }
 
 // reviewNegotiatedFetchError is a failed fetch that offered a negotiation tip. When the commits are
-// still absent, fetchAbsentCommits fetches again without the tip, unless the fetch failed on the
-// network (network, transientCloneFailure): its retries already ran, and a tip does not cause that.
+// still absent, fetchAbsentCommits fetches again without the tip, unless the fetch failed in its
+// transport (transport, reviewTransportFailure): the tip does not cause that, and a failure on the
+// network already ran its retries.
 type reviewNegotiatedFetchError struct {
-	err     error
-	network bool
+	err       error
+	transport bool
+}
+
+// reviewTransportFailure says whether the fetch that finished as result failed in its transport,
+// not in its negotiation: on the network (transientCloneFailure), or at an HTTP status, which curl
+// reports in words it does not translate (statusFailure).
+func reviewTransportFailure(result Result) bool {
+	return transientCloneFailure(result) || statusFailure.MatchString(result.Stderr)
 }
 
 func (e *reviewNegotiatedFetchError) Error() string { return e.err.Error() }
@@ -546,7 +554,7 @@ func (store *reviewObjectStore) fetchCommitsOnce(ctx context.Context, origin Rev
 			return Result{}, fetchErr
 		}
 		if fetch.have != "" && !result.TimedOut && result.ExitCode != 0 {
-			return result, &reviewNegotiatedFetchError{err: fetchErr, network: transientCloneFailure(result)}
+			return result, &reviewNegotiatedFetchError{err: fetchErr, transport: reviewTransportFailure(result)}
 		}
 		return result, fetchErr
 	}
