@@ -723,7 +723,9 @@ function PaletteDialog({
   const fixedLine = nextStep(searchText, named);
   const question = (answered ?? fixedLine) === "ask";
   const newIssue = useNewIssueOffer({
-    offered: ((showHits && results.length === 0) || answered === "file") && !question,
+    context: scope.context,
+    login,
+    offered: ((showHits && results.length === 0) || answered === "file") && !question && canChange,
     onOpen: (key) => {
       navigate(buildIssuePath({ key, kind: "issue" }));
       onClose();

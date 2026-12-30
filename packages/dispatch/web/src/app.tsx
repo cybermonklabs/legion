@@ -550,7 +550,7 @@ function ShellProviders({
   drawer: MarginDrawer | undefined;
   navigation: ShellNavigation | undefined;
   openHelp: () => void;
-  search: ShellSearch;
+  search: ShellSearch | undefined;
 }): ReactNode {
   return (
     <MarginProvider>
@@ -1009,7 +1009,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       drawer={detailsDrawer}
       navigation={shellNavigation}
       openHelp={openHelp}
-      search={shellSearch}
+      search={shellNavigation === undefined ? undefined : shellSearch}
     >
       <div
         className={`${fillsViewport ? "flex h-screen flex-col supports-[height:100dvh]:h-dvh xl:flex-row" : "xl:flex"} ${canvasText}`}

@@ -38,6 +38,7 @@ import { keepChoices, keptChoices, subscribeKeptRuns } from "./run-store";
 export interface RunLocal {
   readonly approved: ChangePlan | undefined;
   readonly busy: RunBusy | undefined;
+  readonly filed: string;
   readonly id: string | undefined;
   readonly note: string | undefined;
   readonly reply: string | undefined;
@@ -50,6 +51,7 @@ function freshLocal(id: string | undefined): RunLocal {
   return {
     approved: undefined,
     busy: undefined,
+    filed: "",
     id,
     note: undefined,
     reply: undefined,
@@ -203,7 +205,7 @@ export interface Run extends Phase {
   readonly approve: () => void;
   readonly changed: ReadonlySet<number>;
   readonly choices: Choices | undefined;
-  readonly edit: (row: number, words: string) => void;
+  readonly edit: (row: number, field: string, words: string) => void;
   readonly edits: RowEdits;
   readonly endBeforeNext: () => Promise<boolean>;
   readonly fresh: boolean;
@@ -296,6 +298,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
             update(() => ({ reply: event.text }));
             return;
           case "end":
+            update(() => (event.issue === "" ? {} : { filed: event.issue }));
             reread();
             return;
           default:
@@ -488,7 +491,8 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     approve,
     changed: changedOf(plan, local.approved),
     choices,
-    edit: (at, words) => choose((now) => ({ edits: { ...now.edits, [at]: words } })),
+    edit: (at, field, words) =>
+      choose((now) => ({ edits: { ...now.edits, [at]: { ...now.edits[at], [field]: words } } })),
     edits,
     endBeforeNext,
     fresh,
