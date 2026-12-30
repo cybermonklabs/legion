@@ -249,9 +249,13 @@ func unreadableCheckRouteInventory(actual, required map[string][]unreadableRoute
 
 func unreadableReadDeclarations(dir string) (map[string]unreadableDeclaration, error) {
 	files := token.NewFileSet()
-	names, err := filepath.Glob(filepath.Join(dir, "*.go"))
-	if err != nil {
-		return nil, err
+	var names []string
+	for _, pattern := range []string{filepath.Join(dir, "*.go"), filepath.Join(dir, "github", "*.go")} {
+		matches, err := filepath.Glob(pattern)
+		if err != nil {
+			return nil, err
+		}
+		names = append(names, matches...)
 	}
 	var routeFiles []*ast.File
 	var unparsed []error
@@ -283,12 +287,12 @@ func unreadableReadDeclarations(dir string) (map[string]unreadableDeclaration, e
 			if !ok {
 				return true
 			}
-			typeName, ok := literal.Type.(*ast.Ident)
-			if !ok || (typeName.Name != "routeDecl" && typeName.Name != "routeRow") {
+			typeName := unreadableIdent(literal.Type)
+			if typeName != "routeDecl" && typeName != "routeRow" {
 				return true
 			}
 			declaration := unreadableDeclaration{
-				row: typeName.Name == "routeRow", source: files.Position(literal.Pos()).String(),
+				row: typeName == "routeRow", source: files.Position(literal.Pos()).String(),
 			}
 			onlyV2 := false
 			for _, element := range literal.Elts {
@@ -335,9 +339,7 @@ func unreadableReadDeclarations(dir string) (map[string]unreadableDeclaration, e
 					if kind, found := unreadableIDKind(field.Value); found {
 						declaration.idKind = kind
 					} else if call, ok := field.Value.(*ast.CallExpr); ok {
-						if name, ok := call.Fun.(*ast.Ident); ok {
-							declaration.idKind = idKinds[name.Name]
-						}
+						declaration.idKind = idKinds[unreadableIdent(call.Fun)]
 					}
 				}
 			}
@@ -345,7 +347,7 @@ func unreadableReadDeclarations(dir string) (map[string]unreadableDeclaration, e
 				return true
 			}
 			patterns := []string{declaration.pattern}
-			if typeName.Name == "routeRow" {
+			if typeName == "routeRow" {
 				patterns = []string{"/api/v2" + declaration.pattern}
 				if !onlyV2 {
 					patterns = append(patterns, "/api/v1"+declaration.pattern)
@@ -366,6 +368,9 @@ func unreadableReadDeclarations(dir string) (map[string]unreadableDeclaration, e
 			}
 			return false
 		})
+	}
+	if len(declarations) == 0 {
+		unparsed = append(unparsed, fmt.Errorf("no route declaration found in %s", dir))
 	}
 	return declarations, errors.Join(unparsed...)
 }
@@ -446,7 +451,7 @@ func unreadableIDKind(node ast.Node) (kind string, found bool) {
 		if found || !ok {
 			return !found
 		}
-		if name, ok := literal.Type.(*ast.Ident); !ok || name.Name != "idRoute" {
+		if unreadableIdent(literal.Type) != "idRoute" {
 			return true
 		}
 		found = true
@@ -484,8 +489,13 @@ func unreadableCallerKind(node ast.Expr) string {
 }
 
 func unreadableIdent(node ast.Expr) string {
-	if ident, ok := node.(*ast.Ident); ok {
-		return ident.Name
+	switch name := node.(type) {
+	case *ast.Ident:
+		return name.Name
+	case *ast.SelectorExpr:
+		if exported := strings.TrimSuffix(name.Sel.Name, "ForAPI"); unreadableIdent(name.X) == "core" && exported != "" {
+			return strings.ToLower(exported[:1]) + exported[1:]
+		}
 	}
 	return ""
 }
