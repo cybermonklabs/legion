@@ -7,10 +7,20 @@
 //!
 //! A change of a mode, a time or an owner makes nothing the work's own but who may do what there. Neither does a call that was refused: the recorder
 //! sees a call before the kernel answers it, so what a path holds now has the last word.
+//!
+//! All of it goes by the one name of a place ([`crate::name`]).
+//!
+//! Units can be at work at the same time, so one can change what another one did. A question says what was there before the
+//! run, and after that nothing would be true of it: what one unit made and another one took away is "nothing", as before. So
+//! it is kept what each left at a place that another one changed after it. Only where a unit finds that again can it be told
+//! what the other one did ([`Owned::is_undone`]).
 
 use crate::answer::{self, Stamp};
 use crate::mem;
-use crate::span::{By, FILE, LINK, right};
+use crate::name::{Names, Place};
+use crate::span::{By, FILE, LINK, NAMES, right};
+use crate::Got;
+use libc::*;
 use std::collections::{HashMap, HashSet};
 
 /// Who did something.
@@ -44,25 +54,88 @@ pub enum Owner {
     Own,
     /// It was there before the run, or another unit made it.
     Outside,
-    /// A link or a directory of the span's own is on the way, and it leads here.
-    Via(Vec<u8>),
+    /// A link or a directory of the span's own is on the way. What is asked is what is at the place itself.
+    Via,
+}
+
+/// What a span left at a place.
+#[derive(Clone, PartialEq, Eq)]
+enum Left {
+    Nothing,
+    File(Stamp),
+    Link(Got),
+    /// A directory or what is no file, by what it is.
+    Other(u32),
+    /// Its mode, its owner and its group.
+    Rights(u32, u32, u32),
+    /// A change could have come since that nothing shows.
+    Unknown,
+}
+
+impl Left {
+    fn at(path: &[u8]) -> Self {
+        let there = answer::stat(path, false);
+        match &there {
+            Err(_) => Self::Nothing,
+            // A write within one tick of the clock would not move the stamp. What is empty shows each write by its size.
+            Ok(it) if it.st_mode & S_IFMT == S_IFREG => {
+                let stamp = answer::stamp(it);
+                if stamp.size > 0 && mem::age_ms(stamp.mtime) < 20 { Self::Unknown } else { Self::File(stamp) }
+            }
+            Ok(it) if it.st_mode & S_IFMT == S_IFLNK => Self::Link(answer::link(path, &there)),
+            Ok(it) => Self::Other(it.st_mode & S_IFMT),
+        }
+    }
+
+    fn rights(path: &[u8]) -> Self {
+        let there = answer::stat(path, true);
+        there.map_or(Self::Nothing, |it| Self::Rights(it.st_mode, it.st_uid, it.st_gid))
+    }
+
+    fn is_still(&self, path: &[u8]) -> bool {
+        match self {
+            Self::Unknown => false,
+            Self::Rights(..) => *self == Self::rights(path),
+            Self::File(was) => answer::stat(path, false).is_ok_and(|now| {
+                let is_empty = was.size == 0 && now.st_size == 0;
+                now.st_mode & S_IFMT == S_IFREG && (is_empty || was.is_content_of(&answer::stamp(&now)))
+            }),
+            _ => *self == Self::at(path),
+        }
+    }
 }
 
 /// All that the work did to the files.
 #[derive(Default)]
 pub struct Owned {
-    /// Also under the real name, where a link leads to it.
+    names: Names,
     made: HashMap<Vec<u8>, Made>,
     /// Those of them that are symbolic links.
     links: HashSet<Vec<u8>>,
-    /// The directories that one span made and in which another one made something.
+    /// The directories that one span made and in which another one made something or took something away.
     mixed: HashSet<Vec<u8>>,
-    written: HashMap<Vec<u8>, Doer>,
+    /// All who wrote to a file since it is there, the last one at the end. One of them can have it open still and write once
+    /// more, which nobody sees. Also by its number, where it has more names ([`number`]).
+    written: HashMap<Vec<u8>, Vec<Doer>>,
+    /// Whether any file is there by its number.
+    has_numbers: bool,
     /// Which span said last who may do what at a path, with the stamp from before.
     rights: HashMap<Vec<u8>, (usize, Stamp)>,
     taken: HashMap<Vec<u8>, Doer>,
-    /// The real name of each directory in which something was made. A link or a directory that comes or goes can change any.
-    real_dirs: HashMap<Vec<u8>, Vec<u8>>,
+    /// Which span changed a place last, also by the number of a file, and for its rights ([`rights_of`]).
+    last: HashMap<Vec<u8>, usize>,
+    /// What each span left at such a place, where another one changed it after that.
+    left: HashMap<Vec<u8>, Vec<(usize, Left)>>,
+}
+
+/// Under what the rights at a place are kept. No path has a zero byte.
+fn rights_of(name: &[u8]) -> Vec<u8> {
+    [name, b"\0may"].concat()
+}
+
+/// Under what a file is kept by its number.
+fn number(there: &stat64) -> Vec<u8> {
+    [&b"\0"[..], &there.st_dev.to_ne_bytes(), &there.st_ino.to_ne_bytes()].concat()
 }
 
 /// A path and each directory above it, without the root.
@@ -102,73 +175,120 @@ pub fn join(dir: &[u8], name: &[u8]) -> Vec<u8> {
     path
 }
 
-/// The path with every link on the way followed; the last name may be absent.
-fn real(path: &[u8], follow: bool) -> Option<Vec<u8>> {
-    let (dir, name) = split(path);
-    if (follow || name == b"..")
-        && let Some(real) = mem::realpath(path)
-    {
-        return Some(real);
-    }
-    Some(join(&mem::realpath(dir)?, name))
-}
-
 impl Owned {
-    /// Whose the answer to a question of this kind about a path is. `is_own` says whether what another span did counts for
+    /// Where a path leads. `follow` says whether a link at its end is followed.
+    pub fn place(&mut self, path: &[u8], follow: bool) -> Place {
+        // What the work made is no link unless it made one, so nobody has to look.
+        if follow && self.made.contains_key(path) && !self.links.contains(path) {
+            let place = self.names.place(path, false);
+            if place.name == path && place.by.is_empty() {
+                return place;
+            }
+        }
+        self.names.place(path, follow)
+    }
+
+    /// Whose the answer to a question of this kind about a place is. `is_own` says whether what another span did counts for
     /// `target` too.
-    pub fn owner(&self, path: &[u8], kind: u8, target: usize, is_own: &dyn Fn(usize) -> bool) -> Owner {
-        if self.made.is_empty() && self.written.is_empty() && self.taken.is_empty() && self.rights.is_empty() {
-            return Owner::Outside;
-        }
-        let follow = kind != LINK;
-        let own = |path: &[u8]| self.is_own(path, kind, target, is_own);
-        // A made link counts where the kernel goes through it: anywhere above the last name, and at the last name where the
-        // call follows.
-        let through = |at: &[u8]| {
-            (follow || at.len() < path.len())
-                && self.links.contains(at)
-                && self.made_at(at).is_some_and(|made| is_own(made.by.span))
-        };
-        let is_dotted = path.windows(4).any(|part| part == b"/../") || path.ends_with(b"/..");
-        // What `..` leads to depends on what is before it. If the span made that, the path means nothing without it.
-        let is_out_of_own = || {
-            let before = |at: &&[u8]| at.ends_with(b"/..");
-            ups(path).filter(before).any(|at| self.made_at(split(at).0).is_some_and(|made| is_own(made.by.span)))
-        };
-        if !is_dotted && !(!self.links.is_empty() && ups(path).any(through)) {
-            return if own(path) { Owner::Own } else { Owner::Outside };
-        }
-        match real(path, follow) {
-            Some(real) if own(&real) => Owner::Own,
-            Some(real) if ups(path).any(through) || is_out_of_own() => Owner::Via(real),
-            None if own(path) => Owner::Own, // a loop or a dead end of the span's own making
-            _ => Owner::Outside,
+    pub fn owner(&self, place: &Place, kind: u8, target: usize, is_own: &dyn Fn(usize) -> bool) -> Owner {
+        if self.last.is_empty() {
+            Owner::Outside
+        } else if self.is_own(&place.name, kind, target, is_own) {
+            Owner::Own
+        } else if place.by.iter().any(|at| self.is_own(at, LINK, target, is_own)) {
+            Owner::Via
+        } else {
+            Owner::Outside
         }
     }
 
-    fn is_own(&self, path: &[u8], kind: u8, target: usize, is_own: &dyn Fn(usize) -> bool) -> bool {
-        // Who wrote last says what is in a file, whoever made it.
-        if kind == FILE
-            && let Some(by) = self.written.get(path)
-        {
-            return is_own(by.span);
+    fn is_own(&self, name: &[u8], kind: u8, target: usize, is_own: &dyn Fn(usize) -> bool) -> bool {
+        // Who wrote says what is in a file, whoever made it.
+        if kind == FILE {
+            let are_own = |all: &Vec<Doer>| all.iter().all(|by| is_own(by.span));
+            if self.by_number(name).and_then(|number| self.written.get(&number)).is_some_and(|all| !are_own(all)) {
+                return false;
+            }
+            if let Some(all) = self.written.get(name) {
+                return are_own(all);
+            }
         }
         // The same for who may do what there, which a write leaves as it is. A call that was refused moved no time.
         if right(kind).is_some()
-            && let Some((by, was)) = self.rights.get(path)
-            && answer::stat(path, true).is_ok_and(|there| answer::stamp(&there).ctime != was.ctime)
+            && let Some((by, was)) = self.rights.get(name)
+            && answer::stat(name, true).is_ok_and(|there| answer::stamp(&there).ctime != was.ctime)
         {
             return is_own(*by);
         }
-        // Below a directory that belongs to no unit, another unit can have made something, or can make it at the next run.
-        // So there only the very path tells.
-        if self
-            .nearest(path)
-            .is_some_and(|(made, is_exact)| made.by.span == target || (is_exact && is_own(made.by.span)))
-        {
-            return true;
+        for at in ups(name) {
+            let is_exact = at.len() == name.len();
+            // Below a directory that belongs to no unit, another unit can have made something, or can make it at the next
+            // run. So there only the very path tells.
+            let counts = |by: &Doer| by.span == target || (is_exact && is_own(by.span));
+            if let Some(by) = self.taken.get(at) {
+                // Also where it is still there: then the call that takes it away can be under way.
+                if !counts(by) {
+                    return false;
+                }
+                if is_exact && answer::stat(at, false).is_err() {
+                    return true;
+                }
+            }
+            if let Some(made) = self.made_at(at) {
+                return counts(&made.by);
+            }
         }
-        self.taken.get(path).is_some_and(|by| is_own(by.span)) && answer::stat(path, false).is_err()
+        false
+    }
+
+    /// Whether another span changed what one of these had left at a place, so that no question says what is there now.
+    pub fn is_undone(&self, place: &Place, kind: u8, is_own: &dyn Fn(usize) -> bool) -> bool {
+        if self.left.is_empty() {
+            return false;
+        }
+        let is_other = |key: &[u8], at: &[u8]| {
+            let left = self.left.get(key).into_iter().flatten();
+            left.filter(|(by, _)| is_own(*by)).any(|(_, left)| !left.is_still(at))
+        };
+        let name = &place.name[..];
+        let is_in_it = |at: &[u8]| {
+            let is_there = answer::stat(at, false).is_ok();
+            let left = self.left[at].iter().filter(|(by, _)| is_own(*by));
+            left.into_iter().any(|(_, left)| (*left == Left::Nothing) == is_there)
+        };
+        is_other(name, name)
+            || place.by.iter().any(|at| is_other(at, at))
+            || self.by_number(name).is_some_and(|number| is_other(&number, name))
+            || right(kind).is_some() && is_other(&rights_of(name), name)
+            || kind == NAMES && self.left.keys().any(|at| split(at).0 == name && at.starts_with(b"/") && is_in_it(at))
+    }
+
+    /// Whether the work changed what is at a place.
+    pub fn is_changed(&self, name: &[u8]) -> bool {
+        self.last.contains_key(name) || self.by_number(name).is_some_and(|number| self.last.contains_key(&number))
+    }
+
+    /// Under what a file is kept that has more names, where any is.
+    fn by_number(&self, name: &[u8]) -> Option<Vec<u8>> {
+        let there = self.has_numbers.then(|| answer::stat(name, true).ok()).flatten()?;
+        Some(number(&there))
+    }
+
+    /// A span is about to change a place. What is there now is what the one before it left.
+    fn acts(&mut self, key: &[u8], by: usize, now: impl FnOnce() -> Left) {
+        let before = self.last.insert(key.to_vec(), by);
+        if let Some(left) = self.left.get_mut(key) {
+            left.retain(|(one, _)| *one != by);
+        }
+        if let Some(before) = before.filter(|before| *before != by) {
+            let left = self.left.entry(key.to_vec()).or_default();
+            if !left.iter().any(|(one, _)| *one == before) {
+                left.push((before, now()));
+            }
+        }
+        if self.left.get(key).is_some_and(Vec::is_empty) {
+            self.left.remove(key);
+        }
     }
 
     /// What the work made at this very path.
@@ -176,9 +296,9 @@ impl Owned {
         self.made.get(path).filter(|made| made.is_there(path))
     }
 
-    /// What the work made at a path or the closest above it, and whether that is the very path.
-    fn nearest(&self, path: &[u8]) -> Option<(&Made, bool)> {
-        ups(path).find_map(|at| Some((self.made_at(at)?, at.len() == path.len())))
+    /// What the work made at a path or the closest above it.
+    fn nearest(&self, path: &[u8]) -> Option<&Made> {
+        ups(path).find_map(|at| self.made_at(at))
     }
 
     /// Whether these spans made it, or a directory above it, where nothing was before the run.
@@ -188,22 +308,24 @@ impl Owned {
 
     /// Which span made what is at a path, wrote to it or took it away.
     pub fn doer(&self, path: &[u8]) -> Option<usize> {
-        self.did(path).map(|by| by.span)
+        let at = self.written.get(path).and_then(|all| all.last()).or_else(|| self.taken.get(path));
+        at.or_else(|| self.nearest(path).map(|made| &made.by)).map(|by| by.span)
     }
 
     /// Whether this program did all that the work did at a path. Which one said who may do what there is not known.
     pub fn is_only_of(&self, path: &[u8], program: By) -> bool {
-        !self.rights.contains_key(path) && self.did(path).is_some_and(|by| by.program == program)
-    }
-
-    fn did(&self, path: &[u8]) -> Option<Doer> {
-        let at = self.written.get(path).or_else(|| self.taken.get(path)).copied();
-        at.or_else(|| self.nearest(path).map(|(made, _)| made.by))
+        let is_its = |by: &Doer| by.program == program;
+        !self.rights.contains_key(path)
+            && match (self.written.get(path), self.taken.get(path)) {
+                (Some(all), _) => all.iter().all(is_its),
+                (None, Some(by)) => is_its(by),
+                (None, None) => self.nearest(path).is_some_and(|made| is_its(&made.by)),
+            }
     }
 
     /// Whether all in a directory is this span's own.
     pub fn is_alone_in(&self, dir: &[u8], target: usize) -> bool {
-        self.nearest(dir).is_some_and(|(made, _)| made.by.span == target) && !self.mixed.contains(dir)
+        self.nearest(dir).is_some_and(|made| made.by.span == target) && !self.mixed.contains(dir)
     }
 
     /// The names that these spans made or took away in these directories. They are no part of the question for the names
@@ -228,90 +350,130 @@ impl Owned {
         own
     }
 
-    /// The real name of a directory.
-    pub fn real_dir(&mut self, dir: &[u8]) -> Vec<u8> {
-        if let Some(real) = self.real_dirs.get(dir) {
-            return real.clone();
-        }
-        let real = mem::realpath(dir).unwrap_or_else(|| dir.to_vec());
-        self.real_dirs.insert(dir.to_vec(), real.clone());
-        real
-    }
-
-    /// The path with the real name of its directory, where that is another one.
-    fn both(&mut self, path: &[u8]) -> Vec<Vec<u8>> {
-        let (dir, name) = split(path);
-        let real = join(&self.real_dir(dir), name);
-        if real == path { vec![real] } else { vec![path.to_vec(), real] }
-    }
-
     /// The content of the file at a path is about to be another one. Each name of the file whose first content has a question
     /// has to be given.
-    pub fn write(&mut self, path: &[u8], by: Doer) {
-        self.written.insert(path.to_vec(), by);
+    pub fn write(&mut self, name: &[u8], by: Doer) {
+        self.acts(name, by.span, || Left::at(name));
+        let maker = self.made.get(name).map(|made| made.by);
+        let mut keys = vec![name.to_vec()];
+        if let Ok(there) = answer::stat(name, true)
+            && there.st_nlink > 1
+        {
+            self.has_numbers = true;
+            let number = number(&there);
+            self.acts(&number, by.span, || Left::at(name));
+            keys.push(number);
+        }
+        for key in keys {
+            let all = self.written.entry(key).or_insert_with(|| maker.into_iter().collect());
+            all.retain(|one| (one.span, one.program) != (by.span, by.program));
+            all.push(by);
+        }
     }
 
     /// Who may do what at a path is about to be another one. `was` is what is there until then.
-    pub fn sets_rights(&mut self, path: &[u8], by: usize, was: Stamp) {
-        self.rights.insert(path.to_vec(), (by, was));
+    pub fn sets_rights(&mut self, name: &[u8], by: usize, was: Stamp) {
+        self.acts(&rights_of(name), by, || Left::rights(name));
+        self.rights.insert(name.to_vec(), (by, was));
     }
 
-    /// What is at a path is about to go. `leads` says that it is a link or a directory, so that other paths went through it.
-    pub fn take(&mut self, path: &[u8], by: Doer, leads: bool) {
-        for path in self.both(path) {
-            self.written.remove(&path);
-            self.rights.remove(&path);
-            self.links.remove(&path);
-            self.taken.insert(path, by);
+    /// What is at a path is about to go.
+    pub fn take(&mut self, name: &[u8], by: Doer) {
+        self.acts(name, by.span, || Left::at(name));
+        self.mix(name, by);
+        // Another file can get its number.
+        if self.has_numbers
+            && let Ok(there) = answer::stat(name, false)
+            && there.st_nlink == 1
+        {
+            let number = number(&there);
+            self.written.remove(&number);
+            self.last.remove(&number);
+            self.left.remove(&number);
         }
-        if leads {
-            self.real_dirs.clear();
-        }
+        self.forget(name);
+        self.links.remove(name);
+        self.taken.insert(name.to_vec(), by);
     }
 
     /// Something is about to be made at a path. `new` says that nothing is there now.
-    pub fn make(&mut self, path: &[u8], by: Doer, new: bool, is_link: bool) {
-        for path in self.both(path) {
-            if is_link {
-                self.links.insert(path.clone());
-            } else {
-                self.links.remove(&path);
-            }
-            self.written.remove(&path);
-            self.rights.remove(&path);
-            let was_taken = self.taken.remove(&path).is_some();
-            let dir = split(&path).0;
-            if self.nearest(dir).is_some_and(|(made, _)| made.by.span != by.span) {
-                self.mixed.insert(dir.to_vec());
-            }
-            // What a run makes, takes away and makes again was not there before it either.
-            let new = self.made.get(&path).map_or(new && !was_taken, |before| before.new);
-            self.made.insert(path, Made { by, new, moved: None });
-        }
+    pub fn make(&mut self, name: &[u8], by: Doer, new: bool, is_link: bool) {
+        self.acts(name, by.span, || Left::at(name));
+        self.mix(name, by);
+        self.forget(name);
         if is_link {
-            self.real_dirs.clear();
+            self.links.insert(name.to_vec());
+        } else {
+            self.links.remove(name);
+        }
+        let was_taken = self.taken.remove(name).is_some();
+        // What a run makes, takes away and makes again was not there before it either.
+        let new = self.made.get(name).map_or(new && !was_taken, |before| before.new);
+        self.made.insert(name.to_vec(), Made { by, new, moved: None });
+    }
+
+    /// Another file is about to be at a path, or none.
+    fn forget(&mut self, name: &[u8]) {
+        self.written.remove(name);
+        self.rights.remove(name);
+    }
+
+    /// A name comes to the directory of a path, or goes from it.
+    fn mix(&mut self, name: &[u8], by: Doer) {
+        let dir = split(name).0;
+        if self.nearest(dir).is_some_and(|made| made.by.span != by.span) {
+            self.mixed.insert(dir.to_vec());
         }
     }
 
     /// What is at `from`, a directory if `is_dir`, is about to be at `to`.
     pub fn rename(&mut self, from: &[u8], to: &[u8], by: Doer, new: bool, is_link: bool, is_dir: bool) {
-        let links: Vec<Vec<u8>> =
-            self.links.iter().filter(|link| below(link, from) && link.len() > from.len()).cloned().collect();
         let is_mixed = self.mixed.contains(from);
         let moved = answer::stat(from, false).ok().map(|there| (there.st_dev, there.st_ino));
-        self.take(from, by, is_dir || is_link);
+        if is_dir {
+            self.carry(from, to, by);
+        }
+        self.take(from, by);
         self.make(to, by, new, is_link);
-        for path in self.both(to) {
-            if let Some(made) = self.made.get_mut(&path) {
-                made.moved = moved;
-            }
+        if let Some(made) = self.made.get_mut(to) {
+            made.moved = moved;
         }
         if is_mixed {
             self.mixed.insert(to.to_vec());
         }
-        for link in links {
-            self.make(&[to, &link[from.len()..]].concat(), by, true, true);
+    }
+
+    /// The same for all below a directory. It stays at its old names too, since the kernel can refuse the move.
+    fn carry(&mut self, from: &[u8], to: &[u8], by: Doer) {
+        let is_below = |path: &[u8]| path.len() > from.len() && below(path, from);
+        let new = |path: &[u8]| [to, &path[from.len()..]].concat();
+        let links: Vec<_> = self.links.iter().filter(|path| is_below(path)).map(|path| new(path)).collect();
+        let mixed: Vec<_> = self.mixed.iter().filter(|path| is_below(path)).map(|path| new(path)).collect();
+        let made: Vec<_> =
+            self.made.iter().filter(|(path, _)| is_below(path)).map(|(path, made)| (new(path), *made)).collect();
+        let written: Vec<_> =
+            self.written.iter().filter(|(path, _)| is_below(path)).map(|(path, all)| (new(path), all.clone())).collect();
+        let taken: Vec<_> =
+            self.taken.iter().filter(|(path, _)| is_below(path)).map(|(path, by)| (new(path), *by)).collect();
+        // Whoever did something there did it under the old name, and finds it under the new one by what this span does.
+        let others = made.iter().map(|(path, made)| (path, made.by.span));
+        let others = others.chain(written.iter().flat_map(|(path, all)| all.iter().map(move |one| (path, one.span))));
+        for (path, one) in others.filter(|(_, one)| *one != by.span) {
+            let left = self.left.entry(path.clone()).or_default();
+            if !left.iter().any(|(before, _)| *before == one) {
+                left.push((one, Left::Nothing));
+            }
         }
-        self.real_dirs.clear();
+        self.links.extend(links);
+        self.mixed.extend(mixed);
+        self.made.extend(made);
+        self.written.extend(written);
+        self.taken.extend(taken);
+        let gone: Vec<_> = self.last.keys().filter(|path| is_below(path)).cloned().collect();
+        for key in gone {
+            let name = key.split(|byte| *byte == 0).next().unwrap_or(&key).to_vec();
+            let is_rights = name.len() < key.len();
+            self.acts(&key, by.span, || if is_rights { Left::rights(&name) } else { Left::at(&name) });
+        }
     }
 }

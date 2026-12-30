@@ -152,6 +152,11 @@ pub fn realpath(p: &[u8]) -> Option<Vec<u8>> {
     std::fs::canonicalize(Path::new(std::ffi::OsStr::from_bytes(p))).ok().map(|p| p.into_os_string().into_vec())
 }
 
+/// Where a link points.
+pub fn link_text(p: &[u8]) -> Option<Vec<u8>> {
+    std::fs::read_link(Path::new(std::ffi::OsStr::from_bytes(p))).ok().map(|to| to.into_os_string().into_vec())
+}
+
 /// Where a chain of links that ends at nothing ends.
 pub fn link_end(p: &[u8]) -> Vec<u8> {
     let mut at = p.to_vec();
@@ -452,6 +457,19 @@ pub fn is_dead(tid: i32) -> bool {
     match std::fs::read_to_string(format!("/proc/{tid}/stat")) {
         Ok(text) => matches!(state(text).as_deref(), Some("Z" | "X")),
         Err(_) => true,
+    }
+}
+
+/// Whether a thread that was let go can still be in its call. While it waits, `/proc` has the number of the call in which it
+/// does. One that runs, or waits for a processor, can be anywhere.
+pub fn may_be_in(tid: i32, nr: i32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{tid}/syscall")) {
+        Ok(text) => match text.split_ascii_whitespace().next() {
+            Some("running") => true,
+            Some(now) => now.parse() == Ok(nr),
+            None => true,
+        },
+        Err(_) => !is_gone(tid),
     }
 }
 
