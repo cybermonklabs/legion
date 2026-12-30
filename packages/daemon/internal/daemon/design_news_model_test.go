@@ -88,6 +88,16 @@ func TestTheBoundOfAConfirmationARestartLeftInDoubtSendsTheReviewerItsTaskAgain(
 	m.quiesce()
 }
 
+func TestTheModelsReadmissionRelaunchesAnIdleReviewerThroughItsTaskLaunch(t *testing.T) {
+	t.Parallel()
+	m := newNewsModel(t, 0)
+	holdWorkerLaunches(t, m.r.ctx, m.r.pool, nil)
+	if held := m.reviewer.machine.Claim(); held.State == supervise.StateWorking || held.Pending != nil {
+		m.fail("the reviewer is %s holding %+v before the re-admission, want it holding nothing: the case's own premise", held.State, held.Pending)
+	}
+	m.readmit()
+}
+
 const newsModelCISeed = 35
 
 const newsModelReplacementSeed = 5
@@ -476,6 +486,9 @@ type newsModel struct {
 	ambiguity                   newsModelAmbiguity
 	superseding                 string
 	entryStarts                 bool
+	readsMu                     sync.Mutex
+	reads                       map[string]int
+	relaunches                  int64
 }
 
 type newsModelStored struct {
@@ -542,7 +555,9 @@ func newNewsModel(t *testing.T, seed int64) *newsModel {
 		claim.Agent(claim.RoleTester))
 	root := newNewsModelRow("root's architect", pathRoot, record.AudienceArchitect, "")
 	m := &newsModel{t: t, seed: seed, rng: rand.New(rand.NewPCG(uint64(seed), uint64(seed))), r: r, clock: &heldClock{},
-		latest: 4, decisionOnly: map[int]bool{}, childGen: 1, rootGen: 1, child: child, root: root, ran: map[string]int{}, kinds: map[string]bool{}}
+		latest: 4, decisionOnly: map[int]bool{}, childGen: 1, rootGen: 1, child: child, root: root, ran: map[string]int{}, kinds: map[string]bool{},
+		reads: map[string]int{}}
+	r.admission.UseTaskReader(m.taskRead)
 	m.reviewer = child.agent(t, "reviewer", claim.RoleReviewer)
 	m.tester = child.agent(t, "tester", claim.RoleTester)
 	m.architect = root.agent(t, "root's architect", claim.RoleArchitect)
