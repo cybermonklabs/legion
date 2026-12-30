@@ -7,12 +7,13 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask, AskRead, Comment } from "../../api/types";
 import { HeldFoot, HeldFootSlot, useReplySent } from "../ask-body/held-foot";
 import { AskThread, type AskThreadQuery } from "../inbox/AskThread";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { FootConversation, type FootReply } from "./FootConversation";
+import { FootConversation, type FootReply, LONGEST_DRAWING_MS } from "./FootConversation";
 import type { ThreadOrder } from "./thread-order";
 
 beforeAll(async () => {
@@ -171,13 +172,15 @@ test("the conversation opens with its item when the item and the foot leave 35 %
   tight.unmount();
 });
 
-test("while its item still loads the conversation is one line, and it decides once the item has come in", async () => {
+test("while its item still draws, the foot keeps the line's room with no line in it, and decides once the item has come in", async () => {
   const view = render(conversation(false, true));
-  expect(form(view)).toBe("line");
+  expect(form(view)).toBe("waiting");
+  expect(view.container.querySelector("[data-foot-line]"), "no line yet").toBeNull();
+  expect(view.container.querySelector("[data-foot-line-room]"), "the line's room").not.toBeNull();
   sizes.pane = 900;
   sizes.width = 1000;
   resized(column(view));
-  expect(form(view), "a pane change waits for the item too").toBe("line");
+  expect(form(view), "a pane change waits for the item too").toBe("waiting");
   view.rerender(conversation(false, false));
   await act(async () => {
     await Promise.resolve();
@@ -186,33 +189,68 @@ test("while its item still loads the conversation is one line, and it decides on
   view.unmount();
 });
 
-test("while its item draws, the item decides again, until the reader presses the line", async () => {
+test("once it has decided, the conversation keeps its form while the item and the rest of the foot grow, shrink or draw again", async () => {
   const view = render(conversation());
   expect(form(view)).toBe("open");
   sizes.item = 600;
   resized(item(view));
-  expect(form(view)).toBe("line");
-
-  await userEvent.setup().click(screen.getByRole("button", { expanded: false }));
-  expect(form(view)).toBe("open");
-  act(() => (document.activeElement as HTMLElement | null)?.blur());
-  sizes.item = 700;
-  resized(item(view));
-  expect(form(view), "the reader's choice stands against the item's drawing").toBe("open");
+  sizes.foot = 260;
+  resized(view.container.querySelector("[data-held-foot]"));
+  view.rerender(conversation(false, true));
+  view.rerender(conversation(false, false));
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(form(view), "the item and the foot grew").toBe("open");
   view.unmount();
+
+  const tight = render(conversation());
+  expect(form(tight)).toBe("line");
+  sizes.item = 100;
+  sizes.foot = 80;
+  resized(item(tight));
+  resized(tight.container.querySelector("[data-held-foot]"));
+  expect(form(tight), "the item and the foot shrank").toBe("line");
+  tight.unmount();
 });
 
-test("once the item has drawn, its size decides nothing", () => {
-  const now = spyOn(performance, "now");
-  now.mockReturnValue(1_000);
-  const view = render(conversation());
-  expect(form(view)).toBe("open");
-  now.mockReturnValue(1_000 + 2_600);
-  sizes.item = 700;
-  resized(item(view));
-  expect(form(view)).toBe("open");
-  now.mockRestore();
+test("an item that never stops drawing has its conversation decided on what is there after the longest wait", async () => {
+  await onFakeClock(async () => {
+    const view = render(conversation(false, true));
+    expect(form(view)).toBe("waiting");
+    await jump(LONGEST_DRAWING_MS - 100);
+    expect(form(view), "the foot still waits for its item").toBe("waiting");
+    await jump(100);
+    expect(form(view), "the foot decides on what is there").toBe("open");
+    sizes.item = 600;
+    view.rerender(conversation(false, false));
+    await settle();
+    expect(form(view), "the item's last parts decide nothing").toBe("open");
+    view.unmount();
+  });
+});
+
+test("the reader's own fold stands at once on an item that still draws", async () => {
+  const queries = client();
+  const pane = (busy: boolean) => (
+    <Pane busy={busy} queries={queries}>
+      <FootConversation
+        count={14}
+        newest={NEWEST}
+        order="oldest"
+        threadId="thread-1"
+        unread={false}
+      >
+        <p>The newest replies</p>
+      </FootConversation>
+    </Pane>
+  );
+  const view = render(pane(false));
+  await userEvent.setup().click(screen.getByRole("button", { expanded: true }));
   view.unmount();
+  const back = render(pane(true));
+  expect(form(back), "the reader's fold, with no wait for the item").toBe("line");
+  back.unmount();
 });
 
 test("a pane that changes size decides again, but not while the reader types in the foot", async () => {
@@ -274,15 +312,6 @@ test("the reader's own fold or unfold stands against the item, the pane's size a
   const tight = render(pane("thread-1"));
   expect(form(tight), "the reader's unfold, in a pane with less room").toBe("open");
   tight.unmount();
-});
-
-test("a foot that grows while its item opens counts in the decision", () => {
-  const view = render(conversation());
-  expect(form(view)).toBe("open");
-  sizes.foot = 260;
-  resized(view.container.querySelector("[data-held-foot]"));
-  expect(form(view)).toBe("line");
-  view.unmount();
 });
 
 const REPLY_HEIGHT = 100;

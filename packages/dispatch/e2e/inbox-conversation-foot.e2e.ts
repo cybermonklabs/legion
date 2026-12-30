@@ -2,6 +2,7 @@
  *  their replies, and the reader's writes go to it */
 import { setLiveSessions } from "./agents";
 import {
+  answerAsk,
   createAsk,
   createComment,
   createIssue,
@@ -2025,6 +2026,103 @@ for (const config of WINDOWS.slice(0, 2)) {
         form
       );
     }
+  });
+}
+
+const SHORT_SPEC = ["# Lease handover", "", `Step 1: ${WORDS}`, ""].join("\n");
+
+type Opening = "approval" | "decision" | "decision's thread";
+
+async function seedOpening(kind: Opening): Promise<Seeded> {
+  if (kind === "approval") {
+    await seedProject();
+    const issue = await createIssue({ project: "FOOT", spec: SHORT_SPEC, title: "Lease handover" });
+    const { ask } = withOpenedAsk(
+      await requestApproval(issue.primary_artifact_id, { summary: "The mirror-first plan." }, agent)
+    );
+    await seedReplies(issue.key, ask.id, 3);
+    return { card: "article[data-ask-card]", key: issue.key, row: ask.id };
+  }
+  if (kind === "decision's thread") {
+    await setLiveSessions([THREAD_SESSION]);
+    const seeded = await seedDecision(0);
+    await answerAsk(seeded.row, { expected_edited_at: null, selected: ["One minute"] });
+    for (let place = 1; place <= 2; place++) {
+      await createComment("FOOT-1", { ask_id: seeded.row, body: replyText(place) }, asSession());
+    }
+    return { card: "article[data-ask-card]", row: replyRowId(seeded.row) };
+  }
+  const seeded = await seedDecision(0);
+  await createComment("FOOT-1", { ask_id: seeded.row, body: ALICE_ASKS }, reader);
+  for (let place = 1; place <= 5; place++) {
+    const body = `${replyText(place)}\n\n${WORDS}\n\n${WORDS}`;
+    await createComment("FOOT-1", { ask_id: seeded.row, body }, agent);
+  }
+  return seeded;
+}
+
+async function watchFootForms(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const forms: string[] = [];
+    Reflect.set(window, "__footForms", forms);
+    const watch = () => {
+      const lines = document.querySelectorAll(
+        '[data-testid="inbox-pane"] [data-held-foot] [data-foot-line]'
+      );
+      const line = lines[lines.length - 1];
+      if (line !== undefined) {
+        const form = line.getAttribute("aria-expanded") === "true" ? "open" : "line";
+        if (forms.at(-1) !== form) forms.push(form);
+      }
+      requestAnimationFrame(watch);
+    };
+    requestAnimationFrame(watch);
+  });
+}
+
+function footForms(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const forms: unknown = Reflect.get(window, "__footForms");
+    return Array.isArray(forms) ? forms.join(" then ") : "no watch";
+  });
+}
+
+async function itemSettles(page: Page, card: Locator, lastWords: RegExp): Promise<void> {
+  await expect(card.getByText(lastWords).first(), "the item's last words drawn").toBeAttached();
+  await inboxPane(page)
+    .getByTestId("inbox-pane-scroller")
+    .evaluate((column) => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      let last = -1;
+      let held = 0;
+      const watch = () => {
+        const item = column.firstElementChild;
+        const height = item instanceof HTMLElement ? item.offsetHeight : -1;
+        const drawing = column.querySelector('[aria-busy="true"]') !== null;
+        held = !drawing && height === last ? held + 1 : 0;
+        last = height;
+        if (held >= 30) resolve();
+        else requestAnimationFrame(watch);
+      };
+      requestAnimationFrame(watch);
+      return promise;
+    });
+}
+
+for (const [kind, height, form] of [
+  ["decision", 900, "line"],
+  ["decision's thread", 900, "line"],
+  ["approval", 1300, "open"],
+] as const) {
+  // SLOW(>=2s): one item seeded with its replies, then watched in every frame from its opening until it has drawn its last part.
+  test(`replies at the foot at 1440 × ${height} px: a ${kind}'s conversation keeps one form, ${form === "open" ? "open" : "folded"}, from its first frame until the item has drawn its last part`, async ({
+    page,
+  }) => {
+    await watchFootForms(page);
+    const seeded = await seedOpening(kind);
+    const card = await openItem(page, { height, width: 1440 }, seeded);
+    await itemSettles(page, card, kind === "approval" ? /^Step 1:/ : /^Step 60:/);
+    expect(await footForms(page), "the forms the conversation took, frame by frame").toBe(form);
   });
 }
 

@@ -1303,6 +1303,9 @@ export function ProofDocument({
     };
   }, [editorHandle, highlightTerm, page]);
 
+  const awaitsEditor =
+    version === undefined && shownLoadError === undefined && !admissionHidesEditor && !syncGivenUp;
+
   return (
     <section aria-label="Document editor" className="space-y-4">
       <NameVersionDialog
@@ -1465,6 +1468,7 @@ export function ProofDocument({
         />
       ) : null}
       <article
+        aria-busy={(!page && awaitsEditor && editorHandle === undefined) || undefined}
         aria-label="Document"
         className={`dispatch-doc relative${hasBlockReferences ? " pr-12" : ""}`}
         {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
@@ -1482,14 +1486,7 @@ export function ProofDocument({
           />
         ) : null}
         {}
-        <ReadTogether
-          waiting={
-            version === undefined &&
-            shownLoadError === undefined &&
-            !admissionHidesEditor &&
-            !syncGivenUp
-          }
-        >
+        <ReadTogether waiting={awaitsEditor}>
           <DocumentReferences editor={editorHandle} source={textSource} />
           <DocumentRefPicker
             editor={editorHandle}

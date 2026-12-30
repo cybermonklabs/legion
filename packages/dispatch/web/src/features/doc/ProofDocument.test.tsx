@@ -225,6 +225,46 @@ test("ProofDocument gives an admission and a close that land during the build to
   }
 });
 
+test("ProofDocument in the Inbox's pane says it is busy until its editor has drawn the document, and on a page it never does", async () => {
+  for (const surface of ["pane", "page"] as const) {
+    const fake = fakeDocumentRuntime({ text: "The live document" });
+    const letGo = fake.holdBuilds();
+    const { editors, sync, view } = renderProofDocument({ fake, surface });
+    try {
+      const article = within(view.container).getByRole("article");
+      const busy = surface === "pane" ? "true" : null;
+      expect(article.getAttribute("aria-busy"), `${surface}: before it is read`).toBe(busy);
+      await sync();
+      await waitFor(() => expect(editors).toHaveLength(1));
+      expect(article.getAttribute("aria-busy"), `${surface}: while its editor builds`).toBe(busy);
+      await act(async () => {
+        letGo();
+        await settle();
+      });
+      await waitFor(() => expect(article.getAttribute(DOCUMENT_DRAWN_ATTRIBUTE)).toBe("true"));
+      expect(article.getAttribute("aria-busy"), `${surface}: once drawn`).toBeNull();
+    } finally {
+      letGo();
+      view.unmount();
+    }
+  }
+});
+
+test("ProofDocument in the Inbox's pane says it is busy no more once it cannot load", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const rejection = Promise.reject(new TypeError("Failed to fetch"));
+  rejection.catch(() => undefined);
+  fake.runtime.loadTransport = () => rejection;
+  const { view } = renderProofDocument({ fake, surface: "pane" });
+  try {
+    const alert = await within(view.container).findByRole("alert");
+    expect(alert.textContent).toBe("This document could not load: Failed to fetch");
+    expect(within(view.container).getByRole("article").getAttribute("aria-busy")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("ProofDocument focuses a block named by the document hash after the editor is ready", async () => {
   const originalHash = window.location.hash;
   window.history.replaceState(null, "", "#b-block-1");

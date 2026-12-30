@@ -38,7 +38,7 @@ export interface FootReply {
   readonly tree?: DisplayTree | undefined;
 }
 
-const OPENING_MS = 2500;
+export const LONGEST_DRAWING_MS = 5000;
 
 const DRAWING = '[aria-busy="true"]';
 
@@ -61,19 +61,13 @@ function choicesOf(client: QueryClient): Map<string, boolean> {
 
 interface FootState {
   readonly cap: number;
+  readonly decided: boolean;
   readonly open: boolean;
 }
 
 function typingIn(foot: HTMLElement): boolean {
   const focused = document.activeElement;
   return focused instanceof HTMLTextAreaElement && foot.contains(focused);
-}
-
-function engagedIn(foot: HTMLElement): boolean {
-  return (
-    foot.contains(document.activeElement) ||
-    [...foot.querySelectorAll("textarea")].some((field) => field.value !== "")
-  );
 }
 
 interface FootParts {
@@ -92,7 +86,7 @@ function useFootOpen(
 ): [FootState, (open: boolean) => void] {
   const { area } = parts;
   const choices = choicesOf(useQueryClient());
-  const [state, setState] = useState<FootState>({ cap: 0, open: false });
+  const [state, setState] = useState<FootState>({ cap: 0, decided: false, open: false });
   useLayoutEffect(() => {
     const foot = root?.closest<HTMLElement>("[data-held-foot]");
     const column = root?.closest("[data-held-foot-slot]")?.parentElement;
@@ -108,6 +102,7 @@ function useFootOpen(
       const pane = column.clientHeight;
       return {
         cap: openRepliesCap(pane),
+        decided: true,
         open:
           choices.get(threadId) ??
           conversationOpens({
@@ -117,26 +112,25 @@ function useFootOpen(
           }),
       };
     };
-    let drawnAt: number | null = null;
-    let loading: MutationObserver | null = null;
-    const itemDrew = () => {
-      if (drawn.querySelector(DRAWING) !== null) return false;
-      drawnAt ??= performance.now();
-      return true;
-    };
-    const decideForItem = () => {
-      if (drawnAt !== null && performance.now() - drawnAt > OPENING_MS) {
-        loading?.disconnect();
-        return;
-      }
-      if (!itemDrew() || engagedIn(foot)) return;
+    let decided = false;
+    let waiting: MutationObserver | undefined;
+    let bound: ReturnType<typeof setTimeout> | undefined;
+    const decide = () => {
+      decided = true;
+      waiting?.disconnect();
+      clearTimeout(bound);
       setState(read());
     };
-    setState(
-      itemDrew()
-        ? read()
-        : { cap: openRepliesCap(column.clientHeight), open: choices.get(threadId) ?? false }
-    );
+    if (choices.has(threadId) || drawn.querySelector(DRAWING) === null) {
+      decide();
+    } else {
+      setState({ cap: openRepliesCap(column.clientHeight), decided: false, open: false });
+      waiting = new MutationObserver(() => {
+        if (drawn.querySelector(DRAWING) === null) decide();
+      });
+      waiting.observe(drawn, { attributeFilter: ["aria-busy"], childList: true, subtree: true });
+      bound = setTimeout(decide, LONGEST_DRAWING_MS);
+    }
     let width = column.clientWidth;
     let height = column.clientHeight;
     const paneSizes = new ResizeObserver(() => {
@@ -144,7 +138,7 @@ function useFootOpen(
       width = column.clientWidth;
       height = column.clientHeight;
       const next = read();
-      if (typingIn(foot) || drawnAt === null) {
+      if (!decided || typingIn(foot)) {
         setState((was) => ({ ...was, cap: next.cap }));
         return;
       }
@@ -152,24 +146,17 @@ function useFootOpen(
       setState(next);
     });
     paneSizes.observe(column);
-    const itemSizes = new ResizeObserver(decideForItem);
-    itemSizes.observe(drawn);
-    itemSizes.observe(foot);
-    if (drawnAt === null) {
-      loading = new MutationObserver(decideForItem);
-      loading.observe(drawn, { attributeFilter: ["aria-busy"], childList: true, subtree: true });
-    }
     return () => {
       paneSizes.disconnect();
-      itemSizes.disconnect();
-      loading?.disconnect();
+      waiting?.disconnect();
+      clearTimeout(bound);
     };
   }, [area, choices, parts, root, threadId]);
   const choose = useCallback(
     (open: boolean) => {
       if (!open) handFocusToTheLine(parts);
       choices.set(threadId, open);
-      setState((was) => ({ ...was, open }));
+      setState((was) => ({ ...was, decided: true, open }));
     },
     [choices, parts, threadId]
   );
@@ -225,7 +212,7 @@ export function FootConversation({
   const line = useRef<HTMLButtonElement>(null);
   const [parts] = useState<FootParts>({ area, line });
   const sent = useFootReplySent();
-  const [{ cap, open }, choose] = useFootOpen(root, parts, { sent, threadId });
+  const [{ cap, decided, open }, choose] = useFootOpen(root, parts, { sent, threadId });
   const areaId = useId();
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const names = useAgentText(newest.author);
@@ -239,7 +226,7 @@ export function FootConversation({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: Escape inside the conversation closes it; the keys belong to the line and the replies it holds.
     <div
-      data-foot-conversation={open ? "open" : "line"}
+      data-foot-conversation={decided ? (open ? "open" : "line") : "waiting"}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || !open || event.nativeEvent.isComposing) return;
         event.preventDefault();
@@ -259,45 +246,54 @@ export function FootConversation({
           <div className="space-y-4">{children}</div>
         </div>
       ) : null}
-      {/* biome-ignore lint/plugin/native-control: the conversation's line, one full-width row with the newest reply's writer, age and words, the count and the chevron; the design's buttons take no className and draw a control's box, so none can draw this row */}
-      <button
-        aria-controls={open ? areaId : undefined}
-        aria-expanded={open}
-        className={`flex w-full min-w-0 items-center gap-2 px-4 text-left text-sm outline-none hover:bg-page-hair/40 focus-visible:ring-2 focus-visible:ring-inset max-md:px-3 ${LINE_HEIGHT} ${focusVisibleRing} ${pageInkText}`}
-        data-foot-line=""
-        data-foot-line-unread={fresh ? "" : undefined}
-        onClick={() => choose(!open)}
-        ref={line}
-        type="button"
-      >
-        {open ? (
-          <span className={`min-w-0 flex-1 truncate text-xs font-medium ${pageMutedText}`}>
-            {repliesWords(count)}
-          </span>
-        ) : (
-          <span className="min-w-0 flex-1 truncate" data-foot-line-text="">
-            <span className="font-medium">{mine ? "You" : names.label(newest.author)}</span>{" "}
-            <span className={pageQuietText}>{compactAgeWords(newest.created_at)}</span>
-            {": "}
-            <PlainText markdown={newest.body} max={240} taskComments={EMPTY_CUT} tree={newest.tree}>
-              {(text) => <span className={fresh ? "font-medium" : ""}>{text ?? ""}</span>}
-            </PlainText>
-          </span>
-        )}
-        {fresh ? <UnreadDot /> : null}
-        <span
-          className={`flex shrink-0 items-center gap-1 text-xs tabular-nums ${pageQuietText}`}
-          data-foot-line-count=""
+      {decided ? (
+        // biome-ignore lint/plugin/native-control: the conversation's line, one full-width row with the newest reply's writer, age and words, the count and the chevron; the design's buttons take no className and draw a control's box, so none can draw this row
+        <button
+          aria-controls={open ? areaId : undefined}
+          aria-expanded={open}
+          className={`flex w-full min-w-0 items-center gap-2 px-4 text-left text-sm outline-none hover:bg-page-hair/40 focus-visible:ring-2 focus-visible:ring-inset max-md:px-3 ${LINE_HEIGHT} ${focusVisibleRing} ${pageInkText}`}
+          data-foot-line=""
+          data-foot-line-unread={fresh ? "" : undefined}
+          onClick={() => choose(!open)}
+          ref={line}
+          type="button"
         >
-          {open ? null : (
-            <>
-              <span aria-hidden="true">{count}</span>
-              <span className="sr-only">, {repliesWords(count)}</span>
-            </>
+          {open ? (
+            <span className={`min-w-0 flex-1 truncate text-xs font-medium ${pageMutedText}`}>
+              {repliesWords(count)}
+            </span>
+          ) : (
+            <span className="min-w-0 flex-1 truncate" data-foot-line-text="">
+              <span className="font-medium">{mine ? "You" : names.label(newest.author)}</span>{" "}
+              <span className={pageQuietText}>{compactAgeWords(newest.created_at)}</span>
+              {": "}
+              <PlainText
+                markdown={newest.body}
+                max={240}
+                taskComments={EMPTY_CUT}
+                tree={newest.tree}
+              >
+                {(text) => <span className={fresh ? "font-medium" : ""}>{text ?? ""}</span>}
+              </PlainText>
+            </span>
           )}
-          <Chevron up={!open} />
-        </span>
-      </button>
+          {fresh ? <UnreadDot /> : null}
+          <span
+            className={`flex shrink-0 items-center gap-1 text-xs tabular-nums ${pageQuietText}`}
+            data-foot-line-count=""
+          >
+            {open ? null : (
+              <>
+                <span aria-hidden="true">{count}</span>
+                <span className="sr-only">, {repliesWords(count)}</span>
+              </>
+            )}
+            <Chevron up={!open} />
+          </span>
+        </button>
+      ) : (
+        <FootLineRoom />
+      )}
     </div>
   );
 }
