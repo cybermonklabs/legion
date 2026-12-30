@@ -554,6 +554,36 @@ class MainCacheWorkflowTest(unittest.TestCase):
         self.assertEqual((record["termination"], record["event_file"], record["events_read"]), ("interrupted", "incomplete", True))
         self.assertEqual([(row["phase"], row["label"], row["status"]) for row in record["failed_targets"]], [("test", "//:small", "FAILED")])
 
+    def test_a_run_stopped_with_its_events_still_private_names_what_failed_before_its_clean_up(self):
+        # The test command stopped before build-service.sh published its event file. Bazel then wrote a
+        # failure after the size snapshot.
+        machine = self.machine("private", TESTED_SHA=self.commits[1])
+        temp = Path(machine["RUNNER_TEMP"])
+        state, records, private = temp / "ci-build-and-test", temp / "bazel-bep", temp / "build-service"
+        for directory in (state, records, private / "raw"):
+            directory.mkdir(parents=True)
+        (temp / "testlogs-path").write_text(f"{temp}/out/testlogs\n")
+        (private / "redact").write_text("buildbarn.private.test\n")
+        stream = "".join(line + "\n" for line in (
+            json.dumps({"id": {"started": {}}, "started": {"command": "test"}}),
+            json.dumps({"id": {"optionsParsed": {}}, "optionsParsed": {"cmdLine": ["--remote_executor=grpcs://buildbarn.private.test"]}}),
+            failed_test("//:small"),
+        ))
+        (private / "raw/bep.json").write_text(stream)
+        (state / "command").write_text("test\n")
+        (state / "test.timeout").touch()
+        self.assertEqual(self.step("main-cache", "Release report disk reserve", machine).returncode, 0)
+        with (private / "raw/bep.json").open("a") as events:
+            events.write(failed_test("//:clean-up") + "\n")
+        for step in ("Collect test reports", "Record failed targets and how Bazel ended"):
+            ran = self.step("main-cache", step, machine)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(json.loads((records / "test-xml-index.json").read_text()), {})
+        record = json.loads((records / "ci-failed-targets.json").read_text())
+        self.assertEqual((record["termination"], record["events_read"], record["stopped_at"]), ("interrupted", True, len(stream)))
+        self.assertEqual([(row["phase"], row["label"], row["status"]) for row in record["failed_targets"]], [("test", "//:small", "FAILED")])
+        self.assertNotIn(b"private.test", b"".join(path.read_bytes() for path in records.rglob("*") if path.is_file()))
+
     def test_reports_come_from_the_folder_of_the_test_in_any_configuration(self):
         machine = self.machine("reports")
         root = Path(machine["RUNNER_TEMP"]).resolve()

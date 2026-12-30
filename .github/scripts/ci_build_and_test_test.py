@@ -638,6 +638,43 @@ class RecorderTest(LocalBuildStep):
                 self.assertEqual(ran.returncode, 0, ran.stderr)
                 self.assertEqual(written(runner)["ci-failed-targets"], ("test", "exited", 3, "incomplete", [BUILT], FIRST_ERROR))
 
+    def test_a_command_stopped_with_its_events_still_private_names_what_failed_before_the_clean_up(self):
+        # The test command stopped (test.timeout, no test.exit) before build-service.sh published its event
+        # file, or while it did. Bazel then wrote a failure after the size snapshot.
+        private_value = "grpcs://buildbarn.private.test"
+        stream = events({"id": {"started": {}}, "started": {"command": "test"}},
+                        {"id": {"optionsParsed": {}}, "optionsParsed": {"cmdLine": [f"--remote_executor={private_value}"]}},
+                        summary("//:gazelle_test", "FAILED")) + "\n"
+        for name, publish_stopped in (("before the publish", False), ("in the publish", True)):
+            with self.subTest(name):
+                runner = self.temp / f"private, stopped {name}"
+                state, records, private = runner / "ci-build-and-test", runner / "bazel-bep", runner / "build-service"
+                for directory in (state, records, private / "raw", runner / "testlogs"):
+                    directory.mkdir(parents=True)
+                (runner / "testlogs-path").write_text(f"{runner}/out/testlogs\n")
+                (private / "redact").write_text(f"{private_value}\nbuildbarn.private.test\n")
+                (private / "raw/bep.json").write_text(stream)
+                (state / "command").write_text("test\n")
+                (state / "test.timeout").touch()
+                if publish_stopped:
+                    (private / "partial").mkdir()
+                    (private / "partial/bep.json").write_text(stream[:40])
+                    (records / "REDACTION-INCOMPLETE.txt").write_text("build-service.sh publish ended with status 124.\n")
+                self.assertEqual(self.step("Release report disk reserve", runner).returncode, 0)
+                with (private / "raw/bep.json").open("a") as raw:
+                    raw.write(events(summary("//:after_cleanup", "FAILED")) + "\n")
+                for step in ("Collect test reports", "Record failed targets and how Bazel ended"):
+                    ran = self.step(step, runner)
+                    self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertEqual(json.loads((records / "test-xml-index.json").read_text()), {})
+                record = json.loads((records / "ci-failed-targets.json").read_text())
+                self.assertEqual((record["termination"], record["events_read"], record["stopped_at"]),
+                                 ("interrupted", True, len(stream)))
+                self.assertEqual(written(runner)["ci-failed-targets"][4], [("test", "//:gazelle_test", "FAILED")])
+                self.assertEqual([*(private / "raw").iterdir()], [])
+                self.assertFalse((records / "REDACTION-INCOMPLETE.txt").exists())
+                self.assertNotIn(b"private.test", b"".join(path.read_bytes() for path in records.rglob("*") if path.is_file()))
+
     def test_a_full_disk_as_a_command_ends_keeps_its_record_and_fails_the_step(self):
         unread = ("test", "interrupted", None, "incomplete")
         for name, given, step_exit, want in (

@@ -983,9 +983,7 @@ jobs:
           rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
           # Bazel can outlive the step above, and the clean-up below can make it report false failures.
           # So the record of a stopped command counts only the events that are in its file now.
-          for events in test-build bep go-work-sum-bep build; do
-            stat -c %s "$RUNNER_TEMP/bazel-bep/$events.json" 2> /dev/null > "$RUNNER_TEMP/ci-build-and-test/$events.size" || true
-          done
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" sizes || true
           df -B1 /
           df -i / || true
 
@@ -1009,6 +1007,7 @@ jobs:
         run: |
           set -euo pipefail
           export BEP_DIR="$RUNNER_TEMP/bazel-bep"
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" publish || :
           # Run after a failure or step timeout as well as after a successful Bazel exit.
           if [[ -s "$RUNNER_TEMP/oom-kills-before" ]]; then
             "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" "$RUNNER_TEMP/oom-kills-before" > "$BEP_DIR/oom-kills.json"

@@ -84,6 +84,27 @@ ci_bazel_run() {
 
 phase_started() { [[ -e "$state/$1.timeout" || -e "$state/$1.exit" ]]; }
 
+# snapshot_sizes saves each event file's size now, so that the record of a stopped command counts only
+# the events that Bazel wrote before this moment (record_phase's --stopped-at). A file that a stopped
+# "Build and test" left unpublished is still in build-service.sh's private directory. publish keeps
+# every byte at its offset, so the private file's size bounds the published file the same way.
+snapshot_sizes() {
+  local events file
+  for events in test-build bep go-work-sum-bep build; do
+    file=$RUNNER_TEMP/build-service/raw/$events.json
+    if [[ ! -f $file ]]; then file=$BEP_DIR/$events.json; fi
+    stat -c %s -- "$file" 2> /dev/null > "$state/$events.size" || :
+  done
+}
+
+# publish_events publishes what a stopped "Build and test" left in build-service.sh's private
+# directory, so that the steps after it read the event files in $BEP_DIR.
+publish_events() {
+  if ! bash "$script_dir/build-service.sh" publish "$BEP_DIR"; then
+    echo '::error::build-service.sh could not publish every event file. The rest stay private.' >&2
+  fi
+}
+
 # record_phase writes the record of one Bazel command from its event file and its state.
 record_phase() {
   local phase=$1 bep=$2 output=$3 producer=$4 run_id=$5 termination=not_started status='' events=$1 command=${1#test-}
@@ -145,14 +166,16 @@ record() {
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-  if [[ $# == 3 && $1 == record ]]; then
-    # Publishes what a stopped "Build and test" left in build-service.sh's private directory.
-    if ! bash "$script_dir/build-service.sh" publish "$BEP_DIR"; then
-      echo '::error::build-service.sh could not publish every event file. The rest stay private.' >&2
-    fi
-    record "$2" "$3"
-  else
-    echo 'usage: ci-build-and-test.sh record <producer> <run-id>' >&2
-    exit 2
-  fi
+  case $#:${1-} in
+    1:sizes) snapshot_sizes ;;
+    1:publish) publish_events ;;
+    3:record)
+      publish_events
+      record "$2" "$3"
+      ;;
+    *)
+      echo 'usage: ci-build-and-test.sh sizes | publish | record <producer> <run-id>' >&2
+      exit 2
+      ;;
+  esac
 fi
