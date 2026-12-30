@@ -262,7 +262,7 @@ if [ "$1" = "${GO_FAIL:-}" ]; then exit 23; fi
 class RequiredTest(RequiredFixture):
     def test_guide_paths_match_the_guide_test_inputs(self):
         guide = runpy.run_path(str(SCRIPT))['is_guide']
-        for path in ('AGENTS.md', 'CONTRIBUTING.md', 'scripts/e2e/README.md', 'docs/testing.md',
+        for path in ('AGENTS.md', 'CONTRIBUTING.md', 'scripts/e2e/README.md',
                      'docs/kubernetes.md', 'docs/rollbacks/a.md', 'docs/testing/a.md',
                      'docs/kubernetes/a.md', 'docs/site/src/content/docs/dispatch/server/a.md',
                      'scripts/e2e/docs/nested/a.md', 'packages/envoy/AGENTS.md',
