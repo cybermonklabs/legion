@@ -246,6 +246,65 @@ for (const copy of [1, 2, 3, 4, 5, 6]) test(`tree-answer-still #${copy}: an open
       }
     } as typeof WebSocket;
     addEventListener("scroll", () => log.push(`${now()} SCROLL sy=${scrollY} sh=${document.documentElement.scrollHeight}`), true);
+    const named = (element: EventTarget | null) => element instanceof Element ? `${element.tagName}[${element.getAttribute("data-tree-row") ?? element.getAttribute("aria-label") ?? element.getAttribute("data-ask-action") ?? ""}]` : String(element);
+    addEventListener("focusin", (event) => log.push(`${now()} FOCUSIN ${named(event.target)}`), true);
+    addEventListener("focusout", (event) => log.push(`${now()} FOCUSOUT ${named(event.target)} -> ${named((event as FocusEvent).relatedTarget)}`), true);
+    const heights = () => {
+      const map = new Map<Element, string>();
+      for (const element of document.body.querySelectorAll("*")) {
+        const box = element.getBoundingClientRect();
+        map.set(element, `${Math.round(box.height)}@${Math.round(box.top + scrollY)}`);
+      }
+      return map;
+    };
+    const describe = (element: Element) => `${element.tagName.toLowerCase()}${element.id ? "#" + element.id : ""}[${[...element.attributes].filter((a) => a.name.startsWith("data-") || a.name === "role" || a.name === "aria-live").map((a) => a.name + (a.value ? "=" + a.value.slice(0, 30) : "")).join(" ")}] cls=${(element.getAttribute("class") ?? "").slice(0, 70)} txt=${(element.textContent ?? "").trim().slice(0, 50)}`;
+    addEventListener("keydown", (event) => {
+      log.push(`${now()} KEYDOWN ${event.key} ctrl=${event.ctrlKey} on ${named(event.target)}`);
+      if (event.key !== "Enter" || !event.ctrlKey) return;
+      const was = heights();
+      const compare = (label: string) => {
+        const is = heights();
+        let shown = 0;
+        for (const [element, value] of is) {
+          const old = was.get(element);
+          if (old === value) continue;
+          if (shown++ > 14) break;
+          log.push(`${now()} ${label} ${old ?? "NEW"} -> ${value} ${describe(element)}`);
+        }
+        for (const [element, value] of was) if (!is.has(element) && element.isConnected === false && shown++ <= 20) log.push(`${now()} ${label} GONE ${value} ${describe(element)}`);
+      };
+      requestAnimationFrame(() => setTimeout(() => compare("DIFF1"), 0));
+      requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => compare("DIFF2"), 0)));
+    }, true);
+    const caller = () => (new Error().stack ?? "").split(String.fromCharCode(10)).slice(2, 6).map((line) => line.trim().replace(/https?:[^ )]*\/assets\//, "")).join(" < ");
+    const topSetter = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+    Object.defineProperty(Element.prototype, "scrollTop", {
+      configurable: true,
+      get() { return topSetter?.get?.call(this); },
+      set(value: number) {
+        log.push(`${now()} SET scrollTop ${(this as Element).tagName} ${topSetter?.get?.call(this)} -> ${value} @ ${caller()}`);
+        topSetter?.set?.call(this, value);
+      },
+    });
+    const into = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element, arg?: boolean | ScrollIntoViewOptions) {
+      const before = scrollY;
+      into.call(this, arg);
+      log.push(`${now()} INTO ${this.tagName}[${this.getAttribute("data-tree-row") ?? this.getAttribute("data-ask-answer") ?? ""}] ${JSON.stringify(arg)} sy ${before}->${scrollY} @ ${caller()}`);
+    };
+    const focus = HTMLElement.prototype.focus;
+    HTMLElement.prototype.focus = function (this: HTMLElement, options?: FocusOptions) {
+      const before = scrollY;
+      focus.call(this, options);
+      log.push(`${now()} FOCUS ${this.tagName}[${this.getAttribute("data-tree-row") ?? this.getAttribute("aria-label") ?? ""}] ${JSON.stringify(options ?? null)} sy ${before}->${scrollY} @ ${caller()}`);
+    };
+    for (const name of ["scrollTo", "scrollBy", "scroll"] as const) {
+      const original = window[name].bind(window) as (...args: unknown[]) => void;
+      (window as unknown as Record<string, unknown>)[name] = (...args: unknown[]) => {
+        log.push(`${now()} WIN ${name} ${JSON.stringify(args)} @ ${caller()}`);
+        original(...args);
+      };
+    }
     const docTop = (selector: string) => {
       const element = document.querySelector(selector);
       return element === null ? "-" : Math.round(element.getBoundingClientRect().top + scrollY);
@@ -258,8 +317,10 @@ for (const copy of [1, 2, 3, 4, 5, 6]) test(`tree-answer-still #${copy}: an open
       const held = q?.querySelector("div[aria-hidden].flow-root");
       const below = w.belowSel === undefined ? null : document.querySelector(w.belowSel as string);
       const line = `top=${below === null ? "-" : Math.round(below.getBoundingClientRect().top)} sy=${scrollY} sh=${document.documentElement.scrollHeight} tabs=${docTop('[role="tablist"]')} tree=${docTop('[role="tree"]')} form=${q?.querySelector("[data-ask-answer]") != null} held=${held ? Math.round(held.getBoundingClientRect().height) : "-"} qh=${q === null ? "-" : Math.round(q.getBoundingClientRect().height)} ans=${answer === null ? "-" : Math.round(answer.getBoundingClientRect().height)}`;
-      if (line !== last) log.push(`${now()} FRAME ${line}`);
-      last = line;
+      const boxes = q === null ? "" : [...q.querySelectorAll("[data-ask-answer], [data-ask-action], [data-control=split-button], form")].map((element) => `${element.tagName.toLowerCase()}:${Math.round(element.getBoundingClientRect().height)}`).join(",");
+      const full = `${line} boxes=${boxes}`;
+      if (full !== last) log.push(`${now()} FRAME ${full}`);
+      last = `${line} boxes=${q === null ? "" : [...q.querySelectorAll("[data-ask-answer], [data-ask-action], [data-control=split-button], form")].map((element) => `${element.tagName.toLowerCase()}:${Math.round(element.getBoundingClientRect().height)}`).join(",")}`;
       requestAnimationFrame(frame);
     };
     requestAnimationFrame(frame);
@@ -283,6 +344,34 @@ for (const copy of [1, 2, 3, 4, 5, 6]) test(`tree-answer-still #${copy}: an open
     ids.push(((await response.json()) as { readonly id: string }).id);
   }
   const after = await comment(key, `dispatch://${key}`, "A post after the questions.");
+  let landed = false;
+  let stale: { body: Buffer; headers: Record<string, string>; status: number } | undefined;
+  if (process.env.HOLD === "stale") {
+    await page.route("**/api/**", async (route) => {
+      const request = route.request();
+      const url = request.url();
+      if (request.method() === "POST" && url.includes("/answer")) {
+        const response = await route.fetch();
+        await route.fulfill({ response });
+        landed = true;
+        return;
+      }
+      if (request.method() === "GET" && url.includes("/tree?view=conversation")) {
+        if (landed && stale !== undefined) {
+          landed = false;
+          console.log("PROBE served a stale tree read");
+          await route.fulfill(stale);
+          return;
+        }
+        const response = await route.fetch();
+        const body = await response.body();
+        if (!landed) stale = { body, headers: response.headers(), status: response.status() };
+        await route.fulfill({ body, headers: response.headers(), status: response.status() });
+        return;
+      }
+      await route.continue();
+    });
+  }
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   const below = rowOf(page, `comment/${after}`);
   await expect(below).toBeVisible();
