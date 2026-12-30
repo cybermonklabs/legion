@@ -42,7 +42,8 @@ The row then checks that the stand-in holds the echo, the close and any move of 
 After the row's delivery it checks which of those events the stand-in sent, in which order, and which it discarded, and that it holds none.
 Each row checks that Dispatch refuses the parent's close while the child is open, that the parent keeps its slot and preceding attempt, that only the task that declares the child's result waits, that it is taken once and only while ready, that the child's task is taken and closed once, that the parent is closed once, and that no effect happens twice for one input.
 A row where a person moves the child after the close (rows 3, 6, 7, 10 and 11) adds no task, so the child's passed task still stands and the daemon asks Dispatch to close the child again at the person's revision.
-That row checks the second close, that the declared consumer is taken only after it, and that the child's task is taken once.
+In rows 7, 10 and 11 the child's own architect then moves it to `testing`, a display stage no person writes (R47 in INFRA-3570); the display stage is no condition of the close.
+Each of these rows checks the second close, that the declared consumer is taken only after it, and that the child's task is taken once.
 After a restart the daemon relaunches the child's claim, so a restarted row counts the child's task takes, not its process starts.
 The parent with no child input starts its work, keeps its slot, and has its own close refused until a person closes its child.
 
@@ -60,10 +61,10 @@ A notice row the outbox writes but never publishes is not an effect and is liste
 | 4 | `restart-orders` | The daemon stops before the echo and the close reach it; they reach the stream while it is down. | The child's and the parent's, while the daemon is down. |
 | 5 | `restart-orders` | The echo and the close never reach the stream; the boot's listing and the child's history carry them. | The parent's alone; the child's are discarded. |
 | 6 | `restart-orders` | As row 5, with a person's move to `in_progress` after the close. | As row 5. |
-| 7 | `restart-orders` | As row 5, with a person's round trip through `in_progress` back to `testing` after the close. | As row 5. |
+| 7 | `restart-orders` | As row 6, with the child's own architect's move to `testing` after the person's move. | As row 5. |
 | 8 | `listing-orders` | The boot lists the child as it stood before its close; the echo and the close reach the stream while the daemon is down. | As row 4. |
 | 9 | `listing-orders` | As row 8, with the echo and the close reaching the stream only after the boot applied the listing. | The child's and the parent's, after the boot. |
-| 10 | `listing-orders` | The boot lists a person's round trip through `in_progress` back to `testing` after the close; its events reach the stream after the boot. | As row 9. |
+| 10 | `listing-orders` | The boot lists a person's move to `in_progress` after the close, then the child's own architect's move to `testing`; their events reach the stream after the boot. | As row 9. |
 | 11 | `listing-orders` | As row 10, with events that never reach the stream: the boot's listing and the child's history alone carry them. | As row 5. |
 | 12 | `listing-orders` | The boot lists the close over the earlier echo; the events reach the stream after the boot. | As row 9. |
 
