@@ -6904,7 +6904,8 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 		args = append(args, map[bool]string{true: "--data-cache", false: "--no-data-cache"}[shape.DataCacheGB > 0])
 	}
 	args = append(args, c.toolArgs()...)
-	args = append(args, "--reuse-copy", c.path("dumps", strconv.Itoa(d.Index), "copies", prepared.Key, "copy.json"))
+	args = append(args, "--reuse-copy", c.path("dumps", strconv.Itoa(d.Index), "copies", prepared.Key, "copy.json"),
+		"--private-projects", argAfterFlag(cfg.PrepareArgs, "--private-projects"))
 	args = append(args, c.searchIndexArgs(d, prepared)...)
 	if shape.Case == shapeShared {
 		args = append(args, "--neighbour-profile", cfg.NeighbourProfile)
@@ -7774,8 +7775,8 @@ In order:
      run's 24 hours run from its copy's ready time, its copy.json's ready_at (n4-48's from the
      prepared copy's, its move taking no place): each run reuses the copy.json of the copy it clones
      (--reuse-copy, the A' copy's for an A' run, the prepared copy's for every other run, n4-48's
-     among them), whose times shape.json copies, and is given --start-by, that ready time plus 24
-     hours. Every run whose place
+     among them), whose times shape.json copies, holds that copy to -prepare-args' --private-projects none,
+     and is given --start-by, that ready time plus 24 hours. Every run whose place
      frees in time for its clone and patch within its 24 hours (clone_fits) is queued and made once
      a place and its store's room free and its copy is ready, its args then (its instance's
      --delete-after counts from its create), whatever its planned prewarm; one that cannot be
@@ -8112,7 +8113,7 @@ A common defect stays held until -first-passed.`)
 	runLife := fs.Duration("run-life", campaignDeleteAfter, "how long after its create a run's instance is deleted, and 20 minutes later whatever is left of the run: what a run costs at most is this time at its price; a life too short for a shape's planned steps is refused")
 	upArgsFile := fs.String("up-args", "", "a JSON array of up's flags every Job takes, such as --listener-image; none the campaign sets (required)")
 	replayArgsFile := fs.String("replay-args", "", "a JSON array of replay-mix's flags every shape Job takes, such as --mix and --rate-multiple; none the campaign sets (required)")
-	prepareArgsFile := fs.String("prepare-args", "", "a JSON array of prepare's flags every copy takes, such as --private-projects and copy's --multiple; none the campaign sets (required)")
+	prepareArgsFile := fs.String("prepare-args", "", "a JSON array of prepare's flags every copy takes, such as copy's --multiple, with --private-projects none; none the campaign sets (required)")
 	aprimeSQL := fs.String("aprime-sql", "", "the SQL that turns A into A' on the A' copy, before its multiply (required with an A' shape)")
 	neighbourProfile := fs.String("neighbour-profile", "", "neighbour-profile's output, which the copies' neighbour databases and the shared runs' load take, made from the catalog snapshot pair the campaign reads, or from the dry run's seed sizes where it reads none (required with a shared shape)")
 	neighbourSchemaArgs := fs.String("neighbour-schema-args", "", "a JSON array of neighbour-schema's flags but -profile, -repo, -out and -catalog-snapshots, such as -schema-at COMMIT and -release SET=COMMIT: the releases whose schemas the neighbour databases take (required with a shared shape)")
@@ -8967,6 +8968,10 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		if *a.into, err = readCampaignArgs(a.flag, a.file, a.allowEnv); err != nil {
 			return err
 		}
+	}
+	if list := argAfterFlag(cfg.PrepareArgs, "--private-projects"); list != "none" {
+		return errors.New("-prepare-args: a campaign's Jobs take --private-projects none alone, and it must be given. The copy finds by itself the projects " +
+			"that were private at the recovery point; for one switched to private since, restore from a newer recovery point")
 	}
 	if path := argAfterFlag(cfg.ReplayArgs, "--mix-top-up"); path != "" {
 		top, err := readMixTopUp(path)
