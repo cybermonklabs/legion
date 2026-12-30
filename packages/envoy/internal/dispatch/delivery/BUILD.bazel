@@ -399,6 +399,7 @@ go_test(
         "window_task_readiness_test.go",
         "window_unread_test.go",
         "window_unread_ways_test.go",
+        "window_workflow_proof_test.go",
         "xid_window_test.go",
     ],
     args = [
