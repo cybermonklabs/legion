@@ -874,6 +874,7 @@ func checkReopenedMembers(t *testing.T) {
 	if left != 0 {
 		t.Fatalf("%d supervise rows of the re-admitted member remain, want every start of the new run run", left)
 	}
+	t.Logf("TESTER-DUMP the daemon logged:\n%s", logs.String())
 }
 
 func startRequestsOf(t *testing.T, pool *store.Pool, issue string) []record.SuperviseRequest {
