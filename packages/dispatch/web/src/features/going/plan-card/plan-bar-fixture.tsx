@@ -75,6 +75,7 @@ export interface Bar {
   readonly user: UserEvent;
   readonly reopen: (reopening?: Reopening) => void;
   readonly restore: () => void;
+  readonly searchAgain: (hits: readonly SearchResult[]) => Promise<void>;
 }
 
 export const ASKER = "ana@example.com";
@@ -145,8 +146,9 @@ export function openBar({
     can_change: canChange,
     model_configured: false,
   };
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([...hits]));
   const spies = [
-    spyOn(api, "search").mockResolvedValue(searchAnswer([...hits])),
+    search,
     spyOn(api, "getGoingCapability").mockResolvedValue(capability),
     spyOn(api, "getNewIssueSettings").mockResolvedValue({ label: "", session: "" }),
     spyOn(api, "send").mockImplementation((async (
@@ -215,6 +217,13 @@ export function openBar({
       queryClient.clear();
     },
     runs,
+    searchAgain: async (found) => {
+      search.mockResolvedValue(searchAnswer([...found]));
+      await act(async () => {
+        await queryClient.invalidateQueries({ queryKey: ["search"] });
+      });
+      await flush();
+    },
     sent,
     streams: held.reads,
     user: userOnFakeClock(),

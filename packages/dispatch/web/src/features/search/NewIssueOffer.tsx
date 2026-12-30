@@ -52,10 +52,20 @@ export function useNewIssueOffer({
     if (issue === "") return;
     void queryClient.invalidateQueries({ queryKey: ["issues"] });
   }, [issue, queryClient]);
+  const said = (
+    <FilingSaid
+      issue={issue}
+      notes={leftOut(live.local.steps)}
+      onUndo={live.run?.undoable === true && !undone ? live.undoRun : undefined}
+      reason={live.run?.stop_reason ?? undefined}
+      state={here}
+      title={filedTitle(live.run)}
+      undone={undone}
+      working={run !== undefined && !live.ended}
+    />
+  );
   if (!offered || project === undefined) {
-    return here === undefined
-      ? undefined
-      : { row: undefined, said: <FilingSaid issue={issue} state={here} /> };
+    return here === undefined ? undefined : { row: undefined, said };
   }
   const accept = () => {
     setState({ kind: "making", words });
@@ -86,18 +96,7 @@ export function useNewIssueOffer({
             step: { verb: `File as a new issue in ${project}`, words },
           }
         : openRow,
-    said: (
-      <FilingSaid
-        issue={issue}
-        notes={leftOut(live.local.steps)}
-        onUndo={live.run?.undoable === true && !undone ? live.undoRun : undefined}
-        reason={live.run?.stop_reason ?? undefined}
-        state={here}
-        title={filedTitle(live.run)}
-        undone={undone}
-        working={run !== undefined && !live.ended}
-      />
-    ),
+    said,
   };
 }
 
