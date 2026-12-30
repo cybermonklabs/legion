@@ -9,8 +9,9 @@ body: |-
   the default now also covers a build that sets nothing, such as the README's REINDEX, the index
   builds a backfill prints, or one typed by hand. A session that sets its own value keeps it. The
   login that runs the migrations (`databaseUser`) must own the database or be a member of its owner
-  with inherit, or the migration fails with `must be owner of database`. To undo it, roll back to a
-  release without it first, then run its `.down.sql` by hand.
+  with inherit, or the migration fails with `must be owner of database`, which the server's error
+  now explains. To undo it, roll back to a release without it first, then run its `.down.sql` by
+  hand.
 time: 2026-12-30T13:06:49Z
 custom:
     Issue: INFRA-8556

@@ -595,7 +595,7 @@ Before running that SQL on a server that already has `dispatch_app`, `dispatch_o
 
 **The database's own settings.** From the release that holds the migration `20261230125920_one_process_maintenance` on, the migrations set a default of the database `databaseName` (`ALTER DATABASE … SET`), which needs the owner's rights.
 So `databaseUser` must own that database, or be a member of the role that owns it with `INHERIT`: on Cloud SQL, `cloudsqlsuperuser` owns a database made through the API, and a login made through the API is its member.
-A `databaseUser` with neither stops the migration Job at that migration with `must be owner of database`.
+A `databaseUser` with neither stops the migration Job at that migration with `must be owner of database`, or, with `migrateStep` off, each new server's start.
 
 **More than one Dispatch database on an instance.** `dispatch_app` and `dispatch_open` belong to the whole instance, and each Dispatch database grants them that database's tables.
 PostgreSQL lets every login connect to every database until `PUBLIC` loses `CONNECT`.

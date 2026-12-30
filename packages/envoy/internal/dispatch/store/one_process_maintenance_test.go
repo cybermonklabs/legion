@@ -22,16 +22,19 @@ const maintenanceWorkersQuery = `select setting, source from pg_settings where n
 // session of every login there starts with it, and a session may set another value. It applies as
 // production's role applies it: a login with neither superuser nor createrole that is a member of
 // the role owning the database, as a built-in login of Cloud SQL is of cloudsqlsuperuser, through
-// the runner's Exec in a transaction of its own. A second login, which holds no membership, then
-// reads 0 from the database's settings (pg_settings.source "database") in a new session in this
-// database, and not in the server's postgres database. The roles span the cluster, so they take
-// random names and are dropped with the test's database when the test ends
-// (dropRoleAfterTestDatabase). A server whose login cannot create a role skips the test outside
-// CI, saying so.
+// the runner's Exec in a transaction of its own. That login owns no other database of the server,
+// so a migration that set another database's or the server's defaults would fail to apply. A
+// second login, which holds no membership, then reads 0 from the database's settings
+// (pg_settings.source "database") in a new session. The down file, run by the migrating login as
+// an operator runs it (runDownFileAs), takes the setting away and deletes the migration's version
+// row. The roles span the cluster, so they take random names and are dropped with the test's
+// database when the test ends (dropRoleAfterTestDatabase). A server whose login cannot create a
+// role skips the test outside CI, saying so.
 //
 // Control: before the migration the second login's session reads the setting from another source,
-// and the test fails at that point if it reads it from the database. Move the migration's up and
-// down files out of migrations/ and the test fails: no embedded migration carries the version.
+// and the test fails at that point if it reads it from the database. With the DO block's body
+// replaced by null, the catalog holds no such setting and the second login's new session reads the
+// server's value, so both checks fail.
 func TestEveryLoginStartsWithOneProcessForMaintenance(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -143,7 +146,8 @@ func TestEveryLoginStartsWithOneProcessForMaintenance(t *testing.T) {
 	if setting, source := workers(after, "the session after its own set"); setting != "2" || source != "session" {
 		t.Errorf("after its own set the session reads max_parallel_maintenance_workers %s from %q, want 2 from \"session\"", setting, source)
 	}
-	if setting, source := workers(connect(reader, "postgres", "the reading in another database"), "a session of the second login in the server's postgres database"); source == "database" {
-		t.Errorf("a session in the server's postgres database reads max_parallel_maintenance_workers %s from the database's settings, want the migration to reach only its own database", setting)
+	runDownFileAs(t, s, runner, migrator, migrations[at])
+	if setting, source := workers(connect(reader, database, "the reading after the down file"), "a new session of the second login after the down file"); source == "database" {
+		t.Errorf("after %s a new session reads max_parallel_maintenance_workers %s from the database's settings, want the server's value again", migrations[at].DownName, setting)
 	}
 }

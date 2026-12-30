@@ -7,7 +7,8 @@
 -- table whose rows were updated in place (HOT). The runner's concurrent builds (pgmigrate's
 -- indexBuildSettings) and the README's pg_repack and VACUUM FULL commands set 0 in their sessions
 -- already; this default also covers a build that sets nothing: the README's REINDEX, the index
--- builds a backfill prints, a CREATE INDEX inside a transactional migration, one typed by hand.
+-- builds a backfill prints, a CREATE INDEX inside a transactional migration of a later run (a
+-- session the runner opened before this migration keeps its value), one typed by hand.
 -- A VACUUM there also cleans its indexes in one process, since this setting caps its PARALLEL
 -- workers. A build that wants more processes sets its own value in its session.
 --
