@@ -124,7 +124,7 @@ func idleRigDeliveredOnce(t *testing.T, rig *idleWakeRig, issue idleRigIssue, me
 
 func TestAMessageToARootArchitectWhoseOwnExitEndedItsSessionWakesItAndReachesIt(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, podLoadSettle: idleRigFastPodLoadSettle}, nil, idleRigExitedArchitect)
+	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: supervise.RealClock{}}, nil, idleRigExitedArchitect)
 	issue := rig.issue(idleRigExitedArchitect)
 	architect := rig.startArchitect(issue)
 	token := rig.token(architect)

@@ -74,13 +74,15 @@ while IFS= read -r event; do :; done
 		t.Fatalf("the lifecycle waits %s for a receipt, want codexLifecycleReceiptTimeout, %s", role.receiptTimeout, codexLifecycleReceiptTimeout)
 	}
 	// The wiring check above holds production's bound; the missed receipt
-	// needs only a shorter one.
-	role.receiptTimeout = 2 * time.Second
+	// needs only a shorter one. It differs from Write's 2 s write deadline, so
+	// a receipt read bounded by that deadline fails the due check below.
+	role.receiptTimeout = 3 * time.Second
 	// Write must derive its receipt deadline from that field. Record the
-	// deadline it hands the receipt reader. The watchdog ends any receipt read
-	// still pending a second past the configured bound, so a Write that keeps
-	// the 30 s constant, sets no deadline, or bypasses the seam fails here in
-	// seconds instead of waiting out its own deadline.
+	// deadline it hands the receipt reader. A watchdog ends any receipt read
+	// still pending well past the configured bound, so a Write that keeps the
+	// 30 s constant, sets no deadline, clears it, or bypasses the seam fails
+	// here instead of waiting out its own deadline. The receipt deadline, not
+	// the watchdog, has to end the read.
 	dues := make(chan time.Time, 1)
 	role.boundReceipt = func(due time.Time) error {
 		select {
@@ -89,23 +91,24 @@ while IFS= read -r event; do :; done
 		}
 		return role.output.SetReadDeadline(due)
 	}
-	output, cut := role.output, role.receiptTimeout+time.Second
+	output, dueBound, watchdogAt := role.output, role.receiptTimeout+time.Second, role.receiptTimeout+10*time.Second
 	start := time.Now()
-	watchdog := time.AfterFunc(cut, func() { _ = output.SetReadDeadline(time.Now()) })
+	watchdog := time.AfterFunc(watchdogAt, func() { _ = output.SetReadDeadline(time.Now()) })
 	n, err := io.WriteString(input, lifecycleFixtureEvent)
-	watchdog.Stop()
+	// Stop reports false once the timer has expired, so this holds whether or
+	// not the watchdog's goroutine has run yet.
+	if !watchdog.Stop() {
+		t.Fatalf("the unacknowledged lifecycle event's receipt read ran past %s, the configured receipt bound, %s, and a margin: the test's watchdog ended it, not the receipt deadline (Write returned %d bytes, %v)",
+			watchdogAt, role.receiptTimeout, n, err)
+	}
 	if n != len(lifecycleFixtureEvent) || !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("unacknowledged lifecycle event wrote %d bytes and returned %v, want a receipt deadline", n, err)
 	}
-	if elapsed := time.Since(start); elapsed > role.receiptTimeout+10*time.Second {
-		t.Fatalf("the unacknowledged lifecycle event returned after %s, want within %s, the configured receipt bound, %s, and a margin",
-			elapsed, role.receiptTimeout+10*time.Second, role.receiptTimeout)
-	}
 	select {
 	case due := <-dues:
-		if waited := due.Sub(start); waited < role.receiptTimeout || waited > cut {
+		if waited := due.Sub(start); waited < role.receiptTimeout || waited > dueBound {
 			t.Fatalf("the lifecycle write waits for its receipt until %s after the write, want from %s, the configured receiptTimeout, to %s",
-				waited, role.receiptTimeout, cut)
+				waited, role.receiptTimeout, dueBound)
 		}
 	default:
 		t.Fatal("the lifecycle write bounded no receipt wait, want one bounded by receiptTimeout")
