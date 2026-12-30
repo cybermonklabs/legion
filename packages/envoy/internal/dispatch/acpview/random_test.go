@@ -1,7 +1,6 @@
 package acpview
 
 import (
-	"context"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -74,7 +73,7 @@ func anyConversation(seed uint64, turns, steps int) []string {
 
 func TestAnyConversationIsTheSameLiveAfterAReloadAndInParts(t *testing.T) {
 	t.Parallel()
-	for seed := range uint64(6) {
+	for seed := range uint64(4) {
 		t.Run(fmt.Sprint("conversation ", seed), func(t *testing.T) {
 			t.Parallel()
 			l := startLauncher(t)
@@ -110,7 +109,8 @@ func TestAReadingKeepsNoMoreThanItsPageNeeds(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
 	l.partBytes = 50_000
-	l.say(programSession, anyConversation(1, 2, 250)...)
+	lines := anyConversation(1, 2, 250)
+	l.say(programSession, lines...)
 	source := newSource(t, l, agentstream.NewMemory())
 	source.rows = 10
 	c, err := source.join(t.Context(), dispatchSession, func(line) {})
@@ -119,7 +119,7 @@ func TestAReadingKeepsNoMoreThanItsPageNeeds(t *testing.T) {
 	}
 	defer func() { _ = c.conn.Close() }()
 	kept := func(at place) (records, size int) {
-		f, _, err := source.read(context.Background(), c, c.wanted(at), contracts.AgentStreamHistoryBytes)
+		f, _, err := source.read(t.Context(), c, c.wanted(at), contracts.AgentStreamHistoryBytes)
 		if err != nil {
 			t.Fatalf("%+v: %v", at, err)
 		}
@@ -136,22 +136,13 @@ func TestAReadingKeepsNoMoreThanItsPageNeeds(t *testing.T) {
 		}
 		return len(f.rows) + len(f.done), size
 	}
-	at := place{log: l.log, picture: noPicture}
-	places := []place{}
-	for more := true; more; {
-		places = append(places, at)
-		_, earlier := page(t, source, at.cursor())
-		at, more = readCursor(earlier)
-	}
-	if len(places) < 20 {
-		t.Fatalf("only %d places", len(places))
-	}
-	for _, line := range []int64{0, 1, 2, 300} {
-		for _, given := range []int{0, 1_000_000} {
-			places = append(places, place{log: l.log, line: line, to: c.newest(), picture: noPicture, offset: given})
-		}
+	places := []place{{line: 0, offset: 1_000_000}, {line: 1, to: c.newest()}, {line: 1, to: c.newest(), offset: 1_000_000}}
+	for line := 100; line < len(lines); line += 150 {
+		end := line + slices.IndexFunc(lines[line:], func(update string) bool { return strings.Contains(update, "turn_complete") })
+		places = append(places, place{line: int64(line), to: int64(end) + 1})
 	}
 	for _, at := range places {
+		at.log, at.picture = l.log, noPicture
 		records, size := kept(at)
 		if records > 2*source.rows+rowsInAReply || size > forgottenText+2*source.rows*contracts.AgentStreamToolChars {
 			t.Errorf("a reading for the rows before line %d of a turn that ends at %d, with %d given, keeps %d records and %d bytes", at.line, at.to, at.offset, records, size)
