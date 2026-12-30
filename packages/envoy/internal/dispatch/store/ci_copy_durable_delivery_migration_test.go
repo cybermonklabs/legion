@@ -320,20 +320,22 @@ func TestTheCopyDeliveryMigrationPreservesOnlyRecordedRequestAuthority(t *testin
 		{first: 26, last: 28, from: at(5), to: at(30), reason: "consumer_recreated", unmeasured: true},
 		{first: 26, last: 28, from: at(15), to: at(35), reason: "operator_purge", operator: true},
 		{first: 26, last: 28, from: at(12), to: at(40), reason: "operator_purge", operator: true},
+		{first: 35, last: 39, from: at(15), to: at(40), reason: "operator_purge", operator: true},
 	} {
 		insertEvidenceGap(t, ctx, database, g)
 	}
-	execFixture(t, ctx, database, "record the prefix and both guarded replacements",
+	execFixture(t, ctx, database, "record the prefixes and both guarded replacements",
 		`insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase)
 		values (1, 6, 8, 20, $1, $4, 'waiting'), (1, 16, 17, 17, $2, $4, 'waiting'),
-			(1, 26, 28, 28, $3, $4, 'waiting')`, at(10), at(10), at(5), at(30))
+			(1, 26, 28, 28, $3, $4, 'waiting'), (1, 36, 38, 40, $5, $6, 'waiting')`,
+		at(10), at(10), at(5), at(30), at(25), at(50))
 	if err := database.MigrateThrough(ctx, copyDeliveryVersion); err != nil {
 		t.Fatalf("migrate through %d: %v", copyDeliveryVersion, err)
 	}
 	for _, want := range []struct {
 		first, watermark int64
 		earliest         *time.Time
-	}{{6, 20, new(at(10))}, {16, 0, nil}, {26, 0, new(at(15))}} {
+	}{{6, 20, new(at(10))}, {16, 0, nil}, {26, 0, new(at(15))}, {36, 40, new(at(25))}} {
 		var watermark int64
 		var earliest *time.Time
 		if err := database.Pool.QueryRow(ctx, `select coalesce(request_retained_through,0), request_earliest_at

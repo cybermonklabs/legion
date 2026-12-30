@@ -46,6 +46,15 @@ update ci_loss_recovery l set request_retained_through = case when not exists (
     request_earliest_at = previous_authority.earliest_at
 from previous_authority where l.id = previous_authority.id;
 
+-- Older watchers could save checkpoint work while an enclosing gap suppressed its own gap row.
+-- Guarded replacements save an exact gap row in the same transaction as their work.
+update ci_loss_recovery l
+set request_retained_through = l.retained_through, request_earliest_at = l.earliest_at
+where l.phase in ('waiting', 'ready') and not exists (
+    select 1 from ci_event_gaps g
+    where (g.stream_epoch,g.first_seq,g.last_seq) = (l.stream_epoch,l.first_seq,l.last_seq)
+);
+
 -- The read role dispatch_reader reads the new columns, as it reads the rest of the CI lane; none
 -- holds a credential, a key or a token.
 do $$
