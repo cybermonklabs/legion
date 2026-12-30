@@ -524,6 +524,6 @@ exports_files(
         "testdata/dev-only-run-jobs.json",
     ],
     visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )

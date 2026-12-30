@@ -3,19 +3,22 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/projects",
-	Caller:  callerRule{Kind: callerSignedIn},
-	Sight:   sightUntilPrivate,
+	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:   core.SightUntilPrivateForAPI,
 	Description: "List projects. A project with a default repository carries it as default_repo, and a project with none carries no default_repo. Each project carries proven_sessions, true while its proven-sessions setting is on (PUT and DELETE /api/v1/projects/{key}/proven-sessions). A project's default assignee is not listed here: GET /api/v1/settings/project-default-assignees reads it, with the person scope." +
 		" Projects sort by key. Each row has key, name, open_asks, gated_steps, proven_sessions, and " +
 		"created_at. default_repo is present only when the project has a default repository.",
-	Handler:   (*server).listProjects,
-	Successor: successorIs(http.MethodGet, "/projects"),
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:     routeShape{Status: http.StatusOK, Response: []model.Project{}},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).listProjects(arg0, arg1)
+	},
+	Successor: core.SuccessorIs(http.MethodGet, "/projects"),
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: []model.Project{}},
 })
