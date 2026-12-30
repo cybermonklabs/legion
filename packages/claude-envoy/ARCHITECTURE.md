@@ -50,6 +50,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A missing or unreadable rollout behind the thread makes its records unavailable, never empty, and so does the loss of a row that the records name.
   Outside a pod, a fork waits a minute at most for a source that it cannot read (`src/codex/codex-source-reads.ts`).
   Sources that it has not read yet share that minute, and one that it read before gets a minute of its own.
+  A source that was read, but not what lies behind it, counts as read, and each session has its own minute.
   The fork then goes on without that source and the recorded rows behind it, the log names it, and a message in it can show a second time.
   A rollout of the thread, or of an older thread of the session, that is there only in Codex's compressed form counts as unreadable, since a row that no record names would otherwise show again.
   Codex names a new session's rollout before the file exists, so a missing file at that path alone does not make the records unavailable.
@@ -57,10 +58,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Codex writes on in a rollout that is archived or deleted while its session runs, so the transcript follower leaves its file only for a newer one.
   The reader keeps each rollout open and knows it by its inode, so it still reads one that is archived or deleted while the session runs.
   Opening a session's records again uses the store of the first opening, since only that store still holds a rollout that was deleted meanwhile.
-  A rollout that holds a broken row, or whose last read failed, is read again from its first byte, since its end does not show whether an earlier row was put right.
+
+- A rollout that holds a broken row, or whose last read failed, is read again from its first byte, since its end does not show whether an earlier row was put right.
   A broken row of the rollout that the thread writes is passed over, so a message that stands only there counts as not shown.
   A broken row in the part of an older rollout that a later one goes on from makes the thread's records unavailable.
-  Outside a pod the same minute counts for it.
+  Outside a pod, the minute that a fork waits for a source counts for it too.
   A broken first row ends the search for older rollouts at once, since only that row names the one before.
   Only a file that is still at a path can confirm a row.
 
@@ -68,6 +70,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   It reads the rollouts last, since a message moves from a waiting place to a row and never back.
   Nothing goes to Codex before it has answered, and a place that cannot be read holds the message.
   After a minute of that, the agent gets one status line with the reason.
+  A status line waits for the next prompt or tool call of its thread, whichever comes first (`hooks/codex-prompt-hook.ts`, `hooks/codex-tool-hook.ts`).
+  The one about a damaged record file says to repair or remove it, and what a removal loses (`damaged` in `packages/envoy-client/src/host/records.ts`).
+  A whole file of another session, or one with a record that only a newer release can read, gets no such advice.
   A message that waits for such a place, for Codex or for the server's own next look lets later mail pass after about ten seconds at the longest.
   `codex queue` tells nobody the client ID of the entry that it makes, so the server knows that entry by its words and the time in its ID.
   A session that goes on after `/new` or `/resume` outside a pod asks the same about each session that it left in the last 72 hours, but only about what that session had when it was left: what it showed, or what Codex already held for it, does not show in the new one.
@@ -75,7 +80,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Mail that is its own from the start, such as a post on a topic that both sessions follow, shows in each of them.
   A session before that cannot be read holds the new one's mail for a minute at most, and the log names it.
   An older thread of a pod's own session has no such limit, since its messages are this session's own.
-  Only a rollout of such a thread that is damaged from its first row does not hold the session: it goes on without what lies behind that rollout, and the log names it.
+  Only a rollout of such a thread that is damaged from its first row, or whose first row names a history that nothing can go on from, does not hold the session: it goes on without what lies behind that rollout, and the log names it.
 
 - A person's words carry no mark in a Codex rollout, so the server records each `codex queue` run of them before the run starts.
   A run without Codex's own answer that it stored nothing counts as one that Codex can hold.
@@ -102,7 +107,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A card that has no row stays with a hook that still runs, however long that takes; later mail passes it.
   It goes back at once when the hook ended without the second note, since Codex takes a hook's output only after exit code 0.
   After a finished hook it goes back once that Codex process has ended or has left the thread, or once that same turn has ended and the `tool_use_id` stands in a call row of the rollout.
-  With a shared app server the server does not see that the thread was left, so there one message of a turn that stays open can wait until the app server ends.
+  With a shared app server the note also names the load of the thread, since such a server ends a load and not a process.
   In code mode a tool inside a script stands in no call row and can outlive its turn, so there the card goes back once the turn has ended and the note is ten minutes old, which is Codex's default limit for a hook.
   A server that starts again leaves such a card with its hook too: the card that comes again waits for that take, and does not enter the inbox a second time.
   The notes of a take go once the message has its row, or once it goes back.

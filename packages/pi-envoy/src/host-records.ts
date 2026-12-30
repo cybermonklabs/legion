@@ -304,7 +304,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       for (const { text } of namesOf(identity.data)) push(into.acceptedNames, text, post);
     }
     const applied = into.projection.append(records as readonly (string | HostRecord)[]);
-    if (applied.kind === "unavailable") into.failure = applied;
+    if (applied.kind === "unavailable") into.failure = unavailable(applied.reason);
   };
 
   const stepRecords = (into: Fold, entry: object, ordinal: number): void => {

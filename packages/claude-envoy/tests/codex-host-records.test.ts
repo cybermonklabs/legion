@@ -1193,6 +1193,17 @@ const OLDER_DAMAGE: Readonly<
     },
     "unavailable",
   ],
+  "names a history that nothing can go on from": [
+    (path, goesOn) => {
+      rmSync(goesOn)
+      const [first = "", ...rows] = readFileSync(path, "utf8").split("\n")
+      const start = JSON.parse(first) as { readonly payload: object }
+      const history_base = { thread_id: "no thread", end_ordinal_exclusive: 0, end_byte_offset: 0 }
+      const damaged = { ...start, payload: { ...start.payload, history_base } }
+      writeFileSync(path, [JSON.stringify(damaged), ...rows].join("\n"))
+    },
+    "absent",
+  ],
 }
 
 test.each(Object.keys(OLDER_DAMAGE))(
