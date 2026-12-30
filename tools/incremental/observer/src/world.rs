@@ -159,6 +159,10 @@ pub struct World {
     settings: Settings,
     /// The value of each variable as the work was given it.
     given: BTreeMap<String, Got>,
+    /// All variables of the work's first program, each as `NAME=value`.
+    born: HashSet<Vec<u8>>,
+    /// What says where a place is, by the name of the place: the root by its whole path, and what the client told of others.
+    places: Mutex<Vec<(String, Vec<u8>)>>,
     st: Mutex<State>,
     cache: Mutex<Cache>,
     /// The files that were read, until the client takes them.
@@ -208,6 +212,10 @@ impl World {
             Some((_, value)) => value.clone().into_string().map_or(Got::Unknown, Got::Found),
         };
         let given = settings.variables.iter().map(|name| (name.clone(), value(name))).collect();
+        let born = env.iter().map(|(name, value)| [name.as_bytes(), b"=", value.as_encoded_bytes()].concat()).collect();
+        let root = settings.root.as_os_str().as_encoded_bytes();
+        let roots = [Some(root.to_vec()), mem::realpath(root)].into_iter().flatten().filter(|root| !root.is_empty());
+        let places = roots.map(|root| (String::new(), root)).collect();
         let state = State {
             spans: Spans::new(settings.mark.as_deref(), by_family, name),
             answers: Vec::new(),
@@ -231,6 +239,8 @@ impl World {
             read: Mutex::default(),
             settings,
             given,
+            born,
+            places: Mutex::new(places),
             calls: AtomicU64::new(0),
             first: AtomicU64::new(0),
             guard: OnceLock::new(),
@@ -329,7 +339,7 @@ impl World {
 
     /// The work named this path by a whole path, or asked for the directory that it is in. Where it leads below the root,
     /// the work can know where the root is: a result of it holds in that checkout alone ([`Ask::Place`]). The client decides
-    /// what follows from that, and is told which program it was ([`Item::Whole`]): a tool that makes whole paths of its own
+    /// what follows from that, and is told which program it was ([`Item::Root`]): a tool that makes whole paths of its own
     /// tells it nothing. What the first process does before its program starts is the recorder's start, not the work's:
     /// the path of the program that the client gave, and the directories of `PATH` where it is looked for. The client's
     /// identity of the work holds those. Where the kernel does not say whether the program started, it counts.
@@ -345,7 +355,68 @@ impl World {
         // a whole path says where the work is whichever program named it.
         let mut state = self.state();
         let target = state.spans.target(tid);
-        state.spans.note(target, Item::Whole(program), UNKNOWN);
+        state.spans.note(target, Item::Root(program), UNKNOWN);
+    }
+
+    /// Takes what says where the places beside the root are.
+    pub fn places(&self, named: Vec<(String, Vec<u8>)>) {
+        self.places.lock().unwrap_or_else(|held| held.into_inner()).extend(named);
+    }
+
+    /// The places of which this text says where they are.
+    fn told_by(&self, text: &[u8]) -> BTreeSet<String> {
+        let places = self.places.lock().unwrap_or_else(|held| held.into_inner());
+        let is_in = |(_, at): &&(String, Vec<u8>)| !at.is_empty() && text.windows(at.len()).any(|part| part == at);
+        places.iter().filter(is_in).map(|(name, _)| name.clone()).collect()
+    }
+
+    /// The program at this path is started with these variables. Whoever starts it knows them, and so does the program. The
+    /// client's own are no news: it has a question for each already. What the others say of a place is asked once the places
+    /// are known. Where one of them says where the root is, both programs know it.
+    fn hands(&self, tid: i32, path: &[u8], at: u64) {
+        let both = std::cell::LazyCell::new(|| {
+            let gives = String::from_utf8_lossy(&mem::exe(tid)).into_owned();
+            [Some(gives), self.runs_as(tid, path)].into_iter().flatten().collect::<Vec<String>>()
+        });
+        let mut handed = Vec::new();
+        match mem::variables(tid, at) {
+            Ok(all) => {
+                for text in all.into_iter().filter(|one| !self.born.contains(one)) {
+                    if self.told_by(&text).contains("") {
+                        let name = name_in(&text);
+                        handed.extend(both.iter().map(|program| Item::RootIn(name.clone(), program.clone())));
+                    }
+                    handed.push(Item::Handed(text));
+                }
+            }
+            // Nobody can tell what it hands on.
+            Err(_) => handed.extend(both.iter().cloned().map(Item::Root)),
+        }
+        let mut state = self.state();
+        let target = state.spans.target(tid);
+        for one in handed {
+            state.spans.note(target, one, UNKNOWN);
+        }
+    }
+
+    /// The real path of the program that runs where the file at this path is started, for a script that of its interpreter. It is
+    /// empty where nobody can tell, and there is none where no file is there to start.
+    fn runs_as(&self, tid: i32, path: &[u8]) -> Option<String> {
+        let mut at = path.to_vec();
+        for step in 0..6 {
+            let Some(head) = mem::head(&at) else { return (step > 0).then(String::new) };
+            let words = head.strip_prefix(b"#!").and_then(|line| line.split(|byte| *byte == b'\n').next());
+            let Some(word) =
+                words.and_then(|line| line.split(|byte| b" \t".contains(byte)).find(|word| !word.is_empty()))
+            else {
+                return Some(
+                    mem::realpath(&at).map_or_else(String::new, |real| String::from_utf8_lossy(&real).into_owned()),
+                );
+            };
+            let Some(next) = self.named_by(tid, word) else { break };
+            at = next;
+        }
+        Some(String::new())
     }
 }
 
@@ -1110,8 +1181,9 @@ impl World {
 
     /// A program starts: its file, and the files that the kernel opens for it with no call of the process to see, which are
     /// the interpreter of a script and the loader of a dynamic program.
-    fn exec(&self, tid: i32, path: &[u8]) {
+    fn exec(&self, tid: i32, path: &[u8], variables: u64) {
         self.program(tid, path, 0);
+        self.hands(tid, path, variables);
         if !answer::stat(path, true).is_ok_and(|there| answer::runs(there.st_mode)) {
             return;
         }
@@ -1120,6 +1192,7 @@ impl World {
         if new.is_some() {
             self.state().spans.starts(tid, new);
             self.program(tid, path, 0);
+            self.hands(tid, path, variables);
             self.state().spans.starts(tid, None);
         }
     }
@@ -1293,26 +1366,25 @@ impl World {
         }
     }
 
-    /// What a process reads about itself in one of these files says where the root is, if the root is in it: a variable that it
-    /// was started with can hold it, and each file that it has mapped stands there by its whole path.
+    /// What a process reads about itself in one of these files can say where a place is: a variable that it was started with
+    /// can hold it, and each file that it has mapped stands there by its whole path.
     fn own_text(&self, tid: i32, who: i32, name: &[u8]) {
         if ![&b"environ"[..], b"maps", b"smaps", b"numa_maps"].contains(&name) || mem::group(tid) != mem::group(who) {
             return;
         }
-        let root = self.settings.root.as_os_str().as_encoded_bytes();
-        let roots = [Some(root.to_vec()), mem::realpath(root)].map(Option::unwrap_or_default);
-        let holds = |text: &[u8]| {
-            let is_in = |root: &Vec<u8>| !root.is_empty() && text.windows(root.len()).any(|at| at == root);
-            roots.iter().any(is_in)
-        };
-        let is_told = if name == b"environ" {
-            std::fs::read(format!("/proc/{who}/environ")).map_or(true, |all| holds(&all))
+        // All three maps name the same files.
+        let text = if name == b"environ" {
+            std::fs::read(format!("/proc/{who}/environ")).ok()
         } else {
-            // All three name the same files.
-            mem::mapped(who).is_none_or(|files| files.iter().any(|path| holds(path)))
+            mem::mapped(who).map(|files| files.join(&0))
         };
-        if is_told {
-            self.whole(tid, root);
+        let told = text.map_or_else(|| BTreeSet::from([String::new()]), |text| self.told_by(&text));
+        let program = String::from_utf8_lossy(&mem::exe(tid)).into_owned();
+        let mut state = self.state();
+        let target = state.spans.target(tid);
+        for name in told {
+            let one = if name.is_empty() { Item::Root(program.clone()) } else { Item::Place(name) };
+            state.spans.note(target, one, UNKNOWN);
         }
     }
 
@@ -1610,18 +1682,18 @@ impl World {
                 Ok([flags]) => self.fork(tid, flags),
                 Err(error) => self.unread(call, error),
             },
-            SYS_execve => with(cwd, args[0], &|path| self.exec(tid, path)),
+            SYS_execve => with(cwd, args[0], &|path| self.exec(tid, path, args[2])),
             SYS_execveat => {
                 if args[4] & EMPTY != 0 && mem::is_empty(tid, args[1]) {
                     match mem::fd_path(tid, args[0] as i32) {
                         Ok(path) if path.starts_with(b"/memfd:") => {
                             self.gap(tid, "program", "a program that was run from memory".to_owned());
                         }
-                        Ok(path) => self.exec(tid, &path),
+                        Ok(path) => self.exec(tid, &path, args[3]),
                         Err(error) => self.unread(call, error),
                     }
                 } else {
-                    with(args[0], args[1], &|path| self.exec(tid, path));
+                    with(args[0], args[1], &|path| self.exec(tid, path, args[3]));
                 }
             }
             SYS_mkdir | SYS_mknod => with(cwd, args[0], &|path| self.make(tid, path, false)),
@@ -2192,6 +2264,7 @@ impl World {
             })
             .collect();
         let own_names = state.own_names(&listed.iter().map(Vec::as_slice).collect(), target);
+        let (mut asks_root, mut root_in) = (false, HashSet::new());
         for item in items {
             let (place, kind) = match item {
                 Item::Host(what) => {
@@ -2209,9 +2282,28 @@ impl World {
                     facts.push((Ask::Variable(name.clone()), self.given.get(name).cloned().unwrap_or(Got::Unknown)));
                     continue;
                 }
-                Item::Whole(_) => {
-                    if !facts.iter().any(|(ask, _)| matches!(ask, Ask::Place(name) if name.is_empty())) {
+                Item::Place(name) => {
+                    debug_assert!(!name.is_empty(), "who learned where the root is has to be named");
+                    facts.push((Ask::Place(name.clone()), Got::Unknown));
+                    continue;
+                }
+                // The root has its own items, which name the programs.
+                Item::Handed(text) => {
+                    let (name, told) = (name_in(text), self.told_by(text));
+                    let beside = told.into_iter().filter(|place| !place.is_empty());
+                    facts.extend(beside.map(|place| (Ask::Told(name.clone(), place), Got::Unknown)));
+                    continue;
+                }
+                // Each once, however many programs know it.
+                Item::Root(_) => {
+                    if !std::mem::replace(&mut asks_root, true) {
                         facts.push((Ask::Place(String::new()), Got::Unknown));
+                    }
+                    continue;
+                }
+                Item::RootIn(name, _) => {
+                    if root_in.insert(name) {
+                        facts.push((Ask::Told(name.clone(), String::new()), Got::Unknown));
                     }
                     continue;
                 }
@@ -2536,10 +2628,15 @@ impl World {
     }
 }
 
-/// The programs that learned where the root is, in these uses ([`Item::Whole`]).
+/// The name of a variable, of which this is `NAME=value`.
+fn name_in(variable: &[u8]) -> String {
+    answer::text(variable.split(|byte| *byte == b'=').next().unwrap_or(variable))
+}
+
+/// The programs that learned where the root is, in these uses ([`Item::Root`], [`Item::RootIn`]).
 fn programs(items: &[Item]) -> impl Iterator<Item = String> + '_ {
     items.iter().filter_map(|item| match item {
-        Item::Whole(program) => Some(program.clone()),
+        Item::Root(program) | Item::RootIn(_, program) => Some(program.clone()),
         _ => None,
     })
 }

@@ -226,6 +226,7 @@ fn short_ask(ask: &Ask) -> String {
         Ask::Host(what) => format!("the machine's {what}"),
         Ask::Place(name) if name.is_empty() => "where the root is: a call named a path below it whole".to_owned(),
         Ask::Place(name) => format!("where the place {name} is: a call named a path below it whole"),
+        Ask::Told(name, _) => format!("where the root is: a program was started with it in the variable {name}"),
     }
 }
 

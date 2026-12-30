@@ -76,7 +76,7 @@ fn the_record_names_the_programs_that_learned_where_the_root_is() {
 
 /// The program of the work lies below the root, and is given by its whole path or found in a directory of `PATH` there.
 /// That path is the recorder's start, which the client gave, and names no program. The control: `sh` starts the same
-/// program by that path, and is named.
+/// program by that path, and is named. So is the program then, since a shell tells each where it is, in `PWD`.
 #[test]
 fn the_start_of_the_work_names_no_program() {
     let t = |place: &Path| copy("/bin/true", &place.join("t"));
@@ -86,8 +86,9 @@ fn the_start_of_the_work_names_no_program() {
         assert!(!asks_the_place(&seen), "{way:?}");
         let (_, seen, _) = run_with(&["t"], way, false, "{d}:/usr/bin:/bin", t);
         assert_eq!(seen.knows_root, BTreeSet::new(), "{way:?}: found in PATH");
-        let (_, seen, _) = run_with(&["/bin/sh", "-c", "{d}/t"], way, false, "/usr/bin:/bin", t);
-        assert_eq!(seen.knows_root, BTreeSet::from([real("/bin/sh")]), "{way:?}: sh started it");
+        let (_, seen, place) = run_with(&["/bin/sh", "-c", "{d}/t"], way, false, "/usr/bin:/bin", t);
+        let both = [real("/bin/sh"), place.join("t").display().to_string()];
+        assert_eq!(seen.knows_root, BTreeSet::from(both), "{way:?}: sh started it");
         assert!(asks_the_place(&seen), "{way:?}");
     }
 }

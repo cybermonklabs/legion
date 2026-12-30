@@ -995,7 +995,7 @@ fn in_checkout(store: &Path, root: &Path, units: &[&str], given: &[(&str, String
     let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
     engine.arg("run").arg("--store").arg(store).arg("--root").arg(root).arg("--watch");
     // A unit that starts a program names it in a part of its own, for which the plug-in answers.
-    if units.iter().any(|unit| unit.contains("=startby:")) {
+    if units.iter().any(|unit| unit.contains("=startby:")) || given.iter().any(|(name, _)| *name == "HAND_OUT") {
         engine.args(["--accept", "plug-in"]);
     }
     for (name, value) in given {
@@ -1084,6 +1084,52 @@ fn an_argument_of_the_plug_in_that_is_the_root_tells_each_unit_where_it_is() {
     assert_eq!(said.get("plain").map(String::as_str), Some("ran"), "{said:?}");
     let other = names_the_root(false);
     assert_ne!(other.get("plain").map(String::as_str), Some("ran"), "the control: {other:?}");
+}
+
+/// What the engine says of a unit in a second checkout, where the plug-in starts a process for each unit after these words.
+fn handed(words: &[&str], unit: &str) -> String {
+    let name = unit.split('=').next().unwrap();
+    let said = in_another_checkout(&[words, &[unit]].concat(), &|_| vec![("HAND_OUT", "1".to_owned())]);
+    said.get(name).unwrap_or_else(|| panic!("no word of {name}: {said:?}")).clone()
+}
+
+#[test]
+fn a_variable_with_the_root_that_a_plug_in_sets_tells_each_unit_where_it_is_unless_it_hears_who_reads_it() {
+    let plain = "plain=read:data/plain.txt";
+    assert_eq!(handed(&["set:WHERE:{root}/x"], plain), "ran");
+    assert_ne!(handed(&["set:WHERE:nowhere"], plain), "ran", "the control: it names no root");
+    assert_ne!(handed(&["set:WHERE:{root}/x", "hears:WHERE"], plain), "ran", "the plug-in hears who reads it");
+    assert_eq!(handed(&["set:WHERE:{root}/x", "hears:OTHER"], plain), "ran", "it hears of another one");
+    assert_eq!(handed(&["set:WHERE:{root}/x", "set:TOO:{root}", "hears:WHERE"], plain), "ran", "one of two");
+    assert_ne!(handed(&["hears:WHERE"], plain), "ran", "a name that the plug-in does not set is no fault");
+}
+
+#[test]
+fn a_variable_with_the_root_that_a_unit_sets_for_its_own_program_tells_it_where_it_is() {
+    let sets = "sets=sets:data/part.txt";
+    assert_eq!(handed(&[], sets), "ran");
+    assert_ne!(handed(&["hears:WHERE"], sets), "ran", "the plug-in hears who reads it, whoever set it");
+    assert_ne!(handed(&[], "plain=read:data/plain.txt"), "ran", "the control");
+}
+
+/// The place `lib` is another directory in the second run, in the same checkout.
+#[test]
+fn a_variable_with_another_place_in_it_tells_a_unit_where_that_is() {
+    let after_a_move = |value: &str| {
+        let scratch = Scratch::new();
+        scratch.write("data/plain.txt", "the same\n");
+        let run = |at: &str| {
+            let words = [format!("place:lib:{at}"), format!("set:WHERE:{}", value.replace("{lib}", at))];
+            let units = [&words[0], &words[1], "plain=read:data/plain.txt"];
+            in_checkout(&scratch.store_dir(), &scratch.path(""), &units, &[("HAND_OUT", "1".to_owned())])["plain"]
+                .clone()
+        };
+        assert_eq!(run("build/one"), "ran");
+        assert_ne!(run("build/one"), "ran", "the control: it did not move");
+        run("build/two")
+    };
+    assert_eq!(after_a_move("{lib}/x"), "ran");
+    assert_ne!(after_a_move("nowhere"), "ran", "the control: the variable names no place");
 }
 
 /// A plug-in can say that only these programs used something, and what they used alone stays out of the record. The place
