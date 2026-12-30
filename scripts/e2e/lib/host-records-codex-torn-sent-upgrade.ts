@@ -26,6 +26,9 @@ const rowEvidence = (host: CodexHost, words: string): Json[] => host.shown(words
   path: row.rollout.path, start: row.start, end: row.end, route: row.route, text: row.text,
 }));
 
+const DAMAGED = " is damaged, so it counts as missing — ";
+const warningOf = (file: string): string => `envoy: ${file}${DAMAGED}`;
+
 function logs(host: CodexHost, needle: string): LogRow[] {
   const found: LogRow[] = [];
   for (const name of readdirSync(host.codexHome).filter((name) => /^logs_\d+\.sqlite$/.test(name))) {
@@ -177,8 +180,7 @@ async function run(scenarios: CodexScenarios, dir: string, returnsToBase: boolea
     const pendingRole = await role.send(`pending-${heads}`);
     assert.equal(host.shown(pending).length, 0, "The stopped host already showed pending topic mail");
     assert.equal(host.shown(pendingRole).length, 0, "The stopped host already showed pending role mail");
-    const prefix = "envoy: skipping unreadable Codex queue history ";
-    const floors = new Set(logs(host, prefix).map((row) => `${row.file}:${row.id}`));
+    const floors = new Set(logs(host, DAMAGED).map((row) => `${row.file}:${row.id}`));
     record(evidence, {
       stage: "old-release-stopped-and-torn", at: Date.now(), base: BASE, order: returnsToBase ? "base-D-base-D" : "base-D",
       headVisit: heads, oldGeneration, oldProcesses, thread: host.thread, session: host.id,
@@ -197,7 +199,7 @@ async function run(scenarios: CodexScenarios, dir: string, returnsToBase: boolea
     assert.equal(host.stateDir, join(target.file, "..", "..", "..", ".."), "The upgraded pack changed the legacy state directory");
     const observedWarnings = new Map<string, LogRow>();
     const warningRows = (): LogRow[] => {
-      for (const row of logs(host, prefix)) {
+      for (const row of logs(host, DAMAGED)) {
         const key = `${row.file}:${row.id}`;
         if (!floors.has(key)) observedWarnings.set(key, row);
       }
@@ -207,7 +209,7 @@ async function run(scenarios: CodexScenarios, dir: string, returnsToBase: boolea
       await host.resume();
       current = "head";
       await until("the actual Codex log of the torn history", () =>
-        warningRows().some((row) => String(row.feedback_log_body).includes(`${prefix}${target.file} — `))
+        warningRows().some((row) => String(row.feedback_log_body).includes(warningOf(target.file)))
           ? true : undefined, 30_000);
       await until("the valid old queue run's imported person-row", () => imported(host, sibling)[0], 30_000);
       await scenarios.shown(host, pending);
@@ -233,11 +235,11 @@ async function run(scenarios: CodexScenarios, dir: string, returnsToBase: boolea
       await host.idle();
       await until("the actual Codex log of each torn path", () => {
         const rows = warningRows();
-        return damaged.every(({ target }) => rows.some((row) => String(row.feedback_log_body).includes(`${prefix}${target.file} — `))) ? true : undefined;
+        return damaged.every(({ target }) => rows.some((row) => String(row.feedback_log_body).includes(warningOf(target.file)))) ? true : undefined;
       }, 30_000);
       const rows = warningRows();
       for (const { target: broken } of damaged) {
-        const matching = rows.filter((row) => String(row.feedback_log_body).includes(`${prefix}${broken.file} — `));
+        const matching = rows.filter((row) => String(row.feedback_log_body).includes(warningOf(broken.file)));
         assert.equal(matching.length, 1, `The torn path was not warned once in this Codex generation: ${broken.file}`);
       }
       assertFiles(damaged);
@@ -261,7 +263,7 @@ async function run(scenarios: CodexScenarios, dir: string, returnsToBase: boolea
       const isolatedFailure = error instanceof DeadlineError && cause.validImport.length === 0 &&
         cause.pending.length === 0 && cause.pendingRole.length === 0 && livePlugins.length > 0 &&
         resumedPrompt.length > 0 &&
-        rows.filter((row) => String(row.feedback_log_body).includes(`${prefix}${target.file} — `)).length === 1;
+        rows.filter((row) => String(row.feedback_log_body).includes(warningOf(target.file))).length === 1;
       assertFiles(damaged);
       for (const kept of unchanged)
         assert(readFileSync(kept.file).equals(kept.bytes), `The failing D changed ${kept.file}`);
@@ -290,7 +292,7 @@ async function run(scenarios: CodexScenarios, dir: string, returnsToBase: boolea
   const final = warnings.at(-1)!;
   const finalRows = final.read();
   for (const file of final.files) assert.equal(finalRows.filter((row) =>
-    String(row.feedback_log_body).includes(`envoy: skipping unreadable Codex queue history ${file} — `)).length, 1);
+    String(row.feedback_log_body).includes(warningOf(file))).length, 1);
   await host.capture("torn-sent-upgrade-complete");
   record(evidence, { stage: "complete", headVisits: heads, order: returnsToBase ? "base-D-base-D" : "base-D",
     warnings: finalRows, follows: await host.interests(), role: role.name });
