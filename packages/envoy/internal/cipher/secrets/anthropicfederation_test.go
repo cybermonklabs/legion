@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -95,6 +96,7 @@ func (s *anthropicStand) requests() []map[string]any {
 
 type federationRig struct {
 	minter    *secrets.AnthropicFederation
+	identity  *ciphertoken.GoogleAccounts
 	iam       *ciphertokentest.IAMStand
 	anthropic *anthropicStand
 	registry  *metrics.Registry
@@ -107,10 +109,10 @@ func newFederationRig(t *testing.T) *federationRig {
 	t.Helper()
 	ciphertokentest.NewMetadataStand(t)
 	r := &federationRig{iam: ciphertokentest.NewIAMStand(t), anthropic: newAnthropicStand(t), registry: metrics.New(), now: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}
-	identity := &ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: r.iam.Server.URL}
+	r.identity = &ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: r.iam.Server.URL}
 	r.minter = &secrets.AnthropicFederation{
 		Accounts:      map[string]string{"FED_ADMIN": federationAccount},
-		IdentityToken: identity.Read,
+		IdentityToken: r.identity.Read,
 		TokenURL:      r.anthropic.server.URL + "/v1/oauth/token",
 		Retry:         secrets.NewRetry(r.registry),
 		Now:           r.clock,
@@ -155,6 +157,39 @@ func TestTheFederationGrantMintsTheBoundAccountsIdentityToken(t *testing.T) {
 	}
 	if exchanged := r.anthropic.requests(); len(exchanged) != 1 || exchanged[0]["assertion"] != ciphertokentest.IAMIdentityToken {
 		t.Fatalf("the exchange's assertion is %v; want the identity token IAM minted", exchanged)
+	}
+}
+
+func TestTheFederationGrantStopsBeforeIAMWhenTheCutoffPassesDuringDial(t *testing.T) {
+	r := newFederationRig(t)
+	var ended atomic.Bool
+	dialer := &net.Dialer{}
+	transport := &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dialer.DialContext(ctx, network, address)
+		if err == nil {
+			ended.Store(true)
+		}
+		return conn, err
+	}}
+	t.Cleanup(transport.CloseIdleConnections)
+	r.identity.HTTP = &http.Client{Transport: transport}
+	cutoff := errors.New("the legacy grant reached its cutoff")
+	ctx := secrets.WithMintSendCheck(t.Context(), func() error {
+		if ended.Load() {
+			return cutoff
+		}
+		return nil
+	})
+	got, err := r.minter.Mint(ctx, secrets.MintRequest{
+		Name: "FED_ADMIN", Source: "FED_ADMIN", Type: "anthropic-federation", HumanTier: true,
+		Value: federationValue(federationAccount, ""),
+	})
+	if !ended.Load() {
+		t.Fatal("the precursor did not reach the connection boundary")
+	}
+	if len(r.iam.Requests()) != 0 || len(r.anthropic.requests()) != 0 || got.Value != "" || !errors.Is(err, cutoff) {
+		t.Fatalf("after the cutoff, IAM received %d requests and Anthropic %d, value present %t, error %v; want no provider sends and the original cutoff refusal",
+			len(r.iam.Requests()), len(r.anthropic.requests()), got.Value != "", err)
 	}
 }
 
