@@ -1,18 +1,12 @@
 package asof
 
 import (
-	"slices"
-
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 var issueStateTypes = []string{"issue.created", "issue.updated", "issue.closed"}
 
-func IssueStateTypes() []string { return slices.Clone(issueStateTypes) }
-
 var issueClaimTypes = []string{"issue.claimed", "issue.released"}
-
-func IssueClaimTypes() []string { return slices.Clone(issueClaimTypes) }
 
 var (
 	issueStateList = sqlList(issueStateTypes)

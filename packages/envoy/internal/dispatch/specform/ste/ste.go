@@ -126,10 +126,6 @@ func isSpace(r rune) bool {
 	return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f
 }
 
-func spacePattern() *regexp.Regexp {
-	return regexp.MustCompile("^" + spaceClass + "$")
-}
-
 func isWord(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_'
 }
@@ -460,11 +456,6 @@ func (c *columns) at(offset int) int {
 	c.counts += runes(c.text[c.offset:offset])
 	c.offset = offset
 	return c.start + c.counts + 1
-}
-
-func Lint(text string) []Finding {
-	findings, _ := lint(text, true)
-	return findings
 }
 
 func LintVerbs(text string) ([]Finding, Verbs) {

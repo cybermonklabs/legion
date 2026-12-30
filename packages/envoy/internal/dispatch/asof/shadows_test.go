@@ -731,11 +731,11 @@ func TestATupleAssertedOrRetractedAfterTheCutIsNotSeenAtTheCut(t *testing.T) {
 	if got, want := relations(t, ctx), []string{"polish asserted=true", "ship asserted=false"}; !slices.Equal(got, want) {
 		t.Errorf("the relations now are %v, want %v", got, want)
 	}
-	history, err := prioritystore.History(atCut(t, "2026-11-10T11:00:00Z"), w.database.Pool, prioritystore.KindIssue, "ASOF-1", prioritystore.RelationAdvances)
-	if err != nil {
-		t.Fatalf("read the log at the cut: %v", err)
-	}
-	if len(history) != 1 || history[0].ToID != "ship" || !history[0].Asserted {
+	rows, err := w.database.Pool.Query(atCut(t, "2026-11-10T11:00:00Z"), `
+		select to_id, asserted from priority_tuples where from_kind = $1 and from_id = $2 and kind = $3 order by seq`,
+		prioritystore.KindIssue, "ASOF-1", prioritystore.RelationAdvances)
+	history := scanAll(t, rows, err)
+	if len(history) != 1 || history[0]["to_id"] != "ship" || history[0]["asserted"] != true {
 		t.Errorf("the log at the cut is %+v, want the one tuple asserting ship", history)
 	}
 }

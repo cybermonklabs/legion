@@ -24,22 +24,11 @@ const (
 )
 
 type BedrockClient struct {
-	bedrock  *bedrockruntime.Client
-	model    string
-	endpoint string
+	bedrock *bedrockruntime.Client
+	model   string
 }
 
-type BedrockOption func(*BedrockClient)
-
-func WithModel(model string) BedrockOption {
-	return func(c *BedrockClient) { c.model = model }
-}
-
-func WithBaseEndpoint(url string) BedrockOption {
-	return func(c *BedrockClient) { c.endpoint = url }
-}
-
-func NewBedrock(ctx context.Context, opts ...BedrockOption) (*BedrockClient, error) {
+func NewBedrock(ctx context.Context) (*BedrockClient, error) {
 	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithLogger(logging.LoggerFunc(files.LogSDK)))
 	if err != nil {
 		return nil, fmt.Errorf("embed: load AWS configuration: %w", err)
@@ -47,21 +36,16 @@ func NewBedrock(ctx context.Context, opts ...BedrockOption) (*BedrockClient, err
 	if cfg.Region == "" {
 		return nil, errors.New("embed: needs an AWS region: set AWS_REGION, or a region in the shared AWS config")
 	}
-	return NewBedrockWithConfig(cfg, opts...), nil
+	return NewBedrockWithConfig(cfg), nil
 }
 
-func NewBedrockWithConfig(cfg aws.Config, opts ...BedrockOption) *BedrockClient {
-	c := &BedrockClient{model: BedrockModel}
-	for _, opt := range opts {
-		opt(c)
+func NewBedrockWithConfig(cfg aws.Config) *BedrockClient {
+	return &BedrockClient{
+		bedrock: bedrockruntime.NewFromConfig(cfg, func(o *bedrockruntime.Options) {
+			o.HTTPClient = awsbody.Client(o.HTTPClient)
+		}),
+		model: BedrockModel,
 	}
-	c.bedrock = bedrockruntime.NewFromConfig(cfg, func(o *bedrockruntime.Options) {
-		if c.endpoint != "" {
-			o.BaseEndpoint = aws.String(c.endpoint)
-		}
-		o.HTTPClient = awsbody.Client(o.HTTPClient)
-	})
-	return c
 }
 
 func (c *BedrockClient) Identity() string { return c.model }

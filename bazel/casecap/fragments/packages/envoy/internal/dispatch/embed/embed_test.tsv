@@ -24,7 +24,6 @@
 ["TestBedrockEmbedSendsAMaxInputCharsTextWhole"]	300
 ["TestBedrockEmbedSendsInvokeModelRequestShapeAndParsesTheResponse"]	300
 ["TestBedrockEmbedTruncatesAnOverlongTextByRunesNotBytes"]	300
-["TestBedrockIdentityFollowsWithModel"]	300
 ["TestBedrockLimitsAreBedrocksOwn"]	300
 ["TestBedrockThrottledDoesNotMisclassifyAnOrdinaryError"]	300
 ["TestBedrockThrottledRecognizesBedrockThrottleCodesThroughAWrappedError"]	300

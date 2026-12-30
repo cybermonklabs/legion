@@ -32,6 +32,47 @@ An event can hold only a truncated comment body, and edits before `post_body_his
 The time at which the outbox settles an event does not show when each topic received it.
 Where no receipt or reply event at the cut dates a delivery attempt, its state and the fields written by the send cannot be reconstructed.
 
+## Tables read as they stand now
+
+A statement at a cut reads a table that has no shadow as it stands now, so such a read must not show content from after the cut.
+The access predicates read present grants, so an earlier cut cannot restore the right to read content.
+
+Three tables hold only the state of Dispatch's own machinery, and no content:
+
+- `issue_task_progress_rules` holds, for each issue, the version and the rule that its present stored task count was read by.
+  The stamp says whether the stored count is right for the version that it names (`docs.TaskProgressDrift`), and the shadows of `artifacts` and `artifact_versions` decide which version the cut holds.
+  So a stamp of a later version never makes a cut trust that version's count.
+- `search_text_versions_fill` holds how far the fill of the keyword table reached, which decides whether a search at a cut is answered (`store.TextVersionsAt`), and the token that says which marks count.
+- `session_projects_filled` records that the fill of `session_projects` finished, which decides whether `access.SessionClause` reads a session's project pairs.
+
+These tables decide who may read, as it stands now:
+
+- `access_group_members`, `people` and `project_access` give the present membership and grants.
+- `item_person_mentions` decides which logins a limited member can see in the answer.
+- `graph_nodes` gives only a node's visibility (`refs.VisibleKind`, `refs.VisibleEnd`), because the store keeps no history of it.
+
+These tables hold content, and a read at a cut uses only the rows that the cut allows:
+
+- `artifact_version_forms`: the form rows of the versions that the `artifact_versions` shadow gives.
+  A version's form row is written with the version, and a later change to a delta changes no text.
+- `ask_block_texts` and `comment_block_texts`: the texts that a meaning hit covers, of an ask or a comment whose text did not change after the cut.
+- `ask_blocks`: the node and the id of the part that a reply names, which the reply's own row names.
+  The answer leaves out the part's text and whether it is removed (`asks.LeaveOutParts`).
+- `comment_blocks` and `message_blocks`: the node and the id of the block that a reply names, and the blocks of a deleted post, which read removed with no text.
+  The block index rewrites these rows with no event, so the answer leaves out the text of every other block that a reply names, and whether it is removed.
+- `comment_mentions`: the mentions of a comment that the cut holds, where `added_at` is null or at or before the cut.
+- `delivery_intents`: the first try and the end of an attempt that the cut gives as failed, where `settled_at` is at or before the cut.
+- `message_send_request_keys`: the key of a message that the cut holds, which the transaction of a direct Send writes and nothing changes.
+- `document_blocks` and `document_search`: only the documents whose newest version at the cut is their present newest version.
+- `document_block_texts`: the newest text of each block at or before the document's version at the cut, where `document_indexed_versions` holds that version.
+- `embeddings`: the windows of items that did not change after the cut, embedded at or before the cut.
+- `post_body_history`: the body that the first edit or delete after the cut replaced, for an event since the table began.
+  The history read of one post takes as many of its first rows as the post has such events at the cut (`asof.CommentHistoryRowsAtCut`, `asof.MessageHistoryRowsAtCut`).
+- `search_text_versions` and `search_text_versions_spec`: the version of each item that held at the cut (`store.TextVersions.SQL`).
+  A meaning arm at a cut takes the version of the highest `event_seq` of those that started at or before the cut, which is the same version.
+- `text_trees`: the tree of a text that the read shapes, by that text's sum.
+  A tree is a function of its text alone, so it is as true to the cut as its text.
+
 ## Read-only tokens with a cut
 
 Dispatch does not compare a read-only token's cut with `now()`, because the broker refuses a cut later than the trade.
@@ -53,6 +94,9 @@ Production's Cloud SQL runs with JIT off too, so a time measured with JIT on inc
 A statement bound to a cut holds the cut in its text, so Dispatch sends it in pgx's describe-cache mode: the default mode would leave a prepared statement on the connection for each cut.
 pgx has no mode for one batch, so Dispatch sends a batch's statements at a cut one at a time, but for a one-trip batch (`SendBatchInOneTrip`), which it encodes itself and sends whole.
 Name each base table of a shadow with the schema `public`, so that no shadow reads another shadow.
+Write each shadow `NOT MATERIALIZED`, so that PostgreSQL pushes the statement's own filters into it and drops the columns that the statement does not read.
+A materialized shadow is read once, but for every row of its table and with every column.
+On a copy of production's event log, the issue listing took 6.7 s against 8.5 s with the `issues` shadow materialized, one issue's row 0.15 s against 7.5 s, and an issue's asks 0.4 s against 11 s.
 The approval-event GIN index carries `payload ? 'approval'` in its predicate so unrelated ask-event queries do not imply the partial index and scan it whole; candidate reads must state the same predicate to use it.
 Its `fastupdate` setting stays off so lookups do not scan a pending list of unrelated event writes.
 Build it concurrently outside a transaction so ordinary event reads and writes can continue; a failed build can leave an invalid index, which the migration runner removes before retrying.

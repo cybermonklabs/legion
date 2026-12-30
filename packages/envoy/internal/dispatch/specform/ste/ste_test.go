@@ -5,12 +5,22 @@ import (
 	"math/bits"
 	"math/rand/v2"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"unicode"
 	"unicode/utf8"
 )
+
+func Lint(text string) []Finding {
+	findings, _ := lint(text, true)
+	return findings
+}
+
+func spacePattern() *regexp.Regexp {
+	return regexp.MustCompile("^" + spaceClass + "$")
+}
 
 func sameFindings(got, want []Finding) bool {
 	if len(got) == 0 && len(want) == 0 {

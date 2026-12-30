@@ -260,7 +260,7 @@ func TestARunnerThatLostItsKeySendsNoFurtherStatement(t *testing.T) {
 			}
 			if later == nil {
 				var err error
-				if later, err = telemetry.Migrate(ctx, client, telemetry.Unlocked); err != nil {
+				if later, err = telemetry.Migrate(ctx, client, telemetrytest.Unlocked); err != nil {
 					return err
 				}
 			}
@@ -294,7 +294,7 @@ func runTwo(t *testing.T, client *telemetry.Client) int {
 	held := func(ctx context.Context, fn func(context.Context, func(context.Context) error) error) error {
 		key.Lock()
 		defer key.Unlock()
-		return telemetry.Unlocked(ctx, fn)
+		return telemetrytest.Unlocked(ctx, fn)
 	}
 	var wait sync.WaitGroup
 	results := make([][]int, 2)
@@ -823,7 +823,7 @@ func TestAnEmptyBootStoresTheFirstSnapshotAfterAStreamRow(t *testing.T) {
 	options.KeepSchema = true
 	store := sharedStore.Start(t, options)
 	ctx := t.Context()
-	stored := telemetry.Run(ctx, telemetry.Config{URL: store.URL, Schema: telemetrytest.Schema}, telemetry.Unlocked,
+	stored := telemetry.Run(ctx, telemetry.Config{URL: store.URL, Schema: telemetrytest.Schema}, telemetrytest.Unlocked,
 		func(context.Context) ([]telemetry.Visibility, error) { return nil, nil }, clock.Real(), time.Hour)
 	if stored == nil {
 		t.Fatal("empty boot Run returned no snapshot")

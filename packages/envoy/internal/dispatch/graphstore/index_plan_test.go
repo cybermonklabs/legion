@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -27,8 +28,7 @@ import (
 // The nodes the reads under test are taken on. probe is one node among thousands, whose own
 // tuples are a handful out of a log of about 10,800: that is the shape a current read has in
 // production, and the shape the four read indexes exist for. crowded is the node with a long
-// inbox, where TuplesIntoNode naming its kinds reads one index scan per kind and stops at the
-// limit, and naming none has no kind to scan by and reads that whole inbox (requireWholeInbox).
+// inbox, so that the log holds one node far busier than the rest.
 const (
 	probeKind   = "block"
 	probeID     = "GRAPH/seed#probe"
@@ -36,20 +36,8 @@ const (
 	crowdedID   = "GRAPH/seed#crowded"
 )
 
-// crowdedInboxKinds are the kinds the seed spreads the crowded node's inbox over. The inbox read
-// does not take its kind list from here: it names the kinds the store holds into that node
-// (inboxKindsInTheStore), so a kind a later writer first states into a node is a kind the read
-// names that same day, where a list written out in Go would leave it out of the inbox without a
-// word. The seed adds one kind this list lacks (crowdedSupertagKind) to hold that to it.
+// crowdedInboxKinds are the kinds the seed spreads the crowded node's inbox over.
 var crowdedInboxKinds = []string{"replies_to", "mentions", "answers", "part_of", "anchored_to"}
-
-// The supertag node that states one tuple into the crowded node under a kind crowdedInboxKinds
-// lacks, at a time after every tuple the seed appends there, so it heads the crowded node's
-// inbox: an inbox read that named the seed's own list would answer every row but that one.
-const (
-	crowdedSupertagID   = "decision"
-	crowdedSupertagKind = "exemplified_by"
-)
 
 // How many rows each shape of the seed appends: a hundredth of each count of the reference seed,
 // whose log holds 1,050,322 tuples and whose plans these reads keep, so the shapes and their
@@ -78,13 +66,12 @@ const (
 // spread 120,000 replies over 40,000 blocks.
 const seedInboxBlocks = 400
 
-// planSeedFloor is the fewest tuples the log may hold (requirePlanSeedSize). The 16 plans of this
+// planSeedFloor is the fewest tuples the log may hold (requirePlanSeedSize). The 10 plans of this
 // test were explained at seeds smaller than the reference seed of 1,050,322 tuples: each kept the
 // plan it has at the reference seed down to 5,586 tuples, the smallest seed whose plans were
-// compared with it, but the control under force_custom_plan, which read the same whole inbox
-// through another node (requireWholeInbox); the test still passed at 2,961 tuples; and at 1,386
-// tuples CurrentOut and AsOfOut under force_custom_plan read graph_tuples through no index. A
-// seed under this floor has no measured margin.
+// compared with it; the test still passed at 2,961 tuples; and at 1,386 tuples CurrentOut under
+// force_custom_plan read graph_tuples through no index. A seed under this floor has no measured
+// margin.
 const planSeedFloor = 8000
 
 // analyzeSampleRows is the SQL that reads how many rows ANALYZE samples of a table, which is the
@@ -101,9 +88,6 @@ const analyzeSampleRows = `300 * current_setting('default_statistics_target')::i
 // of this size at the insert; the three indexes carrying to_id are partial on to_kind <>
 // 'value' for exactly that reason (20261109013400_graph_store.up.sql).
 const longValueBytes = 3 * 1024
-
-// inboxLimit is the bound the inbox reads under test take.
-const inboxLimit = 50
 
 // planCacheModes are the two plans Postgres holds one prepared statement to, and every read
 // below is explained under both. pgx prepares the statements this package sends, so the plan
@@ -142,15 +126,10 @@ var planCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 // are held to graph_tuples_as_of_out and graph_tuples_as_of_in alone, and so is the walk of the
 // nodes beneath one node, every step of it a read into a node it reached (storeReads says why).
 //
-// The one read held to the opposite is the inbox read naming no kind (requireWholeInbox), the
-// control: with no kind to scan by it reads the crowded node's whole inbox under either mode,
-// which is what naming the kinds buys. Under the generic plan it still reads that inbox through
-// an index and not by a scan of the log, and the run prints the rows it read.
-//
 // It also prints the bytes a row the store costs at this test's own size (reportBytesARow), a
 // figure the sizing's growth projection does not read.
 //
-// The seed's floor (planSeedFloor) is proven only for the 16 plans this test reads, the 8 reads
+// The seed's floor (planSeedFloor) is proven only for the 10 plans this test reads, the 5 reads
 // of storeReads under both modes, each compared with its plan on the reference seed of 1,050,322
 // tuples. A read added to this test must have its plans compared with its plans on that
 // seed in the same way. Copy this file, multiply each seed count of the copy by 100
@@ -173,11 +152,7 @@ var planCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 //	diff <(shape million.txt) <(shape small.txt)
 //
 // The diff must show no line of the new read; a read whose plan differs is not checked at this
-// size, and needs a larger seed found the same way. For the 16 plans the diff shows two things:
-// the control under force_custom_plan, which read the whole inbox by a parallel sequential scan
-// of the log on the seed of a million and reads it by a bitmap scan of graph_tuples_as_of_in at
-// this size (requireWholeInbox), and the count of rows the control read under each mode, which is
-// the size of the inbox.
+// size, and needs a larger seed found the same way.
 func TestEveryCurrentStoreReadRunsThroughTheTupleIndexes(t *testing.T) {
 	ctx := context.Background()
 	requireIndexSetOfTheFirstMigration(t)
@@ -185,7 +160,6 @@ func TestEveryCurrentStoreReadRunsThroughTheTupleIndexes(t *testing.T) {
 	pool := database.Pool
 	requireIndexSetInTheCatalog(t, ctx, pool)
 	seedTupleLog(t, ctx, pool)
-	writeSupertagIntoTheCrowdedNode(t, ctx, pool)
 	writeProbeTuples(t, ctx, pool)
 	longValue := writeOneLongValue(t, ctx, pool)
 	writeSubtree(t, ctx, pool)
@@ -199,7 +173,7 @@ func TestEveryCurrentStoreReadRunsThroughTheTupleIndexes(t *testing.T) {
 	reportBytesARow(t, ctx, pool, rows)
 
 	reference := walkTheWholeLog(t, ctx, pool)
-	readback, ok, err := CurrentValue(ctx, pool, longValueKind, longValueID, longValueAttribute)
+	readback, ok, err := graphstoretest.CurrentValue(ctx, pool, longValueKind, longValueID, longValueAttribute)
 	if err != nil || !ok {
 		t.Fatalf("read back the %d-byte value: found %v, %v", longValueBytes, ok, err)
 	}
@@ -227,25 +201,10 @@ func requireReadRunsThroughTheIndexes(
 	plan, text := explainRecorded(t, ctx, pool, read.name, mode, read.statement)
 	subject := read.name + " under " + mode
 	t.Logf("%s:\n%s", subject, text)
-	if read.wantWholeInbox {
-		requireWholeInbox(t, subject, mode, plan, text)
-		return
-	}
 	if explaintest.SeqScansRelation(t, plan, "graph_tuples") {
 		t.Errorf("%s scans graph_tuples:\n%s", subject, text)
 	}
 	scans := readIndexScans(t, plan)
-	switch {
-	case read.wantMergedInTime && len(scans) != read.wantIndexScans:
-		// A read merged in time order reads one index scan for each kind it names and no
-		// more: a scan more than that is a branch reading graph_tuples for nothing the
-		// answer holds, and the count of branches is the count of kinds.
-		t.Errorf("%s reads graph_tuples through %d index scans, want exactly %d, one for each kind it names:\n%s",
-			subject, len(scans), read.wantIndexScans, text)
-	case len(scans) < read.wantIndexScans:
-		t.Errorf("%s reads graph_tuples through %d index scans, want %d, one for each kind it names:\n%s",
-			subject, len(scans), read.wantIndexScans, text)
-	}
 	if len(scans) == 0 {
 		t.Errorf("%s reads graph_tuples through no index at all:\n%s", subject, text)
 	}
@@ -261,40 +220,6 @@ func requireReadRunsThroughTheIndexes(
 		requireIndexCondition(t, subject, scan, text)
 	}
 	keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, subject, explaintest.CondOptional)
-	if read.wantMergedInTime && !planHolds(t, plan, "Merge Append") {
-		t.Errorf("%s does not merge its kinds in time order (no Merge Append node):\n%s", subject, text)
-	}
-}
-
-// requireWholeInbox holds the read that names no kind to what naming none costs: the crowded
-// node's whole inbox, every row of it read and all but inboxLimit of them thrown away. How the
-// planner reaches those rows differs by mode and by size - under the custom plan, which sees the
-// node's own values, by a bitmap scan of graph_tuples_as_of_in at this test's size and by a
-// parallel sequential scan of the log on the seed of a million; under the generic plan, which
-// does not, by the whole of one index range sorted at either size - so what is held here is the
-// rows the plan read out of graph_tuples rather than the node it read them with. The generic
-// plan is the one production runs, and it does not see the node's values, so it reads the inbox
-// through an index: a generic plan that scans the log reads every node's tuples to answer one
-// node's, which costs more than the whole inbox, so it fails here too. The rows read are printed
-// on success as well, so the cost is on the record.
-func requireWholeInbox(t *testing.T, subject, mode string, plan json.RawMessage, text string) {
-	t.Helper()
-	if mode == "force_generic_plan" && explaintest.SeqScansRelation(t, plan, "graph_tuples") {
-		t.Errorf("%s scans graph_tuples, and under the generic plan this read takes the crowded node's inbox through an index and sorts it:\n%s",
-			subject, text)
-	}
-	// EXPLAIN reports a parallel node's rows per loop and rounds them to two places, so a whole
-	// inbox read in three loops, two workers and the leader, can read back a fraction of a row
-	// short of the inbox. On the seed of a million the custom plan read the inbox of 400,000 in
-	// three loops; at this size neither plan reads it in parallel. One row of slack covers
-	// that rounding, and a plan that read any less than the inbox falls short of it by thousands.
-	rows := tupleRowsRead(t, plan)
-	if rows+1 < seedCrowdedInbox {
-		t.Errorf("%s reads %.0f rows of graph_tuples, and naming no kind is supposed to cost the whole inbox of %d rows:\n%s",
-			subject, rows, seedCrowdedInbox, text)
-		return
-	}
-	t.Logf("%s reads %.0f rows of graph_tuples, the whole inbox of %d rows", subject, rows, seedCrowdedInbox)
 }
 
 // requireIndexCondition holds one index scan of graph_tuples to narrowing the index on a
@@ -319,36 +244,25 @@ func requireIndexCondition(t *testing.T, subject string, scan planNode, text str
 }
 
 // storeRead is one read under test: what it is called, the statement and arguments the package
-// sent for it, whether its plan is the whole-inbox read that naming no kind costs, how many
-// index scans of graph_tuples it must hold, whether those are merged in time order, and the one
-// read index every scan must take where the read is held to one. The answer each read gave is
-// compared with the reference walk before the plan is explained, so a read that is wrong fails
-// on its answer rather than on its plan.
+// sent for it, and the one read index every scan must take where the read is held to one. The
+// answer each read gave is compared with the reference walk before the plan is explained, so a
+// read that is wrong fails on its answer rather than on its plan.
 type storeRead struct {
-	name             string
-	statement        recordedStatement
-	wantWholeInbox   bool
-	wantIndexScans   int
-	wantMergedInTime bool
-	wantOnlyIndex    string
+	name          string
+	statement     recordedStatement
+	wantOnlyIndex string
 }
 
-// storeReads runs each read the package states, checks its answer against the reference walk and
-// returns the statement each one sent. The eight reads are the five current and as-of reads of
-// one node, the history of one of its relations, the walk of the nodes beneath the subtree's root,
-// and the inbox read of the crowded node naming every kind the store holds into it; the ninth, the
-// inbox read naming no kind, is the negative control that shows the kind list is what keeps that
-// read off the whole inbox.
+// storeReads runs each read under test, checks its answer against the reference walk and returns
+// the statement each one sent. The five reads are the three current reads of one node, the history
+// of one of its relations, and the walk of the nodes beneath the subtree's root.
 func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference logReference) []storeRead {
 	t.Helper()
 	recorder := &recordedQueryer{Queryer: pool}
-	reads := make([]storeRead, 0, 9)
-	record := func(name string, wantWholeInbox bool, wantIndexScans int, merged bool) {
+	reads := make([]storeRead, 0, 5)
+	record := func(name string) {
 		t.Helper()
-		reads = append(reads, storeRead{
-			name: name, statement: recorder.last(t), wantWholeInbox: wantWholeInbox,
-			wantIndexScans: wantIndexScans, wantMergedInTime: merged,
-		})
+		reads = append(reads, storeRead{name: name, statement: recorder.last(t)})
 	}
 
 	out, err := CurrentOut(ctx, recorder, probeKind, probeID, nil)
@@ -356,7 +270,7 @@ func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference l
 		t.Fatalf("CurrentOut: %v", err)
 	}
 	requireSameTuples(t, "CurrentOut", out, reference.currentOut)
-	record("CurrentOut", false, 1, false)
+	record("CurrentOut")
 	// graph_tuples_current leaves delivered_to out, and a read of every kind, or of the kinds it
 	// is handed, cannot prove that kind absent: it takes the index that keys every kind out of a node.
 	reads[len(reads)-1].wantOnlyIndex = "graph_tuples_as_of_out"
@@ -366,7 +280,7 @@ func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference l
 		t.Fatalf("CurrentIn: %v", err)
 	}
 	requireSameTuples(t, "CurrentIn", in, reference.currentIn)
-	record("CurrentIn", false, 1, false)
+	record("CurrentIn")
 	// graph_tuples_current_in keys the far end with the near end after it, for the graph's own
 	// reads into a node, and its predicate leaves this read out: it lists the kinds of node it ends
 	// at and graph_edges' own tests of kinds as literals, and this read binds the node's kind and
@@ -374,7 +288,7 @@ func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference l
 	// this one.
 	reads[len(reads)-1].wantOnlyIndex = "graph_tuples_as_of_in"
 
-	value, found, err := CurrentValue(ctx, recorder, probeKind, probeID, probeAttribute)
+	value, found, err := graphstoretest.CurrentValue(ctx, recorder, probeKind, probeID, probeAttribute)
 	if err != nil {
 		t.Fatalf("CurrentValue: %v", err)
 	}
@@ -382,7 +296,7 @@ func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference l
 		t.Errorf("CurrentValue answers %q/%v, and the walk of the whole log answers %q/%v",
 			value, found, reference.currentValue, reference.currentValueFound)
 	}
-	record("CurrentValue", false, 1, false)
+	record("CurrentValue")
 	// The current value binds to_kind = 'value', and the plan is where that is read. Its one
 	// read index is the one partial on that predicate, and the planner takes a partial index
 	// only where the statement's own predicate implies the index's, under the generic plan as
@@ -391,27 +305,13 @@ func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference l
 	// them, so the answer alone would not catch it.
 	reads[len(reads)-1].wantOnlyIndex = valueReadIndex(t)
 
-	asOfOut, err := AsOfOut(ctx, recorder, probeKind, probeID, probeAsOf(), nil)
-	if err != nil {
-		t.Fatalf("AsOfOut: %v", err)
-	}
-	requireSameTuples(t, "AsOfOut", asOfOut, reference.asOfOut)
-	record("AsOfOut", false, 1, false)
-
-	asOfIn, err := AsOfIn(ctx, recorder, probeKind, probeID, probeAsOf(), nil)
-	if err != nil {
-		t.Fatalf("AsOfIn: %v", err)
-	}
-	requireSameTuples(t, "AsOfIn", asOfIn, reference.asOfIn)
-	record("AsOfIn", false, 1, false)
-
 	// History answers in log order, so its answer is held to the walk's row for row.
 	history, err := History(ctx, recorder, probeKind, probeID, probeRelation)
 	if err != nil {
 		t.Fatalf("History: %v", err)
 	}
 	requireSameOrder(t, "History", history, reference.history)
-	record("History", false, 1, false)
+	record("History")
 
 	// The walk beneath a node is one recursive statement, each step of it the current part_of
 	// tuples into a node the step before reached, read by that node's kind and id as CurrentIn's
@@ -422,70 +322,10 @@ func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference l
 		t.Fatalf("nodesBeneath: %v", err)
 	}
 	requireSameNodes(t, "nodesBeneath", beneath, reference.beneath)
-	record("nodesBeneath", false, 1, false)
+	record("nodesBeneath")
 	reads[len(reads)-1].wantOnlyIndex = "graph_tuples_as_of_in"
 
-	kinds := inboxKindsInTheStore(t, ctx, pool)
-	inbox, err := TuplesIntoNode(ctx, recorder, crowdedKind, crowdedID, kinds, inboxLimit)
-	if err != nil {
-		t.Fatalf("TuplesIntoNode: %v", err)
-	}
-	// Naming every kind the store holds into the node is reading every tuple into it, so the
-	// answer is the whole inbox's.
-	requireSameOrder(t, "TuplesIntoNode naming the kinds the store holds", inbox, reference.inboxAnyKind)
-	record("TuplesIntoNode naming the kinds the store holds", false, len(kinds), true)
-	requireBindsKind(t, reads[len(reads)-1], crowdedSupertagKind)
-
-	unkinded, err := TuplesIntoNode(ctx, recorder, crowdedKind, crowdedID, nil, inboxLimit)
-	if err != nil {
-		t.Fatalf("TuplesIntoNode naming no kind: %v", err)
-	}
-	requireSameOrder(t, "TuplesIntoNode naming no kind", unkinded, reference.inboxAnyKind)
-	record("TuplesIntoNode naming no kind", true, 0, false)
 	return reads
-}
-
-// inboxKindsInTheStore is the kinds of every tuple the store holds into the crowded node, which
-// is the kind list the inbox read names. It is read off graph_tuples rather than written out
-// here, and held to holding both the seed's own kinds and the supertag's, which the seed's list
-// lacks: a list that missed the supertag's kind would read an inbox without its newest row.
-func inboxKindsInTheStore(t *testing.T, ctx context.Context, pool *store.Pool) []string {
-	t.Helper()
-	if slices.Contains(crowdedInboxKinds, crowdedSupertagKind) {
-		t.Fatalf("crowdedInboxKinds holds %s, so a read naming that list would name it too, and nothing tells the store's kinds from the list", crowdedSupertagKind)
-	}
-	rows, err := pool.Query(ctx, `
-		select distinct kind from graph_tuples
-		where to_kind = $1 and to_id = $2 and to_kind <> '`+KindValue+`'
-		order by kind`, crowdedKind, crowdedID)
-	if err != nil {
-		t.Fatalf("read the kinds the store holds into %s/%s: %v", crowdedKind, crowdedID, err)
-	}
-	kinds, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the kinds the store holds into %s/%s: %v", crowdedKind, crowdedID, err)
-	}
-	for _, want := range append(slices.Clone(crowdedInboxKinds), crowdedSupertagKind) {
-		if !slices.Contains(kinds, want) {
-			t.Fatalf("the store holds the kinds %v into %s/%s, and the seed wrote %s there", kinds, crowdedKind, crowdedID, want)
-		}
-	}
-	t.Logf("the store holds %d kinds into %s/%s: %v", len(kinds), crowdedKind, crowdedID, kinds)
-	return kinds
-}
-
-// requireBindsKind holds the inbox read to binding kind, the one the store holds and the seed's
-// own list lacks: the kinds are the statement's arguments, so a read that named a list of its
-// own rather than the store's would bind every kind but that one.
-func requireBindsKind(t *testing.T, read storeRead, kind string) {
-	t.Helper()
-	bound := slices.ContainsFunc(read.statement.args, func(argument any) bool {
-		text, ok := argument.(string)
-		return ok && text == kind
-	})
-	if !bound {
-		t.Errorf("%s binds %v, which is not the kinds the store holds: it leaves out %s", read.name, read.statement.args, kind)
-	}
 }
 
 // recordedStatement is one statement a read sent, with the arguments it bound.
@@ -690,20 +530,6 @@ func readIndexScans(t *testing.T, plan json.RawMessage) []planNode {
 	return scans
 }
 
-// tupleRowsRead is how many rows of graph_tuples the plan read: every node that names the
-// relation, its rows times the times it ran. It is what tells a read of a page of an index from
-// a read of the whole log, whichever node either one took.
-func tupleRowsRead(t *testing.T, plan json.RawMessage) float64 {
-	t.Helper()
-	var rows float64
-	for _, node := range planNodes(t, plan) {
-		if node.Relation == "graph_tuples" {
-			rows += node.ActualRows * node.ActualLoops
-		}
-	}
-	return rows
-}
-
 // planHolds reports whether plan holds a node of the named type at any depth.
 func planHolds(t *testing.T, plan json.RawMessage, nodeType string) bool {
 	t.Helper()
@@ -791,7 +617,7 @@ func seedTupleLog(t *testing.T, ctx context.Context, pool *store.Pool) {
 		},
 		{
 			// Replies into ordinary blocks: an inbox of a handful rather than of thousands,
-			// which is what CurrentIn and AsOfIn are read on.
+			// which is what CurrentIn is read on.
 			name: "ordinary inboxes",
 			rows: seedOrdinaryInbox,
 			sql: insert + `select 'comment', 'GRAPH/r' || n, 'replies_to', 'block', 'GRAPH/seed#b' || (n % ` +
@@ -817,7 +643,7 @@ func seedTupleLog(t *testing.T, ctx context.Context, pool *store.Pool) {
 		},
 		{
 			// Tuples whose at runs backwards as their seq runs forwards: a log's order and its
-			// times are two orders, and an as-of read answers in the second.
+			// times are two orders, and a current read answers in the first.
 			name: "tuples whose time runs against the log",
 			rows: seedTimeReversedTuples,
 			sql: insert + `select 'block', 'GRAPH/seed#b' || (n + 1), 'part_of', 'artifact', 'GRAPH/doc',
@@ -846,29 +672,7 @@ func kindArray(kinds []string) string {
 	return "array[" + strings.Join(literals, ",") + "]"
 }
 
-// writeSupertagIntoTheCrowdedNode writes one supertag node through Write, with one tuple into
-// the crowded node under crowdedSupertagKind, a kind the seed's own list lacks. It is timed after
-// every tuple the seed appends into that node, so it heads that node's inbox and an inbox read
-// that names the seed's list rather than the store's kinds answers every row but this one.
-func writeSupertagIntoTheCrowdedNode(t *testing.T, ctx context.Context, pool *store.Pool) {
-	t.Helper()
-	at := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
-	who := model.Actor{Kind: "user", ID: "alice"}
-	const event = 9200001
-	node := Node{
-		Kind: "supertag", ID: crowdedSupertagID, Supertag: "supertag",
-		Visibility: VisibilityProject, State: StateLive,
-		MadeAt: at, MadeBy: who, SourceEvent: event,
-	}
-	tuple := Tuple{
-		FromKind: "supertag", FromID: crowdedSupertagID, Kind: crowdedSupertagKind,
-		ToKind: crowdedKind, ToID: crowdedID, At: at, Who: who, SourceEvent: event, Asserted: true,
-	}
-	writeInOneTransaction(t, ctx, pool, []Node{node}, []Tuple{tuple},
-		fmt.Sprintf("the supertag %s's tuple into %s/%s", crowdedSupertagID, crowdedKind, crowdedID))
-}
-
-// The probe node's own attribute and relations, and the moment the as-of reads are taken at.
+// The probe node's own attribute and relation.
 const (
 	probeAttribute = "text"
 	probeRelation  = "mentions"
@@ -879,10 +683,6 @@ const (
 func probeStart() time.Time {
 	return time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
 }
-
-// probeAsOf is the moment AsOfOut and AsOfIn are read at: inside the probe's own writes, so the
-// answer is neither its whole history nor nothing.
-func probeAsOf() time.Time { return probeStart().Add(150 * time.Minute) }
 
 // writeProbeTuples states the probe node's facts through Write, the package's own writer, in
 // five transactions: an attribute changed, a relation retracted and another stated with a time
@@ -922,8 +722,7 @@ func writeProbeTuples(t *testing.T, ctx context.Context, pool *store.Pool) {
 			},
 		},
 		{
-			// Written after the two above and timed before them: an as-of read answers it at a
-			// moment the log had not reached it.
+			// Written after the two above and timed before them.
 			event: 9000003,
 			tuples: []Tuple{
 				{FromKind: probeKind, FromID: probeID, Kind: probeRelation, ToKind: "issue", ToID: "GRAPH-8",
@@ -931,8 +730,7 @@ func writeProbeTuples(t *testing.T, ctx context.Context, pool *store.Pool) {
 			},
 		},
 		{
-			// One inbound relation before the as-of moment and one after it, so the as-of read
-			// into the node answers a part of its inbox rather than all of it or none.
+			// Two inbound relations, one of which the next write retracts.
 			event: 9000004,
 			tuples: []Tuple{
 				{FromKind: "comment", FromID: "GRAPH/cp1", Kind: "replies_to", ToKind: probeKind, ToID: probeID,
@@ -943,7 +741,7 @@ func writeProbeTuples(t *testing.T, ctx context.Context, pool *store.Pool) {
 		},
 		{
 			// The retraction of that second one, timed before the tuple it retracts: the newest
-			// word by log order and the newest word at a moment are two different tuples here.
+			// word by log order and the newest by time are two different tuples here.
 			event: 9000005,
 			tuples: []Tuple{
 				{FromKind: "comment", FromID: "GRAPH/cp2", Kind: probeRelation, ToKind: probeKind, ToID: probeID,
@@ -1125,10 +923,7 @@ type logReference struct {
 	currentIn         []int64
 	currentValue      string
 	currentValueFound bool
-	asOfOut           []int64
-	asOfIn            []int64
 	history           []int64
-	inboxAnyKind      []int64
 	beneath           []string
 }
 
@@ -1138,32 +933,23 @@ type loggedFact struct {
 	fromKind, fromID string
 	kind             string
 	toKind, toID     string
-	at               time.Time
 	asserted         bool
 }
 
 // walkTheWholeLog reads every tuple the store holds, in no particular order, and folds each
 // read's answer out of it. Each fold is order-independent - the newest of a group by sequence,
-// the newest at or before a moment, the top of an inbox by time, the rows of one relation sorted
-// once at the end - so the walk keeps no more rows in memory than the answers hold. It binds
-// nothing and names no node, so no index can serve it and nothing it answers can be short for
-// the same reason a read's index could be: that is what makes it a reference.
+// the rows of one relation sorted once at the end - so the walk keeps no more rows in memory than
+// the answers hold. It binds nothing and names no node, so no index can serve it and nothing it
+// answers can be short for the same reason a read's index could be: that is what makes it a
+// reference.
 func walkTheWholeLog(t *testing.T, ctx context.Context, pool *store.Pool) logReference {
 	t.Helper()
 	started := time.Now()
-	asOf := probeAsOf()
-	currentOut := newestOfEachGroup{by: bySeq}
-	currentIn := newestOfEachGroup{by: bySeq}
-	currentValue := newestOfEachGroup{by: bySeq}
-	asOfOut := newestOfEachGroup{by: byTimeThenSeq}
-	asOfIn := newestOfEachGroup{by: byTimeThenSeq}
-	inboxAnyKind := topOfInbox{limit: inboxLimit}
-	partOf := newestOfEachGroup{by: bySeq}
+	var currentOut, currentIn, currentValue, partOf newestOfEachGroup
 	var history []int64
-	supertagTuple := int64(0)
 
 	rows, err := pool.Query(ctx,
-		`select seq, from_kind, from_id, kind, to_kind, to_id, at, asserted from graph_tuples`)
+		`select seq, from_kind, from_id, kind, to_kind, to_id, asserted from graph_tuples`)
 	if err != nil {
 		t.Fatalf("walk the whole log: %v", err)
 	}
@@ -1172,13 +958,12 @@ func walkTheWholeLog(t *testing.T, ctx context.Context, pool *store.Pool) logRef
 	for rows.Next() {
 		var fact loggedFact
 		if err := rows.Scan(&fact.seq, &fact.fromKind, &fact.fromID, &fact.kind,
-			&fact.toKind, &fact.toID, &fact.at, &fact.asserted); err != nil {
+			&fact.toKind, &fact.toID, &fact.asserted); err != nil {
 			t.Fatalf("walk the whole log: %v", err)
 		}
 		walked++
 		outOfProbe := fact.fromKind == probeKind && fact.fromID == probeID
 		intoProbe := fact.toKind == probeKind && fact.toID == probeID
-		intoCrowded := fact.toKind == crowdedKind && fact.toID == crowdedID
 		switch {
 		case outOfProbe && fact.toKind != KindValue:
 			currentOut.offer([3]string{fact.kind, fact.toKind, fact.toID}, fact)
@@ -1188,23 +973,9 @@ func walkTheWholeLog(t *testing.T, ctx context.Context, pool *store.Pool) logRef
 		if intoProbe && fact.toKind != KindValue {
 			currentIn.offer([3]string{fact.kind, fact.fromKind, fact.fromID}, fact)
 		}
-		// AsOfOut names no to_kind, so an attribute's value at that moment is one of its
-		// answers; AsOfIn reads into a node, and a value is no node.
-		if outOfProbe && !fact.at.After(asOf) {
-			asOfOut.offer([3]string{fact.kind, fact.toKind, fact.toID}, fact)
-		}
-		if intoProbe && fact.toKind != KindValue && !fact.at.After(asOf) {
-			asOfIn.offer([3]string{fact.kind, fact.fromKind, fact.fromID}, fact)
-		}
 		// History answers every row of one kind out of a node, asserting and retracting alike.
 		if outOfProbe && fact.kind == probeRelation {
 			history = append(history, fact.seq)
-		}
-		if intoCrowded && fact.toKind != KindValue {
-			inboxAnyKind.offer(fact)
-			if fact.kind == crowdedSupertagKind {
-				supertagTuple = fact.seq
-			}
 		}
 		// The walk beneath a node reads the newest part_of tuple of each relation into a node.
 		if fact.kind == TuplePartOf && fact.toKind != KindValue {
@@ -1227,19 +998,14 @@ func walkTheWholeLog(t *testing.T, ctx context.Context, pool *store.Pool) logRef
 		currentIn:         currentIn.assertedSeqs(),
 		currentValue:      value,
 		currentValueFound: found,
-		asOfOut:           asOfOut.assertedSeqs(),
-		asOfIn:            asOfIn.assertedSeqs(),
 		history:           history,
-		inboxAnyKind:      inboxAnyKind.seqs(),
 		beneath:           nodesBeneathInTheLog(t, ctx, pool, partOf),
 	}
-	t.Logf("walked %d tuples in %s; the reference holds %d current out, %d current in, %d as-of out, %d as-of in, %d of history",
+	t.Logf("walked %d tuples in %s; the reference holds %d current out, %d current in, %d of history",
 		walked, time.Since(started).Round(time.Millisecond), len(reference.currentOut), len(reference.currentIn),
-		len(reference.asOfOut), len(reference.asOfIn), len(reference.history))
+		len(reference.history))
 	for name, answer := range map[string][]int64{
-		"CurrentOut": reference.currentOut, "CurrentIn": reference.currentIn,
-		"AsOfOut": reference.asOfOut, "AsOfIn": reference.asOfIn,
-		"History": reference.history, "the inbox": reference.inboxAnyKind,
+		"CurrentOut": reference.currentOut, "CurrentIn": reference.currentIn, "History": reference.history,
 	} {
 		if len(answer) == 0 {
 			t.Fatalf("the reference answers nothing for %s, so comparing a read with it proves nothing", name)
@@ -1255,30 +1021,12 @@ func walkTheWholeLog(t *testing.T, ctx context.Context, pool *store.Pool) logRef
 		t.Fatalf("the walk of the whole log answers the nodes beneath %s/%s as %v, and the subtree writeSubtree wrote holds %v beneath it",
 			subtreeKind, subtreeRoot, reference.beneath, want)
 	}
-	// The supertag's tuple heads the crowded node's inbox, so a read that left its kind out
-	// answers a different inbox; were it outside the newest inboxLimit rows, the two would
-	// answer the same and the kind list would go untested.
-	if supertagTuple == 0 || !slices.Contains(reference.inboxAnyKind, supertagTuple) {
-		t.Fatalf("the supertag's %s tuple (seq %d) is not among the newest %d tuples into %s/%s, so an inbox read naming only %v would answer the same rows",
-			crowdedSupertagKind, supertagTuple, inboxLimit, crowdedKind, crowdedID, crowdedInboxKinds)
-	}
 	return reference
 }
 
-// newestOfEachGroup folds the log into the newest fact of each group, under the order by says
-// newest is: the log order for a current read, time and then log order for an as-of read.
+// newestOfEachGroup folds the log into the newest fact of each group in log order.
 type newestOfEachGroup struct {
-	by     func(held, offered loggedFact) bool
 	groups map[[3]string]loggedFact
-}
-
-// bySeq and byTimeThenSeq are the two orders a read calls one tuple newer than another in.
-func bySeq(held, offered loggedFact) bool { return offered.seq > held.seq }
-func byTimeThenSeq(held, offered loggedFact) bool {
-	if !offered.at.Equal(held.at) {
-		return offered.at.After(held.at)
-	}
-	return offered.seq > held.seq
 }
 
 func (n *newestOfEachGroup) offer(group [3]string, fact loggedFact) {
@@ -1286,7 +1034,7 @@ func (n *newestOfEachGroup) offer(group [3]string, fact loggedFact) {
 		n.groups = map[[3]string]loggedFact{}
 	}
 	held, ok := n.groups[group]
-	if !ok || n.by(held, fact) {
+	if !ok || fact.seq > held.seq {
 		n.groups[group] = fact
 	}
 }
@@ -1307,41 +1055,6 @@ func (n *newestOfEachGroup) assertedSeqs() []int64 {
 		}
 	}
 	slices.Sort(seqs)
-	return seqs
-}
-
-// topOfInbox folds the log into the newest limit tuples into one node, by time and then by log
-// order, which is the order the inbox read answers in. It keeps the answer and nothing else, so
-// a node with half the log pointing into it costs the walk no memory.
-type topOfInbox struct {
-	limit int
-	held  []loggedFact
-}
-
-func (i *topOfInbox) offer(fact loggedFact) {
-	at, _ := slices.BinarySearchFunc(i.held, fact, func(held, offered loggedFact) int {
-		if !held.at.Equal(offered.at) {
-			if held.at.After(offered.at) {
-				return -1
-			}
-			return 1
-		}
-		return int(offered.seq - held.seq)
-	})
-	if at >= i.limit {
-		return
-	}
-	i.held = slices.Insert(i.held, at, fact)
-	if len(i.held) > i.limit {
-		i.held = i.held[:i.limit]
-	}
-}
-
-func (i *topOfInbox) seqs() []int64 {
-	seqs := make([]int64, len(i.held))
-	for index, fact := range i.held {
-		seqs[index] = fact.seq
-	}
 	return seqs
 }
 
@@ -1428,9 +1141,7 @@ func requireSameNodes(t *testing.T, name string, answered []Node, want []string)
 	}
 }
 
-// requireSameOrder holds an inbox read's answer to the reference's row for row and in order: an
-// inbox read answers newest first by time and then by log order, both of them numbers, so the
-// order is the same on either side.
+// requireSameOrder holds a read's answer to the reference's row for row and in log order.
 func requireSameOrder(t *testing.T, name string, answered []Tuple, want []int64) {
 	t.Helper()
 	got := make([]int64, len(answered))
@@ -1588,8 +1299,8 @@ type laterGraphTuplesIndex struct {
 // TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex). Its predicate is
 // the list of the kinds of node the graph resolves and those arms' own tests of kinds, word for
 // word, which the edge read's own text proves and a read that names none of those tests or binds
-// the node's kind cannot, so it is no read index of this package: CurrentIn and AsOfIn read every
-// kind into a node and keep graph_tuples_as_of_in (storeReads). Its key list is written as
+// the node's kind cannot, so it is no read index of this package: CurrentIn reads every
+// kind into a node and keeps graph_tuples_as_of_in (storeReads). Its key list is written as
 // indexesOf reads it: the scan cuts a key list at the bracket before `where`, so the columns the
 // index includes are read with the keys they follow. graph_tuples_block_owner_key is the index
 // that a document, a comment, a question or a message finds the tuples at its blocks through: a

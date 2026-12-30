@@ -1,7 +1,6 @@
 package asof
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -33,7 +32,7 @@ import (
 // list for an ask hit alone (SearchFields); the comment beside that list says why. A route
 // that the plan lists with no field states an empty list. A past-time answer names a member in
 // the Dispatch-As-Of-Absent header only when it leaves that member out, and it names only members
-// its route's list holds (WriteHeaders, which tests check with ValidAbsent).
+// its route's list holds (WriteHeaders).
 //
 // The members beside the plan's list include /pull_request for an issue read.
 // pull_request_heads keeps only the present state of each pull request (ReasonPullRequest).
@@ -263,30 +262,10 @@ func SearchFields() []AbsentField {
 	}
 }
 
-// Absent reports whether fields, a route's list, holds pointer.
-func Absent(fields []AbsentField, pointer string) bool {
-	return slices.ContainsFunc(fields, func(field AbsentField) bool { return field.Pointer == pointer })
-}
-
 // HeaderValue is the value of the Dispatch-As-Of-Absent header (contracts.DispatchAsOfAbsentHeader)
 // that names pointers: each once, sorted, joined by commas.
 func HeaderValue(pointers []string) string {
 	names := slices.Clone(pointers)
 	slices.Sort(names)
 	return strings.Join(slices.Compact(names), ",")
-}
-
-// ValidAbsent refuses pointers that fields, the list the route named route declares, does not
-// hold, and names each one with the route.
-func ValidAbsent(route string, fields []AbsentField, pointers []string) error {
-	var unknown []string
-	for _, pointer := range pointers {
-		if !Absent(fields, pointer) {
-			unknown = append(unknown, pointer)
-		}
-	}
-	if len(unknown) == 0 {
-		return nil
-	}
-	return fmt.Errorf("asof: %s declares no absent field %s", route, strings.Join(unknown, ", "))
 }

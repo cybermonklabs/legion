@@ -39,7 +39,7 @@ func requireUnknownHoleOfTL2(t *testing.T, store *telemetrytest.Store, when stri
 
 func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), laterMigrationsStart); err != nil {
+	if _, err := telemetrytest.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), laterMigrationsStart); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", laterMigrationsStart, err)
 	}
 	t.Logf("this test applies every migration from %d on: when its whole target takes more than 20 s on a calm machine, move laterMigrationsStart to a prepared state with a later cutoff (docs/testing/bazel-test-services.md), "+
@@ -150,7 +150,7 @@ func requireMigrationsRunAgain(t *testing.T, from, before int) {
 			requirePreparedStoreHolds(t, store, older)
 		}
 		repeated++
-		if _, err := telemetry.MigrateBefore(t.Context(), schema, migration.Version+1); err != nil {
+		if _, err := telemetrytest.MigrateBefore(t.Context(), schema, migration.Version+1); err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 		statements, err := telemetry.Statements(migration.SQL)

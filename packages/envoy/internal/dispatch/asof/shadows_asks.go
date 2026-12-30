@@ -242,8 +242,6 @@ func askFollowersShadow(cut string) string {
 
 var askFollowerTypes = []string{"ask.follower_added", "ask.follower_removed"}
 
-func AskFollowerTypes() []string { return slices.Clone(askFollowerTypes) }
-
 func commentCreatedEvent(comment, cut string) string {
 	bound := ""
 	if cut != "" {

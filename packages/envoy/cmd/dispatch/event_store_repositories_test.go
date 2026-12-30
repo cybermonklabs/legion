@@ -195,7 +195,7 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 	}
 	worker := func() *telemetry.Snapshot {
 		t.Helper()
-		stored := telemetry.Run(ctx, telemetry.Config{URL: eventStore.URL, Schema: telemetrytest.Schema}, telemetry.Unlocked, projectVisibilities(database.Pool), clock.Real(), time.Hour)
+		stored := telemetry.Run(ctx, telemetry.Config{URL: eventStore.URL, Schema: telemetrytest.Schema}, telemetrytest.Unlocked, projectVisibilities(database.Pool), clock.Real(), time.Hour)
 		if stored == nil {
 			t.Fatal("a worker's boot stored no snapshot")
 		}

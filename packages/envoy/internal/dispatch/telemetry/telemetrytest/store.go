@@ -247,6 +247,30 @@ func ResetStore(ctx context.Context, admin *telemetry.Client, servers []Server) 
 	return nil
 }
 
+// Unlocked is a telemetry.Lock that holds no key, for a store that has one runner.
+func Unlocked(ctx context.Context, fn func(context.Context, func(context.Context) error) error) error {
+	return fn(ctx, func(context.Context) error { return nil })
+}
+
+// MigrateBefore applies the embedded migrations older than version with no key held, and refuses a
+// store that records version or a later one. A test then stores rows as the release before version
+// would and applies the rest with telemetry.Migrate.
+func MigrateBefore(ctx context.Context, client *telemetry.Client, version int) ([]int, error) {
+	applied, err := telemetry.MigrateBefore(ctx, client, Unlocked, version)
+	if err != nil {
+		return applied, err
+	}
+	later, err := client.Query(ctx, fmt.Sprintf(
+		"SELECT version FROM events.legion_schema_versions FINAL WHERE version >= %d ORDER BY version LIMIT 1 FORMAT TabSeparated", version))
+	if err != nil {
+		return applied, fmt.Errorf("read the migrations the store records: %w", err)
+	}
+	if later = strings.TrimSpace(later); later != "" {
+		return applied, fmt.Errorf("the store records clickhouse migration %s, so it holds a later schema than the release before %d", later, version)
+	}
+	return applied, nil
+}
+
 func (s *Store) ProvisionCI(t testing.TB) {
 	t.Helper()
 	if err := testnatsstream.ProvisionCI([]string{s.NATSURL}, streamSettings); err != nil {
@@ -341,7 +365,7 @@ func (s *Store) Migrate(t testing.TB) []int {
 
 func (s *Store) MigrateSchema(t testing.TB) []int {
 	t.Helper()
-	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), telemetry.Unlocked)
+	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), Unlocked)
 	if err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
 	}

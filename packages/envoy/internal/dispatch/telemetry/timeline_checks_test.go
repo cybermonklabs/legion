@@ -527,7 +527,7 @@ func legionReaderReadsThePublicResultAlone(t *testing.T, store *telemetrytest.St
 
 func TestAResultStoredBeforeCheckAttemptsReachesNoPublicView(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), checkAttemptsVersion); err != nil {
+	if _, err := telemetrytest.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), checkAttemptsVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", checkAttemptsVersion, err)
 	}
 	store.GrantReaders(t)

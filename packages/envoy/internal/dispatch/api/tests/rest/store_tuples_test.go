@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -97,7 +98,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	for attribute, want := range map[string]string{
 		"visibility": graphstore.VisibilityProject, "state": graphstore.StateLive,
 	} {
-		value, ok, err := graphstore.CurrentValue(ctx, database.Pool, "comment", written.ID, attribute)
+		value, ok, err := graphstoretest.CurrentValue(ctx, database.Pool, "comment", written.ID, attribute)
 		if err != nil || !ok || value != want {
 			t.Fatalf("the node's %s reads %q (held %t, err %v), want %q", attribute, value, ok, err, want)
 		}
@@ -175,7 +176,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 				held.Visibility, held.State)
 		}
 		for _, attribute := range []string{"visibility", "state"} {
-			value, ok, err := graphstore.CurrentValue(ctx, database.Pool, held.Kind, held.ID, attribute)
+			value, ok, err := graphstoretest.CurrentValue(ctx, database.Pool, held.Kind, held.ID, attribute)
 			if err != nil {
 				t.Fatalf("read the %s of %s %s: %v", attribute, held.Kind, held.ID, err)
 			}
@@ -311,7 +312,7 @@ func requireADeletedBlockStaysGone(t *testing.T, database *store.Store, artifact
 	if node.State != graphstore.StateGone {
 		t.Errorf("the dropped block's node row reads state %q, want %q", node.State, graphstore.StateGone)
 	}
-	if state, ok, err := graphstore.CurrentValue(ctx, database.Pool, "block", dropped, "state"); err != nil {
+	if state, ok, err := graphstoretest.CurrentValue(ctx, database.Pool, "block", dropped, "state"); err != nil {
 		t.Fatalf("read the dropped block's state: %v", err)
 	} else if !ok || state != graphstore.StateGone {
 		t.Errorf("the dropped block's state tuple reads %q (held %t), want %q", state, ok, graphstore.StateGone)
@@ -327,7 +328,7 @@ func requireADeletedBlockStaysGone(t *testing.T, database *store.Store, artifact
 	if want := []string{graphstore.StateLive, graphstore.StateGone}; !slices.Equal(states, want) {
 		t.Errorf("the dropped block's state history reads %v, want %v: the gone appended after the live", states, want)
 	}
-	if state, ok, err := graphstore.CurrentValue(ctx, database.Pool, "block", refKey+"#kept", "state"); err != nil {
+	if state, ok, err := graphstoretest.CurrentValue(ctx, database.Pool, "block", refKey+"#kept", "state"); err != nil {
 		t.Fatalf("read the kept block's state: %v", err)
 	} else if !ok || state != graphstore.StateLive {
 		t.Errorf("the kept block's state reads %q (held %t), want %q", state, ok, graphstore.StateLive)

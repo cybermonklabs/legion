@@ -9,7 +9,7 @@ func (g GitHistory) Top() (string, error) {
 	if err := g.dirFault(); err != nil {
 		return "", err
 	}
-	out, err := g.git("", "rev-parse", "--show-toplevel")
+	out, err := g.command("rev-parse", "--show-toplevel").Output()
 	if err != nil {
 		return "", errors.New(gitReason(err))
 	}

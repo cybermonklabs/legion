@@ -134,7 +134,7 @@ func (f *fakeClickHouse) lock(ctx context.Context, fn func(context.Context, func
 		f.held = false
 		f.mu.Unlock()
 	}()
-	return Unlocked(ctx, fn)
+	return fn(ctx, func(context.Context) error { return nil })
 }
 
 func startFake(t *testing.T, fake *fakeClickHouse) *Client {

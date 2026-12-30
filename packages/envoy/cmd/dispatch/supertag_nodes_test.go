@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -426,7 +427,7 @@ func requireBaseAttributes(t *testing.T, ctx context.Context, pool *store.Pool, 
 			node.Kind, node.ID, node.SourceEvent, graphstore.NoEvent)
 	}
 	for attribute, want := range map[string]string{"visibility": node.Visibility, "state": node.State} {
-		value, held, err := graphstore.CurrentValue(ctx, pool, node.Kind, node.ID, attribute)
+		value, held, err := graphstoretest.CurrentValue(ctx, pool, node.Kind, node.ID, attribute)
 		if err != nil {
 			t.Fatalf("read %s of node %s/%s: %v", attribute, node.Kind, node.ID, err)
 		}

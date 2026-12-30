@@ -118,9 +118,9 @@ func run() error {
 		}
 		schema := telemetry.NewClient(migrationURL, telemetrytest.Schema)
 		if *before > 0 {
-			_, err = telemetry.MigrateBefore(ctx, schema, *before)
+			_, err = telemetrytest.MigrateBefore(ctx, schema, *before)
 		} else {
-			_, err = telemetry.Migrate(ctx, schema, telemetry.Unlocked)
+			_, err = telemetry.Migrate(ctx, schema, telemetrytest.Unlocked)
 		}
 		if err != nil {
 			return err

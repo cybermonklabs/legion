@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
@@ -88,7 +89,7 @@ func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
 				ask.nodeKind, ask.nodeAddress, ask.nodeHeld))
 			continue
 		}
-		state, held, err := graphstore.CurrentValue(ctx, database.Pool, graphstore.KindAsk, ask.id, graphstore.TupleAnswerState)
+		state, held, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindAsk, ask.id, graphstore.TupleAnswerState)
 		if err != nil {
 			t.Fatalf("read the answer state of ask %s: %v", ask.id, err)
 		}
@@ -99,7 +100,7 @@ func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
 			wrong = append(wrong, fmt.Sprintf("ask %s is %s on its row and %s on its node", ask.id, ask.state, state))
 		}
 		if ask.state == asks.StateAnswered && ask.answer != nil && ask.answer.Text != nil {
-			words, _, err := graphstore.CurrentValue(ctx, database.Pool, graphstore.KindAsk, ask.id, graphstore.TupleAnswer)
+			words, _, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindAsk, ask.id, graphstore.TupleAnswer)
 			if err != nil {
 				t.Fatalf("read the answer of ask %s: %v", ask.id, err)
 			}
@@ -108,7 +109,7 @@ func assertAsksNameTheirNodes(t *testing.T, database *store.Store) {
 			}
 		}
 		if ask.state == asks.StateResolved && ask.resolution != nil {
-			stated, _, err := graphstore.CurrentValue(ctx, database.Pool, graphstore.KindAsk, ask.id, graphstore.TupleResolution)
+			stated, _, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindAsk, ask.id, graphstore.TupleResolution)
 			if err != nil {
 				t.Fatalf("read the resolution of ask %s: %v", ask.id, err)
 			}

@@ -135,14 +135,6 @@ func (f Form) HasTextForm() bool { return f.head() }
 func (f Form) HasTaskRunStarts() bool { return f.taskRunStarts }
 
 func ReadForm(ctx context.Context, q Querier) (Form, error) {
-	return readForm(ctx, q, "artifact_version_forms")
-}
-
-func ReadFormIn(ctx context.Context, q Querier, schema string) (Form, error) {
-	return readForm(ctx, q, pgx.Identifier{schema, "artifact_version_forms"}.Sanitize())
-}
-
-func readForm(ctx context.Context, q Querier, relation string) (Form, error) {
 	var has, taskRunStarts bool
 	err := q.QueryRow(ctx, `
 		select exists (
@@ -155,7 +147,7 @@ func readForm(ctx context.Context, q Querier, relation string) (Form, error) {
 			  from pg_attribute
 			 where attrelid = to_regclass($1)
 			   and attname = 'task_run_starts' and attnum > 0 and not attisdropped
-		)`, relation).Scan(&has, &taskRunStarts)
+		)`, "artifact_version_forms").Scan(&has, &taskRunStarts)
 	if err != nil {
 		return Form{}, fmt.Errorf("read artifact_version_forms from catalog: %w", err)
 	}
@@ -198,10 +190,6 @@ func SearchOf(alias string) string {
 
 func SearchSizeOf(alias string) string {
 	return "pg_column_size(" + colPrefix(alias) + "search)"
-}
-
-func SetSearch(value string) string {
-	return "search = " + value
 }
 
 func IsDocument(alias string) string {
@@ -512,14 +500,6 @@ func Newest(ctx context.Context, q Querier, artifactID string) (metadata Metadat
 	}
 	metadata.Size = size
 	return metadata, stored, docUpdateVersion, nil
-}
-
-func Match(ctx context.Context, q Querier, artifactID, text string) (matched, newest *int, err error) {
-	err = q.QueryRow(ctx, MatchStatement, artifactID, text).Scan(&matched, &newest)
-	if err != nil {
-		return nil, nil, wrapReadError(err)
-	}
-	return matched, newest, nil
 }
 
 const MatchStatement = `

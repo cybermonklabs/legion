@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,22 +43,12 @@ const readRecordedStatement = "SELECT version, name, checksum, applied_checksum 
 type Lock func(ctx context.Context, fn func(ctx context.Context, held func(context.Context) error) error) error
 
 func Migrate(ctx context.Context, client *Client, lock Lock) ([]int, error) {
-	migrations, err := embeddedSchema()
-	if err != nil {
-		return nil, fmt.Errorf("load the clickhouse migrations: %w", err)
-	}
-	return migrate(ctx, client, lock, migrations)
-}
-
-// Unlocked is a Lock that holds no key, for a store that has one runner.
-func Unlocked(ctx context.Context, fn func(context.Context, func(context.Context) error) error) error {
-	return fn(ctx, func(context.Context) error { return nil })
+	return MigrateBefore(ctx, client, lock, math.MaxInt)
 }
 
 // MigrateBefore applies the embedded migrations older than version, as the store of the release
-// before that migration holds them, with no key held: a test then stores rows as that release would
-// and applies the rest with Migrate (timeline_stored_test.go, repository_ci_test.go).
-func MigrateBefore(ctx context.Context, client *Client, version int) ([]int, error) {
+// before that migration holds them.
+func MigrateBefore(ctx context.Context, client *Client, lock Lock, version int) ([]int, error) {
 	migrations, err := embeddedSchema()
 	if err != nil {
 		return nil, fmt.Errorf("load the clickhouse migrations: %w", err)
@@ -68,20 +59,7 @@ func MigrateBefore(ctx context.Context, client *Client, version int) ([]int, err
 			before = append(before, migration)
 		}
 	}
-	applied, err := migrate(ctx, client, Unlocked, before)
-	if err != nil {
-		return applied, err
-	}
-	recorded, err := readRecorded(ctx, client)
-	if err != nil {
-		return applied, err
-	}
-	for _, row := range recorded {
-		if row.Version >= version {
-			return applied, fmt.Errorf("the store records clickhouse migration %d, so it holds a later schema than the release before %d", row.Version, version)
-		}
-	}
-	return applied, nil
+	return migrate(ctx, client, lock, before)
 }
 
 func migrate(ctx context.Context, client *Client, lock Lock, migrations []pgmigrate.Migration) ([]int, error) {

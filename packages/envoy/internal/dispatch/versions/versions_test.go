@@ -36,6 +36,19 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Main(m))
 }
 
+func readFormWithoutVersionTables(t *testing.T, db *store.Store) (versions.Form, error) {
+	t.Helper()
+	tx, err := db.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(t.Context(), `set local search_path = 'no such schema'`); err != nil {
+		t.Fatalf("set the search path: %v", err)
+	}
+	return versions.ReadForm(t.Context(), tx)
+}
+
 func seedDocument(t *testing.T, db *store.Store, projectKey, issueKey string, issueNum int, slug string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -345,11 +358,8 @@ func TestEncodeAndTheSQLApplyAgree(t *testing.T) {
 	if !form.HasTextForm() {
 		t.Errorf("ReadForm().HasTextForm() = false on migrated database, want true")
 	}
-	if form, err := versions.ReadFormIn(ctx, db.Pool, "public"); err != nil || !form.HasTextForm() {
-		t.Errorf("ReadFormIn(public) = (%+v, %v), want the head form on a migrated database", form, err)
-	}
-	if form, err := versions.ReadFormIn(ctx, db.Pool, "no such schema"); err != nil || form.HasTextForm() {
-		t.Errorf("ReadFormIn of a schema that does not exist = (%+v, %v), want the base form", form, err)
+	if form, err := readFormWithoutVersionTables(t, db); err != nil || form.HasTextForm() {
+		t.Errorf("ReadForm where the search path holds no version table = (%+v, %v), want the base form", form, err)
 	}
 
 	pairArtifact := seedDocument(t, db, "ENC", "ENC-1", 1, "pairs")
@@ -544,8 +554,8 @@ func TestTheZeroFormRefusesEveryOperation(t *testing.T) {
 	if form, err := versions.ReadForm(ctx, db.Pool); err != nil || form != versions.HeadForm {
 		t.Errorf("ReadForm on a migrated database = (%+v, %v), want HeadForm", form, err)
 	}
-	if form, err := versions.ReadFormIn(ctx, db.Pool, "no such schema"); err != nil || form != versions.BaseForm {
-		t.Errorf("ReadFormIn of a schema that does not exist = (%+v, %v), want BaseForm", form, err)
+	if form, err := readFormWithoutVersionTables(t, db); err != nil || form != versions.BaseForm {
+		t.Errorf("ReadForm where the search path holds no version table = (%+v, %v), want BaseForm", form, err)
 	}
 }
 

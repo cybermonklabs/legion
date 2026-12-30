@@ -19156,7 +19156,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/embed:embed_test	go	["TestBedrockEmbedSendsAMaxInputCharsTextWhole"]	300	-
 //packages/envoy/internal/dispatch/embed:embed_test	go	["TestBedrockEmbedSendsInvokeModelRequestShapeAndParsesTheResponse"]	300	-
 //packages/envoy/internal/dispatch/embed:embed_test	go	["TestBedrockEmbedTruncatesAnOverlongTextByRunesNotBytes"]	300	-
-//packages/envoy/internal/dispatch/embed:embed_test	go	["TestBedrockIdentityFollowsWithModel"]	300	-
 //packages/envoy/internal/dispatch/embed:embed_test	go	["TestBedrockLimitsAreBedrocksOwn"]	300	-
 //packages/envoy/internal/dispatch/embed:embed_test	go	["TestBedrockThrottledDoesNotMisclassifyAnOrdinaryError"]	300	-
 //packages/envoy/internal/dispatch/embed:embed_test	go	["TestBedrockThrottledRecognizesBedrockThrottleCodesThroughAWrappedError"]	300	-
@@ -23015,7 +23014,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestAFaultPathIsASourceFileAndNoFileOfATest"]	600	-
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestAFaultPathIsASourceFileThatTheTieAtPlantedOnCovers"]	600	-
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestAFileOfAScenarioOverTheBoundIsRefused"]	600	-
-//packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestAGitHistoryThatCannotReadItsCloneGivesNoState"]	600	-
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestAGraphCheckReadsTheTransactionOfTheSubject"]	600	-
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestAKeptReadIsTheReadOfItsNameAndItsBytes"]	600	-
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestAKilledTestCouldNotRun"]	600	-
@@ -23075,9 +23073,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestEachWhiteSpaceThatSteLintSplitsAtEndsASentence"]	600	-
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestEachYAMLFixtureDecodesAsItsData"]	600	-
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestFirstUnprintedNamesTheLineAndTheNode"]	600	-
-//packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestGitHistoryIsTheSameUnderEachSetting"]	600	-
-//packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestGitHistoryListsBothPathsOfAMove"]	600	-
-//packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestGitHistoryReadsACommitWhoseNameIsAlsoAPath"]	600	-
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestIsFile"]	600	-
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestIsID"]	600	-
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestJudgeHoldsTheProblemsOfParseAndOfValidate"]	600	-
@@ -23086,7 +23081,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestMatchTestsRefusesOtherRunners"]	600	-
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestModelCodeFindsOnlyTheNamedProperty"]	600	-
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestNeedsAndWaitsJoin"]	600	-
-//packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestNewTieRefusesAnotherForm"]	600	-
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestNoCycle"]	600	-
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestNoInputThatSaysNothingInASpecFileMovesAStateTowardTrue"]	600	-
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestNoInputThatSaysNothingMovesAStateTowardTrue"]	600	-
@@ -23156,7 +23150,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestValidateSortsItsProblems"]	600	-
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestWaitCycleRefusesAUnitThatIsNotWhole"]	600	-
 //packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestWhatATestPrintsDecidesNoOutcome"]	600	-
-//packages/envoy/internal/dispatch/specgraph:specgraph_test	go	["TestWriteApprovedWritesWhatReadApprovedReads"]	600	-
 //packages/envoy/internal/dispatch/specreport:specreport_test	go	["TestATestOfAPackageReplayedFromTheCacheKeepsItsOutcome"]	300	-
 //packages/envoy/internal/dispatch/specreport:specreport_test	go	["TestATestTheJobsEndKilledCouldNotRun"]	300	-
 //packages/envoy/internal/dispatch/specreport:specreport_test	go	["TestEachCheckHasTheOutcomeOfItsTest"]	300	-
