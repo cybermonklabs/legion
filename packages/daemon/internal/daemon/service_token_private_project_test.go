@@ -255,10 +255,12 @@ func TestADaemonOnTheServiceTokenStartsAndTasksTheRolesOfItsProject(t *testing.T
 		name           string
 		private        bool
 		stored, stores []string
+		closes         *keptCloses
 	}{
-		{"a public project", false, []string{"notifications.>", "private.>"}, nil},
-		{"a private project", true, []string{"notifications.>", "private.>"}, nil},
-		{"a project made private after its daemon started on a hub that stores no private subject", true, []string{"notifications.>"}, []string{"notifications.>", "private.>"}},
+		{"a public project", false, []string{"notifications.>", "private.>"}, nil, nil},
+		{"a private project", true, []string{"notifications.>", "private.>"}, nil, nil},
+		{"a project made private after its daemon started on a hub that stores no private subject", true, []string{"notifications.>"}, []string{"notifications.>", "private.>"}, nil},
+		{"a private project whose outbox holds closes with comment ids past int4", true, []string{"notifications.>", "private.>"}, nil, &keptCloses{asked: map[int][]string{}}},
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
@@ -276,6 +278,10 @@ func TestADaemonOnTheServiceTokenStartsAndTasksTheRolesOfItsProject(t *testing.T
 					rig.js = admin
 					rig.agents.natsURL = rig.natsURL
 					bridge = bridgeWakes(t, rig.natsURL, admin)
+					if form.closes != nil {
+						rig.options.answerGitHub = form.closes.answer
+						form.closes.seed(t, rig, rig.issue(messaged), rig.issue(commented))
+					}
 				},
 			}, idleRigSeed{name: messaged, roles: implementer}, idleRigSeed{name: commented, roles: implementer})
 			byMessage, byComment := rig.issue(messaged), rig.issue(commented)
@@ -283,6 +289,9 @@ func TestADaemonOnTheServiceTokenStartsAndTasksTheRolesOfItsProject(t *testing.T
 			rig.agents.setPlan(byComment.key, string(byComment.role), idleRigPlan{TakeTurn: true, Topics: []string{topic}})
 			rig.launchIssues(rig.issues...)
 			rig.awaitReleased(byMessage, byComment)
+			if form.closes != nil {
+				form.closes.requireParked(t, rig, "before the private events")
+			}
 
 			fresh := idleRigIssue{name: "fresh", key: rig.cfg.Project + "-" + strconv.Itoa(len(rig.issues)+1), role: claim.RoleArchitect, roles: []claim.Role{claim.RoleArchitect}}
 			fresh.tree = fresh.key
@@ -377,6 +386,9 @@ func TestADaemonOnTheServiceTokenStartsAndTasksTheRolesOfItsProject(t *testing.T
 				if strings.Contains(report, topic) {
 					t.Errorf("a report on %s holds the topic of the comment: %s", worker, report)
 				}
+			}
+			if form.closes != nil {
+				form.closes.requireParked(t, rig, "after the private events were handled")
 			}
 			wakes := bridge.counts()
 			subject := prefix + "notifications.legion.wake"
