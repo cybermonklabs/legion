@@ -141,7 +141,8 @@ import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./li
 import { addressPath, copyAddress } from "./lib/page-address";
 import { rumTracking } from "./lib/rum";
 import { ROUTES } from "./route-data";
-import { ROUTE_COMPONENTS, routeAt } from "./route-table";
+import { routeAt } from "./route-loaders";
+import { ROUTE_COMPONENTS } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,

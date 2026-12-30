@@ -372,6 +372,67 @@ for (const leaving of ["beforeunload", "pagehide"]) {
   });
 }
 
+test("a page asks for its own code before the first script has run most of its modules", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Code asked early" });
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  await page.addInitScript(() => {
+    const asked: { readonly path: string; readonly stack: string }[] = [];
+    Object.assign(window, { askedBeforeRecovery: asked });
+    Error.stackTraceLimit = 100;
+    const append = Node.prototype.appendChild;
+    Node.prototype.appendChild = function appendChild<T extends Node>(this: Node, node: T): T {
+      if (
+        node instanceof HTMLLinkElement &&
+        node.rel === "modulepreload" &&
+        !("__dispatchChunkFailed" in window)
+      ) {
+        asked.push({ path: new URL(node.href).pathname, stack: new Error().stack ?? "" });
+      }
+      return append.call(this, node) as T;
+    };
+  });
+
+  try {
+    await page.goto(`/issues/${issue.key}`);
+    await expect(page.getByRole("heading", { level: 1, name: "Code asked early" })).toBeVisible();
+    const { asked, entry } = await page.evaluate(() => ({
+      asked:
+        (
+          window as Window & {
+            readonly askedBeforeRecovery?: readonly {
+              readonly path: string;
+              readonly stack: string;
+            }[];
+          }
+        ).askedBeforeRecovery ?? [],
+      entry: document.querySelector<HTMLScriptElement>('script[type="module"][src]')?.src ?? "",
+    }));
+    const pageCode = asked.filter(({ path }) => /^\/assets\/IssuePage-[^/]+\.js$/u.test(path));
+    expect(pageCode).toHaveLength(1);
+    const source = await (await context.request.get(entry)).text();
+    const share = shareOfFirstScriptRun(pageCode[0]?.stack ?? "", entry, source);
+    expect(share, `the page's code is asked at ${share} of the first script`).toBeLessThan(0.1);
+  } finally {
+    await context.close();
+  }
+});
+
+function shareOfFirstScriptRun(stack: string, entry: string, source: string): number {
+  const frames = [...stack.matchAll(/(https?:\/\/[^\s()]+):(\d+):(\d+)\)?$/gmu)].filter(
+    (frame) => frame[1] === entry
+  );
+  const outermost = frames.at(-1);
+  if (outermost === undefined) return 1;
+  const lines = source.split("\n");
+  const line = Number(outermost[2]);
+  const before = lines.slice(0, line - 1).reduce((total, text) => total + text.length + 1, 0);
+  return (before + Number(outermost[3]) - 1) / source.length;
+}
+
 test("the document editor renders headings and ordered lists with real typography", async ({
   browser,
 }) => {
