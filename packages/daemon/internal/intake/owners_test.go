@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
 	"golang.org/x/tools/go/packages"
@@ -61,7 +62,12 @@ func loadFactTypes(t *testing.T, dir string, overlay map[string][]byte) []string
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
 			packages.NeedTypes | packages.NeedImports | packages.NeedDeps,
 	}
+	cfg.Logf = func(format string, args ...any) { t.Logf("MEASURE go/packages: "+format, args...) }
+	started := time.Now()
 	loaded, err := packages.Load(cfg, ".")
+	visited := 0
+	packages.Visit(loaded, nil, func(*packages.Package) { visited++ })
+	t.Logf("MEASURE packages.Load overlay=%t: %d packages in %s", overlay != nil, visited, time.Since(started))
 	if err != nil {
 		t.Fatal(err)
 	}
