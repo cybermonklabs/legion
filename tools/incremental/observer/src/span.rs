@@ -21,9 +21,13 @@
 //! for what a program uses for that alone ([`Spans::ready`]).
 
 use crate::mem;
+use crate::name::Place;
+use crate::races::{Beside, Change};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// What belongs to no unit, and counts for each.
 pub const SHARED: usize = 0;
@@ -240,6 +244,12 @@ pub struct Target {
     own_looks: HashSet<Vec<u8>>,
     /// The directories that it made and listed itself, where all that was in them was its own.
     pub own_listed: BTreeSet<Vec<u8>>,
+    /// Each look at a place of its own doing.
+    pub own_places: HashSet<(Arc<Place>, u8)>,
+    /// Which unit it is, and from when to when it ran, by the count of the begins and ends of units.
+    name: String,
+    began: usize,
+    ended: Option<usize>,
     /// The facts of the machine among them.
     pub hosts: BTreeSet<&'static str>,
     /// What was not seen, and how often.
@@ -268,6 +278,10 @@ impl Default for Target {
             crossed: Some(HashMap::new()),
             own_looks: HashSet::new(),
             own_listed: BTreeSet::new(),
+            own_places: HashSet::new(),
+            name: String::new(),
+            began: 0,
+            ended: None,
             hosts: BTreeSet::new(),
             gaps: BTreeMap::new(),
             root: None,
@@ -358,6 +372,8 @@ pub type New = (usize, String, Vec<Item>);
 /// Every span of one watched process.
 pub struct Spans {
     mark: Option<Mark>,
+    /// How many units began or ended until now, for [`crate::races::Races`] too.
+    pub now: Arc<AtomicUsize>,
     /// [`SHARED`], [`GONE`], and then the units and the families as they came.
     pub targets: Vec<Target>,
     /// The spans that are open, by the process that marked them.
@@ -420,6 +436,7 @@ impl Spans {
             reapers: HashSet::new(),
             forks: HashMap::new(),
             known: HashSet::new(),
+            now: Arc::default(),
             heard: mem::Heard::default(),
             forked: HashSet::new(),
             named: 0,
@@ -493,6 +510,41 @@ impl Spans {
             Some(crossed) => crossed.into_iter().for_each(|(path, by)| self.cross(to, &path, by)),
             None => self.targets[to].crossed = None,
         }
+    }
+
+    /// Who made a change, for this unit: itself, nobody that ran beside it, or which units.
+    pub fn who_changed(&self, change: &Change, target: usize) -> Beside {
+        let (me, by) = (&self.targets[target], &self.targets[change.by]);
+        if self.is_own(change.by, target) {
+            return Beside::Mine;
+        }
+        if me.ended.is_some_and(|ended| change.first >= ended) {
+            return Beside::Past;
+        }
+        let is_late = change.last >= me.began;
+        let units = match (by.is_unit, by.units.is_empty()) {
+            (true, _) => vec![change.by],
+            (_, false) => by.units.clone(),
+            _ if is_late => return Beside::Units(vec![String::new()]),
+            _ => return Beside::Past,
+        };
+        let ran = |unit: &usize| {
+            let it = &self.targets[*unit];
+            // A process that it left can go on after its end.
+            let is_after = it.ended.is_none_or(|ended| ended > me.began) || is_late;
+            it.name != me.name && is_after && me.ended.is_none_or(|ended| it.began < ended)
+        };
+        Beside::Units(units.iter().filter(|unit| ran(unit)).map(|unit| self.targets[*unit].name.clone()).collect())
+    }
+
+    /// Where what a unit looked at is: with it, and with those that were open together with it.
+    pub fn looks_of(&self, target: usize) -> impl Iterator<Item = &Target> {
+        let with = self.targets.iter().filter(move |one| one.units.contains(&target));
+        with.chain([&self.targets[target]])
+    }
+
+    pub fn name(&self, target: usize) -> &str {
+        &self.targets[target].name
     }
 
     /// Whether it is noted which programs use what.
@@ -588,7 +640,19 @@ impl Spans {
             let line = self.line(tid).clone();
             let by = *line.chain.first().unwrap_or(&tid);
             let target = self.targets.len();
-            self.targets.push(Target { root: line.root, above: line.above, is_unit: true, ..Target::default() });
+            let began = self.now.fetch_add(1, Relaxed) + 1;
+            let name = unit.clone();
+            self.targets.push(Target {
+                root: line.root,
+                above: line.above,
+                is_unit: true,
+                name,
+                began,
+                ..Target::default()
+            });
+            if let Some(old) = old {
+                self.targets[old].ended.get_or_insert(began);
+            }
             // The same unit once more: this time can go on from what the first time left in the memory of the process.
             if let Some(old) = old {
                 self.copy(old, target);
@@ -604,6 +668,7 @@ impl Spans {
         let who = self.line(tid).chain.first().copied();
         let Some(one) = self.units.get_mut(&unit).filter(|one| !one.ended) else { return };
         one.ended = true;
+        self.targets[one.target].ended = Some(self.now.fetch_add(1, Relaxed) + 1);
         one.is_split = who != Some(one.by);
         let (target, by, at) = (one.target, one.by, one.at);
         // The unit can still be at work in a process that it started, and then its record stops in the middle.

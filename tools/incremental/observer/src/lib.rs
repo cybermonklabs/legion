@@ -21,6 +21,7 @@ mod name;
 mod net;
 mod notify;
 mod own;
+mod races;
 mod span;
 mod trace;
 mod world;

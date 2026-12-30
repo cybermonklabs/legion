@@ -19,6 +19,7 @@ use crate::Got;
 use crate::answer::{self, Stamp};
 use crate::mem;
 use crate::name::{Names, Place};
+use crate::races::{BELOW, CONTENT, ENTRY, RIGHTS, Races};
 use crate::span::{By, FILE, LINK, NAMES, right};
 use libc::*;
 use std::collections::{HashMap, HashSet};
@@ -130,6 +131,8 @@ pub struct Owned {
     clock: usize,
     /// When a name came or went by the work, by which span, and whether it was there until then.
     turns: HashMap<Vec<u8>, Vec<(usize, usize, bool)>>,
+    /// The same changes for the units that ran beside each other.
+    pub races: Races,
 }
 
 /// Under what the rights at a place are kept. No path has a zero byte.
@@ -138,8 +141,12 @@ fn rights_of(name: &[u8]) -> Vec<u8> {
 }
 
 /// Under what a file is kept by its number.
-fn number(there: &stat64) -> Vec<u8> {
-    [&b"\0"[..], &there.st_dev.to_ne_bytes(), &there.st_ino.to_ne_bytes()].concat()
+pub fn number(there: &stat64) -> Vec<u8> {
+    number_of(there.st_dev, there.st_ino)
+}
+
+pub fn number_of(dev: u64, ino: u64) -> Vec<u8> {
+    [&b"\0"[..], &dev.to_ne_bytes(), &ino.to_ne_bytes()].concat()
 }
 
 /// A path and each directory above it, without the root.
@@ -379,15 +386,19 @@ impl Owned {
     /// The content of the file at a path is about to be another one. Each name of the file whose first content has a question
     /// has to be given.
     pub fn write(&mut self, name: &[u8], by: Doer) {
+        self.races.note(name, by.span, CONTENT, false);
         self.acts(name, by.span, || Left::at(name));
         let maker = self.made.get(name).map(|made| made.by);
         let mut keys = vec![name.to_vec()];
         // A file that had more names stays under its number: who wrote to it by another name did not see this.
         if let Ok(there) = answer::stat(name, true)
-            && (there.st_nlink > 1 || self.has_numbers && self.last.contains_key(&number(&there)))
+            && (there.st_nlink > 1
+                || self.has_numbers && self.last.contains_key(&number(&there))
+                || self.races.has(&number(&there)))
         {
             self.has_numbers = true;
             let number = number(&there);
+            self.races.note_number(&number, name, by.span, CONTENT);
             self.acts(&number, by.span, || Left::at(name));
             keys.push(number);
         }
@@ -399,13 +410,20 @@ impl Owned {
     }
 
     /// Who may do what at a path is about to be another one. `was` is what is there until then.
-    pub fn sets_rights(&mut self, name: &[u8], by: usize, was: Stamp) {
+    pub fn sets_rights(&mut self, name: &[u8], by: usize, was: Stamp, there: &stat64) {
+        // Whether a file may be run is in the answer about its content too.
+        let how = if there.st_mode & S_IFMT == S_IFREG { RIGHTS | CONTENT } else { RIGHTS };
+        self.races.note(name, by, how, false);
+        if how & CONTENT != 0 && there.st_nlink > 1 {
+            self.races.note_number(&number(there), name, by, how);
+        }
         self.acts(&rights_of(name), by, || Left::rights(name));
         self.rights.insert(name.to_vec(), (by, was));
     }
 
     /// What is at a path is about to go.
     pub fn take(&mut self, name: &[u8], by: Doer) {
+        self.races.note(name, by.span, ENTRY, false);
         self.acts(name, by.span, || Left::at(name));
         self.mix(name, by);
         // Another file can get its number.
@@ -426,6 +444,7 @@ impl Owned {
 
     /// Something is about to be made at a path. `new` says that nothing is there now.
     pub fn make(&mut self, name: &[u8], by: Doer, new: bool, is_link: bool) {
+        self.races.note(name, by.span, ENTRY, !new);
         self.acts(name, by.span, || Left::at(name));
         self.mix(name, by);
         self.forget(name);
@@ -464,6 +483,8 @@ impl Owned {
         }
         self.take(from, by);
         self.make(to, by, new, is_link);
+        self.races.note(from, by.span, BELOW, false);
+        self.races.note(to, by.span, BELOW, false);
         if let Some(made) = self.made.get_mut(to) {
             made.moved = moved;
         }

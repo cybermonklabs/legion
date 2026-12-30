@@ -17,7 +17,8 @@ use crate::cache::Cache;
 use crate::guard::Guard;
 use crate::mem::Whose;
 use crate::name::Place;
-use crate::own::{Doer, Owned, Owner, below, join, split, ups};
+use crate::own::{Doer, Owned, Owner, below, join, number_of, split, ups};
+use crate::races::{self, Look as Looked, Rule};
 use crate::span::{By, FILE, GONE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
 use crate::{Ask, Digest, Fact, Got, Seen, Settings, Way, mem, net};
 use libc::*;
@@ -175,7 +176,7 @@ impl World {
             Some((_, value)) => value.clone().into_string().map_or(Got::Unknown, Got::Found),
         };
         let given = settings.variables.iter().map(|name| (name.clone(), value(name))).collect();
-        let state = State {
+        let mut state = State {
             spans: Spans::new(settings.mark.as_deref(), by_family, name),
             answers: Vec::new(),
             places: HashMap::new(),
@@ -192,6 +193,7 @@ impl World {
             has_netlink: false,
             timers: HashSet::new(),
         };
+        state.owned.races.now = state.spans.now.clone();
         Self {
             mark: settings.mark.as_deref().map(Mark::new),
             st: Mutex::new(state),
@@ -443,6 +445,7 @@ impl World {
         match state.owner(&to, kind, target) {
             Owner::Own if kind != NAMES || state.owned.is_alone_in(&to.name, target) => {
                 state.use_own(path, &to, who);
+                state.spans.targets[target].own_places.insert((to.clone(), kind));
                 if kind == NAMES {
                     state.spans.targets[target].own_listed.insert(path.to_vec());
                 }
@@ -450,7 +453,11 @@ impl World {
                 self.by_way_of(tid, &to);
                 return false;
             }
-            Owner::Via if to.name == path => return false, // a dead end of the span's own making
+            // A dead end of the span's own making.
+            Owner::Via if to.name == path => {
+                state.spans.targets[target].own_places.insert((to.clone(), kind));
+                return false;
+            }
             Owner::Via => {
                 drop(state);
                 self.by_way_of(tid, &to);
@@ -512,12 +519,11 @@ impl World {
 
     /// What a unit was told of a path is uncertain. What the client does not want compared is no gap.
     fn has_moved(&self, state: &mut State, target: usize, kind: u8, path: &[u8], what: &str) {
-        let question = match kind {
-            FILE => "file",
-            LINK => "link",
-            NAMES => "dir",
-            _ => "may",
-        };
+        if races::rule() != Rule::Ordered {
+            return;
+        }
+        let question = question(kind);
+        races::log(format_args!("ordered\t{}\t\t{}\t{question}\t{what}", state.spans.name(target), self.named(path)));
         if self.is_left_out(question, &self.named(path)) {
             state.spans.gap(target, question, path, String::new());
         } else {
@@ -536,6 +542,9 @@ impl World {
     /// The work is about to change a place, and the call of another unit that asked for it can still be on its way in the
     /// kernel. Nobody knows then which of the two it makes first.
     fn meets(&self, state: &mut State, tid: i32, target: usize, is_it: Reach) {
+        if races::rule() != Rule::Ordered {
+            return;
+        }
         let mut met = Vec::new();
         let mut flights = self.flights();
         for (other, flight) in flights.iter() {
@@ -565,6 +574,9 @@ impl World {
     /// way.
     fn is_met(&self, state: &State, tid: i32, target: usize, to: &Place, kind: u8) -> Others {
         let mut found = Others::Rest;
+        if races::rule() != Rule::Ordered {
+            return found;
+        }
         for (other, flight) in self.flights().iter_mut() {
             if *other != tid && !state.are_one(flight.span, target) && flight.makes.iter().any(|is_it| is_it(to, kind))
             {
@@ -695,7 +707,7 @@ impl World {
             others.into_iter().for_each(|place| self.end(&mut state, place));
         }
         if me == 0 || there.st_uid == me {
-            state.owned.sets_rights(&name, target, answer::stamp(&there));
+            state.owned.sets_rights(&name, target, answer::stamp(&there), &there);
         }
     }
 
@@ -2421,6 +2433,65 @@ impl World {
         self.facts(&items, SHARED, &[]).0
     }
 
+    /// With whom a unit raced: each unit that ran beside it and changed what it looked at, with the first such place.
+    fn raced(&self, state: &State, target: usize) -> Vec<Gap> {
+        let rule = races::rule();
+        if rule == Rule::Ordered {
+            return Vec::new();
+        }
+        let (spans, all) = (&state.spans, &state.owned.races);
+        let beside = |change: &races::Change| spans.who_changed(change, target);
+        let mut found: BTreeMap<String, Gap> = BTreeMap::new();
+        let mut strike = |path: &[u8], kind: u8, key: &[u8], unit: String| {
+            let named = self.named(path);
+            if self.is_left_out(question(kind), &named) {
+                return;
+            }
+            let what = answer::text(if key.starts_with(b"\0") { path } else { key });
+            races::log(format_args!("{rule:?}\t{}\t{unit}\t{named}\t{}\t{what}", spans.name(target), question(kind)));
+            found.entry(unit).or_insert_with_key(|unit| match unit.is_empty() {
+                true => {
+                    let what = format!("what belongs to no unit changed {what} while this one ran");
+                    Gap { kind: "moved", at: path.to_vec(), what }
+                }
+                false => {
+                    Gap { kind: "raced", at: path.to_vec(), what: format!("{unit} changed {what} beside this one") }
+                }
+            });
+        };
+        for with in spans.looks_of(target) {
+            for (place, kind) in &with.own_places {
+                let look = Looked { place, kind: *kind, was_there: None, names: None, number: None };
+                for (key, unit) in all.hits(&look, false, &beside) {
+                    strike(&place.name, *kind, &key, unit);
+                }
+            }
+            for item in &with.items {
+                let Item::Path(at, kind) = item else { continue };
+                let had = &state.answers[*at];
+                let is_there = |got: &Option<Got>| got.as_ref().map(|got| *got != Got::Absent);
+                let was_there = match *kind {
+                    FILE => is_there(&had.file).or(had.stamp.map(|_| true)),
+                    LINK => is_there(&had.link),
+                    NAMES => had.names.as_ref().map(|_| true),
+                    _ => is_there(&had.may),
+                };
+                let number = had.stamp.filter(|_| *kind == FILE).map(|(stamp, _)| number_of(stamp.dev, stamp.ino));
+                if let Some(place) = &had.leads[usize::from(*kind != LINK)] {
+                    let look =
+                        Looked { place, kind: *kind, was_there, names: had.names.as_deref(), number: number.clone() };
+                    for (key, unit) in all.hits(&look, rule == Rule::Once, &beside) {
+                        strike(&had.path, *kind, &key, unit);
+                    }
+                }
+            }
+        }
+        for (name, unit) in all.numbers(&beside) {
+            strike(&name, FILE, &name, unit);
+        }
+        found.into_values().collect()
+    }
+
     /// What a unit used, or what belongs to no unit where none is named. `results` says what that unit was to make, and
     /// `parts` for which paths, with all below them, the client answers.
     pub fn seen_of(&self, unit: Option<&str>, results: &[PathBuf], parts: &[PathBuf]) -> Seen {
@@ -2468,6 +2539,9 @@ impl World {
             for (gap, times) in &one.gaps {
                 *gaps.entry(gap.clone()).or_default() += times;
             }
+        }
+        if target != SHARED {
+            self.raced(&state, target).into_iter().for_each(|gap| *gaps.entry(gap).or_default() += 1);
         }
         for (Gap { kind, at, what }, times) in gaps {
             let name = state.owned.place(&at, true).name;
@@ -2543,6 +2617,16 @@ fn key(path: &[u8], kind: u8) -> Cow<'_, [u8]> {
     match right(kind) {
         Some(_) => Cow::Owned([path, &[0, kind]].concat()),
         None => Cow::Borrowed(path),
+    }
+}
+
+/// How a question of this kind is called.
+fn question(kind: u8) -> &'static str {
+    match kind {
+        FILE => "file",
+        LINK => "link",
+        NAMES => "dir",
+        _ => "may",
     }
 }
 

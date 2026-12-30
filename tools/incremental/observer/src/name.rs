@@ -14,7 +14,7 @@ use libc::*;
 use std::collections::HashMap;
 
 /// Where a path leads.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Place {
     /// Its one name.
     pub name: Vec<u8>,
