@@ -410,6 +410,15 @@ func TestSays(t *testing.T) {
 	}
 	said["the directory"], _ = os.Getwd()
 	said["the standard input"], _ = os.Readlink("/proc/self/fd/0")
+	output, err := os.Stdout.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	errors, err := os.Stderr.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	said["the two outputs"] = fmt.Sprintf("%v and %v, one file: %t", output.Mode().Type(), errors.Mode().Type(), os.SameFile(output, errors))
 	for fd := range 64 {
 		if flags, _, gone := syscall.RawSyscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFD, 0); gone == 0 && flags&syscall.FD_CLOEXEC == 0 {
 			said["the open files"] += fmt.Sprint(fd, " ")
