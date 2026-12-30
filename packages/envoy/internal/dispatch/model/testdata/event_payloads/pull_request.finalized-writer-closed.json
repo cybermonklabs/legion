@@ -1,0 +1,12 @@
+{
+  "type": "pull_request.finalized",
+  "payload": {
+    "repository": "acme/widgets",
+    "number": 43,
+    "head": "3333333333333333333333333333333333333333",
+    "merge": "",
+    "state": "closed",
+    "base": "",
+    "protected": false
+  }
+}

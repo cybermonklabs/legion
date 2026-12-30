@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -174,15 +173,6 @@ func TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSess
 	t.Run("the stale receipt is separate from the ordinary guards", testAcceptDirectSendReceipt)
 }
 
-type acceptReceiptSeam struct {
-	core.AgentPublisher
-	read func(context.Context, string, string, int, string, string) (time.Time, string, error)
-}
-
-func (s acceptReceiptSeam) DirectSendReceivedAt(ctx context.Context, sessionID, messageID string, attempt int, key, token string) (time.Time, string, error) {
-	return s.read(ctx, sessionID, messageID, attempt, key, token)
-}
-
 func testAcceptDirectSendReceipt(t *testing.T) {
 	const key = "50ea8ecd-8c18-4e56-a11a-c8a13aba3364"
 	const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -211,9 +201,9 @@ func testAcceptDirectSendReceipt(t *testing.T) {
 			var readAt time.Time
 			var envelope string
 			reads := 0
-			seam := acceptReceiptSeam{
+			seam := testserver.AcceptReceiptSeam{
 				AgentPublisher: api.NewAgentPublishRecorder(),
-				read: func(ctx context.Context, sessionID, messageID string, attempt int, gotKey, gotToken string) (time.Time, string, error) {
+				Read: func(ctx context.Context, sessionID, messageID string, attempt int, gotKey, gotToken string) (time.Time, string, error) {
 					reads++
 					if sessionID != "s1" || messageID != root.ID || attempt != 1 || gotKey != key || gotToken != token {
 						t.Error("Dispatch did not read proof for the exact accepted attempt and request")

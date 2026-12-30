@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -54,6 +55,7 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 			runner:              jobRunner{roles: roles.All},
 			leases:              leases,
 			boot:                boot,
+			log:                 &switchedLines{direct: os.Stderr},
 		}
 		startLegacyPollingForTest(t, s)
 		deadline := time.After(30 * time.Second)

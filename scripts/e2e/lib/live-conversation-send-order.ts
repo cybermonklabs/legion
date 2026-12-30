@@ -988,16 +988,20 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
           steeringQueue(state).includes(send.stored.body)
         )
       );
-      const handled = await seenAfter(
+      const accepted = await seenAfter(
         runner,
         view,
         heldLine,
-        "the Send's attempt recorded handled in the journal",
+        "the waiting Send's acceptance recorded in the journal",
         (row) =>
-          custom("envoy-dispatch-handled-attempt")(row) &&
-          fields(row.data).message_id === send.stored.id
+          custom("envoy-host-record")(row) &&
+          blocks(fields(row.data).records).some(
+            (record) =>
+              record.kind === "acceptance-attempt" &&
+              fields(fields(fields(record.payload).identity).person).id === send.stored.id
+          )
       );
-      evidence.handledLine = handled.line;
+      evidence.acceptanceLine = accepted.line;
     } else {
       evidence.accepted = await waitFor(
         "Dispatch's record that the session accepted the Send",

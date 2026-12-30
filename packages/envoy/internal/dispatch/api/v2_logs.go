@@ -100,7 +100,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	statement += visible
 	arguments = append(arguments, query.Limit, query.Offset)
 	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, core.SqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := s.ReadEventRows(r.Context(), caller, prefix+statement, arguments...)
+	events, err := core.AnswerEvents(s.ReadEventRows(r.Context(), caller, prefix+statement, arguments...))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

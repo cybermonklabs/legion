@@ -49,7 +49,7 @@ export function CreateIssueDialog({
   const specRef = useRef<MentionFieldHandle | null>(null);
   const dialog = useDialog<HTMLFormElement>({ initialFocusRef: titleRef, onClose, open: true });
   const projects = useQuery(projectsQuery());
-  const routeProject = unknownToShell(location.pathname, newPage)
+  const routeProject = unknownToShell(location.pathname, location.search, newPage)
     ? undefined
     : routeProjectOf(location.pathname);
   const [project, setProject] = useState<string | undefined>(undefined);

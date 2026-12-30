@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func (m *sessionRelays) expirySkips(stored bus.StoredMessage, maxAge time.Duration) bool {
@@ -25,7 +27,7 @@ func (m *sessionRelays) expirySkips(stored bus.StoredMessage, maxAge time.Durati
 // a session's list, one whose sender gave it a shorter life than the stream does, and a CI copy that only refers to another
 // message.
 func (m *sessionRelays) expiryNeverTold(stored bus.StoredMessage, maxAge time.Duration) bool {
-	if bus.ListenerOwnLaneOf(stored.Subject) != "" || strings.HasPrefix(stored.Subject, bus.ListTopicPrefix) || maxAge > 0 && stored.EndsBefore(maxAge) {
+	if bus.ListenerOwnLaneOf(stored.Subject) != "" || strings.HasPrefix(stored.Subject, native.SessionListPrefix) || maxAge > 0 && stored.EndsBefore(maxAge) {
 		return true
 	}
 	canonical := m.cfg.repositoryRenames.CanonicalTopic(stored.Subject)
@@ -43,6 +45,13 @@ func (m *sessionRelays) expiryNeverTold(stored bus.StoredMessage, maxAge time.Du
 
 func (m *sessionRelays) expiryCandidate(sessionID, streamID string, stored bus.StoredMessage) session.ExpiryCandidate {
 	return session.ExpiryCandidate{StreamID: streamID, Sequence: stored.Sequence, StoredAt: stored.Time.UnixMilli(), AccessFacts: m.expiryAccessFacts(sessionID, stored)}
+}
+
+func (m *sessionRelays) recipientCandidate(sessionID string, shared session.ExpiryCandidate, stored bus.StoredMessage) session.ExpiryCandidate {
+	if !bytes.Contains(stored.Data, []byte(sessionID)) {
+		return shared
+	}
+	return m.expiryCandidate(sessionID, shared.StreamID, stored)
 }
 
 func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (bool, error) {
@@ -116,13 +125,29 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 	return owe(slices.DeleteFunc(unproven, func(recipient expiryRecipient) bool { return !reaches(recipient) }))
 }
 
+func (m *sessionRelays) expiryStartFloor(sessionID, streamID string) (floor uint64, starting bool) {
+	if creating := m.delivery.inFlight(sessionID); creating != nil {
+		return creating.start.AckFloor, true
+	}
+	if started, relayed := m.expiryStarted(sessionID); started || !relayed {
+		return 0, false
+	}
+	if relay := m.expiryRelay(sessionID, streamID); relay != nil {
+		return relay.StartFloor(), true
+	}
+	return 0, false
+}
+
 func (m *sessionRelays) readExpiryFloors(ctx context.Context, sequence uint64, recipients []expiryRecipient) error {
 	reads := make([]expiryFloorRead, len(recipients))
 	errs := make([]error, len(recipients))
 	sideBySide(len(recipients), func(i int) {
-		if sessionID := recipients[i].record.SessionID; !m.expiryStarting(sessionID) {
-			reads[i].floor, errs[i] = m.expiryFloor(ctx, sessionID)
+		sessionID := recipients[i].record.SessionID
+		floor, starting := m.expiryStartFloor(sessionID, recipients[i].owed.StreamID)
+		if !starting {
+			floor, errs[i] = m.expiryFloor(ctx, sessionID)
 		}
+		reads[i].floor = floor
 		reads[i].order = m.expiry.order.Load()
 	})
 	for i, recipient := range recipients {
@@ -168,8 +193,10 @@ func (m *sessionRelays) expiryRecipients(streamID string, stored bus.StoredMessa
 			add(record, m.expiryCandidate(sessionID, streamID, stored))
 		}
 	} else {
-		owed := m.expiryCandidate("", streamID, stored)
-		known.MatchEach(stored.Subject, func(record session.KnownSession) { add(record, owed) })
+		shared := m.expiryCandidate("", streamID, stored)
+		known.MatchEach(stored.Subject, func(record session.KnownSession) {
+			add(record, m.recipientCandidate(record.SessionID, shared, stored))
+		})
 	}
 	if err := known.ReadErr(); err != nil {
 		return nil, err

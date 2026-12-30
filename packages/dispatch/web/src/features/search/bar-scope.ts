@@ -53,8 +53,12 @@ export function scopeAtCursor(): { label: string; id: string } | undefined {
     : { label: `the block “${text}”`, id: block?.getAttribute(BLOCK_ID_ATTRIBUTE) ?? "" };
 }
 
-export function scopeOfProject(pathname: string, newPage = false): string | undefined {
-  if (unknownToShell(pathname, newPage)) return undefined;
+export function scopeOfProject(
+  pathname: string,
+  search: string,
+  newPage = false
+): string | undefined {
+  if (unknownToShell(pathname, search, newPage)) return undefined;
   const project = routeProjectOf(pathname);
   return project === undefined ? undefined : `the project ${project}`;
 }
@@ -66,7 +70,7 @@ export function scopeOfPage(
   selected: readonly string[],
   newPage = false
 ): string | undefined {
-  if (unknownToShell(pathname, newPage)) return undefined;
+  if (unknownToShell(pathname, search, newPage)) return undefined;
   const issue = parseIssuePath(pathname, search);
   if (issue !== undefined) {
     return issue.key;
@@ -78,11 +82,11 @@ export function scopeOfPage(
   if (project.kind === "document") {
     return documentName ?? project.slug;
   }
-  return selected.length === 0 ? scopeOfProject(pathname) : joinKeys(selected);
+  return selected.length === 0 ? scopeOfProject(pathname, search, newPage) : joinKeys(selected);
 }
 
 export function issueOfPage(pathname: string, search: string, newPage = false): string | undefined {
-  if (unknownToShell(pathname, newPage)) return undefined;
+  if (unknownToShell(pathname, search, newPage)) return undefined;
   return parseIssuePath(pathname, search)?.key;
 }
 

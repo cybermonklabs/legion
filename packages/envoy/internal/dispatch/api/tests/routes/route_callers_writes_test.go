@@ -452,8 +452,12 @@ func callerWrites() map[string]callerRequest {
 	pauseOn("DELETE /api/v1/artifacts/{id}/_test/socket-pauses/{point}", "before-token", true)
 	pauseOn("PUT /api/v1/artifacts/{id}/_test/write-pauses/{point}", "after-read", false)
 	pauseOn("DELETE /api/v1/artifacts/{id}/_test/write-pauses/{point}", "after-read", true)
+	pauseOn("PUT /api/v1/artifacts/{id}/_test/compaction-pauses/{point}", "after-fold", false)
+	pauseOn("DELETE /api/v1/artifacts/{id}/_test/compaction-pauses/{point}", "after-fold", true)
+	onDocument("POST /api/v1/artifacts/{id}/_test/compactions", map[string]any{})
 	onDocument("POST /api/v1/artifacts/{id}/_test/delete-mark", map[string]any{"action": "clear"})
 	plain("PUT /api/v1/artifacts/_test/safe-delete", map[string]any{})
+	plain("PUT /api/v1/artifacts/_test/room-faults", map[string]any{})
 	hook("POST /api/v1/issues/{key}/_test/events", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
 		return callerSend{target: strings.ReplaceAll(pattern, "{key}", tour.Issue(t).Key),
 			body: map[string]any{"type": "artifact.restored", "payload": map[string]any{}}}

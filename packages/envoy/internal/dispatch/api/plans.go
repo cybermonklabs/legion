@@ -25,6 +25,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+func (s *server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	input := core.V2Body[core.PlanRecordInput](r)
+	if input.PreviousVersion == nil {
+		return true
+	}
+	writer, _, err := s.ResolveRequestWriter(r, input.Actor)
+	if err != nil {
+		s.WriteAuthenticationError(w, r, err)
+		return false
+	}
+	key := r.PathValue("key")
+	if err := core.RequireTaskPlanSelection(r.Context(), s.Deps.Store.Pool, writer, key, core.LegionProjectOf(key), input.PlanAttempt, input.ArchitectSession); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	return true
+}
+
 func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 	input, ok := r.Context().Value(core.AdmittedPlanBodyKey{}).(core.PlanRecordInput)
 	if !ok {
