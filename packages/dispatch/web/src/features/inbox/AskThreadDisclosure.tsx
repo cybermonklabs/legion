@@ -1,7 +1,7 @@
+import { Button } from "@legion/design/ui";
 import { hashKey } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useId, useRef, useState } from "react";
 
-import { linkHoverText, linkText } from "../../theme/shell-classes";
 import { quoteWaiting } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
 import {
@@ -13,6 +13,9 @@ import {
   useUnsentReply,
 } from "./AskThread";
 import { QuoteRecoveryPlace, useQuoteRecovery } from "./quote-recovery-place";
+
+const LINE =
+  "mt-3 flex items-center any-pointer-coarse:min-h-11 [&>button]:max-w-full [&>button]:whitespace-normal";
 
 type AskThreadDisclosureProps = Pick<
   AskThreadProps,
@@ -64,19 +67,20 @@ export function AskThreadDisclosure({
       thread.error instanceof Error ? thread.error.message : "Unable to load replies.";
     return (
       <QuoteRecoveryPlace pending={false} quiet={quietQuote} ref={recoveryPlace} region={region}>
-        <button
-          aria-expanded="false"
-          className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
-          onClick={() => {
-            retried();
-            void thread.refetch();
-          }}
-          ref={retry}
-          title={message}
-          type="button"
-        >
-          Replies unavailable — retry
-        </button>
+        <div className={LINE}>
+          <Button
+            aria-expanded="false"
+            onClick={() => {
+              retried();
+              void thread.refetch();
+            }}
+            ref={retry}
+            title={message}
+            variant="link"
+          >
+            Replies unavailable — retry
+          </Button>
+        </div>
       </QuoteRecoveryPlace>
     );
   }
@@ -106,16 +110,17 @@ export function AskThreadDisclosure({
     )
   ) : (
     <>
-      <button
-        aria-controls={composerId}
-        aria-expanded={composerOpen}
-        className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
-        onClick={() => setComposerOpen((open) => !open)}
-        ref={toggle}
-        type="button"
-      >
-        Write a reply
-      </button>
+      <div className={LINE}>
+        <Button
+          aria-controls={composerId}
+          aria-expanded={composerOpen}
+          onClick={() => setComposerOpen((open) => !open)}
+          ref={toggle}
+          variant="link"
+        >
+          Write a reply
+        </Button>
+      </div>
       {composerOpen ? (
         <div className="mt-2" id={composerId}>
           <AskReplyComposer

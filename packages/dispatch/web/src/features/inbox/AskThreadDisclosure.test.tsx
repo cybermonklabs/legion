@@ -151,6 +151,31 @@ async function deferredQuote() {
   }
 }
 
+test("Write a reply says whether its box is open, and Enter held down opens it once", async () => {
+  const user = userEvent.setup();
+  const ask = answeredAsk({ question: QUESTION });
+  const cached = thread(ask);
+  const card = renderCard(
+    <AskCard
+      ask={ask}
+      getAskThread={async () => cached}
+      initialThread={cached}
+      thread="collapsed"
+    />
+  );
+  try {
+    const toggle = await card.view.findByRole("button", { name: "Write a reply" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    act(() => toggle.focus());
+    await user.keyboard("{Enter>4/}");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(document.getElementById(toggle.getAttribute("aria-controls") ?? "")).not.toBeNull();
+    expect(toggle).toHaveFocus();
+  } finally {
+    act(cleanup);
+  }
+});
+
 for (const by of ["pointer", "Enter", "Space", "touch"] as const) {
   test(`a reader who stays on Retry keeps the deferred quote landing after ${by}`, async () => {
     const pending = await deferredQuote();

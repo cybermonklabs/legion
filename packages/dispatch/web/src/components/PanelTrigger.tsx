@@ -1,5 +1,12 @@
 import { PaletteScope, ToolbarButton } from "@legion/design/ui";
-import { type KeyboardEvent, type ReactNode, useRef } from "react";
+import {
+  type ComponentType,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+  useRef,
+} from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { borderDefault, surfaceMutedBg, textSecondaryOnCanvas } from "../theme/shell-classes";
@@ -24,11 +31,29 @@ interface ClassAppearance {
   readonly kind: "class";
 }
 
-export type PanelTriggerAppearance = BarAppearance | ClassAppearance;
+export interface PanelItemProps {
+  readonly "aria-describedby"?: string;
+  readonly "aria-disabled"?: true;
+  readonly "aria-expanded": boolean;
+  readonly "aria-haspopup": "dialog";
+  readonly "aria-label"?: string;
+  readonly children: ReactNode;
+  readonly "data-control": ControlName;
+  readonly "data-dd-action-name"?: string;
+  readonly onClick: (event: MouseEvent<HTMLElement>) => void;
+  readonly ref: RefObject<HTMLElement | null>;
+}
+
+interface ItemAppearance {
+  readonly Item: ComponentType<PanelItemProps>;
+  readonly kind: "item";
+}
+
+export type PanelTriggerAppearance = BarAppearance | ClassAppearance | ItemAppearance;
 
 export type PanelTriggerFace =
   | { readonly appearance?: BarAppearance; readonly label: string }
-  | { readonly appearance?: ClassAppearance };
+  | { readonly appearance?: ClassAppearance | ItemAppearance };
 
 export interface PanelTriggerOptions {
   readonly actionName?: string;
@@ -104,6 +129,7 @@ export function PanelTrigger({
     appearance?.kind === "bar" && typeof label === "string"
       ? { ...appearance.look, label }
       : undefined;
+  const Item = appearance?.kind === "item" ? appearance.Item : undefined;
   const counted = count !== undefined && count > 0;
   const shared = {
     "aria-describedby": describedBy,
@@ -130,7 +156,9 @@ export function PanelTrigger({
   } as const;
   return (
     <>
-      {bar === undefined ? (
+      {Item !== undefined ? (
+        <Item {...shared}>{label}</Item>
+      ) : bar === undefined ? (
         // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control for a trigger that passes a class of its own, and for one that passes no look, such as Epic actions; the design package has no part with those looks
         <button
           {...shared}
