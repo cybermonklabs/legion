@@ -375,7 +375,7 @@ func IsLegionWakeSubject(topic string) bool {
 // this module publishes on the lane; the account layout crosses it from fan-out's account
 // (natslayout).
 func PrivateLegionWakeSubjects() string {
-	return contracts.PrivateSubject("*", LegionWakeTopic)
+	return contracts.PrivateSubject("*", contracts.LegionWakeSubject("*"))
 }
 
 // LegionReportSubject is where the listener stores a Legion project's role message reports,
