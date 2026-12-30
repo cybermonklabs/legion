@@ -48,7 +48,7 @@ index 8ee952dec65eff3750d752d594f834589d100424..de3a5a51c39cccadf3cd213a718b8728
  ["TestEveryCommentActionRouteRefusesAPathIDThatIsNoID"]	300
  ["TestEveryCommentWriteMovesTheCommentListsValidator"]	300
 diff --git a/bazel/test-case-exceptions.tsv b/bazel/test-case-exceptions.tsv
-index 2ff664dda9d09de66b798d6862f19261db8bb2f9..312a30b08c18887eccc82be866affd900a4e2e19 100644
+index e49d84856bc9a32d97f0555094cc0e565c979c15..21da7e31229f3774f1fd13dbba0827031dee8a8b 100644
 --- a/bazel/test-case-exceptions.tsv
 +++ b/bazel/test-case-exceptions.tsv
 @@ -13628,7 +13628,6 @@ public_target	runner	case_id	cap_seconds	from
@@ -99,10 +99,10 @@ index c7107c7aed6f66940b97502656031a9e80a6032c..9e9d1b69f8148dad35ec3f646bbb347e
  
  Each account names the holder, so it is in the output;
 diff --git a/packages/envoy/ARCHITECTURE.md b/packages/envoy/ARCHITECTURE.md
-index ff544d3e596dafb339107b3dd2262ae835d980ee..de638f7e07d26bf7837740f6ebad4d58bc4db291 100644
+index 90d0de68f95d1e9ad4261d0a0fd4a32cfef7e5cf..e4650561bb6bc2e4c4312c1063968cdbea574f42 100644
 --- a/packages/envoy/ARCHITECTURE.md
 +++ b/packages/envoy/ARCHITECTURE.md
-@@ -686,6 +686,11 @@ The three share one module, which pins their dependency versions, and one image;
+@@ -687,6 +687,11 @@ The three share one module, which pins their dependency versions, and one image;
    The Legion facts consumer and keyword fill retry a held event horizon (`horizonRetry` and `rereadFirst`): the transaction holding it back can roll back, and PostgreSQL sends notifications only at commit, so a rollback wakes neither loop.
    A deadline passing and a process dying write nothing that a change source carries, so the maintenance sweep (`api.RunMaintenanceSweep`) finds on a timer the request keys and DPoP proofs past their windows and the answer runs past their deadline, and the delivery sweep (`api.RunDeliveryResume`) the owed mentions that can no longer be sent.
  
