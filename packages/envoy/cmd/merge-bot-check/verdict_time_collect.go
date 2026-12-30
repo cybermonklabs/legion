@@ -143,6 +143,10 @@ func (c *apiClient) verdictEvents(ctx context.Context, day time.Time) ([]dispatc
 				events = append(events, event)
 			}
 		}
+		// An empty page ends the log: it holds no event, or exactly the pages read so far.
+		if len(page) == 0 {
+			return events, nil
+		}
 		if oldest := page[len(page)-1].CreatedAt; len(page) < limit || !oldest.IsZero() && oldest.Before(day) {
 			return events, nil
 		}

@@ -740,7 +740,8 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 
 // joinRow picks the journal row of event among the rows not yet used: a row with the event's
 // source ID before any other, then the row nearest the event. A row decided before the event is
-// another event's, whatever its source ID: a decision is at or after its event.
+// another event's, whatever its source ID: a decision is at or after its event. So is a row timed
+// after the event beyond the join slack: it is a later write of the same source ID.
 func joinRow(event sourceEvent, rows []journalRow, used []bool) int {
 	best, gap, bestByID := -1, time.Duration(0), false
 	for i, row := range rows {
@@ -761,15 +762,20 @@ func commitKeyed(event sourceEvent) bool {
 }
 
 // joinGap reports how far row lies from event, whether the two share a source ID, and whether row
-// can be event's journal row at all. A source ID that names one event joins whatever clock the
-// row's time is on. A push's source ID is its commit, which an earlier or later push of the same
-// commit shares, such as the day before's or the day after's: only a row timed at this push,
-// within the join slack, is its row.
+// can be event's journal row at all. One source ID can name more than one event: Dispatch writes a
+// workflow run's start and its end with the run's node, and a push's source ID is its commit, which
+// every push of that commit shares. A row timed after the event beyond the join slack is a later
+// event's, such as the run's end or the next day's push of the commit. A row timed before the event
+// may be the event's own on GitHub's clock, as a rank row is, except for a push: a row of the same
+// commit timed before this push, beyond the slack, is an earlier push's.
 func joinGap(event sourceEvent, row journalRow) (time.Duration, bool, bool) {
 	if row.Source != event.source || row.Kind != event.kind || row.Number != event.number {
 		return 0, false, false
 	}
 	if row.DecidedAt != nil && !row.DecidedAt.IsZero() && row.DecidedAt.Before(event.at) {
+		return 0, false, false
+	}
+	if row.EventAt.After(event.at.Add(verdictJoinSlack)) {
 		return 0, false, false
 	}
 	d := row.EventAt.Sub(event.at).Abs()
