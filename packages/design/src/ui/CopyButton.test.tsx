@@ -1,15 +1,7 @@
 import { expect, mock, test } from "bun:test";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { CopyButton } from "./CopyButton";
-
-function installClipboard(writeText: Clipboard["writeText"]): () => void {
-  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
-  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
-  return () => {
-    if (original === undefined) Reflect.deleteProperty(navigator, "clipboard");
-    else Object.defineProperty(navigator, "clipboard", original);
-  };
-}
+import { installClipboard } from "./clipboard-fixture";
 
 test("CopyButton writes the exact text before confirming without moving focus", async () => {
   const { promise, resolve: finishCopy } = Promise.withResolvers<void>();
@@ -61,7 +53,7 @@ test("a refused clipboard write does not announce success", async () => {
   }
 });
 
-test("a browser's legacy copy writes the same selected text and restores focus", async () => {
+test("a browser's legacy copy writes the same selected text and restores focus and selection", async () => {
   const restore = installClipboard(async () => {
     throw new Error("Clipboard API unavailable");
   });
@@ -76,14 +68,53 @@ test("a browser's legacy copy writes the same selected text and restores focus",
   });
   Object.defineProperty(document, "execCommand", { configurable: true, value: copy });
   try {
-    render(<CopyButton label="Copy issue key" text="CORE-42" />);
+    render(
+      <>
+        <p>words the person selected</p>
+        <CopyButton label="Copy issue key" text="CORE-42" />
+      </>
+    );
     const button = screen.getByRole("button", { name: "Copy issue key" });
     act(() => button.focus());
+    getSelection()?.selectAllChildren(screen.getByText("words the person selected"));
     fireEvent.click(button);
     expect(await screen.findByText("Copied")).toBeDefined();
     expect(copy).toHaveBeenCalledTimes(1);
+    expect(getSelection()?.toString()).toBe("words the person selected");
     expect(document.querySelector("textarea[readonly]")).toBeNull();
     expect(document.activeElement).toBe(button);
+  } finally {
+    if (original === undefined) Reflect.deleteProperty(document, "execCommand");
+    else Object.defineProperty(document, "execCommand", original);
+    restore();
+  }
+});
+
+test("a refused copy leaves the focus where the reader moved it while the browser asked", async () => {
+  const { promise, reject: refuse } = Promise.withResolvers<void>();
+  const restore = installClipboard(() => promise);
+  const original = Object.getOwnPropertyDescriptor(document, "execCommand");
+  const copy = mock(() => true);
+  Object.defineProperty(document, "execCommand", { configurable: true, value: copy });
+  try {
+    render(
+      <>
+        <CopyButton label="Copy issue key" text="CORE-42" />
+        <input aria-label="Comment" />
+      </>
+    );
+    const button = screen.getByRole("button", { name: "Copy issue key" });
+    const comment = screen.getByRole("textbox", { name: "Comment" });
+    act(() => button.focus());
+    fireEvent.click(button);
+    act(() => comment.focus());
+    const taken = mock(() => undefined);
+    comment.addEventListener("blur", taken);
+    refuse(new Error("Clipboard permission denied"));
+    expect(await screen.findByText("Copy failed")).toBeDefined();
+    expect(copy).not.toHaveBeenCalled();
+    expect(taken).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(comment);
   } finally {
     if (original === undefined) Reflect.deleteProperty(document, "execCommand");
     else Object.defineProperty(document, "execCommand", original);

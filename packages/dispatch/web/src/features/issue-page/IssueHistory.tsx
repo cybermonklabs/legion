@@ -1,3 +1,4 @@
+import { Button, PaletteScope } from "@legion/design/ui";
 import {
   replaceEqualDeep,
   useInfiniteQuery,
@@ -25,7 +26,7 @@ import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
 import { useStepsCatchUp } from "../steps/steps-catch-up";
 import { issueAsks } from "./agents-only";
 import { DetailsErrorLine, retryRead } from "./details-error";
-import { ENTRY_CONTROLS, SHOW_MORE_CONTROL, ShowMoreWords } from "./details-leaves";
+import { ENTRY_CONTROLS } from "./details-leaves";
 import type { HandoffFold } from "./HistoryHandoff";
 import { useHandoffBodies } from "./handoff-band";
 import { Entry, runKeys } from "./history-entries";
@@ -49,7 +50,7 @@ import {
 import { comparePlaces, type HistoryPlace } from "./history-place";
 import { HistoryTasks } from "./history-tasks";
 import { useOutlineWriter } from "./outline-writer";
-import { authorText, pageChrome } from "./page-structure";
+import { authorText, pageChrome, pressLine } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
 
@@ -541,41 +542,44 @@ export function IssueHistory({
       ) : null}
       {nextPageFailed ? failed : null}
       {listDrawn && (drawn.left > 0 || (log.hasNextPage && !nextPageFailed)) ? (
-        <button
-          aria-busy={readsPage || undefined}
-          className={`${SHOW_MORE_CONTROL} self-start`}
-          onClick={(event) => {
-            const control = event.currentTarget;
-            if (document.activeElement === control && pressed.held()?.control !== control) {
-              pressed.start(
-                { before: heldParts(), control, kind: "more", reads: pressReads },
-                (node) => control.contains(node)
-              );
-            }
-            keepEntryBeside("under");
-            if (pressReads) {
-              setAsked(true);
-              readOlderPage();
-            } else {
-              setEnd((held) => placeUnder(days, held ?? shownEnd, HISTORY_PAGE));
-            }
-          }}
-          ref={more}
-          type="button"
-          {...pageChrome}
-        >
-          {readsPage ? (
-            ANSWER_LINES.loading_older
-          ) : (
-            <ShowMoreWords
+        <div className={`self-start ${pressLine}`}>
+          <PaletteScope name="page">
+            <Button
               count={
-                <span data-history-left="" {...authorText}>
-                  {log.hasNextPage ? `${drawn.left}+` : drawn.left}
-                </span>
+                readsPage
+                  ? undefined
+                  : {
+                      atLeast: log.hasNextPage,
+                      marks: { "data-history-left": "", ...authorText },
+                      unit: CONTROL_LABELS.show_more_left,
+                      value: drawn.left,
+                    }
               }
-            />
-          )}
-        </button>
+              onClick={(event) => {
+                const control = event.currentTarget;
+                if (document.activeElement === control && pressed.held()?.control !== control) {
+                  pressed.start(
+                    { before: heldParts(), control, kind: "more", reads: pressReads },
+                    (node) => control.contains(node)
+                  );
+                }
+                keepEntryBeside("under");
+                if (pressReads) {
+                  setAsked(true);
+                  readOlderPage();
+                } else {
+                  setEnd((held) => placeUnder(days, held ?? shownEnd, HISTORY_PAGE));
+                }
+              }}
+              pending={readsPage}
+              ref={more}
+              variant="link"
+              {...pageChrome}
+            >
+              {readsPage ? ANSWER_LINES.loading_older : CONTROL_LABELS.show_more}
+            </Button>
+          </PaletteScope>
+        </div>
       ) : null}
     </section>
   );

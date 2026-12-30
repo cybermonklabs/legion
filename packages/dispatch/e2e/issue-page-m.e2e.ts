@@ -78,7 +78,7 @@ import {
   uploadIssueFile,
   withOpenedAsk,
 } from "./api";
-import { PRESS_SQUARE } from "./design-audits";
+import { designFindings, NOTHING_READ, PRESS_SQUARE } from "./design-audits";
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, holdFirstRequest, indexedBlockAsk, needsYouCards } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -1440,7 +1440,7 @@ test("loading older history entries keeps the reader anchor", async ({ browser }
     await expect(
       historyShowMore(page),
       "Show more does not say that an older page of the log is unread"
-    ).toHaveText(new RegExp(`\\(\\d+\\+ ${CONTROL_LABELS.show_more_left}\\)$`, "u"));
+    ).toHaveText(new RegExp(`· \\d+\\+ ${CONTROL_LABELS.show_more_left}$`, "u"));
     await readHistoryDown(page, issue.key, events.length, (control) => control.click(), "reads");
     const showMore = historyNextPage(page);
     await expect(showMore).toBeVisible();
@@ -1470,7 +1470,7 @@ test("loading older history entries keeps the reader anchor", async ({ browser }
     await expect(
       historyShowMore(page),
       "Show more says an older page is unread once the log's last page has landed"
-    ).toHaveText(new RegExp(`\\(\\d+ ${CONTROL_LABELS.show_more_left}\\)$`, "u"));
+    ).toHaveText(new RegExp(`· \\d+ ${CONTROL_LABELS.show_more_left}$`, "u"));
     await expect
       .poll(
         async () => (await anchor.boundingBox())?.y,
@@ -2327,7 +2327,7 @@ test("a pointer press of Show more, as Safari makes it, while its page is read k
     const reading = historyPanel(page).locator('button[aria-busy="true"]');
     await expect(reading, "Show more lost the focus while its page was read").toBeFocused();
 
-    await safariPress(reading);
+    await safariPress(reading, { force: true });
     await expect(
       historyPanel(page),
       "Safari's press of Show more left the focus off the history's box"
@@ -5576,6 +5576,14 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
           `the asker's handles hold no "${name}"`
         ).toBeVisible();
       }
+      const copyId = facts.getByRole("button", { exact: true, name: handles[0] });
+      await copyId.focus();
+      await page.keyboard.press("Enter");
+      await expect(
+        facts.getByRole("status").filter({ hasText: "Copied" }),
+        "a copy from the asker's handles says nothing"
+      ).toBeVisible();
+      await expect(copyId, "a copy from the asker's handles took the focus").toBeFocused();
 
       await expectNothingLater(page, opened, () => expect(askerName(true)).toBeVisible());
       const most = threadHeld ? 0 : 1;
@@ -5585,6 +5593,49 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       ).toBeLessThanOrEqual(most);
     }
   );
+});
+
+// SLOW(>=2s): a question written, and one load of the issue on a wide touch screen.
+test("on a wide touch screen the press areas of a question's copy handles cover no other control", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A question asked by touch" });
+  const asker = {
+    ...factsAsker,
+    actor: {
+      ...factsAsker.actor,
+      origin: { ...factsAsker.actor.origin, tmux: "nightly-release-pipeline-on-the-shared:2.1" },
+    },
+  };
+  const ask = await createAsk(issue.key, { question: "Which store holds the drafts?" }, asker);
+  const alice = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
+    await gotoIssue(page, `/issues/${issue.key}/conversation`);
+    await nodeRow(page, ask.id).first().focus();
+    await openDetails(page);
+    const facts = focusedNodeFacts(page);
+    await facts
+      .getByRole("button", { expanded: false, name: factsAsker.actor.origin.session_title })
+      .tap();
+    const tmux = facts.getByRole("button", { name: /^Copy tmux target / });
+    await expect(tmux).toBeInViewport({ ratio: 1 });
+    const [first, last] = await Promise.all([
+      facts.getByRole("button", { name: /^Copy session ID / }).boundingBox(),
+      tmux.boundingBox(),
+    ]);
+    expect(last?.y, "the tmux target is not on a line of its own").toBeGreaterThan(first?.y ?? 0);
+    expect(
+      (await designFindings(page, "dd:has([aria-label^='Copy session ID'])", "presses")).filter(
+        (finding) => finding.startsWith(NOTHING_READ) || finding.endsWith("'s press square")
+      )
+    ).toEqual([]);
+  } finally {
+    await alice.close();
+  }
 });
 
 const LISTS_ARCHITECTURE = "acme/lists-architecture";
@@ -5746,7 +5797,7 @@ test("each list of Details shows 20 entries and a control for the next 20", asyn
     ).toBeGreaterThanOrEqual(LONG_LIST * 2);
     await showEveryEntry(
       referenceRows,
-      panel.getByRole("button", { name: new RegExp(`^${CONTROL_LABELS.show_more} \\(`, "u") }),
+      panel.getByRole("button", { name: new RegExp(`^${CONTROL_LABELS.show_more} · `, "u") }),
       listed,
       "Referenced by",
       (index) =>

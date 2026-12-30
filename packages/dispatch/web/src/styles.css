@@ -519,6 +519,7 @@ a {
   --app-empty-state: var(--color-empty-state);
   --app-primary: var(--color-primary);
   --app-on-primary: var(--color-on-primary);
+  --app-success: var(--color-success);
 }
 
 [data-palette="page"] {
@@ -537,6 +538,7 @@ a {
   --color-empty-state: var(--color-page-quiet);
   --color-primary: var(--color-page-ink);
   --color-on-primary: var(--color-page-paper);
+  --color-success: var(--color-page-passed);
 }
 
 [data-palette="page-decision"] {
@@ -564,6 +566,7 @@ a {
   --color-empty-state: var(--app-empty-state);
   --color-primary: var(--app-primary);
   --color-on-primary: var(--app-on-primary);
+  --color-success: var(--app-success);
 }
 
 html[data-issue-page-drawn] {
@@ -819,6 +822,16 @@ html[data-issue-page-drawn] {
     position: relative;
     z-index: 1;
   }
+}
+
+[data-inbox-phone-bar] button[data-design-focus]:not([data-control], [hidden]) {
+  height: revert-layer;
+  min-width: revert-layer;
+  min-height: revert-layer;
+}
+
+[data-inbox-phone-bar] button[data-design-focus]:not([data-control])::after {
+  content: none;
 }
 
 @layer components {

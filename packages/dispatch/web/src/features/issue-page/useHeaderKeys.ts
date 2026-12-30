@@ -2,7 +2,7 @@ import type { IssuePriority } from "../../api/types";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { outsideAskCard } from "../inbox/ask-card";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
-import { useKeymap } from "../shell/keymap";
+import { takesPageKeys, useKeymap } from "../shell/keymap";
 import { ACTION_WORDS, CHIP_ACTIONS, chipBox } from "./approval-chip-box";
 import { EDIT_TITLE_BUTTON } from "./IssueTitleRow";
 import { PROPERTY_LABELS } from "./property-labels";
@@ -61,7 +61,7 @@ function focusedApprovalAction(action: keyof typeof ACTION_WORDS): HTMLButtonEle
 }
 
 function outsideInputsAndAskCards(): boolean {
-  return !(document.activeElement instanceof HTMLInputElement) && outsideAskCard();
+  return !takesPageKeys(document.activeElement) && outsideAskCard();
 }
 
 export function useHeaderKeys(priorityWrite: IssuePriorityWrite): void {

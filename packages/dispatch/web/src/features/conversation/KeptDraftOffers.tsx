@@ -71,11 +71,11 @@ export function DraftOffer({
       </div>
       <div className="flex flex-wrap gap-3 xl:any-pointer-coarse:gap-y-6 xl:any-pointer-coarse:pb-3">
         {take === undefined ? null : (
-          <Button onClick={take.press} variant="link">
+          <Button onClick={take.press} variant="link" wrap>
             {take.label}
           </Button>
         )}
-        <Button onClick={drop.press} variant="link-danger">
+        <Button onClick={drop.press} variant="link-danger" wrap>
           {drop.label}
         </Button>
       </div>

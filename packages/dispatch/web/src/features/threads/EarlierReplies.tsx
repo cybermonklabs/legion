@@ -21,7 +21,7 @@ export function EarlierReplies({
   return (
     <>
       <div className="flex min-h-11">
-        <Button aria-controls={foldId} aria-expanded={open} onClick={onToggle} variant="link">
+        <Button aria-controls={foldId} aria-expanded={open} onClick={onToggle} variant="link" wrap>
           {open ? "Show fewer replies" : earlierRepliesLabel(count)}
         </Button>
       </div>

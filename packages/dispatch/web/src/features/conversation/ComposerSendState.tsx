@@ -83,6 +83,7 @@ function ComposerRefusalRow({
               onClick={onDiscard}
               onMouseDown={outline === undefined ? undefined : keepFocusOnPress}
               variant="link-danger"
+              wrap
             >
               {discardLabel}
             </Button>

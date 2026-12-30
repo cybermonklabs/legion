@@ -206,6 +206,7 @@ function DeliveryModeRetry({
         }}
         pending={retrying}
         refused={reason}
+        wrap
       >
         {children}
       </Button>

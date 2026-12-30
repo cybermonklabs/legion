@@ -110,3 +110,34 @@ test("a text button draws no tooltip where the page has none", () => {
     true
   );
 });
+
+test("a text button draws a count beside its label", () => {
+  const { rerender } = render(
+    <TextButton count={{ marks: { "data-earlier-count": "" }, unit: "left", value: 3 }}>
+      Show more
+    </TextButton>
+  );
+  expect(
+    screen.getByRole("button", { name: "Show more · 3 left" }).querySelector("[data-earlier-count]")
+      ?.textContent
+  ).toBe("3");
+  rerender(<TextButton count={{ place: "before", value: 3 }}>earlier results</TextButton>);
+  expect(screen.getByRole("button", { name: "3 earlier results" })).toBeTruthy();
+});
+
+test("a text button's cut count shows its whole label with the count on hover", () => {
+  const cut = (name: string) =>
+    screen.getByRole("button", { name }).firstElementChild?.getAttribute("title");
+  const { rerender } = render(
+    <TextButton count={{ atLeast: true, unit: "left", value: 1234 }}>Show more</TextButton>
+  );
+  expect(cut("Show more · 1,234+ left")).toBe("Show more · 1,234+ left");
+  rerender(<TextButton count={{ place: "before", value: 3 }}>earlier results</TextButton>);
+  expect(cut("3 earlier results")).toBe("3 earlier results");
+  rerender(
+    <TextButton count={{ place: "before", value: 3 }} title="Results of older runs">
+      earlier results
+    </TextButton>
+  );
+  expect(cut("3 earlier results")).toBe("Results of older runs");
+});

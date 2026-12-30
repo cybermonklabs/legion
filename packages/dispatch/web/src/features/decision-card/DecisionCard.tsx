@@ -394,6 +394,7 @@ function CardButton({
   refused,
   type = "button",
 }: CardButtonProps): ReactNode {
+  const face = look === "secondary-compact" ? { variant: look } : { variant: look, wrap: true };
   return (
     <PaletteScope name={palette === "page" ? "page" : null}>
       <Button
@@ -402,7 +403,7 @@ function CardButton({
         pending={pending}
         refused={refused}
         type={type}
-        variant={look}
+        {...face}
         {...marks?.pageChrome}
       >
         {children}
@@ -626,7 +627,7 @@ function ChangeForm({
             : change.error.message}
         </p>
       )}
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2 any-pointer-coarse:gap-y-4">
         <CardButton
           look="primary"
           marks={marks}

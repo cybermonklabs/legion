@@ -11,9 +11,9 @@ export function ComposerHeader({
   readonly title: string;
 }): ReactNode {
   return (
-    <div className="flex items-center justify-between gap-3">
+    <div className="flex flex-wrap items-center gap-x-3">
       <p className={`text-sm font-semibold ${textPrimaryOnSurface}`}>{title}</p>
-      <div className="-mr-3">
+      <div className="-mr-3 ml-auto">
         <Button onClick={onClose} variant="ghost">
           Close
         </Button>

@@ -32,6 +32,7 @@ export {
   type ComboboxTriggerProps,
 } from "./Combobox";
 export { CopyButton, type CopyButtonProps } from "./CopyButton";
+export { CopyWordsButton, type CopyWordsButtonProps } from "./CopyWordsButton";
 export { Count } from "./Count";
 export { CONTROL_ROW } from "./control-size";
 export {
@@ -70,7 +71,7 @@ export { GrowingTextarea, type GrowingTextareaProps } from "./GrowingTextarea";
 export { Icon } from "./Icon";
 export { IconButton, type IconButtonProps } from "./IconButton";
 export { InlineTextarea, type InlineTextareaProps } from "./InlineTextarea";
-export { ICON_NAMES, type IconName } from "./icons";
+export { ICON_NAMES, ICONS, type IconName } from "./icons";
 export { Kbd } from "./Kbd";
 export { KindGlyph, type KindGlyphName } from "./KindGlyph";
 export {
