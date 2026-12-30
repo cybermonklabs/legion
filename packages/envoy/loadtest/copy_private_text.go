@@ -550,9 +550,6 @@ func refuseMissingRepoColumns(ctx context.Context, pool *store.Pool) error {
 }
 
 func readCopyRepositories(ctx context.Context, pool *store.Pool, byTable map[string][]copyRepoColumn, privateProjects []string) (private, public []string, documented map[string]bool, err error) {
-	if err := refuseMissingRepoColumns(ctx, pool); err != nil {
-		return nil, nil, nil, err
-	}
 	rows, err := pool.Query(ctx, privateRepositoriesSQL(byTable), privateProjects)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("read the private repositories: %w", err)
