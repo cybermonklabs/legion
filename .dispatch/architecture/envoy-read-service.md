@@ -8,3 +8,5 @@ depends_on:
   envoy-listener: build
 paths: [.dispatch/architecture/envoy-read-service.md, packages/envoy/cmd/catchup, packages/envoy/internal/catchup]
 ---
+
+The stores for session mail are in `internal/catchup/stores`; `packages/envoy/ARCHITECTURE.md` has their invariants.
