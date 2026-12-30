@@ -13,6 +13,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/eventline",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/internal/logging",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],

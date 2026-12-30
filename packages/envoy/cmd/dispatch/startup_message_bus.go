@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
+const outboxDialFailedMessage = "dispatch: connect the outbox's reply path"
+
 var outboxSendBuckets = func() []float64 {
 	var bounds []float64
 	for bound := 0.001; bound < 0.05; bound *= 1.25 {
@@ -75,7 +77,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		if outboxDialed != nil {
 			outbox := <-outboxDialed
 			if outbox.err != nil {
-				slog.Error("dispatch: connect the outbox's reply path", "error", outbox.err)
+				slog.Error(outboxDialFailedMessage, "error", outbox.err)
 				natsClient.Close()
 				state.exitBoot()
 			}

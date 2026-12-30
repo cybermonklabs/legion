@@ -163,7 +163,7 @@ Every record has these fields:
 | `kind` | Event kind from the table below |
 | `at` | Event time, with the distinct meanings below |
 
-The log handler that writes a record adds its own envelope: slog's JSON handler, which Dispatch and the daemon write receipts through, adds `time`, `level` and `msg`, and `logging.NewCloudHandler` adds `time`, `severity` and `message`.
+The log handler that writes a record adds its own envelope: `logging.NewCloudHandler`, which Dispatch writes receipts through, adds `time`, `severity` and `message`, and slog's JSON handler, which the daemon writes them through, adds `time`, `level` and `msg`.
 The reader takes either envelope, and neither affects the calculation.
 `time`, `level` and `msg` are each optional: a `time` that is present must be an RFC 3339 string, a `level` a string, and a `msg` exactly `github_native_cost_receipt`.
 A record with `severity` or `message` needs the whole Cloud envelope.
