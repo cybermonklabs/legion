@@ -140,15 +140,28 @@ type keptAttribution struct {
 
 var standsForNoInputs = ""
 
-func readKeptHead(ctx context.Context, db store.Queryer, repo string, number int, head, base string, kept keptRead) (*keptAttribution, error) {
+func readKeptHead(ctx context.Context, db interface {
+	store.Queryer
+	store.LockWaiter
+}, repo string, number int, head, base string, kept keptRead) (*keptAttribution, error) {
+	batch := &pgx.Batch{}
+	restore := store.QueueLiftDefaultStatementTimeout(batch)
 	var stored keptAttribution
-	err := db.QueryRow(ctx, keptHeadRead, repo, number, head, base, AttributionRuleVersion, kept.digest, kept.named).
-		Scan(&stored.issueKey, &stored.source, &stored.complete, &stored.checkedAt)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return nil, nil
-	case err != nil:
+	var found bool
+	batch.Queue(keptHeadRead, repo, number, head, base, AttributionRuleVersion, kept.digest, kept.named).QueryRow(func(row pgx.Row) error {
+		err := row.Scan(&stored.issueKey, &stored.source, &stored.complete, &stored.checkedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		found = err == nil
+		return err
+	})
+	restore()
+	if err := db.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, fmt.Errorf("read whether the row of %s#%d keeps its read at %s: %w", repo, number, head, err)
+	}
+	if !found {
+		return nil, nil
 	}
 	if stored.issueKey != nil {
 		if held, _, err := RepositoryIDHeld(ctx, db, *stored.issueKey, kept.heldID); err != nil || !held {

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
@@ -199,7 +200,7 @@ func (r *stateGoldenRig) record(t *testing.T, name string) stateEventsStep {
 	step := stateEventsStep{Name: name, Messages: make([]listenerEnvelope, 0, len(published))}
 	var commits []string
 	for _, publish := range published {
-		message, ok := publish.payload.(stateMessage)
+		message, ok := publish.payload.(stateevent.Message)
 		if !ok {
 			t.Fatalf("step %q published a %T, want a state message", name, publish.payload)
 		}
@@ -243,7 +244,7 @@ func (r *stateGoldenRig) record(t *testing.T, name string) stateEventsStep {
 		t.Fatalf("after step %q the state serves daemon.stateId %q, want the store's id %q, which every message carries", name, state.Daemon.StateID, storeID)
 	}
 	for _, publish := range published {
-		if run := publish.payload.(stateMessage).Run; state.Daemon.StateRun != run {
+		if run := publish.payload.(stateevent.Message).Run; state.Daemon.StateRun != run {
 			t.Fatalf("after step %q the state serves daemon.stateRun %q, want %q, the run of the messages the step published", name, state.Daemon.StateRun, run)
 		}
 	}
@@ -454,5 +455,8 @@ func TestStateEventsGolden(t *testing.T) {
 		golden.Steps = append(golden.Steps, r.record(t, step.name))
 	}
 
-	testgolden.Check(t, apifixture.Path(stateEventsGoldenName), golden, *updateStateFixtures, "go test ./internal/daemon/ -run '^TestStateEventsGolden$' -update")
+	path := apifixture.Path(stateEventsGoldenName)
+	encoded := testgolden.Encode(t, path, golden)
+	testgolden.Capture(t, filepath.Join("daemon-api", stateEventsGoldenName), encoded)
+	testgolden.CheckText(t, path, encoded, *updateStateFixtures, "go test ./internal/daemon/ -run '^TestStateEventsGolden$' -update")
 }

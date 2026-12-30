@@ -647,7 +647,12 @@ jobs:
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Generate Go contracts
-        run: bun run gen:go
+        run: |
+          generation=$(bun -e '
+            const { scripts } = await Bun.file("package.json").json();
+            process.stdout.write("gen:go:envoy-web" in scripts ? "gen:go:envoy-web" : "gen:go");
+          ')
+          bun run "$generation"
         working-directory: packages/contracts
       - name: Build the Listener archive
         if: github.event_name == 'push'
