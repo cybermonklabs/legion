@@ -466,7 +466,7 @@ function ItemControls({
       )}
       {deliveries.length === 0 ? null : (
         <ul
-          className={`flex flex-col gap-0.5 text-xs ${pressClearance} ${pageMutedText}`}
+          className={`flex flex-col gap-1 text-xs ${pressClearance} ${pageMutedText}`}
           data-deliveries=""
         >
           {deliveries.map((delivery) => {

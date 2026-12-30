@@ -531,6 +531,7 @@ a {
   --color-border-choice: var(--color-page-quiet);
   --color-text: var(--color-page-ink);
   --color-text-muted: var(--color-page-muted);
+  --color-text-disabled: var(--color-page-quiet);
   --color-accent: var(--color-page-ink);
   --color-danger: var(--color-page-failed);
   --color-empty-state: var(--color-page-quiet);
@@ -548,6 +549,7 @@ a {
   --color-border-choice: var(--app-border-choice);
   --color-text: var(--app-text);
   --color-text-muted: var(--app-text-muted);
+  --color-text-disabled: var(--app-text-disabled);
   --color-accent: var(--app-accent);
   --color-danger: var(--app-danger);
   --color-empty-state: var(--app-empty-state);

@@ -24,6 +24,7 @@ export const pressClearance = "xl:any-pointer-coarse:gap-y-6";
 export const pressClearanceAbove = "xl:any-pointer-coarse:pt-3";
 export const pressClearanceStack = "xl:any-pointer-coarse:space-y-6";
 export const pressClearanceAcross = "xl:any-pointer-coarse:gap-x-6";
+export const pressClearanceAnyWidth = "any-pointer-coarse:gap-y-6";
 export const pressClearanceAboveAnyWidth = "any-pointer-coarse:mt-3";
 export const listFocusRing = `outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 export const workspaceDropTarget = {

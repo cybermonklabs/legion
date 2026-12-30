@@ -293,7 +293,7 @@ export function PlanFilterBody({
         // biome-ignore lint/a11y/useSemanticElements: two toggles of one control; a fieldset would draw a frame the picture has none of.
         <div
           aria-label={PRESET_NAMES.plan}
-          className={`mb-2.5 flex min-w-0 flex-wrap gap-1.5 ${pressClearance}`}
+          className={`mb-3 flex min-w-0 flex-wrap gap-2 ${pressClearance}`}
           data-plan-switch=""
           role="group"
         >
