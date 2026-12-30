@@ -146,7 +146,7 @@ The wait still ends in these cases:
 The statements after the wait run under the bound that was in force before it.
 A statement that takes a lock and also does other work keeps the bound in force.
 A few locks keep a shorter bound of their own.
-The section "Lock waits" of [`cmd/dispatch/doc.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/doc.go) gives examples of lock statements that keep a shorter bound of their own.
+For example, a request for some table locks, such as the one that attaches a partition, holds back every session that queues behind it while it waits, so the server gives up soon and tries again at its next pass.
 
 The server's code waits through the store's helpers, such as `store.ExecLockWait` and `store.QueueLockWait`.
 Preparing a statement can itself wait for a table's lock, so the helpers lift the default before Postgres prepares a statement whose preparation can wait.
