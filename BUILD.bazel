@@ -868,7 +868,7 @@ harness_test(
     src = "//bazel/sh:python-unittest.sh",
     args = [
         ".github/scripts",
-        "release_paths_test",
+        "release_paths_test.ReleasePathsTest",
     ],
     data = [
         ".github/release-version-args.json",
@@ -888,6 +888,32 @@ harness_test(
         "//packages/pi-legion:package.json",
         "//packages/pi-shared:package.json",
         "//plugins/pi-dispatch:package.json",
+        "//skills:skill_files",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "release_host_dispatch_content_test",
+    size = "small",
+    src = ".github/scripts/release-pack-content-test.sh",
+    args = ["release_paths_test.HostDispatchContentTest"],
+    checkout = True,
+    data = [
+        ".github/release-version-args.json",
+        ".github/scripts/release-pack-decision.sh",
+        ".github/scripts/release-pack-prebuild-claude-dispatch.sh",
+        ".github/scripts/release-pack-prebuild-codex-dispatch.sh",
+        ".github/scripts/release_paths_test.py",
+        "//skills:all_files",
+    ],
+    tags = [
+        "no-sandbox",
+    ],
+    tools = [
+        "bun",
+        "git",
+        "jq",
     ],
 )
 
