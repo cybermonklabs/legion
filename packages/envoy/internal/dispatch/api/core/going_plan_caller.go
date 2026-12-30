@@ -254,7 +254,11 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	}
 	resolved, err := goingplan.ResolveCreates(row, created)
 	if err != nil {
-		return skip(err.Error())
+		words, failed := a.planWords(request.Run, err)
+		if failed != nil {
+			return none, failed
+		}
+		return skip(words)
 	}
 	before, err := backend.Observe(ctx, row.Change())
 	if err != nil {

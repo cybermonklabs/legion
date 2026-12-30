@@ -5,10 +5,12 @@ package core
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -70,6 +72,7 @@ func WriteDocumentTestHookError(w http.ResponseWriter, r *http.Request, err erro
 		errors.Is(err, docs.ErrTaskProgressPauseNotArmed), errors.Is(err, docs.ErrCompactionPauseNotArmed):
 		WriteError(w, r, apicode.PauseNotArmed, err.Error())
 	default:
-		WriteError(w, r, apicode.TestHookFailed, err.Error())
+		slog.Warn("dispatch: a document test hook failed", apirefusal.LogFields(err)...)
+		WriteError(w, r, apicode.TestHookFailed, "the document test hook failed")
 	}
 }

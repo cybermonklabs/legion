@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Dispatch's log lines of a failed ask rewrite, of the closed editor room of a removed document and
+  of a Define, a resumed one among them, name the error by its structured fields, such as its Go
+  types and its SQLSTATE, and no longer by its text. So do the lines of a results read that could
+  not read a pull request's heads, a result commit's pull requests, a landing, a linked repository
+  or a commit's branch. A document test hook that fails answers `TEST_HOOK_FAILED` in fixed words,
+  and its log line holds the fields. A row of a command run's plan is skipped only with the plan's
+  own words: any other failure to resolve the row answers as a worker error.
+time: 2026-12-30T23:31:00Z
+custom:
+    Issue: refusal-log-fields
