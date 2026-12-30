@@ -195,6 +195,36 @@ test("a declared hookless reset mode admits a hookless binary", async () => {
   expect(result.served).toBe(true);
 });
 
+test("a launch initializes the configured document delete flag file", async () => {
+  const flag = join(scratch(), "delete-flag");
+  writeFileSync(flag, "on");
+  const result = await launch([], {
+    ...local,
+    DISPATCH_E2E_SERVER_DOCUMENT_DELETE_FILE: flag,
+    DISPATCH_E2E_DOCUMENT_DELETE_MODE: "project:CORE",
+  });
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.environment.DISPATCH_DOCUMENT_DELETE_FILE).toBe(flag);
+  expect(readFileSync(flag, "utf8")).toBe("project:CORE\n");
+});
+
+test("a launch with only an inherited reader flag path creates its own flag file", async () => {
+  const root = scratch();
+  const liveFlag = join(root, "live-flag");
+  writeFileSync(liveFlag, "on\n");
+  const result = await launch([], {
+    ...local,
+    DISPATCH_E2E_DOCUMENT_DELETE_FILE: liveFlag,
+    DISPATCH_E2E_SERVER_TMPDIR: root,
+  });
+  expect(result.code, result.stderr).toBe(0);
+  const flag = result.environment.DISPATCH_DOCUMENT_DELETE_FILE;
+  expect(flag).toStartWith(`${root}/`);
+  expect(flag).not.toBe(liveFlag);
+  expect(readFileSync(flag, "utf8")).toBe("off\n");
+  expect(readFileSync(liveFlag, "utf8")).toBe("on\n");
+});
+
 test("the known legacy unknown-settings response keeps runtime hook compatibility", async () => {
   const result = await launch([], {}, { exit: 2, diagnostic: legacy });
   expect(result.code).toBe(0);

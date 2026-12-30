@@ -14,6 +14,7 @@ interface Serving {
   readonly binary: string;
   readonly pid: number;
   readonly port: number;
+  readonly flag: string;
   readonly key: string;
 }
 
@@ -47,6 +48,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "pid": os.getpid(),
             "port": port,
             "key": os.environ.get("DISPATCH_DEV_SIGNIN_SHARED_KEY", ""),
+            "flag": os.environ["DISPATCH_DOCUMENT_DELETE_FILE"],
         }).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -89,6 +91,7 @@ async function runHarness(mode: "hookless" | "two-server" | "mismatch", scenario
   const driver = `
 import assert from "node:assert/strict";
 import { startStacks, stopStacks } from ${JSON.stringify(pool)};
+import { readFileSync, writeFileSync } from "node:fs";
 import { harnessListeners } from ${JSON.stringify(listeners)};
 const dependencies = Array.from({ length: 2 }, () => Bun.serve({
   hostname: "127.0.0.1", port: 0,
@@ -139,6 +142,7 @@ try {
         DATABASE_URL: "postgres://127.0.0.1:1/unused_launcher_fixture",
         DISPATCH_E2E_AGENT_SECRETS_URL: "",
         DISPATCH_E2E_EMBEDDER: "1",
+        DISPATCH_E2E_DOCUMENT_DELETE_MODE: mode === "two-server" ? "project:BOOT" : "off",
         DISPATCH_E2E_PROCESSES: mode === "two-server" ? "2" : "1",
         DISPATCH_E2E_REAL_BROKER: "0",
         DISPATCH_E2E_SERVER_BIN: original,
@@ -196,11 +200,16 @@ test("an ordinary one-server stop and start changes its PID while retaining its 
     "hookless",
     `
     const before = await health(stack.env.DISPATCH_E2E_PORT);
+    const flag = stack.env.DISPATCH_E2E_DOCUMENT_DELETE_FILE;
+    assert.equal(before.flag, flag);
+    assert.equal(readFileSync(flag, "utf8").trim(), "off");
+    writeFileSync(flag, "on");
     const stopped = await control("/stop/a");
     assert.equal(stopped.status, 204, stopped.body);
     assert.throws(() => process.kill(before.pid, 0), { code: "ESRCH" });
     const started = await control("/start/a");
     assert.equal(started.status, 204, started.body);
+    assert.equal(readFileSync(flag, "utf8").trim(), "off");
     return { before, after: await health(stack.env.DISPATCH_E2E_PORT) };
     `
   );
@@ -220,13 +229,24 @@ test("two-server B replacement and restore keep A running and preserve B's held 
     `
     const a = await health(stack.env.DISPATCH_E2E_PORT_A);
     const b = await health(stack.env.DISPATCH_E2E_PORT_B);
+    const flags = [stack.env.DISPATCH_E2E_DOCUMENT_DELETE_FILE_A, stack.env.DISPATCH_E2E_DOCUMENT_DELETE_FILE_B];
+    assert.deepEqual([a.flag, b.flag], flags);
+    assert.notEqual(a.flag, b.flag);
+    assert.equal(stack.env.DISPATCH_E2E_DOCUMENT_DELETE_FILE, undefined);
+    writeFileSync(a.flag, "on");
+    writeFileSync(b.flag, "project:CORE");
     const replacement = await control("/start/b", { binary: alternate });
     assert.equal(replacement.status, 204, replacement.body);
+    assert.equal(readFileSync(a.flag, "utf8").trim(), "on");
+    assert.equal(readFileSync(b.flag, "utf8").trim(), "project:BOOT");
     const replaced = await health(stack.env.DISPATCH_E2E_PORT_B);
     const aAfterReplacement = await health(stack.env.DISPATCH_E2E_PORT_A);
     const proxied = await health(stack.env.DISPATCH_E2E_PORT, "b");
+    writeFileSync(b.flag, "off");
     const restore = await control("/restore");
     assert.equal(restore.status, 204, restore.body);
+    assert.equal(readFileSync(a.flag, "utf8").trim(), "on");
+    assert.equal(readFileSync(b.flag, "utf8").trim(), "project:BOOT");
     return {
       a, b, replaced, aAfterReplacement, proxied,
       restored: await health(stack.env.DISPATCH_E2E_PORT_B),

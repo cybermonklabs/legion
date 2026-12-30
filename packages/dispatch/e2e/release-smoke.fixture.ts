@@ -175,9 +175,11 @@ if [ "\${DISPATCH_E2E_PROCESSES:-1}" = 2 ]; then
   b=$port
   serve A "$DISPATCH_E2E_SERVER_BIN" "$DISPATCH_E2E_WEB_DIST"
   echo "export DISPATCH_E2E_PORT=$port DISPATCH_E2E_PORT_A=$port DISPATCH_E2E_PORT_B=$b"
+  echo 'export DISPATCH_E2E_DOCUMENT_DELETE_FILE_A=/fixture/dispatch-a.flag DISPATCH_E2E_DOCUMENT_DELETE_FILE_B=/fixture/dispatch-b.flag'
 else
   serve A "$DISPATCH_E2E_SERVER_BIN" "$DISPATCH_E2E_WEB_DIST"
   echo "export DISPATCH_E2E_PORT=$port"
+  echo 'export DISPATCH_E2E_DOCUMENT_DELETE_FILE=/fixture/dispatch.flag'
 fi
 if [ -n "\${STUB_BUILD_B_CHANGE:-}" ]; then
   selected="\${DISPATCH_E2E_RELEASE_LOG_DIR%/*}/build-b.json"

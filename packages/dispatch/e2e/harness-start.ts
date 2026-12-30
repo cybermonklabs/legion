@@ -261,7 +261,8 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
     return key === "dispatchB" ? "b" : undefined;
   };
   try {
-    serverTmpDir = mkdtempSync(join(tmpdir(), "dispatch-e2e-server-"));
+    const tmp = mkdtempSync(join(tmpdir(), "dispatch-e2e-server-"));
+    serverTmpDir = tmp;
     reapIfAbandoned(directoryKey(serverTmpDir), { commands: [["rm", "-rf", "--", serverTmpDir]] });
     for (const listener of listeners) {
       if (listener.heldAhead === undefined || given[listener.key].port !== 0) continue;
@@ -295,8 +296,13 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
           ...env,
           ...listener.env,
           ...heldInputs,
-          DISPATCH_E2E_SERVER_TMPDIR: serverTmpDir,
+          DISPATCH_E2E_SERVER_TMPDIR: tmp,
         };
+        if (listener.documentDeleteFlagVariable !== undefined) {
+          const flagFile = join(tmp, `${listener.id}.document-delete`);
+          baseEnv.DISPATCH_E2E_SERVER_DOCUMENT_DELETE_FILE = flagFile;
+          env[listener.documentDeleteFlagVariable] = flagFile;
+        }
         const running = supervisor.startPiped(
           listener.name,
           listener.argv,

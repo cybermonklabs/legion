@@ -54,7 +54,7 @@ exec ${JSON.stringify(server)} "$@"
   );
   const driver = `
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { startStacks, stopStacks } from ${JSON.stringify(join(import.meta.dir, "harness-pool.ts"))};
 import { harnessListeners } from ${JSON.stringify(join(import.meta.dir, "harness-listeners.ts"))};
 if (process.env.DISPATCH_E2E_PG_CONNECTIONS === undefined) {
@@ -77,8 +77,19 @@ try {
   Object.assign(process.env, stack.env);
   const { ApiError, baseUrl, quiesceDocuments, userHeaders } = await import(${JSON.stringify(join(import.meta.dir, "api.ts"))});
   const { resetDatabase } = await import(${JSON.stringify(join(import.meta.dir, "reset.ts"))});
+  const { setDocumentDeleteFlag } = await import(${JSON.stringify(join(import.meta.dir, "safe-delete.ts"))});
   const { sql } = await import(${JSON.stringify(join(import.meta.dir, "psql.ts"))});
   await assert.rejects(quiesceDocuments(), (error) => error instanceof ApiError && error.status === 404);
+  const flag = stack.env.DISPATCH_E2E_DOCUMENT_DELETE_FILE;
+  const originalFlag = statSync(flag);
+  assert.equal(readFileSync(flag, "utf8").trim(), "off");
+  await setDocumentDeleteFlag("a", "project:CORE");
+  assert.equal(readFileSync(flag, "utf8").trim(), "project:CORE");
+  assert.notEqual(statSync(flag).ino, originalFlag.ino);
+  for (const value of ["project:", "project:lower", "invalid"]) {
+    await assert.rejects(setDocumentDeleteFlag("a", value), /off, on, or project:<KEY>/);
+    assert.equal(readFileSync(flag, "utf8").trim(), "project:CORE");
+  }
   const headers = await userHeaders("alice");
   const signedIn = await fetch(baseUrl + "/auth/whoami", { headers, redirect: "manual" });
   assert.equal(signedIn.status, 200, await signedIn.clone().text());
@@ -108,6 +119,7 @@ try {
     globalThis.fetch = request;
   }
   assert.equal(requests.includes("/api/v1/artifacts/_test/quiesce"), false);
+  assert.equal(readFileSync(flag, "utf8").trim(), "off");
   assert.equal(await sql("select string_agg(email, ',' order by email) from people"), "alice,bob");
   const duringReset = await sql("select count(*)::text || ':' || min(live)::text || ':' || max(live)::text from reset_order_witness");
   assert.match(duringReset, /^[1-9][0-9]*:0:0$/);
@@ -150,6 +162,7 @@ try {
       ...(connections ? { DISPATCH_E2E_PG_CONNECTIONS: connections } : {}),
       DISPATCH_E2E_PROCESSES: "1",
       DISPATCH_E2E_REAL_BROKER: "0",
+      DISPATCH_E2E_RELEASE_LOG_DIR: root,
       DISPATCH_E2E_SERVER_BIN: wrapper,
       DISPATCH_E2E_WEB_DIST: web,
     },

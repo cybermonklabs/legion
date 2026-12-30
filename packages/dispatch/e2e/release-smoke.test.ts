@@ -58,6 +58,9 @@ describe.concurrent("release-smoke.sh", () => {
       expect(passed.contractBuilds).toBe(1);
       expect(passed.rowsRun).toHaveLength(1);
       expect(passed.rowsRun[0]).toContain("e2e/smoke.e2e.ts");
+      expect(
+        passed.childEnv.filter((line) => line.startsWith("DISPATCH_E2E_DOCUMENT_DELETE_FILE="))
+      ).toEqual(["DISPATCH_E2E_DOCUMENT_DELETE_FILE=/fixture/dispatch.flag"]);
       expect(passed.rowManifest).toBeUndefined();
     },
     rowLimit("short")
@@ -382,6 +385,14 @@ describe.concurrent("release-smoke.sh", () => {
       const listed = (prefix: string) => handed.childEnv.filter((line) => line.startsWith(prefix));
       expect(listed("PLAYWRIGHT_JSON_OUTPUT_NAME=")).toHaveLength(2);
       expect(listed("DATABASE_URL=")).toEqual([database, database, database]);
+      expect(listed("DISPATCH_E2E_DOCUMENT_DELETE_FILE_A=")).toEqual([
+        "DISPATCH_E2E_DOCUMENT_DELETE_FILE_A=/fixture/dispatch-a.flag",
+        "DISPATCH_E2E_DOCUMENT_DELETE_FILE_A=/fixture/dispatch-a.flag",
+      ]);
+      expect(listed("DISPATCH_E2E_DOCUMENT_DELETE_FILE_B=")).toEqual([
+        "DISPATCH_E2E_DOCUMENT_DELETE_FILE_B=/fixture/dispatch-b.flag",
+        "DISPATCH_E2E_DOCUMENT_DELETE_FILE_B=/fixture/dispatch-b.flag",
+      ]);
       expect(listed("GH_TOKEN=")).toEqual([]);
       expect(listed("DISPATCH_TOKEN=")).toEqual([]);
     },

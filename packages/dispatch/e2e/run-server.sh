@@ -350,7 +350,12 @@ push_key="${DISPATCH_E2E_PUSH_VAPID_KEY:-}"
 push_origins="${DISPATCH_E2E_PUSH_ENDPOINT_ORIGINS:-}"
 hooks_reset="${DISPATCH_E2E_NO_TEST_HOOKS-}"
 
-document_delete_dir="$(cd -- "${DISPATCH_E2E_SERVER_TMPDIR:-${TMPDIR:-/tmp}}" && pwd)"
+document_delete_file="${DISPATCH_E2E_SERVER_DOCUMENT_DELETE_FILE:-}"
+if [[ -z "$document_delete_file" ]]; then
+  document_delete_dir="$(cd -- "${DISPATCH_E2E_SERVER_TMPDIR:-${TMPDIR:-/tmp}}" && pwd)"
+elif [[ "$document_delete_file" != /* ]]; then
+  document_delete_file="$PWD/$document_delete_file"
+fi
 document_delete_mode="${DISPATCH_E2E_DOCUMENT_DELETE_MODE:-off}"
 case "$document_delete_mode" in
   off|on|project:*) ;;
@@ -431,7 +436,9 @@ if [ "$migrate_step" = "1" ]; then
   migrate_env=(DISPATCH_MIGRATE_STEP=on)
 fi
 
-document_delete_file="$(mktemp "$document_delete_dir/document-delete.XXXXXXXX")"
+if [[ -z "$document_delete_file" ]]; then
+  document_delete_file="$(mktemp "$document_delete_dir/document-delete.XXXXXXXX")"
+fi
 printf '%s\n' "$document_delete_mode" >"$document_delete_file"
 
 push_env=()
@@ -450,7 +457,7 @@ if [ "${#file_store_env[@]}" -eq 0 ] && [ "${#fake_embedder_env[@]}" -eq 0 ]; th
   done
 fi
 if [ -n "$server_log" ]; then
-  exec 2> >(tee -a "$server_log" >&2)
+  exec 2> >(trap '' TERM; exec tee -a "$server_log" >&2)
 fi
 exec env -i \
   PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" \

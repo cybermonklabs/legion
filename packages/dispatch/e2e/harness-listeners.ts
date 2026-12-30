@@ -5,7 +5,7 @@ import { logFields } from "../scripts/dispatch-log-line";
 import { usesFakeBroker } from "./harness-broker";
 import { usesFakeEmbedder } from "./harness-embedder";
 import { githubEventsRun } from "./harness-github-events";
-import type { HarnessListenerKey } from "./harness-ports";
+import { documentDeleteFlagVariables, type HarnessListenerKey } from "./harness-ports";
 import { binaryB, harnessProcessCount, serversHaveTestHooks } from "./harness-processes";
 import { usesRealBroker } from "./harness-real-broker";
 import { harnessSignIn, oidcSignIn } from "./harness-signin";
@@ -15,6 +15,7 @@ export interface HarnessListener {
   readonly name: string;
   readonly id: string;
   readonly argv: readonly string[];
+  readonly documentDeleteFlagVariable?: string;
   readonly env?: Readonly<Record<string, string>>;
   readonly heldAhead?: { readonly keeperEnv: string; readonly portEnv: string };
   readonly startsWithPrevious?: boolean;
@@ -60,6 +61,7 @@ function dispatchListeners(): HarnessListener[] {
   if (harnessProcessCount === 1) {
     const server = {
       ...dispatchServer,
+      documentDeleteFlagVariable: documentDeleteFlagVariables.dispatch,
       id: "dispatch",
       key: "dispatch",
       name: "the Dispatch server",
@@ -100,6 +102,7 @@ function dispatchListeners(): HarnessListener[] {
   });
   const dispatchA = {
     ...dispatchServer,
+    documentDeleteFlagVariable: documentDeleteFlagVariables.dispatchA,
     env: {
       ...inputs("a", undefined, undefined),
       DISPATCH_E2E_MIGRATE_STEP: binaryB === undefined ? "0" : "1",
@@ -112,6 +115,7 @@ function dispatchListeners(): HarnessListener[] {
   } as const;
   const dispatchB = {
     ...dispatchServer,
+    documentDeleteFlagVariable: documentDeleteFlagVariables.dispatchB,
     env: { ...inputs("b", webDistB, binaryB), DISPATCH_E2E_MIGRATE_STEP: "0" },
     heldAhead,
     id: "dispatch-b",
