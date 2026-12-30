@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 
@@ -76,6 +77,7 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 			"%s dial inside store.HealthProbeTimeout's two seconds:\n%s",
 			status, health.DB, bootProbeDialDelay, process.Output.String())
 	}
+	process.awaitLinesQueuedSoFar(t)
 	if failed := process.linesMatching(logLine("dispatch: health probe failed")); len(failed) > 0 {
 		t.Fatalf("a probe of the health pool failed, so the 200 above came after a cold read rather than from a "+
 			"warm pool:\n%s", rawLines(failed))
@@ -224,35 +226,35 @@ func TestIsConnectionError(t *testing.T) {
 		{"connection refused", &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}, true},
 		{"connection reset", &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}, true},
 		{"network timeout", &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}, true},
-		{"connection exception", &pgconn.PgError{Code: "08006"}, true},
-		{"admin shutdown", &pgconn.PgError{Code: "57P01"}, true},
-		{"crash shutdown", &pgconn.PgError{Code: "57P02"}, true},
-		{"cannot connect now", &pgconn.PgError{Code: "57P03"}, true},
-		{"too many connections", &pgconn.PgError{Code: "53300"}, true},
-		{"invalid password", &pgconn.PgError{Code: "28P01"}, false},
-		{"missing database", &pgconn.PgError{Code: "3D000"}, false},
-		{"missing connect privilege", &pgconn.PgError{Code: "42501"}, false},
-		{"invalid authorization", &pgconn.PgError{Code: "28000"}, false},
-		{"out of memory", &pgconn.PgError{Code: "53200"}, false},
-		{"connection-wrapped invalid password", registrationRefusal(t, "28P01"), false},
-		{"connection-wrapped missing database", registrationRefusal(t, "3D000"), false},
-		{"connection-wrapped missing connect privilege", registrationRefusal(t, "42501"), false},
-		{"connection-wrapped invalid authorization", registrationRefusal(t, "28000"), false},
-		{"connection-wrapped out of memory", registrationRefusal(t, "53200"), false},
-		{"connection-wrapped connection exception", registrationRefusal(t, "08006"), true},
-		{"connection-wrapped admin shutdown", registrationRefusal(t, "57P01"), true},
-		{"connection-wrapped crash shutdown", registrationRefusal(t, "57P02"), true},
-		{"connection-wrapped cannot connect now", registrationRefusal(t, "57P03"), true},
-		{"connection-wrapped too many connections", registrationRefusal(t, "53300"), true},
+		{"connection exception", &pgconn.PgError{Code: pgerrcode.ConnectionFailure}, true},
+		{"admin shutdown", &pgconn.PgError{Code: pgerrcode.AdminShutdown}, true},
+		{"crash shutdown", &pgconn.PgError{Code: pgerrcode.CrashShutdown}, true},
+		{"cannot connect now", &pgconn.PgError{Code: pgerrcode.CannotConnectNow}, true},
+		{"too many connections", &pgconn.PgError{Code: pgerrcode.TooManyConnections}, true},
+		{"invalid password", &pgconn.PgError{Code: pgerrcode.InvalidPassword}, false},
+		{"missing database", &pgconn.PgError{Code: pgerrcode.InvalidCatalogName}, false},
+		{"missing connect privilege", &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege}, false},
+		{"invalid authorization", &pgconn.PgError{Code: pgerrcode.InvalidAuthorizationSpecification}, false},
+		{"out of memory", &pgconn.PgError{Code: pgerrcode.OutOfMemory}, false},
+		{"connection-wrapped invalid password", registrationRefusal(t, pgerrcode.InvalidPassword), false},
+		{"connection-wrapped missing database", registrationRefusal(t, pgerrcode.InvalidCatalogName), false},
+		{"connection-wrapped missing connect privilege", registrationRefusal(t, pgerrcode.InsufficientPrivilege), false},
+		{"connection-wrapped invalid authorization", registrationRefusal(t, pgerrcode.InvalidAuthorizationSpecification), false},
+		{"connection-wrapped out of memory", registrationRefusal(t, pgerrcode.OutOfMemory), false},
+		{"connection-wrapped connection exception", registrationRefusal(t, pgerrcode.ConnectionFailure), true},
+		{"connection-wrapped admin shutdown", registrationRefusal(t, pgerrcode.AdminShutdown), true},
+		{"connection-wrapped crash shutdown", registrationRefusal(t, pgerrcode.CrashShutdown), true},
+		{"connection-wrapped cannot connect now", registrationRefusal(t, pgerrcode.CannotConnectNow), true},
+		{"connection-wrapped too many connections", registrationRefusal(t, pgerrcode.TooManyConnections), true},
 		{"nil", nil, false},
 		{"context canceled", context.Canceled, false},
 		{"context deadline", context.DeadlineExceeded, false},
 		{"key set mismatch", processes.ErrKeySetMismatch, false},
 		{"missing signing key", errors.New("register this server process: it names no signing key"), false},
 		{"missing assets", processes.ErrNotYet, false},
-		{"undefined table", &pgconn.PgError{Code: "42P01"}, false},
-		{"serialization failure", &pgconn.PgError{Code: "40001"}, false},
-		{"query canceled", &pgconn.PgError{Code: "57014"}, false},
+		{"undefined table", &pgconn.PgError{Code: pgerrcode.UndefinedTable}, false},
+		{"serialization failure", &pgconn.PgError{Code: pgerrcode.SerializationFailure}, false},
+		{"query canceled", &pgconn.PgError{Code: pgerrcode.QueryCanceled}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := isConnectionError(tc.err); got != tc.want {
