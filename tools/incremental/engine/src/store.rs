@@ -1927,9 +1927,16 @@ pub fn moment_in(dir: &Path) -> io::Result<SystemTime> {
 }
 
 /// [`moment_in`] from a file without a name, which leaves the directory and its times as they were.
+#[cfg(target_os = "linux")]
 fn unnamed_moment(dir: &Path) -> io::Result<SystemTime> {
     let file = fs::OpenOptions::new().write(true).mode(0o600).custom_flags(libc::O_TMPFILE).open(dir)?;
     file.metadata()?.modified()
+}
+
+/// Other systems have no file without a name: the caller takes [`moment_in`].
+#[cfg(not(target_os = "linux"))]
+fn unnamed_moment(_: &Path) -> io::Result<SystemTime> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// A directory of the system's temporary directory that nobody else has, which goes with all that is in it when this goes
