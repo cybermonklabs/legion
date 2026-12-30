@@ -13,6 +13,7 @@ go_library(
         "search_plan.go",
         "settle.go",
         "sizes.go",
+        "stored_questions.go",
         "term_statistics.go",
         "text.go",
         "words.go",
@@ -94,6 +95,7 @@ go_test(
         "write_legion_test.go",
         "write_lock_steps_test.go",
         "write_object_nodes_lock_steps_test.go",
+        "write_stored_questions_test.go",
     ],
     args = [
         "-test.skip",
@@ -104,7 +106,7 @@ go_test(
     ],
     embed = [":dispatch-seed_lib"],
     services = ["postgres_dispatch"],
-    shards = 12,  # keep
+    shards = 15,  # keep
     tags = ["cpu:2"],  # keep
     deps = [
         "//packages/envoy/cipheroauth",
