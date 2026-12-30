@@ -168,7 +168,6 @@ function useFootOpen(
   const choose = useCallback(
     (open: boolean) => {
       if (!open) handFocusToTheLine(parts);
-      choices.set(threadId, open);
       setState((was) => ({ ...was, open }));
     },
     [choices, parts, threadId]
