@@ -378,7 +378,9 @@ inboxTest(
 
     const input = page.getByRole("combobox", { name: "Search" });
     await input.fill("open the row");
-    const open = actions.getByRole("option", { name: "Open the row's ask or thread on its own page" });
+    const open = actions.getByRole("option", {
+      name: "Open the row's ask or thread on its own page",
+    });
     await expect(open).toHaveCount(1);
 
     await input.press("Enter");

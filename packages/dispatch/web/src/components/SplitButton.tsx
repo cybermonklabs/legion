@@ -196,8 +196,7 @@ export function SplitButton({
           look === "card"
             ? action === undefined
               ? refusableLook("card-secondary", tooltips)
-              : // biome-ignore lint/plugin/literal-style: main's 10 px chevron inset (px-2.5, the page look below), so the card's chevron half is as wide as main's
-                `${dsControlBox} rounded-l-none px-2.5 ${chevronLook}`
+              : `${dsControlBox} rounded-l-none ${chevronLook}`
             : // biome-ignore lint/plugin/literal-style: main's page look of the chevron half, kept as is
               `${HALF} flex items-center rounded-r-[7px] px-2.5 ${chevronLook}`
         }

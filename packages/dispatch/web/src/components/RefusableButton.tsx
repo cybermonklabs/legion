@@ -1,4 +1,4 @@
-import { type MouseEventHandler, type ReactNode, useId } from "react";
+import { type MouseEventHandler, type ReactNode, type Ref, useId } from "react";
 
 import {
   cardHoverBorder,
@@ -17,6 +17,7 @@ import {
   primaryButtonEnabledHoverBg,
   secondaryButton,
   secondaryButtonCompact,
+  secondaryButtonDisabledText,
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
 import { dsControlBox } from "./design-controls";
@@ -25,7 +26,7 @@ import { useTooltips } from "./tooltips";
 
 const LOOKS = {
   card: `${dsControlBox} font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`,
-  "card-secondary": `${dsControlBox} border font-medium ${borderDefault} ${textSecondaryOnSurface} ${cardHoverBorder}`,
+  "card-secondary": `${dsControlBox} border font-medium ${borderDefault} ${textSecondaryOnSurface} ${cardHoverBorder} ${secondaryButtonDisabledText}`,
   "chip-remove": chipRemoveButton,
   "page-send": pageSend,
   primary: primaryButton,
@@ -53,6 +54,7 @@ export function RefusableButton({
   onMouseDown,
   onPress,
   onRefusedPress,
+  ref,
   refusal,
   refusalShownBy,
   type = "button",
@@ -67,6 +69,7 @@ export function RefusableButton({
   readonly onMouseDown?: MouseEventHandler<HTMLButtonElement>;
   readonly onPress?: MouseEventHandler<HTMLButtonElement>;
   readonly onRefusedPress?: () => void;
+  readonly ref?: Ref<HTMLButtonElement>;
   readonly refusal: string | null;
   readonly refusalShownBy?: string;
   readonly type?: "button" | "submit";
@@ -100,6 +103,7 @@ export function RefusableButton({
           onPress?.(event);
         }}
         onMouseDown={onMouseDown}
+        ref={ref}
         title={tooltips ? (refusal ?? undefined) : undefined}
         type={type}
         {...wordsMark}

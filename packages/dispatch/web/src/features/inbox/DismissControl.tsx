@@ -3,6 +3,7 @@ import { createContext, type ReactNode, useContext, useEffect } from "react";
 import { createPortal } from "react-dom";
 
 import type { MyReplyRow } from "../../api/types";
+import { dsHeight } from "../../components/design-controls";
 import { armHeldClick } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusalHost } from "../../components/refusal-host";
@@ -115,7 +116,7 @@ export function DismissControl({
   const idleLabel = restoring ? "Move to Inbox" : "Dismiss";
   const label = taking ? (restoring ? "Moving…" : "Dismissing…") : idleLabel;
   const inMenu = place === "menu";
-  const placeClass = `inline-flex min-h-11 shrink-0 items-center md:min-h-8 ${
+  const placeClass = `inline-flex ${place === "head" ? dsHeight : "min-h-11 md:min-h-8"} shrink-0 items-center ${
     shown || inMenu
       ? ""
       : "opacity-0 focus-within:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(any-pointer:coarse)]:opacity-100"

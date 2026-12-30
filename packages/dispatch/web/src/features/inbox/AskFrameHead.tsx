@@ -33,6 +33,7 @@ export interface AskCardHead {
     title?: string;
     status?: string;
     elementTiming?: string;
+    to?: string | undefined;
   };
   priority?: Pick<InboxRow, "priority" | "priority_from" | "resolved_priority">;
   actions?: {
@@ -238,7 +239,14 @@ export function AskFrameHead({
   const issuePlace: HeadIssue | undefined = !showIssue
     ? undefined
     : issueKey !== null
-      ? { issue: { elementTiming: head.issue?.elementTiming, issueKey, title: issueTitle ?? "" } }
+      ? {
+          issue: {
+            elementTiming: head.issue?.elementTiming,
+            issueKey,
+            title: issueTitle ?? "",
+            to: head.issue?.to,
+          },
+        }
       : documentOwner === undefined
         ? undefined
         : {
@@ -248,6 +256,7 @@ export function AskFrameHead({
               name: documentName,
               project: documentOwner.project,
               slug: documentOwner.slug,
+              to: head.issue?.to,
             },
           };
   return (

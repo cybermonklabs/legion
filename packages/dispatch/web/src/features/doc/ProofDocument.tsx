@@ -626,6 +626,20 @@ export function ProofDocument({
     },
     [queryClient, artifact.id, onAskAnswered]
   );
+  const hostedBlockCard = useCallback(
+    (ask: Ask): ReactNode => (
+      <AskCard
+        ask={ask}
+        frame="block"
+        markRead
+        onAnswered={blockAnswered}
+        owner={blockOwner}
+        thread="collapsed"
+        variant="compact"
+      />
+    ),
+    [blockAnswered, blockOwner]
+  );
   const openBlockAsks = useMemo(
     () =>
       blockAsks
@@ -1487,17 +1501,7 @@ export function ProofDocument({
               <AskBlockCard
                 ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
                 host={host}
-                hostedCard={(ask) => (
-                  <AskCard
-                    ask={ask}
-                    frame="block"
-                    markRead
-                    onAnswered={blockAnswered}
-                    owner={blockOwner}
-                    thread="collapsed"
-                    variant="compact"
-                  />
-                )}
+                hostedCard={hostedBlockCard}
                 inBody={false}
                 key={host.key}
                 owner={blockOwner}

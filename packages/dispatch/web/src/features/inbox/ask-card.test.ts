@@ -82,3 +82,15 @@ test("a key on the scroller of a card in the reading column is the page's, so h 
   expect(document.activeElement).toBe(scroller);
   expect(outsideAskCard()).toBe(true);
 });
+
+test.each([
+  ["the card's head", '<div data-ask-card-head=""><button type="button">More</button></div>'],
+  ["Done's act line", '<div data-done-act-line=""><button type="button">Agree</button></div>'],
+  [
+    "Done's record",
+    '<section data-done-record="ask-1"><button type="button">Alice</button></section>',
+  ],
+])("a key on a control in %s is the page's, so the list's keys reach it", (_place, controls) => {
+  focusButtonIn(`<article data-ask-card="ask-1">${controls}${openBody("")}</article>`);
+  expect(outsideAskCard()).toBe(true);
+});

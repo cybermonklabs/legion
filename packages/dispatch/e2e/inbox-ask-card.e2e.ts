@@ -18,11 +18,23 @@ import {
   withOpenedAsk,
 } from "./api";
 import { badgeOf, rewriteRule, rewriteText } from "./ask-card";
+import { recordClipboard } from "./clipboard";
 import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { listTrigger, pickFromList } from "./filters";
 import { expectNoteOverTheHead, expectWholeReason, headBand } from "./head-note";
-import { DONE, dragDividerTo, inboxPane, inboxRow, readingView, selectRow } from "./inbox-pane";
+import { drawer } from "./inbox-drawer";
+import {
+  DONE,
+  dragDividerTo,
+  headControls,
+  inboxPane,
+  inboxRow,
+  openCardMore,
+  readingView,
+  selectRow,
+} from "./inbox-pane";
 import { asSession, replyRowId, seedAskThread, THREAD_SESSION } from "./inbox-threads";
+import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type Route, test } from "./test";
@@ -1701,3 +1713,36 @@ for (const type of CARD_TYPES) {
     });
   }
 }
+
+// SLOW(>=2s): one snoozed question, read beside the list and then in the drawer.
+test("at 1024 px Un-snooze hands its focus to Snooze, More copies the reference and the drawer's card shows the priority", async ({
+  page,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Lease handover" });
+  await patchIssue(issue.key, { priority: 1 });
+  const ask = await createAsk(issue.key, { question: QUESTION }, asSession());
+  await snoozeAsk(ask.id, new Date(Date.now() + 24 * 3_600_000).toISOString());
+  const copied = await recordClipboard(page);
+  await page.setViewportSize({ height: 768, width: 1024 });
+  await page.goto(`/?item=${ask.id}`);
+  const card = await headControls(page);
+
+  const unsnooze = card.getByRole("button", { name: new RegExp(`^Un-snooze ${issue.key}:`) });
+  await unsnooze.focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    card.getByRole("button", { name: new RegExp(`^Snooze ${issue.key}:`) })
+  ).toBeFocused();
+
+  const menu = await openCardMore(card);
+  await menu.getByRole("menuitem", { name: /^Copy reference / }).click();
+  await expect.poll(copied).toEqual([`dispatch://${issue.key}/ask/${ask.id}`]);
+
+  await page.goto("/agents");
+  await openInboxDrawer(page);
+  await expect(listTrigger(drawer(page), `Priority of ${issue.key}`)).toHaveAccessibleName(
+    `Priority of ${issue.key} P1`
+  );
+});

@@ -280,8 +280,10 @@ choices, in the head band of its card:
 A snoozed ask moves into the folded **Snoozed** band, which is there whatever you group the list
 by. Open the band to see when each ask comes back and to end a snooze early. A snooze outranks
 whose turn it is: an agent replying to a snoozed ask does not bring it back, and it does not
-count toward the sidebar's **Inbox** number or **Blocked on you**. A thread cannot be snoozed: it
-is read or it is not.
+count toward the sidebar's **Inbox** number or **Blocked on you**. A comment thread, a message
+thread and an agent message cannot be snoozed: each is read or it is not. The thread of an ask
+you replied to offers **Snooze** while the ask is open. It snoozes the ask, and the thread's own
+row stays where it is until you dismiss it.
 
 To snooze several asks at once, tick each row's checkbox, or press `x` on the row the right
 column is showing (on the focused row where there is no second column). A bar appears over the
@@ -400,7 +402,9 @@ Under those two lines the row has its own line of controls:
 A row of an ask you only replied on has neither control.
 On the row you are on, `a` presses **Agree** and `r` presses **Change answer**, and `Tab` reaches both.
 
-The right column of an answered ask holds the ask's card. Its head band names the issue or document the ask belongs to, with **Move to Inbox** while its thread is dismissed, and its **More** (⋯) holds **Open page**, which goes to the ask's own page, and **Copy reference**. **Change answer** stands under your answer in the card, and after the card come **Agree** and then **Your answers and replies**: every answer and reply you gave on the ask, newest first.
+The right column of an answered ask holds the ask's card. Its head band names the issue or document the ask belongs to, with **Move to Inbox** while its thread is dismissed, and its **More** (⋯) holds **Open page**, which goes to the ask's own page, and **Copy reference**.
+**Change answer** stands under your answer in the card.
+**Agree** and then **Your answers and replies** come last in the card, above its foot; the second lists every answer and reply you gave on the ask, newest first.
 While the ask's thread is dismissed, the column shows that thread, as the Inbox shows an ask's thread: the card with its replies, and for a decision block's ask, the document under the card.
 **Change answer** puts the card's form there until you save or cancel.
 Each answer and reply shows what you picked and wrote, or your reply, who made it and when.

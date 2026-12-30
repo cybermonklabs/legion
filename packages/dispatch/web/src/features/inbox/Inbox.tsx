@@ -272,6 +272,7 @@ import { AskSnoozeContext, AskSnoozeWritesProvider } from "./useAskSnooze";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxHandOff } from "./useInboxHandOff";
 import {
+  BAR_STEPS_LIST_WIDTH,
   columnTemplate,
   type InboxMode,
   useInboxLayout,
@@ -598,6 +599,7 @@ const InboxCardRow = memo(function InboxCardRow({
               unassigned: isUnassigned(row),
               viewer,
             },
+            issue: { to: askPagePath(ask) },
             mark: { marked, onMark },
             ordinal:
               ordinalIndex === undefined || ordinalTotal === undefined
@@ -1111,6 +1113,7 @@ function InboxBody({
   const { columns, listWidth, phonePage, setListWidth, tightHead } = useInboxLayout(pane);
   const handset = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const [phoneItemControlsHost, setPhoneItemControlsHost] = useState<HTMLSpanElement | null>(null);
+  const [barItemControlsHost, setBarItemControlsHost] = useState<HTMLSpanElement | null>(null);
   const phoneOverflow = useRef<SelectionOverflow | null>(null);
   /** The control of the phone's bars that holds the focus, noted by the document's `focusin`
    *  (`followFocus`): one of the reading strip's (`PHONE_READING_STRIP`), one of the list's own
@@ -4468,19 +4471,29 @@ function InboxBody({
             onOpenSearch={openPhoneSearch}
             searching={phoneSearching}
           />
-        ) : tightHead && inboxSwitch !== undefined ? (
-          <BarAction
-            checked={blockedOnYou}
-            filled={blockedOnYou}
-            icon={{
-              count: inboxSwitch.parts[1].count,
-              text: inboxSwitch.parts[1].short ?? inboxSwitch.parts[1].label,
-            }}
-            iconOnly
-            label={inboxSwitch.parts[1].title ?? inboxSwitch.parts[1].label}
-            onPress={() => inboxSwitch.onChange(blockedOnYou ? "all" : "needs-you")}
-            size="compact"
-          />
+        ) : tightHead ? (
+          <>
+            {inboxSwitch === undefined ? null : (
+              <BarAction
+                checked={blockedOnYou}
+                filled={blockedOnYou}
+                icon={{
+                  count: inboxSwitch.parts[1].count,
+                  text: inboxSwitch.parts[1].short ?? inboxSwitch.parts[1].label,
+                }}
+                iconOnly
+                label={inboxSwitch.parts[1].title ?? inboxSwitch.parts[1].label}
+                onPress={() => inboxSwitch.onChange(blockedOnYou ? "all" : "needs-you")}
+                size="compact"
+              />
+            )}
+            {listWidth < BAR_STEPS_LIST_WIDTH ? null : (
+              <span
+                className="flex shrink-0 items-center empty:hidden"
+                ref={setBarItemControlsHost}
+              />
+            )}
+          </>
         ) : header.kind === "page" && !tightHead ? doneControl : null
       }
     </ControlRow>
@@ -4692,7 +4705,7 @@ function InboxBody({
                           ref={holdPane}
                         >
                           <PhoneReadingView
-                            itemControlsHost={null}
+                            itemControlsHost={tightHead ? barItemControlsHost : null}
                             row={subject}
                             selectionShown={false}
                             steps={phoneItem.steps}

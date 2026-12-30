@@ -114,7 +114,15 @@ const ON_PAGE = {
   warning: pageStateText.waiting,
 } as const;
 
-type AnswerRefusalName = "answer" | "anyway" | "askBack";
+type AnswerRefusalName = "answer" | "anyway" | "approve" | "askBack";
+
+export interface ApprovalFootPress {
+  readonly held: boolean;
+  readonly note: () => string;
+  readonly onRefusedPress: () => void;
+  readonly refusal: string | null;
+  readonly refusalShownBy: string | undefined;
+}
 
 export function answerTakesQuote(form: AskAnswerForm, frame: AskFrame): boolean {
   return (
@@ -244,7 +252,7 @@ export interface AskBodyProps {
   // biome-ignore lint/plugin/free-element-prop: the tabs, the version and the document of an approval, which the Inbox draws and the card places below the conversation
   documents?: ReactNode;
   // biome-ignore lint/plugin/free-element-prop: Approve and Request changes, which the Inbox draws and the card holds at its foot
-  approvalFoot?: (foot: { held: boolean; note: () => string }) => ReactNode;
+  approvalFoot?: (foot: ApprovalFootPress) => ReactNode;
   holdsFoot?: boolean;
   framed?: boolean;
 
@@ -320,6 +328,7 @@ export function AskBody({
     onFormAttached,
     otherSelected,
     questionBackOut,
+    questionBackRefusal,
     questionLabel,
     reasonFieldShownBefore,
     reasonRequired: changesPicked,
@@ -667,7 +676,13 @@ export function AskBody({
                 {ASK_APPROVAL_WORDS.reply}
               </RefusableButton>
               {menu.splitButton({ look: "card", menuOnly: true })}
-              {approvalFoot({ held: questionBackOut || uploading, note: words.read })}
+              {approvalFoot({
+                held: questionBackOut || uploading,
+                note: words.read,
+                onRefusedPress: refusedPress.approve,
+                refusal: questionBackRefusal,
+                refusalShownBy: reasonId.approve,
+              })}
               {changesOption === undefined ? null : (
                 <RefusableButton
                   held={refusing}
@@ -754,12 +769,14 @@ export function AskBody({
           reasonMark={marks?.pageChrome}
           refusals={
             choiceShown
-              ? { answer: null, anyway: answerRefusal, askBack: null }
+              ? { answer: null, anyway: answerRefusal, approve: null, askBack: null }
               : changing
-                ? { answer: answerRefusal, anyway: null, askBack: null }
+                ? { answer: answerRefusal, anyway: null, approve: null, askBack: null }
                 : {
                     answer: menu.asksBack ? null : answerRefusal,
                     anyway: null,
+                    approve:
+                      approvalFoot === undefined || reasonRequired ? null : questionBackRefusal,
                     askBack: clarificationRefusal,
                   }
           }

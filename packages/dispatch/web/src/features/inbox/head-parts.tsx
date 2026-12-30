@@ -35,11 +35,13 @@ export interface HeadIssue {
     readonly name: string | undefined;
     readonly project: string;
     readonly slug: string;
+    readonly to?: string | undefined;
   };
   readonly issue?: {
     readonly elementTiming: string | undefined;
     readonly issueKey: string;
     readonly title: string;
+    readonly to?: string | undefined;
   };
   readonly session?: {
     readonly elementTiming: string;
@@ -193,8 +195,14 @@ function IssueTitle({ title }: { title: string }): ReactNode {
   );
 }
 
-function IssueUnit({ elementTiming, issueKey, title }: NonNullable<HeadIssue["issue"]>): ReactNode {
+function IssueUnit({
+  elementTiming,
+  issueKey,
+  title,
+  to,
+}: NonNullable<HeadIssue["issue"]>): ReactNode {
   const tooltips = useTooltips();
+  const where = { key: issueKey, kind: "issue" } as const;
   const fullName = `${issueKey} ${title}`.trim();
   return (
     <Link
@@ -203,7 +211,8 @@ function IssueUnit({ elementTiming, issueKey, title }: NonNullable<HeadIssue["is
       className={`ds-control flex ${dsHeight} min-w-0 flex-1 items-center rounded-sm text-sm hover:underline`}
       data-issue-unit={issueKey}
       title={tooltips ? fullName : undefined}
-      to={buildIssuePath({ key: issueKey, kind: "issue" })}
+      to={to ?? buildIssuePath(where)}
+      {...referenceTriggerProps(where)}
     >
       <span className="flex w-full min-w-0 items-center overflow-hidden">
         <span
@@ -229,7 +238,7 @@ function DocumentLink({ document }: { document: NonNullable<HeadIssue["document"
     <Link
       className={control ? DOCUMENT_CONTROL : `min-w-0 py-1 text-sm hover:underline ${pageInkText}`}
       {...{ elementtiming: control ? document.elementTiming : undefined }}
-      to={buildProjectPath(where)}
+      to={document.to ?? buildProjectPath(where)}
       {...referenceTriggerProps(where)}
     >
       <span {...{ elementtiming: document.elementTiming }}>

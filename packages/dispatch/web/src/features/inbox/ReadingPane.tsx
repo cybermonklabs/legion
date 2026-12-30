@@ -20,6 +20,7 @@ import { QueryError } from "../../components/QueryError";
 import { pagePaneBg } from "../../theme/classes";
 import { pageMutedText } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
+import type { ApprovalFootPress } from "../ask-body/AskBody";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { CHANGED_BLOCK_CLASS, changeCount, REMOVED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
@@ -34,7 +35,6 @@ import { ApprovalDocumentFloor } from "./ApprovalDocumentFloor";
 import { DOCUMENT_READ_FAILED, DocumentTabs, VersionControl } from "./ApprovalDocumentPicks";
 import {
   ApprovalRequestReview,
-  HeldApprove,
   RequestAwaits,
   type RequestDocument,
   requestAwaitsDecision,
@@ -82,11 +82,12 @@ interface PaneFlowProps {
 }
 
 function columnHead({ ask, viewer }: Pick<PaneFlowProps, "ask" | "viewer">): AskCardHead {
+  const askPage = askPagePath(ask);
   return {
-    issue: { elementTiming: "inbox-content" },
+    issue: { elementTiming: "inbox-content", to: askPage },
     actions: {
       assigns: true,
-      openPage: askPagePath(ask),
+      openPage: askPage,
       snoozes: true,
       unassigned: isUnassigned({ ask, kind: "ask" }),
       viewer,
@@ -97,45 +98,28 @@ function columnHead({ ask, viewer }: Pick<PaneFlowProps, "ask" | "viewer">): Ask
 function ApprovalFoot({
   artifact,
   ask,
-  held,
-  note,
   onAnswered,
-}: {
-  artifact: Artifact;
+  refusal,
+  ...press
+}: ApprovalFootPress & {
+  artifact: Artifact | undefined;
   ask: InboxRow;
-  held: boolean;
-  note: () => string;
   onAnswered: AskAnswered;
 }): ReactNode {
-  const documents = useRequestDocuments(ask.approval, true);
+  const documents = useRequestDocuments(ask.approval, artifact !== undefined);
   return (
     <ApprovalRequestReview
       artifact={artifact}
       ask={ask}
       documents={documents}
-      held={held}
-      note={note}
+      noteRefusal={refusal}
       onAnswered={onAnswered}
+      {...press}
     />
   );
 }
 
-function approvalFoot({
-  artifact,
-  ask,
-  onAnswered,
-}: {
-  artifact: Artifact | undefined;
-  ask: InboxRow;
-  onAnswered: AskAnswered;
-}): ((foot: { held: boolean; note: () => string }) => ReactNode) | undefined {
-  if (artifact === undefined || ask.approval === undefined) return undefined;
-  return ({ held, note }) => (
-    <ApprovalFoot artifact={artifact} ask={ask} held={held} note={note} onAnswered={onAnswered} />
-  );
-}
-
-function QuestionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
+function questionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
   return (
     <AskCard
       approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
@@ -150,11 +134,7 @@ function QuestionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
 }
 
 function CardBody(flow: PaneFlowProps): ReactNode {
-  return (
-    <PaneFrame head={null}>
-      <QuestionCard {...flow} />
-    </PaneFrame>
-  );
+  return <PaneFrame head={null}>{questionCard(flow)}</PaneFrame>;
 }
 
 const MARKED_CHANGES = `.${CHANGED_BLOCK_CLASS}, .${REMOVED_BLOCK_CLASS}`;
@@ -498,9 +478,11 @@ function ApprovalBody({
       <AskCard
         approvalAwaits={requestAwaitsDecision(documents)}
         approvalFoot={
-          artifact === undefined && !failed
-            ? () => <HeldApprove />
-            : approvalFoot({ artifact, ask, onAnswered })
+          artifact === undefined && failed
+            ? undefined
+            : (press) => (
+                <ApprovalFoot artifact={artifact} ask={ask} onAnswered={onAnswered} {...press} />
+              )
         }
         approvalState={
           <ApprovalLines
@@ -654,7 +636,7 @@ function DecisionBody({
       }}
       artifactId={artifactId}
       blockId={blockId}
-      fallback={<QuestionCard ask={ask} onAnswered={onAnswered} viewer={viewer} />}
+      fallback={questionCard({ ask, onAnswered, viewer })}
       hostedBlockId={blockId}
       issueKey={ask.issue_key}
       item={ask.id}
