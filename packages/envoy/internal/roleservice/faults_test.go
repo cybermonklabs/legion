@@ -149,6 +149,26 @@ func theActs() []actRow {
 			s.holds(agent(sessionS))
 			s.mark(agent(sessionS))
 		}, act: ends, want: "done", after: stored(ownerLane, "envoy-roles:nonewaits:"), ofSuspended: true},
+		{name: "a minute pass with every kind of work", before: func(s *scene) {
+			s.holds(agent(sessionS))
+			s.send(sender, "m-1", nil)
+			s.world.Pass(72 * time.Hour)
+			s.mark(agent(sessionS))
+			s.send(sender, "m-2", nil)
+			link, err := rolelease.EncodeLink(rolelease.Link{Session: sessionB, Replaced: sessionA, Principal: "person-1", At: s.world.Now().Add(-30 * 24 * time.Hour)})
+			if err != nil {
+				s.Fatal(err)
+			}
+			if landed, err := s.world.Links.Write(s.Context(), "link.ses_b.ses_a", link, 0); err != nil || !landed {
+				s.Fatalf("write a link: %t (%v)", landed, err)
+			}
+		}, act: ends, want: "done",
+			after: func(s *scene) {
+				stored(ownerLane, ownerWake)(s)
+				if !keyStands(s.T, s.world) {
+					s.fails("the suspended role has no key after the pass")
+				}
+			}},
 		{name: "who holds the role", before: holds(sessionA), act: func(s *scene) any {
 			answer, err := s.engine.ReadHolder(s.Context(), agent(sessionA), native.RoleLeaseReadRequest{Role: "reviewer", Project: "ACME"})
 			if err != nil {
@@ -323,7 +343,7 @@ func (s *scene) suspend(by rolelease.Caller) {
 }
 
 func (s *scene) mark(by rolelease.Caller) {
-	s.world.Mark(by.Session, rolelease.Mark{Stands: rolelease.Yes, Number: 7, Actor: "actor-1", Lane: ownerLane,
+	s.world.Mark(by.Session, rolelease.Mark{Stands: rolelease.Yes, Number: 7, Actor: "actor-1", Binding: 3, Lane: ownerLane,
 		Sees: native.Visibility{Known: true, Projects: by.Projects}})
 	s.world.Gone(by.Session, "p")
 	s.marked = by.Session

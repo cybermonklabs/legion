@@ -584,7 +584,7 @@ func EncodeRolePassRequest(request RolePassRequest) ([]byte, error) {
 		"publication_id": request.PublicationID,
 		"envelope":       string(request.Envelope),
 		"delivery_mode":  request.DeliveryMode,
-		"caller":         caller,
+		"caller":         request.Caller,
 	}, DecodeRolePassRequest, request.PublicationID, string(request.Envelope))
 }
 

@@ -14,7 +14,7 @@ import (
 )
 
 var (
-	daemon   = rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "daemon-acme", Projects: []string{"ACME"}}
+	daemon   = rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "acme", Projects: []string{"ACME"}}
 	dispatch = rolelease.Caller{Kind: rolelease.CallerDispatch, Principal: "dispatch", SeesAll: true}
 )
 
@@ -62,7 +62,7 @@ func TestEverySendHasOneOutcome(t *testing.T) {
 			{"away", rolelease.SendRefused, rolelease.SendHolderLapsed, daemon, ordinary, false},
 			{"away, now or never", rolelease.SendRefused, rolelease.SendSessionStopped, sender, mode(rolelease.ModeConnectedOnly), false},
 		}},
-		{"the agent is suspended", func() { rolestoretest.Mark(t, r.admin, "ses_a", "actor-1", 1, []string{"ACME"}) }, []sends{
+		{"the agent is suspended", func() { rolestoretest.Mark(t, r.admin, "ses_a", "actor-1", 1, 1, []string{"ACME"}) }, []sends{
 			{"suspended", rolelease.SendStored, "", sender, ordinary, true},
 			{"suspended", rolelease.SendRefused, rolelease.SendHolderLapsed, daemon, ordinary, false},
 			{"suspended, and it knows the word", rolelease.SendStored, "", daemon, knowsStored, true},

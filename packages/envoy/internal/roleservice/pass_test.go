@@ -4,18 +4,20 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/mailbox"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -32,7 +34,8 @@ const (
 
 func acme(name string) rolelease.Role { return rolelease.Role{Project: "ACME", Name: name} }
 
-// passScene is a world with one engine on it, whose log and series a test reads.
+// passScene is a world with one engine on it, whose log and series a test reads. Its time and the secret
+// of its wakes are fixed, so that every world makes the same calls with the same ids.
 type passScene struct {
 	*testing.T
 	world    *storetest.World
@@ -43,7 +46,8 @@ type passScene struct {
 }
 
 func newPassScene(t *testing.T) *passScene {
-	s := &passScene{T: t, world: storetest.NewWorld(time.Now()), registry: metrics.New()}
+	s := &passScene{T: t, world: storetest.NewWorld(time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)), registry: metrics.New()}
+	put(t, &s.world.Links, "wake-key", strings.Repeat("k", 32))
 	s.signals = roleservice.NewSignals(s.registry)
 	s.engine = s.on(s.world.Stores())
 	return s
@@ -100,7 +104,7 @@ func (s *passScene) stores(role, id string, projects ...string) string {
 	s.Helper()
 	from := rolelease.Sender{Kind: rolelease.CallerSession, Principal: "person-1", Session: "ses_sender"}
 	record, err := rolelease.NewCopy(rolelease.Message{
-		To: acme(role), From: from, ID: id, Origin: "envoy.roles.v1.send.session.ses_sender.c", Projects: projects, Placed: true,
+		To: acme(role), From: from, ID: id, Origin: "envoy.roles.v1.send.session.ses_sender.c", Mentions: rolelease.Mentions{Projects: projects, Placed: true},
 		NoticeID: randomID(role + id), NoticeEventID: randomID(role + id + "event"),
 	})
 	if err != nil {
@@ -115,9 +119,9 @@ func (s *passScene) stores(role, id string, projects ...string) string {
 
 func (s *passScene) storesAs(subject, record string) string {
 	s.Helper()
-	header := map[string]string{"Envoy-Role-Copy": record}
+	header := map[string]string{"Envoy-Role-Copy": base64.StdEncoding.EncodeToString([]byte(record))}
 	body := `{"event_id":"e1","source":"envoy","source_event_id":"s1","topic":"notifications.role.reviewer","dedupe_key":"k1","payload_summary":"hello","payload":"hello"}`
-	if _, err := s.world.Mail.Put(s.Context(), subject, header, []byte(body)); err != nil {
+	if err := s.world.Mail.Put(s.Context(), subject, header, []byte(body)); err != nil {
 		s.Fatal(err)
 	}
 	return subject
@@ -125,7 +129,7 @@ func (s *passScene) storesAs(subject, record string) string {
 
 func (s *passScene) waiting(role string) int {
 	s.Helper()
-	subjects, err := s.world.Mail.Subjects(s.Context(), mailbox.Name(acme(role).Mailbox()))
+	subjects, err := s.world.Mail.Subjects(s.Context(), rolemailbox.Name(acme(role).Mailbox()))
 	if err != nil {
 		s.Fatal(err)
 	}
@@ -204,19 +208,48 @@ func TestAPassTellsWhoeverCanTakeTheMail(t *testing.T) {
 	}
 }
 
-func TestAPassLooksAtEachCopyOfALongMailbox(t *testing.T) {
+func TestThePassesReadEachCopyOnce(t *testing.T) {
 	s := newPassScene(t)
 	s.world.Private("OTHER", rolelease.No)
 	s.claims("reviewer", "ses_a", native.RoleClaimModeSoft)
-	for i := range 101 {
+	const copies = 3000
+	for i := range copies - 1 {
 		s.stores("reviewer", fmt.Sprint("hidden", i), "OTHER")
 	}
-	s.pass()
-	hidden := len(s.world.Pushes())
+	var reads atomic.Int64
+	engine := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Name == "Mail.Read" {
+			reads.Add(1)
+		}
+		return do()
+	}))
+	pass := func() (pushes int, read int64) {
+		before := reads.Load()
+		if err := engine.Pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return len(s.world.Pushes()), reads.Load() - before
+	}
+	hidden, first := pass()
 	s.stores("reviewer", "seen")
-	s.pass()
-	if seen := len(s.world.Pushes()); hidden != 0 || seen != 1 {
-		t.Errorf("%d pushes for 101 copies that the holder may not see, and %d once it may see the last one; want 0 and 1", hidden, seen)
+	seen, second := pass()
+	if hidden != 0 || seen != 1 {
+		t.Errorf("%d pushes for copies that the holder may not see, and %d once it may see the last one; want 0 and 1", hidden, seen)
+	}
+	s.marks("ses_a", 1)
+	if _, third := pass(); first != copies-1 || second != 1 || third != 0 {
+		t.Errorf("three passes read %d, %d and %d copies, want the %d there, the new one, and none", first, second, third, copies-1)
+	}
+}
+
+func TestALaterMessageMakesNoSecondWakeInTheSameHour(t *testing.T) {
+	s := newPassScene(t)
+	for i := range 10 {
+		s.stores("reviewer", fmt.Sprint("m", i))
+		s.pass()
+	}
+	if wakes := s.stored(roleWake, "reviewer"); wakes != 1 {
+		t.Errorf("%d wakes while the first message waits, want 1", wakes)
 	}
 }
 
@@ -337,21 +370,25 @@ func TestTwoReplicasGiveEachNoticeAndEachWakeOnce(t *testing.T) {
 
 func TestAnErrorAtOneStoreCallStopsNoOtherRole(t *testing.T) {
 	clean, all := busy(t, true)
-	count := new(oneFault)
-	if err := clean.on(storetest.Around(clean.world.Stores(), count.hook)).Pass(t.Context()); err != nil || left(all) != nil {
+	calls := &oneLoss{made: map[storetest.Call]int{}}
+	if err := clean.on(storetest.Around(clean.world.Stores(), calls.hook)).Pass(t.Context()); err != nil || left(all) != nil {
 		t.Fatalf("without an error Pass = %v, and it leaves %v", err, left(all))
 	}
-	for nth := 1; nth <= count.made; nth++ {
-		s, all := busy(t, true)
-		fault := &oneFault{nth: nth}
-		engine := s.on(storetest.Around(s.world.Stores(), fault.hook))
-		err := engine.Pass(t.Context())
-		if roles := left(all); len(roles) > 1 {
-			t.Errorf("the loss of call %d, %v, leaves the work of %v (Pass = %v)", nth, fault.lost, roles, err)
-		}
-		s.world.Pass(time.Hour)
-		if err := engine.Pass(t.Context()); err != nil || left(all) != nil {
-			t.Errorf("the pass after the loss of call %d, %v, = %v, and leaves the work of %v", nth, fault.lost, err, left(all))
+	for call, times := range calls.made {
+		for nth := 1; nth <= times; nth++ {
+			what := fmt.Sprintf("the loss of %s %s, time %d", call.Name, call.Key, nth)
+			s, all := busy(t, true)
+			loss := &oneLoss{call: call, nth: nth, made: map[storetest.Call]int{}}
+			engine := s.on(storetest.Around(s.world.Stores(), loss.hook))
+			err := engine.Pass(t.Context())
+			loss.end()
+			if roles := left(all); len(roles) > 1 {
+				t.Errorf("%s leaves the work of %v (Pass = %v)", what, roles, err)
+			}
+			s.world.Pass(time.Hour)
+			if err := engine.Pass(t.Context()); err != nil || left(all) != nil {
+				t.Errorf("the pass after %s = %v, and leaves the work of %v", what, err, left(all))
+			}
 		}
 	}
 }
@@ -448,23 +485,30 @@ func TestRunPassesAtOnceAndThenEachMinute(t *testing.T) {
 	})
 }
 
-// oneFault counts the calls of the stores, and loses the nth one.
-type oneFault struct {
-	mu        sync.Mutex
-	made, nth int
-	lost      storetest.Call
+// oneLoss counts the calls of the stores, and loses the nth of one of them.
+type oneLoss struct {
+	call storetest.Call
+	nth  int
+
+	mu   sync.Mutex
+	made map[storetest.Call]int
 }
 
-func (f *oneFault) hook(_ context.Context, call storetest.Call, do func() error) error {
-	f.mu.Lock()
-	f.made++
-	loses := f.made == f.nth
-	if loses {
-		f.lost = call
-	}
-	f.mu.Unlock()
-	if loses {
-		return mailbox.ErrTryAgain
+func (l *oneLoss) hook(_ context.Context, call storetest.Call, do func() error) error {
+	l.mu.Lock()
+	l.made[call]++
+	lost := call == l.call && l.made[call] == l.nth
+	l.mu.Unlock()
+	if lost {
+		return rolemailbox.ErrTryAgain
 	}
 	return do()
+}
+
+// end keeps the loss out of the next pass. The roles go side by side, so a call that they share can be
+// made less often than in the run that counted.
+func (l *oneLoss) end() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.nth = 0
 }

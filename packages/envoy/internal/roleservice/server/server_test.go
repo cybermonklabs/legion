@@ -217,7 +217,7 @@ func TestTheServiceAnswersASendThatRunsWhenItIsStopped(t *testing.T) {
 	base := "http://" + address.Addr().String()
 	ctx, stop := context.WithCancel(t.Context())
 	ended := make(chan error, 1)
-	go func() { ended <- runOn(ctx, conn, address, nil, slog.New(slog.DiscardHandler)) }()
+	go func() { ended <- runOn(ctx, address, noStores(conn), slog.New(slog.DiscardHandler)) }()
 	awaitReady(t, base, http.StatusOK)
 	held, answer := make(chan struct{}), accepted()
 	release := sync.OnceFunc(func() { close(held) })

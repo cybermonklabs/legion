@@ -86,7 +86,7 @@ func callerOn(t *testing.T, kind, identity, contextID string, connect func(inbox
 
 func sessionContext(t *testing.T, id string, scope native.CanonicalScope) string {
 	t.Helper()
-	contextID, err := native.ContextID(id, scope.Scope, scope.ReadOnly, scope.Projects, scope.Owner, scope.BindingGeneration)
+	contextID, err := native.ContextID(id, native.NewContextAuthority(scope.Scope, scope.ReadOnly, scope.Projects, scope.Owner, scope.BindingGeneration))
 	require.NoError(t, err)
 	return contextID
 }

@@ -59,7 +59,7 @@ const (
 	markRefusedOff    = "a mark refused off"
 	markApplied       = "a mark answered applied"
 	markedMail        = "a wake naming the session and the oldest waiting time"
-	noneWaits         = "no role message waits for a mark, named by its actor and N"
+	noneWaits         = "no role message waits for a mark, named by its actor, binding generation and N"
 	marksChanged      = "a change of envoy_session_marks alone"
 	fanoutFound       = "a change of envoy_fanout alone, the record found"
 	heldUnchanged     = "a hold under unchanged identities, which names no store"
@@ -194,7 +194,7 @@ var markRefusalBuilders = map[string]map[string]markRefusalBuilder{
 		"a message of no kind":             {markedMail, func(m *native.LaneMessage) { m.MarkedMail = nil }},
 		"a restore wake of another bucket": {"a restore wake of envoy_session_marks", func(m *native.LaneMessage) { m.MarksRestored.Bucket = "envoy_presence" }},
 		"a nonewaits beside a wake": {markedMail, func(m *native.LaneMessage) {
-			m.NoneWaits = &native.NoneWaits{Session: "ses_mark_a", Actor: "actor-7", N: 5}
+			m.NoneWaits = &native.NoneWaits{Session: "ses_mark_a", Actor: "actor-7", BindingGeneration: 2, N: 5}
 		}},
 		"a nonewaits whose session is not of the native path": {noneWaits, func(m *native.LaneMessage) { m.NoneWaits.Session = "ses.a" }},
 		"a nonewaits whose actor holds a space":               {noneWaits, func(m *native.LaneMessage) { m.NoneWaits.Actor = "actor 7" }},
@@ -318,6 +318,8 @@ var markWireOnlyRefusals = map[string]map[string]string{
 		"a message of kind marked_mail_rewake, the id word of a re-store": wireUnknownField,
 		"a message of kind wake, the id word of the role service's wake":  wireUnknownField,
 		"a nonewaits with no actor":                                       wireAlwaysWritten,
+		"a nonewaits with no binding generation":                          wireAlwaysWritten,
+		"a nonewaits with a negative binding generation":                  wireNumber,
 		"a nonewaits with no N":                                           wireAlwaysWritten,
 		"a nonewaits with a role field":                                   wireUnknownField,
 		"version 2":                                                       wireVersion,

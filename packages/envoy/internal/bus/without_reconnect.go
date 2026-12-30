@@ -21,8 +21,8 @@ var ErrConnectionEnded = errors.New("bus: the client's connection has ended, and
 // WithoutReconnect binds a client to its first connection: nats.go does not reconnect it in place, and
 // the bus dials no replacement for it on a call or after its close. A caller whose attempt must not
 // continue on a later connection, which could reach a store restored since the attempt read it, dials a
-// new client instead. Connect refuses it beside WithConnectInBackground, whose first connection nats.go
-// retries in place.
+// new client instead. Connect and Dial refuse it beside WithConnectInBackground, whose first connection
+// nats.go retries in place. Dial's connection is one that nats.go does not reconnect, and nothing more.
 //
 // These calls send nothing once the connection is down and answer ErrConnectionEnded, and where the
 // drop cut off what may have changed the server they answer ErrUnacknowledged: the reads and writes of
@@ -49,8 +49,8 @@ var ErrConnectionEnded = errors.New("bus: the client's connection has ended, and
 // (internal/cipher/natscallout) lets one last 15 minutes at most, and 10 for a broker session or the
 // operator, however long its token lasts, and less where the token ends sooner. The caller dials another
 // before or then.
-func WithoutReconnect() ConnectOption {
-	return clientOption(func(o *connectOpts) { o.withoutReconnect = true })
+func WithoutReconnect() DialOption {
+	return func(o *connectOpts) { o.withoutReconnect = true }
 }
 
 func (c *Client) endsWithItsConnection() bool { return c != nil && c.withoutReconnect }

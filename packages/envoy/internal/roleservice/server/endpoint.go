@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/micro"
@@ -13,7 +14,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const maxSends = 32
+const (
+	maxSends = 32
+	// drainLook is how often Stop looks whether the endpoint's subscriptions are gone.
+	drainLook = 20 * time.Millisecond
+)
 
 // Endpoint takes role sends from a NATS connection as the micro service native.RoleServiceName. It
 // serves at most 32 at once and answers each further one unavailable.
@@ -25,11 +30,19 @@ type Endpoint struct {
 	logger  *slog.Logger
 	service micro.Service
 	slots   chan struct{}
+	places  chan struct{}
+	// others are the subscriptions of the connection that are not the endpoint's.
+	others int
 }
 
-// Serve subscribes the endpoint on conn. A connection that is not made yet subscribes once it is.
+// Serve subscribes the endpoint on conn. A connection that is not made yet subscribes once it is. Where the
+// connection makes requests of its own, the first one comes before Serve: its subscription for the answers
+// is not the endpoint's.
 func Serve(conn *nats.Conn, sender Sender, trusted TrustedScopes, sends *Sends, logger *slog.Logger) (*Endpoint, error) {
-	e := &Endpoint{conn: conn, sender: sender, trusted: trusted, sends: sends, logger: logger, slots: make(chan struct{}, maxSends)}
+	e := &Endpoint{
+		conn: conn, sender: sender, trusted: trusted, sends: sends, logger: logger,
+		slots: make(chan struct{}, maxSends), places: make(chan struct{}, maxCalls), others: conn.NumSubscriptions(),
+	}
 	service, err := micro.AddService(conn, micro.Config{
 		Name: native.RoleServiceName, Version: "1.0.0", Description: "Passes a role send on to a listener", QueueGroup: native.RoleServiceName,
 	})
@@ -43,14 +56,20 @@ func Serve(conn *nats.Conn, sender Sender, trusted TrustedScopes, sends *Sends, 
 	return e, nil
 }
 
-// Stop takes no new send and returns once each send that it took is answered, or once ctx ends.
+// Stop takes no new request and returns once each one that it took is answered, or once ctx ends.
 func (e *Endpoint) Stop(ctx context.Context) error {
 	stopped := e.service.Stop()
-	for range cap(e.slots) {
-		select {
-		case e.slots <- struct{}{}:
-		case <-ctx.Done():
-			return errors.Join(stopped, ctx.Err())
+	// The service only begins to drain. The requests that the server has sent to it already still come.
+	for e.conn.NumSubscriptions() > e.others && !e.conn.IsClosed() && ctx.Err() == nil {
+		wait(ctx, drainLook)
+	}
+	for _, taken := range []chan struct{}{e.slots, e.places} {
+		for range cap(taken) {
+			select {
+			case taken <- struct{}{}:
+			case <-ctx.Done():
+				return errors.Join(stopped, ctx.Err())
+			}
 		}
 	}
 	return stopped

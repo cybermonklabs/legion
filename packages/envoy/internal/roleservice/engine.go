@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/mailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -35,7 +35,7 @@ type Engine struct {
 	logger  *slog.Logger
 	signals *Signals
 	groups  *groups
-	mail    *mailbox.Box
+	mail    *rolemailbox.Box
 	pass    passMemory
 	wake    wakeSecret
 }

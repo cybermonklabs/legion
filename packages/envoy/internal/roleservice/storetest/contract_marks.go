@@ -17,7 +17,7 @@ import (
 func TestMarks(t *testing.T, open func(t *testing.T) (store roleservice.Marks, set func(session string, mark rolelease.Mark))) {
 	const session, other, lane = "ses_1", "ses_2", native.OwnerWakePrefix + "owner-1"
 	standing := rolelease.Mark{
-		Stands: rolelease.Yes, Number: 7, Actor: "actor-1", Lane: lane,
+		Stands: rolelease.Yes, Number: 7, Actor: "actor-1", Binding: 3, Lane: lane,
 		Sees: native.Visibility{Known: true, Projects: []string{"ACME", "INFRA"}},
 	}
 	blind := rolelease.Mark{Stands: rolelease.Yes, Number: 1, Actor: "actor-2", Lane: lane}

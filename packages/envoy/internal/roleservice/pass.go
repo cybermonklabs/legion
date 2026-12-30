@@ -2,12 +2,13 @@ package roleservice
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/mailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/rolelease"
 	"golang.org/x/sync/errgroup"
 )
@@ -50,8 +51,10 @@ func (e *Engine) Pass(ctx context.Context) error {
 		return err
 	}
 	err = e.passMail(ctx)
+	// The marks are read first, so the leases have each role that a session claimed before its mark.
+	standing, marksErr := e.standingMarks(ctx)
 	held, heldErr := e.heldLeases(ctx)
-	err = errors.Join(err, e.passSuspended(ctx, held, heldErr, servesAll))
+	err = errors.Join(err, e.passSuspended(ctx, standing, held, errors.Join(marksErr, heldErr), servesAll))
 	if now := e.now(); now.Sub(e.pass.tidied) >= tidyEvery {
 		e.pass.tidied = now
 		err = errors.Join(err, e.tidy(ctx, held))
@@ -89,7 +92,7 @@ type mailSight struct {
 }
 
 func (e *Engine) passMail(ctx context.Context) error {
-	boxes, err := twice(func() ([]mailbox.Mailbox, error) { return e.mail.Waiting(ctx) })
+	boxes, err := twice(func() ([]rolemailbox.Mailbox, error) { return e.mail.Waiting(ctx, "") })
 	if err != nil {
 		return fmt.Errorf("list the waiting mail: %w", err)
 	}
@@ -102,7 +105,7 @@ func (e *Engine) passMail(ctx context.Context) error {
 			return nil
 		}
 		return e.serve(ctx, role, func(ctx context.Context, group Group) (err error) {
-			sights[i], err = e.passMailbox(ctx, group, role, boxes[i].Due)
+			sights[i], err = e.passMailbox(ctx, group, role, boxes[i])
 			return err
 		})
 	})
@@ -124,15 +127,23 @@ func (e *Engine) passMail(ctx context.Context) error {
 	return err
 }
 
-func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Role, due bool) (mailSight, error) {
+func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Role, box rolemailbox.Mailbox) (mailSight, error) {
 	var expired error
-	var ended, untold int
-	if due {
-		ended, untold, expired = e.mail.Expire(ctx, mailbox.Name(role.Mailbox()), e.ender(role))
+	var untold int
+	if box.Due {
+		var ended int
+		ended, untold, expired = e.mail.Expire(ctx, box.Name, e.ender(role))
 		e.signals.ended.Add(int64(ended), endedByAge)
+		var err error
+		if box, err = e.mailboxOf(ctx, role); err != nil {
+			return mailSight{unreadable: untold}, errors.Join(expired, err)
+		}
 	}
-	mail, unreadable, err := e.unread(ctx, role)
-	sight := mailSight{unreadable: max(unreadable, untold)}
+	sight := mailSight{unreadable: max(box.Unreadable, untold)}
+	if sight.unreadable > 0 {
+		e.logger.ErrorContext(ctx, "copies of a role cannot be read", "role", role.Key(), "copies", sight.unreadable)
+	}
+	mail, err := unread(box)
 	if err != nil || len(mail) == 0 {
 		return sight, errors.Join(expired, err)
 	}
@@ -150,34 +161,25 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 	return sight, errors.Join(expired, e.nudge(ctx, f.Facts, mail))
 }
 
-type everyCopy struct{}
-
-func (everyCopy) MayAct(context.Context, mailbox.Act) error { return nil }
-
-func (everyCopy) MaySee(context.Context, mailbox.Copy) mailbox.Answer { return mailbox.Yes }
-
-func (e *Engine) unread(ctx context.Context, role rolelease.Role) (mail []rolelease.Unread, unreadable int, err error) {
-	undecodable := 0
-	for after, more := uint64(0), true; more; {
-		page, err := e.mail.Page(ctx, mailbox.Name(role.Mailbox()), everyCopy{}, after)
-		if err != nil {
-			return nil, 0, err
-		}
-		for _, c := range page.Copies {
-			record, err := copyRecord(c)
-			if err != nil {
-				e.logger.ErrorContext(ctx, "a copy cannot be decoded", "role", role.Key(), "error", err)
-				undecodable++
-				continue
-			}
-			mail = append(mail, rolelease.Unread{ID: string(c.ID), First: c.First, Copy: record})
-		}
-		unreadable, after, more = page.Unreadable, page.Next, page.More
+// mailboxOf lists what waits for one role now.
+func (e *Engine) mailboxOf(ctx context.Context, role rolelease.Role) (rolemailbox.Mailbox, error) {
+	boxes, err := e.mail.Waiting(ctx, rolemailbox.Name(role.Mailbox()))
+	if err != nil || len(boxes) == 0 {
+		return rolemailbox.Mailbox{}, err
 	}
-	if unreadable > 0 {
-		e.logger.ErrorContext(ctx, "copies cannot be read", "role", role.Key(), "copies", unreadable)
+	return boxes[0], nil
+}
+
+// unread gives the mail of a role in stored order, on which the id of a wake rests.
+func unread(box rolemailbox.Mailbox) ([]rolelease.Unread, error) {
+	mail := make([]rolelease.Unread, len(box.Copies))
+	for i, c := range box.Copies {
+		mail[i] = rolelease.Unread{ID: string(c.ID), First: c.First}
+		if err := json.Unmarshal([]byte(c.Note), &mail[i].Mentions); err != nil {
+			return nil, fmt.Errorf("the note of copy %s: %w", c.ID, err)
+		}
 	}
-	return mail, unreadable + undecodable, nil
+	return mail, nil
 }
 
 func (e *Engine) serve(ctx context.Context, role rolelease.Role, do func(ctx context.Context, group Group) error) error {

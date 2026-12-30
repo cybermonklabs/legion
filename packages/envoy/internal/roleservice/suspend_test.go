@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/mailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -16,7 +16,7 @@ import (
 func refuses(name string) storetest.Hook {
 	return func(_ context.Context, call storetest.Call, do func() error) error {
 		if call.Name == name {
-			return mailbox.ErrTryAgain
+			return rolemailbox.ErrTryAgain
 		}
 		return do()
 	}
@@ -200,9 +200,9 @@ func TestTheOwnerHearsOnceForEachMarkAndAfterTheMailIsGone(t *testing.T) {
 		}
 		return do()
 	}))
-	mark := func(number uint64, actor string) func() {
+	mark := func(number, binding uint64, actor string) func() {
 		return func() {
-			s.world.Mark("ses_a", rolelease.Mark{Stands: rolelease.Yes, Number: number, Actor: actor, Lane: passLane})
+			s.world.Mark("ses_a", rolelease.Mark{Stands: rolelease.Yes, Number: number, Binding: binding, Actor: actor, Lane: passLane})
 		}
 	}
 	for _, step := range []struct {
@@ -212,9 +212,10 @@ func TestTheOwnerHearsOnceForEachMarkAndAfterTheMailIsGone(t *testing.T) {
 	}{
 		{"the first pass", func() {}, 1},
 		{"the same mark", func() {}, 1},
-		{"a new number", mark(8, "actor-1"), 2},
-		{"another actor with that number", mark(8, "actor-2"), 3},
-		{"the mark has ended", func() { s.world.Mark("ses_a", rolelease.Mark{Stands: rolelease.No, EndedAt: s.world.Now()}) }, 3},
+		{"a new number", mark(8, 0, "actor-1"), 2},
+		{"another actor with that number", mark(8, 0, "actor-2"), 3},
+		{"another binding of that actor with that number", mark(8, 1, "actor-2"), 4},
+		{"the mark has ended", func() { s.world.Mark("ses_a", rolelease.Mark{Stands: rolelease.No, EndedAt: s.world.Now()}) }, 4},
 	} {
 		step.change()
 		if err := engine.Pass(t.Context()); err != nil {
@@ -224,7 +225,7 @@ func TestTheOwnerHearsOnceForEachMarkAndAfterTheMailIsGone(t *testing.T) {
 			t.Errorf("after %s %d answers are sent, want %d", step.what, sent, step.want)
 		}
 	}
-	mark(9, "actor-1")()
+	mark(9, 1, "actor-1")()
 	subject := s.stores("reviewer", "m1")
 	s.pass()
 	early := s.stored(noneWaits, "ses_a")

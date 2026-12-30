@@ -2,6 +2,7 @@ package rolescenarios
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -97,25 +98,30 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 		t.Errorf("%d pushes tell the holder of a message that it may not see", n)
 	}
 
-	// These texts name PRIV in ways that only the listener's rule for an agent's subject finds.
-	for id, text := range map[string]string{
-		"the lane is public and the mark is not": `{"topic":"notifications.role.ACME.reviewer","role":"PRIV.reviewer","payload":"secret two"}`,
-		"the mark stands twice":                  `{"topic":"notifications.role.ACME.reviewer","role":"ACME.reviewer","role":"PRIV.reviewer","payload":"secret three"}`,
-		"no JSON":                                `secret four`,
-	} {
-		r.send(dispatch, reviewer, id, id, func(ask *roleservice.SendRequest) { ask.Envelope = []byte(text) })
+	// Two more ways to name PRIV, which only the listener's rule for an agent's subject finds, and a text of
+	// which nobody can say what it names.
+	event := issueEvent(t, "ACME", "secret two")
+	marked := func(role string) func(*roleservice.SendRequest) {
+		return func(ask *roleservice.SendRequest) {
+			ask.Envelope = fmt.Appendf(nil, `{"event_id":%q,"source":"dispatch","source_event_id":"41","topic":"notifications.role.ACME.reviewer","dedupe_key":%[1]q,"issued_at":1,"payload_summary":"s","trace_id":"t","payload":%q%s}`, ask.ID, event, role)
+		}
 	}
-	r.send(dispatch, reviewer, "the subject alone names it", "", func(ask *roleservice.SendRequest) {
-		ask.Origin = "notifications.role.PRIV.reviewer"
-		ask.Envelope = []byte(`{"topic":"notifications.role.ACME.reviewer","payload":"secret five"}`)
-	})
+	r.sent(dispatch, "the lane is public and the mark is not", marked(`,"role":"PRIV.reviewer"`))
+	r.sent(dispatch, "the subject alone names it", marked(""), func(ask *roleservice.SendRequest) { ask.Origin = "notifications.role.PRIV.reviewer" })
+	r.sent(dispatch, "nobody can say", marked(`,"role":"ACME.reviewer","role":"PRIV.reviewer"`))
 	if got := a.reads(); len(got) != 0 {
 		t.Errorf("a holder outside PRIV reads %+v", got)
 	}
 
 	outsider := r.agent("ses_outsider", "CORE")
 	outsider.beat()
-	r.privateProjects("PRIV", "ACME")
+	outsider.asks()
+	rolestoretest.Private(t, r.admin, "PRIV", "ACME")
+	ask := native.RoleLeaseReadRequest{Role: reviewer.Name, Project: reviewer.Project}
+	if got, err := r.replica().engine.ReadHolder(testwait.Context(t), outsider.by, ask); err != nil || got.Result != native.LeaseResultNotAllowed {
+		t.Errorf("on a new connection, which knows no list from before, it hears %+v, %v", got, err)
+	}
+	r.forgetProjects()
 	if got := outsider.claim(native.RoleClaimModeHard); got.Reason != native.RoleClaimRefusalNotAllowed || got.Holder != nil {
 		t.Errorf("a session outside the role's project claims it and hears %+v", got)
 	}
@@ -134,16 +140,20 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 	if got := insider.claim(native.RoleClaimModeHard); got.Result != native.RoleClaimResultHeld {
 		t.Fatalf("a session of both projects claims the role and hears %+v", got)
 	}
-	texts := insider.reads()
-	if got := holdsWord(texts, "secret"); len(got) < 3 || !slices.Contains(got, true) {
-		t.Errorf("a holder that sees PRIV reads %d copies: %v", len(texts), got)
+	if got := holdsWord(insider.reads(), "secret"); !slices.Equal(got, []bool{true, true, true}) || r.inMailbox() != 4 {
+		t.Errorf("a holder that sees PRIV reads %v, and the mailbox holds %d copies", got, r.inMailbox())
 	}
-	for _, subject := range []string{bus.LegionWakeTopic, rolestoretest.MarkLane} {
-		for _, m := range r.stored(subject) {
-			if strings.Contains(string(m.Data), "secret") || strings.Contains(string(m.Data), "PRIV") {
-				t.Errorf("a wake on %s holds %s", subject, m.Data)
-			}
+
+	r.clock.Pass(301 * time.Second)
+	r.pass()
+	for _, lane := range []string{bus.LegionWakeTopic, contracts.LegionWakeSubject("*"), rolestoretest.MarkLane} {
+		if got := r.stored(lane); len(got) != 0 {
+			t.Errorf("mail of a private role leaves %d messages on %s", len(got), lane)
 		}
+	}
+	wakes := r.stored("private.ACME." + contracts.LegionWakeSubject("acme"))
+	if len(wakes) != 1 || strings.Contains(string(wakes[0].Data), "secret") || strings.Contains(string(wakes[0].Data), "PRIV") {
+		t.Errorf("the project's own lane holds %d wakes, or one with too much in it", len(wakes))
 	}
 }
 

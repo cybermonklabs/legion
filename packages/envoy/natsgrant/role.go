@@ -76,3 +76,6 @@ func RolePassListener() Permissions {
 		Subscribe: []string{native.RolePassSubject + " " + native.RolePassQueue},
 	})
 }
+
+// RoleStorageInbox is the inbox prefix of the role service's storage identity.
+const RoleStorageInbox = "_INBOX_envoy.role-storage.service.roleleases"

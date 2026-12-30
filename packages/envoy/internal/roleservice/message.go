@@ -47,13 +47,13 @@ func (e *Engine) message(by rolelease.Caller, role rolelease.Role, ask SendReque
 	if by.Kind == rolelease.CallerDaemon {
 		project := strings.ToUpper(by.Principal)
 		if !contracts.IsLegionDaemonSession(contracts.LegionDaemonSessionPrefix + project) {
-			return message{}, fmt.Errorf("%w: %q is no project's daemon", ErrInvalidSend, by.Principal)
+			return message{}, fmt.Errorf("%w: the identity of the daemon is no project's token", ErrInvalidSend)
 		}
 		lane = daemonNotices + project + "." + role.Key()
 	}
 	projects, placed := projectsOf(ask.Origin, body)
 	m.record, err = rolelease.NewCopy(rolelease.Message{
-		To: role, From: from, ID: ask.ID, Origin: ask.Origin, Projects: projects, Placed: placed,
+		To: role, From: from, ID: ask.ID, Origin: ask.Origin, Mentions: rolelease.Mentions{Projects: projects, Placed: placed},
 		NoticeID: randomID(), NoticeEventID: randomID(), DaemonLane: lane,
 	})
 	if err != nil {

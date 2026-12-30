@@ -7,7 +7,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/mailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -25,7 +25,7 @@ type Stores struct {
 	// from it.
 	Held HeldLeases
 	// Mail holds the unread messages of every role, under rolelease.Role.Mailbox.
-	Mail mailbox.Store
+	Mail rolemailbox.Store
 	// MaxAnswer is the most bytes that one answer of the service may have.
 	MaxAnswer int
 	Groups    GroupRecords
@@ -104,7 +104,7 @@ type Group struct {
 // Presence says when a process of a session was last seen.
 type Presence interface {
 	Read(ctx context.Context, session, process string) (rolelease.Presence, error)
-	// Known lists the processes that have a record.
+	// Known lists the processes that have a record, and those that stopped a short time ago.
 	Known(ctx context.Context) (map[Process]bool, error)
 }
 

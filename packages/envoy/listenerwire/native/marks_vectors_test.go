@@ -51,6 +51,7 @@ type markVectors struct {
 		Lane    string `json:"lane"`
 		Session string `json:"session"`
 		Actor   string `json:"actor"`
+		Binding uint64 `json:"binding_generation"`
 		N       uint64 `json:"n"`
 		ID      string `json:"id"`
 	} `json:"none_waits_msg_ids"`
@@ -415,13 +416,14 @@ func TestEveryMarkVectorRoundTrips(t *testing.T) {
 	})
 
 	t.Run("NoneWaitsMsgID gives its vector's id for a mark, and ParseRoleLaneMsgID takes the role service's ids alone", func(t *testing.T) {
-		atLeast(t, "none_waits_msg_ids", len(v.NoneWaitsMsgIDs), 6)
+		atLeast(t, "none_waits_msg_ids", len(v.NoneWaitsMsgIDs), 7)
 		for _, row := range v.NoneWaitsMsgIDs {
 			key, err := hex.DecodeString(row.Key)
 			if err != nil {
 				t.Fatalf("%s: key: %v", row.Name, err)
 			}
-			if id := native.NoneWaitsMsgID(key, row.Lane, native.NoneWaits{Session: row.Session, Actor: row.Actor, N: row.N}); id != row.ID {
+			m := native.NoneWaits{Session: row.Session, Actor: row.Actor, BindingGeneration: row.Binding, N: row.N}
+			if id := native.NoneWaitsMsgID(key, row.Lane, m); id != row.ID {
 				t.Errorf("%s: id %s, want %s", row.Name, id, row.ID)
 			}
 		}

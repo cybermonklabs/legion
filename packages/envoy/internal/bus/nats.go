@@ -30,11 +30,13 @@ import (
 
 type ConnectOption interface{ apply(*connectOpts) }
 
+var errBackgroundWithoutReconnect = errors.New("bus: WithoutReconnect cannot be combined with WithConnectInBackground")
+
 // DialOption is a ConnectOption Dial honours too: WithCredential, WithConnectInBackground,
 // WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline,
-// WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait
-// and WithRedialWait. Dial's name and environment are its parameters, so WithName and
-// WithEnvironment are not DialOptions, and neither are WithoutReconnect or the options of a
+// WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait,
+// WithRedialWait, WithoutReconnect and WithOneConnectTry. Dial's name and environment are its
+// parameters, so WithName and WithEnvironment are not DialOptions, and neither are the options of a
 // client's JetStream (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
@@ -497,6 +499,9 @@ type Client struct {
 // this codebase owns, ConnectOwningStream.
 func Dial(name string, urls []string, environment func(string) (string, bool), options ...DialOption) (*nats.Conn, error) {
 	opts := parseConnectOptions(options)
+	if opts.withoutReconnect && opts.background {
+		return nil, errBackgroundWithoutReconnect
+	}
 	name = connectionName(name)
 	dialled, err := checkedNATSURLs(urls)
 	if err != nil {
@@ -517,8 +522,12 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	}
 	settings := opts.connectionSettings(credential)
 	lines := newCallbackLines(opts.logger, name)
+	tries := connectTries
+	if opts.oneConnectTry {
+		tries = 1
+	}
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connectWithContext(context.Background(), lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, connectCallbacks{}, opts.reconnectErrClock)
+		return connectTrying(context.Background(), tries, connectRetryWait, opts.dialClock, lines, name, dialled, allOf(settings, first), dialer, connectCallbacks{}, opts.reconnectErrClock)
 	}
 	if opts.background {
 		return connectFirstInBackground(lines, name, dialled, opts.reconnectErrClock, dial, nil, nil)
@@ -536,7 +545,7 @@ func ConnectOwningStream(urls []string, options ...ConnectOption) (*Client, erro
 
 func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client, error) {
 	if opts.withoutReconnect && opts.background {
-		return nil, errors.New("bus: WithoutReconnect cannot be combined with WithConnectInBackground")
+		return nil, errBackgroundWithoutReconnect
 	}
 	urls, err := checkedNATSURLs(configured)
 	if err != nil {

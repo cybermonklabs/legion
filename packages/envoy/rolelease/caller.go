@@ -49,6 +49,7 @@ type Caller struct {
 	Kind CallerKind
 	// Principal is an opaque text that is only compared, and goes into no log and no message. It is empty
 	// for a session whose sign-in names none: two such sessions are not known to belong to one person.
+	// That of a daemon is the token of its project.
 	Principal string
 	// Session and Context are set for a CallerSession alone.
 	Session string

@@ -15,15 +15,21 @@ import (
 
 const noneWaitsLane = native.OwnerWakePrefix + "legion"
 
-func noneWaitsMark(actor string, number uint64) rolelease.Mark {
-	return rolelease.Mark{Stands: rolelease.Yes, Actor: actor, Number: number, Lane: noneWaitsLane}
+func noneWaitsMark(actor string, binding, number uint64) rolelease.Mark {
+	return rolelease.Mark{Stands: rolelease.Yes, Actor: actor, Binding: binding, Number: number, Lane: noneWaitsLane}
 }
 
 func TestAnOwnerHearsOnceForEachMarkThatNoMailWaits(t *testing.T) {
 	world := storetest.NewWorld(time.Now())
-	for _, mark := range []rolelease.Mark{noneWaitsMark("actor-1", 5), noneWaitsMark("actor-1", 5), noneWaitsMark("actor-2", 5), noneWaitsMark("actor-1", 6)} {
-		if err := roleservice.TellNoneWaits(world.Engine(), t.Context(), "ses_a", mark); err != nil {
-			t.Fatalf("%+v: %v", mark, err)
+	want := []native.NoneWaits{
+		{Session: "ses_a", Actor: "actor-1", BindingGeneration: 1, N: 5},
+		{Session: "ses_a", Actor: "actor-2", BindingGeneration: 1, N: 5},
+		{Session: "ses_a", Actor: "actor-1", BindingGeneration: 2, N: 5},
+		{Session: "ses_a", Actor: "actor-1", BindingGeneration: 1, N: 6},
+	}
+	for _, m := range slices.Concat(want, want) {
+		if err := roleservice.TellNoneWaits(world.Engine(), t.Context(), m.Session, noneWaitsMark(m.Actor, m.BindingGeneration, m.N)); err != nil {
+			t.Fatalf("%+v: %v", m, err)
 		}
 	}
 	var told []native.NoneWaits
@@ -38,7 +44,6 @@ func TestAnOwnerHearsOnceForEachMarkThatNoMailWaits(t *testing.T) {
 		}
 		told = append(told, *message.NoneWaits)
 	}
-	want := []native.NoneWaits{{Session: "ses_a", Actor: "actor-1", N: 5}, {Session: "ses_a", Actor: "actor-2", N: 5}, {Session: "ses_a", Actor: "actor-1", N: 6}}
 	if !slices.Equal(told, want) {
 		t.Errorf("the owner hears %+v, want %+v", told, want)
 	}
@@ -55,9 +60,9 @@ func TestAnOwnerThatCannotBeToldIsAnError(t *testing.T) {
 		mark rolelease.Mark
 		hide func(*roleservice.Stores)
 	}{
-		"the service's key cannot be read": {noneWaitsMark("actor-1", 5), func(s *roleservice.Stores) { s.Links = unreadable{s.Links} }},
-		"the store takes no message":       {noneWaitsMark("actor-1", 5), func(s *roleservice.Stores) { s.Notices = noticesThatTakeNothing{s.Notices} }},
-		"the mark names no actor":          {noneWaitsMark("", 5), func(*roleservice.Stores) {}},
+		"the service's key cannot be read": {noneWaitsMark("actor-1", 1, 5), func(s *roleservice.Stores) { s.Links = unreadable{s.Links} }},
+		"the store takes no message":       {noneWaitsMark("actor-1", 1, 5), func(s *roleservice.Stores) { s.Notices = noticesThatTakeNothing{s.Notices} }},
+		"the mark names no actor":          {noneWaitsMark("", 1, 5), func(*roleservice.Stores) {}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			world := storetest.NewWorld(time.Now())
@@ -72,13 +77,13 @@ func TestAnOwnerThatCannotBeToldIsAnError(t *testing.T) {
 
 func TestTheWakeOfAnOwnerHasAnIDOfThisService(t *testing.T) {
 	now := time.Now()
-	mark := noneWaitsMark("actor-1", 5)
+	mark := noneWaitsMark("actor-1", 1, 5)
 	mark.Sees = native.Visibility{Known: true}
 	facts := rolelease.Facts{
 		Lease: rolelease.Lease{Role: rolelease.Role{Project: "ACME", Name: "reviewer"}, Holder: &rolelease.Holder{Session: "ses_a"}, Epoch: 1},
 		Mark:  mark, Now: now,
 	}
-	mail := []rolelease.Unread{{ID: "c1", First: now, Copy: rolelease.CopyRecord{Placed: true}}}
+	mail := []rolelease.Unread{{ID: "c1", First: now, Mentions: rolelease.Mentions{Placed: true}}}
 	wakes := rolelease.Nudges(facts, mail, func(string) rolelease.Answer { return rolelease.Yes }, []byte("the service's own key"))
 	if len(wakes) == 0 || wakes[0].Kind != rolelease.NudgeOwner {
 		t.Fatalf("the wakes are %+v", wakes)

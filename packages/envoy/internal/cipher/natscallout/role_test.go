@@ -45,7 +45,7 @@ func roleServices(t testing.TB) []config.NATSService {
 
 func roleContextID(t testing.TB, s *session) string {
 	t.Helper()
-	contextID, err := native.ContextID(s.id, s.answer.ProjectScope, false, s.answer.Projects, s.answer.Owner, uint64(s.answer.BindingGeneration))
+	contextID, err := native.ContextID(s.id, native.NewContextAuthority(s.answer.ProjectScope, false, s.answer.Projects, s.answer.Owner, uint64(s.answer.BindingGeneration)))
 	require.NoError(t, err)
 	return contextID
 }

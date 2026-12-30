@@ -69,7 +69,7 @@ func ReadHolder(f Facts, by Caller, public Public) native.RoleLeaseRead {
 		return later
 	case !by.seesSession(*h.Holder):
 		return none
-	case h.State == "":
+	case h.shown() == "":
 		return later
 	default:
 		return native.RoleLeaseRead{Result: native.LeaseResultLease, Holder: f.tell(h, by), HolderEpoch: h.Epoch}

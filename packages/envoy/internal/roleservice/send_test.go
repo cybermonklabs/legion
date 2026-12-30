@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/mailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -24,7 +24,7 @@ func (s *scene) losing(name string, times int) {
 	s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
 		if call.Name == name && times > 0 {
 			times--
-			return mailbox.ErrTryAgain
+			return rolemailbox.ErrTryAgain
 		}
 		return do()
 	}))
@@ -182,6 +182,15 @@ func TestARepeatHasTheEventIdOfTheFirst(t *testing.T) {
 	again := s.send(sender, "m-1", nil)
 	if s.read(agent(sessionA)); again.EventID != first.EventID || len(s.copies) != 1 || eventOf(t, s.copies[0].Body) != first.EventID {
 		t.Errorf("the repeat = %+v with the copies %+v, want one of event %s", again, s.copies, first.EventID)
+	}
+}
+
+func TestARepeatAfterALossOfTheMailboxStoresTheMessageAgain(t *testing.T) {
+	s := plainScene(t)
+	first := s.send(sender, "m-1", nil)
+	s.world.Mail.Lose()
+	if again := s.send(sender, "m-1", nil); again.Result != rolelease.SendStored || again.EventID != first.EventID || waiting(t, s) != 1 {
+		t.Errorf("the repeat = %+v with %d copies, want stored and one", again, waiting(t, s))
 	}
 }
 

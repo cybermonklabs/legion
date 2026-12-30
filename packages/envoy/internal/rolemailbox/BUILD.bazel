@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "rolemailbox",
+    srcs = ["rolemailbox.go"],
+    importpath = "github.com/sjawhar/envoy/internal/rolemailbox",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["@org_golang_x_sync//errgroup"],
+)
+
+go_test(
+    name = "rolemailbox_test",
+    size = "small",  # keep
+    srcs = ["rolemailbox_test.go"],
+    race = "on",  # keep
+    deps = [
+        ":rolemailbox",
+        "//packages/envoy/internal/rolemailbox/rolemailboxtest",
+    ],
+)

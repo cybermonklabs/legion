@@ -3,10 +3,8 @@ package rolescenarios
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -129,6 +127,18 @@ func (r *rig) engine() *roleservice.Engine {
 		if p := r.replicas[r.next.Add(1)%uint64(len(r.replicas))]; !p.down.Load() {
 			return p.engine
 		}
+	}
+}
+
+// awaitWholePass runs passes until each replica has done a whole one. A replica whose leases were made
+// again under it finds that out when its watch falls silent.
+func (r *rig) awaitWholePass() {
+	r.t.Helper()
+	for _, p := range r.replicas {
+		testwait.Until(r.t, "a whole pass", func() (error, bool) {
+			err := p.engine.Pass(testwait.Context(r.t))
+			return err, err == nil
+		})
 	}
 }
 
@@ -301,12 +311,16 @@ func textOf(t testing.TB, body string) string {
 func (r *rig) request(by rolelease.Caller, to rolelease.Role, id, text string, change ...func(*roleservice.SendRequest)) roleservice.SendRequest {
 	r.t.Helper()
 	envelope, err := json.Marshal(map[string]any{
-		"event_id": "", "source": "agent", "source_session": by.Session, "topic": "notifications.role." + to.Key(), "dedupe_key": id, "payload_summary": text, "payload": text,
+		"event_id": id, "source": "agent", "source_event_id": id, "trace_id": id, "issued_at": r.clock.Now().UnixMilli(), "source_session": by.Session, "topic": "notifications.role." + to.Key(), "dedupe_key": id, "payload_summary": text, "payload": text,
 	})
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	ask := roleservice.SendRequest{Role: to.Name, Project: to.Project, ID: id, Origin: "envoy.roles.v1.send.session." + by.Session + "." + by.Context, Mode: rolelease.ModeOrdinary, Envelope: envelope}
+	origin := "envoy.roles.v1.send." + string(by.Kind) + "." + by.Principal
+	if by.Kind == rolelease.CallerSession {
+		origin = "envoy.roles.v1.send.session." + by.Session + "." + by.Context
+	}
+	ask := roleservice.SendRequest{Role: to.Name, Project: to.Project, ID: id, Origin: origin, Mode: rolelease.ModeOrdinary, Envelope: envelope}
 	for _, c := range change {
 		c(&ask)
 	}
@@ -326,38 +340,39 @@ func (r *rig) send(by rolelease.Caller, to rolelease.Role, id, text string, chan
 }
 
 // sent stores a message and wants it taken.
-func (r *rig) sent(by rolelease.Caller, id string) {
+func (r *rig) sent(by rolelease.Caller, id string, change ...func(*roleservice.SendRequest)) {
 	r.t.Helper()
-	if got := r.send(by, reviewer, id, id); got.Result != rolelease.SendDelivered && got.Result != rolelease.SendStored {
+	if got := r.send(by, reviewer, id, id, change...); got.Result != rolelease.SendDelivered && got.Result != rolelease.SendStored {
 		r.t.Fatalf("the sender of %s hears %+v", id, got)
 	}
 }
 
 // stored gives what stands in ENVOY_NOTIFICATIONS on this subject, in order.
-func (r *rig) stored(filter string) []*nats.RawStreamMsg {
+func (r *rig) stored(filter string) []*nats.Msg {
 	r.t.Helper()
 	js, err := r.admin.JetStream()
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	var found []*nats.RawStreamMsg
 	info, err := js.StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: filter})
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	for subject := range info.State.Subjects {
-		for from := uint64(1); ; {
-			m, err := js.GetMsg(bus.Stream, from, nats.DirectGetNext(subject))
-			if errors.Is(err, nats.ErrMsgNotFound) {
-				break
-			}
+	sub, err := js.SubscribeSync(filter, nats.BindStream(bus.Stream), nats.OrderedConsumer(), nats.DeliverAll())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer sub.Unsubscribe()
+	var found []*nats.Msg
+	for _, messages := range info.State.Subjects {
+		for range messages {
+			m, err := sub.NextMsgWithContext(testwait.Context(r.t))
 			if err != nil {
 				r.t.Fatal(err)
 			}
-			found, from = append(found, m), m.Sequence+1
+			found = append(found, m)
 		}
 	}
-	slices.SortFunc(found, func(a, b *nats.RawStreamMsg) int { return int(a.Sequence) - int(b.Sequence) })
 	return found
 }
 

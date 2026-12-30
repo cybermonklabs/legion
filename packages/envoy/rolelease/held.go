@@ -26,12 +26,14 @@ type Mark struct {
 	Stands Answer
 	// EndedAt is when the last mark ended, zero if no trace of one is left.
 	EndedAt time.Time
-	// The rest is that of a standing mark: its number, which starts again with each actor, the projects
-	// that it lists, and the subject where the session's owner reads.
-	Number uint64
-	Actor  string
-	Lane   string
-	Sees   native.Visibility
+	// The rest is that of a standing mark: its number, which starts again with each actor and with each
+	// binding of the session to one, the projects that it lists, and the subject where the session's owner
+	// reads.
+	Number  uint64
+	Actor   string
+	Binding uint64
+	Lane    string
+	Sees    native.Visibility
 }
 
 // Facts is what the stores say about one role. A zero Mark and a zero Presence are unknown.
@@ -124,12 +126,25 @@ func (f Facts) justLost() bool {
 	return f.Lease.None() && f.Now.Sub(f.LeasesLostAt) < sessiontiming.LiveWindow
 }
 
+// shown is the state that an answer gives, empty if nobody can say. A suspended session comes back, so it
+// is never called gone.
+func (h Held) shown() native.HolderState {
+	switch {
+	case h.State != native.HolderGone || h.Suspended == No:
+		return h.State
+	case h.Suspended == Yes:
+		return native.HolderUnresponsive
+	}
+	return ""
+}
+
 func (f Facts) tell(h Held, by Caller) *native.RoleLeaseHolder {
-	if h.State == "" || !by.seesSession(*h.Holder) {
+	state := h.shown()
+	if state == "" || !by.seesSession(*h.Holder) {
 		return nil
 	}
 	return &native.RoleLeaseHolder{
-		Session: h.Holder.Session, ClientInstanceID: h.Holder.Process, HolderState: h.State,
+		Session: h.Holder.Session, ClientInstanceID: h.Holder.Process, HolderState: state,
 		LastSeen: millis(f.Presence.Seen), HandedBack: !h.Holder.HandedBackAt.IsZero(),
 	}
 }

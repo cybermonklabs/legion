@@ -118,9 +118,11 @@ func (r *rig) reconciled(t *testing.T, generation uint64) {
 	rolestoretest.Reconcile(t, r.conn, rolestoretest.MarksID(t, r.conn), generation)
 }
 
+// client keeps the limit that a deployed client has for the read of a bucket. With a limit as long as the
+// test, a read that nobody answers would stop the watch of the leases until the test ends.
 func (r *rig) client(t *testing.T, url string) *bus.Client {
 	t.Helper()
-	return bustest.Client(t, url, bustest.AnsweredOnTheWallClock(t, bus.WithEnvironment(testnats.SeedOnly(r.seed)))...)
+	return bustest.Client(t, url, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly(r.seed)))...)
 }
 
 func (r *rig) open(t *testing.T, client *bus.Client) roleservice.Stores {

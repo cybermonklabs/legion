@@ -2,6 +2,7 @@ package roleservice_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -128,9 +129,10 @@ func TestTheCleanUpDeletesNoRecordThatChanged(t *testing.T) {
 			s := newPassScene(t)
 			row.prepare(s)
 			s.world.Pass(30 * day)
+			change := sync.OnceFunc(func() { row.change(s) })
 			engine := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
 				if call.Name == row.call {
-					row.change(s)
+					change()
 				}
 				return do()
 			}))

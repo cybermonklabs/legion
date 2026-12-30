@@ -100,7 +100,9 @@ func (m marks) mark(ctx context.Context, session string) (rolelease.Mark, error)
 	if record.Ended != nil {
 		return rolelease.Mark{Stands: rolelease.No, EndedAt: record.Ended.At}, nil
 	}
-	return rolelease.Mark{Stands: rolelease.Yes, Number: record.N, Actor: record.Actor, Lane: record.Lane, Sees: record.Visibility()}, nil
+	return rolelease.Mark{
+		Stands: rolelease.Yes, Number: record.N, Actor: record.Actor, Binding: record.BindingGeneration, Lane: record.Lane, Sees: record.Visibility(),
+	}, nil
 }
 
 // reconciled is fan-out's word about the marks. Its bucket holds a secret beside it, so the service may

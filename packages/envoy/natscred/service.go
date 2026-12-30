@@ -79,6 +79,11 @@ func RoleService(reader TokenReader) (nats.Option, Keeper) {
 	return serviceCredentialOf(reader, RoleServiceUser)
 }
 
+// RoleStorage is the credential of the role service's storage identity.
+func RoleStorage(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, RoleStorageUser)
+}
+
 func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {
 	credential := &serviceCredential{user: user, reader: reader}
 	return allOf(nats.UserInfoHandler(credential.userInfo), nats.IgnoreAuthErrorAbort()), credential
@@ -242,3 +247,6 @@ func (g serviceGoogle) describe() string {
 	}
 	return "this machine's Google identity token for " + audience + " (" + googleidentity.MetadataHostVar + " names the metadata server)"
 }
+
+// RoleStorageUser is the CONNECT user of the role service's storage identity.
+const RoleStorageUser = "role-storage"

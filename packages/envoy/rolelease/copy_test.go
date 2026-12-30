@@ -4,7 +4,6 @@ import (
 	"errors"
 	"reflect"
 	"regexp"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/rolelease"
@@ -25,7 +24,7 @@ var (
 
 func message(from rolelease.Sender, projects ...string) rolelease.Message {
 	return rolelease.Message{
-		To: architect, From: from, ID: "m1", Origin: origin, Projects: projects, Placed: true,
+		To: architect, From: from, ID: "m1", Origin: origin, Mentions: rolelease.Mentions{Projects: projects, Placed: true},
 		NoticeID: nonce, NoticeEventID: event, DaemonLane: "notifications.legion.ACME.reports",
 	}
 }
@@ -155,7 +154,7 @@ func TestWhoSeesACopy(t *testing.T) {
 		{"one is private, and nobody can say of the other", []string{"CORE", "ZED"}, session("s1"), map[string]rolelease.Answer{"ZED": rolelease.No}, rolelease.No},
 		{"a service", []string{"CORE", "ZED"}, service, nil, rolelease.Yes},
 	} {
-		c := rolelease.CopyRecord{Projects: row.names, Placed: true}
+		c := rolelease.Mentions{Projects: row.names, Placed: true}
 		if got := rolelease.MaySee(c, row.by, answers(row.public)); got != row.want {
 			t.Errorf("%s: %v, want %v", row.what, got, row.want)
 		}
@@ -167,30 +166,25 @@ func TestWhoSeesACopy(t *testing.T) {
 }
 
 func TestWhatASenderIsToldOfAnEnd(t *testing.T) {
-	expired := rolelease.End{Reason: rolelease.EndExpired}
-	refused := rolelease.End{Reason: rolelease.EndRefused}
-	refused.Why.Kind = "unsupported_format"
 	for _, row := range []struct {
 		what    string
 		from    rolelease.Sender
-		end     rolelease.End
+		reason  string
 		reader  rolelease.CallerKind
 		subject string
-		says    string
 	}{
-		{"a session, of an expired message", fromSession, expired, rolelease.CallerSession, "notifications.envoy.notice.ACME.s9", "no read was recorded"},
-		{"a session, of a refused one", fromSession, refused, rolelease.CallerSession, "notifications.envoy.notice.ACME.s9", "unsupported_format"},
-		{"Dispatch", fromDispatch, expired, rolelease.CallerDispatch, "notifications.envoy.kept.expired.legion-acme-acme-12-architect", "no read was recorded"},
-		{"a daemon", fromDaemon, refused, rolelease.CallerDaemon, "notifications.legion.ACME.reports", "unsupported_format"},
-		{"the session that an operator named", rolelease.Sender{Kind: rolelease.CallerOperator, Principal: "sam", Session: "s7"}, expired, rolelease.CallerSession, "notifications.envoy.notice.ACME.s7", "no read was recorded"},
+		{"a session, of an expired message", fromSession, rolelease.EndExpired, rolelease.CallerSession, "notifications.envoy.notice.ACME.s9"},
+		{"a session, of a refused one", fromSession, rolelease.EndRefused, rolelease.CallerSession, "notifications.envoy.notice.ACME.s9"},
+		{"Dispatch", fromDispatch, rolelease.EndExpired, rolelease.CallerDispatch, "notifications.envoy.kept.expired.legion-acme-acme-12-architect"},
+		{"a daemon", fromDaemon, rolelease.EndRefused, rolelease.CallerDaemon, "notifications.legion.ACME.reports"},
+		{"the session that an operator named", rolelease.Sender{Kind: rolelease.CallerOperator, Principal: "sam", Session: "s7"}, rolelease.EndExpired, rolelease.CallerSession, "notifications.envoy.notice.ACME.s7"},
 	} {
-		n, told := rolelease.NoticeOf(architect, copyOf(t, message(row.from)), row.end)
-		if !told || n.Reader != row.reader || n.Subject != row.subject || n.ID != "notice.role."+nonce || n.EventID != event || n.Reason != row.end.Reason ||
-			!strings.Contains(n.Text, row.says) || !strings.Contains(n.Text, architect.Key()) {
+		n, told := rolelease.NoticeOf(copyOf(t, message(row.from)), row.reason)
+		if want := (rolelease.Notice{Reader: row.reader, Subject: row.subject, ID: "notice.role." + nonce, EventID: event, Reason: row.reason}); !told || n != want {
 			t.Errorf("%s: %+v, %v", row.what, n, told)
 		}
 	}
-	if n, told := rolelease.NoticeOf(architect, copyOf(t, message(fromOperator)), expired); told {
+	if n, told := rolelease.NoticeOf(copyOf(t, message(fromOperator)), rolelease.EndExpired); told {
 		t.Errorf("an operator without a session is told %+v", n)
 	}
 }

@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/mailbox/mailboxtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/rolemailbox/rolemailboxtest"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -19,7 +19,7 @@ import (
 // serves both groups.
 type World struct {
 	Leases, Links, Outcomes Bucket
-	Mail                    *mailboxtest.Store
+	Mail                    *rolemailboxtest.Store
 
 	mu       sync.Mutex
 	clock    func() time.Time
@@ -57,7 +57,7 @@ func NewWorldOn(clock func() time.Time) *World {
 		marks: map[string]rolelease.Mark{}, public: map[string]rolelease.Answer{}, taken: map[string]int{},
 	}
 	w.groups.Small.Side, w.groups.Rest.Side = roleservice.SideService, roleservice.SideService
-	w.Mail = mailboxtest.NewStore(w.Now, mailRoom)
+	w.Mail = rolemailboxtest.NewStore(w.Now, mailRoom)
 	return w
 }
 
@@ -86,7 +86,7 @@ func (w *World) time() time.Time { return w.clock().Add(w.passed) }
 
 // MailRoom makes the store of the mail again, empty and with room for so many bytes. An engine has to be
 // made after it.
-func (w *World) MailRoom(bytes int) { w.Mail = mailboxtest.NewStore(w.Now, bytes) }
+func (w *World) MailRoom(bytes int) { w.Mail = rolemailboxtest.NewStore(w.Now, bytes) }
 
 // Pass moves the clock.
 func (w *World) Pass(d time.Duration) {
@@ -116,11 +116,11 @@ func (w *World) Seen(session, process string) {
 	w.presence[roleservice.Process{Session: session, ID: process}] = w.time()
 }
 
-// Gone deletes the presence of a process.
+// Gone deletes the presence of a process, which leaves its key known.
 func (w *World) Gone(session, process string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	delete(w.presence, roleservice.Process{Session: session, ID: process})
+	w.presence[roleservice.Process{Session: session, ID: process}] = time.Time{}
 }
 
 // LosePresence makes the store of presences again, empty.

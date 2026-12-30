@@ -7,7 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/frameprojects"
-	"github.com/sjawhar/envoy/internal/mailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -29,13 +29,13 @@ type reader struct {
 	facts facts
 	by    rolelease.Caller
 	epoch uint64
-	page  map[mailbox.ID]native.RoleMailCopy
+	page  map[rolemailbox.ID]native.RoleMailCopy
 }
 
 // MayAct needs the role's project for a page alone. A holder that lost it hears that its receipt is
 // done, so that it has nothing to repeat.
-func (r *reader) MayAct(ctx context.Context, do mailbox.Act) error {
-	if do == mailbox.Read {
+func (r *reader) MayAct(ctx context.Context) error {
+	if r.page != nil {
 		switch r.by.Sees(r.facts.Lease.Role.Project, r.public(ctx)) {
 		case rolelease.No:
 			return refused(native.RoleCatchupResultNotAllowed)
@@ -54,14 +54,14 @@ func (r *reader) MayAct(ctx context.Context, do mailbox.Act) error {
 	return errStanding
 }
 
-func (r *reader) MaySee(ctx context.Context, c mailbox.Copy) mailbox.Answer {
+func (r *reader) MaySee(ctx context.Context, c rolemailbox.Copy) rolemailbox.Answer {
 	record, err := copyRecord(c)
 	if err != nil {
 		return r.passOver(ctx, c, err)
 	}
-	answer := rolelease.MaySee(record, r.by, r.public(ctx))
+	answer := rolelease.MaySee(record.Mentions, r.by, r.public(ctx))
 	if answer != rolelease.Yes || r.page == nil {
-		return mailbox.Answer(answer)
+		return rolemailbox.Answer(answer)
 	}
 	if _, err := native.ParsePublicationDigest(string(c.ID)); err != nil {
 		return r.passOver(ctx, c, err)
@@ -71,7 +71,7 @@ func (r *reader) MaySee(ctx context.Context, c mailbox.Copy) mailbox.Answer {
 	case err != nil:
 		return r.passOver(ctx, c, err)
 	case !sure:
-		return mailbox.Unknown
+		return rolemailbox.Unknown
 	}
 	project := r.facts.Lease.Role.Project
 	if project == contracts.NoProject {
@@ -81,13 +81,13 @@ func (r *reader) MaySee(ctx context.Context, c mailbox.Copy) mailbox.Answer {
 		Copy: string(c.ID), Seq: c.Sequence, FirstAt: uint64(c.First.UnixMilli()), Repeat: r.facts.Lease.Repeat(c.First),
 		PublicationDigest: record.Digest, OriginSubject: record.Origin, OriginProject: project, Body: string(text),
 	}
-	return mailbox.Yes
+	return rolemailbox.Yes
 }
 
-func (r *reader) passOver(ctx context.Context, c mailbox.Copy, why error) mailbox.Answer {
+func (r *reader) passOver(ctx context.Context, c rolemailbox.Copy, why error) rolemailbox.Answer {
 	r.signals.passedOver.Inc()
 	r.logger.ErrorContext(ctx, "a copy cannot be read, and its reader reads on after it", "role", r.facts.Lease.Role.Key(), "copy", c.ID, "error", why)
-	return mailbox.No
+	return rolemailbox.No
 }
 
 // cut takes out of a Dispatch event what it says of other projects that the reader does not see. It is
@@ -131,8 +131,8 @@ func (e *Engine) page(ctx context.Context, by rolelease.Caller, ask native.RoleC
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err
 	}
-	r := &reader{Engine: e, facts: f, by: by, epoch: ask.HolderEpoch, page: map[mailbox.ID]native.RoleMailCopy{}}
-	page, err := e.mail.Page(ctx, mailbox.Name(role.Mailbox()), r, ask.After)
+	r := &reader{Engine: e, facts: f, by: by, epoch: ask.HolderEpoch, page: map[rolemailbox.ID]native.RoleMailCopy{}}
+	page, err := e.mail.Page(ctx, rolemailbox.Name(role.Mailbox()), r, ask.After)
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err
 	}

@@ -50,7 +50,7 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 	r.put(t, bus.RoleLeasesBucket, "ACME.reviewer", []byte("held"))
 	r.serve(t, roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideService}, Rest: roleservice.Group{Side: roleservice.SideService}})
 	r.seen(t, "ses_1", "p1")
-	rolestoretest.Mark(t, r.conn, "ses_1", "actor-1", 1, nil)
+	rolestoretest.Mark(t, r.conn, "ses_1", "actor-1", 1, 1, nil)
 	rolestoretest.Resume(t, r.conn, "ses_1", moved)
 	r.put(t, bus.PrivateProjectsBucket, "ACME", []byte("private"))
 
@@ -129,7 +129,9 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 	}
 }
 
-// Without a leader each call ends within its limit, and it works again once there is one.
+// Without a leader each call ends within its limit, and it works again once there is one. The leader stops
+// last: with another follower still there it could hand its lead to the server that is left, which would
+// lead on until it notices that it is alone.
 func TestAStreamWithoutALeader(t *testing.T) {
 	r := start(t)
 	rolestoretest.Private(t, r.conn)
@@ -138,13 +140,13 @@ func TestAStreamWithoutALeader(t *testing.T) {
 		opened = append(opened, r.open(t, r.client(t, server.URL())))
 	}
 	info := testnats.AwaitStreamCopies(t, r.js, leasesStream, 3)
-	stopped := []int{r.cluster.Member(info.Cluster.Leader), r.cluster.Member(info.Cluster.Replicas[0].Name)}
+	stopped := []int{r.cluster.Member(info.Cluster.Replicas[0].Name), r.cluster.Member(info.Cluster.Leader)}
 	kept := r.cluster.Member(info.Cluster.Replicas[1].Name)
 	left, stores := r.cluster.MemberJetStream(t, kept), opened[kept]
 	for _, member := range stopped {
 		r.cluster.Servers[member].Stop(t)
 	}
-	testwait.Until(t, "the server that is left to lead no longer, if the first stop made it the leader", func() (string, bool) {
+	testwait.Until(t, "the server that is left to have no leader", func() (string, bool) {
 		info, err := left.StreamInfo(leasesStream, nats.MaxWait(200*time.Millisecond))
 		if err != nil {
 			return err.Error(), true
@@ -258,17 +260,22 @@ func TestAStreamThatStandsStill(t *testing.T) {
 		t.Errorf("the stream has taken %+v (%v), want one lease of each write", after, err)
 	}
 
-	lost := func(subject string) (*testnats.UnansweredRelay, roleservice.Bucket) {
+	lost := func(subject string, requests int) (*testnats.UnansweredRelay, roleservice.Bucket) {
 		relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), subject)
 		leases := r.open(t, r.client(t, relay.URL())).Leases
-		relay.Arm(1)
+		relay.Arm(requests)
 		return relay, leases
 	}
-	relay, leases := lost("$JS.API.STREAM.MSG.GET." + leasesStream)
+	relay, leases := lost("$JS.API.STREAM.MSG.GET."+leasesStream, 1)
 	if record, err := leases.Read(testwait.Context(t), "ACME.reviewer"); err != nil || string(record.Value) != "held" || relay.Sent() != 2 {
 		t.Errorf("a read whose first request was lost is %+v (%v) after %d requests", record, err, relay.Sent())
 	}
-	relay, leases = lost("$KV." + bus.RoleLeasesBucket + ".ACME.tester")
+	relay, leases = lost("$JS.API.STREAM.MSG.GET."+leasesStream, 1000)
+	started = time.Now()
+	if _, err := leases.Read(testwait.Context(t), "ACME.reviewer"); err == nil || time.Since(started) > 10*time.Second {
+		t.Errorf("a read that nobody answers ended after %s and %d requests: %v", time.Since(started), relay.Sent(), err)
+	}
+	relay, leases = lost("$KV."+bus.RoleLeasesBucket+".ACME.tester", 1)
 	if landed, err := leases.Write(testwait.Context(t), "ACME.tester", []byte("one"), 0); err == nil || landed || relay.Sent() != 1 {
 		t.Errorf("a write that was lost is %t (%v) after it was sent %d times", landed, err, relay.Sent())
 	}

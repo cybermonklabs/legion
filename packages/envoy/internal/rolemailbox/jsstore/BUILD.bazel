@@ -3,11 +3,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "jsstore",
     srcs = ["jsstore.go"],
-    importpath = "github.com/sjawhar/envoy/internal/mailbox/jsstore",
+    importpath = "github.com/sjawhar/envoy/internal/rolemailbox/jsstore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/mailbox",
+        "//packages/envoy/internal/rolemailbox",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -17,7 +17,6 @@ go_test(
     size = "small",  # keep
     srcs = [
         "jsstore_test.go",
-        "measure_test.go",
         "split_test.go",
     ],
     deadline = 60,  # keep
@@ -25,8 +24,8 @@ go_test(
     deps = [
         ":jsstore",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/mailbox",
-        "//packages/envoy/internal/mailbox/mailboxtest",
+        "//packages/envoy/internal/rolemailbox",
+        "//packages/envoy/internal/rolemailbox/rolemailboxtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",

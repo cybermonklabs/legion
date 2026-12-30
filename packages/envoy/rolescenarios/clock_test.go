@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/mailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -77,11 +77,11 @@ func (p movedPresence) Read(ctx context.Context, session, process string) (rolel
 }
 
 type movedMail struct {
-	mailbox.Store
+	rolemailbox.Store
 	clock *movingClock
 }
 
-func (m movedMail) Read(ctx context.Context, subject string) (mailbox.Copy, error) {
+func (m movedMail) Read(ctx context.Context, subject string) (rolemailbox.Copy, error) {
 	c, err := m.Store.Read(ctx, subject)
 	c.First = m.clock.of(c.First)
 	return c, err

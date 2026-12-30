@@ -140,7 +140,7 @@ func (r *rig) mark(t *testing.T, session string, mark rolelease.Mark) {
 	t.Helper()
 	switch mark.Stands {
 	case rolelease.Yes:
-		rolestoretest.Mark(t, r.conn, session, mark.Actor, mark.Number, mark.Sees.Projects)
+		rolestoretest.Mark(t, r.conn, session, mark.Actor, mark.Binding, mark.Number, mark.Sees.Projects)
 	case rolelease.No:
 		rolestoretest.Resume(t, r.conn, session, mark.EndedAt)
 	default:

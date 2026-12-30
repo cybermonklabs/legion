@@ -230,7 +230,7 @@ func TestTheOutcomeSaysHowTheMessageEnded(t *testing.T) {
 		{"the answer was for a mailbox that is gone", &rolelease.Outcome{Answer: delivered, Mailbox: "stream-0"}, stored},
 	} {
 		want := rolelease.Outcome{Answer: row.want, Mailbox: "stream-1", Ended: rolelease.EndRefused}
-		if got := rolelease.EndOutcome(row.prev, "stream-1", rolelease.End{Reason: rolelease.EndRefused}); !reflect.DeepEqual(got, want) {
+		if got := rolelease.EndOutcome(row.prev, "stream-1", rolelease.EndRefused); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: %+v", row.what, got)
 		}
 	}

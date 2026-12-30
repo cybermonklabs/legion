@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -45,7 +46,7 @@ func Configs() map[string]nats.StreamConfig {
 		bus.Stream: {
 			Subjects: []string{
 				"notifications.agent.>", "notifications.legion.>", "notifications.envoy.notice.>",
-				"notifications.envoy.kept.>", native.OwnerWakePrefix + ">",
+				bus.KeptExpiredSubjectPrefix + ">", bus.KeptDaemonPrefix + ">", native.OwnerWakePrefix + ">", bus.PrivateLegionWakeSubjects(),
 			},
 			MaxAge: 72 * time.Hour, Duplicates: 72 * time.Hour,
 		},
@@ -93,6 +94,25 @@ func Lose(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, stream strin
 	t.Helper()
 	Delete(t, conn, stream)
 	Make(t, cluster, conn, Configs()[stream])
+}
+
+// SetBack puts an old copy in the place of a stream, with an identity of its own, as a restore does.
+func SetBack(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, stream string, old testnats.StreamSnapshot) {
+	t.Helper()
+	Delete(t, conn, stream)
+	if err := testnats.RestoreStream(testwait.Context(t), conn, stream, old); err != nil {
+		t.Fatal(err)
+	}
+	js := jetStream(t, conn)
+	info, err := js.StreamInfo(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info.Config.Metadata[bus.StreamIDMetadataKey] = id.New()
+	if _, err := js.UpdateStream(&info.Config); err != nil {
+		t.Fatal(err)
+	}
+	testnats.AwaitStreamCopies(t, js, stream, info.Config.Replicas)
 }
 
 // Delete deletes a stream.
@@ -164,11 +184,12 @@ func Reconcile(t testing.TB, conn *nats.Conn, marksID string, generation uint64)
 	Put(t, conn, native.FanoutBucket, native.MarksReconciledKey, value)
 }
 
-// Mark suspends a session. Projects are those that the mark sees, nil if nobody knows them.
-func Mark(t testing.TB, conn *nats.Conn, session, actor string, n uint64, projects []string) {
+// Mark suspends a session with mark n of this actor and binding generation. Projects are those that the
+// mark sees, nil if nobody knows them.
+func Mark(t testing.TB, conn *nats.Conn, session, actor string, binding, n uint64, projects []string) {
 	t.Helper()
 	record := native.MarkRecord{
-		Owner: MarkOwner, Actor: actor, BindingGeneration: 1, N: n, PublicationID: "0123456789abcdef0123456789abcdef",
+		Owner: MarkOwner, Actor: actor, BindingGeneration: binding, N: n, PublicationID: "0123456789abcdef0123456789abcdef",
 		Lane: MarkLane, Source: native.MarkPosition{StreamID: otherStream, Seq: 1}, MarkedAt: time.Now().UTC(), Version: 1,
 		Term: native.MarkTerm{Counter: 1, StreamID: "fanout-1"},
 	}

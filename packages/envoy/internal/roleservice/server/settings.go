@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/senderbudget"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
@@ -31,6 +34,8 @@ func Settings() []serviceboot.Setting {
 		{Name: natscred.ServiceGoogleAudienceEnvVar, Type: "string", Default: "unset", Required: "unless " + natscred.ServiceTokenFileEnvVar + " is set", RuleText: "one of the two alone", Description: "the audience of the service's Google identity token for NATS"},
 		{Name: remoteSetting, Type: "boolean", Default: "unset", RuleText: "1 allows a NATS server on another machine", Description: "whether the NATS servers may be remote"},
 		{Name: listenSetting, Type: "listen address", Default: defaultListen, RuleText: "host:port; decimal port 1 to 65535", Description: "the HTTP address of the health, readiness and metrics routes"},
+		{Name: bus.SenderMessagesPerMinuteEnvVar, Type: "integer", Default: "0", RuleText: fmt.Sprintf("0 to %d; 0 is no limit", bus.MaxSenderMessagesPerMinute), Description: "how many messages one session may send in a minute"},
+		{Name: bus.SenderMessageBurstEnvVar, Type: "integer", Default: "the rate", RuleText: "at least 1, beside a rate alone", Description: "how many of them it may send at once"},
 		{Name: trustedSetting, Type: "JSON array", Default: "[]", RuleText: "rows of kind, identity and scope; kind dispatch, daemon or operator; the identity is the one in the service's BROKER_NATS_SERVICES entry; one row for each identity", Description: "the scope of each service that sends as itself"},
 	}
 }
@@ -53,6 +58,7 @@ type Values struct {
 	NATSURLs    []string
 	Listen      string
 	Trusted     TrustedScopes
+	Limit       senderbudget.Limit
 	credential  natscred.TokenReader
 	allowRemote string
 }
@@ -98,12 +104,40 @@ func ReadSettings(environ []string) (Values, error) {
 	if _, err := serviceboot.ParsePort(listenSetting, port); err != nil {
 		return Values{}, err
 	}
+	if values.Limit, err = readLimit(set[bus.SenderMessagesPerMinuteEnvVar], set[bus.SenderMessageBurstEnvVar]); err != nil {
+		return Values{}, err
+	}
 	if table, ok := set[trustedSetting]; ok {
 		if values.Trusted, err = readTrustedScopes([]byte(table)); err != nil {
 			return Values{}, fmt.Errorf("%s: %w", trustedSetting, err)
 		}
 	}
 	return values, nil
+}
+
+func readLimit(rate, burst string) (senderbudget.Limit, error) {
+	var limit senderbudget.Limit
+	for _, setting := range []struct {
+		name, text string
+		value      *int
+	}{{bus.SenderMessagesPerMinuteEnvVar, rate, &limit.PerMinute}, {bus.SenderMessageBurstEnvVar, burst, &limit.Burst}} {
+		text := strings.TrimSpace(setting.text)
+		if text == "" {
+			continue
+		}
+		value, err := strconv.Atoi(text)
+		if err != nil {
+			return senderbudget.Limit{}, fmt.Errorf("%s: want a whole number", setting.name)
+		}
+		*setting.value = value
+	}
+	if strings.TrimSpace(burst) == "" {
+		limit.Burst = limit.PerMinute
+	}
+	if _, err := senderbudget.New(nil, bus.JetStreamAPI{}, limit, nil); err != nil {
+		return senderbudget.Limit{}, fmt.Errorf("%s and %s: %w", bus.SenderMessagesPerMinuteEnvVar, bus.SenderMessageBurstEnvVar, err)
+	}
+	return limit, nil
 }
 
 func readTrustedScopes(table []byte) (TrustedScopes, error) {

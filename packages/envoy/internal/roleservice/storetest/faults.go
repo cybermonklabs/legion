@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/mailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -84,7 +84,7 @@ func (h aroundHeld) All(ctx context.Context) (map[string][]byte, error) {
 }
 
 type aroundMail struct {
-	mailbox.Store
+	rolemailbox.Store
 	hook Hook
 }
 
@@ -92,15 +92,15 @@ func (m aroundMail) Identity(ctx context.Context) (string, error) {
 	return around(ctx, m.hook, Call{Name: "Mail.Identity"}, func() (string, error) { return m.Store.Identity(ctx) })
 }
 
-func (m aroundMail) Put(ctx context.Context, subject string, header map[string]string, body []byte) (mailbox.Stored, error) {
-	return around(ctx, m.hook, Call{"Mail.Put", subject}, func() (mailbox.Stored, error) { return m.Store.Put(ctx, subject, header, body) })
+func (m aroundMail) Put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
+	return m.hook(ctx, Call{"Mail.Put", subject}, func() error { return m.Store.Put(ctx, subject, meta, body) })
 }
 
-func (m aroundMail) Read(ctx context.Context, subject string) (mailbox.Copy, error) {
-	return around(ctx, m.hook, Call{"Mail.Read", subject}, func() (mailbox.Copy, error) { return m.Store.Read(ctx, subject) })
+func (m aroundMail) Read(ctx context.Context, subject string) (rolemailbox.Copy, error) {
+	return around(ctx, m.hook, Call{"Mail.Read", subject}, func() (rolemailbox.Copy, error) { return m.Store.Read(ctx, subject) })
 }
 
-func (m aroundMail) Subjects(ctx context.Context, of mailbox.Name) ([]string, error) {
+func (m aroundMail) Subjects(ctx context.Context, of rolemailbox.Name) ([]string, error) {
 	return around(ctx, m.hook, Call{"Mail.Subjects", string(of)}, func() ([]string, error) { return m.Store.Subjects(ctx, of) })
 }
 
@@ -192,15 +192,15 @@ const (
 	Dies Fault = "is the last one of the service"
 )
 
-// FaultsOf are the faults that a call can have. A read that is lost is the same whatever landed.
+// FaultsOf are the faults that a call can have. A read lands nothing, so each way to lose its answer is one.
 func FaultsOf(call Call) []Fault {
 	if call.Writes() {
 		return []Fault{Refused, AnswerLost, NothingLanded, LandsLate, Dies}
 	}
-	return []Fault{Refused, Dies}
+	return []Fault{Refused, NothingLanded, Dies}
 }
 
-var errLost = fmt.Errorf("%w: the answer was lost", mailbox.ErrTryAgain)
+var errLost = fmt.Errorf("%w: the answer was lost", rolemailbox.ErrTryAgain)
 
 // Faults notes each call that an engine makes of its stores, and breaks one of them.
 type Faults struct {
@@ -272,9 +272,9 @@ func (f *Faults) refuse(call Call, do func() error) error {
 		bucket.touch(call.Key)
 		return do()
 	case call.Name == "Mail.Put":
-		return mailbox.ErrFull
+		return rolemailbox.ErrFull
 	case call.Name == "Mail.Read":
-		return mailbox.ErrUnreadable
+		return rolemailbox.ErrUnreadable
 	case store == "Mail":
 		return errLost
 	}

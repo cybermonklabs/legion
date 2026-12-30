@@ -125,14 +125,6 @@ func (e *Engine) wakeOwner(ctx context.Context, n rolelease.Nudge) error {
 	return e.stores.Notices.Store(ctx, n.Lane, n.ID, body)
 }
 
-// wakeReport is the report of a listener to the Legion daemons (cmd/listener/wake.go).
-type wakeReport struct {
-	Kind string `json:"kind"`
-	Role string `json:"role"`
-	At   int64  `json:"at"`
-	Kept bool   `json:"kept"`
-}
-
 // wakeSubjects are where the daemons that may know the role read. Every daemon reads the shared subject,
 // so a role of a private project goes to the lane of that project alone.
 func (e *Engine) wakeSubjects(ctx context.Context, role rolelease.Role) ([]string, error) {
@@ -158,7 +150,7 @@ func (e *Engine) wakeRole(ctx context.Context, n rolelease.Nudge, now time.Time)
 	if err != nil {
 		return err
 	}
-	report := wakeReport{Kind: "role_message", Role: n.Role.Key(), At: now.UnixMilli(), Kept: true}
+	report := listenerwire.LegionWakeReport{Kind: listenerwire.WakeKindRole, Role: n.Role.Key(), At: now.UnixMilli(), Kept: true}
 	payload, err := json.Marshal(report)
 	if err != nil {
 		return err

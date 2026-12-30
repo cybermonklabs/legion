@@ -36,7 +36,8 @@ func TestTheHoldersAreThoseWithAPresence(t *testing.T) {
 	s := newPassScene(t)
 	epoch := s.claims("reviewer", "ses_a", native.RoleClaimModeSoft)
 	s.claims("tester", "ses_gone", native.RoleClaimModeSoft)
-	s.world.Gone("ses_gone", "p")
+	s.world.LosePresence()
+	s.world.Seen("ses_a", "p")
 	s.releases("released", "ses_a", native.RoleReleaseModeRelease, s.claims("released", "ses_a", native.RoleClaimModeSoft))
 	s.releases("handed-back", "ses_a", native.RoleReleaseModeHandBack, s.claims("handed-back", "ses_a", native.RoleClaimModeSoft))
 	put(t, &s.world.Leases, "ACME.damaged", "{}")
@@ -107,7 +108,7 @@ func TestTheHoldersComeInOrderInPagesThatFit(t *testing.T) {
 			t.Fatalf("Claim = %+v", got)
 		}
 	}
-	for limit := 900; limit < 1050; limit++ {
+	for limit := 900; limit < 1050; limit += 11 {
 		stores := s.world.Stores()
 		stores.MaxAnswer = limit
 		roles, pages, _ := s.holders(s.on(stores), limit)

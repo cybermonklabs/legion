@@ -377,7 +377,7 @@ func withRoleSends(grant natsgrant.Permissions, caller ciphertoken.Caller, answe
 	if _, err := native.EncodeRoleRequestAuthority(native.RoleRequestAuthority{Scope: &scope}); err != nil {
 		return natsgrant.Permissions{}, err
 	}
-	contextID, err := native.ContextID(caller.Session, scope.Scope, scope.ReadOnly, scope.Projects, scope.Owner, scope.BindingGeneration)
+	contextID, err := native.ContextID(caller.Session, native.NewContextAuthority(scope.Scope, scope.ReadOnly, scope.Projects, scope.Owner, scope.BindingGeneration))
 	if err != nil {
 		return natsgrant.Permissions{}, err
 	}

@@ -123,7 +123,7 @@ func marksThatCanBeMissing(t *testing.T, r *rig, marks roleservice.Marks) {
 		"the mark is a delete marker":                  {set: func(t *testing.T) { r.drop(t, native.MarksBucket, markKey) }},
 		"the mark is unreadable":                       {set: func(t *testing.T) { r.put(t, native.MarksBucket, markKey, []byte("{}")) }},
 		"an older mark has ended, and a newer one can be missing": {set: func(t *testing.T) {
-			rolestoretest.Mark(t, r.conn, "ses_1", "actor-1", 1, nil)
+			rolestoretest.Mark(t, r.conn, "ses_1", "actor-1", 1, 1, nil)
 			rolestoretest.Resume(t, r.conn, "ses_1", moved)
 			rolestoretest.Reconcile(t, r.conn, "marks-0", 3)
 		}},
@@ -205,7 +205,7 @@ func changedWhileRead(t *testing.T, r *rig) {
 			set: func(t *testing.T) {
 				r.empty(t, marksStream, fanoutStream)
 				r.reconciled(t, 0)
-				rolestoretest.Mark(t, r.conn, "ses_1", "actor-1", 1, nil)
+				rolestoretest.Mark(t, r.conn, "ses_1", "actor-1", 1, 1, nil)
 			},
 			change: func(t *testing.T) { r.lose(t, marksStream) },
 			check: func(t *testing.T, stores roleservice.Stores, _ func() time.Time) {

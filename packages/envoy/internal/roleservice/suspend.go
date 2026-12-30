@@ -12,9 +12,10 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
+// toldMark names a mark. Its number starts again with each actor and with each binding of one.
 type toldMark struct {
-	number uint64
-	actor  string
+	actor           string
+	binding, number uint64
 }
 
 type keySight struct {
@@ -23,17 +24,22 @@ type keySight struct {
 	kept bool
 }
 
+func (e *Engine) standingMarks(ctx context.Context) (map[string]rolelease.Mark, error) {
+	standing, err := twice(func() (map[string]rolelease.Mark, error) { return e.stores.Marks.Standing(ctx) })
+	if err != nil {
+		e.signals.marksRead.Set(0)
+		return nil, fmt.Errorf("list the suspend marks: %w", err)
+	}
+	e.signals.marksRead.Set(1)
+	return standing, nil
+}
+
 // passSuspended brings the key of each suspended role in step with its lease. Then it answers the owner
 // of each session whose roles all have their key and no mail. The keys go first: from the answer on, a
 // loss of the leases must not open a role to a soft claim. No owner is answered while a lease or a key
 // that cannot be read may be of any session, or while a listener may hold roles and mail of the session.
-func (e *Engine) passSuspended(ctx context.Context, held []rolelease.Lease, heldErr error, servesAll bool) error {
-	standing, marksErr := twice(func() (map[string]rolelease.Mark, error) { return e.stores.Marks.Standing(ctx) })
-	marksRead := 1.0
-	if marksErr != nil {
-		marksRead, marksErr = 0, fmt.Errorf("list the suspend marks: %w", marksErr)
-	}
-	e.signals.marksRead.Set(marksRead)
+// listErr is that of the lists of the marks and of the leases.
+func (e *Engine) passSuspended(ctx context.Context, standing map[string]rolelease.Mark, held []rolelease.Lease, listErr error, servesAll bool) error {
 	keys, keysErr := twice(func() ([]string, error) { return e.stores.Links.Keys(ctx, rolelease.SuspendedKeys) })
 	holders := map[rolelease.Role]string{}
 	for _, key := range keys {
@@ -61,12 +67,12 @@ func (e *Engine) passSuspended(ctx context.Context, held []rolelease.Lease, held
 			return err
 		})
 	})
-	of, open := map[string][]rolelease.Role{}, map[string]bool{"": !servesAll || heldErr != nil || keysErr != nil || marksErr != nil}
+	of, open := map[string][]rolelease.Role{}, map[string]bool{"": !servesAll || listErr != nil || keysErr != nil}
 	for i, sight := range sights {
 		of[sight.session] = append(of[sight.session], roles[i])
 		open[sight.session] = open[sight.session] || !sight.kept
 	}
-	err := errors.Join(marksErr, heldErr, keysErr, rolesErr)
+	err := errors.Join(listErr, keysErr, rolesErr)
 	if open[""] {
 		return err
 	}
@@ -107,7 +113,7 @@ func (e *Engine) answerOwners(ctx context.Context, standing map[string]rolelease
 	err := e.each(ctx, len(sessions), func(i int) error {
 		session := sessions[i]
 		mark := standing[session]
-		now := toldMark{mark.Number, mark.Actor}
+		now := toldMark{mark.Actor, mark.Binding, mark.Number}
 		if e.pass.told[session] == now {
 			told[i] = now
 			return nil
@@ -136,8 +142,12 @@ func (e *Engine) noneWaits(ctx context.Context, mark rolelease.Mark, roles []rol
 	for _, role := range roles {
 		none := false
 		if err := e.serve(ctx, role, func(ctx context.Context, _ Group) error {
-			mail, unreadable, err := e.unread(ctx, role)
-			none = err == nil && unreadable == 0 && rolelease.NoneWaits(mark, mail, e.public(ctx)) == rolelease.Yes
+			box, err := e.mailboxOf(ctx, role)
+			if err != nil {
+				return err
+			}
+			mail, err := unread(box)
+			none = err == nil && box.Unreadable == 0 && rolelease.NoneWaits(mark, mail, e.public(ctx)) == rolelease.Yes
 			return err
 		}); err != nil || !none {
 			return false, err

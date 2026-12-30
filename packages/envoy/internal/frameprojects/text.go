@@ -138,7 +138,7 @@ func (t Text) EventProjects() ([]string, error) {
 }
 
 // Projects returns every project that a role message names: by its topic, by the role of its topic
-// and of its mark, and by its Dispatch event.
+// and of its mark, and by its Dispatch event. A project that is named twice stands in it twice.
 //
 // An error means that the message can be of any project. That holds for a text whose role cannot be
 // read (roleframe.ErrUnreadable), and by default for a person's direct message to a session and for
