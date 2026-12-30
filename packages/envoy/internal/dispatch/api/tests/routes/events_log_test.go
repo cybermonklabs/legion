@@ -404,7 +404,7 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	}
 	joinedLog := func(ctx context.Context, who model.Actor, after, through int64, limit int) string {
 		t.Helper()
-		prefix, visible, arguments, err := api.EventLogRecordVisibilityForTest(ctx, who, []any{after, through, limit})
+		prefix, visible, arguments, err := api.EventLogRecordVisibilityForTest(ctx, who, []any{after, through, limit}, nil)
 		if err != nil {
 			t.Fatalf("read what the reader may see: %v", err)
 		}

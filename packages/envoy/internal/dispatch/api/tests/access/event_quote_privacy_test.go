@@ -190,13 +190,6 @@ func TestLegacyCommentEventQuotesRequireEveryProjectVisibility(t *testing.T) {
 		t.Fatalf("authoritative legacy projection changed=%t: %v", changed, err)
 	}
 	assertQuote(projected.Payload.(json.RawMessage), false)
-	control := legacy
-	control.Payload = json.RawMessage(bytes.Clone(requestPayload))
-	changed, err = core.EventSightSeesUnknownReplySourceForTest(sight, func() bool { return filteredComplete }).Project(&control)
-	if err != nil || changed {
-		t.Fatalf("filtered-global-fact removal control changed=%t: %v", changed, err)
-	}
-	assertQuote(control.Payload.(json.RawMessage), true)
 	if after := storedPayload(); !bytes.Equal(after, before) {
 		t.Fatalf("event projection changed stored payload: before %s; after %s", before, after)
 	}

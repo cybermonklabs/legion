@@ -34,6 +34,21 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			untouched: `{"key":"PUB-1","close":{"kind":"folded"},"status":"done"}`,
 		},
 		{
+			name: "pull request that moved to a hidden issue", kind: "issue.pull_request_attribution_changed",
+			hidden:    `{"number":7,"from":"PUB-1","to":"PRIV-2","source":"external_link","reason":"the external link https://example.com/7 on PRIV-2"}`,
+			untouched: `{"number":7,"from":"PUB-1","to":null,"source":"external_link"}`,
+		},
+		{
+			name: "pull request that moved from a hidden issue, with a reason that names none", kind: "issue.pull_request_attribution_changed",
+			hidden:    `{"number":7,"from":"PRIV-2","to":"PUB-1","source":"branch","reason":"the head branch of the hidden work"}`,
+			untouched: `{"number":7,"from":null,"to":"PUB-1","source":"branch"}`,
+		},
+		{
+			name: "pull request whose reason alone names a hidden issue", kind: "issue.pull_request_attribution_changed",
+			hidden:    `{"number":7,"from":"PUB-1","to":null,"source":"none","reason":"the head branch legion/priv-2, but it is not an issue of example/widgets"}`,
+			untouched: `{"number":7,"from":"PUB-1","to":null,"source":"none"}`,
+		},
+		{
 			name: "comment", kind: "comment.created",
 			hidden:    `{"id":"1","reply_block_projects":["PRIV"],"reply_block":{"text":"Private words","node":"comment/2#b2","quote":"words","block_id":"b2"},"body":"A reply"}`,
 			untouched: `{"id":"1","reply_block":{"text":"","node":"comment/2#b2","block_id":"b2"},"body":"A reply"}`,
