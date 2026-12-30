@@ -187,7 +187,7 @@ func TestTheMergeWindowReadsTheSameFactsFromAnOwnEnvelopesCutBody(t *testing.T) 
 			t.Parallel()
 			own := 0
 			for _, envelope := range serveSlimBody(t, row.event, row.body) {
-				if contracts.IsGithubBodySubject(envelope.Topic) {
+				if contracts.IsGithubBodySubject(envelope.Topic) || envelope.Topic == "notifications.github.repository_cache" {
 					continue
 				}
 				own++
