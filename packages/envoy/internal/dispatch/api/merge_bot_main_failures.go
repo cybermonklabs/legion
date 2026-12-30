@@ -39,7 +39,7 @@ func (t *MergeBotTeller) writeMainFailures(ctx context.Context, document string,
 		return errors.New("the merge bot's main failure record needs a project or issue document")
 	}
 	owner := core.OwnerForArtifact(artifact)
-	if err := s.RefuseOwnerBeforeResolving(ctx, owner, core.RefusedWhenClosed); err != nil {
+	if err := core.OpenOwnerRefusal(ctx, pool, owner, core.RefusedWhenClosed); err != nil {
 		return err
 	}
 	fallback, err := s.mainFailureOwner(ctx, artifact)
