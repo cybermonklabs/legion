@@ -273,36 +273,39 @@ func TestAPodOutsideTheDeclaredRangeIsNotPassedOver(t *testing.T) {
 	}
 }
 
-// The hub can change while OfPods reads its pods, so what it says of its pods is what it says after them.
+// The hub can change while OfPods reads its pods, so a count of them is of the same moment as they are
+// only where nothing wrote the StatefulSet between.
 func TestAHubThatChangesBetweenTheReadsIsNotPassedOver(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct {
+		counts int32
 		change func(*appsv1.StatefulSet)
-		says   string
 	}{
-		"a server is made while one outside the range ends": {func(hub *appsv1.StatefulSet) { hub.Status.Replicas = 4 }, "counts 4 pods"},
-		"the range changes": {func(hub *appsv1.StatefulSet) {
+		"a server is made while one outside the range ends":       {3, func(hub *appsv1.StatefulSet) { hub.Status.Replicas = 4 }},
+		"a declared server goes while one outside the range ends": {4, func(hub *appsv1.StatefulSet) { hub.Status.Replicas = 3 }},
+		"one server is made and another goes":                     {3, func(*appsv1.StatefulSet) {}},
+		"the range changes": {3, func(hub *appsv1.StatefulSet) {
 			hub.Generation++
 			hub.Status.ObservedGeneration++
 			hub.Spec.Ordinals.Start++
-		}, "changed"},
-		"another StatefulSet takes the name": {func(hub *appsv1.StatefulSet) { hub.UID = "another" }, "changed"},
+		}},
+		"another StatefulSet takes the name": {3, func(hub *appsv1.StatefulSet) { hub.UID = "another" }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			c := newCluster(t)
-			c.hub(flatTemplate(), 1, 3)
+			c.hubWithStatus(flatTemplate(), 1, 3, appsv1.StatefulSetStatus{ObservedGeneration: generation, Replicas: row.counts})
 			for ordinal := range 4 {
 				c.pod(ordinal, flatTemplate())
 			}
 			held := c.objects[hubPath].(appsv1.StatefulSet)
 			hub := held.DeepCopy()
+			hub.ResourceVersion = "a later one"
 			row.change(hub)
 			c.later = map[string]any{hubPath: *hub}
 			files, err := hubfile.OfPods(t.Context(), c.client(), namespace, statefulSet)
 			require.Empty(t, files)
-			require.ErrorContains(t, err, "the StatefulSet "+namespace+"/"+statefulSet)
-			require.ErrorContains(t, err, row.says)
+			require.ErrorContains(t, err, "the StatefulSet "+namespace+"/"+statefulSet+" changed while its pods were read")
 		})
 	}
 }

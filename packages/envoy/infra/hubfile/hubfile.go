@@ -72,11 +72,11 @@ func Of(ctx context.Context, client kubernetes.Interface, hub *appsv1.StatefulSe
 
 // OfPods is the file that each pod of the StatefulSet mounts, by the pod's name. A server that the
 // StatefulSet declares and that has no pod is left out. A server that a change took out of the declared
-// range keeps its pod until its clients are gone, so it is an error where the StatefulSet changed while
-// OfPods read its pods, or where its status is from before its last change or counts more pods than
-// OfPods found. One moment stays open: until the controller counts a pod that it has just made, such a
-// server can be left out with no error. Only a list of the pods would show it, which needs the right to
-// list them.
+// range keeps its pod until its clients are gone, so it is an error where the StatefulSet or its status
+// changed while OfPods read its pods, which another call can pass, and where its status is from before
+// its last change or counts more pods than OfPods found. One moment stays open: until the controller
+// counts a pod that it has just made, such a server can be left out with no error. Only a list of the
+// pods would show it, which needs the right to list them.
 func OfPods(ctx context.Context, client kubernetes.Interface, namespace, statefulSet string) (map[string]File, error) {
 	hub, err := statefulSetOf(ctx, client, namespace, statefulSet)
 	if err != nil {
@@ -102,12 +102,12 @@ func OfPods(ctx context.Context, client kubernetes.Interface, namespace, statefu
 		return nil, err
 	}
 	switch found := len(files); {
-	case after.UID != hub.UID || after.Generation != hub.Generation:
-		return nil, fmt.Errorf("the StatefulSet %s/%s changed while its pods were read", namespace, statefulSet)
-	case after.Status.ObservedGeneration != after.Generation:
+	case after.ResourceVersion != hub.ResourceVersion:
+		return nil, fmt.Errorf("the StatefulSet %s/%s changed while its pods were read, so its status does not tell which pods it has: read them again", namespace, statefulSet)
+	case hub.Status.ObservedGeneration != hub.Generation:
 		return nil, fmt.Errorf("the StatefulSet %s/%s: its controller has not observed its last change, so its status does not tell which pods it has", namespace, statefulSet)
-	case int(after.Status.Replicas) > found:
-		return nil, fmt.Errorf("the StatefulSet %s/%s: its status counts %d pods, and %d of the servers that it declares have one, so a server outside the declared range can still run", namespace, statefulSet, after.Status.Replicas, found)
+	case int(hub.Status.Replicas) > found:
+		return nil, fmt.Errorf("the StatefulSet %s/%s: its status counts %d pods, and %d of the servers that it declares have one, so a server outside the declared range can still run", namespace, statefulSet, hub.Status.Replicas, found)
 	}
 	return files, nil
 }
