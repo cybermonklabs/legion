@@ -475,9 +475,7 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 	}
 	result, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", id, fact, handlers...)
 	if errors.Is(err, errStopNoticeWaits) {
-		q.work.log.Info("issue worker: a stop notice after a move of a done issue that its record has not taken waits for that move",
-			"issue", fact.Issue, "event_id", id, "seq", fact.Seq, "by", fact.By, "move", moved, "recorded", recipient.LastDispatchSeq)
-		return nil
+		return fmt.Errorf("the stop notice at %d of %s waits for its move at %d", fact.Seq, fact.Issue, moved)
 	}
 	if err != nil || recipient == nil || result.Duplicate {
 		return err
