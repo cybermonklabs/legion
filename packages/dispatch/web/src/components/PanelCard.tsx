@@ -7,7 +7,7 @@ import { loadPanelParts, usePanelParts } from "./panel-parts-store";
 import { waitingPlace } from "./waiting-place";
 
 export interface PanelCardProps
-  extends Required<Pick<PreviewCardProps, "aria-label" | "className" | "role">> {
+  extends Required<Pick<PreviewCardProps, "aria-label" | "className" | "layer" | "role">> {
   readonly anchor: { readonly getBoundingClientRect: () => DOMRect };
   readonly children: ReactNode;
   readonly "data-define-popover"?: "";
@@ -21,8 +21,14 @@ export function PanelCard(props: PanelCardProps): ReactNode {
   return parts === undefined ? <WaitingCard {...props} /> : <parts.PreviewCard {...props} />;
 }
 
-function WaitingCard({ anchor, className, sideOffset, ...props }: PanelCardProps): ReactNode {
-  const { container, layer } = usePopupLayer();
+function WaitingCard({
+  anchor,
+  className,
+  layer,
+  sideOffset,
+  ...props
+}: PanelCardProps): ReactNode {
+  const { container } = usePopupLayer();
   const parent = container != null && "current" in container ? container.current : container;
   useEffect(() => {
     loadPanelParts().catch(() => {});

@@ -177,7 +177,7 @@ export function PanelTrigger({
         >
           {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - where a press can remove a control while the panel stays open, the focus handler records its place and the capture handlers arm its hand-off (`useFocusPlace`, `armOnPress`). A menu whose choice closes it returns focus through close instead. */}
           <div
-            className={panelClassName === undefined ? "contents" : "contents text-base"}
+            className="contents"
             {...(handOffOnPress ? ARM_ON_PRESS : undefined)}
             onFocus={handOffOnPress ? noteFocus : undefined}
             ref={content}

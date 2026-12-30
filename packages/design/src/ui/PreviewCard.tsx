@@ -9,12 +9,14 @@ export type PreviewCardProps = Omit<BasePreviewCard.Popup.Props, "className"> &
   Required<Pick<BasePreviewCard.Positioner.Props, "anchor">> &
   Pick<BasePreviewCard.Positioner.Props, "align" | "side" | "sideOffset"> & {
     readonly className?: string;
+    readonly layer?: string;
   };
 
 export function PreviewCard({
   align = "start",
   anchor,
   className = "",
+  layer,
   side,
   sideOffset = 4,
   ...props
@@ -26,7 +28,7 @@ export function PreviewCard({
         <BasePreviewCard.Positioner
           align={align}
           anchor={anchor}
-          className={placement.layer}
+          className={layer ?? placement.layer}
           collisionAvoidance={COLLISION}
           collisionPadding={8}
           side={side}

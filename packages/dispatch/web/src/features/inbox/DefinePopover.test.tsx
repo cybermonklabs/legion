@@ -1,4 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { Dialog, DialogPopup } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -507,6 +508,34 @@ test("a popover opened again on words still being defined sends nothing more for
   expect(await screen.findByText("A timed claim on a shard.")).toBeTruthy();
   expect(define).toHaveBeenCalledTimes(1);
   expect(watch.marks()).toEqual([{ aid: "define", outcome: "abandoned" }]);
+});
+
+test("the popover stands over the dialog that holds its words, and keeps the page's layer for words on the page", async () => {
+  restores.push(
+    spyOn(api, "defineWords").mockResolvedValue(definitionOf("lease", "A timed claim on a shard."))
+  );
+  render(
+    <>
+      <p>A lease on the page</p>
+      <Dialog open>
+        <DialogPopup aria-label="Inbox">
+          <p>A lease in the drawer</p>
+        </DialogPopup>
+      </Dialog>
+    </>
+  );
+  for (const [text, layer] of [
+    ["A lease on the page", "z-50"],
+    ["A lease in the drawer", "z-(--layer-popup-in-modal)"],
+  ] as const) {
+    const range = document.createRange();
+    range.selectNodeContents(screen.getByText(text));
+    const view = renderPopover({ range });
+    const dialog = await screen.findByRole("dialog", { name: "What “lease” means" });
+    await act(async () => undefined);
+    expect(dialog.parentElement?.className).toBe(layer);
+    view.unmount();
+  }
 });
 
 test("on the new issue page the popup stands on that page's ground", async () => {

@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { Definition } from "../../api/types";
+import { floatLayer } from "../../components/float-layer";
 import { boxInSight } from "../../components/focus-place";
 import { PanelCard } from "../../components/PanelCard";
 import { useTooltips } from "../../components/tooltips";
@@ -259,6 +260,8 @@ export function DefinePopover({
     return { getBoundingClientRect: () => words };
   }, [at, column.left, column.right]);
 
+  const layer = useMemo(() => floatLayer("define", range.commonAncestorContainer), [range]);
+
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
@@ -319,6 +322,7 @@ export function DefinePopover({
       className={`w-(--anchor-width) p-3 ${tooltips ? "" : ON_PAGE.frame}`}
       data-define-popover=""
       data-palette={tooltips ? undefined : "page"}
+      layer={layer}
       ref={panelRef}
       role="dialog"
       sideOffset={GAP}
