@@ -1869,19 +1869,19 @@ const cutWants = {
   },
   pass: {
     answer: "unknown",
-    attribution_commit_list_cut: null,
+    attribution_commit_list_cut: true,
     attribution_source: "commit_message",
     commit_list_read: "merged_cut",
   },
   labeled: {
     answer: "unknown",
-    attribution_commit_list_cut: null,
+    attribution_commit_list_cut: true,
     attribution_source: "commit_message",
     commit_list_read: "merged_cut",
   },
   linked: {
     answer: "yes",
-    attribution_commit_list_cut: null,
+    attribution_commit_list_cut: true,
     attribution_source: "external_link",
     commit_list_read: "merged_cut",
   },

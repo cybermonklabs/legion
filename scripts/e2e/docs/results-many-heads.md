@@ -293,7 +293,7 @@ Cell 8 is no case of its own: a run that reports every cell and exits 0 reached 
     Its `commit_list_read` is `merged_cut`, and null after `forgotten` alone, since the pass reads the list again.
 
   - The row of `delivery_pull_requests` credits `credited`.
-    Its `attribution_commit_list_cut` is true after `intake` and null from `forgotten` on: null means that the row does not say, and no later step reads the list for that row.
+    Its `attribution_commit_list_cut` is true, and null after `forgotten` alone: the merge's write leaves this row owing a read of its inputs, and the pass makes that read, which takes the list again.
 
   At every moment the answers of `other` and `unrelated` equal their answers after `intake`, and each read is held to the client's bound and the once-per-key gate.
   A restart, an event or a wait that fails is a problem of its moment, and the cell still makes the reads and keeps them
