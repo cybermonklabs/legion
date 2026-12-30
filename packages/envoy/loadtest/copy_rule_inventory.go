@@ -61,9 +61,7 @@ var copyWordlessTypes = []string{
 // isTextBearingType takes a type it does not know, a domain over a domain among them, for one that can hold words. The labels
 // of an enum are in the schema, so its columns hold none.
 func isTextBearingType(dataType, udtName string) bool {
-	return !slices.ContainsFunc([]string{dataType, strings.TrimPrefix(udtName, "_")}, func(name string) bool {
-		return slices.Contains(copyWordlessTypes, strings.ToLower(name))
-	})
+	return slices.Contains([]string{"text", "varchar", "bpchar", "char", "citext", "json", "jsonb", "bytea", "tsvector"}, strings.TrimPrefix(strings.ToLower(udtName), "_"))
 }
 
 type schemaColumn struct {
