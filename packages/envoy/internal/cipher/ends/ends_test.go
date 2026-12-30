@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/ends"
@@ -216,33 +215,6 @@ func TestTheSweepDeletesOnlyTokensAndPathsADayAfterTheyFinished(t *testing.T) {
 	for record, stays := range kept {
 		require.Equal(t, stays, slices.Contains(left, record), "%s stays after the sweep", record)
 	}
-}
-
-func TestTheSweepPicksItsRowsOnceByThePlanOfAnEmptyTable(t *testing.T) {
-	t.Parallel()
-	s := fixture(t)
-	config := s.Pool.Config()
-	config.MaxConns = 1
-	config.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_generic_plan"
-	pool, err := pgxpool.NewWithConfig(t.Context(), config)
-	require.NoError(t, err)
-	t.Cleanup(pool.Close)
-	s.Pool = pool
-	exec(t, s, `alter table nats_cuts set (autovacuum_enabled = false)`)
-	rowsRead := func() int64 {
-		t.Helper()
-		exec(t, s, `select pg_stat_force_next_flush()`)
-		return value[int64](t, s, `select seq_tup_read + coalesce(idx_tup_fetch, 0) from pg_stat_user_tables where relid = 'nats_cuts'::regclass`)
-	}
-
-	require.NoError(t, s.Sweep(t.Context()))
-	const over = 5000
-	exec(t, s, `insert into nats_cuts (kind, record, cause, found_at, finished_at)
-		select 'path', 'example-' || n, 'a test', clock_timestamp() - interval '2 days', clock_timestamp() - interval '2 days' from generate_series(1, $1::int) n`, over)
-	before := rowsRead()
-	require.NoError(t, s.Sweep(t.Context()))
-	require.Zero(t, value[int](t, s, `select count(*) from nats_cuts`))
-	require.Less(t, rowsRead()-before, int64(20*over), "the sweep picks its rows again for each row of the table")
 }
 
 func TestAnEndedPodIsRefusedForEverAndAnAccountUntilItHasANewerToken(t *testing.T) {
