@@ -9,6 +9,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/specquery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 )
@@ -89,16 +91,57 @@ const maintenanceLease = "suggestion-outcomes"
 
 const DeliveryResumeLease = "delivery-resume"
 
-func RunMaintenanceSweep(ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases) {
-	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases)
+// RunMaintenanceSweep runs maintenancePass, and the spec query heads' pass (specHeadsPass) for a
+// process that serves commit, every interval under the maintenance lease until ctx ends.
+func RunMaintenanceSweep(ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases, commit string) {
+	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, commit)
 }
 
-func runMaintenanceSweepOn(ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases) {
+func runMaintenanceSweepOn(ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases, commit string) {
+	heads := &specHeadsPass{pool: pool, commit: commit}
 	duty.RunLeasedOn(ctx, c, nil, leases, maintenanceLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
 		pass, stop := withSweepCutoff(ctx, c, interval)
 		defer stop()
 		maintenancePass(pass, pool)
+		heads.run(pass)
 	})
+}
+
+type specHeadsPass struct {
+	pool   *store.Pool
+	commit string
+	done   bool
+}
+
+func (p *specHeadsPass) run(ctx context.Context) {
+	if sweepStopped(ctx) {
+		return
+	}
+	uniform, err := processes.EveryLiveServes(ctx, p.pool, p.commit)
+	if err != nil {
+		if err := sweepPassError(ctx, err); err != nil {
+			slog.Warn("dispatch: read whether every server process serves this build", "error", err)
+		}
+		return
+	}
+	if !uniform {
+		p.done = false
+		return
+	}
+	if p.done {
+		return
+	}
+	reconciled, err := specquery.Reconcile(ctx, p.pool)
+	if len(reconciled) > 0 {
+		slog.Info("dispatch: spec query heads reconciled", "issues", reconciled)
+	}
+	if err != nil {
+		if err := sweepPassError(ctx, err); err != nil {
+			slog.Warn("dispatch: spec query head reconcile failed", "error", err)
+		}
+		return
+	}
+	p.done = true
 }
 
 func maintenancePass(ctx context.Context, pool *store.Pool) {

@@ -482,3 +482,61 @@ func TestTheRecordWritesEachSettledNodeByTheLengthOfEachField(t *testing.T) {
 		t.Errorf("the digest of an empty record is %s, want the sha256 of no bytes, %s", got, emptyDigest)
 	}
 }
+
+func TestReconcileBringsEveryHeadToItsIssuesRecord(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	if _, err := f.database.Pool.Exec(f.ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ($1 || '-3', $1, 3, 'A third issue', '{"kind":"user","id":"alice"}', 'p')
+	`, specProject); err != nil {
+		t.Fatalf("create the third issue: %v", err)
+	}
+	writeOn := func(issue string) {
+		t.Helper()
+		var comment string
+		if err := f.database.Pool.QueryRow(f.ctx, `
+			insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'Keep the order.') returning id::text
+		`, issue).Scan(&comment); err != nil {
+			t.Fatalf("create a comment on %s: %v", issue, err)
+		}
+		nodes, tuples := f.requirementWrite(uuid.NewString(), graphstore.StateSettled, person)
+		tuples[0].ToID, tuples[1].ToID = issue, comment
+		if err := f.write(nodes, tuples); err != nil {
+			t.Fatalf("write a settled requirement of %s: %v", issue, err)
+		}
+	}
+	stale, headless, kept := f.issue(1), f.issue(2), f.issue(3)
+	for _, issue := range []string{stale, headless, kept} {
+		writeOn(issue)
+	}
+	staleBefore, keptBefore := f.head(stale), f.head(kept)
+	if _, err := f.database.Pool.Exec(f.ctx, `update spec_query_heads set digest = $2 where issue_key = $1`, stale, emptyDigest); err != nil {
+		t.Fatalf("leave the head of %s stale: %v", stale, err)
+	}
+	if _, err := f.database.Pool.Exec(f.ctx, `delete from spec_query_heads where issue_key = $1`, headless); err != nil {
+		t.Fatalf("remove the head of %s: %v", headless, err)
+	}
+	reconciled, err := specquery.Reconcile(f.ctx, f.database.Pool)
+	if err != nil {
+		t.Fatalf("reconcile the heads: %v", err)
+	}
+	if want := []string{stale, headless}; !slices.Equal(reconciled, want) {
+		t.Errorf("Reconcile answered %v, want %v", reconciled, want)
+	}
+	if got := f.head(stale); got.Revision != staleBefore.Revision+1 || got.Digest != f.answer(stale) || got.Digest != staleBefore.Digest {
+		t.Errorf("the stale head of %s is revision %d, digest %s; want revision %d and its record's digest %s",
+			stale, got.Revision, got.Digest, staleBefore.Revision+1, f.answer(stale))
+	}
+	if got := f.head(headless); got.Revision != 1 || got.Digest != f.answer(headless) || got.Definition != specquery.Definition {
+		t.Errorf("the made head of %s is revision %d, digest %s, definition %q; want revision 1, digest %s, definition %q",
+			headless, got.Revision, got.Digest, got.Definition, f.answer(headless), specquery.Definition)
+	}
+	if got := f.head(kept); got != keptBefore {
+		t.Errorf("control: the head of %s, which matched its record, changed from %+v to %+v", kept, keptBefore, got)
+	}
+	again, err := specquery.Reconcile(f.ctx, f.database.Pool)
+	if err != nil || len(again) != 0 {
+		t.Errorf("control: a second Reconcile answered %v (%v), want no issue once every head matches its record", again, err)
+	}
+}

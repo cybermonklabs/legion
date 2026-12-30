@@ -84,8 +84,8 @@ func Advance(ctx context.Context, tx pgx.Tx, kinds, ids []string) error {
 	if _, err := tx.Exec(ctx, headsMadeSQL, issues, Digest(nil), Definition); err != nil {
 		return fmt.Errorf("make the spec query heads of %v: %w", issues, err)
 	}
-	if err := store.ExecLockWait(ctx, tx, `select from spec_query_heads where issue_key = any($1) order by issue_key`+headLock, issues); err != nil {
-		return fmt.Errorf("take the spec query heads of %v: %w", issues, err)
+	if err := takeHeads(ctx, tx, issues); err != nil {
+		return err
 	}
 	digests := make([]string, len(issues))
 	for index, issue := range issues {
@@ -99,4 +99,82 @@ func Advance(ctx context.Context, tx pgx.Tx, kinds, ids []string) error {
 		return fmt.Errorf("advance the spec query heads of %v: %w", issues, err)
 	}
 	return nil
+}
+
+func takeHeads(ctx context.Context, tx pgx.Tx, issues []string) error {
+	if err := store.ExecLockWait(ctx, tx, `select from spec_query_heads where issue_key = any($1) order by issue_key`+headLock, issues); err != nil {
+		return fmt.Errorf("take the spec query heads of %v: %w", issues, err)
+	}
+	return nil
+}
+
+const nodeIssuesSQL = `
+	select distinct o.to_id
+	from graph_tuples o
+	join issues i on i.key = o.to_id
+	where o.to_kind = 'issue' and o.kind = 'of_issue'
+	  and o.from_kind in ('` + kindRequirement + `', '` + kindCheck + `')
+	order by 1`
+
+// Reconcile brings the head of each issue that holds a requirement or a check to the issue's
+// record, each issue in a transaction of its own: it makes the head of an issue that has none, and
+// advances by one the head whose digest or definition is not the record's, as Advance does. A
+// server of a release before Advance leaves both, by a write before this release deployed or
+// during its roll, so its caller runs it only once no such server serves. It answers the issues
+// whose heads it made or advanced, and leaves every other head as it stands.
+func Reconcile(ctx context.Context, pool *store.Pool) ([]string, error) {
+	rows, err := pool.Query(ctx, nodeIssuesSQL)
+	if err != nil {
+		return nil, fmt.Errorf("read the issues that hold a requirement or a check: %w", err)
+	}
+	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the issues that hold a requirement or a check: %w", err)
+	}
+	var reconciled []string
+	var failed []error
+	for _, issue := range issues {
+		if err := ctx.Err(); err != nil {
+			return reconciled, errors.Join(append(failed, err)...)
+		}
+		var changed bool
+		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) (err error) {
+			changed, err = reconcileHead(ctx, tx, issue)
+			return err
+		})
+		switch {
+		case err != nil:
+			failed = append(failed, err)
+		case changed:
+			reconciled = append(reconciled, issue)
+		}
+	}
+	return reconciled, errors.Join(failed...)
+}
+
+func reconcileHead(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	issues := []string{issue}
+	made, err := tx.Exec(ctx, headsMadeSQL, issues, Digest(nil), Definition)
+	if err != nil {
+		return false, fmt.Errorf("make the spec query head of %s: %w", issue, err)
+	}
+	if err := takeHeads(ctx, tx, issues); err != nil {
+		return false, err
+	}
+	head, _, err := ReadHead(ctx, tx, issue)
+	if err != nil {
+		return false, err
+	}
+	query, err := Read(ctx, tx, issue)
+	if err != nil {
+		return false, err
+	}
+	digest := Digest(Record(query))
+	if made.RowsAffected() == 0 && head.Digest == digest && head.Definition == Definition {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, headsAdvancedSQL, issues, []string{digest}, Definition); err != nil {
+		return false, fmt.Errorf("advance the spec query head of %s: %w", issue, err)
+	}
+	return true, nil
 }

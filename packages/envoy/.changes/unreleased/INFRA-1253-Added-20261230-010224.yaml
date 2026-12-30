@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The maintenance sweep brings each issue's spec query head to its requirement and check nodes once
+  every live server process serves the same build: it makes the head of an issue whose nodes an
+  earlier release wrote, and advances by one a head whose digest no longer matches the nodes. It
+  runs again after a process of another build has served.
+time: 2026-12-30T01:02:24Z
+custom:
+  Issue: INFRA-1253
