@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -365,7 +366,7 @@ func TestACarryOfAPinnedCheckWhoseIndexIsOwedIsRefused(t *testing.T) {
 		requireCarryRefusal(t, testwait.Receive(t, "the carry of a check whose index is owed", done),
 			http.StatusConflict, "BLOCK_INDEX_OWED")
 	}
-	_, rendered := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
+	_, rendered := testserver.ReadOpenAPI(t, apptest.RenderedOpenAPI, core.ApiV2ForTest)
 	for _, pattern := range []string{"/api/v2/issues/{key}/result-carries", "/api/v2/issues/{key}/result-carries/dry-run"} {
 		if _, listed := rendered.Paths[pattern]["post"].RefusalCodes["BLOCK_INDEX_OWED"]; !listed {
 			t.Errorf("POST %s answers 409 BLOCK_INDEX_OWED, which its x-refusal-codes does not list", pattern)

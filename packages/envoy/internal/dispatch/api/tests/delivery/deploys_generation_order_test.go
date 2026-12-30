@@ -30,7 +30,7 @@ func TestANewGenerationTheRouteRecordsIsTheProgramsCurrentDeploy(t *testing.T) {
 				}
 			case http.StatusCreated:
 				for _, read := range deployVersions {
-					current := currentGenerationDeploys(t, rig.Handler, read)
+					current := apitest.CurrentGenerationDeploys(t, rig.Handler, read)
 					if len(current) != 1 || current[0].Generation == nil || *current[0].Generation != 2 {
 						listed := make([]string, len(current))
 						for index, deploy := range current {

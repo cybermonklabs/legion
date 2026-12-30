@@ -30,13 +30,20 @@ func holdsSegments(pattern, part string) bool {
 	return strings.Contains(pattern+"/", part+"/")
 }
 
+func holdsHiddenDocuments(route core.ApiRoute) bool {
+	return route.Sight == routing.SightUntilPrivate && documentRowOf(route) != routing.ProjectPathNone
+}
+
 // withinSeenDocument holds a route the sight gate admits every full member to while no statement
 func (s *server) withinSeenDocument(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	of := documentRowOf(route)
-	if route.Sight != routing.SightUntilPrivate || of == routing.ProjectPathNone {
+	if !holdsHiddenDocuments(route) {
 		return handler
 	}
+	of := documentRowOf(route)
 	resolve, _ := s.resolverOf(of)
+	if hook := route.Hooks.DocumentOwner; hook != nil {
+		resolve = hookResolver(hook)
+	}
 	hidden := s.hiddenDocumentAnswer(route, of, handler)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r, ok := s.readsDocumentProjectOf(w, r, resolve, hidden); ok {
