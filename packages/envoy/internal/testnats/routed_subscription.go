@@ -5,7 +5,6 @@ package testnats
 import (
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -27,32 +26,11 @@ func HasExactSubscription(t testing.TB, conn *natsgo.Conn, subject string) bool 
 }
 
 func hasExactSubscription(srv *natsserver.Server, account, subject string) (bool, error) {
-	local, err := srv.Subsz(&natsserver.SubszOptions{
-		Subscriptions: true, Account: account, Test: subject, Limit: math.MaxInt32,
-	})
-	if err != nil {
-		return false, err
+	if own, err := ownSubscription(srv, account, subject); err != nil || own {
+		return own, err
 	}
-	for _, sub := range local.Subs {
-		if sub.Subject == subject {
-			return true, nil
-		}
-	}
-	routes, err := srv.Routez(&natsserver.RoutezOptions{Subscriptions: true})
-	if err != nil {
-		return false, err
-	}
-	for _, route := range routes.Routes {
-		if route.Account != "" && route.Account != account {
-			continue
-		}
-		for _, routed := range route.Subs {
-			if routed == subject {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
+	peers, err := routedFrom(srv, account, subject)
+	return len(peers) > 0, err
 }
 
 type RoutedSubscriptionHold struct {
