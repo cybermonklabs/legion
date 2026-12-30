@@ -35,6 +35,17 @@ const NOTIFICATIONS = "notifications.";
 const EXCEPTION_PREFIX = "notifications.envoy.exceptions.";
 const KEPT_PREFIX = "notifications.envoy.kept.";
 
+function cutExceptions(topic: string): { lead: string; wrapped: string } {
+  let end = 0;
+  while (
+    topic.length - end > EXCEPTION_PREFIX.length &&
+    topic.startsWith(EXCEPTION_PREFIX, end)
+  ) {
+    end += EXCEPTION_PREFIX.length;
+  }
+  return { lead: topic.slice(0, end), wrapped: topic.slice(end) };
+}
+
 function isLiteral(token: string | undefined): token is string {
   return token !== undefined && token !== "" && token !== "*" && token !== ">";
 }
@@ -127,7 +138,7 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   {
     family: "notifications.envoy.exceptions.>",
     read: (rest) => {
-      const wrapped = subjectProject(rest.join("."));
+      const wrapped = subjectProject(cutExceptions(rest.join(".")).wrapped);
       return wrapped.ok
         ? { project: wrapped.project, repo: wrapped.repo }
         : { project: NO_PROJECT };
@@ -282,11 +293,10 @@ export function canonicalTopic(topic: string): { canonical: string; legacy: bool
       ? { canonical: `${ROLE_TOPIC_PREFIX}${roleProject(rest[0])}.${rest[0]}`, legacy: true }
       : unchanged;
   }
-  if (topic.startsWith(EXCEPTION_PREFIX)) {
-    const wrapped = canonicalTopic(topic.slice(EXCEPTION_PREFIX.length));
-    return wrapped.legacy
-      ? { canonical: `${EXCEPTION_PREFIX}${wrapped.canonical}`, legacy: true }
-      : unchanged;
+  const { lead, wrapped } = cutExceptions(topic);
+  if (lead !== "") {
+    const inner = canonicalTopic(wrapped);
+    return inner.legacy ? { canonical: `${lead}${inner.canonical}`, legacy: true } : unchanged;
   }
   const kept = keptLane(topic);
   if (kept !== undefined && kept.rest.length === 1 && isLiteral(kept.rest[0])) {
@@ -319,9 +329,10 @@ export function legacyTwin(canonical: string): string | undefined {
         : undefined;
     }
   }
-  if (canonical.startsWith(EXCEPTION_PREFIX)) {
-    const twin = legacyTwin(canonical.slice(EXCEPTION_PREFIX.length));
-    return twin === undefined ? undefined : `${EXCEPTION_PREFIX}${twin}`;
+  const { lead, wrapped } = cutExceptions(canonical);
+  if (lead !== "") {
+    const twin = legacyTwin(wrapped);
+    return twin === undefined ? undefined : `${lead}${twin}`;
   }
   const kept = keptLane(canonical);
   if (kept !== undefined && kept.rest.length === 2 && isProjectPosition(kept.rest[0])) {

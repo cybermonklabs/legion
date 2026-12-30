@@ -193,3 +193,35 @@ test("a claim's project is its role's, or the one it asks for when the name has 
     expect(answer, `${row.role} asking for ${row.requested}`).toBe(row.project as string);
   }
 });
+
+test("repeated exception prefixes read as one, however many there are", () => {
+  const prefix = "notifications.envoy.exceptions.";
+  const read = (prefixes: number, topic: string) => {
+    const lead = prefix.repeat(prefixes);
+    const { canonical, legacy } = canonicalTopic(lead + topic);
+    const twin = legacyTwin(lead + topic);
+    return {
+      project: subjectProject(lead + topic),
+      canonical: canonical.slice(lead.length),
+      legacy,
+      twin: twin?.slice(lead.length),
+    };
+  };
+  for (const topic of [
+    "notifications.dispatch.issue.INFRA-1.commented",
+    "notifications.dispatch.issue.INFRA.INFRA-1.commented",
+    "notifications.agent.ses_a",
+    "notifications.role.INFRA.legion-infra-reviewer",
+    "notifications.github.sjawhar.legion.pull.1",
+    "notifications.envoy.kept.role.reviewer",
+    "envoy.other",
+    "",
+  ]) {
+    for (const prefixes of [2, 3]) {
+      expect(read(prefixes, topic), `${topic} behind ${prefixes}`).toEqual(read(1, topic));
+    }
+  }
+  for (const topic of ["notifications.agent.ses_a", "notifications.agent.INFRA.ses_a"]) {
+    expect(read(100_000, topic), topic).toEqual(read(1, topic));
+  }
+});
