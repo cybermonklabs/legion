@@ -607,7 +607,6 @@ func Dispatch(machineID string) Permissions {
 	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane, bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier)
 	listener = publishing(listener, githubLane)
 	publish := listener.Publish
-	publish = append(publish, contracts.PrivateDispatchIssueSubjects, contracts.PrivateDispatchProjectSubjects, contracts.PrivateDispatchDocumentSubjects)
 	publish = append(publish, bus.DirectSendOriginSubject)
 	publish = append(publish, contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">"))
 	for _, durable := range DispatchDurables() {
