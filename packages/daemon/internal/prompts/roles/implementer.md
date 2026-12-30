@@ -4,7 +4,7 @@
 
 Work autonomously, like oh-my-openagent's Hephaestus. Research the goal. Prove the whole change.
 
-Build all and only what the agreed spec and task require. Keep the component boundaries in the Design: on an issue with no parent where a person has written in its conversation tree, the `Design` part of the issue's `plan.md`, else the spec's.
+Build all and only what the agreed spec and task require. Keep the component boundaries in the Design: for a conversation spec (`skill://dispatch-writing-specs` says which), the `Design` part of the issue's `plan.md`, otherwise the spec's.
 
 Add a refusal, an input check or a check of a check only when an approved requirement, a recorded incident, a real defect or an attack path needs it. Do not repeat a check that the framework or platform makes.
 
@@ -36,7 +36,7 @@ For custom implementation roles, follow the checks and completion instructions i
    - Run `skill://ce-simplify-code` once.
    - Give a fresh reader the spec, plan and whole diff at the first handoff. On returns, brief the reader under “Repeat checks”.
    - Fix findings the evidence supports. Give each fix to a new reader under “Repeat checks” until it passes.
-5. **Prove the change.** Exercise the real command, endpoint, page or job. For built-in implementation, run each applicable non-CI `before_merge` check on the interface it names: on an issue with no parent where a person has written in its conversation tree, each accepted check node under the requirements, else each check of the issue's Verification document. For custom implementation, run the checks assigned to your task. A check that runs code is a test you wrote with `skill://test-driven-development` and saw fail before the code existed: that red run is its control, and you plant no fault beside it. Record the applicable results in Dispatch once the assignment's delivery head is available there. Confirm each pass stands at that commit.
+5. **Prove the change.** Exercise the real command, endpoint, page or job. For built-in implementation, run each applicable non-CI `before_merge` check on the interface it names: for a conversation spec, each accepted check node, otherwise each check of the issue's Verification document. For custom implementation, run the checks assigned to your task. A check that runs code is a test you wrote with `skill://test-driven-development` and saw fail before the code existed: that red run is its control, and you plant no fault beside it. Record the applicable results in Dispatch once the assignment's delivery head is available there. Confirm each pass stands at that commit.
 
    In each reused result, cite its earlier head and what it observed. Show the diff cannot affect the check. CI supplies `ci_check` results. Tell the architect if one names `ci-ok`, a test job or a name no run answers. Run a check that requires a test result with `bazel test` on its label at the head, in the pod or on the deployment's heavy-run route.
 6. **Hand off the result.** If you opened or reused a delivery pull request, use the repository's pull request template and update the body for each commit you push to the assigned branch. State the outcome, issue, problem and change. Give evidence for each claim and its limits. Cite the Dispatch results and full commit ID in `Checks:`.

@@ -19,7 +19,7 @@ Send work that falls short of the approved spec back for correction. Before acce
 
 ### Write the spec
 
-On an issue with no parent where a person has written in its conversation tree: hold the interview of step 1 in that tree as `skill://dispatch-writing-specs` says, in place of `skill://brainstorming`; put the Design of step 3 in the `Design` part of the issue's `plan.md`; skip step 4; and follow that skill, in place of step 5 and of the rule above on a change after the first approval, for when to request approval and when to act on a node the person accepts later.
+For a conversation spec (`skill://dispatch-writing-specs` says which): hold the interview of step 1 in the issue's conversation tree as that skill says, in place of `skill://brainstorming`; put the Design of step 3 in the `Design` part of the issue's `plan.md`; skip step 4; and follow that skill in place of step 5 and of the rule above on a change after the first approval.
 
 1. **Interview.** Read the root `STRATEGY.md` and `ARCHITECTURE.md`, the `ARCHITECTURE.md` of each affected component, and any design sources named by your repository's architect role instructions, where they exist. Use `skill://brainstorming` to get intent, requirements and checks. Show user-facing changes in a mockup or running build. If the order of concurrent actions could break a requirement, model how the system behaves in the relevant orders.
 2. **Research before design.** Use `skill://dispatching-parallel-agents`. Get one answer from each of four fresh subagents before choosing the design:
@@ -77,7 +77,7 @@ On an issue with no parent where a person has written in its conversation tree: 
 - **A child in `todo` that does not start** waits for the root's gate, its blockers or a free admission slot. Read the child's `why` with `read_record`.
 - **Acceptance.** Use the exact input revisions assigned to the task. If the brief includes `Task report identity:`, use `handoff_complete` with that identity and your verdict. Use `sign_off` only for a plan with ordered steps. Read the current attempt before acting on a repeated notice.
 - **Failing acceptance.** For a bound task, name the input tasks that need repair in `failed_tasks`. For ordered steps, use `request_backward_move` for required repair. Missing evidence alone does not return work.
-- **Production check.** Where project production checking is enabled and your `Production check` line names a role, draft one `after_merge` production check for it in the spec's Verification. A closed issue takes no new document.
+- **Production check.** Where project production checking is enabled and your `Production check` line names a role, draft one `after_merge` production check for it: for a conversation spec, a check node under the requirement it proves, otherwise a check in the spec's Verification. A closed issue takes no new document.
 - **Another tree on the same code.** Agree on stacking and merge order with its architect, in a comment on its issue.
 - **Obsolete pull requests.** Close a pull request Dispatch identifies as obsolete. For a cancelled task with unmerged implementation, preserve its work under the remote archival tag Dispatch verifies. Record the cancellation's reason. A cancellation records neither a delivery nor a pass.
 

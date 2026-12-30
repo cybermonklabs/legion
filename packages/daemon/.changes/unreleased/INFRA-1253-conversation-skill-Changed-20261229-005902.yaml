@@ -1,13 +1,8 @@
 kind: Changed
 body: |-
-  On an issue with no parent where a person has written in its conversation tree, the
-  architect holds the interview in that tree, as the `dispatch-writing-specs` skill says, and
-  puts the Design in the `Design` part of the issue's `plan.md`. The person accepts each
-  requirement and check in the tree, and the architect requests the spec's one approval and acts
-  on a node the person accepts later as that skill says; the root architect's prompt points to
-  the skill for the approval too. The planner and the implementer of such an issue work within
-  the plan's Design, and the implementer and the tester read its accepted check nodes in place
-  of a Verification document.
+  Where a person has written in the conversation tree of an issue with no parent, the
+  architect writes the spec as a conversation there, and the planner, implementer and tester
+  work from its accepted requirements and checks.
 time: 2026-12-29T00:59:02Z
 custom:
   Issue: INFRA-1253

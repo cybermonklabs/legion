@@ -46,7 +46,7 @@ In a full review, placement (item 9) is the only architecture criterion that can
    Check that the plan requires proof of the fix in the CI job's pinned environment before the fix's first review.
    The proof must not duplicate the full CI suite.
 8. **Task parents.** If the caller gives the owner's task block as the expected `parent`, require every other task block to name it as its `parent`.
-9. **Placement.** Check the plan first against the Design: on an issue with no parent where a person has written in its conversation tree, the `Design` part of the plan, else the spec's.
+9. **Placement.** Check the plan first against the Design: for a conversation spec (`skill://dispatch-writing-specs` says which), the `Design` part of the plan, otherwise the spec's.
    Check that each responsibility belongs to the component the Design names. Check each dependency's direction against the Design.
    Then check the reference implementations and guides the Design cites, and the repository's architecture guidance.
    Read each affected component's `ARCHITECTURE.md` and the repository's component map of responsibilities and boundaries.

@@ -1,12 +1,7 @@
 kind: Changed
 body: |-
-  The `dispatch-writing-specs` skill says how to write the spec of an issue with no parent
-  where a person has written in its conversation tree: each question, reply, requirement and check
-  stands under the post or answer it responds to, a few questions at a time, one requirement at
-  a time when an answer settles it, together with its first check, and each further check once
-  the one before is accepted. A plain reply stands beside the words it answers. Such an issue
-  gets no `verification.md`, and its `spec.md` is one line that links to its Spec view, which
-  the person approves once. Every other issue is unchanged.
+  The `dispatch-writing-specs` skill says how to write a spec as a conversation with the
+  person in the issue's conversation tree.
 time: 2026-12-29T00:59:02Z
 custom:
   Issue: INFRA-1253
