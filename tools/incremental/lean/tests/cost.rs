@@ -717,6 +717,9 @@ fn nothing(_: &Project) -> Writes {
 const TEXT: &str = "import Fast\nimport Use.M2\n-- two\n";
 const IMPORTS: &str = "import Fast\n-- two\n";
 
+/// And with a text of which this program and the stand-in for Lean do not read the same imports: that one knows no comments.
+const MISREAD: &str = "import Fast\n/-\nimport Use.M2\n-/\n-- two\n";
+
 /// Lake answers only once the run has decided all that it can with the project as the last run kept it.
 #[test]
 fn a_run_decides_while_the_project_is_loaded() {
@@ -731,10 +734,11 @@ fn a_run_decides_while_the_project_is_loaded() {
 #[test]
 fn a_run_starts_over_as_soon_as_lake_has_another_project() {
     type Before = fn(&Project);
-    let cases: [(&str, Before, bool, &[&str]); 5] = [
+    let cases: [(&str, Before, bool, &[&str]); 6] = [
         ("nothing", |_| (), false, &[]),
         ("a text", |project| project.write("Use.M3", TEXT), false, &["Use.M3"]),
-        ("an import", |project| project.write("Use.M3", IMPORTS), true, &["Use.M3"]),
+        ("an import", |project| project.write("Use.M3", IMPORTS), false, &["Use.M3"]),
+        ("an import that is misread", |project| project.write("Use.M3", MISREAD), true, &["Use.M3"]),
         (
             "a new module",
             |project| {
@@ -781,10 +785,33 @@ mod a_project_that_changed_before_the_run {
     #[test]
     fn by_an_import() {
         let imports = both_once("imports", |project| project.write("Use.M3", IMPORTS), DECIDED, nothing);
-        assert_eq!((imports.started_over, names(&imports.ran)), (true, vec!["Use.M3"]));
+        assert_eq!((imports.started_over, names(&imports.ran)), (false, vec!["Use.M3"]), "the run reads that itself");
         // Lean read this text before, in another module, so what it imports is known.
         let known = both_once("known", |project| project.write("Use.M3", "import Fast\n"), DECIDED, nothing);
         assert_eq!((known.started_over, names(&known.ran)), (false, vec!["Use.M3"]));
+    }
+
+    /// What the run reads in a source is a guess too, and what Lean reads there counts.
+    #[test]
+    fn by_an_import_that_the_run_misreads() {
+        let misread = both_once("misread", |project| project.write("Use.M3", MISREAD), DECIDED, nothing);
+        assert_eq!((misread.started_over, names(&misread.ran)), (true, vec!["Use.M3"]));
+    }
+
+    /// Where the run does not know how Lean reads the start of a source, it waits for Lake as a run does that has no guess.
+    #[test]
+    fn by_an_import_that_only_lean_can_read() {
+        let project = Project::new("unread", "-- one\n", 4);
+        project.run();
+        project.write("Use.M3", "import Fast\n\t-- two\n");
+        let (came, said) = project.run_while(None, &Vec::new(), false);
+        assert_eq!((came.is_good, came.began, names(&came.ran)), (true, false, vec!["Use.M3"]), "{said}");
+        let (again, said) = project.run_while(Some(DECIDED), &Vec::new(), false);
+        assert_eq!(
+            (again.ran.len(), again.began, again.started_over),
+            (0, true, false),
+            "Lean has read it now: {said}"
+        );
     }
 
     #[test]
@@ -1266,14 +1293,12 @@ fn a_kept_project_that_is_damaged_costs_time_alone() {
     let project = Project::new("damaged", "-- one\n", 4);
     project.run();
     let good = project.text_of_kept();
-    let lines: Vec<&str> = good.lines().collect();
-    let all_but = |at: usize| [&lines[..at], &lines[at + 1..]].concat().join("\n") + "\n";
-    let other_sha = lines[lines.len() - 1].split_once('\t').unwrap().1;
-    let mixed = good.replace(lines[2].split_once('\t').unwrap().1, other_sha);
+    let (first, said) = good.split_once('\n').unwrap();
     let other_root = good.replace("\"root\":\"", "\"root\":\"/");
     let cut = good[..good.len() / 2].to_owned();
+    let twice = format!("{good}{said}");
     for damaged in
-        [String::new(), all_but(0), all_but(1), all_but(2), format!("{}\n", lines[0]), mixed, other_root, cut]
+        [String::new(), said.to_owned(), format!("{first}\n"), format!("{first} \n{said}"), twice, other_root, cut]
     {
         fs::write(project.kept(), &damaged).unwrap();
         settle();

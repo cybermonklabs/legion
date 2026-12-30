@@ -35,7 +35,7 @@ TESTS = {
     ],
     "guessed-long": [("lean", "cost", "a_run_starts_over_as_soon_as_lake_has_another_project")],
     "guessed-sources": [
-        ("lean", "cost", BEFORE + "an_import"),
+        ("lean", "cost", BEFORE + "an_import_that_the_run_misreads"),
         ("lean", "cost", WHILE + "a_source_before_it_decides"),
         ("lean", "cost", WHILE + "an_import_before_it_decides"),
         ("lean", "cost", BROKEN + "between_a_compile_and_its_record"),

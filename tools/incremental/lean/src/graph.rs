@@ -164,24 +164,27 @@ impl Graph {
     /// Finds all modules that the targets of the project need. What the starts of the sources say is kept below `cache`, once
     /// somebody calls [`Graph::keep_headers`].
     pub fn find(project: &Project, cache: &Path, sources: &Sources) -> Result<Self> {
-        Self::found(project, cache, sources, |_, modules, _| {
+        Self::found(project, cache, sources, |modules, _| {
             let sources: Vec<&Path> = modules.iter().map(|module| project.modules[*module].source.as_path()).collect();
             project.headers(&sources)
         })
     }
 
-    /// The same for a run that begins before Lean can be asked ([`Project::kept`]). Of a source that changed it takes that it
-    /// imports what it imported as `before` had it, which gives the SHA-256 of each source then by the name of its module.
-    /// `None` where that is not known. Whether it was right, the graph of [`Graph::find`] says ([`Graph::is_same`]).
-    pub fn guess(project: &Project, cache: &Path, sources: &Sources, before: &HashMap<&str, &str>) -> Option<Self> {
-        let unknown = || Error::new("nobody knows what this source imports");
-        let graph = Self::found(project, cache, sources, |known, modules, looks| {
-            let one = |module: &usize| {
-                let then = before.get(&*project.modules[*module].name).and_then(|sha| known.get(*sha));
-                let ((sha256, _, size), then) = looks[*module].as_ref().zip(then).ok_or_else(unknown)?;
-                Ok(Ok(Header { sha256: sha256.clone(), size: *size, ..then.clone() }))
+    /// The same for a run that begins before Lean can be asked ([`Project::kept`]). What a source imports that Lean did not read
+    /// yet, this reads itself ([`crate::imports`]). `None` where it can not say it of one. Whether it was right, the graph of
+    /// [`Graph::find`] says ([`Graph::is_same`]).
+    pub fn guess(project: &Project, cache: &Path, sources: &Sources) -> Option<Self> {
+        let graph = Self::found(project, cache, sources, |modules, looks| {
+            let one = |at: usize| {
+                let (sha256, _, size) = looks[modules[at]].clone()?;
+                // Where this is another text than the one that was looked at, the comparison finds it.
+                let text = std::fs::read(&project.modules[modules[at]].source).ok()?;
+                let (is_module, imports) = crate::imports::of(&text)?;
+                Some(Header { sha256, size, is_module, imports })
             };
-            modules.iter().map(one).collect()
+            let all: Option<Vec<Header>> = side_by_side(modules.len(), one).into_iter().collect();
+            let all = all.ok_or_else(|| Error::new("only Lean can say what this source imports"))?;
+            Ok(all.into_iter().map(Ok).collect())
         });
         // What a source imports by this guess is not to be written down as what Lean read in it.
         graph.ok().map(|graph| Self { unwritten: None, ..graph })
@@ -204,7 +207,7 @@ impl Graph {
         project: &Project,
         cache: &Path,
         sources: &Sources,
-        ask: impl Fn(&HashMap<String, Header>, &[usize], &[Look]) -> Result<Vec<std::result::Result<Header, String>>>,
+        ask: impl Fn(&[usize], &[Look]) -> Result<Vec<std::result::Result<Header, String>>>,
     ) -> Result<Self> {
         let looks: Vec<Look> = side_by_side(project.modules.len(), |at| sources.look(&project.modules[at].source));
         let mut headers = Headers::open(cache, project);
@@ -231,7 +234,7 @@ impl Graph {
                     }));
                 }
                 let modules: Vec<usize> = new.iter().map(|at| open[*at]).collect();
-                for (at, header) in new.iter().zip(ask(&headers.of, &modules, &looks)?) {
+                for (at, header) in new.iter().zip(ask(&modules, &looks)?) {
                     // What Lean read can be of a later moment than the digest here. Then the module has what Lean read.
                     if let Ok(header) = &header {
                         headers.of.insert(header.sha256.clone(), header.clone());
