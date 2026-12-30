@@ -80,7 +80,7 @@ func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor) (Run
 	case ask.State != asks.StateOpen:
 		return requested, apicode.Refuse(apicode.AskNotOpen, "only an open question is rewritten")
 	}
-	run := Run{Rewriting: asks.Rewriting{AskID: ask.ID, Run: uuid.NewString()}, By: who, Viewer: asked.Viewer, Instructions: asked.Instructions}
+	run := Run{Rewriting: asks.Rewriting{AskID: ask.ID, Run: uuid.NewString()}, By: who, Instructions: asked.Instructions}
 	if run.Waiting, err = a.Reads.In(tx).WaitingQuestionUnchecked(ctx, ask.ID); err != nil {
 		return requested, err
 	}

@@ -229,10 +229,7 @@ func (a *Asks) completeThreads(ctx context.Context, tx store.Tx, who model.Actor
 		threads.routes, err = a.Server.CompleteReplies(ctx, tx, threads.Replies, completing)
 		return err
 	}
-	if tx != nil {
-		return complete(show.Refused)
-	}
-	return againWithoutRefusedRoutes(complete)
+	return complete(show.Refused)
 }
 
 // PositionOf is docs.PositionOf for the anchor of an ask.
