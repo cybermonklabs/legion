@@ -15,7 +15,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightPathForAPI,
 		Description: "Write the issue's requirement and check nodes, the spec its conversation produces: {actor?, ops}, " +
 			"1 to 100 ops applied in order in one transaction, so a refused op writes nothing. An op is " +
-			"create {kind: requirement|check, text, under, after, serves, fields}, text {node, text}, set {node, fields and/or serves}, " +
+			"create {kind: requirement|check, text, under, after, serves, informed_by, fields}, text {node, text}, " +
+			"set {node, any of fields, serves and informed_by}, " +
 			"move {node, under, after}, settle, unsettle, delete or restore {node}. under is the node's source on this issue: an ask a " +
 			"person answered, a person's comment or message, on a document's text or not, an agent's comment or message a person " +
 			"replied to, a constraint every reader of the issue sees, or for a check a requirement it serves; a check with no " +
@@ -27,9 +28,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"under; a move to the parent the node already has, without after, changes nothing. An after that names no such node is " +
 			"400 UNDER_INPUT. fields are a " +
 			"check's, every attribute of the check block but serves, each a string; an empty value clears one in set, and a " +
-			"before_merge check, the default when, needs negative_control (400 NEGATIVE_CONTROL_REQUIRED). A credential that " +
+			"before_merge check, the default when, needs negative_control (400 NEGATIVE_CONTROL_REQUIRED). informed_by is a " +
+			"requirement's alone: the asks, comments, messages and constraints of this issue that informed it beside its " +
+			"source, each one the writer reads, else 400 INFORMED_BY_UNREADABLE; set replaces the whole list, [] clears it, " +
+			"and the source rule of under does not apply to it. A credential that " +
 			"holds approve, which a signed-in browser's does, writes a node settled and settles, unsettles, deletes and " +
-			"restores any node; another writes proposed, its edit of a settled node makes it proposed again, it deletes " +
+			"restores any node; another writes proposed, its edit of a settled node makes it proposed again but for a change " +
+			"of informed_by alone, it deletes " +
 			"only a node it wrote itself that was never settled, and it restores only such a node whose delete it wrote: " +
 			"itself is the same author, kind and id acting through one session its credential proved both times, or, " +
 			"with no proved session, through one token, or, with neither, one person at the browser both times, so two " +
@@ -37,7 +42,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"else 403 SETTLE_NOT_PERMITTED or DELETE_NOT_PERMITTED. An edit of a settled node by a credential that holds " +
 			"approve keeps it settled and names that writer as the one who settled it. delete and " +
 			"restore act on the node alone, and restore brings back the state the node held before its delete. These four " +
-			"read no text, under, serves or fields, and a write that names one of those with them is 400 NODE_OPERATION_INPUT. A restore " +
+			"read no text, under, after, serves, informed_by or fields, and a write that names one of those with them is 400 NODE_OPERATION_INPUT. A restore " +
 			"brings a node back only under a source a create could name, or for a check under a requirement it serves, " +
 			"else 400 NODE_NEEDS_SOURCE: one whose source went while it was gone stays gone. Every op but " +
 			"create takes an optional revision of the node, and a revision that is not current is 409 NODE_CHANGED with the " +
@@ -94,6 +99,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.NodePostNotMovable, Code: apicode.NodeOperationInput},
 			{Condition: apicode.NodeCommentUnderMessage, Code: apicode.UnderInput},
 			core.UnderRefusal,
+			{Condition: apicode.NodeInformedByUnreadable, Code: apicode.InformedByUnreadable},
 		},
 	}
 })

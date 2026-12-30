@@ -62,4 +62,5 @@ var (
 	NodeUnderItself      = v2Only("NODE_UNDER_ITSELF", http.StatusConflict, "The move would put the node under itself or under a node that stands below it; the error names the node, so choose an under outside the node's own branch.")
 	DeleteNotPermitted   = v2Only("DELETE_NOT_PERMITTED", http.StatusForbidden, "The credential does not hold approve, and the requirement or check is not one it wrote itself that was never settled, or its delete is not one it wrote itself.")
 	RequirementHasChecks = both("REQUIREMENT_HAS_CHECKS", http.StatusConflict, "The write would leave a check serving no requirement that is not gone. The answer carries the checks: delete or move them in the same write, or keep a requirement they serve.")
+	InformedByUnreadable = v2Only("INFORMED_BY_UNREADABLE", http.StatusBadRequest, "informed_by names an ask, comment, message or constraint that is not of this issue, or that the writer cannot read; the error names that address; name only nodes of the issue that you can read.")
 )

@@ -120,7 +120,11 @@ type IssueTreeDocumentNode struct {
 //
 // The conversation view adds, only where they apply: Answer on an answered ask; Revision on a
 // requirement or a check, the revision a write of the node names (graphstore.NodeRevision);
-// Serves on a check, the address of each requirement it serves; On on a comment written on a
+// Serves on a check, the address of each requirement it serves; InformedBy on a requirement, the
+// canonical address of each ask, comment, message (`dispatch://<ISSUE>/<kind>/<id>`) or constraint
+// (`dispatch://constraint/<id>`) its writer named as informing it beside the source it stands
+// under, in the order they were named, but one the reader may not see or that is gone or deleted;
+// On on a comment written on a
 // document's text; and Under on an ask or a comment that a current part_of places, the canonical
 // dispatch:// address of the node it names (`dispatch://<ISSUE>`, `dispatch://<ISSUE>/ask/<id>`,
 // `dispatch://<ISSUE>/comment/<id>`, `dispatch://<ISSUE>/message/<id>`,
@@ -179,6 +183,7 @@ type IssueTreeNode struct {
 	Resolution     *IssueTreeResolution `json:"resolution,omitempty"`
 	Revision       string               `json:"revision,omitempty"`
 	Serves         []string             `json:"serves,omitempty"`
+	InformedBy     []string             `json:"informed_by,omitempty"`
 	On             *IssueTreeOn         `json:"on,omitempty"`
 	Under          string               `json:"under,omitempty"`
 	RespondsTo     string               `json:"responds_to,omitempty"`

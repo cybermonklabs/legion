@@ -275,6 +275,7 @@ func TestAnOpOtherThanMoveRefusesAnAskOrACommentAddress(t *testing.T) {
 		{"text", "A rule."},
 		{"serves", []string{question}},
 		{"fields", map[string]string{"when": "after_merge"}},
+		{"informed_by", []string{question}},
 	} {
 		rig.refused("a move of a post naming "+with.member, rig.send("alice", moveOp(root, question, with.member, with.value)),
 			http.StatusBadRequest, "NODE_OPERATION_INPUT")

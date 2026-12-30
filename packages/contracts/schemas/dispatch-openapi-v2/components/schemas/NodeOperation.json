@@ -60,6 +60,12 @@
       },
       "type": "object"
     },
+    "informed_by": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "kind": {
       "enum": [
         "requirement",

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -1150,7 +1152,7 @@ func TestAPostAnAgentOfAPersonWroteIsNoSourceOfARequirement(t *testing.T) {
 }
 
 // settle, unsettle, delete and restore write the state of the node and read nothing else, so a
-// write that names text, under, serves or fields with one of them is refused: the writer would
+// write that names text, under, after, serves, informed_by or fields with one of them is refused: the writer would
 // otherwise take it as written.
 func TestASettleUnsettleDeleteOrRestoreNamingWordsAPlaceServesOrFieldsIsRefused(t *testing.T) {
 	t.Parallel()
@@ -1165,6 +1167,8 @@ func TestASettleUnsettleDeleteOrRestoreNamingWordsAPlaceServesOrFieldsIsRefused(
 		{"a place", "under", source},
 		{"serves", "serves", []string{source}},
 		{"fields", "fields", map[string]any{"when": "before_merge"}},
+		{"a place after a node", "after", source},
+		{"what informed it", "informed_by", []string{source}},
 	}
 	for _, op := range []string{"settle", "unsettle", "delete", "restore"} {
 		for _, with := range named {
@@ -1178,4 +1182,229 @@ func TestASettleUnsettleDeleteOrRestoreNamingWordsAPlaceServesOrFieldsIsRefused(
 	if settled.State != graphstore.StateSettled {
 		t.Errorf("a settle of node and revision alone answers %+v, want it settled", settled)
 	}
+}
+
+func (r nodeOperationsRig) informedBy(node nodeOperationAnswer) []string {
+	r.t.Helper()
+	rows, err := r.database.Pool.Query(context.Background(), `
+		select kind || '/' || id from (
+			select distinct on (to_kind, to_id) to_kind as kind, to_id as id, asserted from graph_tuples
+			where from_kind = 'requirement' and from_id = $1 and kind = $2
+			order by to_kind, to_id, seq desc
+		) newest where asserted order by 1`, node.Address[len(node.Address)-36:], graphstore.TupleInformedBy)
+	if err != nil {
+		r.t.Fatalf("read what informed %s: %v", node.Address, err)
+	}
+	named, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		r.t.Fatalf("read what informed %s: %v", node.Address, err)
+	}
+	return named
+}
+
+func informedItem(address string) string {
+	parts := strings.Split(address, "/")
+	return parts[len(parts)-2] + "/" + parts[len(parts)-1]
+}
+
+// If this test fails because it is brittle, delete it.
+func TestARequirementNamesWhatInformedItBesideItsSource(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	source := rig.source()
+	agentComment := rig.comment(nodeOperationsAgent, map[string]any{"body": "The order matters."})
+	ask := "dispatch://" + rig.issue + "/ask/" + rig.item("ask", "/api/v1/issues/"+rig.issue+"/asks", map[string]any{
+		"question": "Keep the order?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
+	}, nodeOperationsAgent)
+	created := func(name, login string, informed ...string) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.send(login, map[string]any{
+			"op": "create", "kind": "requirement", "text": "Writes keep their order.", "under": source, "informed_by": informed,
+		})
+	}
+
+	requirement := apitest.DecodeBody[nodeOperationsAnswer](t, created("create", nodeOperationsAgent, agentComment, ask, agentComment)).Nodes[0]
+	if got, want := rig.informedBy(requirement), []string{informedItem(ask), informedItem(agentComment)}; !slices.Equal(got, want) {
+		t.Fatalf("the new requirement was informed by %v, want %v: an agent's comment and an open ask inform a requirement, though neither is a source", got, want)
+	}
+	replaced := rig.write("replace informed_by", nodeOperationsAgent, nodeOp("set", requirement, "informed_by", []string{ask}))[0]
+	if got := rig.informedBy(replaced); !slices.Equal(got, []string{informedItem(ask)}) {
+		t.Fatalf("set replaces informed_by with %v, want [%s]", got, informedItem(ask))
+	}
+	cleared := rig.write("clear informed_by", nodeOperationsAgent, nodeOp("set", replaced, "informed_by", []string{}))[0]
+	if got := rig.informedBy(cleared); len(got) != 0 || cleared.Revision == replaced.Revision {
+		t.Fatalf("set [] leaves informed_by %v at revision %s (was %s), want none at a new revision", got, cleared.Revision, replaced.Revision)
+	}
+
+	authorOnly := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/constraints", map[string]any{
+		"standard": "RFC 9110", "reference": "section 9.2.2", "visibility": graphstore.VisibilityAuthor,
+	}, "alice")
+	apitest.WantStatus(t, "alice writes a constraint she alone reads", authorOnly, http.StatusCreated)
+	private := apitest.DecodeBody[api.ConstraintReadForTest](t, authorOnly).Address
+	rig.refused("an agent names a constraint it does not read", created("unreadable", nodeOperationsAgent, private),
+		http.StatusBadRequest, "INFORMED_BY_UNREADABLE")
+	apitest.WantStatus(t, "alice names the constraint she reads", created("readable", "alice", private), http.StatusOK)
+
+	other := testserver.CreateTestIssue(t, rig.handler, "ELSE", "Another issue")
+	elsewhere := rig.item("message", "/api/v1/issues/"+other+"/messages", map[string]any{"body": "Elsewhere."}, "alice")
+	rig.refused("a message of another issue", created("other issue", "alice", "dispatch://"+other+"/message/"+elsewhere),
+		http.StatusBadRequest, "INFORMED_BY_UNREADABLE")
+	rig.refused("another issue's message under this issue's key", created("forged key", "alice", "dispatch://"+rig.issue+"/message/"+elsewhere),
+		http.StatusBadRequest, "INFORMED_BY_UNREADABLE")
+	rig.refused("a comment no one wrote", created("missing", "alice", "dispatch://"+rig.issue+"/comment/01234567-0000-4000-8000-000000000009"),
+		http.StatusBadRequest, "INFORMED_BY_UNREADABLE")
+	deleted := rig.comment("alice", map[string]any{"body": "Gone soon."})
+	if _, err := rig.database.Pool.Exec(context.Background(), `update comments set deleted_at = now() where id = $1::uuid`,
+		deleted[len(deleted)-36:]); err != nil {
+		t.Fatalf("delete the comment: %v", err)
+	}
+	rig.refused("a deleted comment", rig.send("alice", nodeOp("set", cleared, "informed_by", []string{deleted})),
+		http.StatusBadRequest, "INFORMED_BY_UNREADABLE")
+	rig.refused("a requirement is no further source", created("a requirement", "alice", requirement.Address),
+		http.StatusBadRequest, "NODE_OPERATION_INPUT")
+	rig.refused("a check takes no informed_by", rig.send("alice", map[string]any{
+		"op": "create", "kind": "check", "text": "Two writes read back in order.", "serves": []string{requirement.Address},
+		"fields": map[string]string{"when": "after_merge"}, "informed_by": []string{ask},
+	}), http.StatusBadRequest, "NODE_OPERATION_INPUT")
+	rig.refused("informed_by licenses no requirement", rig.send(nodeOperationsAgent, map[string]any{
+		"op": "create", "kind": "requirement", "text": "A rule.", "under": agentComment, "informed_by": []string{source},
+	}), http.StatusBadRequest, "NODE_NEEDS_SOURCE")
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAnAgentsChangeOfInformedByAloneLeavesASettledRequirementSettled(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	source := rig.source()
+	first, second := rig.comment("alice", map[string]any{"body": "Order first."}), rig.comment("alice", map[string]any{"body": "Order always."})
+	settled := rig.write("alice settles the proposal", "alice", nodeOp("settle", rig.requirement(nodeOperationsAgent, source)))[0]
+
+	noted := rig.write("an agent notes what informed it", nodeOperationsAgent, nodeOp("set", settled, "informed_by", []string{first}))[0]
+	if noted.State != graphstore.StateSettled || noted.Revision == settled.Revision {
+		t.Fatalf("an agent's change of informed_by alone answers %+v, want it settled at a new revision", noted)
+	}
+	written := rig.write("an agent changes informed_by and the words", nodeOperationsAgent,
+		nodeOp("set", noted, "informed_by", []string{second}),
+		map[string]any{"op": "text", "node": noted.Address, "text": "Writes keep the order they were sent in."})
+	if last := written[len(written)-1]; last.State != graphstore.StateProposed {
+		t.Fatalf("an agent's change of informed_by and of the words answers %+v, want it proposed", last)
+	}
+	if got := rig.informedBy(written[0]); !slices.Equal(got, []string{informedItem(second)}) {
+		t.Fatalf("the requirement was informed by %v, want [%s]", got, informedItem(second))
+	}
+}
+
+func TestAnAgentReplacesNoInformedByListAPersonWroteUnseen(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	source := rig.source()
+	first := rig.comment("alice", map[string]any{"body": "Order first."})
+	second := rig.comment("alice", map[string]any{"body": "Order always."})
+	third := rig.comment("alice", map[string]any{"body": "Order on retry too."})
+	read := rig.write("an agent notes two sources", nodeOperationsAgent,
+		nodeOp("set", rig.requirement(nodeOperationsAgent, source), "informed_by", []string{first, second}))[0]
+	added := rig.write("a person adds a third", "alice", nodeOp("set", read, "informed_by", []string{first, second, third}))[0]
+
+	blind := rig.send(nodeOperationsAgent, map[string]any{"op": "set", "node": read.Address, "informed_by": []string{first, second}})
+	apitest.WantStatus(t, "an agent's list without a revision over a person's list", blind, http.StatusConflict)
+	if !strings.Contains(blind.Body.String(), "NODE_CHANGED") || !strings.Contains(blind.Body.String(), added.Revision) {
+		t.Fatalf("the refusal is %s, want NODE_CHANGED naming revision %s", blind.Body.String(), added.Revision)
+	}
+	apitest.WantStatus(t, "an agent's list at the revision it read", rig.send(nodeOperationsAgent, nodeOp("set", read, "informed_by", []string{first, second})), http.StatusConflict)
+	want := []string{informedItem(first), informedItem(second), informedItem(third)}
+	slices.Sort(want)
+	if got := rig.informedBy(added); !slices.Equal(got, want) {
+		t.Fatalf("the requirement was informed by %v, want the person's %v", got, want)
+	}
+	rig.write("an agent replaces the list at the current revision", nodeOperationsAgent, nodeOp("set", added, "informed_by", []string{first}))
+}
+
+// If this test fails because it is brittle, delete it.
+func TestOneWriteChangesTheWordsAndTheSourcesOfANodeAtTheRevisionItRead(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	source := rig.source()
+	first := rig.comment("alice", map[string]any{"body": "Order first."})
+	second := rig.comment("alice", map[string]any{"body": "Order always."})
+	words := "Writes keep the order they were sent in."
+
+	read := rig.write("alice settles a proposal", "alice", nodeOp("settle", rig.requirement(nodeOperationsAgent, source)))[0]
+	written := rig.write("an agent changes the words and the sources at the revision it read", nodeOperationsAgent,
+		nodeOp("text", read, "text", words), nodeOp("set", read, "informed_by", []string{first}))
+	last := written[len(written)-1]
+	if last.State != graphstore.StateProposed || last.Revision == read.Revision {
+		t.Fatalf("the write of words and sources answers %+v, want it proposed at a new revision", last)
+	}
+	if got := rig.informedBy(last); !slices.Equal(got, []string{informedItem(first)}) {
+		t.Fatalf("the requirement was informed by %v, want [%s]", got, informedItem(first))
+	}
+
+	again := rig.write("an agent changes the sources and the words at the revision it read", nodeOperationsAgent,
+		nodeOp("set", last, "informed_by", []string{second}), nodeOp("text", last, "text", words+" Always."))
+	if got := rig.informedBy(again[len(again)-1]); !slices.Equal(got, []string{informedItem(second)}) {
+		t.Fatalf("the requirement was informed by %v, want [%s]", got, informedItem(second))
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestARefusedWriteNamesTheRevisionItsNodeKeeps(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	source, other := rig.source(), rig.source()
+	proposed := rig.requirement(nodeOperationsAgent, source)
+	read := rig.write("alice rewords the proposal", "alice", nodeOp("text", proposed, "text", "Writes keep the order a person named."))[0]
+
+	refused := rig.send(nodeOperationsAgent,
+		map[string]any{"op": "move", "node": read.Address, "under": other},
+		map[string]any{"op": "text", "node": read.Address, "text": "Writes keep their order."})
+	apitest.WantStatus(t, "an agent moves a node and rewords a person's words unseen", refused, http.StatusConflict)
+	if !strings.Contains(refused.Body.String(), read.Revision) {
+		t.Fatalf("the refusal is %s, want the revision %s the node keeps once the write rolls back", refused.Body.String(), read.Revision)
+	}
+	rig.write("the agent sends the words again at that revision", nodeOperationsAgent,
+		nodeOp("text", read, "text", "Writes keep their order."))
+}
+
+// bob writes no requirement under a constraint alice keeps for herself, moves none there, and names
+// it in no informed_by: each answer is the one a constraint that does not exist gets, so bob learns
+// nothing of hers. alice may not write a requirement under it either, since the tree and node.changed
+// name a requirement's source to every reader of the issue.
+func TestARequirementStandsUnderAndIsInformedByOnlyAConstraintItsWriterMayName(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	written := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/constraints", map[string]any{
+		"standard": "RFC 9110", "reference": "section 9.2.2", "visibility": graphstore.VisibilityAuthor,
+	}, "alice")
+	apitest.WantStatus(t, "alice writes a constraint she alone reads", written, http.StatusCreated)
+	private := apitest.DecodeBody[api.ConstraintReadForTest](t, written).Address
+	ids := regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+	missing := ids.ReplaceAllString(private, uuid.NewString())
+	source := rig.source()
+	moved := rig.requirement("bob", source)
+	create := func(under string, informed ...string) map[string]any {
+		return map[string]any{"op": "create", "kind": "requirement", "text": "A rule.", "under": under, "informed_by": informed}
+	}
+	for _, op := range []struct {
+		name, code string
+		write      func(sent string) map[string]any
+	}{
+		{"a requirement under", "NODE_NEEDS_SOURCE", func(sent string) map[string]any { return create(sent) }},
+		{"a move under", "NODE_NEEDS_SOURCE", func(sent string) map[string]any { return nodeOp("move", moved, "under", sent) }},
+		{"a requirement informed by", "INFORMED_BY_UNREADABLE", func(sent string) map[string]any { return create(source, sent) }},
+	} {
+		var said []string
+		for _, sent := range []string{missing, private} {
+			response := rig.send("bob", op.write(sent))
+			if response.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code != op.code {
+				t.Errorf("%s %s: status=%d body=%s, want 400 %s", op.name, sent, response.Code, response.Body.String(), op.code)
+				continue
+			}
+			said = append(said, ids.ReplaceAllString(strings.ReplaceAll(response.Body.String(), sent, "<sent>"), "<id>"))
+		}
+		if len(said) == 2 && said[0] != said[1] {
+			t.Errorf("%s: alice's constraint answers %s, unlike %s for no constraint", op.name, said[1], said[0])
+		}
+	}
+	rig.refused("alice writes a requirement under her own constraint", rig.send("alice", create(private)),
+		http.StatusBadRequest, "NODE_NEEDS_SOURCE")
 }
