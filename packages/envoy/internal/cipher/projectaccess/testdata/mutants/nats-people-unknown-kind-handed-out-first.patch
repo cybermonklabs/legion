@@ -1,0 +1,14 @@
+# nats-people-unknown-kind-handed-out-first: an answer of a kind that the broker does not know is used before it is stored.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored/a_kind_the_broker_does_not_know/shared
+--- a/packages/envoy/internal/cipher/projectaccess/kept.go
++++ b/packages/envoy/internal/cipher/projectaccess/kept.go
+@@ -192,7 +192,7 @@
+ }
+ 
+ func (c *Client) takesNothingAway(answer cachedPerson) bool {
+-	if answer.kind != MemberFull || answer.held == nil || *answer.held {
++	if answer.kind == MemberRestricted || answer.kind == MemberNone || answer.held == nil || *answer.held {
+ 		return false
+ 	}
+ 	return answer.until.IsZero() || answer.until.After(answer.asOf) && answer.until.After(c.now())
