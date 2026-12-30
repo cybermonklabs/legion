@@ -218,7 +218,7 @@ const PRESS_AREA_KINDS = [
   { hook: 'class="ds-control"', name: "a control of the app", side: "before" },
   { hook: 'class="ds-press"', name: "a pressed box of the app", side: "before" },
   {
-    hook: 'class="any-pointer-coarse:before:min-w-11"',
+    hook: 'class="any-pointer-coarse:before:min-w-[min(44px,2.75rem)]"',
     name: "a control of the package",
     side: "before",
   },

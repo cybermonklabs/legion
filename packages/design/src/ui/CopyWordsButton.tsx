@@ -23,7 +23,7 @@ export function CopyWordsButton({ label, marks, text, words }: CopyWordsButtonPr
         square={false}
         title={label}
         variant="ghost"
-        wrap
+        wrap="narrow-sides"
       >
         <Icon name="copy" />
         <span {...marks} className="relative select-text">

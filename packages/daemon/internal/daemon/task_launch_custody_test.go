@@ -816,6 +816,10 @@ type taskConfirmationTestClient struct {
 	reviewBase       string
 }
 
+func (*taskConfirmationTestClient) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+	return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusNotFound}
+}
+
 func (c *taskConfirmationTestClient) ConfirmTaskLaunch(_ context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
 	if issue != custodyTestIssue || attempt != custodyTestAttempt || number != 1 || binding.TeamRun != c.team ||
 		binding.BindingID == "" || binding.ReadinessRevision != c.acceptedRevision {
