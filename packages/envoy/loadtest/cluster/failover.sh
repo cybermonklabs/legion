@@ -45,6 +45,8 @@ cmd_failover() {
   if [ -n "${OPT[schedule]:-}" ]; then
     mean=$(jq '.factors | add / length' "${OPT[schedule]}") && jq -en --argjson mean "$mean" '$mean - 1 | fabs < 1e-9' >/dev/null ||
       die "failover: the factors of --schedule '${OPT[schedule]}' have the mean ${mean:-unknown} and not 1, so its hour would not hold --rate-multiple's load"
+    [ "$(duration_seconds "${OPT[duration]}")" = 3600 ] ||
+      die "failover: --schedule takes a --duration of 60m, the whole hour of its factors, and not ${OPT[duration]}"
   fi
   [ -z "${OPT[probe]:-}" ] || die "failover: takes no --probe: the access probe's writes are not in the journal"
   : "${OPT[failover-lead]:=$FAILOVER_LEAD_DEFAULT}" "${OPT[failover-tail]:=$FAILOVER_TAIL_DEFAULT}" "${OPT[failover-wait]:=$FAILOVER_WAIT_DEFAULT}"
