@@ -28,14 +28,14 @@ import { overviewFirstRead } from "./first-read";
 // Before the page makes a query client: an answer that no page observes goes after 5 minutes.
 const timers = browserQueryTimers();
 const f = await overviewFixture();
-const { render, until, fireEvent } = await registerDom("http://activity.test/");
+const { render, until, fireEvent, nativeFetch } = await registerDom("http://activity.test/");
 // React DOM checks for a document when it loads, so the page loads after the registration.
 const { default: surface, overviewCheckinPath } = await import("./index");
 const { App } = await import("../../app");
 const overviewPath = overviewFirstRead.read(at("DEMO-1", 24), new URLSearchParams()).path;
 // The fixture answers every read. Its Overview answer counts the window's hours as its issues, so
 // the page's `data-issue-count` names the window whose data the page shows.
-const page = windowPage(render, surface, async (url) => {
+const page = windowPage({ render, nativeFetch }, surface, async (url) => {
   const { status, body } = await f.get(url.pathname, {
     from: null,
     to: null,

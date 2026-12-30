@@ -7,8 +7,13 @@ import { settled, until } from "@legion/test-fixtures/wait";
  * Each browser file owns its globals so server tests can use Bun's fetch, Request and Response.
  * Query within the current document because Testing Library binds `screen` to the first one.
  * React's queued passive effects still need the window after Testing Library unmounts the roots.
+ *
+ * `nativeFetch` is Bun's own fetch, taken before the registration replaces it with the window's.
+ * A file that stubs `fetch` restores this one: the window's fetch fails every call once its window
+ * closes, so restoring it would break every later file of the process that reads over HTTP.
  */
 export async function registerDom(url: string) {
+  const nativeFetch = globalThis.fetch;
   const bunTimers = { setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask };
   GlobalRegistrator.register({ url });
   const domTimers = { setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask };
@@ -45,6 +50,7 @@ export async function registerDom(url: string) {
   });
   return {
     ...library,
+    nativeFetch,
     until<T>(what: string, probe: () => T | PromiseLike<T>) {
       return library.getConfig().asyncWrapper(() => until(what, probe));
     },

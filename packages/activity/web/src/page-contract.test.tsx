@@ -36,7 +36,7 @@ import { experimentFirstRead } from "./surfaces/experiment/first-read";
 import { overviewFirstRead } from "./surfaces/overview/first-read";
 import { timelineFirstRead } from "./surfaces/timeline/first-read";
 
-const { render, fireEvent, act, until } = await registerDom("http://activity.test/");
+const { render, fireEvent, act, until, nativeFetch } = await registerDom("http://activity.test/");
 // React DOM must load after the DOM registration.
 const experiment = (await import("./surfaces/experiment/index")).default;
 const overview = (await import("./surfaces/overview/index")).default;
@@ -46,7 +46,6 @@ const registry = createSurfaceRegistry([experiment, overview, timeline]);
 const fixture = await overviewFixture();
 afterAll(() => fixture.close());
 
-const originalFetch = globalThis.fetch;
 const reads: { address: string; tag: ReadTag | null }[] = [];
 let hold: ((url: URL) => Promise<Response> | undefined) | undefined;
 const scope = { kind: "experiments", ids: ["sample"] } as const;
@@ -180,7 +179,7 @@ globalThis.fetch = Object.assign(
     });
     return hold?.(url) ?? answer(url);
   },
-  { preconnect: originalFetch.preconnect }
+  { preconnect: nativeFetch.preconnect }
 );
 afterEach(() => {
   hold = undefined;
@@ -188,7 +187,7 @@ afterEach(() => {
   history.replaceState(null, "", "/");
 });
 afterAll(() => {
-  globalThis.fetch = originalFetch;
+  globalThis.fetch = nativeFetch;
 });
 
 function open(surface: SurfaceDescriptor, selection: Selection) {

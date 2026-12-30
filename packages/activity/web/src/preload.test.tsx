@@ -35,7 +35,7 @@ import { experimentFirstRead } from "./surfaces/experiment/first-read";
 import { overviewFirstRead } from "./surfaces/overview/first-read";
 import { timelineFirstRead } from "./surfaces/timeline/first-read";
 
-const { render, until } = await registerDom("http://activity.test/");
+const { render, until, nativeFetch } = await registerDom("http://activity.test/");
 // React DOM checks for a document when it loads, so the pages load after the registration.
 const surfaces: SurfaceDescriptor[] = [
   (await import("./surfaces/overview/index")).default,
@@ -55,7 +55,7 @@ const overview = await overviewFixture();
 const sent: string[] = [];
 const tags: (ReadTag | null)[] = [];
 let first: { promise: Promise<Response> } | undefined;
-const realFetch = globalThis.fetch;
+// The DOM installs the window's own fetch, so the stub goes in after the registration.
 globalThis.fetch = Object.assign(
   (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://activity.test");
@@ -71,7 +71,7 @@ globalThis.fetch = Object.assign(
     }
     return answer(url);
   },
-  { preconnect: realFetch.preconnect }
+  { preconnect: nativeFetch.preconnect }
 );
 afterEach(() => {
   sent.length = 0;
@@ -80,7 +80,7 @@ afterEach(() => {
   delete window[preloadGlobal];
 });
 afterAll(async () => {
-  globalThis.fetch = realFetch;
+  globalThis.fetch = nativeFetch;
   overview.close();
   await rm(site, { recursive: true, force: true });
 });

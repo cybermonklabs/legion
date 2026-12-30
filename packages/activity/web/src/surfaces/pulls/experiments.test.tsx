@@ -13,7 +13,7 @@ import { registerDom } from "../../../test/dom";
 import { pageReceipt } from "../../../test/page-answers";
 import { readAddress } from "../../address";
 
-const { render, until, within } = await registerDom(
+const { render, until, within, nativeFetch } = await registerDom(
   "http://activity.test/pulls?experiment=exp-alpha&hours=168"
 );
 // React DOM checks for a document when it loads, so the surfaces load after the registration.
@@ -21,13 +21,12 @@ const surface = (await import("./index")).default;
 const experimentPage = (await import("../experiment/index")).default;
 // The DOM registration installs its own globals, so the stub goes in after it.
 const reads: string[] = [];
-const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL) => {
   reads.push(String(input));
   return new Response("{}", { status: 500 });
 }) as typeof fetch;
 afterAll(() => {
-  globalThis.fetch = realFetch;
+  globalThis.fetch = nativeFetch;
 });
 
 const selection: Selection = {

@@ -33,10 +33,11 @@ export interface WindowView {
  * A page for the window-change tests: the page's own component in the app's own query client, and
  * a stubbed `fetch` that lists the reads the page sends and answers each with `answer`. A read that
  * the `hold` test matches waits until `release`, or until its signal aborts, which rejects it as
- * `fetch` does. Install it after `registerDom`, which installs its own globals.
+ * `fetch` does. Install it after `registerDom`, which installs its own globals. After the file's
+ * tests it puts back Bun's own fetch, which the registration took before the window replaced it.
  */
 export function windowPage(
-  render: typeof renderPage,
+  { render, nativeFetch }: { render: typeof renderPage; nativeFetch: typeof fetch },
   surface: SurfaceDescriptor,
   answer: (url: URL) => Response | Promise<Response>
 ) {
@@ -46,7 +47,6 @@ export function windowPage(
   const tags = new Map<URL, ReadTag | null>();
   let holding: ((url: URL) => boolean) | undefined;
   const held: (() => void)[] = [];
-  const realFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://activity.test");
     sent.push(url);
@@ -65,7 +65,7 @@ export function windowPage(
     return response;
   }) as typeof fetch;
   afterAll(() => {
-    globalThis.fetch = realFetch;
+    globalThis.fetch = nativeFetch;
   });
   afterEach(() => {
     holding = undefined;

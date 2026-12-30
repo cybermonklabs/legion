@@ -6,14 +6,13 @@ import { registerDom } from "../../../test/dom";
 import { overviewFirstRead } from "./first-read";
 
 const reads: URL[] = [];
-const { render, until } = await registerDom("http://activity.test/");
+const { render, until, nativeFetch } = await registerDom("http://activity.test/");
 // React DOM checks for a document when it loads, so the surface loads after the registration.
 const surface = (await import("./index")).default;
 // The DOM registration installs its own globals, so the stub goes in after it. It lists each read
 // the page sends and answers none: a read waits until the page cancels it, and then rejects, as
 // `fetch` does. So the page draws only when the test draws it, and React has no draw of its own
 // left when the file's afterAll removes the DOM.
-const realFetch = globalThis.fetch;
 globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
   reads.push(new URL(String(input), "http://activity.test"));
   const { promise, reject } = Promise.withResolvers<Response>();
@@ -21,7 +20,7 @@ globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
   return promise;
 }) as typeof fetch;
 afterAll(() => {
-  globalThis.fetch = realFetch;
+  globalThis.fetch = nativeFetch;
 });
 
 const selection: Selection = {
