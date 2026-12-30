@@ -19,7 +19,7 @@ type copyStoredTime struct {
 }
 
 var copyMovedTimes = []copyStoredTime{
-	{Table: "events", Column: "payload", By: "type", Is: asof.IssueStateTypes(), Paths: []string{"updated_at", "claim.at"}, Why: "an issue counts as closed by its close event only where closed_at equals issues.closed_at (workflowstore's verifiedClose and readTaskWorkflowFacts, api/core's canUndoAcceptanceClose); a read as of a time gives the issue all three (asof/shadows_issues.go)"},
+	{Table: "events", Column: "payload", By: "type", Is: asof.IssueStateTypes(), Paths: []string{"closed_at", "updated_at", "claim.at"}, Why: "an issue counts as closed by its close event only where closed_at equals issues.closed_at (workflowstore's verifiedClose and readTaskWorkflowFacts, api/core's canUndoAcceptanceClose); a read as of a time gives the issue all three (asof/shadows_issues.go)"},
 	{Table: "events", Column: "payload", By: "type", Is: asof.IssueClaimTypes(), Paths: []string{"claim.at"}, Why: "a read as of a time gives it as issues.claimed_at (asof/shadows_issues.go)"},
 	{Table: "events", Column: "payload", By: "type", Is: asof.CommentStateTypes(), Paths: []string{"resolved_at", "edited_at"}, Why: "a read as of a time gives them as the comment's columns (asof/shadows_posts.go)"},
 	{Table: "events", Column: "payload", By: "type", Is: asof.MessageStateTypes(), Paths: []string{"edited_at"}, Why: "a read as of a time gives it as messages.edited_at (asof/shadows_posts.go)"},
