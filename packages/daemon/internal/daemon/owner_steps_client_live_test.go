@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -591,14 +592,61 @@ func (l *ownerStepsClientLive) olderReads(older string) {
 			t.Fatalf("the contract %d client has %s: %t, want %t, since the route arrived at contract %d", l.oldContract, route, has, planRoutes, api.OwnerPlanContract)
 		}
 	}
+	// This rig names no plugin versions (runtime.kubernetes.plugins), so the daemon cannot relaunch
+	// a process onto another contract. supervise's staleRegistration then keeps the registration
+	// and logs NoPluginSourceMessage for the claim; a daemon with plugin versions answers 409
+	// "speaks daemon API contract" instead.
+	if k := l.cfg.Runtime.Kubernetes; k != nil && k.Plugins != nil {
+		t.Fatalf("the rig names plugin versions %+v; this check reads the registration of a daemon that names none", *k.Plugins)
+	}
+	before := l.noPluginSourceLines(architect.token, l.oldContract)
 	registered := l.older(architect, "register", map[string]any{"bootToken": architect.bootToken, "sessionId": architect.session,
 		"ompSessionFile": "/sessions/" + architect.session + ".jsonl", "agentId": architect.session, "pluginContract": l.oldContract}, nil)
-	if want := fmt.Sprintf("speaks daemon API contract %d; this daemon requires %d", l.oldContract, api.DaemonAPIVersion()); registered.OK ||
-		registered.Error != "LegionDaemonApiError" || registered.Status != http.StatusConflict || !strings.Contains(registered.Message, want) {
-		t.Fatalf("the contract %d client's own registration %s, want LegionDaemonApiError 409 saying it %s", l.oldContract, registered, want)
+	var answer struct {
+		Role       claim.Role `json:"role"`
+		Generation int64      `json:"generation"`
 	}
-	l.note("contract %d client, run by its own driver from %s: state() as it makes it %s; state() %s; methods %v; register() at its own contract %s",
-		l.oldContract, l.oldTree, bare, state, state.Methods, registered)
+	if !registered.OK || json.Unmarshal(registered.Answer, &answer) != nil || answer.Role != claim.RoleArchitect {
+		t.Fatalf("the contract %d client's own registration %s, want the architect's registration kept by a daemon that knows no plugin versions", l.oldContract, registered)
+	}
+	var logged int
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the daemon's log of the registration on another contract", func() bool {
+		logged = l.noPluginSourceLines(architect.token, l.oldContract)
+		return logged > before
+	})
+	if got := l.d.claim(architect.token).PluginContract; got != l.oldContract {
+		t.Fatalf("after the contract %d registration the architect's claim records contract %d; want it kept at %d, since the daemon relaunches nothing", l.oldContract, got, l.oldContract)
+	}
+	if other := l.noPluginSourceLines(architect.token, l.oldContract+1); other != 0 {
+		t.Fatalf("control: the log search for contract %d found %d lines; it must tell contracts apart", l.oldContract+1, other)
+	}
+	l.note("contract %d client, run by its own driver from %s: state() as it makes it %s; state() %s; methods %v; register() at its own contract %s, and the daemon, which names no plugin versions, logged %q for claim %s at contract %d against %d (%d lines, %d before the call; control: none for contract %d)",
+		l.oldContract, l.oldTree, bare, state, state.Methods, registered, supervise.NoPluginSourceMessage, architect.token, l.oldContract, api.DaemonAPIVersion(),
+		logged, before, l.oldContract+1)
+}
+
+// noPluginSourceLines counts the daemon's log lines that say it cannot relaunch the claim's process
+// from plugin contract `contract` onto this daemon's contract.
+func (l *ownerStepsClientLive) noPluginSourceLines(token claim.Token, contract int) int {
+	count := 0
+	scanner := bufio.NewScanner(strings.NewReader(l.logs.String()))
+	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+	for scanner.Scan() {
+		var line struct {
+			Msg      string `json:"msg"`
+			Claim    string `json:"claim"`
+			Contract int    `json:"pluginContract"`
+			Daemon   int    `json:"daemonApiVersion"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &line) == nil && line.Msg == supervise.NoPluginSourceMessage &&
+			line.Claim == string(token) && line.Contract == contract && line.Daemon == api.DaemonAPIVersion() {
+			count++
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		l.t.Fatalf("read the daemon's log: %v", err)
+	}
+	return count
 }
 
 func (l *ownerStepsClientLive) run(dir, name string, args ...string) string {
