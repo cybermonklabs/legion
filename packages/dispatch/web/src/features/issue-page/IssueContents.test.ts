@@ -1,7 +1,15 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor, within } from "@testing-library/react";
-import { createElement, Fragment, type ReactElement, type ReactNode, useEffect } from "react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import {
+  createElement,
+  Fragment,
+  type ReactElement,
+  type ReactNode,
+  useEffect,
+  useState,
+} from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
@@ -224,6 +232,61 @@ test("folding the entry above the one the reader is in leaves the tab stop on th
   }
 });
 
+test("Focus branch is the shared switch in the page's palette: a held Enter turns it once, and Enter and Space turn it back", async () => {
+  const user = userEvent.setup();
+  const root = node("CORE-1", "issue", [node("ask-1", "ask")]);
+  const client = readerClient();
+  const asked: (string | undefined)[] = [];
+  function Page(): ReactNode {
+    const [focusBranch, setFocusBranch] = useState(false);
+    return createElement(ContentsList, {
+      focusBranch,
+      lineNames: NO_NAMES,
+      onFocusBranch: (current) => {
+        asked.push(current);
+        setFocusBranch((on) => !on);
+      },
+      onGo: () => {},
+      producing: producingMessages(root),
+      root,
+    });
+  }
+  const view = render(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(
+        FocusedNodeProvider,
+        null,
+        createElement(FocusOn, { id: "ask-1" }),
+        createElement(Page)
+      )
+    )
+  );
+  try {
+    const control = screen.getByRole("switch", { name: CONTROL_LABELS.focus_branch });
+    expect(control).toHaveAttribute("aria-checked", "false");
+    expect(control).toHaveAttribute("data-palette", "page");
+    await user.tab();
+    expect(control, "Tab does not reach Focus branch first").toHaveFocus();
+    await user.keyboard("{Enter>2/}");
+    expect(asked, "a held Enter turned Focus branch at a repeat").toEqual(["ask-1"]);
+    expect(control).toHaveAttribute("aria-checked", "true");
+    await user.keyboard("{Enter}");
+    expect(control).toHaveAttribute("aria-checked", "false");
+    await user.keyboard(" ");
+    expect(control).toHaveAttribute("aria-checked", "true");
+    await user.click(screen.getByText(CONTROL_LABELS.focus_branch));
+    expect(control, "a press on the switch's words did not turn it").toHaveAttribute(
+      "aria-checked",
+      "false"
+    );
+    expect(asked).toEqual(["ask-1", "ask-1", "ask-1", "ask-1"]);
+  } finally {
+    view.unmount();
+  }
+});
+
 interface PageHands {
   ask?: (id: string | undefined, focusBranch: boolean) => void;
   setFocused?: (node: FocusedNode | undefined) => void;
@@ -286,7 +349,7 @@ test("a list drawn again after the focus left the outline marks the entry holdin
       "the list drawn again did not mark the thread holding the node the focus was last on"
     ).toEqual(["comment-mine"]);
     act(() =>
-      within(view.container).getByRole("button", { name: CONTROL_LABELS.focus_branch }).click()
+      within(view.container).getByRole("switch", { name: CONTROL_LABELS.focus_branch }).click()
     );
     expect(branches, "Focus branch did not draw the thread's branch").toEqual(["comment-mine"]);
   } finally {

@@ -61,7 +61,7 @@ export function IssueClaimControl({
   }).current;
   useLayoutEffect(() => {
     if (held !== null && held !== pressedOn) released.current = false;
-  }, [held, pressedOn]);
+  }, [held, pressedOn, released]);
   const retry = useRetryHandOff(() => (onHeld ? releaseControl.current : null));
   const claimLeft = useFocusHandOff(() => none.current, released);
   const release = () => {

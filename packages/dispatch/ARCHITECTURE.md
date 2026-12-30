@@ -72,6 +72,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Dispatch's clock: `api/dispatch-clock.ts` projects the `Date` of Dispatch's answer to the read of an agent's stored messages on the page's monotonic clock, so a step of the system clock moves nothing that waits on a window Dispatch keeps.
   In the agent live view, a person's steer or aside Send that no row carries waits below the session's streamed rows in the page that sent it, once a stored read holds it, until Dispatch's accept window has passed since its latest delivery attempt opened, and then stands at its stored place (`features/agent-view/send-window.ts`).
+  It can wait there longer: the page's reading of Dispatch's clock is late by the time that read took and by any time the computer slept since, and a Send whose POST has not been answered keeps its place.
   A reload or another page draws it at its stored place at once.
   When a row that carries the Send arrives, late or not, the Send stands at that row.
   Dispatch can still accept a Send after the window, so the window's end says only where the view draws the Send, not that no turn will take it.
@@ -96,6 +97,7 @@ Each concern goes through one module (paths under `web/src/`):
   A site whose own hand-off places the focus registers as an owner of a press's loss of a control inside it (`useFocusLossOwner`); once a press's control has left the page, and before that module walks the page for the loss, it asks the owners around the lost control from the nearest outward, and the first that takes the loss answers it, so the walk of a press that its write keeps live does not override the site's own hand-off; a control that its landing only disables goes straight to the walk.
   Before the agent workspace's generic pane fallback (`features/agent-view/workspace-focus.ts`) answers a lost control, `resolveHeldControlLoss` (`components/focus-place.ts`) resolves that exact loss through the active press's saved place and site owners; explicit workspace structural and resize hand-offs retain priority, and a pending claim defers to the site's request-settlement handler instead of starting a workspace fallback.
   An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing.
+  A repeated Enter or Space that reaches another element than the one its key went down on is cancelled on the window, before the page's own keys (`components/focus-place.ts`), so a key that the reader still holds acts on nothing that the focus moved to; so is a repeat of a key that the page never saw go down, and a repeat that belongs to an input method passes.
 
 ## Layout
 

@@ -7,7 +7,12 @@ import { type ReactNode, useContext, useId, useRef, useState } from "react";
 import { apiErrorMessage, type DeclineAskInput, declineAskRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskRead } from "../../api/types";
-import { armHeldClick, heldOrDisabled, useHeldThroughAnswer } from "../../components/held-press";
+import {
+  armHeldClick,
+  heldOrDisabled,
+  refusedFor,
+  useHeldThroughAnswer,
+} from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -124,7 +129,7 @@ function DeclineAct({
           onPress();
         }}
         pending={pending}
-        refused={refused}
+        {...refusedFor(refused)}
         variant={look}
         {...marks?.pageChrome}
       >

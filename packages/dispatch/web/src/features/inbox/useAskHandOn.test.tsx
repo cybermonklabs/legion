@@ -13,7 +13,7 @@ import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloade
 import { answerAskHandOns } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { asksWaitingCountQuery, inboxQuery, whoAmIQuery } from "../../api/queries";
+import { inboxQuery, myInboxCountQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { Ask, DispatchEvent, InboxRow } from "../../api/types";
 import { AskHandOn } from "../ask-body/AskHandOn";
@@ -182,7 +182,7 @@ test("a settled hand-on reads the reader's ask counts again, taken or refused", 
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
   const { result, unmount } = renderHook(
-    () => ({ count: useQuery(asksWaitingCountQuery()).data, handOn: useAskHandOn(ask) }),
+    () => ({ count: useQuery(myInboxCountQuery()).data?.asks_waiting, handOn: useAskHandOn(ask) }),
     { wrapper }
   );
   try {
