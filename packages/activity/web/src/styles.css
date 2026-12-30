@@ -499,6 +499,9 @@ button:disabled {
   text-align: right;
   line-height: 1.1;
 }
+.row-effort .row-session-coverage {
+  white-space: normal;
+}
 .lane {
   position: relative;
   display: grid;

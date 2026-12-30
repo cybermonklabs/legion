@@ -655,7 +655,26 @@ test("a failed refresh: every read-through line keeps its time, and the page say
 });
 
 test("an experiment selection: open work, the check-in and the forecast say that experiments have no issue records, never 0", () => {
-  const container = show(pages.experiments);
+  const { overview } = pages.experiments;
+  const container = show({
+    ...pages.experiments,
+    overview: {
+      ...overview,
+      receipt: {
+        ...overview.receipt,
+        coverage: [
+          ...overview.receipt.coverage,
+          {
+            source: "experiment membership",
+            host: null,
+            through: overview.receipt.window.to,
+            state: "complete",
+            detail: null,
+          },
+        ],
+      },
+    },
+  });
   expectClaimed(container, pages.experiments);
   for (const figure of ["merged", "counts", "forecast", "series"])
     expect([figure, rendered(container, figure) > 0]).toEqual([figure, true]);
@@ -670,6 +689,92 @@ test("a ready cohort with no sessions or pull requests renders its zeros as zero
   );
   expect(container.querySelector('[data-figure="merged"]')?.textContent).toMatch(/\b0\b/);
   expect(container.querySelectorAll("[data-empty]").length).toBeGreaterThan(0);
+});
+
+test.each(["complete", "partial", null] as const)(
+  "an empty experiment's session count follows %s membership coverage",
+  (state) => {
+    const { overview } = pages.experiments;
+    const detail = "Some experiment membership records are unavailable.";
+    const container = show({
+      ...pages.experiments,
+      overview: {
+        ...overview,
+        activity: { ...overview.activity, linkedSessions: 0 },
+        claims: {
+          ...overview.claims,
+          sessions: { ...overview.claims.sessions, state: "complete", detail: null },
+        },
+        receipt: {
+          ...overview.receipt,
+          coverage: [
+            ...overview.receipt.coverage.filter(
+              ({ source }) =>
+                source !== "experiment membership" && source !== "legacy trial membership"
+            ),
+            ...(state
+              ? [
+                  {
+                    source: "experiment membership",
+                    host: null,
+                    through: null,
+                    state,
+                    detail: state === "partial" ? detail : null,
+                  },
+                ]
+              : []),
+          ],
+        },
+      },
+    });
+    const marker = container
+      .querySelector("[data-overview-ready]")
+      ?.getAttribute("data-session-count");
+    const sessionFigure = container.querySelector('[data-figure="sessions"]');
+    const figure = sessionFigure?.textContent ?? "";
+    expect(figure).toMatch(/\bsessions?\b.*\bselected experiments\b/is);
+    expect(times(sessionFigure)).toEqual([
+      overview.receipt.window.from,
+      overview.receipt.window.to,
+    ]);
+    if (state !== "complete") {
+      expect(marker).toBe("unknown");
+      expect(figure).toMatch(/^unknown/i);
+      if (state === "partial") expect(figure).toContain(detail);
+      else expect(figure).toMatch(/\bmembership coverage\b/i);
+      expect(figure).not.toMatch(/\b0 sessions\b/i);
+    } else {
+      expect(marker).toBe("0");
+      expect(figure).toMatch(/\b0 sessions\b/i);
+    }
+  }
+);
+
+test("a tree's Overview leaves its session count unknown when issue links are incomplete", () => {
+  const { overview } = pages.empty;
+  expect(overview.activity.linkedSessions).toBe(0);
+  const container = show({
+    ...pages.empty,
+    overview: {
+      ...overview,
+      receipt: {
+        ...overview.receipt,
+        coverage: [
+          ...overview.receipt.coverage.filter(({ source }) => source !== "issue links"),
+          {
+            source: "issue links",
+            host: null,
+            through: null,
+            state: "unknown",
+            detail: "The store could not establish the issue links.",
+          },
+        ],
+      },
+    },
+  });
+  expect(container.querySelector("[data-overview-ready]")?.getAttribute("data-session-count")).toBe(
+    "unknown"
+  );
 });
 
 test("a host whose agent records stop between the checkpoint and the window start is listed with the hosts that can hide work since the checkpoint", () => {

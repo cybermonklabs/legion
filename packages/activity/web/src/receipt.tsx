@@ -47,6 +47,32 @@ const coverageLabels: Record<Coverage["state"], string> = {
   unknown: "Unknown",
 };
 
+const issueMembershipSources = ["issue links", "memberships"];
+const experimentMembershipSource = "experiment membership";
+
+export function sessionMembershipGaps(receipt: Receipt) {
+  const experiments = receipt.scope.kind === "experiments";
+  return receipt.coverage.filter(
+    ({ source, state }) =>
+      state !== "complete" &&
+      (experiments
+        ? source === experimentMembershipSource || source === "legacy trial membership"
+        : issueMembershipSources.includes(source))
+  );
+}
+
+export function sessionMembershipGapReason(receipt: Receipt) {
+  const gaps = sessionMembershipGaps(receipt);
+  if (gaps.length > 0)
+    return gaps
+      .map(({ source, detail }) => detail || `Coverage for ${source} is incomplete.`)
+      .join(" ");
+  const required =
+    receipt.scope.kind === "experiments" ? [experimentMembershipSource] : issueMembershipSources;
+  if (!required.every((source) => receipt.coverage.some((row) => row.source === source)))
+    return "This receipt does not establish session membership coverage.";
+}
+
 export function LoadError({
   error,
   reload,

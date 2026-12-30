@@ -32,7 +32,12 @@ import {
 } from "../../../../shared/timeline";
 import { isStaleGeneration } from "../../api";
 import { useActivityPages } from "../../pages";
-import { CoverageNotice, LoadError } from "../../receipt";
+import {
+  CoverageNotice,
+  LoadError,
+  sessionMembershipGapReason,
+  sessionMembershipGaps,
+} from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import {
   type Group,
@@ -182,6 +187,7 @@ function TimelineRows({
     return () => query.removeEventListener("change", update);
   }, []);
   const generation = first.receipt.generation;
+  const membershipReason = sessionMembershipGapReason(first.receipt);
   const groupKind = groups[0]?.kind;
   const roles = useActivityPages(
     `${timelinePath}/roles`,
@@ -413,7 +419,12 @@ function TimelineRows({
                   </span>
                 </small>
               )}
-              {incomplete ? (
+              {sessions === 0 && membershipReason ? (
+                <small className="row-work-coverage row-session-coverage" title={membershipReason}>
+                  <span className="sr-only">Session count unknown. {membershipReason}</span>
+                  <span aria-hidden="true">Sessions unknown</span>
+                </small>
+              ) : incomplete ? (
                 <small className="row-work-coverage" title={incomplete}>
                   <span className="sr-only">{incomplete}</span>
                   <span aria-hidden="true">
@@ -429,7 +440,18 @@ function TimelineRows({
         },
       },
     ],
-    [expandedGroup, role, groupKind, ceiling, bucketMs, activityFrom, to, duration, open]
+    [
+      expandedGroup,
+      role,
+      groupKind,
+      ceiling,
+      bucketMs,
+      activityFrom,
+      to,
+      duration,
+      open,
+      membershipReason,
+    ]
   );
   const table = useReactTable({
     data: rows,
@@ -438,7 +460,11 @@ function TimelineRows({
     getRowId: (row) => row.id,
   });
   const visible = table.getRowModel().rows;
-  const issueHours = roles.data?.pages[0]?.issueHours;
+  const firstRoles = roles.data?.pages[0];
+  const issueHours = firstRoles?.issueHours;
+  const issueHoursMembershipReason = firstRoles
+    ? sessionMembershipGapReason(firstRoles.receipt)
+    : undefined;
   const roleTotal =
     roles.hasNextPage && !roles.isFetchNextPageError ? roles.data?.pages[0]?.total : undefined;
   const shownRoles = roleRows.length;
@@ -564,6 +590,10 @@ function TimelineRows({
             if (!lane) return null;
             if ("issueHours" in lane) {
               const { own, subagents, sharedSessionMs } = lane.issueHours;
+              const ownCountUnknown =
+                own?.sessions === 0 && issueHoursMembershipReason !== undefined;
+              const subagentCountUnknown =
+                subagents?.sessions === 0 && issueHoursMembershipReason !== undefined;
               return (
                 <div
                   key={lane.id}
@@ -575,15 +605,18 @@ function TimelineRows({
                   <section aria-label="Issue hours" className="grid gap-1 px-3 py-2 text-sm">
                     <p>
                       The issue's own agents:{" "}
-                      {own === null
+                      {own === null || ownCountUnknown
                         ? "unknown"
                         : `${cellHours(own.activeMs)} in ${countLabel(own.sessions, "session")}`}
                       . Their subagents:{" "}
-                      {subagents === null
+                      {subagents === null || subagentCountUnknown
                         ? "unknown"
                         : `${cellHours(subagents.activeMs)} in ${countLabel(subagents.sessions, "session")}`}
                       .
                     </p>
+                    {(ownCountUnknown || subagentCountUnknown) && (
+                      <p className="work-coverage-note">{issueHoursMembershipReason}</p>
+                    )}
                     {sharedSessionMs > 0 && (
                       <p>
                         {cellHours(sharedSessionMs)} are in sessions that also belong to another
@@ -761,11 +794,7 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
   const sessionCoverage = incompleteSources.filter(({ source }) =>
     sessionCutCoverageSources.includes(source)
   );
-  const membershipGaps = incompleteSources.filter(({ source }) =>
-    readScope === "experiments"
-      ? source === "experiment membership" || source === "legacy trial membership"
-      : source === "issue links" || source === "memberships"
-  );
+  const membershipGaps = first ? sessionMembershipGaps(first.receipt) : [];
   const snapshotGap =
     readScope === "experiments"
       ? undefined
@@ -784,8 +813,11 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
   const groupCountUnknown = groupCount === 0 && groupGap !== undefined;
   const sessionCountIncomplete = Boolean(groupGap || pendingMembers);
   const sessionReadGap = sessionCoverage.find(({ state }) => state === "unknown");
+  const membershipReason =
+    first?.totals.sessions === 0 ? sessionMembershipGapReason(first.receipt) : undefined;
   const sessionCountUnknown =
-    first?.totals.sessions === 0 && (sessionCountIncomplete || sessionReadGap !== undefined);
+    first?.totals.sessions === 0 &&
+    (sessionCountIncomplete || sessionReadGap !== undefined || membershipReason !== undefined);
   const additionalSessionGap =
     pendingMembers ?? (membershipGaps.length === 0 ? (snapshotGap ?? sessionReadGap) : undefined);
   const sessionGaps = additionalSessionGap
@@ -878,6 +910,9 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                     {words(source)}. {detail ?? "Coverage is incomplete."}
                   </small>
                 ))}
+              {sessionCountUnknown && sessionGaps.length === 0 && membershipReason && (
+                <small className="work-coverage-note"> · {membershipReason}</small>
+              )}
             </span>
             {first.recordedCompactions !== undefined && (
               <output>{countLabel(first.recordedCompactions, "recorded compaction")}</output>
