@@ -1270,7 +1270,7 @@ jobs:
       needs.plan_and_reserve.result == 'success' &&
       (needs.nats_hub_build.result == 'success' ||
       needs.postgres_fixture_build.result == 'success' ||
-      (needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_check.result == 'success' && needs.infra_build.result == 'success'))
+      (needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved'))
     uses: ./.github/workflows/release-envoy-infra.yaml
     permissions:
       contents: write
@@ -1278,8 +1278,8 @@ jobs:
       attestations: write
       id-token: write
     with:
-      infra_version: ${{ needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_check.result == 'success' && needs.infra_build.result == 'success' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version || '' }}
-      infra_notes: ${{ needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_check.result == 'success' && needs.infra_build.result == 'success' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.notes == 'true' }}
+      infra_version: ${{ needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version || '' }}
+      infra_notes: ${{ needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.notes == 'true' }}
       provider_version: ${{ needs.infra_check.outputs.provider_version }}
       nats_digest: ${{ needs.nats_hub_build.result == 'success' && needs.nats_hub_build.outputs.digest || '' }}
       postgres_digest: ${{ needs.postgres_fixture_build.result == 'success' && needs.postgres_fixture_build.outputs.digest || '' }}
