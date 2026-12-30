@@ -1102,6 +1102,7 @@ for (const { how, select } of AGENT_SELECTIONS) {
   });
 }
 
+// SLOW(>=2s): seeds an agent's thread and holds its read, then quotes after the agent changed its group.
 test("words selected in an agent while nothing has the focus stay selected for Quote reply when the agent changes its group", async ({
   page,
 }) => {
