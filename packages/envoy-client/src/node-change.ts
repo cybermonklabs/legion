@@ -7,6 +7,7 @@ export interface ChangedNodeFields {
   readonly text_cut?: boolean | undefined;
   readonly under?: string | undefined;
   readonly state_before?: string | null | undefined;
+  readonly state_after?: string | undefined;
   readonly act?: string | undefined;
   readonly author?:
     | { readonly kind: string; readonly id: string; readonly act?: unknown }
@@ -41,6 +42,21 @@ const ACT_VERBS: Readonly<Record<string, string>> = {
   moved: "moved",
 };
 
+function stateChange(node: ChangedNodeFields): string {
+  switch (node.act) {
+    case "edited":
+    case "moved":
+      return node.state_before === "settled" && node.state_after === "proposed"
+        ? ": it is no longer accepted"
+        : "";
+    case "restored":
+      if (node.state_after === "settled") return ": it is accepted again";
+      return node.state_after === "proposed" ? ": it is a proposal again" : "";
+    default:
+      return "";
+  }
+}
+
 function headLine(actor: string, node: ChangedNodeFields, whose: string, address: string): string {
   const kind = node.kind ?? "node";
   const under = node.under === undefined || node.under === "" ? "" : ` under ${node.under}`;
@@ -49,7 +65,7 @@ function headLine(actor: string, node: ChangedNodeFields, whose: string, address
       ? `${actor} proposed the ${kind} ${address}${under}.`
       : `${actor} made ${whose} ${kind} ${address}${under} a proposal again: it is no longer accepted.`;
   }
-  return `${actor} ${ACT_VERBS[node.act ?? ""] ?? node.act ?? "changed"} ${whose} ${kind} ${address}${under}.`;
+  return `${actor} ${ACT_VERBS[node.act ?? ""] ?? node.act ?? "changed"} ${whose} ${kind} ${address}${under}${stateChange(node)}.`;
 }
 
 function changedLine(node: ChangedNodeFields, whole: string): string | undefined {
@@ -101,7 +117,7 @@ export function nodeChangeLines(
     `On ${issue}, ${headLine(actor, node, whose, address)}`,
     `Words: ${JSON.stringify(node.text ?? "")}${node.text_cut === true ? whole : ""}`,
   ];
-  const changed = node.act === "edited" ? changedLine(node, whole) : undefined;
+  const changed = node.state_before == null ? undefined : changedLine(node, whole);
   if (changed !== undefined) lines.push(changed);
   lines.push(...answerLines(issue, node, address));
   return lines;

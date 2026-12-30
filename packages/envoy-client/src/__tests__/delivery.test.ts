@@ -1385,6 +1385,80 @@ describe("renderInbound dispatch events", () => {
       ).toBe(`On DSP-1, alice accepted the requirement ${requirement} under ${message}.`);
     });
 
+    test("an edit or a move that also takes back the accept says the node is no longer accepted", () => {
+      const taken = { state_before: "settled", state_after: "proposed" };
+      expect(
+        read(node({ ...taken, act: "edited", text: "Writes keep the order they were sent in." }))
+          .content
+      ).toBe(
+        [
+          `On DSP-1, alice edited your requirement ${requirement} under ${message}: it is no longer accepted.`,
+          `Words: "Writes keep the order they were sent in."`,
+          `The words above are now the node's. To answer the edit: dispatch comment --issue DSP-1 --under ${requirement} --body ...`,
+        ].join("\n")
+      );
+      expect(read(node({ ...taken, act: "moved" })).content).toBe(
+        [
+          `On DSP-1, alice moved your requirement ${requirement} under ${message}: it is no longer accepted.`,
+          `Words: "Writes keep their order."`,
+        ].join("\n")
+      );
+      for (const state of ["proposed", "settled"]) {
+        expect(
+          read(node({ act: "moved", state_before: state, state_after: state })).content.split(
+            "\n"
+          )[0]
+        ).toBe(`On DSP-1, alice moved your requirement ${requirement} under ${message}.`);
+      }
+    });
+
+    test("a restore says whether the node is accepted again or a proposal again", () => {
+      for (const [after, says] of [
+        ["settled", "it is accepted again"],
+        ["proposed", "it is a proposal again"],
+      ] as const) {
+        expect(
+          read(node({ act: "restored", state_before: "gone", state_after: after })).content
+        ).toBe(
+          [
+            `On DSP-1, alice restored your requirement ${requirement} under ${message}: ${says}.`,
+            `Words: "Writes keep their order."`,
+          ].join("\n")
+        );
+      }
+    });
+
+    test("a write that changes a field and the state names the field it changed", () => {
+      const fields = { negative_control: "Swap the two writes: the check must fail." };
+      const changed = `Changed: negative_control "Swap the two writes: the check must fail."`;
+      const checkNode = (more: Readonly<Record<string, unknown>>) =>
+        node({ address: check, kind: "check", under: requirement, fields, ...more });
+      expect(
+        read(checkNode({ act: "proposed", state_before: "settled", state_after: "proposed" }))
+          .content
+      ).toBe(
+        [
+          `On DSP-1, alice made your check ${check} under ${requirement} a proposal again: it is no longer accepted.`,
+          `Words: "Writes keep their order."`,
+          changed,
+          `To answer: dispatch comment --issue DSP-1 --under ${check} --body ...`,
+        ].join("\n")
+      );
+      expect(read(checkNode({})).content).toBe(
+        [
+          `On DSP-1, alice accepted your check ${check} under ${requirement}.`,
+          `Words: "Writes keep their order."`,
+          changed,
+        ].join("\n")
+      );
+      expect(read(checkNode({ state_before: null, author: person })).content).toBe(
+        [
+          `On DSP-1, alice accepted the check ${check} under ${requirement}.`,
+          `Words: "Writes keep their order."`,
+        ].join("\n")
+      );
+    });
+
     test("a person's edit carries the node's new words", () => {
       expect(
         read(node({ act: "edited", text: "Writes keep the order they were sent in." })).content
@@ -1420,7 +1494,7 @@ describe("renderInbound dispatch events", () => {
       );
     });
 
-    test("a person's new proposal, withdrawal, restore or move asks for no answer", () => {
+    test("a person's new proposal, withdrawal or move asks for no answer", () => {
       expect(
         read(node({ act: "proposed", state_before: null, state_after: "proposed", author: person }))
           .content
@@ -1430,12 +1504,11 @@ describe("renderInbound dispatch events", () => {
           `Words: "Writes keep their order."`,
         ].join("\n")
       );
-      for (const [act, verb] of [
-        ["withdrawn", "withdrew"],
-        ["restored", "restored"],
-        ["moved", "moved"],
+      for (const [act, verb, after] of [
+        ["withdrawn", "withdrew", "gone"],
+        ["moved", "moved", "proposed"],
       ] as const) {
-        expect(read(node({ act, author: person })).content).toBe(
+        expect(read(node({ act, author: person, state_after: after })).content).toBe(
           [
             `On DSP-1, alice ${verb} the requirement ${requirement} under ${message}.`,
             `Words: "Writes keep their order."`,
@@ -1461,6 +1534,7 @@ describe("renderInbound dispatch events", () => {
         [
           `On DSP-1, alice rejected your check ${check} under ${requirement}.`,
           `Words: "Writes keep their order."`,
+          `Changed: serves ["${requirement}"]`,
           `The reason, if one was given, stands under the node: ${tree}`,
           `To propose it again, write under the reason: dispatch check --issue DSP-1 --serves ${requirement} --under <the reason's address> --text ... --negative-control ...`,
           "",
