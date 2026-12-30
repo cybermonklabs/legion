@@ -4,25 +4,27 @@
 # must fail: TestALoginJudgedByThePathBeforeAChangeEndsInTime/a_request_that_names_no_time
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -495,12 +495,9 @@
- func loginEnd(issued, received, expires time.Time) (time.Time, bool) {
+@@ -495,15 +495,12 @@
+ func loginEnd(issued, received, expires time.Time, draw func() float64) (time.Time, bool) {
  	left := min(userLife, expires.Sub(received))
  	if issued.IsZero() {
 -		if left <= unnamedTimeReserve {
 -			return time.Time{}, false
 -		}
 -		issued, left = received.Truncate(time.Second), left-unnamedTimeReserve
--	}
--	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
 +		issued = received.Truncate(time.Second)
-+	}
+ 	}
+ 	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {
+ 		left = shortest + time.Duration(draw()*float64(left-shortest))
+ 	}
+-	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
 +	return received.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
  }
  
  func issued(protected *natsgrant.ProtectedConsumers, decision Decision) natsgrant.Permissions {
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -27,6 +27,7 @@
+@@ -26,6 +26,7 @@
  		if admission, err = admitPath(ctx, deps, valid.answer); err != nil {
  			return Decision{}, err
  		}

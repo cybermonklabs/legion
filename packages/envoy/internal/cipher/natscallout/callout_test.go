@@ -618,7 +618,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	settings.Services = append(settings.Services, broker...)
 	introspect := introspector(hour, job, short, deadline)
 	settings.Services = append(settings.Services, catchupLogins(t)...)
-	startServiceWith(t, settings, Deps{Introspect: introspect, ServiceToken: serviceTokens(tokens), Now: clock.Now}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+	startServiceWith(t, settings, Deps{Introspect: introspect, ServiceToken: serviceTokens(tokens), Now: clock.Now, LoginDraw: longestLoginDraw}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		clock.Advance(early)
 		decision, err := Decide(ctx, deps, services, req)
 		clock.Advance(late)
