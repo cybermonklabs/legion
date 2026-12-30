@@ -208,31 +208,30 @@ export function PrioritiesPage(): ReactNode {
         "order",
         rows.length === 0 ? (
           <EmptyState
-            action={
-              canWrite ? (
-                <div className="flex flex-wrap items-center justify-center gap-2">
-                  <NewPriority
-                    onAdd={(landed) => {
-                      owedLandings.current += 1;
-                      const since = landingDrops.current;
-                      void landed.then((took) => {
-                        if (!took && landingDrops.current === since) owedLandings.current -= 1;
-                      });
-                    }}
-                    onGone={(heldFocus) => {
-                      if (heldFocus && owedLandings.current > 0) {
-                        pendingLanding.current = new AbortController();
-                      }
-                      owedLandings.current = 0;
-                      landingDrops.current += 1;
-                    }}
-                  />
-                </div>
-              ) : undefined
-            }
             label="Priorities empty state"
             message={body.empty ?? "No priority has been written yet."}
-          />
+          >
+            {canWrite ? (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <NewPriority
+                  onAdd={(landed) => {
+                    owedLandings.current += 1;
+                    const since = landingDrops.current;
+                    void landed.then((took) => {
+                      if (!took && landingDrops.current === since) owedLandings.current -= 1;
+                    });
+                  }}
+                  onGone={(heldFocus) => {
+                    if (heldFocus && owedLandings.current > 0) {
+                      pendingLanding.current = new AbortController();
+                    }
+                    owedLandings.current = 0;
+                    landingDrops.current += 1;
+                  }}
+                />
+              </div>
+            ) : undefined}
+          </EmptyState>
         ) : (
           <Suspense fallback={<LoadingSkeleton label="Loading priorities" />}>
             <PrioritiesTable onReady={onOrderReady} rows={rows} />

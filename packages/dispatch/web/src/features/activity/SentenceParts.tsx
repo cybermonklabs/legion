@@ -108,10 +108,9 @@ export function SentenceParts({
       );
     }
     const words = (
-      <AgentParts
-        parts={[part]}
-        text={text === undefined ? undefined : (written) => text(written, index)}
-      />
+      <AgentParts parts={[part]}>
+        {text === undefined ? undefined : (written) => text(written, index)}
+      </AgentParts>
     );
     return (
       // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.

@@ -270,20 +270,20 @@ export function sessionPart(sessionId: string | null | undefined): AgentPart {
 }
 
 export function AgentParts({
+  children,
   parts,
-  text,
 }: {
+  children?: (part: string, index: number) => ReactNode;
   parts: readonly AgentPart[];
-  text?: (part: string, index: number) => ReactNode;
 }): ReactNode {
   return parts.map((part, index) => (
     // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
     <Fragment key={index}>
       {typeof part === "string" ? (
-        text === undefined ? (
+        children === undefined ? (
           part
         ) : (
-          text(part, index)
+          children(part, index)
         )
       ) : (
         <AgentName {...part} inline />
