@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -194,7 +195,7 @@ func (m *sessionRelays) expiryRecipients(streamID string, stored bus.StoredMessa
 		}
 	} else {
 		shared := m.expiryCandidate("", streamID, stored)
-		known.MatchEach(stored.Subject, func(record session.KnownSession) {
+		known.MatchEach(contracts.PublicForm(stored.Subject), func(record session.KnownSession) {
 			add(record, m.recipientCandidate(record.SessionID, shared, stored))
 		})
 	}
@@ -226,7 +227,7 @@ func (r expiryReach) takes(streamID string, stored bus.StoredMessage) bool {
 	if named, underForm := formSession(stored.Subject); underForm {
 		return named == r.record.SessionID
 	}
-	subject := strings.Split(stored.Subject, ".")
+	subject := strings.Split(contracts.PublicForm(stored.Subject), ".")
 	var topics []string
 	for i, topic := range r.record.Topics {
 		if slices.ContainsFunc(r.forms[i], func(form []string) bool { return bus.TokensContain(form, subject) }) &&
@@ -302,7 +303,7 @@ func (m *sessionRelays) reconcileExpiry(ctx context.Context, sessionID string, r
 		if record.Expiry == nil {
 			record.Expiry = &session.KnownExpiry{StreamID: read.StreamID}
 		}
-		record.Expiry.Reconcile(m.writtenExpiry(read))
+		record.Expiry.Reconcile(m.writtenExpiry(sessionID, read))
 		return nil
 	})
 	if err != nil {
@@ -374,17 +375,46 @@ func (m *sessionRelays) expiryAnswerCounts(sessionID string, key session.ExpiryK
 	return held && (record.Expiry.AnswerCounts(key) || record.Expiry.Unsettled() && m.lastOldAnswerLocked(sessionID, key))
 }
 
+type answerBatch struct {
+	keys  []session.ExpiryKey
+	write sync.Once
+	err   error
+}
+
 func (m *sessionRelays) settleAnswered(sessionID string, key session.ExpiryKey) error {
+	m.framesMu.Lock()
+	batch := m.waitingAnswers[sessionID]
+	if batch == nil {
+		if m.waitingAnswers == nil {
+			m.waitingAnswers = map[string]*answerBatch{}
+		}
+		batch = &answerBatch{}
+		m.waitingAnswers[sessionID] = batch
+	}
+	batch.keys = append(batch.keys, key)
+	m.framesMu.Unlock()
+	batch.write.Do(func() { batch.err = m.writeAnswers(sessionID, batch) })
+	return batch.err
+}
+
+func (m *sessionRelays) writeAnswers(sessionID string, batch *answerBatch) error {
+	unlock := m.answerWrites.lock(sessionID)
+	defer unlock()
+	m.framesMu.Lock()
+	delete(m.waitingAnswers, sessionID)
+	last := slices.ContainsFunc(batch.keys, func(key session.ExpiryKey) bool { return m.lastOldAnswerLocked(sessionID, key) })
+	m.framesMu.Unlock()
 	ctx, cancel := clock.WithShownTimeout(m.clk(), context.Background(), relayRestartCallBudget())
 	defer cancel()
-	m.framesMu.Lock()
-	last := m.lastOldAnswerLocked(sessionID, key)
-	m.framesMu.Unlock()
 	if err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
-		record.Expiry.Answer(key)
+		for _, key := range batch.keys {
+			record.Expiry.Answer(key)
+		}
 		return nil
 	}); err != nil {
-		m.warnUnsettled(sessionID, key, err)
+		for _, key := range batch.keys {
+			m.warnUnsettled(sessionID, key, err)
+		}
 		return err
 	}
 	if last {
