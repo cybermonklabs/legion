@@ -52,6 +52,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"DelegationState":        "stamped by applyDelegationPolicy",
 		"StoresNothing":          "computed by routes() across rows",
 		"Columns":                "which kind of declaration mounted the route",
+		"TestHook":               "stamped by testHookRoutes",
 		"Ref":                    "the declaration's reference",
 		"HandlerKey":             "the declaration's handler key, which binds its handler",
 		"GoingExempt":            "why the going catalogue leaves the route's write out, which the going test reads and no layer reads",
