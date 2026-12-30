@@ -1033,7 +1033,7 @@ async function hoverCardsHoldOneColumn(page: Page, ask: string, pointer: string)
     await page.setViewportSize({ height: HEIGHT, width });
     await page.goto(`/?item=${ask}`);
     const reference = page
-      .locator(`[data-ask-card="${ask}"] [data-dispatch-ref]`)
+      .locator(`[data-ask-card="${ask}"] [data-dispatch-ref="dispatch://CORE-1"]`)
       .filter({ visible: true })
       .first();
     await expect(reference, `${named}: the question's reference`).toBeVisible();
