@@ -1137,7 +1137,7 @@ test("Try again keeps the line that says the earlier turns were not carried", as
   }
 });
 
-test("other words after a lost follow-up carry on from the run that follow-up named", async () => {
+test("other words after a lost follow-up carry on from the run that follow-up named, and name it", async () => {
   const { bar, release } = await firstStoppedBeforeItStarted();
   try {
     await act(async () => release());
@@ -1154,7 +1154,9 @@ test("other words after a lost follow-up carry on from the run that follow-up na
     await sendWords(bar, "set DEMO-16 to P2 as well");
     await sendWords(bar, "set DEMO-17 to P2 instead");
     expect(Reflect.get(lastStart(bar) as object, "continues")).toBe("run-1");
-    expect(runView().querySelector("[data-plan-carried]")).toBeNull();
+    expect(carriedLine()).toBe(
+      "Not carried: “set DEMO-16 to P2 as well”. This request does not include it."
+    );
   } finally {
     release();
     bar.restore();
@@ -1374,7 +1376,7 @@ test("Continue after a lost resend was stopped keeps the line that says the earl
   }
 });
 
-test("other words after a failed request keep naming the follow-up that was not carried", async () => {
+test("other words after a failed request name it and keep naming the follow-up that was not carried", async () => {
   const bar = openBar();
   const starts = bar.answers.get("POST /api/v2/going-runs");
   if (starts === undefined) throw new Error("nothing starts a run in the fixture");
@@ -1402,7 +1404,7 @@ test("other words after a failed request keep naming the follow-up that was not 
     await sendWords(bar, "and DEMO-18 too");
     expect(wordsOf(lastStart(bar))).toBe("and DEMO-18 too");
     expect(runView().querySelector("[data-plan-carried]")?.textContent).toBe(
-      "Not carried: “and DEMO-16 too”. This request does not include it."
+      "Not carried: “and DEMO-16 too” and “and DEMO-17 too”. This request does not include them."
     );
   } finally {
     held.resolve();
@@ -1785,7 +1787,7 @@ test("Start over after an approved result says only that this request does not i
   }
 });
 
-test("words sent alone after a lost answer under an approved result say only that this request does not include it", async () => {
+test("words sent alone after a lost answer under an approved result name the turn above and the lost answer", async () => {
   const bar = openBar();
   loseSecondAnswer(bar);
   try {
@@ -1795,13 +1797,15 @@ test("words sent alone after a lost answer under an approved result say only tha
     await sendWords(bar, "and set DEMO-17 to P2");
     expect(Reflect.get(lastStart(bar) as object, "continues")).toBeUndefined();
     expect(wordsOf(lastStart(bar))).toBe("and set DEMO-17 to P2");
-    expect(carriedLine()).toBe("Not carried: the turn above. This request does not include it.");
+    expect(carriedLine()).toBe(
+      "Not carried: the turn above and “and set DEMO-16 to P2”. This request does not include them."
+    );
   } finally {
     bar.restore();
   }
 });
 
-test("words sent alone after a lost answer to a plan not approved say only that this request does not include it", async () => {
+test("words sent alone after a lost answer to a plan not approved name the plan's request and the lost answer", async () => {
   const bar = openBar();
   loseSecondAnswer(bar);
   try {
@@ -1810,7 +1814,9 @@ test("words sent alone after a lost answer to a plan not approved say only that 
     expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
     await sendWords(bar, "and DEMO-17 too");
     expect(Reflect.get(lastStart(bar) as object, "continues")).toBeUndefined();
-    expect(carriedLine()).toBe(`Not carried: “${ASKED}”. This request does not include it.`);
+    expect(carriedLine()).toBe(
+      `Not carried: “${ASKED}” and “and DEMO-16 too”. This request does not include them.`
+    );
     expect(heard()).toEqual({ corrections: [], words: "and DEMO-17 too" });
   } finally {
     bar.restore();
@@ -1888,7 +1894,7 @@ test("Undo on an earlier result keeps every turn of its heading", async () => {
   }
 });
 
-test("a first request lost after two stops in a row is named, and the heading leaves it out", async () => {
+test("a first request lost and a request stopped while it waits are named, and the heading leaves them out", async () => {
   const bar = openBar();
   const release = holdPosts(bar, { 1: "lose" });
   try {
@@ -1904,12 +1910,16 @@ test("a first request lost after two stops in a row is named, and the heading le
     await act(async () => release());
     await flush();
     await tick(300, 50);
-    expect(Reflect.get(lastStart(bar) as object, "continues")).toBe("run-1");
-    expect(carriedLine()).toBe(`Not carried: “${ASKED}”. This request does not include it.`);
-    expect(heard()).toEqual({
-      corrections: ["and DEMO-17 too"],
-      words: "set DEMO-16 to P2 as well",
-    });
+    expect(
+      writes(bar, "POST", "/api/v2/going-runs").some(
+        (body) => wordsOf(body) === "set DEMO-16 to P2 as well"
+      )
+    ).toBe(false);
+    expect(Reflect.get(lastStart(bar) as object, "continues")).toBeUndefined();
+    expect(carriedLine()).toBe(
+      `Not carried: “${ASKED}” and “set DEMO-16 to P2 as well”. This request does not include them.`
+    );
+    expect(heard()).toEqual({ corrections: [], words: "and DEMO-17 too" });
   } finally {
     release();
     bar.restore();
@@ -1958,26 +1968,28 @@ test("a follow-up not carried and typed again after the bar closes and opens is 
   }
 });
 
-test("a first request left out of words sent alone and typed again is carried, and no line names it", async () => {
+test("a first request left out of words sent alone and typed again is carried, and the line names only the lost answer", async () => {
   const bar = openBar();
   loseSecondAnswer(bar);
   try {
     await planSeen(bar);
     await sendWords(bar, "and DEMO-16 too");
     await sendWords(bar, "and DEMO-17 too");
-    expect(carriedLine()).toBe(`Not carried: “${ASKED}”. This request does not include it.`);
+    expect(carriedLine()).toBe(
+      `Not carried: “${ASKED}” and “and DEMO-16 too”. This request does not include them.`
+    );
     await showPlan(bar, changePlan(threeRows, { run: "run-3" }), "run-3");
     await tick(700, 100);
     await sendWords(bar, ASKED);
     expect(Reflect.get(lastStart(bar) as object, "continues")).toBe("run-3");
-    expect(carriedLine()).toBeNull();
+    expect(carriedLine()).toBe("Not carried: “and DEMO-16 too”. This request does not include it.");
     expect(heard()).toEqual({ corrections: [ASKED], words: "and DEMO-17 too" });
   } finally {
     bar.restore();
   }
 });
 
-test("a first request typed again while two stopped requests wait is carried once it is lost, and no line names it", async () => {
+test("a first request typed again while a stopped request waits is carried once it is lost, and the stopped request is never sent", async () => {
   const bar = openBar();
   const release = holdPosts(bar, { 1: "lose" });
   try {
@@ -1993,9 +2005,16 @@ test("a first request typed again while two stopped requests wait is carried onc
     await act(async () => release());
     await flush();
     await tick(300, 50);
-    expect(Reflect.get(lastStart(bar) as object, "continues")).toBe("run-1");
-    expect(carriedLine()).toBeNull();
-    expect(heard()).toEqual({ corrections: [ASKED], words: "set DEMO-16 to P2 as well" });
+    expect(
+      writes(bar, "POST", "/api/v2/going-runs").some(
+        (body) => wordsOf(body) === "set DEMO-16 to P2 as well"
+      )
+    ).toBe(false);
+    expect(Reflect.get(lastStart(bar) as object, "continues")).toBeUndefined();
+    expect(carriedLine()).toBe(
+      "Not carried: “set DEMO-16 to P2 as well”. This request does not include it."
+    );
+    expect(heard()).toEqual({ corrections: [], words: ASKED });
   } finally {
     release();
     bar.restore();
@@ -2019,7 +2038,7 @@ test("the request typed again after Dispatch lost its run is carried, and no lin
   }
 });
 
-test("the request typed again after a lost answer, and sent alone, is carried, and no line names it", async () => {
+test("the request typed again after a lost answer, and sent alone, is carried, and the line names only the lost answer", async () => {
   const bar = openBar();
   loseSecondAnswer(bar);
   try {
@@ -2027,7 +2046,7 @@ test("the request typed again after a lost answer, and sent alone, is carried, a
     await sendWords(bar, "and DEMO-16 too");
     await sendWords(bar, ASKED);
     expect(Reflect.get(lastStart(bar) as object, "continues")).toBeUndefined();
-    expect(carriedLine()).toBeNull();
+    expect(carriedLine()).toBe("Not carried: “and DEMO-16 too”. This request does not include it.");
     expect(heard()).toEqual({ corrections: [], words: ASKED });
   } finally {
     bar.restore();
@@ -2041,7 +2060,7 @@ async function stopWaiting(bar: Bar, words: string): Promise<void> {
   await stopNow(bar);
 }
 
-test("a lost request typed again behind two stopped ones keeps its words in the heading", async () => {
+test("a lost request typed again behind two stops, the second stopped while it waits, is the heading and the other two are named", async () => {
   const bar = openBar();
   const release = holdPosts(bar, { 1: "lose", 2: "lose" });
   try {
@@ -2052,11 +2071,14 @@ test("a lost request typed again behind two stopped ones keeps its words in the 
     await act(async () => release());
     await flush();
     await tick(300, 50);
-    expect(Reflect.get(lastStart(bar) as object, "continues")).toBe("run-1");
+    expect(
+      writes(bar, "POST", "/api/v2/going-runs").some((body) => wordsOf(body) === "and DEMO-17 too")
+    ).toBe(false);
+    expect(Reflect.get(lastStart(bar) as object, "continues")).toBeUndefined();
     expect(carriedLine()).toBe(
-      "Not carried: “set DEMO-16 to P2 as well”. This request does not include it."
+      "Not carried: “set DEMO-16 to P2 as well” and “and DEMO-17 too”. This request does not include them."
     );
-    expect(heard()).toEqual({ corrections: [ASKED], words: "and DEMO-17 too" });
+    expect(heard()).toEqual({ corrections: [], words: ASKED });
   } finally {
     release();
     bar.restore();
