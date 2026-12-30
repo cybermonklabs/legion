@@ -170,6 +170,13 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 	headIndex := make(map[ciRecordReadKey]int)
 	names := make(map[string]struct{})
 	ordinaryHeads := make(map[ciHeadKey]bool)
+	// listings holds, for each subject head, the ordinary records its rows could list GitHub for.
+	// Main lists each subject head once, at the subject's own commit repository, so one of them
+	// lists: that repository's record where it is ordinary, else the first. Another row at the same
+	// commit, such as a merged parent row beside the fork's open pull request, reads its stored
+	// record.
+	listings := make(map[ciHeadKey][]ciHeadKey)
+	var listingOrder []ciHeadKey
 	var bridgeSubjects map[ciHeadKey]CheckStateHead
 	for _, p := range proved {
 		if slices.ContainsFunc(p.check.Results, func(result displaymodel.CheckResult) bool { return result.CIAbsent }) {
@@ -237,10 +244,15 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 			}
 		}
 		for index, head := range p.heads {
+			subject := ciHeadKeyOf(head.CommitRepo(), head.HeadSHA)
 			for _, record := range p.records[index] {
 				key := record.readKey()
-				if record.ordinary && record.subjectListing && !p.fallbackHeads[ciHeadKeyOf(head.CommitRepo(), head.HeadSHA)] && !cichecks.IsWholeSuiteJob(p.name) {
-					ordinaryHeads[key.head] = true
+				if record.ordinary && !p.fallbackHeads[subject] && !cichecks.IsWholeSuiteJob(p.name) &&
+					!slices.Contains(listings[subject], key.head) {
+					if len(listings[subject]) == 0 {
+						listingOrder = append(listingOrder, subject)
+					}
+					listings[subject] = append(listings[subject], key.head)
 				}
 				if _, held := headIndex[key]; !held {
 					headIndex[key] = len(heads)
@@ -251,6 +263,13 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 				}
 			}
 		}
+	}
+	for _, subject := range listingOrder {
+		listed := listings[subject][0]
+		if slices.Contains(listings[subject], subject) {
+			listed = subject
+		}
+		ordinaryHeads[listed] = true
 	}
 	asked := slices.Sorted(maps.Keys(names))
 	var atHeads []ciAtHead
@@ -870,11 +889,6 @@ type ciRecordSelection struct {
 	supplemental bool
 	listener     bool
 	ordinary     bool
-	// subjectListing says the choice holds the subject's own row and is that row's ordinary CI
-	// repository. Only such a record lists GitHub: main lists the subject heads alone, one listing
-	// of each subject's repository at its head, and another row at the same commit reads its
-	// stored record.
-	subjectListing bool
 }
 
 type ciRecordReadKey struct {
@@ -996,10 +1010,6 @@ func (r *ciRecordHeads) selections(ctx context.Context, head delivery.NewestHead
 		record := ciRecordSelection{NewestHead: choice.NewestHead, choice: choice, supplemental: index > 0, listener: r.listener}
 		record.ordinary = slices.ContainsFunc(choice.Rows, func(row delivery.NewestHead) bool {
 			return strings.EqualFold(choice.CommitRepo(), ordinaryRepo(row))
-		})
-		record.subjectListing = slices.ContainsFunc(choice.Rows, func(row delivery.NewestHead) bool {
-			return row.Number == head.Number && strings.EqualFold(row.Repo, head.Repo) &&
-				strings.EqualFold(choice.CommitRepo(), ordinaryRepo(row))
 		})
 		if r.listener && target && choice.alias.Repo != "" {
 			record.legacyAlias = &row
