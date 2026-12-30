@@ -2,6 +2,7 @@ import { Radio as BaseRadio } from "@base-ui/react/radio";
 import { RadioGroup as BaseRadioGroup } from "@base-ui/react/radio-group";
 import { createContext, type KeyboardEvent, type ReactNode, useContext, useId } from "react";
 import { CHOICE } from "./control-size";
+import { heldEnter } from "./held-enter";
 import { isInputMethodKey } from "./layers";
 import { usePaletteMark } from "./PaletteScope";
 import { passSendKey } from "./send-key";
@@ -107,7 +108,7 @@ export function Radio<Value = string>({
           if (composing) event.preventBaseUIHandler();
           onKeyDown?.(event);
           if (composing || event.key !== "Enter" || event.ctrlKey || event.metaKey) return;
-          if (!event.defaultPrevented) submitForm(event);
+          if (!event.defaultPrevented && !heldEnter(event)) submitForm(event);
         })}
         render={<button type="button" />}
       >
