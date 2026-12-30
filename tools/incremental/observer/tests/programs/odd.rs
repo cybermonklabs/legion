@@ -1140,6 +1140,15 @@ pub fn main() {
         },
         // Looks at a path again and again while a timer sends signals, until one of them ended a look.
         "ended" => unsafe { ended(s(1) == "restart", s(2).parse().unwrap(), s(3)) },
+        // Sets a handler that lets a signal end calls, once it is told to.
+        "handles-when-told" => {
+            println!("ready");
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).unwrap();
+            unsafe { handle(SIGUSR1, false) };
+            println!("done");
+            std::io::stdin().read_line(&mut line).unwrap();
+        }
         // Has a handler for Ctrl-C, as each Python, and waits for the program that it starts.
         "waits" => unsafe {
             handle(SIGINT, false);

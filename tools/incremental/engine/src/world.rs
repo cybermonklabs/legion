@@ -503,6 +503,26 @@ fn look_at(path: &Path, follow: bool) -> Look {
     (found.map_err(|error| error.kind()), at, at)
 }
 
+/// Whether an error of a look says what is there: nothing, or something that this user may not look at. With each other one the
+/// engine could not look. That is no answer, and never a reason to keep something.
+pub(crate) fn is_answer(error: &io::Error) -> bool {
+    says_what_is_there(error.kind())
+}
+
+fn says_what_is_there(error: ErrorKind) -> bool {
+    matches!(error, ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::PermissionDenied)
+}
+
+/// Whether a directory is at this path, or where a link there leads, or nobody could tell.
+fn can_be_dir(path: &Path) -> bool {
+    fs::metadata(path).map_or_else(|error| !is_answer(&error), |there| there.is_dir())
+}
+
+/// Whether what is at this path is on a file system that the kernel makes up, or nobody could tell.
+fn can_be_made_up(path: &Path) -> bool {
+    path.canonicalize().map_or(true, |real| is_made_up(&real))
+}
+
 /// Whether two looks found the same. Of a directory on the way only itself counts, and not that another entry is in it: a
 /// temporary directory gets one all the time. Where its entries count, `is_listed` says so.
 fn is_same(
@@ -519,7 +539,7 @@ fn is_same(
                 was == is || !then.is_dir() && was.holds(&is, now.nlink())
             }
         }
-        (Err(then), Err(now)) => then == now,
+        (Err(then), Err(now)) => then == now && says_what_is_there(*now),
         _ => false,
     }
 }
@@ -1004,7 +1024,7 @@ impl World {
             }
         }
         let below: Vec<PathBuf> =
-            places.iter().filter(|place| place.is_dir()).flat_map(|place| all.below(place)).collect();
+            places.iter().filter(|place| can_be_dir(place)).flat_map(|place| all.below(place)).collect();
         for path in places.iter().chain(&dirs).chain(&below) {
             for follow in [false, true] {
                 if all.there[usize::from(follow)].contains_key(bytes(path)) {
@@ -1473,8 +1493,11 @@ impl World {
             Question::Dir(path) => dir(&self.place(path), &[]),
             Question::DirWithout(path, names) => dir(&self.place(path), names),
             Question::OthersIn(path, names) => match dir(&self.place(path), names) {
-                // A link that leads nowhere is something.
-                Err(error) if error.kind() == ErrorKind::NotFound && !self.place(path).is_symlink() => Ok(digest(&[])),
+                Err(error) if error.kind() == ErrorKind::NotFound => match fs::symlink_metadata(self.place(path)) {
+                    Ok(there) if there.is_symlink() => Err(error), // it leads nowhere, and is something
+                    Err(error) if !is_answer(&error) => Err(error),
+                    _ => Ok(digest(&[])),
+                },
                 found => found,
             },
             Question::May(path, what) => return Some(self.right(&self.place(path), what)),
@@ -1482,7 +1505,7 @@ impl World {
                 let place = self.place(path);
                 // `content` reads a link in a tree as a link and follows none, so each file of it is on a made-up file
                 // system where the tree is. The time comes before each look at a file of it.
-                let is_made_up = place.canonicalize().is_ok_and(|real| is_made_up(&real));
+                let is_made_up = can_be_made_up(&place);
                 let looked = SystemTime::now();
                 content_where(&place, &mut |object, there| self.member(object, there, looked, is_made_up))
                     .map_err(|unread| unread.error)
@@ -1759,14 +1782,14 @@ impl World {
             // what the start removes, which the start leaves as it is.
             Reach::Disk(at) => {
                 let puts = foreseen.above(at).any(|(root, _, _)| !foreseen.is_gone(root));
+                // Where nobody could look, the disk is asked, and that has no answer either.
+                let can_be_there = || self.there(at, false).map_or_else(|error| !is_answer(&error), |_| true);
                 match question {
                     // The run makes it, or makes it writable, to put something there.
                     Question::May(..) if !puts => Overlay::Disk,
-                    Question::May(..) if !foreseen.writable.contains(at) && self.there(at, false).is_ok() => {
-                        Overlay::Disk
-                    }
+                    Question::May(..) if !foreseen.writable.contains(at) && can_be_there() => Overlay::Disk,
                     Question::May(..) => Overlay::Is(Answer::Found("yes".to_owned())),
-                    Question::File(_) | Question::Link(_) if !puts || self.there(at, false).is_ok() => Overlay::Disk,
+                    Question::File(_) | Question::Link(_) if !puts || can_be_there() => Overlay::Disk,
                     Question::File(_) | Question::Link(_) => Overlay::Is(Answer::Found("directory".to_owned())),
                     Question::Dir(_) | Question::DirWithout(..) | Question::OthersIn(..) => {
                         let without = match question {
@@ -1913,7 +1936,8 @@ impl World {
                 }
                 Ok(_) => at = next,
                 // Nothing that is put back can be below what is not there.
-                Err(_) => return Reach::Disk(next),
+                Err(error) if is_answer(&error) => return Reach::Disk(next),
+                Err(_) => return Reach::Untold,
             }
         }
         match inside {
@@ -1976,7 +2000,7 @@ impl World {
                 // What is no link now can have been one: another name, and so a new time for the directory above too. A
                 // directory was judged on the way.
                 let is_new = |at: &Path| {
-                    self.there(at, false).is_ok_and(|at| !at.is_symlink() && !at.is_dir() && walk.changed(&at))
+                    !self.there(at, false).is_ok_and(|at| at.is_symlink() || at.is_dir() || !walk.changed(&at))
                         && at.parent().is_none_or(|above| !self.there(above, false).is_ok_and(|it| !walk.changed(&it)))
                 };
                 if at.is_some_and(|at| is_new(&at)) {
@@ -2017,7 +2041,7 @@ impl World {
             walk.all(at);
             return walk.is == Since::Changed;
         }
-        self.there(at, false).is_ok_and(|there| walk.changed(&there))
+        self.there(at, false).map_or_else(|error| !is_answer(&error), |there| walk.changed(&there))
     }
 
     /// Whether the answer to a question about a file or a directory can have come at or after this moment. That something was
@@ -2153,8 +2177,7 @@ impl World {
         };
         // What the kernel makes up lies on file systems of its own. So a file on that of the root is none of it, wherever its
         // path leads.
-        let is_made_up =
-            || Some(there.dev()) != self.device() && path.canonicalize().is_ok_and(|path| is_made_up(&path));
+        let is_made_up = || Some(there.dev()) != self.device() && can_be_made_up(path);
         self.known(path, &there, looked, read, is_made_up)
     }
 
@@ -2345,10 +2368,14 @@ impl World {
 
     fn on_path(&self, name: &str) -> io::Result<PathBuf> {
         let path = std::env::var_os("PATH").unwrap_or_default();
-        std::env::split_paths(&path)
-            .map(|dir| self.root().join(dir).join(name))
-            .find(|at| self.there(at, true).is_ok_and(|there| there.is_file() && runs(&there)))
-            .ok_or_else(|| ErrorKind::NotFound.into())
+        for at in std::env::split_paths(&path).map(|dir| self.root().join(dir).join(name)) {
+            match self.there(&at, true) {
+                Ok(there) if there.is_file() && runs(&there) => return Ok(at),
+                Err(error) if !is_answer(&error) => return Err(error), // it can be here
+                _ => {}
+            }
+        }
+        Err(ErrorKind::NotFound.into())
     }
 }
 
@@ -3131,6 +3158,32 @@ mod tests {
         let steady = since(Moment::now(SystemTime::now()));
         fs::remove_dir_all(&root).unwrap();
         assert_eq!((lost, steady), (Since::CannotTell, Since::Same));
+    }
+
+    /// The kernel takes no name as long as this one, and does not follow a link that leads to itself. So the engine did not look,
+    /// and that is another thing than that nothing is there.
+    #[test]
+    fn a_look_that_gave_no_answer_is_none() {
+        let root = std::env::temp_dir().join(format!("incremental-lost-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        std::os::unix::fs::symlink("loop", root.join("loop")).unwrap();
+        let (world, long) = (World::new(&root), "x".repeat(300));
+        for (name, no_answer) in [("none", false), (&long, true)] {
+            let at = root.join(name);
+            for question in [Question::OnPath(name.to_owned()), Question::Program(name.to_owned())] {
+                let is = if no_answer { Answer::Unknown } else { Answer::Absent };
+                assert_eq!(world.answer(&question), Some(is), "{name}");
+            }
+            for follow in [false, true] {
+                let look = look_at(&at, follow).0;
+                assert_eq!(is_same(&look, &look, false), !no_answer, "{name}, {follow}");
+            }
+            assert_eq!(can_be_dir(&at), no_answer, "{name}");
+            assert_eq!(world.is_new(&at, false, Moment::now(SystemTime::now())), no_answer, "{name}");
+        }
+        let made_up = ["loop", ".", "/proc/self/stat"].map(|name| can_be_made_up(&root.join(name)));
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(made_up, [true, false, true]);
     }
 
     #[test]

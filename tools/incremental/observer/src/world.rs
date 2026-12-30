@@ -16,6 +16,7 @@ use crate::accept;
 use crate::answer::{self, Stamp};
 use crate::cache::Cache;
 use crate::guard::Guard;
+use crate::looks::{self, Listens};
 use crate::mem::Whose;
 use crate::name::Place;
 use crate::own::{Doer, Owned, Owner, below, join, number_of, split, ups};
@@ -26,9 +27,8 @@ use libc::*;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -183,6 +183,8 @@ pub struct World {
     pub guard: OnceLock<Guard>,
     /// Whether some process of the work took rights from itself that the client has.
     gave_away: AtomicBool,
+    /// [`looks::unheard`] at the start.
+    unheard: u64,
 }
 
 impl World {
@@ -231,6 +233,7 @@ impl World {
             first: AtomicU64::new(0),
             guard: OnceLock::new(),
             gave_away: AtomicBool::new(false),
+            unheard: looks::unheard(),
         }
     }
 
@@ -1041,7 +1044,8 @@ impl World {
             self.names(tid, path); // only an empty directory goes
         }
         // What the kernel refuses takes nothing away: `rmdir` anything but an empty directory, and `unlink` a directory.
-        let is_full = || std::fs::read_dir(OsStr::from_bytes(path)).is_ok_and(|mut names| names.next().is_some());
+        let has_any = || std::fs::read_dir(answer::path(path)).map(|mut names| names.next().is_some());
+        let is_full = || looks::look(looks::NAMES, path, has_any).unwrap_or(false);
         if is_dir != is_rmdir || is_dir && is_full() {
             return;
         }
@@ -1369,7 +1373,7 @@ impl World {
         }
         // All three maps name the same files.
         let text = if name == b"environ" {
-            std::fs::read(format!("/proc/{who}/environ")).ok()
+            mem::bytes_of(format!("/proc/{who}/environ")).ok()
         } else {
             mem::mapped(who).map(|files| files.join(&0))
         };
@@ -1523,8 +1527,16 @@ impl World {
     }
 
     fn surely(&self, call: &Call, what: impl FnOnce()) {
+        let listens = Listens::new();
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(what))
             .unwrap_or_else(|_| self.blind(format!("the recorder failed at call {}", call.nr)));
+        for lost in listens.heard() {
+            match &lost.path[..] {
+                _ if lost.is_own_lack() => self.blind(lost.says()),
+                path if answer::is_made_up(path) => self.gap(call.tid, "look", lost.says()),
+                path => self.gap_at(call.tid, "look", path, lost.says()),
+            }
+        }
     }
 
     /// The call that [`World::take`] has just read, where what the kernel gives for it counts. If the kernel makes it,
@@ -2105,9 +2117,9 @@ impl World {
         match peer {
             Some(Peer::Inet(address)) => {
                 // Where the work did not say it, the machine does.
-                let says = || match std::fs::read("/proc/sys/net/ipv6/bindv6only") {
-                    Ok(set) => set.starts_with(b"1"),
-                    Err(error) => error.kind() != std::io::ErrorKind::NotFound, // then it is of nobody but itself
+                let says = || match mem::text_of("/proc/sys/net/ipv6/bindv6only") {
+                    Ok(set) => set.starts_with('1'),
+                    Err(error) => error != ENOENT, // then it is of nobody but itself
                 };
                 let of_six = inode.filter(|_| address.is_ipv6());
                 let only_six = of_six.is_some_and(|inode| *state.only_six.entry(inode).or_insert_with(says));
@@ -2249,10 +2261,10 @@ impl World {
     /// its output are pipes to the recorder's own client, which says itself what it puts there, and it has only standard
     /// error beside them.
     pub fn inherited(&self, piped: bool) {
-        let Ok(open) = std::fs::read_dir("/proc/self/fd") else {
+        let Ok(open) = mem::entries("/proc/self/fd") else {
             return self.blind("nobody could see which descriptors the work was born with".to_owned());
         };
-        let mut open: Vec<i32> = open.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok()).collect();
+        let mut open: Vec<i32> = open.iter().filter_map(|name| name.to_str()?.parse().ok()).collect();
         open.retain(|fd| !piped || *fd == 2);
         open.sort_unstable();
         for fd in open {
@@ -2265,9 +2277,7 @@ impl World {
             }
             let how = unsafe { fcntl(fd, F_GETFL) };
             let writes_only = how & O_ACCMODE == O_WRONLY;
-            let path = std::fs::read_link(format!("/proc/self/fd/{fd}"))
-                .map(|path| path.into_os_string().into_encoded_bytes())
-                .unwrap_or_default();
+            let path = answer::read_link(format!("/proc/self/fd/{fd}").as_bytes()).unwrap_or_default();
             let is_file = there.st_mode & S_IFMT == S_IFREG;
             // Whether standard error is a terminal is a fact of its own. What goes out over a pipe brings nothing in.
             let is_out = fd == 2 || (fd == 1 && unsafe { isatty(1) } != 1);
@@ -2711,6 +2721,7 @@ impl World {
     /// `parts` for which paths, with all below them, the client answers.
     pub fn seen_of(&self, unit: Option<&str>, results: &[PathBuf], parts: &[PathBuf]) -> Seen {
         let mut seen = Seen::default();
+        let listens = Listens::new();
         let mut state = self.state();
         if !state.canary {
             let what = "recorder: it did not see the one look that only it knows of, so nothing that it says holds";
@@ -2746,6 +2757,19 @@ impl World {
         let results = self.results(results);
         let parts: Vec<&[u8]> = parts.iter().map(|at| at.as_os_str().as_encoded_bytes()).collect();
         let mut gaps: BTreeMap<Gap, u64> = moved.into_iter().map(|gap| (gap, 1)).collect();
+        for lost in listens.heard() {
+            let what = lost.says();
+            if lost.is_own_lack() {
+                state.spans.gap(SHARED, "recorder", b"", what.clone());
+            }
+            let at = if answer::is_made_up(&lost.path) || lost.is_own_lack() { Vec::new() } else { lost.path };
+            *gaps.entry(Gap { kind: "look", at, what }).or_default() += 1;
+        }
+        let unheard = looks::unheard() - self.unheard;
+        if unheard != 0 {
+            seen.gaps
+                .push(format!("recorder: {unheard} of its looks gave no answer, and nobody knows what rested on them"));
+        }
         for whose in shared.iter().chain((target != SHARED).then_some(&target)) {
             let one = &state.spans.targets[*whose];
             // A fact of the machine that the client accepts is not asked again, so the record has to name it.
@@ -2871,8 +2895,17 @@ fn look_again(answers: &[Answers], items: &[Item]) -> HashMap<usize, (There, The
     }
     std::thread::scope(|scope| {
         let parts = places.chunks(places.len().div_ceil(threads));
-        let parts: Vec<_> = parts.map(|part| scope.spawn(move || part.iter().map(look).collect::<Vec<_>>())).collect();
-        parts.into_iter().flat_map(|part| part.join().expect("a look that fails is an answer and no panic")).collect()
+        let look_at_all = |part: &[usize]| {
+            let listens = Listens::new();
+            (part.iter().map(look).collect::<Vec<_>>(), listens.heard())
+        };
+        let parts: Vec<_> = parts.map(|part| scope.spawn(move || look_at_all(part))).collect();
+        let parts = parts.into_iter().map(|part| part.join().expect("a look that fails is an answer and no panic"));
+        let found = parts.flat_map(|(found, lost)| {
+            lost.into_iter().for_each(looks::lose);
+            found
+        });
+        found.collect()
     })
 }
 
@@ -2961,8 +2994,7 @@ fn lacks(is_ours: Result<bool, i32>, address: SocketAddr) -> bool {
 
 /// Whether this thread may have this port, as far as the machine's setting goes.
 fn may_have_port(tid: i32, port: u16) -> bool {
-    let first = std::fs::read(answer::path(FIRST_FREE_PORT)).ok();
-    let first = first.and_then(|text| std::str::from_utf8(&text).ok()?.trim().parse::<u32>().ok());
+    let first = mem::text_of(answer::path(FIRST_FREE_PORT)).ok().and_then(|text| text.trim().parse::<u32>().ok());
     first.is_none_or(|first| u32::from(port) >= first) || mem::may_take_any_port(tid)
 }
 
@@ -3139,7 +3171,8 @@ mod tests {
 
     /// A file gets its time as a `write` begins, and the bytes come after that. So the work can read a part of a write that began
     /// long before the look, and the file has the same stamp at the end and other bytes. The look reads such a file too, and where
-    /// that takes longer than the write, the work gets all of it: then the last line counts none.
+    /// that takes longer than the write, the work gets all of it: then the last line counts none. A look that leaves the reading for
+    /// later is over in the middle of the write, so it is enough that the write goes on when the look begins.
     #[test]
     fn what_the_work_reads_in_the_middle_of_a_long_write_is_what_the_record_says_or_a_gap() {
         use std::os::unix::fs::FileExt;
@@ -3155,15 +3188,15 @@ mod tests {
             of.read_exact_at(&mut byte, SIZE as u64 - 1).unwrap();
             byte[0]
         };
-        let (mut in_the_middle, mut wrong) = (0, 0);
+        let (mut goes_on, mut in_the_middle, mut wrong) = (0, 0, 0);
         for (letter, is_told) in (b'b'..=b'g').zip([true, false].into_iter().cycle()) {
-            NOBODY_TELLS.set(!is_told);
+            NOBODY_TELLS.set((!is_told).then_some(EINVAL));
             std::thread::sleep(std::time::Duration::from_millis(30));
             let before = answer::stamp(&answer::stat(path, true).unwrap());
             let all = vec![letter; SIZE];
             let (reader, writer) =
                 (std::fs::File::open(&at).unwrap(), std::fs::File::options().write(true).open(&at).unwrap());
-            let read = std::thread::scope(|scope| {
+            let (first, read) = std::thread::scope(|scope| {
                 scope.spawn(move || writer.write_all_at(&all, 0).unwrap());
                 while answer::stamp(&answer::stat(path, true).unwrap()) == before {
                     std::hint::spin_loop();
@@ -3172,9 +3205,11 @@ mod tests {
                 while !mem::tells(path, answer::stamp(&answer::stat(path, true).unwrap()).ctime) {
                     std::hint::spin_loop();
                 }
+                let first = last(&reader);
                 world.look(me, path);
-                last(&reader)
+                (first, last(&reader))
             });
+            goes_on += usize::from(first != letter);
             let mut state = world.state();
             let place = state.places[path];
             let stamp = state.answers[place].stamp.expect("a file has a stamp").0;
@@ -3189,6 +3224,7 @@ mod tests {
         println!(
             "the work read what the write had not come to yet, and the stamp said nothing of it, {in_the_middle} times of 6"
         );
+        assert_ne!(goes_on, 0, "each write was over before the look began, so this shows nothing");
         assert_eq!(wrong, 0, "of {in_the_middle}: the record says that the work read what came only after that");
     }
 
@@ -3204,7 +3240,7 @@ mod tests {
         let me = std::process::id().cast_signed();
         // Writes these letters one after the other. The work asks after the first. Gives what the record says of it.
         let recorded = |letters: &[u8], is_told: bool| {
-            NOBODY_TELLS.set(!is_told);
+            NOBODY_TELLS.set((!is_told).then_some(EINVAL));
             std::fs::write(&at, "a").unwrap();
             let file = std::fs::File::options().read(true).write(true).open(&at).unwrap();
             let map = unsafe { mmap(std::ptr::null_mut(), 1, PROT_READ | PROT_WRITE, MAP_SHARED, file.as_raw_fd(), 0) };
@@ -3282,6 +3318,57 @@ mod tests {
         assert!(targets[0] == targets[1] && targets[0] != SHARED, "both are in the unit: {targets:?}");
         assert!(alone >= 10 && other >= 10, "of 40, one process {alone} and two processes {other}");
         assert_eq!(stranger, 0, "what a stranger wrote is waited for");
+    }
+
+    /// Each kind of look at what the work asks for, where the disk fails, and where the recorder may open no more files.
+    #[test]
+    fn a_look_that_gave_no_answer_is_in_the_record() {
+        use looks::{BYTES, NAMES, PLACE, TARGET, tests};
+        let root = std::env::temp_dir().join(format!("observer-lost-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("dir")).unwrap();
+        let root = root.canonicalize().unwrap();
+        std::fs::write(root.join("file"), "a").unwrap();
+        std::os::unix::fs::symlink("file", root.join("link")).unwrap();
+        let dir = std::fs::File::open(root.join("dir")).unwrap();
+        let of_dir = dir.as_raw_fd().cast_unsigned().into();
+        // The bytes of a file that somebody has open for writing are read at the look, and else at the end.
+        for (name, what, nr, is_held) in [
+            ("file", PLACE, SYS_newfstatat, false),
+            ("none", PLACE, SYS_newfstatat, false),
+            ("file", BYTES, SYS_openat, false),
+            ("file", BYTES, SYS_openat, true),
+            ("dir", NAMES, SYS_getdents64, false),
+            ("link", TARGET, SYS_readlinkat, false),
+        ] {
+            let _held = is_held.then(|| std::fs::File::options().write(true).open(root.join(name)).unwrap());
+            for error in [None, Some(EIO), Some(EMFILE)] {
+                let at = root.join(name);
+                let path = at.as_os_str().as_encoded_bytes();
+                let asked = std::ffi::CString::new(path).unwrap();
+                let world = World::new(Settings::default(), &[], String::new());
+                let args = match nr {
+                    SYS_getdents64 => [of_dir, 0, 0, 0, 0, 0],
+                    _ => [AT_FDCWD as u64, asked.as_ptr() as u64, 0, 0, 0, 0],
+                };
+                if let Some(error) = error {
+                    tests::plant(what, path, error);
+                }
+                world.take(&Call { tid: unsafe { gettid() }, nr: nr as i32, arch: 0xc000_003e, args });
+                let seen = world.seen_of(None, &[], &[]);
+                tests::unplant(path);
+                let about = |word: &str| {
+                    seen.gaps.iter().any(|gap| gap.contains("when the recorder looked") && gap.contains(word))
+                };
+                let gaps = (about(name), about("recorder: "));
+                assert_eq!(
+                    gaps,
+                    (error == Some(EIO), error == Some(EMFILE)),
+                    "{name}, {what}, {error:?}, held {is_held}: {:?}",
+                    seen.gaps
+                );
+            }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// What a call gave counts for whoever made it, also where its thread is gone by then and nobody can ask whose it was.

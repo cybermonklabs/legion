@@ -13,11 +13,11 @@ use crate::place::{Below, Search};
 use crate::plugin::{Event, Plugin, Program, StartsLater, WithoutRun};
 use crate::profile;
 use crate::races::{Raced, Races};
-use crate::reads::{Places, Reads, ReadsFrom};
+use crate::reads::{Places, Reads, ReadsFrom, Under};
 use crate::reason::{Excluded, Gap, Missing, News, NotUsed};
 use crate::store::{Maker, Ranks, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
-    Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found,
+    Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Key, Made, Rests, Settled, Sources, Today, found,
 };
 use crate::turns::Turns;
 use crate::world::{self, At, Moment, REFUSED, Since, Stamps, WRITTEN_TO, Ways, World, Write};
@@ -466,27 +466,6 @@ pub struct Ready {
     maker: Maker,
     today: Today,
     stamps: Stamps,
-}
-
-/// Gives, for a question of a unit, those on which its answer rests, through other answers and through the layers that the
-/// store kept. Where it rests on nothing, which is so for every question of a project whose plug-in gives no such answer, the
-/// walk ends at the question itself: one look in what this attempt found, one in the layers, and no path.
-fn rests_on<'e>(
-    store: &'e Store,
-    today: &'e Today,
-    held: &'e HashMap<String, Held>,
-) -> impl Fn(&str, QuestionNo) -> Vec<QuestionNo> + 'e {
-    move |unit, question| {
-        let asker = held.get(unit).and_then(|held| held.asker);
-        let rests = std::cell::RefCell::new(Vec::new());
-        today.rests_on_or_layered(&store.facts, asker, question, |one| {
-            if one != question {
-                rests.borrow_mut().push(one);
-            }
-            false
-        });
-        rests.into_inner()
-    }
 }
 
 impl Ready {
@@ -942,12 +921,13 @@ impl<'a> Engine<'a> {
             _ => false,
         };
         // An answer of the plug-in is another one with what others make where it rests on that.
-        let below = rests_on(&self.store, &self.today, &self.held);
+        let mut below = self.today.walk_layered(facts, self.asker_of(unit));
         let mut is_of_others = |note: &NoteNo| {
             let number = facts.notes.get(*note).question;
-            others_make(number)
-                || matches!(facts.questions.get(number), Question::Own(..))
-                    && below(unit, number).into_iter().any(&mut others_make)
+            match facts.questions.get(number) {
+                Question::Own(..) => below.finds(number, &mut others_make),
+                _ => others_make(number),
+            }
         };
         // What changed while it ran counts where it is an output that came since the unit began. An older one is what the unit
         // read, wherever the unit itself made the path lead since.
@@ -970,6 +950,11 @@ impl<'a> Engine<'a> {
         // Who vouches for it is not told: the unit is one that ran.
         let observed_by = record.observed_by.or(Some(Observer::PlugIn));
         Some(Rc::new(Record { notes, sees, observed_by, complete, ..Record::clone(&record) }))
+    }
+
+    /// Who asks the plug-in for this unit, where that says something else than it says to all.
+    fn asker_of(&self, unit: &str) -> Option<AskerNo> {
+        self.held.get(unit).and_then(|held| held.asker)
     }
 
     /// Whether this unit made or wrote what is at this path or below it, by what it said. A directory that it made says nothing of
@@ -1022,7 +1007,9 @@ impl<'a> Engine<'a> {
             path.is_some_and(|path| self.is_written_by(unit, &path) || self.is_among(changed, &path))
         };
         match self.store.facts.questions.get(number) {
-            Question::Own(..) => rests_on(&self.store, &self.today, &self.held)(unit, number).into_iter().any(is_by_it),
+            Question::Own(..) => {
+                self.today.walk_layered(&self.store.facts, self.asker_of(unit)).finds(number, is_by_it)
+            }
             _ => is_by_it(number),
         }
     }
@@ -1552,15 +1539,16 @@ impl<'a> Engine<'a> {
         let facts = &self.store.facts;
         let is_load = |question: QuestionNo| matches!(facts.questions.get(question), Question::Load(_));
         // What the engine answers itself rests on nothing else.
-        let rests = |asker, note: &NoteNo| {
+        let rests = |walk: &mut Rests, note: &NoteNo| {
             let question = facts.notes.get(*note).question;
             match World::answers(facts.questions.get(question)) {
                 true => is_load(question),
-                false => self.today.rests_on(asker, question, is_load),
+                false => walk.finds(question, is_load),
             }
         };
-        record.notes.iter().flat_map(|list| list.iter()).any(|note| rests(candidate.asker, note))
-            || candidate.sight.loose.iter().any(|note| rests(None, note))
+        let (mut own, mut of_all) = (self.today.walk(candidate.asker), self.today.walk(None));
+        record.notes.iter().flat_map(|list| list.iter()).any(|note| rests(&mut own, note))
+            || candidate.sight.loose.iter().any(|note| rests(&mut of_all, note))
     }
 
     /// The outputs of a unit that is settled.
@@ -1584,8 +1572,9 @@ impl<'a> Engine<'a> {
         let _span = profile::Span::new(profile::Class::Reads);
         // It follows each path, and the decision after it looks at the same ones.
         self.begin_looks()?;
-        let rests_on = rests_on(&self.store, &self.today, &self.held);
-        Ok(self.reads.of(&self.store, &self.world, units, makers, &self.touched_by, rests_on))
+        let asker = |unit: &str| self.held.get(unit).and_then(|held| held.asker);
+        let under = Under { today: &self.today, asker: &asker };
+        Ok(self.reads.of(&self.store, &self.world, units, makers, &self.touched_by, &under))
     }
 
     /// From which units the units of the project read, as far as that is another thing since they were listed: `did` are all
@@ -1600,8 +1589,9 @@ impl<'a> Engine<'a> {
             return Ok(None);
         }
         let all_of_these = self.reads(did, names())?;
-        let rests_on = rests_on(&self.store, &self.today, &self.held);
-        let by_answers = self.reads.of_answers(&self.store, &self.world, units, rests_on);
+        let asker = |unit: &str| self.held.get(unit).and_then(|held| held.asker);
+        let under = Under { today: &self.today, asker: &asker };
+        let by_answers = self.reads.of_answers(&self.store, &self.world, units, &under);
         // Whether the plug-in says that one writes there, or it only turned out so, orders the two the same.
         let all_of_these = all_of_these.into_iter().map(|(unit, makers)| (unit, makers.into_keys().collect()));
         Ok(Some(all_of_these.chain(by_answers).collect()))
@@ -1620,6 +1610,11 @@ impl<'a> Engine<'a> {
     /// How many directories on the way of a path were followed for that ([`World::dirs_followed`]).
     pub fn dirs_followed(&self) -> usize {
         self.world.dirs_followed()
+    }
+
+    /// How often it went from an answer to what that rests on, to see from which units the others read ([`Reads::walked`]).
+    pub fn walked(&self) -> usize {
+        self.reads.walked()
     }
 
     /// How many questions about paths were compared with the outputs of the project ([`Reads::compared`]).
@@ -1702,7 +1697,8 @@ impl<'a> Engine<'a> {
                 |makers: &Makers, place: &Path| makers.around(place).into_iter().any(|unit| others.contains(unit));
             places.any(|(place, _)| around(&self.made, place) || around(&self.touched, place))
         };
-        let (facts, asker) = (&self.store.facts, self.held.get(unit).and_then(|held| held.asker));
+        let (facts, asker) = (&self.store.facts, self.asker_of(unit));
+        let mut below = self.today.walk_layered(facts, asker);
         let mut ways = Ways::new(&self.world);
         let mut next: Vec<NoteNo> = record.notes.iter().flat_map(|list| list.iter().copied()).collect();
         let mut seen: Set<NoteNo> = Set::default();
@@ -1726,11 +1722,10 @@ impl<'a> Engine<'a> {
                 next.extend(&layer.notes);
             }
             // Nobody kept what that answer was, and with which answer of the other.
-            if self.today.unlayered(asker, note.question).next().is_some() {
-                let mut rests = rests_on(&self.store, &self.today, &self.held)(unit, note.question).into_iter();
-                if rests.any(|one| ways.of(facts.questions.get(one)).is_some_and(is_theirs)) {
-                    return true;
-                }
+            if self.today.unlayered(asker, note.question).next().is_some()
+                && below.finds(note.question, |one| ways.of(facts.questions.get(one)).is_some_and(is_theirs))
+            {
+                return true;
             }
         }
         false
@@ -2910,8 +2905,10 @@ impl<'a> Engine<'a> {
     /// stays, and the unit has no result ([`foreseen::can_put`]). Where no directory stands there, nothing is asked: a
     /// file or a link at the place of an output is replaced, as it was before.
     fn dir_is_its_own(&self, unit: &str, name: &str, path: &Below, at: &Path) -> bool {
-        if !fs::symlink_metadata(at).is_ok_and(|there| there.is_dir()) {
-            return true;
+        match fs::symlink_metadata(at) {
+            Ok(there) if there.is_dir() => {}
+            Ok(_) => return true,
+            Err(error) => return world::is_answer(&error),
         }
         let older = self.store.older(unit).iter().take(OLDER);
         let records = self.store.records(unit).iter().chain(older);
@@ -3163,18 +3160,18 @@ impl<'a> Engine<'a> {
         let in_part = held.into_iter().flat_map(|held| &held.sight.loose);
         let notes = records.flat_map(|record| record.notes.iter().flat_map(|list| list.iter())).chain(in_part);
         let questions: BTreeSet<QuestionNo> = notes.map(|note| facts.notes.get(*note).question).collect();
+        let mut below = self.today.walk_layered(facts, asker);
         questions.into_iter().find_map(|number| {
             let question = facts.questions.get(number);
             if World::answers(question) {
                 return asked(number, question);
             }
-            let by = RefCell::new(None);
-            self.today.rests_on_or_layered(facts, asker, number, |one| {
-                let Some(found) = rest(one, facts.questions.get(one)) else { return false };
-                by.borrow_mut().get_or_insert(found);
-                true
+            let mut by = None;
+            below.finds(number, |one| {
+                by = rest(one, facts.questions.get(one));
+                by.is_some()
             });
-            by.into_inner()
+            by
         })
     }
 
@@ -3651,7 +3648,7 @@ impl<'a> Engine<'a> {
                 let at = self.world.places().at(&Below { place: String::new(), path: path.clone() });
                 let doubt = match (&answer, at) {
                     (None, _) | (_, None) => Some("nobody knows what it holds".to_owned()),
-                    (Some(Answer::Absent), Some(at)) if !at.exists() => None,
+                    (Some(Answer::Absent), Some(at)) if at.try_exists().is_ok_and(|is_there| !is_there) => None,
                     (Some(_), Some(at)) => said.changed(&at).map(|doubt| doubt.why),
                 };
                 used.extend(answer.map(|answer| Asked::Got(question.clone(), answer)));
