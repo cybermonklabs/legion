@@ -536,6 +536,30 @@ describe("renderInbound dispatch events", () => {
     });
   });
 
+  test("names the node of the conversation tree an ask.opened or a comment.created was written under", () => {
+    const opened = decode(
+      renderInbound(dispatchEvent("ask.opened", { ...openAsk, under: "dispatch://DSP-1" }), reader)
+        .content
+    ) as { envoy: { dispatch: Record<string, unknown> } };
+    expect(opened.envoy.dispatch).toMatchObject({
+      type: "ask.opened",
+      ask: "dispatch://DSP-1/ask/ask-1",
+      under: "dispatch://DSP-1",
+    });
+    const plain = decode(renderInbound(dispatchEvent("ask.opened", openAsk), reader).content) as {
+      envoy: { dispatch: Record<string, unknown> };
+    };
+    expect(plain.envoy.dispatch).not.toHaveProperty("under");
+
+    const created = decode(
+      renderInbound(
+        dispatchEvent("comment.created", { ...comment, ask_id: null, under: "dispatch://DSP-1" }),
+        reader
+      ).content
+    ) as { envoy: { dispatch: { payload: Record<string, unknown> } } };
+    expect(created.envoy.dispatch.payload).toMatchObject({ under: "dispatch://DSP-1" });
+  });
+
   test("still heads a retained ask.answered envelope that carries the removed action kind", () => {
     const retained = {
       ...answeredAsk,

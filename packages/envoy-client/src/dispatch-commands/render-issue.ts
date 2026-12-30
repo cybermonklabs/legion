@@ -581,7 +581,11 @@ function eventActorText(actor: DispatchEvent["actor"]): string {
 function eventLine(event: DispatchEvent): string {
   const head = eventHead(event);
   const ref = eventRef(event);
-  return `- #${event.seq} ${event.type}${ref === undefined ? "" : ` ${ref}`} · ${eventActorText(event.actor)} · ${event.created_at}${head === undefined || head === "" ? "" : ` · ${head}`}`;
+  const under =
+    event.type === "ask.opened" || event.type === "comment.created"
+      ? event.payload.under
+      : undefined;
+  return `- #${event.seq} ${event.type}${ref === undefined ? "" : ` ${ref}`}${under === undefined ? "" : ` under ${under}`} · ${eventActorText(event.actor)} · ${event.created_at}${head === undefined || head === "" ? "" : ` · ${head}`}`;
 }
 
 export function childrenSummary(issue: IssueDetails): string {

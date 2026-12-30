@@ -348,6 +348,7 @@ core.CommentInput reply_to none
 core.CommentInput reply_to_block none
 core.CommentInput suggestion.replace_with none
 core.CommentInput turn none
+core.CommentInput under issue
 core.CommentInput visibility none
 api.commentReplyInput actor.act.agent none
 api.commentReplyInput actor.act.run none
@@ -482,6 +483,7 @@ core.CreateAskInput options[].description none
 core.CreateAskInput options[].id none
 core.CreateAskInput options[].label none
 core.CreateAskInput question none
+core.CreateAskInput under issue
 core.CreateAskInput urgency none
 api.createBroadcastInput body none
 api.createBroadcastInput delivery none

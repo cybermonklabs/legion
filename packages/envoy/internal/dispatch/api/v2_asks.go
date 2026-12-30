@@ -49,6 +49,11 @@ var (
 	followOfAnotherSessionRefusal = apicode.Refusal{Condition: apicode.FollowOfAnotherSession, Code: apicode.FollowerForbidden}
 )
 
+type askCreatedV2 struct {
+	core.AskWriteV2 `dispatch:"private"`
+	Under           string `json:"under,omitempty" description:"The canonical dispatch:// address of the node of the issue's conversation tree the ask was written under; absent when the write named no under."`
+}
+
 func v2AskIDs() *core.IdRoute { return &core.IdRoute{Kind: "ask", NotFound: apicode.AskNotFound} }
 
 type askListV2Query struct {
@@ -633,7 +638,7 @@ func (s *server) createIssueAskV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	written := s.NewWrittenAskV2(r)
-	_, advice, suggestions, ok := s.OpenAsk(w, r, core.IssueOwner(key), core.V2Body[core.CreateAskInput](r), written.ReadBack, &written.People)
+	opened, advice, suggestions, ok := s.OpenAsk(w, r, core.IssueOwner(key), core.V2Body[core.CreateAskInput](r), written.ReadBack, &written.People)
 	if !ok {
 		return
 	}
@@ -642,5 +647,5 @@ func (s *server) createIssueAskV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, core.WithSuggestions(row, advice, suggestions))
+	core.WriteJSON(w, http.StatusCreated, core.WithSuggestions(askCreatedV2{AskWriteV2: row, Under: opened.Under}, advice, suggestions))
 }

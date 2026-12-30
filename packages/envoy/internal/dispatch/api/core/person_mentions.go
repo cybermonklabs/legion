@@ -17,6 +17,7 @@ import (
 type AskMentionResponse struct {
 	ShapedAsk `dispatch:"private"`
 	People    []string `json:"people,omitempty"`
+	Under     string   `json:"under,omitempty" description:"The canonical dispatch:// address of the node of the issue's conversation tree the ask was written under; absent when the write named no under."`
 }
 
 func bodyPersonMentions(body string, origins text.Origins) []string {

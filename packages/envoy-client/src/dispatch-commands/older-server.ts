@@ -42,6 +42,30 @@ export function refuseServerWithoutDueDate(issue: IssueDetails): void {
   );
 }
 
+const UNPLACED =
+  "this Dispatch server predates under and wrote it at the top of the issue; upgrade the server";
+
+export function refuseUnplacedComment(
+  comment: {
+    readonly id: string;
+    readonly under?: string | null;
+    readonly ask_id?: string | null;
+    readonly reply_to?: string | null;
+  },
+  under: string
+): void {
+  if (comment.under != null || comment.ask_id != null || comment.reply_to != null) return;
+  throw new Error(`Dispatch posted comment ${comment.id} without its place under ${under}: ${UNPLACED}`);
+}
+
+export function refuseUnplacedAsk(
+  ask: { readonly id: string; readonly under?: string | null },
+  under: string | undefined
+): void {
+  if (under === undefined || ask.under != null) return;
+  throw new Error(`Dispatch opened ask ${ask.id} without its place under ${under}: ${UNPLACED}`);
+}
+
 export function needsChangeFrom(
   command: string,
   issue: { readonly key: string } & IssueNeedsAnswer,
