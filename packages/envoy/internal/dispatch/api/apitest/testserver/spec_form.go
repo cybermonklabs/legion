@@ -1,0 +1,21 @@
+//go:build testhooks
+
+package testserver
+
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
+
+func specFormOn(t testing.TB, specRoots string, origins text.Origins, documents docs.API) *core.SpecForm {
+	t.Helper()
+	form, err := api.NewSpecForm(specRoots, origins, documents)
+	if err != nil {
+		t.Fatalf("build the form of The Spec from %q: %v", specRoots, err)
+	}
+	return &form
+}
