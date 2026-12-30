@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -57,7 +58,16 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 	for index := range page.Nodes {
 		node := &page.Nodes[index]
 		reader.TextIn(texttrees.ModeOfKind(node.Kind), &node.TextTree, node.Text)
+		for _, field := range issueTreeProseFields(node.Kind) {
+			reader.Into(pmdoc.DisplayLatest, func(tree json.RawMessage) {
+				if node.AttributeTrees == nil {
+					node.AttributeTrees = make(map[string]displaymodel.DisplayTree)
+				}
+				node.AttributeTrees[field] = displaymodel.DisplayTree(tree)
+			}, node.Attributes[field])
+		}
 		if node.Answer != nil {
+			texttrees.RegisterSelectedLabels(reader, node.Answer.Selected, &node.Answer.SelectedTrees)
 			reader.TextOf(&node.Answer.TextTree, node.Answer.Text)
 		}
 	}
@@ -69,7 +79,7 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 	}
 	continuation := func(node displaymodel.IssueTreeNode) *string {
 		return (treeCursor{Issue: key, View: conversationView, Reader: query.reader, Placement: page.Placement,
-			Node: &displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID}}).encode()
+			Node: &displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID}}).encode(nil)
 	}
 	frame, err := json.Marshal(answer)
 	if err != nil {

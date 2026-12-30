@@ -37,13 +37,13 @@ var ArtifactUploadMediaTypeForTest = ArtifactUploadMediaType
 
 var BlockDigestsAtTheCutStatementForTest = blockDigestsAtTheCutStatement
 
-func BlockPlacementAmbiguousForTest(v *blockPlacement) bool { return v.ambiguous }
+func BlockPlacementAmbiguousForTest(v *BlockPlacement) bool { return v.Ambiguous }
 
-type BlockPlacementForTest = blockPlacement
+type BlockPlacementForTest = BlockPlacement
 
-func BlockPlacementPrefixForTest(v *blockPlacement) string { return v.prefix }
+func BlockPlacementPrefixForTest(v *BlockPlacement) string { return v.Prefix }
 
-func BlockPlacementUnplacedForTest(v *blockPlacement) bool { return v.unplaced }
+func BlockPlacementUnplacedForTest(v *BlockPlacement) bool { return v.Unplaced }
 
 var BlockTextContentForTest = blockTextContent
 
@@ -55,7 +55,7 @@ type CommentEventThreadForTest = CommentEventThread
 
 var ContainerIndexPlaceForTest = (*containerIndex).place
 
-var ContainerPlacementsForTest = containerPlacements
+var ContainerPlacementsForTest = ContainerPlacements
 
 var ContainerPrefixForTest = containerPrefix
 
@@ -97,7 +97,7 @@ var ParseIssueComponentsForTest = parseIssueComponents
 
 var ParseIssueParentForTest = parseIssueParent
 
-const PlacementWorkMaxForTest = placementWorkMax
+const PlacementWorkMaxForTest = PlacementWorkMax
 
 func PremortemFirstSliceForTest(v *Premortem) string { return v.FirstSlice }
 
@@ -137,6 +137,6 @@ const UnguardedFileReplacementMessageForTest = unguardedFileReplacementMessage
 
 var VersionAnswerTypeForTest = versionAnswerType
 
-var WithoutPrefixForTest = withoutPrefix
+var WithoutPrefixForTest = WithoutPrefix
 
 var WriteAmbiguousIDForTest = writeAmbiguousID

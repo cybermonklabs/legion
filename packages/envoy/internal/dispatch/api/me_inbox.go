@@ -386,13 +386,10 @@ func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow) ([]co
 	if atCut {
 		beside.Mentions = nil
 	} else {
-		beside.Parts = make([]refs.AskIDs, len(shown))
+		beside.Parts = parts.IDs
 	}
 	for index := range shown {
 		pointers[index] = &shown[index].Ask
-		if beside.Parts != nil {
-			beside.Parts[index] = parts.IDs(shown[index].Wire())
-		}
 	}
 	if err := beside.Give(pointers); err != nil {
 		return nil, nil, err
@@ -428,10 +425,7 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (asking.Thread,
 		}
 	}
 	blocks := map[refs.ItemKind]map[string]*model.ReplyBlock{refs.ItemAsk: {}, refs.ItemComment: {}}
-	var seesStatusProject func(string) bool
-	if core.ViewerHidesRows(ctx) {
-		seesStatusProject = core.ProjectSeen(ctx)
-	}
+	seesStatusProject := core.StatusProjectSeen(ctx)
 	for kind, records := range map[refs.ItemKind][]inbox.Record{refs.ItemAsk: row.AskBlocks, refs.ItemComment: row.CommentBlocks} {
 		for _, record := range records {
 			replyID, block, err := refs.ScanReplyBlock(record, kind, seesStatusProject)

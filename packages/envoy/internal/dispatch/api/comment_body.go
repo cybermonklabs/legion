@@ -15,10 +15,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var (
@@ -27,18 +30,28 @@ var (
 )
 
 type commentBodyV2 struct {
-	ID       string               `json:"id"`
-	Body     string               `json:"body"`
-	Indexed  bool                 `json:"indexed"`
-	Blocks   []commentBodyBlockV2 `json:"blocks"`
+	ID       string                   `json:"id"`
+	Body     string                   `json:"body"`
+	BodyTree displaymodel.DisplayTree `json:"body_tree,omitempty"`
+	Indexed  bool                     `json:"indexed"`
+	Blocks   []commentBodyBlockV2     `json:"blocks"`
 	revision int
 }
 
 type commentBodyBlockV2 struct {
-	ID   string `json:"id"`
-	From int    `json:"from"`
-	To   int    `json:"to"`
-	Text string `json:"text"`
+	ID       string                   `json:"id"`
+	From     int                      `json:"from"`
+	To       int                      `json:"to"`
+	Text     string                   `json:"text"`
+	TextTree displaymodel.DisplayTree `json:"text_tree,omitempty"`
+}
+
+func (answer *commentBodyV2) shape(reader *texttrees.Reader) {
+	reader.Body(&answer.BodyTree, answer.Body)
+	for index := range answer.Blocks {
+		block := &answer.Blocks[index]
+		reader.Body(&block.TextTree, pmdoc.PieceMarkdown(block.Text))
+	}
 }
 
 func (answer commentBodyV2) etag() string {
@@ -116,10 +129,14 @@ func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if core.AnswerNotModified(w, r, answer.etag()) {
+	trees := texttrees.Wanted(r)
+	if !trees && core.AnswerNotModified(w, r, answer.etag()) {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	reader := s.ReadDisplayTrees(r.Context(), trees)
+	answer.shape(reader)
+	reader.Resolve()
+	writeCommentBody(w, answer)
 }
 
 func (s *server) putCommentBodyV2(w http.ResponseWriter, r *http.Request) {

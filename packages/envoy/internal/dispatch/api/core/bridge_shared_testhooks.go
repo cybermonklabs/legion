@@ -522,6 +522,8 @@ func HubGenerationViewsForTest(v *hubGeneration) map[string]*deliveryView { retu
 
 func HubGenerationWakeChangesForTest(v *hubGeneration) chan struct{} { return v.wakeChanges }
 
+func HubGenerationWakeFreshnessForTest(v *hubGeneration) chan struct{} { return v.wakeFreshness }
+
 type HubTimerForTest = HubTimer
 
 type InboxAskForTest = InboxAsk
@@ -1248,6 +1250,8 @@ var SearchFusedSQLForTest = searchFusedSQL
 const SearchFusionKForTest = searchFusionK
 
 var SearchIndexedKindsForTest = SearchIndexedKinds
+
+var SearchKeyFormsForTest = searchKeyForms
 
 var SearchKeywordRankForTest = searchKeywordRank
 

@@ -1,4 +1,109 @@
 {
+  "privateSubjects": [
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "project": "PRIV",
+      "public": "notifications.dispatch.record.PRIV.PRIV-7.plan.recorded"
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.OTHER-7.step.recorded",
+      "project": "PRIV",
+      "public": "notifications.dispatch.record.PRIV.OTHER-7.step.recorded"
+    },
+    {
+      "subject": "private.*.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "project": "",
+      "public": ""
+    },
+    {
+      "subject": "private.priv.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "project": "",
+      "public": ""
+    },
+    { "subject": "private.PRIV.other.PRIV", "project": "", "public": "" },
+    {
+      "subject": "notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "project": "",
+      "public": ""
+    }
+  ],
+  "recordSubjects": [
+    {
+      "subject": "notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "project": "PRIV",
+      "issue": "PRIV-7",
+      "type": "plan.recorded"
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.OTHER-7.step.recorded",
+      "project": "PRIV",
+      "issue": "OTHER-7",
+      "type": "step.recorded"
+    },
+    {
+      "subject": "private.INFRA.notifications.dispatch.record.PRIV.PRIV-7.step.recorded",
+      "project": "",
+      "issue": "",
+      "type": ""
+    },
+    {
+      "subject": "private.*.notifications.dispatch.record.PRIV.PRIV-7.step.recorded",
+      "project": "",
+      "issue": "",
+      "type": ""
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.step.recorded.extra",
+      "project": "",
+      "issue": "",
+      "type": ""
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.*.step.recorded",
+      "project": "",
+      "issue": "",
+      "type": ""
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.unknown.recorded",
+      "project": "",
+      "issue": "",
+      "type": ""
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.priv.PRIV-7.plan.recorded",
+      "project": "",
+      "issue": "",
+      "type": ""
+    }
+  ],
+  "privateRecordFilters": [
+    {
+      "topic": "notifications.dispatch.record.>",
+      "filter": "private.*.notifications.dispatch.record.>"
+    },
+    {
+      "topic": "notifications.dispatch.record.PRIV.>",
+      "filter": "private.PRIV.notifications.dispatch.record.PRIV.>"
+    },
+    {
+      "topic": "notifications.dispatch.record.*.*.step.recorded",
+      "filter": "private.*.notifications.dispatch.record.*.*.step.recorded"
+    },
+    {
+      "topic": "notifications.dispatch.record.PRIV.OTHER-7.plan.recorded",
+      "filter": "private.PRIV.notifications.dispatch.record.PRIV.OTHER-7.plan.recorded"
+    },
+    { "topic": "notifications.dispatch.>", "filter": "private.*.notifications.dispatch.record.>" },
+    {
+      "topic": "notifications.*.record.PRIV.>",
+      "filter": "private.PRIV.notifications.dispatch.record.PRIV.>"
+    },
+    { "topic": "notifications.dispatch.issue.>", "filter": "" },
+    { "topic": "notifications.dispatch.record._.>", "filter": "" },
+    { "topic": "notifications.dispatch.record.priv.>", "filter": "" },
+    { "topic": "notifications.dispatch.record.PRIV.>.bad", "filter": "" }
+  ],
   "families": [
     "notifications.dispatch.issue.>",
     "notifications.dispatch.document.>",
@@ -136,6 +241,14 @@
   "issueProject": [
     { "key": "INFRA-12", "project": "INFRA", "ok": true },
     { "key": "PRIV-1", "project": "PRIV", "ok": true },
+    { "key": "CORE-0", "project": "CORE", "ok": true },
+    { "key": "INFRA-007", "project": "INFRA", "ok": true },
+    { "key": "A1-00", "project": "A1", "ok": true },
+    { "key": "A1A1A1A1A1-010101010101010101010", "project": "A1A1A1A1A1", "ok": true },
+    { "key": "A1A1A1A1A1A-1", "project": "", "ok": false },
+    { "key": "INFRA-", "project": "", "ok": false },
+    { "key": "INFRA-\u0660", "project": "", "ok": false },
+    { "key": "INFRA--1", "project": "", "ok": false },
     { "key": "INFRA", "project": "", "ok": false },
     { "key": "infra-12", "project": "", "ok": false },
     { "key": "A-1", "project": "", "ok": false },

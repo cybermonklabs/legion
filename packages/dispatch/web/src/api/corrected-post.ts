@@ -821,7 +821,7 @@ function carriesPostBody(event: DispatchEvent, kind: CorrectedPost["kind"]): eve
   return POST_BODY_EVENTS[kind][event.type] === true;
 }
 
-const BODY_TREE = "payload.body";
+const POST_WORD_TREES: readonly string[] = ["payload.body", "payload.suggestion.replace_with"];
 
 function markedEvent(event: DispatchEvent, post: CorrectedPost): DispatchEvent | undefined {
   if (!carriesPostBody(event, post.kind) || event.payload.id !== post.id) {
@@ -833,7 +833,7 @@ function markedEvent(event: DispatchEvent, post: CorrectedPost): DispatchEvent |
     return { ...event, payload: { ...event.payload, edited_at: editedAt } } as DispatchEvent;
   }
   const deleted = { deleted_at: mark.deletion.at, deleted_by: mark.deletion.by };
-  const trees = withoutBodyTree(event.trees);
+  const trees = withoutPostTrees(event.trees);
   if ("suggestion" in event.payload) {
     const { body: _body, body_truncated: _cut, suggestion: _suggestion, ...kept } = event.payload;
     const anchor =
@@ -846,14 +846,13 @@ function markedEvent(event: DispatchEvent, post: CorrectedPost): DispatchEvent |
   return { ...event, payload: { ...kept, ...deleted }, trees } as DispatchEvent;
 }
 
-function withoutBodyTree(
+function withoutPostTrees(
   trees: Readonly<Record<string, DisplayTree>> | undefined
 ): Readonly<Record<string, DisplayTree>> | undefined {
-  if (trees === undefined || !(BODY_TREE in trees)) {
-    return trees;
-  }
-  const { [BODY_TREE]: _tree, ...kept } = trees;
-  return kept;
+  if (trees === undefined) return undefined;
+  return Object.fromEntries(
+    Object.entries(trees).filter(([path]) => !POST_WORD_TREES.includes(path))
+  );
 }
 
 function isThreadPage(answer: unknown): answer is MyRepliesResponse {
@@ -994,7 +993,11 @@ function markedReferenceLink(row: ReferenceLink, post: CorrectedPost): Reference
   if (node === undefined) {
     return undefined;
   }
-  return post.mark.kind === "edited" ? { ...row, node } : { ...row, name: "", node };
+  if (post.mark.kind === "edited") {
+    return { ...row, node };
+  }
+  const { name_tree: _tree, ...kept } = row;
+  return { ...kept, name: "", node };
 }
 
 function markedGraphNode(
@@ -1040,7 +1043,7 @@ function markedNamesRead(
 }
 
 function deletedTarget(target: ReferenceTarget, deleted: PostDeletion): ReferenceTarget {
-  const { deleted_by: _by, text_tree: _tree, ...kept } = target;
+  const { deleted_by: _by, name_tree: _name, text_tree: _tree, ...kept } = target;
   return {
     ...kept,
     ...deletionMarks(deleted),

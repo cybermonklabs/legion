@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const (
@@ -206,6 +207,9 @@ func (s *server) getGoingRun(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) writeGoingRun(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) {
 	if answer, ok := s.readGoingRunWithPlan(w, r, id, caller); ok {
+		reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+		reader.Text(&answer.WordsTree, answer.Words)
+		reader.Resolve()
 		core.WriteJSON(w, http.StatusOK, answer)
 	}
 }
