@@ -171,6 +171,37 @@ unsafe fn hears(from: &str) {
                 looks();
                 kill(child, SIGKILL);
             }
+            // It is the first call of a thread, and that thread alone gets the signals.
+            "first-of-a-thread" => {
+                let mut its: sigset_t = std::mem::zeroed();
+                sigaddset(&raw mut its, SIGUSR1);
+                pthread_sigmask(SIG_BLOCK, &raw const its, std::ptr::null_mut());
+                let its = &its;
+                std::thread::scope(|all| {
+                    all.spawn(|| {
+                        pthread_sigmask(SIG_UNBLOCK, std::ptr::from_ref(its), std::ptr::null_mut());
+                        handle(SIGUSR1, false);
+                        let child = beside(|| {
+                            kill(me, SIGUSR1);
+                            nap();
+                        });
+                        looks();
+                        kill(child, SIGKILL);
+                    });
+                });
+            }
+            // At first it is one after which the kernel makes the call again.
+            "no-more-again" => {
+                (0..20).for_each(|_| handle(SIGUSR1, true));
+                let child = beside(|| {
+                    kill(me, SIGUSR1);
+                    nap();
+                });
+                is_ended(50);
+                handle(SIGUSR1, false);
+                looks();
+                kill(child, SIGKILL);
+            }
             "setitimer" => {
                 handle(SIGALRM, false);
                 setitimer_real(300);
@@ -829,6 +860,45 @@ pub fn main() {
         a.drain(..words);
     }
     let s = |i: usize| a.get(i).map(|s| s.as_str()).unwrap_or("");
+    // Goes to the first path, maps the files that come after the second one, and reads that one from there. It does not ask
+    // where its own program is, as the next line does: that is a whole path.
+    if s(0) == "mapped" {
+        for name in &a[3..] {
+            unsafe {
+                let f = must(open(c(name).as_ptr(), O_RDONLY) as _, "open");
+                assert_ne!(mmap(std::ptr::null_mut(), 1, PROT_READ, MAP_PRIVATE, f, 0), MAP_FAILED);
+                close(f);
+            }
+        }
+        std::env::set_current_dir(s(1)).unwrap();
+        println!("{}", std::fs::read(s(2)).unwrap().len());
+        return;
+    }
+    // Becomes the program at the second path by this call, with its own variables and the ones that come after it.
+    if s(0) == "becomes" {
+        let program = c(s(2));
+        let mut all: Vec<CString> = std::env::vars().map(|(name, value)| c(&format!("{name}={value}"))).collect();
+        all.extend(a[3..].iter().map(|one| c(one)));
+        let all: Vec<*const c_char> = all.iter().map(|one| one.as_ptr()).chain([std::ptr::null()]).collect();
+        let words = [program.as_ptr(), std::ptr::null()];
+        // The second call names no variables that anybody can read, and the kernel then starts nothing.
+        let bad = std::ptr::without_provenance::<*const c_char>(8);
+        unsafe {
+            match s(1) {
+                "execve" => syscall(SYS_execve, program.as_ptr(), words.as_ptr(), all.as_ptr()),
+                "execveat" => syscall(SYS_execveat, AT_FDCWD, program.as_ptr(), words.as_ptr(), all.as_ptr(), 0),
+                "execve-none" => {
+                    syscall(SYS_execve, program.as_ptr(), words.as_ptr(), std::ptr::null::<*const c_char>())
+                }
+                "execve-bad" => {
+                    assert_eq!(syscall(SYS_execve, program.as_ptr(), words.as_ptr(), bad), -1);
+                    return;
+                }
+                other => panic!("odd: no way to become a program named {other}"),
+            }
+        };
+        panic!("odd: {}: {}", s(2), std::io::Error::last_os_error());
+    }
     let own = std::env::current_exe().unwrap();
     match s(0) {
         "read" => show(s(1)),
@@ -893,6 +963,99 @@ pub fn main() {
                 }
             });
         }
+        // Opens a pipe by its name in the directory, to read or to write. While that call waits for somebody at the other end, the other
+        // thread goes to another directory, and then it is that one.
+        "waits-beside" => unsafe {
+            must(chdir(c(s(1)).as_ptr()) as _, "chdir");
+            let pipe = c(&format!("{}/{}", s(1), s(3)));
+            must(mkfifo(pipe.as_ptr(), 0o600) as _, "mkfifo");
+            std::thread::scope(|t| {
+                let (one, other) = if s(4) == "reads" { (O_RDONLY, O_WRONLY) } else { (O_WRONLY | O_CREAT, O_RDONLY) };
+                t.spawn(move || must(open(c(s(3)).as_ptr(), one, 0o600) as _, "open"));
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                must(chdir(c(s(2)).as_ptr()) as _, "chdir");
+                must(open(pipe.as_ptr(), other) as _, "open the other end");
+            });
+        },
+        // Reads a file once by its name in the directory, while another thread, or a process that has the same directory, goes back
+        // and forth between two. It says what it read.
+        "reads-beside" => unsafe {
+            let (one, two) = (c(s(2)), c(s(3)));
+            let is_over = std::sync::atomic::AtomicBool::new(false);
+            let goes = || {
+                while !is_over.load(std::sync::atomic::Ordering::Relaxed) {
+                    chdir(one.as_ptr());
+                    chdir(two.as_ptr());
+                }
+            };
+            let read = || println!("{}", std::fs::read_to_string(s(4)).unwrap());
+            must(chdir(one.as_ptr()) as _, "chdir");
+            if s(1) == "thread" {
+                std::thread::scope(|t| {
+                    t.spawn(goes);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    read();
+                    is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+                });
+            } else {
+                let child = must(syscall(SYS_clone, CLONE_FS | SIGCHLD, 0, 0, 0, 0), "clone");
+                if child == 0 {
+                    goes();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                read();
+                kill(child as _, SIGKILL);
+                waitpid(child as _, std::ptr::null_mut(), 0);
+            }
+        },
+        // Reads a file so many times by a link that it made to its own directory, while another thread, or a process that has
+        // the same directory, goes back and forth between two. It says how often it read which one.
+        "beside" => unsafe {
+            let by = std::env::current_dir().unwrap();
+            let (one, two, file) = (c(s(2)), c(s(3)), by.join("l").join(s(4)));
+            let goes = |times: usize| {
+                for _ in 0..times {
+                    chdir(one.as_ptr());
+                    chdir(two.as_ptr());
+                }
+            };
+            let read = || {
+                let mut said = std::collections::BTreeMap::new();
+                // So many times, and on until it has met both places.
+                let least: usize = s(5).parse().unwrap();
+                for times in 1..=10_000 {
+                    *said.entry(std::fs::read_to_string(&file).unwrap_or_else(|e| e.to_string())).or_insert(0) += 1;
+                    if times >= least && said.len() > 1 {
+                        break;
+                    }
+                }
+                println!("{said:?}");
+            };
+            std::os::unix::fs::symlink("/proc/self/cwd", by.join("l")).unwrap();
+            goes(1);
+            if s(1) == "thread" {
+                let ends = std::sync::atomic::AtomicBool::new(false);
+                std::thread::scope(|t| {
+                    t.spawn(|| {
+                        while !ends.load(std::sync::atomic::Ordering::Relaxed) {
+                            goes(1);
+                        }
+                    });
+                    read();
+                    ends.store(true, std::sync::atomic::Ordering::Relaxed);
+                });
+            } else {
+                let child = must(syscall(SYS_clone, CLONE_FS | SIGCHLD, 0, 0, 0, 0), "clone");
+                if child == 0 {
+                    goes(200_000);
+                    _exit(0);
+                }
+                read();
+                kill(child, SIGKILL);
+                waitpid(child, std::ptr::null_mut(), 0);
+            }
+            std::fs::remove_file(by.join("l")).unwrap();
+        },
         "link" => println!("{:?}", std::fs::read_link(s(1))),
         "list" => {
             let mut v: Vec<_> = std::fs::read_dir(s(1)).unwrap().map(|e| e.unwrap().file_name()).collect();
@@ -946,11 +1109,38 @@ pub fn main() {
             show_fd(must(open(at.cast(), O_RDONLY) as _, "open"));
         },
         "exec" => println!("{}", String::from_utf8_lossy(&Command::new(s(1)).output().unwrap().stdout)),
+        // Its child reads what the kernel says of it.
+        "child-reads" => {
+            let at = format!("/proc/{}/{}", std::process::id(), s(1));
+            println!("{}", Command::new("/bin/cat").arg(at).output().unwrap().stdout.len());
+        }
         // Its own memory is closed to other processes of the same user.
         "closed" => unsafe {
             prctl(PR_SET_DUMPABLE, 0);
             show(s(1));
         },
+        // It makes a directory, and in it files whose names are not UTF-8.
+        "own-ff" => {
+            let named = |last: &[u8]| std::ffi::OsString::from_vec([s(1).as_bytes(), last].concat());
+            std::fs::create_dir(s(1)).unwrap();
+            std::fs::write(named(b"/\xff"), "mine").unwrap();
+            std::fs::rename(named(b"/\xff"), named(b"/\xfe")).unwrap();
+            println!(
+                "{} {}",
+                std::fs::read_to_string(named(b"/\xfe")).unwrap(),
+                std::fs::read_dir(s(1)).unwrap().count()
+            );
+            std::fs::remove_dir_all(s(1)).unwrap();
+        }
+        // The same directory with a link in it that leads to such a name elsewhere.
+        "own-link-ff" => {
+            std::fs::create_dir(s(1)).unwrap();
+            let link = format!("{}/link", s(1));
+            let to = std::ffi::OsString::from_vec([s(2).as_bytes(), b"/\xff"].concat());
+            std::os::unix::fs::symlink(to, &link).unwrap();
+            println!("{}", std::fs::read_to_string(link).is_ok());
+            std::fs::remove_dir_all(s(1)).unwrap();
+        }
         "own-temp" => {
             std::fs::write(s(1), "mine").unwrap();
             show(s(1));
@@ -1074,6 +1264,15 @@ pub fn main() {
         },
         // Looks at a path again and again while a timer sends signals, until one of them ended a look.
         "ended" => unsafe { ended(s(1) == "restart", s(2).parse().unwrap(), s(3)) },
+        // Sets a handler that lets a signal end calls, once it is told to.
+        "handles-when-told" => {
+            println!("ready");
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).unwrap();
+            unsafe { handle(SIGUSR1, false) };
+            println!("done");
+            std::io::stdin().read_line(&mut line).unwrap();
+        }
         // Has a handler for Ctrl-C, as each Python, and waits for the program that it starts.
         "waits" => unsafe {
             handle(SIGINT, false);

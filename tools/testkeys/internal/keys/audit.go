@@ -3,7 +3,6 @@ package keys
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -22,9 +21,27 @@ import (
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
 )
 
+// auditedC is the module versions whose C, C++, assembly and header files a person has read.
+// Membership is what lets such a module be keyed at all, so an entry is added by this rule:
+//
+//   - Read every C, C++, assembly and header file of the module, and every cgo preamble, taking
+//     no side of any #if. Read a file whole where it is short; over a long one, search every line
+//     for what the audit below refuses: an include that a macro makes, an absolute or climbing
+//     include, .incbin, .include, a trigraph, a raw string literal.
+//   - Look as well for what the audit cannot see: a symbol of this repository, a call or jump out
+//     of the module, a linkname into the runtime that harmlessLinks does not hold, and a file the
+//     build reads at run time.
+//   - Write in the pull request which files were read whole and which were searched, with the
+//     counts, so a later reader can judge the entry by the same rule.
+//
+// The audit re-reads those same files on every run and refuses what it cannot follow, and the
+// checksum pins the bytes that were read, so a new version is unlisted until someone reads it.
+// An entry is one h1 line of a go.sum of this repository, with the space before the version
+// written as @.
 var auditedC = []string{
 	"github.com/1password/onepassword-sdk-go@v0.4.1 h1:My/Q2QXemep0I0qHgGrOs7EEzpPh2QZ1/II+S3YqOG0=",
 	"github.com/cespare/xxhash/v2@v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=",
+	"github.com/cloudflare/circl@v1.6.3 h1:9GPOhQGF9MCYUeXyMYlqTR6a5gTrgR/fBLXvUgtVcg8=",
 	"github.com/coder/websocket@v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=",
 	"github.com/dgraph-io/ristretto@v0.2.0 h1:XAfl+7cmoUDWW/2Lx8TGZQjjxIQ2Ley9DSf52dru4WE=",
 	"github.com/klauspost/compress@v1.21.0 h1:sGk6j2IOVftytfzKQhHFlCqk29knNsn5S4tp4k0vNGw=",
@@ -33,6 +50,7 @@ var auditedC = []string{
 	"github.com/modern-go/reflect2@v1.0.3-0.20250322232337-35a7c28c31ee h1:W5t00kpgFdJifH4BDsTlE89Zl93FEloxaWZfGcifgq8=",
 	"github.com/pganalyze/pg_query_go/v6@v6.2.5 h1:i7dvkA5167th3rXtk0jv9+r5DeJd4GqeGOVKuMTda8s=",
 	"github.com/pierrec/lz4/v4@v4.1.21 h1:yOVMLb6qSIDP67pl/5F7RepeKYu/VmTyEXvuMI5d9mQ=",
+	"github.com/pjbgf/sha1cd@v0.7.0 h1:ZRNPKHj+gfkLBf0KJv/p1Hmz+7bqCT5o311YX0nq+DA=",
 	"github.com/pulumi/pulumi/sdk/v3@v3.268.0 h1:j9XuukM7q4Y3cqAxVXr9LCx82Nn7OxqsNrB8y7Y+jUg=",
 	"github.com/segmentio/asm@v1.1.3 h1:WM03sfUOENvvKexOLp+pCqgb/WDjsi7EK8gIsICtzhc=",
 	"github.com/tetratelabs/wazero@v1.12.0 h1:DuWcpNu/FzgEXgGBDp8J1Spc+CWOvvtvVyjKlaZopYU=",
@@ -55,10 +73,13 @@ var (
 	splice   = regexp.MustCompile(`\\[ \t\v\f]*\n`)
 )
 
+const auditFormat = "c-audit/v2"
+
 type audit struct {
-	Why   string   `json:"why,omitempty"`
-	Names []string `json:"names,omitempty"`
-	Links []link   `json:"links,omitempty"`
+	Format string   `json:"format"`
+	Why    string   `json:"why,omitempty"`
+	Names  []string `json:"names,omitempty"`
+	Links  []link   `json:"links,omitempty"`
 }
 
 func (r *run) audit(ctx context.Context, st *pkgState) (string, error) {
@@ -66,16 +87,35 @@ func (r *run) audit(ctx context.Context, st *pkgState) (string, error) {
 	if !slices.Contains(auditedC, st.pkg.Module) {
 		return built + st.pkg.Module + " is not a version testkeys has audited", nil
 	}
-	key := store.Key("c-audit/v1", r.e.Analyser, st.pkg.Module)
+	// Under the go command the audit starts from the files that the package compiles, as the go
+	// command lists them, and the assembler runs in the package's directory. In ci it reads the
+	// whole module. A package with a cgo file comes here only in ci (preprocess).
+	var start, rel []string
+	base := ""
+	if r.e.BazelRoot == "" {
+		base = st.pkg.Dir
+		for _, file := range st.pkg.Others {
+			if isCompiled(file) {
+				start = append(start, file)
+				name, _ := filepath.Rel(st.pkg.Root, file)
+				rel = append(rel, filepath.ToSlash(name))
+			}
+		}
+	}
+	parts := []string{auditFormat, r.e.Analyser, st.pkg.Module}
+	if base != "" {
+		parts = append(append(parts, st.pkg.Path), rel...)
+	}
+	key := store.Key(parts...)
 	var a audit
-	if b, ok := r.get(ctx, key); !ok || json.Unmarshal(b, &a) != nil {
-		var err error
-		if a, err = auditC(st.pkg.Root); err != nil {
+	if !r.readRecord(ctx, key, &a) || a.Format != auditFormat {
+		found, err := auditC(st.pkg.Root, start, base)
+		if err != nil {
 			return "", err
 		}
-		if b, err := json.Marshal(a); err == nil {
-			r.put(ctx, key, b)
-		}
+		a = found
+		a.Format = auditFormat
+		r.keepRecord(ctx, key, a)
 	}
 	if a.Why != "" {
 		return built + "its module fails the audit: " + a.Why, nil
@@ -95,7 +135,14 @@ func (r *run) audit(ctx context.Context, st *pkgState) (string, error) {
 
 func (r *run) shadow(ctx context.Context, names []string) (string, string, error) {
 	if r.repo == nil {
+		// The packages under test are in the checkout. A package of the repository's own modules
+		// is not always: a replace directive can take one from a copy outside it, such as the
+		// hooked nats-server that packages/envoy/scripts/forced-order.sh builds, where git has
+		// nothing to list.
 		root := r.e.BazelRoot
+		if root == "" && len(r.bin.Tests) > 0 {
+			root = r.bin.Tests[0].Dir
+		}
 		if root == "" {
 			for _, st := range r.states {
 				if st.pkg.Own {
@@ -104,8 +151,14 @@ func (r *run) shadow(ctx context.Context, names []string) (string, string, error
 				}
 			}
 		}
+		r.searched = root
 		out, err := exec.CommandContext(ctx, "git", "-C", root, "ls-files", "--full-name", "-z", "--", ":/").Output()
 		if err != nil {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) && len(bytes.TrimSpace(exit.Stderr)) > 0 {
+				first, _, _ := strings.Cut(strings.TrimSpace(string(exit.Stderr)), "\n")
+				return "", "", fmt.Errorf("%w: %s", err, first)
+			}
 			return "", "", err
 		}
 		r.repo = strings.Split(string(out), "\x00")
@@ -124,16 +177,20 @@ func (r *run) shadow(ctx context.Context, names []string) (string, string, error
 	return "", "", nil
 }
 
-func auditC(root string) (audit, error) {
+// auditC reads the C, C++, assembly and header files of the module at root and the includes they
+// name. With start, it reads those files and what they include in place of every file of the
+// module. With base, the directory the go command runs the assembler in, an assembly include that
+// climbs is read from there when the file it names is inside the module.
+func auditC(root string, start []string, base string) (audit, error) {
 	var found audit
 	named := map[string][]string{}
-	var queue []string
+	queue := slices.Clone(start)
 	err := filepath.WalkDir(root, func(file string, d fs.DirEntry, err error) error {
 		if err != nil || !d.Type().IsRegular() {
 			return err
 		}
 		named[d.Name()] = append(named[d.Name()], file)
-		if cSources[strings.ToLower(filepath.Ext(file))] {
+		if start == nil && cSources[strings.ToLower(filepath.Ext(file))] {
 			queue = append(queue, file)
 		}
 		return nil
@@ -166,8 +223,8 @@ func auditC(root string) (audit, error) {
 			return found, err
 		}
 		if filepath.Ext(file) == ".go" {
-			if src, err = preamble(file, src); err != nil {
-				return found, err
+			if src, err = Preamble(src); err != nil {
+				return found, fmt.Errorf("%s: %w", filepath.ToSlash(rel), err)
 			}
 		}
 		code, includes, err := cScan(src)
@@ -192,7 +249,22 @@ func auditC(root string) (audit, error) {
 			case filepath.IsAbs(name):
 				found.Why = fmt.Sprintf("%s includes %s, an absolute path", filepath.ToSlash(rel), name)
 			case slices.Contains(strings.Split(name, "/"), ".."):
-				found.Why = fmt.Sprintf("%s includes %s, a climbing path", filepath.ToSlash(rel), name)
+				// The go command runs the assembler in the package's directory, and the assembler
+				// opens an include from there before it searches anywhere else, so a name that
+				// climbs can still name a file of this module. rules_go runs it in the execution
+				// root, which such a name climbs out of first, so ci refuses it.
+				target, inside := "", false
+				if base != "" && assembly[file] {
+					target = filepath.Join(base, filepath.FromSlash(name))
+					info, err := os.Stat(target)
+					inside = err == nil && info.Mode().IsRegular() && within(target, root)
+				}
+				if !inside {
+					found.Why = fmt.Sprintf("%s includes %s, a climbing path", filepath.ToSlash(rel), name)
+					break
+				}
+				queue = append(queue, target)
+				assembly[target] = true
 			default:
 				for _, candidate := range named[path.Base(name)] {
 					if strings.HasSuffix(filepath.ToSlash(candidate), "/"+path.Clean(name)) {

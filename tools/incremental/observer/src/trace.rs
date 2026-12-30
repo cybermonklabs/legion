@@ -181,7 +181,7 @@ mod tests {
     fn a_program_has_nothing_of_the_call_of_the_thread_whose_number_it_gets() {
         let (two, world) = (Two::new(), World::new(Settings::default(), &[], String::new()));
         let options = (PTRACE_O_TRACEEXEC | PTRACE_O_TRACESYSGOOD) as c_ulong;
-        for tid in crate::mem::threads(two.pid) {
+        for tid in crate::mem::threads(two.pid).unwrap() {
             assert_eq!(unsafe { ptrace(PTRACE_SEIZE, tid, 0, options) }, 0);
         }
         let at = SocketAddr::from(([127, 0, 0, 1], 7001));

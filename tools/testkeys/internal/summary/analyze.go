@@ -57,6 +57,8 @@ type analysis struct {
 	p    *Package
 	s    *Summary
 	vars map[types.Object]string
+	// inits and literals are how many init functions, and function literals of variables, the files so far hold.
+	inits, literals int
 }
 
 type fileScan struct {
@@ -134,7 +136,7 @@ func (a *analysis) file(f File) (inits []string) {
 func (a *analysis) add(d Decl, h hash.Hash, m *mentions) {
 	d.Local = hex.EncodeToString(h.Sum(nil))
 	delete(m.refs, d.ID)
-	d.Refs = sorted(m.refs)
+	d.Refs, d.Entry = sorted(m.refs), m.entry
 	if m.unresolved != "" && a.s.Unknown == "" {
 		a.s.Unknown = d.ID + " uses the name " + m.unresolved + ", which the type checker did not resolve"
 	}
@@ -170,12 +172,48 @@ func (a *analysis) source(fs *fileScan, h hash.Hash, node ast.Node, m *mentions)
 	writeTokens(h, fs.Src, fs.tf.Offset(node.Pos()), fs.tf.Offset(node.End()), func(offset int) string { return m.names[fs.tf.Pos(offset)] })
 }
 
+// place says where a declaration stands. Number is its number among those that have no name of their own.
+func (a *analysis) place(fs *fileScan, node ast.Node, number int) *Place {
+	from, to := fs.tf.Offset(node.Pos()), fs.tf.Offset(node.End())
+	first, last := fs.tf.Position(node.Pos()), fs.tf.Position(node.End())
+	p := &Place{File: first.Filename, From: first.Line, To: last.Line}
+	h := sha256.New()
+	store.WriteParts(h, strconv.Itoa(number))
+	eachToken(fs.Src[from:to], func(offset int, tok token.Token, _ string) {
+		if tok == token.COMMENT {
+			return
+		}
+		at := fs.tf.Position(fs.tf.Pos(from + offset))
+		store.WriteParts(h, at.Filename, strconv.Itoa(at.Line))
+		if at.Filename != first.Filename || at.Line < p.From || at.Line > p.To {
+			p.From, p.To = 0, 0
+		}
+	})
+	p.Lines = hex.EncodeToString(h.Sum(nil))
+	return p
+}
+
+// literals counts the function literals of an expression that stand in no other one.
+func literals(values []ast.Expr) (n int) {
+	for _, v := range values {
+		ast.Inspect(v, func(node ast.Node) bool {
+			_, is := node.(*ast.FuncLit)
+			if is {
+				n++
+			}
+			return !is
+		})
+	}
+	return n
+}
+
 func (a *analysis) funcDecl(fs *fileScan, from token.Pos, d *ast.FuncDecl, nInit *int) (initID string) {
 	fn, _ := a.p.Info.Defs[d.Name].(*types.Func)
 	if fn == nil || d.Name.Name == "_" {
 		return ""
 	}
 	decl := Decl{ID: declID(fn), Kind: "func", File: fs.Name}
+	number := 0
 	inTest := strings.HasSuffix(fs.Name, "_test.go")
 	var example *doc.Example
 	switch name := d.Name.Name; {
@@ -186,6 +224,8 @@ func (a *analysis) funcDecl(fs *fileScan, from token.Pos, d *ast.FuncDecl, nInit
 		decl.ID = a.p.Path + ".init#" + fs.Name + "#" + strconv.Itoa(*nInit)
 		initID = decl.ID
 		*nInit++
+		number = a.inits
+		a.inits++
 		decl.Task = d.Body != nil && statements(d.Body.List)
 		a.s.Task = a.s.Task || decl.Task
 	case inTest && (isTest(name, "Test") && hasOnlyParam(fn, "T") || isTest(name, "Fuzz") && hasOnlyParam(fn, "F")):
@@ -202,10 +242,29 @@ func (a *analysis) funcDecl(fs *fileScan, from token.Pos, d *ast.FuncDecl, nInit
 	if example != nil {
 		store.WriteParts(h, "output", example.Output, strconv.FormatBool(example.Unordered))
 	}
+	decl.Place = a.place(fs, d, number)
+	decl.Sig, decl.SigRefs = a.signature(fs, d, m)
 	decl.Writes, decl.Through = writtenVars(a.p.Info, d, false)
 	decl.Mutates, decl.Calls = receiverWrites(a.p.Info, d)
+	decl.Items, decl.Escaping = a.subtests(fs, from, d, decl.ID)
 	a.add(decl, h, m)
 	return initID
+}
+
+// signature hashes a function without its body, and names what that part mentions.
+func (a *analysis) signature(fs *fileScan, d *ast.FuncDecl, whole *mentions) (string, []string) {
+	head, end := a.newMentions(), d.End()
+	if d.Body != nil {
+		end = d.Body.Pos()
+		a.mention(head, d, map[ast.Node]bool{d.Body: true}, nil)
+	} else {
+		a.mention(head, d, nil, nil)
+	}
+	delete(head.refs, declID(a.p.Info.Defs[d.Name]))
+	h := sha256.New()
+	store.WriteParts(h, "signature", a.p.Name, a.p.Language)
+	writeTokens(h, fs.Src, fs.tf.Offset(d.Pos()), fs.tf.Offset(end), func(offset int) string { return whole.names[fs.tf.Pos(offset)] })
+	return hex.EncodeToString(h.Sum(nil)), sorted(head.refs)
 }
 
 // statements reports whether a body holds a statement that the compiler writes code for. An init
@@ -236,12 +295,7 @@ func hasOnlyParam(fn *types.Func, typeName string) bool {
 	if sig.Params().Len() != 1 || sig.Results().Len() != 0 || sig.TypeParams().Len() != 0 {
 		return false
 	}
-	ptr, ok := types.Unalias(sig.Params().At(0).Type()).(*types.Pointer)
-	if !ok {
-		return false
-	}
-	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
-	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "testing" && named.Obj().Name() == typeName
+	return isTesting(sig.Params().At(0).Type(), typeName)
 }
 
 func (a *analysis) typeSpec(fs *fileScan, from token.Pos, s *ast.TypeSpec) {
@@ -284,9 +338,11 @@ func (a *analysis) varSpec(fs *fileScan, from token.Pos, s *ast.ValueSpec, nBlan
 	for _, v := range s.Values {
 		runs = runs || !inert(a.p.Info, v)
 	}
+	place := a.place(fs, s, a.literals)
+	a.literals += literals(s.Values)
 	for i, name := range s.Names {
 		obj := a.p.Info.Defs[name]
-		decl := Decl{ID: declID(obj), Kind: "var", File: fs.Name, Runs: runs}
+		decl := Decl{ID: declID(obj), Kind: "var", File: fs.Name, Place: place, Runs: runs}
 		if name.Name == "_" {
 			decl.ID = a.p.Path + "._#" + fs.Name + "#" + strconv.Itoa(*nBlank)
 			*nBlank++
@@ -307,7 +363,7 @@ func (a *analysis) varSpec(fs *fileScan, from token.Pos, s *ast.ValueSpec, nBlan
 
 func inert(info *types.Info, e ast.Expr) bool {
 	e = ast.Unparen(e)
-	if constant(info, e) {
+	if isConstant(info, e) {
 		return true
 	}
 	switch e := e.(type) {
@@ -330,7 +386,7 @@ func inert(info *types.Info, e ast.Expr) bool {
 		_, isStruct := t.(*types.Struct)
 		for _, elt := range e.Elts {
 			if kv, ok := elt.(*ast.KeyValueExpr); ok {
-				if !isStruct && !constant(info, kv.Key) {
+				if !isStruct && !isConstant(info, kv.Key) {
 					return false
 				}
 				elt = kv.Value
@@ -345,7 +401,7 @@ func inert(info *types.Info, e ast.Expr) bool {
 			return false
 		}
 		if info.Types[e.Fun].IsType() {
-			return constant(info, e.Args[0])
+			return isConstant(info, e.Args[0])
 		}
 		id, ok := ast.Unparen(e.Fun).(*ast.Ident)
 		if !ok {
@@ -392,7 +448,7 @@ func allocates(info *types.Info, e ast.Expr) bool {
 	return false
 }
 
-func constant(info *types.Info, e ast.Expr) bool {
+func isConstant(info *types.Info, e ast.Expr) bool {
 	tv := info.Types[e]
 	return tv.Value != nil || tv.IsNil()
 }

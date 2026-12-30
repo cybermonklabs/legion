@@ -1,0 +1,74 @@
+package runtime
+
+import (
+	"internal/runtime/atomic"
+	"internal/stringslite"
+)
+
+// legionTell is told what the program asks the runtime about itself or the machine: what it asked, the function that asked,
+// and for a place the file and the line that it was given.
+var legionTell func(what, asker, file string, line int)
+
+func LegionTell(to func(what, asker, file string, line int)) { legionTell = to }
+
+func LegionAsked(what string) { legionAsked(what, "", 0) }
+
+// legionAsked names as the asker the first function outside the runtime. One that the compiler built into its caller goes by
+// the caller's name.
+func legionAsked(what, file string, line int) {
+	if legionTell == nil {
+		return
+	}
+	var pcs [32]uintptr
+	asker := ""
+	for _, pc := range pcs[:callers(1, pcs[:])] {
+		f := findfunc(pc - 1)
+		if !f.valid() {
+			continue
+		}
+		name := funcname(f)
+		if !stringslite.HasPrefix(name, "runtime.") && !stringslite.HasPrefix(name, "runtime/") {
+			asker = name
+			break
+		}
+	}
+	// The hook looks at stacks to do its work.
+	if !stringslite.HasPrefix(asker, "HOOK.") {
+		legionTell(what, asker, file, line)
+	}
+}
+
+// legionEntry is called by Func.Entry, which Frames.Next calls as well.
+func legionEntry() {
+	var pcs [1]uintptr
+	if callers(2, pcs[:]) == 1 && stringslite.HasPrefix(funcname(findfunc(pcs[0]-1)), "runtime.") {
+		return
+	}
+	legionAsked("text", "", 0)
+}
+
+// legionFileLine is for an address outside the function that is asked. In a plain test binary the code of a small function can
+// stand there, built into this one, and in the recorded binary the marks can keep it out: then the two give different places.
+func legionFileLine(f *Func, pc uintptr) {
+	if fn := f.raw(); !fn.isInlined() && findfunc(pc)._func != fn {
+		legionAsked("text", "", 0)
+	}
+}
+
+func legionPlace(pc uintptr) {
+	if f := findfunc(pc); f.valid() {
+		u, uf := newInlineUnwinder(f, pc)
+		file, line := u.fileLine(uf)
+		legionAsked("place", file, line)
+	}
+}
+
+var legionMask atomic.Uint32
+
+// LegionMask notes that a program asks the kernel which processors it may use. It is called where the stack may not grow, so
+// it tells nobody.
+//
+//go:nosplit
+func LegionMask() { legionMask.Store(1) }
+
+func LegionMasked() bool { return legionMask.Load() != 0 }

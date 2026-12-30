@@ -252,7 +252,8 @@ Use them only if the new result is the same as one from nothing.
   A path is where the thing really is, with no link on the way to it, from the root or absolute.
   `began` and `ended` are moments before and after all that the unit did, in nanoseconds of the system clock.
   Without them the time counts from when the engine gave the unit out until it heard of the end, so give them where one process runs several units one after the other.
-  Where another unit that ran at the same time changed such a place, by its own `changed` or by an output, nobody knows what this one saw: its record is not used, the run says so and names the other unit and the place, and the next run starts it.
+  Where another unit that ran at the same time changed such a place, by its own `changed` or by an output, nobody knows what this one saw: its record is not used, the run says so and names the other unit and the place, and the next run starts it with nothing beside it.
+  So a unit must not wait for something that another unit does, unless it names that one in its `needs`: alone, it waits without an end. With `--jobs 1` it always did.
   The other unit loses nothing by that, and neither do two units that only write to one place.
 
 An output that is a symbolic link is kept as the link: its text is the output, and the engine never reads through it to keep it, nor writes through it to put it back.
@@ -419,10 +420,16 @@ So the engine adds the question `{"place": "lib"}`, or `{"place": ""}` for the r
 
 - one of its questions names a path in the place, or for the root an absolute path in it, also by a symbolic link that leads there;
 - a call of the unit named a file of the place by its whole path, where the engine watched (see below): a path that it read from a file, one that it put together out of pieces, one through `/proc/self/cwd`, one that is not there, and `getcwd`, by which a program asks where it is. What the recorder does to start your program, before it runs, does not count: the path of your program is one of its arguments (below);
+- a process of the unit read `environ`, `maps`, `smaps` or `numa_maps` of itself or of another process of the work in `/proc`, where the engine watched, and the location of the place is in it: in a variable that this process was started with, or as the path of a file that it has mapped, other than its own program;
+- the unit was given a variable that holds the location of the place, where the engine watched: your program started it with one, or a process of the unit started another program with one.
+  The engine sees what each program is started with, and not who reads it, and it doesn't see a variable that a process sets for itself.
+  The variables that the engine gave your program do not count here, with the values that they had, since the next line is about them;
 - the value of a variable that it used, or an argument of your program, holds the location of the place: whoever has that can make a whole path of its own;
 - one of its outputs holds the path in its bytes.
 
 Such a unit runs again when the place is another directory.
+If you hear yourself which unit reads such a variable, by whichever way, name the variable in your first line: `"hears": ["PWD"]`.
+Then the engine doesn't count what holds it, and you name `{"place": ""}` in `asked` for each unit that read it.
 A file that you name in `parts` does not count: you say there which questions stand for it.
 An answer that the engine keeps rests on a place in the same way: where its text, each text in its value or its file holds the location, or where a question that it rests on names a path in the place.
 It is asked again when the place is another directory.
@@ -482,6 +489,13 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   With `"start": true`, a part goes out only as far as the program used it to start, such as its own file: `[{"files": ["build/unit-test"], "asked": [0], "start": true}]`.
   For that, the program looks at `$INCREMENTAL_MARK/ready/<unit>` right before the unit's own code begins.
   A file that is used after that look or open at it, and each file where the look never comes, counts as if you had not named it.
+  Say in `"after"` which questions stand for the bytes of these files, if you can: `"after": [1]`.
+  Then such a file goes out also where the unit used it after that look, and the questions in `after` count for the unit beside those in `asked`.
+  They have to say all that the bytes depend on. If the location of the project is in them, name that too: a unit that read them can know it.
+  If your program makes the marks itself, all that it reads outside the units counts for each later one, and so does the program of another unit.
+  Then no question in `after` helps, so let a process of its own do each unit and make its marks.
+  That holds only for a file that was one and the same at each use: a file that somebody replaced or wrote to counts as if you had not named it.
+  A write of a unit that ran beside this one is one of these, whichever of the two came first.
   If a process does several units one after another, only the first has a start.
   If it does several at once, it looks for each, and the start is over at the first look.
   What lies at the path of such a file goes out too.
@@ -497,7 +511,12 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   A tool's memory may be left out where it only makes the tool faster.
   Where it can also hold the result of work that nobody watched, name in `unless` the file that shows it: `"unless": ["/home/me/.cache/go-build/testexpire.txt"]`.
   `go test` looks at that file before it takes the result of a test from its cache, and the test does not run then, so nobody sees what it would have used.
-  If anything of the unit looked at one of these paths, the whole part counts as if you had not named it.
+  If anything of the unit looked at one of these paths, each file of the part counts that was there when the unit looked, and so do these paths.
+  A file that was not there gave the unit nothing.
+  So the unit did what it does with an empty memory, and the engine saw what it used for that.
+  Such a file goes out if nothing was there at each look of the unit, apart from what the unit made there itself, and if only the programs in `by` looked for it.
+  It counts where a unit that ran beside this one changed anything there, whichever of the two came first.
+  A link at its path and the listing of its directory count as before.
   Every look counts: by any process, also where nothing is there, and also where the unit made the file itself.
   If you cannot name such a file, do not use `by` for that memory.
   You need `--accept plug-in` for this too, and without a watched run such a part takes nothing out.
@@ -559,6 +578,12 @@ So before the run ends or a unit starts, the engine finds each answer once more 
 Where one is another answer now, the engine decides all units once more, and from then on it forgets every look at each output that it puts back.
 An edit that somebody makes after the look counts in the next run at the latest: this run may keep a unit on what it saw, and the next run runs it.
 A file whose times changed and whose bytes, kind, permissions and target did not, as when another environment hard-links it from a shared cache, has not changed.
+A file that somebody has open for writing, such as a database that a notebook uses, does not run its units: only another content does.
+Who has a file mapped in memory can change it without another time, so each run reads such a file once for its decisions, and once more after each unit that had known it before.
+That goes on until a run finds that nobody has it open.
+Three things are not seen: what is written through memory while a unit runs and taken back before the unit ends; what is written so while a unit runs that never used the file before, where the engine does not watch; and, on a file system in memory such as `/dev/shm`, what somebody writes so who opened the file after a run had read it.
+`status` names each such file in a line that begins with `open`.
+A unit whose own output is still open for writing when it ends runs again, as nobody knows what the output will hold.
 `status` looks at each path once as well, since it runs nothing, and so do the reruns of `check`, which the engine starts itself.
 `host` looks anew for each decision: the host runs the units itself.
 

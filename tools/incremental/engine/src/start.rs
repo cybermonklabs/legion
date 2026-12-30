@@ -121,6 +121,9 @@ pub type Pipes = (Box<dyn Write>, Box<dyn Read + Send>);
 pub trait Started {
     /// Takes its input and its output. They can be taken once.
     fn pipes(&mut self) -> Option<Pipes>;
+    /// Takes what its first line says: the location of each place beside the root, by the name of the place, and the variables of
+    /// which it hears itself who reads them.
+    fn greeted(&mut self, _places: Vec<(String, String)>, _hears: Vec<String>) {}
     /// Whether this program is watched, and some process of it marked the begin of this unit.
     fn is_marked(&mut self, unit: &str) -> bool;
     /// What a unit used that has just ended and made these files, or `None` where nobody watched. The plug-in answers for
@@ -129,6 +132,11 @@ pub trait Started {
     /// Which of these files, with all below them, the program of a unit used only to start, before its look at
     /// `$INCREMENTAL_MARK/ready/<unit>`. Each is named as in the questions. There are none where nobody watched.
     fn at_start(&mut self, _unit: &str, _files: &[PathBuf]) -> Vec<String> {
+        Vec::new()
+    }
+    /// Which of these files the program of a unit used as it started, and were one and the same file at each later use too. Each is
+    /// named as in the questions. There are none where nobody watched.
+    fn unchanged(&mut self, _unit: &str, _files: &[PathBuf]) -> Vec<String> {
         Vec::new()
     }
     /// What of these files, with all below them, only these programs used for a unit. Each is named as in the questions. It
@@ -140,6 +148,11 @@ pub trait Started {
     /// [`Started::seen`].
     fn looked_at(&mut self, _unit: &str, _files: &[PathBuf]) -> bool {
         true
+    }
+    /// Those of these files, with all below them, that were not there whenever a unit looked at them, without those in `but`. Each
+    /// is named as in the questions. It has to be asked before [`Started::seen`]. There are none where nobody watched.
+    fn missed(&mut self, _unit: &str, _files: &[PathBuf], _but: &[PathBuf]) -> Vec<String> {
+        Vec::new()
     }
     /// What its processes used outside the units, where the client accepts [`PLUG_IN`]. It is in the record of a unit only
     /// if the same family of processes did that unit.
@@ -398,7 +411,7 @@ mod watched {
             };
             let process =
                 observer::start(&handed.command, &settings.root, &handed.environment, &settings, true).on(program)?;
-            Ok(Box::new(Watched { process, born }))
+            Ok(Box::new(Watched { process, born, hears: Vec::new() }))
         }
     }
 
@@ -414,12 +427,19 @@ mod watched {
         process: observer::Watched,
         /// What the first process got from the engine and what no recorder can see it use. It counts for every unit.
         born: Vec<(Question, Answer)>,
+        /// The variables of which the program hears itself who reads them.
+        hears: Vec<String>,
     }
 
     impl Started for Watched {
         fn pipes(&mut self) -> Option<Pipes> {
             let (to, from) = self.process.pipes()?;
             Some((Box::new(to), Box::new(from)))
+        }
+
+        fn greeted(&mut self, places: Vec<(String, String)>, hears: Vec<String>) {
+            self.process.places(places.into_iter().map(|(name, at)| (name, at.into_bytes())).collect());
+            self.hears = hears;
         }
 
         fn is_marked(&mut self, unit: &str) -> bool {
@@ -430,6 +450,10 @@ mod watched {
             self.process.at_start(unit, files)
         }
 
+        fn unchanged(&mut self, unit: &str, files: &[PathBuf]) -> Vec<String> {
+            self.process.unchanged(unit, files)
+        }
+
         fn used_by(&mut self, unit: &str, files: &[PathBuf], programs: &[PathBuf]) -> Vec<String> {
             self.process.used_by(unit, files, programs)
         }
@@ -438,16 +462,20 @@ mod watched {
             self.process.looked_at(unit, files)
         }
 
+        fn missed(&mut self, unit: &str, files: &[PathBuf], but: &[PathBuf]) -> Vec<String> {
+            self.process.missed(unit, files, but)
+        }
+
         fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen> {
             let seen = self.process.seen(unit, made, parts);
             let missing = seen.missing();
             let kind = ["moved".to_owned()];
             let moved = seen.gaps.iter().chain(&seen.accepted).any(|gap| accepts(&kind, gap));
-            let mut own = facts(seen.asked);
+            let mut own = facts(seen.asked, &self.hears);
             own.extend(self.born.iter().cloned());
             let accepted = |what| (Question::Accepted(what), Answer::Found(ACCEPTED.to_owned()));
             own.extend(seen.accepted.into_iter().map(accepted));
-            let lists = seen.shared.into_iter().map(|(name, used)| (name, facts(used))).collect();
+            let lists = seen.shared.into_iter().map(|(name, used)| (name, facts(used, &self.hears))).collect();
             let stamps = self.process.read_now().into_iter().map(|one| {
                 let observer::answer::Stamp { dev, ino, size, mtime, ctime } = one.stamp;
                 let (file, size) = ((dev, ino), size.unsigned_abs());
@@ -463,17 +491,17 @@ mod watched {
             let missing = seen.missing();
             let kind = ["moved".to_owned()];
             let moved = seen.gaps.iter().chain(&seen.accepted).any(|gap| accepts(&kind, gap));
-            let mut own = facts(seen.asked);
+            let mut own = facts(seen.asked, &self.hears);
             own.extend(self.born.iter().filter(|(question, _)| *question == Question::Variables(())).cloned());
             let accepted = |what| (Question::Accepted(what), Answer::Found(ACCEPTED.to_owned()));
             own.extend(seen.accepted.into_iter().map(accepted));
-            let lists = seen.shared.into_iter().map(|(name, used)| (name, facts(used))).collect();
+            let lists = seen.shared.into_iter().map(|(name, used)| (name, facts(used, &self.hears))).collect();
             let (names, knows_root) = (seen.names, seen.knows_root);
             Some(Seen { own, lists, names, missing, moved, stamps: Stamps::default(), knows_root })
         }
 
         fn beside(&mut self) -> Vec<(Question, Answer)> {
-            facts(self.process.beside())
+            facts(self.process.beside(), &self.hears)
         }
 
         fn kill(&mut self) {
@@ -486,8 +514,10 @@ mod watched {
         }
     }
 
-    fn facts(used: Vec<(Ask, Got)>) -> Vec<(Question, Answer)> {
-        used.into_iter().map(|(ask, got)| (question(ask), answer(got))).collect()
+    /// The questions for these uses, but not for the variables that the program hears itself.
+    fn facts(used: Vec<(Ask, Got)>, hears: &[String]) -> Vec<(Question, Answer)> {
+        let is_heard = |ask: &Ask| matches!(ask, Ask::Told(name, _) if hears.contains(name));
+        used.into_iter().filter(|(ask, _)| !is_heard(ask)).map(|(ask, got)| (question(ask), answer(got))).collect()
     }
 
     fn question(ask: Ask) -> Question {
@@ -500,7 +530,7 @@ mod watched {
             Ask::Others(path, own) => Question::OthersIn(path, own),
             Ask::May(path, what) => Question::May(path, what),
             Ask::Host(name) => Question::Host(name),
-            Ask::Place(name) => Question::Place(name),
+            Ask::Place(name) | Ask::Told(_, name) => Question::Place(name),
         }
     }
 

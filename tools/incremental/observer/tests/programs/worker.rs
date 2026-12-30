@@ -105,7 +105,27 @@ fn main() {
             "read" => drop(read(&what)),
             // Opens a file and keeps it open.
             "hold" => held.push(std::fs::File::open(&what).expect("a file")),
+            // The same for a directory from which it only goes on, and no link.
+            "hold-path" => {
+                use std::os::unix::fs::OpenOptionsExt;
+                let how = libc::O_PATH | libc::O_NOFOLLOW;
+                held.push(std::fs::File::options().read(true).custom_flags(how).open(&what).expect("a directory"));
+            }
             "let-go" => held.clear(),
+            "goes" => std::env::set_current_dir(&what).expect("a directory"),
+            // By the directory that it opened last: a file in it, and its names.
+            "read-held" => {
+                let (dir, name) = (held.last().expect("a directory"), std::ffi::CString::new(what).expect("a name"));
+                unsafe { libc::close(libc::openat(dir.as_raw_fd(), name.as_ptr(), libc::O_RDONLY)) };
+            }
+            "read-by-fd" => {
+                let fd = held.last().expect("a directory").as_raw_fd();
+                drop(std::fs::File::open(format!("/proc/self/fd/{fd}/{what}")));
+            }
+            "list-held" => {
+                let (dir, mut room) = (held.last().expect("a directory"), [0u8; 4096]);
+                unsafe { libc::syscall(libc::SYS_getdents64, dir.as_raw_fd(), room.as_mut_ptr(), room.len()) };
+            }
             "run" => {
                 let mut program = std::process::Command::new(&what);
                 program.stdin(std::process::Stdio::null()).status().expect("a program");
@@ -161,6 +181,17 @@ fn main() {
                     unsafe { libc::_exit(is_there.into()) };
                 }
                 unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
+            }
+            // A process below this one begins the unit. It reads what `ask` names. Where that is `ready` or `end`, it looks at that
+            // mark of the unit instead, and `both` is `ready` of this unit and of `two`.
+            "works" => {
+                let line = format!(
+                    "test -e $INCREMENTAL_MARK/begin/{what}; while read one; do case $one in \
+                     ready|end) test -e $INCREMENTAL_MARK/$one/{what};; \
+                     both) test -e $INCREMENTAL_MARK/ready/{what}; test -e $INCREMENTAL_MARK/ready/two;; *) read kept < $one;; esac; echo; done"
+                );
+                let mut started = std::process::Command::new("/bin/sh");
+                helper = Some(started.args(["-c", &line]).stdin(piped()).stdout(piped()).spawn().expect("a helper"));
             }
             // A process that is only forked tries to become a program that the kernel refuses, and then does this unit itself.
             "refused" => {
