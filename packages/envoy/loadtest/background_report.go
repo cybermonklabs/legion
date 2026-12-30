@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -52,17 +53,21 @@ type webhooksSummary struct {
 	Share         float64             `json:"share,omitempty"`
 	Copies        int                 `json:"copies"`
 	Started       time.Time           `json:"started"`
+	PlannedUntil  *time.Time          `json:"planned_until,omitempty"`
 	Ended         time.Time           `json:"ended"`
 	LastSent      *time.Time          `json:"last_sent,omitempty"`
 	PhaseReceipts *phaseReceiptLedger `json:"phase_receipts,omitempty"`
 	Sent          []webhooksSent      `json:"sent"`
 	Dropped       int                 `json:"dropped"`
+	MaxInFlight   int                 `json:"max_in_flight,omitempty"`
 	LeftOut       []webhookLeft       `json:"left_out,omitempty"`
 	Attempts      int                 `json:"attempts"`
 	Acked         int                 `json:"acked"`
 	WritesUnknown bool                `json:"-"`
 	Deliveries    int                 `json:"deliveries"`
 	Answered      map[string]int      `json:"answered"`
+	Minutes       []webhooksMinute    `json:"minutes,omitempty"`
+	Waiting       *webhooksWaiting    `json:"waiting,omitempty"`
 }
 
 func (w *webhooksSummary) UnmarshalJSON(data []byte) error {
@@ -849,7 +854,10 @@ func renderWebhooksMarkdown(b *strings.Builder, title string, w *webhooksSummary
 	if w.Split != nil {
 		fmt.Fprintf(b, " Split by event and action: %s, %s to %s, %d lines.", w.Split.Source, w.Split.From.UTC().Format(time.RFC3339), w.Split.To.UTC().Format(time.RFC3339), w.Split.Lines)
 	}
-	fmt.Fprintf(b, " It dropped %d deliveries at its cap of %d in flight.", w.Dropped, webhookInflight)
+	if w.PlannedUntil != nil {
+		fmt.Fprintf(b, " It planned deliveries until %s.", w.PlannedUntil.UTC().Format(time.RFC3339))
+	}
+	fmt.Fprintf(b, " It dropped %d deliveries at its cap of %d in flight.", w.Dropped, cmp.Or(w.MaxInFlight, webhookUnrecordedMaxInFlight))
 	if len(w.LeftOut) == 0 {
 		fmt.Fprint(b, " It left out no event of the day's record.")
 	} else {
@@ -872,6 +880,7 @@ func renderWebhooksMarkdown(b *strings.Builder, title string, w *webhooksSummary
 		}
 		fmt.Fprintf(b, "| %s | %s | %d | %s | %s | %s |\n", s.Event, s.Action, attempts, writes, acked, strings.Join(answers, ", "))
 	}
+	renderWebhooksWaitingMarkdown(b, w.Waiting)
 }
 
 func prewindowBase(bg reportBackground) (*backgroundFile, string) {

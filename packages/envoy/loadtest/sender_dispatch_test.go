@@ -66,7 +66,7 @@ func TestEveryBasePushCopyStartsBeforeTheFirstReplicaAnswers(t *testing.T) {
 	receipts := newPhaseReceiptCollector("webhooks")
 	run := webhookRun{
 		plan: webhookPlan{sent: []webhookPlanned{{"push", "", 1}}, total: 1}, replicas: replicas, copies: copies,
-		run: 1_700_000_000, seed: 7, inflight: webhookInflight, subscriptions: &webhookSubscriptions{baseShare: 1},
+		run: 1_700_000_000, seed: 7, inflight: webhookMaxInFlight, subscriptions: &webhookSubscriptions{baseShare: 1},
 		poster: webhookPoster{client: listener.Client(), listener: listener.URL, secret: "the copy's webhook secret", receipts: receipts},
 		sleep: func(context.Context, time.Time) bool {
 			arrivals++
@@ -381,7 +381,7 @@ func TestTheWebhookCommandWaitsForItsProbeAndPersistsTheJoinedTail(t *testing.T)
 		"-copy", copyFixtureFile, "-hour", "day", "-duration", "100ms", "-phase-copies", "1",
 		"-phase-probe", socket, "-out", out}
 	done := make(chan error, 1)
-	go func() { done <- runWebhooks(args) }()
+	go func() { done <- sendWebhooks(context.Background(), args) }()
 	if err := testwait.Until(t, "the webhook command's phase probe to listen", func() (error, bool) {
 		_, err := os.Stat(socket)
 		return err, err == nil
@@ -438,7 +438,7 @@ func TestTheWebhookCommandWaitsForItsProbeAndPersistsTheJoinedTail(t *testing.T)
 	bad := slices.Clone(args)
 	bad = append(bad, "-phase-probe", filepath.Join(probeDir, "missing", "probe.sock"))
 	before := len(dispatched)
-	if err := runWebhooks(bad); err == nil || !strings.Contains(err.Error(), "serve the phase probe") {
+	if err := sendWebhooks(context.Background(), bad); err == nil || !strings.Contains(err.Error(), "serve the phase probe") {
 		t.Errorf("a probe under a missing directory answered %v, want the probe startup refusal", err)
 	}
 	if got := len(dispatched); got != before {

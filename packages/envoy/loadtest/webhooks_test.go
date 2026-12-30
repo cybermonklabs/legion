@@ -464,7 +464,7 @@ func TestTheSenderRecordsTheInstantOfItsLastSend(t *testing.T) {
 			p := webhookPoster{client: &http.Client{Transport: rt}, listener: "http://listener.example/webhook/github", secret: "s"}
 			return p.post(t.Context(), d)
 		}
-		rec := &webhooksRecord{Answered: map[string]int{}, statuses: map[string]*webhooksSent{}}
+		rec := &webhooksRecord{Started: d.at, Answered: map[string]int{}, statuses: map[string]*webhooksSent{}}
 		ans, sent := postWith(func(r *http.Request) (*http.Response, error) {
 			time.Sleep(2 * time.Second)
 			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.WroteRequest != nil {
@@ -472,7 +472,7 @@ func TestTheSenderRecordsTheInstantOfItsLastSend(t *testing.T) {
 			}
 			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 		})
-		rec.add(d.event, d.action, ans, sent)
+		rec.add(d, ans, sent)
 		if ans != "200" || rec.LastSent == nil || !rec.LastSent.Equal(t0.Add(2*time.Second)) {
 			t.Errorf("after answered write at +2s (started at +0s), answer=%q last_sent=%v, want 200 and %s", ans, rec.LastSent, t0.Add(2*time.Second).Format(time.RFC3339Nano))
 		}
@@ -488,7 +488,7 @@ func TestTheSenderRecordsTheInstantOfItsLastSend(t *testing.T) {
 			}
 			return nil, io.ErrUnexpectedEOF
 		})
-		rec.add(d.event, d.action, ans, sent)
+		rec.add(d, ans, sent)
 
 		time.Sleep(4 * time.Second)
 		ans, sent = postWith(func(r *http.Request) (*http.Response, error) {
@@ -497,7 +497,7 @@ func TestTheSenderRecordsTheInstantOfItsLastSend(t *testing.T) {
 			}
 			return nil, errors.New("broken pipe")
 		})
-		rec.add(d.event, d.action, ans, sent)
+		rec.add(d, ans, sent)
 		if ans != "error" || !sent.IsZero() {
 			t.Errorf("failed write returned answer=%q sent=%v, want error and zero", ans, sent)
 		}
@@ -506,7 +506,7 @@ func TestTheSenderRecordsTheInstantOfItsLastSend(t *testing.T) {
 		ans, sent = postWith(func(r *http.Request) (*http.Response, error) {
 			return nil, errors.New("connection refused")
 		})
-		rec.add(d.event, d.action, ans, sent)
+		rec.add(d, ans, sent)
 		if ans != "error" || !sent.IsZero() {
 			t.Errorf("refused dial returned answer=%q sent=%v, want error and zero", ans, sent)
 		}
@@ -523,11 +523,11 @@ func TestTheSenderRecordsTheInstantOfItsLastSend(t *testing.T) {
 			t.Errorf("event transport counts: %+v, want four attempts, two writes, one acknowledgement and three errors", event)
 		}
 
-		unsent := &webhooksRecord{Answered: map[string]int{}, statuses: map[string]*webhooksSent{}}
+		unsent := &webhooksRecord{Started: d.at, Answered: map[string]int{}, statuses: map[string]*webhooksSent{}}
 		ans, sent = postWith(func(r *http.Request) (*http.Response, error) {
 			return nil, errors.New("connection refused")
 		})
-		unsent.add(d.event, d.action, ans, sent)
+		unsent.add(d, ans, sent)
 		if unsent.LastSent != nil {
 			t.Errorf("a sender that wrote no delivery recorded last_sent=%v, want nil", unsent.LastSent)
 		}
@@ -555,7 +555,7 @@ func TestTheSenderRecordsTheInstantOfItsLastSend(t *testing.T) {
 			}
 			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
 		})
-		rec.add(d.event, d.action, ans, sent)
+		rec.add(d, ans, sent)
 		if rec.Attempts != 5 || rec.Deliveries != 3 || rec.Acked != 1 || rec.Answered["503"] != 1 {
 			t.Errorf("refused HTTP response counts: %+v, want five attempts, three writes, one acknowledgement and one 503", rec)
 		}
@@ -576,14 +576,14 @@ func TestTheSenderRecordsTheInstantOfItsLastSend(t *testing.T) {
 		t.Errorf("real transport written-but-reset delivery: answer=%q sent=%v, want error and instant in [%s, %s]",
 			ans, sent, beforeReset.Format(time.RFC3339Nano), afterReset.Format(time.RFC3339Nano))
 	}
-	reset := &webhooksRecord{Answered: map[string]int{}, statuses: map[string]*webhooksSent{}}
-	reset.add(d.event, d.action, ans, sent)
+	reset := &webhooksRecord{Started: d.at, Answered: map[string]int{}, statuses: map[string]*webhooksSent{}}
+	reset.add(d, ans, sent)
 	if reset.Attempts != 1 || reset.Deliveries != 1 || reset.Acked != 0 || reset.Answered["error"] != 1 {
 		t.Errorf("real written-but-reset counts: %+v, want one attempt, one write, no acknowledgement and one error", reset)
 	}
 	resetSrv.Close()
 	ans, refused := (webhookPoster{client: resetSrv.Client(), listener: resetSrv.URL, secret: "s"}).post(t.Context(), d)
-	reset.add(d.event, d.action, ans, refused)
+	reset.add(d, ans, refused)
 	if reset.Attempts != 2 || reset.Deliveries != 1 || reset.Acked != 0 || reset.Answered["error"] != 2 ||
 		reset.LastSent == nil || !reset.LastSent.Equal(sent) {
 		t.Errorf("real refused-dial tail counts: %+v, want two attempts, one write, no acknowledgement, two errors and unchanged last_sent", reset)
@@ -977,7 +977,7 @@ func TestTheSenderTakesRatesOfTheMixsDayAlone(t *testing.T) {
 		}
 		return path
 	}
-	err = runWebhooks([]string{"-listener", "http://127.0.0.1:1/webhook/github", "-secret-file", write("secret", "s"),
+	err = sendWebhooks(context.Background(), []string{"-listener", "http://127.0.0.1:1/webhook/github", "-secret-file", write("secret", "s"),
 		"-rates", write("rates.json", ratesOf(utcDate)), "-mix", mixFixtureFile, "-heads", filepath.Join(dir, "no-heads.json"),
 		"-copy", copyFixtureFile, "-hour", "peak", "-duration", "1s", "-out", filepath.Join(dir, "webhooks.json")})
 	if err == nil || !strings.Contains(err.Error(), "-mix's named day") {

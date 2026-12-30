@@ -15,6 +15,8 @@ const (
 	measureLoadShare             = "load.share"
 	measureLoadOneProject        = "load.one_project"
 	measureLoadSentOverOffered   = "load.sent_over_offered"
+	measureLoadWebhooksMissed    = "load.webhooks_window_missed"
+	measureLoadWebhooksSent      = "load.webhooks_sent_over_planned"
 	measureLoadLiveSessions      = "load.live_sessions"
 	measureLoadSessionsScheduled = "load.live_sessions_over_scheduled"
 	measureLoadSessionsOff       = "load.live_sessions_off_schedule"
@@ -23,6 +25,7 @@ const (
 	floorsTenfold                = "tenfold"
 	tenfoldBoundHours            = 24
 	tenfoldSentOverOffered       = 0.95
+	tenfoldWebhooksSent          = 0.95
 	tenfoldLiveSessions          = 22890
 	tenfoldRegisteredSessions    = 2289
 	tenfoldSessionsOffSchedule   = 0.05
@@ -121,6 +124,50 @@ func (in judgeInput) shareMeasures(line loadLine) []measure {
 	return []measure{m}
 }
 
+func (w *webhooksSummary) windowMissed(window reportWindow) (*float64, string) {
+	if w.Started.IsZero() || w.PlannedUntil == nil {
+		return nil, webhooksFile + " does not say from when until when its sender planned deliveries, so whether they covered the window is unknown"
+	}
+	late, early := max(w.Started.Sub(window.From), 0), max(window.To.Sub(*w.PlannedUntil), 0)
+	missed := min(late+early, window.To.Sub(window.From)).Seconds()
+	return &missed, fmt.Sprintf("the sender planned deliveries from %s to %s, and the window runs from %s to %s",
+		w.Started.UTC().Format(time.RFC3339Nano), w.PlannedUntil.UTC().Format(time.RFC3339Nano), window.From.UTC().Format(time.RFC3339Nano), window.To.UTC().Format(time.RFC3339Nano))
+}
+
+func (w *webhooksSummary) sentInWindow(window reportWindow) (*float64, string) {
+	if len(w.Minutes) == 0 {
+		return nil, webhooksFile + " holds no minutes of its deliveries, so how many of those planned in the window were sent is unknown"
+	}
+	var minutes, planned, sent, dropped int
+	for _, m := range w.Minutes {
+		if m.Minute.Before(window.From) || m.Minute.Add(time.Minute).After(window.To) {
+			continue
+		}
+		minutes++
+		planned += m.Planned
+		sent += m.Sent
+		dropped += m.Dropped
+	}
+	if planned == 0 {
+		return nil, "the sender planned no delivery in a minute that lies wholly in the window"
+	}
+	share := float64(sent) / float64(planned)
+	return &share, fmt.Sprintf("%d sent of the %d deliveries planned in the %d minutes that lie wholly in the window, %d of them dropped at the sender's cap", sent, planned, minutes, dropped)
+}
+
+func (in judgeInput) webhookMeasures(line loadLine) []measure {
+	sender := in.Background.Webhooks
+	if sender == nil {
+		return nil
+	}
+	missed, missedReason := sender.windowMissed(in.Measured)
+	share, shareReason := sender.sentInWindow(in.Measured)
+	return []measure{
+		line(measureLoadWebhooksMissed, unitSeconds, compareAtMost, 0, missed, missedReason),
+		line(measureLoadWebhooksSent, unitRatio, compareAtLeast, tenfoldWebhooksSent, share, shareReason),
+	}
+}
+
 func loadMeasures(in judgeInput) []measure {
 	if in.Load == nil {
 		return nil
@@ -167,6 +214,7 @@ func loadMeasures(in judgeInput) []measure {
 	} else {
 		out = append(out, line(measureLoadSentOverOffered, unitRatio, compareAtLeast, tenfoldSentOverOffered, nil, "the schedule offered no request in the window"))
 	}
+	out = append(out, in.webhookMeasures(line)...)
 	var held *float64
 	var heldReason, of string
 	switch {

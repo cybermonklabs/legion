@@ -414,6 +414,7 @@ go_library(
         "vmsample.go",
         "webhook_rates.go",
         "webhooks.go",
+        "webhooks_waiting.go",
         "xactsampler.go",
     ],
     embedsrcs = [
@@ -648,6 +649,7 @@ go_test(
         "judge_sizing_test.go",
         "judge_standins_test.go",
         "judge_test.go",
+        "judge_webhooks_test.go",
         "legion_settings_test.go",
         "lists_test.go",
         "locksampler_waitstart_test.go",
@@ -708,6 +710,8 @@ go_test(
         "testmain_test.go",
         "vector_identity_test.go",
         "webhooks_test.go",
+        "webhooks_waiting_test.go",
+        "webhooks_window_test.go",
     ],
     args = [
         "-test.skip",
