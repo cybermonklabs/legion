@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -70,7 +71,7 @@ func releaseResult(t *testing.T, env map[string]string, code int, want string, a
 func releaseWaitSnapshot(t *testing.T, env map[string]string, code int, want string, flags ...string) string {
 	t.Helper()
 	env = maps.Clone(env)
-	env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_MIGRATE_WAIT_ONCE"] = "1", "1"
+	env["DISPATCH_TEST_MIGRATE_WAIT_ONCE"] = "1"
 	return releaseResult(t, env, code, want, append([]string{"migrate", "wait"}, flags...)...)
 }
 
@@ -162,7 +163,7 @@ func TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero(t *testin
 	t.Parallel()
 	dsn := storetest.Empty(t)
 	env := migrateEnv(t, dsn)
-	id, err := hashReleaseExecutable(cmdtest.Build(t, "envoy-dispatch", serverTag))
+	id, err := identifyReleaseExecutable(cmdtest.Build(t, "envoy-dispatch", serverTag))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +208,7 @@ func TestMigrateLogsTheOutsideAnchorCountEvenWhenItIsZero(t *testing.T) {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
 			db := storetest.Open(t)
 			env := migrateEnv(t, db.Pool.Config().ConnString())
-			env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1", "1"
+			env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
 			if count > 0 {
 				migrateSQL(t, db, migrateProject+`
 					insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
@@ -227,7 +228,7 @@ func TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead(t *testing.T) 
 	db := storetest.Open(t)
 	dsn := releaseDSN(t, db.Pool.Config().ConnString(), "lock_timeout", "750ms")
 	env := migrateEnv(t, dsn)
-	env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1", "1"
+	env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
 	ctx := testwait.Context(t)
 	tx, err := db.Pool.Begin(ctx)
 	if err != nil {
@@ -646,7 +647,7 @@ func TestTwoMigrateRunsAtOnceRepairEachParentOnce(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
-	env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1", "1"
+	env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
 	listRepairProject(t, db, env)
 	migrateSQL(t, db, repairPlant)
 	ctx := testwait.Context(t)
@@ -804,7 +805,13 @@ func TestMigrateNamesASettingItDoesNotKnowAtWarnAndGoesOn(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("migrate with %s set: exit %d, want 0:\n%s%s", unknown, code, out, errOut)
 	}
-	if warned := strings.Count(errOut, migrateUnknownSettingLine+" setting="+unknown+"\n"); warned != 1 {
+	warned := 0
+	for _, line := range dispatchlog.ServerLines(errOut) {
+		if migrateGoesOnPast.with("setting", unknown).holds(line) {
+			warned++
+		}
+	}
+	if warned != 1 {
 		t.Errorf("migrate named %s at WARN %d times, want once:\n%s", unknown, warned, errOut)
 	}
 	if strings.Contains(out+errOut, value) {
