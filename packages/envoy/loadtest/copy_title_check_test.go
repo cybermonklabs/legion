@@ -83,6 +83,8 @@ func titleCheckOptions(t *testing.T, multiple int, seed bool) copyOptions {
 	opts := copyOptions{CopyID: titleCheckCopyID, Multiple: multiple, PrivateProjects: []string{}, SkipMigrate: true, OutDir: t.TempDir()}
 	if seed {
 		opts.RecoveryPoint = time.Now().UTC()
+	} else {
+		opts.PublicProjects = publicProjectsFile(t, time.Now(), "TCHK")
 	}
 	return opts
 }
