@@ -40,24 +40,12 @@ func (s *Store) readExact(ctx context.Context, stream string, seq uint64) (bus.E
 	if seq == 0 {
 		return bus.ExactReading{}, errors.New("stores: an exact read needs a sequence above zero")
 	}
-	connection := s.connection()
-	before, err := s.beforeInfo(ctx, stream)
-	if err != nil {
-		return bus.ExactReading{}, err
-	}
-	got, readErr := bus.ReadExactValue(ctx, s.api, stream, seq)
-	after, err := s.settledInfo(ctx, stream)
-	if err != nil {
-		return bus.ExactReading{}, err
-	}
+	got, after, err := settledRead(ctx, s, stream, func(bus.StreamInfo) (readFacts[bus.ExactReading], error) {
+		got, err := bus.ReadExactValue(ctx, s.api, stream, seq)
+		return readFacts[bus.ExactReading]{value: got, last: max(got.Value.Seq, got.ReturnedSequence)}, err
+	})
 	got.Info = after
-	if err := sameStore(before, after); err != nil {
-		return bus.ExactReading{Info: after}, err
-	}
-	if err := s.sameConnection(connection); err != nil {
-		return bus.ExactReading{}, err
-	}
-	return got, readErr
+	return got, err
 }
 
 // ReadMailbox reads only seq from the mailboxes. Identity and bounds accompany a missing number.
@@ -74,27 +62,12 @@ func (s *Store) ReadList(ctx context.Context, session string) (MessageReading, e
 }
 
 func (s *Store) readNewest(ctx context.Context, stream, subject string) (MessageReading, error) {
-	connection := s.connection()
-	before, err := s.beforeInfo(ctx, stream)
+	value, after, err := settledRead(ctx, s, stream, func(bus.StreamInfo) (readFacts[bus.StreamValue], error) {
+		value, err := bus.LastValue(ctx, s.api, stream, subject, "catchup")
+		return readFacts[bus.StreamValue]{value: value, last: value.Seq}, err
+	})
 	if err != nil {
 		return MessageReading{}, err
-	}
-	value, readErr := bus.LastValue(ctx, s.api, stream, subject, "catchup")
-	if readErr != nil && recoveryStore(stream) == "" {
-		return MessageReading{}, readErr
-	}
-	after, err := s.settledInfo(ctx, stream)
-	if err != nil {
-		return MessageReading{}, err
-	}
-	if err := sameStore(before, after); err != nil {
-		return MessageReading{}, err
-	}
-	if err := s.sameConnection(connection); err != nil {
-		return MessageReading{}, err
-	}
-	if readErr != nil {
-		return MessageReading{}, readErr
 	}
 	return MessageReading{Value: value, Info: after}, nil
 }

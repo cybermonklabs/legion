@@ -22,6 +22,8 @@ const (
 )
 
 // CatchupStore grants leader reads without store administration or reply publication.
+// A request of its can name a barrier key as the reply, the reach that Edge describes: the server stores
+// only its own answer there, and the barrier's reader refuses that.
 func CatchupStore() Permissions {
 	publish := []string{
 		kvSubjects + native.PresenceBucket + ".>",

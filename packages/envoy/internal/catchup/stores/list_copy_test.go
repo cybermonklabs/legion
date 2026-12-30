@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
 )
 
 const historyListCopy = `{"v":1,"records_id":"r","log_id":"l","newest":{"seq":25,"first_seq":20,"write":"11111111111111111111111111111111","count":17,"list":{"context_id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","scope":{},"topics":[],"list_id":"l","rests_on":null,"taken_off":{},"left_out":0,"sign_in":false}}`
@@ -76,9 +78,9 @@ func TestAClearedEveryRequestDoesNotReturnFromUnknownFields(t *testing.T) {
 	value.WholeWanted.Every = false
 	body, err := EncodeListCopy(value)
 	require.NoError(t, err)
-	fields, err := readFields(body)
+	fields, err := jsonobject.Decode(body)
 	require.NoError(t, err)
-	wanted, err := readFields(fields["whole_wanted"])
+	wanted, err := jsonobject.Decode(fields["whole_wanted"])
 	require.NoError(t, err)
 	require.NotContains(t, wanted, "every")
 	again, err := DecodeListCopy(body)

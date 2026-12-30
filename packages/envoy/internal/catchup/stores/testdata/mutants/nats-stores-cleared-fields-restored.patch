@@ -1,0 +1,14 @@
+# nats-stores-cleared-fields-restored: a cleared modeled field returns from the preserved original object.
+# package: ./internal/catchup/stores/
+# must fail: TestClearedModeledFieldsDoNotReturnFromTheOriginal
+# must fail: TestAClearedEveryRequestDoesNotReturnFromUnknownFields
+--- a/packages/envoy/internal/catchup/stores/values.go
++++ b/packages/envoy/internal/catchup/stores/values.go
+@@ -39,7 +39,6 @@
+ 		if name == "" || name == "-" {
+ 			continue
+ 		}
+-		delete(out, name)
+ 		field := fields.Field(i)
+ 		if options == "omitempty" && emptyField(field) {
+ 			continue

@@ -64,31 +64,6 @@ type ExactReading struct {
 	ReturnedSequence uint64
 }
 
-// ExactValue reads seq alone, with identity snapshots on both sides. ErrNoMessage and
-// ErrWrongSequence retain the final identity and bounds, but never supply a substitute value.
-func ExactValue(ctx context.Context, api JetStreamAPI, stream string, seq uint64) (ExactReading, error) {
-	if seq == 0 {
-		return ExactReading{}, errors.New("bus: an exact read needs a sequence above zero")
-	}
-	before, err := ReadStreamInfo(ctx, api, stream)
-	if err != nil {
-		return ExactReading{}, err
-	}
-	got, readErr := ReadExactValue(ctx, api, stream, seq)
-	after, err := ReadStreamInfo(ctx, api, stream)
-	if err != nil {
-		return ExactReading{}, err
-	}
-	got.Info = after
-	if before.ID != after.ID {
-		return ExactReading{Info: after}, ErrStreamIdentityChanged
-	}
-	if after.State.LastSeq < before.State.LastSeq {
-		return ExactReading{Info: after}, ErrStreamWentBack
-	}
-	return got, readErr
-}
-
 // ReadExactValue requests only seq, without a search or an identity reading. Its caller must
 // validate the store's identity and bounds around the read before using the returned value.
 func ReadExactValue(ctx context.Context, api JetStreamAPI, stream string, seq uint64) (ExactReading, error) {

@@ -2,15 +2,15 @@ package listentry
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+
+	"github.com/sjawhar/envoy/internal/catchup/jsonobject"
 )
 
 func nestedFields(body []byte, value any, names ...string) (map[string]json.RawMessage, error) {
-	fields, err := object(body)
+	fields, err := jsonobject.DecodeInto(body, value)
 	if err != nil {
-		return nil, err
-	}
-	if err := json.Unmarshal(body, value); err != nil {
 		return nil, err
 	}
 	for _, name := range names {
@@ -20,20 +20,16 @@ func nestedFields(body []byte, value any, names ...string) (map[string]json.RawM
 }
 
 func nestedJSON(extra map[string]json.RawMessage, value any) ([]byte, error) {
-	body, err := encode(value)
+	body, err := jsonobject.Value(value)
 	if err != nil {
 		return nil, err
 	}
-	fields, err := object(body)
+	fields, err := jsonobject.Decode(body)
 	if err != nil {
 		return nil, err
 	}
-	for name, value := range extra {
-		if _, modeled := fields[name]; !modeled {
-			fields[name] = value
-		}
-	}
-	return writeObject(fields)
+	jsonobject.Merge(fields, extra)
+	return jsonobject.Encode(fields)
 }
 
 func checkIdentity(fields map[string]json.RawMessage, name, value string) error {
@@ -69,17 +65,21 @@ func (w Waiting) MarshalJSON() ([]byte, error) {
 	return nestedJSON(w.extra, plain(w))
 }
 
-// UnmarshalJSON retains fields from newer writers of a handover. It refuses a null of_write, which
-// OfWrite alone would show as absent.
+// UnmarshalJSON retains fields from newer writers of a handover. It refuses a zero or null of_list and
+// a null of_write, which OfList and OfWrite alone would show as absent.
 func (h *HandoverTo) UnmarshalJSON(body []byte) error {
 	type plain HandoverTo
-	fields, err := nestedFields(body, (*plain)(h), "to", "since", "of_list", "own_end")
+	fields, err := nestedFields(body, (*plain)(h), "to", "since", "own_end")
 	if err != nil {
 		return err
+	}
+	if _, present := fields["of_list"]; present && h.OfList == 0 {
+		return errors.New("listentry: a stored of_list is zero or null")
 	}
 	if err := checkIdentity(fields, "of_write", h.OfWrite); err != nil {
 		return err
 	}
+	delete(fields, "of_list")
 	delete(fields, "of_write")
 	h.extra = fields
 	return nil

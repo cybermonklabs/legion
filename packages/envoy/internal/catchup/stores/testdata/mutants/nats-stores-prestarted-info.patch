@@ -3,12 +3,12 @@
 # must fail: TestAnInfoStartedBeforeAReadEndsCannotValidateIt
 --- a/packages/envoy/internal/catchup/stores/snapshots.go
 +++ b/packages/envoy/internal/catchup/stores/snapshots.go
-@@ -79,3 +79,8 @@
+@@ -107,3 +107,8 @@
  		state := p.snapshotsFor(stream)
--		flight := s.queueSnapshot(ctx, stream, state)
+-		flight := s.queueSnapshot(ctx, stream, state, wait)
 +		flight := state.current
 +		if flight == nil {
-+			flight = s.queueSnapshot(ctx, stream, state)
++			flight = s.queueSnapshot(ctx, stream, state, wait)
 +		} else {
 +			flight.waiters++
 +		}

@@ -1,0 +1,18 @@
+# nats-stores-unknown-fields-dropped: the shared object merge drops fields that this build does not model.
+# package: ./internal/catchup/stores/
+# must fail: TestARecordUpdateKeepsUnknownNestedBytes
+# must fail: TestNestedListAndReplacementFieldsSurviveUpdates
+# package: ./internal/catchup/listentry/
+# must fail: TestRenewedListsKeepUnknownNestedValues
+# must fail: TestEveryCarriedEntryKeepsReturnedProjectsAndFutureFields
+--- a/packages/envoy/internal/catchup/jsonobject/object.go
++++ b/packages/envoy/internal/catchup/jsonobject/object.go
+@@ -96,7 +96,7 @@
+ func Merge(known, original map[string]json.RawMessage) {
+ 	for name, value := range original {
+-		if _, set := known[name]; !set {
++		if _, set := known[name]; set {
+ 			known[name] = value
+ 		}
+ 	}
+ }

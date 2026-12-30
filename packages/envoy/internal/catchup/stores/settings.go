@@ -14,15 +14,27 @@ import (
 )
 
 const (
-	sessionMaxBytes  = 344_064
-	replacedMaxBytes = 300_000
-	listMaxBytes     = 258_048
-	controlMaxBytes  = 4_096
-
 	replacedMaxNames   = 1_000
 	lookMaxAlso        = 16
 	notedLostMaxRanges = 256
 )
+
+// ErrRecordTooLarge refuses a value above the bound of its record kind, in each decoder and before each write.
+var ErrRecordTooLarge = errors.New("stores: the value is too large for its record kind")
+
+type recordKind struct {
+	maxBytes int
+	named    func(name string) bool
+}
+
+var recordKinds = map[string]recordKind{
+	"session":  {maxBytes: 344_064, named: validSession},
+	"replaced": {maxBytes: 300_000, named: validSession},
+	"list":     {maxBytes: 258_048, named: validSession},
+	"look":     {maxBytes: 4_096, named: validSession},
+	"duty":     {maxBytes: 4_096, named: dutyName},
+	"compare":  {maxBytes: 4_096, named: comparisonName},
+}
 
 func checkRecordsSettings(config jetstream.StreamConfig) error {
 	if config.Storage != jetstream.FileStorage || config.Replicas != 3 || config.MaxAge != 72*time.Hour ||
@@ -49,27 +61,16 @@ func keyKind(key, kind string) error {
 }
 
 func checkRecordSize(key string, body []byte) error {
-	kind, suffix, _ := strings.Cut(key, ".")
-	limit, named := controlMaxBytes, false
-	switch kind {
-	case "session":
-		limit, named = sessionMaxBytes, validSession(suffix)
-	case "replaced":
-		limit, named = replacedMaxBytes, validSession(suffix)
-	case "list":
-		limit, named = listMaxBytes, validSession(suffix)
-	case "look":
-		named = validSession(suffix)
-	case "duty":
-		named = suffix == "backlog" || suffix == "renewal" || suffix == "lists" || suffix == "looks"
-	case "compare":
-		named = suffix == "lists"
-	}
-	if !named {
+	kind, name, _ := strings.Cut(key, ".")
+	if known, ok := recordKinds[kind]; !ok || !known.named(name) {
 		return fmt.Errorf("stores: %q is not a session record key", key)
 	}
-	if len(body) > limit {
-		return fmt.Errorf("stores: %s would exceed %d bytes; no value was written", key, limit)
+	return checkKindSize(kind, body)
+}
+
+func checkKindSize(kind string, body []byte) error {
+	if limit := recordKinds[kind].maxBytes; len(body) > limit {
+		return fmt.Errorf("%w: %s value has %d bytes, limit %d", ErrRecordTooLarge, kind, len(body), limit)
 	}
 	return nil
 }
@@ -77,3 +78,9 @@ func checkRecordSize(key string, body []byte) error {
 func validSession(session string) bool {
 	return len(session) <= exchange.MaxSessionBytes && native.ValidNativeSessionID(session)
 }
+
+func dutyName(name string) bool {
+	return name == "backlog" || name == "renewal" || name == "lists" || name == "looks"
+}
+
+func comparisonName(name string) bool { return name == "lists" }

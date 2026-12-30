@@ -39,8 +39,9 @@ func putList(t *testing.T, conn *nats.Conn, entry listentry.Entry) uint64 {
 }
 
 func TestAListRetryRecognizesItsEarlierUnansweredWriting(t *testing.T) {
+	t.Parallel()
 	cluster, admin, _ := recordsCluster(t)
-	cluster.CreateStream(t, logConfig("log-a"))
+	createStream(t, cluster, logConfig("log-a"))
 	entry := listValue(t, "11111111111111111111111111111111", 1, 0, "")
 	require.Equal(t, uint64(1), putList(t, admin, entry))
 	store := connectedStore(t, cluster.URL())
@@ -57,9 +58,10 @@ func TestAListRetryRecognizesItsEarlierUnansweredWriting(t *testing.T) {
 }
 
 func TestAListWriteKeepsThePredecessorThatItsWriterBuiltOn(t *testing.T) {
+	t.Parallel()
 	cluster, admin, js := recordsCluster(t)
 	config := logConfig("log-a")
-	cluster.CreateStream(t, config)
+	createStream(t, cluster, config)
 	first := listValue(t, "11111111111111111111111111111111", 1, 0, "")
 	require.Equal(t, uint64(1), putList(t, admin, first))
 	old := listValue(t, "22222222222222222222222222222222", 2, 1, first.Write)
@@ -76,7 +78,7 @@ func TestAListWriteKeepsThePredecessorThatItsWriterBuiltOn(t *testing.T) {
 	require.Equal(t, 1, relay.Sent())
 	require.Equal(t, uint64(2), putList(t, admin, newer))
 	require.NoError(t, js.DeleteStream(bus.Stream))
-	cluster.CreateStream(t, config)
+	createStream(t, cluster, config)
 	require.Equal(t, uint64(1), putList(t, admin, first))
 	close(release)
 	testwait.Until(t, "the older held writing to take the lost entry's reused number", func() (string, bool) {
@@ -100,8 +102,9 @@ func TestAListWriteKeepsThePredecessorThatItsWriterBuiltOn(t *testing.T) {
 }
 
 func TestANewLogIdentityStopsARenewalBeforeAnySending(t *testing.T) {
+	t.Parallel()
 	cluster, admin, js := recordsCluster(t)
-	cluster.CreateStream(t, logConfig("log-a"))
+	createStream(t, cluster, logConfig("log-a"))
 	first := listValue(t, "11111111111111111111111111111111", 1, 0, "")
 	require.Equal(t, uint64(1), putList(t, admin, first))
 	store := connectedStore(t, cluster.URL())
@@ -109,7 +112,7 @@ func TestANewLogIdentityStopsARenewalBeforeAnySending(t *testing.T) {
 	require.NoError(t, err)
 	renewal := listValue(t, "22222222222222222222222222222222", 2, 1, first.Write)
 	require.NoError(t, js.DeleteStream(bus.Stream))
-	cluster.CreateStream(t, logConfig("log-b"))
+	createStream(t, cluster, logConfig("log-b"))
 	require.Equal(t, uint64(1), putList(t, admin, first))
 	_, err = store.WriteList(testnats.Context(t), time.Second, "ses_a", at.Info.ID, 1, renewal, false)
 	require.ErrorIs(t, err, bus.ErrStreamIdentityChanged)
@@ -122,9 +125,10 @@ func TestANewLogIdentityStopsARenewalBeforeAnySending(t *testing.T) {
 }
 
 func TestAMailboxReadKeepsAMissingNumberUnknown(t *testing.T) {
+	t.Parallel()
 	cluster, admin, js := recordsCluster(t)
-	cluster.CreateStream(t, nats.StreamConfig{Name: "ENVOY_MAILBOXES", Subjects: []string{"mailbox.>"}, Replicas: 3, Storage: nats.FileStorage, Metadata: map[string]string{bus.StreamIDMetadataKey: "mail-a", "envoy_recovery.before": "mail-old", "envoy_recovery.through": "3"}})
-	cluster.CreateStream(t, nats.StreamConfig{Name: "KV_" + native.FanoutBucket, Subjects: []string{"$KV." + native.FanoutBucket + ".>"}, Replicas: 3, Storage: nats.FileStorage, Metadata: map[string]string{bus.StreamIDMetadataKey: "fanout-a"}})
+	createStream(t, cluster, nats.StreamConfig{Name: "ENVOY_MAILBOXES", Subjects: []string{"mailbox.>"}, Replicas: 3, Storage: nats.FileStorage, Metadata: map[string]string{bus.StreamIDMetadataKey: "mail-a", "envoy_recovery.before": "mail-old", "envoy_recovery.through": "3"}})
+	createStream(t, cluster, nats.StreamConfig{Name: "KV_" + native.FanoutBucket, Subjects: []string{"$KV." + native.FanoutBucket + ".>"}, Replicas: 3, Storage: nats.FileStorage, Metadata: map[string]string{bus.StreamIDMetadataKey: "fanout-a"}})
 	for _, body := range []string{"one", "two", "three"} {
 		_, err := kvpublish.Put(testnats.Context(t), admin, "mailbox.ses_a", []byte(body))
 		require.NoError(t, err)
@@ -158,8 +162,9 @@ func TestAMailboxReadKeepsAMissingNumberUnknown(t *testing.T) {
 }
 
 func TestARestoredListUsesItsWritingLogIdentity(t *testing.T) {
+	t.Parallel()
 	cluster, _, js := recordsCluster(t)
-	cluster.CreateStream(t, logConfig("log-b"))
+	createStream(t, cluster, logConfig("log-b"))
 	store := connectedStore(t, cluster.URL())
 	entry := listValue(t, "11111111111111111111111111111111", 1, 0, "")
 	body, err := listentry.EncodeList(entry.List)

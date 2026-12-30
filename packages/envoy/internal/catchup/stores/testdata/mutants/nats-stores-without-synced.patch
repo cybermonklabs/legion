@@ -3,8 +3,8 @@
 # must fail: TestPrivateProjectsWithoutSyncedNeverCountAsWhole
 --- a/packages/envoy/internal/catchup/stores/auxiliary.go
 +++ b/packages/envoy/internal/catchup/stores/auxiliary.go
-@@ -158,3 +158,3 @@
--	if out.Synced.Seq == 0 {
-+	if false {
- 		return PrivateProjects{}, errors.New("stores: private projects have no synced key")
- 	}
+@@ -155,3 +155,3 @@
+-		if facts.value.Synced.Seq == 0 {
++		if false {
+ 			return readFacts[PrivateProjects]{}, errors.New("stores: private projects have no synced key")
+ 		}

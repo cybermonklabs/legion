@@ -48,22 +48,11 @@ func (s *Store) ReadRecord(ctx context.Context, key string) (Record, error) {
 		return Record{}, err
 	}
 	connection := s.connection()
-	before, err := s.beforeRecordsInfo(ctx)
+	value, after, err := settledRead(ctx, s, recordsStream, func(bus.StreamInfo) (readFacts[bus.StreamValue], error) {
+		value, err := bus.LastValue(ctx, s.api, recordsStream, recordsSubject+key, "catchup")
+		return readFacts[bus.StreamValue]{value: value, last: value.Seq}, err
+	})
 	if err != nil {
-		return Record{}, err
-	}
-	value, err := bus.LastValue(ctx, s.api, recordsStream, recordsSubject+key, "catchup")
-	if err != nil {
-		return Record{}, err
-	}
-	after, err := s.recordsInfo(ctx)
-	if err != nil {
-		return Record{}, err
-	}
-	if err := sameStore(before, after); err != nil {
-		return Record{}, err
-	}
-	if err := s.sameConnection(connection); err != nil {
 		return Record{}, err
 	}
 	return Record{Key: key, StoreID: after.ID, Value: value, connection: connection}, nil

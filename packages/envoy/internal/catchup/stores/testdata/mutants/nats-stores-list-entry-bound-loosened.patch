@@ -1,0 +1,12 @@
+# nats-stores-list-entry-bound-loosened: a list entry one byte above its stored bound is read and written.
+# package: ./internal/catchup/listentry/
+# must fail: TestTheLargestListEntryFitsItsBound
+--- a/packages/envoy/internal/catchup/listentry/list.go
++++ b/packages/envoy/internal/catchup/listentry/list.go
+@@ -84,5 +84,5 @@
+ func DecodeList(body []byte) (List, error) {
+-	if len(body) > native.SessionListMaxBytes {
++	if len(body) > native.SessionListMaxBytes+1 {
+ 		return List{}, fmt.Errorf("listentry: the stored list exceeds %d bytes", native.SessionListMaxBytes)
+ 	}
+ 	fields, err := jsonobject.Decode(body)
