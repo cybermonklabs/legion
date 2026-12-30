@@ -1,0 +1,65 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+var copySchemas = []struct {
+	name          string
+	newer, newest bool
+	open          func(testing.TB) *store.Store
+}{
+	{"this branch's schema", false, false, func(t testing.TB) *store.Store { return storetest.Open(t) }},
+	{"the newer schema", true, false, openNewerSchema},
+	{"the schema with person_answers", true, true, openPersonAnswersSchema},
+}
+
+func openNewerSchema(t testing.TB) *store.Store {
+	t.Helper()
+	database := storetest.Open(t)
+	applyNewerMigrations(t, database, "testdata/newer-schema/*.up.sql")
+	return database
+}
+
+func openPersonAnswersSchema(t testing.TB) *store.Store {
+	t.Helper()
+	database := openNewerSchema(t)
+	applyNewerMigrations(t, database, "testdata/person-answers/*.up.sql")
+	return database
+}
+
+func applyNewerMigrations(t testing.TB, database *store.Store, pattern string) {
+	t.Helper()
+	ctx := context.Background()
+	files, err := filepath.Glob(pattern)
+	if err != nil || len(files) == 0 {
+		t.Fatalf("the migrations %s: %v, %v", pattern, files, err)
+	}
+	for _, file := range files {
+		text, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := strings.TrimSuffix(filepath.Base(file), ".up.sql")
+		version, _, _ := strings.Cut(name, "_")
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, `insert into schema_migrations (version, name) values ($1::text::bigint, $2) on conflict (version) do nothing`, version, name)
+			if err != nil || tag.RowsAffected() == 0 {
+				return err
+			}
+			_, err = tx.Exec(ctx, string(text))
+			return err
+		}); err != nil {
+			t.Fatalf("apply %s: %v", file, err)
+		}
+	}
+}

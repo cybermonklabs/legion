@@ -5,6 +5,7 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -41,6 +43,10 @@ type ownedSchema struct {
 	parent     map[string]schemaFK
 	checks     map[string]map[string][]string
 	literals   map[string]map[string][]string
+	meta       map[string]*copyTableMeta
+	controls   map[string][]ownedControlRow
+	plans      map[string]*ownedControlPlan
+	logf       func(string, ...any)
 }
 
 var checkLiteralRE = regexp.MustCompile(`'((?:[^']|'')*)'::`)
@@ -51,6 +57,10 @@ func readOwnedSchema(t *testing.T, ctx context.Context, database *store.Store) *
 	if err != nil {
 		t.Fatalf("read the copy's schema of private rows: %v", err)
 	}
+	meta, err := loadCopyTableMeta(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("read primary keys for private control rows: %v", err)
+	}
 	s := &ownedSchema{
 		cols:       map[string][]ownedColumn{},
 		fks:        map[string][]schemaFK{},
@@ -60,6 +70,10 @@ func readOwnedSchema(t *testing.T, ctx context.Context, database *store.Store) *
 		parent:     map[string]schemaFK{},
 		checks:     map[string]map[string][]string{},
 		literals:   map[string]map[string][]string{},
+		meta:       meta,
+		controls:   map[string][]ownedControlRow{},
+		plans:      map[string]*ownedControlPlan{},
+		logf:       t.Logf,
 	}
 	rows, err := database.Pool.Query(ctx, `
 		select c.table_name, c.column_name, c.data_type, c.udt_name, c.is_nullable = 'YES',
@@ -176,37 +190,12 @@ func (s *ownedSchema) owned(table string) bool {
 	return s.ids.holdsPrivateRows(table, nil)
 }
 
-func (s *ownedSchema) privateWhere(table, alias string, depth int) string {
-	return s.privateWhereFrom(table, alias, depth, map[string]bool{})
-}
-
-func (s *ownedSchema) privateWhereFrom(table, alias string, depth int, seen map[string]bool) string {
-	switch col := s.owner[table]; {
-	case col != "" && s.issueOwner[table]:
-		return fmt.Sprintf("exists (select 1 from issues i%d where i%d.key = %s.%s and i%d.project_key = any($1::text[]))", depth, depth, alias, quoteIdent(col), depth)
-	case col != "":
-		return fmt.Sprintf("%s.%s = any($1::text[])", alias, quoteIdent(col))
-	case s.nodeOrTuples(table):
-		return s.ids.private(table, alias, 0, nil)
+func (s *ownedSchema) privateWhere(table, alias string, _ int) string {
+	where := s.ids.private(table, alias, 0, nil)
+	if where == "false" {
+		where += " and ($1::text[] is null or true)"
 	}
-	seen = maps.Clone(seen)
-	seen[table] = true
-	var paths []string
-	for i, f := range s.fks[table] {
-		if seen[f.Ref] || !s.owned(f.Ref) {
-			continue
-		}
-		next := fmt.Sprintf("p%d_%d", depth, i)
-		on := make([]string, len(f.Cols))
-		for j := range f.Cols {
-			on[j] = fmt.Sprintf("%s.%s = %s.%s", next, quoteIdent(f.Refs[j]), alias, quoteIdent(f.Cols[j]))
-		}
-		paths = append(paths, fmt.Sprintf("exists (select 1 from %s %s where %s and %s)", quoteIdent(f.Ref), next, strings.Join(on, " and "), s.privateWhereFrom(f.Ref, next, depth+1, seen)))
-	}
-	if len(paths) == 0 {
-		return "false"
-	}
-	return "(" + strings.Join(paths, " or ") + ")"
+	return where
 }
 
 func (s *ownedSchema) keptOwnedTables() []string {
@@ -302,6 +291,9 @@ type copyPlantTie struct {
 }
 
 var copyPlantTies = map[string]map[string]copyPlantTie{
+	"artifact_versions": {"authors": {reads: []string{"summary"}, form: func(value func(string) string) string {
+		return "jsonb_build_array(jsonb_build_object('kind', 'user', 'id', " + value("summary") + "))"
+	}}},
 	"ask_blocks": {"node_id": {reads: []string{"ask_id", "block_id"}, form: func(value func(string) string) string {
 		return "'ask/' || " + value("ask_id") + "::text || '#' || " + value("block_id")
 	}}},
@@ -344,29 +336,315 @@ func columnText(c ownedColumn) string {
 	return "t." + quoteIdent(c.Name) + "::text"
 }
 
+func triggerPlantedColumn(table string, c ownedColumn, keys []string, marker string) (plantedColumn, bool) {
+	p := plantedColumn{table: table, column: c.Name}
+	switch {
+	case table == "artifact_reviews" && c.Name == "content_sha256":
+		p.reason = "artifact_review_content_sha256_insert/update derive the approved markdown's SHA-256; artifact_reviews_content_sha256_hex permits only 64 hexadecimal digits"
+	case table == "artifact_reviews" && c.Name == "content_sha256_source":
+		p.reason = "artifact_review_content_sha256_insert/update and artifact_reviews_content_sha256_source_check permit only insert, backfill, or null"
+	case table == "pull_request_texts" && c.Name == "reading":
+		p.reason = "pull_request_texts_keys computes attribution_reading(), an MD5 fingerprint of the function definitions and PostgreSQL version"
+	case table == "pull_request_texts" && slices.Contains([]string{"title_keys", "branch_keys", "commit_keys", "body_trailer_keys", "commit_trailer_keys"}, c.Name):
+		p.held = fmt.Sprintf("%s ~ %s", columnText(c), sqlLiteral(copyPlantedKeyRE(keys)))
+		p.reason = "pull_request_texts_keys derives it from planted title, body, head_ref, and commit_messages"
+	case table == "pull_request_texts" && c.Name == "cited_issues":
+		p.held = tokenHeld(c, marker)
+		p.reason = "pull_request_texts_keys derives the planted repository's issue URL from body"
+	case table == "artifacts" && c.Name == "ref_key":
+		p.held = tokenHeld(c, marker)
+		p.reason = "artifacts_ref_key derives it from the planted slug and issue_key, project_key, or session_id"
+	case c.Name == "search" && slices.Contains([]string{"artifact_versions", "asks", "comments", "issues", "messages"}, table):
+		p.held = tokenHeld(c, marker)
+		p.reason = "the before-row search trigger derives lexemes from the planted markdown, question, options, answer, body, title, or issue key"
+	case table == "issues" && c.Name == "title_lexemes":
+		p.held = tokenHeld(c, marker)
+		p.reason = "issues_search derives title_lexemes from the planted title"
+	case table == "issue_folds" && c.Name == "key_folded":
+		folded := make([]string, len(keys))
+		for i, key := range keys {
+			folded[i] = strings.ToLower(key)
+		}
+		p.held = fmt.Sprintf("%s ~ %s", columnText(c), sqlLiteral(copyPlantedKeyRE(folded)))
+		p.reason = "issue_folds_write derives it from the issue key through issue_fold"
+	case table == "issue_folds" && c.Name == "title_folded":
+		p.held = tokenHeld(c, marker)
+		p.reason = "issue_folds_write derives it from the planted issue title through issue_fold"
+	default:
+		return p, false
+	}
+	return p, true
+}
+
+func (s *ownedSchema) observePlanting(table, column, operation, statement string) func() {
+	start := time.Now()
+	sum := sha256.Sum256([]byte(statement))
+	s.logf("planting query start table=%s column=%s operation=%s bytes=%d sha256=%x", table, column, operation, len(statement), sum)
+	return func() {
+		s.logf("planting query end table=%s column=%s operation=%s elapsed=%s", table, column, operation, time.Since(start))
+	}
+}
+
+func plantPrivateNativeRows(t *testing.T, ctx context.Context, database *store.Store, s *ownedSchema, private []string, issueKey, marker string) {
+	t.Helper()
+	var project, request, artifact, comment, message string
+	query := `select i.project_key, r.id::text, a.id::text, c.id::text, m.id::text
+		from issues i
+		cross join lateral (select id from going_requests where project = i.project_key order by id limit 1) r
+		cross join lateral (select id from artifacts where issue_key = i.key and is_primary order by id limit 1) a
+		cross join lateral (select id from comments where issue_key = i.key order by created_at, id limit 1) c
+		cross join lateral (select id from messages where issue_key = i.key order by created_at, id limit 1) m
+		where i.key = $1`
+	done := s.observePlanting("issues", "", "native-parents", query)
+	err := database.Pool.QueryRow(ctx, query, issueKey).Scan(&project, &request, &artifact, &comment, &message)
+	done()
+	if err != nil {
+		t.Fatalf("find the native fixture's private parents: %v", err)
+	}
+	for _, row := range []struct {
+		table, statement string
+		args             []any
+	}{
+		{"going_events", `insert into going_events as t (request_id, sequence, name, data)
+			select $1::uuid, coalesce(max(sequence), 0) + 1, $2, jsonb_build_object('text', $2::text)
+			from going_events where request_id = $1::uuid`, []any{request, markerCandidates(marker, "name")[0]}},
+		{"doc_ask_block_authors", `insert into doc_ask_block_authors as t (artifact_id, block_id, actor)
+			values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb)`, []any{artifact, "b-native-" + marker}},
+		{"session_projects", `insert into session_projects as t (session_id, project_key)
+			values ($1, $2)`, []any{"native-project-" + marker, project}},
+		{"session_reached_projects", `insert into session_reached_projects as t (session_id, project_key)
+			values ($1, $2)`, []any{"native-reached-" + marker, project}},
+		{"item_person_mentions", `insert into item_person_mentions as t (comment_id, login, writer)
+			values ($1::uuid, 'alice', '{"kind":"user","id":"alice"}'::jsonb)`, []any{comment}},
+		{"message_deliveries", `insert into message_deliveries as t
+			(message_id, attempt, delivery, session_id, state, claimed_at, requested_by, envelope_id, error)
+			select $1::uuid, coalesce(max(attempt), 0) + 1, 'steer', $2, 'pending', now(),
+				'{"kind":"user","id":"alice"}'::jsonb, $2, $2
+			from message_deliveries where message_id = $1::uuid`, []any{message, markerCandidates(marker, "session_id")[0]}},
+	} {
+		if err := insertPrivateNativeRow(ctx, database, s, row.table, row.statement, row.args, private); err != nil {
+			t.Errorf("plant a complete native row of %s: %v", row.table, err)
+		}
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the native resolved-issue fixture: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	var parent, child string
+	statement := `insert into issues (key, project_key, number, title, status, priority, created_by, rank)
+		select $1::text || '-' || n::text, $1, n, $2, 'todo', 2, '{"kind":"user","id":"alice"}'::jsonb, 'a'
+		from (select coalesce(max(number), 0) + 1 as n from issues where project_key = $1) next
+		returning key`
+	done = s.observePlanting("issues", "priority", "native-parent", statement)
+	err = tx.QueryRow(ctx, statement, private[len(private)-1], markerCandidates(marker, "title")[0]).Scan(&parent)
+	done()
+	if err != nil {
+		t.Fatalf("insert the private priority-bearing parent: %v", err)
+	}
+	statement = `insert into issues (key, project_key, number, title, status, priority, parent_key, created_by, rank)
+		select $1::text || '-' || n::text, $1, n, $2, 'todo', null, $3, '{"kind":"user","id":"alice"}'::jsonb, 'b'
+		from (select coalesce(max(number), 0) + 1 as n from issues where project_key = $1) next
+		returning key`
+	done = s.observePlanting("issues", "parent_key", "native-child", statement)
+	err = tx.QueryRow(ctx, statement, private[len(private)-1], markerCandidates(marker, "title")[0], parent).Scan(&child)
+	done()
+	if err != nil {
+		t.Fatalf("insert the private child inheriting priority: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `insert into issue_components (issue_key, mode, reason) values ($1, 'none', $2)`, parent, markerCandidates(marker, "reason")[0]); err != nil {
+		t.Fatalf("insert the private parent's component source: %v", err)
+	}
+	done = s.observePlanting("issue_resolved", "", "native-deferred-constraints", "set constraints all immediate")
+	_, err = tx.Exec(ctx, "set constraints all immediate")
+	done()
+	if err != nil {
+		t.Fatalf("derive the native resolved rows: %v", err)
+	}
+	var held bool
+	query = fmt.Sprintf(`select exists (select 1 from issue_resolved t
+		where t.issue_key = $2 and t.priority = 2 and t.priority_source = $3 and t.component_owner = $3 and %s)`, s.privateWhere("issue_resolved", "t", 0))
+	done = s.observePlanting("issue_resolved", "", "native-derived-row", query)
+	err = tx.QueryRow(ctx, query, private, child, parent).Scan(&held)
+	done()
+	if err != nil || !held {
+		t.Fatalf("verify the native child projection %s from %s: held=%v: %v", child, parent, held, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the native resolved-issue fixture: %v", err)
+	}
+	t.Logf("native issue_resolved sources parent=%s child=%s priority=2 component_owner=%s", parent, child, parent)
+}
+
+func insertPrivateNativeRow(ctx context.Context, database *store.Store, s *ownedSchema, table, statement string, args []any, private []string) error {
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	meta := s.meta[table]
+	identityExpr := ownedControlIdentity(meta)
+	physical := meta == nil || len(meta.PK) == 0
+	if physical {
+		identityExpr = "jsonb_build_object('tableoid', t.tableoid::text, 'ctid', t.ctid::text)"
+	}
+	statement += " returning " + identityExpr + "::text"
+	var identity string
+	done := s.observePlanting(table, "", "native-insert", statement)
+	err = tx.QueryRow(ctx, statement, args...).Scan(&identity)
+	done()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "set constraints all immediate"); err != nil {
+		return err
+	}
+	var held bool
+	query := fmt.Sprintf("select coalesce((%s), false) from %s t where %s = $2::jsonb", s.privateWhere(table, "t", 0), quoteIdent(table), identityExpr)
+	done = s.observePlanting(table, "", "native-returned-row", query)
+	err = tx.QueryRow(ctx, query, private, identity).Scan(&held)
+	done()
+	if err != nil || !held {
+		return fmt.Errorf("verify returned native row: selected-private=%v: %v", held, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	if !physical {
+		s.controls[table] = append(s.controls[table], ownedControlRow{identity: identity})
+	}
+	s.logf("native private row committed table=%s physical_identity_discarded=%v", table, physical)
+	return nil
+}
+
+func plantTriggerSources(t *testing.T, ctx context.Context, database *store.Store, s *ownedSchema, private []string, issueKey, marker, repo string) {
+	t.Helper()
+	where := s.privateWhere("pull_request_texts", "t", 0)
+	statement := `update pull_request_texts t set
+		title = title || ' ' || $2 || ' ' || $3,
+		body = body || E'\nhttps://github.com/' || $4 || E'/issues/7159\nDispatch: ' || $2,
+		head_ref = head_ref || '/' || $2 || '-' || $3,
+		commit_messages = array_append(commit_messages, $3 || ' ' || $2 || E'\n\nDispatch: ' || $2)
+		where ` + where
+	if tag, err := database.Pool.Exec(ctx, statement, private, issueKey, marker, repo); err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("plant pull-request trigger sources: %v, %d rows", err, tag.RowsAffected())
+	}
+	var checked, invalid int
+	query := `select count(*), count(*) filter (where
+		(t.title_keys, t.cited_issues, t.branch_keys, t.commit_keys, t.body_trailer_keys, t.commit_trailer_keys)
+		is distinct from (k.title_keys, k.cited_issues, k.branch_keys, k.commit_keys, k.body_trailer_keys, k.commit_trailer_keys)
+		or t.reading is distinct from attribution_reading())
+		from pull_request_texts t cross join lateral attribution_keys(t.repo, t.head_ref, t.title, t.body, t.commit_messages) k
+		where ` + where
+	if err := database.Pool.QueryRow(ctx, query, private).Scan(&checked, &invalid); err != nil || checked == 0 || invalid != 0 {
+		t.Errorf("pull-request trigger outputs: checked=%d invalid=%d: %v", checked, invalid, err)
+	}
+	plantDeliveryAttributionInputs(t, ctx, database, s, private, issueKey, marker)
+}
+
+func plantDeliveryAttributionInputs(t *testing.T, ctx context.Context, database *store.Store, s *ownedSchema, private []string, issueKey, marker string) {
+	t.Helper()
+	table := "delivery_pull_requests"
+	identityExpr := ownedControlIdentity(s.meta[table])
+	preserved := `to_jsonb(t) - array['attribution_title_only_keys', 'attribution_checked_at',
+		'attribution_inputs_stale', 'attribution_gone_since', 'attribution_retry_after', 'updated_at']::text[]`
+	for _, row := range s.controls[table] {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		var currentRepo, title string
+		var number int
+		var updated time.Time
+		query := fmt.Sprintf(`select t.repo, t.number, t.updated_at, t.title
+			from delivery_pull_requests t where %s = $2::jsonb and %s for update`, identityExpr, s.privateWhere(table, "t", 0))
+		done := s.observePlanting(table, "attribution_title_only_keys", "refresh-current-row", query)
+		err = tx.QueryRow(ctx, query, private, row.identity).Scan(&currentRepo, &number, &updated, &title)
+		done()
+		if err != nil || !strings.Contains(strings.ToLower(title), strings.ToLower(marker)) {
+			t.Fatalf("read the planter-owned attribution row with its title marker: %v", err)
+		}
+		title += " " + issueKey
+		var before string
+		statement := fmt.Sprintf(`update delivery_pull_requests t set title = $5
+			where t.repo = $2 and t.number = $3 and t.updated_at = $4 and %s
+			returning t.updated_at, (%s)::text`, s.privateWhere(table, "t", 0), preserved)
+		done = s.observePlanting(table, "title", "refresh-final-title", statement)
+		err = tx.QueryRow(ctx, statement, private, currentRepo, number, updated, title).Scan(&updated, &before)
+		done()
+		if err != nil {
+			t.Fatalf("plant the final attribution title on its current identity: %v", err)
+		}
+		statement = fmt.Sprintf(`update delivery_pull_requests t set
+			attribution_title_keys = t.attribution_title_keys,
+			attribution_cited_issues = t.attribution_cited_issues,
+			attribution_branch_keys = t.attribution_branch_keys,
+			attribution_commit_keys = t.attribution_commit_keys,
+			sessions = t.sessions, attribution_checked_at = null,
+			attribution_body_trailer_keys = t.attribution_body_trailer_keys,
+			attribution_commit_trailer_keys = t.attribution_commit_trailer_keys,
+			attribution_head_repo = t.attribution_head_repo,
+			attribution_title_only_keys = (select k.title_keys
+				from attribution_keys(t.repo, '', t.title, '', '{}'::text[]) k),
+			attribution_inputs_stale = false, attribution_gone_since = null,
+			attribution_retry_after = null, updated_at = now()
+			where t.repo = $2 and t.number = $3 and t.updated_at = $4 and %s
+			returning %s::text`, s.privateWhere(table, "t", 0), identityExpr)
+		var identity string
+		done = s.observePlanting(table, "attribution_title_only_keys", "refresh-native-inputs", statement)
+		err = tx.QueryRow(ctx, statement, private, currentRepo, number, updated).Scan(&identity)
+		done()
+		if err != nil || identity != row.identity {
+			t.Fatalf("refresh exactly the planter-owned attribution PK: got=%s want=%s: %v", identity, row.identity, err)
+		}
+		if _, err := tx.Exec(ctx, "set constraints all immediate"); err != nil {
+			t.Fatalf("enforce the final attribution refresh constraints: %v", err)
+		}
+		expressions := []string{
+			"coalesce((" + s.privateWhere(table, "t", 0) + "), false)",
+			"t.title = $3",
+			"(" + preserved + ") = $4::jsonb",
+			`t.attribution_title_only_keys is not distinct from
+				(select k.title_keys from attribution_keys(t.repo, '', t.title, '', '{}'::text[]) k)`,
+			"not t.attribution_inputs_stale",
+		}
+		for _, p := range row.assigned {
+			expressions = append(expressions, "coalesce(("+p.held+"), false)")
+		}
+		holding := make([]bool, len(expressions))
+		destinations := make([]any, len(holding))
+		for i := range holding {
+			destinations[i] = &holding[i]
+		}
+		query = fmt.Sprintf("select %s from delivery_pull_requests t where %s = $2::jsonb", strings.Join(expressions, ", "), identityExpr)
+		done = s.observePlanting(table, "attribution_title_only_keys", "refresh-verify-inputs", query)
+		err = tx.QueryRow(ctx, query, private, row.identity, title, before).Scan(destinations...)
+		done()
+		if err != nil || slices.Contains(holding, false) {
+			t.Fatalf("verify refreshed attribution PK=%s selected-private/title/values/native-inputs/assigned=%v: %v", row.identity, holding, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit the final attribution refresh: %v", err)
+		}
+		t.Logf("native delivery attribution refresh PK=%s preserved title and planted values; verified %d assigned private keys", row.identity, len(row.assigned))
+	}
+}
+
 func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Store, s *ownedSchema, private, keys []string, issueKey, marker, repo string) []plantedColumn {
 	t.Helper()
+	plantPrivateNativeRows(t, ctx, database, s, private, issueKey, marker)
 	var out []plantedColumn
 	fkReasons := map[string]string{}
 	tables := s.keptOwnedTables()
 	for n, table := range tables {
-		if s.nodeOrTuples(table) {
+		if s.nodeOrTuples(table) || table == "session_titles" || table == "refs" {
 			continue
 		}
+		tableStart := time.Now()
+		t.Logf("planting table start table=%s", table)
 		rule := copyRules[table]
 		where := s.privateWhere(table, "t", 0)
-		var held int
-		if err := database.Pool.QueryRow(ctx, fmt.Sprintf("select count(*) from %s t where %s", quoteIdent(table), where), private).Scan(&held); err != nil {
-			t.Errorf("count the private rows of %s: %v", table, err)
-			continue
-		}
-		ownRow := held == 0
-		if ownRow {
-			if err := insertPrivateRow(ctx, database, s, table, map[string]bool{}, private, issueKey, marker, repo, n); err != nil {
-				t.Errorf("add a private row to %s: %v", table, err)
-				continue
-			}
-		}
 		fkOf := map[string]string{}
 		for _, f := range s.fks[table] {
 			for i, col := range f.Cols {
@@ -374,15 +652,72 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 			}
 		}
 		keyCols := append(slices.Clone(rule.KeyCols), rule.ProjectKeyCol, rule.IssueKeyCol, s.owner[table])
+		var ordinary []plantedColumn
+		var expressions []string
+		for _, c := range s.cols[table] {
+			_, derived := triggerPlantedColumn(table, c, keys, marker)
+			if isTextBearingType(c.DataType, c.UDTName) && !c.Generated && !derived &&
+				copyPlantTies[table][c.Name].form == nil && fkOf[c.Name] == "" &&
+				!slices.Contains(rule.RepoCols, c.Name) && slices.Contains(keyCols, c.Name) {
+				p := plantedColumn{table: table, column: c.Name, held: fmt.Sprintf("%s ~ %s", columnText(c), sqlLiteral(copyPlantedKeyRE(keys)))}
+				ordinary = append(ordinary, p)
+				expressions = append(expressions, "coalesce(bool_or(("+p.held+")), false)")
+			}
+		}
+		var held int
+		holding := make([]bool, len(ordinary))
+		destinations := []any{&held}
+		for i := range holding {
+			destinations = append(destinations, &holding[i])
+		}
+		query := "select count(*)"
+		if len(expressions) > 0 {
+			query += ", " + strings.Join(expressions, ", ")
+		}
+		query += fmt.Sprintf(" from %s t where %s", quoteIdent(table), where)
+		done := s.observePlanting(table, "", "private-key-plan", query)
+		err := database.Pool.QueryRow(ctx, query, private).Scan(destinations...)
+		done()
+		if err != nil {
+			t.Errorf("read the private key plan of %s: %v", table, err)
+			continue
+		}
+		var missing []plantedColumn
+		for i, p := range ordinary {
+			if !holding[i] {
+				missing = append(missing, p)
+			}
+		}
+		t.Logf("private row plan table=%s existing=%d missing=%v", table, held, missing)
+		empty := false
+		if held == 0 || len(missing) > 0 {
+			if err := insertPrivateControls(ctx, database, s, table, map[string]bool{}, private, marker, repo, n, missing); err != nil {
+				t.Errorf("allocate private controls for %s: %v", table, err)
+				var exists bool
+				query := fmt.Sprintf("select exists (select 1 from %s t where %s)", quoteIdent(table), where)
+				done := s.observePlanting(table, "", "failed-allocation-selection", query)
+				checkErr := database.Pool.QueryRow(ctx, query, private).Scan(&exists)
+				done()
+				if checkErr != nil {
+					t.Errorf("recheck private rows after %s allocation failed: %v", table, checkErr)
+				} else {
+					empty = !exists
+				}
+			}
+		}
 		var tied []plantedColumn
 		for _, c := range s.cols[table] {
-			p := plantedColumn{table: table, column: c.Name}
+			columnStart := time.Now()
+			t.Logf("planting column start table=%s column=%s", table, c.Name)
+			p, derived := triggerPlantedColumn(table, c, keys, marker)
 			col := quoteIdent(c.Name)
 			switch {
 			case !isTextBearingType(c.DataType, c.UDTName):
 				p.reason = fmt.Sprintf("its type (%s) holds no text", c.UDTName)
 			case c.Generated:
 				p.reason = "it is generated from the columns of its row"
+			case derived:
+				t.Logf("%s.%s is planted through its sources: %s", table, c.Name, p.reason)
 			case copyPlantTies[table][c.Name].form != nil:
 				p.held = tokenHeld(c, marker)
 				tied = append(tied, p)
@@ -391,33 +726,32 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 				fkReasons[table+"."+c.Name] = fkOf[c.Name]
 			case slices.Contains(rule.RepoCols, c.Name):
 				sql := fmt.Sprintf("update %s t set %s = %s%s where %s and (t.%s is null or strpos(lower(t.%s::text), $2) = 0)", quoteIdent(table), col, typedValue(c, "$2"), tiedSets(table, c.Name, typedValue(c, "$2")), where, col, col)
+				p.held = fmt.Sprintf("strpos(lower(%s), %s) > 0", columnText(c), sqlLiteral(repo))
+				if empty {
+					t.Errorf("plant the private repository in %s.%s: allocation left no private row", table, c.Name)
+					break
+				}
+				done := s.observePlanting(table, c.Name, "repository-update", sql)
 				_, err := database.Pool.Exec(ctx, sql, private, repo)
+				done()
 				if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "23514" {
 					_, err = database.Pool.Exec(ctx, sql, private, repo+"-renamed")
 				}
 				if err != nil {
 					t.Errorf("plant the private repository in %s.%s: %v\n%s", table, c.Name, err, sql)
 				}
-				p.held = fmt.Sprintf("strpos(lower(%s), %s) > 0", columnText(c), sqlLiteral(repo))
 			case slices.Contains(keyCols, c.Name):
-				key := issueKey
-				if c.Name == rule.ProjectKeyCol || (c.Name == s.owner[table] && !s.issueOwner[table]) || strings.Contains(c.Name, "project") {
-					key = keys[0]
-				}
 				p.held = fmt.Sprintf("%s ~ %s", columnText(c), sqlLiteral(copyPlantedKeyRE(keys)))
-				if !s.allows(ctx, database, table, c, typedValue(c, "$1"), key) {
-					p.held, p.reason = "", "a check refuses a private project's key: "+strings.Join(s.checks[table][c.Name], "; ")
-					break
-				}
-				for _, filter := range []string{"%[1]s is not null", "not exists (select 1 from %[2]s t where %[3]s and (%[4]s))"} {
-					sql := fmt.Sprintf("update %s t set %s = %s%s where %s and (%s is null or not (%s)) and ", quoteIdent(table), col, typedValue(c, "$2"), tiedSets(table, c.Name, typedValue(c, "$2")), where, columnText(c), p.held) +
-						fmt.Sprintf(filter, columnText(c), quoteIdent(table), where, p.held)
-					if _, err := database.Pool.Exec(ctx, sql, private, key); err != nil {
-						t.Errorf("plant a private project's key in %s.%s: %v\n%s", table, c.Name, err, sql)
-						break
-					}
+				t.Logf("private key obligation %s.%s: %s", table, c.Name, p.held)
+				if table == "delivery_pull_requests" && c.Name == "attribution_title_only_keys" {
+					p.reason = "delivery_forget_title_only_keys invalidates it on title changes; the final native attribution refresh derives it from the planted final title"
 				}
 			default:
+				if empty {
+					p.held = tokenHeld(c, marker)
+					t.Errorf("plant the marker in %s.%s: allocation left no private row", table, c.Name)
+					break
+				}
 				forms := shapedMarkers(ctx, database, table, c, marker)
 				if !slices.ContainsFunc(forms, func(f markerForm) bool {
 					return s.allows(ctx, database, table, c, typedValue(c, "$1"), f.value+markerSuffix(f.value)) || s.allows(ctx, database, table, c, typedValue(c, "$1"), f.value)
@@ -428,14 +762,18 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 				planted, err := plantColumn(ctx, database, s, table, c, where, private, marker, forms)
 				p.held = tokenHeld(c, planted.token)
 				if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "23503" {
-					err = nil
-					if !ownRow {
-						err = insertPrivateRow(ctx, database, s, table, map[string]bool{}, private, issueKey, marker, repo, n)
-						ownRow = err == nil
-					}
 					if form, ok := s.insertedForm(ctx, database, table, c, marker); ok {
 						p.held = tokenHeld(c, form.token)
-					} else if err == nil {
+						var holding bool
+						var identities []string
+						for _, row := range s.controls[table] {
+							identities = append(identities, row.identity)
+						}
+						query := fmt.Sprintf("select exists (select 1 from %s t where %s and (%s) and (%s)::text = any($2::text[]))", quoteIdent(table), where, p.held, ownedControlIdentity(s.meta[table]))
+						if err = database.Pool.QueryRow(ctx, query, private, identities).Scan(&holding); err == nil && !holding {
+							err = insertPrivateControls(ctx, database, s, table, map[string]bool{}, private, marker, repo, n, []plantedColumn{p})
+						}
+					} else {
 						err = errors.New("its checks allow no form of the marker in a private row of its own")
 					}
 				}
@@ -456,6 +794,7 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 				}
 			}
 			out = append(out, p)
+			t.Logf("planting column end table=%s column=%s elapsed=%s", table, c.Name, time.Since(columnStart))
 		}
 		for _, p := range tied {
 			var holding int
@@ -464,11 +803,18 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 				t.Errorf("%s.%s: a trigger ties it to %s, and their planting left the marker in no private row of it (%v)", table, p.column, strings.Join(copyPlantTies[table][p.column].reads, ", "), err)
 			}
 		}
+		t.Logf("planting table end table=%s elapsed=%s", table, time.Since(tableStart))
 	}
+	plantTriggerSources(t, ctx, database, s, private, issueKey, marker, repo)
 	out = append(out, plantPrivateNodes(t, ctx, database, s, private, keys, issueKey, marker, len(tables))...)
+	out = append(out, plantPrivateCustomRows(t, ctx, database, s, private, keys, issueKey, marker, len(tables))...)
 	byName := map[string]plantedColumn{}
+	byTable := map[string][]plantedColumn{}
 	for _, p := range out {
 		byName[p.table+"."+p.column] = p
+		if p.held != "" {
+			byTable[p.table] = append(byTable[p.table], p)
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(fkReasons)) {
 		ref, ok := byName[fkReasons[name]]
@@ -482,6 +828,71 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 	for _, p := range out {
 		if p.held == "" && p.reason == "" {
 			t.Errorf("%s.%s can hold a private project's text, and the test plants nothing there and gives no reason", p.table, p.column)
+		}
+	}
+	for _, table := range slices.Sorted(maps.Keys(byTable)) {
+		columns := byTable[table]
+		var expressions []string
+		held := make([]bool, len(columns))
+		destinations := make([]any, len(columns))
+		for i, p := range columns {
+			expressions = append(expressions, "coalesce(bool_or(("+p.held+")), false)")
+			destinations[i] = &held[i]
+		}
+		sql := fmt.Sprintf("select %s from %s t where %s", strings.Join(expressions, ", "), quoteIdent(table), s.privateWhere(table, "t", 0))
+		done := s.observePlanting(table, "", "final-private-held", sql)
+		err := database.Pool.QueryRow(ctx, sql, private).Scan(destinations...)
+		done()
+		if err != nil {
+			t.Errorf("check the final planted private rows of %s: %v", table, err)
+			continue
+		}
+		for i, p := range columns {
+			if !held[i] {
+				t.Errorf("%s.%s: final planting left no private row holding %s", table, p.column, p.held)
+			}
+		}
+	}
+	return out
+}
+
+func plantPrivateCustomRows(t *testing.T, ctx context.Context, database *store.Store, s *ownedSchema, private, keys []string, issueKey, marker string, n int) []plantedColumn {
+	t.Helper()
+	session := markerCandidates(marker, "session_id")[0]
+	if err := insertMarkedRow(ctx, database, s, "session_projects", map[string]string{"session_id": session, "project_key": private[0]}, private, marker, n); err != nil {
+		t.Errorf("link the planted title to a private project: %v", err)
+	}
+	var out []plantedColumn
+	for _, row := range []struct {
+		table   string
+		values  map[string]string
+		reasons map[string]string
+	}{
+		{"session_titles", map[string]string{"session_id": session}, nil},
+		{"refs", map[string]string{"from_kind": "issue", "from_id": issueKey, "to_kind": "session", "to_id": session, "kind": "mentions"}, map[string]string{
+			"from_kind": "the issue discriminator keeps from_id linked to the planted private issue",
+			"to_kind":   "the session discriminator keeps to_id linked to the planted private session",
+			"kind":      "the mentions relation is the reference protocol value",
+		}},
+	} {
+		if err := insertMarkedRow(ctx, database, s, row.table, row.values, private, marker, n); err != nil {
+			t.Errorf("add a complete private row to %s: %v", row.table, err)
+		}
+		for _, c := range s.cols[row.table] {
+			p := plantedColumn{table: row.table, column: c.Name}
+			switch {
+			case !isTextBearingType(c.DataType, c.UDTName):
+				p.reason = fmt.Sprintf("its type (%s) holds no text", c.UDTName)
+			case c.Generated:
+				p.reason = "it is generated from the columns of its row"
+			case row.reasons[c.Name] != "":
+				p.reason = row.reasons[c.Name]
+			case row.table == "refs" && c.Name == "from_id":
+				p.held = fmt.Sprintf("%s ~ %s", columnText(c), sqlLiteral(copyPlantedKeyRE(keys)))
+			default:
+				p.held = tokenHeld(c, marker)
+			}
+			out = append(out, p)
 		}
 	}
 	return out
@@ -608,16 +1019,37 @@ func plantColumn(ctx context.Context, database *store.Store, s *ownedSchema, tab
 		}
 	}
 	var last error
-	for _, filter := range []string{" and t." + col + " is not null", ""} {
-		for _, a := range attempts {
+	for filterIndex, filter := range []string{" and t." + col + " is not null", ""} {
+		checked := false
+		for attemptIndex, a := range attempts {
 			sql := fmt.Sprintf("update %s t set %s = %s%s where %s%s", quoteIdent(table), col, a.set, tiedSets(table, c.Name, a.set), where, filter)
+			operation := fmt.Sprintf("marker-update-filter%d-attempt%d", filterIndex, attemptIndex)
+			done := s.observePlanting(table, c.Name, operation, sql)
 			tag, err := database.Pool.Exec(ctx, sql, a.args...)
+			done()
 			if err != nil {
 				last = fmt.Errorf("%w\n%s", err, sql)
 				continue
 			}
 			if tag.RowsAffected() > 0 {
 				return a.form, nil
+			}
+			if !checked {
+				checked = true
+				var exists bool
+				query := fmt.Sprintf("select exists (select 1 from %s t where %s%s)", quoteIdent(table), where, filter)
+				done := s.observePlanting(table, c.Name, "zero-update-selection-"+strconv.Itoa(filterIndex), query)
+				err := database.Pool.QueryRow(ctx, query, private).Scan(&exists)
+				done()
+				if err != nil {
+					return markerForm{}, fmt.Errorf("confirm the current marker selection: %w", err)
+				}
+				if !exists {
+					if filter == "" {
+						return markerForm{}, errors.New("the table holds no private row")
+					}
+					break
+				}
 			}
 		}
 	}
@@ -750,53 +1182,330 @@ func (s *ownedSchema) allows(ctx context.Context, database *store.Store, table s
 	return true
 }
 
-func insertPrivateRow(ctx context.Context, database *store.Store, s *ownedSchema, table string, plain map[string]bool, private []string, issueKey, marker, repo string, n int) error {
-	empty := maps.Clone(plain)
-	for {
-		var err error
-		for _, boolean := range []string{"false", "true"} {
-			if err = insertPrivateRowWith(ctx, database, s, table, empty, private, issueKey, marker, repo, n, boolean); err == nil {
-				return nil
-			}
-			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
-				return err
-			}
-		}
-		var pgErr *pgconn.PgError
-		var def string
-		if !errors.As(err, &pgErr) || database.Pool.QueryRow(ctx, `select pg_get_constraintdef(oid) from pg_constraint where conname = $1 and conrelid = $2::regclass`,
-			pgErr.ConstraintName, table).Scan(&def) != nil {
+type ownedControlPlan struct {
+	total, tried int
+	refused      []string
+	seen         map[string]bool
+}
+
+type ownedControlRow struct {
+	identity string
+	assigned []plantedColumn
+}
+
+type ownedControlSeed struct {
+	issue, project string
+}
+
+func insertPrivateRow(ctx context.Context, database *store.Store, s *ownedSchema, table string, plain map[string]bool, private []string, _ string, marker, repo string, n int) error {
+	return insertPrivateControls(ctx, database, s, table, plain, private, marker, repo, n, nil)
+}
+
+func insertPrivateControls(ctx context.Context, database *store.Store, s *ownedSchema, table string, plain map[string]bool, private []string, marker, repo string, n int, missing []plantedColumn) error {
+	plan := s.plans[table]
+	if plan == nil {
+		plan = &ownedControlPlan{seen: map[string]bool{}}
+		s.plans[table] = plan
+	}
+	rows, err := database.Pool.Query(ctx, `select i.key, p.key from issues i join projects p on p.key = i.project_key
+		where p.key = any($1::text[]) order by i.key`, private)
+	if err != nil {
+		return err
+	}
+	var seeds []ownedControlSeed
+	for rows.Next() {
+		var seed ownedControlSeed
+		if err := rows.Scan(&seed.issue, &seed.project); err != nil {
+			rows.Close()
 			return err
 		}
-		added := false
-		for _, leaves := range []func(ownedColumn) bool{
-			func(c ownedColumn) bool { return c.Nullable },
-			func(c ownedColumn) bool { return c.HasDefault },
-		} {
-			for _, c := range s.cols[table] {
-				if leaves(c) && !empty[c.Name] && regexp.MustCompile(`\b`+regexp.QuoteMeta(c.Name)+`\b`).MatchString(def) {
-					empty[c.Name], added = true, true
-				}
-			}
-			if added {
+		seeds = append(seeds, seed)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows, err = database.Pool.Query(ctx, `select p.key from projects p where p.key = any($1::text[])
+		and not exists (select 1 from issues i where i.project_key = p.key) order by p.key`, private)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var seed ownedControlSeed
+		if err := rows.Scan(&seed.project); err != nil {
+			rows.Close()
+			return err
+		}
+		seeds = append(seeds, seed)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var oneOwner [][]string
+	rows, err = database.Pool.Query(ctx, `select array_agg(a.attname::text order by k.ord)
+		from pg_constraint c cross join lateral unnest(c.conkey) with ordinality k(num, ord)
+		join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.num
+		where c.conrelid = $1::regclass and c.contype = 'c' and c.conname like '%\_one_owner' escape '\'
+		and pg_get_constraintdef(c.oid) not like '%CASE%'
+		group by c.oid, c.conname order by c.conname`, table)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var cols []string
+		if err := rows.Scan(&cols); err != nil {
+			rows.Close()
+			return err
+		}
+		oneOwner = append(oneOwner, cols)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	groups := [][]plantedColumn{{}}
+	for _, p := range missing {
+		placed := false
+		for i, group := range groups {
+			conflict := slices.ContainsFunc(oneOwner, func(cols []string) bool {
+				return slices.Contains(cols, p.column) && slices.ContainsFunc(group, func(q plantedColumn) bool {
+					return slices.Contains(cols, q.column)
+				})
+			})
+			if !conflict {
+				groups[i] = append(groups[i], p)
+				placed = true
 				break
 			}
 		}
-		if !added {
-			return err
+		if !placed {
+			groups = append(groups, []plantedColumn{p})
 		}
 	}
+	width := 1
+	for _, f := range s.fks[table] {
+		var count int
+		if err := database.Pool.QueryRow(ctx, fmt.Sprintf("select count(*) from %s r where (%s) and $1::text[] is not null",
+			quoteIdent(f.Ref), ownedParentWhere(s, f.Ref)), private).Scan(&count); err != nil {
+			return err
+		}
+		width = max(width, count)
+	}
+	total := len(seeds) * width * len(groups)
+	plan.total += total
+	s.logf("private candidate plan table=%s seeds=%v parent_width=%d groups=%v total=%d cap=16", table, seeds, width, groups, total)
+	for _, group := range groups {
+		complete := false
+		for candidate := 0; candidate < len(seeds)*width && plan.tried < 16; candidate++ {
+			ordinal := plan.tried
+			plan.tried++
+			seed := seeds[candidate%len(seeds)]
+			offset := candidate / len(seeds)
+			bound, err := privateControlValues(ctx, database, s, table, private, seed, offset)
+			empty := map[string]bool{}
+			pinned := map[string]bool{}
+			for _, p := range group {
+				pinned[p.column] = true
+				c := *s.column(table, p.column)
+				if tokenHeld(c, marker) == p.held {
+					form, ok := s.insertedForm(ctx, database, table, c, marker)
+					if !ok {
+						err = fmt.Errorf("%s allows no planted marker", p.column)
+						break
+					}
+					bound[p.column] = form.value
+				} else if bound[p.column] == "" {
+					key := seed.issue
+					rule := copyRules[table]
+					if p.column == rule.ProjectKeyCol || (p.column == s.owner[table] && !s.issueOwner[table]) || strings.Contains(p.column, "project") {
+						key = seed.project
+					}
+					if key == "" {
+						err = fmt.Errorf("%s needs a real private issue", p.column)
+						break
+					}
+					bound[p.column] = key
+				}
+			}
+			for _, cols := range oneOwner {
+				keep := ""
+				for _, col := range cols {
+					if pinned[col] {
+						keep = col
+						break
+					}
+					if keep == "" && bound[col] != "" {
+						keep = col
+					}
+				}
+				for _, col := range cols {
+					if col != keep && !pinned[col] {
+						empty[col] = true
+					}
+				}
+			}
+			tuple, _ := json.Marshal(bound)
+			if err != nil {
+				reason := fmt.Sprintf("candidate=%d tuple=%s: %v", ordinal, tuple, err)
+				plan.refused = append(plan.refused, reason)
+				s.logf("private candidate refused table=%s %s", table, reason)
+				continue
+			}
+			for shape := 0; shape <= len(s.cols[table]); shape++ {
+				var last error
+				for _, boolean := range []string{"false", "true"} {
+					signature := fmt.Sprintf("%s/%v/%s/%d/%v", tuple, slices.Sorted(maps.Keys(empty)), boolean, ordinal, group)
+					if plan.seen[signature] {
+						return fmt.Errorf("%s repeated candidate %s", table, signature)
+					}
+					plan.seen[signature] = true
+					identity, active, attemptErr := insertPrivateControlCandidate(ctx, database, s, table, plain, empty, pinned, bound, private, marker, repo, n+ordinal*len(s.tables), ordinal, boolean, group)
+					if attemptErr == nil {
+						if identity != "" {
+							s.controls[table] = append(s.controls[table], ownedControlRow{identity: identity, assigned: slices.Clone(group)})
+						}
+						s.logf("private row inserted table=%s candidate=%d shape=%d tuple=%s pk=%s assigned=%v", table, ordinal, shape, tuple, identity, group)
+						complete = true
+						break
+					}
+					last = attemptErr
+					var pgErr *pgconn.PgError
+					state, constraint := "", ""
+					if errors.As(attemptErr, &pgErr) {
+						state, constraint = pgErr.Code, pgErr.ConstraintName
+					}
+					reason := fmt.Sprintf("candidate=%d shape=%d boolean=%s tuple=%s active=%v SQLSTATE=%s constraint=%s: %v", ordinal, shape, boolean, tuple, active, state, constraint, attemptErr)
+					plan.refused = append(plan.refused, reason)
+					s.logf("private candidate refused table=%s %s", table, reason)
+					if state != "23514" {
+						break
+					}
+				}
+				if complete {
+					break
+				}
+				var pgErr *pgconn.PgError
+				var def string
+				if !errors.As(last, &pgErr) || pgErr.Code != "23514" ||
+					database.Pool.QueryRow(ctx, `select pg_get_constraintdef(oid) from pg_constraint where conname = $1 and conrelid = $2::regclass`, pgErr.ConstraintName, table).Scan(&def) != nil {
+					break
+				}
+				added := false
+				for _, unbound := range []bool{true, false} {
+					for _, leaves := range []func(ownedColumn) bool{
+						func(c ownedColumn) bool { return c.Nullable },
+						func(c ownedColumn) bool { return c.HasDefault },
+					} {
+						for _, c := range s.cols[table] {
+							if leaves(c) && !empty[c.Name] && !pinned[c.Name] && (!unbound || bound[c.Name] == "") &&
+								regexp.MustCompile(`\b`+regexp.QuoteMeta(c.Name)+`\b`).MatchString(def) {
+								empty[c.Name], added = true, true
+								break
+							}
+						}
+						if added {
+							break
+						}
+					}
+					if added {
+						break
+					}
+				}
+				if !added {
+					break
+				}
+			}
+			if complete {
+				break
+			}
+		}
+		if !complete {
+			return fmt.Errorf("table=%s missing=%v total=%d tried=%d omitted=%d attempted=%s", table, missing, plan.total, plan.tried, max(0, plan.total-plan.tried), strings.Join(plan.refused, "\n"))
+		}
+	}
+	return nil
 }
 
-func insertPrivateRowWith(ctx context.Context, database *store.Store, s *ownedSchema, table string, plain map[string]bool, private []string, issueKey, marker, repo string, n int, boolean string) error {
-	parent, hangs := s.parent[table]
-	fkOf := map[string]schemaFK{}
-	for _, f := range s.fks[table] {
-		for _, c := range f.Cols {
-			if _, ok := fkOf[c]; !ok {
-				fkOf[c] = f
+func ownedParentWhere(s *ownedSchema, table string) string {
+	if s.owned(table) {
+		return s.privateWhere(table, "r", 0)
+	}
+	return "true"
+}
+
+func privateControlValues(ctx context.Context, database *store.Store, s *ownedSchema, table string, private []string, seed ownedControlSeed, offset int) (map[string]string, error) {
+	bound := map[string]string{}
+	for _, c := range s.cols[table] {
+		switch {
+		case c.Name == "issue_key" || (c.Name == s.owner[table] && s.issueOwner[table]):
+			if seed.issue != "" {
+				bound[c.Name] = seed.issue
 			}
+		case c.Name == s.owner[table] || c.Name == "project" || c.Name == "project_key":
+			bound[c.Name] = seed.project
+		}
+	}
+	for _, f := range s.fks[table] {
+		parent := s.parent[table]
+		required := f.Ref == parent.Ref && slices.Equal(f.Cols, parent.Cols)
+		for _, name := range f.Cols {
+			c := s.column(table, name)
+			required = required || !c.Nullable || bound[name] != ""
+		}
+		if !required {
+			continue
+		}
+		args := []any{private}
+		param := func(v any) string {
+			args = append(args, v)
+			return "$" + strconv.Itoa(len(args))
+		}
+		filters := []string{"(" + ownedParentWhere(s, f.Ref) + ")", "$1::text[] is not null"}
+		var values, order []string
+		for i, name := range f.Cols {
+			ref := "r." + quoteIdent(f.Refs[i])
+			values = append(values, ref+"::text")
+			order = append(order, ref)
+			if value, ok := bound[name]; ok {
+				filters = append(filters, ref+"::text = "+param(value)+"::text")
+			}
+		}
+		for _, col := range []string{"issue_key", "project_key", "project"} {
+			if s.column(f.Ref, col) == nil {
+				continue
+			}
+			value := seed.project
+			if col == "issue_key" {
+				value = seed.issue
+			}
+			filters = append(filters, "(r."+quoteIdent(col)+" is null or r."+quoteIdent(col)+"::text = "+param(value)+"::text)")
+		}
+		query := fmt.Sprintf(`with candidates as (
+			select array[%s] as vals, row_number() over (order by %s) - 1 as ordinal, count(*) over () as total
+			from %s r where %s)
+			select vals from candidates where ordinal = %s::bigint %% total`,
+			strings.Join(values, ", "), strings.Join(order, ", "), quoteIdent(f.Ref), strings.Join(filters, " and "), param(offset))
+		var tuple []*string
+		if err := database.Pool.QueryRow(ctx, query, args...).Scan(&tuple); err != nil {
+			return bound, fmt.Errorf("parent %s(%s) for %s(%s): %w", f.Ref, strings.Join(f.Refs, ","), table, strings.Join(f.Cols, ","), err)
+		}
+		for i, value := range tuple {
+			if value == nil {
+				return bound, fmt.Errorf("parent %s has a null reference %s", f.Ref, f.Refs[i])
+			}
+			bound[f.Cols[i]] = *value
+		}
+	}
+	return bound, nil
+}
+
+func insertPrivateControlCandidate(ctx context.Context, database *store.Store, s *ownedSchema, table string, plain, empty, pinned map[string]bool, bound map[string]string, private []string, marker, repo string, n, ordinal int, boolean string, assigned []plantedColumn) (string, []string, error) {
+	meta := s.meta[table]
+	fkCols := map[string]bool{}
+	for _, f := range s.fks[table] {
+		for _, col := range f.Cols {
+			fkCols[col] = true
 		}
 	}
 	args := []any{private}
@@ -806,66 +1515,107 @@ func insertPrivateRowWith(ctx context.Context, database *store.Store, s *ownedSc
 	}
 	var names, values []string
 	for _, c := range s.cols[table] {
-		if c.Generated {
+		_, derived := triggerPlantedColumn(table, c, private, marker)
+		if c.Generated || derived || empty[c.Name] {
+			if pinned[c.Name] {
+				return "", names, fmt.Errorf("candidate omitted pinned %s.%s", table, c.Name)
+			}
 			continue
-		}
-		f := fkOf[c.Name]
-		var form markerForm
-		marked := false
-		if isTextBearingType(c.DataType, c.UDTName) && !plain[c.Name] {
-			form, marked = s.insertedForm(ctx, database, table, c, marker)
 		}
 		var v string
 		switch {
-		case hangs && slices.Contains(parent.Cols, c.Name):
-			v = "p." + quoteIdent(parent.Refs[slices.Index(parent.Cols, c.Name)])
-		case f.Ref != "" && len(f.Cols) > 1 && !c.Nullable:
-			v = pickReferenced(s, f, c.Name)
-		case c.Name == "issue_key" || (c.Name == s.owner[table] && s.issueOwner[table]):
-			v = param(issueKey) + "::text"
-		case c.Name == s.owner[table] || c.Name == "project" || c.Name == "project_key":
-			v = param(private[0]) + "::text"
-		case f.Ref != "" && !c.Nullable:
-			v = pickReferenced(s, f, c.Name)
-		case f.Ref != "":
+		case bound[c.Name] != "":
+			if pinned[c.Name] && !fkCols[c.Name] {
+				v = typedValue(c, param(bound[c.Name]))
+			} else {
+				v = param(bound[c.Name]) + "::" + sqlType(c)
+			}
+		case fkCols[c.Name]:
 			continue
 		case slices.Contains(copyRules[table].RepoCols, c.Name) && s.allows(ctx, database, table, c, typedValue(c, "$1"), repo):
 			v = typedValue(c, param(repo))
-		case marked:
-			v = typedValue(c, param(form.value))
-		case c.Nullable || c.HasDefault:
-			continue
 		default:
-			var ok bool
-			if v, ok = s.requiredValue(ctx, database, table, c, n, boolean, param); !ok {
-				return fmt.Errorf("column %s (%s) is required, and the test has no value for it that its type and its checks allow", c.Name, c.UDTName)
+			if isTextBearingType(c.DataType, c.UDTName) && !plain[c.Name] {
+				leafMarker := marker
+				if ordinal > 0 {
+					leafMarker += strconv.Itoa(ordinal)
+				}
+				if form, ok := s.insertedForm(ctx, database, table, c, leafMarker); ok {
+					v = typedValue(c, param(form.value))
+				}
+			}
+			if v == "" && (c.Nullable || c.HasDefault) {
+				continue
+			}
+			if v == "" {
+				var ok bool
+				v, ok = s.requiredValue(ctx, database, table, c, n, boolean, param)
+				if !ok {
+					return "", names, fmt.Errorf("column %s (%s) has no allowed complete value", c.Name, c.UDTName)
+				}
 			}
 		}
 		names = append(names, quoteIdent(c.Name))
 		values = append(values, v)
 	}
-	sql := fmt.Sprintf("insert into %s (%s) select %s", quoteIdent(table), strings.Join(names, ", "), strings.Join(values, ", "))
-	if hangs {
-		sql += fmt.Sprintf(" from %s p where %s and $1::text[] is not null limit 1", quoteIdent(parent.Ref), s.privateWhere(parent.Ref, "p", 0))
-	} else {
-		sql += " where $1::text[] is not null"
+	identityExpr := ownedControlIdentity(meta)
+	physical := meta == nil || len(meta.PK) == 0
+	if physical {
+		identityExpr = "jsonb_build_object('tableoid', t.tableoid::text, 'ctid', t.ctid::text)"
 	}
-	tag, err := database.Pool.Exec(ctx, sql, args...)
+	statement := fmt.Sprintf("insert into %s as t (%s) select %s where $1::text[] is not null returning %s::text",
+		quoteIdent(table), strings.Join(names, ", "), strings.Join(values, ", "), identityExpr)
+	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("%w\n%s", err, sql)
+		return "", names, err
 	}
-	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("the insert added %d rows, want 1\n%s", tag.RowsAffected(), sql)
+	defer tx.Rollback(ctx)
+	var identity string
+	done := s.observePlanting(table, "", "candidate-insert", statement)
+	err = tx.QueryRow(ctx, statement, args...).Scan(&identity)
+	done()
+	if err != nil {
+		return "", names, fmt.Errorf("insert complete row: %w\n%s", err, statement)
 	}
-	return nil
+	if _, err := tx.Exec(ctx, "set constraints all immediate"); err != nil {
+		return "", names, fmt.Errorf("enforce deferred constraints: %w", err)
+	}
+	expressions := []string{"coalesce((" + s.privateWhere(table, "t", 0) + "), false)"}
+	holding := make([]bool, 1+len(assigned))
+	destinations := make([]any, len(holding))
+	for i := range holding {
+		destinations[i] = &holding[i]
+	}
+	for _, p := range assigned {
+		expressions = append(expressions, "coalesce(("+p.held+"), false)")
+	}
+	query := fmt.Sprintf("select %s from %s t where %s = $2::jsonb", strings.Join(expressions, ", "), quoteIdent(table), identityExpr)
+	done = s.observePlanting(table, "", "candidate-returned-row", query)
+	err = tx.QueryRow(ctx, query, private, identity).Scan(destinations...)
+	done()
+	if err != nil {
+		return "", names, fmt.Errorf("re-read inserted row %s: %w", identity, err)
+	}
+	if slices.Contains(holding, false) {
+		return "", names, fmt.Errorf("row=%s selected-private and assigned held=%v want all true", identity, holding)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", names, fmt.Errorf("commit verified row %s: %w", identity, err)
+	}
+	if physical {
+		identity = ""
+	}
+	return identity, names, nil
 }
 
-func pickReferenced(s *ownedSchema, f schemaFK, col string) string {
-	pick := "true"
-	if s.owned(f.Ref) {
-		pick = s.privateWhere(f.Ref, "r", 10)
+func ownedControlIdentity(meta *copyTableMeta) string {
+	var pk []string
+	if meta != nil {
+		for _, col := range meta.PK {
+			pk = append(pk, sqlLiteral(col), "t."+quoteIdent(col)+"::text")
+		}
 	}
-	return fmt.Sprintf("(select r.%s from %s r where %s order by r.ctid desc limit 1)", quoteIdent(f.Refs[slices.Index(f.Cols, col)]), quoteIdent(f.Ref), pick)
+	return "jsonb_build_object(" + strings.Join(pk, ", ") + ")"
 }
 
 func (s *ownedSchema) requiredValue(ctx context.Context, database *store.Store, table string, c ownedColumn, n int, boolean string, param func(any) string) (string, bool) {

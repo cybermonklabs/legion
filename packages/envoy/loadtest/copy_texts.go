@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 const copyRemapCandidate = `[A-Z][A-Z0-9]{1,9}-[0-9]|dispatch://|https?://|agent/|[0-9a-f]{8}-[0-9a-f]{4}-`
@@ -22,14 +24,12 @@ const (
 
 func copyTextsTable(table string) string { return copyScratchSchema + "." + quoteIdent("texts_"+table) }
 
-// copyStoredTexts names, by table, the source rows whose texts a replica takes as they are stored,
-// and those of them it does not. All of a document's versions hold about 40 times the text of its
-// newest, which is the one the server parses, searches and embeds, and a check's result is compared
-// with the words of its check at the version it names.
 var copyStoredTexts = map[string]struct{ where, rewritten string }{
 	"artifact_versions": {
-		where:     `exists (select from artifact_versions l where l.artifact_id = t.artifact_id and l.number > t.number and (l.markdown is null) = (t.markdown is null))`,
-		rewritten: `exists (select from check_results c where c.check_artifact_id = t.artifact_id and c.check_version = t.number)`,
+		where: `exists (select from artifact_versions l where l.artifact_id = t.artifact_id and l.number > t.number and (l.markdown is null) = (t.markdown is null))`,
+		rewritten: `(exists (select from check_results c where c.check_artifact_id = t.artifact_id and c.check_version = t.number)
+			or t.number = (` + docs.StandingDesignVersionSQL("t.artifact_id") + `)
+			or t.number in (select distinct on (kind) version from artifact_reviews where artifact_id = t.artifact_id and state = 'approved' order by kind, ` + docs.ReviewOrder + `))`,
 	},
 }
 

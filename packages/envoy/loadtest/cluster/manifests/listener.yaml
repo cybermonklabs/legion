@@ -67,16 +67,10 @@ spec:
                 secretKeyRef:
                   name: listener-credentials
                   key: ENVOY_API_TOKEN
-            - name: ENVOY_OIDC_ISSUER
-              value: __OIDC_ISSUER__
-            - name: ENVOY_OIDC_AUDIENCE
-              value: envoy-listener-loadtest
-            - name: ENVOY_OIDC_ACCOUNTS
-              value: system:serviceaccount:__NAMESPACE__:default
-            - name: ENVOY_DISPATCH_PRINCIPAL
-              value: system:serviceaccount:__NAMESPACE__:default
             - name: ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION
               value: "1"
+            - name: ENVOY_LEGION_KEY_POLICY
+              value: enforce
             - name: ENVOY_SENDER_MESSAGES_PER_MINUTE
               value: "4"
             - name: ENVOY_SENDER_MESSAGE_BURST
@@ -111,11 +105,24 @@ spec:
           ports:
             - name: http
               containerPort: 9020
+          livenessProbe:
+            exec:
+              command: [curl, -sS, --max-time, "8", -o, /dev/null, http://127.0.0.1:9020/healthz]
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 6
           readinessProbe:
             exec:
-              command: [curl, -fsS, http://127.0.0.1:9020/healthz]
-            periodSeconds: 5
-            timeoutSeconds: 3
+              command: [curl, -sS, --fail, --max-time, "6", -o, /dev/null, http://127.0.0.1:9020/readyz]
+            periodSeconds: 10
+            timeoutSeconds: 8
+            failureThreshold: 3
+          startupProbe:
+            exec:
+              command: [curl, --disable, -sS, --fail, --max-time, "5", -o, /dev/null, http://127.0.0.1:9020/readyz]
+            periodSeconds: 10
+            timeoutSeconds: 6
+            failureThreshold: 60
           resources:
             requests:
               cpu: "1"

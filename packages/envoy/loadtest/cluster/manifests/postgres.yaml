@@ -85,6 +85,32 @@ spec:
       containers:
         - name: postgres
           image: __PG_IMAGE__
+          # A statement or an error's detail in Postgres's log can quote the source's data, so the
+          # log and the entrypoint's output stay on the pod's volume. The image stops Postgres with
+          # SIGINT, which a shell's background command ignores unless env resets it.
+          command:
+            - sh
+            - -c
+            - |
+              (umask 077; : >>/private-log/startup.log)
+              env --default-signal=INT,QUIT docker-entrypoint.sh "$@" >>/private-log/startup.log 2>&1 &
+              child=$! signal=""
+              trap 'signal=1; kill -INT "$child" 2>/dev/null' INT
+              trap 'signal=1; kill -TERM "$child" 2>/dev/null' TERM
+              echo "postgres: started; its log is on the pod's private volume"
+              wait "$child"; status=$?
+              while [ -n "$signal" ]; do
+                signal=""
+                wait "$child"; again=$?
+                [ "$again" = 127 ] || status=$again
+              done
+              if [ "$(LC_ALL=C pg_controldata "$PGDATA" 2>/dev/null | sed -n 's/^Database cluster state: *//p')" = "shut down" ]; then
+                echo "postgres: ended with exit $status; database system is shut down"
+              else
+                echo "postgres: ended with exit $status, and its data directory does not say that it shut down"
+              fi
+              exit "$status"
+            - postgres
           args:
             - -c
             - dynamic_library_path=/ext/lib:$libdir
@@ -112,6 +138,18 @@ spec:
             - log_temp_files=8
             - -c
             - log_connections=on
+            - -c
+            - logging_collector=on
+            - -c
+            - log_destination=stderr
+            - -c
+            - log_directory=/private-log
+            - -c
+            - log_filename=postgres.log
+            - -c
+            - log_rotation_age=0
+            - -c
+            - log_rotation_size=0
             # Production sets none of the next five. The statement log of 1 s or more counts the
             # commits a disk stall holds, with parameters cut at 1kB so that writing the log does
             # not stall the statements; WAL I/O timing gives pg_stat_io its WAL write and fsync times;
@@ -175,7 +213,12 @@ spec:
             - name: extensions
               mountPath: /ext
               readOnly: true
+            - name: private-log
+              mountPath: /private-log
       volumes:
+        - name: private-log
+          emptyDir:
+            sizeLimit: 1Gi
         - name: shm
           emptyDir:
             medium: Memory

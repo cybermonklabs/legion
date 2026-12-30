@@ -1013,6 +1013,106 @@ func runnerMemoryMeasure(r *runnerMemoryReading) measure {
 	return m
 }
 
+const (
+	measureNATSMemoryPeak       = "nats.memory.peak"
+	measureNATSMemoryPeakFormat = "nats.memory.%s.peak"
+	cgroupNATSRolePrefix        = "nats-"
+	cgroupNATSContainer         = "nats"
+)
+
+type natsMemoryReading struct {
+	Servers    []natsServerMemory `json:"servers,omitempty"`
+	Unmeasured string             `json:"unmeasured,omitempty"`
+}
+
+type natsServerMemory struct {
+	Server  string       `json:"server"`
+	Samples int          `json:"samples"`
+	Failed  int          `json:"failed,omitempty"`
+	First   memorySample `json:"first,omitzero"`
+	Last    memorySample `json:"last,omitzero"`
+	Largest memorySample `json:"largest,omitzero"`
+}
+
+type memorySample struct {
+	At    time.Time `json:"at"`
+	Bytes int64     `json:"bytes"`
+}
+
+func (s memorySample) String() string {
+	return fmt.Sprintf("%.0f MiB at %s", mib(float64(s.Bytes)), s.At.UTC().Format(time.RFC3339))
+}
+
+func readStepNATSMemory(step string, ws, we time.Time) *natsMemoryReading {
+	path := filepath.Join(step, "cgroup.jsonl")
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return &natsMemoryReading{Unmeasured: "the step holds no cgroup.jsonl, the sampler's readings of each container every 5 s"}
+	}
+	samples, err := readCgroupSamplesBy(path, ws, we, we, func(s *cgroupSample) string {
+		if s.Container != cgroupNATSContainer || !strings.HasPrefix(s.Role, cgroupNATSRolePrefix) {
+			return ""
+		}
+		return s.Role
+	})
+	if err != nil {
+		return &natsMemoryReading{Unmeasured: "cgroup.jsonl was not read: " + err.Error()}
+	}
+	r := &natsMemoryReading{}
+	for _, server := range sortedKeys(samples) {
+		in := samples[server].in
+		if len(in) == 0 {
+			continue
+		}
+		slices.SortStableFunc(in, func(a, b cgroupSample) int { return a.At.Compare(b.At) })
+		m := natsServerMemory{Server: server}
+		for i := range in {
+			if !in[i].good() {
+				m.Failed++
+				continue
+			}
+			read := memorySample{At: in[i].At, Bytes: in[i].workingSet()}
+			if m.Samples == 0 {
+				m.First, m.Largest = read, read
+			}
+			if read.Bytes > m.Largest.Bytes {
+				m.Largest = read
+			}
+			m.Last = read
+			m.Samples++
+		}
+		r.Servers = append(r.Servers, m)
+	}
+	if len(r.Servers) == 0 {
+		r.Unmeasured = "cgroup.jsonl holds no sample of a NATS server's nats container in the window"
+	}
+	return r
+}
+
+func natsMemoryMeasures(r *natsMemoryReading) []measure {
+	switch {
+	case r == nil:
+		return []measure{unmeasuredReport(measureNATSMemoryPeak, unitMiB, judgeInputFile+" holds no nats_memory: the loadgen judge-input that wrote it read no NATS server's samples")}
+	case r.Unmeasured != "":
+		return []measure{unmeasuredReport(measureNATSMemoryPeak, unitMiB, r.Unmeasured)}
+	}
+	out := make([]measure, len(r.Servers))
+	for i, s := range r.Servers {
+		id := fmt.Sprintf(measureNATSMemoryPeakFormat, s.Server)
+		if s.Samples == 0 {
+			out[i] = unmeasuredReport(id, unitMiB, fmt.Sprintf("cgroup.jsonl holds %d samples of %s's nats container in the window, and none read its memory", s.Failed, s.Server))
+			continue
+		}
+		growth := "one good sample gives no growth"
+		if hours := s.Last.At.Sub(s.First.At).Hours(); hours > 0 {
+			growth = fmt.Sprintf("growth %+.0f MiB an hour, from the first to the last", mib(float64(s.Last.Bytes-s.First.Bytes))/hours)
+		}
+		out[i] = diagnostic(id, math.Round(mib(float64(s.Largest.Bytes))), unitMiB)
+		out[i].Reason = fmt.Sprintf("the nats container's working set (memory.current less inactive_file) over the window, of its %d good samples in cgroup.jsonl: first %s, last %s, largest %s; %s",
+			s.Samples, s.First, s.Last, s.Largest, growth)
+	}
+	return out
+}
+
 func parseCPUQuantity(q string) (float64, error) {
 	q = strings.TrimSpace(q)
 	if milli, ok := strings.CutSuffix(q, "m"); ok {

@@ -33,10 +33,14 @@ func readPGClock(ctx context.Context, url string) pgClockReading {
 	}
 	defer conn.Close(context.Background())
 	return measurePGClock(ctx, time.Now, func(ctx context.Context) (time.Time, error) {
-		var t time.Time
-		err := conn.QueryRow(ctx, "select clock_timestamp()", pgx.QueryExecModeSimpleProtocol).Scan(&t)
-		return t, err
+		return readPGClockTime(ctx, conn)
 	})
+}
+
+func readPGClockTime(ctx context.Context, conn *pgx.Conn) (time.Time, error) {
+	var at time.Time
+	err := conn.QueryRow(ctx, "select clock_timestamp()", pgx.QueryExecModeSimpleProtocol).Scan(&at)
+	return at, err
 }
 
 func measurePGClock(ctx context.Context, now func() time.Time, read func(context.Context) (time.Time, error)) pgClockReading {

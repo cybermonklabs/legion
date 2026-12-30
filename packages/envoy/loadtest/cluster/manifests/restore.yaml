@@ -10,7 +10,8 @@
 # copies the dump's parts onto the pod's own claim (stage, --dump-stage-gib GiB on the run's storage
 # class, mounted at /stage) and checks and loads them from there: an ephemeral volume, so the
 # claim is made with the pod and goes with it, and cluster.sh deletes it by its labels too.
-# A Job of one pod (backoffLimit 0, restartPolicy Never) that sleeps until its deadline; cluster.sh
+# A Job of one pod (backoffLimit 0, restartPolicy Never) that sleeps until its deadline and is
+# replaced where its node evicts it; cluster.sh
 # deletes it once the restore ends, and down deletes it by the run label. cluster.sh fills every
 # placeholder from validated values.
 apiVersion: batch/v1
@@ -24,6 +25,11 @@ metadata:
     dispatch-loadtest/role: restore
 spec:
   backoffLimit: 0
+  podFailurePolicy:
+    rules:
+      - action: Ignore
+        onPodConditions:
+          - type: DisruptionTarget
   activeDeadlineSeconds: __RESTORE_DEADLINE__
   template:
     metadata:

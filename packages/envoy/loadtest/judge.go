@@ -68,6 +68,7 @@ type judgeInput struct {
 	DBConnectionsMax      *float64
 	CopyMaxConnections    string
 	RunnerMemory          *runnerMemoryReading
+	NATSMemory            *natsMemoryReading
 	TreeFill              *treeFillReading
 	DiskStalls            *diskStallReadings
 	Entries               []replayEntryCounts
@@ -108,6 +109,7 @@ type judgeInput struct {
 	Vectors               copyVectorsReading
 	DBReadings            *reportDBReadings
 	Notes                 []string
+	PodClocks             *podClockRecord
 }
 
 type replayEntryCounts struct {
@@ -288,6 +290,12 @@ func diagnostic(id string, value float64, unit string) measure {
 
 func judgeDiagnostics(in judgeInput) []measure {
 	var out []measure
+	for _, p := range in.Window.ByScrape {
+		m := diagnostic(measureLastScrapeAfterWindow+"."+p.Address, p.AfterS, unitSeconds)
+		m.Reason = fmt.Sprintf("the process at %s (%s) logged no complete final metrics line, so its counters are those of its last scrape, %.0f s after the window's end; what it served after that, as it stopped, is not counted",
+			p.Address, p.Pod, p.AfterS)
+		out = append(out, m)
+	}
 	if !in.Window.Unmeasured {
 		for _, class := range in.Families {
 			h := in.Window.histogram(httpDurationMetric, keepClass(class))
@@ -341,6 +349,7 @@ func judgeDiagnostics(in judgeInput) []measure {
 	out = append(out, nodeDiskMeasures(in.NodeDisk)...)
 	out = append(out, databaseConnectionsMeasure(in))
 	out = append(out, runnerMemoryMeasure(in.RunnerMemory))
+	out = append(out, natsMemoryMeasures(in.NATSMemory)...)
 	out = append(out, treeFillMeasures(in.TreeFill, in.Background)...)
 	out = append(out, diskStallMeasures(in.DiskStalls, in.CPU, in.CPUFile, in.Measured)...)
 	for _, s := range in.Statements {
@@ -932,6 +941,7 @@ func renderReportMarkdown(r report) string {
 	renderDisturbedPodsMarkdown(&b, r.DisturbedPods)
 	renderSizingMarkdown(&b, r.Sizing)
 	renderDBReadingsMarkdown(&b, r.DBReadings)
+	renderSharedBurstMarkdown(&b, r.SharedBurst)
 	renderUnservedSeriesMarkdown(&b, r.UnservedSeries)
 	return b.String()
 }
@@ -968,6 +978,7 @@ type judgeInputJSON struct {
 	DBConnectionsMax      *float64                 `json:"database_connections_max,omitempty"`
 	CopyMaxConnections    string                   `json:"copy_max_connections,omitempty"`
 	RunnerMemory          *runnerMemoryReading     `json:"runner_memory,omitempty"`
+	NATSMemory            *natsMemoryReading       `json:"nats_memory,omitempty"`
 	TreeFill              *treeFillReading         `json:"tree_fill,omitempty"`
 	DiskStalls            *diskStallReadings       `json:"disk_stalls,omitempty"`
 	Entries               []replayEntryCounts      `json:"entries"`
@@ -1003,6 +1014,7 @@ type judgeInputJSON struct {
 	MigrateJobs           []migrateJobRecord       `json:"migrate_jobs,omitempty"`
 	Vectors               copyVectorsReading       `json:"vectors"`
 	Notes                 []string                 `json:"notes,omitempty"`
+	PodClocks             *podClockRecord          `json:"pod_clocks,omitempty"`
 }
 
 func readJudgeInput(step string) (judgeInput, reportRun, error) {
@@ -1036,6 +1048,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		DBConnectionsMax:      j.DBConnectionsMax,
 		CopyMaxConnections:    j.CopyMaxConnections,
 		RunnerMemory:          j.RunnerMemory,
+		NATSMemory:            j.NATSMemory,
 		TreeFill:              j.TreeFill,
 		DiskStalls:            j.DiskStalls,
 		Entries:               j.Entries,
@@ -1072,6 +1085,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		MigrateJobs:           j.MigrateJobs,
 		Vectors:               j.Vectors,
 		Notes:                 j.Notes,
+		PodClocks:             j.PodClocks,
 	}
 	for _, c := range []struct{ file, source string }{{podCPUFileName, podCPUSource}, {cloudsqlCPUFileName, cloudsqlCPUSource}} {
 		cpu, found, err := readStepFile[podCPUFile](filepath.Join(step, c.file), "database CPU", "a CPU file", true)

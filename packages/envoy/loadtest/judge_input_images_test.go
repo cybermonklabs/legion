@@ -68,6 +68,9 @@ func TestJudgeInputNamesTheCommitOfTheImageTheDispatchPodsRan(t *testing.T) {
 	}{
 		{name: "one image", start: start, end: end,
 			images: map[string]string{"buildcommit": ref(digestRan), "othercommit": ref(digestOther)}, commit: "buildcommit", digest: digestRan},
+		{name: "the dispatch-listener runs Dispatch's image", start: start, end: end,
+			images: map[string]string{"buildcommit": ref(digestRan), "listener": ref(digestOther), "dispatch-listener": ref(digestRan), "nats": ref(digestOther)},
+			commit: "buildcommit", digest: digestRan},
 		{name: "images.json names no build of the image", start: start, end: end,
 			images: map[string]string{"othercommit": ref(digestOther)}, digest: digestRan, unread: []string{"images.json", digestRan}},
 		{name: "images.json maps the build commit to another image", start: start, end: end,

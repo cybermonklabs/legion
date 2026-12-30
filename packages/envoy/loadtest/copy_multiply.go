@@ -529,6 +529,7 @@ begin
 	when 'object' then
 		return (select coalesce(jsonb_object_agg(k.key, case
 			when k.key = 'origin' and jsonb_typeof(k.value) = 'object' and jsonb_typeof(p -> 'kind') = 'string' then loadtest_copy.origin(k.value)
+			when k.key = 'token_name' and jsonb_typeof(k.value) = 'string' then to_jsonb(loadtest_copy.xs(k.value #>> '{}'))
 			else loadtest_copy.origins(k.value) end), '{}'::jsonb) from jsonb_each(p) k);
 	when 'array' then
 		return (select coalesce(jsonb_agg(loadtest_copy.origins(a.value) order by a.o), '[]'::jsonb)
@@ -926,7 +927,7 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 		if err := populateIssueRankMap(ctx, tx, mp.rec.Multiple); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, copyFunctionsSQL); err != nil {
+		if _, err := tx.Exec(ctx, copyFunctionsSQL+copySessionTitleSQL()); err != nil {
 			return fmt.Errorf("copy functions: %w", err)
 		}
 		if _, err := tx.Exec(ctx, copyEventPayloadFunctionsSQL()); err != nil {
@@ -1088,11 +1089,13 @@ func (mp *copyMultiplier) shiftTable(ctx context.Context, table string) (bool, e
 func copyShifted(table string, c copyColumn, expr, shift string) (out, origin string, timed bool) {
 	switch {
 	case c.Generated:
-	case c.TimeTZ:
-		if shift != "" {
-			return "(" + expr + ") + make_interval(secs => " + shift + ")", "", true
-		}
+	case c.TimeTZ && shift == "":
 		return expr, "", true
+	case table == "priority_members" && c.Name == "newest_event_hour":
+		return `case when last_seq > 0 and last_event_at_seq = last_seq
+			then date_bin('1 hour', last_event_at + make_interval(secs => ` + shift + `), timestamptz '2000-01-01 00:00:00+00') end`, "", true
+	case c.TimeTZ:
+		return "(" + expr + ") + make_interval(secs => " + shift + ")", "", true
 	case table == "events" && c.Name == "payload":
 		out, origin = copyOriginRewrite(expr, c.UDT)
 		kind := quoteIdent("type")
@@ -1558,6 +1561,9 @@ func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 		return fmt.Errorf("replicas: %w", err)
 	}
 	if err := settleDocuments(ctx, tx); err != nil {
+		return err
+	}
+	if err := settlePersonAnswers(ctx, tx); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `insert into doc_compaction_owed (artifact_id) select artifact_id from doc_updates group by artifact_id having count(*) > 1`); err != nil {

@@ -46,10 +46,12 @@ var pgDumpHexByteaRE = regexp.MustCompile(`\\x([0-9a-fA-F]{2,})`)
 // copies at multiple 3; then verifies a data-only dump of every table (with every hex bytea literal decoded)
 // and direct SQL reads (including convert_from(..., 'UTF8') on every bytea column) hold zero
 // occurrences of the marker, while public non-author text survives and length/line/link counts
-// are preserved.
+// are preserved. The display trees it holds are the ones the server's fill stores for the copy's
+// texts, and no other. It copies the newest of copySchemas, which holds each table and column that
+// a rule names.
 func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := openPersonAnswersSchema(t)
 	ctx := context.Background()
 	handler := newCopyTestServer(t, database)
 
@@ -393,12 +395,17 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		t.Errorf("private embedding vector was not replaced with seeded vector")
 	}
 
-	var textTreeRows int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from text_trees`).Scan(&textTreeRows); err != nil {
-		t.Fatal(err)
+	storedTrees := func() string {
+		t.Helper()
+		var trees string
+		if err := database.Pool.QueryRow(ctx, `select coalesce(string_agg(concat_ws(' ', encode(sum, 'hex'), mode, version, md5(tree)), e'\n' order by sum, mode, version), '') from text_trees`).Scan(&trees); err != nil {
+			t.Fatal(err)
+		}
+		return trees
 	}
-	if textTreeRows != 0 {
-		t.Errorf("text_trees has %d rows after copy, want 0", textTreeRows)
+	copiedTrees := storedTrees()
+	if strings.Contains(copiedTrees, hex.EncodeToString(treeSum[:])) {
+		t.Error("text_trees still holds the tree of a private document's text")
 	}
 
 	persist := docs.NewPgVersioned(database)
@@ -502,6 +509,18 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 
 	if !strings.Contains(dumpText, publicKeep) {
 		t.Errorf("the data-only dump lost public text marker %q", publicKeep)
+	}
+
+	for _, statement := range []string{`truncate text_trees`, `delete from text_tree_rebuild`} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := runCopyDisplayTreeFill(t, ctx, database); err != nil {
+		t.Fatalf("the server's display tree fill: %v", err)
+	}
+	if filled := storedTrees(); copiedTrees == "" || copiedTrees != filled {
+		t.Errorf("the copy holds the display trees\n%s\nthe server's fill stores\n%s", copiedTrees, filled)
 	}
 }
 

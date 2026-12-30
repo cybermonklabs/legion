@@ -106,7 +106,7 @@ func fixtureCgroup(dispatchCores float64) *cgroupFile {
 		return cgroupRole{CoresMean: &cores, CoresPeak5s: &peak, LimitCores: &limit, WorkingSetBytesMean: &ws, WorkingSetBytesMax: &wsMax}
 	}
 	return &cgroupFile{WindowS: 600, Roles: map[string]cgroupRole{
-		"dispatch": role(dispatchCores, 16), "postgres": role(2, 16), "listener": role(0.1, 0.5),
+		"dispatch": role(dispatchCores, 16), "postgres": role(2, 16), "listener": role(0.1, 0.5), "dispatch-listener": role(0.2, 0.5),
 		"nats-0": role(0.2, 2), "nats-1": role(0.25, 2), "nats-2": role(0.2, 2), "runner": role(1, 8), "pprof": role(0.001, 0.05),
 	}}
 }
@@ -243,6 +243,10 @@ func TestCurvesShowAFailedRowWithoutNumbers(t *testing.T) {
 	if r["failed"] != "restart" || r["dispatch_cores_mean"] != "" || r["events_offered_per_s"] != "" || r["pass_f_no_failure"] != "FAIL" {
 		t.Errorf("curves.csv 2x: failed %q, dispatch cores %q, offered %q, (f) %q; want restart, empty, empty, FAIL",
 			r["failed"], r["dispatch_cores_mean"], r["events_offered_per_s"], r["pass_f_no_failure"])
+	}
+	if r := csvRows["1x"]; r["listener_cores_mean"] != "0.1" || r["dispatch_listener_cores_mean"] != "0.2" || r["dispatch_listener_limit_share"] != "0.4" {
+		t.Errorf("curves.csv 1x: listener cores %q, dispatch-listener cores %q at share %q; want 0.1, 0.2, 0.4",
+			r["listener_cores_mean"], r["dispatch_listener_cores_mean"], r["dispatch_listener_limit_share"])
 	}
 	knees := readText(t, filepath.Join(out, "KNEES.md"))
 	if !lineReports(knees, "step 2x", "not judged", "restart") || lineReports(knees, "## Knee at") {

@@ -218,7 +218,7 @@ const copyTestRun = "lt-20261220t000000-abcd"
 func copyUpState(image, hex string) string {
 	return fmt.Sprintf(`{"namespace": %[3]q, "run": %[5]q, "storage_class": "premium-rwo",
   "oidc_issuer": "http://oidc-issuer.%[3]s.svc:8080", "database": "incluster", "migrate_step": false, "session": null, "sign_in_issuer_ip": "10.96.0.77",
-  "images": {"dispatch": %[1]q, "listener": %[1]q, "postgres": %[1]q, "socat": %[1]q, "runner": %[1]q},
+  "images": {"dispatch": %[1]q, "listener": %[1]q, "postgres": %[1]q, "socat": %[1]q, "runner": %[1]q, "nats": %[1]q},
   "postgres": {"tier": "db-custom-16-61440", "cpu": "16", "memory": "60Gi", "volume": "100Gi",
     "settings": {"max_connections": "1000", "shared_buffers": "20480MB", "effective_cache_size": "45GB", "work_mem": "4MB",
       "maintenance_work_mem": "1GB", "max_wal_size": "4GB"}},
@@ -233,7 +233,7 @@ type copyRendered map[string]struct {
 	values map[string]string
 }
 
-var copyRenderedManifests = []string{"dispatch.yaml", "dispatch-migrate.yaml", "listener.yaml"}
+var copyRenderedManifests = []string{"dispatch.yaml", "dispatch-migrate.yaml", "listener.yaml", "dispatch-listener.yaml"}
 
 var copyRenders = sync.OnceValues(func() (map[string]copyRendered, error) {
 	dir, err := os.MkdirTemp("", "copy-renders")
@@ -442,7 +442,7 @@ func TestTheCopysDispatchSetsEachSettingProductionRenders(t *testing.T) {
 }
 
 // TestEachConditionalSettingIsOneARunSetsUnderItsCondition: copyConditionalSettings names only
-// settings that some run shape of the copy's Dispatch, migrate Job or listener renders and another
+// settings that some run shape of the copy's Dispatch, migrate Job or listeners renders and another
 // does not, at exactly the shapes it names, each with why.
 func TestEachConditionalSettingIsOneARunSetsUnderItsCondition(t *testing.T) {
 	t.Parallel()
@@ -515,13 +515,24 @@ func TestEveryServerSettingIsClassifiedForTheCopy(t *testing.T) {
 }
 
 // TestTheCopySetsTheSettingsOutsideProductionsInfraGCPRenderAsClassified: each run shape of the
-// copy's Dispatch and its migrate Job (copyRenders) sets each setting of copyOtherRenderedSettings
-// and copyUnrenderedSettings to the value its row gives, some run shape sets each whose row gives a
-// value, none sets one whose row gives "", and one set only under a condition is in
-// copyConditionalSettings at the shapes that set it.
+// copy's Dispatch and its migrate Job (copyRenders) sets each setting of copyOtherRenderedSettings,
+// copyUnrenderedSettings and copyNewerServerSettings to the value its row gives, some run shape sets
+// each whose row gives a value, none sets one whose row gives "", and one set only under a condition
+// is in copyConditionalSettings at the shapes that set it. copyNewerServerSettings names only a
+// setting that this server does not read and production's infra/gcp does not render.
 func TestTheCopySetsTheSettingsOutsideProductionsInfraGCPRenderAsClassified(t *testing.T) {
 	t.Parallel()
 	want := map[string]struct{ copy, why string }{}
+	server, production := serverSettings(t), productionDispatchSettings(t)
+	for name, row := range copyNewerServerSettings {
+		if row.copy == "" || row.why == "" {
+			t.Errorf("copyNewerServerSettings[%s] needs the copy's value and why", name)
+		}
+		if server[name] || production[name] {
+			t.Errorf("copyNewerServerSettings names %s, which this server reads (%t) or production's infra/gcp renders (%t): classify it in the table of its class", name, server[name], production[name])
+		}
+		want[name] = struct{ copy, why string }{row.copy, row.why}
+	}
 	for name, row := range copyOtherRenderedSettings {
 		if row.production == "" || row.source == "" || row.why == "" {
 			t.Errorf("copyOtherRenderedSettings[%s] needs production's value, its source and the reason for the copy's value", name)
@@ -591,15 +602,13 @@ var copyProductionSettings = map[string]otherRendered{
 	"DISPATCH_LISTEN_HOST":    {"0.0.0.0", infraGCP + "974", "0.0.0.0", whyProductions},
 	"NATS_URLS":               {"production's hub in the cluster (URL at source)", agentInfra + "dispatch/Pulumi.prod.yaml:152; " + infraGCP + "975", "nats://nats.__NAMESPACE__.svc:4222", "the copy's own NATS"},
 	"ENVOY_ALLOW_REMOTE_NATS": {"1", infraGCP + "975", "1", whyProductions},
-	"ENVOY_MACHINE_ID": {"production's Dispatch hostname, where the stack sets ownReplyInbox (value at source)", infraGCP + "706-707", "__RUN_ID__",
-		"the run's id, one value for every Dispatch pod and migrate Job of the run, as production's one hostname for its whole Deployment; the copy's NATS runs without auth, so the id keys no grant and names only the inbox the outbox's connection takes, under which it sends fast batches"},
 	"DISPATCH_NATIVE_REMOVAL_STEP": {"off", agentInfra + "dispatch/Pulumi.prod.yaml, older than the nativeRemovalStep input; " + infraGCP + "1013-1019",
 		"off", whyProductions},
 	"DISPATCH_MIGRATE_STEP": {"on where the stack's migrateStep input is set", infraGCP + "994-996", "on",
 		"production's, for a build whose image carries envoy-dispatch migrate (copyConditionalSettings says when)"},
 	"ENVOY_NATS_REPLICAS": {"3", agentInfra + "dispatch/Pulumi.prod.yaml:138-151, dispatch/main.go:1271; " + infraGCP + "981-983", "3",
 		"production's, on the copy's three-pod hub"},
-	"ENVOY_URL":                {"production's listener (URL at source)", infraGCP + "1001", "http://listener.__NAMESPACE__.svc:9020", "the copy's own listener"},
+	"ENVOY_URL":                {"production's listener (URL at source)", infraGCP + "1001", "http://dispatch-listener.__NAMESPACE__.svc:9020", "the copy's own dispatch-listener, a second listener that serves Dispatch alone, as production's does"},
 	"ENVOY_ACCOUNT_TOKEN_FILE": {"/var/run/secrets/envoy-listener/token", infraGCP + "1007, packages/envoy/infra/gcp/dispatch_listener.go:85-86", "/var/run/secrets/envoy-listener/token", "production's path, holding the token cluster.sh up minted for the copy's own issuer"},
 	"ENVOY_TOKEN":              {"the listener's token, from production's Secret", infraGCP + "1001", "secretKeyRef listener-credentials/ENVOY_API_TOKEN", "the run's own listener token"},
 	"DISPATCH_AGENT_SECRETS_URL": {"production's secrets broker (URL at source)", agentInfra + "dispatch/Pulumi.prod.yaml:35, dispatch/main.go:3641; " + infraGCP + "1008-1014",
@@ -673,6 +682,11 @@ const (
 	whyNewer      = "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting, so production sets none and the server's default applies, in production and in the copy alike"
 )
 
+var copyNewerServerSettings = map[string]unrendered{
+	"DISPATCH_OUTBOX_LANE_WINDOW": {"1", "a newer server's setting, which production sets none of; only a run given up --outbox-lane-window N sets it, on every Dispatch process (copyConditionalSettings), as its run shape sets 1, one publish at a time"},
+	"ENVOY_MACHINE_ID":            {"__RUN_ID__", "the machine id a newer server takes its outbox's NATS inbox under, and an older one ignores; the run's id, one value for every Dispatch pod and migrate Job of the run, as production's one hostname for its whole Deployment"},
+}
+
 var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_ACCESS_ACCOUNTS":                     {"", whyNewer},
 	"DISPATCH_ADMINS":                              {"", whyNewer},
@@ -714,7 +728,6 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_NATS_DISABLED":                       {"", whyDefault},
 	"DISPATCH_NEW_ISSUE_LABEL":                     {"", whyDefault},
 	"DISPATCH_NEW_ISSUE_SESSION":                   {"", whyDefault},
-	"DISPATCH_OUTBOX_LANE_WINDOW":                  {"1", "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting, so production sets none and the server's default, 200, applies; the copy runs that default too but for a run given up --outbox-lane-window N, whose every Dispatch process gets N (copyConditionalSettings), as its run shape gets 1, one publish at a time"},
 	"DISPATCH_PORT":                                {"", whyDefault},
 	"DISPATCH_PRIVACY_STORES":                      {"", "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting; unset, no caller is a privacy store, so GET /api/v2/projects/{key}/privacy-state and PUT /api/v2/projects/{key}/privacy-state/acks/{store} refuse every caller and record nothing (cmd/dispatch/settings_projects.go:12-13, internal/dispatch/api/project_privacy_state.go:51-73), in production and in the copy alike"},
 	"DISPATCH_PROJECT_REPOSITORY_READERS":          {"", whyDefault},

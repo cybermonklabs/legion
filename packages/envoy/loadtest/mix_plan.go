@@ -32,6 +32,7 @@ type mixPlanCounts struct {
 	Only               string                    `json:"only,omitempty"`
 	DurationS          float64                   `json:"duration_s"`
 	Sessions           int                       `json:"sessions"`
+	Registered         int                       `json:"registered_sessions"`
 	PollsPerSecond     float64                   `json:"polls_per_second"`
 	LiveSockets        int                       `json:"live_sockets"`
 	DocSockets         int                       `json:"doc_sockets"`
@@ -65,6 +66,8 @@ type mixPlanHole struct {
 	TopShare float64 `json:"top_share"`
 }
 
+func (s *mixSetup) registeredIDs(ids []string) []string { return ids[:min(len(ids), s.registered)] }
+
 func (s *mixSetup) sessionIDs() []string {
 	ids := make([]string, s.sessions)
 	for i := range ids {
@@ -84,15 +87,15 @@ func (s *mixSetup) totalPerSecond() float64 {
 func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 	out := mixPlanCounts{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate, Tenfold: s.tenfold,
 		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, Only: s.opt.only,
-		DurationS: duration.Seconds(), Sessions: s.sessions, PollsPerSecond: s.pollsPerSecond,
+		DurationS: duration.Seconds(), Sessions: s.sessions, Registered: s.registered, PollsPerSecond: s.pollsPerSecond,
 		LiveSockets: s.liveSockets, DocSockets: s.docSockets, LeftOut: s.leftOut, Targets: map[string]map[string]int{}, Presented: map[string]int{}}
 	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int{}
 	ids := s.sessionIDs()
 	switch {
 	case s.opt.phaseCopies > 0:
-		out.Sessions, out.PollsPerSecond = 0, 0
+		out.Sessions, out.Registered, out.PollsPerSecond = 0, 0, 0
 	case s.opt.only == "":
-		out.Messages = len(mixMessageSessions(ids))
+		out.Messages = len(mixMessageSessions(s.registeredIDs(ids)))
 	}
 	var marker int64
 	d := newMixDrawer(s, ids, 0, func() int64 { marker++; return marker })

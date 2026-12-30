@@ -70,11 +70,13 @@ func TestTheTextsStepWritesEachReplicasTextsOnce(t *testing.T) {
 	}
 }
 
-// TestAReplicaTakesOldVersionsAsTheyAreStored copies at multiple 3 a spec of five versions that
-// each name an issue, one with a check result. Each replica's newest version and the one the
-// result names say the replica's issue, the others their source's. The rows the paused triggers
-// keep are the ones they would write: the document's search row and its issue's search vector, each
-// version's own vector and revision, and the issue's coverage. The triggers are on again after it.
+// TestAReplicaTakesOldVersionsAsTheyAreStored copies at multiple 3 a spec of seven versions that
+// each name an issue. A check result names version 3. A person approved versions 2, 5 and 6 in
+// that order and then asked for changes to 6, so 5 stands approved and 6 is the person's newest
+// approval; the newest plan review approves 4. Each replica says the replica's issue in those
+// versions and its newest, and its source's in version 2. The rows the paused triggers keep are the
+// ones they would write: the document's search row and its issue's search vector, each version's own
+// vector and revision, and the issue's coverage. The triggers are on again after it.
 // Each table is written in shards of one block.
 func TestAReplicaTakesOldVersionsAsTheyAreStored(t *testing.T) {
 	t.Parallel()
@@ -83,8 +85,14 @@ func TestAReplicaTakesOldVersionsAsTheyAreStored(t *testing.T) {
 	writeSmallCopySource(t, database, "OLD", 2)
 	if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, summary, authors)
 		select a.id, v.number + g, 'Version ' || g || ' waits for OLD-2, word' || g, 'after OLD-2', v.authors
-		from artifacts a join artifact_versions v on v.artifact_id = a.id and v.number = 1, generate_series(1, 4) g where a.issue_key = 'OLD-1' and a.is_primary`); err != nil {
+		from artifacts a join artifact_versions v on v.artifact_id = a.id and v.number = 1, generate_series(1, 6) g where a.issue_key = 'OLD-1' and a.is_primary`); err != nil {
 		t.Fatalf("write the versions: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into artifact_reviews (artifact_id, version, state, kind, actor, event_seq)
+		select a.id, r.version, r.state, r.kind, '{"kind":"user","id":"alice"}', r.seq from artifacts a
+		cross join (values (2, 'approved', 'person', 101), (5, 'approved', 'person', 102), (6, 'approved', 'person', 103), (6, 'changes_requested', 'person', 104), (4, 'approved', 'plan_review', 105)) r (version, state, kind, seq)
+		where a.issue_key = 'OLD-1' and a.is_primary`); err != nil {
+		t.Fatalf("write the reviews: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `update issues set labels = array['after OLD-2'] where key = 'OLD-1'`); err != nil {
 		t.Fatal(err)
@@ -127,7 +135,7 @@ func TestAReplicaTakesOldVersionsAsTheyAreStored(t *testing.T) {
 				t.Fatal(err)
 			}
 			seen++
-			if rewritten := number == 5 || number == 3; own != rewritten || stored == rewritten || summary != rewritten {
+			if rewritten := number != 2; own != rewritten || stored == rewritten || summary != rewritten {
 				t.Errorf("replica %d, version %d: names its replica's issue %t, in its summary %t, is its source's text %t, want rewritten %t", r, number, own, summary, stored, rewritten)
 			}
 			if !vector || !revised {
@@ -137,8 +145,8 @@ func TestAReplicaTakesOldVersionsAsTheyAreStored(t *testing.T) {
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
 		}
-		if seen != 4 {
-			t.Errorf("replica %d holds %d of the 4 written versions", r, seen)
+		if seen != 6 {
+			t.Errorf("replica %d holds %d of the 6 written versions", r, seen)
 		}
 	}
 	var sharded int

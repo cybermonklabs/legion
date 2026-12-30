@@ -1078,9 +1078,10 @@ const (
 // both stored versions, as an older build stored them. A private document of plan tasks names a
 // pull request the store holds, one it does not, and prose; a public project's document names its
 // heads' branches and its issue's key. The store holds the open heads of both issues, one a fork's
-// by its claim, and the texts of three private heads. Before the copy at multiple 2 and, after it
-// and the head seed, on the copy's heads and its replica's, the test reads the checks
-// checkapply.DocOf(...).ChecksForPR applies to each head, taking a head's branch as the
+// by its claim, and the texts of three private heads. A person approved the private document's
+// first version, so the server reads its checks there and not in the newest. Before the copy at
+// multiple 2 and, after it and the head seed, on the copy's heads and its replica's, the test reads
+// the checks checkapply.DocOf(...).ChecksForPR applies to each head, taking a head's branch as the
 // before_merge readers do (pull_request_head_in_repo). Each copied version and replica applies at
 // each corresponding head the checks its source applied there. The repository only the private
 // documents name has one valid image in every version, replica and plan task, which no row holds,
@@ -1158,6 +1159,8 @@ func checkCopyReferenceApplicability(t *testing.T, resumed bool) {
 		`insert into pull_request_texts (repo, number, head_sha, head_ref, head_repo, base_ref, title, body)
 			select repo, number, head_sha, head_ref, repo, base_ref, title, 'The quokka change.' from pull_request_heads
 			where repo = 'acme/quokkapriv' and number in (1, 2, 3)`,
+		`insert into artifact_reviews (artifact_id, version, state, kind, actor)
+			values ('` + verification + `', 1, 'approved', 'person', '{"kind":"user","id":"alice"}')`,
 		`update projects set visibility = 'private' where key = 'PREF'`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {

@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -49,6 +51,18 @@ type copyForeignKey struct {
 	cols, refs []string
 }
 
+func (f copyForeignKey) name() string {
+	return fmt.Sprintf("%s(%s) -> %s(%s)", f.table, strings.Join(f.cols, ", "), f.ref, strings.Join(f.refs, ", "))
+}
+
+func (f copyForeignKey) on(child, parent string) string {
+	on := make([]string, len(f.cols))
+	for i := range f.cols {
+		on[i] = fmt.Sprintf("%s.%s = %s.%s", parent, quoteIdent(f.refs[i]), child, quoteIdent(f.cols[i]))
+	}
+	return strings.Join(on, " and ")
+}
+
 type copyIDSchema struct {
 	projectCols, issueCols map[string][]string
 	fks                    map[string][]copyForeignKey
@@ -65,7 +79,7 @@ func readCopyIDSchema(ctx context.Context, pool *store.Pool) (*copyIDSchema, err
 		cross join lateral unnest(c.conkey, c.confkey) with ordinality as k(col, fcol, ord)
 		join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.col
 		join pg_attribute af on af.attrelid = c.confrelid and af.attnum = k.fcol
-		where c.contype = 'f' and c.connamespace = 'public'::regnamespace
+		where c.contype = 'f' and c.connamespace = 'public'::regnamespace and c.conparentid = 0
 		group by c.oid, c.conrelid, c.confrelid
 		order by 1, 2, 3`)
 	if err != nil {
@@ -90,27 +104,43 @@ func readCopyIDSchema(ctx context.Context, pool *store.Pool) (*copyIDSchema, err
 		s.parted[p] = true
 	}
 	rows, err = pool.Query(ctx, `select table_name::text, column_name::text from information_schema.columns
-		where table_schema = 'public' and column_name in ('project', 'project_key', 'issue_key') order by 1, 2`)
+		where table_schema = 'public' order by 1, 2`)
 	if err != nil {
 		return nil, fmt.Errorf("read the owner columns: %w", err)
 	}
+	present := map[string]map[string]bool{}
 	add := func(cols map[string][]string, table, column string) {
-		if column != "" && !s.parted[table] && !slices.Contains(cols[table], column) {
+		if column != "" && present[table][column] && !s.parted[table] && !slices.Contains(cols[table], column) {
 			cols[table] = append(cols[table], column)
 		}
 	}
 	var table, column string
 	if _, err := pgx.ForEachRow(rows, []any{&table, &column}, func() error {
+		if present[table] == nil {
+			present[table] = map[string]bool{}
+		}
+		present[table][column] = true
 		if column == "issue_key" {
 			add(s.issueCols, table, column)
-		} else {
+		} else if column == "project" || column == "project_key" {
 			add(s.projectCols, table, column)
 		}
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read the owner columns: %w", err)
 	}
-	for table, rule := range copyRules {
+	for _, table := range slices.Sorted(maps.Keys(copyRules)) {
+		rule := copyRules[table]
+		if present[table] == nil {
+			continue
+		}
+		if rule.Table == copyRuleReplicate || rule.Table == copyRuleGlobal {
+			for _, column := range []string{rule.ProjectKeyCol, rule.IssueKeyCol} {
+				if column != "" && !present[table][column] {
+					return nil, fmt.Errorf("read the owner columns: missing declared owner %s.%s", table, column)
+				}
+			}
+		}
 		add(s.projectCols, table, rule.ProjectKeyCol)
 		add(s.issueCols, table, rule.IssueKeyCol)
 	}
@@ -119,19 +149,7 @@ func readCopyIDSchema(ctx context.Context, pool *store.Pool) (*copyIDSchema, err
 }
 
 func (s *copyIDSchema) holdsPrivateRows(table string, seen map[string]bool) bool {
-	if len(s.projectCols[table])+len(s.issueCols[table]) > 0 || s.nodes[table] != "" || copyRules[table].ValueTuplesOf != "" {
-		return true
-	}
-	if seen[table] {
-		return false
-	}
-	seen = withTable(seen, table)
-	for _, f := range s.fks[table] {
-		if f.ref != table && s.holdsPrivateRows(f.ref, seen) {
-			return true
-		}
-	}
-	return false
+	return s.private(table, "t", 0, seen) != "false"
 }
 
 func withTable(seen map[string]bool, table string) map[string]bool {
@@ -140,13 +158,14 @@ func withTable(seen map[string]bool, table string) map[string]bool {
 	return out
 }
 
-const copyIDDepth = 2
-
 func (s *copyIDSchema) private(table, alias string, depth int, seen map[string]bool) string {
 	seen = withTable(seen, table)
 	var privates []string
-	if rule := copyRules[table]; depth == 0 && alias == "t" && strings.TrimSpace(rule.PrivateScrubWhere) != "" {
-		privates = append(privates, "("+rule.PrivateScrubWhere+")")
+	if rule := strings.TrimSpace(copyRules[table].PrivateScrubWhere); rule != "" {
+		if alias != "t" {
+			rule = fmt.Sprintf("exists (select 1 from (select %s.*) t where %s)", alias, rule)
+		}
+		privates = append(privates, "("+rule+")")
 	}
 	for _, col := range s.projectCols[table] {
 		privates = append(privates, alias+"."+quoteIdent(col)+" = any($1::text[])")
@@ -160,29 +179,129 @@ func (s *copyIDSchema) private(table, alias string, depth int, seen map[string]b
 		privates = append(privates, fmt.Sprintf("exists (select 1 from %s n where n.kind = %s.kind and n.id = %s.id and %s)",
 			quoteIdent(table), alias, alias, privateNodeWhere(tuples, slices.Contains(s.projectCols[table], "project_key"))))
 	}
-	if nodes := copyRules[table].ValueTuplesOf; nodes != "" && !seen[nodes] && depth < copyIDDepth {
+	if nodes := copyRules[table].ValueTuplesOf; nodes != "" && !seen[nodes] {
 		node := fmt.Sprintf("n%d", depth)
 		privates = append(privates, fmt.Sprintf("exists (select 1 from %[1]s %[2]s where %[2]s.kind = %[3]s.from_kind and %[2]s.id = %[3]s.from_id and %[4]s)",
 			quoteIdent(nodes), node, alias, s.private(nodes, node, depth+1, seen)))
 	}
-	if depth < copyIDDepth {
-		for i, f := range s.fks[table] {
-			if seen[f.ref] || !s.holdsPrivateRows(f.ref, nil) {
-				continue
-			}
-			parent := fmt.Sprintf("p%d_%d", depth, i)
-			on := make([]string, len(f.cols))
-			for j := range f.cols {
-				on[j] = fmt.Sprintf("%s.%s = %s.%s", parent, quoteIdent(f.refs[j]), alias, quoteIdent(f.cols[j]))
-			}
-			privates = append(privates, fmt.Sprintf("exists (select 1 from %s %s where %s and %s)",
-				quoteIdent(f.ref), parent, strings.Join(on, " and "), s.private(f.ref, parent, depth+1, seen)))
+	for i, f := range s.fks[table] {
+		if seen[f.ref] {
+			continue
 		}
+		parent := fmt.Sprintf("p%d_%d", depth, i)
+		owned := s.private(f.ref, parent, depth+1, seen)
+		if owned == "false" {
+			continue
+		}
+		privates = append(privates, fmt.Sprintf("exists (select 1 from %s %s where %s and %s)",
+			quoteIdent(f.ref), parent, f.on(alias, parent), owned))
 	}
 	if len(privates) == 0 {
 		return "false"
 	}
-	return "(" + strings.Join(privates, " or ") + ")"
+	predicate := "(" + strings.Join(privates, " or ") + ")"
+	if depth == 0 && !strings.Contains(predicate, "$1") {
+		predicate += " and ($1::text[] is null or true)"
+	}
+	return predicate
+}
+
+type copyOwnershipEdge struct {
+	table, ref, name, on string
+	walked               bool
+}
+
+func (s *copyIDSchema) ownershipEdges() []copyOwnershipEdge {
+	var edges []copyOwnershipEdge
+	add := func(f copyForeignKey, walked bool) {
+		edge := copyOwnershipEdge{table: f.table, ref: f.ref, name: f.name(), on: f.on("t", "p"), walked: walked}
+		if !slices.ContainsFunc(edges, func(e copyOwnershipEdge) bool { return e.name == edge.name }) {
+			edges = append(edges, edge)
+		}
+	}
+	for _, table := range slices.Sorted(maps.Keys(s.fks)) {
+		for _, f := range s.fks[table] {
+			add(f, true)
+		}
+	}
+	for _, nodes := range slices.Sorted(maps.Keys(s.nodes)) {
+		tuples := s.nodes[nodes]
+		add(copyForeignKey{table: tuples, ref: nodes, cols: []string{"from_kind", "from_id"}, refs: []string{"kind", "id"}}, true)
+		edges = append(edges, copyOwnershipEdge{table: nodes, ref: "issues", name: nodes + "(kind, id) -> " + tuples + "(from_kind, from_id, kind, to_kind, to_id) -> issues(key)",
+			on: fmt.Sprintf("exists (select 1 from %s tie where tie.from_kind = t.kind and tie.from_id = t.id and tie.kind = '%s' and tie.to_kind = 'issue' and tie.to_id = p.key)", quoteIdent(tuples), graphstore.TuplePartOf)})
+	}
+	for _, owner := range []struct {
+		table string
+		cols  map[string][]string
+	}{{"projects", s.projectCols}, {"issues", s.issueCols}} {
+		for _, table := range slices.Sorted(maps.Keys(owner.cols)) {
+			for _, col := range owner.cols[table] {
+				add(copyForeignKey{table: table, ref: owner.table, cols: []string{col}, refs: []string{"key"}}, false)
+			}
+		}
+	}
+	slices.SortFunc(edges, func(a, b copyOwnershipEdge) int { return strings.Compare(a.name, b.name) })
+	return edges
+}
+
+func (s *copyIDSchema) ownershipCanReach(table, target string, seen map[string]bool) bool {
+	if table == target {
+		return true
+	}
+	if seen[table] {
+		return false
+	}
+	seen = withTable(seen, table)
+	if nodes := copyRules[table].ValueTuplesOf; nodes != "" && s.ownershipCanReach(nodes, target, seen) {
+		return true
+	}
+	for _, f := range s.fks[table] {
+		if s.ownershipCanReach(f.ref, target, seen) {
+			return true
+		}
+	}
+	if len(s.projectCols[table]) > 0 && s.ownershipCanReach("projects", target, seen) {
+		return true
+	}
+	if (len(s.issueCols[table]) > 0 || s.nodes[table] != "") && s.ownershipCanReach("issues", target, seen) {
+		return true
+	}
+	return false
+}
+
+func (s *copyIDSchema) needsOwnershipCheck(edge copyOwnershipEdge) bool {
+	return !edge.walked || s.ownershipCanReach(edge.ref, edge.table, nil)
+}
+
+func (s *copyIDSchema) ownershipQuery(edge copyOwnershipEdge) string {
+	return fmt.Sprintf("select count(*) from %s t where not coalesce(%s, false) and exists (select 1 from %s p where %s and %s) and ($1::text[] is null or true)",
+		quoteIdent(edge.table), s.private(edge.table, "t", 0, nil), quoteIdent(edge.ref), edge.on, s.private(edge.ref, "p", 0, nil))
+}
+
+func (s *copyIDSchema) validateOwnership(ctx context.Context, pool *store.Pool, privateProjects []string) error {
+	var failures []error
+	for _, edge := range s.ownershipEdges() {
+		if s.parted[edge.table] || s.parted[edge.ref] {
+			failures = append(failures, fmt.Errorf("%s: partition-local ownership is unsupported", edge.name))
+			continue
+		}
+		if !s.needsOwnershipCheck(edge) {
+			continue
+		}
+		var count int64
+		if err := pool.QueryRow(ctx, s.ownershipQuery(edge), privateProjects).Scan(&count); err != nil {
+			if refused := store.ReadSQLState(err).PgError(); refused != nil {
+				err = fmt.Errorf("SQLSTATE %s", refused.Code)
+			}
+			failures = append(failures, fmt.Errorf("%s: closure query failed: %w", edge.name, err))
+		} else if count > 0 {
+			failures = append(failures, fmt.Errorf("%s: %d candidate-public rows reference candidate-private parents", edge.name, count))
+		}
+	}
+	if err := errors.Join(failures...); err != nil {
+		return fmt.Errorf("private ownership is not closed: %w", err)
+	}
+	return nil
 }
 
 func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyIDTable {
@@ -221,7 +340,59 @@ func (t copyIDTable) text() string {
 	if t.name == "events" {
 		parts = append(parts, copyEventIDText("t"))
 	}
+	if answerer, ok := copyAnswerers[t.name]; ok {
+		parts = append(parts, answerer.login)
+	}
 	return "concat_ws(' ', " + strings.Join(parts, ", ") + ")"
+}
+
+func (t copyIDTable) capitalLogins() string {
+	var logins []string
+	for _, c := range t.columns {
+		if c.typ != "jsonb" || !slices.Contains(copyRules[t.name].ActorCols, c.name) {
+			continue
+		}
+		for _, path := range []string{`$[*] ? (@.kind == "user").id`, `$[*].owner`} {
+			logins = append(logins, fmt.Sprintf("select l #>> '{}' from jsonb_path_query(t.%s, '%s') l", quoteIdent(c.name), path))
+		}
+	}
+	if answerer, ok := copyAnswerers[t.name]; ok {
+		logins = append(logins, "select "+answerer.login)
+	}
+	if len(logins) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("select distinct w.login from %s t cross join lateral (%s) w(login) where w.login <> lower(w.login)", quoteIdent(t.name), strings.Join(logins, " union all "))
+}
+
+func loginSpellings(ctx context.Context, tx pgx.Tx, tables []copyIDTable) ([][]string, error) {
+	spellings := map[string][]string{}
+	for _, t := range tables {
+		query := t.capitalLogins()
+		if query == "" {
+			continue
+		}
+		rows, err := tx.Query(ctx, query)
+		if err != nil {
+			return nil, fmt.Errorf("read the logins of %s: %w", t.name, err)
+		}
+		logins, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, fmt.Errorf("read the logins of %s: %w", t.name, err)
+		}
+		for _, login := range logins {
+			eachWord(login, func(word string) {
+				lower := strings.ToLower(word)
+				if spellings[lower] == nil {
+					spellings[lower] = []string{lower}
+				}
+				if !slices.Contains(spellings[lower], word) {
+					spellings[lower] = append(spellings[lower], word)
+				}
+			})
+		}
+	}
+	return slices.Collect(maps.Values(spellings)), nil
 }
 
 func (t copyIDTable) countWords() string {
@@ -332,6 +503,9 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	}
 	schema, err := readCopyIDSchema(ctx, pool)
 	if err != nil {
+		return nil, err
+	}
+	if err := schema.validateOwnership(ctx, pool, privateProjects); err != nil {
 		return nil, err
 	}
 	tables := copyIDTables(schema, byTable)
@@ -468,6 +642,19 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err := allowScanWorkers(ctx, tx); err != nil {
 		return nil, err
 	}
+	logins, err := loginSpellings(ctx, tx, tables)
+	if err != nil {
+		return nil, err
+	}
+	for _, spellings := range logins {
+		if slices.ContainsFunc(spellings, func(word string) bool { return words[word] }) {
+			for _, word := range spellings {
+				if !x.keptWord(word) {
+					words[word] = true
+				}
+			}
+		}
+	}
 	for _, t := range tables {
 		if len(words) == 0 {
 			break
@@ -483,14 +670,23 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			delete(words, word)
 		}
 	}
+	for _, spellings := range logins {
+		if slices.ContainsFunc(spellings, func(word string) bool { return !words[word] }) {
+			for _, word := range spellings {
+				delete(words, word)
+			}
+		}
+	}
 	private := slices.Sorted(maps.Keys(words))
+	drawn := map[string][]string{}
 	for _, word := range private {
 		if !privateKeys[word] {
-			image, err := x.image(word)
-			if err != nil {
-				return nil, err
-			}
-			x.words[word] = image
+			drawn[strings.ToLower(word)] = append(drawn[strings.ToLower(word)], word)
+		}
+	}
+	for _, word := range slices.Sorted(maps.Keys(drawn)) {
+		if err := x.draw(drawn[word]); err != nil {
+			return nil, err
 		}
 	}
 	rows, err = tx.Query(ctx, `select key from projects where key = any($1::text[]) order by key`, privateProjects)
@@ -562,6 +758,9 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err := x.rewriteEventReferences(ctx, tx, x.renamedKeys(privateProjects)); err != nil {
 		return nil, err
 	}
+	if err := x.rewriteAnswerers(ctx, tx, tables, x.renamedKeys(privateProjects)); err != nil {
+		return nil, err
+	}
 	renamed := make([]string, len(keyRenames))
 	for i, r := range keyRenames {
 		renamed[i] = r.new
@@ -617,7 +816,34 @@ func (x *copyPrivateIDs) imageCandidate(word string, attempt uint64) string {
 	return b.String()
 }
 
-func (x *copyPrivateIDs) image(word string) (string, error) {
+func (x *copyPrivateIDs) draw(spellings []string) error {
+	word := spellings[0]
+	if last := spellings[len(spellings)-1]; copyIDHex.MatchString(last) {
+		word = last
+	}
+	image, err := x.image(word, spellings...)
+	if err != nil {
+		return err
+	}
+	for _, spelling := range spellings {
+		x.words[spelling] = inCaseOf(image, spelling)
+	}
+	return nil
+}
+
+func inCaseOf(image, spelling string) string {
+	out, like := []rune(image), []rune(spelling)
+	for i, r := range out {
+		if unicode.IsUpper(like[min(i, len(like)-1)]) {
+			out[i] = unicode.ToUpper(r)
+		} else {
+			out[i] = unicode.ToLower(r)
+		}
+	}
+	return string(out)
+}
+
+func (x *copyPrivateIDs) image(word string, spellings ...string) (string, error) {
 	for extra := range 9 {
 		candidate := word
 		if extra > 0 {
@@ -626,7 +852,11 @@ func (x *copyPrivateIDs) image(word string) (string, error) {
 		}
 		for attempt := uint64(0); attempt < 128; attempt++ {
 			image := x.imageCandidate(candidate, attempt)
-			if !x.taken[strings.ToLower(image)] {
+			written := map[string]bool{}
+			for _, spelling := range spellings {
+				written[inCaseOf(image, spelling)] = true
+			}
+			if len(written) == len(spellings) && !x.taken[strings.ToLower(image)] {
 				x.taken[strings.ToLower(image)] = true
 				return image, nil
 			}
@@ -664,9 +894,10 @@ func (x *copyPrivateIDs) projectKeyImage(key string) (string, error) {
 
 func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copyIDTable) error {
 	for range 8 {
-		images := map[string]string{}
+		images, spellings := map[string]string{}, map[string][]string{}
 		for word, image := range x.words {
 			images[image] = word
+			spellings[strings.ToLower(word)] = append(spellings[strings.ToLower(word)], word)
 		}
 		for word, image := range x.keys {
 			images[image] = word
@@ -701,11 +932,9 @@ func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copy
 				}
 				x.keys[word] = replacement
 			} else {
-				replacement, err := x.image(word)
-				if err != nil {
+				if err := x.draw(slices.Sorted(slices.Values(spellings[strings.ToLower(word)]))); err != nil {
 					return err
 				}
-				x.words[word] = replacement
 			}
 		}
 	}
@@ -851,12 +1080,41 @@ func (x *copyPrivateIDs) origin(origin map[string]any, changed *bool) map[string
 }
 
 var copyOriginTexts = map[string]map[string]string{
-	"session_titles":     {"title": "loadtest_copy.xs"},
+	"session_titles":     {"title": "loadtest_copy.session_title"},
 	"message_deliveries": {"error": "loadtest_copy.xtitle"},
 	"comment_deliveries": {"error": "loadtest_copy.xtitle", "resolve_error": "loadtest_copy.xtitle"},
 }
 
 const copyDeliveryEventTypes = `('message.delivery', 'comment.delivery')`
+
+func copySessionTitleSQL() string {
+	return `
+create function loadtest_copy.session_title(t text) returns text language sql stable strict as $f$
+	select case when exists (
+		select from regexp_match(t, '^Legion (\S+) · (\S+)$') m
+		where m[1] ~ ` + store.QuoteLiteral(legionclaim.RolePattern) + ` and case m[1]
+			when 'controller' then exists (select from public.projects where key = m[2])
+			else exists (select from public.issues where key = m[2]) end
+	) then t else loadtest_copy.xs(t) end
+$f$;`
+}
+
+func privateSessionTitlesWhere(where string) string {
+	return "(" + where + " or split_part(split_part(t.title, ' · ', 2), '-', 1) = any($1::text[]))"
+}
+
+func privateSessionTitle(title any, seed uint64) (string, bool) {
+	text, _ := title.(string)
+	parsed, ok := legion.ParseSessionTitle(text)
+	if !ok {
+		return "", false
+	}
+	if parsed.Controller {
+		return "Legion " + parsed.Role + " · " + parsed.Project, stubLegionProjectKey.MatchString(parsed.Project)
+	}
+	role, _ := copyKept{fields: map[string]copyKeptField{"role": copyRoleKept}, seed: seed}.value("role", parsed.Role)
+	return "Legion " + role + " · " + parsed.Issue, scrubIssueKeyRE.MatchString(parsed.Issue)
+}
 
 type copyGroupName struct {
 	ID     string
@@ -934,18 +1192,56 @@ func copyOriginColumn(table, column string) bool {
 	return !kept && !copyBranchColumn(table, column) && !slices.Contains(rule.RepoCols, column)
 }
 
+const copyActorWordsPath = `$.** ? (exists (@.origin) || exists (@.token_name))`
+
 func copyOriginRewrite(expr, udt string) (rewrite, held string) {
 	value, cast := expr, ""
 	if udt == "json" {
 		value, cast = expr+"::jsonb", "::json"
 	}
-	held = value + " @? '$.**.origin'"
+	held = value + " @? '" + copyActorWordsPath + "'"
 	return fmt.Sprintf("case when %s then loadtest_copy.origins(%s)%s else %s end", held, value, cast, expr), held
 }
 
 func copyValueOriginRewrite(expr string) (rewrite, held string) {
-	held = fmt.Sprintf(`case when left(%[1]s, 1) in ('{', '[') and strpos(%[1]s, '"origin"') > 0 and pg_input_is_valid(%[1]s, 'jsonb') then %[1]s::jsonb @? '$.**.origin' else false end`, expr)
+	held = fmt.Sprintf(`case when left(%[1]s, 1) in ('{', '[') and (strpos(%[1]s, '"origin"') > 0 or strpos(%[1]s, '"token_name"') > 0) and pg_input_is_valid(%[1]s, 'jsonb') then %[1]s::jsonb @? '%[2]s' else false end`, expr, copyActorWordsPath)
 	return fmt.Sprintf("case when %s then loadtest_copy.origins(%s::jsonb)::text else %s end", held, expr, expr), held
+}
+
+var copyAnswerers = map[string]struct{ column, path, login string }{
+	"asks":   {"answer", "{user}", "t.answer #>> '{user}'"},
+	"events": {"payload", "{answer,user}", "case when starts_with(t.type, 'ask.') then t.payload #>> '{answer,user}' end"},
+}
+
+func (x *copyPrivateIDs) rewriteAnswerers(ctx context.Context, tx pgx.Tx, tables []copyIDTable, privateProjects []string) error {
+	for _, t := range tables {
+		answerer, ok := copyAnswerers[t.name]
+		if !ok {
+			continue
+		}
+		where := answerer.login + " is not null and " + t.private
+		rows, err := tx.Query(ctx, fmt.Sprintf("select distinct %s from %s t where %s", answerer.login, quoteIdent(t.name), where), privateProjects)
+		if err != nil {
+			return fmt.Errorf("read who answered in %s: %w", t.name, err)
+		}
+		logins, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return fmt.Errorf("read who answered in %s: %w", t.name, err)
+		}
+		images := make([]string, len(logins))
+		for i, login := range logins {
+			images[i] = x.text(login)
+		}
+		if slices.Equal(images, logins) {
+			continue
+		}
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`update %s t set %s = jsonb_set(t.%s, '%s', to_jsonb(m.image))
+			from unnest($2::text[], $3::text[]) m (login, image) where %s = m.login and m.image <> m.login and %s`,
+			quoteIdent(t.name), answerer.column, answerer.column, answerer.path, answerer.login, where), privateProjects, logins, images); err != nil {
+			return fmt.Errorf("rename who answered in %s: %w", t.name, err)
+		}
+	}
+	return nil
 }
 
 func (x *copyPrivateIDs) rewriteEventReferences(ctx context.Context, tx pgx.Tx, privateProjects []string) error {

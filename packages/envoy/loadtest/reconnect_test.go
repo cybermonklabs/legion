@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -213,6 +214,42 @@ func TestALiveOpenIsSentOnceItsUpgradeIsWritten(t *testing.T) {
 		sum := summarizeRequests(refused.load.recs.snapshot(), refused.load.sends.snapshot(), 0, nil, 1, 1)
 		if sum.Sent != 0 || sum.LastSent != nil || sum.Answered != 0 || sum.Routes["GET /ws/live"].TransportErrors != 1 || sum.LatencyMs.N != 1 {
 			t.Errorf("refused open summarized %+v, want no send or last-write time and one transport outcome/latency", sum)
+		}
+	})
+}
+
+type slowReturn struct {
+	net.Conn
+	wait func()
+}
+
+func (c slowReturn) Write(b []byte) (int, error) {
+	c.wait()
+	return len(b), nil
+}
+
+func TestTheLastSentOpenIsTheLastToWriteItsUpgrade(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var opens sync.WaitGroup
+		var sends requestSendTally
+		open := func(returnsAfter time.Duration) {
+			opens.Go(func() {
+				wrote := new(upgradeWrite)
+				if _, err := (writeMarkedConn{Conn: slowReturn{wait: func() { time.Sleep(returnsAfter) }}, wrote: wrote}).Write([]byte("GET /ws/live HTTP/1.1\r\n\r\n")); err != nil {
+					t.Errorf("write the upgrade: %v", err)
+				}
+				sends.record(wrote.freeze())
+			})
+		}
+		open(2 * time.Second)
+		time.Sleep(time.Second)
+		last := time.Now().UnixNano()
+		open(0)
+		opens.Wait()
+		if got := sends.snapshot(); got.count != 2 || got.latest != last {
+			t.Errorf("%d opens sent, the last %v after the later write; want 2 and the later write's own time, though the earlier write returned after it",
+				got.count, time.Duration(got.latest-last))
 		}
 	})
 }

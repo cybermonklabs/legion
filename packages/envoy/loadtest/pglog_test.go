@@ -1,11 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -29,13 +34,6 @@ const pgLogFixture = `2026-12-01 11:59:58.100 UTC [70] LOG:  duration: 3000.000 
 2026-12-01 12:05:00.000 UTC [81] LOG:  duration: 9000.000 ms  statement: commit
 `
 
-// TestSlowStatementsCountTheWindowsStatementsOfASecondOrMore: from a postgres.log of the copy's
-// Postgres (log_min_duration_statement's duration lines, with and without an application name in
-// the prefix), the window's COMMITs of 1 s or more and its other statements of 1 s or more by their
-// first word are counted, each with its highest duration and the minutes they ended in. A statement
-// whose first word is on the line after its duration line, or after a comment, is still counted by
-// that word; a COMMIT of 999.999 ms, a parse phase, a DETAIL line naming commit, and statements that
-// ended before the window or at its end are not.
 func TestSlowStatementsCountTheWindowsStatementsOfASecondOrMore(t *testing.T) {
 	t.Parallel()
 	ws := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
@@ -67,17 +65,14 @@ func TestSlowStatementsCountTheWindowsStatementsOfASecondOrMore(t *testing.T) {
 	}
 }
 
-// TestSlowStatementsRefuseALogStampedOutsideUTC: the window's minutes are UTC, and Postgres stamps
-// its log in log_timezone's abbreviation, whose offset the log does not give; a log stamped in
-// another zone is refused by its line, so its statements are not set in the wrong minutes.
 func TestSlowStatementsRefuseALogStampedOutsideUTC(t *testing.T) {
 	t.Parallel()
 	ws := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	log := "2026-12-01 12:00:12.500 UTC [71] LOG:  duration: 1500.250 ms  statement: commit\n" +
 		"2026-12-01 13:00:12.500 CET [72] LOG:  duration: 1500.250 ms  statement: commit\n"
 	_, err := readPGSlowStatements(strings.NewReader(log), ws, ws.Add(5*time.Minute))
-	if err == nil || !strings.Contains(err.Error(), "line 2") || !strings.Contains(err.Error(), `"CET"`) {
-		t.Errorf("a log stamped in CET answered %v, want a refusal naming line 2 and its zone", err)
+	if err == nil || !strings.Contains(err.Error(), "line 2") || !strings.Contains(err.Error(), "UTC") || strings.Contains(err.Error(), "CET") {
+		t.Errorf("a log stamped outside UTC answered %v, want a refusal naming line 2 and UTC without its original zone", err)
 	}
 	s := readStepSlowStatements(t.TempDir(), ws, ws.Add(5*time.Minute))
 	if !strings.Contains(s.Reason, "holds no "+pgLogFileName) {
@@ -85,10 +80,6 @@ func TestSlowStatementsRefuseALogStampedOutsideUTC(t *testing.T) {
 	}
 }
 
-// TestWindowSlowStatementsTakeTheSpansReasonWhenTheLogIsMissing: a window whose postgres.log
-// cluster.sh did not save, as its follower of postgres-0's log ended early, has its slow statements
-// unmeasured with the reason postgres-window.json gives, ungated; a step with neither file keeps the
-// reason that names postgres.log, and a step with both counts the log's statements.
 func TestWindowSlowStatementsTakeTheSpansReasonWhenTheLogIsMissing(t *testing.T) {
 	t.Parallel()
 	ws := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
@@ -112,11 +103,6 @@ func TestWindowSlowStatementsTakeTheSpansReasonWhenTheLogIsMissing(t *testing.T)
 	}
 }
 
-// TestStageSlowStatementsCountTheStagesOwnSpan: the copy's and the seed's slow statements are
-// counted from each stage's own log over the stage's own span (postgres-<stage>.json, which
-// cluster.sh writes as the stage ends): of the fixture's statements, those that ended from 12:01 to
-// before 12:03 alone, not the COMMITs before or the DELETE at its end. A stage whose log was not
-// saved, or that left no span, has its lines unmeasured with the reason, ungated.
 func TestStageSlowStatementsCountTheStagesOwnSpan(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -163,5 +149,66 @@ func TestStageSlowStatementsCountTheStagesOwnSpan(t *testing.T) {
 	}
 	if s := readStepStageSlowStatements(t.TempDir(), "copy"); !strings.Contains(s.Slow.Reason, "holds no postgres-copy.json") {
 		t.Errorf("a step with no copy span reads %+v, want a reason naming postgres-copy.json", s)
+	}
+}
+
+func TestSlowStatementsRejectInvalidDurationsWithoutLogText(t *testing.T) {
+	t.Parallel()
+	for _, duration := range []string{"PRIVATE_DURATION_MARKER", "-1", "NaN", "+Inf", "-Inf", "1e999"} {
+		t.Run(duration, func(t *testing.T) {
+			t.Parallel()
+			log := "2026-12-01 12:00:00.000 UTC [1] LOG:  duration: " + duration + " ms  statement: SELECT 'PRIVATE_SQL_MARKER'\n"
+			_, err := readPGSlowStatements(strings.NewReader(log), winStart, winStart.Add(time.Minute))
+			if err == nil || !strings.Contains(err.Error(), "line 1") || !strings.Contains(err.Error(), "finite nonnegative number of milliseconds") || strings.Contains(err.Error(), "PRIVATE_") {
+				t.Fatalf("invalid duration did not return a safe numeric refusal: %v", err)
+			}
+		})
+	}
+}
+
+func TestSlowStatementsReadFailureDoesNotExposeReaderText(t *testing.T) {
+	t.Parallel()
+	r := io.MultiReader(strings.NewReader(pgLogFixture), iotest.ErrReader(errors.New("PRIVATE_READER_MARKER")))
+	_, err := readPGSlowStatements(r, winStart, winStart.Add(5*time.Minute))
+	if err == nil || strings.Contains(err.Error(), "PRIVATE_") {
+		t.Fatalf("an incomplete read did not return a safe refusal: %v", err)
+	}
+}
+
+func writePGTestLog(t *testing.T, dir, name string, log []byte, compressed bool) {
+	t.Helper()
+	if compressed {
+		var b bytes.Buffer
+		z := gzip.NewWriter(&b)
+		if _, err := z.Write(log); err != nil {
+			t.Fatal(err)
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		log = b.Bytes()
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), log, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertPGSlowCounts(t *testing.T, got pgSlowStatements, want map[string]pgSlowCount) {
+	t.Helper()
+	if got.Reason != "" || len(got.Verbs) != 5 {
+		t.Fatalf("slow summary has reason %q and %d verb classes", got.Reason, len(got.Verbs))
+	}
+	counts := map[string]pgSlowCount{"commit": got.Commits}
+	for verb, count := range got.Verbs {
+		if count == nil {
+			t.Fatalf("slow summary has no counts for %s", verb)
+		}
+		counts[verb] = *count
+	}
+	for verb, w := range want {
+		g, ok := counts[verb]
+		if !ok || g.Count != w.Count || g.MaxMs != w.MaxMs || !slices.EqualFunc(g.Minutes, w.Minutes, time.Time.Equal) {
+			t.Errorf("%s: got %+v, want %+v", verb, g, w)
+		}
 	}
 }

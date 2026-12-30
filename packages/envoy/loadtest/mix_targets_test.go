@@ -809,6 +809,7 @@ func TestTheReplaysArrivalsWithNoTargetAreOfferedAndNotSent(t *testing.T) {
 	st := &step{cfg: runConfig{rngSeed: 1, duration: time.Second}, lg: newLogger("test", io.Discard), ids: mr.setup.sessionIDs()}
 	st.cfg.ep.pg = c.url
 	st.mix = newMixRun(mr.setup, st.lg)
+	st.mix.ids = st.ids
 	st.openWindow(time.Now())
 	load, done := st.runMix(ctx, newAPI(c.server.URL, mixAgentToken, 4), &population{requestStream: requestStream})
 	testwait.Receive(t, "the run's window to end", done)

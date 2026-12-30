@@ -11,6 +11,11 @@ metadata:
     dispatch-loadtest/role: runner
 spec:
   backoffLimit: 0
+  podFailurePolicy:
+    rules:
+      - action: Ignore
+        onPodConditions:
+          - type: DisruptionTarget
   activeDeadlineSeconds: __RUNNER_DEADLINE__
   template:
     metadata:
