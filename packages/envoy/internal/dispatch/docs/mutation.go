@@ -2649,6 +2649,15 @@ type stagedVersion struct {
 	rendered renderedTree
 	stamp    RenderStamp
 	since    int
+
+	overtaken bool
+}
+
+func (v stagedVersion) approvalTree() *pmdoc.Node {
+	if v.overtaken {
+		return nil
+	}
+	return v.rendered.tree
 }
 
 type renderedTree struct {
@@ -2687,10 +2696,10 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 		return versionWriteResult{}, err
 	}
 	if !spec.closedIssue {
-		if err := moveApprovalAsk(ctx, tx, s.events, artifactID, version, versions.Stored{Text: markdown}, tree, actor, spec.keptEditor, spec.settlement); err != nil {
+		if err := moveApprovalAsk(ctx, tx, s.events, artifactID, version, versions.Stored{Text: markdown}, staged.approvalTree(), actor, spec.keptEditor, spec.settlement); err != nil {
 			return versionWriteResult{}, err
 		}
-		if err := s.carryApproval(ctx, tx, artifactID, version, rendered, spec.steps, eventSink(ctx)); err != nil {
+		if err := s.carryApproval(ctx, tx, artifactID, version, renderedTree{markdown: markdown, tree: staged.approvalTree()}, spec.steps, eventSink(ctx)); err != nil {
 			return versionWriteResult{}, err
 		}
 	}
@@ -2710,6 +2719,9 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 func (s *Service) stageVersion(ctx context.Context, artifactID string, rendered renderedTree, removals func() error) (stagedVersion, error) {
 	again := false
 	return underDocumentSchema(ctx, artifactID, func() (stagedVersion, error) {
+		if again && !pmdoc.KeptDefaultsSince(ledgerFrom(ctx).schemaOf(artifactID)) {
+			return stagedVersion{}, ErrSchemaChangedDuringWrite
+		}
 		if removals != nil {
 			if err := removals(); err != nil {
 				return stagedVersion{}, err
@@ -2718,6 +2730,7 @@ func (s *Service) stageVersion(ctx context.Context, artifactID string, rendered 
 		made := stagedVersion{rendered: rendered, since: pmdoc.DocumentSince(rendered.tree)}
 		if again {
 			made.rendered, made.stamp = renderedTree{tree: rendered.tree, head: rendered.head}, stampWithoutToken()
+			made.overtaken = true
 			var err error
 			made.rendered.markdown, made.rendered.offsets, err = documentMarkdownWithOffsets(rendered.tree)
 			return made, err

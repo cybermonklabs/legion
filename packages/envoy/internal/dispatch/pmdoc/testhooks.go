@@ -51,7 +51,7 @@ func UseManifestForTest(manifest []byte) (restore func(), err error) {
 	}
 	previous := active.Load()
 	compiled.json = previous.json
-	compiled.install()
+	compiled.succeed()
 	return previous.install, nil
 }
 
@@ -163,7 +163,7 @@ func SetBlockSchemaForTest(value BlockSchema) (restore func(), err error) {
 		return nil, fmt.Errorf("test block schema: %w", err)
 	}
 	previous := active.Load()
-	compiled.install()
+	compiled.succeed()
 	return previous.install, nil
 }
 

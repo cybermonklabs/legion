@@ -29,11 +29,10 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	}
 	var staged stagedVersion
 	if err == nil {
-		rendered := renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}
-		staged, err = s.stageVersion(ctx, room, rendered, nil)
-		if errors.Is(err, ErrSchemaChangedDuringWrite) && st.repaired {
-			staged, err = s.stageVersion(ctx, room, rendered, nil)
-		}
+		staged, err = s.stageVersion(ctx, room, renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}, nil)
+	}
+	if errors.Is(err, ErrSchemaChangedDuringWrite) && st.repaired {
+		staged, err = st.stageVersionReadAgain(ctx)
 	}
 	if errors.Is(err, ErrSchemaChangedDuringWrite) && !st.repaired {
 		return settleDone, st.storeWithoutRepairs(ctx, st.overtaken())
@@ -96,6 +95,18 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		s.sweepUnrecordedMarks(room, st.versioned)
 	}
 	return settleDone, settleOutcome{}
+}
+
+func (st *settlement) stageVersionReadAgain(ctx context.Context) (stagedVersion, error) {
+	st.ledger.tookSchema(st.room, pmdoc.ServedSchema())
+	if err := st.readVersion(ctx); err != nil {
+		return stagedVersion{}, err
+	}
+	markdown, offsets, err := renderTreeWithOffsets(st.versioned)
+	if err != nil {
+		return stagedVersion{}, err
+	}
+	return st.service.stageVersion(ctx, st.room, renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}, nil)
 }
 
 func (st *settlement) queueVersion(ctx context.Context) (bool, error) {

@@ -219,12 +219,15 @@ func (s *Service) stageCloseVersion(op *liveOperation, stamp closeStamp) (closeV
 	schema := pmdoc.ServedSchema()
 	var made closeVersion
 	tree := stamp.stamped
-	if len(op.updates) > 0 {
+	if len(op.updates) > 0 || stamp.schema != schema {
 		valid, err := s.readForkTree(op.fork)
 		if err != nil {
 			return closeVersion{}, err
 		}
 		tree = valid.Node()
+	}
+	if len(op.updates) > 0 {
+		var err error
 		if made.before, err = renderBeforeClose(stamp.read); err != nil {
 			return closeVersion{}, err
 		}
@@ -235,11 +238,8 @@ func (s *Service) stageCloseVersion(op *liveOperation, stamp closeStamp) (closeV
 	}
 	made.staged = stagedVersion{
 		rendered: renderedTree{tree: tree, markdown: markdown, offsets: offsets},
-		stamp:    stampWithoutToken(),
+		stamp:    renderStampOf(s.logger, op.write.artifactID, tree),
 		since:    pmdoc.DocumentSince(tree),
-	}
-	if len(op.updates) > 0 || stamp.schema == schema {
-		made.staged.stamp = renderStampOf(s.logger, op.write.artifactID, tree)
 	}
 	made.rendering = layoutRenderingWith(schema, markdown, offsets, layout)
 	return made, nil
