@@ -633,8 +633,11 @@ type JobsListing struct {
 }
 
 func ListedWhileRunning() JobsListing { return JobsListing{} }
+
+// ListedAfterEnd is a whole listing of a run's jobs read after the run ended whose jobs' attempts
+// it does not know, so it can prove the run's final jobs but never verifies their attempt.
 func ListedAfterEnd(attempt *int) JobsListing {
-	return listedAfterEnd(attempt, true)
+	return JobsListing{afterEnd: true, attempt: attempt, attemptMismatch: true}
 }
 func listedAfterEnd(attempt *int, whole bool) JobsListing {
 	return JobsListing{afterEnd: true, short: !whole, attempt: attempt}
@@ -642,7 +645,7 @@ func listedAfterEnd(attempt *int, whole bool) JobsListing {
 
 func (listing JobsListing) withJobAttempts(jobs []FetchedJob) JobsListing {
 	listing.attemptMismatch = slices.ContainsFunc(jobs, func(job FetchedJob) bool {
-		return job.RunAttempt > 0 && (listing.attempt == nil || job.RunAttempt != *listing.attempt)
+		return listing.attempt == nil || *listing.attempt <= 0 || job.RunAttempt != *listing.attempt
 	})
 	return listing
 }

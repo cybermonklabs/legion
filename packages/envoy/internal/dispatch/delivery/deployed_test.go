@@ -69,7 +69,7 @@ func seedDeployRunAttempt(t *testing.T, ctx context.Context, pool *store.Pool, r
 	}
 	if err := UpsertRunJobs(ctx, pool, repo, runID, attempt, []DeliveryRunJob{{
 		Repo: repo, RunID: runID, Name: "widgets-release / widgets-release", StartedAt: &created, CompletedAt: &done, Conclusion: &conclusion,
-	}}, ListedAfterEnd(attempt)); err != nil {
+	}}, listedAfterEndNaming(attempt)); err != nil {
 		t.Fatalf("seed run %d's jobs: %v", runID, err)
 	}
 }

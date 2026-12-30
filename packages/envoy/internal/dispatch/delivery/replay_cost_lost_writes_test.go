@@ -113,7 +113,7 @@ func newLostWriteRun(t *testing.T, id int64, kind DeliveryRunKind) *lostWriteRun
 		}
 		job := lostWriteJob(id, int(f.attempt.Load()), nil)
 		mustEncode(t, w, map[string]any{"total_count": 1, "jobs": []map[string]any{{
-			"name": job.Name, "status": "completed", "conclusion": string(*job.Conclusion),
+			"name": job.Name, "status": "completed", "conclusion": string(*job.Conclusion), "run_attempt": f.attempt.Load(),
 			"started_at": job.StartedAt.Format(time.RFC3339), "completed_at": job.CompletedAt.Format(time.RFC3339),
 			"steps": []map[string]any{{"name": lostWriteApplyStep, "status": "completed", "conclusion": "success"}},
 		}}})
@@ -175,7 +175,7 @@ func storeFinalAttempt(t *testing.T, ctx context.Context, pool *store.Pool, id i
 	if err := UpsertRun(ctx, pool, run); err != nil {
 		t.Fatalf("store attempt %d of run %d completed: %v", attempt, id, err)
 	}
-	if err := UpsertRunJobs(ctx, pool, deliveryRepo, id, run.RunAttempt, []DeliveryRunJob{lostWriteJob(id, attempt, nil)}, ListedAfterEnd(run.RunAttempt)); err != nil {
+	if err := UpsertRunJobs(ctx, pool, deliveryRepo, id, run.RunAttempt, []DeliveryRunJob{lostWriteJob(id, attempt, nil)}, listedAfterEndNaming(run.RunAttempt)); err != nil {
 		t.Fatalf("store the final jobs of attempt %d of run %d: %v", attempt, id, err)
 	}
 	if stored, err := storedRunJobs(ctx, pool, deliveryRepo, id); err != nil || stored.attempt != attempt || !stored.final {

@@ -165,6 +165,61 @@ func TestAReplayedWorkflowDeliveryWithNoNamedAttemptReadsAsMain(t *testing.T) {
 	}
 }
 
+// Attempt 1 of a deploy run completed, and GitHub's whole listing of its jobs, made after the
+// attempt ended, names no attempt for the job: GitHub sent no run_attempt, which its job schema
+// does not require. Main reads the run and lists its jobs on every workflow delivery, so a replay
+// of the completed delivery reads each once more. In the control, the listing's job names attempt
+// 1, and the replay reads nothing.
+//
+// A release that takes a listing whose jobs name no attempt as proof of the attempt's jobs fails
+// the first case: the replay reads nothing, though no job showed that the listing is of attempt 1
+// and not of a re-run that began between the read of the run and the listing.
+func TestAReplayedWorkflowDeliveryWhoseJobsNameNoAttemptReadsAsMain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		jobAttempt int
+		wantReads  int32
+	}{
+		{name: "the job names no attempt", wantReads: 1},
+		{name: "control: the job names attempt 1", jobAttempt: 1, wantReads: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			settings := seedDeliverySettings(t, ctx, pool)
+			const id, guid = 1000, "workflow-whose-jobs-name-no-attempt"
+			job := rerunFailedProduction()
+			delete(job, "run_attempt")
+			if tc.jobAttempt != 0 {
+				job["run_attempt"] = tc.jobAttempt
+			}
+			fake := newRerunRun(t, id, DeliveryRunKindDeploy, job)
+			fake.ended.Store(true)
+			deliver := func() {
+				t.Helper()
+				if err := fake.deliver(ctx, pool, settings, guid, "completed", 1); err != nil {
+					t.Fatalf("deliver the end of attempt 1 of run %d: %v", id, err)
+				}
+			}
+			deliver()
+			if effects := appliedEffects(t, ctx, pool, guid); effects["run deploy"] != 1 || effects["run_jobs deploy"] != 1 ||
+				fake.runReads.Load() != 1 || fake.listings.Load() != 1 {
+				t.Fatalf("control: first delivery wrote receipts %v and read the run %d times and its jobs %d times, want both receipts and one read of each",
+					effects, fake.runReads.Load(), fake.listings.Load())
+			}
+			if stored, got := rerunStored(t, ctx, pool, id), jobReplayRow(t, ctx, pool, id, jobReplayProduction); stored != "attempt 1, completed true, final jobs true" || got != describeRerunFailed() {
+				t.Fatalf("control: first delivery left run %d = %s and production job [%s], want attempt 1 completed with main's final-listing stamp and the failure [%s]",
+					id, stored, got, describeRerunFailed())
+			}
+			deliver()
+			if read, listed := fake.runReads.Load()-1, fake.listings.Load()-1; read != tc.wantReads || listed != tc.wantReads {
+				t.Fatalf("the replay read the run %d times and listed its jobs %d times, want %d of each", read, listed, tc.wantReads)
+			}
+		})
+	}
+}
+
 func TestAWorkflowReplayReadsAfterAnOlderWriterWritesTheSameJobs(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

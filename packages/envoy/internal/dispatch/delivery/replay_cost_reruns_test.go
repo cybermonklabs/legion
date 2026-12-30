@@ -34,16 +34,22 @@ func rerunEnd(attempt int) time.Time { return rerunStart(attempt).Add(10 * time.
 // rerunFailedProduction and rerunPassedProduction are the production job of attempt 1, failed, and
 // of attempt 2, passed, as GitHub lists them.
 func rerunFailedProduction() map[string]any {
-	return jobReplayListed(jobReplayProduction, rerunStart(1).Add(time.Minute), new(rerunStart(1).Add(9*time.Minute)), DeliveryJobConclusionFailure)
+	job := jobReplayListed(jobReplayProduction, rerunStart(1).Add(time.Minute), new(rerunStart(1).Add(9*time.Minute)), DeliveryJobConclusionFailure)
+	job["run_attempt"] = 1
+	return job
 }
 
 func rerunPassedProduction() map[string]any {
-	return jobReplayListed(jobReplayProduction, rerunStart(2).Add(time.Minute), new(rerunStart(2).Add(9*time.Minute)), DeliveryJobConclusionSuccess)
+	job := jobReplayListed(jobReplayProduction, rerunStart(2).Add(time.Minute), new(rerunStart(2).Add(9*time.Minute)), DeliveryJobConclusionSuccess)
+	job["run_attempt"] = 2
+	return job
 }
 
 // rerunStillRunning is a smoke job of attempt 2 that still runs, which keeps attempt 2 running.
 func rerunStillRunning() map[string]any {
-	return jobReplayListed("smoke", rerunStart(2).Add(2*time.Minute), nil, "")
+	job := jobReplayListed("smoke", rerunStart(2).Add(2*time.Minute), nil, "")
+	job["run_attempt"] = 2
+	return job
 }
 
 func describeRerunFailed() string {
@@ -65,7 +71,7 @@ func rerunStoreFinal(t *testing.T, ctx context.Context, pool *store.Pool, id int
 	if err := UpsertRunJobs(ctx, pool, deliveryRepo, id, run.RunAttempt, []DeliveryRunJob{{
 		Repo: deliveryRepo, RunID: id, Name: jobReplayProduction, StartedAt: new(rerunStart(1).Add(time.Minute)),
 		CompletedAt: new(rerunStart(1).Add(9 * time.Minute)), Conclusion: new(DeliveryJobConclusionFailure),
-	}}, ListedAfterEnd(run.RunAttempt)); err != nil {
+	}}, listedAfterEndNaming(run.RunAttempt)); err != nil {
 		t.Fatalf("store the final jobs of attempt 1 of run %d: %v", id, err)
 	}
 	if got, want := rerunStored(t, ctx, pool, id), "attempt 1, completed true, final jobs true"; got != want {

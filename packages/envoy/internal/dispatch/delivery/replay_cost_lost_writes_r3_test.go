@@ -73,7 +73,7 @@ func (f *relistRun) receive(t *testing.T, ctx context.Context, pool *store.Pool,
 func relistPassing(id int64) map[string]any {
 	job := lostWriteJob(id, 1, nil)
 	return map[string]any{"total_count": 1, "jobs": []map[string]any{{
-		"name": job.Name, "status": "completed", "conclusion": string(*job.Conclusion),
+		"name": job.Name, "status": "completed", "conclusion": string(*job.Conclusion), "run_attempt": 1,
 		"started_at": job.StartedAt.Format(time.RFC3339), "completed_at": job.CompletedAt.Format(time.RFC3339),
 		"steps": []map[string]any{{"name": lostWriteApplyStep, "status": "completed", "conclusion": "success"}},
 	}}}
@@ -120,7 +120,7 @@ func TestAJobEventWhoseWholeListingWasStaleOrEmptyReadsItsJobAgainOnItsRepeat(t 
 		first: func(id int64) map[string]any {
 			job := lostWriteJob(id, 1, nil)
 			return map[string]any{"total_count": 1, "jobs": []map[string]any{{
-				"name": job.Name, "status": "in_progress", "started_at": job.StartedAt.Format(time.RFC3339),
+				"name": job.Name, "status": "in_progress", "started_at": job.StartedAt.Format(time.RFC3339), "run_attempt": 1,
 			}}}
 		},
 		stored: func(id int64) string {

@@ -197,12 +197,15 @@ func replayCostGitHub(t *testing.T, completed func() bool) *fakeGitHub {
 		mustEncode(t, w, run)
 	})
 	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}/jobs", func(w http.ResponseWriter, r *http.Request) {
-		total := 1
+		total, attempt := 1, 1
 		if r.PathValue("run_id") == strconv.Itoa(replayChecksShort) {
 			total = 2
 		}
+		if r.PathValue("run_id") == strconv.Itoa(replayFinalMoved) {
+			attempt = 2
+		}
 		mustEncode(t, w, map[string]any{"total_count": total, "jobs": []any{map[string]any{
-			"name": "widgets-release / widgets-release", "status": "completed", "conclusion": "success",
+			"name": "widgets-release / widgets-release", "status": "completed", "conclusion": "success", "run_attempt": attempt,
 			"started_at": replayJobStarted.Format(time.RFC3339), "completed_at": replayJobDone.Format(time.RFC3339),
 		}}})
 	})
@@ -321,7 +324,7 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 		if err := UpsertRunJobs(ctx, pool, deliveryRepo, final, &finalAttempt, []DeliveryRunJob{{
 			Repo: deliveryRepo, RunID: final, Name: "widgets-release / widgets-release",
 			StartedAt: &started, CompletedAt: &finalDone, Conclusion: &success,
-		}}, ListedAfterEnd(&finalAttempt)); err != nil {
+		}}, listedAfterEndNaming(&finalAttempt)); err != nil {
 			t.Fatalf("seed the jobs of the final run %d: %v", final, err)
 		}
 	}
@@ -538,7 +541,7 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 	if err := UpsertRunJobs(ctx, pool, deliveryRepo, replayChecksShort, &finalAttempt, []DeliveryRunJob{{
 		Repo: deliveryRepo, RunID: replayChecksShort, Name: "widgets-release / widgets-release",
 		StartedAt: &started, CompletedAt: &finalDone, Conclusion: &success,
-	}}, ListedAfterEnd(&finalAttempt)); err != nil {
+	}}, listedAfterEndNaming(&finalAttempt)); err != nil {
 		t.Fatalf("store a full listing after the checks run's short listing: %v", err)
 	}
 	// The run of the job event the first holder found untracked is tracked once its workflow
@@ -555,7 +558,7 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 	if err := UpsertRunJobs(ctx, pool, deliveryRepo, replayUntracked, &finalAttempt, []DeliveryRunJob{{
 		Repo: deliveryRepo, RunID: replayUntracked, Name: "widgets-release / widgets-release",
 		StartedAt: &started, CompletedAt: &finalDone, Conclusion: &success,
-	}}, ListedAfterEnd(&finalAttempt)); err != nil {
+	}}, listedAfterEndNaming(&finalAttempt)); err != nil {
 		t.Fatalf("store the final jobs of run %d: %v", replayUntracked, err)
 	}
 	// The tracked running run's completed delivery, handled between the holders, stores its end and
@@ -589,7 +592,7 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 	if err := UpsertRunJobs(ctx, pool, deliveryRepo, replayChecksRun, &checksAttempt, []DeliveryRunJob{{
 		Repo: deliveryRepo, RunID: replayChecksRun, Name: "widgets-release / widgets-release",
 		StartedAt: &started, CompletedAt: &checksDone, Conclusion: &success,
-	}}, ListedAfterEnd(&checksAttempt)); err != nil {
+	}}, listedAfterEndNaming(&checksAttempt)); err != nil {
 		t.Fatalf("store the final jobs of run %d: %v", replayChecksRun, err)
 	}
 	// The rerun's in-progress event names attempt 2. Store its completion and final jobs before
@@ -607,7 +610,7 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 	if err := UpsertRunJobs(ctx, pool, deliveryRepo, replayFinalMoved, &movedAttempt, []DeliveryRunJob{{
 		Repo: deliveryRepo, RunID: replayFinalMoved, Name: "widgets-release / widgets-release",
 		StartedAt: &movedStart, CompletedAt: &movedDone, Conclusion: &success,
-	}}, ListedAfterEnd(&movedAttempt)); err != nil {
+	}}, listedAfterEndNaming(&movedAttempt)); err != nil {
 		t.Fatalf("store the final jobs of attempt 2 of run %d: %v", replayFinalMoved, err)
 	}
 	var movedStored, movedFinal int
@@ -639,7 +642,7 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 	if err := UpsertRunJobs(ctx, pool, deliveryRepo, replayDeployRun, &finalAttempt, []DeliveryRunJob{{
 		Repo: deliveryRepo, RunID: replayDeployRun, Name: "widgets-release / widgets-release",
 		StartedAt: &started, CompletedAt: &deployDone, Conclusion: &success,
-	}}, ListedAfterEnd(&finalAttempt)); err != nil {
+	}}, listedAfterEndNaming(&finalAttempt)); err != nil {
 		t.Fatalf("store the final jobs of the deploy run %d: %v", replayDeployRun, err)
 	}
 	// The second checks run's completed delivery, handled between the holders, stores its end and
@@ -657,7 +660,7 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 	if err := UpsertRunJobs(ctx, pool, deliveryRepo, replayChecksOld, &checksAttempt, []DeliveryRunJob{{
 		Repo: deliveryRepo, RunID: replayChecksOld, Name: "widgets-release / widgets-release",
 		StartedAt: &started, CompletedAt: &checksDone, Conclusion: &success,
-	}}, ListedAfterEnd(&checksAttempt)); err != nil {
+	}}, listedAfterEndNaming(&checksAttempt)); err != nil {
 		t.Fatalf("store the final jobs of run %d: %v", replayChecksOld, err)
 	}
 	stream, err := publisher.JS().StreamInfo(bus.Stream)

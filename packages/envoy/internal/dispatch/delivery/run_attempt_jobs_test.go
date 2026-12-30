@@ -47,6 +47,17 @@ func attemptJobs(attempt int) []DeliveryRunJob {
 	}
 }
 
+// listedAfterEndNaming is a whole listing of a run's jobs read after the run ended whose every job
+// names attempt, as GitHub lists them, so it proves and verifies that attempt's final jobs. A nil
+// attempt is a listing whose jobs name none.
+func listedAfterEndNaming(attempt *int) JobsListing {
+	named := 0
+	if attempt != nil {
+		named = *attempt
+	}
+	return listedAfterEnd(attempt, true).withJobAttempts([]FetchedJob{{RunAttempt: named}})
+}
+
 type attemptGitHub struct {
 	*fakeGitHub
 	attempt  atomic.Int32
@@ -160,7 +171,7 @@ func TestARerunAfterACompletedAttemptIsReadAgain(t *testing.T) {
 	if err := UpsertRun(ctx, pool, attemptRun(1, true)); err != nil {
 		t.Fatalf("store attempt 1: %v", err)
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), ListedAfterEnd(new(1))); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), listedAfterEndNaming(new(1))); err != nil {
 		t.Fatalf("store attempt 1's jobs: %v", err)
 	}
 	requireJobsProof(t, ctx, pool, new(1), "after attempt 1's complete listing")
@@ -180,6 +191,42 @@ func TestARerunAfterACompletedAttemptIsReadAgain(t *testing.T) {
 	requireJobsProof(t, ctx, pool, new(2), "after the pass")
 }
 
+func TestAFinalListingWhoseJobAttemptsWereNotReadDoesNotVerifyTheAttempt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		listing  JobsListing
+		verified bool
+	}{
+		{name: "attempts not read", listing: ListedAfterEnd(new(1)), verified: false},
+		{name: "jobs name the attempt", listing: listedAfterEndNaming(new(1)), verified: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedDeliverySettings(t, ctx, pool)
+			if err := UpsertRun(ctx, pool, attemptRun(1, true)); err != nil {
+				t.Fatalf("store attempt 1: %v", err)
+			}
+			if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), tc.listing); err != nil {
+				t.Fatalf("store attempt 1's jobs: %v", err)
+			}
+			var final *int
+			var verified *bool
+			if err := pool.QueryRow(ctx, `select jobs_final_attempt, jobs_final_attempt_verified from delivery_runs where repo = 'acme/widgets' and run_id = $1`,
+				attemptRunID).Scan(&final, &verified); err != nil {
+				t.Fatalf("read the final jobs proof of run %d: %v", attemptRunID, err)
+			}
+			if final == nil || *final != 1 {
+				t.Fatalf("jobs_final_attempt %s; want 1", describeAttempt(final))
+			}
+			if got := verified != nil && *verified; got != tc.verified {
+				t.Fatalf("jobs_final_attempt_verified %t; want %t", got, tc.verified)
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAnOldAttemptsReadFinishingAfterTheNewAttemptStartedProvesNothing(t *testing.T) {
 	t.Parallel()
@@ -191,7 +238,7 @@ func TestAnOldAttemptsReadFinishingAfterTheNewAttemptStartedProvesNothing(t *tes
 	if err := UpsertRun(ctx, pool, attemptRun(2, false)); err != nil {
 		t.Fatalf("store attempt 2's start: %v", err)
 	}
-	err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), ListedAfterEnd(new(1)))
+	err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), listedAfterEndNaming(new(1)))
 	if !errors.Is(err, ErrRunAttemptMoved) {
 		t.Fatalf("attempt 1's late jobs write answered %v; want ErrRunAttemptMoved", err)
 	}
@@ -265,7 +312,7 @@ func TestAnOlderWritersStaleJobsAfterACompleteProofAreReadAgain(t *testing.T) {
 	if err := UpsertRun(ctx, pool, attemptRun(2, true)); err != nil {
 		t.Fatalf("store attempt 2: %v", err)
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(2), attemptJobs(2), ListedAfterEnd(new(2))); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(2), attemptJobs(2), listedAfterEndNaming(new(2))); err != nil {
 		t.Fatalf("store attempt 2's jobs: %v", err)
 	}
 	requireJobsProof(t, ctx, pool, new(2), "after attempt 2's complete listing")
@@ -462,7 +509,7 @@ func TestADeliveryThatOwesJobsStillOwesThemAfterARepeatFoundTheRunUnfinished(t *
 			return
 		}
 		mustEncode(t, w, map[string]any{"total_count": 1, "jobs": []map[string]any{{
-			"name": "widgets-release / widgets-release", "status": "completed", "conclusion": "success",
+			"name": "widgets-release / widgets-release", "status": "completed", "conclusion": "success", "run_attempt": 1,
 			"started_at": "2026-12-01T01:01:00Z", "completed_at": "2026-12-01T01:10:00Z",
 		}}})
 	})
@@ -540,7 +587,7 @@ func TestARepeatedDeployDeliveryWritesTheJobsALostCompletionNeverWrote(t *testin
 	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}/jobs", func(w http.ResponseWriter, r *http.Request) {
 		jobsReads[which(r)].Add(1)
 		mustEncode(t, w, map[string]any{"total_count": 1, "jobs": []map[string]any{{
-			"name": "widgets-release / widgets-release", "status": "completed", "conclusion": "success",
+			"name": "widgets-release / widgets-release", "status": "completed", "conclusion": "success", "run_attempt": 1,
 			"started_at": "2026-12-01T01:01:00Z", "completed_at": "2026-12-01T01:10:00Z",
 		}}})
 	})
@@ -651,7 +698,11 @@ func TestAParkedDeployDeliveryIsAppliedAfterItsWorkflowMovesToChecks(t *testing.
 					http.Error(w, "Resource not accessible by integration", http.StatusForbidden)
 					return
 				}
-				mustEncode(t, w, shippedRunJobs())
+				listing := shippedRunJobs()
+				for _, job := range listing["jobs"].([]map[string]any) {
+					job["run_attempt"] = 1
+				}
+				mustEncode(t, w, listing)
 			})
 			natsClient := intakeTestClient(t)
 			cache := loadedSettingsCache(t, ctx, pool)
