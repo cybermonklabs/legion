@@ -213,8 +213,8 @@ func (s *Server) finishTermination(w *worker, expired <-chan time.Time) {
 		a := run.actor
 		if a.proc == p && a.activation == run.activation && !p.frozen {
 			_ = a.stop()
-		} else if owner := s.orphans[p]; owner != nil && p.stop() == nil {
-			_ = s.forgetOrphan(p, owner)
+		} else if owner, ok := s.orphans[p]; ok && owner == run && p.stop() == nil {
+			_ = s.forgetOrphan(p, owner.actor)
 		}
 	}
 }

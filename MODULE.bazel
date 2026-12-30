@@ -49,6 +49,7 @@ single_version_override(
         "//bazel/patches:rules_go-control-patch-config.patch",
         "//bazel/patches:rules_go-nogo-types-in-facts.patch",
         "//bazel/patches:rules_go-local-test-tags.patch",
+        "//bazel/patches:rules_go-share-source-tag-actions.patch",
     ],
     version = "0.65.0",
 )
@@ -363,6 +364,12 @@ bun_install(
     bun = "@bun//:bun",
     export_files = ["node_modules/typescript/lib/typescript.js"],
     package_json = "//:package.json",
+    platform_binary = {
+        "biome": "node_modules/@biomejs/cli-linux-{arch}/biome",
+    },
+    resolve_from = {
+        "node_modules/@biomejs/cli-linux-{arch}/biome": "@biomejs/biome",
+    },
 )
 
 bun_install(

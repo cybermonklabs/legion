@@ -203,13 +203,19 @@ func (s *Server) ResumeActor(ctx context.Context, r *ateapi.ResumeActorRequest) 
 			return nil, err
 		}
 		activation := newUID()
-		if err := a.writeMetadata(activation); err != nil {
-			return nil, status.Error(codes.Internal, err.Error())
-		}
 		if a.proc != nil && !proto.Equal(a.processBootTemplate, a.record.ActorTemplate) {
 			if err := a.stop(); err != nil {
 				return nil, status.Error(codes.Internal, err.Error())
 			}
+		}
+		if a.proc == nil && s.hasOrphans(a) {
+			a.paths.Metadata = metadataDir(filepath.Dir(a.paths.Share), "-"+activation)
+			if err := os.MkdirAll(a.paths.Metadata, 0700); err != nil {
+				return nil, status.Error(codes.Internal, err.Error())
+			}
+		}
+		if err := a.writeMetadata(activation); err != nil {
+			return nil, status.Error(codes.Internal, err.Error())
 		}
 		if a.proc == nil {
 			tmpl, _ := s.template(a.record.ActorTemplate)

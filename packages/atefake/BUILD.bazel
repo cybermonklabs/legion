@@ -4,6 +4,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "atefake",
+    testonly = True,
     srcs = [
         "admin.go",
         "cgroup_linux.go",

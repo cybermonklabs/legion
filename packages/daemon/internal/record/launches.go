@@ -174,10 +174,7 @@ func keepLaunchRead(ctx context.Context, tx pgx.Tx, key LaunchKey, read LaunchRe
 }
 
 func (s *Postgres) StepAgentClaims(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
-	rows, err := tx.Query(ctx, `select c.token, c.over from claims c where c.issue = $1
-		union
-		select token, over from claims where tree = (select tree from issues where key = $1) and role = 'architect' and not over
-		order by token`, issue)
+	rows, err := tx.Query(ctx, `select c.token, c.over from claims c where c.issue = $1 order by c.token`, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the agents of the steps of %s: %w", issue, err)
 	}

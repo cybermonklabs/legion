@@ -142,6 +142,7 @@ go_test(
         "excerpt_oracle_test.go",
         "excerpt_owed_test.go",
         "excerpt_statement_plans_test.go",
+        "excerpt_window_test.go",
         "excerpt_writes_test.go",
         "excerpts_database_clock_test.go",
         "excerpts_test.go",
@@ -166,6 +167,7 @@ go_test(
         "lock_waits_test.go",
         "moment_seams_test.go",
         "node_access_test.go",
+        "node_loads_one_trip_test.go",
         "one_hop_fixture_test.go",
         "outgoing_rows_test.go",
         "owner_lock_test.go",
@@ -202,6 +204,7 @@ go_test(
         "visibility_comparison_test.go",
         "windows_owed_backfill_test.go",
         "withheld_names_test.go",
+        "writes_mention_test.go",
     ],
     args = [
         "-test.skip",

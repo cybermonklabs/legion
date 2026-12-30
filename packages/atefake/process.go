@@ -27,6 +27,10 @@ type process struct {
 	timeout time.Duration
 }
 
+func metadataDir(root, execution string) string {
+	return filepath.Join(root, "run", "ate"+execution)
+}
+
 func (a *localActor) writeMetadata(activation string) error {
 	meta := a.record.Metadata
 	for name, value := range map[string]string{"actor-name": meta.Name, "atespace": meta.Atespace, "actor-uid": meta.Uid, "activation-uid": activation} {
@@ -179,13 +183,13 @@ func (a *localActor) hasLiveExecution() bool {
 }
 
 func (s *Server) orphanActor(a *localActor) {
-	s.orphans[a.proc] = a
+	s.orphans[a.proc] = signaled{actor: a, activation: a.activation}
 	a.proc = nil
 }
 
 func (s *Server) hasOrphans(a *localActor) bool {
 	for _, owner := range s.orphans {
-		if owner == a {
+		if owner.actor == a {
 			return true
 		}
 	}
@@ -208,8 +212,8 @@ func (s *Server) observeExit(a *localActor, p *process) {
 		defer s.mu.Unlock()
 		if a.proc == p {
 			_ = a.crash("PID 1 exited")
-		} else if orphan := s.orphans[p]; orphan != nil && p.stop() == nil {
-			_ = s.forgetOrphan(p, orphan)
+		} else if orphan, ok := s.orphans[p]; ok && p.stop() == nil {
+			_ = s.forgetOrphan(p, orphan.actor)
 		}
 	}()
 }

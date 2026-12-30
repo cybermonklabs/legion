@@ -84,7 +84,7 @@ type Server struct {
 	actorLeases map[actorID]*actorLease
 	workers     map[string]*worker
 	nodes       map[string]nodeState
-	orphans     map[*process]*localActor
+	orphans     map[*process]signaled
 	faults      map[string]fault
 	closed      chan struct{}
 	drains      sync.WaitGroup
@@ -137,7 +137,7 @@ func New(cfg Config) (*Server, error) {
 	s := &Server{cfg: cfg, gates: gates, actors: make(map[actorID]*localActor), workers: make(map[string]*worker, len(workers)), faults: make(map[string]fault), closed: make(chan struct{}), budgetTimer: time.After}
 	s.actorLeases = make(map[actorID]*actorLease)
 	s.nodes = make(map[string]nodeState, len(workers))
-	s.orphans = make(map[*process]*localActor)
+	s.orphans = make(map[*process]signaled)
 	for name, labels := range workers {
 		if !label.MatchString(name) {
 			return nil, fmt.Errorf("invalid worker name %q", name)
@@ -172,7 +172,7 @@ func (s *Server) Close() error {
 		if stopErr := p.stop(); stopErr != nil {
 			err = errors.Join(err, stopErr)
 		} else {
-			err = errors.Join(err, s.forgetOrphan(p, a))
+			err = errors.Join(err, s.forgetOrphan(p, a.actor))
 		}
 	}
 	s.mu.Unlock()
@@ -262,7 +262,7 @@ func (s *Server) CreateActor(ctx context.Context, r *ateapi.CreateActorRequest) 
 		a.Metadata = newMetadata(id.space, id.name)
 		a.Status = &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED}
 		root := filepath.Join(s.cfg.StateDir, "actors", a.Metadata.Uid)
-		p := Paths{Share: filepath.Join(root, "share"), Volume: filepath.Join(root, "volume"), Metadata: filepath.Join(root, "run", "ate")}
+		p := Paths{Share: filepath.Join(root, "share"), Volume: filepath.Join(root, "volume"), Metadata: metadataDir(root, "")}
 		for _, dir := range []string{p.Share, p.Volume, p.Metadata} {
 			if err := os.MkdirAll(dir, 0700); err != nil {
 				return nil, status.Error(codes.Internal, errors.Join(err, os.RemoveAll(root)).Error())
