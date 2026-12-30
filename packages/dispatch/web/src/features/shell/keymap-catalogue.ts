@@ -1,18 +1,3 @@
-/**
- * Every action of the keymap, whether or not the page that draws it is open: its scope, its id,
- * its label and its default keys. A component registers an action by naming it here
- * (`useKeymap(scope, [{ action: "inbox.snooze", run }])`, `keymap.ts`), so the `?` help, the
- * command bar and Settings read one label for it, and its keys are the person's where they
- * changed them (`keymap-keys.ts`) and these defaults everywhere else.
- *
- * Each scope writes its actions in a table of its own, keyed by id (`keymap-catalogue-inbox.ts`
- * and the others beside it), and this file builds from those tables the one map of every action,
- * named by its scope and its id. The keys are the defaults of the spec's table "The keys"
- * (dispatch://INFRA-2160/spec, R13). An action holds its keys in its table whether or not any
- * component registers it now, so the refusal check (`keymap-refusal.ts`) reads every default key
- * at once, and no person's key takes a key that a page not open would take.
- */
-
 import { AGENT_LIVE_ACTIONS } from "./keymap-catalogue-agent-live";
 import { AGENTS_ACTIONS } from "./keymap-catalogue-agents";
 import { ARCHITECTURE_ACTIONS } from "./keymap-catalogue-architecture";

@@ -407,11 +407,6 @@ export function refusalOf(
       }
     }
   }
-  // The `y` that copies a focused link's address is written out whole and registered on every
-  // page (`link-copy.ts`), so a key may not begin with it: the registry would find a prefix
-  // (`checkPrefixConflicts`, `keymap.ts`). It is one press, so no key is its first press. The
-  // command bar's own close is the keys of Search and actions (`search/SearchPalette.tsx`), which
-  // this check reads as that action's.
   for (const { chord, key } of taken) {
     if (isStrictPrefix(LINK_COPY_CHORD, chord, isMac)) {
       return refused(

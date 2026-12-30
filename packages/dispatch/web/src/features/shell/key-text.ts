@@ -1,18 +1,3 @@
-/**
- * How Dispatch writes a key for its reader: the one formatter (`keyTokens`, `keyText`) and its one
- * table of glyphs (`KEY_GLYPHS`). Every text a reader sees that names a modifier is drawn from
- * them - `?`, Settings' Keyboard shortcuts, the rail, a control's key hint, a hint under a text
- * box, a placeholder, a label, a refusal message, a `title` and an `aria-label` - and no other
- * text writes `Ctrl`, `Cmd`, `Shift`, `Alt`, `Option`, `⌘`, `⌃`, `⌥` or `⇧`. `aria-keyshortcuts`
- * names its keys as ARIA does, `Control`, `Meta`, `Shift`, `Alt` (`ariaKeyshortcuts`,
- * `keymap.ts`). The reader's guide (`docs/site/src/content/docs/dispatch/keyboard.md`) states the
- * same table. The module also holds `listed`, which writes a list of words as a sentence does,
- * as a refusal names the keys it lists.
- *
- * The module imports nothing: `page-words.ts` reads it, which a browser spec's own Node process
- * loads, so that process reads how a key is written without loading the keymap.
- */
-
 /** Whether the browser says it runs on a Mac, read once as the app loads: there `$mod` is Cmd,
  *  the registry matches an Alt combo by the key's place (`keymap.ts`), and a key is drawn in the
  *  Mac's glyphs. In a process with no browser it is false. */
