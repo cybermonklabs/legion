@@ -1206,9 +1206,12 @@ type Config struct {
 	// the setting and never the value (ParseNATSAccount). BROKER_NATS_OWN_ACCOUNT_KINDS
 	// (natslayout.KindsVariable) are the kinds of client, with a space between them, that a server whose
 	// render names the layout step session places in accounts of their own; every other client of
-	// such a server stays in $G, and at a server that names no step the setting changes nothing. A
-	// word that is no such kind, a listener or Dispatch without the sessions, and topology without
-	// jsread refuse the start, naming them (natslayout.ParseKinds).
+	// such a server stays in $G, and at a server that names no step the setting changes nothing.
+	// kind@2027-01-20T12:00:00Z names the kind from that moment on and kind@until:2027-01-20T12:00:00Z
+	// until then, and no login of the kind lasts beyond the moment. A word that is no such kind, a kind
+	// named twice, a moment that is not in UTC and whole seconds or stands on the sessions, a listener
+	// or Dispatch without the sessions, and topology without jsread refuse the start, naming them
+	// (natslayout.ParseKinds).
 	// BROKER_NATS_CLICKHOUSE_ISSUER is the public key of the account key that signs ClickHouse's NATS user JWTs, whose seed the deployment holds: the service admits a JWT
 	// it signed, presented as the password of the CONNECT user clickhouse (natscred.ClickHouseUser),
 	// with ClickHouse's grant (natsgrant.ClickHouse) in the account BROKER_NATS_ACCOUNT names, until

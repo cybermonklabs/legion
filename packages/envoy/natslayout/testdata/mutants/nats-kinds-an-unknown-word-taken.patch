@@ -4,12 +4,12 @@
 # must fail: TestNATSCalloutSettings/changed_kinds_with_a_comma_between_two_words
 --- a/packages/envoy/natslayout/kinds.go
 +++ b/packages/envoy/natslayout/kinds.go
-@@ -41,7 +41,7 @@
- 	known := changingKinds()
- 	var k Kinds
- 	for word := range strings.FieldsSeq(setting) {
--		if !slices.Contains(known, word) {
-+		if !slices.Contains(known, word) && word == "" {
- 			return Kinds{}, fmt.Errorf("natslayout: %s names %q, which is no kind with an account of its own; the kinds, with a space between them, are %s", KindsVariable, word, strings.Join(known, " "))
+@@ -110,7 +110,7 @@
+ 	for text := range strings.FieldsSeq(setting) {
+ 		kind, moment, timed := strings.Cut(text, momentMark)
+ 		word := kindWord{text: text, kind: kind}
+-		if !slices.Contains(known, kind) {
++		if !slices.Contains(known, kind) && kind == "" {
+ 			return Kinds{}, fmt.Errorf("natslayout: %s names %q, which is no kind with an account of its own; the kinds, with a space between them, are %s", KindsVariable, text, strings.Join(known, " "))
  		}
- 		k.names = append(k.names, word)
+ 		if slices.ContainsFunc(k.words, func(other kindWord) bool { return other.kind == kind }) {
