@@ -249,6 +249,26 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 			t.Errorf("%s: the frame names the projects of the event that reached no session: %s", row.name, sent)
 		}
 	}
+	for _, row := range []struct {
+		name            string
+		copied          *privateProjects
+		projects        []string
+		daemon, session frameAction
+	}{
+		{"a notice across two public projects", known, []string{"INFRA", "PUB"}, framePass, frameDrop},
+		{"a notice across two public projects, no list", blind, []string{"INFRA", "PUB"}, frameGiveBack, frameDrop},
+		{"a notice of an event of PRIV", known, []string{"INFRA", "PRIV"}, frameDrop, frameDrop},
+		{"a notice that names no projects", known, nil, frameDrop, frameDrop},
+		{"a notice that names no projects, no list", blind, nil, frameGiveBack, frameGiveBack},
+	} {
+		scope := storedScope(payloadSession, undeliveredSubject, undelivered(row.projects...))
+		if got := row.copied.handOffVerdict(scope); got.action != row.daemon {
+			t.Errorf("a Legion daemon, %s: action %d (%q), want %d", row.name, got.action, got.reason, row.daemon)
+		}
+		if got := privateFrameVerdict(sessionScope{known: true, projects: []string{"INFRA"}}, row.copied.current, scope); got.action != row.session {
+			t.Errorf("a session of INFRA, %s: action %d (%q), want %d", row.name, got.action, got.reason, row.session)
+		}
+	}
 
 	private := func(copied *privateProjects, session string) func(string, []byte) frameVerdict {
 		return func(subject string, data []byte) frameVerdict {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -197,6 +199,100 @@ func TestTheResolveDutyDecidesEachTarget(t *testing.T) {
 			t.Fatalf("the read of an id that fits no key answers %v, want a refusal", err)
 		}
 	})
+}
+
+func TestTheResolveSaysUnavailableWhileTheTargetsAgentCannotBeRead(t *testing.T) {
+	t.Parallel()
+	const (
+		agent                = "ses_unread_agent"
+		unavailable, unknown = listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchOutcomeUnknown
+		found                = listenerwire.DispatchOutcomeSession
+	)
+	unopened := func(cause error) func(*testing.T, *endpointsRig) {
+		return func(t *testing.T, rig *endpointsRig) {
+			registry := startLegionAgentRegistry(nil, rig.harness.config.logger, func(context.Context, *nats.Conn) (*legionagents.Store, error) {
+				return nil, cause
+			}, time.Hour, time.Hour)
+			t.Cleanup(func() { registry.close(context.Background()) })
+			rig.deps.handoff.agents = registry
+		}
+	}
+	unreadEntry := func(t *testing.T, rig *endpointsRig) {
+		conn := testnats.Connect(t, rig.url)
+		agents, err := legionagents.Open(t.Context(), conn, legionagents.WithReplicas(1))
+		if err != nil {
+			t.Fatalf("open the legion agent registry: %v", err)
+		}
+		conn.Close()
+		rig.deps.handoff.agents = newLegionAgentRegistry(agents)
+	}
+	unreadSession := func(t *testing.T, rig *endpointsRig) {
+		var targetRead atomic.Bool
+		faultSessionReads(t, rig.deps.consumers, rig.harness.sessions, func(string) error {
+			if targetRead.CompareAndSwap(false, true) {
+				return nil
+			}
+			return errors.New("the bucket did not answer")
+		})
+	}
+	for _, row := range []struct {
+		name       string
+		breaks     func(*testing.T, *endpointsRig)
+		send, read string
+		warned     int
+	}{
+		{"the registry is not open", unopened(nats.ErrTimeout), unavailable, unavailable, 0},
+		{"the read of the agent's entry fails", unreadEntry, unavailable, unavailable, 1},
+		{"the read of the agent's session fails", unreadSession, unavailable, "", 0},
+		{"the hub has no registry", unopened(bus.ErrBucketMissing), unknown, found, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newEndpointsRig(t)
+			withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-204", "implementer"))
+			rig.deps.handoff.logger = rig.harness.config.logger
+			row.breaks(t, rig)
+			rig.serve(t)
+			t.Run("a send", func(t *testing.T) {
+				request := resolveRequest(dispatchItem(agent), agent)
+				if row.send == unknown {
+					rig.requireOutcome(t, "a send", request, unknown)
+					rig.requireOneWake(t, agent, "the words of this message")
+					return
+				}
+				requireRefusal(t, "a send", rig.resolve(t, request), unavailable, listenerwire.DispatchUnavailableFailed)
+				requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, agent)
+				rig.requireHandoffs(t, agent, 0)
+			})
+			if row.read == "" {
+				return
+			}
+			t.Run("the routes answer as without an agent", func(t *testing.T) {
+				recorder := httptest.NewRecorder()
+				rig.mux.ServeHTTP(recorder, httptest.NewRequestWithContext(withVerifiedPrincipal(testwait.Context(t), testDispatchPrincipal), http.MethodGet, "/v1/registry/"+agent+"?include=unresponsive,stopped", nil))
+				if looked, _ := asJSON(t, json.RawMessage(recorder.Body.Bytes())).(map[string]any); recorder.Code != http.StatusNotFound || looked["handoff"] == true {
+					t.Errorf("the lookup answers %d %v, want 404 and no handoff", recorder.Code, looked)
+				}
+				if lines := linesIn(rig.harness.logs.String(), "listener could not read the legion agent registry for a session lookup's handoff; answering it false", map[string]any{"session_id": agent, "level": "WARN"}); len(lines) != row.warned {
+					t.Errorf("the lookup logged %v, want %d lines", lines, row.warned)
+				}
+				if sent := rig.send(t, agent, nil); sent.status != http.StatusNotFound {
+					t.Errorf("a send answers %d %s, want 404", sent.status, sent.raw)
+				}
+				awaitWake(t, rig.wakes, wakeKindAgent, agent)
+			})
+			t.Run("a read", func(t *testing.T) {
+				got := rig.resolve(t, map[string]any{"read_only": listenerwire.ResolveReadSend, "session_id": agent, "project": nil})
+				if row.read == unavailable {
+					requireRefusal(t, "a read", got, unavailable, listenerwire.DispatchUnavailableFailed)
+					return
+				}
+				if read, _ := got["session"].(map[string]any); got["outcome"] != found || read["state"] != listenerwire.ResolvedUnknown || read["handoff"] != false {
+					t.Fatalf("a read is answered %v, want the session unknown, with no daemon that could take a message", got)
+				}
+			})
+		})
+	}
 }
 
 func TestTheSendRouteAndTheResolveDecideOneSendAlike(t *testing.T) {

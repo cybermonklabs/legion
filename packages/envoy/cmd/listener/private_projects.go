@@ -223,7 +223,7 @@ func newPrivateProjects(conn func() *nats.Conn, logger *logging.Logger) *private
 }
 
 func privateProjectsFor(cfg config.Service, endpointsOn bool, client *bus.Client, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
-	if len(cfg.EdgeProjects) != 0 || cfg.NoSessionConsumerGrant && !endpointsOn {
+	if len(cfg.EdgeProjects) != 0 {
 		return nil
 	}
 	private := newPrivateProjects(client.Connection, logger)

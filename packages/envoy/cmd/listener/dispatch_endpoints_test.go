@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -60,7 +61,7 @@ func newEndpointsRig(t *testing.T, options ...bus.ConnectOption) *endpointsRig {
 	return rig
 }
 
-func (rig *endpointsRig) serve(t *testing.T) {
+func (rig *endpointsRig) start(t *testing.T) {
 	t.Helper()
 	served, err := newDispatchEndpoints(rig.deps, endpointsMachine, newDispatchEndpointSeries(rig.met), rig.harness.config.logger)
 	if err != nil {
@@ -68,8 +69,14 @@ func (rig *endpointsRig) serve(t *testing.T) {
 	}
 	rig.served = served
 	served.start()
-	t.Cleanup(func() { served.stop(context.Background()) })
+	t.Cleanup(served.stopRenewing)
 	testwait.Eventually(t, "the server to hold each endpoint's subscription", served.subscriptions.Stand)
+}
+
+func (rig *endpointsRig) serve(t *testing.T) {
+	t.Helper()
+	rig.start(t)
+	t.Cleanup(func() { rig.served.stop(context.Background()) })
 }
 
 func (rig *endpointsRig) ask(t *testing.T, endpoint string, fields map[string]any) map[string]any {
@@ -126,6 +133,11 @@ func askEndpoint(t *testing.T, conn *nats.Conn, endpoint string, fields map[stri
 	if err != nil {
 		t.Fatalf("ask %s with %v: %v", endpoint, fields, err)
 	}
+	return readEndpointAnswer(t, endpoint, requestID, answer)
+}
+
+func readEndpointAnswer(t *testing.T, endpoint, requestID string, answer *nats.Msg) map[string]any {
+	t.Helper()
 	if err := readsEndpointAnswer[endpoint](answer.Data); err != nil {
 		t.Fatalf("the answer of %s, %s, is none of the contract: %v", endpoint, answer.Data, err)
 	}
@@ -556,6 +568,46 @@ func TestTheServiceDropsForeignRepliesAndRefusesPastItsBound(t *testing.T) {
 			t.Fatalf("control: a request after the held ones is answered %v, want roles", outcome)
 		}
 	})
+}
+
+func TestAStopWithNoTimeLeftLeavesNoRequestAFinalAnswer(t *testing.T) {
+	t.Parallel()
+	rig := newEndpointsRig(t)
+	rig.start(t)
+	over, end := context.WithCancel(t.Context())
+	end()
+	rig.served.stop(over)
+	taken := ackBoundSubscription(t, rig.url)
+	for endpoint, fields := range eachEndpointsRequest("ses_late_stop") {
+		t.Run(endpoint, func(t *testing.T) {
+			requestID := id.New()
+			request := &nats.Msg{
+				Sub: taken, Subject: dispatchEndpointSubject(t, endpoint), Data: endpointRequest(t, requestID, fields),
+				Reply: natsgrant.DispatchEndpointsReplyPrefix(endpointsMachine) + ".late." + endpoint,
+			}
+			requireBusy := func(what string, answer *nats.Msg, err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatalf("%s gets no answer: %v", what, err)
+				}
+				requireRefusal(t, what, readEndpointAnswer(t, endpoint, requestID, answer), listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableBusy)
+			}
+			answer, err := rig.conn.RequestWithContext(testnats.Context(t), request.Subject, request.Data)
+			if !errors.Is(err, nats.ErrNoResponders) {
+				requireBusy("a request sent after the stop", answer, err)
+			}
+			answers, err := rig.conn.SubscribeSync(request.Reply)
+			if err != nil {
+				t.Fatalf("subscribe to %s: %v", request.Reply, err)
+			}
+			if err := rig.conn.FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the subscription to %s: %v", request.Reply, err)
+			}
+			rig.served.take(request)
+			answer, err = answers.NextMsgWithContext(testnats.Context(t))
+			requireBusy("a request that a subscription still held at the stop", answer, err)
+		})
+	}
 }
 
 type panickingClock struct {

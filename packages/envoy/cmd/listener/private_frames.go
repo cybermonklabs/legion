@@ -97,10 +97,15 @@ func privateCutVerdict(held sessionScope, current func() (private []string, read
 	}
 	return privateAccessVerdict(held, current, named, unread, func(reader *privateReader) frameVerdict {
 		reader.owner = text.Owner
-		if verdict := reader.undeliveredVerdict(undeliveredProjects(text)); verdict.action != framePass {
+		cut := readerOf(reader)
+		sees := cut.SeesResult
+		if sees == nil {
+			sees = func(project string) bool { return cut.Sees(project) || project == "" && reader.seesResult(project) }
+		}
+		if verdict := reader.undeliveredVerdict(undeliveredProjects(text), sees); verdict.action != framePass {
 			return verdict
 		}
-		return reader.settled(cutFrame(text, readerOf(reader)))
+		return reader.settled(cutFrame(text, cut))
 	})
 }
 
@@ -192,9 +197,9 @@ func (r *privateReader) seesUnknownQuote() bool {
 	return r.held.known && !slices.ContainsFunc(r.private, func(project string) bool { return !slices.Contains(r.held.projects, project) })
 }
 
-func (r *privateReader) undeliveredVerdict(projects []string) frameVerdict {
+func (r *privateReader) undeliveredVerdict(projects []string, sees func(project string) bool) frameVerdict {
 	switch {
-	case !slices.ContainsFunc(projects, func(project string) bool { return !r.seesResult(project) }):
+	case !slices.ContainsFunc(projects, func(project string) bool { return !sees(project) }):
 		return framePasses()
 	case r.pending:
 		return frameGivesBack()

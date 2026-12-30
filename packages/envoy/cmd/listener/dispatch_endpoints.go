@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -95,6 +96,7 @@ type dispatchEndpoints struct {
 	subscriptions *bus.QueueSubscriptions
 	stopRenewing  context.CancelFunc
 	renewed       chan struct{}
+	stopped       atomic.Bool
 }
 
 func newDispatchEndpoints(d *listenerDeps, machineID string, series dispatchEndpointSeries, logger *logging.Logger) (*dispatchEndpoints, error) {
@@ -163,11 +165,12 @@ func (e *dispatchEndpoints) stop(ctx context.Context) {
 	if e == nil {
 		return
 	}
+	defer e.stopped.Store(true)
 	e.stopRenewing()
+	e.subscriptions.End(ctx.Done())
 	if !closedWithin(ctx, e.renewed) {
 		return
 	}
-	e.subscriptions.End(ctx.Done())
 	for range cap(e.inFlight) {
 		select {
 		case e.inFlight <- struct{}{}:
@@ -197,6 +200,10 @@ func (e *dispatchEndpoints) take(msg *nats.Msg) {
 func (e *dispatchEndpoints) serve(msg *nats.Msg, received time.Time, endpoint string) {
 	defer func() { <-e.inFlight }()
 	call := newEndpointCall(endpoint, msg.Data)
+	if e.stopped.Load() {
+		e.answer(msg, received, call.unavailable(listenerwire.DispatchUnavailableBusy, errListenerStopping))
+		return
+	}
 	defer func() {
 		if panicked := recover(); panicked != nil {
 			e.logger.Error("listener panicked on a request to an endpoint for Dispatch",

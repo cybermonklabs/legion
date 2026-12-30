@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func messageTo(t *testing.T, issue, sessionID, words string) string {
@@ -59,6 +61,11 @@ func checkWithResultOf(t *testing.T, project, words string) string {
 	}))
 }
 
+func noticeAbout(t *testing.T, words string, projects ...string) string {
+	t.Helper()
+	return payloadJSON(t, issueEvent("INFRA", frameprojects.UndeliveredEventType, model.RoleUndeliveredEventPayload{EventID: 7, Reason: words, EventProjects: projects}))
+}
+
 func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 	t.Parallel()
 	const (
@@ -92,6 +99,8 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 		{"a public comment of a person through another agent", "dispatch", commentBy(t, delegated, target, words), listed("PRIV"), true, false},
 		{"a check with a result of another public project", "dispatch", checkWithResultOf(t, "CORE", words), listed("PRIV"), true, false},
 		{"a check with a result of the private project", "dispatch", checkWithResultOf(t, "PRIV", words), listed("PRIV"), false, false},
+		{"a notice of an event of another public project", "dispatch", noticeAbout(t, words, "INFRA", "CORE"), listed("PRIV"), true, false},
+		{"a notice of an event of the private project", "dispatch", noticeAbout(t, words, "INFRA", "PRIV"), listed("PRIV"), false, false},
 		{"a public comment that names two agents", "dispatch", namesTwo, listed("PRIV"), true, false},
 		{"a person's direct message, which names no project", "dispatch", direct, listed("PRIV"), true, false},
 		{"an item that names no project", "agent", words, listed("PRIV"), true, false},
@@ -183,6 +192,63 @@ func TestAnItemWhoseListIsUnreadKeepsItsTriesInAYoungTerm(t *testing.T) {
 			if !row.givenBack && (!answer.acknowledged() || wakes != 1) {
 				t.Fatalf("the item was answered %s with %d wakes stored, want an acknowledgement and one wake", answer, wakes)
 			}
+		})
+	}
+}
+
+func TestItemsThatWaitForTheUnreadListStopAtTheDeferralCap(t *testing.T) {
+	t.Parallel()
+	for name, issue := range map[string]string{"items of a private project": "PRIV-7", "items of a public project": "INFRA-7"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const consumer, target, past = "listener-unread-list-cap", "ses_unread_list_cap", 3
+			harness := unplaceableHarness(t)
+			acks := watchHarnessAcks(t)
+			cfg := harness.config
+			cfg.unplaceableRetryWindow = capWait
+			cfg.now = func() time.Time { return time.Now().Add(capWait) }
+			cfg.deferredUnplaceable = newUnplaceableDeferrals(capWait)
+			cfg.privateProjects = newPrivateProjects(nil, logging.New("test"))
+			subject := contracts.LegacyAgentSubject(target)
+			var stored []uint64
+			for index := range unplaceableDeferralCap + past {
+				item := listenerTestEnvelope(subject, fmt.Sprintf("unread-list-item-%d", index))
+				item.Source, item.Payload = "dispatch", messageTo(t, issue, target, "the words of this message")
+				ack, err := harness.client.PublishAckWithin(testwait.Context(t), item)
+				if err != nil {
+					t.Fatalf("store item %d: %v", index, err)
+				}
+				stored = append(stored, ack.Sequence)
+			}
+			decide := jetStreamDeliveryHandler(cfg)
+			startDurable(t, harness, func(ctx context.Context, msg *nats.Msg) {
+				meta, err := msg.Metadata()
+				if err != nil {
+					t.Errorf("read the metadata of a delivery: %v", err)
+					return
+				}
+				if meta.NumDelivered > 1 {
+					decide(ctx, msg)
+				} else if err := msg.Nak(); err != nil {
+					t.Errorf("hand a first delivery back, which still owes the agent wait: %v", err)
+				}
+			}, consumer, subject)
+
+			waiting, woken := 0, 0
+			for _, seq := range stored {
+				switch answer := acks.answer(t, consumer, seq, 2); {
+				case answer.waited(capWait):
+					waiting++
+				case answer.acknowledged():
+					woken++
+				default:
+					t.Fatalf("an item was answered %s, want it given back for %s or acknowledged", answer, capWait)
+				}
+			}
+			if wakes := storedWakeCount(t, harness.client); waiting != unplaceableDeferralCap || woken != past || wakes != past {
+				t.Fatalf("of %d items %d were given back and %d acknowledged, with %d wakes stored; want %d given back, and a wake for each of the others", len(stored), waiting, woken, wakes, unplaceableDeferralCap)
+			}
+			awaitDurableState(t, harness.client, consumer, unplaceableDeferralCap, 0)
 		})
 	}
 }
