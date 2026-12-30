@@ -212,7 +212,10 @@ check_run "valid sources pass" "$(is "$status" 0)"
 check_run "Biome checked all four files" "$(contains "$out" 'files=4$')"
 
 for dir in "${dirs[@]}"; do
-  echo 'export const control = <button>Submit</button>;' > "$dir/native-control.grit.tsx"
+  cat > "$dir/native-control.grit.tsx" <<'TSX'
+export const control = <button>Submit</button>;
+export const element = document.createElement("button");
+TSX
   echo 'export type Props = { icon: React.ReactNode };' > "$dir/free-element-prop.grit.tsx"
   cat > "$dir/literal-style.grit.tsx" <<'TSX'
 export const spacing = <div className="p-5" />;
@@ -220,19 +223,36 @@ export const corner = <div className="rounded-xl" />;
 export const layer = <div className="z-10" />;
 export const size = <div className="text-lg" />;
 export const colour = <div className="bg-red-500" />;
+export const padding = <div style={{ padding: 17 }} />;
+export const radius = <div style={{ borderRadius: 11 }} />;
+export const index = <div style={{ zIndex: 10 }} />;
+export const font = <div style={{ fontSize: 19 }} />;
+export const text = <div style={{ color: "#ff0000" }} />;
 TSX
-  echo '.panel { padding: 17px; border-radius: 11px; z-index: 10; font-size: 19px; color: red; }' > "$dir/literal-css.grit.css"
+  cat > "$dir/literal-css.grit.css" <<'CSS'
+.panel { padding: 17px; }
+.panel { border-radius: 11px; }
+.panel { z-index: 10; }
+.panel { font-size: 19px; }
+.panel { color: red; }
+CSS
 done
 bun - <<'JS'
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 
 const config = Bun.JSONC.parse(await Bun.file('biome.design.jsonc').text());
-const plugins = readdirSync('scripts/biome-design').filter(name => name.endsWith('.grit')).sort();
+const plugins = readdirSync('scripts/biome-design', { recursive: true }).filter(name => name.endsWith('.grit')).sort();
 assert.deepEqual(config.plugins.toSorted(), plugins.map(name => `./scripts/biome-design/${name}`));
 for (const directory of ['packages/dispatch/web/src', 'packages/proof-editor/src']) {
   const fixtures = readdirSync(directory).filter(name => name.includes('.grit.'));
   assert.deepEqual(fixtures.map(name => name.slice(0, name.lastIndexOf('.'))).sort(), plugins);
+  for (const name of fixtures) {
+    const plugin = name.slice(0, name.lastIndexOf('.'));
+    const source = await Bun.file(`scripts/biome-design/${plugin}`).text();
+    const fixture = await Bun.file(`${directory}/${name}`).text();
+    assert.equal(fixture.trim().split('\n').length, source.match(/\bregister_diagnostic\s*\(/g)?.length, plugin);
+  }
 }
 JS
 status=0
@@ -240,16 +260,21 @@ out=$("$scripts_node_modules/@biomejs/biome/bin/biome" lint --config-path=biome.
   --colors=off --max-diagnostics=none --error-on-warnings --reporter=github -- \
   packages/{dispatch/web,proof-editor}/src/*.grit.* 2>&1) || status=$?
 check_run "the real plugins reject the invalid fixtures" "$(is "$status" 1)"
-for dir in "${dirs[@]}"; do
-  for file in "$dir"/*.grit.*; do
-    rule=${file##*/}
-    rule=${rule%%.*}
-    rules=("$rule")
-    if [[ $rule == literal-* ]]; then rules=(spacing corner layer type colour); fi
-    for finding in "${rules[@]}"; do
-      check_run "$file rejects design/$finding" "$(contains "$out" "$file,.*::design/$finding:")"
-    done
+check_findings() {
+  local file=$1 line=1 finding
+  shift
+  for finding in "$@"; do
+    check_run "$file:$line rejects design/$finding" "$(contains "$out" "$file,line=$line,.*::design/$finding")"
+    ((line += 1))
   done
+}
+styles=(spacing: corner: layer: type: colour:)
+for dir in "${dirs[@]}"; do
+  check_findings "$dir/native-control.grit.tsx" 'native-control: Use a shared Button' \
+    'native-control: Use the shared @legion/design DOM control'
+  check_findings "$dir/free-element-prop.grit.tsx" free-element-prop:
+  check_findings "$dir/literal-css.grit.css" "${styles[@]}"
+  check_findings "$dir/literal-style.grit.tsx" "${styles[@]}" "${styles[@]}"
 done
 
 summary "check-biome-design.sh"

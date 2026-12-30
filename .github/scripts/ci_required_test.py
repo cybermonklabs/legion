@@ -324,12 +324,30 @@ class RequiredTest(RequiredFixture):
         inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
         with contextlib.chdir(self.root):
             for path in ('biome.design.jsonc', '.gitignore', 'bun.lock', 'scripts/package.json',
-                         'scripts/biome-design/native-control.grit', 'scripts/check-biome-design.sh'):
+                         'scripts/biome-design/native-control.grit', 'scripts/biome-design/extra/rule.grit',
+                         'scripts/check-biome-design.sh'):
                 with self.subTest(path=path):
                     self.write(path)
                     head = self.commit()
                     self.assertEqual({'check_biome_design_test'}, inputs(self.base, head)[-1])
                     self.base = head
+
+    def test_design_lint_skips_force_added_ignored_sources(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        self.write('packages/dispatch/BUILD')
+        self.write('packages/proof-editor/BUILD')
+        self.write('.gitignore', '*.BACKUP.*\ndist/\n')
+        base = self.commit()
+        with contextlib.chdir(self.root):
+            for path, expected in [('packages/dispatch/web/src/panel.BACKUP.tsx', set()),
+                                   ('packages/proof-editor/src/dist/panel.css', set()),
+                                   ('packages/dispatch/web/src/panel.tsx', {'check_biome_design'})]:
+                with self.subTest(path=path):
+                    self.write(path)
+                    self.git('add', '-f', '--', path)
+                    head = self.commit()
+                    self.assertEqual(expected, inputs(base, head)[-1])
+                    base = head
 
     def test_design_lint_ignores_deleted_sources_and_excluded_files(self):
         inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
