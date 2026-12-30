@@ -293,7 +293,7 @@ func TestPersonAccessCountsActorAccessAfterPilotSettingsChange(t *testing.T) {
 func personAccessPilotReplica(t *testing.T, r *pilotRig, pilot exchange.ActorPilot) *testServer {
 	t.Helper()
 	policy, err := exchange.NewSet([]exchange.Listing{{
-		Where: "BROKER_ACTOR_PILOT", Principal: pilot.Principal(), Session: pilot.Session,
+		Where: "BROKER_ACTOR_PILOT", Principal: pilot.Principal(), Session: exchange.FixedSessions(pilot.Session),
 		Person: pilot.Person, Project: pilot.Project, Service: "actor-pilot",
 	}})
 	if err != nil {

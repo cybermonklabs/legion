@@ -415,10 +415,10 @@ type liveSocketRig struct {
 }
 
 type socketClient struct {
-	conn     *gws.Conn
-	frames   chan []byte
-	ended    chan struct{}
-	err      error
+	conn   *gws.Conn
+	frames chan []byte
+	ended  chan struct{}
+	err    error
 }
 
 func (c *socketClient) open() bool {

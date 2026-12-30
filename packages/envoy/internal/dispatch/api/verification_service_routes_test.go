@@ -156,7 +156,9 @@ func decodeS1ServiceReply[T any](t *testing.T, response *httptest.ResponseRecord
 }
 
 func s1ServiceRefusalCode(response *httptest.ResponseRecorder) string {
-	var refusal struct{ Code string `json:"code"` }
+	var refusal struct {
+		Code string `json:"code"`
+	}
 	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
 	return refusal.Code
 }
@@ -299,7 +301,7 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 		{"unlisted", issuer.mint(t, s1ServiceTokenSubject)},
 	}
 	reads := map[string]string{
-		s1RepositoriesRoute:                    "/api/v2/access/projects/SEEN/repositories",
+		s1RepositoriesRoute:                     "/api/v2/access/projects/SEEN/repositories",
 		"GET /api/v1/projects/{key}/membership": "/api/v1/projects/SEEN/membership?person=" + s1AccessFull,
 		"GET /api/v2/projects/{key}/membership": "/api/v2/projects/SEEN/membership?person=" + s1AccessFull,
 		"GET /api/v1/access/person":             "/api/v1/access/person?person=" + s1AccessFull,
