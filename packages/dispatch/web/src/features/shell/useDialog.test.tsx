@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { act, fireEvent, render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { type ReactNode, StrictMode, useEffect, useRef, useState } from "react";
@@ -159,15 +159,13 @@ test("holding Escape after closing the inner picker leaves the outer dialog open
       <NestedDialogs />
     </KeymapProvider>
   );
+  const user = userEvent.setup();
   try {
-    const escape = { code: "Escape", key: "Escape" };
-    await act(() => fireEvent.keyDown(document.activeElement ?? document.body, escape));
+    // The first keydown closes the picker; the second is the held key's repeat.
+    await user.keyboard("{Escape>2}");
     expect(view.queryByRole("dialog", { name: "Picker" })).toBeNull();
-    await act(() =>
-      fireEvent.keyDown(document.activeElement ?? document.body, { ...escape, repeat: true })
-    );
     expect(view.getByRole("dialog", { name: "Sheet" })).toBeDefined();
-    await act(() => fireEvent.keyDown(document.activeElement ?? document.body, escape));
+    await user.keyboard("{/Escape}{Escape}");
     expect(view.queryByRole("dialog", { name: "Sheet" })).toBeNull();
   } finally {
     view.unmount();
