@@ -208,6 +208,7 @@ type privateProjects struct {
 	kvConn        *nats.Conn
 	listed        bus.StreamState
 	haveListed    bool
+	copies        bus.CopyNote
 	seenSynced    bool
 	leftAbsent    bool
 	refusedOn     *nats.Conn
@@ -417,13 +418,14 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, 
 		p.haveListed = true
 		return view.projects, false, nil
 	}
-	listed, entries, err := p.kv.HeldEntries(ctx, ">")
+	held, err := p.kv.HeldEntries(ctx, ">")
 	if err != nil {
 		return nil, false, err
 	}
-	projects := make([]string, 0, len(entries))
+	p.copies.Listed(p.logger.Slog(), bus.PrivateProjectsBucket, held)
+	projects := make([]string, 0, len(held.Entries))
 	synced := false
-	for _, entry := range entries {
+	for _, entry := range held.Entries {
 		if entry.Key() == bus.PrivateProjectsSyncedKey {
 			synced = true
 			continue
@@ -434,7 +436,7 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, 
 		return nil, false, errPrivateProjectsUnsynced
 	}
 	slices.Sort(projects)
-	p.listed, p.haveListed = listed, true
+	p.listed, p.haveListed = held.State, true
 	return slices.Compact(projects), true, nil
 }
 

@@ -206,6 +206,55 @@ func TestAFailedSyncedReadInvalidatesBeforeLogging(t *testing.T) {
 	testwait.Receive(t, "the failed read to finish", done)
 }
 
+// TestAListenerHoldsANewPrivateProjectWhereOnlyTheLeadersCopyIsUnread: the leader cannot read one key, and
+// another copy of the stream can. Each list is whole. A WARN names the key when that starts, once, and a line
+// says when it ends.
+func TestAListenerHoldsANewPrivateProjectWhereOnlyTheLeadersCopyIsUnread(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket := createSyncedBucket(t, js)
+	unread := bustest.StartUnreadableKeys(t, url, bus.PrivateProjectsBucket)
+	conn := testnats.Connect(t, unread.URL())
+	logs := &logtest.Buffer{}
+	copied := newPrivateProjects(func() *natsgo.Conn { return conn }, logging.NewWithWriter("test", logs))
+	requireListWith := func(put string, want ...string) {
+		t.Helper()
+		if _, err := bucket.Put(put, []byte("private")); err != nil {
+			t.Fatal(err)
+		}
+		copied.refresh(t.Context())
+		if projects, ok := copied.current(); !ok || !slices.Equal(projects, want) {
+			t.Errorf("after %s was put the copy holds %v (usable %t), want %v", put, projects, ok, want)
+		}
+	}
+	requireLines := func(what string, warned, ended int) {
+		t.Helper()
+		said := logs.String()
+		if got := strings.Count(said, "another copy of the stream answers for them"); got != warned {
+			t.Errorf("%s: %d WARN lines say that another copy answers, want %d:\n%s", what, got, warned, said)
+		}
+		if got := strings.Count(said, "reads every entry that it lists again"); got != ended {
+			t.Errorf("%s: %d lines say that the leader reads again, want %d:\n%s", what, got, ended, said)
+		}
+	}
+	requireListWith("PRIV", "PRIV")
+	requireLines("while the leader reads each key", 0, 0)
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.PrivateProjectsBucket, "PRIV"), -1)
+	requireListWith("NEXT", "NEXT", "PRIV")
+	requireListWith("THIRD", "NEXT", "PRIV", "THIRD")
+	requireLines("while the leader cannot read PRIV", 1, 0)
+	if said := logs.String(); !strings.Contains(said, `"keys":["PRIV"]`) {
+		t.Errorf("the WARN does not name PRIV:\n%s", said)
+	}
+	unread.Heal()
+	requireListWith("FOURTH", "FOURTH", "NEXT", "PRIV", "THIRD")
+	requireLines("once the leader reads each key again", 1, 1)
+}
+
 func TestAPrivateProjectTheLeaderDoesNotReadIsNoPublicOne(t *testing.T) {
 	t.Parallel()
 	for _, unreadKey := range []string{"PRIV", bus.PrivateProjectsSyncedKey} {
@@ -222,7 +271,7 @@ func TestAPrivateProjectTheLeaderDoesNotReadIsNoPublicOne(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			unread := bustest.StartUnreadableKeys(t, url, bus.PrivateProjectsBucket)
+			unread := bustest.StartUnreadableCopies(t, url, bus.PrivateProjectsBucket)
 			conn := testnats.Connect(t, unread.URL())
 			now := time.Now()
 			newCopy := func() *privateProjects {

@@ -1,8 +1,11 @@
 kind: Fixed
 body: |-
-  A listing of the private projects gives an error that names each key that the stream's leader
-  cannot read. Dispatch returns that error without changing project keys, restoring
-  projects or writing the completion marker, preserving unread metadata until it can be read again.
+  A listing of the private projects reads from the stream's leader, and takes a key that the leader
+  cannot read from another copy that is as new. A WARN names those keys when that starts, and a line
+  says when it ends. Where no copy reads a key, the listing gives an error that names it. Dispatch
+  returns that error without changing project keys, restoring projects or writing the completion
+  marker, preserving unread metadata until it can be read again.
+  A listing asks the leader for up to 16 keys at a time.
   Listeners fully read unchanged streams again after 3 seconds and measure their 30-second grace
   from the last complete full read, never a cache-only refresh.
   A webhook for several pull requests at one commit writes the healthy records past an unread one

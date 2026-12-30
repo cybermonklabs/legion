@@ -795,7 +795,7 @@ func TestAnUnreadPrivateProjectsListingChangesNoMetadata(t *testing.T) {
 			require.NoError(t, err)
 			message, err := hub.admin.GetLastMsg("KV_"+bus.PrivateProjectsBucket, testnats.KVSubject(bus.PrivateProjectsBucket, key))
 			require.NoError(t, err, "control: the stream holds the unread subject, including a public project's deletion marker")
-			unread := bustest.StartUnreadableKeys(t, hub.server.URL(), bus.PrivateProjectsBucket)
+			unread := bustest.StartUnreadableCopies(t, hub.server.URL(), bus.PrivateProjectsBucket)
 			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.PrivateProjectsBucket, key), -1)
 			writer := hub.writerAt(t, "reader", unread.URL())
 			reads := 0
@@ -825,6 +825,44 @@ func TestAnUnreadPrivateProjectsListingChangesNoMetadata(t *testing.T) {
 			after, err := hub.admin.StreamInfo("KV_" + bus.PrivateProjectsBucket)
 			require.NoError(t, err)
 			require.Equal(t, before.State.LastSeq, after.State.LastSeq)
+		})
+	}
+}
+
+// TestThePrivateProjectsAreWrittenWhereOnlyTheLeadersCopyIsUnread: the leader cannot read one entry, and
+// another copy of the stream can. The listing is whole, so a pass writes what changed. A project that was
+// deleted there stays public until it is made private again, over the deletion that the leader cannot read.
+func TestThePrivateProjectsAreWrittenWhereOnlyTheLeadersCopyIsUnread(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, key string
+		deleted   bool
+	}{
+		{"a private value", "PRIV", false},
+		{"an old deletion", "PRIV", true},
+		{"the completion marker", bus.PrivateProjectsSyncedKey, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			hub := startPrivateProjectsHub(t, true)
+			stands := database{"PRIV": at(1, committed)}
+			setup := hub.writer(t, "setup")
+			requireSync(t, setup, envoybus.PrivateProjectsSync{Put: []string{"PRIV"}}, stands)
+			want := "1 committed"
+			if row.deleted {
+				stands["PRIV"], want = at(2, cancelled), ""
+				requireSync(t, setup, envoybus.PrivateProjectsSync{Deleted: []string{"PRIV"}}, stands)
+			}
+			unread := bustest.StartUnreadableKeys(t, hub.server.URL(), bus.PrivateProjectsBucket)
+			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.PrivateProjectsBucket, row.key), -1)
+			writer := hub.writerAt(t, "reader", unread.URL())
+			stands["NEXT"] = at(1, committed)
+			requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"NEXT"}}, stands)
+			require.Equal(t, "1 committed", hub.value(t, "NEXT"))
+			require.Equal(t, want, hub.value(t, "PRIV"), "the entry that the leader cannot read keeps its state")
+			stands["PRIV"] = at(3, committed)
+			requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"PRIV"}}, stands)
+			require.Equal(t, "3 committed", hub.value(t, "PRIV"))
 		})
 	}
 }

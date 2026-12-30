@@ -43,6 +43,7 @@ type PrivateProjects struct {
 	mu     sync.Mutex
 	kv     KeyValue
 	listed *privateProjectsListed
+	copies CopyNote
 }
 
 type privateProjectsListed struct {
@@ -177,7 +178,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 		var err error
 		switch key.act(says) {
 		case writeKey:
-			if err = p.write(ctx, project, key.at, standing.state.LastSeq, says); err == nil {
+			if err = p.write(ctx, project, key.at, standing.state.LastSeq, standing.fromCopy[project], says); err == nil {
 				pass.Put = append(pass.Put, project)
 			}
 		case deleteKey:
@@ -214,15 +215,18 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy) (privatePr
 	return pass, nil
 }
 
-func (p *PrivateProjects) write(ctx context.Context, project string, at, listed uint64, says ProjectPrivacy) error {
+func (p *PrivateProjects) write(ctx context.Context, project string, at, listed, deletedAt uint64, says ProjectPrivacy) error {
 	value := []byte(strconv.FormatInt(says.Newest, 10) + " " + says.NewestState)
 	_, err := p.kv.UpdateWithin(ctx, project, value, at)
 	if at != 0 || !IsCASConflict(err) {
 		return err
 	}
-	marker, readErr := p.kv.newestMarkerWithin(ctx, project)
-	if readErr != nil {
-		return fmt.Errorf("read its delete marker: %w", readErr)
+	marker := deletedAt
+	if marker == 0 {
+		var readErr error
+		if marker, readErr = p.kv.newestMarkerWithin(ctx, project); readErr != nil {
+			return fmt.Errorf("read its delete marker: %w", readErr)
+		}
 	}
 	if marker == 0 || marker > listed {
 		return err
@@ -267,8 +271,11 @@ func (k projectKey) act(says ProjectPrivacy) keyAct {
 	return writeKey
 }
 
+// privateProjectsStanding is the bucket's keys beside what the database says. fromCopy is Held.FromCopy: a
+// project in it that has no key was deleted at that revision, which its next write needs.
 type privateProjectsStanding struct {
 	keys     map[string]projectKey
+	fromCopy map[string]uint64
 	projects map[string]ProjectPrivacy
 	marked   bool
 	state    StreamState
@@ -290,12 +297,13 @@ func (s privateProjectsStanding) compared() []string {
 
 func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pass *privateProjectsPass) (privateProjectsStanding, error) {
 	for {
-		listed, held, err := p.kv.HeldEntries(ctx, ">")
+		listed, err := p.kv.HeldEntries(ctx, ">")
 		if err != nil {
 			return privateProjectsStanding{}, fmt.Errorf("list KV bucket %s: %w", PrivateProjectsBucket, err)
 		}
-		standing := privateProjectsStanding{keys: make(map[string]projectKey, len(held)), state: listed}
-		for _, entry := range held {
+		p.copies.Listed(p.client.log(), PrivateProjectsBucket, listed)
+		standing := privateProjectsStanding{keys: make(map[string]projectKey, len(listed.Entries)), fromCopy: listed.FromCopy, state: listed.State}
+		for _, entry := range listed.Entries {
 			if entry.Key() == PrivateProjectsSyncedKey {
 				standing.marked = true
 			} else if projectKeyPattern.MatchString(entry.Key()) {
@@ -311,7 +319,7 @@ func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pa
 		if err != nil {
 			return privateProjectsStanding{}, err
 		}
-		if after.Unchanged(listed) {
+		if after.Unchanged(listed.State) {
 			return standing, nil
 		}
 	}

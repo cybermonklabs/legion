@@ -952,7 +952,7 @@ func TestUnreadPrivacyMetadataNeverChangesTheProjectsDecision(t *testing.T) {
 			value, err := r.admin.GetLastMsg(stream, testnats.KVSubject(topology.PrivateProjectsBucket, key))
 			require.NoError(t, err)
 			newest, systemEvents := r.newestRow(t, "ONE"), r.dispatchEvents(t, "ONE")
-			unread := bustest.StartUnreadableKeys(t, r.server, topology.PrivateProjectsBucket)
+			unread := bustest.StartUnreadableCopies(t, r.server, topology.PrivateProjectsBucket)
 			unread.FailWhere(func(read bustest.StoredRead) bool {
 				if read.Kind != bustest.LastRead || read.Subject != testnats.KVSubject(topology.PrivateProjectsBucket, key) {
 					return false

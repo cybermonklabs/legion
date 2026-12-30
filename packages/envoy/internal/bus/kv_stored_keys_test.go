@@ -94,10 +94,11 @@ func TestHeldEntriesLeavesOutAKeyWhoseNewestMessageIsAMarker(t *testing.T) {
 		t.Fatalf("StoredKeys = %v, %v; want [deleted held purged], the markers' keys listed", listed, err)
 	}
 
-	state, entries, err := kv.HeldEntries(ctx, ">")
+	held, err := kv.HeldEntries(ctx, ">")
 	if err != nil {
 		t.Fatalf("HeldEntries: %v", err)
 	}
+	state, entries := held.State, held.Entries
 	if state.Name != want.Name || state.LastSeq != want.LastSeq {
 		t.Errorf("HeldEntries read stream %s through %d, want %s through its last sequence %d", state.Name, state.LastSeq, want.Name, want.LastSeq)
 	}

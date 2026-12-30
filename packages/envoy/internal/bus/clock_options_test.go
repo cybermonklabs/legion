@@ -241,7 +241,7 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 			kv := NewKeyValue(namedBucket{name: "clocked"}, nil, answeredStateStreams{conn: conn})
 			t.Cleanup(server.FreezeReplies(t))
 			return func() error {
-				_, _, err := kv.HeldEntries(context.Background(), ">")
+				_, err := kv.HeldEntries(context.Background(), ">")
 				return err
 			}
 		}},

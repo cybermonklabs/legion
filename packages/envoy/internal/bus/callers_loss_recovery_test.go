@@ -814,11 +814,11 @@ func TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss(t *testin
 		{"KeyValue.HeldEntries", nil, func(t *testing.T, client *Client, hold *testnats.ReplyHold, kv KeyValue) {
 			put(t, kv, "held")
 			lostWhileCut(t, hold, client, "a read of what the bucket holds", heldNow(hold, jsAPI("STREAM.INFO", "KV_"+bucket)), noFlush, runHeld(func() error {
-				_, _, err := kv.HeldEntries(testwait.Context(t), ">")
+				_, err := kv.HeldEntries(testwait.Context(t), ">")
 				return err
 			}))
-			if _, entries, err := kv.HeldEntries(testwait.Context(t), ">"); err != nil || len(entries) != 1 {
-				t.Fatalf("the read made again once the connection was back = %d entries (%v), want the one the bucket holds", len(entries), err)
+			if held, err := kv.HeldEntries(testwait.Context(t), ">"); err != nil || len(held.Entries) != 1 {
+				t.Fatalf("the read made again once the connection was back = %d entries (%v), want the one the bucket holds", len(held.Entries), err)
 			}
 		}},
 		{"streamMessageReads.read", []ConnectOption{WithStreamMessageReads()}, func(t *testing.T, client *Client, hold *testnats.ReplyHold, kv KeyValue) {

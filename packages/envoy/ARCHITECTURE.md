@@ -799,7 +799,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An unchanged stream may reuse the list for less than 3 seconds after its last full read; the next 2-second refresh reads every key again.
   A shortcut does not renew the list's freshness, and a failed full read disables the shortcut until a full read succeeds.
   Other failed reads keep the last list for 30 seconds from that full read, after which the listener refuses acts for projects the token does not name.
-  A private-project listing that cannot read a listed project or completion marker is a failed read, never a complete list with that key omitted (`bus.KeyValue.HeldEntries`, `bus.UnreadKeysError`).
+  A private-project listing reads each key that the stream's leader lists from that leader, and a key that the leader cannot read from another copy of the stream (`bus.KeyValue.HeldEntries`).
+  Another copy counts only once it delivered the leader's last sequence: a copy that is behind can hold a deletion from before the project's newest private switch.
+  Where no copy reads a listed project or the completion marker, the listing is a failed read, never a complete list with that key omitted (`bus.UnreadKeysError`).
   A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
 
 - The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
