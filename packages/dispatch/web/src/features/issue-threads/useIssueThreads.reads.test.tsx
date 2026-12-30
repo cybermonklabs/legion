@@ -10,6 +10,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -27,9 +28,11 @@ import { answerIssueStates } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api } from "../../api/client";
 import {
+  askThreadQuery,
   handoffQuery,
   handoffsQuery,
   inboxQuery,
+  issueQuery,
   myRepliesOwnerQuery,
   userStateQuery,
   whoAmIQuery,
@@ -40,6 +43,8 @@ import type {
   DispatchEvent,
   Handoff,
   HandoffSummary,
+  IssueDetails,
+  MessageRead,
   MyReplyRow,
   MyReplyThreadRow,
   UserIssueState,
@@ -48,9 +53,11 @@ import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import askBody from "../issue-page/threads/fixtures/ask.json";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";
 import commentsBody from "../issue-page/threads/fixtures/comments-in.json";
+import messageRootBody from "../issue-page/threads/fixtures/message-root.json";
+import messagesInBody from "../issue-page/threads/fixtures/messages-in.json";
 import agentMessagesBody from "../issue-page/threads/fixtures/messages-none.json";
 import { threadEventsQuery } from "../issue-page/threads/thread-reads";
-import { askQuery, commentQuery } from "../refs/reference-target";
+import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
 import { issueThreadRow } from "./issue-thread-rows";
 import ThreadsTab from "./ThreadsTab";
 import {
@@ -66,6 +73,7 @@ const ISSUE = { key: "CORE-1", title: "Threads of one issue" };
 const CURSOR = "2026-11-26T11:38:06.000000Z,00000000-0000-0000-0000-000000000001";
 const COMMENTS = (commentsBody as unknown as CommentThreadPage).threads ?? [];
 const AGENT_MESSAGES = (agentMessagesBody as unknown as MessageThreadPage).threads ?? [];
+const MESSAGES_IN = (messagesInBody as unknown as MessageThreadPage).threads ?? [];
 const clients: QueryClient[] = [];
 
 afterEach(() => {
@@ -1203,6 +1211,173 @@ test("a resolved thread a refetch pushes past the loaded page stays Closed while
     next.mockRestore();
   }
 });
+
+test("the open thread a complete refetch leaves out stays in the list, Closed as it was, until a read returns it, the reader closes it or the section changes", () => {
+  const plain = commentThread("c-3", 3);
+  const resolved = { ...plain, comment: { ...plain.comment, resolved: true } };
+  const key = issueCommentThreadsQuery(ISSUE.key).queryKey;
+  const client = seededClient({ comments: [commentThread("c-4", 4), resolved] });
+  type Props = { readonly open: string | undefined; readonly section: "agents" | "all" };
+  const { rerender, result: list } = renderHook(
+    ({ open, section }: Props) => useIssueThreads(ISSUE, section, "alice", open),
+    { ...within(client), initialProps: { open: "c-3", section: "all" } as Props }
+  );
+  expect(list.current.rows.map(entryRecord)).toContain("c-3");
+
+  act(() => client.setQueryData(key, page([commentThread("c-4", 4)], false)));
+  expect(list.current.rows.map(entryRecord), "while no read holds the open thread").toContain(
+    "c-3"
+  );
+  expect(list.current.closed.has("c-3"), "the open thread's state while no read holds it").toBe(
+    true
+  );
+  act(() =>
+    client.setQueryData(key, page([commentThread("c-3", 6), commentThread("c-4", 4)], false))
+  );
+  expect(list.current.rows.map(entryRecord), "once a read returns it").toEqual(["c-3", "c-4"]);
+  expect(list.current.closed.has("c-3"), "its state as the read returns it").toBe(false);
+
+  act(() => client.setQueryData(key, page([commentThread("c-4", 4)], false)));
+  rerender({ open: undefined, section: "all" });
+  expect(list.current.rows.map(entryRecord), "once the reader closes it").toEqual(["c-4"]);
+
+  act(() => client.setQueryData(key, page([commentThread("c-4", 4), resolved], false)));
+  rerender({ open: "c-3", section: "all" });
+  rerender({ open: "c-3", section: "agents" });
+  expect(list.current.rows.map(entryRecord), "in another section").not.toContain("c-3");
+});
+
+type OpenKind = "ask" | "comment" | "message";
+
+const OPEN_AT = "2026-11-26T12:05:00.000Z";
+
+function openThreadPages(kind: OpenKind, held: boolean) {
+  const comments = held ? [commentThread("open", 5), commentThread("c-4", 4)] : [];
+  const read = askBody as unknown as AskRead;
+  const message = MESSAGES_IN[0];
+  if (message === undefined) throw new Error("the recorded page holds no message thread");
+  return {
+    asks:
+      kind === "ask" && held
+        ? [
+            {
+              ...read.ask,
+              approval: undefined,
+              block_artifact: undefined,
+              id: "open",
+              issue_key: ISSUE.key,
+              last_activity_at: OPEN_AT,
+              last_reply: null,
+              thread: { ...read, replies: [] },
+            },
+          ]
+        : [],
+    comments: kind === "comment" ? comments : [commentThread("c-4", 4)],
+    messages:
+      kind === "message" && held
+        ? [{ ...message, last_activity_at: OPEN_AT, message: { ...message.message, id: "open" } }]
+        : [],
+  };
+}
+
+function setOpenThreadPages(client: QueryClient, kind: OpenKind, held: boolean): void {
+  const pages = openThreadPages(kind, held);
+  client.setQueryData(issueCommentThreadsQuery(ISSUE.key).queryKey, page(pages.comments, false));
+  client.setQueryData(
+    issueMessageThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
+    page(pages.messages, false)
+  );
+  client.setQueryData(issueAskThreadsQuery(ISSUE.key).queryKey, page(pages.asks, false));
+}
+
+function openThreadClient(kind: OpenKind): QueryClient {
+  const client = seededClient({});
+  setOpenThreadPages(client, kind, true);
+  client.setQueryData(issueQuery(ISSUE.key).queryKey, {
+    closed_at: null,
+    key: ISSUE.key,
+    title: ISSUE.title,
+  } as unknown as IssueDetails);
+  const comment = commentBody as unknown as CommentRead;
+  client.setQueryData(commentQuery("open").queryKey, {
+    ...comment,
+    comment: { ...comment.comment, id: "open", issue_key: ISSUE.key },
+  });
+  const message = messageRootBody as unknown as MessageRead;
+  client.setQueryData(messageQuery(ISSUE.key, "open").queryKey, {
+    ...message,
+    message: { ...message.message, id: "open", issue_key: ISSUE.key },
+  });
+  const ask = askBody as unknown as AskRead;
+  client.setQueryData(askThreadQuery("open").queryKey, {
+    ...ask,
+    ask: { ...ask.ask, id: "open", issue_key: ISSUE.key },
+  });
+  return client;
+}
+
+// SLOW(>=2s): it draws the Inbox's pane of a comment, a message and an ask thread.
+test.each(["comment", "message", "ask"] as const)(
+  "an open %s thread that a complete refetch leaves out keeps its row and its pane, with the words and the focus in its box, until a read returns it",
+  async (kind) => {
+    const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.hasAttribute("data-issue-threads") ? 1_440 : (width?.get?.call(this) ?? 0);
+      },
+    });
+    const held = Promise.withResolvers<never>();
+    const byId = [
+      spyOn(api, "getAsk").mockReturnValue(held.promise),
+      spyOn(api, "getComment").mockReturnValue(held.promise),
+      spyOn(api, "getMessage").mockReturnValue(held.promise),
+      spyOn(api, "getHandoff").mockReturnValue(held.promise),
+    ];
+    try {
+      const user = userEvent.setup();
+      const client = openThreadClient(kind);
+      render(
+        <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads/open?threads=1`]}>
+          <QueryClientProvider client={client}>
+            <ThreadsTab issueKey={ISSUE.key} record="open" title={ISSUE.title} />
+          </QueryClientProvider>
+        </MemoryRouter>
+      );
+      const rowId = kind === "ask" ? "open" : "reply:open";
+      const row = await rowDrawn(rowId);
+      const box = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+        name: kind === "ask" ? "Your answer" : "Reply",
+      });
+      await user.click(box);
+      await user.type(box, "Keep these words");
+      expect(document.activeElement).toBe(box);
+
+      act(() => setOpenThreadPages(client, kind, false));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(
+        screen.queryByText("Opening the thread…"),
+        "the pane while no read holds it"
+      ).toBeNull();
+      expect(
+        { box: box.isConnected, focused: document.activeElement === box, row: row.isConnected },
+        "while no read holds the open thread"
+      ).toEqual({ box: true, focused: true, row: true });
+      expect(box.value).toBe("Keep these words");
+
+      act(() => setOpenThreadPages(client, kind, true));
+      expect(await rowDrawn(rowId), "the row once a read returns the thread").toBe(row);
+      await user.type(box, " and more");
+      expect(box.value).toBe("Keep these words and more");
+      expect(document.activeElement).toBe(box);
+    } finally {
+      for (const spy of byId) spy.mockRestore();
+      if (width !== undefined) Object.defineProperty(HTMLElement.prototype, "clientWidth", width);
+    }
+  }
+);
 
 test("a row far from the screen is held as a line of its subject until it comes near, a row on the screen stays drawn, a row that goes far is held again at its drawn height, the newest row is always drawn, and a row keeps its element while it is held and drawn", async () => {
   const control = installIntersectionObserver();

@@ -488,7 +488,7 @@ export default function ThreadsTab({
   const location = useLocation();
   const view = threadsViewOf(location.search);
   const viewer = useQuery(whoAmIQuery()).data?.login;
-  const list = useIssueThreads(issue, view.section, viewer);
+  const list = useIssueThreads(issue, view.section, viewer, record);
   const listed =
     record === undefined ? undefined : list.rows.find((entry) => entryRecord(entry) === record);
   const opened = useIssueThread(issue, record, listed);

@@ -195,7 +195,8 @@ function closedComments(sources: readonly IssueThreadSource[]): ReadonlySet<stri
 export function useIssueThreads(
   issue: IssueOfThreads,
   section: ThreadsSection,
-  viewer: string | undefined
+  viewer: string | undefined,
+  open?: string
 ): IssueThreadList {
   const { key } = issue;
   const project = issueProject(key);
@@ -440,7 +441,7 @@ export function useIssueThreads(
   const view = `${key} ${section} ${mine ?? ""}`;
   const busy = loadingMore || moreFailed || reads.some((read) => read.isFetching);
   const holding = useRefill(view, reach, busy, fetchNext);
-  const steady = useSteadyEntries(merged?.rows, holding);
+  const steady = useSteadyEntries(merged?.rows, holding, view, open);
   const paged = usePagedEntries(view, steady, merged !== undefined, next.length > 0, {
     busy,
     failed: moreFailed,
@@ -451,7 +452,7 @@ export function useIssueThreads(
     0
   );
   const left = steady.length - paged.rows.length + (merged?.unreached ?? 0) + remaining;
-  const closed = useSteadyClosed(commentSources, closedRootKey, holding);
+  const closed = useSteadyClosed(commentSources, closedRootKey, holding, open);
   return {
     closed,
     detailFailed: rootReads.some((read) => read.isError && read.data === undefined),
@@ -560,13 +561,18 @@ function usePagedEntries(
 
 function useSteadyEntries(
   rows: readonly IssueThreadsEntry[] | undefined,
-  holding: boolean
+  holding: boolean,
+  view: string,
+  open: string | undefined
 ): readonly IssueThreadsEntry[] {
   const held = useRef(new Map<string, IssueThreadsEntry>());
-  const drawn = useRef<readonly IssueThreadsEntry[]>(NO_ENTRIES);
+  const drawn = useRef<{ readonly entries: readonly IssueThreadsEntry[]; readonly view: string }>({
+    entries: NO_ENTRIES,
+    view,
+  });
   return useMemo(() => {
     if (rows === undefined) {
-      drawn.current = NO_ENTRIES;
+      drawn.current = { entries: NO_ENTRIES, view };
       return NO_ENTRIES;
     }
     const kept = new Map<string, IssueThreadsEntry>();
@@ -576,24 +582,24 @@ function useSteadyEntries(
       kept.set(id, same);
       return same;
     });
-    if (holding) {
-      for (const entry of drawn.current) {
-        const id = `${entry.row.kind} ${entryRecord(entry)}`;
-        if (kept.has(id)) continue;
-        kept.set(id, entry);
-        steady.push(entry);
-      }
+    const was = drawn.current.view === view ? drawn.current.entries : NO_ENTRIES;
+    for (const entry of was) {
+      const id = `${entry.row.kind} ${entryRecord(entry)}`;
+      if (kept.has(id) || (!holding && entryRecord(entry) !== open)) continue;
+      kept.set(id, entry);
+      steady.push(entry);
     }
     held.current = kept;
-    drawn.current = steady;
+    drawn.current = { entries: steady, view };
     return steady;
-  }, [holding, rows]);
+  }, [holding, open, rows, view]);
 }
 
 function useSteadyClosed(
   sources: readonly IssueThreadSource[] | undefined,
   roots: string,
-  holding: boolean
+  holding: boolean,
+  open: string | undefined
 ): ReadonlySet<string> {
   const was = useRef<ReadonlySet<string>>(new Set());
   return useMemo(() => {
@@ -603,12 +609,12 @@ function useSteadyClosed(
       )
     );
     const closed = new Set([...closedComments(sources ?? []), ...roots.split(" ").filter(Boolean)]);
-    if (holding) {
-      for (const id of was.current) if (!listed.has(id)) closed.add(id);
+    for (const id of was.current) {
+      if (!listed.has(id) && (holding || id === open)) closed.add(id);
     }
     was.current = closed;
     return closed;
-  }, [holding, roots, sources]);
+  }, [holding, open, roots, sources]);
 }
 
 function useRefill(
