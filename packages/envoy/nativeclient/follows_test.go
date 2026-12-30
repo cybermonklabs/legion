@@ -106,6 +106,7 @@ type followWorld struct {
 	losses   uint64
 	oldLog   string
 	quiet    time.Time
+	endedAt  time.Time
 	sentNow  int
 	calls    []string
 	heard    []string
@@ -164,7 +165,7 @@ func (w *followWorld) starts() {
 		changes[i].since, changes[i].at, changes[i].told = w.now, time.Time{}, false
 	}
 	w.core, w.named = newFollows(followSearchLimits(), false, saved, changes), ""
-	w.news, w.asked, w.air, w.early, w.beat, w.quiet = nil, false, nil, nil, nil, time.Time{}
+	w.news, w.asked, w.air, w.early, w.beat, w.quiet, w.endedAt = nil, false, nil, nil, nil, time.Time{}, time.Time{}
 	if !w.has || w.wholeWanted {
 		for t := range w.foreign {
 			w.wants[t] = slices.Contains(saved.topics, t)
@@ -372,11 +373,17 @@ func (w *followWorld) sends(r native.SessionListRequest) {
 	if w.sentNow++; w.sentNow > 10 {
 		w.fails("%d lists go out in one moment", w.sentNow)
 	}
-	if w.now.Before(w.quiet) {
+	switch {
+	case r.End != "":
+		if d := w.now.Sub(w.endedAt); d < 250*time.Millisecond {
+			w.fails("the end goes again after %s", d)
+		}
+		w.endedAt = w.now
+	case w.now.Before(w.quiet):
 		w.fails("a list goes %s before the service's wait is over", w.quiet.Sub(w.now))
 	}
 	if w.air != nil {
-		if since := w.now.Sub(w.air.at); since < 5*time.Second && (r.End == "" || w.air.request.End != "") {
+		if since := w.now.Sub(w.air.at); since < 5*time.Second && r.End == "" {
 			w.fails("a second list goes %s after the first, which has no answer", since)
 		}
 		w.early = w.air
@@ -914,6 +921,8 @@ func (w *followWorld) happens(event string) (happened bool) {
 			return false
 		}
 		w.beats()
+		w.core.freed(w.now)
+		w.pump()
 	case "the heartbeat is answered":
 		if w.beat == nil {
 			return false

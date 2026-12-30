@@ -1006,6 +1006,8 @@ func TestFollows_HB5_ARefusalOfTheCallIsToldOnce(t *testing.T) {
 		r.isRefused(native.SessionCallRefusalBadRequest, 0)
 		r.brings(want...)
 		r.beats("l1", seq)
+		r.brings()
+		r.f.freed(r.now)
 	}
 	followed := r.wishes(topicA, false)
 	r.brings("list add a, on l1:11")
@@ -1098,7 +1100,7 @@ func TestFollows_EN3_ARefusedCallHoldsUpNoEnd(t *testing.T) {
 			r.isRefused(native.SessionCallRefusalBadRequest, 0)
 			r.brings("refused: bad_request")
 			if isEnd {
-				r.beats("l1", 11)
+				r.f.freed(r.now)
 			} else {
 				r.ends()
 			}
@@ -1209,7 +1211,7 @@ func TestFollows_FO18_WithoutAnAnswerTheEndNamesTheNewestList(t *testing.T) {
 	}
 	silent := func(r *followRun) { r.waitsToEnd(10*time.Second - 1); r.now = r.now.Add(1) }
 	noListed := func(r *followRun) { r.hears(noList()) }
-	tryAgain := func(r *followRun) { r.isRefused(native.SessionCallRefusalUnavailable, 1000) }
+	tryAgain := func(r *followRun) { r.isRefused(native.SessionCallRefusalUnavailable, 12000) }
 	unread := func(r *followRun) { r.f.answered(r.f.call.number, nil, r.now) }
 	tooLarge := func(r *followRun) { r.isRefused(native.SessionCallRefusalListTooLarge, 0) }
 	broken := func(r *followRun) { r.f.disconnect(); r.f.connect(false, r.now) }
@@ -1242,10 +1244,6 @@ func TestFollows_FO18_WithoutAnAnswerTheEndNamesTheNewestList(t *testing.T) {
 			due := r.f.next(r.now)
 			if !r.f.closing || r.f.ended != (run.named == "") {
 				t.Fatalf("the core is closing %t, ended %t", r.f.closing, r.f.ended)
-			}
-			if due.list == nil {
-				r.now = r.now.Add(2 * time.Second)
-				due = r.f.next(r.now)
 			}
 			if due.list == nil && run.named != "" || due.list != nil && due.list.End != run.named {
 				t.Fatalf("%+v goes, want the end of %q", due.list, run.named)
@@ -1479,4 +1477,94 @@ func TestFollows_FO7_AfterACallThatWasTooLongEachFollowGoesAlone(t *testing.T) {
 	r.saves()
 	r.hears(storedList("l1", 12, topicC, topicA))
 	r.brings("save l1:12 [c a], " + a)
+}
+
+func TestFollows_FO18_NoWaitOfAnotherCallHoldsTheEnd(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	r.wishes(topicA, false)
+	r.brings("list add a, on l1:11")
+	r.isRefused(native.SessionCallRefusalUnavailable, 12000)
+	r.brings()
+	r.ends()
+	r.brings("list end l1:11")
+	r.isRefused(native.SessionCallRefusalUnavailable, 30000)
+	r.now = r.now.Add(time.Second - time.Millisecond)
+	r.brings()
+	r.now = r.now.Add(time.Millisecond)
+	r.brings("list end l1:11")
+	r.f.disconnect()
+	r.f.connect(false, r.now)
+	r.brings()
+	r.now = r.now.Add(time.Second)
+	r.brings("list end l1:11")
+}
+
+func TestFollows_LO9_TheStartThatIsOutSignsInForTheNames(t *testing.T) {
+	t.Parallel()
+	named := func(h *followBeat) { h.names = true }
+	r := runsWith(t, savedList(10, topicC))
+	r.brings("list start, on l1:10")
+	r.beats("l1", 10, named)
+	r.hears(storedList("l1", 11, topicC))
+	r.brings("save l1:11 [c]")
+	r.saves()
+	r.brings()
+	r.beats("l1", 11, named)
+	r.brings("list start, on l1:11")
+}
+
+func TestFollows_FO17_ANewFollowTakesOverTheTimeOfTheOlderOne(t *testing.T) {
+	t.Parallel()
+	waits := func(t *testing.T) *followRun {
+		r := signedInWith(t, topicC)
+		r.wishes(topicA, false)
+		r.brings("list add a, on l1:11")
+		a := storedList("l1", 12, topicC)
+		a.Later = &native.SessionTopicsLater{Topics: []string{topicA}, RetryAfterMs: 30000}
+		r.hears(a)
+		r.brings("save l1:12 [c]")
+		r.saves()
+		r.now = r.now.Add(16 * time.Second)
+		return r
+	}
+	for name, wishes := range map[string]func(r *followRun){
+		"a follow":                     func(r *followRun) { r.wishes(topicA, false) },
+		"an end, and a follow at once": func(r *followRun) { r.wishes(topicA, true); r.wishes(topicA, false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := waits(t)
+			wishes(r)
+			r.now = r.now.Add(14*time.Second - time.Millisecond)
+			r.brings()
+			r.now = r.now.Add(time.Millisecond)
+			r.brings("list add a, on l1:12")
+		})
+	}
+	t.Run("an end alone", func(t *testing.T) {
+		t.Parallel()
+		r := waits(t)
+		r.wishes(topicA, true)
+		r.brings("list remove a, on l1:12")
+	})
+}
+
+func TestFollows_HB7_AFollowSaidAgainWaitsSinceTheFirstOne(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	r.wishes(topicA, false)
+	r.brings("list add a, on l1:11")
+	r.isRefused(native.SessionCallRefusalBadRequest, 0)
+	r.brings("refused: bad_request")
+	for range 3 {
+		r.now = r.now.Add(39 * time.Second)
+		r.wishes(topicA, false)
+		r.brings()
+	}
+	r.now = r.now.Add(3 * time.Second)
+	r.brings("a waits for 2m0s")
+	r.wishes(topicA, false)
+	r.now = r.now.Add(3 * time.Minute)
+	r.brings()
 }

@@ -519,3 +519,33 @@ func TestFollows_FO24_ADueListIsTriedAgainUntilItIsStored(t *testing.T) {
 		t.Fatalf("a list with its own rights still brings %+v", d)
 	}
 }
+
+func TestFollows_FO24_ATryWithoutAnAnswerCountsToo(t *testing.T) {
+	t.Parallel()
+	f := passiveFollows(t)
+	now, seq := boxStart, uint64(12)
+	changed := func() {
+		seq++
+		d := f.hearsAt(now, native.SessionListResult{Status: native.SessionListStatusChanged, ContextID: "theirs", List: listIn("l1", seq, 0, topicC)})
+		if d.news != nil {
+			f.hasSavedAt(t, now, d)
+		}
+	}
+	f.beats(followBeat{list: listNumber{"l1", seq + 1}, answers: f.answers}, now)
+	f.next(now)
+	changed()
+	f.renewed("ours", now)
+	f.next(now)
+	for i, pause := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second} {
+		if i%2 == 0 {
+			changed()
+		}
+		if at := f.wake(now); at != now.Add(pause) {
+			t.Fatalf("after %d tries the next one goes after %s, want after %s", i+1, at.Sub(now), pause)
+		}
+		now = now.Add(pause)
+		if d := f.next(now); d.token || d.list == nil {
+			t.Fatalf("after %s %+v goes, want the list", pause, d)
+		}
+	}
+}

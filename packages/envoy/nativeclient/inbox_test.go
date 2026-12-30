@@ -71,6 +71,7 @@ type mailWorld struct {
 	earlier       *airCall
 	beat          *boxBeat
 	readBy        time.Time
+	pausedUntil   time.Time
 	more          bool
 	handing       []boxGive
 	store         string
@@ -240,7 +241,7 @@ func (w *mailWorld) startsAgain() {
 	clear(w.needPage)
 	clear(w.given)
 	w.word, w.answeredRead, w.named, w.dropped = 0, 0, 0, 0
-	w.quiet, w.readBy, w.receiptAfter, w.pageWaitStore, w.boxStore = time.Time{}, time.Time{}, time.Time{}, "", ""
+	w.quiet, w.readBy, w.pausedUntil, w.receiptAfter, w.pageWaitStore, w.boxStore = time.Time{}, time.Time{}, time.Time{}, time.Time{}, "", ""
 	w.shut, w.storeIsOut = false, false
 	w.sign++
 	w.connects()
@@ -356,6 +357,9 @@ func (w *mailWorld) pump() {
 			w.fails("the check before a receipt fails")
 		}
 		for _, g := range due.gives {
+			if w.now.Before(w.pausedUntil) {
+				w.fails("the host is given %s %s before the pause after its last \"not now\" is over", g.key, w.pausedUntil.Sub(w.now))
+			}
 			if at := slices.IndexFunc(w.box.items, func(i *boxItem) bool { return i.key == g.key }); at >= 0 {
 				i := w.box.items[at]
 				if i.copy != nil && slices.ContainsFunc(w.stored, func(c storedCopy) bool { return c.seq == i.seq && c.hidden }) {
@@ -1120,6 +1124,7 @@ func (w *mailWorld) isPutOff(key string, needsPage bool) {
 	if w.saved[key] {
 		return
 	}
+	w.pausedUntil = w.now.Add(putOffPause)
 	if needsPage || !w.readBy.IsZero() {
 		w.readBy = w.now.Add(putOffPause)
 	}
@@ -1226,7 +1231,7 @@ func (w *mailWorld) key() string {
 	}
 	b := w.box
 	var s strings.Builder
-	fmt.Fprint(&s, b.reading, b.number.Seq, b.copies, b.answered.Seq, b.reach, b.readReach, b.readWanted, b.more, later(b.until), b.otherStore, "|", later(b.restUntil), b.gapHeard, b.saved, "|")
+	fmt.Fprint(&s, b.reading, b.number.Seq, b.copies, b.answered.Seq, b.reach, b.readReach, b.readWanted, b.more, later(b.until), b.otherStore, "|", later(b.restUntil), later(b.pauseUntil), b.gapHeard, b.saved, "|")
 	fmt.Fprint(&s, b.reads, w.shut, b.pastGaps, b.placeFell, b.sentMost, b.readStore == b.store, b.stands, w.mark, w.answerGap, w.answeredRead != 0, later(w.receiptAfter), w.placesSentTo, w.highestSent, w.pageWaitStore, "|")
 	fmt.Fprint(&s, w.answeredBeat != nil, w.proven, w.word != 0, w.word == w.recovery, slices.Sorted(maps.Keys(w.unread)), slices.Sorted(maps.Keys(w.savedOnce)),
 		w.storeIsOut, w.named, w.dropped, w.long, "|")
@@ -1246,7 +1251,7 @@ func (w *mailWorld) key() string {
 	if i := b.handing; i != nil {
 		fmt.Fprint(&s, i.key, i.given, b.handingIn == b.run)
 	}
-	fmt.Fprint(&s, "|", call(b.read), call(b.receipt), sameHandled(b.mailbox.handled, b.toldHandled), "|", w.stored, w.place, w.gaps, w.losses, w.air, later(w.quiet), later(w.readBy), w.readBy.IsZero(), w.more, w.refusal, w.last, "|")
+	fmt.Fprint(&s, "|", call(b.read), call(b.receipt), sameHandled(b.mailbox.handled, b.toldHandled), "|", w.stored, w.place, w.gaps, w.losses, w.air, later(w.quiet), later(w.readBy), w.readBy.IsZero(), later(w.pausedUntil), w.more, w.refusal, w.last, "|")
 	fmt.Fprint(&s, b.confirmedGaps)
 	for _, c := range []*airCall{w.mail, w.receipt, w.earlier, w.oldReceipt} {
 		if c == nil {
@@ -1513,7 +1518,7 @@ func TestInbox_GP_AGapThatIsWithTheHostIsNotReadAgain(t *testing.T) {
 
 func boxState(b *inbox) string {
 	var s strings.Builder
-	fmt.Fprint(&s, b.online, b.reads, b.sign, b.first, b.pastGaps, b.readStore, b.run, b.handingIn, b.restUntil, b.gapHeard,
+	fmt.Fprint(&s, b.online, b.reads, b.listDue, b.sign, b.first, b.pastGaps, b.readStore, b.run, b.handingIn, b.restUntil, b.pauseUntil, b.gapHeard,
 		b.saved, b.calls, b.read, b.readReach, b.readWanted, b.receipt, b.sent, b.toldHandled,
 		b.confirmedGaps, b.receipts, b.hostNumber, b.beatAt, b.nothingMissing)
 	if b.readAfter != nil {

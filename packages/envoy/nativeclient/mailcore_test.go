@@ -586,8 +586,11 @@ func TestMailCore_RD8_ARefusedCallGoesWithTheNextHeartbeatWhateverItSaysOfTheMai
 			if len(w.lists) != lists || len(w.reads) != reads {
 				t.Fatalf("before the heartbeat %d lists and %d reads have gone, want %d and %d", len(w.lists), len(w.reads), lists, reads)
 			}
+			w.beat(listAt(100), w.now.Add(-time.Minute), true, false)
+			if len(w.lists) != lists || len(w.reads) != reads {
+				t.Fatalf("after the answer to an older heartbeat %d lists and %d reads have gone, want %d and %d", len(w.lists), len(w.reads), lists, reads)
+			}
 			w.c.beatGoes(w.now)
-			w.c.beats(followBeat{answers: w.c.list.answers}, boxBeat{at: w.now, unknown: true}, w.now)
 			w.pump()
 			if got := len(w.lists) + len(w.reads); got != lists+reads+1 {
 				t.Fatalf("after the heartbeat %d lists and %d reads have gone, want one %s more than %d and %d", len(w.lists), len(w.reads), call, lists, reads)
@@ -627,4 +630,138 @@ func TestMailCore_LO13_AHeartbeatThatNamesTheListOnItsWayStartsNoOther(t *testin
 			t.Fatalf("after the own change is stored %+v goes, want no list more", w.list)
 		}
 	})
+}
+
+func otherLogAt(seq uint64, answers uint64, now time.Time) followBeat {
+	return followBeat{list: listNumber{logTwo, seq}, write: callID(seq), answers: answers, sent: now}
+}
+
+func TestMailCore_FO22_AHeartbeatOfAnotherLogLeavesTheStartItsSavedBase(t *testing.T) {
+	t.Parallel()
+	for _, tries := range []int{1, 2} {
+		t.Run(fmt.Sprint(tries, " tries"), func(t *testing.T) {
+			w := newCoreCase(t, coreSaved(90))
+			if tries == 2 {
+				w.c.listed(w.c.list.call.number, &native.SessionCallAnswer[native.SessionListResult]{Refusal: &native.SessionCallRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: 1000}}, w.now)
+				w.passes(time.Second)
+			}
+			w.c.beats(otherLogAt(0, w.c.list.answers, w.now), boxBeat{at: w.now, store: storeOne}, w.now)
+			w.pump()
+			if len(w.lists) != tries {
+				t.Fatalf("the lists are %+v, want no other one for the heartbeat", w.lists)
+			}
+			w.answer(native.SessionListResult{Status: native.SessionListStatusNoList})
+			if w.save == nil || !w.save.listWasAsked {
+				t.Fatalf("the host is to save %+v, want that its list was asked for", w.save)
+			}
+			w.persist()
+			if q := w.list; q == nil || !q.Whole || !q.Start || q.Base == nil || *q.Base != listAt(90) || !slices.Equal(q.Add, []string{topicA}) || w.c.list.asksHost {
+				t.Fatalf("the list %+v goes and the host is asked %t, want the saved list whole on its own base", q, w.c.list.asksHost)
+			}
+		})
+	}
+}
+
+func TestMailCore_LO2_ARunningProgramTakesInTheListOfAnotherLog(t *testing.T) {
+	t.Parallel()
+	for _, names := range []bool{false, true} {
+		w := signedCore(t)
+		b := otherLogAt(5, w.c.list.answers, w.now)
+		b.names = names
+		w.c.beats(b, boxBeat{at: w.now, store: storeOne}, w.now)
+		w.pump()
+		if q := w.list; q == nil || q.Base != nil || q.Whole || !q.Start {
+			t.Errorf("with the names wanted %t the list %+v goes, want a sign-in without a base", names, q)
+		}
+	}
+}
+
+func TestMailCore_HB12_TheSignInForTheNamesKeepsTheReading(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.hears(2)
+	w.page(pageOf(2, 1, 2))
+	w.handles(nameOf(1))
+	w.handles(nameOf(2))
+	w.confirmReceipt()
+	w.confirmReceipt()
+	reads, receipts := len(w.reads), len(w.receipts)
+	base := listAt(100)
+	w.c.beats(followBeat{list: listNumber{base.LogID, base.ListSeq}, write: base.Write, answers: w.c.list.answers, names: true, gaps: true, sent: w.now},
+		boxBeat{at: w.now, store: storeOne, newest: 2, gaps: true, receipts: w.c.box.receipts}, w.now)
+	w.pump()
+	if w.list == nil || !w.list.Start || len(w.reads) != reads {
+		t.Fatalf("the list %+v goes and %d reads more, want the sign-in and no read beside it", w.list, len(w.reads)-reads)
+	}
+	whole := copyOf(3)
+	whole.Kind = native.SessionMailCopyKindMessage
+	w.c.live(liveCopy{seenCopy: seenCopy{spotOf(3), nameOf(3)}, store: storeOne, before: 2, list: w.c.box.first}, whole, w.now)
+	w.pump()
+	w.hasGiven(nameOf(1), nameOf(2), nameOf(3))
+	w.answer(coreList(native.SessionListStatusStored, 110))
+	if len(w.reads) != reads+1 || w.read.request.After[me] != 3 {
+		t.Fatalf("the reads are %+v, want one more, from copy 3", w.reads)
+	}
+	gap := caseGap(1)
+	w.page(coreGapPage(3, gap))
+	w.handles(gapKey(gap.GapID))
+	w.hasGiven(nameOf(1), nameOf(2), nameOf(3), gapKey(gap.GapID))
+	if len(w.receipts) != receipts+1 || w.receipts[receipts].Places[me] != spotOf(2) || len(w.receipts[receipts].Gaps) != 1 {
+		t.Fatalf("the receipts are %+v, want one more with the gap and the place 2", w.receipts)
+	}
+}
+
+func TestMailCore_HB11_ARefusedListTakesNothingFromTheHeartbeatBesideIt(t *testing.T) {
+	t.Parallel()
+	for _, code := range []string{native.SessionCallRefusalUnavailable, native.SessionCallRefusalBadRequest, native.SessionCallRefusalListTooLarge} {
+		t.Run(code, func(t *testing.T) {
+			w := signedCore(t)
+			w.follows(topicB)
+			sent, answers := w.now, w.c.list.answers
+			w.c.listed(w.c.list.call.number, &native.SessionCallAnswer[native.SessionListResult]{Refusal: &native.SessionCallRefusal{Code: code, RetryAfterMs: 1000}}, w.now)
+			w.pump()
+			for w.save != nil {
+				w.persist()
+			}
+			w.c.beats(followBeat{list: listNumber{logOne, 100}, write: callID(100), answers: answers, listRead: true, sent: sent, takenOff: map[string][]string{closedWord: {topicA}}},
+				boxBeat{at: sent, store: storeOne}, w.now)
+			w.pump()
+			w.isConfirmedAt(sent)
+			if w.save == nil || w.save.takenOff[topicA] != closedWord {
+				t.Fatalf("the host is to save %+v, want that A is gone", w.save)
+			}
+		})
+	}
+}
+
+func TestMailCore_RD11_TheReadAfterARecoveryWaitsForNoOlderPause(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.hears(1)
+	w.passes(5 * time.Second)
+	w.passes(10 * time.Second)
+	w.refuses(native.SessionCallRefusalNoList)
+	w.passes(5 * time.Second)
+	w.recovers()
+	before := len(w.reads)
+	w.answer(coreList(native.SessionListStatusStored, 120))
+	if len(w.reads) != before+1 {
+		t.Fatalf("%d reads go once the recovery's sign-in is stored, want one", len(w.reads)-before)
+	}
+}
+
+func TestMailCore_RD8_AnAnswerOfAnyKindSetsThePausesBack(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.hears(1)
+	w.passes(5 * time.Second)
+	w.passes(10 * time.Second)
+	w.refuses(native.SessionCallRefusalBadRequest)
+	w.c.beatGoes(w.now)
+	w.pump()
+	before := len(w.reads)
+	w.passes(5 * time.Second)
+	if len(w.reads) != before+1 {
+		t.Fatalf("%d reads go five seconds after one without an answer, want one", len(w.reads)-before)
+	}
 }

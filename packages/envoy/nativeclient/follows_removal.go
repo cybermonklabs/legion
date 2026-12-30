@@ -42,13 +42,15 @@ func (f *follows) hearsRemovals(n *followNews, list listNumber, saves uint64, st
 }
 
 func (f *follows) undecided(takenOff map[string]string) map[string]string {
+	adding := slices.Clone(f.adding)
 	for _, try := range f.tries {
-		for _, t := range try.request.Add {
-			if r := f.removals[t]; r != nil && takenOff[t] != "" {
-				takenOff[t] = r.reason
-			} else {
-				delete(takenOff, t)
-			}
+		adding = append(adding, try.request.Add...)
+	}
+	for _, t := range adding {
+		if r := f.removals[t]; r != nil && takenOff[t] != "" {
+			takenOff[t] = r.reason
+		} else {
+			delete(takenOff, t)
 		}
 	}
 	return takenOff
@@ -63,10 +65,24 @@ func (f *follows) isBack(n *followNews) bool {
 	return slices.ContainsFunc(n.removals, func(r *followRemoval) bool { return f.removals[r.topic] == nil })
 }
 
-func (f *follows) isHeld(c *followChange) bool {
-	return !c.ends && slices.ContainsFunc(f.news, func(n *followNews) bool {
-		return slices.ContainsFunc(n.removals, func(r *followRemoval) bool { return r.topic == c.topic })
+func (f *follows) isBeingTold(topic string) bool {
+	return slices.ContainsFunc(f.news, func(n *followNews) bool {
+		return slices.ContainsFunc(n.removals, func(r *followRemoval) bool { return r.topic == topic })
 	})
+}
+
+func (f *follows) isHeld(c *followChange) bool { return !c.ends && f.isBeingTold(c.topic) }
+
+func (f *follows) standing(topic string) []followChange {
+	c := f.pending(topic)
+	if c == nil {
+		return nil
+	}
+	wishes := append(slices.Clone(c.before), *c)
+	if f.isBeingTold(topic) {
+		wishes = slices.DeleteFunc(wishes, followChange.isMarked)
+	}
+	return wishes
 }
 
 func (c followChange) isMarked() bool { return !c.ends && c.wasFollowed }

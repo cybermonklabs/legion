@@ -62,6 +62,38 @@ func TestFollows_FO5_TheLibrarySavesTheMarkBeforeEitherWayOn(t *testing.T) {
 	}
 }
 
+func TestFollows_FO5_TheHostIsAskedOnceItHasSaved(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicB)
+	followed := r.wishes(topicC, false)
+	r.brings("list add c, on l1:11")
+	r.hears(storedList("l1", 12, topicB, topicC))
+	r.brings("save l1:12 [b c], " + followed)
+	r.wishes(topicA, false)
+	r.brings("list add a, on l1:12")
+	r.hears(changedList("l1", 9, topicB))
+	r.brings()
+	r.saves()
+	r.brings("asks the host")
+}
+
+func TestFollows_FO4_ARemovalMeanwhileTakesTheWordNotAway(t *testing.T) {
+	t.Parallel()
+	r := runsWith(t, savedList(10, topicC, topicB))
+	r.brings("list start, on l1:10")
+	r.hears(noListIn(7))
+	r.brings("save marked")
+	r.saves()
+	r.brings("asks the host")
+	r.beats("l1", 10, namesGone(topicC))
+	r.f.hostList(nil, false, r.now)
+	r.brings("save l1:10 [b], " + cGone)
+	r.saves()
+	r.brings("save gone")
+	r.saves()
+	r.brings("list start, whole [], on l1:10")
+}
+
 func TestFollows_FO5_AnotherNoListKeepsTheRecovery(t *testing.T) {
 	t.Parallel()
 	const whole = "list start, whole [c], on l1:10"

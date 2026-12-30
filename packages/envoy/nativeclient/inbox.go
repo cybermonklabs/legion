@@ -86,24 +86,38 @@ type boxDue struct {
 	unsafe   bool
 }
 
+const (
+	readFirst = iota
+	readHigher
+	readMore
+	readGap
+	readPutOff
+	readAgain
+)
+
+type readCounts [readAgain + 1]uint64
+
 type inbox struct {
 	*mailbox
+	ending     bool
 	limits     boxLimits
 	slept      bool
 	answerGaps []string
 
-	online    bool
-	reads     bool
-	sign      uint64
-	first     listNumber
-	items     []*boxItem
-	run       uint64
-	handing   *boxItem
-	handingIn uint64
-	restUntil time.Time
-	gapHeard  bool
-	saved     []native.SessionGapID
-	refusals  map[string]*boxRefusal
+	online     bool
+	reads      bool
+	listDue    bool
+	sign       uint64
+	first      listNumber
+	items      []*boxItem
+	run        uint64
+	handing    *boxItem
+	handingIn  uint64
+	restUntil  time.Time
+	pauseUntil time.Time
+	gapHeard   bool
+	saved      []native.SessionGapID
+	refusals   map[string]*boxRefusal
 
 	calls          uint64
 	read           boxCall
@@ -120,6 +134,10 @@ type inbox struct {
 	hostNumber     uint64
 	beatAt         time.Time
 	nothingMissing time.Time
+
+	came       [2]uint64
+	readsGone  readCounts
+	oldsPutOff bool
 }
 
 func newInbox(session string, limits boxLimits) *inbox {
@@ -182,6 +200,9 @@ func (b *inbox) opens(sign uint64, first listNumber) {
 	if sign != b.sign {
 		b.shuts()
 		b.sign = sign
+		if b.read.number == 0 {
+			b.read.at = b.read.until
+		}
 	}
 	b.reads, b.first = true, first
 }
@@ -210,7 +231,7 @@ func (b *inbox) isFree(now time.Time) bool {
 }
 
 func (b *inbox) live(c liveCopy, whole native.SessionMailCopy, now time.Time) {
-	if !b.online {
+	if !b.online || b.ending {
 		return
 	}
 	free := b.count(open)+b.count(waiting) < b.limits.open && b.count(putOff) == 0 &&
@@ -282,9 +303,10 @@ func (c *boxCall) ends(number uint64) bool {
 func (c *boxCall) isDue(now time.Time) bool { return !c.beat && !now.Before(c.at) }
 
 func (c *boxCall) refused(r native.SessionCallRefusal, now time.Time, spread func(time.Duration) time.Duration) {
+	c.tries = 0
 	switch r.Code {
 	case native.SessionCallRefusalUnavailable:
-		c.tries, c.until = 0, c.earliest(now.Add(max(time.Second, namedWait(waitOf(r.RetryAfterMs).wait, spread))))
+		c.until = c.earliest(now.Add(max(time.Second, namedWait(waitOf(r.RetryAfterMs).wait, spread))))
 		c.at = c.until
 	case native.SessionCallRefusalNoList:
 	default:
@@ -293,11 +315,14 @@ func (c *boxCall) refused(r native.SessionCallRefusal, now time.Time, spread fun
 }
 
 func (b *inbox) readDue(now time.Time) bool {
-	if !b.online || !b.reads || !b.read.isDue(now) || now.Before(b.restUntil) || now.Before(b.until) {
+	if !b.online || !b.reads || b.listDue || !b.read.isDue(now) || now.Before(b.restUntil) || now.Before(b.until) {
 		return false
 	}
 	if b.reading == noReading {
-		return true
+		return !b.ending || b.owes()
+	}
+	if b.ending {
+		return false
 	}
 	if b.handing != nil && b.handingIn == b.run {
 		return false
@@ -305,11 +330,24 @@ func (b *inbox) readDue(now time.Time) bool {
 	return b.reading == readingAgain || b.isFree(now) && b.isMore()
 }
 
+func (b *inbox) owes() bool {
+	for _, r := range b.refusals {
+		if r.store == b.store {
+			return true
+		}
+	}
+	_, owes := b.confirms()
+	return owes
+}
+
 func (b *inbox) isMore() bool {
 	return b.readWanted || b.rests() || b.reach > b.number.Seq || b.otherStore || b.gapHeard
 }
 
 func (b *inbox) next(now time.Time) (due boxDue) {
+	if b.ending {
+		b.dropWaiting()
+	}
 	due.gives = b.giveNext(now)
 	if b.readDue(now) {
 		due.mail = b.nextRead(now)
@@ -328,7 +366,26 @@ func (b *inbox) next(now time.Time) (due boxDue) {
 	return due
 }
 
+func (b *inbox) countsRead() {
+	why := readAgain
+	switch {
+	case b.reading == noReading:
+		why = readFirst
+	case b.reach > b.number.Seq:
+		why = readHigher
+	case b.rests():
+		why = readMore
+	case b.gapHeard:
+		why = readGap
+	case b.oldsPutOff:
+		why = readPutOff
+	}
+	b.readsGone[why]++
+	b.oldsPutOff = false
+}
+
 func (b *inbox) nextRead(now time.Time) *native.SessionMailRequest {
+	b.countsRead()
 	b.readAfter = nil
 	request := native.SessionMailRequest{Reach: b.reach, After: map[string]uint64{}}
 	if b.reading == readingStands {
@@ -404,7 +461,7 @@ func (b *inbox) isSafe(at spot) bool {
 }
 
 func (b *inbox) giveNext(now time.Time) (gives []boxGive) {
-	if b.handing != nil || now.Before(b.restUntil) {
+	if b.ending || b.handing != nil || now.Before(b.pauseUntil) {
 		return nil
 	}
 	if b.count(putOff) > 0 {
@@ -429,9 +486,20 @@ func (b *inbox) giveNext(now time.Time) (gives []boxGive) {
 		i.state = open
 		i.given++
 		b.handing, b.handingIn = i, b.run
+		b.countsCopy(i)
 		return []boxGive{{i.key, i.given}}
 	}
 	return gives
+}
+
+func (b *inbox) countsCopy(i *boxItem) {
+	switch {
+	case i.copy == nil || i.given > 1:
+	case i.page:
+		b.came[0]++
+	default:
+		b.came[1]++
+	}
 }
 
 func (b *inbox) gave(key string, given uint64, failed bool, now time.Time) {
@@ -475,6 +543,7 @@ func (b *inbox) said(key string, given uint64, word boxWord, reason native.Sessi
 		b.refuse(i, reason, now)
 	default:
 		b.finished(i.key, true)
+		b.names(seenCopy{spot{Seq: i.copy.Seq, LogID: i.copy.LogID, LogSeq: i.copy.LogSeq}, i.key})
 	}
 }
 
@@ -496,7 +565,9 @@ func (b *inbox) answerGapIsSaved(id native.SessionGapID, _ time.Time) {
 func (b *inbox) putsOff(i *boxItem, now time.Time) {
 	i.state = putOff
 	b.restUntil = now.Add(b.limits.putOff)
+	b.pauseUntil = b.restUntil
 	if i.old || b.reading == readingAgain {
+		b.oldsPutOff = true
 		b.readsAgain(b.restUntil)
 	}
 }
@@ -698,7 +769,6 @@ func (b *inbox) beats(h boxBeat, now time.Time) {
 	if !b.online || h.unknown {
 		return
 	}
-	b.freed(now)
 	if h.store != b.store {
 		if b.store == "" {
 			b.store = h.store
@@ -728,6 +798,7 @@ func (b *inbox) wake(now time.Time) (at time.Time) {
 		}
 	}
 	soon(b.restUntil)
+	soon(b.pauseUntil)
 	soon(b.until)
 	if b.online {
 		soon(b.read.at)

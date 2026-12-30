@@ -18,6 +18,8 @@ type followAdoption struct {
 type followContexts struct{ own, other string }
 
 type followMail struct {
+	listDue    bool
+	signedIn   bool
 	reads      bool
 	sign       uint64
 	first      listNumber
@@ -25,10 +27,25 @@ type followMail struct {
 	answerGaps []string
 }
 
-func (f *follows) ownChanges() map[string]bool {
-	own := map[string]bool{}
+type ownWish struct{ follows, ends bool }
+
+func (w ownWish) explains(present bool) bool { return present && w.follows || !present && w.ends }
+
+func (w ownWish) with(other ownWish) ownWish {
+	return ownWish{follows: w.follows || other.follows, ends: w.ends || other.ends}
+}
+
+func (f *follows) wished(topic string) (own ownWish) {
+	for _, c := range f.standing(topic) {
+		own = own.with(ownWish{follows: !c.ends, ends: c.ends})
+	}
+	return own
+}
+
+func (f *follows) ownChanges() map[string]ownWish {
+	own := map[string]ownWish{}
 	for _, c := range f.changes {
-		own[c.topic] = !c.ends
+		own[c.topic] = f.wished(c.topic)
 	}
 	return own
 }
@@ -37,10 +54,10 @@ func (f *follows) answerNews(r *native.SessionListResult, now time.Time) followN
 	n := followNews{answer: f.answers, own: f.ownChanges()}
 	if !f.sent.isWhole {
 		for _, t := range f.sent.request.Add {
-			n.own[t] = true
+			n.own[t] = n.own[t].with(ownWish{follows: true})
 		}
 		for _, t := range f.sent.request.Remove {
-			n.own[t] = false
+			n.own[t] = n.own[t].with(ownWish{ends: true})
 		}
 	}
 	return n
@@ -74,8 +91,7 @@ func (f *follows) isChanged(number uint64, r *native.SessionListResult, now time
 		f.hasWhole, f.whole = false, nil
 	}
 	if f.sent.passive {
-		f.restateAt = now.Add(f.limits.spread(doubled(f.limits.repeat, f.restateTries, f.limits.repeatMost)))
-		f.restateTries++
+		f.restateAt = now.Add(f.limits.spread(doubled(f.limits.repeat, f.restateTries-1, f.limits.repeatMost)))
 	}
 	if r.ContextID == f.context && !f.activeObligation() {
 		f.restate.is = false
@@ -231,9 +247,11 @@ func (f *follows) renewed(context string, now time.Time) {
 	f.call.at = f.call.earliest(now)
 }
 
+const madeHere = 1 << 63
+
 func (f *follows) deferred(n *followNews, listID, topic string, again, now time.Time) {
 	digest := sha256.Sum256([]byte(listID + "\x00" + topic))
-	number := binary.BigEndian.Uint64(digest[:8]) | 1<<63
+	number := binary.BigEndian.Uint64(digest[:8]) | madeHere
 	c := followChange{topic: topic, number: number, id: fmt.Sprintf("%x", digest[:]), since: now, at: again}
 	n.changes = append(n.changes, c)
 	f.changes = append([]*followChange{&c}, f.changes...)
@@ -241,10 +259,12 @@ func (f *follows) deferred(n *followNews, listID, topic string, again, now time.
 
 func (f *follows) mail() followMail {
 	m := followMail{
-		reads: f.online && !f.ending && !f.owes.is && !f.signs.is,
-		sign:  f.sign, first: f.first,
+		signedIn: f.online && !f.owes.is,
+		listDue:  f.signs.is,
+		sign:     f.sign, first: f.first,
 		slept: f.recovering != 0,
 	}
+	m.reads = m.signedIn && !m.listDue && !f.ending
 	for _, n := range f.news {
 		if n.gap != nil && !slices.Contains(m.answerGaps, n.gap.GapID) {
 			m.answerGaps = append(m.answerGaps, n.gap.GapID)

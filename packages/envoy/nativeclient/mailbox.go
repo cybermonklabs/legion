@@ -209,11 +209,17 @@ func (m *mailbox) finished(id string, byHost bool) {
 			continue
 		}
 		d = max(d, c.Seq)
-		if byHost && m.isNewer(c) {
-			m.handled = &native.SessionHandled{LogID: c.LogID, LogSeq: c.LogSeq, MessageID: c.id}
+		if byHost {
+			m.names(c)
 		}
 	}
 	m.done[id] = d
+}
+
+func (m *mailbox) names(c seenCopy) {
+	if m.isNewer(c) {
+		m.handled = &native.SessionHandled{LogID: c.LogID, LogSeq: c.LogSeq, MessageID: c.id}
+	}
 }
 
 func (m *mailbox) isNewer(c seenCopy) bool {

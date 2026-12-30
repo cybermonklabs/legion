@@ -502,7 +502,7 @@ func TestFollows_LO10_TheListsNumberFalls(t *testing.T) {
 
 func TestFollows_HB5_ANamedWaitIsNeverShortened(t *testing.T) {
 	t.Parallel()
-	for _, event := range []string{"the connection breaks", "the rights change", "the agent follows A", "the host ends the session"} {
+	for _, event := range []string{"the connection breaks", "the rights change", "the agent follows A"} {
 		w := signsIn(t)
 		w.plays(t, "the agent follows B", "the list is told to wait", event)
 		if len(w.calls) != 3 {

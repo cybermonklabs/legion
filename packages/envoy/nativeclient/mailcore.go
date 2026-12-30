@@ -14,12 +14,16 @@ type mailCore struct {
 	context  string
 	projects []string
 	saving   *mailSave
+
+	hadPage     bool
+	lastHandled *native.SessionHandled
 }
 
 type mailDue struct {
-	list followDue
-	box  boxDue
-	save *mailSave
+	list        followDue
+	box         boxDue
+	save        *mailSave
+	lastHandled *native.SessionHandled
 }
 
 type mailSave struct {
@@ -51,6 +55,18 @@ func (c *mailCore) disconnect() {
 	c.settles()
 }
 
+func (c *mailCore) stops() { c.box.ending = true }
+
+func (c *mailCore) isBusy() bool {
+	if c.box.count(open) > 0 || c.list.ending && !c.list.closing && len(c.list.tries) > 0 {
+		return true
+	}
+	if c.list.ending && c.box.reading == noReading && (c.list.owes.is || c.list.signs.is) {
+		return false
+	}
+	return c.box.owes()
+}
+
 func (c *mailCore) beatGoes(now time.Time) {
 	c.list.freed(now)
 	c.box.freed(now)
@@ -58,8 +74,9 @@ func (c *mailCore) beatGoes(now time.Time) {
 
 func (c *mailCore) settles() {
 	m := c.list.mail()
-	c.box.slept, c.box.answerGaps = m.slept, m.answerGaps
-	if m.reads {
+	c.box.slept, c.box.answerGaps, c.box.listDue = m.slept, m.answerGaps, m.listDue
+	c.box.ending = c.box.ending || c.list.ending
+	if m.signedIn {
 		c.box.opens(m.sign, m.first)
 	} else {
 		c.box.shuts()
@@ -104,6 +121,9 @@ func (c *mailCore) paged(number uint64, a *native.SessionCallAnswer[native.Sessi
 		c.list.mailHasNoList(now)
 	case a.Refusal == nil && !a.Result.GapsFull:
 		c.list.mailCame()
+		if !c.hadPage {
+			c.hadPage, c.lastHandled = true, a.Result.HostHandled
+		}
 	}
 	c.settles()
 	return err
@@ -153,6 +173,7 @@ func (c *mailCore) next(now time.Time) mailDue {
 	}
 	c.settles()
 	due.box = c.box.next(now)
+	due.lastHandled, c.lastHandled = c.lastHandled, nil
 	return due
 }
 

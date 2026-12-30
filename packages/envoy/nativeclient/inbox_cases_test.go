@@ -654,6 +654,11 @@ func TestInbox_RD8_BadRequestWaitsForTheHeartbeat(t *testing.T) {
 	}
 	w.beats(boxBeat{store: storeOne})
 	w.pump()
+	if w.mail != nil {
+		t.Fatal("bad request repeats on the answer to an older heartbeat")
+	}
+	w.b.freed(w.now)
+	w.pump()
 	w.page(pageOf(1, 1))
 	w.hears("copy 1")
 }
@@ -1122,6 +1127,9 @@ func TestInbox_RI8_NewRightsDropThePageAndPutOffCopies(t *testing.T) {
 				if n != 5 || !put {
 					w.says(n, boxHandled)
 				}
+			}
+			if put {
+				w.after(5 * time.Second)
 			}
 			if strings.Join(w.heard[16:], "; ") != "copy 17; copy 19" {
 				t.Fatalf("the host heard %q after the original 16 calls, want only copies 17 and 19 from the new reading", w.heard[16:])
@@ -1817,7 +1825,29 @@ func TestInbox_RD5_OnlyTheOldSecondCallIsPutOff(t *testing.T) {
 		t.Fatalf("the read is %+v, want a first-page read without an after position", w.mail)
 	}
 	w.page(pageOf(5, 1, 2, 3, 4, 5))
+	w.after(5*time.Second - time.Millisecond)
+	w.hears("copy 1; copy 2; copy 3; copy 4; copy 5")
+	w.after(time.Millisecond)
 	w.hears("copy 1; copy 2; copy 3; copy 4; copy 5; copy 2")
+}
+
+func TestInbox_RD5_ANewConnectionShortensNoPause(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageOf(2, 1, 2))
+	w.says(1, boxNotNow)
+	w.says(2, boxNotNow)
+	for range 2 {
+		w.after(2 * time.Second)
+		w.reconnect()
+		if w.mail == nil || len(w.mail.After) != 0 {
+			t.Fatalf("the read is %+v, want the connection's first one at once", w.mail)
+		}
+		w.page(pageOf(2, 1, 2))
+		w.hears("copy 1; copy 2")
+	}
+	w.after(time.Second)
+	w.hears("copy 1; copy 2; copy 1; copy 2")
 }
 
 func TestInbox_RD7_BufferedSeventeenToTwentyReturnAfterFiveToSixteen(t *testing.T) {
@@ -3899,5 +3929,37 @@ func TestInbox_LV7_AFirstPageOfAnotherMailboxThanTheOneHeardMeanwhileIsReadAgain
 			w.page(p)
 			w.hears("copy 3")
 		})
+	}
+}
+
+func TestInbox_RC8_AMovedMailboxTakesNoHandledCopyAway(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct{ store, log string }{{storeTwo, logOne}, {storeTwo, logTwo}} {
+		for _, isLate := range []bool{false, true} {
+			t.Run(fmt.Sprint(run.log, ", handled after the new page ", isLate), func(t *testing.T) {
+				w := newInboxCase(t, 16)
+				w.page(pageOf(3, 1, 2, 3))
+				w.beats(boxBeat{store: run.store, newest: 1})
+				w.pump()
+				p := pageOf(1, 1)
+				p.MailboxID, p.LogID = run.store, run.log
+				if isLate {
+					w.page(p)
+				}
+				for seq := range uint64(3) {
+					w.says(seq+1, boxHandled)
+				}
+				if !isLate {
+					w.page(p)
+				}
+				want := native.SessionHandled{LogID: logOne, LogSeq: 300, MessageID: nameOf(3)}
+				for w.receipt != nil && (w.receipt.Handled == nil || *w.receipt.Handled != want) {
+					w.confirms()
+				}
+				if w.receipt == nil {
+					t.Fatalf("no receipt names %+v, and the last one said %+v", want, w.b.toldHandled)
+				}
+			})
+		}
 	}
 }
