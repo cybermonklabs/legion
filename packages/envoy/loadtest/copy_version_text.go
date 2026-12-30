@@ -340,7 +340,7 @@ func (m copyVersionMaps) rewriteDocument(ctx context.Context, pool *store.Pool, 
 	if err := versions.WriteChain(ctx, tx, document, chain, texts, d.insert); err != nil {
 		return false, nil, fmt.Errorf("rewrite the versions of document %s: %w", document, err)
 	}
-	if private {
+	if private && len(chain) == 0 {
 		if err := m.writeUnreadSums(ctx, tx, chain); err != nil {
 			return false, nil, fmt.Errorf("replace the digests of the unread texts of document %s: %w", document, err)
 		}
