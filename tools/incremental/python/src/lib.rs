@@ -390,9 +390,9 @@ impl Plugin for Inside {
         .map_err(python)
     }
 
-    fn before_put(&mut self, unit: &str, puts: &[ToPut]) -> Result<Vec<PutAnswer>> {
+    fn before_put(&mut self, unit: &str, puts: &[ToPut]) -> Result<Option<Vec<PutAnswer>>> {
         if !self.asks_before_put {
-            return Ok(vec![PutAnswer::Put; puts.len()]);
+            return Ok(None);
         }
         let _span = Span::new(Class::Plugin);
         let outputs: Vec<(&str, &std::ffi::OsStr, Option<&std::ffi::OsStr>)> = puts
@@ -410,7 +410,7 @@ impl Plugin for Inside {
                 .host
                 .bind(py)
                 .call_method1("before_put", (unit, outputs))?;
-            PyResult::Ok(depythonize::<Vec<PutAnswer>>(&answers)?)
+            PyResult::Ok(Some(depythonize::<Vec<PutAnswer>>(&answers)?))
         })
         .map_err(python)
     }
@@ -638,10 +638,12 @@ fn whole(
 /// A host that has the method `before_put` says of the outputs of a unit that the run would put back whether it does,
 /// before anything of the unit is written, in a call that runs and in one that runs nothing alike: `host.before_put(unit,
 /// outputs)`, with each output as `(name, path, file)`, where `file` is the store's file of what would be put there where
-/// it is one file, which the host may read and not change, and else `None`, gives for each in order `"put"`, `{"refuse": words}`, where nothing of
-/// the unit is put back and it fails with these words ([`Unplaced`], step `"refused"`), or `{"leave": note}`, where what
-/// stands there stays as it is and the unit is kept, and the note is said once as a warning of the logger `incremental`.
-/// It is asked only where an output is not in its place.
+/// it is one file, which the host may read and not change, and else `None`, gives for each in order `"put"`, which says that
+/// what stands there may go, a symbolic link too, `{"refuse": words}`, where nothing of the unit is put back and it fails
+/// with these words ([`Unplaced`], step `"refused"`), or `{"leave": note}`, where what stands there stays as it is and the
+/// unit is kept, and the note is said once as a warning of the logger `incremental`. It is asked only where an output is
+/// not in its place. For a host without the method each is put back, but nothing is put over a symbolic link that stands
+/// where the result has a file or a directory: the unit runs.
 ///
 /// `checkouts` names the directories of the host's own cache. A symbolic link into one of them where an output is, which the
 /// host's checkout put there, is its copy of a content: a `ran` line's output is kept as that content, and a result whose

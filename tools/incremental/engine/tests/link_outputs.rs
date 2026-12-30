@@ -7,9 +7,9 @@
 mod common;
 
 use common::*;
-use incremental::drive::{End, drive};
+use incremental::drive::{End, Now, drive, status};
 use incremental::engine::Engine;
-use incremental::message::{Asked, Question, Ran, Unit};
+use incremental::message::{Asked, PutAnswer, Question, Ran, Step, ToPut, Unit};
 use incremental::store::Maker;
 use incremental::world::World;
 use std::collections::BTreeMap;
@@ -293,11 +293,19 @@ fn put_over(scratch: &Scratch, path: &str, over: &str) {
 
 /// `u` makes `b.txt`, a link to `a.txt`, and `f` makes `f.txt`, a file. Where a file or another link stands in their
 /// place now, each comes back as it was made, and nothing is written through a link: `a.txt` and `c.txt` keep what they
-/// had. Where a link stands in the place of the file, `f` runs, as nobody can tell that link from one that an engine
-/// made before it kept a link as itself. Where a directory stands in their place, neither comes back: that directory is
-/// nobody's that the engine knows, and it stays with all that is in it (`tests/user_files.rs`).
+/// had. Where a link stands in the place of the file, `f` comes back where the host answers "put" for that place, which says
+/// that what stands there may go, a link too. Where the host has no word for it, `f` runs, as the engine can't tell that
+/// link from one that an engine made before it kept a link as itself. Where a directory stands in their place, neither
+/// comes back: that directory is nobody's that the engine knows, and it stays with all that is in it
+/// (`tests/user_files.rs`).
 #[test]
 fn an_output_put_back_over_what_stands_there_now_never_writes_through_a_link() {
+    for says_put in [false, true] {
+        put_back_over_each(says_put);
+    }
+}
+
+fn put_back_over_each(says_put: bool) {
     let scratch = Scratch::new();
     let run = |name: &str| {
         if name == "u" {
@@ -312,6 +320,9 @@ fn an_output_put_back_over_what_stands_there_now_never_writes_through_a_link() {
     scratch.write("a.txt", "one");
     scratch.write("c.txt", "C");
     runs_then_keeps(&scratch, &mut plugin);
+    if says_put {
+        says(&mut plugin, PutAnswer::Put);
+    }
     for over in OVER {
         put_over(&scratch, "b.txt", over);
         put_over(&scratch, "f.txt", over);
@@ -326,7 +337,7 @@ fn an_output_put_back_over_what_stands_there_now_never_writes_through_a_link() {
             continue;
         }
         assert_eq!(ends["u"], RESTORED, "{over}: {ends:?}");
-        if over == "another link" {
+        if over == "another link" && !says_put {
             assert!(ran_without(&ends["f"], "is a symbolic link now"), "{over}: {ends:?}");
         } else {
             assert_eq!(ends["f"], RESTORED, "{over}: {ends:?}");
@@ -335,6 +346,69 @@ fn an_output_put_back_over_what_stands_there_now_never_writes_through_a_link() {
         assert!(link_at(&scratch.path("f.txt")).is_err(), "{over}");
         let texts = ["f.txt", "a.txt", "c.txt"].map(|path| scratch.read(path));
         assert_eq!(texts, ["one", "one", "C"], "{over}");
+    }
+}
+
+/// The host answers this for each output that would be put back.
+fn says(plugin: &mut Closures, answer: PutAnswer) {
+    plugin.before_put = Some(Box::new(move |_: &str, puts: &[ToPut]| vec![answer.clone(); puts.len()]));
+}
+
+/// `d` makes the directory `out`. Then a link stands in its place, to nothing, to a directory of somebody with another
+/// file, or to a file. Where the host answers "put", the directory comes back in place of the link. Where it has no word,
+/// `d` runs. Where it refuses, the link stays, and `d` fails. A status says each of them before. What the link leads to is
+/// as it was in each case.
+#[test]
+fn a_directory_comes_back_over_a_link_only_where_the_host_says_so() {
+    let refuses = || PutAnswer::Refuse("out is kept".to_owned());
+    for answer in [None, Some(PutAnswer::Put), Some(refuses())] {
+        for to in ["nowhere", "moved", "c.txt"] {
+            let scratch = Scratch::new();
+            let run = |name: &str| {
+                clear(&scratch, "out");
+                scratch.write("out/one.txt", &scratch.read("s.txt"));
+                made(name, &["s.txt"], &["out"])
+            };
+            let mut plugin = Closures::new(vec![unit("d")], |_, asked| yes(asked), run);
+            scratch.write("s.txt", "one");
+            scratch.write("c.txt", "C");
+            runs_then_keeps(&scratch, &mut plugin);
+            scratch.write("moved/one.txt", "mine");
+            link(&scratch, to, "out");
+            if let Some(answer) = answer.clone() {
+                says(&mut plugin, answer);
+            }
+            sleep(Duration::from_millis(60));
+            let now = status(&mut scratch.engine(&mut plugin), &[]).unwrap();
+            assert_eq!(link_at(&scratch.path("out")), Ok(PathBuf::from(to)), "a status writes nothing");
+            let ends = scratch.drive(&mut plugin);
+            let said = format!("{answer:?}, {to}: {now:?}, {ends:?}");
+            let stays = match &answer {
+                None => {
+                    assert!(matches!(now["d"], Now::Runs(_)), "{said}");
+                    assert!(ran_without(&ends["d"], "is a symbolic link now"), "{said}");
+                    false
+                }
+                Some(PutAnswer::Refuse(_)) => {
+                    assert!(matches!(&now["d"], Now::Unplaced(no) if no.step == Step::Refused), "{said}");
+                    assert!(matches!(&ends["d"], End::Unplaced(no) if no.step == Step::Refused), "{said}");
+                    true
+                }
+                Some(_) => {
+                    assert!(matches!(&now["d"], Now::Restores(_, names) if names == &["out"]), "{said}");
+                    assert_eq!(ends["d"], RESTORED, "{said}");
+                    false
+                }
+            };
+            if stays {
+                assert_eq!(link_at(&scratch.path("out")), Ok(PathBuf::from(to)), "{said}");
+            } else {
+                assert!(link_at(&scratch.path("out")).is_err(), "{said}");
+                assert_eq!(scratch.read("out/one.txt"), "one", "{said}");
+            }
+            assert_eq!((scratch.read("moved/one.txt"), scratch.read("c.txt")), ("mine".to_owned(), "C".to_owned()));
+            assert!(fs::symlink_metadata(scratch.path("nowhere")).is_err(), "{said}");
+        }
     }
 }
 
@@ -350,7 +424,8 @@ fn with_checkouts(scratch: &Scratch, plugin: &mut Closures, checkouts: bool) -> 
 
 /// `f` makes the file `f.txt`. The host's checkout puts a link to the file of its cache in its place, and somebody writes
 /// other bytes through it into that file. The engine puts `f.txt` back over the link, a file again, and writes nothing into
-/// the cache. An engine that does not know the cache can't tell that link from a unit's, and runs `f`.
+/// the cache. An engine that does not know the cache can't tell that link from a unit's, and runs `f`, as this host has no
+/// word for that place either.
 #[test]
 fn an_output_is_put_back_over_a_checkout_of_the_host_whose_file_changed() {
     for checkouts in [true, false] {

@@ -148,7 +148,7 @@ pub struct Closures<'a> {
     pub without_run: RefCell<Vec<(usize, WithoutRun)>>,
     /// What [`Plugin::foresees`] said, in turn.
     pub foreseen: Vec<PutBack>,
-    /// What it says of the outputs that would be put back ([`Plugin::before_put`]). Each is put back where there is none.
+    /// What it says of the outputs that would be put back ([`Plugin::before_put`]). Without it, it has no word for them.
     pub before_put: Option<PutWith<'a>>,
     /// Each time that [`Plugin::before_put`] was asked: the unit, and the names of its outputs.
     pub puts_asked: RefCell<Vec<(String, Vec<String>)>>,
@@ -367,13 +367,10 @@ impl Plugin for Closures<'_> {
         Ok(())
     }
 
-    fn before_put(&mut self, unit: &str, puts: &[ToPut]) -> Result<Vec<PutAnswer>> {
+    fn before_put(&mut self, unit: &str, puts: &[ToPut]) -> Result<Option<Vec<PutAnswer>>> {
         let names = puts.iter().map(|put| put.name.clone()).collect();
         self.puts_asked.borrow_mut().push((unit.to_owned(), names));
-        Ok(match &mut self.before_put {
-            Some(answer) => answer(unit, puts),
-            None => vec![PutAnswer::Put; puts.len()],
-        })
+        Ok(self.before_put.as_mut().map(|answer| answer(unit, puts)))
     }
 
     fn foresees(&mut self, unit: &str, output: &str, entries: &[(PathBuf, Entry)], file: Option<&Path>) -> Result<()> {
