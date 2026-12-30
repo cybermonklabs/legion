@@ -81,6 +81,12 @@ func DeleteSubjectBrowserSessionsTx(ctx context.Context, tx pgx.Tx, person strin
 	return int(tag.RowsAffected()), nil
 }
 
+// DeleteAllBrowserSessionsTx signs every browser out in tx.
+func DeleteAllBrowserSessionsTx(ctx context.Context, tx pgx.Tx) (int, error) {
+	tag, err := tx.Exec(ctx, `delete from browser_sessions`)
+	return int(tag.RowsAffected()), err
+}
+
 func HoldBrowserSessionTx(ctx context.Context, tx pgx.Tx, session BrowserSessionRef, now time.Time) error {
 	if err := LockPerson(ctx, tx, session.Login); err != nil {
 		return err
