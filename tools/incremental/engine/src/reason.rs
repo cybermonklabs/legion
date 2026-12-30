@@ -182,14 +182,15 @@ pub enum Gap {
         /// Where it is.
         path: String,
     },
-    /// Another unit that ran at the same time changed a place at which this one looked again ([`crate::races`]).
+    /// Another unit changed a place at which this one looked, and had not ended before that look. The recorder says so of all that a
+    /// unit looked at, and the engine of what the plug-in names in [`crate::message::Own`] ([`crate::races`]).
     Raced {
         /// The place.
         path: String,
         /// The other unit.
         unit: String,
         /// The others with which it raced too: in the same run, and in those before it from which its record had a gap of this
-        /// kind already. The next run gives it out only while nothing else runs.
+        /// kind already. In the next run it takes turns with them ([`crate::turns`]).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         others: Vec<String>,
     },
