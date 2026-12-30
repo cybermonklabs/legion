@@ -2078,6 +2078,7 @@ type taskIssueFacts struct {
 	generation      int64
 	stoppedBy       string
 	releasedForWait bool
+	newWorkOwed     bool
 }
 
 func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispatch.WorkflowSnapshot, plans dispatch.TaskPlanClient, defaults []taskgraph.Role) error {
@@ -2284,9 +2285,14 @@ func (w *workflowRuntime) readLocalTaskIssueFacts(ctx context.Context, issue str
 		var local taskIssueFacts
 		err := tx.QueryRow(ctx, `
 			select exists (select 1 from slots where issue = target.key),
-			       coalesce(issues.generation, 1), coalesce(issues.stopped_by, ''), issues.released_for_wait_at is not null
+			       coalesce(issues.generation, 1), coalesce(issues.stopped_by, ''), issues.released_for_wait_at is not null,
+			       coalesce(issues.readmitted_generation = issues.generation and exists (
+			           select 1 from defects d where d.issue = target.key and d.kind = 'request' and d.carried_by = issues.generation
+			           and d.withdrawn_at is null and d.merged_at is null) and not exists (
+			           select 1 from task_take_requests r where r.issue = target.key and r.attempt is not null and not r.refused
+			           and r.readiness_revision > issues.readmitted_seq), false)
 			from (values ($1::text)) as target(key)
-			left join issues using (key)`, issue).Scan(&local.admitted, &local.generation, &local.stoppedBy, &local.releasedForWait)
+			left join issues using (key)`, issue).Scan(&local.admitted, &local.generation, &local.stoppedBy, &local.releasedForWait, &local.newWorkOwed)
 		return local, err
 	})
 }
@@ -2337,6 +2343,9 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 			Releasing: slot.ClosedAt != nil || slot.ReleaseRequired,
 		})
 		slots[slot.Key] = slot
+	}
+	if local.newWorkOwed {
+		facts.SelectedWork, facts.AllTasksCancelled = nil, false
 	}
 	return facts, slots, waitingOn
 }

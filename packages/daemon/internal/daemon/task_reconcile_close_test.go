@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -270,6 +271,160 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 	released.Revision = 20
 	if err := read(released, 20, http.StatusOK, ""); err != nil || len(requests()) != 9 {
 		t.Fatalf("released task with a selected delivered result: error %v, close requests %+v, want one new request", err, requests())
+	}
+}
+
+// TestAChildReopenedForNewWorkAsksNoCloseOnItsStandingPasses reads the workflow of a child that a
+// person moved back to todo after its verified close: its run began with that move (re-admitted at
+// Dispatch sequence 8), its current generation carries the person's request, and Dispatch still
+// shows the passes of its earlier work at revision 10. Those passes do not ask Dispatch to close the
+// child while the request waits for its new work: not with no take since the move, not with a take
+// from before it or at it, and not with a take Dispatch refused (R22: "Verified close needs ... no
+// open defect or request." "Authorized reopen starts only the requested work."). A confirmed take
+// since the move, a withdrawn request, or a request the generation does not carry leaves the close
+// to the selected work, as before.
+func TestAChildReopenedForNewWorkAsksNoCloseOnItsStandingPasses(t *testing.T) {
+	t.Parallel()
+	const project, parent, child = "LEGION", "LEGION-310", "LEGION-311"
+	const path = "/api/v2/issues/" + child
+	const reopenedAt, revision = 8, 10
+	standing := func() dispatch.WorkflowSnapshot {
+		return dispatch.WorkflowSnapshot{
+			Issue: child, Project: project, Revision: revision, Status: "in_progress", Open: true,
+			Parent: &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "child"},
+			Plan: &dispatch.WorkflowPlan{ID: "selected-plan", Tasks: []dispatch.WorkflowTask{
+				{ID: "implement", Role: "implementer"}, {ID: "test", Role: "tester"},
+			}},
+			Tasks: []dispatch.WorkflowTaskSlot{
+				{ID: "implement", Key: "code", Role: "implementer", Attempt: "attempt-implementation"},
+				{ID: "test", Key: "test", Role: "tester", Attempt: "attempt-test"},
+			},
+			Attempts: []dispatch.WorkflowAttempt{
+				{ID: "attempt-implementation", Task: "implement", TaskKey: "code", Current: true,
+					Decision: "pass", PassStands: true, Report: &report.Receipt{ID: "implementation-result", Status: report.Applied}},
+				{ID: "attempt-test", Task: "test", TaskKey: "test", Current: true,
+					Decision: "pass", PassStands: true, Report: &report.Receipt{ID: "test-result", Status: report.Accepted}},
+			},
+		}
+	}
+	requested := func(s *dispatch.WorkflowSnapshot) {
+		s.Plan.Tasks = append(s.Plan.Tasks, dispatch.WorkflowTask{ID: "requested", Role: "implementer"})
+		s.Tasks = append(s.Tasks, dispatch.WorkflowTaskSlot{ID: "requested", Key: "requested", Role: "implementer", Attempt: "attempt-requested"})
+		s.Attempts = append(s.Attempts, dispatch.WorkflowAttempt{ID: "attempt-requested", Task: "requested", TaskKey: "requested", Current: true,
+			Decision: "pass", PassStands: true, Report: &report.Receipt{ID: "requested-result", Status: report.Applied}})
+	}
+	type takeAt struct {
+		task      string
+		readiness int64
+		refused   bool
+	}
+	for _, tc := range []struct {
+		name      string
+		takes     []takeAt
+		change    func(*dispatch.WorkflowSnapshot)
+		withdrawn bool
+		uncarried bool
+		closes    int
+	}{
+		{name: "no take since the move"},
+		{name: "a take from before the move", takes: []takeAt{{task: "code", readiness: reopenedAt - 1}}},
+		{name: "a take at the move", takes: []takeAt{{task: "code", readiness: reopenedAt}}},
+		{name: "a take Dispatch refused since the move", takes: []takeAt{{task: "requested", readiness: revision - 1, refused: true}}},
+		{name: "a confirmed take since the move", takes: []takeAt{{task: "requested", readiness: revision - 1}}, change: requested, closes: 1},
+		{name: "a withdrawn request", withdrawn: true, closes: 1},
+		{name: "a request the generation does not carry", uncarried: true, closes: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			snapshot := standing()
+			if tc.change != nil {
+				tc.change(&snapshot)
+			}
+			var mu sync.Mutex
+			var closeRequests []dispatch.CloseRequest
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case req.Method == http.MethodGet && req.URL.Path == path+"/workflow":
+					_ = json.NewEncoder(w).Encode(snapshot)
+				case req.Method == http.MethodPost && req.URL.Path == path+"/close":
+					var request dispatch.CloseRequest
+					if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
+						t.Errorf("read the close request: %v", err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					closeRequests = append(closeRequests, request)
+					_ = json.NewEncoder(w).Encode(dispatch.CloseRecord{Issue: child, RequestID: request.RequestID,
+						ExpectedRevision: request.ExpectedRevision, Outcome: "closed", Revision: request.ExpectedRevision + 1})
+				default:
+					t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(server.Close)
+			client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			st := openOutboxStore(t, pool)
+			under := parent
+			putOutboxIssue(t, pool, records, record.Issue{Key: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: project, Tree: parent, Title: parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+				DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true})
+			putOutboxIssue(t, pool, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: project, Tree: parent, Parent: &under, Title: child, Phase: phase.Implementing, Generation: 2, Status: "in_progress",
+				DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: revision, ReadmittedGeneration: 2, ReadmittedSeq: reopenedAt})
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				id, err := records.PutDefect(ctx, tx, record.Defect{Issue: child, Generation: 1, Kind: record.DefectKindRequest,
+					Role: record.RequesterPerson, Person: "smoke", ReportedAt: time.Now(),
+					Text: "person smoke set LEGION-311 to todo (issue.updated, Dispatch sequence 8)"})
+				if err != nil {
+					return err
+				}
+				if !tc.uncarried {
+					if err := records.CarryDefects(ctx, tx, child, 2, "", []int64{id}); err != nil {
+						return err
+					}
+				}
+				if tc.withdrawn {
+					if withdrawn, err := records.WithdrawDefect(ctx, tx, child, id, "the person withdrew the request", time.Now()); err != nil || !withdrawn {
+						return fmt.Errorf("withdraw the request %d: withdrawn %t, %w", id, withdrawn, err)
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("record the person's request on %s: %v", child, err)
+			}
+			for _, take := range tc.takes {
+				saved, err := st.ReserveTaskTake(ctx, child, take.task, take.readiness)
+				if err == nil && take.refused {
+					err = st.RefuseTaskTake(ctx, saved)
+				} else if err == nil {
+					err = st.RecordTaskTake(ctx, saved, uuid.NewString())
+				}
+				if err != nil {
+					t.Fatalf("save the take of %s at readiness revision %d: %v", take.task, take.readiness, err)
+				}
+			}
+			work := &workflowRuntime{pool: pool, bootStore: st, records: records, dispatch: client, dispatchProject: project,
+				log: quietLogger(), requestClose: client.RequestClose}
+			queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, current dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+				return work.applyTaskSnapshot(ctx, current, client, nil)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := queue.reconcile(ctx, intake.IssueHint{Issue: child, Revision: revision, Reload: true}); err != nil {
+				t.Fatalf("reconcile %s at revision %d: %v", child, revision, err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(closeRequests) != tc.closes || tc.closes == 1 && closeRequests[0].ExpectedRevision != revision {
+				t.Fatalf("close requests for %s = %+v, want %d at revision %d", child, closeRequests, tc.closes, revision)
+			}
+		})
 	}
 }
 

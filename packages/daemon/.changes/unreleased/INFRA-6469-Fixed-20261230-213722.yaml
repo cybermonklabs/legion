@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A person's or the controller's todo on a child at its verified close now starts the child's next
+  change under its open parent with the request recorded, and the passes from before the todo no
+  longer close the child while that request waits for new work. Previously, the daemon asked
+  Dispatch to close the child again from its earlier passes, with no new work taken.
+time: 2026-12-30T21:37:22Z
+custom:
+  Issue: INFRA-6469
