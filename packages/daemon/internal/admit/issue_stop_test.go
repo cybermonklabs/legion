@@ -555,6 +555,7 @@ func TestAResumedRootWorksOnAndCannotCloseWhileItsStoppedChildIsOpen(t *testing.
 		seedMirrorChild(t, rig.pool, key, "in_progress", parent)
 	}
 	rig.personMove(ownerRoot, "backlog", true)
+	rig.noticesOfStop(ownerRoot, stopDescendants()...)
 	rig.personMove(ownerRoot, "todo", true)
 	settleOwedPasses(t, rig.pool, rig.admission)
 	stillStopped := func(when string, keys ...string) {
@@ -593,6 +594,8 @@ func TestAResumedRootWorksOnAndCannotCloseWhileItsStoppedChildIsOpen(t *testing.
 		t.Fatalf("%s changed before Dispatch verified its close: %+v", ownerRoot, got)
 	}
 
+	var reads []string
+	rig.admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 	for _, step := range []struct {
 		id   string
 		fact intake.Fact
@@ -606,13 +609,11 @@ func TestAResumedRootWorksOnAndCannotCloseWhileItsStoppedChildIsOpen(t *testing.
 	}
 	settleOwedPasses(t, rig.pool, rig.admission)
 	root = issue(t, rig.pool, ownerRoot)
-	planner := slices.IndexFunc(startsOf(t, rig.pool, ownerRoot), func(start midPhaseStart) bool {
-		return start.role == claim.RolePlanner && start.claimable
-	})
-	if root.Phase != phase.Planning || planner < 0 || !holdsSlot(t, rig.pool, ownerRoot) || len(childrenFirstNotices(t, rig.pool, ownerRoot)) != 0 {
-		t.Fatalf("%s once its gate opened stands at %s, holding a slot %t, starts %+v, children-first notices %+v; want its planner at work: "+
-			"a stopped child does not hold its parent's work", ownerRoot, root.Phase, holdsSlot(t, rig.pool, ownerRoot),
-			startsOf(t, rig.pool, ownerRoot), childrenFirstNotices(t, rig.pool, ownerRoot))
+	if root.Status != "in_progress" || root.Awaiting != nil || !slices.Contains(reads, ownerRoot) || !holdsSlot(t, rig.pool, ownerRoot) ||
+		len(childrenFirstNotices(t, rig.pool, ownerRoot)) != 0 {
+		t.Fatalf("%s once its gate opened stands at %s in %s, awaiting %+v, holding a slot %t, task reads %v, children-first notices %+v; "+
+			"want it active on its slot with its selected work read from Dispatch: a stopped child does not hold its parent's work",
+			ownerRoot, root.Phase, root.Status, root.Awaiting, holdsSlot(t, rig.pool, ownerRoot), reads, childrenFirstNotices(t, rig.pool, ownerRoot))
 	}
 	stillStopped("while its root works", ownerChild, ownerSibling, ownerGrandchild)
 
@@ -710,9 +711,11 @@ func TestAChildsOwnTodoDuringItsRootsStopReentersItAtTheRootsResume(t *testing.T
 			rig.personMove(ownerRoot, "backlog", true)
 			rig.noticesOfStop(ownerRoot, stopDescendants()...)
 			before := issue(t, rig.pool, ownerChild)
+			moved := rig.nextSeq(ownerChild)
 			rig.moveBy(ownerChild, "todo", false, by)
 			rig.personMove(ownerRoot, "todo", true)
 			settleOwedPasses(t, rig.pool, rig.admission)
+			listProvenTodo(t, rig.pool, rig.admission, ownerChild, moved)
 			if got := issue(t, rig.pool, ownerChild); got.Phase == phase.Done || got.Generation != before.Generation+1 {
 				t.Fatalf("%s after a %s's todo during its root's stop and the root's resume stands at %s, generation %d; want it re-entered at generation %d",
 					ownerChild, by, got.Phase, got.Generation, before.Generation+1)

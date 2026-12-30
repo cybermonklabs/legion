@@ -33,7 +33,7 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 		putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "child", Tree: root, Parent: &parent, Phase: phase.Done, Generation: 1, Status: "done", Rank: "C", LastDispatchSeq: 1})
 		confirmNeverMerged(t, pool, child)
 		apply(t, pool, admission, "root-unlabeled", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root, Rank: "B"}, engine)
-		apply(t, pool, admission, "child-reopened-unlabeled", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: "C"}, engine)
+		apply(t, pool, admission, "child-reopened-unlabeled", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: "child", Parent: root, Rank: "C"}, engine)
 		apply(t, pool, admission, "root-relabeled", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: root, Rank: "B", HandedOver: handed}, engine)
 		want := putCopyRowAt10(t, pool, child)
 		stranded := issue(t, pool, child)
@@ -45,6 +45,7 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 			t.Fatalf("ApplyFact active-done: %v", err)
 		}
 		assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
+		listProvenTodo(t, pool, admission, child, 2)
 		if got := issue(t, pool, child); got.Tree != root || got.Phase != phase.Admitted || got.Generation != 2 ||
 			got.LastDispatchSeq != 20 || got.Status != "todo" || got.Parent == nil || *got.Parent != root {
 			t.Fatalf("child after its root is promoted = %#v, want it re-entered from its record: phase admitted, generation 2, todo under %s at 20", got, root)

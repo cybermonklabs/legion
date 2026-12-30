@@ -3,6 +3,7 @@ package admit
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -11,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // namedStopRun is one row of flow_runs. Step runs are rows of step_starts, which a leave can end
@@ -123,12 +123,7 @@ func TestANamedChildsStopEndsItsFlowRunAndItsOwnTodoStartsANewOne(t *testing.T) 
 		stop func(rig *ownerRig)
 	}{
 		{name: "a person's backlog", by: ownerChild, stop: func(rig *ownerRig) { rig.personMove(ownerChild, "backlog", false) }},
-		{name: "a stop from another project", by: "OTHER-1", stop: func(rig *ownerRig) {
-			fact := intake.StopReached{Issue: ownerChild, By: "OTHER-1", Cause: record.StopBacklog, BySeq: 1}
-			if result, err := applyRankedFact(rig.t, rig.t.Context(), rig.pool, "dispatch", "stop-reached", fact, rig.engine, rig.admission); err != nil || result.Refusal != nil {
-				rig.t.Fatalf("apply the stop of %s by %s: refusal %+v, error %v", ownerChild, fact.By, result.Refusal, err)
-			}
-		}},
+		{name: "a stop from another project", by: "OTHER-1", stop: func(rig *ownerRig) { rig.stopNotice(ownerChild, "OTHER-1", 1) }},
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			t.Parallel()
@@ -143,8 +138,11 @@ func TestANamedChildsStopEndsItsFlowRunAndItsOwnTodoStartsANewOne(t *testing.T) 
 			seedNamedStopRun(t, rig.pool, ownerRoot)
 
 			rig.personMove(ownerRoot, "backlog", true)
+			rig.noticesOfStop(ownerRoot, stopDescendants()...)
 			rig.personMove(ownerRoot, "todo", true)
 			settleOwedPasses(t, rig.pool, rig.admission)
+			var reads []string
+			rig.admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 			for _, step := range []struct {
 				id   string
 				fact intake.Fact
@@ -157,8 +155,9 @@ func TestANamedChildsStopEndsItsFlowRunAndItsOwnTodoStartsANewOne(t *testing.T) 
 				}
 			}
 			settleOwedPasses(t, rig.pool, rig.admission)
-			if root := issue(t, rig.pool, ownerRoot); root.Phase != phase.Planning {
-				t.Fatalf("premise: %s once its gate opened stands at %s, want planning", ownerRoot, root.Phase)
+			if root := issue(t, rig.pool, ownerRoot); root.Status != "in_progress" || root.Awaiting != nil || !slices.Contains(reads, ownerRoot) {
+				t.Fatalf("premise: %s once its gate opened stands at %s in %s, awaiting %+v, task reads %v; want it active with its selected work read from Dispatch",
+					ownerRoot, root.Phase, root.Status, root.Awaiting, reads)
 			}
 			if run := namedStopRunByID(t, rig.pool, ownerChild, seeded); run.endedAt == nil {
 				t.Fatalf("premise: the root's stop left the seeded flow run %d of %s open", seeded, ownerChild)

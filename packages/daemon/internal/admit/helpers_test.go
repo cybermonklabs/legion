@@ -477,6 +477,15 @@ func handOverEvent(child, parent string, seq int64) intake.DispatchIssue {
 		Title: child, Parent: parent, Rank: "B", HandedOver: handed, DaemonActor: true}
 }
 
+func listProvenTodo(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string, moved int64) {
+	t.Helper()
+	recorded := issue(t, pool, key)
+	seq := max(recorded.LastDispatchSeq, moved)
+	listed := provenListing(dispatch.IssueSummary{Key: key, ResolvedRepo: recorded.Repo, Title: recorded.Title, Status: "todo", Parent: recorded.Parent,
+		Rank: recorded.Rank, HandedOver: recorded.HandedOver, LastSeq: seq}, moved)
+	reconcileListed(t, pool, admission, []intake.DispatchIssue{listed}, max(seq, 10), max(seq, 10), true)
+}
+
 func reconcileListed(t *testing.T, pool *pgxpool.Pool, admission *Admission, listed []intake.DispatchIssue, target, ackFloorStream int64, idle bool) []string {
 	t.Helper()
 	position := intake.DispatchConsumerPosition{AckFloorStream: ackFloorStream, Idle: idle}
