@@ -123,32 +123,61 @@ lease_expires_at: 2026-10-03T03:36:40Z
 source: the broker AGENT_SECRETS_URL names (AWS Secrets Manager)
 ```
 
-`agent-secrets self --json` names, for each grant and pending request, the session that sent its
-request as `request_session_id`, null when the request named none, and when the broker wrote the
-request as `created_at`. `session_id` is the enrollment's session where the enrollment records one,
-as a helper's enrollment does, so it is the same for every session of that enrollment;
+`agent-secrets self --json` names, for each grant and pending request, the session that sent its request as `request_session_id`.
+It is null when the request named no session.
+Each entry's `created_at` is when the broker wrote the request.
+`session_id` is the enrollment's session where the enrollment records one, as a helper's enrollment does, so it is the same for every session of that enrollment.
 `request_session_id` tells one session's grants apart from another's.
-`agent-secrets status <request id> --json` gives the same `request_session_id` beside the request's
-`created_at`. The broker does not check that the session a request names is the caller's own.
+`agent-secrets status <request id> --json` gives the same `request_session_id` beside the request's `created_at`.
+The broker does not check that the session a request names is the caller's own.
 
 ## Find the processes that hold a grant's values
 
-Ending a grant stops the broker from releasing its values again, but a command that
-`agent-secrets NAME... -- command` already ran keeps them in its environment until it exits. So
-that whoever ends a session can find and stop those processes, the use command writes a release
-record just before its command takes its place, when `XDG_RUNTIME_DIR` is set:
+Ending a grant stops the broker from releasing its values again.
+A command that `agent-secrets NAME... -- command` already ran keeps them in its environment until it exits, and so does each process it starts.
+So that whoever ends a session can find and stop those processes, a use command records its release when `XDG_RUNTIME_DIR` is set:
 
 ```text
 $XDG_RUNTIME_DIR/agent-secrets/releases/<pid>
 ```
 
-The `releases` directory is mode 0700 and each record is mode 0600. A record holds no secret value.
-It is one JSON object:
+The `releases` directory is mode 0700 and each record is mode 0600.
+A record holds no secret value.
+It names the process the use command became.
+The processes that command starts inherit its environment, so a reader that stops a recorded process stops its descendants too.
+
+### When a record is written
+
+With `XDG_RUNTIME_DIR` set, a reader can rely on this: every process that a use command released a value to has a record, under the same `XDG_RUNTIME_DIR`.
+
+- The use command writes its release, with no names yet, before it asks the broker for the values.
+  Just before its command takes its place, it adds the names.
+
+- If it cannot write the record, it runs nothing and exits 1.
+  The message says why, such as a directory that lets other users in, a symbolic link, or an `XDG_RUNTIME_DIR` that names no directory.
+  It names the directory by `$XDG_RUNTIME_DIR` and never prints the variable's value.
+  To run without a record, unset `XDG_RUNTIME_DIR`.
+
+- If a revoke on this machine marks the release ended between those two steps, the command does not run.
+  So once `agent-secrets revoke` has returned, every process that holds or will hold the grant's values is in a record that names the grant.
+
+- The use command never follows a symbolic link at `XDG_RUNTIME_DIR`, at either directory under it, at the lock or at a record's name.
+
+- It refuses a release into `XDG_RUNTIME_DIR` or a variable it reads its session from (`OMP_SESSION_ID`, `ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID`), since a use command that it runs would write that value into its own record.
+
+With `XDG_RUNTIME_DIR` unset, the use command writes no record and runs as before.
+A process that reads the records has the same environment, so it knows there are none.
+Records are written on Linux only.
+
+### The format
+
+A record is one JSON object:
 
 ```json
 {
   "version": 1,
   "pid": 41736,
+  "pid_namespace": "pid:[4026531836]",
   "start_time": "91234567",
   "releases": [
     {
@@ -163,46 +192,57 @@ It is one JSON object:
 }
 ```
 
-- `version` is 1. A reader skips a record of any other version.
-- `pid` is the process, as the file name gives it, in the pid namespace of the process that wrote
-  the record.
-- `start_time` is field 22 of `/proc/<pid>/stat`, the clock tick the process started at, as a
-  decimal string. `exec` keeps it, so it names the command that the use command became.
-- `releases` has one entry for each use command the process became. A use command that runs
-  another (`agent-secrets A -- agent-secrets B -- command`) keeps A's variables, so its process
-  holds both releases.
-- `grant_id` and `request_id` are the grant whose values the process holds and the request it rests on.
-- `session_id` is the session the use command named, null when it named none. When the broker
-  answered with a live grant that another session of the same enrollment asked for, it differs
-  from that request's `request_session_id`.
-- `expires_at` is when the grant expires, null for a grant that lasts until its session ends. From
-  that time, treat the release as ended.
-- `ended_at` is when a revoke made on this machine ended the grant, null until then.
-- `names` gives each granted name with the variable it went in: `NAME` goes in `NAME`, and
-  `NAME=VARIABLE` in `VARIABLE` alone.
+- `version` is 1.
+  Every version keeps `version`, `pid`, `pid_namespace` and `start_time`.
 
-A reader follows these rules:
+- `pid` is the process, as the file name gives it.
+
+- `pid_namespace` is the writer's `/proc/self/ns/pid` link, which names the pid namespace `pid` belongs to.
+
+- `start_time` is field 22 of `/proc/<pid>/stat`, the clock tick the process started at, as a decimal string.
+  `exec` keeps it, so it names the command that the use command became.
+
+- `releases` has one entry for each use command the process became.
+  A use command that runs another (`agent-secrets A -- agent-secrets B -- command`) keeps A's variables, so its process can hold both releases.
+
+- `grant_id` and `request_id` are the grant whose values the process holds and the request it rests on.
+
+- `session_id` is the session the use command named, null when it named none.
+  When the broker answered with a live grant that another session of the same enrollment asked for, it differs from that request's `request_session_id`.
+
+- `expires_at` is when the grant expires.
+  It is null for a grant that lasts until its session ends, and until `names` is filled in.
+
+- `ended_at` is when a revoke on this machine succeeded at the broker, as the revoking client saw it, and null until then.
+  A revoke that finds the release already ended leaves the first time.
+
+- `names` gives each granted name with the variable it went in: `NAME` goes in `NAME`, and `NAME=VARIABLE` in `VARIABLE` alone.
+  It is empty while the use command has not yet received the values; that use command either fills it in or exits without running its command.
+  When a nested use command replaces or removes a variable, the earlier release no longer names it, and an earlier release left with no variable is removed.
+
+### Reading the records
 
 - Only a file named by a pid in plain decimal digits, with no sign and no leading zero, is a record.
   `.lock`, `.writing` and every other name are not.
-- A record is stale, and the reader ignores it, when `/proc/<pid>/stat` is missing, the state in
-  its field 3 is `Z` or `X`, or its field 22 differs from `start_time`. The next write or revoke
-  removes stale records.
-- A revoke marks its grant's releases ended and leaves the record, since the process still holds the
-  values.
-- Only a revoke made on this machine, under the same `XDG_RUNTIME_DIR`, sets `ended_at`:
-  `agent-secrets revoke`, `agent-secrets grant revoke`, and the revoke a use command makes when the
-  broker gives its request a lifetime other than its `--ttl`. A revoke made anywhere else, in
-  Dispatch, by the end of the session or from another machine, leaves the file as it is, so ask the
-  broker with `agent-secrets self --json` whether a grant is still live.
-- Writers hold an exclusive `flock` on `releases/.lock` and put a complete file in place by renaming
-  it, so a reader sees a whole record and needs no lock.
 
-With `XDG_RUNTIME_DIR` unset, the use command writes no record and prints no warning: a process that
-reads the records has the same environment, so it knows there are none. A record that cannot be
-written, for example because the `releases` directory lets other users in or a symbolic link stands
-where a directory should be, leaves the command to run, and the use command prints a warning on
-standard error. Records are written on Linux only.
+- Read a record only in the pid namespace its `pid_namespace` names.
+  Writers, revokes and readers that share one `XDG_RUNTIME_DIR` must share one pid namespace; a use command refuses to write over the record of another namespace at its pid.
+
+- A record is stale when `/proc/<pid>/stat` is missing, the state in its field 3 is `Z` or `X`, or its field 22 differs from `start_time`.
+  A reader ignores a stale record.
+  Writers and revokes remove a stale record of their own namespace, and leave a record whose process they cannot read.
+
+- Skip a record of a version you do not know, except to judge it stale by its first four fields.
+
+- A grant has ended once `ended_at` is set or `expires_at` has passed.
+  Its processes still hold its values, so a revoke leaves the record in place.
+
+- Only a revoke made on this machine, under the same `XDG_RUNTIME_DIR`, sets `ended_at`: `agent-secrets revoke`, `agent-secrets grant revoke`, and the revoke a use command makes when the broker gives its request a lifetime other than its `--ttl`.
+  A revoke made anywhere else, in Dispatch, by the end of the session or from another machine, leaves the file as it is.
+  Ask the broker with `agent-secrets self --json` whether a grant is still live.
+
+- Writers hold an exclusive `flock` on `releases/.lock` and put a complete file in place by renaming it, so a reader sees a whole record and needs no lock.
+  A record is never longer than 1 MiB.
 
 ## End every session's access to a secret
 

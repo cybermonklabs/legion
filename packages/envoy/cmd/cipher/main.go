@@ -135,11 +135,13 @@ AGENT_SECRETS_MACHINE_* / AGENT_SECRETS_POOL_* settings reads them from
                              a sign-in on this machine does not; falls back to ENVOY_SESSION_ID,
                              then CLAUDE_CODE_SESSION_ID, so a harness that sets one of those
                              instead still names its session
-  XDG_RUNTIME_DIR            where a use command records its release before its command runs:
-                             agent-secrets/releases/<pid>, owner-only, naming the grant, the
-                             request, the session, the process's start and each NAME with its
-                             VARIABLE, never a value; revoke and grant revoke mark the grant's
-                             records ended; unset, no record is written
+  XDG_RUNTIME_DIR            where a use command records its release, from before it asks for
+                             the values: agent-secrets/releases/<pid>, owner-only, naming the
+                             grant, the request, the session, the process's start and each NAME
+                             with its VARIABLE, never a value; a run that cannot write its record
+                             runs nothing; revoke and grant revoke mark the grant's records ended,
+                             and a run whose release they mark before its command runs runs
+                             nothing; unset, no record is written
   AGENT_SECRETS_PERSON       which person a session acts for, where more than one has signed in
                              on this machine with agent-secrets login; with one sign-in it is
                              that person, and with more and this unset every form that needs a
@@ -1147,6 +1149,15 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	var session *string
+	if own := requestSessionID(); own != "" {
+		session = &own
+	}
+	pending, err := beginRelease(environ, recordedRelease{GrantID: *grantID, RequestID: requestID, SessionID: session})
+	if err != nil {
+		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run: with XDG_RUNTIME_DIR set, a run that cannot record its release runs nothing\n", err)
+		return 1
+	}
 	values, err := c.GrantValues(ctx, signer, *grantID, releaseCall{Command: record.ClipCommand(command), Reason: *reason})
 	if err != nil {
 		refuse(stderr, "agent-secrets", src(), err)
@@ -1195,11 +1206,10 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	var session *string
-	if own := requestSessionID(); own != "" {
-		session = &own
+	if err := pending.complete(os.Environ(), childEnv, values.ExpiresAt, released.pairs); err != nil {
+		fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
+		return 1
 	}
-	recordRelease(environ, recordedRelease{GrantID: *grantID, RequestID: requestID, SessionID: session, ExpiresAt: values.ExpiresAt, Names: released.pairs}, stderr)
 	fmt.Fprintf(stderr, "agent-secrets: %s from %s\n", strings.Join(names, ", "), src())
 	if err := syscall.Exec(path, command, childEnv); err != nil {
 		fmt.Fprintf(stderr, "agent-secrets: exec %s: %v\n", command[0], err)

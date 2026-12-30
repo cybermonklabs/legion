@@ -24,10 +24,11 @@ const goneProcess = 1 << 22
 
 // recordFile is the release record's documented format, read apart from the code that writes it.
 type recordFile struct {
-	Version   int    `json:"version"`
-	PID       int    `json:"pid"`
-	StartTime string `json:"start_time"`
-	Releases  []struct {
+	Version      int    `json:"version"`
+	PID          int    `json:"pid"`
+	PIDNamespace string `json:"pid_namespace"`
+	StartTime    string `json:"start_time"`
+	Releases     []struct {
 		GrantID   string     `json:"grant_id"`
 		RequestID string     `json:"request_id"`
 		SessionID *string    `json:"session_id"`
@@ -90,9 +91,24 @@ func (h *heldUse) end() int {
 	return h.code
 }
 
+func ownNamespace(t *testing.T) string {
+	t.Helper()
+	namespace, err := os.Readlink("/proc/self/ns/pid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return namespace
+}
+
+// plantRecord writes a record of this pid namespace, as an earlier process would have.
 func plantRecord(t *testing.T, dir string, pid int, start, grant string) string {
 	t.Helper()
-	data, err := json.Marshal(map[string]any{"version": 1, "pid": pid, "start_time": start,
+	return plantRecordOf(t, dir, pid, ownNamespace(t), start, grant)
+}
+
+func plantRecordOf(t *testing.T, dir string, pid int, namespace, start, grant string) string {
+	t.Helper()
+	data, err := json.Marshal(map[string]any{"version": 1, "pid": pid, "pid_namespace": namespace, "start_time": start,
 		"releases": []map[string]any{{"grant_id": grant, "request_id": "planted", "session_id": nil, "expires_at": nil, "ended_at": nil, "names": []any{}}}})
 	if err != nil {
 		t.Fatal(err)
@@ -133,9 +149,9 @@ func (r *pendingRig) readRecord(dir string, pid int) recordFile {
 		r.t.Fatalf("the release record %s is no JSON record: %v: %s", path, err, data)
 	}
 	stat, _ := r.statFields(pid)
-	if record.Version != 1 || record.PID != pid || len(stat) < 20 || record.StartTime != stat[19] {
-		r.t.Errorf("the release record %s names version %d, pid %d, start %q; want version 1, pid %d and the start /proc/%d/stat gives, %q",
-			path, record.Version, record.PID, record.StartTime, pid, pid, stat)
+	if record.Version != 1 || record.PID != pid || len(stat) < 20 || record.StartTime != stat[19] || record.PIDNamespace != ownNamespace(r.t) {
+		r.t.Errorf("the release record %s names version %d, pid %d, start %q, pid namespace %q; want version 1, pid %d, the start /proc/%d/stat gives, %q, and %q",
+			path, record.Version, record.PID, record.StartTime, record.PIDNamespace, pid, pid, stat, ownNamespace(r.t))
 	}
 	return record
 }
@@ -185,6 +201,17 @@ func TestAUseCommandRecordsItsReleaseUntilItsGrantIsRevoked(t *testing.T) {
 		}
 	}
 
+	if err := os.Chmod(releases, 0o711); err != nil {
+		t.Fatal(err)
+	}
+	code, out, stderr := rig.as("session-a", "TEST_SECRET", "--reason", "read the invoices", "--ttl", firstTTL, "--wait", "0s", "--", "sh", "-c", "echo ran")
+	if code != 1 || out != "" || !strings.Contains(stderr, "lets other users in") || !strings.Contains(stderr, "nothing was run") || strings.Contains(stderr, rig.machine.runtime) {
+		t.Errorf("a use command whose releases directory others may enter: exit %d, stdout %q, stderr %q; want exit 1, nothing run, and a refusal that names the mode and not the directory's path", code, out, stderr)
+	}
+	if err := os.Chmod(releases, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
 	stale := plantRecord(t, releases, goneProcess, "1", grant)
 	if code, out, stderr := rig.as("session-a", "revoke", grant); code != 0 {
 		t.Fatalf("revoke %s: exit %d, stdout %q, stderr %q", grant, code, out, stderr)
@@ -205,7 +232,7 @@ func TestAUseCommandRecordsItsReleaseUntilItsGrantIsRevoked(t *testing.T) {
 
 func unitRelease(grant string) recordedRelease {
 	session := "session-unit"
-	return recordedRelease{GrantID: grant, RequestID: "request-of-" + grant, SessionID: &session, Names: []releasedPair{{Name: "DEMO", Variable: "DEMO"}}}
+	return recordedRelease{GrantID: grant, RequestID: "request-of-" + grant, SessionID: &session}
 }
 
 func ownRecordPath(runtime string) string {
@@ -239,8 +266,19 @@ func makeRecordDirs(t *testing.T, runtime string, base, releases fs.FileMode) st
 	return dir
 }
 
-// TestAReleaseRecordsEachNameWithTheVariableItWentIn: NAME goes in NAME and NAME=VARIABLE in
-// VARIABLE alone, and the record says which.
+// recordRun begins and completes one release of grant into names, its command starting from
+// held and getting childEnv.
+func recordRun(t *testing.T, environ []string, grant string, held, childEnv []string, names ...releasedPair) {
+	t.Helper()
+	pending, err := beginRelease(environ, unitRelease(grant))
+	if err != nil || pending == nil {
+		t.Fatalf("beginRelease(%s) = %v, %v; want a pending release", grant, pending, err)
+	}
+	if err := pending.complete(held, childEnv, nil, names); err != nil {
+		t.Fatalf("complete(%s): %v", grant, err)
+	}
+}
+
 func TestAReleaseRecordsEachNameWithTheVariableItWentIn(t *testing.T) {
 	t.Parallel()
 	args, err := parseNameArgs([]string{"PLAIN", "MOVED=ELSEWHERE"})
@@ -256,50 +294,125 @@ func TestAReleaseRecordsEachNameWithTheVariableItWentIn(t *testing.T) {
 	}
 }
 
-// TestARunThatRunsAnotherKeepsBothReleases: a use command that runs another as the same process
-// leaves that process holding both runs' values, so its record holds both releases; a record an
-// earlier process of the pid left is replaced.
+// A use command that runs another as the same process leaves that process holding both runs'
+// values, while a record an earlier process of the pid left is replaced.
 func TestARunThatRunsAnotherKeepsBothReleases(t *testing.T) {
 	t.Parallel()
 	runtime := t.TempDir()
 	environ := []string{"XDG_RUNTIME_DIR=" + runtime}
-	releases := makeRecordDirs(t, runtime, 0o700, 0o700)
-	plantRecord(t, releases, os.Getpid(), "1", "grant-of-an-earlier-process")
-	for _, grant := range []string{"grant-outer", "grant-inner"} {
-		if err := writeReleaseRecord(environ, os.Getpid(), unitRelease(grant)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	plantRecord(t, makeRecordDirs(t, runtime, 0o700, 0o700), os.Getpid(), "1", "grant-of-an-earlier-process")
+	recordRun(t, environ, "grant-outer", nil, []string{"OUTER=outer-value"}, releasedPair{Name: "OUTER", Variable: "OUTER"})
+	recordRun(t, environ, "grant-inner", []string{"OUTER=outer-value"}, []string{"OUTER=outer-value", "INNER=inner-value"}, releasedPair{Name: "INNER", Variable: "INNER"})
 	record := readOwnRecord(t, runtime)
-	if len(record.Releases) != 2 || record.Releases[0].GrantID != "grant-outer" || record.Releases[1].GrantID != "grant-inner" {
-		t.Errorf("the record holds %+v; want grant-outer, then grant-inner", record.Releases)
+	if len(record.Releases) != 2 || record.Releases[0].GrantID != "grant-outer" || len(record.Releases[0].Names) != 1 ||
+		record.Releases[1].GrantID != "grant-inner" || len(record.Releases[1].Names) != 1 || record.PIDNamespace != ownNamespace(t) {
+		t.Errorf("the record is %+v; want grant-outer in OUTER, then grant-inner in INNER, in pid namespace %s", record, ownNamespace(t))
 	}
 }
 
-// TestNoReleaseRecordIsWrittenThroughALink: a link where a directory of the records should be
-// stops the write, and one at the record's own name is replaced, never followed.
+// The command a nested use command runs no longer holds an earlier release's value in a variable
+// the nested run replaced or took away, and an earlier release left with no variable is no longer
+// held at all.
+func TestARunThatReplacesAVariableTakesItFromTheEarlierRelease(t *testing.T) {
+	t.Parallel()
+	runtime := t.TempDir()
+	environ := []string{"XDG_RUNTIME_DIR=" + runtime}
+	outer := []string{"SHARED=a-value", "KEPT=kept-value", "TAKEN=taken-value"}
+	recordRun(t, environ, "grant-a", nil, outer,
+		releasedPair{Name: "A", Variable: "SHARED"}, releasedPair{Name: "KEEP", Variable: "KEPT"}, releasedPair{Name: "TAKE", Variable: "TAKEN"})
+	recordRun(t, environ, "grant-b", outer, []string{"SHARED=b-value", "KEPT=kept-value"}, releasedPair{Name: "B", Variable: "SHARED"})
+	record := readOwnRecord(t, runtime)
+	want := []releasedPair{{Name: "KEEP", Variable: "KEPT"}}
+	if len(record.Releases) != 2 || !slices.Equal(record.Releases[0].Names, want) || record.Releases[1].GrantID != "grant-b" {
+		t.Fatalf("the record holds %+v; want grant-a in KEPT alone, then grant-b", record.Releases)
+	}
+	recordRun(t, environ, "grant-c", []string{"SHARED=b-value", "KEPT=kept-value"}, []string{"SHARED=c-value", "KEPT=c-value"},
+		releasedPair{Name: "C", Variable: "SHARED"}, releasedPair{Name: "C2", Variable: "KEPT"})
+	if record := readOwnRecord(t, runtime); len(record.Releases) != 1 || record.Releases[0].GrantID != "grant-c" {
+		t.Errorf("the record holds %+v; want grant-c alone, since it replaced every variable of the others", record.Releases)
+	}
+}
+
+// A revoke on this machine can land after the broker released a run's values and before its
+// command runs; the run must then run nothing, or a reader that read the records after the revoke
+// would miss the process. The control revokes after the command runs.
+func TestARevokeBetweenReleaseAndRunRunsNothing(t *testing.T) {
+	t.Parallel()
+	runtime := t.TempDir()
+	environ := []string{"XDG_RUNTIME_DIR=" + runtime}
+	const grant = "4f0e9b6d-58a7-4c1e-9d0b-2a6c7e5f3b18"
+	pending, err := beginRelease(environ, unitRelease(grant))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := endReleaseRecords(environ, grant, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	err = pending.complete(nil, []string{"DEMO=value"}, nil, []releasedPair{{Name: "DEMO", Variable: "DEMO"}})
+	var ended errEndedBeforeRun
+	if !errors.As(err, &ended) || ended.grantID != grant {
+		t.Errorf("complete after a revoke = %v; want errEndedBeforeRun for %s", err, grant)
+	}
+	if record := readOwnRecord(t, runtime); len(record.Releases) != 1 || record.Releases[0].EndedAt == nil || len(record.Releases[0].Names) != 0 {
+		t.Errorf("the record holds %+v; want the release ended, with no names", record.Releases)
+	}
+
+	runtime = t.TempDir()
+	environ = []string{"XDG_RUNTIME_DIR=" + runtime}
+	recordRun(t, environ, grant, nil, []string{"DEMO=value"}, releasedPair{Name: "DEMO", Variable: "DEMO"})
+	if err := endReleaseRecords(environ, grant, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if record := readOwnRecord(t, runtime); len(record.Releases) != 1 || record.Releases[0].EndedAt == nil || len(record.Releases[0].Names) != 1 {
+		t.Errorf("control: the record holds %+v; want the run's release ended, with its name", record.Releases)
+	}
+}
+
 func TestNoReleaseRecordIsWrittenThroughALink(t *testing.T) {
 	t.Parallel()
-	for _, linked := range []string{"agent-secrets", filepath.Join("agent-secrets", "releases")} {
-		t.Run(linked+" is a link", func(t *testing.T) {
+	for _, row := range []struct {
+		name, linked, refusal string
+	}{
+		{"XDG_RUNTIME_DIR is a link", "", "$XDG_RUNTIME_DIR is a symbolic link"},
+		{"agent-secrets is a link", "agent-secrets", "$XDG_RUNTIME_DIR/agent-secrets is a symbolic link"},
+		{"releases is a link", filepath.Join("agent-secrets", "releases"), "$XDG_RUNTIME_DIR/agent-secrets/releases is a symbolic link"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			runtime, elsewhere := t.TempDir(), t.TempDir()
-			if err := os.MkdirAll(filepath.Dir(filepath.Join(runtime, linked)), 0o700); err != nil {
+			runtime, elsewhere := filepath.Join(t.TempDir(), "run"), t.TempDir()
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(runtime, row.linked)), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(elsewhere, filepath.Join(runtime, linked)); err != nil {
+			if err := os.Symlink(elsewhere, filepath.Join(runtime, row.linked)); err != nil {
 				t.Fatal(err)
 			}
-			var stderr strings.Builder
-			recordRelease([]string{"XDG_RUNTIME_DIR=" + runtime}, unitRelease("grant-one"), &stderr)
+			pending, err := beginRelease([]string{"XDG_RUNTIME_DIR=" + runtime}, unitRelease("grant-one"))
+			if pending != nil || err == nil || !strings.Contains(err.Error(), row.refusal) || strings.Contains(err.Error(), runtime) {
+				t.Errorf("beginRelease = %v, %v; want the refusal %q, which does not print the path", pending, err, row.refusal)
+			}
 			if entries, err := os.ReadDir(elsewhere); err != nil || len(entries) != 0 {
 				t.Errorf("the link's target holds %d entries (read error %v); want none", len(entries), err)
 			}
-			if !strings.Contains(stderr.String(), "is a symbolic link") || !strings.Contains(stderr.String(), "no release record names this command") {
-				t.Errorf("stderr %q; want the warning that names the link", stderr.String())
-			}
 		})
 	}
+	t.Run("the lock is a link", func(t *testing.T) {
+		t.Parallel()
+		runtime := t.TempDir()
+		dir := makeRecordDirs(t, runtime, 0o700, 0o700)
+		if err := os.WriteFile(filepath.Join(dir, "sibling"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("sibling", filepath.Join(dir, ".lock")); err != nil {
+			t.Fatal(err)
+		}
+		pending, err := beginRelease([]string{"XDG_RUNTIME_DIR=" + runtime}, unitRelease("grant-one"))
+		if pending != nil || err == nil || !strings.Contains(err.Error(), "is not a regular file of its own") {
+			t.Errorf("beginRelease = %v, %v; want the refusal of the lock", pending, err)
+		}
+		if _, err := os.Lstat(ownRecordPath(runtime)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("stat of the record: %v; want no record", err)
+		}
+	})
 	t.Run("the record's name is a link", func(t *testing.T) {
 		t.Parallel()
 		runtime := t.TempDir()
@@ -311,9 +424,7 @@ func TestNoReleaseRecordIsWrittenThroughALink(t *testing.T) {
 		if err := os.Symlink(target, ownRecordPath(runtime)); err != nil {
 			t.Fatal(err)
 		}
-		if err := writeReleaseRecord([]string{"XDG_RUNTIME_DIR=" + runtime}, os.Getpid(), unitRelease("grant-one")); err != nil {
-			t.Fatal(err)
-		}
+		recordRun(t, []string{"XDG_RUNTIME_DIR=" + runtime}, "grant-one", nil, nil)
 		if data, err := os.ReadFile(target); err != nil || string(data) != "kept" {
 			t.Errorf("the link's target holds %q (read error %v); want it untouched", data, err)
 		}
@@ -323,107 +434,229 @@ func TestNoReleaseRecordIsWrittenThroughALink(t *testing.T) {
 	})
 }
 
-// TestReleaseRecordsStayOutOfADirectoryOthersCanReach: no record goes in a releases directory
-// another user may enter, or under an agent-secrets directory another user may write in; one that
-// another user may only read is the one the key directory may already be.
+// An agent-secrets directory others may only read is allowed because the key directory may
+// already be one. A refusal names the directory by XDG_RUNTIME_DIR, since its path is a value.
 func TestReleaseRecordsStayOutOfADirectoryOthersCanReach(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name           string
-		base, releases fs.FileMode
-		written        bool
+		name                    string
+		runtime, base, releases fs.FileMode
+		refused                 string
 	}{
-		{"a releases directory others may enter", 0o700, 0o711, false},
-		{"an agent-secrets directory others may write in", 0o730, 0o700, false},
-		{"an agent-secrets directory others may read", 0o755, 0o700, true},
+		{"an XDG_RUNTIME_DIR others may write in", 0o777, 0o700, 0o700, "$XDG_RUNTIME_DIR is mode 0777"},
+		{"a releases directory others may enter", 0o700, 0o700, 0o711, "$XDG_RUNTIME_DIR/agent-secrets/releases is mode 0711"},
+		{"an agent-secrets directory others may write in", 0o700, 0o730, 0o700, "$XDG_RUNTIME_DIR/agent-secrets is mode 0730"},
+		{"an XDG_RUNTIME_DIR and an agent-secrets directory others may read", 0o755, 0o755, 0o700, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			runtime := t.TempDir()
 			makeRecordDirs(t, runtime, row.base, row.releases)
-			var stderr strings.Builder
-			recordRelease([]string{"XDG_RUNTIME_DIR=" + runtime}, unitRelease("grant-one"), &stderr)
-			_, err := os.Lstat(ownRecordPath(runtime))
+			if err := os.Chmod(runtime, row.runtime); err != nil {
+				t.Fatal(err)
+			}
+			pending, err := beginRelease([]string{"XDG_RUNTIME_DIR=" + runtime}, unitRelease("grant-one"))
+			_, statErr := os.Lstat(ownRecordPath(runtime))
 			switch {
-			case row.written && (err != nil || stderr.Len() != 0):
-				t.Errorf("stat error %v, stderr %q; want the record written and no warning", err, stderr.String())
-			case !row.written && (!errors.Is(err, fs.ErrNotExist) || !strings.Contains(stderr.String(), "which lets other users in")):
-				t.Errorf("stat error %v, stderr %q; want no record and the warning that names the mode", err, stderr.String())
+			case row.refused == "" && (err != nil || pending == nil || statErr != nil):
+				t.Errorf("beginRelease = %v, %v, stat error %v; want the record written", pending, err, statErr)
+			case row.refused != "" && (pending != nil || err == nil || !strings.Contains(err.Error(), row.refused) || strings.Contains(err.Error(), runtime) || !errors.Is(statErr, fs.ErrNotExist)):
+				t.Errorf("beginRelease = %v, %v, stat error %v; want no record and the refusal %q, which does not print the path", pending, err, statErr, row.refused)
 			}
 		})
 	}
 }
 
-// TestARunWithoutXDGRuntimeDirWritesNoRecordAndSaysNothing: with XDG_RUNTIME_DIR unset, the run
-// writes no record and, since the session that would read the records has the same environment
-// and so knows there are none, warns of nothing; a revoke has nothing to mark.
-func TestARunWithoutXDGRuntimeDirWritesNoRecordAndSaysNothing(t *testing.T) {
+// With XDG_RUNTIME_DIR unset, the session that would read the records has the same environment,
+// so it knows there are none, and a run goes ahead without one.
+func TestARunWithoutXDGRuntimeDirWritesNoRecord(t *testing.T) {
 	t.Parallel()
 	environ := []string{"HOME=" + t.TempDir()}
-	if err := writeReleaseRecord(environ, os.Getpid(), unitRelease("grant-one")); !errors.Is(err, errNoRuntimeDir) {
-		t.Errorf("writeReleaseRecord without XDG_RUNTIME_DIR = %v; want errNoRuntimeDir", err)
+	pending, err := beginRelease(environ, unitRelease("grant-one"))
+	if pending != nil || err != nil {
+		t.Errorf("beginRelease without XDG_RUNTIME_DIR = %v, %v; want nil, nil", pending, err)
 	}
-	var stderr strings.Builder
-	recordRelease(environ, unitRelease("grant-one"), &stderr)
-	if stderr.Len() != 0 {
-		t.Errorf("stderr %q; want nothing", stderr.String())
+	if err := pending.complete(nil, nil, nil, nil); err != nil {
+		t.Errorf("complete of no pending release = %v; want nil", err)
 	}
 	if err := endReleaseRecords(environ, "grant-one", time.Now()); err != nil {
 		t.Errorf("endReleaseRecords without XDG_RUNTIME_DIR = %v; want nil", err)
 	}
 }
 
-// TestARelativeXDGRuntimeDirIsRefused: a relative XDG_RUNTIME_DIR names a different directory for
-// each working directory, so a reader would look somewhere else; the run writes nothing there and
-// says why.
-func TestARelativeXDGRuntimeDirIsRefused(t *testing.T) {
+// A relative XDG_RUNTIME_DIR names a different directory in each working directory, so a reader
+// would look elsewhere.
+func TestAnUnusableXDGRuntimeDirStopsTheRunWithoutPrintingIt(t *testing.T) {
 	t.Parallel()
-	var stderr strings.Builder
-	recordRelease([]string{"XDG_RUNTIME_DIR=relative/runtime"}, unitRelease("grant-one"), &stderr)
-	if !strings.Contains(stderr.String(), "is not an absolute path") || !strings.Contains(stderr.String(), "no release record names this command") {
-		t.Errorf("stderr %q; want the warning that names the relative path", stderr.String())
+	for _, row := range []struct{ value, refusal string }{
+		{"relative-secret-value", "is not an absolute path"},
+		{filepath.Join(t.TempDir(), "absent-secret-value"), "$XDG_RUNTIME_DIR: no such file or directory"},
+	} {
+		pending, err := beginRelease([]string{"XDG_RUNTIME_DIR=" + row.value}, unitRelease("grant-one"))
+		if pending != nil || err == nil || !strings.Contains(err.Error(), row.refusal) || strings.Contains(err.Error(), "secret-value") {
+			t.Errorf("beginRelease with XDG_RUNTIME_DIR %q = %v, %v; want the refusal %q, which does not print the value", row.value, pending, err, row.refusal)
+		}
 	}
-	if _, err := os.Lstat("relative"); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("stat of ./relative: %v; want it absent", err)
+	if _, err := os.Lstat("relative-secret-value"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("stat of ./relative-secret-value: %v; want it absent", err)
 	}
 }
 
-// TestARevokeMarksOnlyLiveRecordsOfItsGrant: a revoke marks its grant's release ended, once, in
-// each record whose process still runs, removes the records of processes that are gone, and leaves
-// every other release and every file that is no record as it was.
-func TestARevokeMarksOnlyLiveRecordsOfItsGrant(t *testing.T) {
+// A nested use command reads its runtime directory and its session from these variables, and would
+// write a value an outer run released there into its record or print it.
+func TestNoReleaseGoesInAVariableARecordIsWrittenFrom(t *testing.T) {
+	t.Parallel()
+	kinds := []SettingsKind{{Name: "stest", Variables: []string{"XDG_RUNTIME_DIR"}}}
+	for _, words := range [][]string{
+		{"DEMO=XDG_RUNTIME_DIR"}, {"DEMO=OMP_SESSION_ID"}, {"DEMO=ENVOY_SESSION_ID"}, {"DEMO=CLAUDE_CODE_SESSION_ID"}, {"DEMO=CODEX_THREAD_ID"},
+		{"OMP_SESSION_ID"}, {"stest.demo"},
+	} {
+		args, err := parseNameArgs(words)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := refuseNameArgs(args, kinds, nil); err == nil || !strings.Contains(err.Error(), "reads to record its release") {
+			t.Errorf("refuseNameArgs(%q) = %v; want the refusal of a variable a record is written from", words, err)
+		}
+	}
+	args, err := parseNameArgs([]string{"DEMO=OTHER"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := refuseNameArgs(args, kinds, nil); err != nil {
+		t.Errorf("control: refuseNameArgs(DEMO=OTHER) = %v; want nil", err)
+	}
+}
+
+// The broker takes a grant id in any spelling uuid.Parse reads. A record is removed only on
+// evidence that its process is gone: one of another pid namespace, one whose process cannot be
+// read, and every record while /proc does not answer for this process stay, and are marked.
+func TestARevokeMarksOnlyItsGrantsReleases(t *testing.T) {
+	t.Parallel()
+	const grant, other = "bdbfa865-aa2f-4374-89a6-eccbbc1f2219", "0f1e5b3a-18ef-4508-9146-b17ed6398b0a"
+	const foreign, unread = goneProcess + 1, goneProcess + 2
+	plant := func(t *testing.T) ([]string, string) {
+		runtime := t.TempDir()
+		environ := []string{"XDG_RUNTIME_DIR=" + runtime}
+		recordRun(t, environ, grant, nil, []string{"A=value"}, releasedPair{Name: "A", Variable: "A"})
+		recordRun(t, environ, other, []string{"A=value"}, []string{"A=value", "B=value"}, releasedPair{Name: "B", Variable: "B"})
+		dir := filepath.Join(runtime, "agent-secrets", "releases")
+		plantRecord(t, dir, goneProcess, "1", grant)
+		plantRecordOf(t, dir, foreign, "pid:[1]", "1", grant)
+		plantRecord(t, dir, unread, "1", grant)
+		if err := os.WriteFile(filepath.Join(dir, "0042"), []byte("not a record"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return environ, dir
+	}
+	unreadable := func(procAnswers bool) releaseLiveness {
+		return func(pid int) (string, error) {
+			switch {
+			case pid == os.Getpid() && !procAnswers, pid == unread:
+				return "", fs.ErrPermission
+			}
+			return processStart(pid)
+		}
+	}
+	endedOf := func(t *testing.T, dir string, pid int) []bool {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, strconv.Itoa(pid)))
+		if err != nil {
+			t.Fatalf("the record of pid %d: %v", pid, err)
+		}
+		var record releaseRecord
+		if err := json.Unmarshal(data, &record); err != nil {
+			t.Fatal(err)
+		}
+		var ended []bool
+		for _, r := range record.Releases {
+			ended = append(ended, r.EndedAt != nil)
+		}
+		return ended
+	}
+
+	environ, dir := plant(t)
+	first := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
+	for _, at := range []time.Time{first, first.Add(time.Hour)} {
+		if err := endReleaseRecordsWith(environ, strings.ToUpper(grant), at, unreadable(true)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := readOwnRecord(t, filepath.Dir(filepath.Dir(dir)))
+	if len(record.Releases) != 2 || record.Releases[0].EndedAt == nil || !record.Releases[0].EndedAt.Equal(first) || record.Releases[1].EndedAt != nil {
+		t.Errorf("this process's record holds %+v; want %s ended at %s and %s not ended", record.Releases, grant, first, other)
+	}
+	requireGone(t, filepath.Join(dir, strconv.Itoa(goneProcess)), "its pid names no process")
+	for _, pid := range []int{foreign, unread} {
+		if got := endedOf(t, dir, pid); !slices.Equal(got, []bool{true}) {
+			t.Errorf("the record of pid %d: ended %v; want it kept, and marked ended", pid, got)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "0042")); err != nil || string(data) != "not a record" {
+		t.Errorf("0042 holds %q (read error %v); want it untouched", data, err)
+	}
+
+	environ, dir = plant(t)
+	if err := endReleaseRecordsWith(environ, grant, first, unreadable(false)); err != nil {
+		t.Fatal(err)
+	}
+	if got := endedOf(t, dir, goneProcess); !slices.Equal(got, []bool{true}) {
+		t.Errorf("with /proc not answering for this process, the record of a pid it cannot see: ended %v; want it kept, and marked ended", got)
+	}
+
+	environ, dir = plant(t)
+	newer, err := json.Marshal(map[string]any{"version": 2, "pid": unread, "pid_namespace": ownNamespace(t), "start_time": "1", "holds": "anything"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, strconv.Itoa(unread)), newer, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = endReleaseRecordsWith(environ, grant, first, unreadable(true))
+	if err == nil || !strings.Contains(err.Error(), "is of version 2") {
+		t.Errorf("endReleaseRecords with a record of version 2 = %v; want the error that names it", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, strconv.Itoa(unread))); err != nil || !bytes.Equal(data, newer) {
+		t.Errorf("the record of version 2 holds %s (read error %v); want it untouched", data, err)
+	}
+}
+
+// A record longer than a reader takes would be dropped by the next write, and one a run cannot read
+// may name what another process holds.
+func TestARecordTooLongToReadIsNeverWritten(t *testing.T) {
 	t.Parallel()
 	runtime := t.TempDir()
 	environ := []string{"XDG_RUNTIME_DIR=" + runtime}
-	for _, grant := range []string{"grant-a", "grant-b"} {
-		if err := writeReleaseRecord(environ, os.Getpid(), unitRelease(grant)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	releases := filepath.Join(runtime, "agent-secrets", "releases")
-	gone := plantRecord(t, releases, goneProcess, "1", "grant-a")
-	notes := filepath.Join(releases, "0042")
-	if err := os.WriteFile(notes, []byte("not a record"), 0o600); err != nil {
+	pending, err := beginRelease(environ, unitRelease("grant-big"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	first := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
-	for _, at := range []time.Time{first, first.Add(time.Hour)} {
-		if err := endReleaseRecords(environ, "grant-a", at); err != nil {
-			t.Fatal(err)
-		}
+	before, err := os.ReadFile(ownRecordPath(runtime))
+	if err != nil {
+		t.Fatal(err)
 	}
-	record := readOwnRecord(t, runtime)
-	if len(record.Releases) != 2 || record.Releases[0].EndedAt == nil || !record.Releases[0].EndedAt.Equal(first) || record.Releases[1].EndedAt != nil {
-		t.Errorf("the record holds %+v; want grant-a ended at %s and grant-b not ended", record.Releases, first)
+	names := make([]releasedPair, releaseRecordMaxBytes/32)
+	for i := range names {
+		names[i] = releasedPair{Name: "N", Variable: "PADDING_" + strconv.Itoa(i)}
 	}
-	requireGone(t, gone, "its pid names no process")
-	if data, err := os.ReadFile(notes); err != nil || string(data) != "not a record" {
-		t.Errorf("%s holds %q (read error %v); want it untouched", notes, data, err)
+	if err := pending.complete(nil, nil, nil, names); err == nil || !strings.Contains(err.Error(), "more than the") {
+		t.Errorf("complete with %d names = %v; want the refusal of a record too long to read", len(names), err)
+	}
+	if after, err := os.ReadFile(ownRecordPath(runtime)); err != nil || !bytes.Equal(after, before) {
+		t.Errorf("the record holds %d bytes (read error %v); want the record before, %s", len(after), err, before)
+	}
+
+	if err := os.WriteFile(ownRecordPath(runtime), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := beginRelease(environ, unitRelease("grant-next")); pending != nil || err == nil || !strings.Contains(err.Error(), "cannot be read") {
+		t.Errorf("beginRelease over an unreadable record = %v, %v; want the refusal", pending, err)
+	}
+	if data, err := os.ReadFile(ownRecordPath(runtime)); err != nil || string(data) != "{not json" {
+		t.Errorf("the unreadable record holds %q (read error %v); want it untouched", data, err)
 	}
 }
 
-// TestAZombieHoldsNoValues: a process that has exited but is not yet reaped has freed its memory,
-// so its record is stale.
 func TestAZombieHoldsNoValues(t *testing.T) {
 	t.Parallel()
 	child := exec.Command("true")

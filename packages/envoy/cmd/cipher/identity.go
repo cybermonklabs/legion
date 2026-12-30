@@ -67,6 +67,9 @@ func approveURL() string {
 	return cipherclient.WithoutTrailingSlashes(os.Getenv("AGENT_SECRETS_APPROVE_URL"))
 }
 
+// requestSessionVars are the variables requestSessionID reads.
+var requestSessionVars = []string{"CODEX_THREAD_ID", "OMP_SESSION_ID", "ENVOY_SESSION_ID", "CLAUDE_CODE_SESSION_ID"}
+
 func requestSessionID() string {
 	codex := os.Getenv("CODEX_THREAD_ID")
 	others := cmp.Or(os.Getenv("OMP_SESSION_ID"), os.Getenv("ENVOY_SESSION_ID"), os.Getenv("CLAUDE_CODE_SESSION_ID"))

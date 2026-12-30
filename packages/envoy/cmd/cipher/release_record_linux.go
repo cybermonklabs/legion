@@ -13,15 +13,13 @@ import (
 )
 
 const (
-	releaseLockWait = 2 * time.Second
+	releaseLockWait = 5 * time.Second
 	releaseLockStep = 10 * time.Millisecond
 )
 
-var errProcessGone = errors.New("the process has ended")
-
 // processStart is field 22 of /proc/<pid>/stat, the clock tick the process started at, which no
-// other process of that pid shares. A zombie, or a process being torn down, is gone: its memory,
-// and the values in its environment, are already freed.
+// other process of that pid shares. A zombie, or a process being torn down, is errProcessGone;
+// a pid with no process is fs.ErrNotExist.
 func processStart(pid int) (string, error) {
 	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
@@ -42,13 +40,30 @@ func processStart(pid int) (string, error) {
 	return fields[19], nil
 }
 
+// pidNamespace is this process's /proc/self/ns/pid link, such as pid:[4026531836], which names the
+// pid namespace its pids, and its records', mean something in.
+func pidNamespace() (string, error) {
+	namespace, err := os.Readlink("/proc/self/ns/pid")
+	if err != nil {
+		return "", fmt.Errorf("read this process's pid namespace: %w", err)
+	}
+	return namespace, nil
+}
+
 // lockReleaseRecords takes the lock every writer of the records holds while it reads and rewrites
-// them, so a revoke and a run never lose each other's change. A holder that does not let go within
-// releaseLockWait leaves this run without a record rather than waiting on it.
+// them, so a revoke and a run never lose each other's change. The lock is a regular file of its own
+// name, never one a link leads to. A holder that does not let go within releaseLockWait leaves this
+// call without the lock.
 func lockReleaseRecords(root *os.Root) (func(), error) {
 	f, err := root.OpenFile(releaseLockName, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("open the release records' lock: %w", err)
+		return nil, fmt.Errorf("open the release records' lock: %w", withoutPath(err))
+	}
+	info, err := root.Lstat(releaseLockName)
+	opened, statErr := f.Stat()
+	if err != nil || statErr != nil || !info.Mode().IsRegular() || !os.SameFile(info, opened) {
+		f.Close()
+		return nil, fmt.Errorf("%s/%s is not a regular file of its own, which the records are locked by", releaseRecordsShown, releaseLockName)
 	}
 	deadline := time.Now().Add(releaseLockWait)
 	for {

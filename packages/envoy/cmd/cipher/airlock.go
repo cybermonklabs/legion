@@ -946,6 +946,13 @@ func refuseNameArgs(args []nameArg, kinds []SettingsKind, environ []string) erro
 			}
 		}
 	}
+	for _, arg := range args {
+		for _, variable := range claims(arg, kinds) {
+			if recordVariable(variable) {
+				return fmt.Errorf("%s would go in %s, which a use command reads to record its release, so no release goes there", arg.Name, variableWords(variable))
+			}
+		}
+	}
 	oneName := []func(arg nameArg) error{
 		func(arg nameArg) error {
 			switch {

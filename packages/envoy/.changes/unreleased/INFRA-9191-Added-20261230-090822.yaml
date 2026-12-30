@@ -1,17 +1,21 @@
 kind: Added
 body: |-
-  Client: a use command (`agent-secrets NAME... -- command`) writes a release record to
-  `$XDG_RUNTIME_DIR/agent-secrets/releases/<pid>` just before its command runs, so whoever ends a
-  session can find the processes that still hold its values. The directory is mode 0700 and the
-  file mode 0600. The record holds no value: the grant, its request, the session, the process's
-  start time (field 22 of `/proc/<pid>/stat`), the grant's expiry, and each name with the variable
-  it went in. `agent-secrets revoke` and `agent-secrets grant revoke` mark the grant's records ended.
-  A record whose process has gone, or whose pid another process now has, is stale and is removed.
-  With `XDG_RUNTIME_DIR` unset, no record is written. A record that cannot be written leaves the
-  command to run with a warning. Linux only. `agent-secrets self --json` and
-  `agent-secrets status --json` name each request's own session as `request_session_id`, and
-  `self --json` gives each grant's and pending request's `created_at`, the time its request was
-  written; `session_id` keeps naming the enrollment's session where the enrollment records one.
+  Client: with `XDG_RUNTIME_DIR` set, a use command (`agent-secrets NAME... -- command`) records
+  its release in `$XDG_RUNTIME_DIR/agent-secrets/releases/<pid>`, so whoever ends a session can
+  find the processes that still hold its values. It writes the release before it asks the broker
+  for the values and adds the names just before its command runs. A run that cannot write its
+  record runs nothing and exits 1. The directory is mode 0700 and the file mode 0600, and no
+  symbolic link is followed. The record holds no value: the grant, its request, the session, the
+  process's pid namespace and start time (field 22 of `/proc/<pid>/stat`), the grant's expiry, and
+  each name with the variable it went in. `agent-secrets revoke` and `agent-secrets grant revoke`
+  mark the grant's releases ended, and a run whose release they mark before its command runs runs
+  nothing. A record whose process has gone, or whose pid another process now has, is stale and is
+  removed. A use command refuses a release into `XDG_RUNTIME_DIR` or into a variable it reads its
+  session from. With `XDG_RUNTIME_DIR` unset, no record is written. Linux only.
+  `agent-secrets self --json` and `agent-secrets status --json` name each request's own session as
+  `request_session_id`, and `self --json` gives each grant's and pending request's `created_at`,
+  the time its request was written; `session_id` keeps naming the enrollment's session where the
+  enrollment records one.
 time: 2026-12-30T09:08:22Z
 custom:
   Issue: INFRA-9191
