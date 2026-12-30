@@ -113,7 +113,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 				stored = latestTree
 			}
 			var read pmdoc.WrittenReadBack
-			tree, read, err = parseUploadWith(pmdoc.ParseWrittenOver, stored, *markdown)
+			tree, _, read, err = parseUploadWith(pmdoc.ParseWrittenOver, stored, *markdown)
 			stagedLinks = read.DroppedImageLinks
 		}
 		if err != nil {
@@ -203,6 +203,9 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		}
 	}
 	if markdown == nil || latest.holds(canonical) {
+		if err := s.refreshAnchors(ctx, tx, artifactID, tree, actor, ""); err != nil {
+			return RebuildReport{}, VersionResult{}, err
+		}
 		return report, VersionResult{Version: latest.Version}, nil
 	}
 	capture, err := s.capturePendingAuthors(ctx, tx, artifactID, nil, &actor, everyCredit)

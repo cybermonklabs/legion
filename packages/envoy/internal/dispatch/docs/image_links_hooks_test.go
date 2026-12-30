@@ -84,7 +84,7 @@ func TestAWriteStoresNoNewPicturesLinkAndLosesNone(t *testing.T) {
 					t.Fatalf("suggest another line: %v", err)
 				}
 				if err := joinedWrite(service, func(ctx context.Context) error {
-					return service.AcceptSuggestion(ctx, artifactID, "s1", "Before "+linked+" later.", alice)
+					return service.AcceptSuggestion(ctx, artifactID, "", "s1", "Before "+linked+" later.", alice)
 				}); err != nil {
 					t.Fatalf("accept the suggestion: %v", err)
 				}

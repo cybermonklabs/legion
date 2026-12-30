@@ -43,12 +43,12 @@ func TestAWriteBringsNoPicturesLinkIntoADocumentThatHoldsNone(t *testing.T) {
 		read func(held *Node, budget *WriteBudget) (*Node, error)
 	}{
 		{"a whole text", func(held *Node, budget *WriteBudget) (*Node, error) {
-			tree, read, err := ParseWritten(linked+"\n", held)
+			tree, _, read, err := ParseWritten(linked+"\n", held)
 			budget.droppedImageLinks = read.DroppedImageLinks
 			return tree, err
 		}},
 		{"a whole text written anew over the document", func(held *Node, budget *WriteBudget) (*Node, error) {
-			tree, read, err := ParseWrittenOver(linked+"\n", held)
+			tree, _, read, err := ParseWrittenOver(linked+"\n", held)
 			budget.droppedImageLinks = read.DroppedImageLinks
 			return tree, err
 		}},
@@ -111,7 +111,7 @@ func TestAWriteBringsNoPicturesLinkIntoADocumentThatHoldsNone(t *testing.T) {
 		t.Errorf("a replacement of a document it does not know holds %q, want %q", got, plain+"\n")
 	}
 	restore()
-	if tree, read, err := ParseWritten(linked+"\n", nil); err != nil || mustRender(t, tree) != linked+"\n" || read.DroppedImageLinks != 0 {
+	if tree, _, read, err := ParseWritten(linked+"\n", nil); err != nil || mustRender(t, tree) != linked+"\n" || read.DroppedImageLinks != 0 {
 		t.Errorf("control: a process that creates the link stores %v with %d links dropped (%v), want the link kept", tree, read.DroppedImageLinks, err)
 	}
 }
