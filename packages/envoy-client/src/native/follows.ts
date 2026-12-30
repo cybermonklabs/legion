@@ -273,8 +273,7 @@ export function endedBy(state: Follows, removals: readonly TakenOff[]): readonly
       const word = state.changes.get(topic);
       return word === undefined ? [] : chain(word).filter(isOfKnownTopic);
     })
-    .map(({ id }) => id)
-    .filter((id) => !isAnswerBeingSaved(state, id));
+    .map(({ id }) => id);
 }
 
 function heard(state: Follows, word: Extract<HeartbeatMail, { readonly state: "known" }>): Follows {

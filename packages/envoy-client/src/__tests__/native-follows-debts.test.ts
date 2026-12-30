@@ -364,6 +364,16 @@ describe("rules 7 and 13: the host is asked for its list only once it has saved 
     expect(isHostAsked(saved(state))).toBe(true);
   });
 
+  test("and a changed is such an answer, whose topics the host's own list lacks until then", () => {
+    let state = answer(again(signedIn(), 22), changed(list(22, ["X"])));
+    expect(state.news.map(({ news }) => news.takenOn)).toEqual([
+      [{ topic: "X", reason: "changed_elsewhere" }],
+    ]);
+    state = answer(again(state, 9), changed(list(9)));
+    expect(isHostAsked(state)).toBe(false);
+    expect(isHostAsked(saved(state))).toBe(true);
+  });
+
   test("and a refusal is such an answer, but a notice of a heartbeat is none", () => {
     let state = answer(change(signedIn(), [follow("x1", "X")]), "list_too_large");
     expect(state.news.map(({ news }) => news.refused)).toEqual([
@@ -393,6 +403,15 @@ describe("rule 7: the mark stands until the list that waits for the host is save
     return takeAnswer(sent.state, sent.call, changed(list(5, [], "l2")), 0, () => 0, saving);
   };
   const ends = ({ news }: Follows) => news.map((entry) => entry.news.listAskIsOver === true);
+
+  test("another save ends the wait of the question and not the question", () => {
+    let state = remembered(hostList(["T"]), { listWasAsked: true });
+    state = asks(moved(answer(state, stored(list(11, ["T"])))));
+    expect(isHostAsked(state)).toBe(false);
+    state = saved(state);
+    expect(isHostAsked(state)).toBe(true);
+    expect(nextList(state, 0)).toBeUndefined();
+  });
 
   test("an end of the mark that no write has begun waits behind that save", () => {
     let state = asks(moved(pageEnded(start())));

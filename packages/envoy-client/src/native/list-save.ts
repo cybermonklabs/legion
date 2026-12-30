@@ -7,7 +7,7 @@ function without(
   word: PendingChange,
   isOver: (one: Omit<TopicChange, "topic">) => boolean
 ): PendingChange | undefined {
-  const { topic, until, before, ...newest } = word;
+  const { topic, until } = word;
   const left = chain(word).filter((one) => !isOver(one));
   const last = left.at(-1);
   return last === undefined
@@ -16,7 +16,7 @@ function without(
         ...last,
         topic,
         before: left.slice(0, -1),
-        ...(last.id === newest.id && until !== undefined ? { until } : {}),
+        ...(until === undefined ? {} : { until }),
       };
 }
 

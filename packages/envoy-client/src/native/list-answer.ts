@@ -325,17 +325,10 @@ function differences(
     ...(stored?.answer.later?.topics ?? []),
     ...removals.map(({ topic }) => topic),
   ]);
-  const toldBack = new Set(
-    state.news.flatMap(({ news }) => news.takenOn.map(({ topic }) => topic))
-  );
   const again = [...(addsBack ? state.changes : [])]
     .filter(
       ([topic, word]) =>
-        word.kind === "follow" &&
-        !now.has(topic) &&
-        !toldBack.has(topic) &&
-        !told.has(topic) &&
-        !removedNow.has(topic)
+        word.kind === "follow" && !now.has(topic) && !told.has(topic) && !removedNow.has(topic)
     )
     .filter(([topic, word]) => before.has(topic) || chain(word).some((one) => one.wasFollowed))
     .map(([topic]) => topic);
@@ -360,7 +353,7 @@ function differences(
       !removedNow.has(topic) &&
       !told.has(topic) &&
       (moved.has(topic) ||
-        (state.hostTopics !== undefined &&
+        ((state.hostTopics !== undefined || state.told.has(topic)) &&
           !before.has(topic) &&
           !own.has(topic) &&
           !asksTo(state, "follow", topic)))

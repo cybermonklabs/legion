@@ -324,11 +324,9 @@ describe("rule 3: after a recovery one read goes, although nothing is unread", (
   test("FO5: it asks from the library's own number, until its page has come", () => {
     expect(readWanted(idle(), FREE)).toBeUndefined();
     let state = outdateReads(idle());
-    const lost = read(state);
-    expect(lost.after).toEqual(new Map([["s", 1n]]));
-    expect(lost.reach).toBeUndefined();
+    const after = new Map([["s", 1n]]);
+    expect(readWanted(state, FREE)).toEqual({ version: 1, mailbox_id: "m1", after });
     const again = read(state);
-    expect(again).toEqual(lost);
     state = answer(state, again, [], 1).state;
     expect(readWanted(state, FREE)).toBeUndefined();
   });

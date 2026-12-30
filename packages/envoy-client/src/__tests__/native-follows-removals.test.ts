@@ -134,6 +134,18 @@ test("rule 10: a whole list after no_list can hold the topic before the notice i
   expect(words(answer(state, stored(without(12, ["U"]))))).toEqual([]);
 });
 
+test("rule 10: the host's whole list can hold the topic before the notice is saved too, and its answer is told", () => {
+  let state = answer(newFollows({ changes: [], isNew: false }), { status: "no_list" });
+  state = tell(saved(state));
+  state = wholeListAfterMark(state, [marked(), { ...follow("u", "U"), wasFollowed: true }]);
+  expect(goes(state)).toEqual(["+T", "+U"]);
+  const { state: out, call } = send(state);
+  const ended = saved(out);
+  expect(ids(ended)).toEqual(["u"]);
+  const next = takeAnswer(ended, call, stored(list(12, ["T", "U"])), 0, () => 0);
+  expect(words(next)).toEqual([BACK]);
+});
+
 describe("rule 10: a heartbeat's removal counts for nothing while an open list adds the topic", () => {
   for (const wish of [marked(), follow("t", "T")]) {
     const kind = wish.wasFollowed ? "a marked follow" : "a new follow";
@@ -246,6 +258,14 @@ describe("rule 10: a removal is told once", () => {
     const again = takeAnswer(named.state, named.call, changed(list(13, ["T"])), 0, () => 0);
     expect(words(again)).toEqual([OFF, BACK]);
     expect(words(tell(saved(again), 14))).toEqual([OFF]);
+  });
+
+  test("a newer stored list that holds it again is told too, and the word saved is over", () => {
+    const { state, call } = send(change(following(), [follow("x", "X")]));
+    const heard = saved(tell(state, 12));
+    const next = takeAnswer(heard, call, stored(list(13, ["T", "X"])), 0, () => 0);
+    expect(words(next)).toEqual([BACK]);
+    expect(goes(saved(next))).toEqual([]);
   });
 
   test("a newer list without the topic, to an earlier call, leaves it told", () => {
