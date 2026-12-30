@@ -25,7 +25,6 @@ const (
 
 type BedrockClient struct {
 	bedrock *bedrockruntime.Client
-	model   string
 }
 
 func NewBedrock(ctx context.Context) (*BedrockClient, error) {
@@ -40,15 +39,12 @@ func NewBedrock(ctx context.Context) (*BedrockClient, error) {
 }
 
 func NewBedrockWithConfig(cfg aws.Config) *BedrockClient {
-	return &BedrockClient{
-		bedrock: bedrockruntime.NewFromConfig(cfg, func(o *bedrockruntime.Options) {
-			o.HTTPClient = awsbody.Client(o.HTTPClient)
-		}),
-		model: BedrockModel,
-	}
+	return &BedrockClient{bedrock: bedrockruntime.NewFromConfig(cfg, func(o *bedrockruntime.Options) {
+		o.HTTPClient = awsbody.Client(o.HTTPClient)
+	})}
 }
 
-func (c *BedrockClient) Identity() string { return c.model }
+func (c *BedrockClient) Identity() string { return BedrockModel }
 
 func (c *BedrockClient) Limits() Limits {
 	return Limits{
@@ -87,7 +83,7 @@ func (c *BedrockClient) Embed(ctx context.Context, texts []string, inputType Inp
 	}
 	contentType := aws.String("application/json")
 	out, err := c.bedrock.InvokeModel(ctx, &bedrockruntime.InvokeModelInput{
-		ModelId:     aws.String(c.model),
+		ModelId:     aws.String(BedrockModel),
 		Body:        body,
 		ContentType: contentType,
 		Accept:      contentType,

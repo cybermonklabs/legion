@@ -51,7 +51,7 @@ func TestATieOfAnotherFormIsRefused(t *testing.T) {
 
 func TestReadCommitTies(t *testing.T) {
 	t.Parallel()
-	ties, err := ReadCommitTies(strings.NewReader(`{"c1":{"a":["p/**","go.work"],"b":["go.work"]},"c2":{"a":["go.work"]}}`))
+	ties, err := ReadCommitTies(strings.NewReader(`{"c1":{"a":["go.work","p/**","go.work"],"b":["go.work"]},"c2":{"a":["go.work"]}}`))
 	if err != nil {
 		t.Fatal(err)
 	}

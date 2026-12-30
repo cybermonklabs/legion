@@ -6,11 +6,11 @@ import (
 	"time"
 )
 
-func TestAGitHistoryWithNoDirHasNoTop(t *testing.T) {
+func TestTheTopOfNoDirectoryIsRefused(t *testing.T) {
 	t.Parallel()
-	const want = "specgraph: history: a GitHistory sets no Dir, so git would read the clone of the working directory of the process"
-	if top, err := (GitHistory{}).Top(); err == nil || err.Error() != want || top != "" {
-		t.Errorf("GitHistory{}.Top() = %q, %v; want %s", top, err, want)
+	const want = "specgraph: the top of a clone: no directory is named, so git would read the clone of the working directory of the process"
+	if top, err := CloneTop(""); err == nil || err.Error() != want || top != "" {
+		t.Errorf("CloneTop of no directory = %q, %v; want %s", top, err, want)
 	}
 }
 

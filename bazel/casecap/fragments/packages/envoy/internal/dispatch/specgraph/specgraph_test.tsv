@@ -8,6 +8,7 @@
 ["TestAFaultPathIsASourceFileThatTheTieAtPlantedOnCovers"]	600
 ["TestAFileOfAScenarioOverTheBoundIsRefused"]	600
 ["TestAGraphCheckReadsTheTransactionOfTheSubject"]	600
+["TestAHistoryThatFailsGivesNoState"]	600
 ["TestAKeptReadIsTheReadOfItsNameAndItsBytes"]	600
 ["TestAKilledTestCouldNotRun"]	600
 ["TestAMemberLeftOutOfADocumentIsReadByItsMark"]	600
@@ -36,6 +37,7 @@
 ["TestAStatementTheFilesDoNotHoldIsNotPresent"]	600
 ["TestATextThatComesBackIsItsNewestVersion"]	600
 ["TestATextWithNoLetterOrDigitIsMissing"]	600
+["TestATieOfAnotherFormIsRefused"]	600
 ["TestAUnitThatWaitsOnItsOwnStatementIsACycle"]	600
 ["TestAWriteIntoTheProblemsOfAReadReachesNoLaterRead"]	600
 ["TestAddedAndRemoved"]	600

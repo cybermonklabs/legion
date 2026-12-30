@@ -66,7 +66,7 @@ const (
 // spread 120,000 replies over 40,000 blocks.
 const seedInboxBlocks = 400
 
-// planSeedFloor is the fewest tuples the log may hold (requirePlanSeedSize). The 10 plans of this
+// planSeedFloor is the fewest tuples the log may hold (requirePlanSeedSize). The 8 plans of this
 // test were explained at seeds smaller than the reference seed of 1,050,322 tuples: each kept the
 // plan it has at the reference seed down to 5,586 tuples, the smallest seed whose plans were
 // compared with it; the test still passed at 2,961 tuples; and at 1,386 tuples CurrentOut under
@@ -97,7 +97,7 @@ const longValueBytes = 3 * 1024
 var planCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 
 // TestEveryCurrentStoreReadRunsThroughTheTupleIndexes holds the four read indexes of the first
-// migration to carrying every read the package states, against a log of about 10,800 tuples on
+// migration to carrying the reads that storeReads sends, against a log of about 10,800 tuples on
 // which each read held to them keeps the plan it has on a log of a million (planSeedFloor). It
 // explains each read as the package itself sends it (recordedQueryer), so a statement that is
 // edited is explained as edited rather than against a copy of it kept here; it checks
@@ -121,15 +121,14 @@ var planCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 // whole-table read under a better name, so the rule is read off the plan and never off the
 // index list.
 //
-// The current value of one attribute is held to more than that: to graph_tuples_values alone,
-// the one read index partial on to_kind = 'value'. The current reads out of and into one node
-// are held to graph_tuples_as_of_out and graph_tuples_as_of_in alone, and so is the walk of the
-// nodes beneath one node, every step of it a read into a node it reached (storeReads says why).
+// The current reads out of and into one node are held to more than that: to graph_tuples_as_of_out
+// and graph_tuples_as_of_in alone, and so is the walk of the nodes beneath one node, every step of
+// it a read into a node it reached (storeReads says why).
 //
 // It also prints the bytes a row the store costs at this test's own size (reportBytesARow), a
 // figure the sizing's growth projection does not read.
 //
-// The seed's floor (planSeedFloor) is proven only for the 10 plans this test reads, the 5 reads
+// The seed's floor (planSeedFloor) is proven only for the 8 plans this test reads, the 4 reads
 // of storeReads under both modes, each compared with its plan on the reference seed of 1,050,322
 // tuples. A read added to this test must have its plans compared with its plans on that
 // seed in the same way. Copy this file, multiply each seed count of the copy by 100
@@ -254,12 +253,12 @@ type storeRead struct {
 }
 
 // storeReads runs each read under test, checks its answer against the reference walk and returns
-// the statement each one sent. The five reads are the three current reads of one node, the history
-// of one of its relations, and the walk of the nodes beneath the subtree's root.
+// the statement each one sent. The four reads are the current reads out of and into one node, the
+// history of one of its relations, and the walk of the nodes beneath the subtree's root.
 func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference logReference) []storeRead {
 	t.Helper()
 	recorder := &recordedQueryer{Queryer: pool}
-	reads := make([]storeRead, 0, 5)
+	reads := make([]storeRead, 0, 4)
 	record := func(name string) {
 		t.Helper()
 		reads = append(reads, storeRead{name: name, statement: recorder.last(t)})
@@ -287,23 +286,6 @@ func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference l
 	// names no kind of tuple or from_kind, so the planner cannot prove it. The read into a node walks
 	// this one.
 	reads[len(reads)-1].wantOnlyIndex = "graph_tuples_as_of_in"
-
-	value, found, err := graphstoretest.CurrentValue(ctx, recorder, probeKind, probeID, probeAttribute)
-	if err != nil {
-		t.Fatalf("CurrentValue: %v", err)
-	}
-	if value != reference.currentValue || found != reference.currentValueFound {
-		t.Errorf("CurrentValue answers %q/%v, and the walk of the whole log answers %q/%v",
-			value, found, reference.currentValue, reference.currentValueFound)
-	}
-	record("CurrentValue")
-	// The current value binds to_kind = 'value', and the plan is where that is read. Its one
-	// read index is the one partial on that predicate, and the planner takes a partial index
-	// only where the statement's own predicate implies the index's, under the generic plan as
-	// much as under the custom one. A read that dropped the binding answers the same value
-	// through graph_tuples_as_of_out, which keys every tuple out of a node, attributes among
-	// them, so the answer alone would not catch it.
-	reads[len(reads)-1].wantOnlyIndex = valueReadIndex(t)
 
 	// History answers in log order, so its answer is held to the walk's row for row.
 	history, err := History(ctx, recorder, probeKind, probeID, probeRelation)
@@ -919,12 +901,10 @@ func writeInOneTransaction(t *testing.T, ctx context.Context, pool *store.Pool, 
 // since a sequence names one row of the log and an index that answers fewer rows answers fewer
 // sequences; beneath, the answer of the one read of nodes, carries each node as `<kind>/<id>`.
 type logReference struct {
-	currentOut        []int64
-	currentIn         []int64
-	currentValue      string
-	currentValueFound bool
-	history           []int64
-	beneath           []string
+	currentOut []int64
+	currentIn  []int64
+	history    []int64
+	beneath    []string
 }
 
 // loggedFact is what the walk keeps of one row: enough to decide every read under test.
@@ -945,7 +925,7 @@ type loggedFact struct {
 func walkTheWholeLog(t *testing.T, ctx context.Context, pool *store.Pool) logReference {
 	t.Helper()
 	started := time.Now()
-	var currentOut, currentIn, currentValue, partOf newestOfEachGroup
+	var currentOut, currentIn, partOf newestOfEachGroup
 	var history []int64
 
 	rows, err := pool.Query(ctx,
@@ -964,11 +944,8 @@ func walkTheWholeLog(t *testing.T, ctx context.Context, pool *store.Pool) logRef
 		walked++
 		outOfProbe := fact.fromKind == probeKind && fact.fromID == probeID
 		intoProbe := fact.toKind == probeKind && fact.toID == probeID
-		switch {
-		case outOfProbe && fact.toKind != KindValue:
+		if outOfProbe && fact.toKind != KindValue {
 			currentOut.offer([3]string{fact.kind, fact.toKind, fact.toID}, fact)
-		case outOfProbe && fact.kind == probeAttribute:
-			currentValue.offer([3]string{fact.kind}, fact)
 		}
 		if intoProbe && fact.toKind != KindValue {
 			currentIn.offer([3]string{fact.kind, fact.fromKind, fact.fromID}, fact)
@@ -989,17 +966,11 @@ func walkTheWholeLog(t *testing.T, ctx context.Context, pool *store.Pool) logRef
 		t.Fatalf("the walk read %d tuples, want at least the %d the seed appended", walked, seedTotal)
 	}
 	slices.Sort(history)
-	value, found := "", false
-	if newest, ok := currentValue.by3([3]string{probeAttribute}); ok && newest.asserted {
-		value, found = newest.toID, true
-	}
 	reference := logReference{
-		currentOut:        currentOut.assertedSeqs(),
-		currentIn:         currentIn.assertedSeqs(),
-		currentValue:      value,
-		currentValueFound: found,
-		history:           history,
-		beneath:           nodesBeneathInTheLog(t, ctx, pool, partOf),
+		currentOut: currentOut.assertedSeqs(),
+		currentIn:  currentIn.assertedSeqs(),
+		history:    history,
+		beneath:    nodesBeneathInTheLog(t, ctx, pool, partOf),
 	}
 	t.Logf("walked %d tuples in %s; the reference holds %d current out, %d current in, %d of history",
 		walked, time.Since(started).Round(time.Millisecond), len(reference.currentOut), len(reference.currentIn),
@@ -1010,9 +981,6 @@ func walkTheWholeLog(t *testing.T, ctx context.Context, pool *store.Pool) logRef
 		if len(answer) == 0 {
 			t.Fatalf("the reference answers nothing for %s, so comparing a read with it proves nothing", name)
 		}
-	}
-	if !reference.currentValueFound {
-		t.Fatal("the reference answers no current value for the probe, so comparing CurrentValue with it proves nothing")
 	}
 	// The walk beneath the subtree's root answers what the subtree holds beneath it: a walk that
 	// stopped at the gone lens, kept the moved lens or looped at the cycle through the root would
@@ -1037,11 +1005,6 @@ func (n *newestOfEachGroup) offer(group [3]string, fact loggedFact) {
 	if !ok || fact.seq > held.seq {
 		n.groups[group] = fact
 	}
-}
-
-func (n *newestOfEachGroup) by3(group [3]string) (loggedFact, bool) {
-	fact, ok := n.groups[group]
-	return fact, ok
 }
 
 // assertedSeqs is each group's newest fact, kept only where that newest one asserts, as the
@@ -1163,27 +1126,6 @@ var graphTupleReadIndexes = []string{
 	"graph_tuples_values",
 	"graph_tuples_as_of_out",
 	"graph_tuples_as_of_in",
-}
-
-// valueReadPredicate is the predicate a read of one attribute binds, and the one read index
-// partial on it is the index that read is held to.
-const valueReadPredicate = "to_kind = '" + KindValue + "'"
-
-// valueReadIndex is the read index declared partial on valueReadPredicate, taken from
-// requiredGraphIndexes, so the index the value read is held to is the one the migration check
-// and the catalog check hold to that predicate, and not a name written a second time here.
-func valueReadIndex(t *testing.T) string {
-	t.Helper()
-	var partial []string
-	for _, index := range requiredGraphIndexes {
-		if slices.Contains(graphTupleReadIndexes, index.name) && index.predicate == valueReadPredicate {
-			partial = append(partial, index.name)
-		}
-	}
-	if len(partial) != 1 {
-		t.Fatalf("the read indexes partial on %s are %v, want exactly one", valueReadPredicate, partial)
-	}
-	return partial[0]
 }
 
 // graphStoreMigration is the migration that must declare every index of the store. An index

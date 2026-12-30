@@ -4,10 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"reflect"
 	"slices"
-	"strings"
 )
 
 type History interface {
@@ -137,31 +135,4 @@ func pathsChanged(a, b map[string]string) []string {
 	}
 	slices.Sort(changed)
 	return changed
-}
-
-type GitHistory struct {
-	Dir string `input:"nonzero"`
-}
-
-func (g GitHistory) dirFault() error {
-	if g.Dir == "" {
-		return errors.New("specgraph: history: a GitHistory sets no Dir, so git would read the clone of the working directory of the process")
-	}
-	return nil
-}
-
-func (g GitHistory) command(args ...string) *exec.Cmd {
-	cmd := exec.Command("git", append([]string{"-C", g.Dir, "--no-replace-objects"}, args...)...)
-	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") })
-	return cmd
-}
-
-func gitReason(err error) string {
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		if line, _, _ := strings.Cut(strings.TrimSpace(string(exit.Stderr)), "\n"); line != "" {
-			return quoted(line)
-		}
-	}
-	return quoted(err.Error())
 }

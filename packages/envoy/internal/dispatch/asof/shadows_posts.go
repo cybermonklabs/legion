@@ -1,5 +1,7 @@
 package asof
 
+import "slices"
+
 // commentStateTypes are the events whose payload is the whole comment (model.CommentEventPayload):
 // the comment.* events but the delivery receipt, and the suggestion's accept and reject. The
 // predicate of the partial index events_comment_state names exactly these types, in this order,
@@ -11,11 +13,19 @@ var commentStateTypes = []string{
 	"suggestion.accepted", "suggestion.rejected",
 }
 
+// CommentStateTypes are the event types the comments shadow reads a comment from, in the order
+// of the predicate of events_comment_state.
+func CommentStateTypes() []string { return slices.Clone(commentStateTypes) }
+
 // messageStateTypes are the events whose payload is the whole message (model.MessageEventPayload):
 // message.answered creates a reply, as message.created creates every other message. The predicate
 // of the partial index events_message_state names exactly these types, in this order, for the
 // messages shadow's reads, as commentStateTypes do for the comments shadow's.
 var messageStateTypes = []string{"message.created", "message.answered", "message.edited", "message.deleted"}
+
+// MessageStateTypes are the event types the messages shadow reads a message from, in the order of
+// the predicate of events_message_state.
+func MessageStateTypes() []string { return slices.Clone(messageStateTypes) }
 
 var commentReceiptTypes = []string{"comment.delivery"}
 
@@ -29,8 +39,8 @@ var (
 
 // The type lists of the posts' shadows as SQL lists (sqlList), each quoted once.
 var (
-	commentStateList   = sqlList(commentStateTypes)
-	messageStateList   = sqlList(messageStateTypes)
+	commentStateList   = sqlList(CommentStateTypes())
+	messageStateList   = sqlList(MessageStateTypes())
 	commentRewriteList = sqlList(commentRewriteTypes)
 	messageRewriteList = sqlList(messageRewriteTypes)
 	commentReceiptList = sqlList(commentReceiptTypes)

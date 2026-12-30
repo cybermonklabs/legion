@@ -1646,8 +1646,8 @@ func cutReadsEventlessIssue(t *testing.T, database *store.Store, handler http.Ha
 			window.cosine, window.project, window.owner)
 	}
 	var stateEvents int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from public.events where issue_key = any($1) and type in `+asof.IssueStateList(),
-		[]string{row.issue, row.otherIssue}).Scan(&stateEvents); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from public.events where issue_key = any($1) and type = any($2)`,
+		[]string{row.issue, row.otherIssue}, asof.IssueStateTypes()).Scan(&stateEvents); err != nil {
 		t.Fatalf("count the whole-issue events of %s and %s: %v", row.issue, row.otherIssue, err)
 	}
 	if stateEvents != 0 {

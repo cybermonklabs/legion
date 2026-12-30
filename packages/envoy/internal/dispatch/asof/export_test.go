@@ -6,18 +6,6 @@ func AskFollowerTypes() []string { return slices.Clone(askFollowerTypes) }
 
 func ArtifactDeletedTypes() []string { return slices.Clone(artifactDeletedTypes) }
 
-func IssueStateTypes() []string { return slices.Clone(issueStateTypes) }
-
-func IssueClaimTypes() []string { return slices.Clone(issueClaimTypes) }
-
-// CommentStateTypes are the event types the comments shadow reads a comment from, in the order
-// of the predicate of events_comment_state.
-func CommentStateTypes() []string { return slices.Clone(commentStateTypes) }
-
-// MessageStateTypes are the event types the messages shadow reads a message from, in the order of
-// the predicate of events_message_state.
-func MessageStateTypes() []string { return slices.Clone(messageStateTypes) }
-
 // CommentReceiptTypes are the event types the comment_deliveries shadow reads an attempt's
 // receipts from, in the order of the predicate of events_comment_receipts.
 func CommentReceiptTypes() []string { return slices.Clone(commentReceiptTypes) }
