@@ -38,8 +38,9 @@ The image of a virtual-mode pod must hold vwsd at `/opt/lattice/bin/vwsd` and la
 Legion's own worker image holds neither; a deployment's worker image copies both in.
 The daemon's boot probe passes `--virtual-workspace` to this image's `legion probe-image`.
 It requires `/opt/lattice/bin/vwsd` to be a regular executable file that runs successfully, `jj workspace add --help` to list `--working-copy`, and Oh My Pi to accept `--session-id`.
-The daemon requires `vwsd=runnable` immediately before `daemon-api-version` on the success line from which it reads the contract.
-If vwsd runs until the command budget expires, the daemon retries the probe.
+The daemon requires one success record in the probe container's log stream returned by Kubernetes.
+The same record must contain the ordered check results, `vwsd=runnable` and the trailing numeric daemon contract.
+The daemon retries when vwsd uses up the command's budget or when it cannot finish reading the returned stream within 1 MiB.
 
 ## Paths
 

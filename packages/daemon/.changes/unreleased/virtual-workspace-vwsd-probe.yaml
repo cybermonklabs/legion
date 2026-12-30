@@ -1,5 +1,8 @@
 kind: Fixed
-body: The daemon refuses to start a virtual-workspace deployment if its worker image lacks a runnable vwsd at /opt/lattice/bin/vwsd.
+body: |
+    The daemon validates worker images from one complete probe success record.
+    For virtual workspaces, the record must confirm that the probe ran /opt/lattice/bin/vwsd as user ID 1000, at the same path the root sidecar uses.
+    The daemon retries if the command budget expires or the returned probe log cannot be read in full within 1 MiB.
 time: 2026-12-30T06:55:15Z
 custom:
     Issue: INFRA-759

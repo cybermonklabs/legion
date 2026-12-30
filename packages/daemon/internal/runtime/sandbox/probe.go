@@ -391,8 +391,8 @@ func (r *Runtime) probeAttempt(ctx context.Context, p ImageProbe, name, digest s
 			return *verdict
 		}
 	}
-	logTail, logErr := r.probeLog(ctx, name)
-	return r.judge(name, digest, finished, logTail, logErr, p)
+	transcript, logErr := r.readProbeTranscript(ctx, name)
+	return r.judge(name, digest, finished, transcript, logErr, p)
 }
 
 func kubeletFailure(pod *corev1.Pod) string {
@@ -836,6 +836,32 @@ func (r *Runtime) unstarted(ctx context.Context, name string, uid types.UID, bud
 	return detail
 }
 
+type probeTranscript struct {
+	evidence, tail string
+	incomplete     string
+}
+
+func (r *Runtime) readProbeTranscript(ctx context.Context, name string) (probeTranscript, error) {
+	reading, cancel := call(ctx)
+	defer cancel()
+	stream, err := r.kube.CoreV1().Pods(r.namespace).GetLogs(name, &corev1.PodLogOptions{Container: probeContainer}).Stream(reading)
+	if err != nil {
+		return probeTranscript{}, err
+	}
+	defer stream.Close()
+	raw, cut, readErr := redact.ReadBounded(stream, probeLogReadBytes)
+	tail, _ := lastBytes(bytes.NewReader(raw), probeLogBytes)
+	tail, _ = redact.Bytes(strings.TrimSpace(redact.Read(tail, cut)), probeLogBytes)
+	switch {
+	case readErr != nil:
+		detail, _ := redact.Bytes(readErr.Error(), 512)
+		return probeTranscript{tail: tail, incomplete: "probe log read interrupted: " + detail}, nil
+	case cut:
+		return probeTranscript{tail: tail, incomplete: fmt.Sprintf("probe log exceeds %d bytes", probeLogReadBytes)}, nil
+	}
+	return probeTranscript{evidence: string(raw), tail: tail}, nil
+}
+
 func (r *Runtime) probeLog(ctx context.Context, name string) (string, error) {
 	reading, cancel := call(ctx)
 	defer cancel()
@@ -895,12 +921,16 @@ func tailBytes(r io.Reader, keep int) ([]byte, bool, error) {
 
 var undefinedFlag = regexp.MustCompile(`(?:unknown flag|flag provided but not defined): (-\S+)`)
 
-func (r *Runtime) judge(name, digest string, pod *corev1.Pod, logTail string, logErr error, p ImageProbe) bootprobe.Outcome {
+func (r *Runtime) judge(name, digest string, pod *corev1.Pod, transcript probeTranscript, logErr error, p ImageProbe) bootprobe.Outcome {
+	logTail := transcript.tail
 	if why := kubeletFailure(pod); why != "" {
 		return bootprobe.Outcome{Detail: fmt.Sprintf("pod %s Failed: %s; the kubelet ended it, not the image — log tail: %s", name, why, logTail)}
 	}
 	if logErr != nil {
 		return apiOutcome(digest, fault.Kubernetes(fault.KubeProbePodLog, logErr), fmt.Sprintf("read probe pod %s's log", name))
+	}
+	if transcript.incomplete != "" {
+		return bootprobe.Outcome{Detail: fmt.Sprintf("pod %s has no verdict: %s — log tail: %s", name, transcript.incomplete, logTail)}
 	}
 	if pod.Status.Phase == corev1.PodFailed {
 		ended, exit := "", int32(0)
@@ -927,32 +957,34 @@ func (r *Runtime) judge(name, digest string, pod *corev1.Pod, logTail string, lo
 		}
 		return imageRefusal(digest, "pod %s Failed%s — log tail: %s", name, ended, logTail)
 	}
-	if !strings.Contains(logTail, bootprobe.OKPrefix) {
+	result, err := bootprobe.ParseResult(transcript.evidence)
+	switch {
+	case errors.Is(err, bootprobe.ErrMissingResult):
 		return imageRefusal(digest, "pod %s Succeeded without printing %s — log tail: %s", name, bootprobe.OKPrefix, logTail)
-	}
-	confirmed, vwsdRunnable, ok := bootprobe.ConfirmedResult(logTail)
-	if !ok {
+	case errors.Is(err, bootprobe.ErrUnconfirmedContract):
 		return imageRefusal(digest, "pod %s Succeeded without confirming daemon API contract %d (its legion CLI predates the check) — log tail: %s", name, p.Contract, logTail)
+	case err != nil:
+		return imageRefusal(digest, "pod %s Succeeded with invalid probe evidence: %v — log tail: %s", name, err, logTail)
 	}
-	if confirmed != p.Contract {
-		return imageRefusal(digest, "pod %s Succeeded but confirmed daemon API contract %d, this daemon requires %d — log tail: %s", name, confirmed, p.Contract, logTail)
+	if result.Contract != p.Contract {
+		return imageRefusal(digest, "pod %s Succeeded but confirmed daemon API contract %d, this daemon requires %d — log tail: %s", name, result.Contract, p.Contract, logTail)
 	}
-	if mark := bootprobe.AgentModels(logTail); mark != bootprobe.AgentModelsResolved {
+	if mark := result.AgentModels; mark != bootprobe.AgentModelsResolved {
 		if mark == "" {
 			mark = "none"
 		}
 		return imageRefusal(digest, "pod %s Succeeded without resolving the prompt-named agents' models (its OK line's agent-models mark: %s, where the daemon's probe requires %s) — log tail: %s",
 			name, mark, bootprobe.AgentModelsResolved, logTail)
 	}
-	if !bootprobe.ExtensionsDiscovered(logTail) {
+	if !result.ExtensionsDiscovered {
 		return imageRefusal(digest, "pod %s Succeeded without the extensions=discovered mark: its legion CLI predates the discovery-on pod lane and its profile links the plugins a pod names explicitly, which a pod of this daemon would load twice — build the image from this daemon's commit — log tail: %s",
 			name, logTail)
 	}
-	if r.probeChecksVirtualWorkspace(p) && !vwsdRunnable {
+	if r.probeChecksVirtualWorkspace(p) && !result.VwsdRunnable {
 		return imageRefusal(digest, "pod %s Succeeded without the %s mark: its legion CLI did not confirm it can run %s, which a virtual workspace pod needs — build the image from this daemon's commit — log tail: %s",
 			name, bootprobe.VwsdRunnableMark, VWSDBinary, logTail)
 	}
-	switch mark := bootprobe.Capabilities(logTail); mark {
+	switch mark := result.Capabilities; mark {
 	case bootprobe.CapabilitiesAll:
 	case "":
 		return imageRefusal(digest, "pod %s Succeeded without checking the capability list (its legion CLI predates the check): build the image from this daemon's commit — log tail: %s", name, logTail)
@@ -960,26 +992,33 @@ func (r *Runtime) judge(name, digest string, pod *corev1.Pod, logTail string, lo
 		return imageRefusal(digest, "pod %s Succeeded without checking the whole capability list (its OK line's capabilities mark: %s, where the daemon's probe requires %s) — log tail: %s",
 			name, mark, bootprobe.CapabilitiesAll, logTail)
 	}
+	if result.ModelFallback == "" {
+		return imageRefusal(digest, "pod %s Succeeded without reporting model-fallback — log tail: %s", name, logTail)
+	}
 	if r.natsUser != "" {
-		switch got := bootprobe.NATSUser(logTail); got {
+		switch got := result.NATSUser; got {
 		case r.natsUser:
 		case "":
 			return imageRefusal(digest, "pod %s named no nkey user, where the pane seed the daemon hands every pod is user %s: its legion CLI predates the probe's nats-nkey-user line: build the image from this daemon's commit — log tail: %s",
 				name, r.natsUser, logTail)
 		default:
+			got, _ = redact.Bytes(got, 512)
 			return bootprobe.Outcome{Refusal: fmt.Errorf("the probe pod %s read nkey user %s through its NATS_NKEY_SEED_FILE, the providers Secret %s's NATS_NKEY_SEED, where the pane seed the daemon hands every pod is user %s: put that seed in that key — log tail: %s",
 				name, got, ProvidersSecretName(r.project), r.natsUser, logTail)}
 		}
 	}
-	version, sessionID, resumeInCWD := bootprobe.OmpVersion(logTail), bootprobe.SessionIDFlag(logTail), bootprobe.ResumeInCWDFlag(logTail)
+	version, _ := redact.Bytes(result.OmpVersion, 512)
+	sessionID, resumeInCWD := result.SessionID, result.ResumeInCWD
 	if r.agentSecrets != nil && r.agentSecrets.ExchangeAudience != "" && sessionID != bootprobe.OmpFlagTaken {
 		return imageRefusal(digest, "%s — log tail: %s", sessionIDRefusal(name, version, sessionID), logTail)
 	}
 	if p.RequireResumeInCWD && resumeInCWD != bootprobe.OmpFlagTaken {
 		return imageRefusal(digest, "%s — log tail: %s", resumeInCWDRefusal(name, version, resumeInCWD), logTail)
 	}
-	report := bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallback(logTail)}
-	r.log.Info("sandbox runtime: the worker image passed its probe", "image", p.image, "sandbox", name, "model-fallback", report.ModelFallback,
+	report := bootprobe.ImageReport{ModelFallback: result.ModelFallback}
+	r.log.Info("sandbox runtime: the worker image passed its probe", "image", p.image, "sandbox", name,
+		"daemon-api-version", result.Contract, "session-storage", result.SessionStorage, "extensions-discovered", result.ExtensionsDiscovered,
+		"agent-models", result.AgentModels, "capabilities", result.Capabilities, "vwsd-runnable", result.VwsdRunnable, "model-fallback", report.ModelFallback,
 		"omp-version", version, "omp-session-id", sessionID, "omp-resume-in-cwd", resumeInCWD, "log", logTail)
 	return bootprobe.Outcome{Passed: true, Report: report}
 }
