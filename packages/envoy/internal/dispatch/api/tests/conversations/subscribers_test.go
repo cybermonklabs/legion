@@ -25,8 +25,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -1813,8 +1812,8 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 	}
 
 	uri := testnats.URL(t)
-	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
-	client := bustest.Client(t, uri)
+	envoybustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+	client := envoybustest.TestClient(t, uri)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
@@ -1837,13 +1836,13 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open JetStream: %v", err)
 		}
-		info, err := js.StreamInfo(bus.Stream)
+		info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 		if err != nil {
 			t.Fatalf("read the stream: %v", err)
 		}
 		var items []contracts.Envelope
 		for seq := info.State.FirstSeq; seq != 0 && seq <= info.State.LastSeq; seq++ {
-			message, err := js.GetMsg(bus.Stream, seq)
+			message, err := js.GetMsg(testnatsstream.NotificationsStream, seq)
 			if err != nil {
 				t.Fatalf("read message %d: %v", seq, err)
 			}
