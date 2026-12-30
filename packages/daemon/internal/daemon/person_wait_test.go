@@ -159,6 +159,29 @@ func TestArchitectPersonWait(t *testing.T) {
 		}, nil, asPerson)
 		return r.newestEvent(issue, "ask.answered", nil)
 	}
+	openForOrdinaryWake := func() dispatch.WorkflowAsk {
+		t.Helper()
+		ask := open()
+		testwait.Eventually(t, "the ordinary wait for ask "+ask.ID, func() bool {
+			root := r.record(issue)
+			return root.AwaitingPerson() && root.Awaiting.Ask == ask.ID && root.Awaiting.AnsweredAt == nil
+		})
+		return ask
+	}
+	takeOrdinaryWake := func(ask dispatch.WorkflowAsk) {
+		t.Helper()
+		prompt := sh.prompt()
+		if prompt.DeliveryID == "" || !strings.Contains(prompt.Message, ask.ID) {
+			t.Fatalf("prompt %q did not deliver the ordinary wake for ask %s", prompt.Message, ask.ID)
+		}
+		var waitID string
+		if err := r.pool.QueryRow(ctx, `select wait_id from pending_task_deliveries where claim_token=$1 and delivery_id=$2`,
+			string(claim), prompt.DeliveryID).Scan(&waitID); err != nil || waitID != "" {
+			t.Fatalf("ordinary wake delivery %s for ask %s has wait binding %q, error %v", prompt.DeliveryID, ask.ID, waitID, err)
+		}
+		take(prompt)
+		t.Logf("ordinary wake for ask %s reached architect %s as delivery %s", ask.ID, owner.session, prompt.DeliveryID)
+	}
 	readWait := func(id string) dispatch.WorkflowWait {
 		t.Helper()
 		for _, row := range r.basisWorkflow(issue).People.Waits {
@@ -222,8 +245,9 @@ func TestArchitectPersonWait(t *testing.T) {
 		}
 		t.Logf("%s %s ask=%s revision=%d declaration=%d source=person-wait-reconciliation %s=%d delivery=%s architect=%s ack=%d body=%q", issue, w.ID, w.AskID, w.AskRevision, w.Declared.EventID, kind, source, prompt.DeliveryID, owner.session, ack.ID, saved)
 	}
-	first := open()
+	first := openForOrdinaryWake()
 	event := answer(first)
+	takeOrdinaryWake(first)
 	seq := acknowledged(event)
 	t.Logf("answer %d on %s acknowledged at stream sequence %d before registration", event.ID, first.ID, seq)
 	deadline := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
@@ -244,8 +268,9 @@ func TestArchitectPersonWait(t *testing.T) {
 		ID string `json:"id"`
 	}
 	dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v1/issues/"+other+"/asks", map[string]string{"question": "Who should release?"}, &foreign, asSession)
-	closed := open()
+	closed := openForOrdinaryWake()
 	r.resolveAsk(closed.ID, asPerson)
+	takeOrdinaryWake(closed)
 	for _, invalid := range []dispatch.WorkflowAsk{
 		{ID: uuid.NewString(), Revision: 1}, {ID: foreign.ID, Revision: r.newestEvent(other, "ask.opened", nil).Seq}, closed,
 	} {
