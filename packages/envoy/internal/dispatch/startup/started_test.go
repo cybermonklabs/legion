@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -532,4 +534,25 @@ func TestTheBuiltEnvelopeIsTheSharedFixture(t *testing.T) {
 	if !reflect.DeepEqual(built, fixture) {
 		t.Fatalf("built envelope = %+v\nwant the fixture %+v", built, fixture)
 	}
+}
+
+func TestAnAnnouncementWaitsForABusyProjectWithNoConnection(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	registerStopped(t, database, c1)
+	deps := serving(database.Pool, &recordingPublisher{}, c1)
+	busy := store.ProjectOwner("CORE")
+	deps.Agreed = func(ctx context.Context, tx pgx.Tx) (func(), error) { return nil, store.LockOwner(ctx, tx, busy) }
+	announcer := New(deps)
+	storetest.RequireWaitWithoutConnection(t, database, busy, "the announcement of a build", func(ctx context.Context) error {
+		for {
+			if _, err := announcer.announce(ctx); !errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
+		}
+	})
+	if rows := announcements(t, database); len(rows) != 1 || rows[0].commit != c1 {
+		t.Errorf("announcements after the wait = %+v, want one of %s", rows, c1)
+	}
+	requireFleetCommit(t, announcer, c1)
 }
