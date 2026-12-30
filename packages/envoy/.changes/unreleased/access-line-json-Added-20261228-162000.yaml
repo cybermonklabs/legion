@@ -5,8 +5,7 @@ body: |-
   at ERROR. A saved log search for the old text form, such as `msg="dispatch: request"` or
   `elapsed_ms=`, finds no new lines: search for `jsonPayload.message="dispatch: request"` and the
   other `jsonPayload` fields instead. A writer of its own puts the line on stderr off the request's
-  path: a log pipe that blocks holds no request on its access line, while the server's other lines
-  on stderr are still written synchronously.
+  path: a log pipe that blocks holds no request on its access line.
   `envoy_dispatch_access_lines_total` counts each line written, dropped, failed or abandoned at
   shutdown, each outcome served at 0 from the first scrape.
 time: 2026-12-28T16:20:00Z

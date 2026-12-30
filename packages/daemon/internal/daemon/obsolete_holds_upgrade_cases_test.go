@@ -63,7 +63,7 @@ func supersededHeldEntry(t *testing.T, other obsoleteHoldOwe, resend bool) {
 		key, int64(generation), task).Scan(&taskState); err != nil {
 		t.Fatalf("read task %s after the migration: %v", task, err)
 	}
-	if issue := predecessorIssue(t, st, key); taskState != "running" || issue == nil || issue.Phase != phase.Testing {
+	if issue := predecessorIssue(t, st, key); taskState != "running" || issue.Phase != phase.Testing {
 		t.Fatalf("after the migration, task %s is %s and the issue is %+v; want the task running and the issue testing", task, taskState, issue)
 	}
 	if got := obsoleteHoldRuns(t, pool, key); got != runs {
@@ -211,7 +211,7 @@ func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, repor
 	}
 	issue := readMigratedJoinedIssue(t, st, tester)
 	switch {
-	case issue == nil || issue.Generation != joinedGeneration:
+	case issue.Generation != joinedGeneration:
 		t.Fatalf("after the migration, issue = %+v; want %s at generation %d", issue, joinedKey, joinedGeneration)
 	case issue.Phase != phase.Testing:
 		t.Fatalf("after the migration, issue = %+v; want %s testing at generation %d, the phase of the group's lead", issue, joinedKey, joinedGeneration)
@@ -269,7 +269,7 @@ func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, repor
 	}
 }
 
-func readMigratedJoinedIssue(t *testing.T, st *store.Store, tester claim.Token) *record.Issue {
+func readMigratedJoinedIssue(t *testing.T, st *store.Store, tester claim.Token) predecessorStanding {
 	t.Helper()
 	restore := openRetainedHistory(t, st)
 	defer restore()
@@ -295,7 +295,7 @@ func readMigratedJoinedIssue(t *testing.T, st *store.Store, tester claim.Token) 
 			}
 		}
 	}
-	return readIssue(t, st.Pool(), joinedKey)
+	return predecessorIssue(t, st, joinedKey)
 }
 
 type joinedClaim struct {
