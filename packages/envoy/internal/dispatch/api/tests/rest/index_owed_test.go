@@ -15,17 +15,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// A document of this many paragraphs is over the bound of the server under test, so its write leaves
-// its block index to the pass, which the test runs itself.
-const paragraphsOverTheIndexBound = 20
+// The server under test leaves the block index of a document of more blocks to the pass, which the
+// test runs itself.
+const blockIndexBound = 20
 
 func paragraphsOverTheBound() string {
-	return "\n" + strings.Repeat("A line of its own.\n\n", paragraphsOverTheIndexBound)
+	return "\n" + strings.Repeat("A line of its own.\n\n", blockIndexBound+1)
 }
 
 func TestAnAnswerNamesTheDocumentsWhoseIndexIsOwed(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{DeferBlockIndexBlocks: paragraphsOverTheIndexBound})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{DeferBlockIndexBlocks: blockIndexBound})
 	issue := apitest.CreateInteractionIssue(t, handler, "COV", "Owed", apitest.TwoRequirements)
 	owner, spec := "/api/v1/issues/"+issue.Key, "dispatch://"+issue.Key+"/spec"
 	upload := func(name, text string) string {
@@ -106,7 +106,7 @@ func TestAnAnswerNamesTheDocumentsWhoseIndexIsOwed(t *testing.T) {
 func TestAnAnswerCountsTheOwedDocumentsThatItDoesNotName(t *testing.T) {
 	t.Parallel()
 	const documents, named = 22, 20
-	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{DeferBlockIndexBlocks: paragraphsOverTheIndexBound})
+	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{DeferBlockIndexBlocks: blockIndexBound})
 	issue := apitest.CreateInteractionIssue(t, handler, "COV", "Many owed", apitest.TwoRequirements)
 	for number := range documents {
 		apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, fmt.Sprintf("checks-%02d.md", number),

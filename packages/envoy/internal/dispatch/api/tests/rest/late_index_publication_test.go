@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -180,9 +182,15 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 					if issue != nil || artifact != nil || project != nil || notify || actor.Kind != "system" || actor.ID != "block-index" || publicationID <= cursor || payload.ArtifactID != document.ID || payload.Version != version {
 						t.Fatalf("invalid publication %d: %+v owner %v/%v/%v actor %+v notify %t", publicationID, payload, issue, artifact, project, actor, notify)
 					}
-					var publications int
-					if err := database.Pool.QueryRow(ctx, `select count(*) from events where type = 'references.published' and payload->>'artifact_id' = $1`, document.ID).Scan(&publications); err != nil || publications != 1 {
-						t.Fatalf("late pass appended %d publication events for its fresh document, want one: %v", publications, err)
+					// The first batch of the second block case publishes the mention that is new, and the last batch of each
+					// case says that the index is complete.
+					wantPublications := 1
+					if kind == "second block" {
+						wantPublications = 2
+					}
+					publications := publicationTransactions(t, database, document.ID)
+					if len(publications) != wantPublications {
+						t.Fatalf("late pass appended the publication events %v for its fresh document, want %d", publications, wantPublications)
 					}
 					if kind == "unrecorded version" {
 						if payload.VersionEventID != nil {
@@ -223,7 +231,7 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					count := 0
+					count, newMentions := 0, 0
 					for rows.Next() {
 						var block string
 						var createdVersion int
@@ -240,8 +248,9 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 							t.Errorf("block %s row/tuple publication differ: %v/%v", block, seq, legacy)
 							continue
 						}
-						if *seq == publicationID && (rowTransaction != eventTransaction || tupleTransaction != eventTransaction) {
-							t.Errorf("block %s row/tuple transactions %s/%s differ from publication transaction %s", block, rowTransaction, tupleTransaction, eventTransaction)
+						publicationTransaction, publishedLate := publications[*seq]
+						if publishedLate && (rowTransaction != publicationTransaction || tupleTransaction != publicationTransaction) {
+							t.Errorf("block %s row/tuple transactions %s/%s differ from publication transaction %s", block, rowTransaction, tupleTransaction, publicationTransaction)
 						}
 						if kind == "published tuple" {
 							if oldSeq == nil || *seq != *oldSeq {
@@ -251,10 +260,15 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 							if row.Seq == nil || *seq != *row.Seq {
 								t.Errorf("moved block has publication %d, want document %v", *seq, row.Seq)
 							}
-						} else if kind != "second block" || *seq == publicationID {
-							if *seq != publicationID || source != cause {
-								t.Errorf("block %s tuple = cause %d publication %d, want %d/%d", block, source, *seq, cause, publicationID)
+						} else if kind == "second block" {
+							if publishedLate {
+								newMentions++
+								if source != cause {
+									t.Errorf("block %s tuple = cause %d, want %d", block, source, cause)
+								}
 							}
+						} else if *seq != publicationID || source != cause {
+							t.Errorf("block %s tuple = cause %d publication %d, want %d/%d", block, source, *seq, cause, publicationID)
 						}
 						if first && (createdVersion != version || !createdAt.Equal(versionAt)) {
 							t.Errorf("new block provenance = %d/%s, want %d/%s", createdVersion, createdAt, version, versionAt)
@@ -266,6 +280,9 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 					rows.Close()
 					if count != len(full.Edges) {
 						t.Fatalf("read %d block tuples for %d full-read mentions", count, len(full.Edges))
+					}
+					if kind == "second block" && newMentions != 1 {
+						t.Fatalf("late pass published %d mentions of the second block case, want its new one", newMentions)
 					}
 					if kind == "published tuple" {
 						if currentTuples := mentionTuples(); currentTuples != oldTupleCount {
@@ -406,6 +423,26 @@ func referencePositions(t *testing.T, database *store.Store, artifactID string) 
 		t.Fatalf("read the reference rows of %s: %v", artifactID, err)
 	}
 	return positions
+}
+
+// publicationTransactions holds the transaction of each references.published event of the document.
+func publicationTransactions(t *testing.T, database *store.Store, artifactID string) map[int64]string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(),
+		`select id, xmin::text from events where type = 'references.published' and payload->>'artifact_id' = $1`, artifactID)
+	if err != nil {
+		t.Fatalf("read the publication events of %s: %v", artifactID, err)
+	}
+	transactions := map[int64]string{}
+	var id int64
+	var transaction string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &transaction}, func() error {
+		transactions[id] = transaction
+		return nil
+	}); err != nil {
+		t.Fatalf("read the publication events of %s: %v", artifactID, err)
+	}
+	return transactions
 }
 
 func positionText(seq *int64) string {
