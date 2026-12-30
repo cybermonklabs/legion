@@ -67,7 +67,8 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 	"check_state_serials.parent_verification_owed": {
 		literal: "'1'::xid8",
 	},
-	"check_states.head_sha": {literal: seedCommitSHA},
+	"check_states.head_sha":           {literal: seedCommitSHA},
+	"issue_role_holder_revisions.xid": {literal: "'1'::xid8"},
 	"comment_blocks": {
 		rows: []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},
 	},

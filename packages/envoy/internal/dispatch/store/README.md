@@ -653,7 +653,8 @@ These rules hold in the generator (`row_security_*.go`), and a change of it has 
 - While the key fill works, it locks those rows in a separate statement before comparing them, so a change that another writer commits during the wait is not counted as the fill's own.
 - An update leaves a row that lacks its source rule to the fill, because its item can be in a transaction that is not committed yet (`leftToFill`).
 - A table whose trigger needs what a later migration makes gets no trigger before that migration, because the key fill would pass over a row with the keys of an earlier form (`contentStampedLater`).
-- The registry that renders the content stage's files leaves `doc_room_state` open, because those files are older than its keys. A later file has its columns and its trigger, and passes a document's keys on to it (`contentMigrationRegistry`, `RowSecurityDocumentRoomsSQL`).
+- The registry that renders the content stage's files leaves `doc_room_state` and `issue_role_holder_revisions` open, because those files are older than their keys. A later file each has the columns and the trigger, and that of `doc_room_state` passes a document's keys on to it (`contentMigrationRegistry`, `RowSecurityDocumentRoomsSQL`, `RowSecurityRoleHolderRevisionsSQL`).
+- A table that has a column `owner` for something else keeps the owner of a row under another name (`OwnerKey`): `doc_room_state.owner` is the server process that holds the document, and `owner_key` is whose document it is.
 - What a writer sees is judged by the list of projects alone, because a session can name a project that Dispatch does not hold (`writerKeysSQL`).
 - A policy reads the reader's projects in a subquery that names no column of the row: PostgreSQL then hashes the list once, and it can copy the policy of a partitioned table onto a partition (`seesProject`, `seesProjects`).
 - A batch of the key fill carries conditions that are always true, because PostgreSQL expects half a percent of the table for a range of blocks and would read the sources whole at each batch (`fillRows`).
@@ -909,7 +910,7 @@ A trigger that logs each changed column of its table therefore has to leave the 
 A batch gives way to the migrations.
 It takes the key of the migration runner first, shared and without waiting (`key_fill_turn.go`); while a migration runs, the fill waits, says `a migration` in `key_fill_control.waits_for`, and tries again each second.
 The runner itself never queues for its key: it tries, and sleeps up to a second between two tries.
-So the fill and the workers of the session tuple marks share one turn in the whole cluster, and nobody begins a batch until a rest has passed that is as long as the last one took (`rest_until`, `rest_by`).
+So the fill and the workers of the session tuple marks share one turn in the whole cluster, and nobody begins a batch until the rest has passed that the pace asks for after the last one (`rest_until`, `rest_by`).
 Whoever wrote the batch pauses at least as long too, so a `duty` above 0.5 has no further effect.
 During the fill the runner's log can therefore say that another runner holds the migration lock, and its migration begins a few seconds later.
 While anything is private, a session tuple worker takes neither turn nor key, because a mark that waits for a migration would show or hide its rows wrongly for that long.
@@ -931,14 +932,19 @@ An entry that is written after the start, by a session that still has no row, be
 A message to an agent waits in the same way for the agent's row, because it takes the agent's project where it names none, and the message's events wait for the message.
 A search of an agent waits too: until the fill of `search_records` has started, its record has no `maker_key` while no session row names the agent's project.
 After that start an agent without a row is unknown, and its searches get the project `*`, which only a reader who sees every project, or that agent, passes. The fill counts and logs those that it finds.
-Two callers place such sessions: the step `agent_sessions_projects` of the fill, and `Store.FillSources`, which fills what a run of the command bar copies even while the fill is paused.
+The step `agent_sessions_projects` of the fill places such sessions, and so does `Store.FillSources`, which fills the sources that its caller names even while the fill is paused.
+No production code calls `Store.FillSources` yet: it is for a run of the command bar, before the run copies those sources.
 Both place a session before they fill a row that takes its project from it, because the fill passes by a row that has its keys.
 A request waits for `Store.FillSources`, so that one stops after 5 seconds and says which sources still have no keys: one slow row alone can take three and a half, and the placing of a session that another transaction holds a minute.
 It makes no row for an address that no session has written from, because such a row would say that Dispatch knows a session of that name.
 
 The error text of a delivery belongs to whoever wrote it, and `error_author` says who that is.
 A text from before that column gets its author from the newest receipt in `events` (`comment.delivery`, `message.delivery`) of the same attempt that has the same text.
+A receipt keeps a text that a later state of the attempt cleared or replaced, and takes its projects from the delivery, so the delivery gets the project of everybody who wrote an error of that attempt.
 The steps `comment_deliveries_error_author` and `message_deliveries_error_author` do that just before the step of their table, and so before `events`, which takes projects from the deliveries.
+A server from before `error_author` wrote such a receipt with its keys, but without the project of the text's author, and the step of `events` passes over it.
+The steps `comment_deliveries_error_receipts` and `message_deliveries_error_receipts`, just after the step of their table, give it the projects of its delivery.
+They write `events`, so `key_fills` has that table as started before its own step begins.
 Nobody knows who wrote a text without such a receipt, so its delivery gets the project `*`, which only a reader who sees every project passes. The fill counts and logs those rows.
 Where Dispatch wrote the text itself, the receipt names whoever asked for the delivery.
 No comment list shows the author, so this leaves a list's mark and its ETag as they were (`comment_side_table_watermark`).
@@ -965,6 +971,7 @@ The step updates by `seq`, waits for concurrent tuple versions, and sets the fil
 A step whose tuples take longer than that tries half as many on the same connection after one second, down to one tuple, which it tries eight times.
 
 After each batch, one that failed included, the job sleeps as long as the `duty` and the `wal_bytes_per_second` that it read before the batch ask for.
+It stores the end of that rest in `key_fill_control.rest_until`, with the worker and its process in `rest_by`, and until then no other worker begins a batch or a step of the session tuples, in the same process neither, so all servers together keep to one pace.
 `duty` is the share of its own time that the job spends in batches, from 0.001 to 1 (default `0.25`): the job sleeps at least the batch's duration times (1/duty − 1), and never less than the batch's duration, so a `duty` above 0.5 has no further effect.
 `wal_bytes_per_second` is the write-ahead log (WAL) rate that the job paces to, above 0 (default `2097152`, 2 MiB).
 WAL is measured for the whole cluster, including other writers.
@@ -975,11 +982,15 @@ Run one at a time where the database has little room.
 
 Start the fill on an existing database only once every server that runs records each session's use, with no older server left, and the triggers of the graph's tables are installed.
 A server that records each use registers that in `server_process_session_recording`, so all of them do once this finds no row: `select instance, commit from server_processes p where not exists (select from server_process_session_recording r where r.instance = p.instance and r.session_recording = 1);`.
-Both come in releases after the one that brings the fill.
+The record of a session's use comes with the release that brings the fill, and the graph's triggers in a later one.
 A session that writes after the fill has read its entries, and before its use is recorded, would stay without a row, and `graph_tuples`, the last table, would stay without its keys.
+Begin a rollback with pausing the fill (`update key_fill_control set paused = true;`), before any older server starts.
+A server of the release before this one records no session's use, and one of a later release that has the fill too would go on with it by its own rules.
 
 A request records its session's use before it writes anything, because a row that names the session takes its project from that record.
-A check that can still refuse the request records none.
+A session that the caller's token proves is recorded before the route's own checks.
+A session that the body names is recorded only where the request goes on as that session, so a check that still refuses it records none.
+A name longer than 1,024 bytes is no session that Dispatch records.
 While everything is public, a request whose session's use is not recorded within 200 ms of waiting for a lock, or within a second in all, goes on without the record, and the session's next use makes it.
 What that request writes can keep the session alone as its owner, so each case is a warning, `dispatch: a session's use was not recorded, so the request goes on without the record`, with its `reason` (`lock`, `time` or `error`) and the `count` of such cases with that reason since the server started.
 Once a project is private or a person is a limited member, such a request is refused instead.

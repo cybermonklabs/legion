@@ -10,6 +10,8 @@ const documentRoomStateHeader = `-- A row of doc_room_state stores its document'
 -- new project would not find the row, and would take the history for one that was never replaced. The row of a removed
 -- document outlives the document and keeps the keys that it had.
 --
+-- The owner stands in owner_key here, because the table's own column owner names the server process that holds the document.
+--
 -- The columns have no default: an earlier build writes without them. A row from before gets its keys from its next write
 -- or from the key fill.
 --
@@ -18,12 +20,12 @@ const documentRoomStateHeader = `-- A row of doc_room_state stores its document'
 set local lock_timeout = '1500ms';
 `
 
-const documentRoomStateColumns = `alter table public.doc_room_state add column project_key text, add column owner text, add column parties text[];
+const documentRoomStateColumns = `alter table public.doc_room_state add column project_key text, add column owner_key text, add column parties text[];
 
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    grant select (project_key, owner, parties) on public.doc_room_state to dispatch_reader;
+    grant select (project_key, owner_key, parties) on public.doc_room_state to dispatch_reader;
   end if;
 end
 $$;

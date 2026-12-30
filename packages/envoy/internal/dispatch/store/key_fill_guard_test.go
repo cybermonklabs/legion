@@ -479,6 +479,25 @@ func TestAStepThatWritesTheSameRowsInEachPassIsNamedInTheLog(t *testing.T) {
 	}
 }
 
+func TestAStepThatWritesAColumnOfItsOwnKnowsTheTriggersOnIt(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, fill := range rowSecurityKeyFills() {
+		if len(fill.writes) == 0 {
+			continue
+		}
+		name := pgx.Identifier{"planted_" + fill.progress}.Sanitize()
+		changeRow(t, database, `create function `+name+`() returns trigger language plpgsql as $$ begin return new; end $$;
+			create trigger `+name+` before update of `+strings.Join(fill.writes, ", ")+` on `+fill.table+` for each row execute function `+name+`()`)
+		err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			return RowSecurityClasses.guardKeyFill(fill.table, false, fill.writes...).begin(t.Context(), tx)
+		})
+		if !errors.Is(err, ErrKeyFillStrayed) || !strings.Contains(err.Error(), "planted_"+fill.progress) {
+			t.Errorf("the step %s with an unknown trigger on %v answers %v, want its refusal", fill.progress, fill.writes, err)
+		}
+	}
+}
+
 // TestEveryStepOfTheKeyFillKnowsTheTriggersThatItRuns holds the steps to the schema, so a new trigger is judged with the
 // change that brings it and not by the fill in production.
 func TestEveryStepOfTheKeyFillKnowsTheTriggersThatItRuns(t *testing.T) {
@@ -486,7 +505,7 @@ func TestEveryStepOfTheKeyFillKnowsTheTriggersThatItRuns(t *testing.T) {
 	database := openTestStore(t)
 	met := map[string]bool{}
 	for _, fill := range rowSecurityKeyFills() {
-		guard := RowSecurityClasses.guardKeyFill(fill.table, fill.statement == "" && fill.places == "")
+		guard := RowSecurityClasses.guardKeyFill(fill.table, fill.statement == "" && fill.places == "", fill.writes...)
 		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 			if err := guard.begin(t.Context(), tx); err != nil {
 				return err

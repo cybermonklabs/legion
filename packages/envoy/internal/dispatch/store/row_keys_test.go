@@ -327,7 +327,7 @@ func TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText(t *testing.T) {
 		plant(t, database, "artifact_versions", map[string]any{"artifact_id": file, "number": number})
 	}
 	plant(t, database, "document_blocks", map[string]any{"artifact_id": file, "block_id": "b1"})
-	plant(t, database, "document_block_texts", map[string]any{"artifact_id": file, "block_id": "b1", "version": 1, "text": "the first version"})
+	plant(t, database, "document_block_texts", map[string]any{"artifact_id": file, "block_id": "b1", "version": 1})
 	plant(t, database, "comments", map[string]any{"id": comment, "issue_key": "BETA-1", "author": map[string]any{"kind": "user", "id": "carol"}})
 	plant(t, database, "comments", map[string]any{"id": citing, "issue_key": "BETA-1", "author": map[string]any{"kind": "user", "id": "carol"}})
 	plant(t, database, "refs", map[string]any{"from_kind": "artifact", "from_id": file, "to_kind": "comment", "to_id": comment})
@@ -358,7 +358,7 @@ func TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText(t *testing.T) {
 		"document_block_texts where version = 1": "- session:ses {}",
 	})
 
-	plant(t, database, "document_block_texts", map[string]any{"artifact_id": file, "block_id": "b1", "version": 2, "text": "the private version", "project_key": "ALPHA"})
+	plant(t, database, "document_block_texts", map[string]any{"artifact_id": file, "block_id": "b1", "version": 2, "project_key": "ALPHA"})
 	plant(t, database, "doc_snapshots", map[string]any{"artifact_id": file, "name": "private", "version": 2})
 	keyRows(t, database, classes, "doc_snapshots")
 	plant(t, database, "artifact_versions", map[string]any{"artifact_id": file, "number": 3, "owner": "session:ses", "parties": "{}"})

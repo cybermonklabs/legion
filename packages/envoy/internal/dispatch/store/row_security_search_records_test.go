@@ -82,6 +82,22 @@ func TestASearchRecordKeepsTheProjectItsSessionHadWhenItWasWritten(t *testing.T)
 	}
 }
 
+func TestASearchWithoutAProjectFilterSaysSo(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	contentSearchRecordKeyCase().Seed(t, database)
+	const search = "40000000-0000-4000-8000-000000000001"
+	for _, filters := range []struct{ given, want string }{
+		{`{"projects":["ALPHA"],"project_count":1}`, `{"filter_project_keys":["ALPHA"],"names_project":true}`},
+		{`{"number_project":"ALPHA"}`, `{"filter_project_keys":["ALPHA"],"names_project":false}`},
+		{`{}`, `{"filter_project_keys":[],"names_project":false}`},
+	} {
+		changeRow(t, database, `update search_records set filters = $1::jsonb`, filters.given)
+		requireSearchKeys(t, database, search, filters.want)
+	}
+	requireRowSecurityExpectedKeys(t, database, []string{"search_records", "search_opened_hits"})
+}
+
 func TestAnUnfilledSearchRecordTakesItsSessionsProjectOfNow(t *testing.T) {
 	t.Parallel()
 	database := openSearchingSessionStore(t)
@@ -385,12 +401,12 @@ func contentSearchRecordKeyCase() rowSecurityKeyCase {
 			contentExec(t, database, `update search_opened_hits set rank = 2`)
 		},
 		Verify: func(t *testing.T, database *Store, phase string) {
-			want := "{ALPHA,BETA} true person:carol"
+			want := "{ALPHA,BETA} true true person:carol"
 			if phase == "moved" {
-				want = "{GAMMA} false person:dave"
+				want = "{GAMMA} false true person:dave"
 			}
 			for _, table := range []string{"search_records", "search_opened_hits"} {
-				contentWant(t, database, `select filter_project_keys::text || ' ' || filter_projects_truncated::text || ' ' || maker_key from `+table, want)
+				contentWant(t, database, `select filter_project_keys::text || ' ' || filter_projects_truncated::text || ' ' || names_project::text || ' ' || maker_key from `+table, want)
 			}
 			words := "needle words"
 			if phase == "old-write" {

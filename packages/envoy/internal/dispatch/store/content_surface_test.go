@@ -239,6 +239,7 @@ var contentOldAssignments = map[string]string{
 	"handoffs":                     "body = body || ' writer update'",
 	"issue_component_members":      "component_id = component_id || '-updated'",
 	"issue_components":             "reason = 'writer update'",
+	"issue_role_holder_revisions":  "revision = revision + 1",
 	"issue_sessions":               "first_at = first_at - interval '1 microsecond'",
 	"item_person_mentions":         "writer = '{\"kind\":\"user\",\"id\":\"dave\"}'",
 	"kept_delivery_expiries":       "forward_unconfirmed = not forward_unconfirmed",
@@ -466,8 +467,7 @@ func contentConversationFileKeyCase() rowSecurityKeyCase {
 				('21000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', 1, 'first text', '[{"kind":"user","id":"carol","project":"ALPHA"}]'),
 				('21000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000001', 2, 'current text', '[{"kind":"user","id":"dave","project":"BETA"}]')`)
 			contentExec(t, database, `insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, position) values ('20000000-0000-4000-8000-000000000001', 'key-block', 'agent/conversation/note#key-block', 'paragraph', 'block-control', 'current text', 2, '2026-01-02', 1)`)
-			contentExec(t, database, `insert into document_block_texts (artifact_id, block_id, version, text) values ('20000000-0000-4000-8000-000000000001', 'key-block', 1, 'first text')`)
-			contentExec(t, database, `insert into document_block_text_store (artifact_id, block_id, version, kept_text) values ('20000000-0000-4000-8000-000000000001', 'key-block', 2, 'current text')`)
+			contentExec(t, database, `insert into document_block_text_store (artifact_id, block_id, version, kept_text) values ('20000000-0000-4000-8000-000000000001', 'key-block', 1, 'first text'), ('20000000-0000-4000-8000-000000000001', 'key-block', 2, 'current text')`)
 			contentExec(t, database, `insert into document_indexed_versions (artifact_id, version) values ('20000000-0000-4000-8000-000000000001', 1), ('20000000-0000-4000-8000-000000000001', 2)`)
 			contentExec(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('document_block', '20000000-0000-4000-8000-000000000001#key-block', 'current text', 'block-control')`)
 			contentExec(t, database, `insert into question_owner_revisions (artifact_id, weight) values ('20000000-0000-4000-8000-000000000001', 1)`)
@@ -480,7 +480,7 @@ func contentConversationFileKeyCase() rowSecurityKeyCase {
 			contentExec(t, database, `update artifact_versions set markdown = markdown || ' updated'`)
 			contentExec(t, database, `update artifacts set name = 'updated conversation note'`)
 			contentExec(t, database, `update document_blocks set excerpt = excerpt || ' updated'`)
-			contentExec(t, database, `update document_block_texts set text = text || ' updated'`)
+			contentExec(t, database, `update document_block_text_store set kept_text = kept_text || ' updated'`)
 			contentExec(t, database, `update document_search set search = to_tsvector('simple', 'updated search control')`)
 		},
 		Verify: func(t *testing.T, database *Store, phase string) {
@@ -503,7 +503,7 @@ func contentConversationFileKeyCase() rowSecurityKeyCase {
 			if phase == "old-write" {
 				text += " updated"
 			}
-			contentWant(t, database, `select text from document_block_texts where version = 1`, text)
+			contentWant(t, database, `select kept_text from document_block_text_store where version = 1`, text)
 		},
 	}
 }

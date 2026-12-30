@@ -40,9 +40,9 @@ func (l RowSecurityList) ownerGuardRowsFrom(name string, copied bool, read *stam
 				rows = append(rows, row)
 			}
 		} else if l.HoldsOwner(parent.Table) {
-			row := "select p." + above.PartiesColumn() + " as parties from public." + parent.Table + " p where " + parent.On + " and p." + above.KeyColumn() + " is null and p.owner is not null"
+			row := "select p." + above.PartiesColumn() + " as parties from public." + parent.Table + " p where " + parent.On + " and p." + above.KeyColumn() + " is null and p." + above.OwnerColumn() + " is not null"
 			if read != nil {
-				row = read.rows(parent, "p."+above.PartiesColumn(), "parties", "p."+above.KeyColumn()+" is null and p.owner is not null", stampParties)
+				row = read.rows(parent, "p."+above.PartiesColumn(), "parties", "p."+above.KeyColumn()+" is null and p."+above.OwnerColumn()+" is not null", stampParties)
 			}
 			rows = append(rows, row)
 		}
