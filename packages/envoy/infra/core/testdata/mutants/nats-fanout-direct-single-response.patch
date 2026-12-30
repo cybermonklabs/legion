@@ -1,6 +1,6 @@
 # nats-fanout-direct-single-response: the export of the stream-level direct get of envoy_fanout to FANOUT has the singleton response type, so a batch's later messages and its end are dropped.
 # package: ./infra/core/
-# must fail: TestTheFanoutTakeoverReadKeepsEveryReply/containment
+# must fail: TestTheFanoutTakeoverReadKeepsEveryReply/session
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -280,7 +280,7 @@

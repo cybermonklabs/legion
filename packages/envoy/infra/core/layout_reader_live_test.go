@@ -21,17 +21,17 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-// Each reader account reads its store account only, on three servers started from the containment
-// render with the fixture context-source rows, whose envoyctx alias in JETSTREAM is the one alias
+// Each reader account reads its store account only, on three servers started from the session
+// step's render with the fixture context-source rows, whose envoyctx alias in $G is the one alias
 // a layout declares. In each reader account a test user under exactly natsgrant.JSRead, connected
 // with the JetStream reader's inbox prefix, has each of its seven reads (readSubjects) answered
 // once with no error. A test user under exactly natsgrant.StepDown, connected with the step-down
-// service's inbox prefix, has in READER_JETSTREAM the leader step-down of ENVOY_NOTIFICATIONS,
+// service's inbox prefix, has in READER_NOTIFICATIONS the leader step-down of ENVOY_NOTIFICATIONS,
 // replicated on the three servers, and of its durable each succeed and end that group's leadership,
 // and from every other reader account draws no responders on each and leaves both leaderships as
 // they were. A probe in each reader account under a grant that allows every get draws no responders
 // on the stored-message get and on both direct-get forms of its store's stream, each of which the
-// store side's own connection reads. The step-downs run one account at a time: READER_JETSTREAM's
+// store side's own connection reads. The step-downs run one account at a time: READER_NOTIFICATIONS'
 // moves the leaderships every other account's must leave as they were. Each account's other rows run
 // beside the other accounts'.
 //
@@ -47,7 +47,7 @@ import (
 // aim has its answered twin: the same read on the reader's own inbox is answered with its stream's
 // info. Each aim's target acts where an account reaches it: the store side's same read aimed at the
 // captured subject is stored and aimed at the key changes it, the store side's info of the stream's
-// consumer is answered with that consumer's info, JETSTREAM's request on the alias is answered by
+// consumer is answered with that consumer's info, $G's request on the alias is answered by
 // STORE about the epoch consumer, and the store side's consumer create, purge and delete of the
 // stream each act.
 //
@@ -63,8 +63,8 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 	t.Parallel()
 	h, l := readerLayout(t)
 	stores := l.StoreAccounts()
-	capturedOf := func(account string) string { return "layout.read." + strings.ToLower(account) }
-	bucketOf := func(account string) string { return "layout_read_" + strings.ToLower(account) }
+	capturedOf := func(account string) string { return "layout.read." + natslayout.AccountWord(account) }
+	bucketOf := func(account string) string { return "layout_read_" + natslayout.AccountWord(account) }
 	keyOf := func(account string) string { return "$KV." + bucketOf(account) + ".aimed" }
 	readers := map[string]*rigStatic{}
 	steppers := map[string]*rigStatic{}
@@ -73,7 +73,7 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 	admins := map[string]*rigStatic{}
 	var added []*rigStatic
 	for _, a := range stores {
-		word := strings.ToLower(a.Name)
+		word := natslayout.AccountWord(a.Name)
 		reader := natslayout.ReaderAccount(a.Name)
 		readers[a.Name] = &rigStatic{name: "layout-reader-" + word, account: reader, grant: natsgrant.JSRead()}
 		steppers[a.Name] = &rigStatic{name: "layout-stepdown-" + word, account: reader, grant: natsgrant.StepDown()}
@@ -93,7 +93,7 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 	buckets := map[string]jetstream.KeyValue{}
 	for _, a := range stores {
 		side := static(t, url, admins[a.Name].name, admins[a.Name].seed)
-		stream, captured := "LAYOUT_READ_"+a.Name, capturedOf(a.Name)
+		stream, captured := "LAYOUT_READ_"+strings.ToUpper(natslayout.AccountWord(a.Name)), capturedOf(a.Name)
 		sides[a.Name] = side
 		streams[a.Name] = createIn(t, side.Conn, stream, captured)
 		storeOn(t, side.Conn, captured, "read")
@@ -105,18 +105,18 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 		_, err = buckets[a.Name].PutString(rigContext(t), "aimed", "kept")
 		require.NoError(t, err)
 	}
-	notifications := replicatedNotifications(t, c, natslayout.JetStreamAccount, sides[natslayout.JetStreamAccount].Conn)
+	notifications := replicatedNotifications(t, c, natslayout.GlobalAccount, sides[natslayout.GlobalAccount].Conn)
 	createEpoch(t, sides[natslayout.StoreAccount].Conn)
 	var stepDowns sync.Mutex
 	for i, a := range stores {
-		stream, captured, key := "LAYOUT_READ_"+a.Name, capturedOf(a.Name), keyOf(a.Name)
+		stream, captured, key := "LAYOUT_READ_"+strings.ToUpper(natslayout.AccountWord(a.Name)), capturedOf(a.Name), keyOf(a.Name)
 		side := sides[a.Name]
 		reader := static(t, url, readers[a.Name].name, readers[a.Name].seed, natsgo.CustomInboxPrefix(jsReadPrefix))
 		stepper := static(t, url, steppers[a.Name].name, steppers[a.Name].seed, natsgo.CustomInboxPrefix(stepDownPrefix))
 		probe := static(t, url, probes[a.Name].name, probes[a.Name].seed)
 		observer := static(t, url, observers[a.Name].name, observers[a.Name].seed)
 		other := stores[(i+1)%len(stores)].Name
-		word := strings.ToLower(a.Name)
+		word := natslayout.AccountWord(a.Name)
 		t.Run(word, func(t *testing.T) {
 			t.Parallel()
 			t.Run("reads", func(t *testing.T) {
@@ -131,7 +131,7 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 			t.Run("stepdown", func(t *testing.T) {
 				stepDowns.Lock()
 				defer stepDowns.Unlock()
-				if a.Name == natslayout.JetStreamAccount {
+				if a.Name == natslayout.GlobalAccount {
 					notifications.stepDown(t, stepper.Conn)
 					return
 				}
@@ -247,7 +247,7 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				}
 				require.NoError(t, json.Unmarshal(requireAPIAnswer(t, side.Conn, consumerInfo, nil).Data, &consumer))
 				require.Equal(t, [2]string{stream, "layout-reader"}, [2]string{consumer.Stream, consumer.Name}, "the store side's %s", consumerInfo)
-				requireTheExportersAnswer(t, requireAPIAnswer(t, sides[natslayout.JetStreamAccount].Conn, contextInfoRow.Local, nil))
+				requireTheExportersAnswer(t, requireAPIAnswer(t, sides[natslayout.GlobalAccount].Conn, contextInfoRow.Local, nil))
 				requireAPIAnswer(t, side.Conn, consumerCreate, []byte(`{"stream_name":"`+stream+`","config":{"durable_name":"aimed","ack_policy":"explicit"}}`))
 				listed(t, "aimed")
 				require.True(t, succeeded(t, requireAPIAnswer(t, side.Conn, purge, nil)), "the store side's %s", purge)

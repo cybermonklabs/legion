@@ -1,0 +1,16 @@
+# nats-session-services-as-streams: CLIENTS offers the sessions' account the live names and the two answer addresses as streams, so an answer of the server that a client of CLIENTS aims at a session reaches one on another server.
+# package: ./natslayout/
+# must fail: TestTheSessionAccountOffersItsLiveSubjectsAndItsAnswerAddresses
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -275,7 +275,7 @@
+ 		b.stream(crossing.from, crossing.to, crossing.subject)
+ 	}
+ 	for _, subject := range SessionServices() {
+-		b.service(SessionAccount, ClientsAccount, subject, Response{})
++		b.stream(ClientsAccount, SessionAccount, subject)
+ 	}
+ 
+ 	for _, f := range writerFamilies() {

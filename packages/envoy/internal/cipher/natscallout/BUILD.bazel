@@ -96,7 +96,6 @@ go_test(
         "labels_test.go",
         "liveness_test.go",
         "login_end_test.go",
-        "move_rows_test.go",
         "open_test.go",
         "operator_held_test.go",
         "operator_prepare_test.go",

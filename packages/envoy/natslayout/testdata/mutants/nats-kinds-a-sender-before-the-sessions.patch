@@ -1,0 +1,17 @@
+# nats-kinds-a-sender-before-the-sessions: the setting may name a listener or Dispatch without the sessions, which then hear nothing of what it sends.
+# package: ./internal/cipher/config/
+# must fail: TestNATSCalloutSettings/changed_kinds_with_listener_alone
+# must fail: TestNATSCalloutSettings/changed_kinds_with_webhook-listener_alone
+# must fail: TestNATSCalloutSettings/changed_kinds_with_edge-listener_alone
+# must fail: TestNATSCalloutSettings/changed_kinds_with_dispatch_alone
+--- a/packages/envoy/natslayout/kinds.go
++++ b/packages/envoy/natslayout/kinds.go
+@@ -47,7 +47,7 @@
+ 		k.names = append(k.names, word)
+ 	}
+ 	for _, sender := range append([]string{natsgrant.KindDispatch}, listenerKinds...) {
+-		if k.Has(sender) && !k.Has(KindSession) {
++		if k.Has(sender) && !k.Has(KindSession) && sender == "" {
+ 			return Kinds{}, fmt.Errorf("natslayout: %s names %s without %s, which has to change over first: it would hear nothing more of what %s sends", KindsVariable, sender, KindSession, sender)
+ 		}
+ 	}

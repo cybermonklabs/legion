@@ -60,7 +60,7 @@ func TestTheStaticUserCensusReadsEachRenderedAuthConf(t *testing.T) {
 		"callout": withCallout(t, hub(t)),
 		"private": withCallout(t, core.Authorization{PrivateProjects: true}),
 	}
-	for _, step := range []natslayout.Step{natslayout.StepContainment} {
+	for _, step := range []natslayout.Step{natslayout.StepSession} {
 		a := withCallout(t, hub(t))
 		a.Layout, a.EdgeMachines, a.StaticUsersTCPOnly = step, []string{"example-edge"}, true
 		hubs[string(step)] = a

@@ -1,0 +1,15 @@
+# nats-clients-without-jsapi-info: CLIENTS imports no $JS.API.INFO, so the server answers each JetStream call of a program that has changed over too, beside the store that it reaches.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsFromBothPlaces/session/in-its-own-account/service-listener
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsFromBothPlaces/session/in-its-own-account/one-answer-each
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -228,7 +228,7 @@
+ 	contextStream := kvStream + native.ContextRecordsBucket
+ 	deliveries, bodies, routes := intakeStores()
+ 
+-	for _, subject := range []string{info, jsAPI + "STREAM.NAMES", jsAPI + "STREAM.LIST"} {
++	for _, subject := range []string{jsAPI + "STREAM.NAMES", jsAPI + "STREAM.LIST"} {
+ 		b.service(GlobalAccount, ClientsAccount, subject, readResponse)
+ 	}
+ 	for _, st := range table {

@@ -1,8 +1,8 @@
 # nats-render-edge-ids-unchecked: Render no longer checks the edge machine ids before the declaration, so the declaration's own check refuses a bad id under accountLayout rather than under the id's path, accountLayoutEdgeMachines[<index>].
 # package: ./infra/core/
-# must fail: TestEachRenderRefusalNamesItsInput/edge-wildcard/containment
-# must fail: TestEachRenderRefusalNamesItsInput/edge-listener-refused/containment
-# must fail: TestEachRenderRefusalNamesItsInput/edge-named-twice/containment
+# must fail: TestEachRenderRefusalNamesItsInput/edge-wildcard/session
+# must fail: TestEachRenderRefusalNamesItsInput/edge-listener-refused/session
+# must fail: TestEachRenderRefusalNamesItsInput/edge-named-twice/session
 --- a/packages/envoy/infra/core/nats_auth.go
 +++ b/packages/envoy/infra/core/nats_auth.go
 @@ -371,11 +371,6 @@

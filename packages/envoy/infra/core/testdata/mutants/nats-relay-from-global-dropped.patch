@@ -1,0 +1,20 @@
+# nats-relay-from-global-dropped: $G has no crossing for a delivery to a session, so a listener that has not changed over reaches no session that has.
+# package: ./infra/core/
+# must fail: TestAMessageThatNoStoreKeepsArrivesOnceInEachMixOfPlaces/sessions-changed
+# package: ./natslayout/
+# must fail: TestTheCrossingsBetweenGlobalClientsAndSessionAreTheTables
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -384,9 +384,11 @@
+ 		crossings = append(crossings,
+ 			crossing{SessionAccount, services, bus.SessionReplies("*")},
+ 			crossing{SessionAccount, services, contracts.AgentStreamFramesSubject("*")},
+-			crossing{services, SessionAccount, bus.DeliverSubject("*")},
+ 			crossing{services, SessionAccount, contracts.AgentStreamControlSubject("*")},
+ 		)
++		if services == ClientsAccount {
++			crossings = append(crossings, crossing{services, SessionAccount, bus.DeliverSubject("*")})
++		}
+ 	}
+ 	for _, call := range SessionCallSubjects() {
+ 		crossings = append(crossings, crossing{SessionAccount, ClientsAccount, call})

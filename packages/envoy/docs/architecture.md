@@ -175,7 +175,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 
 - The broker's wake publishing identity is the `broker-wake` service kind, admitted only for an account named by `BROKER_NATS_SERVICES=broker-wake/-/*=<account>`.
   Its grant publishes `notifications.envoy.brokerwake.*` and subscribes only `_INBOX_envoy._broker_wake.>`, using the subject contract and `bus.BrokerWakeInbox`.
-  At the containment step it sits alone in store-less `BROKER_WAKE` and imports that lane from `JETSTREAM` as a same-name service, which carries the stored publish and its acknowledgement.
+  At the layout step `session`, once `BROKER_NATS_OWN_ACCOUNT_KINDS` names `broker-wake`, it sits alone in store-less `BROKER_WAKE` and imports that lane from `$G` as a same-name service, which carries the stored publish and its acknowledgement.
   It creates and reads no store, and no other service kind gains that publish right.
 
 - The lanes' readers' rule: a message stored on the broker's wake lane (`notifications.envoy.brokerwake.<session id>`) or the notice lane (`notifications.envoy.notice.<project>.<session id>`) is applied only under its writer's id form, `brokerwake.<nonce>` on the first and `notice.kept.<nonce>` or `notice.catchup.<nonce>` on the second, each nonce 32 lower-case hex digits (`native.LaneMessageIDAllowed`), and never as a direct get's answer (`bus.LaneMessageRefusal`).

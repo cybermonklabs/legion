@@ -1,7 +1,7 @@
 # nats-clickhouse-import-carries-consumer-delete: CLICKHOUSE also imports the delete of any consumer of each stream its two durables read, an operation no reviewed occupant of CLICKHOUSE sends.
 # package: ./infra/core/
-# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment/clickhouse/beyond/ENVOY_NOTIFICATIONS/consumer-delete
-# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment/clickhouse/beyond/ENVOY_CI_EVENTS/consumer-delete
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/session/clickhouse/beyond/ENVOY_NOTIFICATIONS/consumer-delete
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/session/clickhouse/beyond/ENVOY_CI_EVENTS/consumer-delete
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -328,6 +328,7 @@
