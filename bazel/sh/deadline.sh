@@ -50,6 +50,11 @@ for signal in TERM INT HUP; do
   trap "cancellations=\$((cancellations + 1)); kill -$signal $pid 2>/dev/null || :" "$signal"
 done
 
+restore_posix=0
+if shopt -oq posix; then
+  restore_posix=1
+  set +o posix
+fi
 while :; do
   before_wait=$cancellations
   status=0
@@ -58,6 +63,9 @@ while :; do
     break
   fi
 done
+if [ "$restore_posix" -ne 0 ]; then
+  set -o posix
+fi
 if [ "$status" -ne 0 ] || [ "$cancellations" -ne 0 ]; then
   kill -KILL -- "-$pid" 2>/dev/null || :
 fi

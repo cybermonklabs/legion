@@ -330,6 +330,72 @@ time.sleep(10)
             with self.subTest(status=status):
                 self._assert_canceled_deadline_status(status, finish_in_trap=True)
 
+    def test_deadline_preserves_completed_posix_wait_status_after_term(self):
+        wrapper = r"""
+set -o posix
+set -T
+trap 'if [ "${status:-}" = "$DEADLINE_FIXTURE_STATUS" ]; then
+    trap - DEBUG
+    printf "TERM after wait collected %s\n" "$status" >&2
+    kill -TERM "$$"
+fi' DEBUG
+source "$0" "$@"
+"""
+        for status in (127, 143, 200):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as scratch:
+                report = Path(scratch) / "test.xml"
+                env = self._deadline_environment(report) | {"DEADLINE_FIXTURE_STATUS": str(status)}
+                result = subprocess.run(
+                    ["bash", "-c", wrapper, REPO / "bazel/sh/deadline.sh", "10", sys.executable,
+                     "-c", "import sys; sys.exit(int(sys.argv[1]))", str(status)],
+                    env=env, cwd=scratch, capture_output=True, text=True, timeout=5, start_new_session=True,
+                )
+                self.assertIn(f"TERM after wait collected {status}\n", result.stderr)
+                self.assertEqual(result.returncode, status)
+                self._assert_exit_report(report, status)
+
+    def test_deadline_retries_each_interrupted_wait(self):
+        workload = """
+import signal
+import sys
+
+for sig in (signal.SIGTERM, signal.SIGHUP):
+    signal.signal(sig, lambda received, _: print(received, flush=True))
+print("ready", flush=True)
+sys.exit(7 if sys.stdin.buffer.read(1) == b"x" else 6)
+"""
+        with tempfile.TemporaryDirectory() as scratch:
+            report = Path(scratch) / "test.xml"
+            command = ["bash", "-c", 'set -x; source "$0" "$@"', REPO / "bazel/sh/deadline.sh",
+                       "10", sys.executable, "-c", workload]
+            with subprocess.Popen(command, cwd=scratch, env=self._deadline_environment(report),
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  start_new_session=True) as supervisor:
+                self.assertTrue(select.select([supervisor.stdout], [], [], 5)[0])
+                self.assertEqual(supervisor.stdout.readline(), b"ready\n")
+                waits = (line for line in supervisor.stderr if line.lstrip(b"+ ").startswith(b"wait "))
+                self.assertIsNotNone(next(waits, None), "the deadline did not enter wait")
+                for sig in (signal.SIGTERM, signal.SIGHUP):
+                    supervisor.send_signal(sig)
+                    self.assertIsNotNone(next(waits, None), f"the deadline did not wait again after {sig.name}")
+                    self.assertTrue(select.select([supervisor.stdout], [], [], 5)[0])
+                    self.assertEqual(supervisor.stdout.readline(), f"{sig.value}\n".encode())
+                supervisor.stdin.write(b"x")
+                supervisor.stdin.flush()
+                self.assertEqual(supervisor.wait(timeout=5), 7)
+            self._assert_exit_report(report, 7)
+
+    def test_deadline_reports_a_signaled_workload_without_waiting_again(self):
+        workload = "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"
+        with tempfile.TemporaryDirectory() as scratch:
+            report = Path(scratch) / "test.xml"
+            command = [REPO / "bazel/sh/deadline.sh", "10", sys.executable, "-c", workload]
+            result = subprocess.run(command, cwd=scratch, env=self._deadline_environment(report),
+                                    capture_output=True, text=True, timeout=5, start_new_session=True)
+            self.assertEqual(result.returncode, 137)
+            self.assertNotIn("ran past its deadline", result.stderr)
+            self._assert_exit_report(report, 137)
+
     def _assert_canceled_deadline_status(self, expected_status, finish_in_trap=False):
         workload = """
 import signal
@@ -345,11 +411,7 @@ signal.pause()
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         report = Path(scratch.name) / "test.xml"
-        env = os.environ | {
-            "XML_OUTPUT_FILE": str(report),
-            "TEST_SRCDIR": str(REPO),
-            "LEGION_COMMAND_CASE": "bazel/sh/command-result.sh",
-        }
+        env = self._deadline_environment(report)
         root = Path(scratch.name)
         if finish_in_trap:
             trap_hook = root / "trap-hook.sh"
@@ -386,20 +448,30 @@ fi
                     self.assertTrue(witness.is_file(), "the deadline's TERM trap did not run")
                     self.assertEqual(witness.read_text().strip(), "timeout PID gone before TERM trap returned")
                 self.assertEqual(status, expected_status)
-                case, = ElementTree.parse(report).getroot().iter("testcase")
-                self.assertGreater(float(case.get("time")), 0)
-                failure = case.find("failure")
-                if expected_status == 0:
-                    self.assertIsNone(failure)
-                else:
-                    self.assertIsNotNone(failure)
-                    self.assertEqual(failure.get("message"), f"command exited {expected_status}")
+                self._assert_exit_report(report, expected_status)
                 self.assertTrue(select.select([process], [], [], 1)[0],
                                 "the canceled command left a running child")
             finally:
                 if not select.select([process], [], [], 0)[0]:
                     signal.pidfd_send_signal(process, signal.SIGKILL)
                 os.close(process)
+
+    def _deadline_environment(self, report):
+        return os.environ | {
+            "XML_OUTPUT_FILE": str(report),
+            "TEST_SRCDIR": str(REPO),
+            "LEGION_COMMAND_CASE": "bazel/sh/command-result.sh",
+        }
+
+    def _assert_exit_report(self, report, status):
+        case, = ElementTree.parse(report).getroot().iter("testcase")
+        self.assertGreater(float(case.get("time")), 0)
+        failure = case.find("failure")
+        if status == 0:
+            self.assertIsNone(failure)
+        else:
+            self.assertIsNotNone(failure)
+            self.assertEqual(failure.get("message"), f"command exited {status}")
 
 
 if __name__ == "__main__":
