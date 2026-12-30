@@ -358,6 +358,9 @@ Postgres frees the lock when the copy ends or its process dies; a copy that lose
 A database that holds one copy's census refuses every other copy id before it applies a migration or changes a row, and one that holds two refuses both, `-check-complete` too.
 Until the scrub saves its first step the rows are still the source's: a second id could count and scrub them, and the first could then not go on. After that step no second id can go on, since the names that the scrub replaced cannot be classified again.
 Go on with the copy id that the refusal names, or restore the dump afresh and copy it under a new one; a restore that no copy has counted takes any id.
+A source whose server had not ended a move of a project's meaning vectors at the recovery point is refused before anything is written: a partition detached from `meaning_vectors` holds vectors that the copy would lose, and a `meaning_vectors_p_*_unchecked` table holds none and shows a move whose check had not ended.
+Take another recovery point, or, where each project with such a table is public, run that server's Dispatch on the restored database until its pass over the partitions has ended, and then start the copy; a project that is not public stops the copy after that pass too.
+A copy that stopped after its own rename ends such a move itself.
 After migrations, before its census or any scrub or multiply step, every copy checks the live table and column catalog against its rules.
 The same check runs again on resume; an unclassified column stops the copy with its table and column name, before a progress row or copied row is written.
 It then runs *dump-counts.sql* once and records the counts in *copy.json*.
@@ -456,7 +459,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    Its ConfigMap holds local inputs and stand-in sample fields that `loadgen sample-filter` keeps and the stand-in reads.
    Submit it with `kubectl create -f`: `kubectl apply` also copies the object into an annotation, which a day's mix takes past 256 KiB.
    `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`, on Cloud SQL too ([shapes](cloudsql-shapes.md)), where `--recovery-point` and `--build-start`, or `--reuse-copy`, may replace the restore (each beside `--private-projects none` and `--public-projects`); `--seed` swaps in synthetic data.
-   `--private-projects` takes `none` alone: the copy finds by itself the projects that the restored database marks private, and `--public-projects` ([the copy](#ten-times-run)) stops a copy with one that was closed since.
+   `--private-projects` takes `none` alone: the copy refuses a restored database with a project that is not public (*dump-counts.sql*), and `--public-projects` ([the copy](#ten-times-run)) stops a copy with one that was closed since.
    `<up's flags>` here stand for up's flags and the stub embedder's:
    `--embed-sample FILE` or `--embed-no-record WHY --stub-embed-latency D`, and `--stub-embed-documents-latency D`.
    Set the rate from `loadgen replay-plan -source mix`: `tenfold.rate_multiple` reaches 3,340 offered requests/s in `tenfold.hour`, rounded up to one decimal.

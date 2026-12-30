@@ -129,16 +129,24 @@ func TestPrivateProjectKeysUseASufficientLegalNamespace(t *testing.T) {
 func TestCopyResumesTheCommittedPrivateRename(t *testing.T) {
 	t.Parallel()
 	for _, dbPrivate := range []bool{false, true} {
-		name := "flag-only"
+		name, says := "flag-only", "no meaning vector partition was made"
 		if dbPrivate {
-			name = "database-private"
+			name, says = "database-private", "a name or a bound of a meaning vector partition holds the renamed keys"
 		}
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			database := storetest.Open(t)
 			writeSmallCopySource(t, database, "A0", 1)
 			if dbPrivate {
-				if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'A0'`); err != nil {
+				// The rename leaves a hidden project no partition, so without this one the server has nothing to do
+				// after the commit and the lock stops nothing.
+				if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'A0';
+					create function keep_a_partition() returns trigger language plpgsql as $$ begin
+						execute format('create table public.%I (like public.meaning_vectors including all)', public.meaning_vectors_partition_name(new.key));
+						return null;
+					end $$;
+					create trigger keep_a_partition after update of key on projects for each row when (old.key <> new.key) execute function keep_a_partition()`,
+					pgx.QueryExecModeSimpleProtocol); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -161,8 +169,8 @@ func TestCopyResumesTheCommittedPrivateRename(t *testing.T) {
 			if !dbPrivate {
 				opts.PrivateProjects = []string{"A0"}
 			}
-			if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err == nil || !strings.Contains(err.Error(), "no meaning vector partition was made") {
-				t.Fatalf("copy with attachment held = %v; want a post-commit attachment failure", err)
+			if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err == nil || !strings.Contains(err.Error(), says) {
+				t.Fatalf("copy with the partitions' lock held = %v; want a failure after the commit that says %q", err, says)
 			}
 			var sourceKeys int
 			if err := database.Pool.QueryRow(ctx, `select count(*) from projects where key = 'A0'`).Scan(&sourceKeys); err != nil || sourceKeys != 0 {

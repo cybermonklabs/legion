@@ -197,6 +197,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		return nil, err
 	}
 	defer func() { err = release(err) }()
+	if err := progress.endMeaningVectorMoves(ctx, database, opts); err != nil {
+		return nil, err
+	}
 	if opts.ImageMigrated {
 		if err := checkImageMigratedCopyRun(ctx, progress, opts); err != nil {
 			return nil, err
@@ -897,7 +900,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.Int64Var(&cfg.baselineComments, "baseline-comments", 0, "comments created on or before 2026-12-01, read from production (268870 in that read); the floor of comments is ten times it (required with -multiple 0)")
 	fs.Int64Var(&cfg.baselineAsks, "baseline-asks", 0, "asks created on or before 2026-12-01, read from production (13293 in that read); the floor of asks is ten times it (required with -multiple 0)")
 	fs.IntVar(&cfg.maxMultiple, "max-multiple", 0, "the largest multiple the target's disk was sized for; a larger chosen multiple is refused before anything is written (0: no bound)")
-	fs.StringVar(&cfg.privateProjects, "private-projects", "", "comma-separated keys of the projects to scrub beside those that the database marks private, or 'none' for no other (required), which alone is taken on production's data")
+	fs.StringVar(&cfg.privateProjects, "private-projects", "", "comma-separated keys of the projects to scrub beside those that are private in the database or whose switch to private stands there, or 'none' for no other (required), which alone is taken on production's data")
 	fs.StringVar(&cfg.publicProjects, "public-projects", "", "the projects that are public in production, as public-projects.sql prints them, read in the last 24 hours (required for the multiply, -make-rank-copy and -check-complete on production's data: a dump, or a database outside the pod that no restore loaded). A project of the copy that is missing from it is refused, by number alone. A copy of a made-up seed needs none")
 	fs.StringVar(&cfg.outDir, "out", "", "output directory for copy.json and census-<recovery point>.md (required)")
 	fs.StringVar(&cfg.recoveryPoint, "recovery-point", "", "snapshot time of a source no restore loaded, RFC3339 UTC (required there); a restored dump's own snapshot otherwise")

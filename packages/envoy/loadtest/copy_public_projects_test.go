@@ -102,6 +102,17 @@ func TestACopyOfProductionServesPublicProjectsAlone(t *testing.T) {
 	}
 }
 
+// TestAProjectWhoseSwitchStandsIsNotAskedOfProduction holds a dump in which PRVB was still public while its switch to
+// private stood. The scrub replaces PRVB as it does PRVA, so the copy goes on when production has made it private since.
+func TestAProjectWhoseSwitchStandsIsNotAskedOfProduction(t *testing.T) {
+	t.Parallel()
+	c, _ := openProductionCopy(t)
+	c.exec(`insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('PRVB', 1, 'preparing', 'alice', now())`)
+	if kept, err := unscrubbedProjects(t.Context(), c.database.Pool); err != nil || !slices.Equal(kept, []string{"OPEN"}) {
+		t.Errorf("the copy asks production for %v (%v), want OPEN alone", kept, err)
+	}
+}
+
 // TestADatabaseOutsideThePodIsProductionsData holds a database that no restore loaded to the same
 // file: what filled it is not known.
 func TestADatabaseOutsideThePodIsProductionsData(t *testing.T) {
