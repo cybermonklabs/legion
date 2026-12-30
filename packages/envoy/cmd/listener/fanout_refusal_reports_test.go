@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -165,8 +168,9 @@ func TestTheFanoutReportsItsOwnRefusalsForTheSessionsItDeliversTo(t *testing.T) 
 	}
 }
 
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAFailedFanoutToALiveSessionEndsAtTheTwentiethDeliveryOfAnOldTerm(t *testing.T) {
-	t.Parallel()
+	recorded := eventlinetest.Install(t, eventline.Listener, "fanout-last-try", time.Hour)
 	const consumer = "listener-fanout-last-try"
 	uri := testnats.URL(t)
 	acks, sub := watchAcks(t, uri), ackBoundSubscription(t, uri)
@@ -203,6 +207,13 @@ func TestAFailedFanoutToALiveSessionEndsAtTheTwentiethDeliveryOfAnOldTerm(t *tes
 	}
 	if answer := hand(consumerMaxDeliver); !answer.acknowledged() {
 		t.Fatalf("the 20th delivery was answered %s, want an acknowledgement", answer)
+	}
+	durable := bus.ListenerDurable(harness.config.machineID)
+	if got := durableOutcomesOf(t, recorded, durable, 7, consumerMaxDeliver-1); !slices.Equal(got, []string{"nak"}) {
+		t.Errorf("the lines say the 19th delivery ended as %v, want one nak", got)
+	}
+	if got := durableOutcomesOf(t, recorded, durable, 7, consumerMaxDeliver); !slices.Equal(got, []string{"give_up"}) {
+		t.Errorf("the lines say the 20th delivery ended as %v, want one give_up", got)
 	}
 	if lines := linesIn(harness.logs.String(), lastTryFailedLine, ended); len(lines) != 1 {
 		t.Fatalf("the last try logged %v, want one WARN %q:\n%s", lines, lastTryFailedLine, harness.logs.String())
