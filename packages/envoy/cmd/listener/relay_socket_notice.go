@@ -128,7 +128,10 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 	}
 	if itself {
 		shown := json.RawMessage(verdict.data(basis))
-		verdict.projected = &shown
+		verdict.projected = nil
+		if !bytes.Equal(shown, msg.Data) {
+			verdict.projected = &shown
+		}
 		socket.endNoticeHolds()
 		return verdict, nil
 	}
