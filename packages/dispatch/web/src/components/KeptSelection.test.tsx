@@ -24,7 +24,7 @@ function Rows({ focuses, hides, order }: Change): ReactNode {
     document.getSelection()?.removeAllRanges();
     if (focuses !== undefined) screen.getByRole("button", { name: `Open ${focuses}` }).focus();
     told = 0;
-  }, [focuses, order]);
+  });
   return (
     <ul>
       {order.map((row) => (
