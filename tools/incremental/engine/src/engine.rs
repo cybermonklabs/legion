@@ -2397,12 +2397,15 @@ impl<'a> Engine<'a> {
         lists
     }
 
-    /// Why no record of this unit says all that its last runs asked, where that is so: a damaged file can have a later one.
+    /// Why no record of this unit says all that its last runs asked, where that is so: a file of records that the store could
+    /// not read, damaged or of another version, can have a later one (contract, case 52). The unit runs once, as the record of
+    /// that run is later than the file. A file older than its newest record says nothing here: that record and the later ones
+    /// were made without what the file holds, so what only the run in it asked is not carried, as with any damaged file.
     fn lost(&self, unit: &Unit) -> Option<Excluded> {
-        let (at, path) = self.store.damaged.as_ref().filter(|_| unit.carry_runs > 0)?;
+        let (at, what) = self.store.unread.as_ref().filter(|_| unit.carry_runs > 0)?;
         let mut records = self.store.records(&unit.unit).iter().chain(self.store.older(&unit.unit));
         let newest = records.find(|record| self.is_a_run_of_now(record))?;
-        let why = || format!("{path} is damaged, and it can have the record of a later run");
+        let why = || format!("{what}, and it can have the record of a later run");
         (newest.at_ms <= *at).then(|| Excluded::new(NotUsed::Lacks, why()))
     }
 

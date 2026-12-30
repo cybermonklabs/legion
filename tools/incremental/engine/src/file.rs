@@ -31,6 +31,12 @@ use std::rc::Rc;
 // or from an engine of version 8 before the reasons had kinds.
 // Of the layers, version 6 is the one beside records 7, and version 5 the one beside records 6. They only save time, so no older
 // one is read.
+/// An engine that reads neither this form nor the one before it leaves such a file alone: it refuses it whole, as one of another
+/// version. With "older" above 0 it then has to say that a record is missing, as the unit may have run since (`Store::unread`,
+/// `Engine::lost`; the scene is `a_unit_with_older_runs_runs_once_where_a_file_of_another_form_can_have_its_last_run` in
+/// tests/carried.rs). Engines without that, all before the commit that added this comment and 0850250f605 among them, keep the
+/// unit on an older record instead, for good. So whoever raises this form, or [`SHARED`], writes in the commit's text: who goes
+/// back to such an engine gives it an empty store.
 const RECORDS: &str = "incremental records 8";
 /// The version before. An engine reads the records of that too, so that nothing runs because the engine is a newer one.
 ///
