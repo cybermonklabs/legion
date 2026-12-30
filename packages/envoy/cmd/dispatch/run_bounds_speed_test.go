@@ -44,6 +44,10 @@ const (
 	// speedGCPercent is the server's GOGC: Go's default, which production's server runs at, and
 	// not the memory harness's 25, which collects four times as often to read the heap tightly.
 	speedGCPercent = 100
+	// speedOtherWorkShare is the most of its CPUs' time that work of no process of the test's own
+	// may take in a timed window: past it, the machine was busy with other work and the window
+	// measured that work, not the runs.
+	speedOtherWorkShare = 0.1
 )
 
 // speedControlEnv, set to 1, runs c29's negative control: the server delays the fixed read by
@@ -219,6 +223,14 @@ func (s *runServer) costNow(t *testing.T) windowCost {
 	}
 	cost.cpus = allowedCPUs()
 	return cost
+}
+
+// otherWork is the CPU time that this test's CPUs spent over a window on work of no process of
+// the test's own (what /proc/stat counts as busy beyond the server, its agent, this test and the
+// database's backends), and the time those CPUs had.
+func (c windowCost) otherWork() (other, had time.Duration) {
+	ours := c.serverCPU + c.agentCPU + c.test.cpu + c.postgresRan.cpu
+	return max(0, c.cpus.busy-ours), c.cpus.busy + c.cpus.idle + c.cpus.stolen
 }
 
 func (c windowCost) since(before windowCost) windowCost {
@@ -420,7 +432,11 @@ func (s *runServer) sampledWindow(t *testing.T, path string, fixed map[string]bo
 // search, the roster, and a spec of 1 MB with its newest comments. The test fails where fewer
 // than 90% of the loaded window's samples saw every place working, as that window measured less
 // than the check names. Twin windows beside the timed ones sample pg_stat_activity
-// (sampledWindow), so the sampling does not weigh on the windows the test times.
+// (sampledWindow), so the sampling does not weigh on the windows the test times. A run on a
+// machine that other work holds busy measures nothing: where work of no process of the test's own
+// takes more than speedOtherWorkShare of its CPUs' time in the idle or the loaded window, the test
+// fails and says so, and asserts nothing of the read. Where speedExplainEnv is set, Postgres
+// explains the server's slow statements, and the test logs their plans for each window.
 func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it times one server's reads, so it runs with no other test beside it
 	control := os.Getenv(speedControlEnv) == "1"
 	delayFile := filepath.Join(t.TempDir(), "fixed-read-delay")
@@ -429,6 +445,14 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	env := []string{"GOGC=" + strconv.Itoa(speedGCPercent)}
 	if control {
 		env = append(env, runBoundsDelayPathEnv+"="+fixed, runBoundsDelayFileEnv+"="+delayFile)
+	}
+	var explains explainLog
+	explaining := os.Getenv(speedExplainEnv) == "1"
+	if explaining {
+		var err error
+		if explains, err = s.explainSlowStatements(t); err != nil {
+			t.Fatalf("explain the server's slow statements: %v", err)
+		}
 	}
 	s.writerDelay = speedFirstWord
 	s.launch(t, env...)
@@ -440,7 +464,9 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	ctx := testwait.Context(t)
 	t.Logf("c29: %s", s.postgresPlaces(ctx))
 	before := s.costNow(t)
+	idleFrom := explains.size()
 	idle := s.timeWindow(t, fixed)
+	idleTo := explains.size()
 	idleCost := s.costNow(t).since(before)
 	t.Logf("c29 idle: %s", idle)
 	t.Logf("c29 idle: %s", idleCost)
@@ -476,7 +502,9 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	allWorking()
 	calls, written := s.model.calls.Load(), len(s.words.Requests())
 	before = s.costNow(t)
+	loadedFrom := explains.size()
 	loaded := s.timeWindow(t, fixed)
+	loadedTo := explains.size()
 	loadedCost := s.costNow(t).since(before)
 	calls, written = s.model.calls.Load()-calls, len(s.words.Requests())-written
 	_, loadedSampled := s.sampledWindow(t, fixed, fixedStatements)
@@ -505,8 +533,27 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	t.Logf("c29 loaded, the stand-in models answering at once: %s", instantCost)
 	t.Logf("c29 loaded, the stand-in models answering at once: %s", instantCost.runtimeWords())
 	t.Logf("c29 loaded, the stand-in models answering at once: %s", instant.servedSplit(fixed))
+	if explaining {
+		for _, line := range explains.explainWords(idleFrom, idleTo) {
+			t.Logf("c29 idle, explained: %s", line)
+		}
+		for _, line := range explains.explainWords(loadedFrom, loadedTo) {
+			t.Logf("c29 loaded, explained: %s", line)
+		}
+	}
 	t.Logf("c29: the loaded p99 is %.2f times the idle p99 (bound: below 2); with the stand-in models answering at once it is %.2f times (no bound)",
 		float64(p99(loaded.reads))/float64(p99(idle.reads)), float64(p99(instant.reads))/float64(p99(idle.reads)))
+	for _, window := range []struct {
+		name string
+		cost windowCost
+	}{{"idle", idleCost}, {"loaded", loadedCost}} {
+		other, had := window.cost.otherWork()
+		t.Logf("c29 %s: work of no process of this test took %v of the %v its CPUs had", window.name, other, had)
+		if had == 0 || float64(other) > speedOtherWorkShare*float64(had) {
+			t.Fatalf("c29 measured nothing on this run: in the %s window, work of no process of this test took %v of the %v its CPUs had, more than %.0f%%, so the machine was busy with other work; run it again",
+				window.name, other, had, 100*speedOtherWorkShare)
+		}
+	}
 
 	if full := loaded.full(); full < speedFullShare {
 		t.Errorf("every run place worked in %.0f%% of the loaded window's samples, want at least %.0f%%: the window measured fewer runs than the server's %d places",
