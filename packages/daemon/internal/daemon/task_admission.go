@@ -413,7 +413,7 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 // its stop (workflow.StoppedTodoEvent) and each notice of its own stop. The listing then takes no
 // revision past them, so each applies at its own event.
 func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {
-	if recorded.StoppedBy == "" {
+	if recorded.StoppedBy == "" || claim.IsTreeRoot(recorded.Key, recorded.Tree) { // MUTANT roothold: the root is dropped from the hold
 		return nil, nil
 	}
 	log, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
