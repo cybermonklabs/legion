@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -122,9 +121,12 @@ func (l *registrationLifecycle) admit(principal string, beforeClear func(session
 	return err
 }
 
-func (l *registrationLifecycle) decides() bool {
+func (l *registrationLifecycle) decides(releases bool) bool {
 	if l.numbered() {
 		return l.decide(true)
+	}
+	if !releases {
+		return true
 	}
 	released, err := l.hold.releaseRefusedRoles(l.ctx, l.d.registry)
 	l.released = released
@@ -180,7 +182,7 @@ func (l *registrationLifecycle) stage() {
 	l.step = registrationDecided
 	if l.hold != nil && l.hold.private != nil {
 		if entry, err := l.d.sessions.Get(l.sessionID); err == nil {
-			l.entryFound = entry.Projects
+			l.entryFound = entryScope(entry).mail().receives
 		}
 	}
 	token, held := heldProjects(l.r)
@@ -324,8 +326,8 @@ func (l *registrationLifecycle) rowStored(notice *registrationGap, gap bool) {
 	}
 }
 
-func (l *registrationLifecycle) entry(entry session.SessionEntry) session.SessionEntry {
-	entry.AdmissionToken = id.New()
+func (l *registrationLifecycle) entry(entry session.SessionEntry, admissionToken string) session.SessionEntry {
+	entry.AdmissionToken = admissionToken
 	entry.InterestOrder = l.order
 	l.entryToken, l.entryWidened = entry.AdmissionToken, false
 	if l.snapshot.Empty() || l.step == registrationWon {
@@ -377,7 +379,7 @@ func (l *registrationLifecycle) wins(registered *registeredSession) bool {
 	}
 	l.admitToken(stood)
 	if l.entryWidened {
-		kept := slices.Concat(registeringProjects(l.r), standingProjects(stood))
+		kept := slices.Concat(registeringProjects(l.r).Named, standingProjects(stood))
 		if err := l.d.sessions.NarrowAdmittedWithin(l.ctx, l.sessionID, l.entryToken, kept); err != nil {
 			l.logger.Error("listener session registry put failed", slog.String("session_id", l.sessionID), slog.String("error", err.Error()))
 			l.d.registrationRefusals.writeStoreError(l.ctx, l.w, l.r, refusedRegistryUnavailable, fmt.Errorf("session registry unavailable: %w", err), http.StatusServiceUnavailable)
