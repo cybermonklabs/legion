@@ -31,10 +31,11 @@ const (
 // TurnLimits bounds the writers of a process that wait for their turn (Pool.BeginInTurn). Wait is how
 // long one request waits in all, over each of its transactions, before its first commit, and Requests
 // is how many requests wait for one owner. Zero is no limit for either. Places is how many writers, for
-// all locks together, wait at a lock in Postgres, each with a connection. The others are of a step of
-// the server (Pool.InBackground): GiveWay is how long it lets each write go before it, Round is how
-// long it waits for several locks before it begins again with fewer, Partial is how long it waits in
-// Postgres with some of its locks, and Hold is how long it keeps its locks where it states no time.
+// all locks together, wait at a lock in Postgres, each with a connection: eight, or one less than
+// the pool has. The others are of a step of the server (Pool.InBackground): GiveWay is how long it
+// lets each write go before it, Round is how long it waits for several locks before it begins again
+// with fewer, Partial is how long it waits in Postgres with some of its locks, and Hold is how long
+// it keeps its locks where it states no time.
 type TurnLimits struct {
 	Wait     time.Duration
 	Requests int
@@ -47,6 +48,12 @@ type TurnLimits struct {
 
 var defaultTurnLimits = TurnLimits{
 	Places: 8, GiveWay: 5 * time.Second, Round: 10 * time.Second, Partial: 5 * time.Second, Hold: 5 * time.Second,
+}
+
+func turnLimitsOf(connections int32) TurnLimits {
+	limits := defaultTurnLimits
+	limits.Places = max(1, min(limits.Places, int(connections)-1))
+	return limits
 }
 
 type turnQueue struct {
@@ -67,6 +74,7 @@ type turn struct {
 	known   map[turnLock]turnMode
 	claims  map[turnLock]turnMode
 	order   []turnLock
+	asks    map[turnLock]turnAsk
 	waits   map[turnLock]bool
 	wake    chan struct{}
 	writer  string
@@ -77,8 +85,8 @@ type turn struct {
 	placed  bool
 }
 
-func newTurnQueue() *turnQueue {
-	return &turnQueue{limits: defaultTurnLimits, byLock: map[turnLock][]*turn{}, holdsEnded: map[[2]string]holdEnds{}}
+func newTurnQueue(limits TurnLimits) *turnQueue {
+	return &turnQueue{limits: limits, byLock: map[turnLock][]*turn{}, holdsEnded: map[[2]string]holdEnds{}}
 }
 
 func (q *turnQueue) join(request *turnRequest) *turn {
@@ -90,6 +98,7 @@ func (q *turnQueue) join(request *turnRequest) *turn {
 		writer:  request.writer(),
 		known:   map[turnLock]turnMode{},
 		claims:  map[turnLock]turnMode{},
+		asks:    map[turnLock]turnAsk{},
 		waits:   map[turnLock]bool{},
 		wake:    make(chan struct{}, 1),
 	}
@@ -120,20 +129,28 @@ func (q *turnQueue) mayGo(t *turn) bool {
 	return true
 }
 
-func (q *turnQueue) learn(t *turn, lock turnLock, mode turnMode) {
+func (q *turnQueue) learn(t *turn, lock turnLock, mode turnMode, ask turnAsk) {
 	if t.known[lock] == 0 {
 		t.order = append(t.order, lock)
+		t.asks[lock] = ask
 		q.byLock[lock] = append(q.byLock[lock], t)
 	}
 	t.known[lock] = max(t.known[lock], mode)
 }
 
-func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode) bool {
+func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, reached int) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	ask := turnAsk{rank: reached + 1, several: len(locks) > 1}
+	if locks[0].ofOwner() {
+		ask = turnAsk{rank: turnRanks[locks[0].owner.Kind], several: true}
+		for _, lock := range locks[1:] {
+			ask.rank = min(ask.rank, turnRanks[lock.owner.Kind])
+		}
+	}
 	free := true
 	for _, lock := range locks {
-		q.learn(t, lock, mode)
+		q.learn(t, lock, mode, ask)
 		free = free && !q.blocks(t, lock, t.known[lock])
 	}
 	if !free {
@@ -312,18 +329,28 @@ func (q *turnQueue) knownInOrder(t *turn) []turnWant {
 	defer q.mu.Unlock()
 	wants := make([]turnWant, 0, len(t.order))
 	for _, lock := range t.order {
-		wants = append(wants, turnWant{lock: lock, mode: t.known[lock]})
+		wants = append(wants, turnWant{lock: lock, mode: t.known[lock], turnAsk: t.asks[lock]})
 	}
 	slices.SortStableFunc(wants, func(a, b turnWant) int {
-		if a.lock.rank() == 0 && b.lock.rank() == 0 {
-			return 0
+		if a.rank != b.rank || !a.lock.ofOwner() {
+			return cmp.Compare(a.rank, b.rank)
 		}
-		return cmp.Or(cmp.Compare(a.lock.rank(), b.lock.rank()), cmp.Compare(a.lock.name(), b.lock.name()))
+		return cmp.Compare(a.lock.name(), b.lock.name())
 	})
 	return wants
 }
 
+type turnAsk struct {
+	rank    int
+	several bool
+}
+
 type turnWant struct {
+	turnAsk
 	lock turnLock
 	mode turnMode
+}
+
+func (w turnWant) inOneCallWith(other turnWant) bool {
+	return w.turnAsk == other.turnAsk && w.several && w.mode == other.mode && w.lock.advisory.Key == other.lock.advisory.Key
 }
