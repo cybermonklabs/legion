@@ -210,5 +210,8 @@ worker.
   macOS a plug-in has to vouch for its own records (`observed_by: plug-in`).
 - A thread that rewrites a path in the work's memory between the recorder's read of it and the kernel's would deceive the
   recorder. Nobody has tried that here.
+- **Files on another machine's clock.** The times of a file say whether it changed while the work ran, and a file that changed
+  just now is waited for until the clock has moved on. The recorder compares with the clock of its own machine. On a mount
+  whose times come from a clock that is not the same, two changes right after each other can go unnoticed.
 - Where the work mounts something or takes another root (`mount`, `chroot`), a path does not mean to it what it means
   to the recorder, which reads paths from outside. That is a named gap, and the record is incomplete.

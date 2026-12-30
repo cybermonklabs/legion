@@ -438,10 +438,16 @@ impl World {
                 Ok(found) if found.st_mode & S_IFMT == S_IFREG && !answer::is_on_made_up(&had.path, found) => {
                     let stamp = answer::stamp(found);
                     had.stamp = Some((stamp, found.st_mode));
-                    // A write within one tick of the clock would not move the stamp, so content that has only just changed
-                    // is read now, while the stamp still tells the two apart.
-                    if mem::age_ms(stamp.ctime) < 20 {
-                        world.settle(had);
+                    // A write within one tick of the clock would not move the stamp. So where the content has only just
+                    // changed, the work waits here until that tick is over, and from then on the stamp tells of each write.
+                    if !mem::tick_is_over(stamp.ctime) || mem::age_ms(stamp.ctime) < 20 {
+                        match steady(&had.path, *found) {
+                            Some(there) => {
+                                had.stamp = Some((answer::stamp(&there), there.st_mode));
+                                world.settle(had);
+                            }
+                            None => had.file = Some(Got::Unknown),
+                        }
                     }
                 }
                 _ => had.file = Some(answer::file(&had.path, &there)),
@@ -638,7 +644,7 @@ impl World {
         // A stamp never goes back, so one that is still the stamp of the question says that nothing wrote to the file until
         // now. That is not so of a file that is young when somebody begins to read it: it can change within the same tick of the
         // clock, behind the reader, and no digest of it may stand for the stamp.
-        let is_steady = mem::age_ms(was.ctime) >= 20;
+        let is_steady = mem::tick_is_over(was.ctime) && mem::age_ms(was.ctime) >= 20;
         had.file = Some(match known {
             Some(known) if is_known_same() => Got::Found(known),
             Some(_) => Got::Unknown,
@@ -2353,6 +2359,20 @@ fn look_again(answers: &[Answers], items: &[Item]) -> HashMap<usize, (There, The
     })
 }
 
+/// What is at the end of a path once the tick of the clock is over in which it changed: from then on each write to it moves its
+/// stamp. `None` where somebody writes to it all the time, or it is no file any more.
+fn steady(path: &[u8], mut found: stat64) -> Option<stat64> {
+    for _ in 0..5 {
+        mem::outlast(answer::stamp(&found).ctime);
+        let there = answer::stat(path, true).ok().filter(|there| there.st_mode & S_IFMT == S_IFREG)?;
+        if answer::stamp(&there) == answer::stamp(&found) {
+            return Some(there);
+        }
+        found = there;
+    }
+    None
+}
+
 /// Whether the file at a path is still the one that the work got. A stamp that did not move says so without a read.
 fn is_same_file(had: &Answers, got: &Got, there: &There) -> bool {
     let is_still = |(was, mode): (Stamp, u32)| {
@@ -2499,6 +2519,42 @@ mod tests {
         }
         std::fs::remove_file(&at).unwrap();
         println!("it changed and kept its stamp {kept_its_stamp} times of 40");
+    }
+
+    /// The recorder looks while the call of the work waits, and the work reads the file once it goes on. Where the clock of the
+    /// stamps is coarse, somebody can write to a young file in between and leave it its stamp, and nothing would tell the two
+    /// contents apart.
+    #[test]
+    fn what_the_work_reads_after_a_look_at_a_young_file_is_what_the_look_says_or_has_another_stamp() {
+        let world = World::new(Settings::default(), &[], String::new());
+        let at = std::env::temp_dir().join(format!("observer-behind-{}", std::process::id()));
+        let path = at.as_os_str().as_encoded_bytes();
+        let me = std::process::id().cast_signed();
+        let (mut unseen, mut early) = (0, 0);
+        for time in 0..40 {
+            std::fs::write(&at, format!("{time:03} before")).unwrap();
+            world.look(me, path);
+            {
+                let state = world.state();
+                early += usize::from(!mem::tick_is_over(state.answers[state.places[path]].stamp.unwrap().0.ctime));
+            }
+            std::fs::write(&at, format!("{time:03} behind")).unwrap();
+            let mut state = world.state();
+            let place = state.places[path];
+            let had = &state.answers[place];
+            let (stamp, _) = had.stamp.expect("a file has a stamp");
+            let is_noticed = answer::stamp(&answer::stat(path, true).unwrap()) != stamp;
+            let is_right = had.file.as_ref().is_some_and(|got| *got == Got::Found(answer::hash(path).unwrap()));
+            unseen += usize::from(!is_noticed && !is_right);
+            world.close_one(&mut state, place);
+        }
+        std::fs::remove_file(&at).unwrap();
+        // From kernel 6.13 on a look at a file gives the next change of it a finer time, so only the first number can tell there.
+        assert_eq!(
+            (early, unseen),
+            (0, 0),
+            "of 40: the work went on in the tick of the change; it got what no record names"
+        );
     }
 
     /// What a call gave counts for whoever made it, also where its thread is gone by then and nobody can ask whose it was.
