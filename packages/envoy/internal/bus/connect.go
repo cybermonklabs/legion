@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"log/slog"
 	"net"
 	"slices"
@@ -80,6 +81,42 @@ func allOf(options ...nats.Option) nats.Option {
 	}
 }
 
+var errNotDialled = errors.New("bus: an address is not dialled before nats.go's first round has ended")
+
+func skipDials(dial natsconn.DialFunc, count int) natsconn.DialFunc {
+	var dials atomic.Int64
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		if dials.Add(1) <= int64(count) {
+			return nil, errNotDialled
+		}
+		return dial(ctx, network, address)
+	}
+}
+
+func connectionChanges(changed func(up bool, err error)) nats.Option {
+	down := func(then nats.ConnErrHandler) nats.ConnErrHandler {
+		return func(nc *nats.Conn, err error) {
+			changed(false, err)
+			if then != nil {
+				then(nc, err)
+			}
+		}
+	}
+	up := func(then nats.ConnHandler) nats.ConnHandler {
+		return func(nc *nats.Conn) {
+			changed(true, nil)
+			if then != nil {
+				then(nc)
+			}
+		}
+	}
+	return func(o *nats.Options) error {
+		o.DisconnectedErrCB, o.ReconnectErrCB = down(o.DisconnectedErrCB), down(o.ReconnectErrCB)
+		o.ConnectedCB, o.ReconnectedCB = up(o.ConnectedCB), up(o.ReconnectedCB)
+		return nil
+	}
+}
+
 func connectInBackground(lines *callbackLines, name string, urls []string, refusals *reconnectErrThrottle, connected func(*nats.Conn)) nats.Option {
 	return func(o *nats.Options) error {
 		o.RetryOnFailedConnect = true
@@ -88,9 +125,7 @@ func connectInBackground(lines *callbackLines, name string, urls []string, refus
 			if connectedCB != nil {
 				connectedCB(nc)
 			}
-			if gate := firstConnectGate.Load(); gate != nil {
-				<-*gate
-			}
+			awaitFirstConnectGate()
 			refusals.reset()
 			server := natsconn.ServerPosition(urls, nc.ConnectedUrl())
 			if connected != nil {
@@ -154,9 +189,78 @@ func connectFirstInBackground(lines *callbackLines, name string, urls []string, 
 	return nc, nil
 }
 
+var authorizationRefusals = [...]error{nats.ErrAuthorization, nats.ErrAuthExpired, nats.ErrAuthRevoked, nats.ErrAccountAuthExpired}
+
 func authorizationRefusal(err error) bool {
-	return errors.Is(err, nats.ErrAuthorization) || errors.Is(err, nats.ErrAuthExpired) ||
-		errors.Is(err, nats.ErrAuthRevoked) || errors.Is(err, nats.ErrAccountAuthExpired)
+	for _, refusal := range authorizationRefusals {
+		if errors.Is(err, refusal) {
+			return true
+		}
+	}
+	return false
+}
+
+// AuthorizationRefused reports whether err holds the server's refusal of the connection's
+// credential anywhere in its chain (authorizationRefusal), an earlier refusal that a start's last
+// error names beside the error its last try failed with (withLastRefusal) included. cmd/listener's
+// start records it as a refusal the start met before the main client's connect ends the start, so
+// the start's last line names the credential (connectListener, startFailureLine). Whether the
+// connect's last try was refused, which decides whether a later connect ends the start, is
+// FinalTryRefused's question.
+func AuthorizationRefused(err error) bool { return authorizationRefusal(err) }
+
+// FinalTryRefused reports whether err, the error a connect ended with, is the server refusing the
+// connection's credential at the connect's last try: whether err or an error it wraps is one of
+// authorizationRefusals, read along the connect's last try's chain (FinalTryChain). A start that
+// ended at its bound on a refusal (credentialWaitEnded) wraps that refusal alone, so it counts.
+// cmd/listener's later connects end the start on it and try every other error again by the start
+// rule (openStartConnection).
+func FinalTryRefused(err error) bool {
+	for err := range FinalTryChain(err) {
+		if refusalItself(err) {
+			return true
+		}
+	}
+	return false
+}
+
+// FinalTryChain is err and the errors it wraps, read as errors.Is reads a chain but following only
+// the first error of an error that wraps several (Unwrap() []error). In the form a start's last
+// error takes when it names an earlier refusal beside the error its last try failed with
+// (withLastRefusal), that first error is the last try's, so the earlier refusal is not in the
+// chain. It is the one reading of "the connect's last try" the bus makes: FinalTryRefused reads it
+// for a refusal of the credential, LastTryError for the last try's error, and cmd/listener's
+// startCredentialRefused for an edge listener's read of the stream that failed at the last try.
+func FinalTryChain(err error) iter.Seq[error] {
+	return func(yield func(error) bool) {
+		for err != nil {
+			if !yield(err) {
+				return
+			}
+			switch wrapper := err.(type) {
+			case interface{ Unwrap() error }:
+				err = wrapper.Unwrap()
+			case interface{ Unwrap() []error }:
+				wrapped := wrapper.Unwrap()
+				if len(wrapped) == 0 {
+					return
+				}
+				err = wrapped[0]
+			default:
+				return
+			}
+		}
+	}
+}
+
+func refusalItself(err error) bool {
+	is, hasIs := err.(interface{ Is(error) bool })
+	for _, refusal := range authorizationRefusals {
+		if err == refusal || hasIs && is.Is(refusal) {
+			return true
+		}
+	}
+	return false
 }
 
 const refusalLine = "envoy nats authorization refused"
@@ -194,10 +298,11 @@ func peerClosedWrite(err error) bool {
 
 type connectCallbacks struct {
 	reconnected  func(*nats.Conn)
-	disconnected func()
+	disconnected func(*nats.Conn)
 	closed       func(*nats.Conn, <-chan struct{})
 	asyncErr     func(*nats.Conn, error)
 	state        func(*nats.Conn, bool)
+	eachAddress  bool
 	notConnected func(error)
 }
 
@@ -220,7 +325,7 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 	opts.DisconnectedErrCB = func(nc *nats.Conn, err error) {
 		note(nc, false)
 		if callbacks.disconnected != nil {
-			callbacks.disconnected()
+			callbacks.disconnected(nc)
 		}
 		if err != nil {
 			lines.hand(slog.LevelInfo, "envoy nats disconnected", slog.String("name", name), slog.String("error", natsconn.ConnectionClass(err)))
@@ -272,7 +377,9 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		logError := true
 		if errors.Is(err, nats.ErrPermissionViolation) {
 			if subject, ok := RefusedPublishSubject(err); ok {
-				if presenceCall(subject) {
+				if subject == sessionConsumerListSubject {
+					level = slog.LevelDebug
+				} else if presenceCall(subject) {
 					level = slog.LevelWarn
 					logError = !presenceRefusalLogged.Swap(true)
 				} else if owner := clientOwning(nc); owner != nil {
@@ -340,11 +447,20 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		}
 		if oneByOne {
 			next.Servers = pools[try%len(pools)]
+			next.IgnoreDiscoveredServers = true
 			next.Secure = next.Secure || slices.ContainsFunc(urls, natsurl.AsksForTLS)
 		}
 		dial := (&net.Dialer{Timeout: next.Timeout}).DialContext
 		if dialer != nil {
 			dial = dialer.DialContext
+		}
+		if callbacks.eachAddress {
+			next.IgnoreDiscoveredServers = true
+			if len(next.Servers) > 1 {
+				named := natsurl.Named(urls)
+				next.Servers = slices.Concat(named[1:], named[:1])
+				dial = skipDials(dial, len(urls)-1)
+			}
 		}
 		attempt := newSeverableDialer(natsconn.WithHandshakeDeadline(dial, next.Timeout))
 		next.CustomDialer = attempt

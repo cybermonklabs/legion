@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { SHELL_INPUT_CAPABILITY } from "@legion/contracts";
+import { hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
 import {
   call,
   isSelfCheck,
@@ -10,7 +11,6 @@ import {
   ownMessages,
   type Request,
 } from "@legion/pi-shared/test/omp-harness";
-import { MESSAGE_TAKEN_ENTRY } from "../src/untaken-messages";
 import {
   type CardSession,
   createCardDeliveryFixture,
@@ -81,9 +81,13 @@ function cardNaming(id: string): (entry: JournalEntry) => boolean {
 
 function takeRecordNaming(id: string): (entry: JournalEntry) => boolean {
   return (entry) =>
-    entry.type === "custom" &&
-    entry.customType === MESSAGE_TAKEN_ENTRY &&
-    record(entry.data)?.message_id === id;
+    (hostRecordsFromEntry(entry) ?? []).some((stored) => {
+      const item = record(stored);
+      const payload = record(item?.payload);
+      const identity = record(payload?.identity);
+      const person = record(identity?.person);
+      return item?.kind === "completion" && person?.id === id;
+    });
 }
 
 async function queuedInOrder(session: CardSession, texts: readonly string[]): Promise<void> {
