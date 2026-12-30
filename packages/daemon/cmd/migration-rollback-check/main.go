@@ -86,7 +86,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	}
 	var loaded []migration
 	var targets []columnChange
-	var indexes []indexCheck
+	var catalog replayCatalog
 	var problems []error
 	for filename := range strings.SplitSeq(string(bytes.TrimSuffix(paths, []byte{0})), "\x00") {
 		if filename == "" {
@@ -105,7 +105,15 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 		targets = append(targets, part.changes...)
 		for _, index := range part.indexes {
 			index.Migration = filename
-			indexes = append(indexes, index)
+			catalog.Indexes = append(catalog.Indexes, index)
+		}
+		for _, trigger := range part.triggers {
+			trigger.Migration = filename
+			catalog.Triggers = append(catalog.Triggers, trigger)
+		}
+		for _, fk := range part.foreignKeys {
+			fk.Migration = filename
+			catalog.ForeignKeys = append(catalog.ForeignKeys, fk)
 		}
 	}
 	fmt.Fprintf(out, "Daemon rollback check compared %s with %s: %d new migrations, %d schema changes to check\n", previous, candidate, len(loaded), len(targets))
@@ -116,15 +124,34 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 		if err := errors.Join(problems...); err != nil || len(loaded) == 0 {
 			return err
 		}
+		if len(catalog.ForeignKeys) > 0 {
+			sources, err := daemonSources(previous)
+			if err != nil {
+				return fmt.Errorf("read previous daemon source at %s: %w", previous, err)
+			}
+			if catalog.Writes, err = previousWrites(sources); err != nil {
+				return err
+			}
+		}
+		if len(catalog.Triggers)+len(catalog.ForeignKeys) > 0 {
+			fmt.Fprintf(out, "The replay judges %d triggers and %d foreign keys of new tables against the previous schema and %d distinct writes in the previous release's SQL\n",
+				len(catalog.Triggers), len(catalog.ForeignKeys), len(catalog.Writes))
+		}
 		release := strings.TrimPrefix(previousRef, "refs/tags/legion-")
-		return replayMigrations(out, previous, release, candidate, len(loaded), indexes)
+		return replayMigrations(out, previous, release, candidate, len(loaded), catalog)
 	}
-	for _, index := range indexes {
+	for _, index := range catalog.Indexes {
 		if index.Method != "btree" {
 			problems = append(problems, index.refusal("requires PostgreSQL replay to check the previous schema"))
 			continue
 		}
 		problems = append(problems, index.refusal("requires PostgreSQL replay to prove column bounds in the previous release"))
+	}
+	for _, trigger := range catalog.Triggers {
+		problems = append(problems, trigger.refusal("requires PostgreSQL replay to check the previous schema"))
+	}
+	for _, fk := range catalog.ForeignKeys {
+		problems = append(problems, fk.refusal("requires PostgreSQL replay to check the previous schema and the previous release's writes"))
 	}
 	return errors.Join(problems...)
 }

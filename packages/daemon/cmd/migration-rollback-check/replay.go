@@ -27,7 +27,7 @@ const replayClone = "rollback replay used a candidate-migrated clone"
 const exactCatalogTest = "TestMigrateAppliesNothingASecondTime"
 const catalogEquivalenceTest = "TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase"
 const replayTestSkip = "^(" + exactCatalogTest + "|" + catalogEquivalenceTest + ")$"
-const replayIndexManifest = ".rollback-indexes.json"
+const replayCatalogManifest = ".rollback-catalog.json"
 
 func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error {
 	dsn := os.Getenv(replayDSN)
@@ -47,7 +47,7 @@ func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error
 		return fmt.Errorf("open rollback test template: %w", err)
 	}
 	defer pool.Close()
-	if err := checkReplayIndexes(ctx, pool, dir); err != nil {
+	if err := checkReplayCatalog(ctx, out, pool, dir); err != nil {
 		return err
 	}
 	applied, err := pool.Migrate(ctx, all)
@@ -61,20 +61,22 @@ func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error
 	return nil
 }
 
-func checkReplayIndexes(ctx context.Context, pool *pg.Pool, dir string) error {
-	data, err := os.ReadFile(filepath.Join(dir, replayIndexManifest))
+func checkReplayCatalog(ctx context.Context, out io.Writer, pool *pg.Pool, dir string) error {
+	data, err := os.ReadFile(filepath.Join(dir, replayCatalogManifest))
 	if err != nil {
-		return fmt.Errorf("read index checks for rollback replay: %w", err)
+		return fmt.Errorf("read catalog checks for rollback replay: %w", err)
 	}
-	var indexes []indexCheck
-	if err := json.Unmarshal(data, &indexes); err != nil {
-		return fmt.Errorf("read index checks for rollback replay: %w", err)
+	var catalog replayCatalog
+	if err := json.Unmarshal(data, &catalog); err != nil {
+		return fmt.Errorf("read catalog checks for rollback replay: %w", err)
 	}
-	if len(indexes) == 0 {
+	if len(catalog.Indexes) == 0 && len(catalog.Triggers) == 0 && len(catalog.ForeignKeys) == 0 {
 		return nil
 	}
 	ctx = pg.InClass(ctx, pg.ClassBoot)
+	var accepted []string
 	check := func(ctx context.Context, tx pg.Tx) error {
+		accepted = accepted[:0]
 		var blockSize int64
 		if err := tx.QueryRow(ctx, pg.Read("select pg_catalog.current_setting('block_size')::bigint")).Scan(&blockSize); err != nil {
 			return fmt.Errorf("read PostgreSQL block size for rollback replay: %w", err)
@@ -84,27 +86,45 @@ func checkReplayIndexes(ctx context.Context, pool *pg.Pool, dir string) error {
 		const heapTIDSize = 8
 		limit := (blockSize-pageOverhead)/3/itemAlignment*itemAlignment - heapTIDSize
 		var problems []error
-		for _, index := range indexes {
+		for _, index := range catalog.Indexes {
 			if err := checkReplayIndex(ctx, tx, index, limit); err != nil {
 				problems = append(problems, err)
 			}
 		}
+		judged := func(line string, err error) {
+			if err != nil {
+				problems = append(problems, err)
+			} else {
+				accepted = append(accepted, line)
+			}
+		}
+		for _, trigger := range catalog.Triggers {
+			judged(checkReplayTrigger(ctx, tx, trigger))
+		}
+		for _, fk := range catalog.ForeignKeys {
+			judged(checkReplayForeignKey(ctx, tx, fk, catalog.Writes))
+		}
 		return errors.Join(problems...)
 	}
-	if !slices.ContainsFunc(indexes, func(index indexCheck) bool { return index.EarlierTempTable }) {
-		return pool.Read(ctx, pg.RepeatableRead, check)
+	if !slices.ContainsFunc(catalog.Indexes, func(index indexCheck) bool { return index.EarlierTempTable }) {
+		err = pool.Read(ctx, pg.RepeatableRead, check)
+	} else {
+		err = pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			// PostgreSQL includes the temporary schema in current_schemas only after it exists.
+			// Drop the probe before resolving names so it cannot shadow an indexed table.
+			if _, err := tx.Exec(ctx, pg.Write(`
+				create temporary table rollback_index_path_probe () on commit drop;
+				drop table pg_temp.rollback_index_path_probe;
+			`)); err != nil {
+				return fmt.Errorf("read temporary schema order for rollback replay: %w", err)
+			}
+			return check(ctx, tx)
+		})
 	}
-	return pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		// PostgreSQL includes the temporary schema in current_schemas only after it exists.
-		// Drop the probe before resolving names so it cannot shadow an indexed table.
-		if _, err := tx.Exec(ctx, pg.Write(`
-			create temporary table rollback_index_path_probe () on commit drop;
-			drop table pg_temp.rollback_index_path_probe;
-		`)); err != nil {
-			return fmt.Errorf("read temporary schema order for rollback replay: %w", err)
-		}
-		return check(ctx, tx)
-	})
+	for _, line := range accepted {
+		fmt.Fprintln(out, line)
+	}
+	return err
 }
 
 func checkReplayIndex(ctx context.Context, tx pg.Tx, index indexCheck, limit int64) error {
@@ -175,7 +195,7 @@ func checkReplayIndex(ctx context.Context, tx pg.Tx, index indexCheck, limit int
 	return nil
 }
 
-func replayMigrations(out io.Writer, previous, release, candidate string, pending int, indexes []indexCheck) error {
+func replayMigrations(out io.Writer, previous, release, candidate string, pending int, catalog replayCatalog) error {
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
 		return errors.New("rollback replay requires an isolated PostgreSQL server in LEGION_TEST_PG_DSN")
 	}
@@ -193,17 +213,17 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 		return err
 	}
 	migrationsDir := filepath.Join(candidateTree, migrationPath)
-	manifest, err := json.Marshal(indexes)
+	manifest, err := json.Marshal(catalog)
 	if err != nil {
 		return err
 	}
-	checks, err := os.OpenFile(filepath.Join(migrationsDir, replayIndexManifest), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	checks, err := os.OpenFile(filepath.Join(migrationsDir, replayCatalogManifest), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return fmt.Errorf("create index checks for rollback replay: %w", err)
+		return fmt.Errorf("create catalog checks for rollback replay: %w", err)
 	}
 	_, err = checks.Write(manifest)
 	if err := errors.Join(err, checks.Close()); err != nil {
-		return fmt.Errorf("write index checks for rollback replay: %w", err)
+		return fmt.Errorf("write catalog checks for rollback replay: %w", err)
 	}
 	previousTree := filepath.Join(base, "previous")
 	if err := os.Mkdir(previousTree, 0o700); err != nil {
@@ -428,7 +448,7 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
 		switch {
 		case strings.Contains(line, replayClone):
 			test.clone = true
-		case strings.HasPrefix(line, replayMarker), strings.HasPrefix(line, "testdb: migrated template "):
+		case strings.HasPrefix(line, replayMarker), strings.HasPrefix(line, replayAccepted), strings.HasPrefix(line, "testdb: migrated template "):
 			// The test runner can attribute fixture progress to any active test.
 		case replayTraceCount.MatchString(line), strings.HasPrefix(line, "sqlcheck: no statement was sent under a tree scope,"):
 			// The trace reports failure details separately from these counters.

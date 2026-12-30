@@ -64,6 +64,34 @@ type foreignKeyCheck struct {
 	ParentColumns []string
 }
 
+// named is the relation an unqualified name means under the default search path.
+func named(schema, table string) relation {
+	if schema == "" {
+		schema = "public"
+	}
+	return relation{schema: schema, table: table}
+}
+
+func (trigger triggerCheck) table() column {
+	return column{relation: named(trigger.Schema, trigger.Table)}
+}
+
+func (trigger triggerCheck) refusal(problem string) error {
+	return fmt.Errorf("migration %s: trigger %s on %s: %s: %s", trigger.Migration, trigger.Name, trigger.table(), problem, trigger.SQL)
+}
+
+func (fk foreignKeyCheck) child() column {
+	return column{relation: named(fk.Schema, fk.Table)}
+}
+
+func (fk foreignKeyCheck) parent() column {
+	return column{relation: named(fk.ParentSchema, fk.ParentTable)}
+}
+
+func (fk foreignKeyCheck) refusal(problem string) error {
+	return fmt.Errorf("migration %s: %s adds a FOREIGN KEY referencing %s: %s: %s", fk.Migration, fk.child(), fk.parent(), problem, fk.SQL)
+}
+
 func (index indexCheck) table() column {
 	schema := index.Schema
 	if schema == "" {
@@ -98,11 +126,7 @@ func (change columnChange) description() string {
 }
 
 func tableOf(node *pgquery.RangeVar) relation {
-	schema := node.GetSchemaname()
-	if schema == "" {
-		schema = "public"
-	}
-	return relation{schema: schema, table: node.GetRelname()}
+	return named(node.GetSchemaname(), node.GetRelname())
 }
 
 func classifyMigration(sql string) (migration, error) {
@@ -123,7 +147,7 @@ func classifyMigration(sql string) (migration, error) {
 		}
 		part, refusal := classifyStatement(stmt)
 		result.changes = append(result.changes, part.changes...)
-		if refusal == nil && len(part.indexes) == 0 {
+		if refusal == nil && len(part.indexes) == 0 && len(part.triggers) == 0 && len(part.foreignKeys) == 0 {
 			continue
 		}
 		start := int(statement.GetStmtLocation())
@@ -143,20 +167,54 @@ func classifyMigration(sql string) (migration, error) {
 			index.EarlierTempTable = index.Schema == "" && temporaryTables[index.Table]
 			result.indexes = append(result.indexes, index)
 		}
+		for _, trigger := range part.triggers {
+			trigger.SQL = text
+			result.triggers = append(result.triggers, trigger)
+		}
+		for _, fk := range part.foreignKeys {
+			fk.SQL = text
+			result.foreignKeys = append(result.foreignKeys, fk)
+		}
 	}
 	return result, errors.Join(problems...)
 }
 
+var errUnclassified = errors.New("cannot classify migration statement")
+
 func classifyStatement(node *pgquery.Node) (migration, error) {
-	if index := node.GetIndexStmt(); index != nil {
-		return classifyIndex(index)
+	switch typed := node.GetNode().(type) {
+	case *pgquery.Node_IndexStmt:
+		return classifyIndex(typed.IndexStmt)
+	case *pgquery.Node_CreateStmt:
+		return classifyCreatedTable(typed.CreateStmt)
+	case *pgquery.Node_CreateTrigStmt:
+		// The replay accepts the trigger only on a table the previous release's schema lacks.
+		table := typed.CreateTrigStmt.GetRelation()
+		return migration{triggers: []triggerCheck{{Name: typed.CreateTrigStmt.GetTrigname(), Schema: table.GetSchemaname(), Table: table.GetRelname()}}}, nil
+	case *pgquery.Node_CreateFunctionStmt:
+		if !createsTriggerFunction(typed.CreateFunctionStmt) {
+			return migration{}, errUnclassified
+		}
+		return migration{}, nil
 	}
 	changes, known := classifyDDL(node)
 	result := migration{changes: changes}
 	if !known {
-		return result, errors.New("cannot classify migration statement")
+		return result, errUnclassified
 	}
 	return result, nil
+}
+
+// createsTriggerFunction accepts only a plain CREATE FUNCTION ... RETURNS trigger. PostgreSQL
+// refuses it when the function exists, so it cannot change a function the previous release runs.
+func createsTriggerFunction(function *pgquery.CreateFunctionStmt) bool {
+	result := function.GetReturnType()
+	names := result.GetNames()
+	if function.GetReplace() || function.GetIsProcedure() || result.GetSetof() || len(result.GetArrayBounds()) != 0 ||
+		len(names) == 0 || len(names) > 2 || len(names) == 2 && names[0].GetString_().GetSval() != "pg_catalog" {
+		return false
+	}
+	return names[len(names)-1].GetString_().GetSval() == "trigger"
 }
 
 func classifyDDL(node *pgquery.Node) ([]columnChange, bool) {
@@ -203,8 +261,6 @@ func classifyDDL(node *pgquery.Node) ([]columnChange, bool) {
 		case pgquery.ObjectType_OBJECT_TABLE, pgquery.ObjectType_OBJECT_VIEW, pgquery.ObjectType_OBJECT_MATVIEW:
 			return []columnChange{{column: c, risk: fmt.Sprintf("renames %s to %q", c, rename.GetNewname())}}, true
 		}
-	case *pgquery.Node_CreateStmt:
-		return classifyCreatedTable(typed.CreateStmt)
 	case *pgquery.Node_ViewStmt:
 		return nil, !typed.ViewStmt.GetReplace()
 	case *pgquery.Node_CreateSchemaStmt:
@@ -250,23 +306,30 @@ func classifyIndex(index *pgquery.IndexStmt) (migration, error) {
 	return migration{indexes: []indexCheck{info}}, nil
 }
 
-func classifyCreatedTable(create *pgquery.CreateStmt) ([]columnChange, bool) {
+// classifyCreatedTable hands each foreign key to the replay, which reads the previous schema and
+// the previous release's writes of the referenced table.
+func classifyCreatedTable(create *pgquery.CreateStmt) (migration, error) {
 	if create.GetPartbound() != nil || len(create.GetInhRelations()) != 0 {
-		return nil, false
+		return migration{}, errUnclassified
 	}
-	var changes []columnChange
-	table := column{relation: tableOf(create.GetRelation())}
+	var result migration
+	child := create.GetRelation()
 	walkSQL(create.ProtoReflect(), func(node protoreflect.ProtoMessage) {
 		constraint, ok := node.(*pgquery.Constraint)
 		if !ok || constraint.GetContype() != pgquery.ConstrType_CONSTR_FOREIGN {
 			return
 		}
-		parent := column{relation: tableOf(constraint.GetPktable())}
-		if parent != table {
-			changes = append(changes, columnChange{column: parent, risk: fmt.Sprintf("%s adds a FOREIGN KEY referencing %s", table, parent)})
+		parent := constraint.GetPktable()
+		if tableOf(parent) == tableOf(child) {
+			return
 		}
+		fk := foreignKeyCheck{Schema: child.GetSchemaname(), Table: child.GetRelname(), ParentSchema: parent.GetSchemaname(), ParentTable: parent.GetRelname()}
+		for _, name := range constraint.GetPkAttrs() {
+			fk.ParentColumns = append(fk.ParentColumns, name.GetString_().GetSval())
+		}
+		result.foreignKeys = append(result.foreignKeys, fk)
 	})
-	return changes, true
+	return result, nil
 }
 
 func classifyAlter(table relation, cmd *pgquery.AlterTableCmd) ([]columnChange, bool) {
