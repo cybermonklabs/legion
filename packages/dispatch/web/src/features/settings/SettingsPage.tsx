@@ -9,13 +9,14 @@ import { SignInsSection } from "../credentials/SignInsSection";
 import { DeliverySettingsForm } from "../delivery/DeliverySettingsForm";
 import { placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { IssuePagePreference } from "../issue-page/IssuePagePreference";
+import { ErrorBoundary } from "../shell/ErrorBoundary";
+import { SHORTCUTS_SECTION_ID } from "../shell/ShortcutHelp";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { AgentTokensSection } from "./AgentTokensSection";
 import { AnswerCardPreference } from "./AnswerCardPreference";
 import { ArchitectureSourcesSection } from "./ArchitectureSourcesSection";
 import { settingsSectionGap } from "./classes";
 import { GitHubAccountSection } from "./GitHubAccountSection";
-import { KeyboardShortcutsSection } from "./KeyboardShortcutsSection";
 import { LegionDaemonsSection } from "./LegionDaemonsSection";
 import { MembersSection } from "./MembersSection";
 import { ProjectsSection } from "./ProjectsSection";
@@ -25,6 +26,15 @@ const PhoneNotifications = lazy(() =>
     ({ PhoneNotifications }) => ({ default: PhoneNotifications }),
     () => ({ default: () => null })
   )
+);
+
+// Only Settings draws the keyboard shortcuts, so their section loads with Settings' first open,
+// not with the app. Until it is drawn, an empty section holds its id, so an address naming the
+// section places the page there, and again once the broker's read draws the sections above.
+const KeyboardShortcutsSection = lazy(() =>
+  import("./KeyboardShortcutsSection").then(({ KeyboardShortcutsSection }) => ({
+    default: KeyboardShortcutsSection,
+  }))
 );
 
 function fragmentId(hash: string): string | undefined {
@@ -116,7 +126,11 @@ export function SettingsPage(): ReactNode {
           <IssuePagePreference />
           <AnswerCardPreference />
         </section>
-        <KeyboardShortcutsSection />
+        <ErrorBoundary region="the keyboard shortcuts">
+          <Suspense fallback={<section id={SHORTCUTS_SECTION_ID} />}>
+            <KeyboardShortcutsSection />
+          </Suspense>
+        </ErrorBoundary>
         <LegionDaemonsSection />
         <Suspense fallback={null}>
           <PhoneNotifications />

@@ -12,6 +12,7 @@ import { thePageLeftItThere } from "../doc/readers-place";
 import { ADD_SOURCE_PATH } from "../issue/IssueComponentsLine";
 import * as push from "../push/browser-push";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { SHORTCUTS_SECTION_ID } from "../shell/ShortcutHelp";
 import { ARCHITECTURE_SOURCES_HEADING_ID } from "./ArchitectureSourcesSection";
 import { SettingsPage } from "./SettingsPage";
 
@@ -424,6 +425,34 @@ test("an address whose # part cannot be decoded opens Settings at its top", asyn
   } finally {
     cleanup();
     layout.restore();
+    getCredentialPending.mockRestore();
+    for (const spy of Object.values(unrelated)) {
+      spy.mockRestore();
+    }
+  }
+});
+
+test("the keyboard shortcuts load with Settings' first open, and an address naming them takes the focus there", async () => {
+  const unrelated = stubUnrelatedQueries();
+  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  try {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter initialEntries={[`/settings#${SHORTCUTS_SECTION_ID}`]}>
+        <QueryClientProvider client={queryClient}>
+          <SettingsPage />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    // The section is a chunk of its own: its heading is drawn once that chunk has loaded, and a
+    // chunk that fails to load draws the error in its place.
+    const heading = await screen.findByRole("heading", { level: 2, name: "Keyboard shortcuts" });
+    expect(screen.queryByTestId("error-boundary")).not.toBeInTheDocument();
+    const section = document.getElementById(SHORTCUTS_SECTION_ID);
+    expect(section?.contains(heading)).toBe(true);
+    await waitFor(() => expect(section).toHaveFocus());
+  } finally {
+    cleanup();
     getCredentialPending.mockRestore();
     for (const spy of Object.values(unrelated)) {
       spy.mockRestore();
