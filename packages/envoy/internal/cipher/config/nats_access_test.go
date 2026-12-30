@@ -7,6 +7,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
+	"maps"
 	"strings"
 	"testing"
 
@@ -86,24 +87,23 @@ func TestDispatchAccessKeysRefuseOtherKeyFormsWithoutPrintingThem(t *testing.T) 
 	}
 }
 
-func TestDispatchAccessConfigurationRequiresTheSourceAndAuthService(t *testing.T) {
+func TestTheKeysOfDispatchsListNeedDispatchAndNoHub(t *testing.T) {
 	t.Parallel()
 	_, key := encodedAccessKey(t, elliptic.P256())
-	for name, row := range map[string]struct {
-		settings map[string]string
-		want     string
-	}{
-		"no source URL":   {map[string]string{NATSAccessKeysVariable: key}, "BROKER_PROJECT_ACCESS_URL"},
-		"no auth service": {map[string]string{NATSAccessKeysVariable: key, "BROKER_PROJECT_ACCESS_URL": "https://dispatch.example", "BROKER_PROJECT_ACCESS_TOKEN_FILE": "/projection"}, "BROKER_NATS_URLS"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			e := validEnv()
-			for setting, value := range row.settings {
-				e[setting] = value
-			}
-			if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), row.want) {
-				t.Fatalf("configured source = %v, want a refusal naming %s", err, row.want)
-			}
-		})
+	dispatch := map[string]string{"BROKER_PROJECT_ACCESS_URL": "https://dispatch.example", "BROKER_PROJECT_ACCESS_TOKEN_FILE": "/projection"}
+	load := func(keys string, settings map[string]string) (Config, error) {
+		e := validEnv()
+		e[NATSAccessKeysVariable] = keys
+		maps.Copy(e, settings)
+		return Load(env(e))
+	}
+	if _, err := load(key, nil); err == nil || !strings.Contains(err.Error(), "BROKER_PROJECT_ACCESS_URL") {
+		t.Errorf("the keys without Dispatch's address = %v, want a refusal naming BROKER_PROJECT_ACCESS_URL", err)
+	}
+	for keys, want := range map[string]bool{key: true, "": false} {
+		cfg, err := load(keys, dispatch)
+		if err != nil || cfg.NATS.Enabled() || (cfg.NATS.AccessKeys != nil) != want {
+			t.Errorf("a broker without a hub, with keys: %t, loads with keys: %t, %v; want them as given", want, cfg.NATS.AccessKeys != nil, err)
+		}
 	}
 }

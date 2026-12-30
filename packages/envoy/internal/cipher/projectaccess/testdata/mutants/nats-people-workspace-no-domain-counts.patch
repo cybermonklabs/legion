@@ -1,0 +1,15 @@
+# nats-people-workspace-no-domain-counts: what is no domain name counts as one, so an address without a domain is on an empty configured one.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/no-domain-beside-an-empty-configured-one
+# must fail: TestMemberClassificationUsesDispatchAndExactWorkspaceDomains/single-word-beside-the-same-configured-one
+--- a/packages/envoy/internal/oidc/workspace_domains.go
++++ b/packages/envoy/internal/oidc/workspace_domains.go
+@@ -23,7 +23,7 @@
+ // error, so each label is also mapped behind an a, where idna decodes none.
+ func DomainALabels(domain string) (string, bool) {
+ 	ascii, err := idna.Lookup.ToASCII(domain)
+-	return ascii, err == nil && IsDomainName(ascii) && !hasBrokenALabel(domain)
++	return ascii, err == nil && !hasBrokenALabel(domain)
+ }
+ 
+ func hasBrokenALabel(domain string) bool {

@@ -618,8 +618,8 @@ func main() {
 			Paths:          paths.atTheHub, NativeGrant: nativeGrant(), Lists: paths.holdList, Label: login.connectionLabel,
 			Log: slog.Default(), Metrics: natsMetrics,
 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
-			Member:           paths.member,
 		}
+		deps.Member, deps.EachMember = paths.memberKinds()
 		if cfg.NATS.HoldRead {
 			holdPool, err := login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
 			fatal(err)
@@ -640,6 +640,7 @@ func main() {
 				"detail", "BROKER_NATS_SERVER_NAMES is unset and BROKER_NATS_SERVICES lists no connection-cut entry, so no connection is cut: one whose right has ended stays until its login ends")
 		}
 		startDispatchFollower(ctx, newDispatchFollower(paths.store.Access, login, projectClient, cut, registry), login)
+		fatal(paths.checkJudges(&deps))
 		service, err := natscallout.Start(ctx, natscallout.Settings{
 			URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,
 			XKeySeedFile: cfg.NATS.XKeySeedFile, Services: cfg.NATS.Services, Account: cfg.NATS.Account,
@@ -664,6 +665,8 @@ func main() {
 	} else {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
+		fatal(paths.checkJudges(nil))
+		logListReadWithoutAHub(paths.store.Access)
 	}
 	replica.serving = serving
 	if current.Staged() && cfg.NATS.Enabled() {

@@ -34,7 +34,8 @@ import (
 // NativeGrant is the grant of a session on sessionpath.Native and Lists stores its list of projects
 // (sessionlist.Store.Hold); without either such a session is refused. Ended says whether the operator has
 // ended the pod of a service's token, or its account's tokens from issued and before (ends.Store.IsEnded);
-// without it no service is asked about.
+// without it no service is asked about. Member tells what kind of member a person is, and the sign-in of a
+// person's session asks it only with EachMember.
 type Deps struct {
 	Introspect       func(ctx context.Context, token string) (oauthwire.Introspection, error)
 	ServiceToken     func(ctx context.Context, raw string) (identity.Caller, error)
@@ -43,6 +44,7 @@ type Deps struct {
 	NativeGrant      func(session string) (natsgrant.Permissions, error)
 	Lists            func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (id string, differs []string, err error)
 	Member           sessionpath.MemberOf
+	EachMember       bool
 	Label            func() (label func(kind, id string) string, unread ReadResult)
 	Ended            func(ctx context.Context, pod, account string, issued time.Time) (bool, error)
 	Now              func() time.Time
@@ -528,7 +530,7 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 	if refused := valid.refusal(deps.clock().Now()); refused != nil {
 		return Decision{}, refused
 	}
-	if deps.Member != nil {
+	if deps.EachMember {
 		read, cancel := deps.clock().WithTimeout(ctx, memberLimit)
 		right := sessionpath.RightOf(read, answer, deps.Member)
 		cancel()

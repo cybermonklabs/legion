@@ -51,12 +51,14 @@ func askForAccessList(client *projectaccess.Client) func(context.Context, access
 	}
 }
 
+const accessListState = "Dispatch's access list"
+
 func startDispatchFollower(ctx context.Context, follower *people.Follower, login *loginDatabase) {
 	if follower == nil {
-		slog.Info("Dispatch's access list", "state", "off", "detail", config.NATSAccessKeysVariable+" is unset, so no session is judged by Dispatch's list")
+		slog.Info(accessListState, "state", "off", "detail", config.NATSAccessKeysVariable+" is unset, so no session is judged by Dispatch's list")
 		return
 	}
-	slog.Info("Dispatch's access list", "state", "on", "cut", follower.Store.CutOn)
+	slog.Info(accessListState, "state", "on", "cut", follower.Store.CutOn)
 	go func() {
 		select {
 		case <-login.ready:
@@ -64,6 +66,14 @@ func startDispatchFollower(ctx context.Context, follower *people.Follower, login
 		case <-ctx.Done():
 		}
 	}()
+}
+
+func logListReadWithoutAHub(access *people.Access) {
+	if access == nil {
+		slog.Info(accessListState, "state", "off", "detail", config.NATSAccessKeysVariable+" is unset, so a listener that asks this copy can serve a session whose person Dispatch's list refuses")
+		return
+	}
+	slog.Info(accessListState, "state", "read", "detail", "BROKER_NATS_URLS is unset, so this copy judges a listener's question by the list that the copies at the hub apply, and asks Dispatch for none")
 }
 
 func (l *cutLooks) begin(ctx context.Context, _ []int64) error {

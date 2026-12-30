@@ -13,6 +13,11 @@ import (
 // ones. No sign-in is judged by a list whose hash its own statement did not answer. Keys are Dispatch's,
 // and CutOn is that of Store.
 //
+// A broker without a hub cuts nothing, so its CutOn is false also where the copies at the hub cut. It then
+// counts the contact from the newest answer, and they from the newest whose cuts have begun. A listener's
+// question can tell the two apart for seconds alone: once the older time is ten minutes old, the next
+// round of a copy at the hub stores that the contact is lost (Store.ExpireContact), and that counts for both.
+//
 // A nil Access is a stack without a Dispatch: its statements are the same, and give no State.
 type Access struct {
 	Keys  accesswire.Keys

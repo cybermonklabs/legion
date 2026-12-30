@@ -665,6 +665,10 @@ Four settings of the broker, all of them optional:
 A copy of the broker without `BROKER_NATS_URLS` takes the four settings too, for the tokens that it gives out.
 Each copy that gives out tokens needs the same four values and the same `BROKER_NATS_LOGIN_DATABASE_URL`.
 Otherwise two copies tell one session different paths, and a copy at the hub that offers `native` refuses an actor that was told `legacy`.
+A copy without `BROKER_NATS_URLS` that a listener asks also needs `BROKER_NATS_ACCESS_LIST_KEYS`, with the two `BROKER_PROJECT_ACCESS_*` settings.
+Without them it lets a listener serve somebody whom Dispatch's list refuses.
+It also needs the same `BROKER_SIGNIN_DOMAIN` and `BROKER_SIGNIN_WORKSPACE_DOMAINS` as the copies at the hub: by them the broker tells whether somebody without a row in Dispatch is a colleague.
+Set the keys there after the copies at the hub have applied a list: until then such a copy, like one at the hub, stores no path for a person's new session.
 A key, an account or an audience of the hub's logins without `BROKER_NATS_URLS` still stops the start.
 
 This release has no rights for a session on `native`. So a broker with `legacy,native` does not
