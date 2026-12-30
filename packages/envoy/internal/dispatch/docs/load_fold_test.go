@@ -417,7 +417,7 @@ func TestABufferedFoldEndsWithItsContext(t *testing.T) {
 		defer cancel()
 		replay := memoryUpdates(ctx, rows)
 		applied := 0
-		state, err := stateThrough(nil, artifactID, 3, func(use func([]byte) error) error {
+		state, err := stateThrough(ctx, nil, artifactID, 3, func(use func([]byte) error) error {
 			return replay(func(update []byte) error {
 				applied++
 				if applied == 2 {
@@ -431,6 +431,83 @@ func TestABufferedFoldEndsWithItsContext(t *testing.T) {
 				len(state), err, applied, context.Canceled)
 		}
 	})
+}
+
+type givenRows struct {
+	pgx.Rows
+	updates [][]byte
+	given   int
+}
+
+func (r *givenRows) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
+	if !strings.Contains(sql, readsStoredUpdates) {
+		return &givenRows{}, nil
+	}
+	return &givenRows{updates: r.updates}, nil
+}
+
+func (r *givenRows) QueryRow(context.Context, string, ...any) pgx.Row { return nil }
+
+func (r *givenRows) Next() bool {
+	r.given++
+	return r.given <= len(r.updates)
+}
+
+func (r *givenRows) Scan(dest ...any) error {
+	*dest[0].(*int64), *dest[1].(*[]byte) = int64(r.given), r.updates[r.given-1]
+	return nil
+}
+
+func (r *givenRows) Err() error { return nil }
+
+func (r *givenRows) Close() {}
+
+func TestNoDecodingOfAStoredDocumentStartsOnceItsReadHasEnded(t *testing.T) {
+	t.Parallel()
+	writer := newProofHistory(t, 103)
+	first, second := writer.write("First.\n"), writer.write("First.\n\nSecond.\n")
+	for _, source := range []struct {
+		name string
+		of   func(ctx context.Context) updateSource
+	}{
+		{"a query's", func(ctx context.Context) updateSource {
+			return storedUpdates(ctx, &givenRows{updates: [][]byte{first, second}}, "room", 2, nil)
+		}},
+		{"the buffered", func(ctx context.Context) updateSource { return memoryUpdates(ctx, [][]byte{first, second}) }},
+	} {
+		for last := 1; last <= 2; last++ {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			handed := 0
+			err := source.of(ctx)(func([]byte) error {
+				if handed++; handed == last {
+					cancel()
+				}
+				return nil
+			})
+			if handed != last || !errors.Is(err, context.Canceled) {
+				t.Errorf("%s rows of a read that ended with row %d of two handed out %d and answered %v, want %d and %v", source.name, last, handed, err, last, context.Canceled)
+			}
+		}
+	}
+	for _, ended := range []struct {
+		when    string
+		updates [][]byte
+	}{
+		{"before its fold was read back", [][]byte{first, second}},
+		{"before its only update was decoded", [][]byte{{0xff}}},
+	} {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		rows := memoryUpdates(context.Background(), ended.updates)
+		doc, err := documentThrough(ctx, nil, "room", 2, func(use func([]byte) error) error {
+			defer cancel()
+			return rows(use)
+		}, maxUpdateItems)
+		if doc != nil || !errors.Is(err, context.Canceled) {
+			t.Errorf("the read of a stored document that ended %s gave a document: %t, and %v, want none and %v", ended.when, doc != nil, err, context.Canceled)
+		}
+	}
 }
 
 func roomLoadService(t *testing.T) (*Service, *PgVersioned, *roomDecodes) {
