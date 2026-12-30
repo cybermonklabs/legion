@@ -99,7 +99,8 @@ test.each(BOUNDARY)(
       const host = await bootRecordedHost("ended-mail-expiry", journal);
       expect(host.listed(topic)).toBe(true);
       const priorRows = journal.rows.length;
-      let elapsed = 0;
+      const startedAt = performance.now();
+      let elapsed = startedAt;
       const monotonic = spyOn(performance, "now").mockImplementation(() => elapsed);
       try {
         await onPassClock(async (clock) => {
@@ -115,7 +116,7 @@ test.each(BOUNDARY)(
           expect(host.shown(mail)).toHaveLength(1);
           expect(host.settled(first)).toEqual([]);
 
-          elapsed = BEFORE_TRANSITION;
+          elapsed = startedAt + BEFORE_TRANSITION;
           journal.release();
           await clock.wait("the saved mail to be acknowledged", () =>
             host.settled(first).includes("done")
