@@ -144,7 +144,6 @@ func goingAPIOperations(
 		Kept:          route.Going.Kept,
 		Undo:          goingAPIUndo(route.Going.Undo),
 		Since:         goingAPISince(route.Going.Since),
-		Edit:          route.Going.Edit,
 	}
 	if len(route.Body.Arms) == 0 {
 		if len(route.Going.Arms) != 0 {
@@ -198,7 +197,6 @@ func goingAPIArms(
 		operation.Own = cmp.Or(arm.Own, shared.Own)
 		operation.Auto = arm.Auto
 		operation.Undo = goingAPIUndo(arm.Undo)
-		operation.Edit = arm.Edit
 		if arm.Since.Kept() {
 			operation.Since = goingAPISince(arm.Since)
 		}

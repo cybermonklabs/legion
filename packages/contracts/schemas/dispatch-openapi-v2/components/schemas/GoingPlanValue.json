@@ -1,0 +1,40 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "allowed": {
+      "items": {},
+      "type": "array"
+    },
+    "editable": {
+      "type": "boolean"
+    },
+    "in": {
+      "enum": [
+        "path",
+        "body"
+      ],
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "type": {
+      "enum": [
+        "string",
+        "integer",
+        "number",
+        "boolean",
+        "array"
+      ],
+      "type": "string"
+    },
+    "value": {}
+  },
+  "required": [
+    "in",
+    "name",
+    "value",
+    "editable"
+  ],
+  "type": "object"
+}

@@ -12,6 +12,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
@@ -36,6 +37,8 @@ type Observation struct {
 	Claim    *Holder               `json:"claim,omitempty"`
 	Undoable bool                  `json:"undoable"`
 	Editable []string              `json:"editable,omitempty"`
+	Says     string                `json:"says,omitempty"`
+	Values   []goingapi.Value      `json:"values,omitempty"`
 	Source   *Source               `json:"source,omitempty"`
 	Deleted  bool                  `json:"-"`
 	Keeps    goingtools.WriteClass `json:"-"`

@@ -127,8 +127,9 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 	}
 	shown := Observation{
 		Item: call.Path, Issue: issueOf(operation, values), Fields: callFields(operation, call),
-		Undoable: operation.Undo.Made(), Editable: slices.Clone(operation.Edit),
+		Undoable: operation.Undo.Made(),
 	}
+	showValues(&shown, lookups, operation, call, values)
 	if shown.After, err = json.Marshal(call.Body); err != nil {
 		return Observation{}, err
 	}
@@ -558,4 +559,15 @@ func sightKey(arguments json.RawMessage) string {
 		return string(arguments)
 	}
 	return string(canonical)
+}
+
+func showValues(shown *Observation, lookups Lookups, operation goingapi.Operation, call goingapi.Call, path map[string]string) {
+	shown.Values = lookups.Catalogue.Values(operation, call, path)
+	shown.Says = goingapi.Said(operation, shown.Values)
+	shown.Editable = nil
+	for _, value := range shown.Values {
+		if value.Editable {
+			shown.Editable = append(shown.Editable, value.Name)
+		}
+	}
 }

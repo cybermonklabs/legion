@@ -12,9 +12,8 @@ import (
 )
 
 // Declared is what one route file says about itself to the command bar. Its zero value offers the
-// route, makes every write of it wait for the person, gives it no Undo, and lets the person edit
-// no value at review. Own names the person's own act the route makes, which waits for them
-// whatever Auto says.
+// route, makes every write of it wait for the person, and gives it no Undo. Own names the person's
+// own act the route makes, which waits for them whatever Auto says.
 type Declared struct {
 	LeftOut       string
 	Own           Own
@@ -22,7 +21,6 @@ type Declared struct {
 	Kept          Kept
 	Undo          Undo
 	Since         Since
-	Edit          []string
 	QueryDefaults map[string]string
 	Arms          []Arm
 }
@@ -37,7 +35,6 @@ type Arm struct {
 	Auto    bool
 	Undo    Undo
 	Since   Since
-	Edit    []string
 	Needs   []string
 }
 
@@ -129,7 +126,6 @@ type Operation struct {
 	Kept          Kept
 	Undo          Undo
 	Since         Since
-	Edit          []string
 }
 
 // Waits is why a write of the operation waits for the person when the run is in Auto-review, or ""
@@ -150,10 +146,6 @@ func (o Operation) Waits() string {
 // Writes says whether carrying the operation out changes a record, so that it becomes a row the
 // person approves rather than a read the bar may run at once.
 func (o Operation) Writes() bool { return o.Method != http.MethodGet }
-
-// Editable says whether the person may give the body member another value when they review the
-// row. A member the route's declaration does not name stays as the bar planned it.
-func (o Operation) Editable(member string) bool { return slices.Contains(o.Edit, member) }
 
 // LeftOut is one route, or one arm of one route, the catalogue does not offer, and why.
 type LeftOut struct {

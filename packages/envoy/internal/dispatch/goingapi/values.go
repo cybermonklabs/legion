@@ -1,0 +1,159 @@
+package goingapi
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// Value is one value a call gives its route, as the row the person approves shows it: where it
+// goes, the member or path parameter it fills, the value, the type the route's schema gives it, the
+// values that schema allows where it lists them, and whether the person may change it at review.
+type Value struct {
+	In       string          `json:"in" enum:"path,body"`
+	Name     string          `json:"name"`
+	Value    json.RawMessage `json:"value"`
+	Type     string          `json:"type,omitempty" enum:"string,integer,number,boolean,array"`
+	Allowed  []any           `json:"allowed,omitempty"`
+	Editable bool            `json:"editable"`
+}
+
+var (
+	clauseEnd     = regexp.MustCompile(`[,:;.](\s|$)`)
+	parenthetical = regexp.MustCompile(`\s*\([^()]*\)`)
+)
+
+// Says is what the operation does, in the words its route's description opens with: its first
+// clause, without what it says in parentheses.
+func (o Operation) Says() string {
+	said := parenthetical.ReplaceAllString(o.Description, "")
+	if end := clauseEnd.FindStringIndex(said); end != nil {
+		said = said[:end[0]]
+	}
+	return strings.TrimSpace(said)
+}
+
+// Values are the values the call gives the operation: its path parameters, which the person
+// never changes at review, then its body members by name. A body member is editable where the
+// route's schema gives it a type a value of the row can take, a string, a number, a boolean or a
+// list of them, and it fills neither the member that picks the operation nor an earlier row's
+// result.
+func (c Catalogue) Values(operation Operation, call Call, path map[string]string) []Value {
+	var values []Value
+	for _, name := range slices.Sorted(maps.Keys(path)) {
+		raw, _ := json.Marshal(path[name])
+		values = append(values, Value{In: "path", Name: name, Value: raw, Type: "string"})
+	}
+	var properties map[string]any
+	var schema map[string]any
+	if json.Unmarshal(operation.Body, &schema) == nil {
+		properties, _ = c.Schema(schema)["properties"].(map[string]any)
+	}
+	for _, name := range slices.Sorted(maps.Keys(call.Body)) {
+		raw, _ := json.Marshal(call.Body[name])
+		value := Value{In: "body", Name: name, Value: raw}
+		if member, declared := properties[name].(map[string]any); declared {
+			value.Type, value.Allowed = c.valueType(member)
+		}
+		_, picks := operation.Picks[name]
+		value.Editable = value.Type != "" && !picks && !refers(call.Body[name])
+		values = append(values, value)
+	}
+	return values
+}
+
+func (c Catalogue) valueType(schema map[string]any) (string, []any) {
+	schema = c.Schema(schema)
+	for _, key := range []string{"anyOf", "oneOf"} {
+		if options, held := schema[key].([]any); held {
+			for _, option := range options {
+				if sub, isSchema := option.(map[string]any); isSchema {
+					if kind, allowed := c.valueType(sub); kind != "" {
+						return kind, allowed
+					}
+				}
+			}
+		}
+	}
+	allowed, _ := schema["enum"].([]any)
+	for _, kind := range schemaTypes(schema["type"]) {
+		switch kind {
+		case "string", "integer", "number", "boolean":
+			return kind, allowed
+		case "array":
+			items, _ := schema["items"].(map[string]any)
+			if inner, _ := c.valueType(items); inner != "" && inner != "array" {
+				return kind, nil
+			}
+		}
+	}
+	return "", nil
+}
+
+func refers(value any) bool {
+	switch typed := value.(type) {
+	case string:
+		return len(typed) > 1 && typed[0] == '$' && strings.Trim(typed[1:], "0123456789") == ""
+	case []any:
+		return slices.ContainsFunc(typed, refers)
+	}
+	return false
+}
+
+// Said is the row in words: what the operation does, then each value the call gives it, a list as
+// its items, a record as its members, an earlier change's record as what that change makes and an
+// absent value as none, so the person reads no JSON.
+func Said(operation Operation, values []Value) string {
+	said := operation.Says()
+	parts := make([]string, 0, len(values))
+	for _, value := range values {
+		parts = append(parts, strings.ReplaceAll(value.Name, "_", " ")+" "+valueWords(value.Value))
+	}
+	switch {
+	case len(parts) == 0:
+		return said
+	case said == "":
+		return strings.Join(parts, "; ")
+	}
+	return said + ": " + strings.Join(parts, "; ")
+}
+
+func valueWords(raw json.RawMessage) string {
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return string(raw)
+	}
+	switch typed := value.(type) {
+	case nil:
+		return "none"
+	case string:
+		if index, err := strconv.Atoi(strings.TrimPrefix(typed, "$")); err == nil && refers(typed) {
+			return fmt.Sprintf("what change %d makes", index+1)
+		}
+		return typed
+	case bool, float64:
+		return fmt.Sprint(typed)
+	case []any:
+		if len(typed) == 0 {
+			return "none"
+		}
+		items := make([]string, len(typed))
+		for at, item := range typed {
+			encoded, _ := json.Marshal(item)
+			items[at] = valueWords(encoded)
+		}
+		return strings.Join(items, ", ")
+	case map[string]any:
+		members := make([]string, 0, len(typed))
+		for _, name := range slices.Sorted(maps.Keys(typed)) {
+			encoded, _ := json.Marshal(typed[name])
+			members = append(members, strings.ReplaceAll(name, "_", " ")+" "+valueWords(encoded))
+		}
+		return "(" + strings.Join(members, ", ") + ")"
+	}
+	return string(raw)
+}

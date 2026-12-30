@@ -32,7 +32,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Going: goingapi.Declared{
 			Since: goingapi.Since{Read: "GET /comments/{id}", Members: []string{"body"}},
 			Undo:  goingapi.Undo{Method: http.MethodPatch, Pattern: "/comments/{id}", Earlier: []string{"body"}},
-			Edit:  []string{"body"},
 		},
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, notAuthorRefusal, commentInvalidRefusal, valuePastBoundRefusal,

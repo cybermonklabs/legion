@@ -54,6 +54,9 @@
     "row": {
       "type": "integer"
     },
+    "says": {
+      "type": "string"
+    },
     "source": {
       "$ref": "#/components/schemas/GoingPlanSource"
     },
@@ -73,6 +76,12 @@
     },
     "undoable": {
       "type": "boolean"
+    },
+    "values": {
+      "items": {
+        "$ref": "#/components/schemas/GoingPlanValue"
+      },
+      "type": "array"
     }
   },
   "required": [

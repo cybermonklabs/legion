@@ -37,7 +37,8 @@ func keptCall(lookups Lookups, row Row) (goingapi.Call, goingapi.Operation, map[
 }
 
 func observeKept(ctx context.Context, lookups Lookups, call goingapi.Call, operation goingapi.Operation, values map[string]string) (Observation, error) {
-	shown := Observation{Undoable: true, Editable: slices.Clone(operation.Edit), Keeps: keptClasses[operation.Kept]}
+	shown := Observation{Undoable: true, Keeps: keptClasses[operation.Kept]}
+	showValues(&shown, lookups, operation, call, values)
 	var before, after any
 	if operation.Kept == goingapi.KeptMade {
 		project, err := keptProject(ctx, lookups, call)

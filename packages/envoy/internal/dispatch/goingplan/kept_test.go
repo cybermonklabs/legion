@@ -15,7 +15,7 @@ func keptLookups(t *testing.T, reads *[]string) Lookups {
 	t.Helper()
 	operations := []goingapi.Operation{
 		{Name: "PATCH /api/v2/issues/{key}", Method: http.MethodPatch, Pattern: "/api/v2/issues/{key}", Group: "issues",
-			Body: json.RawMessage(`{"type":"object"}`), Kept: goingapi.KeptFields, Edit: []string{"status"}},
+			Body: json.RawMessage(`{"type":"object"}`), Kept: goingapi.KeptFields},
 		{Name: "PUT /api/v2/issues/{key}/claim", Method: http.MethodPut, Pattern: "/api/v2/issues/{key}/claim", Group: "issues",
 			Body: json.RawMessage(`{"type":"object"}`), BodyRequired: true, Kept: goingapi.KeptClaim},
 		{Name: "POST /api/v2/issues", Method: http.MethodPost, Pattern: "/api/v2/issues", Group: "issues",

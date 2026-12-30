@@ -25,7 +25,6 @@ func newCallWorld(t *testing.T) *callWorld {
 		Body:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"body":{"type":"string","minLength":1}}}`),
 		Since: goingapi.Since{Read: "GET /api/v2/comments/{id}", Members: []string{"body"}},
 		Undo:  goingapi.Undo{Method: http.MethodPatch, Pattern: "/api/v2/comments/{id}", Earlier: []string{"body"}},
-		Edit:  []string{"body"},
 	}
 	post := goingapi.Operation{
 		Name: "POST /api/v2/issues/{key}/comments", Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/comments", Group: "issues",
@@ -33,7 +32,7 @@ func newCallWorld(t *testing.T) *callWorld {
 	}
 	send := goingapi.Operation{
 		Name: "POST /api/v2/agents/{session_id}/messages", Method: http.MethodPost, Pattern: "/api/v2/agents/{session_id}/messages",
-		Group: "agents", Body: json.RawMessage(`{"type":"object","properties":{"body":{"type":"string"}}}`),
+		Group: "agents", Body: json.RawMessage(`{"type":"object","properties":{"body":{"type":"string"},"meta":{"type":"object"},"to":{"type":"array","items":{"type":"string"}}}}`),
 	}
 	reads := []goingapi.Operation{
 		{Name: "GET /api/v2/comments/{id}", Method: http.MethodGet, Pattern: "/api/v2/comments/{id}", Group: "comments"},
@@ -152,7 +151,7 @@ func TestACallRowIsRefusedWhereItsRouteOrTargetSaysSo(t *testing.T) {
 	}
 }
 
-func TestAReviewEditsOnlyWhatTheRouteDeclaresEditable(t *testing.T) {
+func TestAReviewEditsOnlyTheValuesItsRouteSchemaTypes(t *testing.T) {
 	t.Parallel()
 	world := newCallWorld(t)
 	ctx := context.Background()
@@ -166,15 +165,25 @@ func TestAReviewEditsOnlyWhatTheRouteDeclaresEditable(t *testing.T) {
 	if err != nil || !strings.Contains(string(edited.Arguments), "Better words.") {
 		t.Fatalf("an editable member was not edited: %s (%v)", edited.Arguments, err)
 	}
-	send := callRow(t, 0, `{"method":"POST","path":"/api/v2/agents/s-1/messages","body":{"body":"Stop."}}`)
+	send := callRow(t, 1, `{"method":"POST","path":"/api/v2/agents/s-1/messages","body":{"body":"Stop.","meta":{"from":"bar"},"to":["$0"]}}`)
+	send.Needs = []int{0}
 	if send.Observation, err = Observe(ctx, world.lookups(), send); err != nil {
 		t.Fatalf("observe the send: %v", err)
+	}
+	if strings.Join(send.Editable, ",") != "body" {
+		t.Errorf("the send lets the person edit %v, want only its typed member that names no earlier change", send.Editable)
 	}
 	if _, err := editRow(send, map[string]json.RawMessage{"session_id": json.RawMessage(`"s-2"`)}, nil); err == nil {
 		t.Error("a review re-aimed an approved message at another agent")
 	}
-	if _, err := editRow(send, map[string]json.RawMessage{"body": json.RawMessage(`"Go."`)}, nil); err == nil {
-		t.Error("a review edited a member its route does not declare editable")
+	if _, err := editRow(send, map[string]json.RawMessage{"meta": json.RawMessage(`{"from":"me"}`)}, nil); err == nil {
+		t.Error("a review edited a member its route's schema gives no type a row's value can take")
+	}
+	if _, err := editRow(send, map[string]json.RawMessage{"to": json.RawMessage(`["s-3"]`)}, nil); err == nil {
+		t.Error("a review edited a member that names an earlier change")
+	}
+	if edited, err := editRow(send, map[string]json.RawMessage{"body": json.RawMessage(`"Go."`)}, nil); err != nil || !strings.Contains(string(edited.Arguments), `"Go."`) {
+		t.Errorf("a review could not edit the message its route's schema types: %s (%v)", edited.Arguments, err)
 	}
 }
 
