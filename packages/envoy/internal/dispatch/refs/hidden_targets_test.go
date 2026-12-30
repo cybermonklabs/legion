@@ -37,7 +37,7 @@ func seedHiddenTargets(t *testing.T, visibility string) (requests *store.Pool, o
 			select 'comment', c.id::text, 'issue', cited from comments c cross join unnest(array['PRIV-1', 'PRIV-2']) cited`},
 	})
 	sees := func(projects ...string) context.Context {
-		return store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: projects, Open: true})
+		return store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: projects})
 	}
 	return storetest.Request(t, database).Pool, sees("PUB"), sees("PRIV", "PUB")
 }
@@ -87,7 +87,7 @@ func TestAWriteCountsTheTargetsThatItsWriterMayNotSee(t *testing.T) {
 			if err := tx.SendBatch(ctx, b).Close(); err != nil {
 				t.Fatal(err)
 			}
-			if did.Changed, err = replaceRefs(ctx, tx, "comment", comment, []text.Ref{{Kind: "issue", IssueKey: "PRIV-1"}, {Kind: "issue", IssueKey: "PRIV-3"}}, nil, true); err != nil {
+			if did.Changed, err = replaceRefs(ctx, tx, "comment", comment, []text.Ref{{Kind: "issue", ID: "PRIV-1"}, {Kind: "issue", ID: "PRIV-3"}}, nil, true); err != nil {
 				t.Fatal(err)
 			}
 			if did.Named, err = CountedChanges(ctx, tx, store.OwnerWritesTextReferences, did.Changed); err != nil {

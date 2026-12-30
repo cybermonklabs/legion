@@ -99,17 +99,17 @@ func TestNodeEdgesReadsTheLinksThatTheViewHolds(t *testing.T) {
 	}
 
 	request := storetest.Request(t, bulk)
-	readers := func(sees ...string) context.Context {
-		return store.WithViewer(context.Background(), store.Viewer{Person: "bob@example.com", Sees: sees})
+	readers := func(open bool, sees ...string) context.Context {
+		return store.WithViewer(context.Background(), store.Viewer{Person: "bob@example.com", Sees: sees, Open: open})
 	}
-	if _, hidden := compare(t, readers("CORE", "OUT"), "links written in bulk", "a request that sees both projects", bulk.Pool, request.Pool); hidden != 0 {
-		t.Errorf("a request that sees both projects misses %d links", hidden)
+	if _, hidden := compare(t, readers(true, "CORE", "OUT"), "links written in bulk", "a request while everything is public", bulk.Pool, request.Pool); hidden != 0 {
+		t.Errorf("a request misses %d links while everything is public", hidden)
 	}
 	if _, err := bulk.Pool.Exec(context.Background(), `update projects set owner = 'alice', visibility = 'private'`); err != nil {
 		t.Fatalf("make both projects private: %v", err)
 	}
 	for _, sees := range []string{"CORE", "OUT"} {
-		rows, hidden := compare(t, readers(sees), "links written in bulk", "a request that sees "+sees+" alone", bulk.Pool, request.Pool)
+		rows, hidden := compare(t, readers(false, sees), "links written in bulk", "a request that sees "+sees+" alone", bulk.Pool, request.Pool)
 		if rows == 0 || hidden == 0 {
 			t.Errorf("a request that sees %s alone reads %d links and misses %d; want some of both", sees, rows, hidden)
 		}
