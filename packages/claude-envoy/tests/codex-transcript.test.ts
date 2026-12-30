@@ -560,6 +560,7 @@ describe("transcriptReader", () => {
       {
         ...times,
         item: {
+          call: undefined,
           failed: false,
           prompt: "Check the notes",
           receivers: [{ id: "child", nickname: "Russell", role: "explorer" }],
