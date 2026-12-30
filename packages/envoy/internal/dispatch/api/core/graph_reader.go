@@ -80,7 +80,7 @@ func (s *Server) RequestCredentialArgument(r *http.Request) ([]byte, error) {
 }
 
 func (s *Server) ViewerOf(ctx context.Context, caller model.Actor) (model.Viewer, error) {
-	return access.Resolve(asof.WithoutCut(ctx), s.Deps.Store.Pool, caller)
+	return access.Resolve(asof.WithoutCut(ctx), s.Database(), caller)
 }
 
 func (s *Server) ViewerAt(ctx context.Context, caller model.Actor) (model.Viewer, error) {
