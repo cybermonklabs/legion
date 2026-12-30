@@ -198,6 +198,8 @@ func Event(t testing.TB, issue, kind string, actor model.Actor, payload string) 
 	switch kind {
 	case "ask.opened":
 		event.Payload, err = decoded[model.AskEventPayload](payload)
+	case "deploy.recorded":
+		event.Payload, err = decoded[model.DeployRecordedEventPayload](payload)
 	case model.StepRecordedEventType:
 		event.IssueKey = nil
 		event.Payload, err = decoded[model.StepRecordedEventPayload](payload)
