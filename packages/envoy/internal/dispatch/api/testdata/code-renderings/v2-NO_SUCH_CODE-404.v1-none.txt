@@ -1,0 +1,2 @@
+v2 problem v2 NO_SUCH_CODE 404, v1 none	404	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#no_such_code","title":"Not Found","status":404,"detail":"m","code":"NO_SUCH_CODE","error":"m"}
+v2 v2 NO_SUCH_CODE 404, v1 none	404	application/json	{}	{"code":"NO_SUCH_CODE","error":"m"}
