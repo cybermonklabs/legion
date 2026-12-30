@@ -205,15 +205,14 @@ func TestARefusedSettingIsNamedAndNotEchoed(t *testing.T) {
 	}
 }
 
-func TestADeviceLoginIsRefusedByName(t *testing.T) {
+func TestADeviceLoginWithoutABrokerNamesTheMissingSetting(t *testing.T) {
 	t.Parallel()
 	env := map[string]string{IdentityVar: "device-login"}
-	source, err := MachineIdentity(func(name string) string { return env[name] })
-	if err == nil || source != nil {
-		t.Fatalf("MachineIdentity = %#v, %v; want device-login refused", source, err)
+	source, err := MachineIdentity(getenvOf(env))
+	const want = "AGENT_SECRETS_URL is required by AGENT_SECRETS_MACHINE_IDENTITY=device-login"
+	if err == nil || err.Error() != want || source != nil {
+		t.Fatalf("MachineIdentity gave %v, want %q", err, want)
 	}
-	namesAll(t, "MachineIdentity's error", err.Error(), IdentityVar, "device-login", "TypeScript",
-		IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
 }
 
 func TestGitHubActionsDescribePrintsNeitherTheRequestURLNorItsToken(t *testing.T) {

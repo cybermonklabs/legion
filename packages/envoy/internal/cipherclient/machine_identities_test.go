@@ -36,7 +36,7 @@ func TestEveryMachineIdentityReadsTheCorpusVariablesInOrder(t *testing.T) {
 		}
 		kinds = append(kinds, identity.Kind)
 		t.Run(identity.Kind, func(t *testing.T) {
-			env := map[string]string{IdentityVar: identity.Kind}
+			env := map[string]string{IdentityVar: identity.Kind, "HOME": t.TempDir()}
 			getenv := func(name string) string { return env[name] }
 			for _, variable := range identity.Variables {
 				want := variable.Name + " is required by " + IdentityVar + "=" + identity.Kind
@@ -52,6 +52,9 @@ func TestEveryMachineIdentityReadsTheCorpusVariablesInOrder(t *testing.T) {
 	}
 	if len(kinds) == 0 {
 		t.Fatal("the machine identity corpus names no kind this client takes")
+	}
+	if len(kinds) != len(corpus.Identities) {
+		t.Fatal("the corpus must run every identity against the Go client")
 	}
 	listed := strings.Join(kinds[:len(kinds)-1], ", ") + " or " + kinds[len(kinds)-1]
 	want := IdentityVar + " names no identity this machine can prove; it takes " + listed

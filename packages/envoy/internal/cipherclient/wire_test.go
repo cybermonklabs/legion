@@ -41,7 +41,8 @@ type corpusExchange struct {
 		Header map[string]any `json:"header"`
 		Claims map[string]any `json:"claims"`
 	} `json:"proof"`
-	Answer struct {
+	HolderProof bool `json:"holder_proof"`
+	Answer      struct {
 		Status int            `json:"status"`
 		Body   map[string]any `json:"body"`
 	} `json:"answer"`
@@ -247,6 +248,23 @@ func checkRequest(t *testing.T, read corpus, exchange corpusExchange, request st
 		}
 	}
 	checkProof(t, exchange, request)
+	if !exchange.HolderProof {
+		if len(request.HolderProofs) != 0 {
+			t.Error("the corpus does not name a holder proof for this trade")
+		}
+		return
+	}
+	if len(request.HolderProofs) != 1 {
+		t.Fatalf("the broker saw %d holder proofs, want exactly one", len(request.HolderProofs))
+	}
+	header, claims, err := decodeProof(request.HolderProofs[0])
+	if err != nil {
+		t.Fatal("the holder proof could not be decoded")
+	}
+	checkProof(t, exchange, stubRequest{ProofHeader: header, ProofClaims: claims})
+	if reflect.DeepEqual(header["jwk"], request.ProofHeader["jwk"]) || claims["jti"] == request.ProofClaims["jti"] {
+		t.Error("the holder proof should carry its own key and proof ID")
+	}
 }
 
 func checkProof(t *testing.T, exchange corpusExchange, request stubRequest) {

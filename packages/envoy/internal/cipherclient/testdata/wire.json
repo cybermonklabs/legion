@@ -1069,6 +1069,55 @@
         "permanent": false,
         "error_contains": "token_type"
       }
+    },
+    {
+      "name": "a person's read trade proves a separate token holder key",
+      "about": "The box key proves the person's sign-in and the DPoP-Holder header proves the separate key that presents the token. Both proofs name the token endpoint and have their own proof ID.",
+      "subject": {
+        "kind": "person-device-sign-in",
+        "token": "fixture.person.identity",
+        "token_type": "urn:envoy:params:oauth:token-type:person-google-identity"
+      },
+      "actor": {
+        "kind": "google-metadata",
+        "token": "fixture.machine.identity",
+        "token_type": "urn:envoy:params:oauth:token-type:machine-google-identity"
+      },
+      "session": "example-person-session",
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "dispatch-token-exchange",
+        "subject_token": "${subject_token}",
+        "subject_token_type": "urn:envoy:params:oauth:token-type:person-google-identity",
+        "actor_token": "${actor_token}",
+        "actor_token_type": "urn:envoy:params:oauth:token-type:machine-google-identity",
+        "session": "${session}",
+        "scope": "read"
+      },
+      "proof": {
+        "header": { "typ": "dpop+jwt", "alg": "ES256", "jwk": "${public_jwk}" },
+        "claims": { "jti": "${jti}", "htm": "POST", "htu": "${token_endpoint}", "iat": "${iat}" }
+      },
+      "holder_proof": true,
+      "answer": {
+        "status": 200,
+        "body": {
+          "access_token": "<broker-access-token-for-the-read-holder>",
+          "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+          "token_type": "DPoP",
+          "expires_in": 600,
+          "scope": "read person"
+        }
+      },
+      "expect": {
+        "outcome": "accept",
+        "token": {
+          "access_token": "<broker-access-token-for-the-read-holder>",
+          "token_type": "DPoP",
+          "expires_in": 600,
+          "scope": "read person"
+        }
+      }
     }
   ]
 }

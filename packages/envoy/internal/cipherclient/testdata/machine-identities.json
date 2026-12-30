@@ -1,8 +1,8 @@
 {
   "about": [
-    "Each identity AGENT_SECRETS_MACHINE_IDENTITY names, with the variables it needs, in the order its clients read them: a client that is given none of them refuses the first, then the next once the first is set, and builds the identity once all are set.",
-    "clients names the clients that take the kind: go is packages/envoy/internal/cipherclient (MachineIdentity), typescript is packages/cipher-client (machineIdentity). A Go tool refuses device-login by name. pane is a tmux pane's, whose `dispatch` alone trades it, under the registrar the daemon registered its session and key with.",
-    "example is a value each client takes for the variable. TestEveryMachineIdentityReadsTheCorpusVariablesInOrder (machine_identities_test.go) and packages/cipher-client/src/__tests__/machine-identities.test.ts hold each client to this file, which is how the two are held to one list."
+    "Each row names a machine identity built by MachineIdentity in Go and machineIdentity in TypeScript. The variables appear in the order each client requires them.",
+    "The clients field names both implementations. A device login selects its broker, and a tmux pane supplies the registrar that registered its session and key.",
+    "Each example supplies a valid value. Both suites start with no required variables and add them one at a time, then confirm that the complete settings build the identity."
   ],
   "identities": [
     {
@@ -49,12 +49,12 @@
     },
     {
       "kind": "device-login",
-      "clients": ["typescript"],
+      "clients": ["go", "typescript"],
       "variables": [{ "name": "AGENT_SECRETS_URL", "example": "https://cipher.example" }]
     },
     {
       "kind": "pane",
-      "clients": ["typescript"],
+      "clients": ["go", "typescript"],
       "variables": [
         {
           "name": "AGENT_SECRETS_PANE_REGISTRAR",
