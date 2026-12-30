@@ -851,7 +851,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	}
 	if o != nil && o.BaseRef != "" && o.Base != "" {
 		moved, current, unsettled, err := recordWindowTaskBase(ctx, tx, repo.full, o.BaseRef, o.Base, o.ReadAt,
-			o.BaseRef != repo.trunk, repo.staleCensusBase != nil || o.BaseRef == repo.trunk)
+			o.BaseRef != repo.trunk, repo.staleCensusBase != nil)
 		if err != nil {
 			return false, err
 		}

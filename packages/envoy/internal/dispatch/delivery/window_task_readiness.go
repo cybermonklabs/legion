@@ -30,10 +30,9 @@ func oweWindowTaskReadiness(ctx context.Context, tx pgx.Tx, repo string, number 
 
 // recordWindowTaskBase stores a branch tip that a readiness read observed. On a branch other than
 // the default branch it keeps the tip of a recent push while a read reports another commit. When a
-// recent push left the tip unknown, only a read that may settle it (settleUnknown: a census, or any
-// read of the default branch) fills it in, and it reports the fill as unsettled because GitHub's
-// answer can still be stale. Another read keeps its evidence and leaves the tip unknown for the census
-// that the push owes.
+// recent push left the tip unknown, only a census (settleUnknown) fills it in, and it reports the
+// fill as unsettled because GitHub's answer can still be stale. Another read keeps its evidence and
+// leaves the tip unknown for the census that the push owes.
 func recordWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, sha string, at time.Time, protectRecentPush, settleUnknown bool) (moved, current, unsettled bool, err error) {
 	err = tx.QueryRow(ctx, `
 		with tip as (

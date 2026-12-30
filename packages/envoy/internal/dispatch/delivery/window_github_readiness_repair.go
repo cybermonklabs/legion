@@ -83,6 +83,7 @@ const windowReadinessDue = `with open_pulls as (
 			w.default_branch, w.base_sha, greatest(w.read_at, w.base_moved_at)) as base_sha,
 		case when h.base_ref = w.default_branch then w.base_sha else tip.sha end as moved_to,
 		case when h.base_ref = w.default_branch then w.base_moved_at else tip.observed_at end as moved_at,
+		tip.observed_at as tip_at,
 		w.repo is not null and coalesce(w.github_readiness_census_failures, 0) = 0 and (
 			` + windowReadinessFirstPush + ` is not null
 			or exists(select from merge_window_event_gaps g where ` + windowReadinessGapOwed + `)) as listing_owed,
@@ -98,7 +99,9 @@ const windowReadinessDue = `with open_pulls as (
 		case when invalidated_at >= coalesce(read_at, '-infinity') then invalidated_at end,
 		case when retry then '-infinity'::timestamptz end,
 		case when landing and (
-			(base_ref = trunk and (evidence->>'base' is distinct from base_sha or evidence->>'conflict' = 'UNKNOWN'))
+			(base_ref = trunk and (evidence->>'conflict' = 'UNKNOWN'
+				or base_sha is not null and evidence->>'base' is distinct from base_sha
+				or base_sha is null and (tip_at is null or tip_at > coalesce(read_at, '-infinity'))))
 			or (base_ref <> trunk and (
 				base_sha is not null and evidence->>'base' is distinct from base_sha
 				or base_sha is null and moved_at > coalesce(read_at, '-infinity'))))

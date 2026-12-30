@@ -145,7 +145,8 @@ A census that still reports the old default-branch tip leaves the newer tip owed
 For another target branch, Dispatch keeps a known tip from a push for two five-minute retry windows while GitHub reports a different tip.
 A census that finds that disagreement leaves the branch owed for another census after five minutes.
 If a push to any target branch arrives before the push that made its parent commit, Dispatch does not know the branch's tip.
-On a branch other than the default branch, a by-number read that starts in the ten minutes after that push stores its answer for its pull request but leaves the tip unknown.
+A by-number read that starts in the ten minutes after that push stores its answer for its pull request but leaves the tip unknown.
+While the tip is unknown, the repair reads a landing pull request on that branch by number once after the push.
 The first census in those ten minutes that records the branch's tip leaves the branch owed for another census after five minutes, because GitHub's answer can still be stale.
 If a readiness read starts less than five minutes after a recorded default-branch move and still reports another commit, the repair retries that pull by number five minutes after the read began when the repository owes no census or the census request failed.
 During a rollout, the readiness worker uses the stored default-branch move time if an older worker recorded it since the last census attempt.
