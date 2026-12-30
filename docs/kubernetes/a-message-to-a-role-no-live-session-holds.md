@@ -39,8 +39,10 @@ What the daemon's own messages do on a stack whose listener serves the roles:
 
 - The daemon sets `keep: false` on each of its publishes but three, a hook prompt, a phase-ended message and a kept prompt to an agent of a task, which it publishes with `keep: true` and no sender session, so Envoy keeps none of them and each one's outbox row keeps it instead (`publishKeptToRole`, `internal/daemon/kept_role_message.go`).
   Such a row tries again on its backoff, about once a minute, until a session holds the role, for one hour from the later of the row's making and the role's last ready (`keptRoleMessageHoldBound`).
-  The daemon tests that hour on the listener's answer: past it, a refusal of the message or no holder of the role ends the row, and no answer, an error of the listener or an answer that cannot be read does not.
-  So a row that is past its hour still goes out once, and its role gets the message if a session holds it by then.
+  The daemon tests that hour on the listener's answer: past it, a refusal of the message or no holder of the role ends the row.
+  No answer, an answer that cannot be read, or an error that refuses nothing (401, 421, 429 or any 5xx) does not.
+  So a row that is past its hour goes out at least once more, and its role gets the message if a session holds it by then.
+  The one exception is a role whose claim records a session that the daemon finds not holding it: the daemon sends nothing to it, and past the hour the row ends.
   While the wake pacing holds the role's launch, the row waits for that launch and the hour does not end it.
   The row is kept in the daemon's own database, so a daemon that restarts delivers the message to a session that holds the role after the restart.
 
@@ -59,19 +61,20 @@ What the daemon's own messages do on a stack whose listener serves the roles:
   - A phase-ended message: the parent no longer waits on its children.
 
   Where the listener has decided nothing about a row that is past its hour, the daemon writes one `LEGION FLEET ALERT` with the case `role_send_overdue` for all such rows, once also after a restart.
-  It names how many roles wait, the oldest of them and the last answer: `no_answer`, `unreadable`, or an error such as `error_503`.
-  It closes once no such row waits.
-  Look at the Envoy listener and at its NATS server.
+  `roles` is how many roles wait, `oldestRole` the one that has waited longest, `waitingSince` since when, and `lastAnswer` what it last got: `no_answer`, `unreadable`, the listener's own word such as `delivery_failed`, or an error such as `error_503`.
+  The alert closes once no such row waits.
+  Look at the Envoy listener and at its NATS server; for `error_401` at the daemon's token, and for `error_421` at the address the daemon has for the listener.
 
   A row that a project release holds waits unrun until the daemon's next boot and spends no attempt, and nothing ends it while the release holds it ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)).
   At that boot, a row for a role the release stopped and the boot starts again waits for that start until its session holds the role again; the hour cannot end it while that start is coming, and then runs from that session's ready.
-  A row for any other role is counted from its making or from the role's last ready, as above, the release's time counting toward its hour, so one whose hour passed during the release goes out once after the boot, and ends if that attempt finds no holder or is refused.
+  A row for any other role is counted from its making or from the role's last ready, as above, the release's time counting toward its hour, so one whose hour passed during the release goes out after the boot, and ends once an attempt finds no holder or is refused.
   Each attempt that finds no holder costs a `404` from Envoy and a WARN request line naming the outcome `role_no_source_session`;
 
 - a hook prompt that ends undelivered is named in a comment on the issue that says, for each prompt, the hook, the move back the prompt was for, why it ended and its words, and that no session received them.
   Where an earlier attempt got no decision, the comment says that the daemon does not know whether a session received them.
   That comment is held for one hour from the first such end, and every prompt to the same role on the same issue that ends in that hour is added to it; the held comment is the outbox row itself, so a restart of the daemon inside the hour adds to the same comment.
   The prompt that opens such a comment also sends the issue's architect a `hook-prompt-undelivered` notice, which names the hook, the role, why, and when the comment posts.
+  A prompt that the listener refuses for what it holds (400 or 413) ends at any age with an ERROR line, `outbox row's message is refused for what it holds and dropped`, and with no comment.
   A daemon of an earlier release ends the row at the `404` of a listener that refuses the keep, so the prompt is lost (`scripts/e2e/hook-prompt-two-builds.sh` proves both outcomes).
   Before a listener pin moves to such a listener, use the [daemon release gate instructions](../../packages/envoy/scripts/README.md#daemon-release-gatesh) to check the deployment with the commit that carries the waiting daemon.
   Move the pin only when the gate prints `GATE OPEN`.
@@ -89,4 +92,4 @@ What the daemon's own messages do on a stack whose listener serves the roles:
 
 - the daemon's informational role message (`outbox.roleMessage`: a head's `CI settled` message, a design gate's move, an approved round stuck on its merge state) finishes undelivered when no live session holds the role, since it reports a moment that has passed by the time anyone claims the role; one that a project's pause held for a role a pause stopped waits for that role instead ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 
-With `role_service: true`, the role service keeps nothing for a role that nobody holds, and the daemon does what the list above says ([Sending role messages through the role service](sending-role-messages-through-the-role-service.md)).
+With `role_service: true`, the role service keeps nothing for a role that nobody holds, and the daemon does what the list above says on that service's answers, with that service's alerts in place of `role_send_overdue` ([Sending role messages through the role service](sending-role-messages-through-the-role-service.md)).
