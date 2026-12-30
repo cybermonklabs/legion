@@ -83,30 +83,10 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		}
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w (document %s, latest saved version %d)", ErrDocumentLoads, artifactID, latest)
 	}
-	var source RebuildSource
-	err = whileLoading(ctx, func() (err error) {
-		source, err = s.persistence.RebuildSource(ctx, artifactID)
-		return err
-	})
-	if errors.Is(err, ErrDocNewerContent) {
-		return RebuildReport{}, VersionResult{}, rebuildOfNewerContent(err)
-	}
+	text, err := s.readRebuildText(ctx, tx, artifactID, judged.head)
 	if err != nil {
-		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: read the document's stored updates before rebuild: %v", ErrServiceUnavailable, err)
+		return RebuildReport{}, VersionResult{}, err
 	}
-	var held storedDocument
-	var refused error
-	judgeText := func() error {
-		return whileLoading(ctx, func() (err error) {
-			held, refused, err = storedText(source, maxUpdateItems)
-			return err
-		})
-	}
-	if err := judgeText(); err != nil {
-		return RebuildReport{}, VersionResult{}, rebuildOfNewerContent(err)
-	}
-	waiting := readRebuildWaiting(ctx, tx, artifactID, judged.head, source.waiting)
-	source.waiting = rebuildWaiting{}
 	owner, open, err := lockArtifactOwner(ctx, tx, artifactID)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
@@ -125,25 +105,27 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		return RebuildReport{}, VersionResult{}, err
 	}
 	working := s.stillWorkingIn(ctx)
-	runs := 0
+	again := false
 	prepare := func() (rebuiltDocument, error) {
-		if runs++; runs > 1 {
-			if err := judgeText(); err != nil {
-				return rebuiltDocument{}, rebuildOfNewerContent(err)
+		if again {
+			var err error
+			if text, err = s.readRebuildText(ctx, tx, artifactID, judged.head); err != nil {
+				return rebuiltDocument{}, err
 			}
 		}
-		made := rebuiltDocument{from: FromStoredUpdates, seed: held.seed}
+		again = true
+		made := rebuiltDocument{text: text, from: FromStoredUpdates, seed: text.held.seed}
 		switch {
 		case markdown != nil:
 			made.from = FromMarkdown
-		case refused != nil:
+		case text.refused != nil:
 			made.from = FromSavedVersion
 		}
 		var tree, stored *pmdoc.Node
 		var err error
 		switch made.from {
 		case FromStoredUpdates:
-			tree = held.tree
+			tree = text.held.tree
 		case FromSavedVersion:
 			parsed, parseErr := latest.stored().Tree()
 			if newer := documentSchemaError(parseErr); errors.Is(newer, ErrDocNewerContent) {
@@ -222,7 +204,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		case made.from != FromStoredUpdates:
 			made.seed, err = encodeDocumentTreeHolding(tree, stored, nil)
 		case made.wroteClosedStates:
-			made.seed, err = encodeDocumentTreeHolding(tree, tree, held.marks)
+			made.seed, err = encodeDocumentTreeHolding(tree, tree, text.held.marks)
 		}
 		if err != nil {
 			return rebuiltDocument{}, fmt.Errorf("seed rebuilt document tree: %w", err)
@@ -233,7 +215,6 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	source.Doc = nil
 	tree, canonical, offsets := rebuilt.rendered.tree, rebuilt.rendered.markdown, rebuilt.rendered.offsets
 
 	if err := s.refuseLiveRebuild(ctx, tx, artifactID, ""); err != nil {
@@ -247,7 +228,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	report.Source = rebuilt.from
 	report.SourceVersion = latest.Number
 	report.ValidationError = validationErr.Error()
-	if err := storeRetiredClients(ctx, tx, artifactID, source.Clients); err != nil {
+	if err := storeRetiredClients(ctx, tx, artifactID, rebuilt.text.clients); err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
 	if rebuilt.from == FromStoredUpdates || rebuilt.wroteClosedStates {
@@ -263,7 +244,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if rebuilt.from == FromStoredUpdates {
 		ledger.owedSettlements = append(ledger.owedSettlements, artifactID)
 	}
-	clients := len(source.Clients)
+	clients, refused, waiting := len(rebuilt.text.clients), rebuilt.text.refused, rebuilt.text.waiting
 	ledger.onceCommitted(func() { s.logRebuild(artifactID, report, clients, refused, waiting) })
 	if markdown == nil || latest.holds(canonical) {
 		return report, VersionResult{Version: latest.Version}, nil
@@ -399,6 +380,7 @@ func savedVersionNumber(ctx context.Context, q store.Queryer, artifactID string)
 }
 
 type rebuiltDocument struct {
+	text              rebuildText
 	from              RebuildFrom
 	rendered          renderedTree
 	seed              []byte

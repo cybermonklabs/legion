@@ -245,6 +245,34 @@ func readRebuildSource(updates updateSource, maxPending int) (RebuildSource, err
 	return source, nil
 }
 
+type rebuildText struct {
+	held    storedDocument
+	refused error
+	clients crdt.StateVector
+	waiting rebuildWaiting
+}
+
+func (s *Service) readRebuildText(ctx context.Context, tx pgx.Tx, artifactID string, head int64) (rebuildText, error) {
+	var text rebuildText
+	err := whileLoading(ctx, func() error {
+		source, err := s.persistence.RebuildSource(ctx, artifactID)
+		if err != nil {
+			return err
+		}
+		text.clients, text.waiting = source.Clients, source.waiting
+		text.held, text.refused, err = storedText(source, maxUpdateItems)
+		return err
+	})
+	if errors.Is(err, ErrDocNewerContent) {
+		return rebuildText{}, rebuildOfNewerContent(err)
+	}
+	if err != nil {
+		return rebuildText{}, fmt.Errorf("%w: read the document's stored updates before rebuild: %v", ErrServiceUnavailable, err)
+	}
+	text.waiting = readRebuildWaiting(ctx, tx, artifactID, head, text.waiting)
+	return text, nil
+}
+
 type storedDocument struct {
 	tree  *pmdoc.Node
 	marks map[string]any
