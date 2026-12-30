@@ -1143,6 +1143,9 @@ export default function ConversationTreeTab({
     if (next instanceof Node && !event.currentTarget.contains(next)) lastFocus.current = undefined;
   };
 
+  /** A press on a Contents entry opens its row, as `.` does, and brings the breadcrumb, with the row
+      under it, to the top of the window; below 600 px the Contents block above them goes out of
+      sight. The row keeper then holds that new place, not the one before the press. */
   const pick = (id: string) => {
     let parent = tree.rows.get(id)?.parent ?? null;
     if (parent !== null) {
@@ -1155,11 +1158,13 @@ export default function ConversationTreeTab({
         return after.size === before.size ? before : after;
       });
     }
+    zoomTo(id);
     setSelected(id);
     requestAnimationFrame(() => {
       const element = document.getElementById(rowDomId(id));
       element?.focus({ preventScroll: true });
-      element?.scrollIntoView({ block: "start" });
+      (tab?.querySelector("[data-tree-crumbs]") ?? element)?.scrollIntoView({ block: "start" });
+      afterOwnScroll.current();
     });
   };
 
@@ -1176,7 +1181,7 @@ export default function ConversationTreeTab({
   if (read.loading) return null;
   const tabStop = selected !== null && itemOf.has(selected) ? selected : shown[0];
   const mapped = new Set(entries.map((entry) => entry.id));
-  let current = here;
+  let current = items === drawn || zoom === null ? here : zoom;
   while (current !== undefined && !mapped.has(current)) {
     current = tree.rows.get(current)?.parent ?? undefined;
   }
