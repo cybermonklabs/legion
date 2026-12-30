@@ -148,12 +148,16 @@ impl Plan {
             let after: BTreeSet<No> = after.difference(&needs).copied().collect();
             let reads = reads.get(&self.all[no].unit.unit).into_iter().flatten();
             let reads = reads.filter_map(|(unit, said)| Some((*self.by_name.get(unit)?, *said)));
-            let reads: BTreeMap<No, bool> =
-                reads.filter(|(other, _)| !needs.contains(other) && !after.contains(other)).collect();
+            let reads: BTreeMap<No, bool> = reads.filter(|(other, _)| !needs.contains(other)).collect();
             let reads = reads.into_iter().map(|(other, said)| (other, if said { Wait::Said } else { Wait::Reads }));
             let waits =
                 needs.iter().map(|need| (*need, Wait::Needs)).chain(after.iter().map(|one| (*one, Wait::After)));
             for (other, wait) in waits.chain(reads) {
+                // It waits once for one that it comes after. Where that order closed a circle and was dropped, what it reads
+                // from that one counts as it does without the order.
+                if matches!(wait, Wait::Said | Wait::Reads) && self.all[no].after.contains(&other) {
+                    continue;
+                }
                 if self.is_settled(other) || !self.all[other].is_needed || self.made(no, other) {
                     continue;
                 }
