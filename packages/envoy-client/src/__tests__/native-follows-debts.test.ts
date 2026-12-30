@@ -9,6 +9,7 @@ import {
   list,
   newFollows,
   nextList,
+  marks,
   pageEnded,
   remembered,
   saved,
@@ -30,7 +31,7 @@ import {
   signIn,
 } from "../native/follows";
 import { wholeList } from "../native/list-answer";
-import { askEndFailed, endAsk, saveNews } from "../native/list-save";
+import { askEndFailed, endAsk, pastGaps, saveNews } from "../native/list-save";
 import { queueNews } from "../native/session-news";
 
 const marked = { ...follow("t", "T"), wasFollowed: true } as const;
@@ -452,7 +453,7 @@ describe("rule 7: the mark stands until the list that waits for the host is save
       [[{ topic: "T", reason: "changed_elsewhere" }], []],
     ]);
     expect(nextList(over, 0)).toMatchObject({ start: true, base: { log_id: "l2" }, add: [] });
-    const failed = askEndFailed(state, end.id);
+    const failed = askEndFailed(state);
     expect(failed.news).toEqual([]);
     expect(isHostAsked(failed)).toBe(true);
     expect(ends(endAsk(wholeList(failed, [marked])))).toEqual([false, true]);
@@ -482,4 +483,12 @@ test("FO5: no heartbeat sends a list past the question that a lower list opened,
   state = wholeListAfterMark(state, [marked]);
   expect(nextList(heartbeat(state, state, wanted), 0)).toBeUndefined();
   expect(nextList(saved(state), 0)).toMatchObject({ start: true, whole: false, add: [] });
+});
+
+test("rule 9: a page past the gaps still ends the recovery after the saves that it had to wait for", () => {
+  let state = answer(forgotten(remembered()), changed(list(20, [], "l2")));
+  state = pastGaps(state);
+  expect(marks(endAsk(state))).not.toContain("end");
+  state = saved(wholeListAfterMark(state, [follow("t", "T")]));
+  expect(marks(endAsk(state))).toEqual(["end"]);
 });

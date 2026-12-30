@@ -69,7 +69,7 @@ export class ListLibrary {
     this.#state = saveNews(this.#state, id);
   }
   saveFailed(id: number): void {
-    this.#state = askEndFailed(this.#state, id);
+    this.#state = askEndFailed(this.#state);
   }
   signIn(why: "rights" | "log"): void {
     this.#state = signIn(this.#state, why);

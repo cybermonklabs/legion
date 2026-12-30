@@ -24,7 +24,6 @@ import {
   listAt,
   listBase,
   listOnceSaved,
-  movedBy,
   queueNews,
   type SavedList,
   type SessionNews,
@@ -139,7 +138,7 @@ function takeChanged(
   const taken = { list, savedNews };
   const isOther = base?.log_id !== list.log_id;
   const isLost = base !== null && (isOther ? whole : list.list_seq < base.list_seq);
-  const isByMark = !isLost && isOther && start && !whole && state.listWasAsked;
+  const isByMark = isOther && start && !whole && state.listWasAsked;
   if (!isLost && !isByMark) return afterList(state, taken, whole && base === null);
   return { ...state, news: withoutEnd(state, saving), hostQuestion: { taken, isByMark } };
 }
@@ -273,7 +272,7 @@ function settle(
     if (isOver(topic) || wordsOnceSaved(state, topic).length > 0) continue;
     const word: TopicChange = { id: `${list.list_id}/${topic}`, topic, kind: "follow" };
     made.push(word);
-    changes.set(topic, { ...word, until, before: open === undefined ? [] : chain(open) });
+    changes.set(topic, { ...word, until, before: [] });
   }
   return { changes, answered, made };
 }
@@ -340,17 +339,12 @@ function differences(
       !again.includes(topic)
   );
   const moved = new Set(stored?.answer.added);
-  const savedMoves = [...state.saved].filter(([, { isMove }]) => isMove).map(([topic]) => topic);
-  for (const topic of [...savedMoves, ...state.news.flatMap(({ news }) => movedBy(news))])
-    moved.delete(topic);
   const come = [...now].filter(
     (topic) =>
-      !removedNow.has(topic) &&
       !told.has(topic) &&
+      !before.has(topic) &&
       (moved.has(topic) ||
-        ((saved !== undefined || state.told.has(topic)) &&
-          !before.has(topic) &&
-          !asksTo(state, "follow", topic)))
+        ((saved !== undefined || state.told.has(topic)) && !asksTo(state, "follow", topic)))
   );
   const isForeign = (topic: string): boolean => !isOwnName(state.session, topic);
   return {
@@ -384,23 +378,8 @@ const asksTo = (state: Follows, kind: TopicChange["kind"], topic: string): boole
   wordsOnceSaved(state, topic).some((word) => word.kind === kind);
 
 function isSameList(a: KnownList | undefined, b: SavedList): boolean {
-  const { leavesOut = [] } = b;
+  const textOf = ({ topics, leavesOut }: KnownList) => JSON.stringify([topics, leavesOut]);
   return (
-    a?.at !== undefined &&
-    a.leavesOut !== undefined &&
-    a.at.logId === b.at.logId &&
-    a.at.listSeq === b.at.listSeq &&
-    a.topics.length === b.topics.length &&
-    a.topics.every((topic, at) => topic === b.topics[at]) &&
-    a.leavesOut.length === leavesOut.length &&
-    a.leavesOut.every((entry, at) => {
-      const other = leavesOut[at];
-      return (
-        other !== undefined &&
-        entry.topic === other.topic &&
-        entry.what.length === other.what.length &&
-        entry.what.every((word, index) => word === other.what[index])
-      );
-    })
+    a?.at?.logId === b.at.logId && a.at.listSeq === b.at.listSeq && textOf(a) === textOf(b)
   );
 }
