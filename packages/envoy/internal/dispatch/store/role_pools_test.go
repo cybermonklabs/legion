@@ -49,7 +49,6 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 		"outbox":            "DISPATCH_POOL_SIZE_OUTBOX",
 		"display tree fill": "DISPATCH_POOL_SIZE_TEXT_TREES",
 		"lease":             "DISPATCH_POOL_SIZE_LEASES",
-		"codegraph bases":   "DISPATCH_POOL_SIZE_CODEGRAPH_BASES",
 	}
 	wantFixed := map[string]int{"GitHub bulk GraphQL": githubGraphQLLanePoolSize, "GitHub targeted GraphQL": githubGraphQLLanePoolSize, "delivery relay": relayPoolSize}
 	rows := PoolTable()
@@ -80,6 +79,10 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 				t.Errorf("pool %q: expected a configurable row with %s and a positive default and floor, got %+v", row.Name, setting, row)
 			}
 			delete(wantSettings, row.Name)
+		} else if row.Field == "pool" {
+			if !row.Configurable || row.Setting == "" || row.Default <= 0 || row.FloorFor(row.Roles) <= 0 {
+				t.Errorf("pool %q: expected a configurable primary pool with a setting and a positive default and floor, got %+v", row.Name, row)
+			}
 		} else if row.Configurable || row.Setting != "" || row.Default != cmp.Or(wantFixed[row.Name], 1) || row.Floor != 0 {
 			t.Errorf("pool %q: expected a fixed row with %d connections, got %+v", row.Name, cmp.Or(wantFixed[row.Name], 1), row)
 		}
@@ -115,7 +118,6 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 		{roles.Of(roles.API, roles.Worker), 140, 48},
 		{roles.Of(roles.Rooms, roles.Worker), 135, 45},
 		{roles.All, 140, 48},
-		{roles.Of(roles.CodegraphBases), 5, 1},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {
@@ -138,8 +140,7 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 				{horizonPool, roles.Of(roles.API, roles.Worker)},
 				{outboxPool, roles.Of(roles.Worker)},
 				{textTreesPool, roles.Of(roles.Worker)},
-				{leasesPool, roles.All | roles.Of(roles.CodegraphBases)},
-				{codegraphBasesPool, roles.Of(roles.CodegraphBases)},
+				{leasesPool, roles.All},
 			} {
 				row := poolTable[change.kind]
 				opened := tc.set&change.openedBy != 0
@@ -156,6 +157,12 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 				if got := ConnectionsFor(tc.set, override); got != want {
 					t.Errorf("ConnectionsFor after increasing %s by %d = %d, want %d", row.Name, delta, got, want)
 				}
+			}
+			if defaults.CodegraphBases != nil {
+				t.Error("the scheduler pool appeared in this role's defaults")
+			}
+			if got := ConnectionsFor(tc.set, PoolSizes{CodegraphBases: new(7)}); got != tc.connections {
+				t.Errorf("ConnectionsFor with a scheduler pool override = %d, want %d", got, tc.connections)
 			}
 		})
 	}

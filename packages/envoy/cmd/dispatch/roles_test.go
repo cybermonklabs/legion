@@ -1,11 +1,14 @@
 package main
 
 import (
+	"os"
 	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -13,6 +16,7 @@ var nonemptyRoleSets = []roles.Set{
 	roles.Set(roles.API), roles.Set(roles.Rooms), roles.Set(roles.Worker),
 	roles.Set(roles.API | roles.Rooms), roles.Set(roles.API | roles.Worker),
 	roles.Set(roles.Rooms | roles.Worker), roles.All,
+	roles.Set(roles.CodegraphBases),
 }
 
 func TestTheMergeBotRunsInTheRolesOfTheMergeWindow(t *testing.T) {
@@ -58,6 +62,7 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 		{roles.Set(roles.API | roles.Worker), slices.Concat(every, api, worker, apiAndWorker)},
 		{roles.Set(roles.Rooms | roles.Worker), slices.Concat(every, rooms, worker, apiAndWorker)},
 		{roles.All, slices.Concat(every, api, rooms, worker, apiAndWorker)},
+		{roles.Set(roles.CodegraphBases), []string{jobs[jobCodegraphBases].name}},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			runner := jobRunner{roles: tc.set}
@@ -99,6 +104,50 @@ func TestTheDeclaredCallersOfEachRoleSetAreTheStoresCount(t *testing.T) {
 				}
 				seen[caller] = true
 			}
+			if set.Has(roles.CodegraphBases) {
+				registry := store.NewLeaseCallers(set)
+				leases, err := reserveBootLeases(set, registry)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if leases.jobs[jobCodegraphBases] == nil {
+					t.Error("the scheduler job has no reserved lease")
+				}
+				if err := registry.Complete(callers); err != nil {
+					t.Error(err)
+				}
+			}
 		})
 	}
+}
+
+func TestCodegraphSchedulerUsesItsConfiguredPoolSize(t *testing.T) {
+	t.Parallel()
+
+	values := stagingBootSettings()
+	values["DISPATCH_POOL_SIZE_CODEGRAPH_BASES"] = "7"
+	boot, err := resolveStagingBootSettings(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = 7
+	if got := boot.PoolSizes.CodegraphBases; got == nil || *got != want {
+		t.Fatal("DISPATCH_POOL_SIZE_CODEGRAPH_BASES=7 did not configure the scheduler pool")
+	}
+
+	t.Run("open pool", func(t *testing.T) {
+		dsn := os.Getenv(storetest.DatabaseURLEnv)
+		if dsn == "" {
+			testdb.SkipOutsideCI(t, "%s is not set", storetest.DatabaseURLEnv)
+		}
+		boot.DatabaseURL = testdb.WithConnectDeadline(t, dsn)
+		database, err := openConfiguredStore(t.Context(), boot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(database.Pool.Close)
+		if got := database.Pool.Config().MaxConns; got != want {
+			t.Errorf("scheduler query pool MaxConns = %d, want %d", got, want)
+		}
+	})
 }
