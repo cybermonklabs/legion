@@ -450,7 +450,9 @@ func TestTheSpecTriggersDownFileNamesTheIssueAWriterKeepsLocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := readMigrationText(t, downCommitsInItsDo)
-	err = runDownFile(ctx, conn, downCommitsInItsDo, text)
+	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	err = runDownFile(bounded, conn, downCommitsInItsDo, text)
 	if !ReadSQLState(err).Is(pgerrcode.RaiseException) || !strings.Contains(err.Error(), locked) || strings.Contains(err.Error(), free) {
 		t.Fatalf("the down file beside a writer of %s answered %v, want an error that names that issue alone", locked, err)
 	}
@@ -519,6 +521,106 @@ func TestTheSpecTriggersDownFileWaitsLongerToCommitThanForAnIssue(t *testing.T) 
 	}
 }
 
+func interceptSpecReads(t *testing.T, ctx context.Context, store *Store, before string) {
+	t.Helper()
+	if _, err := store.Pool.Exec(ctx, `
+		alter function issue_embedding_spec(text) rename to issue_embedding_spec_uninterrupted;
+		create function issue_embedding_spec(p_issue_key text) returns text
+		language plpgsql volatile as $body$
+		begin
+		  `+before+`
+		  return issue_embedding_spec_uninterrupted(p_issue_key);
+		end $body$`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func restoreSpecReads(t *testing.T, ctx context.Context, store *Store) {
+	t.Helper()
+	if _, err := store.Pool.Exec(ctx, `
+		drop function issue_embedding_spec(text);
+		alter function issue_embedding_spec_uninterrupted(text) rename to issue_embedding_spec`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheSpecTriggersDownFileRepairsAnIssueItsWriterReleasesInTime(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff)
+	seedCoreWithADefaultAssignee(t, store)
+	locked := seedIssueWithSpec(t, ctx, store, 1, "Pilot book", "The Tyrrhenian portolan.")
+	free := seedIssueWithSpec(t, ctx, store, 2, "List of lights", "The Dalmatian coast.")
+	interceptSpecReads(t, ctx, store, `if p_issue_key = 'CORE-2' then perform pg_advisory_xact_lock(736411); end if;`)
+	writer, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(context.Background()) }()
+	if _, err := writer.Exec(ctx, "select 1 from issues where key = $1 for no key update", locked); err != nil {
+		t.Fatal(err)
+	}
+	gate, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gate.Rollback(context.Background()) }()
+	if _, err := gate.Exec(ctx, "select pg_advisory_xact_lock(736411)"); err != nil {
+		t.Fatal(err)
+	}
+	conn := connectForTest(t, ctx, store)
+	ran := make(chan error, 1)
+	text := readMigrationText(t, downCommitsInItsDo)
+	go func() { ran <- runDownFile(ctx, conn, downCommitsInItsDo, text) }()
+	if err, early := awaitBlockedBy(t, store, gate.Conn().PgConn().PID(), conn.PgConn().PID(), ran); early {
+		t.Fatalf("the down file answered before it went on past the locked issue: %v", err)
+	}
+	if err := writer.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-ran; err != nil {
+		t.Fatalf("the down file did not go back to the issue its writer released: %v", err)
+	}
+	if !matchesIssue(t, ctx, store, locked, "Tyrrhenian") || !matchesIssue(t, ctx, store, free, "Dalmatian") {
+		t.Error("the down file succeeded and left an issue out of date")
+	}
+	if slices.Contains(recordedVersions(t, store), issuesSearchSpecTriggerOff) {
+		t.Error("the down file succeeded and left the migration recorded")
+	}
+}
+
+func TestTheSpecTriggersDownFileFailsForAnIssueThatGoesStaleBehindIt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff)
+	seedCoreWithADefaultAssignee(t, store)
+	passed := seedIssueWithSpec(t, ctx, store, 1, "Pilot book", "The Tyrrhenian portolan.")
+	next := seedIssueWithSpec(t, ctx, store, 2, "List of lights", "The Dalmatian coast.")
+	interceptSpecReads(t, ctx, store, `
+		  if p_issue_key = 'CORE-2' then
+		    update issues set search = ''::tsvector where key = 'CORE-1' and search <> ''::tsvector;
+		  end if;`)
+	conn := connectForTest(t, ctx, store)
+	text := readMigrationText(t, downCommitsInItsDo)
+	err := runDownFile(ctx, conn, downCommitsInItsDo, text)
+	if !ReadSQLState(err).Is(pgerrcode.RaiseException) || !strings.Contains(err.Error(), passed) || strings.Contains(err.Error(), next) {
+		t.Fatalf("the down file with %s stale again behind it answered %v, want an error that names that issue alone", passed, err)
+	}
+	if !slices.Contains(recordedVersions(t, store), issuesSearchSpecTriggerOff) {
+		t.Fatal("the down file removed the migration's row with an issue left out of date")
+	}
+	restoreSpecReads(t, ctx, store)
+	if err := runDownFile(ctx, conn, downCommitsInItsDo, text); err != nil {
+		t.Fatalf("run the down file again: %v", err)
+	}
+	if !matchesIssue(t, ctx, store, passed, "Tyrrhenian") || slices.Contains(recordedVersions(t, store), issuesSearchSpecTriggerOff) {
+		t.Fatal("the second run did not finish the issue the first one left")
+	}
+}
+
 func TestTheSpecTriggersDownFileResumesAfterARepairCommit(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -526,18 +628,7 @@ func TestTheSpecTriggersDownFileResumesAfterARepairCommit(t *testing.T) {
 	seedCoreWithADefaultAssignee(t, store)
 	first := seedIssueWithSpec(t, ctx, store, 1, "Pilot book", "The Tyrrhenian portolan.")
 	second := seedIssueWithSpec(t, ctx, store, 2, "List of lights", "The Dalmatian coast.")
-	if _, err := store.Pool.Exec(ctx, `
-		alter function issue_embedding_spec(text) rename to issue_embedding_spec_uninterrupted;
-		create function issue_embedding_spec(p_issue_key text) returns text
-		language plpgsql volatile as $body$
-		begin
-		  if p_issue_key = 'CORE-2' then
-		    raise exception 'repair interrupted at the second issue';
-		  end if;
-		  return issue_embedding_spec_uninterrupted(p_issue_key);
-		end $body$`); err != nil {
-		t.Fatal(err)
-	}
+	interceptSpecReads(t, ctx, store, `if p_issue_key = 'CORE-2' then raise exception 'repair interrupted at the second issue'; end if;`)
 	name := strings.TrimSuffix(downCommitsInItsDo, ".down.sql")
 	if err := runDownScript(t, store, name, psqlGoesOn); !ReadSQLState(err).Is(pgerrcode.RaiseException) {
 		t.Fatalf("interrupted repair answered %v, want the second issue's failure", err)
@@ -548,11 +639,7 @@ func TestTheSpecTriggersDownFileResumesAfterARepairCommit(t *testing.T) {
 	if matchesIssue(t, ctx, store, second, "Dalmatian") || !slices.Contains(recordedVersions(t, store), issuesSearchSpecTriggerOff) {
 		t.Fatal("the incomplete repair wrote its unvisited issue or removed the migration row")
 	}
-	if _, err := store.Pool.Exec(ctx, `
-		drop function issue_embedding_spec(text);
-		alter function issue_embedding_spec_uninterrupted(text) rename to issue_embedding_spec`); err != nil {
-		t.Fatal(err)
-	}
+	restoreSpecReads(t, ctx, store)
 	if err := runDownScript(t, store, name, psqlStops); err != nil {
 		t.Fatalf("resume after an issue repair: %v", err)
 	}
