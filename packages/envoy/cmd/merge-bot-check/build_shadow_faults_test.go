@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -156,6 +157,95 @@ func TestBuildShadowTakesTheStackLinkOnlyOnItsGitHubHost(t *testing.T) {
 			}
 			code, text := replayRecord(t, "build-shadow", r)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.line}, code, text)
+		})
+	}
+}
+
+// A staging is a stage-mode group only when the bot admitted its group in stage mode, as
+// Dispatch's groups give the group's mode; the bot records a group in stage or land mode. A
+// staging of a group admitted in land or drain mode is left out, even at the head of a stage-mode
+// group. A later staging of a stage-mode group counts, as the work a stage group owes goes on
+// after the bot starts to drain. A build-service staging whose group's mode the record does not
+// give, or gives as no mode of the bot's, makes the result UNKNOWN, since the session's record may
+// name it; a GitHub-tested staging needs no mode.
+func TestBuildShadowCountsOnlyGroupsAdmittedInStageMode(t *testing.T) {
+	t.Parallel()
+	const (
+		window    = "from 2026-12-24T09:00:00Z to 2026-12-24T12:00:00Z"
+		landing   = "01a2a77e-4a00-7000-8000-000000000005"
+		landGroup = "5d3c1e7a-0b2f-5a4e-9c61-7f8e2d4b6a05"
+		owed      = "01a2a77e-4b00-7000-8000-000000000006"
+	)
+	// landAtThePassedHead adds a build-service staging at the head of the group that passed, whose
+	// group the bot admitted in land mode.
+	landAtThePassedHead := func(r map[string]any) {
+		s := recordCopy(r, "stagings", 1)
+		s["id"], s["group_id"], s["started_at"], s["ended_at"] = landing, landGroup, "2026-12-24T10:40:00Z", "2026-12-24T10:55:00Z"
+		stackSet(s, "checks/staged-build/"+landing+"/1", "pushes", 0, "ref")
+		recordAppend(r, s, "stagings")
+		recordAppend(r, map[string]any{"id": landGroup, "pass_at": "2026-12-24T10:39:00Z", "mode": "land"}, "group_modes")
+	}
+	leftOut := "1 build-service stagings " + window + " left out, as their groups are not in stage mode: 1 in land mode"
+	for _, tc := range []struct {
+		name   string
+		edit   func(map[string]any)
+		code   int
+		lines  []string
+		absent string
+	}{
+		{"recorded-groups", nil, 0,
+			[]string{"2 stage-mode groups on the build service " + window + ": 1 passed, 1 failed, 0 with no accepted result", "PASS: build-shadow"}, "left out"},
+		{"land-mode-group-at-the-passed-head", landAtThePassedHead, 0,
+			[]string{leftOut, "2 stage-mode groups on the build service " + window + ": 1 passed, 1 failed, 0 with no accepted result", "PASS: build-shadow"}, ""},
+		{"land-mode-group-named-as-passed", func(r map[string]any) {
+			landAtThePassedHead(r)
+			recordAppend(r, landing, "session", "passed")
+		}, 1, []string{leftOut, "FAIL: the session's record names " + landing + " as a group that passed, but the journal holds no stage-mode group " + landing + " on the build service " + window}, ""},
+		{"failed-group-admitted-in-land-mode", func(r map[string]any) { stackSet(r, "land", "group_modes", 2, "mode") }, 1,
+			[]string{leftOut, "1 stage-mode groups on the build service " + window + ": 1 passed, 0 failed, 0 with no accepted result",
+				"FAIL: the session's record names " + shadowFailed + " as a failed group, but the journal holds no stage-mode group " + shadowFailed + " on the build service " + window}, ""},
+		{"later-staging-of-a-stage-mode-group", func(r map[string]any) {
+			s := recordCopy(r, "stagings", 2)
+			s["id"], s["started_at"], s["ended_at"], s["verdict"] = owed, "2026-12-24T11:45:00Z", nil, ""
+			s["members"], s["pushes"], s["left"] = []any{stackValue(s, "members", 0)}, []any{}, []any{}
+			recordAppend(r, s, "stagings")
+		}, 0, []string{"3 stage-mode groups on the build service " + window + ": 1 passed, 1 failed, 1 with no accepted result", "PASS: build-shadow"}, "left out"},
+		{"github-tested-group-with-no-mode", func(r map[string]any) { stackSet(r, "", "group_modes", 1, "mode") }, 0,
+			[]string{"2 stage-mode groups on the build service " + window + ": 1 passed, 1 failed, 0 with no accepted result", "PASS: build-shadow"}, ""},
+		{"group-with-no-mode", func(r map[string]any) { stackSet(r, "", "group_modes", 2, "mode") }, 3,
+			[]string{"UNKNOWN: group e05a272a-0909-5a1f-8bbb-08920930c938 of staging " + shadowFailed + " records no mode, so whether it is a stage-mode group is unread"}, ""},
+		{"group-with-a-mode-the-bot-has-not", func(r map[string]any) { stackSet(r, "stage:1", "group_modes", 2, "mode") }, 3,
+			[]string{`UNKNOWN: group e05a272a-0909-5a1f-8bbb-08920930c938 of staging ` + shadowFailed + ` records mode "stage:1", which is not stage, land or drain, so whether it is a stage-mode group is unread`}, ""},
+		{"failed-group-admitted-in-drain-mode", func(r map[string]any) { stackSet(r, "drain", "group_modes", 2, "mode") }, 1,
+			[]string{"1 build-service stagings " + window + " left out, as their groups are not in stage mode: 1 in drain mode",
+				"FAIL: the session's record names " + shadowFailed + " as a failed group, but the journal holds no stage-mode group " + shadowFailed + " on the build service " + window}, ""},
+		{"group-not-read", func(r map[string]any) { stackDrop(r, 0, "group_modes") }, 3,
+			[]string{"UNKNOWN: staging " + shadowPassed + "'s group efb01f24-12f8-5876-8e52-3a40fae0143c is not among the groups Dispatch gave from 2026-12-23 through 2026-12-24, so whether it is a stage-mode group is unread"}, ""},
+		{"staging-names-no-group", func(r map[string]any) { stackSet(r, "", "stagings", 2, "group_id") }, 3,
+			[]string{"UNKNOWN: staging " + shadowFailed + " names no group, so whether it is a stage-mode group is unread"}, ""},
+		{"groups-unread", func(r map[string]any) { stackSet(r, nil, "group_modes") }, 3,
+			[]string{"UNKNOWN: the record holds no read of the bot's groups"}, ""},
+		{"group-given-twice", func(r map[string]any) {
+			recordAppend(r, map[string]any{"id": "efb01f24-12f8-5876-8e52-3a40fae0143c", "pass_at": "2026-12-24T09:59:00Z", "mode": "land"}, "group_modes")
+		}, 3, []string{"UNKNOWN: Dispatch's groups: group_modes[3] duplicates the key efb01f24-12f8-5876-8e52-3a40fae0143c, so efb01f24-12f8-5876-8e52-3a40fae0143c is unread"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := readFixture[map[string]any](t, "build-shadow", "pass")
+			if tc.edit != nil {
+				tc.edit(r)
+			}
+			code, text := replayRecord(t, "build-shadow", r)
+			checkResult(t, fixtureCase{tc.name, tc.code, ""}, code, text)
+			checkVerdictLines(t, fixtureCase{tc.name, tc.code, ""}, text, nil)
+			for _, line := range tc.lines {
+				if !strings.Contains(text, line+"\n") {
+					t.Errorf("output lacks the line %q: %s", line, text)
+				}
+			}
+			if tc.absent != "" && strings.Contains(text, tc.absent) {
+				t.Errorf("output names %q: %s", tc.absent, text)
+			}
 		})
 	}
 }

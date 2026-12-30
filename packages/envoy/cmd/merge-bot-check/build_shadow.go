@@ -134,10 +134,20 @@ type shadowFailedGroup struct {
 	Members []int  `json:"members,omitempty"`
 }
 
-// shadowStaging is a staging as the build-service readers read it, with the members that left it.
+// shadowStaging is a staging as the build-service readers read it, with the members that left it
+// and the bot's group it stages.
 type shadowStaging struct {
 	buildStaging
-	Left []dispatchStagingLeft `json:"left"`
+	GroupID string                `json:"group_id"`
+	Left    []dispatchStagingLeft `json:"left"`
+}
+
+// shadowGroupMode is a group of the bot as Dispatch's groups give it: the time of the pass that
+// formed it, and the mode the bot admitted it in (stage, drain or land).
+type shadowGroupMode struct {
+	ID     string    `json:"id"`
+	PassAt time.Time `json:"pass_at"`
+	Mode   string    `json:"mode"`
 }
 
 type shadowCheckRun struct {
@@ -186,12 +196,15 @@ type buildShadowRecord struct {
 	Session   *shadowSession `json:"session"`
 	// SessionSource names the version of the Dispatch artifact, or the --session file, read as the
 	// session's record.
-	SessionSource *sessionRecordSource        `json:"session_source,omitempty"`
-	Stagings      []shadowStaging             `json:"stagings"`
-	Journal       []dispatchJournalEntry      `json:"journal"`
-	Checks        map[string][]shadowCheckRun `json:"merge_bot_checks"`
-	Groups        []shadowGroupRead           `json:"groups"`
-	TestStack     *shadowStackRead            `json:"test_stack"`
+	SessionSource *sessionRecordSource `json:"session_source,omitempty"`
+	Stagings      []shadowStaging      `json:"stagings"`
+	// GroupModes are the bot's groups that Dispatch lists from the day before --since through the
+	// day of --until, by the day of the pass that formed each group.
+	GroupModes []shadowGroupMode           `json:"group_modes"`
+	Journal    []dispatchJournalEntry      `json:"journal"`
+	Checks     map[string][]shadowCheckRun `json:"merge_bot_checks"`
+	Groups     []shadowGroupRead           `json:"groups"`
+	TestStack  *shadowStackRead            `json:"test_stack"`
 	// WindowActionsRuns are the GitHub Actions runs created from --since to --until, on any branch
 	// and for any event.
 	WindowActionsRuns []shadowWindowRun `json:"window_actions_runs"`

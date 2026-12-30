@@ -427,6 +427,20 @@ func recordedStagingRoute(t *testing.T, stagings []shadowStaging) []byte {
 	return mustJSON(t, answer)
 }
 
+// servedGroups answers Dispatch's groups route for day in the shape of legion#15158's handler at
+// 5088277b: each group under the day of the pass that formed it.
+func servedGroups(groups []shadowGroupMode, day string) map[string]any {
+	served := []map[string]any{}
+	for _, g := range groups {
+		if g.PassAt.UTC().Format("2006-01-02") != day {
+			continue
+		}
+		served = append(served, map[string]any{"id": g.ID, "pass_at": g.PassAt, "judgement": 7, "base_sha": sha("b0b0"), "members": []any{},
+			"size": 2, "left_out": []any{}, "mode": g.Mode, "waits": nil})
+	}
+	return map[string]any{"groups": served}
+}
+
 // newShadowLive serves build-shadow's pass.json through stand-ins for Dispatch, GitHub, the audit
 // log, the objects, git, the query files and the session file. answer may serve a read first.
 func newShadowLive(t *testing.T, answer func(w http.ResponseWriter, r *http.Request) bool) *shadowLive {
@@ -467,6 +481,11 @@ func newShadowLive(t *testing.T, answer func(w http.ResponseWriter, r *http.Requ
 		switch path := r.URL.Path; {
 		case path == "/api/v2/merge-bot/staging" && q.Get("repo") == "acme/widgets" && q.Get("day") == "2026-12-24":
 			_, _ = w.Write(stagings)
+		case path == "/api/v2/merge-bot/groups" && q.Get("repo") == "acme/widgets":
+			l.mu.Lock()
+			groups := servedGroups(l.fixture.GroupModes, q.Get("day"))
+			l.mu.Unlock()
+			encode(groups)
 		case path == "/api/v2/merge-bot/journal" && q.Get("repo") == "acme/widgets":
 			encode(map[string]any{"entries": []any{}})
 		case path == "/api/v2/merge-bot/journal" && q.Get("repo") == "acme/stack-test" && q.Get("day") == "2026-12-23":
@@ -535,6 +554,7 @@ func TestBuildShadowCollectsLiveEvidence(t *testing.T) {
 		t.Fatalf("live read does not pass: %q %q", out.failures, out.unknown)
 	}
 	for _, want := range []string{
+		"/api/v2/merge-bot/groups?day=2026-12-23&repo=acme%2Fwidgets",
 		"/api/v2/merge-bot/journal?day=2026-12-23&repo=acme%2Fwidgets",
 		"/api/v2/merge-bot/journal?day=2026-12-25&repo=acme%2Fwidgets",
 		"/api/v2/merge-bot/journal?day=2026-12-22&repo=acme%2Fstack-test",
@@ -556,8 +576,9 @@ func TestBuildShadowCollectsLiveEvidence(t *testing.T) {
 	}
 }
 
-// A live read that cannot read its session file, the stagings, the audit log or a whole GitHub
-// list gives no record to judge, so the command reads UNKNOWN.
+// A live read that cannot read its session file, the stagings, the bot's groups, the audit log or
+// a whole GitHub list gives no record to judge, so the command reads UNKNOWN. A group that Dispatch
+// lists twice has no one mode, so the groups are unreadable too.
 func TestBuildShadowLiveReadFailuresAreUnknown(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -583,6 +604,34 @@ func TestBuildShadowLiveReadFailuresAreUnknown(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"total_count":1,"check_runs":[]}`)
 			return true
 		}, want: "says 1 where the read enumerated 0"},
+		{name: "a group without its mode", answer: func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/api/v2/merge-bot/groups" {
+				return false
+			}
+			_, _ = fmt.Fprint(w, `{"groups":[{"id":"x","pass_at":"2026-12-23T10:00:00Z"}]}`)
+			return true
+		}, want: "Dispatch groups for 2026-12-23: groups[0].mode is absent"},
+		{name: "no list of groups", answer: func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/api/v2/merge-bot/groups" {
+				return false
+			}
+			_, _ = fmt.Fprint(w, `{"groups":null}`)
+			return true
+		}, want: "Dispatch groups for 2026-12-23: groups is null, and only a pointer takes null"},
+		{name: "a group listed on two days", answer: func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/api/v2/merge-bot/groups" {
+				return false
+			}
+			_, _ = fmt.Fprint(w, `{"groups":[{"id":"x","pass_at":"2026-12-23T10:00:00Z","mode":"stage"}]}`)
+			return true
+		}, want: "Dispatch groups for 2026-12-24 lists group x, which Dispatch groups for 2026-12-23 list too, so its mode is unread"},
+		{name: "a group listed twice on one day", answer: func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/api/v2/merge-bot/groups" {
+				return false
+			}
+			_, _ = fmt.Fprint(w, `{"groups":[{"id":"x","pass_at":"2026-12-23T10:00:00Z","mode":"stage"},{"id":"x","pass_at":"2026-12-23T10:00:00Z","mode":"land"}]}`)
+			return true
+		}, want: "Dispatch groups for 2026-12-23 lists group x twice, so its mode is unread"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -595,6 +644,54 @@ func TestBuildShadowLiveReadFailuresAreUnknown(t *testing.T) {
 			}
 			if _, err := l.collect(t); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("collect gave %v, want an error naming %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// The live read takes each group's mode from Dispatch's groups and reads the evidence of
+// stage-mode groups alone: a group the bot admitted in land mode gets no read of its evidence, and
+// a group with no mode makes the result UNKNOWN.
+func TestBuildShadowLiveReadsEachGroupsMode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		group    string
+		mode     string
+		pushes   []string
+		failures []string
+		unknown  []string
+	}{
+		{"failed group admitted in land mode", "e05a272a-0909-5a1f-8bbb-08920930c938", "land", []string{shadowPassed + "/1"},
+			[]string{"the session's record names " + shadowFailed + " as a failed group, but the journal holds no stage-mode group " + shadowFailed + " on the build service from 2026-12-24T09:00:00Z to 2026-12-24T12:00:00Z"}, nil},
+		{"passed group with no mode", "efb01f24-12f8-5876-8e52-3a40fae0143c", "", []string{shadowFailed + "/1"},
+			nil, []string{"group efb01f24-12f8-5876-8e52-3a40fae0143c of staging " + shadowPassed + " records no mode, so whether it is a stage-mode group is unread"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l := newShadowLive(t, nil)
+			l.mu.Lock()
+			i := slices.IndexFunc(l.fixture.GroupModes, func(g shadowGroupMode) bool { return g.ID == tc.group })
+			if i < 0 {
+				l.mu.Unlock()
+				t.Fatalf("pass.json names no group %s", tc.group)
+			}
+			l.fixture.GroupModes[i].Mode = tc.mode
+			l.mu.Unlock()
+			got, err := l.collect(t)
+			if err != nil {
+				t.Fatalf("collect: %v", err)
+			}
+			var pushes []string
+			for _, g := range got.Groups {
+				pushes = append(pushes, fmt.Sprintf("%s/%d", g.Staging, g.Push))
+			}
+			if !slices.Equal(pushes, tc.pushes) {
+				t.Errorf("read the evidence of pushes %q, want %q", pushes, tc.pushes)
+			}
+			out := checkBuildShadow(got, l.o)
+			if !slices.Equal(out.failures, tc.failures) || !slices.Equal(out.unknown, tc.unknown) {
+				t.Errorf("failures %q, unknowns %q: want %q and %q", out.failures, out.unknown, tc.failures, tc.unknown)
 			}
 		})
 	}

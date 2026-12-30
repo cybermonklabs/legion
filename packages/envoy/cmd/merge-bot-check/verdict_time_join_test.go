@@ -93,3 +93,68 @@ func TestVerdictTimeJoinsNoDecisionBeforeItsEvent(t *testing.T) {
 		})
 	}
 }
+
+// Dispatch writes a workflow run's start and its end with one source ID, the run's node. The row
+// of the end, timed after the start beyond the join slack, is not the start's decision, whatever
+// day it falls on. A row timed by GitHub's clock, before the event, stays the event's.
+func TestVerdictTimeJoinsNoLaterWriteOfTheSameNode(t *testing.T) {
+	t.Parallel()
+	const noRow = "FAIL: no journal row for dispatch result of #12 at h12b (2026-12-07T15:30:00.25Z), so its decision time cannot be read"
+	start := func(row journalRow) bool {
+		return row.Number == 12 && row.Kind == "result" && row.SourceID == "0193b2c4-0000-7000-8000-00000000a012"
+	}
+	at := func(hour, minute, second, ms int) time.Time {
+		return time.Date(2026, 12, 7, hour, minute, second, ms*int(time.Millisecond), time.UTC)
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(rows []journalRow) []journalRow
+		code int
+		line string
+	}{
+		{"the run's only row is its end on the next day", func(rows []journalRow) []journalRow {
+			i := slices.IndexFunc(rows, start)
+			rows[i].EventAt = at(15, 30, 0, 261).AddDate(0, 0, 1)
+			rows[i].DecidedAt = new(at(15, 30, 2, 0).AddDate(0, 0, 1))
+			return rows
+		}, 1, noRow},
+		{"the run's only row is its end thirty minutes later", func(rows []journalRow) []journalRow {
+			i := slices.IndexFunc(rows, start)
+			rows[i].EventAt = at(16, 0, 0, 261)
+			rows[i].DecidedAt = new(at(16, 0, 2, 0))
+			return rows
+		}, 1, noRow},
+		// The controls: a row timed within the join slack after the start is its row; so is a row
+		// timed by GitHub's clock hours before it; and the start joins its own row when the end's
+		// row of the next day stands first.
+		{"the run's row came a second and a half after the start", func(rows []journalRow) []journalRow {
+			i := slices.IndexFunc(rows, start)
+			rows[i].EventAt = at(15, 30, 1, 750)
+			rows[i].DecidedAt = new(at(15, 30, 3, 0))
+			return rows
+		}, 0, "PASS: verdict-time"},
+		{"the run's row is timed by GitHub's clock five hours before", func(rows []journalRow) []journalRow {
+			i := slices.IndexFunc(rows, start)
+			rows[i].EventAt = at(10, 30, 0, 0)
+			return rows
+		}, 0, "PASS: verdict-time"},
+		{"the end's row of the next day stands first", func(rows []journalRow) []journalRow {
+			i := slices.IndexFunc(rows, start)
+			end := rows[i]
+			end.EventAt = at(15, 30, 0, 261).AddDate(0, 0, 1)
+			end.DecidedAt = new(at(15, 30, 2, 0).AddDate(0, 0, 1))
+			return slices.Insert(rows, 0, end)
+		}, 0, "PASS: verdict-time"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := verdictRecordWithManifest(t, "pass")
+			if !slices.ContainsFunc(r.Decisions, start) {
+				t.Fatal("the fixture holds no journal row for #12's acceptance run, so this case judges nothing")
+			}
+			r.Decisions = tc.edit(r.Decisions)
+			code, text := runVerdict(t, "--from-file", verdictRecordFile(t, r))
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.line}, code, text)
+		})
+	}
+}
