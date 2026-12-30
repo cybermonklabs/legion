@@ -5,6 +5,7 @@
 module suspended_marks_owner_test {
   import suspended_marks.* from "./suspended_marks"
   import suspended_marks_acts.* from "./suspended_marks_acts"
+  import suspended_marks_small as small from "./suspended_marks_small"
 
   // "Nothing waits" for the first mark still lies there when the second mark is set.
   run answerWithoutTheIdTest = from(ready).then(marks("P")).then(answers("F"))
@@ -17,6 +18,17 @@ module suspended_marks_owner_test {
     .expect(w.ops.get("P").verdict == "end" and w.records.get("a").st == "suspended" and w.marks.get("a").st == "stands")
     .then(steps("P", 1)).then(claims)
     .expect(markedKeepsRole)
+  // The same state by the steps of the small instance alone. This order has 21 of them.
+  action asksInSmall(key: str): bool = small::becomes(advance(ownerLook(w, "P", key), "P"))
+  action goesOnInSmall = small::becomes(advance(w, "P"))
+  action marksInSmall = small::becomes(suspend(w, "P")).then(asksInSmall("mark")).then(goesOnInSmall).then(goesOnInSmall)
+  run frozenBesideAnOldEndInSmallTest = from(small::plain({ ...ready, scope: Set("a"), scene: "small" })).then(marksInSmall).then(small::becomes(giveUp(w, "P")))
+    .then(asksInSmall("mark")).then(small::changesTurn).then(asksInSmall("mark")).then(goesOnInSmall).then(goesOnInSmall)
+    .then(asksInSmall("mark")).then(asksInSmall("mark")).then(goesOnInSmall)
+    .then(marksInSmall).then(small::becomes(through(look(lookAt(w, "F", Set("a")), "F", "a"), "F"))).then(small::becomes(through(judge(lookAt(w, "R", Set("a")), "a"), "judge")))
+    .then(small::becomes(through(ownerLook(w, "P", "mail"), "P"))).then(small::becomes(through(ownerLook(w, "P", "roles"), "P")))
+    .expect(w.ops.get("Q").verdict == "end" and w.ops.get("Q").at == 2 and w.records.get("a").st == "suspended" and w.marks.get("a").st == "stands")
+    .expect(small::holdsAtEachStep)
   run endJudgedBeforeTheKeyTest = from(late).then(asks("Q", "mark"))
     .then(clears("Q")).then(freezes("Q")).then(steps("P", 2)).then(claims)
     .expect(markedKeepsRole)

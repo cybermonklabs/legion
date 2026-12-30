@@ -125,13 +125,16 @@ The model judges no role after an end that is not "resumed", nor after an operat
 How soon a soft claim gets the role then is the role service's rule.
 
 `endNotRefusedForGood` says that no process of the owner leaves a mark that its record does not expect, whatever it has read and however long it paused.
-Three losses can still leave such a mark, since what said that it is over is lost with them:
+Four losses can still leave such a mark, since what said that it is over is lost with them:
 
 - **The servers lose the end of a mark without a word,** so that the mark stands again.
 
 - **A store of marks is lost with the end of a suspend in it.**
   A process that opened a mark of that suspend, and found an empty key, can then write it in the next store.
   That holds for the first mark of a suspend and for one that is written again after a loss.
+
+- **The servers lose the last value of a key without a word, and give its number to the owner's end of the mark.**
+  A process that had read the lost value and still has that mark to write then writes it over the end, and the store has nothing to refuse it by.
 
 - **The owner's record comes back from before the suspend.**
   That holds until the next suspend begins, since that one has a whole record.

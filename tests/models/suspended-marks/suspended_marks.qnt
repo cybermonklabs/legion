@@ -98,8 +98,9 @@ module suspended_marks {
     // took away, until the next mark, lostWakes those whose "waits since" was lost so, and told those whose
     // owner has seen the present mark ended. strays holds the sessions whose standing mark their owner has
     // yet to find, since what said that it is over was lost: the servers lost its end without a word, a store of marks
-    // was lost with an end of the session in it (lostEnds, until the key is written again) and the mark came late, or the
-    // record came back from before (restored). closed holds the sessions whose present suspend somebody else has ended,
+    // was lost with an end of the session in it (lostEnds, until the key is written again) and the mark came late, a mark landed
+    // over an end on whose number it was decided, since the servers had given that number out twice, or the record came back
+    // from before (restored). closed holds the sessions whose present suspend somebody else has ended,
     // for as long as the store holds that end. replaced holds the ends by somebody else over which their owner's mark has gone.
     // mustEnd holds the sessions whose suspend is over although a mark has gone over the end of it.
     broken: Set[str], seen: Set[str], cut: str -> int, since: str -> int, freed: str -> bool,
@@ -392,7 +393,8 @@ module suspended_marks {
   pure def isOnAnotherValue(x: World, op: Op): bool = op.mark.rev > 0 and op.mark.rev == x.marks.get(op.s).rev and op.mark != x.marks.get(op.s)
   pure def isUnsaved(x: World, s: str): bool = x.marks.get(s).st == "ended" and x.marks.get(s).word > 0 and x.marks.get(s).word != x.records.get(s).word
   pure def replaces(x: World, op: Op): World =
-    if (isOnAnotherValue(x, op)) { ...x, closed: x.closed.exclude(Set(op.s)),
+    if (isOnAnotherValue(x, op)) { ...x, closed: x.closed.exclude(Set(op.s)), ended: x.ended.exclude(Set((x.ids.get("marks"), op.s, op.id))),
+      lostEnds: if (x.marks.get(op.s).st == "ended") x.lostEnds.union(Set(op.s)) else x.lostEnds,
       mustEnd: if (x.closed.contains(op.s) and not(isUnsaved(x, op.s))) x.mustEnd.union(Set(op.s)) else x.mustEnd }
     else if (isOthers(op.mark) and isOthers(x.marks.get(op.s)) and op.mark.id == x.marks.get(op.s).id and op.id != op.mark.id)
       { ...x, replaced: x.replaced.setBy(op.s, old => old.union(Set(op.mark.id))) } else x

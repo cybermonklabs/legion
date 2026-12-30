@@ -67,6 +67,13 @@ module suspended_marks_operator_test {
   run savedEndOutlastsAMarkOnItsNumberTest = from(asleep).then(resumesFrom("P")).then(clears("P"))
     .then(do(suspend(w, "P"))).then(do(forward(ownerLook(w, "P", "mark"), "P", 1))).then(do(loseQuietly(w, "a"))).then(whole(operatorEnds(w, "a"), "O"))
     .then(asks("Q", "mark")).then(do(through(w, "P"))).expect(w.marks.get("a").st == "stands" and w.mustEnd.contains("a")).then(rests).expect(w.broken == Set())
+  // P is about to write the only mark of a suspend that Q gives up. The servers lose the owner's end that P has read, and give its number to
+  // Q's end of that mark. The mark lands on it, and the owner ends it once its reader brings it.
+  run markOnTheNumberOfItsOwnEndTest = from(ready).then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark")).then(settles("P")).expect(isAtRest(w.records.get("a")))
+    .then(do(suspend(w, "P"))).then(do(forward(ownerLook(w, "P", "mark"), "P", 1))).then(do(giveUp(w, "Q"))).then(do(loseQuietly(w, "a"))).then(asks("Q", "mark"))
+    .expect(w.marks.get("a").st == "ended" and w.marks.get("a").id == w.ops.get("P").id and w.marks.get("a").rev == w.ops.get("P").mark.rev).then(do(through(w, "P")))
+    .expect(w.marks.get("a").st == "stands" and w.records.get("a").st == "running" and w.strays == Set("a")).then(rests).expect(w.broken == Set())
+    .then(do({ ...w, isDeaf: true })).then(rests).expect(w.broken == Set())
   // The operator ends a suspend that has no mark yet: before any process has looked, and while one has its first mark to write.
   run operatorEndsBeforeTheFirstMarkTest = from(ready).then(do(suspend(w, "P"))).then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark"))
     .expect(isOwed(w.records.get("a")) and w.marks.get("a").st == "ended")
