@@ -162,7 +162,7 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		case errors.As(err, &failed):
 			document := failed.Snapshot.DocumentID()
 			preparation.failures[document]++
-			if preparation.failures[document] >= issueStateSettleAttempts || !run.server.Clock().Now().Before(preparation.deadline[preparation.issue]) {
+			if errors.Is(err, docs.ErrDocumentTooLarge) || preparation.failures[document] >= issueStateSettleAttempts || !run.server.Clock().Now().Before(preparation.deadline[preparation.issue]) {
 				preparation.deferred = append(preparation.deferred, failed.Snapshot)
 			} else if err := run.server.Clock().Sleep(ctx, min(issueStateSettleRetryPause, preparation.deadline[preparation.issue].Sub(run.server.Clock().Now()))); err != nil {
 				return core.StatusChangeAnswer{}, err

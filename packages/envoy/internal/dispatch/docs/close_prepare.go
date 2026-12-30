@@ -35,7 +35,8 @@ func (s CloseSnapshot) blockIDs() func() string {
 	return repeatableBlockIDs(closeBlockIDNamespace, sha256.Sum256(append([]byte(s.document), s.content[:]...)))
 }
 
-// ClosePreparationError leaves this exact unreadable snapshot to a bounded retry or sweep.
+// ClosePreparationError leaves this exact snapshot, which the close cannot read or has no room to
+// write into, to a bounded retry or sweep.
 // The caller must discard its entire transaction and ledger before trying again.
 type ClosePreparationError struct {
 	Snapshot CloseSnapshot
@@ -168,7 +169,7 @@ func closePreparationFailure(snapshot CloseSnapshot, err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || store.ReadSQLState(err).PgError() != nil {
 		return err
 	}
-	if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrDocSchema) || errors.Is(err, ErrDocNewerContent) {
+	if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrDocSchema) || errors.Is(err, ErrDocNewerContent) || errors.Is(err, ErrDocumentTooLarge) {
 		return &ClosePreparationError{Snapshot: snapshot, Err: err}
 	}
 	return err
