@@ -2326,12 +2326,12 @@ func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 		{"control: an architect that will not hold its role again, answered the listener's 404", supervise.StateFailed, "",
 			http.StatusNotFound, listenerNoHolder, "finished undelivered"},
 		{"control: an architect that holds its role, answered the listener's 504 receipt_timeout", supervise.StateWorking, "ses_live",
-			http.StatusGatewayTimeout, listenerReceiptTimeout, "copied"},
+			http.StatusGatewayTimeout, listenerReceiptTimeout, "tried again"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listener := newListenerStandIn(t, tc.status, tc.body)
 			runner, id, topic := queueNotice(t, listener, tc.state, tc.session)
-			row := claimedRow(t, runner, id)
+			row, key := claimedRow(t, runner, id), publishKey(t, runner.pool, id)
 
 			err := runner.execute(ctx, row)
 			waits, permanent := errors.Is(err, wait.ErrWaiting), permanentRefusal(row, err)
@@ -2358,9 +2358,15 @@ func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 				if err != nil || kept || len(queued) != 0 {
 					t.Fatalf("the run = %v, row kept: %t, notices queued %v; want the row finished undelivered with no error and no copy", err, kept, queued)
 				}
-			case "copied":
-				if err != nil || kept || len(queued) != 1 || !strings.Contains(queued[0], fmt.Sprintf(`"resend_of": %d`, id)) {
-					t.Fatalf("the run = %v, row kept: %t, notices queued %v; want the row finished and one copy of it queued", err, kept, queued)
+			case "tried again":
+				var notDelivered notify.ErrNotDelivered
+				if !errors.As(err, &notDelivered) || waits || permanent || !kept || len(queued) != 1 || strings.Contains(queued[0], "resend_of") {
+					t.Fatalf("the run = %v (a wait: %t, refused for good: %t), row kept: %t, notices queued %v; want the answer as a failure, the row kept alone and no copy of it",
+						err, waits, permanent, kept, queued)
+				}
+				runRowAt(t, runner, id, 5*time.Minute)
+				if keys, again := publishedKeys(listener), queuedNotices(t, runner.pool); !slices.Equal(keys, []string{key, key}) || !slices.Equal(again, queued) {
+					t.Fatalf("after the next run the keys sent are %v and the notices queued %v; want both sends under %s and still %v alone", keys, again, key, queued)
 				}
 			}
 		})
