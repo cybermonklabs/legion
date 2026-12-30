@@ -783,7 +783,6 @@ var ServerGoingBodiesForTest = (*server).goingBodies
 
 func ServerGoingForTest(v *server) core.GoingCatalogue { return v.Going }
 
-var ServerGoingPlanReaderForTest = (*server).GoingPlanReader
 var ServerGoingSearchForTest = (*server).goingSearch
 
 func ServerGoingV2ForTest(v *server) core.GoingCatalogue { return v.GoingV2 }

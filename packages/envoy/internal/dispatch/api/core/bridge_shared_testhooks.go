@@ -913,8 +913,6 @@ const PersonNodeTitleRunesForTest = personNodeTitleRunes
 
 type PersonNodesForTest = PersonNodes
 
-var PlanBackendAskForTest = (*PlanBackend).ask
-
 const PointerAppendForTest = PointerAppend
 
 const PointerRetargetForTest = PointerRetarget
