@@ -94,8 +94,9 @@ func (a *answer) person() string {
 }
 
 type projectRead struct {
-	Key  string `json:"key"`
-	Name string `json:"name"`
+	Key        string  `json:"key"`
+	Name       string  `json:"name"`
+	Repository *string `json:"default_repository"`
 }
 
 type hit struct {
@@ -259,7 +260,7 @@ func (a *answer) gather(ctx context.Context) error {
 		}
 	}
 	a.citeSessions()
-	return nil
+	return a.readOutside(ctx)
 }
 
 func (a *answer) readProjects(ctx context.Context) error {

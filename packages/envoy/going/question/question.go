@@ -29,6 +29,11 @@ type Run interface {
 	Write(ctx context.Context, system, input string, onText func(string) error) (string, error)
 	// Draw runs a block's chain on the run's saved reads, in the server, and shows the block.
 	Draw(ctx context.Context, block going.RunBlock) (going.BlockData, error)
+	// Outside makes one read outside Dispatch as the run's person: a GitHub read, a web page or a
+	// web search. It saves the answer as a step of the run and shows label as that step, without
+	// the text it read. A read the server does not make, such as a search on a server with no
+	// search service, answers OutsideUnread.
+	Outside(ctx context.Context, label string, read OutsideRead) (Read, error)
 	// Show sends one frame of the run's stream.
 	Show(ctx context.Context, frame string, data any) error
 }
