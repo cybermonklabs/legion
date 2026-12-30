@@ -51,7 +51,7 @@ func TestAHeldAnswerEndsAtItsBackstop(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	const sha = "1111111111111111111111111111111111111111"
 	end := CommitPullHeldUntil(sha, claimed)
-	if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", sha, end, claimed, false); err != nil {
+	if err := RecordCommitPullAnswered(ctx, pool, Storable{}, "acme/widgets", sha, end, claimed, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, read := range []struct {
@@ -90,10 +90,10 @@ func TestARenamedWritersRecordReplacesAHeldAnswer(t *testing.T) {
 		{"a writer's claim span over a held answer", "held-kept", CommitPullHeldUntil("held-kept", now), false, false, CommitPullHeldUntil("held-kept", now)},
 		{"a renamed writer's claim span over a renamed writer's settle", "settled-renamed", settled, true, true, settled},
 	} {
-		if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", row.sha, row.first, now, row.firstRenamed); err != nil {
+		if err := RecordCommitPullAnswered(ctx, pool, Storable{}, "acme/widgets", row.sha, row.first, now, row.firstRenamed); err != nil {
 			t.Fatal(err)
 		}
-		if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", row.sha, span, now, row.renamed); err != nil {
+		if err := RecordCommitPullAnswered(ctx, pool, Storable{}, "acme/widgets", row.sha, span, now, row.renamed); err != nil {
 			t.Fatal(err)
 		}
 		var until time.Time
@@ -112,7 +112,7 @@ func TestAHeadWrittenAtACommitEndsItsHolds(t *testing.T) {
 	const x, y = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 	now := time.Now()
 	for _, pair := range [][2]string{{"Acme/Widgets", x}, {"acme/widgets", y}, {"acme/gadgets", x}} {
-		if err := RecordCommitPullAnswered(ctx, pool, pair[0], pair[1], now.Add(CommitPullHeldMost), now, false); err != nil {
+		if err := RecordCommitPullAnswered(ctx, pool, Storable{}, pair[0], pair[1], now.Add(CommitPullHeldMost), now, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -201,7 +201,7 @@ func TestTheSweepPassesOverARowAHeadWriteHolds(t *testing.T) {
 		keyed := store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error {
 			return fmt.Errorf("discovery transaction ran the request's commit hook")
 		})
-		done <- RecordCommitPullAnswered(keyed, pool, "acme/widgets", "answered", now.Add(CommitPullReadStaleAfter), now, false)
+		done <- RecordCommitPullAnswered(keyed, pool, Storable{}, "acme/widgets", "answered", now.Add(CommitPullReadStaleAfter), now, false)
 	}()
 	type outcome struct {
 		answered bool

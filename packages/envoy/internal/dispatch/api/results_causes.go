@@ -1,10 +1,8 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"slices"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -100,44 +98,6 @@ func (c readCause) attrs(checks []string) []any {
 		attrs = append(attrs, "earlier_log_id", earlier.Read.By)
 	}
 	return append(attrs, "earlier_at", earlier.Read.At, "earlier_error", earlier.Read.Cause)
-}
-
-type commitPullsVerdict struct {
-	cut, failed, deadlineFailed bool
-	failing                     error
-}
-
-func judgeCommitPulls(ctx context.Context, sha, issue string, pulls delivery.CommitPulls, readErr error) commitPullsVerdict {
-	verdict := commitPullsVerdict{cut: pulls.CutByDeadline(ctx, readErr), deadlineFailed: true}
-	if readErr != nil {
-		verdict.failed = true
-		if !delivery.CutByGitHubDeadline(ctx, readErr) {
-			verdict.deadlineFailed, verdict.failing = false, readErr
-		}
-	}
-	for _, head := range pulls.Heads {
-		if !unattributedPastHead(head, sha, issue) {
-			continue
-		}
-		verdict.failed = true
-		index := slices.IndexFunc(pulls.Failures, func(failure delivery.PullRequestReadFailure) bool {
-			return failure.Number == head.Number && strings.EqualFold(failure.Repo, head.Repo)
-		})
-		if index < 0 {
-			verdict.deadlineFailed = false
-			continue
-		}
-		failure := pulls.Failures[index]
-		if failure.CutByDeadline {
-			continue
-		}
-		verdict.deadlineFailed = false
-		if verdict.failing == nil {
-			verdict.failing = failure.Err
-		}
-	}
-	verdict.deadlineFailed = verdict.failed && verdict.deadlineFailed
-	return verdict
 }
 
 type causeFrame struct {

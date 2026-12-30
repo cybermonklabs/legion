@@ -357,7 +357,7 @@ func TestAnsweredCommitPullReadsKeepTheLaterBoundAndIgnoreRepositoryCase(t *test
 	now := time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)
 	later := now.Add(CommitPullSettledFor)
 	for _, bound := range []time.Time{later, now.Add(CommitPullReadStaleAfter)} {
-		if err := RecordCommitPullAnswered(ctx, pool, "Acme/Widgets", "abc", bound, now, false); err != nil {
+		if err := RecordCommitPullAnswered(ctx, pool, Storable{}, "Acme/Widgets", "abc", bound, now, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -377,10 +377,10 @@ func TestAnsweredCommitPullReadsKeepTheLaterBoundAndIgnoreRepositoryCase(t *test
 		t.Errorf("the answer still stands at its expiration: %v", answered)
 	}
 
-	if err := RecordCommitPullAnswered(ctx, pool, "Acme/Widgets", "def", now.Add(CommitPullHeldMost), now, false); err != nil {
+	if err := RecordCommitPullAnswered(ctx, pool, Storable{}, "Acme/Widgets", "def", now.Add(CommitPullHeldMost), now, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", "def", now.Add(CommitPullReadStaleAfter), now, false); err != nil {
+	if err := RecordCommitPullAnswered(ctx, pool, Storable{}, "acme/widgets", "def", now.Add(CommitPullReadStaleAfter), now, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, read := range []struct {

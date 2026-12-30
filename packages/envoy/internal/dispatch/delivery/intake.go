@@ -890,9 +890,10 @@ type commitMessageRead struct {
 	err  error
 }
 
-func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) (githubapp.CommitList, error) {
+func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) (githubapp.CommitList, bool, error) {
 	if m == nil {
-		return fetchCommitList(ctx, waits, client, token, owner, repo, number)
+		list, err := fetchCommitList(ctx, waits, client, token, owner, repo, number)
+		return list, false, err
 	}
 	key := pullRequestKey{repo: strings.ToLower(owner + "/" + repo), number: number}
 	m.mu.Lock()
@@ -909,7 +910,7 @@ func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *
 		select {
 		case <-held.done:
 		case <-ctx.Done():
-			return githubapp.CommitList{}, ctx.Err()
+			return githubapp.CommitList{}, true, ctx.Err()
 		}
 	} else {
 		held.list, held.err = fetchCommitList(ctx, waits, client, token, owner, repo, number)
@@ -917,33 +918,48 @@ func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *
 	}
 	list := held.list
 	list.Messages = slices.Clip(list.Messages)
-	return list, held.err
+	return list, found, held.err
 }
 
-func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) ([]string, error) {
-	list, err := m.read(ctx, waits, client, token, owner, repo, number)
+type historyCall struct {
+	kind CallKind
+	err  error
+}
+
+func historyCallOf(kind CallKind, memoHit bool, err error) historyCall {
+	if memoHit {
+		kind = CallMemoHit
+	}
+	return historyCall{kind: kind, err: err}
+}
+
+func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) ([]string, []historyCall, error) {
+	list, hit, err := m.read(ctx, waits, client, token, owner, repo, number)
+	calls := []historyCall{historyCallOf(CallCommitPages, hit, err)}
 	if err != nil {
-		return nil, err
+		return nil, calls, err
 	}
 	if at.proves(list) {
-		return list.Messages, nil
+		return list.Messages, calls, nil
 	}
 	if at.sha == "" || at.base == "" {
-		return nil, errCommitsOfNoHead
+		return nil, append(calls, historyCall{kind: CallComparePages, err: errCommitsOfNoHead}), errCommitsOfNoHead
 	}
-	compared, err := m.compare(ctx, waits, client, token, owner, repo, at.base, at.sha)
+	compared, hit, err := m.compare(ctx, waits, client, token, owner, repo, at.base, at.sha)
+	calls = append(calls, historyCallOf(CallComparePages, hit, err))
 	if err != nil {
-		return nil, err
+		return nil, calls, err
 	}
-	return append([]string{}, compared.Messages...), nil
+	return append([]string{}, compared.Messages...), calls, nil
 }
 
-func (m *CommitMessageReads) compare(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo, base, head string) (githubapp.CommitList, error) {
+func (m *CommitMessageReads) compare(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo, base, head string) (githubapp.CommitList, bool, error) {
 	fetch := func() (githubapp.CommitList, error) {
 		return client.CompareCommits(ctx, owner, repo, base, head, maxCommitPages, maxCommitPages-1, commitPageLimit, token, pageRetry(waits))
 	}
 	if m == nil {
-		return fetch()
+		list, err := fetch()
+		return list, false, err
 	}
 	key := comparedCommits{repo: strings.ToLower(owner + "/" + repo), base: base, head: head}
 	m.mu.Lock()
@@ -960,7 +976,7 @@ func (m *CommitMessageReads) compare(ctx context.Context, waits pageClock, clien
 		select {
 		case <-held.done:
 		case <-ctx.Done():
-			return githubapp.CommitList{}, ctx.Err()
+			return githubapp.CommitList{}, true, ctx.Err()
 		}
 	} else {
 		held.list, held.err = fetch()
@@ -968,7 +984,7 @@ func (m *CommitMessageReads) compare(ctx context.Context, waits pageClock, clien
 	}
 	list := held.list
 	list.Messages = slices.Clip(list.Messages)
-	return list, held.err
+	return list, found, held.err
 }
 
 func sessionTrailers(messages []string) []string {

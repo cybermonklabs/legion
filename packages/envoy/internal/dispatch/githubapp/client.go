@@ -825,6 +825,18 @@ func (c *Client) installationID(ctx context.Context, owner, repo string) (int64,
 	})
 }
 
+// InstallationLookupError is the failure of a call a token mint makes before it asks GitHub for
+// the token: the installation lookup of the repository, or, where Grant is true, the read of the
+// installation's grant. Its text is Err's, so it names the call to a reader of the error alone.
+type InstallationLookupError struct {
+	Grant bool
+	Err   error
+}
+
+func (e *InstallationLookupError) Error() string { return e.Err.Error() }
+
+func (e *InstallationLookupError) Unwrap() error { return e.Err }
+
 type installationPayload struct {
 	ID      int64  `json:"id"`
 	AppID   int64  `json:"app_id"`
@@ -1053,7 +1065,7 @@ func (c *Client) repositoryTokenGrants(ctx context.Context, owner, repo string) 
 	name := owner + "/" + repo
 	installationID, err := c.installationID(ctx, owner, repo)
 	if err != nil {
-		return "", cachedToken{}, err
+		return "", cachedToken{}, &InstallationLookupError{Err: err}
 	}
 	minted, err := c.token(ctx, installationID)
 	if err != nil {
@@ -1383,7 +1395,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	}
 	installationGranted, err := c.installationGrant(ctx, installationID, jwt)
 	if err != nil {
-		return cachedToken{}, err
+		return cachedToken{}, &InstallationLookupError{Grant: true, Err: err}
 	}
 	asked := make(map[string]string, len(readPermissions))
 	for permission := range readPermissions {

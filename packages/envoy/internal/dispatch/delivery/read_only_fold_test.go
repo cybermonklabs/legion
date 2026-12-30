@@ -462,7 +462,7 @@ func foldWrite(t *testing.T, ctx context.Context, pool *store.Pool, step foldSte
 			}
 		}
 	case foldReadThrough:
-		if _, err := StoreCommitPulls(ctx, pool, nil, step.pulls); err != nil {
+		if _, err := StoreCommitPulls(ctx, pool, nil, Storable{pulls: step.pulls}); err != nil {
 			t.Fatalf("%s: %v", step.writer, err)
 		}
 	case foldLegacyRule:

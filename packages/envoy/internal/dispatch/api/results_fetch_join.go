@@ -74,6 +74,5 @@ func (flight *commitPullFlight) taken() delivery.CommitPulls {
 
 func copiedPulls(pulls delivery.CommitPulls) delivery.CommitPulls {
 	pulls.Heads = slices.Clone(pulls.Heads)
-	pulls.Failures = slices.Clone(pulls.Failures)
 	return pulls
 }

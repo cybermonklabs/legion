@@ -1275,7 +1275,6 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 	return nil
 }
 
-// commit is taken to be of: the linked repository refuseUnknownCommit answered before the write
 func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha string, repo *string) {
 	if repo == nil || s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return
@@ -1293,7 +1292,7 @@ func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 	read := delivery.WithGitHubDeadline(ctx, stop)
 	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(
 		read, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, *repo, sha, time.Now()); err != nil {
-		slog.Info("dispatch: GitHub named no pull request for a recorded result's commit",
+		slog.Info("dispatch: a recorded result's read of its commit's pull requests ended with an error",
 			"repo", *repo, "commit", sha, "error", err)
 	}
 }

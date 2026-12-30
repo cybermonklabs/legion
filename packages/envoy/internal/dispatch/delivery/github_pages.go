@@ -84,13 +84,21 @@ func takeCall(ctx context.Context, calls chan struct{}) error {
 	case calls <- struct{}{}:
 		if ctx.Err() != nil {
 			<-calls
-			return context.Cause(ctx)
+			return &slotWaitError{err: context.Cause(ctx)}
 		}
 		return nil
 	case <-ctx.Done():
-		return context.Cause(ctx)
+		return &slotWaitError{err: context.Cause(ctx)}
 	}
 }
+
+type slotWaitError struct {
+	err error
+}
+
+func (e *slotWaitError) Error() string { return e.err.Error() }
+
+func (e *slotWaitError) Unwrap() error { return e.err }
 
 func askGitHub[Answer any](ctx context.Context, ask func(context.Context) (Answer, error)) (Answer, error) {
 	call, done := GitHubCall(ctx)

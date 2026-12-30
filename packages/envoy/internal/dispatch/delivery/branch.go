@@ -55,7 +55,9 @@ const BranchCommitStaleAfter = 5 * time.Minute
 // Branches caches each repository's default branch and the result of the metadata read.
 // The server shares one cache across requests; its zero value is ready to use. Membership
 // answers are stored separately in branch_commits. Read-only callers can read the cache,
-// but keep new metadata in their own BranchCarry instead of changing it.
+// but keep new metadata in their own BranchCarry instead of changing it. A read the GitHub
+// deadline cut is kept in neither: it answers its own request alone, which keeps it in its own
+// memo, so no other request, CachedDefaultBranch and PrefetchDefaultBranchCommit included, takes it.
 type Branches struct {
 	mu    sync.Mutex
 	known map[string]cachedBranch
@@ -296,6 +298,9 @@ func (c *Branches) branchOf(
 		default:
 			readErr = err
 		}
+	}
+	if CutByGitHubDeadline(ctx, readErr) {
+		return "", read, readErr
 	}
 	var by string
 	if readErr != nil {
