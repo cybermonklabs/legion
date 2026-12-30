@@ -1504,6 +1504,7 @@ func TestPoolStatsReadsEachPoolsOwnCount(t *testing.T) {
 	opened := map[string]*pgxpool.Pool{
 		"requests":                pool.pool,
 		"rooms":                   pool.rooms,
+		"document-checks":         pool.documentChecks,
 		"outbox":                  pool.outbox,
 		"relay":                   pool.relay.Load(),
 		"compaction":              pool.compaction,
