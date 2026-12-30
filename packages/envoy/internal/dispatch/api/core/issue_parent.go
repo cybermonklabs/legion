@@ -158,22 +158,15 @@ func foreignDependencyTargets(ctx context.Context, q Queryer, project, caller st
 	}
 	seen := ReferenceSeen(ctx)
 	credential := ListedCredential(ctx, caller)
-	unseen := func(dependency dependencyKey) bool {
-		if caller != "" && (dependency.project == "" ||
-			!access.CredentialCovers(credential, dependency.project, dependency.private)) {
-			return true
-		}
-		return !seen(dependency.project)
-	}
 	namedTargets := named
 	if parent != "" {
 		namedTargets = named[1:]
-		if unseen(named[0]) {
+		if !named[0].seenBy(caller, credential, seen) {
 			return nil, parentNotFound(parent)
 		}
 	}
 	for _, target := range namedTargets {
-		if unseen(target) {
+		if !target.seenBy(caller, credential, seen) {
 			return nil, waits.notFound(target.key)
 		}
 	}
@@ -189,6 +182,11 @@ func foreignDependencyTargets(ctx context.Context, q Queryer, project, caller st
 type dependencyKey struct {
 	key, project string
 	private      bool
+}
+
+func (named dependencyKey) seenBy(caller string, credential access.Credential, seen func(project string) bool) bool {
+	return seen(named.project) &&
+		(caller == "" || named.project != "" && access.CredentialCovers(credential, named.project, named.private))
 }
 
 func readDependencyKeys(ctx context.Context, q Queryer, keys []string) ([]dependencyKey, error) {
@@ -223,8 +221,7 @@ func IssuesVisibleTo(ctx context.Context, q Queryer, caller string, keys []strin
 	seen, credential := ReferenceSeen(ctx), ListedCredential(ctx, caller)
 	visible := make(map[string]bool, len(named))
 	for _, issue := range named {
-		visible[issue.key] = issue.project != "" && seen(issue.project) &&
-			(caller == "" || access.CredentialCovers(credential, issue.project, issue.private))
+		visible[issue.key] = issue.project != "" && issue.seenBy(caller, credential, seen)
 	}
 	return visible, nil
 }
@@ -233,18 +230,6 @@ const parentNotFoundText = "parent issue %s not found"
 
 func parentNotFound(parent string) error {
 	return Errorf(apicode.ParentInput, parentNotFoundText, parent)
-}
-
-func readPatchIssues(ctx context.Context, q Queryer, key, parent string) (bool, error) {
-	var issueFound, parentFound bool
-	if err := q.QueryRow(ctx, `select exists (select 1 from issues where key = $1), $2 = '' or exists (select 1 from issues where key = $2)`,
-		key, parent).Scan(&issueFound, &parentFound); err != nil {
-		return false, fmt.Errorf("read whether %s and its named parent exist: %w", key, err)
-	}
-	if !issueFound {
-		return false, pgx.ErrNoRows
-	}
-	return !parentFound, nil
 }
 
 func LockIssueOwners(ctx context.Context, tx pgx.Tx, key string, others ...string) (*string, error) {
