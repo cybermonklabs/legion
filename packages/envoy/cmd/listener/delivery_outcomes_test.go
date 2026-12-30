@@ -170,7 +170,7 @@ func storePRIVEvent(t *testing.T, rig *relayRig, sessionID, prefix string) contr
 	t.Helper()
 	own := contracts.LegacyAgentSubject(sessionID)
 	var item contracts.Envelope
-	if err := json.Unmarshal(routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")), own, ""), &item); err != nil {
+	if err := json.Unmarshal(deliberateFrame(t, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")), own, "")), &item); err != nil {
 		t.Fatalf("decode the routed event: %v", err)
 	}
 	item.EventID = prefix + id.New()
