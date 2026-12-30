@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "horizontest",
+    srcs = ["horizontest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/horizontest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/testwait",
+        "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "horizontest_test",
+    size = "small",  # keep
+    srcs = ["horizontest_test.go"],
+    embed = [":horizontest"],
+)

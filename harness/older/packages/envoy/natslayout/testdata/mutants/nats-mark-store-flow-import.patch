@@ -1,0 +1,16 @@
+# nats-mark-store-flow-import: the containment flow-control exclusion omits the mark store, so CLIENTS imports its flow-control route.
+# package: ./natslayout/
+# must fail: TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment
+# package: ./infra/core/
+# must fail: TestEachStepRendersItsGolden/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -99,7 +99,7 @@
+ 	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
+ 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
+ 	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
+-	bucket(native.MarksBucket, StoreAccount, noCalls)
++	bucket(native.MarksBucket, StoreAccount, flowReplies)
+ 	bucket(native.FanoutBucket, StoreAccount, flowReplies)
+ 	bucket(topology.FanoutLivenessBucket, StoreAccount, flowReplies)
+ 	bucket(native.PositionsBucket, StoreAccount, flowReplies)

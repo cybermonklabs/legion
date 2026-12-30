@@ -1,0 +1,69 @@
+{
+  "properties": {
+    "answer": {
+      "type": "string"
+    },
+    "answer_tree": {
+      "additionalProperties": true,
+      "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "answered_at": {
+      "type": "string"
+    },
+    "answered_by": {
+      "type": "string"
+    },
+    "block_id": {
+      "type": "string"
+    },
+    "copied_from": {
+      "type": "string"
+    },
+    "copied_from_document": {
+      "type": "string"
+    },
+    "selected": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "selected_trees": {
+      "items": {
+        "additionalProperties": true,
+        "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+        "properties": {
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "state": {
+      "enum": [
+        "open",
+        "answered",
+        "resolved"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "block_id"
+  ],
+  "type": "object"
+}

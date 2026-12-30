@@ -1,0 +1,22 @@
+[
+  {
+    "runner": "playwright",
+    "target": "//packages/dispatch:e2e_full_shard_205",
+    "tests": [
+      {
+        "id": "e2e/table-controls.e2e.ts › a double click or two clicks on a marked row's held Start next while Take out of epic's writes are out leave the focus where Take out of epic alone puts it once the bar goes, at 1440 and 390 @webkit › webkit › ",
+        "assertion": "the held press later sent another write"
+      }
+    ]
+  },
+  {
+    "runner": "playwright",
+    "target": "//packages/dispatch:e2e_full_shard_206",
+    "tests": [
+      {
+        "id": "e2e/table-controls.e2e.ts › a double click or two clicks on a marked row's held Start next while Take out of epic's writes are out leave the focus where Take out of epic alone puts it once the bar goes, at 1440 and 390 @webkit › chromium › ",
+        "assertion": "the held press later sent another write"
+      }
+    ]
+  }
+]

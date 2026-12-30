@@ -1,0 +1,233 @@
+import contextlib
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from bazel_patterns import RuleGraph
+from size_ratchet import (
+    CI_WORKFLOW,
+    RC,
+    check_deadlines,
+    limits,
+    timeout_caps,
+    workflow_timeout_pins,
+)
+
+REPO = Path(__file__).resolve().parent.parent
+WORKFLOW = (
+    "jobs:\n  ci:\n    steps:\n      - run: |\n"
+    "          bazel test //a:all \\\n"
+    "            --test_timeout=60,300,900,4200\n"
+)
+
+
+def rule(label, deadline=None, timeout=None, size=None, tags=(), kind="sh_test", default_timeout=None, wrapper=None):
+    """One rule as the query prints it. default_timeout is a timeout Bazel prints that the rule does not set.
+    wrapper is the first arg the test macros give deadline.sh, the seconds it runs the test under: the
+    src of an sh_test, and the executable of a timed_service_test, which names it in no srcs."""
+    tags = list(tags) + ([f"deadline:{deadline}"] if deadline is not None else [])
+    attributes = [{"name": "tags", "stringListValue": tags}]
+    if timeout is not None:
+        attributes.append({"name": "timeout", "stringValue": timeout, "explicitlySpecified": True})
+    elif default_timeout is not None:
+        attributes.append({"name": "timeout", "stringValue": default_timeout, "explicitlySpecified": False})
+    if size is not None:
+        attributes.append({"name": "size", "stringValue": size, "explicitlySpecified": True})
+    if wrapper is not None:
+        if kind != "timed_service_test":
+            attributes.append({"name": "srcs", "stringListValue": ["//bazel/sh:deadline.sh"]})
+        attributes.append({"name": "args", "stringListValue": [str(wrapper), "$(rootpath :inner)", "-test.v"]})
+    return {"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}
+
+
+class DeadlineTimeoutsTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.workflow = self.root / ".github/workflows/ci.yaml"
+        self.workflow.parent.mkdir(parents=True)
+        self.workflow.write_text(WORKFLOW)
+        (self.root / ".bazelrc").write_text("test:ci --test_timeout=60,300,900,4200\n")
+
+    def run_check(self, rules, *, workflow=None, root=None):
+        if workflow is not None:
+            self.workflow.write_text(workflow)
+        root = root or self.root
+        caps = timeout_caps(limits(root / RC, required=False), workflow_timeout_pins(root / CI_WORKFLOW))
+        graph = RuleGraph(json.dumps(item) for item in rules)
+        problems = []
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status = check_deadlines(graph, caps, problems)
+        diagnostics = "".join(f"::error::{problem}\n" for problem in problems)
+        return status, out.getvalue() + diagnostics, diagnostics
+
+    def test_timeouts_that_hold_their_deadlines_pass(self):
+        status, out, _ = self.run_check([
+            rule("//a:long_test", deadline=900, timeout="long"),
+            rule("//a:eternal_test", deadline=4200, timeout="eternal"),
+            rule("//a:plain_test", timeout="short"),
+        ])
+        self.assertEqual(status, 0, out)
+        self.assertIn("each of the 2 tests with a deadline runs under a timeout that holds it", out)
+
+    def test_a_deadline_equal_to_its_timeouts_seconds_passes(self):
+        status, out, _ = self.run_check([rule("//a:edge_test", deadline=300, timeout="moderate")])
+        self.assertEqual(status, 0, out)
+
+    def test_a_deadline_longer_than_its_timeout_fails_by_name(self):
+        # The test macros give a test whose call gives no timeout the one it runs under: short.
+        status, out, _ = self.run_check([
+            rule("//a:held_test", deadline=900, timeout="long"),
+            rule("//a:cut_test", deadline=900, timeout="short"),
+            rule("//a:manual_test", deadline=120, timeout="short", tags=["manual"]),
+        ])
+        self.assertEqual(status, 1, out)
+        self.assertIn('::error:://a:cut_test: its deadline of 900 s is longer than its timeout short (60 s), so '
+                      'Bazel ends it before its deadline: give it timeout = "long"', out)
+        self.assertIn('::error:://a:manual_test: its deadline of 120 s is longer than its timeout short (60 s)', out)
+        self.assertNotIn("//a:held_test", out)
+        self.assertIn("2 of the 3 tests with a deadline run under a timeout shorter than it", out)
+
+    def test_a_size_gives_the_timeout_where_no_timeout_is_set(self):
+        status, out, _ = self.run_check([
+            rule("//a:large_test", deadline=900, size="large"),
+            rule("//a:small_test", deadline=120, size="small"),
+        ])
+        self.assertEqual(status, 1, out)
+        self.assertIn('//a:small_test: its deadline of 120 s is longer than its timeout short (60 s), so Bazel ends '
+                      'it before its deadline: give it timeout = "moderate"', out)
+        self.assertNotIn("//a:large_test", out)
+
+    def test_a_rule_that_sets_neither_runs_under_bazels_moderate(self):
+        # Bazel prints a timeout the rule does not set; the check reads the one Bazel applies.
+        status, out, _ = self.run_check([
+            rule("//a:fits_test", deadline=300, default_timeout="short"),
+            rule("//a:over_test", deadline=301),
+        ])
+        self.assertEqual(status, 1, out)
+        self.assertIn('//a:over_test: its deadline of 301 s is longer than its timeout moderate (300 s), so Bazel '
+                      'ends it before its deadline: give it timeout = "long"', out)
+        self.assertNotIn("//a:fits_test", out)
+
+    def test_a_deadline_no_category_holds_fails_naming_the_longest(self):
+        status, out, _ = self.run_check([rule("//a:endless_test", deadline=5000, timeout="eternal")])
+        self.assertEqual(status, 1, out)
+        self.assertIn("//a:endless_test: its deadline of 5000 s is longer than its timeout eternal (4200 s), so Bazel "
+                      "ends it before its deadline: no category holds it: give it a deadline of at most 4200 s", out)
+
+    def test_rules_that_are_no_test_or_carry_no_deadline_are_not_read(self):
+        status, out, _ = self.run_check([
+            rule("//a:files", deadline=900, timeout="short", kind="filegroup"),
+            rule("//a:undated_test", timeout="short"),
+            rule("//a:dated_test", deadline=60, timeout="short"),
+        ])
+        self.assertEqual(status, 0, out)
+        self.assertIn("each of the 1 tests with a deadline", out)
+
+    def test_only_the_named_cut_fixture_is_not_read(self):
+        fixture = "//bazel/go/testdata/wrapped:cut_deadline_test"
+        status, out, _ = self.run_check([
+            rule(fixture, deadline=120, timeout="short"),
+            rule("//a:held_test", deadline=120, timeout="moderate"),
+        ])
+        self.assertEqual(status, 0, out)
+        self.assertIn("each of the 1 tests with a deadline runs under a timeout that holds it; 1 cut fixture(s) "
+                      "not read", out)
+        # A tag claims nothing: another target with a deadline its timeout cuts still fails.
+        status, out, _ = self.run_check([rule("//a:claims_test", deadline=120, timeout="short",
+                                              tags=["deadline-cut"])])
+        self.assertEqual(status, 1, out)
+        self.assertIn("//a:claims_test: its deadline of 120 s is longer than its timeout short (60 s)", out)
+        status, _, err = self.run_check([rule(fixture, deadline=120, timeout="short")])
+        self.assertEqual(status, 2)
+        self.assertIn("UNKNOWN", err)
+
+    def test_inventory_graph_rejects_a_deadline_above_the_workflow_pin_and_accepts_equality(self):
+        for seconds, expected in ((901, 1), (900, 0)):
+            with self.subTest(seconds=seconds):
+                status, out, err = self.run_check(
+                    [rule("//a:planted_test", deadline=seconds, timeout="long")]
+                )
+                self.assertEqual(status, expected, out + err)
+                if expected:
+                    self.assertIn("//a:planted_test: its deadline of 901 s is longer than its timeout long (900 s)", out)
+
+    def test_inventory_graph_reads_the_workflow_runfile(self):
+        status, out, err = self.run_check(
+            [rule("//a:planted_test", deadline=1, timeout="short")], root=REPO
+        )
+        self.assertEqual(status, 0, out + err)
+
+    def test_a_lower_workflow_pin_bounds_the_graph_even_with_the_retired_script_present(self):
+        leg = self.root / ".github/scripts/ci-leg.sh"
+        leg.parent.mkdir(parents=True)
+        leg.write_text("bazel test --test_timeout=$not_a_pin //pkg:all\n")
+        workflow = WORKFLOW.replace(",900,", ",600,")
+        for seconds, expected in ((601, 1), (600, 0)):
+            with self.subTest(seconds=seconds):
+                status, out, err = self.run_check(
+                    [rule("//a:long_test", deadline=seconds, timeout="long")], workflow=workflow
+                )
+                self.assertEqual(status, expected, out + err)
+                if expected:
+                    self.assertIn("//a:long_test: its deadline of 601 s is longer than its timeout long (600 s)", out)
+
+    def test_a_deadline_longer_than_deadline_sh_is_given_fails_by_name(self):
+        # Each timeout holds 900 s; deadline.sh, an sh_test's src or a timed_service_test's executable,
+        # is given 600 by two of them.
+        status, out, _ = self.run_check([
+            rule("//a:given_test", deadline=900, timeout="long", wrapper=900),
+            rule("//a:cut_run_test", deadline=900, timeout="long", wrapper=600),
+            rule("//a:timed_test", deadline=900, timeout="long", wrapper=600, kind="timed_service_test"),
+        ])
+        self.assertEqual(status, 1, out)
+        for name in ("//a:cut_run_test", "//a:timed_test"):
+            self.assertIn(f"::error::{name}: its deadline of 900 s is longer than the 600 s deadline.sh runs it "
+                          "under (its first arg), so deadline.sh ends it before its deadline: give deadline.sh the "
+                          "deadline as its first arg, or a shorter deadline", out)
+        self.assertNotIn("//a:given_test", out)
+        self.assertIn("2 of the 3 tests with a deadline run under a timeout shorter than it", out)
+
+    def test_an_unreadable_deadline_sh_argument_fails_as_unreadable(self):
+        status, _, err = self.run_check([rule("//a:odd_test", deadline=60, timeout="short", wrapper="$(SECONDS)")])
+        self.assertEqual(status, 2)
+        self.assertIn("//a:odd_test runs under //bazel/sh:deadline.sh, whose first arg '$(SECONDS)' is no deadline "
+                      "of whole seconds above 0", err)
+
+    def test_an_unpinned_workflow_command_uses_the_rc_cap(self):
+        workflow = "jobs:\n  ci:\n    steps:\n      - run: bazel test --config=ci //a:all\n"
+        for seconds, expected in ((900, 0), (901, 1)):
+            with self.subTest(seconds=seconds):
+                status, out, err = self.run_check(
+                    [rule("//a:held_test", deadline=seconds, timeout="long")], workflow=workflow
+                )
+                self.assertEqual(status, expected, out + err)
+                if expected:
+                    self.assertIn("deadline of 901 s is longer than its timeout long (900 s)", out)
+
+    def test_an_unconfigured_workflow_command_uses_bazels_default_cap(self):
+        workflow = "jobs:\n  ci:\n    steps:\n      - run: bazel test //a:all\n"
+        status, out, err = self.run_check(
+            [rule("//a:held_test", deadline=3601, timeout="eternal")], workflow=workflow
+        )
+        self.assertEqual(status, 1, out + err)
+        self.assertIn("deadline of 3601 s is longer than its timeout eternal (3600 s)", out)
+
+    def test_an_unreadable_deadline_fails_as_unreadable(self):
+        for tags in (["deadline:900", "deadline:60"], ["deadline:soon"], ["deadline:0"]):
+            with self.subTest(tags=tags):
+                status, _, err = self.run_check([rule("//a:odd_test", timeout="long", tags=tags)])
+                self.assertEqual(status, 2)
+                self.assertIn("//a:odd_test carries the deadline tags", err)
+
+    def test_an_answer_with_no_deadline_is_unknown_not_a_pass(self):
+        status, out, err = self.run_check([rule("//a:undated_test", timeout="short")])
+        self.assertEqual(status, 2, out)
+        self.assertIn("UNKNOWN: no test of the 1 rules in the answer carries a deadline:<seconds> tag", err)
+
+if __name__ == "__main__":
+    unittest.main()

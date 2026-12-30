@@ -1,0 +1,31 @@
+-- 20261222023602_start_fresh.up.sql — a held start keeps that a retry asked for a fresh session.
+--
+-- A retry of a start held for a busy agent keeps that start held, and where the retry asks for a
+-- fresh session (`legion claims retry --fresh-session`) the core holds it again fresh: the start
+-- after the wait must begin its claim in a session of its own. The wait spans facts, so the start
+-- the task's row keeps for after its wait (record.WaitedStart, KeepWaitedStart) keeps it too:
+-- plan_tasks.start_fresh. The core reads it as its wait's start (workflow.AgentWaiter.Start.Fresh),
+-- and the start after the wait asks for that session (workflow's StartWaitedStep). Every move and
+-- every stop of the task clears it with the rest of the kept start (record's endsStepWait), and a
+-- carry that carries its run copies it (CarryPlan). false is a start that asked for no fresh
+-- session, and the value of every row this migration finds.
+--
+-- The same release adds a kind of notice, worker-restarts-stopped (record.validNoticeKinds), which
+-- the workflow core tells the architect where the sessions of one run of a step ended
+-- launch_failure_limit times, whenever each ended, and a source of processed_events, worker-lost, the
+-- points the core keeps of those ends. It changes no outbox kind and no column for either.
+--
+-- Way back, with every daemon sharing this database stopped: the release before this one names
+-- every column of plan_tasks in each statement it runs and names none of this one, so it boots and
+-- writes with the column in place, at its default. A start held fresh at the rollback starts in the
+-- session its claim recorded instead. The earlier daemon decodes outbox payloads strictly and does
+-- not know the notice kind worker-restarts-stopped, so the way back deletes each such notice not yet
+-- sent; it reads no worker-lost mark, so those stay. The way back drops the column and deletes this
+-- migration's row; each statement runs again with no error where the column or the table is gone.
+--
+-- begin;
+-- delete from outbox where kind = 'notice' and payload->>'kind' = 'worker-restarts-stopped';
+-- alter table if exists plan_tasks drop column if exists start_fresh;
+-- delete from schema_version where version = 20261222023602;
+-- commit;
+alter table plan_tasks add column start_fresh boolean not null default false;

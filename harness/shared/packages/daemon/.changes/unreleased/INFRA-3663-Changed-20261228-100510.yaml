@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+    Under the secrets broker's airlock, a push whose caller has no `GH_TOKEN` or `GITHUB_TOKEN`
+    now runs the shared public leak check under one `GITHUB_READ` grant of the account that
+    `LEAK_CHECK_READ_TARGET` names, with the grant's placeholder in `GH_TOKEN`. Before, the
+    check's `gh` reads of the destination's visibility and of the held list had no token there, so
+    each one went to GitHub with no Authorization header and spent the 60 calls an hour GitHub
+    gives a caller with none. A caller's own token is kept, and nothing changes where the variable
+    is unset, where no proxy variable names the airlock, or where `agent-secrets` is not on PATH.
+    When the broker runs no check (it refuses or fails), the guard writes one line and runs the
+    check as before, so the grant never refuses a push. The variable has no `LEGION_` prefix
+    because the tmux runtime drops every `LEGION_` variable from a pane's environment, and the
+    check runs in the pane's `git push`. The worker image sets it from the build argument
+    `LEAK_CHECK_READ_TARGET`, empty by default.
+time: 2026-12-28T10:05:10Z
+custom:
+    Issue: INFRA-3663

@@ -1,0 +1,196 @@
+package mcpbridge
+
+import (
+	"bufio"
+	"bytes"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+)
+
+type HTTPServer struct {
+	cfg        ServerConfig
+	session    *session
+	messageURL string
+	sseResp    *http.Response
+	state      atomic.Int32
+	onNotify   func(uri string)
+	stopCh     chan struct{}
+	closeOnce  sync.Once
+	exitCh     chan error
+	stopped    atomic.Bool
+}
+
+func NewHTTPServer(cfg ServerConfig, onNotify func(uri string)) *HTTPServer {
+	s := &HTTPServer{
+		cfg:      cfg,
+		onNotify: onNotify,
+		stopCh:   make(chan struct{}),
+		exitCh:   make(chan error, 1),
+	}
+	s.state.Store(int32(StateStarting))
+	return s
+}
+
+func (s *HTTPServer) Name() string {
+	return s.cfg.Name
+}
+
+func (s *HTTPServer) State() ServerState {
+	return ServerState(s.state.Load())
+}
+
+func (s *HTTPServer) Stopped() bool {
+	return s.stopped.Load()
+}
+
+func (s *HTTPServer) Start() error {
+	sseURL := strings.TrimRight(s.cfg.URL, "/") + "/sse"
+	req, err := http.NewRequest("GET", sseURL, nil)
+	if err != nil {
+		return fmt.Errorf("create SSE request: %w", err)
+	}
+	req.Header.Set("Accept", "text/event-stream")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("SSE connect to %s: %w", sseURL, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return fmt.Errorf("SSE connect to %s: status %d", sseURL, resp.StatusCode)
+	}
+	s.sseResp = resp
+
+	scanner := bufio.NewScanner(resp.Body)
+	messageURL, err := readEndpointEvent(scanner)
+	if err != nil {
+		resp.Body.Close()
+		return fmt.Errorf("read endpoint event: %w", err)
+	}
+	s.messageURL = messageURL
+
+	s.session = newSession(s.cfg.Name, func(data []byte) error {
+		postResp, postErr := http.Post(s.messageURL, "application/json", bytes.NewReader(data))
+		if postErr != nil {
+			return fmt.Errorf("POST to %s: %w", s.messageURL, postErr)
+		}
+		defer postResp.Body.Close()
+		if postResp.StatusCode >= 400 {
+			body, _ := io.ReadAll(postResp.Body)
+			return fmt.Errorf("POST to %s: status %d: %s", s.messageURL, postResp.StatusCode, body)
+		}
+		return nil
+	}, s.onNotify, s.stopCh)
+
+	go s.readLoop(scanner)
+
+	if err := s.session.initialize(); err != nil {
+		s.closeSSE()
+		return fmt.Errorf("initialize %s: %w", s.cfg.Name, err)
+	}
+
+	for _, uri := range s.cfg.Resources {
+		if err := s.session.subscribe(uri); err != nil {
+			s.closeSSE()
+			return fmt.Errorf("subscribe %s to %s: %w", s.cfg.Name, uri, err)
+		}
+	}
+
+	s.state.Store(int32(StateReady))
+	log.Printf("mcp-bridge: server %s ready (http)", s.cfg.Name)
+	return nil
+}
+
+func (s *HTTPServer) Stop() {
+	s.stopped.Store(true)
+	s.closeOnce.Do(func() { close(s.stopCh) })
+	s.state.Store(int32(StateDead))
+	s.closeSSE()
+}
+
+func (s *HTTPServer) WaitForExit() error {
+	return <-s.exitCh
+}
+
+func (s *HTTPServer) ReadResource(uri string) ([]resourceContent, error) {
+	return s.session.readResource(uri)
+}
+
+func (s *HTTPServer) closeSSE() {
+	if s.sseResp != nil {
+		s.sseResp.Body.Close()
+	}
+}
+
+func (s *HTTPServer) readLoop(scanner *bufio.Scanner) {
+	for {
+		eventType, data, err := readSSEEvent(scanner)
+		if err != nil {
+			s.state.Store(int32(StateDead))
+			if s.stopped.Load() {
+				s.exitCh <- nil
+			} else {
+				s.exitCh <- err
+			}
+			return
+		}
+		if eventType == "message" && len(data) > 0 {
+			s.session.handleMessage(data)
+		}
+	}
+}
+
+func readEndpointEvent(scanner *bufio.Scanner) (string, error) {
+	for {
+		eventType, data, err := readSSEEvent(scanner)
+		if err != nil {
+			return "", fmt.Errorf("reading SSE: %w", err)
+		}
+		if eventType == "endpoint" {
+			u := strings.TrimSpace(string(data))
+			if u == "" {
+				return "", fmt.Errorf("empty endpoint URL in SSE event")
+			}
+			return u, nil
+		}
+	}
+}
+
+func readSSEEvent(scanner *bufio.Scanner) (string, []byte, error) {
+	var eventType string
+	var dataLines [][]byte
+
+	for scanner.Scan() {
+		line := scanner.Text()
+
+		if line == "" {
+			if len(dataLines) > 0 || eventType != "" {
+				data := bytes.Join(dataLines, []byte("\n"))
+				if eventType == "" {
+					eventType = "message"
+				}
+				return eventType, data, nil
+			}
+			continue
+		}
+
+		if strings.HasPrefix(line, "event: ") {
+			eventType = strings.TrimPrefix(line, "event: ")
+		} else if strings.HasPrefix(line, "data: ") {
+			dataLines = append(dataLines, []byte(strings.TrimPrefix(line, "data: ")))
+		} else if line == "data:" {
+			dataLines = append(dataLines, []byte{})
+		} else if strings.HasPrefix(line, ":") {
+		}
+	}
+
+	if err := scanner.Err(); err != nil {
+		return "", nil, err
+	}
+	return "", nil, io.EOF
+}

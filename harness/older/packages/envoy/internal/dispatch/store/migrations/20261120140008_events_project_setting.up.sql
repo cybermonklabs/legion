@@ -1,0 +1,47 @@
+-- pgmigrate:non-transactional
+-- replaces: 20261120140008_events_project_setting.up.sql sha256:3b14b83e3355495ce1aab21f0db847e4dac98ea9bd27e90eb5aca1c530d3c0f6
+--
+-- 20261120140008_events_project_setting.up.sql: the index on events through which a read at a
+-- cut finds the settings of each project, built concurrently.
+--
+-- Why it exists. A read at a cut gives a project's default assignee and its gated steps from its
+-- newest settings.project_default_assignee.updated, and its newest project.created or
+-- project.updated, at or before the cut (internal/dispatch/asof, projectsShadow). Without this
+-- index the only index that narrowed those reads was events_project_key_seq_key, so each read
+-- read every event of the project from the table, settings and repository mappings alike: on a
+-- copy of production's event log (843,238 events, 5,059 events of the busiest project,
+-- 2026-11-20), 12 to 14 ms for each project a statement joined, 1.8 s of a search at a cut. The
+-- index holds only the events of those three types, in seq order for each project, and includes
+-- created_at, which the reads compare with the cut. On the copy it was 16 kB.
+--
+-- The predicate must stay the shadow's word for word. The types are asof.ProjectSettingTypes
+-- (internal/dispatch/asof/shadows_settings.go), in its order, and each read names some of them.
+-- When the two lists do not agree, the answer stays correct, but a read does not use this index,
+-- or the index holds events that no read uses. asof.TestEachEventIndexNamesTheTypesItsShadowReads
+-- reads this file and compares the two lists, and asof.TestTheShadowsUseTheirIndexes reads the
+-- plan.
+--
+-- What it costs at boot. Dispatch applies migrations before this process serves. Under a
+-- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
+-- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
+-- The build reads all of events two times; on the copy, events and its indexes were 1,459 MB, and
+-- a plain build of this index took 1.5 s on the pod.
+--
+-- replaces: 20261120140008_events_project_setting.up.sql sha256:bc9752d9bc182d746f1d8cda6ac018dc6ded5e1312144b5da89eb3a5a354fb0f
+-- This marked migration runs its single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS
+-- outside the runner's transaction (pgmigrate/nontransactional.go). It takes SHARE UPDATE
+-- EXCLUSIVE on events, which no
+-- ordinary read or write of events waits on. It waits for each older snapshot between its two
+-- reads of the table.
+--
+-- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
+-- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL
+-- can go on updating it on each write. Reads at a cut stay correct, but slow, until the index is
+-- built. The runner records the version only after a build that finished. At the next boot it
+-- drops the invalid index with DROP INDEX CONCURRENTLY and builds it again
+-- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). Do not drop it by
+-- hand.
+create index concurrently if not exists events_project_setting
+    on events (project_key, seq desc) include (created_at)
+    where type in ('project.created', 'project.updated', 'settings.project_default_assignee.updated');

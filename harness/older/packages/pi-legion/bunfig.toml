@@ -1,0 +1,8 @@
+[test]
+preload = [
+  "../contracts/src/held-secrets-test-preload.ts",
+  "@legion/test-fixtures/row-deadline",
+  "./test-timeout-preload.ts",
+  "./test/omp-logs.ts",
+  "../cipher-client/test/no-outside-services-preload.ts",
+]

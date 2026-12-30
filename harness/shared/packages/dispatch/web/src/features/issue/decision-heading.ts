@@ -1,0 +1,41 @@
+import { type ReactNode, useMemo } from "react";
+import type { DecisionEntry, DisplayTree } from "../../api/types";
+import { usePlainHeadline } from "../refs/plain-text";
+import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "../refs/task-comments";
+import type { TextSource } from "../refs/text-references";
+import { firstWordedBlock } from "../refs/tree-fragment";
+import { decisionName, ownTree } from "./decision-text";
+
+type HeadedDecision = Pick<DecisionEntry, "question" | "text" | "text_tree">;
+
+export function decisionHeading(decision: HeadedDecision): string {
+  return decision.question ?? decisionName(decision.text_tree, decision.text);
+}
+
+export function decisionHeadingTree(decision: HeadedDecision): DisplayTree | undefined {
+  if (decision.question !== null) {
+    return decision.text === decision.question ? decision.text_tree : undefined;
+  }
+  const tree = ownTree(decision.text_tree);
+  return tree === undefined || !Array.isArray(tree.content) ? undefined : firstWordedBlock(tree);
+}
+
+export function useDecisionHeadingWords(
+  decision: HeadedDecision,
+  source: TextSource | undefined
+): {
+  reads: ReactNode;
+  taskComments: TaskCommentScope;
+  tree: DisplayTree | undefined;
+  words: string;
+} {
+  const headingTree = useMemo(() => decisionHeadingTree(decision), [decision]);
+  const heading = useMemo(() => decisionHeading(decision), [decision]);
+  const taskComments = decision.question === null ? EMPTY_CUT : WHOLE_TEXT;
+  const { reads, text } = usePlainHeadline(headingTree, heading, {
+    taskComments,
+    source,
+    surface: "decision-heading-words",
+  });
+  return { reads, taskComments, tree: headingTree, words: text?.text ?? heading };
+}

@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  A person's Rewrite shows its words as the model writes them. The run keeps its draft, the
+  question so far, in its row, and `GET /api/v1/asks/{id}/rewrites/stream` (and `/api/v2`) serves
+  it as server-sent events to the person who pressed: an `event: draft` frame with `{"body": …}`
+  each time the draft changes, `null` when a new try starts, and one `event: end` frame once the
+  run no longer runs. Any other caller who reads the ask gets the end frame alone, since the draft
+  holds the presser's own reader words and Preserve has not checked it yet. A run writes a
+  heartbeat every 5 s: a run whose heartbeat is 15 s old reads failed with "the rewrite did not
+  finish" and the next press replaces it at once, where it used to wait out the run's age bound; a
+  run of the build before, with no heartbeat of its own, is still read by its age, also on a row
+  whose earlier run this build finished. Rewrite and Define send the record's stable part where
+  the provider's prompt cache holds it, and each call in a run's `calls` and each run record
+  carries `queued_ms`, its wait for the pacer. Migration `20261222175200_ask_rewrite_draft` adds
+  the nullable `ask_rewrites.draft` and `heartbeat_at`; the release before inserts without naming
+  them.
+time: 2026-12-17T21:49:42Z
+custom:
+  Issue: INFRA-3231

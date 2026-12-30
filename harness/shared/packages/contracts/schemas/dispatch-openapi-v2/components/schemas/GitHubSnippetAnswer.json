@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "snippet": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GitHubSnippetLines"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "snippet"
+  ],
+  "type": "object"
+}
