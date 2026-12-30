@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,12 +58,15 @@ type refusedSignIn struct {
 	session    string
 	began, end time.Time
 	err        error
+	by         []string
 }
 
 // rollout is two copies that serve, and a new one whose release changes a table that each sign-in reads.
 type rollout struct {
 	*pathStand
-	change   laterChange
+	change laterChange
+	// older is the settings of the copies that serve, and settings those of the new one.
+	older    []string
 	settings []string
 	tables   string
 	watch    *pgx.Conn
@@ -76,6 +78,7 @@ type rollout struct {
 	tokens   []string
 	signIns  int
 	refused  []refusedSignIn
+	counted  map[string]float64
 	asked    int
 	askedAt  time.Time
 	untold   []refusedSignIn
@@ -84,7 +87,7 @@ type rollout struct {
 
 func newRollout(t *testing.T, change laterChange, ownDatabase bool, copies int) *rollout {
 	t.Helper()
-	r := &rollout{change: change, reads: &databaseReads{}, settings: []string{offersNative, startsOnNative, "BROKER_SWEEP_SECONDS=60", "BROKER_NATS_PATH_POOL_SIZE=2", operatorAndDaemon}}
+	r := &rollout{change: change, reads: &databaseReads{}, older: []string{offersNative, startsOnNative, "BROKER_SWEEP_SECONDS=60", "BROKER_NATS_PATH_POOL_SIZE=2", operatorAndDaemon}}
 	r.tables = storetest.URL(t)
 	databaseURL, setting := r.tables, "BROKER_DATABASE_URL"
 	if ownDatabase {
@@ -93,38 +96,39 @@ func newRollout(t *testing.T, change laterChange, ownDatabase bool, copies int) 
 	r.pathStand = newPathStandOn(t, databaseURL, pathBuild("7s"))
 	r.watch = connectTo(t, r.tables)
 	if ownDatabase {
-		r.settings = append(r.settings, setting+"="+r.tables)
+		r.older = append(r.older, setting+"="+r.tables)
 	}
 	if copies > 0 {
-		r.start(t, slices.Repeat([][]string{r.settings}, copies)...)
-		for i := range 6 {
-			p := r.session(t, fmt.Sprintf("ses_%d", i))
-			token, _, problem := p.token(t, r.brokers[0])
-			if problem != "" {
-				t.Fatalf("the token of %s names the problem %q, want none", p.name, problem)
-			}
-			r.sessions, r.tokens = append(r.sessions, p), append(r.tokens, token)
-		}
+		r.serve(t, copies, r.older)
 	}
-	r.settings = append(r.settings, setting+"="+r.reads.relay(t, r.tables, 2), laterRelease(t, change))
+	r.settings = append(slices.Clone(r.older), setting+"="+r.reads.relay(t, r.tables, 2), laterRelease(t, change))
 	return r
+}
+
+// serve starts the copies that serve before the new one, and the sessions that sign in.
+func (r *rollout) serve(t *testing.T, copies int, settings []string) {
+	t.Helper()
+	r.start(t, slices.Repeat([][]string{settings}, copies)...)
+	r.awaitServing(t, copies)
+	for i := range 6 {
+		p := r.session(t, fmt.Sprintf("ses_%d", i))
+		token, _, problem := p.token(t, r.brokers[0])
+		if problem != "" {
+			t.Fatalf("the token of %s names the problem %q, want none", p.name, problem)
+		}
+		r.sessions, r.tokens = append(r.sessions, p), append(r.tokens, token)
+	}
 }
 
 func (r *rollout) startThird(t *testing.T) {
 	t.Helper()
 	r.began = time.Now()
-	r.third = startBroker(t, brokerOptions{Binary: r.binary, Env: slices.Concat(r.env, r.settings), NoWaitForListening: true})
+	r.third = r.startWaiting(t, r.settings...)
 }
 
 func (r *rollout) thirdIsHealthy(t *testing.T) bool {
 	t.Helper()
-	select {
-	case <-r.third.Exited:
-		t.Fatalf("the third copy ended:\n%s", r.third.Log())
-	default:
-	}
-	addr, _, listens := listeningIn(r.third.Log())
-	return listens && statusOf(t, http.MethodGet, "http://"+addr+"/healthz") == http.StatusOK
+	return isHealthy(t, r.third)
 }
 
 func decisions(t *testing.T, broker *brokerProcess, outcome string) (count float64, reasons []string) {
@@ -144,6 +148,26 @@ func decisions(t *testing.T, broker *brokerProcess, outcome string) (count float
 // betweenTokens keeps the requests to each of two copies below the two a second of api.DefaultTokenLimit.
 const betweenTokens = 300 * time.Millisecond
 
+// newRefusals names each copy and reason that counted a refusal since the last call.
+func (r *rollout) newRefusals(t *testing.T) (by []string) {
+	t.Helper()
+	if r.counted == nil {
+		r.counted = map[string]float64{}
+	}
+	for i, broker := range slices.DeleteFunc(append(slices.Clone(r.brokers), r.third), func(broker *brokerProcess) bool { return broker == nil }) {
+		if len(recordsWith(broker.Log(), "broker metrics listening", nil)) == 0 {
+			continue
+		}
+		for labels, value := range scrapeMetric(t, broker.MetricsAddr(t), "broker_nats_callout_decisions_total") {
+			name := fmt.Sprintf("copy %d with %s", i+1, labels)
+			if strings.Contains(labels, `outcome="refused"`) && value > r.counted[name] {
+				by, r.counted[name] = append(by, name), value
+			}
+		}
+	}
+	return by
+}
+
 // signInOnce signs a session in as a new one: it has no stored path, so its sign-in reads the changes too.
 // Where the lists of projects are changed, the sessions also ask for tokens, each of which reads a list.
 func (r *rollout) signInOnce(t *testing.T) {
@@ -158,13 +182,13 @@ func (r *rollout) signInOnce(t *testing.T) {
 		r.asked++
 		r.askedAt = began
 		if _, path, problem := p.token(t, r.brokers[r.asked%len(r.brokers)]); path != "native" || problem != "" {
-			r.untold = append(r.untold, refusedSignIn{p.name, began, time.Now(), fmt.Errorf("its token names the path %q and the problem %q", path, problem)})
+			r.untold = append(r.untold, refusedSignIn{p.name, began, time.Now(), fmt.Errorf("its token names the path %q", path), []string{fmt.Sprintf("the problem %q", problem)}})
 		}
 		began = time.Now()
 	}
 	in := testwait.Receive(t, "the hub's answer to "+p.name, p.signInMeanwhile(token))
 	if in.err != nil {
-		r.refused = append(r.refused, refusedSignIn{p.name, began, time.Now(), in.err})
+		r.refused = append(r.refused, refusedSignIn{p.name, began, time.Now(), in.err, r.newRefusals(t)})
 		return
 	}
 	in.conn.Close()
@@ -208,52 +232,76 @@ func (r *rollout) requireAllServe(t *testing.T) {
 	})
 }
 
-// watchWaits records when a read of a sign-in has waited for a lock for 100 milliseconds, half of the time
-// that it has. A sign-in that is refused without such a wait met a slow machine.
-func (r *rollout) watchWaits(t *testing.T) (ended func() []time.Time) {
+// askedMeanwhile is one question of watchWaits: its own time says how slow the machine was, and waits that a read of a
+// sign-in waited for a lock.
+type askedMeanwhile struct {
+	began, end time.Time
+	waits      bool
+}
+
+func (a askedMeanwhile) took() time.Duration { return a.end.Sub(a.began) }
+
+const watchEvery = 20 * time.Millisecond
+
+func (r *rollout) watchWaits(t *testing.T) (ended func() []askedMeanwhile) {
 	t.Helper()
 	conn := connectTo(t, r.tables)
 	ctx, stop := context.WithCancel(t.Context())
 	t.Cleanup(stop)
-	seen := make(chan []time.Time, 1)
+	seen := make(chan []askedMeanwhile, 1)
 	go func() {
-		var waits []time.Time
-		defer func() { seen <- waits }()
+		var asked []askedMeanwhile
+		defer func() { seen <- asked }()
 		for ctx.Err() == nil {
-			var waiting bool
-			if conn.QueryRow(ctx, `select exists (select from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'relation'
-				and (query like '%session_path%' or query like '%session_lists%' or query like '%oauth_%') and query not like 'begin%' and query not like 'alter%'
-				and clock_timestamp() - query_start > interval '100 milliseconds')`).Scan(&waiting) == nil && waiting {
-				waits = append(waits, time.Now())
+			one := askedMeanwhile{began: time.Now()}
+			testwait.Pause(watchEvery)
+			if err := conn.QueryRow(ctx, `select exists (select from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'relation'
+				and (query like '%session_path%' or query like '%session_lists%' or query like '%oauth_%') and query not like 'begin%' and query not like 'alter%')`).Scan(&one.waits); err != nil {
+				return
 			}
-			testwait.Pause(20 * time.Millisecond)
+			one.end = time.Now()
+			asked = append(asked, one)
 		}
 	}()
-	return func() []time.Time {
+	return func() []askedMeanwhile {
 		stop()
 		return testwait.Receive(t, "the watch of the locks to end", seen)
 	}
 }
 
-func (r *rollout) requireNobodyKeptOut(t *testing.T, waits []time.Time) {
+// slowMachine is the time of one question of watchWaits, most of it a pause of watchEvery, that shows a machine on
+// which a read of a sign-in can miss its limit of 200 milliseconds without a lock.
+const slowMachine = 60 * time.Millisecond
+
+// requireNobodyKeptOut lets a refusal pass only where a read ran out of its time on a slow machine: the reason says that
+// it was a read, no read waited for a lock meanwhile, and the watch's own questions were slow.
+func (r *rollout) requireNobodyKeptOut(t *testing.T, asked []askedMeanwhile) {
 	t.Helper()
-	behind := 0
-	for _, refused := range slices.Concat(r.refused, r.untold) {
-		if slices.ContainsFunc(waits, func(at time.Time) bool { return at.After(refused.began) && at.Before(refused.end) }) {
-			behind++
-			if behind == 1 {
-				t.Errorf("%s was refused %s after the third copy's start, while a read of its sign-in waited for a lock: %v", refused.session, refused.began.Sub(r.began), refused.err)
-			}
-			continue
-		}
-		t.Logf("%s was refused after %s with no read behind a lock: %v", refused.session, refused.end.Sub(refused.began), refused.err)
+	took := make([]time.Duration, 0, len(asked))
+	for _, one := range asked {
+		took = append(took, one.took())
 	}
-	const slowSignIns = 3
-	byThird, reasons := decisions(t, r.third, "refused")
-	t.Logf("%d sign-ins, %d of them refused, and %d requests for a token, %d of them refused, %d of all these behind a lock; the third copy refused %v; %s after its start all three served",
-		r.signIns, len(r.refused), r.asked, len(r.untold), behind, reasons, time.Since(r.began))
-	if byOthers := float64(len(r.refused)) - byThird; byThird > byOthers+slowSignIns {
-		t.Errorf("the third copy refused %v sign-ins after it was ready, and the two others %v, so that is no slow machine: %q\n%s", byThird, byOthers, reasons, r.third.Log())
+	slices.Sort(took)
+	if len(took) == 0 {
+		t.Fatal("the watch of the locks asked nothing, so this case saw nothing")
+	}
+	t.Logf("%d sign-ins, %d of them refused, and %d requests for a token, %d of them refused; %s after the third copy's start all three served; the watch's questions took %s in the middle, %s at the 99th percentile and %s at most",
+		r.signIns, len(r.refused), r.asked, len(r.untold), time.Since(r.began), took[len(took)/2], took[len(took)*99/100], took[len(took)-1])
+	for _, refused := range slices.Concat(r.refused, r.untold) {
+		var slowest time.Duration
+		behindALock := false
+		for _, one := range asked {
+			if one.end.After(refused.began) && one.began.Before(refused.end) {
+				slowest, behindALock = max(slowest, one.took()), behindALock || one.waits
+			}
+		}
+		aRead := len(refused.by) > 0 && !slices.ContainsFunc(refused.by, func(by string) bool { return !strings.Contains(by, "try_again") })
+		say := t.Errorf
+		if aRead && !behindALock && slowest >= slowMachine {
+			say = t.Logf
+		}
+		say("%s was refused %s after the third copy's start, after %s, by %q: %v; a read waited for a lock meanwhile: %t; the slowest question of the watch took %s",
+			refused.session, refused.began.Sub(r.began), refused.end.Sub(refused.began), refused.by, refused.err, behindALock, slowest)
 	}
 }
 
@@ -284,7 +332,7 @@ func (r *rollout) requireOperatorWhile(t *testing.T, goes func() bool) {
 
 func (r *rollout) awaitHealthyAlone(t *testing.T) {
 	t.Helper()
-	testwait.WithinPolling(t, 25*time.Second, 50*time.Millisecond, "the only copy to be healthy before the tables are changed", func() bool { return r.thirdIsHealthy(t) })
+	testwait.WithinPolling(t, ninetySeconds, 50*time.Millisecond, "the only copy to be healthy before the tables are changed", func() bool { return r.thirdIsHealthy(t) })
 	if r.change.made(t, r.watch) {
 		t.Fatal("the tables were changed before the only copy was healthy, so this case saw nothing")
 	}
@@ -310,7 +358,7 @@ func (r *rollout) requireSessionsGetIn(t *testing.T) {
 	})
 }
 
-// refusal says why the first copy does not let p in, and nothing where it does.
+// refusal says why the first copy does not let p in at its one try, and nothing where it does.
 func (r *rollout) refusal(t *testing.T, p pathSession) string {
 	t.Helper()
 	token, path, problem := p.token(t, r.brokers[0])
@@ -352,29 +400,22 @@ func silentAt(change laterChange, ownDatabase, after bool) func(*testing.T) {
 	}
 }
 
-// heldBy changes a table that a transaction with statement keeps from the change for 10 seconds.
+// heldBy changes a table that a transaction with statement keeps from the change for longer than a copy waits. The new copy has
+// one connection to the login's database, which the change that waits keeps.
 func heldBy(change laterChange, statement string) func(*testing.T) {
 	return func(t *testing.T) {
 		t.Parallel()
 		r := newRollout(t, change, true, 2)
-		holder, err := connectTo(t, r.tables).Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = holder.Rollback(context.WithoutCancel(t.Context())) }()
-		if _, err := holder.Exec(t.Context(), statement); err != nil {
-			t.Fatal(err)
-		}
+		r.settings = append(r.settings, config.NATSLoginDatabaseVariable+"="+r.reads.relay(t, r.tables, 2)+"&pool_max_conns=1")
+		release := holdTable(t, r.tables, statement)
 		var due time.Time
 		holds := true
 		r.keepsNobodyOut(t, func() bool {
 			if due.IsZero() && strings.Contains(r.third.Log(), `"state":"migrating"`) {
 				due = time.Now()
 			}
-			if holds && !due.IsZero() && time.Since(due) > 10*time.Second {
-				if err := holder.Rollback(t.Context()); err != nil {
-					t.Fatal(err)
-				}
+			if holds && !due.IsZero() && time.Since(due) > ninetySeconds {
+				release()
 				holds = false
 			}
 			return holds
@@ -390,12 +431,18 @@ func TestAChangeOfTheTablesKeepsNoSessionOutOnTheLoginsOwnDatabase(t *testing.T)
 
 func TestAChangeThatHasToWaitKeepsNoSessionOutOnTheLoginsOwnDatabase(t *testing.T) {
 	t.Parallel()
-	t.Run("2-silent-before-it-says-whether-a-change-is-due", func(t *testing.T) {
+	t.Run("2-no-database-answers-at-its-address", func(t *testing.T) {
 		t.Parallel()
 		r := newRollout(t, loginChange, true, 2)
-		first := r.reads.hold()
-		r.keepsNobodyOut(t, func() bool { return false })
-		testwait.Receive(t, "the third copy's first connection to go silent", first.process)
+		through, address, database := awayFrom(t, r.tables)
+		r.settings = append(r.settings, config.NATSLoginDatabaseVariable+"="+address)
+		r.keepsNobodyOut(t, func() bool {
+			if time.Since(r.began) < ninetySeconds {
+				return true
+			}
+			through.route(database)
+			return false
+		})
 	})
 	t.Run("4-another-transaction-has-read-the-table", heldBy(loginChange, `select from session_path_changes`))
 	t.Run("4-another-transaction-has-written-to-the-lists", heldBy(listChange,
@@ -422,72 +469,79 @@ func TestAChangeOfTheListsKeepsNoSessionOutOnTheAuthServicesDatabase(t *testing.
 
 func TestAChangeOfTheTablesKeepsNoSessionOutOfALoneOrAnOlderCopy(t *testing.T) {
 	t.Parallel()
-	t.Run("5-the-database-gives-no-answer-and-nobody-else-serves", func(t *testing.T) {
-		t.Parallel()
-		r := newRollout(t, loginChange, true, 2)
-		for _, broker := range r.brokers {
-			stopBroker(t, broker)
-		}
-		r.brokers = nil
-		r.reads.goSilent()
-		r.startThird(t)
-		r.awaitHealthyAlone(t)
-		away := time.Now()
-		r.requireOperatorWhile(t, func() bool { return time.Since(away) < 3*time.Second })
-		r.reads.speak()
-		back := time.Now()
-		r.requireOperatorWhile(t, func() bool { return !r.change.made(t, r.watch) && time.Since(back) < 20*time.Second })
-		r.requireSessionsGetIn(t)
-	})
+	for name, dueFirst := range map[string]bool{
+		"5-the-database-gives-no-answer-and-nobody-else-serves":                       false,
+		"5-the-database-gives-no-answer-after-a-change-is-due-and-nobody-else-serves": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRollout(t, loginChange, true, 2)
+			release := holdTable(t, r.tables, `select from session_path_changes`)
+			if !dueFirst {
+				r.reads.goSilent()
+			}
+			r.startThird(t)
+			if dueFirst {
+				testwait.Eventually(t, "the change to be due", func() bool { return strings.Contains(r.third.Log(), `"state":"migrating"`) })
+				r.reads.goSilent()
+			}
+			for _, broker := range r.brokers {
+				stopBroker(t, broker)
+			}
+			r.brokers = nil
+			r.awaitHealthyAlone(t)
+			away := time.Now()
+			r.requireOperatorWhile(t, func() bool { return time.Since(away) < 3*time.Second })
+			release()
+			r.reads.speak()
+			back := time.Now()
+			r.requireOperatorWhile(t, func() bool { return !r.change.made(t, r.watch) && time.Since(back) < 25*time.Second })
+			r.requireSessionsGetIn(t)
+		})
+	}
 
 	t.Run("6-nobody-else-serves-and-the-table-is-held", func(t *testing.T) {
 		t.Parallel()
 		r := newRollout(t, loginChange, true, 0)
-		holder, err := connectTo(t, r.tables).Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = holder.Rollback(context.WithoutCancel(t.Context())) }()
-		if _, err := holder.Exec(t.Context(), `lock table session_path_changes in access share mode`); err != nil {
-			t.Fatal(err)
-		}
-		held := time.Now()
+		release := holdTable(t, r.tables, `select from session_path_changes`)
 		r.startThird(t)
+		testwait.Pause(3 * time.Second)
+		next := r.startWaiting(t, r.settings...)
 		r.awaitHealthyAlone(t)
-		r.requireOperatorWhile(t, func() bool { return time.Since(held) < 30*time.Second })
+		joined := time.Now()
+		r.requireOperatorWhile(t, func() bool { return time.Since(joined) < ninetySeconds })
 		if r.change.made(t, r.watch) {
 			t.Error("the table was changed while something else held it")
 		}
-		if err := holder.Rollback(t.Context()); err != nil {
-			t.Fatal(err)
-		}
+		release()
 		r.requireSessionsGetIn(t)
+		testwait.Eventually(t, "the copy that started after it to be healthy too", func() bool { return isHealthy(t, next) })
 	})
+}
 
-	t.Run("7-the-release-before-serves-on-the-changed-tables", func(t *testing.T) {
-		t.Parallel()
-		before := releaseBefore(t)
-		for name, change := range map[string]laterChange{"login": loginChange, "lists": listChange, "tokens": tokenChange} {
+func TestTheReleaseBeforeLetsEachNewSessionInAtItsFirstTryOnTheChangedTables(t *testing.T) {
+	t.Parallel()
+	before := releaseBefore(t)
+	for name, change := range map[string]laterChange{"login": loginChange, "lists": listChange, "tokens": tokenChange} {
+		t.Run("7-the-release-before-serves-on-the-changed-"+name, func(t *testing.T) {
 			r := newRollout(t, change, false, 0)
 			r.startThird(t)
 			testwait.Eventually(t, "the new release to change the tables and be healthy", func() bool { return r.change.made(t, r.watch) && r.thirdIsHealthy(t) })
 			stopBroker(t, r.third)
-			r.brokers, r.binary = nil, before
+			r.runs(t, before)
 			r.start(t, r.settings)
+			testwait.Until(t, "the older release to have prepared the statements of a sign-in, which its first one would else wait for on any table", func() (int, bool) {
+				prepared := countRows(t, r.watch, `select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and query ~ 'session_(paths|lists)'`)
+				return prepared, prepared >= 2
+			})
 			for i := range 4 {
 				p := r.session(t, fmt.Sprintf("ses_%s_%d", name, i))
-				for asked := time.Now(); ; testwait.Pause(2 * time.Second) {
-					refusal := r.refusal(t, p)
-					if refusal == "" {
-						break
-					}
-					if time.Since(asked) > 10*time.Second {
-						t.Fatalf("the release before keeps %s out on the changed tables: %s", p.name, refusal)
-					}
+				if refusal := r.refusal(t, p); refusal != "" {
+					t.Errorf("the release before refuses %s at its first try on the changed tables: %s", p.name, refusal)
 				}
 			}
-		}
-	})
+		})
+	}
 }
 
 func TestAStartWhoseReadOfItsOwnDatabaseGoesSilentGoesOn(t *testing.T) {

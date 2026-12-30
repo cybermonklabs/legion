@@ -3,12 +3,12 @@
 # must fail: TestTheTablesStandInTheOneSchemaOfTheAddress
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -251,7 +251,7 @@
- 	if err != nil {
- 		return "", err
- 	}
--	if schema == "" || strings.Trim(schema, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
-+	if schema == "" || strings.Trim(schema, "abcdefghijklmnopqrstuvwxyz0123456789_ \t\n") != "" {
+@@ -271,7 +271,7 @@
+ 	switch {
+ 	case named > 1:
+ 		return "", fmt.Errorf("%s: it names search_path more than once, in small letters and in capitals", setting)
+-	case schema == "" || strings.Trim(schema, "abcdefghijklmnopqrstuvwxyz0123456789_") != "":
++	case schema == "" || strings.Trim(schema, "abcdefghijklmnopqrstuvwxyz0123456789_ \t\n") != "":
  		return "", fmt.Errorf("%s: its search_path is not the name of one schema, in which the tables of the NATS login stand, of the letters a to z, digits and _ alone", setting)
  	}
- 	return schema, nil
+ 	pgdsn.SetRuntimeParam(params, "search_path", schema)

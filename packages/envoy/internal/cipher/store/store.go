@@ -259,6 +259,8 @@ func (s *Store) MigrateSet(ctx context.Context, set MigrationSet) error {
 	if err != nil {
 		return fmt.Errorf("migrations refused, none applied: %w", err)
 	}
+	ctx, ended := context.WithCancel(ctx)
+	defer ended()
 	for {
 		lost, err := s.overOneConnection(ctx, func(ctx context.Context, conn *pgxpool.Conn) error {
 			return s.migrateOver(ctx, conn, set, migrations)
@@ -352,7 +354,7 @@ func (s *Store) migrateOver(ctx context.Context, conn *pgxpool.Conn, set Migrati
 		}
 		migration := migrations[pos]
 		if migration.OneQuery {
-			if err := run.ExecOneQuery(ctx, conn.Conn(), migrationsLockKey, set.Table, migration); err != nil && !isRecorded(ctx, conn, set.Table, migration) {
+			if err := run.ExecOneQuery(ctx, conn.Conn(), migrationsLockKey, set.Table, migration); err != nil {
 				return err
 			}
 			continue
@@ -383,12 +385,6 @@ func (s *Store) migrateOver(ctx context.Context, conn *pgxpool.Conn, set Migrati
 		pos++
 	}
 	return nil
-}
-
-func isRecorded(ctx context.Context, conn *pgxpool.Conn, table string, migration pgmigrate.Migration) bool {
-	var recorded bool
-	err := conn.QueryRow(ctx, `select exists (select from `+pgx.Identifier{table}.Sanitize()+` where version = $1::bigint)`, pgx.QueryExecModeExec, migration.Version).Scan(&recorded)
-	return err == nil && recorded
 }
 
 func inMigrationLockTx(ctx context.Context, conn *pgxpool.Conn, locking pgmigrate.Locking, fn func(pgx.Tx) error) error {
@@ -426,9 +422,7 @@ func (s *Store) CheckSetVersions(ctx context.Context, set MigrationSet) (*pgmigr
 
 func releaseMigrationConn(ctx context.Context, conn *pgxpool.Conn) {
 	if conn.Conn().IsClosed() {
-		// pgx waits up to 15 seconds for the server's end of a connection that it gave up, and the pool keeps its place
-		// that long.
-		_ = conn.Conn().PgConn().Conn().Close()
+		CloseUnanswered(conn.Conn())
 		conn.Release()
 		return
 	}

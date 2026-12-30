@@ -1,14 +1,14 @@
-# nats-session-path-login-joins-a-hub-before-its-refusal: a copy whose database records another build's migration asks whether another copy serves, and joins the hub before its migrations refuse the database.
+# nats-session-path-login-joins-a-hub-before-its-refusal: a copy whose database records another build's migration waits for its migrations to refuse it, and joins the hub before they do.
 # package: ./cmd/cipherd/
 # must fail: TestAStartRefusesALoginDatabaseThatRecordsOtherMigrations/recorded-before-the-start
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -81,7 +81,7 @@
+@@ -76,7 +76,7 @@
+ 		return false, fmt.Errorf("read which tables of the NATS login are made: %w", err)
  	}
  	check := pgmigrate.CheckRecorded(migrations, recorded)
- 	due = len(check.Pending)+len(check.Backfills)+len(check.Refusals) > 0
--	return due, len(check.Refusals) == 0 && !slices.Contains(check.Pending, copiesMigration), nil
-+	return due, !slices.Contains(check.Pending, copiesMigration), nil
- }
- 
- // Migrate makes the login's tables, and takes the ones that are there as they are. Each migration is
+-	if len(check.Refusals) > 0 {
++	if len(check.Refusals) > 1 {
+ 		return false, fmt.Errorf("migrate the tables of the NATS login: %w", pgmigrate.Labelled(versionTable, errors.Join(check.Refusals...)))
+ 	}
+ 	return len(check.Pending)+len(check.Backfills) > 0, nil
