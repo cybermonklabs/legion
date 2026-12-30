@@ -87,6 +87,31 @@ func TestReduceFilterSubjects(t *testing.T) {
 			subjects: []string{"notifications.github.o.r.>", "notifications.agent.ses_a", "notifications.dispatch.issue.K-1.>"},
 			want:     []string{"notifications.agent.ses_a", "notifications.dispatch.issue.K-1.>", "notifications.github.o.r.>"},
 		},
+		{
+			name:     "two private subjects that overlap in part both stay",
+			subjects: []string{"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.comment.>", "private.*.notifications.dispatch.issue.*.INFRA-12.*.created"},
+			want:     []string{"private.*.notifications.dispatch.issue.*.INFRA-12.*.created", "private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.comment.>"},
+		},
+		{
+			name: "private subjects drop a duplicate and a contained one and keep a disjoint one",
+			subjects: []string{
+				"private.*.notifications.dispatch.issue.*.INFRA-12.*.created",
+				"private.OTHER.notifications.dispatch.issue.OTHER.OTHER-1.>",
+				"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.comment.>",
+				"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.comment.created",
+				"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.comment.>",
+			},
+			want: []string{
+				"private.*.notifications.dispatch.issue.*.INFRA-12.*.created",
+				"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.comment.>",
+				"private.OTHER.notifications.dispatch.issue.OTHER.OTHER-1.>",
+			},
+		},
+		{
+			name:     "a wildcard first token still merges with a private subject",
+			subjects: []string{"private.*.x", "*.INFRA.x"},
+			want:     []string{">"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := ReduceFilterSubjects(tc.subjects)
@@ -95,12 +120,83 @@ func TestReduceFilterSubjects(t *testing.T) {
 			}
 			for i, a := range got {
 				for _, b := range got[i+1:] {
-					if subjectsOverlap(a, b) {
+					if SubjectContains(a, b) || SubjectContains(b, a) {
+						t.Fatalf("ReduceFilterSubjects(%q) = %q, where one of %q and %q contains the other", tc.subjects, got, a, b)
+					}
+					private := strings.HasPrefix(a, "private.") && strings.HasPrefix(b, "private.")
+					if !private && subjectsOverlap(a, b) {
 						t.Fatalf("ReduceFilterSubjects(%q) = %q, where %q and %q overlap", tc.subjects, got, a, b)
 					}
 				}
 			}
+			if again := ReduceFilterSubjects(got); !slices.Equal(again, got) {
+				t.Fatalf("ReduceFilterSubjects(%q) = %q, want its own result unchanged", got, again)
+			}
 		})
+	}
+}
+
+func TestAPassOverPrivateFiltersThatOverlapInPartWeighsEachPairOnceAndMergesNone(t *testing.T) {
+	t.Parallel()
+	subjects := []string{
+		"private.*.notifications.dispatch.issue.*.INFRA-12.*.created",
+		"private.*.notifications.dispatch.issue.*.INFRA-12.comment.*",
+		"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.comment.>",
+	}
+	pass := make([]filterSubject, 0, len(subjects))
+	for _, subject := range subjects {
+		pass = append(pass, filterSubject{subject: subject, tokens: strings.Split(subject, ".")})
+	}
+	reduced, merged, weighed := reduceFilterPairs(pass)
+	kept := make([]string, len(reduced))
+	for index, filter := range reduced {
+		kept[index] = filter.subject
+	}
+	if merged || weighed != 3 || !slices.Equal(kept, subjects) {
+		t.Fatalf("one pass kept %q, merged %t, weighed %d pairs; want all of %q, no merge, 3 pairs", kept, merged, weighed, subjects)
+	}
+}
+
+func TestChangingOneReturnedSessionFilterLeavesTheOthers(t *testing.T) {
+	t.Parallel()
+	own := SessionOwnSubjects("ses_views")
+	follows := []string{
+		"notifications.dispatch.issue.INFRA-12.>",
+		"notifications.dispatch.issue.INFRA.INFRA-12.>",
+		"notifications.dispatch.issue.*.INFRA-13.*.created",
+		"notifications.dispatch.issue.INFRA-13.comment.>",
+		"notifications.team.deploy-squad",
+	}
+	given := slices.Clone(follows)
+	clones := func(reduced []ReducedSessionFilter) []ReducedSessionFilter {
+		cloned := slices.Clone(reduced)
+		for index := range cloned {
+			cloned[index].Fed = slices.Clone(cloned[index].Fed)
+		}
+		return cloned
+	}
+	want := clones(SessionConsumerReduction(own, follows))
+	for index := range want {
+		reduced := SessionConsumerReduction(own, follows)
+		appended := append(reduced[index].Fed, "appended")
+		if !equalReductions(reduced, want) {
+			t.Fatalf("appending to the follows of %s gave %q and left %q, want %q", want[index].Subject, appended, reduced, want)
+		}
+		for name := range reduced[index].Fed {
+			reduced[index].Fed[name] = "changed"
+		}
+		reduced[index] = want[index]
+		if !equalReductions(reduced, want) || !slices.Equal(follows, given) {
+			t.Fatalf("changing the follows of %s left the other filters %q and the follows given %q, want %q and %q", want[index].Subject, reduced, follows, want, given)
+		}
+	}
+
+	filters, again := SessionConsumerFilters(own, follows), SessionConsumerFilters(own, follows)
+	for index := range filters {
+		filters[index] += ".changed"
+		if !slices.Equal(filters[index+1:], again[index+1:]) || again[index] != want[index].Subject {
+			t.Fatalf("changing filter %d left %q and a second result %q, want the subjects of %q", index, filters, again, want)
+		}
 	}
 }
 

@@ -30,37 +30,56 @@ func PrivateDispatchIssueSubjectParts(subject string) (project, issue, kind stri
 	return project, issue, kind, true
 }
 
-func PrivateDispatchIssueFilter(topic string) (string, bool) {
-	parts := strings.Split(topic, ".")
-	family := [...]string{"notifications", "dispatch", "issue"}
-	for index, literal := range family {
-		if index >= len(parts) {
-			return "", false
+func privateDispatchIssueFilterParts(topic string) (project, rest string, valid bool) {
+	rest, more := topic, true
+	for _, literal := range [...]string{"notifications", "dispatch", "issue"} {
+		if !more {
+			return "", "", false
 		}
-		if parts[index] == ">" && index == len(parts)-1 {
-			return "private.*." + DispatchIssueTopicPrefix + ">", true
+		var token string
+		token, rest, more = strings.Cut(rest, ".")
+		if token == ">" && !more {
+			return "*", ">", true
 		}
-		if parts[index] != literal && parts[index] != "*" {
-			return "", false
-		}
-	}
-	if len(parts) == len(family) {
-		return "", false
-	}
-	for index, part := range parts[3:] {
-		if part == "" || strings.ContainsAny(part, " \t\r\n") || strings.Contains(part, "*") && part != "*" || strings.Contains(part, ">") && (part != ">" || index+4 != len(parts)) {
-			return "", false
+		if token != literal && token != "*" {
+			return "", "", false
 		}
 	}
-	project := parts[3]
-	if _, legacy := IssueProject(project); legacy {
-		return "private.*." + DispatchIssueTopicPrefix + strings.Join(parts[3:], "."), true
+	if !more {
+		return "", "", false
 	}
-	if project == ">" {
-		project = "*"
+	for remaining := rest; more; {
+		var token string
+		token, remaining, more = strings.Cut(remaining, ".")
+		if token == "" || strings.ContainsAny(token, " \t\r\n") || strings.Contains(token, "*") && token != "*" || strings.Contains(token, ">") && (token != ">" || more) {
+			return "", "", false
+		}
+	}
+	project, _, _ = strings.Cut(rest, ".")
+	if _, legacy := IssueProject(project); legacy || project == ">" {
+		return "*", rest, true
 	}
 	if project != "*" && !projectKey.MatchString(project) {
+		return "", "", false
+	}
+	return project, rest, true
+}
+
+func PrivateDispatchIssueFilter(topic string) (string, bool) {
+	project, rest, valid := privateDispatchIssueFilterParts(topic)
+	if !valid {
 		return "", false
 	}
-	return "private." + project + "." + DispatchIssueTopicPrefix + strings.Join(parts[3:], "."), true
+	return PrivatePrefix + project + "." + DispatchIssueTopicPrefix + rest, true
+}
+
+// AppendPrivateDispatchIssueFilter appends to dst the filter PrivateDispatchIssueFilter gives for
+// topic and reports true. For a topic that has none, it returns dst as it was and false.
+func AppendPrivateDispatchIssueFilter(dst []byte, topic string) ([]byte, bool) {
+	project, rest, valid := privateDispatchIssueFilterParts(topic)
+	if !valid {
+		return dst, false
+	}
+	dst = append(append(append(dst, PrivatePrefix...), project...), '.')
+	return append(append(dst, DispatchIssueTopicPrefix...), rest...), true
 }

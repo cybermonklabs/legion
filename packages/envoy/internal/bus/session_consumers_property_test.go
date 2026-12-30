@@ -138,9 +138,11 @@ func coveredBy(filters [][]string, subject []string) bool {
 func followFilters(session string, follows []string) []string {
 	forms := contracts.TopicForms(contracts.LegacyAgentSubject(session))
 	for _, follow := range follows {
-		forms = append(forms, contracts.TopicForms(follow)...)
-		if private, valid := contracts.PrivateDispatchIssueFilter(follow); valid {
-			forms = append(forms, private)
+		for _, form := range contracts.TopicForms(follow) {
+			forms = append(forms, form)
+			if private, valid := contracts.PrivateDispatchIssueFilter(form); valid {
+				forms = append(forms, private)
+			}
 		}
 	}
 	return ReduceFilterSubjects(forms)

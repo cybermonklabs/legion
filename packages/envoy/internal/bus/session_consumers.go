@@ -995,17 +995,35 @@ func sessionConsumerTarget(sessionID string, subjects []string) (string, []strin
 
 // SessionConsumerFilters is the filter subjects of the consumer of a session whose own subjects are
 // own (SessionOwnSubjects) and that follows follows. The follows and the session's agent subject,
-// each in every form (contracts.TopicForms), are reduced to filters that do not overlap
-// (ReduceFilterSubjects), and the per-session forms join them as they are, less any filter that
-// another contains. A follow may overlap a form in part, which the server takes: it refuses only a
-// filter that another contains, and delivers a message two filters match once.
+// each in every form (contracts.TopicForms) and each form with its private issue filter
+// (contracts.PrivateDispatchIssueFilter), are reduced (ReduceFilterSubjects): a filter that another
+// contains goes, and two public filters that overlap in part merge into filters that cover both.
+// Two private filters that overlap in part both stay, since a merged one would take private events
+// that no follow takes. The per-session forms join them as they are, less any filter that another
+// contains. The server takes filters that overlap in part: it refuses only a filter that another
+// contains, and delivers a message two filters match once.
 func SessionConsumerFilters(own, follows []string) []string {
-	joined := joinedSessionFilters(own, follows, false)
-	filters := make([]string, len(joined))
-	for index, filter := range joined {
-		filters[index] = filter.subject
+	return copiedSubjects(joinedSessionFilters(own, follows, false))
+}
+
+func copiedSubjects(filters []filterSubject) []string {
+	size := 0
+	for _, filter := range filters {
+		size += len(filter.subject)
 	}
-	return filters
+	var text strings.Builder
+	text.Grow(size)
+	for _, filter := range filters {
+		text.WriteString(filter.subject)
+	}
+	joined, start := text.String(), 0
+	subjects := make([]string, len(filters))
+	for index, filter := range filters {
+		end := start + len(filter.subject)
+		subjects[index] = joined[start:end]
+		start = end
+	}
+	return subjects
 }
 
 func joinedSessionFilters(own, follows []string, track bool) []filterSubject {
@@ -1043,25 +1061,31 @@ func SessionConsumerReduction(own, follows []string) []ReducedSessionFilter {
 	if len(joined) == 0 {
 		return nil
 	}
+	size := 0
+	for _, filter := range joined {
+		size += len(filter.fed)
+	}
+	names := make([]string, 0, size)
+	subjects := copiedSubjects(joined)
 	filters := make([]ReducedSessionFilter, len(joined))
 	for index, filter := range joined {
 		slices.Sort(filter.fed)
-		names := make([]string, 0, len(filter.fed))
+		start := len(names)
 		for _, subject := range slices.Compact(filter.fed) {
 			if subject < len(follows) {
 				names = append(names, follows[subject])
 			}
 		}
-		filters[index] = ReducedSessionFilter{Subject: filter.subject, Fed: names}
+		filters[index] = ReducedSessionFilter{Subject: subjects[index], Fed: names[start:len(names):len(names)]}
 	}
 	return filters
 }
 
 func sessionConsumerForms(subjects []string, track bool) ([]string, []int) {
-	forms := make([]string, 0, 2*len(subjects))
+	forms := make([]string, 0, 4*len(subjects))
 	var fedBy []int
 	if track {
-		fedBy = make([]int, 0, 2*len(subjects))
+		fedBy = make([]int, 0, 4*len(subjects))
 	}
 	for index, subject := range subjects {
 		if IsTaskSubagentAgentTopic(subject) {
@@ -1074,24 +1098,46 @@ func sessionConsumerForms(subjects []string, track bool) ([]string, []int) {
 			if legacy, ok := contracts.LegacyTwin(subject); ok {
 				subject = legacy
 			}
-			forms = append(forms, subject)
-			if track {
-				fedBy = append(fedBy, index)
-			}
+		}
+		forms = append(forms, subject)
+		if track {
+			fedBy = append(fedBy, index)
+		}
+	}
+	forms, fedBy = withDerivedForms(forms, fedBy, appendSessionTopicTwin)
+	return withDerivedForms(forms, fedBy, contracts.AppendPrivateDispatchIssueFilter)
+}
+
+func appendSessionTopicTwin(dst []byte, topic string) ([]byte, bool) {
+	if IsTaskSubagentAgentTopic(topic) {
+		return dst, false
+	}
+	return contracts.AppendTopicTwin(dst, topic)
+}
+
+const derivedFormExtra = 24
+
+func withDerivedForms(forms []string, fedBy []int, derive func(dst []byte, form string) ([]byte, bool)) ([]string, []int) {
+	size := 0
+	for _, form := range forms {
+		size += len(form) + derivedFormExtra
+	}
+	text := make([]byte, 0, size)
+	ends := make([]int, len(forms))
+	for index, form := range forms {
+		text, _ = derive(text, form)
+		ends[index] = len(text)
+	}
+	derived, start := string(text), 0
+	for index, end := range ends {
+		if end == start {
 			continue
 		}
-		for _, form := range contracts.TopicForms(subject) {
-			forms = append(forms, form)
-			if track {
-				fedBy = append(fedBy, index)
-			}
+		forms = append(forms, derived[start:end])
+		if fedBy != nil {
+			fedBy = append(fedBy, fedBy[index])
 		}
-		if private, valid := contracts.PrivateDispatchIssueFilter(subject); valid {
-			forms = append(forms, private)
-			if track {
-				fedBy = append(fedBy, index)
-			}
-		}
+		start = end
 	}
 	return forms, fedBy
 }

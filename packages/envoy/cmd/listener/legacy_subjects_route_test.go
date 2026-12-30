@@ -53,6 +53,8 @@ func TestARegistrationInTheOldFormIsToldTheNewFormAndReceivesEither(t *testing.T
 		"notifications.envoy.notice.*." + sessionID,
 		legacy,
 		current,
+		"private.*.notifications.dispatch.issue.INFRA-12.>",
+		"private.INFRA.notifications.dispatch.issue.INFRA.INFRA-12.>",
 	}
 	slices.Sort(want)
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {

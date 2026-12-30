@@ -309,6 +309,45 @@ func TestATopicsFormsAreItselfAndItsOtherForm(t *testing.T) {
 	}
 }
 
+func TestAppendTopicTwinAppendsTheOtherFormOrNothing(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ topic, appended string }{
+		{"notifications.dispatch.issue.INFRA-12.>", "notifications.dispatch.issue.INFRA.INFRA-12.>"},
+		{"notifications.dispatch.issue.INFRA.INFRA-12.>", "notifications.dispatch.issue.INFRA-12.>"},
+		{"notifications.agent.ses_a", "notifications.agent.*.ses_a"},
+		{"notifications.agent.INFRA.ses_a", "notifications.agent.ses_a"},
+		{"notifications.role.legion-infra-architect", "notifications.role.INFRA.legion-infra-architect"},
+		{"notifications.envoy.exceptions.notifications.dispatch.issue.INFRA-12.>", "notifications.envoy.exceptions.notifications.dispatch.issue.INFRA.INFRA-12.>"},
+		{"notifications.envoy.exceptions.notifications.dispatch.issue.INFRA.INFRA-12.>", "notifications.envoy.exceptions.notifications.dispatch.issue.INFRA-12.>"},
+		{"notifications.envoy.exceptions.notifications.github.o.r.push", ""},
+		{"notifications.envoy.kept.role.legion-infra-architect", "notifications.envoy.kept.role.INFRA.legion-infra-architect"},
+		{"notifications.envoy.kept.role.INFRA.legion-infra-architect", "notifications.envoy.kept.role.legion-infra-architect"},
+		{"notifications.envoy.kept.cursor.reviewer", "notifications.envoy.kept.cursor._.reviewer"},
+		{"notifications.envoy.kept.daemon.INFRA.reviewer", ""},
+		{"notifications.dispatch.issue.*.INFRA-12.>", ""},
+	} {
+		requireAppends(t, "AppendTopicTwin", AppendTopicTwin, row.topic, row.appended)
+	}
+}
+
+func TestAppendTopicTwinAppendsTheSecondOfTheTopicsForms(t *testing.T) {
+	t.Parallel()
+	fixture := readSubjectProjectFixture(t)
+	var topics []string
+	for _, row := range fixture.CanonicalTopic {
+		topics = append(topics, row.Topic, row.Canonical)
+	}
+	for _, row := range fixture.LegacyTwin {
+		topics = append(topics, row.Canonical)
+	}
+	for _, row := range fixture.TopicForms {
+		topics = append(topics, row.Topic)
+	}
+	for _, topic := range topics {
+		requireAppends(t, "AppendTopicTwin", AppendTopicTwin, topic, strings.Join(TopicForms(topic)[1:], " and "))
+	}
+}
+
 func TestARoleClaimIsKeyedByItsBareNameUnlessItsProjectDiffers(t *testing.T) {
 	t.Parallel()
 	for _, row := range readSubjectProjectFixture(t).RoleClaimKey {
