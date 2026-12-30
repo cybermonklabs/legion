@@ -207,7 +207,8 @@ func checkSharedStepSnapshot(t *testing.T, proveCoverage bool) {
 		start.Read.Totals.Read != 1 || !slices.Equal(start.Read.Totals.Counts, []shimwire.ModelCount{{Model: model, Calls: 1}}) {
 		t.Fatalf("open step %s has start %+v, want one call in the first snapshot of launch 2", run.Kept.ID, start)
 	}
-	reportID, reportVersion := board.writeHandoffBodyOf(issue.Key, session, "plan", handoffReport(issue.Key, session, "plan"))
+	client := typedPlanDispatchClient(t, board.cfg)
+	report := writeModelCountPlan(t, client, issue.Key, session)
 
 	completeCall()
 	awaitCall()
@@ -235,7 +236,7 @@ func checkSharedStepSnapshot(t *testing.T, proveCoverage bool) {
 	ended := make(chan error, 1)
 	go func() {
 		ended <- applyResult(complete(t, ctx, pool, "complete-shared-snapshot-step", intake.HandoffComplete{Issue: issue.Key, Generation: 1,
-			Role: claim.RolePlanner, Claim: planner, Entry: run.Entry.Entry, Summary: "Planned.", HandoffRecord: reportID, HandoffVersion: reportVersion}, engine))
+			Role: claim.RolePlanner, Claim: planner, Entry: run.Entry.Entry, Summary: "Planned.", HandoffRecord: report.ID, HandoffVersion: report.Version}, engine))
 	}()
 	endSample := testwait.Receive(t, "the handoff's sampler to capture the end boundary", samples)
 	if token := testwait.Receive(t, "the handoff to join the earlier request", joined); token != planner {
@@ -336,7 +337,7 @@ func checkSharedStepSnapshot(t *testing.T, proveCoverage bool) {
 	}
 
 	settled := writes()
-	runner := &outbox{dispatch: typedPlanDispatchClient(t, board.cfg)}
+	runner := &outbox{dispatch: client}
 	for _, write := range settled {
 		if err := runner.publishStepRecord(ctx, record.OutboxRow{Issue: issue.Key, Kind: record.OutboxKindStepRecord}, write); err != nil {
 			t.Fatal(err)

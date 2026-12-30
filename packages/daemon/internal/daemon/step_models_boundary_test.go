@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -199,12 +200,13 @@ func checkAgentEndedStepModelCounts(t *testing.T, finalRoute string, lateAnswer,
 
 	answer()
 	answer()
-	reportID, reportVersion := board.writeHandoffBodyOf(issue.Key, "ses-model-counts", "plan", handoffReport(issue.Key, "ses-model-counts", "plan"))
+	client := typedPlanDispatchClient(t, board.cfg)
+	report := writeModelCountPlan(t, client, issue.Key, "ses-model-counts")
 	holdDiscovery = finalRoute != ""
 	ended := make(chan error, 1)
 	go func() {
 		result, err := complete(t, ctx, pool, "complete-retained-planning", intake.HandoffComplete{Issue: issue.Key, Generation: 1,
-			Role: claim.RolePlanner, Claim: planner, Entry: run.Entry.Entry, Summary: "Planned.", HandoffRecord: reportID, HandoffVersion: reportVersion}, engine)
+			Role: claim.RolePlanner, Claim: planner, Entry: run.Entry.Entry, Summary: "Planned.", HandoffRecord: report.ID, HandoffVersion: report.Version}, engine)
 		if err == nil && (result.Refusal != nil || result.Unspent || result.Duplicate) {
 			err = fmt.Errorf("complete retained planning: %+v", result)
 		}
@@ -223,7 +225,7 @@ func checkAgentEndedStepModelCounts(t *testing.T, finalRoute string, lateAnswer,
 	if err := testwait.ReceiveWithin(t, 2*time.Second, "the planner's committed handoff", "the model sampler must be off the fact's critical path", ended); err != nil {
 		t.Fatal(err)
 	}
-	runner := &outbox{dispatch: typedPlanDispatchClient(t, board.cfg)}
+	runner := &outbox{dispatch: client}
 	publish := func(row record.StepRecord) {
 		if err := runner.publishStepRecord(ctx, record.OutboxRow{Issue: issue.Key, Kind: record.OutboxKindStepRecord}, row); err != nil {
 			t.Fatal(err)
@@ -433,6 +435,18 @@ func checkAgentEndedStepModelCounts(t *testing.T, finalRoute string, lateAnswer,
 		t.Fatalf("published planner step = %+v, error %v, want two calls to %s on ended run %s", got, err, model, run.Kept.ID)
 	}
 	t.Logf("Dispatch published two calls to %s on %s after nonfinal reads 2 and 3 of generation 2", model, got.ID)
+}
+
+func writeModelCountPlan(t *testing.T, client *dispatch.HTTPClient, issue, session string) dispatch.Handoff {
+	t.Helper()
+	report, err := client.WriteHandoff(t.Context(), dispatch.HandoffWrite{
+		Issue: issue, Phase: "plan", Session: session,
+		Body: handoffReport(issue, session, "plan"), Key: "model-count-plan-" + issue,
+	})
+	if err != nil || report.ID == "" || report.Version < 1 || report.StepSession != session {
+		t.Fatalf("write the plan of %s for %s: handoff %+v, error %v", issue, session, report, err)
+	}
+	return report
 }
 
 func showBoundaryAnswers[T any](answers *[]T) string {
