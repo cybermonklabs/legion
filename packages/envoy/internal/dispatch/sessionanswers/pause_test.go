@@ -14,9 +14,7 @@ import (
 // A pause that its context ends returns the context's error with the fill still paused: a read
 // that has run longer than SlowRead and never ends holds it, so the pause asks again each
 // PauseAskEvery until the context ends on its third wait, and it logs the caller's line that the
-// fill paused and not the one that it continues. The keyword fill's test
-// (textversions.TestThePauseFollowsTheAnswersReadsThisProcessServes) holds every way a pause ends
-// on its reads; this is the way it ends on its context, which a fill stopping takes.
+// fill paused and not the one that it continues. A fill stopping ends its pause this way.
 func TestAPauseItsContextEndsReturnsTheContextsError(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
