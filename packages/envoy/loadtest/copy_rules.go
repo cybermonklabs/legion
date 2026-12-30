@@ -1183,6 +1183,12 @@ var copyRules = map[string]copyTableRule{
 		PrivateScrubWhere: `(
 			exists (select 1 from jsonb_array_elements_text(coalesce(t.filters->'projects', '[]'::jsonb)) p(key) where p.key = any($1::text[]))
 			or t.filters->>'number_project' = any($1::text[])
+			or case
+				when t.filters->'projects' is null and t.filters->'project_count' is null then false
+				when jsonb_typeof(t.filters->'project_count') = 'number' then (t.filters->>'project_count')::numeric % 1 <> 0
+					or (t.filters->>'project_count')::numeric > jsonb_array_length(coalesce(t.filters->'projects', '[]'::jsonb))
+				else true
+			end
 			or exists (
 				select 1 from unnest(t.result_kinds, t.result_ids) as r(kind, id)
 				where (r.kind = 'issue' and exists (select 1 from issues i where i.key = r.id and i.project_key = any($1::text[])))
