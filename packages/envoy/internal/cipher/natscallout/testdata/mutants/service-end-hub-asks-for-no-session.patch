@@ -1,0 +1,16 @@
+# service-end-hub-asks-for-no-session: the hub does not ask whether the operator has ended the pod or the account of a session's token.
+# package: ./internal/cipher/natscallout/
+# must fail: TestASessionWhosePodOrAccountHasEndedIsRefused/an_ended_pod
+# must fail: TestASessionWhosePodOrAccountHasEndedIsRefused/an_ended_account
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -517,9 +517,6 @@
+ 		expires = longest
+ 	}
+ 	decision.Expires = expires
+-	if refused := sessionEnded(ctx, deps, answer.Records); refused != nil {
+-		return Decision{}, refused
+-	}
+ 	decision, err = outsideTheHold(ctx, deps, decision)
+ 	if err != nil {
+ 		return Decision{}, err

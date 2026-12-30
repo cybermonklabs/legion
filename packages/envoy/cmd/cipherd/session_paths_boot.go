@@ -69,6 +69,9 @@ type sessionPaths struct {
 
 func preparesASignIn(schema string) func(context.Context, *pgx.Conn) error {
 	return func(ctx context.Context, conn *pgx.Conn) error {
+		if err := (ends.Store{Schema: schema}).PrepareIsEnded(ctx, conn); err != nil {
+			return err
+		}
 		if err := (sessionpath.Store{Schema: schema}).PrepareAdmit(ctx, conn); err != nil {
 			return err
 		}
