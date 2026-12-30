@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -277,32 +278,40 @@ func TestTheCopyKeepsCopiedDeltaVersionsSearchableAtTheirCut(t *testing.T) {
 	}
 }
 
-// TestTheIDRuleKeepsTheBytesOfDeclaredBinaryColumns writes a private project's spec whose
-// first version is a delta and gives its form row a text_sha256 whose 32 bytes are the letters of
-// one word that no other row holds, a column copy_rules.go names among artifact_version_forms'
-// MetaTextCols. A login only the private project's user_issue_state holds also stands in the
-// bytea content of a dashboard asset, a file of the server's own build whose digest stands beside it.
-// After the id rule the hash holds the bytes it held and its letters are no word the rule replaces.
-// The rule replaces the login, and the asset still holds its own bytes.
+// TestTheIDRuleKeepsTheBytesOfDeclaredBinaryColumns writes a private and a public project's spec
+// whose first version is a delta, and gives each form row a text_sha256, a column copy_rules.go
+// names among artifact_version_forms' MetaTextCols, that is not its text's, so neither version
+// reads. The private one's 32 bytes are the letters of one word that no other row holds. The public
+// one's begin with a login that only the private project's user_issue_state holds, and which also
+// stands in the bytea content of a dashboard asset, a file of the server's own build whose digest
+// stands beside it. After the id rule the private digest is the made-up one of its version and its
+// letters are no word the rule replaces. The rule replaces the login, and the public digest and the
+// asset still hold their own bytes.
 func TestTheIDRuleKeepsTheBytesOfDeclaredBinaryColumns(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	const (
-		hash  = "Hashbytesquokkaxxxxxxxxxxxxxxxxx"
-		login = "zorblatt"
+		hash       = "Hashbytesquokkaxxxxxxxxxxxxxxxxx"
+		login      = "zorblatt"
+		publicHash = login + " xxxxxxxxxxxxxxxxxxxxxxx"
 	)
-	var spec string
+	var spec, publicSpec string
 	t.Run("write", func(t *testing.T) {
-		spec = writeEditedSpec(t, ctx, newCopyTestServer(t, database), database.Pool, "PRIVH", "Shared opening line.", "plain words")
+		handler := newCopyTestServer(t, database)
+		spec = writeEditedSpec(t, ctx, handler, database.Pool, "PRIVH", "Shared opening line.", "plain words")
+		publicSpec = writeEditedSpec(t, ctx, handler, database.Pool, "PUBH", "Shared opening line.", "plain words")
 	})
 	if t.Failed() {
 		t.FailNow()
 	}
 	storeVersionAsDelta(t, ctx, database.Pool, spec, 1)
+	storeVersionAsDelta(t, ctx, database.Pool, publicSpec, 1)
 	for _, stmt := range []string{
 		`update artifact_version_forms f set text_sha256 = convert_to('` + hash + `', 'UTF8')
 			from artifact_versions v where v.id = f.version_id and v.artifact_id = '` + spec + `'::uuid and v.number = 1`,
+		`update artifact_version_forms f set text_sha256 = convert_to('` + publicHash + `', 'UTF8')
+			from artifact_versions v where v.id = f.version_id and v.artifact_id = '` + publicSpec + `'::uuid and v.number = 1`,
 		`insert into user_issue_state (login, issue_key) values ('` + login + `', 'PRIVH-1')`,
 		`insert into dashboard_assets (path, content, size, sha256)
 			values ('/loadtest/asset.txt', convert_to('asset of ` + login + `', 'UTF8'), 17, sha256(convert_to('asset of ` + login + `', 'UTF8')))`,
@@ -324,15 +333,22 @@ func TestTheIDRuleKeepsTheBytesOfDeclaredBinaryColumns(t *testing.T) {
 	if _, replaced := ids.words[login]; !replaced {
 		t.Errorf("the id rule has no made-up word for the private login %q", login)
 	}
-	var kept, asset string
-	if err := database.Pool.QueryRow(ctx, `
-		select convert_from(f.text_sha256, 'UTF8') from artifact_version_forms f join artifact_versions v on v.id = f.version_id
-		where v.artifact_id = $1::uuid and v.number = 1`, spec).Scan(&kept); err != nil {
-		t.Fatal(err)
+	digest := func(spec string) (version string, sum []byte) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `
+			select v.id::text, f.text_sha256 from artifact_version_forms f join artifact_versions v on v.id = f.version_id
+			where v.artifact_id = $1::uuid and v.number = 1`, spec).Scan(&version, &sum); err != nil {
+			t.Fatal(err)
+		}
+		return version, sum
 	}
-	if kept != hash {
-		t.Errorf("the declared hash holds %q after the id rule, want its bytes %q", kept, hash)
+	if version, sum := digest(spec); !bytes.Equal(sum, copyVersionMaps{seed: 7}.unreadSum(version)) {
+		t.Errorf("the digest of the unreadable private version holds %q after the id rule, want the made-up one of its version, since the source's %q confirms a guess of the private text", sum, hash)
 	}
+	if _, sum := digest(publicSpec); string(sum) != publicHash {
+		t.Errorf("the declared hash of the public version holds %q after the id rule, want its bytes %q", sum, publicHash)
+	}
+	var asset string
 	var digested bool
 	if err := database.Pool.QueryRow(ctx, `select convert_from(content, 'UTF8'), sha256(content) = sha256 from dashboard_assets where path = '/loadtest/asset.txt'`).Scan(&asset, &digested); err != nil {
 		t.Fatal(err)

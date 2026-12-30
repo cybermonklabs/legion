@@ -1615,7 +1615,7 @@ var copyRules = map[string]copyTableRule{
 		)`,
 		Why: "the stored form of each version, keyed by the id of its artifact_versions row, which the copy maps as it maps artifact_versions.id; " +
 			"a private document's versions are read whole and rewritten together (copyVersionMaps.rewrite through versions.WriteChain), each delta re-encoded on its base's new text with its length and SHA-256, " +
-			"and an unreadable delta keeps its SHA-256 with its inserts replaced; " +
+			"and an unreadable delta has its inserts replaced and a made-up SHA-256, as has a form beside a whole text (copyVersionMaps.writeUnreadSums); " +
 			"task_run_starts maps saved plan-task block ids to their first continuous version number (versions.ReadTaskRunStarts), so ids are renamed consistently and version numbers stay numbers",
 	},
 	"artifact_reviews": {
