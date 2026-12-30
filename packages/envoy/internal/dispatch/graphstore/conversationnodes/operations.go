@@ -132,12 +132,20 @@ type batch struct {
 	before  map[nodeKey]string
 }
 
+// CheckSize refuses a write that holds no op, or more than MaxOperations.
+func CheckSize(ops []NodeOperation) error {
+	if len(ops) == 0 || len(ops) > MaxOperations {
+		return refuse(apicode.NodeOperationInput, "a write takes 1 to %d ops, and this one holds %d", MaxOperations, len(ops))
+	}
+	return nil
+}
+
 // Apply applies ops for writer to the issue in tx, in order, and answers the node each op leaves,
 // as the store holds it after the last op. writer carries its request's credential, whose approve
 // scope makes a write a person's own. A refused op refuses the whole write: the caller rolls tx back.
 func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops []NodeOperation) ([]Written, error) {
-	if len(ops) == 0 || len(ops) > MaxOperations {
-		return nil, refuse(apicode.NodeOperationInput, "a write takes 1 to %d ops, and this one holds %d", MaxOperations, len(ops))
+	if err := CheckSize(ops); err != nil {
+		return nil, err
 	}
 	b := &batch{tx: tx, writer: writer, issue: issue, checked: map[nodeKey]bool{}, placed: map[nodeKey]bool{}, before: map[nodeKey]string{}}
 	var open bool

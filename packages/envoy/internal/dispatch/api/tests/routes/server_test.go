@@ -1281,8 +1281,9 @@ func TestConcurrentStatusPatchesUseCommittedPreimage(t *testing.T) {
 		}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, lock, 1)
+	elsewhere := testserver.AnotherProcess(t, database)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]string{
+		responses <- apitest.DispatchRequest(t, elsewhere, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]string{
 			"status": "done",
 		}, "alice")
 	}()
@@ -1363,8 +1364,9 @@ func TestConcurrentPartialUserStateUpdatesPreserveFields(t *testing.T) {
 		}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, lock, 1)
+	elsewhere := testserver.AnotherProcess(t, database)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state", map[string]any{
+		responses <- apitest.DispatchRequest(t, elsewhere, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state", map[string]any{
 			"last_read_seq": 7,
 		}, "alice")
 	}()
