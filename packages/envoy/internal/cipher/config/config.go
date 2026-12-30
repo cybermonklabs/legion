@@ -367,6 +367,7 @@ type Config struct {
 	// command that is gone; a short bound costs a long-polling client its connection, which it
 	// opens again.
 	AirlockIdleSeconds int
+	GitHubActionsCache bool
 	// BROKER_AIRLOCK_CLUSTER_RANGES: the broker cluster's own Service range, and each of its
 	// pod and node ranges that RFC 1918 does not already make private, as a comma-separated list
 	// of CIDR prefixes, IPv4 or IPv6, such as 34.118.224.0/20. The airlock proxy refuses to dial
@@ -3034,6 +3035,10 @@ func Load(getenv func(string) string) (Config, error) {
 		EnvoyURL:                         getenv("BROKER_ENVOY_URL"),
 		EnvoyWakeTokenFile:               strings.TrimSpace(getenv("BROKER_ENVOY_WAKE_TOKEN_FILE")),
 		TrustedProxyHeader:               getenv("BROKER_TRUSTED_PROXY_HEADER"),
+	}
+	var actionsCacheErr error
+	if cfg.GitHubActionsCache, actionsCacheErr = onOffSetting("BROKER_GITHUB_ACTIONS_CACHE", getenv("BROKER_GITHUB_ACTIONS_CACHE")); actionsCacheErr != nil {
+		return Config{}, actionsCacheErr
 	}
 	cfg.AirlockTestAnthropicTokenURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL"))
 	cfg.AirlockTestIAMCredentialsURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL"))

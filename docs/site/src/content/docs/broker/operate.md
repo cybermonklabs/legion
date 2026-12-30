@@ -4410,7 +4410,7 @@ as `name` and holds no answer id, so find it by that name and the time of the an
 
 ### GitHub conditional cache
 
-The proxy checks each cached answer with GitHub before it uses that answer.
+The conditional cache checks its stored answer with GitHub before it uses that answer.
 It sends `If-None-Match` with the stored `ETag`.
 When no `ETag` exists, it sends `If-Modified-Since` with the stored `Last-Modified`.
 On a `304`, the caller gets the stored `200` and body, with the headers updated from the `304`.
@@ -4453,6 +4453,17 @@ Requests and answers with `Cache-Control: no-store`, requests to `/rate_limit`, 
 A GraphQL call is a `POST`, which the cache never reads, and a `GET` of `/graphql` is not stored either.
 Larger answers stream without being retained whole.
 A changed answer that cannot be stored removes the old entry.
+
+### GitHub Actions state reads
+
+Set `BROKER_GITHUB_ACTIONS_CACHE=true` to let Airlock serve recent copies of GitHub Actions run, job and commit check-run reads.
+The setting defaults to off.
+Airlock admits each request and matches the enrollment, installation credential, request path, query and representation.
+Each replica has a separate 16 MiB cache and stores complete HTTP `200` answers of at most 2 MiB.
+An eligible answer can be reused for up to 60 seconds from receipt of its headers.
+The `Cipher-Proxy-GitHub-Cache` header gives the copy's age.
+Airlock serves a copy without contacting GitHub and omits the original rate-limit headers.
+Send `Cache-Control: no-cache` to revalidate the answer with GitHub.
 
 ### GitHub calls and repeats
 

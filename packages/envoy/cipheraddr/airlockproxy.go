@@ -8,6 +8,9 @@ import (
 
 const AirlockProxyUser = "agent-secrets"
 
+// GitHubActionsCacheHeader marks an Actions state response served from Airlock's local cache.
+const GitHubActionsCacheHeader = "Cipher-Proxy-GitHub-Cache"
+
 func NamesAirlockProxy(value string) bool {
 	parsed, err := url.Parse(value)
 	if err != nil || parsed.User == nil {

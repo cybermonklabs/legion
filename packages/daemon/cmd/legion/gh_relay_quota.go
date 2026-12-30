@@ -60,8 +60,8 @@ func (q ghRelayQuota) installationOf(header http.Header) string {
 
 func (r *ghRelay) roundTrip(request *http.Request) (*http.Response, error) {
 	response, err := r.upstream().RoundTrip(request)
-	if err == nil && response != nil && response.StatusCode != http.StatusNotModified && !r.quota.viaAirlock &&
-		strings.EqualFold(request.URL.Hostname(), ghQuotaHost) && (request.URL.Port() == "" || request.URL.Port() == "443") {
+	githubAPI := strings.EqualFold(request.URL.Hostname(), ghQuotaHost) && (request.URL.Port() == "" || request.URL.Port() == "443")
+	if err == nil && response != nil && response.StatusCode != http.StatusNotModified && !r.quota.viaAirlock && githubAPI {
 		at := time.Now()
 		if call := r.owner.call; call.logSink() != nil {
 			installation := r.quota.installationOf(request.Header)
@@ -72,7 +72,12 @@ func (r *ghRelay) roundTrip(request *http.Request) (*http.Response, error) {
 			}
 		}
 	}
-	r.owner.call.observe(r.kind, request, response, err)
+	observed := response
+	if githubAPI && r.quota.viaAirlock && response != nil && response.StatusCode == http.StatusOK && request.Method == http.MethodGet &&
+		strings.HasPrefix(response.Header.Get(cipheraddr.GitHubActionsCacheHeader), "hit, age=") {
+		observed = nil
+	}
+	r.owner.call.observe(r.kind, request, observed, err)
 	return response, err
 }
 

@@ -99,6 +99,9 @@ func TestARetriedDispatchWhoseAnswerWasLostDispatchesOnce(t *testing.T) {
 	if len(lists) != 1 {
 		t.Fatalf("the re-run listed the workflow's runs %d times, want once", len(lists))
 	}
+	if got := lists[0].headers.Get("Cache-Control"); got != "no-cache" {
+		t.Fatalf("dispatch recovery requested Cache-Control %q, want no-cache", got)
+	}
 	query, err := url.ParseQuery(strings.SplitN(lists[0].uri, "?", 2)[1])
 	if err != nil || query.Get("event") != "workflow_dispatch" || query.Get("branch") != "main" || !strings.HasPrefix(query.Get("created"), ">=") {
 		t.Fatalf("the re-run listed %s, want the workflow's dispatched runs at main since a minute before the first attempt", lists[0].uri)

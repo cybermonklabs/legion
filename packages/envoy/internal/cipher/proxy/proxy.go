@@ -184,7 +184,8 @@ type Options struct {
 	// one, once GitHub answers it, by the installation whose token it carries, the configured name
 	// it is handled for and whether it is a repeat (githubCalls). Nil counts nothing and keeps no
 	// repeat identity.
-	GitHubCalls *metrics.Counter
+	GitHubCalls        *metrics.Counter
+	GitHubActionsCache bool
 	// Dial is how every upstream connection is made; nil is a net.Dialer. It is handed the
 	// address the proxy resolved and checked, never a host name, so a replacement of it
 	// cannot reach a name's second answer (address.go). A test replaces it.
@@ -326,7 +327,8 @@ type Server struct {
 	upstream *http.Transport
 	forward  *http.Transport
 	// githubCache is shared by every connection and stream, after the credential swap.
-	githubCache githubConditionalCache
+	githubCache        githubConditionalCache
+	githubActionsCache *githubConditionalCache
 	// githubCalls is Options.GitHubCalls with this pod's repeat identities of the current UTC
 	// hour, and nil for a proxy given no counter.
 	githubCalls *githubCalls
@@ -460,6 +462,9 @@ func New(o Options) *Server {
 	s.values = newValueCache(s.clock, o.ValueEntries)
 	s.carried = newCarriedCalls(o.CarriedCalls, o.CarriedGrants)
 	s.githubCalls = newGitHubCalls(o.GitHubCalls, s.clock)
+	if o.GitHubActionsCache {
+		s.githubActionsCache = &githubConditionalCache{maxBytes: githubActionsCacheBytes, ttl: githubActionsFreshWindow}
+	}
 	if s.watch <= 0 {
 		s.watch = watchInterval
 	}

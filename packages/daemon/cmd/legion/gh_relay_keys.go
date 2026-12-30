@@ -729,6 +729,9 @@ func ghKeyedRead(r *ghRelay, upstream *http.Request, method, target string, body
 	if request.Header.Get("Accept") == "" {
 		request.Header.Set("Accept", "application/vnd.github+json")
 	}
+	if method == http.MethodGet {
+		request.Header.Set("Cache-Control", "no-cache")
+	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}

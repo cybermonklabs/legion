@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  Set BROKER_GITHUB_ACTIONS_CACHE=true to use the Airlock's local copies for repeated GitHub Actions and commit check-run reads.
+  Copies are eligible for up to 60 seconds and include a Cipher-Proxy-GitHub-Cache header with their age.
+  Send Cache-Control: no-cache to request revalidation.
+time: 2026-12-30T07:59:29Z
+custom:
+    Issue: INFRA-3663

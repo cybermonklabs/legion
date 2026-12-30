@@ -881,6 +881,7 @@ func TestTheAirlocksProxySettingsAreRequiredForAKindOrADPoPBlock(t *testing.T) {
 	e = validEnv()
 	e["BROKER_AIRLOCK_LISTEN_ADDR"] = "127.0.0.1:13999"
 	e["BROKER_AIRLOCK_IDLE_SECONDS"] = "60"
+	e["BROKER_GITHUB_ACTIONS_CACHE"] = "true"
 	cfg, err = Load(env(e))
 	if err != nil {
 		t.Fatalf("Load with no profiles file: %v", err)
@@ -891,12 +892,18 @@ func TestTheAirlocksProxySettingsAreRequiredForAKindOrADPoPBlock(t *testing.T) {
 	if cfg.AirlockListenAddr != "127.0.0.1:13999" || cfg.AirlockIdleSeconds != 60 {
 		t.Errorf("airlock listen addr = %q and idle = %d; want 127.0.0.1:13999 and 60", cfg.AirlockListenAddr, cfg.AirlockIdleSeconds)
 	}
+	if !cfg.GitHubActionsCache {
+		t.Error("BROKER_GITHUB_ACTIONS_CACHE=true did not enable the cache")
+	}
 
 	if cfg, err = Load(env(validEnv())); err != nil {
 		t.Fatal(err)
 	}
 	if cfg.AirlockListenAddr != "127.0.0.1:13381" || cfg.AirlockIdleSeconds != 300 {
 		t.Errorf("default airlock listen addr = %q and idle = %d; want 127.0.0.1:13381 and 300", cfg.AirlockListenAddr, cfg.AirlockIdleSeconds)
+	}
+	if cfg.GitHubActionsCache {
+		t.Error("the Actions response cache was enabled by default")
 	}
 }
 

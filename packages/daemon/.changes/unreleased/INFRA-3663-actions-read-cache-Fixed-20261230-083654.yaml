@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  A GitHub Actions response served from the Airlock cache counts as a REST read in `legion gh` logs without counting against the GitHub installation's quota.
+  Workflow dispatch recovery asks GitHub to revalidate its run list so it can find a newly created run.
+time: 2026-12-30T08:36:54Z
+custom:
+    Issue: INFRA-3663

@@ -29,6 +29,7 @@ import (
 
 	"golang.org/x/net/http/httpguts"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
@@ -65,6 +66,7 @@ var proxyOnlyHeaders = [...]string{"Proxy-Authorization", "Proxy-Connection"}
 type boundResult struct {
 	upstreamStatus int
 	cache          string
+	freshAge       time.Duration
 	// rate is what the service's own answer said of the rate limit the call was counted under:
 	// GitHub's x-ratelimit-resource (core, graphql, search and the rest), x-ratelimit-remaining
 	// and x-ratelimit-used. A 304 of a conditional read carries them too, at what GitHub did not
@@ -458,6 +460,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		}
 		return false
 	}
+	lookedUpRepository := false
 	if picksAccount {
 		// The enclosing grant and its rules do not change when the App's slot changes, so what the
 		// kind's and the profile's allow refuse, and a body an operation row refuses on any path,
@@ -476,6 +479,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		app := boundGitHubApp{name: chosen.name, slots: info.grant.Names[chosen.name].Slots, value: secret}
 		// Attribute each lookup to its installation and to the caller that caused it.
 		owners := githubOwnerLookup{s: s, call: githubCall{grant: info.grant.GrantID, profile: chosen.name}, line: func(asked ownerAsk) {
+			lookedUpRepository = true
 			c := call{grant: info.grant, host: s.gitHubAPIHost, chosen: pair{name: chosen.name, slot: asked.slot, way: chosen.way}, caller: info.caller}
 			s.log.Info(callMessage, s.ownerLookupFields(answerOf(w).ID(), c, asked)...)
 		}}
@@ -774,6 +778,15 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	if info.host == s.gitHubAPIHost && r.Method == http.MethodGet {
 		result.cache = "none"
 		transport = &githubConditionalTransport{base: transport, cache: &s.githubCache, clock: s.clock, result: result, credential: value, grant: info.grant.GrantID}
+		actionsInstallation := cmp.Or(installation, account.Installation)
+		if s.githubActionsCache != nil && holdsPlaceholder && actionsInstallation != 0 && info.grant.EnrollmentID != "" &&
+			githubActionsStatePath.MatchString(request.RawPath) && (proxyrules.PathUnder("/repos", request) || proxyrules.PathUnder("/repositories", request)) {
+			transport = &githubActionsTransport{
+				base: transport, cache: s.githubActionsCache, clock: s.clock, result: result,
+				enrollment: info.grant.EnrollmentID, profile: chosen.name, installation: actionsInstallation, credential: value,
+				lookedUpRepository: lookedUpRepository,
+			}
+		}
 	}
 	// A subscription ID stays bound to the App and installation that created it.
 	if recorder, records := s.grants.(eventSubscriptionRecorder); records && account.Account != "" && eventSubscriptionCreate(r, info.host, s.gitHubAPIHost) {
@@ -840,6 +853,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			answer.Header.Set(forwardedHeader, "true")
 			answer.Header.Del(codeHeader)
 			answer.Header.Del(valuesRemovedHeader)
+			answer.Header.Del(cipheraddr.GitHubActionsCacheHeader)
+			if result.cache == "fresh" {
+				answer.Header.Set(cipheraddr.GitHubActionsCacheHeader, fmt.Sprintf("hit, age=%ds, use legion gh wait-ci", result.freshAge/time.Second))
+			}
 			served.whole.Store(answer.ContentLength == 0)
 			return nil
 		},
@@ -1696,6 +1713,7 @@ func (w *statusWriter) WriteHeader(status int) {
 		w.Header().Del(forwardedHeader)
 		w.Header().Del(codeHeader)
 		w.Header().Del(valuesRemovedHeader)
+		w.Header().Del(cipheraddr.GitHubActionsCacheHeader)
 		w.ResponseWriter.WriteHeader(status)
 		return
 	}

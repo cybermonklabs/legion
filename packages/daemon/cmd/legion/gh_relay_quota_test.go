@@ -26,6 +26,43 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+func TestLegionGhCountsAirlockCopyAsLogicalReadOnly(t *testing.T) {
+	t.Parallel()
+	for _, throughAirlock := range []bool{true, false} {
+		t.Run(fmt.Sprintf("airlock=%t", throughAirlock), func(t *testing.T) {
+			env, proxy := ghRelayRig(t)
+			if throughAirlock {
+				ghRelayRewriteToken(t, env["GH_CONFIG_DIR"], airlockPlaceholder)
+				airlock := strings.Replace(proxy.url, "://", "://"+cipheraddr.AirlockProxyUser+":fixture-password@", 1)
+				env["HTTPS_PROXY"], env["https_proxy"] = airlock, airlock
+			}
+			const path = "/repos/acme/widgets/actions/runs/7/jobs"
+			proxy.relayReplies("api.github.com", http.MethodGet, path, ghRelayReply{
+				Status: http.StatusOK, Body: ghRelayBody,
+				Headers: http.Header{"Cipher-Proxy-Github-Cache": {"hit, age=1s, use legion gh wait-ci"}},
+			})
+			ghRelaySetRequests(t, env, ghRelayRequest{URI: path})
+			run := ghRelayRun(t, env, "api", path[1:])
+			if run.code != 0 || run.stdout != ghRelayBody || len(proxy.relayTake()) != 1 {
+				t.Fatalf("relay request failed: exit %d, stdout %q, stderr %q", run.code, run.stdout, run.stderr)
+			}
+			connects := proxy.takeConnects()
+			if len(connects) != 1 || (connects[0].auth != "") != throughAirlock {
+				t.Fatal("fixture did not select the intended proxy")
+			}
+			lines := run.lines(t)
+			if got := ghRelaySum(lines, "rest"); got != 1 {
+				t.Fatalf("logical REST requests = %d, want 1", got)
+			}
+			wantCharged := 1
+			if throughAirlock {
+				wantCharged = 0
+			}
+			ghRelayWantTotals(t, lines, wantCharged, 0)
+		})
+	}
+}
+
 func TestLegionGhQuotaReceiptsFromChildRelay(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)

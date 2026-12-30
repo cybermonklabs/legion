@@ -581,6 +581,8 @@ func main() {
 			NoKind:           cfg.AirlockTestNoKind,
 			AzureAuthority:   cfg.AirlockTestAzureAuthority,
 			GitHubAPIHost:    cfg.AirlockTestGitHubAPIHost,
+
+			GitHubActionsCache: cfg.GitHubActionsCache,
 		})
 		airlockProxy.Store(proxyServer)
 		reqMachine.AirlockPod = proxyServer
