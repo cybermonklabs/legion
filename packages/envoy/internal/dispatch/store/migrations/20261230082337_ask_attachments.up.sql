@@ -83,7 +83,7 @@ else
   if not (new.project_key is distinct from old.project_key or new.id is distinct from old.id) then return null; end if;
   if old.project_key is null and new.project_key is not null then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
-    if not (started && array['definitions', 'going_request_sources', 'search_text_versions', 'embeddings', 'answer_agreements', 'ask_block_state', 'ask_block_texts', 'ask_blocks', 'ask_followers', 'ask_attachments', 'ask_rewrites', 'embedding_window_states', 'going_events', 'item_person_mentions', 'push_waits', 'search_items', 'user_ask_snooze', 'user_threads', 'write_suggestions']) then return null; end if;
+    if not (started && array['definitions', 'going_request_sources', 'search_text_versions', 'embeddings', 'answer_agreements', 'ask_attachments', 'ask_block_state', 'ask_block_texts', 'ask_blocks', 'ask_followers', 'ask_rewrites', 'embedding_window_states', 'going_events', 'item_person_mentions', 'push_waits', 'search_items', 'user_ask_snooze', 'user_threads', 'write_suggestions']) then return null; end if;
   end if;
   perform 1 from public.asks held where held.ctid = new.ctid for update;
 if (started is null or 'going_request_sources' = any(started)) then
@@ -184,6 +184,20 @@ if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_answer_agreements', (coalesce(nullif(current_setting('dispatch.keys_passed_answer_agreements', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
+if (started is null or 'ask_attachments' = any(started)) then
+update public.ask_attachments t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_ask_attachments', (coalesce(nullif(current_setting('dispatch.keys_passed_ask_attachments', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (new.id is distinct from old.id) and (started is null or 'ask_attachments' = any(started)) then
+update public.ask_attachments t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_ask_attachments', (coalesce(nullif(current_setting('dispatch.keys_passed_ask_attachments', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
 if (started is null or 'ask_block_state' = any(started)) then
 update public.ask_block_state t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
 get diagnostics passed = row_count;
@@ -244,20 +258,6 @@ update public.ask_followers t set "project_key" = t."project_key" from (select (
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_ask_followers', (coalesce(nullif(current_setting('dispatch.keys_passed_ask_followers', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-if (started is null or 'ask_attachments' = any(started)) then
-update public.ask_attachments t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.ask_id;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_ask_attachments', (coalesce(nullif(current_setting('dispatch.keys_passed_ask_attachments', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-if (new.id is distinct from old.id) and (started is null or 'ask_attachments' = any(started)) then
-update public.ask_attachments t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.ask_id;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_ask_attachments', (coalesce(nullif(current_setting('dispatch.keys_passed_ask_attachments', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
 if (started is null or 'ask_rewrites' = any(started)) then
