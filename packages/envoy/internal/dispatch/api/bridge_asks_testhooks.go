@@ -25,8 +25,6 @@ const ProjectPlansLimitMaxForTest = projectPlansLimitMax
 
 var QueueMyReplyPageDetailsForTest = queueMyReplyPageDetails
 
-var ServerProjectEventRelationshipsForTest = (*server).ProjectEventRelationships
-
 var ServerScanMyAgentRowsForTest = (*server).scanMyAgentRows
 
 var ServerScanMyReplyRowsForTest = (*server).scanMyReplyRows

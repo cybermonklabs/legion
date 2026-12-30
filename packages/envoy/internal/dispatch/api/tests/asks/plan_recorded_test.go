@@ -402,7 +402,9 @@ func TestAPageOfRecordedPlansFiltersTheirReferencesWithOneRead(t *testing.T) {
 		t.Fatalf("the log holds %d plans, want %d: %v", len(stored), 2*len(shapes), err)
 	}
 	alone := func(event *model.Event) error {
-		_, err := api.ServerProjectEventRelationshipsForTest(rig.Served, ctx, event, viewer, func() bool { return false })
+		one := []model.Event{*event}
+		_, err := rig.Served.ProjectRelayedEvents(ctx, who, viewer, one)
+		*event = one[0]
 		return err
 	}
 	want := slices.Clone(stored)

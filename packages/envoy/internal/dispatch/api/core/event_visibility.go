@@ -1,17 +1,23 @@
 package core
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"reflect"
 	"slices"
+	"strconv"
 	"sync"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -56,40 +62,65 @@ func (s *Server) projectEventPage(ctx context.Context, events []model.Event, vie
 	return err
 }
 
-func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Event, viewer model.Viewer, seesUnknownReplySource func() bool) (bool, error) {
-	actorHidden := hideWorkflowEventActor(event, viewer)
-	if event.Type == model.PlanRecordedEventType {
-		payloadChanged, err := s.projectRecordedPlan(ctx, event, viewer)
-		return actorHidden || payloadChanged, err
+// ProjectRelayedEvents takes out of events, which the relay reads once for every subscriber, what viewer does not see, counts again for
+// who what refers to each question, and reports which of the events that changed.
+func (s *Server) ProjectRelayedEvents(ctx context.Context, who model.Actor, viewer model.Viewer, events []model.Event) ([]bool, error) {
+	ctx = store.WithViewer(WithHeldViewer(ctx, viewer), storeViewerOf(viewer))
+	relayed := slices.Clone(events)
+	if err := s.countAskReferences(ctx, who, events); err != nil {
+		return nil, err
 	}
-	if contracts.IsDispatchChildEvent(event.Type) {
-		return projectChildEventParent(event, viewer), nil
+	if err := s.filterEventThreadLogins(ctx, events); err != nil {
+		return nil, err
 	}
-	projection := contracts.ProjectableDispatchRelationships(event.Type)
-	if !projection.NeedsPayload() {
-		return actorHidden, nil
+	if err := s.projectEventPage(ctx, events, viewer); err != nil {
+		return nil, err
 	}
-	payload, ok := event.Payload.(json.RawMessage)
-	if !ok {
-		return false, fmt.Errorf("event %d has no JSON payload to project", event.ID)
+	changed := make([]bool, len(events))
+	for index := range events {
+		changed[index] = !reflect.DeepEqual(events[index], relayed[index])
 	}
-	if !bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
-		return actorHidden, nil
+	return changed, nil
+}
+
+func (s *Server) countAskReferences(ctx context.Context, who model.Actor, events []model.Event) error {
+	asked := map[int]string{}
+	for index, event := range events {
+		if !askEventKinds[event.Type] {
+			continue
+		}
+		payload, ok := event.Payload.(json.RawMessage)
+		if !ok {
+			return fmt.Errorf("count the references of event %d: %w", event.ID, errEventPayloadNotJSON)
+		}
+		var ask struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(payload, &ask); err != nil {
+			return fmt.Errorf("count the references of event %d: %w", event.ID, err)
+		}
+		asked[index] = ask.ID
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(payload, &fields); err != nil {
-		return false, fmt.Errorf("decode event %d: %w", event.ID, err)
+	if len(asked) == 0 {
+		return nil
 	}
-	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
-	projected, err := projection.Apply(payload, fields, event.Project, sees, seesUnknownReplySource)
-	if err != nil {
-		return false, fmt.Errorf("project event %d: %w", event.ID, err)
+	batch, counts := &pgx.Batch{}, map[string]int{}
+	if err := refs.QueueAskBacklinkCounts(ctx, batch, who, slices.Compact(slices.Sorted(maps.Values(asked))), counts); err != nil {
+		return err
 	}
-	if projected == nil {
-		return actorHidden, nil
+	if err := s.Deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+		return fmt.Errorf("count the references of the events' questions: %w", err)
 	}
-	event.Payload = projected
-	return true, nil
+	for index, ask := range asked {
+		counted, err := rewriteTopLevelMember(events[index].Payload.(json.RawMessage), model.ReferencedByCountKey, func([]byte) ([]byte, error) {
+			return strconv.AppendInt(nil, int64(counts[ask]), 10), nil
+		})
+		if err != nil {
+			return fmt.Errorf("count the references of event %d: %w", events[index].ID, err)
+		}
+		events[index].Payload = json.RawMessage(counted)
+	}
+	return nil
 }
 
 func dropIssueEligibility(events []model.Event) error {
@@ -109,14 +140,6 @@ func dropIssueEligibility(events []model.Event) error {
 		event.Payload = json.RawMessage(kept)
 	}
 	return nil
-}
-
-func (s *Server) projectRecordedPlan(ctx context.Context, event *model.Event, viewer model.Viewer) (bool, error) {
-	plan, err := decodeRecordedPlan(event)
-	if err != nil {
-		return false, err
-	}
-	return s.projectRecordedPlans(ctx, []recordedPlan{plan}, viewer)
 }
 
 func (s *Server) projectRecordedPlans(ctx context.Context, plans []recordedPlan, viewer model.Viewer) (bool, error) {
@@ -236,16 +259,6 @@ func retainPlanEventList[T comparable](fields map[string]json.RawMessage, key st
 	}
 	fields[key] = retained
 	return nil
-}
-
-func hideWorkflowEventActor(event *model.Event, viewer model.Viewer) bool {
-	if !contracts.DispatchWorkflowActorScoped(event.Type) || !hidesDispatchActor(event.Actor, event.Project, func(project string) bool {
-		return slices.Contains(viewer.Sees, project)
-	}) {
-		return false
-	}
-	event.Actor = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
-	return true
 }
 
 func hidesDispatchActor(actor model.Actor, source string, sees func(string) bool) bool {
