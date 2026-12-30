@@ -252,6 +252,7 @@ _EDIT_REBUILD_REFUSALS = [
 # keep
 _ANCHOR_REFRESH_COST = ["TestAWriteBesideThousandsOfAnchoredCommentsCostsAtMostTwiceOneBesideNone"]
 
+# keep
 _ROOM_BUS_GROUPS = {
     "docs_room_bus_test": [
         "TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification",
@@ -868,6 +869,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
+        "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
