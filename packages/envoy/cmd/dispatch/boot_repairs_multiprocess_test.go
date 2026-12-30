@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -178,11 +177,10 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 const holderReadBound = 30 * time.Second
 
 func parentStatusRepairFinishedWithoutChanges(output string) bool {
-	return slices.ContainsFunc(dispatchlog.ServerLinesEitherForm(output),
-		logLine("dispatch: parent status repair finished", "reopened", "0", "failed", "0").holds)
+	return parentStatusRepairFinished.with("reopened", "0", "failed", "0").in(output)
 }
 
-func TestParentStatusRepairFinishedWithoutChangesReadsEveryServerLogForm(t *testing.T) {
+func TestParentStatusRepairFinishedWithoutChangesReadsTheCloudFormAlone(t *testing.T) {
 	t.Parallel()
 	t.Run("plain-report-only", func(t *testing.T) {
 		t.Parallel()
@@ -194,10 +192,11 @@ func TestParentStatusRepairFinishedWithoutChangesReadsEveryServerLogForm(t *test
 	for _, form := range []struct {
 		name    string
 		handler func(io.Writer) slog.Handler
+		read    bool
 	}{
-		{"text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
-		{"slogJSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
-		{"Cloud", logging.NewCloudHandler},
+		{"text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }, false},
+		{"slogJSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }, false},
+		{"Cloud", logging.NewCloudHandler, true},
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
@@ -231,8 +230,8 @@ func TestParentStatusRepairFinishedWithoutChangesReadsEveryServerLogForm(t *test
 			} {
 				t.Run(row.name, func(t *testing.T) {
 					t.Parallel()
-					if got := parentStatusRepairFinishedWithoutChanges(row.output); got != row.want {
-						t.Errorf("parentStatusRepairFinishedWithoutChanges(%q) = %t, want %t", row.output, got, row.want)
+					if got, want := parentStatusRepairFinishedWithoutChanges(row.output), row.want && form.read; got != want {
+						t.Errorf("parentStatusRepairFinishedWithoutChanges(%q) = %t, want %t", row.output, got, want)
 					}
 				})
 			}
@@ -343,9 +342,8 @@ var bootRepairTakeovers = []struct {
 		done: `select count(*) from issues where key in ('REL-1', 'REL-3') and status <> 'done'`,
 		after: func(t *testing.T, db *store.Store, survivor *dispatchProcess) {
 			requireRepairBootComments(t, db, "REL-1", "REL-3")
-			const finished = `msg="dispatch: parent status repair finished" reopened=1 failed=0`
 			testwait.Eventually(t, "the survivor to log the end of its parent status repair", func() bool {
-				return strings.Contains(survivor.Output.String(), finished)
+				return survivor.loggedLine(parentStatusRepairReopenedOne)
 			})
 		},
 	},

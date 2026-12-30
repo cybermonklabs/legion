@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -520,6 +519,8 @@ func TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone(t *testing.T) {
 	}
 }
 
+var outboxDialFailedLine = logLine(outboxDialFailedMessage)
+
 // A starting Dispatch whose inbox the server refuses never answers ready, even while the refusal's
 // callback has not been delivered: with every refusal callback held, the reply path's first probe
 // reads the server's refusal from its own subscription before dialOutbox returns, so /readyz and
@@ -531,40 +532,6 @@ func TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone(t *testing.T) {
 func TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady(t *testing.T) {
 	t.Parallel()
 	const machine = "outbox-refused-start"
-	t.Run("negative log checks read each form", func(t *testing.T) {
-		t.Parallel()
-		for _, row := range []struct {
-			name, message, attributes string
-			want                      lineWant
-		}{
-			{"outbox dial", "dispatch: connect the outbox's reply path", "", logLine("dispatch: connect the outbox's reply path")},
-			{"listening", "dispatch: listening", ` addr=127.0.0.1:1234`, logLine("dispatch: listening", "addr", "127.0.0.1:1234")},
-		} {
-			attributes := ""
-			if row.attributes != "" {
-				attributes = `,"addr":"127.0.0.1:1234"`
-			}
-			for _, form := range []struct{ name, line string }{
-				{"text", fmt.Sprintf("time=2026-12-18T17:50:20.860Z level=INFO msg=%q%s\n", row.message, row.attributes)},
-				{"slog_json", fmt.Sprintf("{\"time\":\"2026-12-18T17:50:20.860Z\",\"level\":\"INFO\",\"msg\":%q%s}\n", row.message, attributes)},
-				{"cloud_json", fmt.Sprintf("{\"time\":\"2026-12-18T17:50:20.860Z\",\"severity\":\"INFO\",\"message\":%q%s}\n", row.message, attributes)},
-			} {
-				t.Run(row.name+"/"+form.name, func(t *testing.T) {
-					t.Parallel()
-					process := &dispatchProcess{Process: &cmdtest.Process{Output: &cmdtest.LockedBuffer{}}, port: 1234}
-					if process.loggedLine(row.want) {
-						t.Fatal("the negative assertion refused a start before its forbidden line was logged")
-					}
-					if _, err := process.Output.Write([]byte(form.line)); err != nil {
-						t.Fatal(err)
-					}
-					if !process.loggedLine(row.want) {
-						t.Fatalf("the negative assertion would accept a start after its forbidden %s line:\n%s", form.name, form.line)
-					}
-				})
-			}
-		}
-	})
 	t.Run("a machine id holding a quote", func(t *testing.T) {
 		t.Parallel()
 		const quoted = `outbox"refused-start`
@@ -580,7 +547,7 @@ func TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady(t *testing.T) {
 		})
 		process.WaitExit(t, "its boot under a machine id holding a quote")
 		if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.loggedLine(logLine("dispatch: resolve boot config").holding("error", machineIDSetting)) ||
-			process.loggedLine(logLine("dispatch: connect the outbox's reply path")) || process.loggedLine(process.listeningWant()) {
+			process.loggedLine(outboxDialFailedLine) || process.loggedLine(process.listeningWant()) {
 			t.Fatalf("Dispatch under the machine id %q exited %d; want 1 at its boot config, naming %s, before it dials the outbox or listens:\n%s",
 				quoted, code, machineIDSetting, process.Output.String())
 		}

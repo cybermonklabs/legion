@@ -110,7 +110,7 @@ func (first firstRequest) require(t *testing.T, process *dispatchProcess, status
 		if answer.status != status {
 			t.Fatalf("the first answer to a full member is %d %s, want %d:\n%s", answer.status, answer.body, status, process.Output.String())
 		}
-		t.Log("Dispatch logged:\n" + strings.Join(process.logLines("private project"), "\n"))
+		t.Log("Dispatch logged:\n" + process.Output.Lines("private project"))
 	case err := <-first.failed:
 		t.Fatalf("the first request: %v:\n%s", err, process.Output.String())
 	case <-process.Exited:

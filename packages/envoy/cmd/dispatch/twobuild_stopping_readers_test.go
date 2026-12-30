@@ -19,10 +19,11 @@ func TestTwoBuildStoppingReadPredicates(t *testing.T) {
 	for _, form := range []struct {
 		name    string
 		handler func(io.Writer) slog.Handler
+		current bool
 	}{
-		{"text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
-		{"slogJSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
-		{"Cloud", logging.NewCloudHandler},
+		{"text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }, false},
+		{"slogJSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }, false},
+		{"Cloud", logging.NewCloudHandler, true},
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
@@ -72,7 +73,7 @@ func TestTwoBuildStoppingReadPredicates(t *testing.T) {
 						{"message-in-other-field", render(t, "dispatch: stopping", slog.String("detail", "dispatch: shutting down")), false},
 						{"incomplete", strings.TrimSuffix(shutdown, "\n"), false},
 					} {
-						check("shutdown/"+row.name, logLine("dispatch: shutting down"), row.output, row.match)
+						check("shutdown/"+row.name, logLine("dispatch: shutting down"), row.output, row.match && (form.current || build.earlier))
 					}
 				})
 			}

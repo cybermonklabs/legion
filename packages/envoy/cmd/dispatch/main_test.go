@@ -2800,7 +2800,7 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 
 	requireNoKeywordFillWrite(t, database, "after the refused process exited")
 	requireNoBM25CountsFillWrite(t, database, "after the refused process exited")
-	for _, line := range []lineWant{keywordFillTookLine, keywordFillStandbyLine, bm25CountsFillBeganLine, logLineStarting("dispatch embedqueue: search coverage ")} {
+	for _, line := range []lineWant{keywordFillTookLine, keywordFillStandbyLine, bm25CountsFillBeganLine, searchCoverageLine} {
 		if process.loggedLine(line) {
 			t.Fatalf("the refused process logged %s; want a keyword fill, a BM25 counts fill and a search coverage report that never started:\n%s", line, process.Output.String())
 		}
@@ -2919,7 +2919,10 @@ func readKeywordFillWrites(t *testing.T, database *store.Store) keywordFillWrite
 	return writes
 }
 
-var bm25CountsFillBeganLine = logLine("dispatch: BM25 count fill began")
+var (
+	bm25CountsFillBeganLine = logLine("dispatch: BM25 count fill began")
+	searchCoverageLine      = logLineStarting("dispatch embedqueue: search coverage ")
+)
 
 const bm25OwedItem = "registry-refused-long-comment"
 

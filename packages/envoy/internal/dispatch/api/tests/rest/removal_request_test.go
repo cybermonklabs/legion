@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -808,7 +809,21 @@ func (rig *removalRig) serveBuilt(t *testing.T, database *store.Store) (apitest.
 			t.Logf("Dispatch's output:\n%s", process.Output.String())
 		}
 	})
-	process.WaitForOutput(t, `msg="dispatch: listening" addr=`+held.Addr)
+	testwait.UntilChanged(t, "Dispatch to log that it listens on "+held.Addr, func() (string, bool, <-chan struct{}) {
+		output, changed := process.Output.Snapshot()
+		if slices.ContainsFunc(dispatchlog.ServerLines(output), func(line dispatchlog.Line) bool {
+			addr, _ := line.Field("addr")
+			return line.Message == "dispatch: listening" && addr == held.Addr
+		}) {
+			return "", true, nil
+		}
+		select {
+		case <-process.Exited:
+			t.Fatalf("Dispatch exited before it logged that it listens on %s", held.Addr)
+		default:
+		}
+		return output, false, changed
+	})
 	server := apitest.UnsubscribeIssue{Dispatch: "http://" + held.Addr, Database: database, NATS: rig.conn, Login: "alice"}
 	testwait.Until(t, "Dispatch to serve", func() (string, bool) {
 		status := server.Health(t)
