@@ -132,6 +132,13 @@ func (r sharedRun) remove() {
 	}
 }
 
+func (r sharedRun) env(extra ...string) []string {
+	if r.dir == "" {
+		return extra
+	}
+	return append(slices.Clip(extra), "TMPDIR="+r.dir)
+}
+
 func (g *Guard) Verify(what string) error {
 	_, _, err := g.verifiedCheck(what)
 	return err
