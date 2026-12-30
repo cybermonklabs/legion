@@ -360,6 +360,61 @@ func TestAMadeUpWordIsLongEnoughAndIsACommitIDOnlyForACommitID(t *testing.T) {
 	}
 }
 
+func TestTheSpellingsOfAWordShareOneMadeUpWord(t *testing.T) {
+	t.Parallel()
+	for _, spellings := range [][]string{{"VEXLEY", "Vexley", "vexley"}, {"R7", "r7"}, {"Abcdefa", "abcdefa"}, {"Be", "be"}, {"A1", "a1"}, {"be"}, {"a1"}} {
+		lower := spellings[len(spellings)-1]
+		for draw := range uint64(128) {
+			seed, letters := draw/2, int(draw%2)*(copyRedrawnLetters+1)
+			ids := &copyPrivateIDs{seed: seed, taken: map[string]bool{lower: true}, words: map[string]string{}}
+			if err := ids.draw(spellings, letters); err != nil {
+				t.Fatal(err)
+			}
+			if drawn := ids.words[lower]; len(drawn) < letters {
+				t.Errorf("seed %d draws %v, want at least %d letters", seed, ids.words, letters)
+			}
+			images := map[string]bool{}
+			for _, spelling := range spellings {
+				images[ids.words[spelling]] = true
+				if strings.ToLower(ids.words[spelling]) != ids.words[lower] {
+					t.Errorf("seed %d draws %v, want one word in each case", seed, ids.words)
+				}
+			}
+			if len(images) != len(spellings) || ids.words[lower] == lower {
+				t.Errorf("seed %d draws %v, want a different word for each", seed, ids.words)
+			}
+			if copyIDHex.MatchString(lower) != copyIDHex.MatchString(ids.words[lower]) {
+				t.Errorf("seed %d draws %v, want a commit id for a commit id alone", seed, ids.words)
+			}
+		}
+	}
+}
+
+func TestAMadeUpWordARowHoldsIsDrawnAgainInEachCase(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	ids := &copyPrivateIDs{seed: 7, taken: map[string]bool{"vexley": true}, words: map[string]string{}, keys: map[string]string{}}
+	if err := ids.draw([]string{"Vexley", "vexley"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	held := ids.words["vexley"]
+	if _, err := database.Pool.Exec(ctx, `insert into session_titles (session_id, title, titled_at) values ($1, 'Held session', now())`, held); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := ids.avoidHeld(ctx, tx, []copyIDTable{{name: "session_titles", columns: []copyRepoColumn{{table: "session_titles", name: "session_id", typ: "text"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if ids.words["vexley"] == held || strings.ToLower(ids.words["Vexley"]) != ids.words["vexley"] {
+		t.Errorf("a row holds %s, and the words are %v, want another word in each case", held, ids.words)
+	}
+}
+
 func TestPrivateIdentifierHeldRetriesReportExhaustion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
