@@ -123,7 +123,7 @@ func checkOutsideReplacementPredecessor(t *testing.T, kind string) {
 		}
 		writeOutsideTaskTestJSON(t, w, report.Confirmation{Placement: &report.Placement{
 			Repository: *source.Repository, Workspace: "issue", PlaceKey: source.Issue,
-		}})
+		}, ReportWriteRoute: report.DurableWriteRoute})
 	}))
 	t.Cleanup(server.Close)
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
