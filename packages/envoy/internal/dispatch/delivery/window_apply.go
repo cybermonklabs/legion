@@ -388,7 +388,7 @@ func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, chec
 		err = applyWindowSourceTx(ctx, pool, runs, check, source, queueAt)
 	}
 	if branch, moved := windowPushMovesBase(source.p); moved && source.p["kind"] == "push" && errors.Is(err, errWindowNotRecorded) {
-		return &windowBaseMoveOwed{ref: branch, uncertain: windowPushForceUnknown(source.p), err: err}
+		return &windowBaseMoveOwed{ref: branch, uncertain: windowPushMoveUncertain(source.p), err: err}
 	}
 	return err
 }

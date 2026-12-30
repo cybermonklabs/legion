@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -547,11 +548,7 @@ func TestARewriteGitHubProvesIsReadPastASpentCatchUpAllowance(t *testing.T) {
 			t.Parallel()
 			r, g := codeOwnersRepairRig(t)
 			ctx := t.Context()
-			if _, err := r.pool.Exec(ctx, `
-				insert into merge_window_file_bootstrap_budget (singleton, used, last_admitted_at) values (true, $1, clock_timestamp())
-				on conflict (singleton) do update set used = excluded.used, last_admitted_at = excluded.last_admitted_at`, windowFileBootstrapRequests); err != nil {
-				t.Fatal(err)
-			}
+			spendWindowCatchUpAllowance(t, r)
 			g.mu.Lock()
 			g.base, g.comparison, g.lostCommits = "base-2", row.comparison, row.lost
 			g.mu.Unlock()
@@ -569,6 +566,94 @@ func TestARewriteGitHubProvesIsReadPastASpentCatchUpAllowance(t *testing.T) {
 					got, records, uncertain)
 			}
 		})
+	}
+}
+
+// A confirmed rewrite that an uncertain move follows before the next pass still leaves the lists
+// the rewrite dropped to the regular file step: the uncertain move holds back, under the catch-up
+// allowance, only the lists read after the rewrite. The allowance is spent before both passes, so
+// the first pass reads the files of #7 and #8 again, and the pass after a second uncertain move
+// does not.
+//
+// Fails where the uncertain move's mark makes every stale list of the branch a catch-up list: both
+// lists then wait for the allowance in the first pass, up to an hour.
+func TestAnUncertainMoveLeavesAConfirmedRewritesListsToTheRegularStep(t *testing.T) {
+	t.Parallel()
+	r, g := codeOwnersRepairRig(t)
+	ctx := t.Context()
+	spendWindowCatchUpAllowance(t, r)
+	mark := func(uncertain bool) {
+		t.Helper()
+		tx, err := r.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rollbackOnItsOwnContext(ctx, tx)
+		if _, err := markWindowBaseForcePush(ctx, tx, "acme/widgets", "main", nil, uncertain); err != nil {
+			t.Fatalf("mark main moved (uncertain %t): %v", uncertain, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mark(false)
+	mark(true)
+	if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); err != nil {
+		t.Fatalf("the pass after the rewrite and the uncertain move: %v", err)
+	}
+	if got := fileReadsOf(g, 7, 8); !slices.Equal(got, []int{2, 2}) {
+		t.Errorf("after a confirmed rewrite and then an uncertain move, with the catch-up allowance spent, the files of #7 and #8 were read %v times; want [2 2]: the rewrite dropped both lists", got)
+	}
+	mark(true)
+	if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); err != nil {
+		t.Fatalf("the pass after the second uncertain move: %v", err)
+	}
+	if got := fileReadsOf(g, 7, 8); !slices.Equal(got, []int{2, 2}) {
+		t.Errorf("after a second uncertain move, with the catch-up allowance spent, the files of #7 and #8 were read %v times; want [2 2]: lists read after the rewrite wait for the allowance", got)
+	}
+}
+
+// A push moves the base as a confirmed rewrite where its event says it was forced, or where it
+// creates or deletes the branch. Only a changed tip whose push names no force flag is a move the
+// window cannot judge, and an ordinary push that names its flag moves no base.
+//
+// Fails where a push that creates or deletes the branch with no force flag counts as uncertain, so
+// its lists wait for the catch-up allowance.
+func TestABaseMoveIsUncertainOnlyWhereItsPushNamesNoForceFlag(t *testing.T) {
+	t.Parallel()
+	zero := strings.Repeat("0", 40)
+	for _, row := range []struct {
+		name, before, after, forced string
+		moved, uncertain            bool
+	}{
+		{name: "a force push", before: "base", after: "base-2", forced: "true", moved: true},
+		{name: "an ordinary push", before: "base", after: "base-2", forced: "false"},
+		{name: "a changed tip with no force flag", before: "base", after: "base-2", moved: true, uncertain: true},
+		{name: "a branch created with no force flag", before: zero, after: "base-2", moved: true},
+		{name: "a branch deleted with no force flag", before: "base", after: zero, moved: true},
+		{name: "a branch created by a push that says it was not forced", before: zero, after: "base-2", forced: "false", moved: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			p := map[string]string{"ref": "refs/heads/main", "before": row.before, "after": row.after}
+			if row.forced != "" {
+				p[contracts.GithubPushForcedField] = row.forced
+			}
+			_, moved := windowPushMovesBase(p)
+			if uncertain := moved && windowPushMoveUncertain(p); moved != row.moved || uncertain != row.uncertain {
+				t.Errorf("a push from %s to %s with force flag %q moves the base %t (uncertain %t); want %t (uncertain %t)",
+					row.before, row.after, row.forced, moved, uncertain, row.moved, row.uncertain)
+			}
+		})
+	}
+}
+
+func spendWindowCatchUpAllowance(t *testing.T, r *WindowReconcile) {
+	t.Helper()
+	if _, err := r.pool.Exec(t.Context(), `
+		insert into merge_window_file_bootstrap_budget (singleton, used, last_admitted_at) values (true, $1, clock_timestamp())
+		on conflict (singleton) do update set used = excluded.used, last_admitted_at = excluded.last_admitted_at`, windowFileBootstrapRequests); err != nil {
+		t.Fatal(err)
 	}
 }
 

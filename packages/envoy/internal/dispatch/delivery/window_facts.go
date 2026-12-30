@@ -524,7 +524,7 @@ func recordWindowPush(ctx context.Context, db windowDB, e windowEnvelope) (bool,
 	var invalidated bool
 	var invalidationErr error
 	if branch, moved := windowPushMovesBase(e.p); moved {
-		invalidated, invalidationErr = markWindowBaseForcePush(ctx, db, e.repo, branch, envelopeTime(e.p["pushed_at"]), windowPushForceUnknown(e.p))
+		invalidated, invalidationErr = markWindowBaseForcePush(ctx, db, e.repo, branch, envelopeTime(e.p["pushed_at"]), windowPushMoveUncertain(e.p))
 		if invalidationErr != nil {
 			invalidationErr = fmt.Errorf("%w: %s %s: %w", errWindowBasePushNotRecorded, e.repo, ref, invalidationErr)
 		}
@@ -551,7 +551,7 @@ func windowPushMovesBase(p map[string]string) (string, bool) {
 	return branch, isBranch && branch != "" && moved
 }
 
-func windowPushForceUnknown(p map[string]string) bool {
+func windowPushMoveUncertain(p map[string]string) bool {
 	return p[contracts.GithubPushForcedField] == ""
 }
 
