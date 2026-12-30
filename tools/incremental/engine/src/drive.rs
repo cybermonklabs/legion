@@ -623,9 +623,14 @@ impl<'a, 'b> Drive<'a, 'b> {
             return Ok(false);
         }
         // A unit can have read the output of one that its maker lists only later in the run, or no more: what each reads is
-        // asked about in the round below, whenever that one was listed.
+        // asked about in the round below, whenever that one was listed. One that is gone counts as settled when it was found
+        // so, and anew where it came back and was settled since.
         for unit in self.engine.take_gone()? {
-            self.gone.entry(unit).or_insert(self.count);
+            let since = self.settled.get(&unit).map(|one| one.settled);
+            let at = self.gone.entry(unit).or_insert(self.count);
+            if since.is_some_and(|since| since > *at) {
+                *at = self.count;
+            }
         }
         self.plan = Plan::default();
         self.list(None)?;
@@ -646,9 +651,11 @@ impl<'a, 'b> Drive<'a, 'b> {
             }
             for unit in ready {
                 let one = self.settled.get(&unit.unit);
+                // The later of its end and the moment when it was found gone: a unit that ran in this run and is gone now
+                // took away what it made.
                 let is_before = |one: &Settled, other: &str| {
-                    let gone = self.gone.get(other).is_some_and(|at| *at <= one.decided);
-                    gone || self.settled.get(other).is_some_and(|other| other.settled <= one.decided)
+                    let settled = self.settled.get(other).map(|other| other.settled);
+                    settled.max(self.gone.get(other).copied()).is_some_and(|at| at <= one.decided)
                 };
                 // What a unit needs is the other one with all that it made, unless that one is needed alone.
                 let has_all = |one: &Settled, need: &str| {
