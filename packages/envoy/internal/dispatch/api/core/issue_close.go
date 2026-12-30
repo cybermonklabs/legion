@@ -792,14 +792,45 @@ func checkedDeployReads(checks []displaymodel.CheckBlock, answers map[string]cur
 	return reads
 }
 
-func (reads closeDeployReads) lock(ctx context.Context, tx pgx.Tx) error {
-	for _, repo := range slices.Sorted(maps.Keys(reads)) {
-		answer := reads[repo]
-		if err := delivery.LockCheckedDeploys(ctx, tx, repo, answer.programs); err != nil {
-			return err
+// LockCloseReads takes the deploy keys of the close check reads that have no refusal, each key once
+// and in one order over all of them. A write that closes issues calls it before it locks an issue.
+func LockCloseReads(ctx context.Context, tx pgx.Tx, reads ...*CloseCheckRead) error {
+	closes := make([]closeDeployReads, 0, len(reads))
+	for _, read := range reads {
+		if read != nil && read.Refusal == nil {
+			closes = append(closes, read.comparisons.deploys)
 		}
-		if answer.implicit && len(answer.before) == 1 {
-			if err := delivery.LockCheckedDeploys(ctx, tx, repo, []string{answer.before[0].Program}); err != nil {
+	}
+	return lockCloseDeploys(ctx, tx, closes...)
+}
+
+func lockCloseDeploys(ctx context.Context, tx pgx.Tx, closes ...closeDeployReads) error {
+	type deployKeys struct {
+		set      bool
+		programs []string
+	}
+	held := make(map[string]deployKeys)
+	for _, reads := range closes {
+		for repo, read := range reads {
+			keys := held[repo]
+			keys.set = keys.set || read.implicit
+			keys.programs = append(keys.programs, read.programs...)
+			if read.implicit && len(read.before) == 1 {
+				keys.programs = append(keys.programs, read.before[0].Program)
+			}
+			held[repo] = keys
+		}
+	}
+	for _, repo := range slices.Sorted(maps.Keys(held)) {
+		keys := held[repo]
+		if keys.set {
+			if err := delivery.LockCheckedDeploys(ctx, tx, repo, nil); err != nil {
+				return err
+			}
+		}
+		slices.Sort(keys.programs)
+		if programs := slices.Compact(keys.programs); len(programs) != 0 {
+			if err := delivery.LockCheckedDeploys(ctx, tx, repo, programs); err != nil {
 				return err
 			}
 		}

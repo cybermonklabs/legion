@@ -59,6 +59,22 @@ func CloseDeploysForTest(read *CloseCheckRead, repo string) CloseDeploySampleFor
 	return closeDeploySampleForTest(read.comparisons.deploys, repo)
 }
 
+// CloseReadOfDeploysForTest is a passing close check read that holds samples by repository, where a
+// sample that is not implicit names the program of each of its deploys.
+func CloseReadOfDeploysForTest(samples map[string]CloseDeploySampleForTest) *CloseCheckRead {
+	deploys := make(closeDeployReads, len(samples))
+	for repo, sample := range samples {
+		read := closeDeployRead{implicit: sample.Implicit, before: sample.Deploys}
+		if !sample.Implicit {
+			for _, deploy := range sample.Deploys {
+				read.programs = append(read.programs, deploy.Program)
+			}
+		}
+		deploys[repo] = read
+	}
+	return &CloseCheckRead{comparisons: closeCheckComparisons{deploys: deploys}}
+}
+
 const CloseOutcomeAlreadyClosedForTest = closeOutcomeAlreadyClosed
 
 type ComponentsScanForTest = ComponentsScan

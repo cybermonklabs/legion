@@ -12,8 +12,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -21,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -112,23 +109,6 @@ func (rig undoDeployRig) requireUndone(t *testing.T, response *httptest.Response
 	apitest.CloseCheckStatus(t, rig.Database, rig.Key, "triage", false)
 }
 
-func advisoryKeyHolders(t *testing.T, database *store.Store, keys ...string) []uint32 {
-	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `
-		select pid from pg_locks
-		where locktype = 'advisory' and granted
-			and database = (select oid from pg_database where datname = current_database())
-			and (classid::bigint << 32 | objid::bigint) in (select hashtextextended(key, 0) from unnest($1::text[]) key)`, keys)
-	if err != nil {
-		t.Fatalf("read the holders of %v: %v", keys, err)
-	}
-	holders, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
-	if err != nil {
-		t.Fatalf("read the holders of %v: %v", keys, err)
-	}
-	return holders
-}
-
 func TestAnUndoThatWaitsForItsRunHoldsOffNoDeploy(t *testing.T) {
 	t.Parallel()
 	rig := newUndoDeployRig(t, func() {})
@@ -142,7 +122,7 @@ func TestAnUndoThatWaitsForItsRunHoldsOffNoDeploy(t *testing.T) {
 	if response, early := storetest.WaitForQueuedBehind(t, guard, pid, answered); early {
 		t.Fatalf("the undo answered %d %s before it waited for its run", response.Code, response.Body)
 	}
-	if slices.Contains(advisoryKeyHolders(t, rig.Database, "deploy-program-set:"+apitest.CloseRepo, "deploy:"+apitest.CloseRepo+":"+testserver.CloseDeployProgram), pid) {
+	if slices.Contains(testserver.AdvisoryKeyHolders(t, rig.Database, "deploy-program-set:"+apitest.CloseRepo, "deploy:"+apitest.CloseRepo+":"+testserver.CloseDeployProgram), pid) {
 		t.Error("while the undo waits for its run, its backend holds a deploy key")
 	}
 	recorder, recorderPID := apitest.OneConnectionStoreOn(t, rig.Database.Pool.Config())
@@ -176,7 +156,7 @@ func TestAnUndoAndACallInFlightOfItsRunBothFinish(t *testing.T) {
 	case result := <-called:
 		t.Fatalf("the call ended before its write: HTTP %d %s, %v", result.answer.Status, result.answer.Body, result.err)
 	}
-	guards := advisoryKeyHolders(t, rig.Database, "going_plan_writes:"+rig.run.ID)
+	guards := testserver.AdvisoryKeyHolders(t, rig.Database, "going_plan_writes:"+rig.run.ID)
 	if len(guards) != 1 {
 		t.Fatalf("the backends %v hold the run of the call in flight, want one", guards)
 	}

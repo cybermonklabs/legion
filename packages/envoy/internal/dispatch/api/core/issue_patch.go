@@ -493,13 +493,12 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	if err := GoingMutation(ctx).PrepareIssueWrite(ctx, tx); err != nil {
 		return IssueWriteResult{}, err
 	}
-	var deploys closeDeployReads
 	if verifiedRead != nil {
-		deploys = verifiedRead.comparisons.deploys
-	} else if call.CloseRead != nil && call.CloseRead.Refusal == nil {
-		deploys = call.CloseRead.comparisons.deploys
+		err = lockCloseDeploys(ctx, tx, verifiedRead.comparisons.deploys)
+	} else {
+		err = LockCloseReads(ctx, tx, call.CloseRead)
 	}
-	if err := deploys.lock(ctx, tx); err != nil {
+	if err != nil {
 		return IssueWriteResult{}, err
 	}
 	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)

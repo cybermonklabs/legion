@@ -63,6 +63,7 @@ A reversal that waits for that lock holds no deploy key, so the call in flight c
 
 A close that reads live checks takes its deploy advisory keys before any owner or row lock and locks no deploy row.
 Each closing step of a status change closes one issue in a transaction of its own, so it takes the keys of that issue's checks and gives them back at its commit.
+`PUT /api/v2/issues/{key}/state` closes its issues in one transaction, so it takes the keys of all their checks together: repository by repository in Go string order, and each key once.
 Where every live check of a repository names its program, the close takes the shared key of each, in Go string order.
 Where one names no program, the close takes the repository's program-set key exclusively, then the shared key of the sampled program if the repository has exactly one program.
 Such a check has no standing pass when the repository has no program or several programs.

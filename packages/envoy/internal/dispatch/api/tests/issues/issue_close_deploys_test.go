@@ -107,6 +107,69 @@ func (rig closeDeployRig) currentDeploy(t *testing.T) displaymodel.Deploy {
 	return deploys[0]
 }
 
+const (
+	workerProgram    = "worker"
+	anotherCloseHead = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+)
+
+func (rig closeDeployRig) sampleWorker(t *testing.T) {
+	t.Helper()
+	apitest.SeedExec(t, rig.Database, "another sampled program", `insert into deploys
+		(repo, program, commit_sha, deployed_at, source, url, recorded_by, fanned_out_at)
+		values ($1, $2, $3, clock_timestamp() - interval '1 minute', 'route', '', $4, null)`,
+		apitest.CloseRepo, workerProgram, apitest.AfterMergeC1, testserver.CloseDeployActor)
+}
+
+func (rig closeDeployRig) addPassingIssue(t *testing.T, program string) string {
+	t.Helper()
+	key := rig.Issue(t, "Another close that reads a live deploy", testserver.LiveDeployCheck(program))
+	apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, 32, anotherCloseHead, key, "main", apitest.AfterMergeM)
+	rig.Record(t, key, "live", "tester", "pass", apitest.AfterMergeC1)
+	return key
+}
+
+type doneRoute struct{ name, method, path, field string }
+
+var (
+	patchToDone = doneRoute{"a PATCH", http.MethodPatch, "/api/v1/issues/%s", "status"}
+	stateToDone = doneRoute{"a state write", http.MethodPut, "/api/v2/issues/%s/state", "state"}
+)
+
+func (route doneRoute) start(t *testing.T, handler http.Handler, key string, withChildren bool) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	body := map[string]any{route.field: "done"}
+	if withChildren {
+		body["include_children"] = true
+	}
+	return apitest.StartJSONRequest(t, t.Context(), handler, route.method, fmt.Sprintf(route.path, key), body)
+}
+
+func (rig closeDeployRig) startBesideItsHeldIssue(
+	t *testing.T, route doneRoute, key string, withChildren bool,
+) (holder *lockstep.Hold, pid uint32, answered <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	read, resumed := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(resumed) })
+	t.Cleanup(resume)
+	gate := storetest.NewStatementGate()
+	gate.Arm(func(statement pgx.TraceQueryStartData) bool { return strings.Contains(statement.SQL, "from deploys") },
+		func(context.Context, *pgx.Conn) {
+			close(read)
+			<-resumed
+		})
+	config := rig.Database.Pool.Config()
+	config.ConnConfig.Tracer = gate
+	_, handler, pid := testserver.OneConnectionServerOn(t, rig.Served.Deps, config)
+	answered = route.start(t, handler, key, withChildren)
+	testwait.Receive(t, "the close to read its deploys", read)
+	holder = apitest.HoldKeyOwner(t, rig.Database, rig.Key)
+	resume()
+	if response, early := storetest.WaitForQueuedBehind(t, holder.Tx, pid, answered); early {
+		t.Fatalf("the close answered %d %s before it waited for its issue", response.Code, response.Body)
+	}
+	return holder, pid, answered
+}
+
 func TestACloseThatReadsDeploysWaitsForItsOwnerWithNoTransactionID(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -122,10 +185,7 @@ func TestACloseThatReadsDeploysWaitsForItsOwnerWithNoTransactionID(t *testing.T)
 			t.Parallel()
 			rig := newCloseDeployRig(t, tc.program, tc.sampled, false)
 			if tc.several {
-				apitest.SeedExec(t, rig.Database, "another sampled program", `insert into deploys
-					(repo, program, commit_sha, deployed_at, source, url, recorded_by, fanned_out_at)
-					values ($1, 'worker', $2, clock_timestamp() - interval '1 minute', 'route', '', $3, null)`,
-					apitest.CloseRepo, apitest.AfterMergeC1, testserver.CloseDeployActor)
+				rig.sampleWorker(t)
 			}
 			_, handler, pid := rig.Serve(t, nil)
 			holder := apitest.HoldKeyOwner(t, rig.Database, rig.Key)
@@ -355,8 +415,8 @@ func (rig closeDeployRig) answerBehind(t *testing.T, deploy deployAhead, pid uin
 	return testwait.Receive(t, "the close once the deploy ahead of it is recorded", answered)
 }
 
-func TestAPatchDoesNotCloseOnTheDeployBeforeOneThatIsBeingRecorded(t *testing.T) {
-	t.Parallel()
+func requireNoCloseOnTheDeployBeforeOneThatIsBeingRecorded(t *testing.T, route doneRoute) {
+	t.Helper()
 	for _, tc := range []struct{ name, program string }{
 		{"its check names its program", testserver.CloseDeployProgram},
 		{"its check names no program", ""},
@@ -366,14 +426,128 @@ func TestAPatchDoesNotCloseOnTheDeployBeforeOneThatIsBeingRecorded(t *testing.T)
 			rig := newCloseDeployRig(t, tc.program, true, false)
 			_, handler, pid := rig.Serve(t, nil)
 			deploy := rig.holdDeployAhead(t)
-			answered := apitest.StartJSONRequest(t, t.Context(), handler, http.MethodPatch, "/api/v1/issues/"+rig.Key, map[string]any{"status": "done"})
-			response := rig.answerBehind(t, deploy, pid, answered)
+			response := rig.answerBehind(t, deploy, pid, route.start(t, handler, rig.Key, false))
 			apitest.CloseCheckStatus(t, rig.Database, rig.Key, "triage", false)
 			apitest.CloseCheckRefusal(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, "live")
 
 			rig.Record(t, rig.Key, "live", "tester", "pass", apitest.AfterMergeC2)
-			apitest.RequireTaken(t, "close once the check passes at the new deploy", closeCheckPatch(t, handler, rig.Key, "done"), http.StatusOK)
+			again := testwait.Receive(t, "the close at the new deploy", route.start(t, handler, rig.Key, false))
+			apitest.RequireTaken(t, "close once the check passes at the new deploy", again, http.StatusOK)
 			apitest.CloseCheckStatus(t, rig.Database, rig.Key, "done", true)
+		})
+	}
+}
+
+func TestAPatchDoesNotCloseOnTheDeployBeforeOneThatIsBeingRecorded(t *testing.T) {
+	t.Parallel()
+	requireNoCloseOnTheDeployBeforeOneThatIsBeingRecorded(t, patchToDone)
+}
+
+func TestAStateWriteDoesNotCloseOnTheDeployBeforeOneThatIsBeingRecorded(t *testing.T) {
+	t.Parallel()
+	requireNoCloseOnTheDeployBeforeOneThatIsBeingRecorded(t, stateToDone)
+}
+
+func TestACloseThatWaitsForItsIssueHoldsItsDeployKeys(t *testing.T) {
+	t.Parallel()
+	programKey := "deploy:" + apitest.CloseRepo + ":"
+	for _, tc := range []struct {
+		name    string
+		route   doneRoute
+		program string
+		several bool
+		keys    []string
+	}{
+		{"a PATCH", patchToDone, "", false, []string{"deploy-program-set:" + apitest.CloseRepo, programKey + testserver.CloseDeployProgram}},
+		{"a state write", stateToDone, "", false, []string{"deploy-program-set:" + apitest.CloseRepo, programKey + testserver.CloseDeployProgram}},
+		{"a state write that closes several issues", stateToDone, testserver.CloseDeployProgram, true,
+			[]string{programKey + testserver.CloseDeployProgram, programKey + workerProgram}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseDeployRig(t, tc.program, true, false)
+			named, closed := rig.Key, []string{rig.Key}
+			if tc.several {
+				rig.sampleWorker(t)
+				other := rig.addPassingIssue(t, workerProgram)
+				named = apitest.IssueOfProject(t, rig.Handler, apitest.AfterMergeProject, "Closed with the issues under it", "No check.\n")
+				apitest.ReparentFormIssue(t, rig.Handler, rig.Key, named)
+				apitest.ReparentFormIssue(t, rig.Handler, other, named)
+				closed = append(closed, other, named)
+			}
+			holder, pid, answered := rig.startBesideItsHeldIssue(t, tc.route, named, tc.several)
+			defer holder.Release()
+			for _, key := range tc.keys {
+				if !slices.Contains(testserver.AdvisoryKeyHolders(t, rig.Database, key), pid) {
+					t.Errorf("while the close waits for its issue, its backend does not hold the key %s", key)
+				}
+			}
+			holder.Release()
+			apitest.RequireTaken(t, "the close once its issue is free", testwait.Receive(t, "the close once its issue is free", answered), http.StatusOK)
+			for _, key := range closed {
+				apitest.CloseCheckStatus(t, rig.Database, key, "done", true)
+			}
+		})
+	}
+}
+
+func TestSeveralClosesTakeEachDeployKeyOnceInOneOrder(t *testing.T) {
+	t.Parallel()
+	const program, worker, first, last = testserver.CloseDeployProgram, workerProgram, "acme/first", "acme/last"
+	named := func(programs ...string) core.CloseDeploySampleForTest {
+		sample := core.CloseDeploySampleForTest{Held: true}
+		for _, name := range programs {
+			sample.Deploys = append(sample.Deploys, displaymodel.Deploy{Program: name})
+		}
+		return sample
+	}
+	unnamed := func(programs ...string) core.CloseDeploySampleForTest {
+		sample := named(programs...)
+		sample.Implicit = true
+		return sample
+	}
+	type read = map[string]core.CloseDeploySampleForTest
+	for _, tc := range []struct {
+		name  string
+		reads []read
+		want  []string
+	}{
+		{"two programs", []read{{first: named(worker)}, {first: named(program)}, {first: named(worker)}},
+			[]string{first + " " + program, first + " " + worker}},
+		{"one program, which one check does not name", []read{{first: named(program)}, {first: unnamed(program)}},
+			[]string{first + " program set", first + " " + program}},
+		{"several programs, which one check does not name", []read{{first: named(worker)}, {first: unnamed(program, worker)}},
+			[]string{first + " program set", first + " " + worker}},
+		{"two repositories", []read{{last: named(program)}, {last: unnamed(worker), first: named(worker)}, {first: named(program)}},
+			[]string{first + " " + program, first + " " + worker, last + " program set", last + " " + program, last + " " + worker}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reads := make([]*core.CloseCheckRead, len(tc.reads))
+			for i, deploys := range tc.reads {
+				reads[i] = core.CloseReadOfDeploysForTest(deploys)
+			}
+			statements := &apitest.StatementCounter{}
+			config := storetest.Open(t).Pool.Config()
+			config.ConnConfig.Tracer = statements
+			traced, _ := apitest.OneConnectionStoreOn(t, config)
+			if err := pgx.BeginFunc(t.Context(), traced.Pool, func(tx pgx.Tx) error {
+				return core.LockCloseReads(t.Context(), tx, reads...)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var taken []string
+			for _, sent := range statements.Sent {
+				switch {
+				case locksTheProgramSet(sent.Sql):
+					taken = append(taken, fmt.Sprintf("%v program set", sent.Args[0]))
+				case strings.Contains(sent.Sql, "'deploy:'"):
+					taken = append(taken, fmt.Sprintf("%v %v", sent.Args[0], sent.Args[1]))
+				}
+			}
+			if !slices.Equal(taken, tc.want) {
+				t.Errorf("the closes took the deploy keys %q, want %q", taken, tc.want)
+			}
 		})
 	}
 }
@@ -422,26 +596,26 @@ func TestAStatusChangeStepDoesNotCloseOnADeployReadBeforeAnEarlierStep(t *testin
 
 func TestARefusedCloseWaitsForItsOwnerWithoutHoldingOffDeploys(t *testing.T) {
 	t.Parallel()
-	rig := newCloseDeployRig(t, "", false, false)
-	read, err := rig.Served.ReadCloseChecks(t.Context(), rig.Key, nil, false)
-	if err != nil || read == nil || read.Refusal == nil {
-		t.Fatalf("the close read %+v, %v, want a check refusal", read, err)
+	for _, route := range []doneRoute{patchToDone, stateToDone} {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseDeployRig(t, "", false, false)
+			read, err := rig.Served.ReadCloseChecks(t.Context(), rig.Key, nil, false)
+			if err != nil || read == nil || read.Refusal == nil {
+				t.Fatalf("the close read %+v, %v, want a check refusal", read, err)
+			}
+			recorder, recorderPID := apitest.OneConnectionStoreOn(t, rig.Database.Pool.Config())
+			holder, pid, answered := rig.startBesideItsHeldIssue(t, route, rig.Key, false)
+			defer holder.Release()
+			recorded := testserver.RecordNewerDeploy(t, recorder)
+			if err, early := storetest.WaitForQueuedBehindBackend(t, rig.Database, pid, recorderPID, recorded); !early {
+				t.Fatal("a deploy waits behind a close whose checks already refuse it")
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			holder.Release()
+			apitest.CloseCheckRefusal(t, testwait.Receive(t, "the refused close once its owner is free", answered), http.StatusConflict, apitest.CloseCheckNotPassing, "live")
+			apitest.CloseCheckStatus(t, rig.Database, rig.Key, "triage", false)
+		})
 	}
-	_, handler, pid := rig.Serve(t, nil)
-	recorder, recorderPID := apitest.OneConnectionStoreOn(t, rig.Database.Pool.Config())
-	holder := apitest.HoldKeyOwner(t, rig.Database, rig.Key)
-	defer holder.Release()
-	answered := apitest.StartJSONRequest(t, t.Context(), handler, http.MethodPatch, "/api/v1/issues/"+rig.Key, map[string]any{"status": "done"})
-	if response, early := storetest.WaitForQueuedBehind(t, holder.Tx, pid, answered); early {
-		t.Fatalf("the close answered %d %s before it waited for its owner", response.Code, response.Body)
-	}
-	recorded := testserver.RecordNewerDeploy(t, recorder)
-	if err, early := storetest.WaitForQueuedBehindBackend(t, rig.Database, pid, recorderPID, recorded); !early {
-		t.Fatal("a deploy waits behind a close whose checks already refuse it")
-	} else if err != nil {
-		t.Fatal(err)
-	}
-	holder.Release()
-	apitest.CloseCheckRefusal(t, testwait.Receive(t, "the refused close once its owner is free", answered), http.StatusConflict, apitest.CloseCheckNotPassing, "live")
-	apitest.CloseCheckStatus(t, rig.Database, rig.Key, "triage", false)
 }

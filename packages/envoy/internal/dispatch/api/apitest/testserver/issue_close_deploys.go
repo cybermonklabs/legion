@@ -134,6 +134,23 @@ func (rig CloseDeployRig) Serve(t *testing.T, hook BatchStatementHook) (*api.Ser
 	return OneConnectionServerOn(t, rig.Served.Deps, config)
 }
 
+func AdvisoryKeyHolders(t *testing.T, database *store.Store, keys ...string) []uint32 {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select pid from pg_locks
+		where locktype = 'advisory' and granted
+			and database = (select oid from pg_database where datname = current_database())
+			and (classid::bigint << 32 | objid::bigint) in (select hashtextextended(key, 0) from unnest($1::text[]) key)`, keys)
+	if err != nil {
+		t.Fatalf("read the holders of %v: %v", keys, err)
+	}
+	holders, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+	if err != nil {
+		t.Fatalf("read the holders of %v: %v", keys, err)
+	}
+	return holders
+}
+
 func RecordNewerDeploy(t *testing.T, database *store.Store) <-chan error {
 	t.Helper()
 	at := apitest.DatabaseClock(t, database)
