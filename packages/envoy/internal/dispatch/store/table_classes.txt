@@ -390,6 +390,8 @@ spec_check_run_reads project content
 spec_sources project content
 suggestion_outcome_cursor none content
 task_progress_owed server issues
+test_report_bindings link content
+test_reports project content
 text_tree_builds none content
 text_tree_rebuild server content
 text_trees server content
