@@ -33,6 +33,8 @@ export const TREE_WORDS = {
     unsaved: "Not saved yet; trying again.",
   },
   crumbs: "Where this zoom stands",
+  crumbsBetween: (count: number) =>
+    `Show the ${count} ${count === 1 ? "level" : "levels"} in between`,
   failsWhen: "Fails when",
   needsFailsWhen: "needs Fails when",
   noFailsWhen: "not written yet: e adds it",
