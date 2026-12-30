@@ -679,12 +679,7 @@ func TestTheIdleLimitEndsAQuietConnectionAndKeepsABusyOne(t *testing.T) {
 		if answer.StatusCode != http.StatusOK {
 			t.Fatalf("CONNECT answered %d; want 200", answer.StatusCode)
 		}
-		armed := fake.AwaitArmed(t, "the idle limit on both ends of the tunnel", 2)
-		for _, at := range armed {
-			if want := fake.Now().Add(idle); !at.Equal(want) {
-				t.Fatalf("the idle limit is armed for %s; want %s, the whole of the %s window", at, want, idle)
-			}
-		}
+		fake.AwaitArmedCountAt(t, "the idle limit on both ends of the tunnel, the whole of its window", fake.Now().Add(idle), 2)
 		fake.Advance(idle)
 		conn.SetReadDeadline(readDeadline(t))
 		if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) && err == nil {
@@ -697,7 +692,7 @@ func TestTheIdleLimitEndsAQuietConnectionAndKeepsABusyOne(t *testing.T) {
 		fake := fakeClock()
 		r := newRig(t, Options{Idle: idle, Clock: fake})
 		_, conn, reader := r.connectRaw(net.JoinHostPort(echoHost, "443"), basic(workerPlaceholder))
-		fake.AwaitArmed(t, "the idle limit on both ends of the tunnel", 2)
+		fake.AwaitArmedCountAt(t, "the idle limit on both ends of the tunnel", fake.Now().Add(idle), 2)
 		for range 6 {
 			if _, err := conn.Write([]byte("x")); err != nil {
 				t.Fatalf("the busy tunnel was closed while it was carrying bytes: %v", err)
@@ -1672,7 +1667,7 @@ func TestATunnelToAServiceThatNeverClosesIsGoneWithinTheIdleLimit(t *testing.T) 
 		t.Fatalf("half-close the command's side: %v", err)
 	}
 
-	fake.AwaitArmed(t, "the idle limit on both ends of the tunnel", 2)
+	fake.AwaitArmedCountAt(t, "the idle limit on both ends of the tunnel", fake.Now().Add(idle), 2)
 	testwait.Until(t, "the proxy to hold no connection and no tunnel goroutine of the quiet tunnel, the fake moved to each idle window its timers arm", func() (string, bool) {
 		open, running := openTunnels(r.proxy), goroutinesIn(t, "connectTunnel")
 		if open == 0 && !running {
@@ -1710,7 +1705,7 @@ func TestTheIdleLimitKeepsATunnelTheCommandOnlyReads(t *testing.T) {
 		t.Fatalf("CONNECT %s = %d; want 200", sinkHost, answer.StatusCode)
 	}
 	upstream := testwait.Receive(t, "the service's end of the tunnel", accepted)
-	fake.AwaitArmed(t, "the idle limit on both ends of the tunnel", 2)
+	fake.AwaitArmedCountAt(t, "the idle limit on both ends of the tunnel", fake.Now().Add(idle), 2)
 	for range 6 {
 		if _, err := upstream.Write([]byte("x")); err != nil {
 			t.Fatalf("the tunnel the command only reads was closed while bytes were coming: the service's write: %v", err)

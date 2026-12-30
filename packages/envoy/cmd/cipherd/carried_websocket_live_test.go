@@ -1,6 +1,6 @@
 // cmd/cipherd/carried_websocket_live_test.go
 // A row against the REAL compiled broker: a real RFC 6455 WebSocket that the broker's airlock
-// decrypted, swapped and joined to a stand-in service ends within fifteen seconds of the grant's
+// decrypted, swapped and joined to a stand-in service ends within ten seconds of the grant's
 // revocation through the broker's own route, sent just after the grant's first watch read, and
 // the process's own metrics port counts the call and its grant while the socket runs, and neither
 // once it has ended.
@@ -28,13 +28,13 @@ import (
 
 // carriedWatchInterval is the required watch interval. carriedFirstRead observes the compiled
 // broker's first read on its own database; a broker with a different interval cannot pass merely
-// because this test phases on thirteen seconds.
-const carriedWatchInterval = 13 * time.Second
+// because this test phases on this one.
+const carriedWatchInterval = 4 * time.Second
 
 // carriedCloseBound is how long an open call may run after its grant's revocation: the next
-// watch read, at most carriedWatchInterval after the commit, and two seconds for that read, its
+// watch read, at most carriedWatchInterval after the commit, and what is left for that read, its
 // hold check, any values it reads and the cut.
-const carriedCloseBound = 15 * time.Second
+const carriedCloseBound = 10 * time.Second
 
 // carriedPhase is how long after the grant's first watch read the row sends the revocation. The
 // socket's upgrade made the grant's watch entry, so the entry's grid starts between the upgrade
@@ -174,7 +174,7 @@ func carriedFirstRead(t *testing.T, r *airlockRereadRig, sent, answered time.Tim
 	}
 }
 
-// TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds: the compiled broker's airlock
+// TestTheBinaryEndsARevokedGrantsWebSocketWithinTenSeconds: the compiled broker's airlock
 // carries a WebSocket of a grant to a stand-in service: gorilla/websocket's Dialer, with the proxy
 // as its HTTPS proxy and the grant's proxy password, opens the socket through the proxy's own TLS,
 // the service reads the real value in the upgrade's Authorization, and messages cross both ways,
@@ -185,11 +185,11 @@ func carriedFirstRead(t *testing.T, r *airlockRereadRig, sent, answered time.Tim
 // 101's first byte, and opens the socket again while that window is longer than
 // carriedUpgradeWindow. The pod revokes the grant through the broker's own route carriedPhase
 // after the grant's first watch read, and the socket ends at the command, with no close frame,
-// within fifteen seconds of the moment the row sent the revocation, which is before its commit;
+// within carriedCloseBound of the moment the row sent the revocation, which is before its commit;
 // the service's side ends too, the broker logs the close of the joined connection in the grant's
 // 407 words, and both gauges fall to 0.
-func TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the socket's end within fifteen seconds of wall-clock time from the revocation's send).
+func TestTheBinaryEndsARevokedGrantsWebSocketWithinTenSeconds(t *testing.T) {
+	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the socket's end within ten seconds of wall-clock time from the revocation's send).
 	const boundHost = "socket.airlock.test"
 	upstream, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{boundHost}})
 	if err != nil {

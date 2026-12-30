@@ -54,22 +54,30 @@ const (
 	upstreamIdleConns   = 32
 )
 
-// watchInterval is how often the proxy reads again each grant a call it is carrying depends on
+// watchInterval is how often the proxy reads again each grant an open call depends on
 // (watchCarried): a WebSocket the proxy joined, a gRPC call whose answers stream, a server-sent
-// event stream, a long poll. No request is read on such a call once it has started, so the watch
-// is the whole of what ends one once its grant has ended. The next watch read begins at most
-// thirteen seconds after a revocation commits, even one that commits just after a read, so the
-// grant's open calls end within fifteen seconds while that read, its hold check, any values it
-// reads and the cut finish within two seconds of the read's start. A slower read ends the calls
-// when it finishes. A read that fails ends no call (readCarried), so a database failover cuts no
-// stream the airlock carries, and the next interval's read decides. The fifteen-second bound
-// therefore applies while the broker can complete those reads. Thirteen seconds is short
-// beside the shortest grant the broker issues. A call that ends within the interval reads nothing
-// more. While any call of a grant runs longer, the grant costs one connection read per interval,
-// the three indexed reads AirlockConnection makes, whatever the count of its calls, and beside it
-// a read of the policy version, which is a pointer: the values a pod holds are read again only
-// once that version has moved.
-const watchInterval = 13 * time.Second
+// event stream, a long poll, a tunnel, a plain-HTTP request. No request is read on such a call
+// once it has started, so the watch is what ends one once its grant has ended, within ten seconds
+// of the end's commit: a read begins at most watchInterval after that commit, takes watchReadBound
+// at most, and the close takes watchCloseBound.
+//
+// While any call of a grant is open, the grant costs one connection read per interval, whatever the
+// count of its calls: the values a pod holds are read again only once the policy version has moved.
+const watchInterval = 4 * time.Second
+
+// watchReadBound is how long one watch read of a grant may take, its hold check and its values with
+// it. It is no longer than watchInterval, so a read that stalls delays no later one, and apart from
+// Server.grantReadBound, whose length would let one stalled read hide an end from a grant's calls.
+const watchReadBound = 4 * time.Second
+
+// watchCloseBound is how long the end of an open call may take before its connection is closed
+// under it: crypto/tls gives a close_notify that the command does not read five seconds of its own.
+const watchCloseBound = time.Second
+
+// lostContactLimit is how long after the start of its last good reading a call is ended while its
+// grant cannot be read, so that with watchCloseBound no call outlives that start by more than ten
+// minutes. A database failover takes far less, and cuts nothing.
+const lostContactLimit = 9*time.Minute + 59*time.Second
 
 // GrantSource is the reads of requests.Machine the proxy makes: one per connection, one per value
 // generation of a grant on each pod, and the policy version that says whether what a pod holds was
@@ -150,7 +158,7 @@ type Options struct {
 	// either direction. Zero or less leaves a connection open for as long as the command holds
 	// it.
 	Idle time.Duration
-	// Watch is how often the proxy reads again each grant a carried call depends on
+	// Watch is how often the proxy reads again each grant an open call depends on
 	// (watchCarried); zero or less is watchInterval. The interval runs on Clock, so a test that
 	// hands the proxy a clocktest.Fake moves it on rather than waiting the interval out, and a
 	// test on the real clock sets a short one.
@@ -280,12 +288,15 @@ type Server struct {
 	// dpopKey is Options.DPoPKey.
 	dpopKey *ecdsa.PrivateKey
 	// grantReadBound is how long the grant reads and the hold check of one proxied request may
-	// take from the moment its handler starts, those of one check of a carried call from the
-	// check's start, and each of the two reads that come after a request's body or an upstream
-	// call from that read's start (grantReads): wire.ReleaseDeadline, which New sets, since what
-	// the proxy reads is the release that route bounds, and which grantReads reads for zero, so a
-	// Server built without New does not end every read at once. A test sets a shorter one.
+	// take from the moment its handler starts, and each of the two reads that come after a
+	// request's body or an upstream call from that read's start (grantReads): wire.ReleaseDeadline,
+	// which New sets, since what the proxy reads is the release that route bounds, and which
+	// grantReads reads for zero, so a Server built without New does not end every read at once. A
+	// test sets a shorter one.
 	grantReadBound time.Duration
+	// watchBound and contactLimit are watchReadBound and lostContactLimit, which New sets and a
+	// test on the real clock shortens.
+	watchBound, contactLimit time.Duration
 
 	// answers is Options.Answers, which record counts each answer a handler of the port writes
 	// on.
@@ -418,6 +429,10 @@ type connKey struct{}
 // still reaches it (watchCarried, cutJoined).
 type decryptedKey struct{}
 
+// clientKey is the context key the outer server's own connection travels under, which the cut of a
+// plain-HTTP request closes (servePlain).
+type clientKey struct{}
+
 // New builds the proxy. Nothing is bound and nothing is served until Serve.
 func New(o Options) *Server {
 	s := &Server{
@@ -438,6 +453,8 @@ func New(o Options) *Server {
 		noKind:         o.NoKind,
 		innerLn:        newChanListener(),
 		grantReadBound: wire.ReleaseDeadline,
+		watchBound:     watchReadBound,
+		contactLimit:   lostContactLimit,
 		open:           map[io.Closer]struct{}{},
 	}
 	if o.HashBudget <= 0 {
@@ -497,6 +514,9 @@ func New(o Options) *Server {
 		BaseContext: func(ln net.Listener) context.Context {
 			_, only := ln.(boundOnlyListener)
 			return context.WithValue(context.Background(), boundOnlyKey{}, only)
+		},
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			return context.WithValue(ctx, clientKey{}, c)
 		},
 	}
 	s.inner = &http.Server{
@@ -597,22 +617,26 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request) {
 	defer endReads()
 	// The grant behind the password: a grant the read finds ended leaves this pod's value cache
 	// before the 407, which says how many entries that took out (readConnection).
+	read := s.clock.Now()
 	grant, removed, err := s.readConnection(reads, placeholder)
 	if err != nil {
 		valuesRemoved(w, removed)
 		s.refuseRead(reads, w, r, call{host: requestHost(r), presented: s.presentedPlaceholder(placeholder), caller: user}, "connection", err)
 		return
 	}
-	if status, code, why := s.holdRefusal(reads, grant.Operator); status != 0 {
+	admitted := s.carried.admit(read)
+	heldUntil, status, code, why := s.holdRefusal(reads, grant.Operator)
+	if status != 0 {
 		s.refuse(w, r, call{grant: grant, host: requestHost(r), caller: user}, status, code, why)
 		return
 	}
+	admitted.heldUntil = heldUntil
 	r = r.WithContext(withCaller(r.Context(), grant))
 	if r.Method == http.MethodConnect {
-		s.serveConnect(reads, w, r, placeholder, user, grant)
+		s.serveConnect(reads, w, r, placeholder, user, grant, admitted)
 		return
 	}
-	s.servePlain(reads, w, r, user, grant)
+	s.servePlain(reads, w, r, placeholder, user, grant, admitted)
 }
 
 // proxyCredential is what a proxy request's Proxy-Authorization Basic credential says: its
@@ -653,16 +677,15 @@ func requestHost(r *http.Request) string {
 }
 
 // grantReads is the context the grant reads and the hold check of one proxied request run under,
-// taken once as its handler starts reading, or those of one watch read of a grant that carried
-// calls depend on, taken as the read starts (readCarried), or one read that comes after the proxy
+// taken once as its handler starts reading, or one read that comes after the proxy
 // read the command's body or called an upstream, taken at that read (placeholderGrant,
 // exchangeToken): ctx, so a caller that goes away still ends them, and ended grantReadBound after
 // that. A command's request through this port has no deadline of its own - gh, git and curl give
 // up when their own timeouts say, or never - so without it a store or an upstream minter that
 // stalls would hold the request until the command gave up, which ends the read as
 // context.Canceled, the caller's leaving, and leaves no ERROR line (grantRefusal). It bounds those
-// reads alone: never the call carried to the service, nor a tunnel, which run for as long as the
-// service answers. The caller cancels it when its handler, its watch read or its read returns.
+// reads alone: never the call carried to the service, nor a tunnel, which the watch of their grants
+// bounds instead (watchCarried). The caller cancels it when its handler or its read returns.
 func (s *Server) grantReads(ctx context.Context) (context.Context, context.CancelFunc) {
 	bound := s.grantReadBound
 	if bound <= 0 {
@@ -839,23 +862,29 @@ func (s *Server) logHoldUnread(ctx context.Context, person string, err error) {
 // gate's own words, which hold a Postgres error's database user, name and address when the broker
 // could not read or keep an answer, as grantRefusal's 503 holds none of the read's: those words go
 // to the log.
-func (s *Server) holdRefusal(ctx context.Context, person string) (int, string, string) {
+//
+// The first answer is the deadline of the person's not-held answer, zero for none, which the watch of
+// the call the request opens holds it to (admission).
+func (s *Server) holdRefusal(ctx context.Context, person string) (time.Time, int, string, string) {
 	if person == "" {
-		return 0, "", ""
+		return time.Time{}, 0, "", ""
 	}
 	v := s.hold.Decide(ctx, person)
 	if v.Kind != hold.Served && v.Kind != hold.Held {
 		s.logHoldUnread(ctx, person, v.Err)
 	}
-	return v.Refusal()
+	status, code, why := v.Refusal()
+	return v.Until, status, code, why
 }
 
 // servePlain answers an absolute-URL proxy request, which is plain HTTP: a command that asked
 // for http:// rather than https://, or that sent an https URL to the proxy as it is rather than
 // as a CONNECT. reads is the context of the request's grant reads (grantReads), which its
-// enrollment read runs under; the forward keeps the request's own. user is the caller the
-// request's proxy credential named, which each refusal of it names.
-func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *http.Request, user proxyCaller, grant requests.AirlockConnection) {
+// enrollment read runs under; the forward keeps the request's own, which the watch of the grant
+// ends, since a service can answer for as long as it likes (watchCarried). placeholder is the
+// request's password, which the watch reads the grant again with, admitted the read that admitted
+// the request, and user the caller its proxy credential named, which each refusal of it names.
+func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *http.Request, placeholder string, user proxyCaller, grant requests.AirlockConnection, admitted admission) {
 	host := netaddr.Host(fold.ASCII(r.URL.Hostname()))
 	port := r.URL.Port()
 	if port == "" {
@@ -894,6 +923,30 @@ func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *htt
 		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codeAddressRefused, err.Error())
 		return
 	}
+	admitted, removed, err := s.renewed(r.Context(), admitted, placeholder)
+	if err != nil {
+		valuesRemoved(w, removed)
+		s.refuseRead(r.Context(), w, r, call{grant: grant, host: host, caller: user}, "connection", err)
+		return
+	}
+	carried, cut := context.WithCancelCause(r.Context())
+	defer cut(nil)
+	r = r.WithContext(carried)
+	toCommand := &commandSide{w: w}
+	defer toCommand.finish()
+	joined := s.watchCarried(grant, admitted, admitted, &carriedCall{
+		info: connInfo{host: host, password: placeholder, caller: user, grant: grant},
+		r:    r, id: answerOf(w).ID(), message: cutMessage,
+		end: func(why *cutCall) {
+			if client, ok := carried.Value(clientKey{}).(net.Conn); ok {
+				s.clock.AfterFunc(watchCloseBound, func() { client.Close() })
+			}
+			cut(why)
+			toCommand.stop(why)
+		},
+	})
+	defer s.leaveCarried(joined)
+	unreachable := s.badGateway(host, r.URL.Path)
 	proxy := &httputil.ReverseProxy{
 		Transport:     s.forward,
 		FlushInterval: -1,
@@ -904,11 +957,22 @@ func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *htt
 				pr.Out.Header.Del(name)
 			}
 		},
-		ErrorHandler: s.badGateway(host, r.URL.Path),
+		ErrorHandler: func(w http.ResponseWriter, sent *http.Request, err error) {
+			var why *cutCall
+			if !errors.As(context.Cause(carried), &why) {
+				unreachable(w, sent, err)
+				return
+			}
+			w.Header().Set("Connection", "close")
+			s.refuse(w, r, call{grant: grant, host: host, caller: user}, why.status, why.code, why.why)
+		},
 		// The service's own Cipher-Proxy-Values-Removed never reaches the command, here as on a
 		// bound host, so no answer of a service reads as the proxy's removal; an informational
 		// answer's goes in plainWriter.
 		ModifyResponse: func(answer *http.Response) error {
+			if toCommand.start() != nil {
+				return context.Cause(carried)
+			}
 			answer.Header.Del(valuesRemovedHeader)
 			return nil
 		},
