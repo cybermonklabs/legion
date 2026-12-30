@@ -339,6 +339,7 @@ export function AskFrameHead({
               openPage: actions?.openPage,
               reference,
             },
+            mute: actions?.dismissThread === undefined ? undefined : { inMenu: assignInMenu },
             snooze,
           },
           flow: "wrap",

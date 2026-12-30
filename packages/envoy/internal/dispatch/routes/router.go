@@ -121,6 +121,7 @@ type AppContextOptions struct {
 	Events                   *events.Broker
 	Notices                  *pglisten.Hub
 	ResolveWriteDestinations core.WriteDestinationResolver
+	InboxMuteEnabled         bool
 	App                      *auth.AppConfig
 	GitHubAPIBase            string
 	ResultsGitHubTokenSource githubapp.RepositoryTokenSource
@@ -229,6 +230,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Events:                   opts.Events,
 		Notices:                  opts.Notices,
 		ResolveWriteDestinations: opts.ResolveWriteDestinations,
+		InboxMuteEnabled:         opts.InboxMuteEnabled,
 		Files:                    opts.Files,
 		LargeFileStorage:         opts.LargeFileStorage,
 		TestHooksEnabled:         opts.TestHooksEnabled,

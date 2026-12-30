@@ -106,6 +106,7 @@ export function ThreadHead({
               openPage,
               reference,
             },
+            mute: dismissThread === undefined ? undefined : { inMenu: inReadingView && handset },
             snooze: acts?.snooze,
           },
           flow: ofAsk ? "wrap" : "line",
