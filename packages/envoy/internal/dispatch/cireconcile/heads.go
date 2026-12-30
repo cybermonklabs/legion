@@ -211,6 +211,9 @@ func (r *Reconciler) statusesUnread(ctx context.Context, head pullHead, cause er
 }
 
 func (r *Reconciler) readWorkflowRuns(ctx context.Context, head pullHead, held headRecord, answer *headAnswer, c *counts) error {
+	if held.Overflowed {
+		return nil
+	}
 	lacking := !held.HoldsEverySuite() || held.LacksAnAttempt(r.VerdictAppID) || held.ReplacesAcrossRuns()
 	for _, suite := range actionsSuites(answer.runs) {
 		lacking = lacking || !held.HoldsSuite(suite)
@@ -237,6 +240,9 @@ func (r *Reconciler) readWorkflowRuns(ctx context.Context, head pullHead, held h
 }
 
 func (r *Reconciler) readRerunJobs(ctx context.Context, head pullHead, held headRecord, lastTry bool, answer *headAnswer, c *counts) error {
+	if held.Overflowed {
+		return nil
+	}
 	short := held.ShortReruns(r.VerdictAppID)
 	for _, suite := range slices.Sorted(maps.Keys(short)) {
 		run, err := strconv.ParseInt(short[suite], 10, 64)

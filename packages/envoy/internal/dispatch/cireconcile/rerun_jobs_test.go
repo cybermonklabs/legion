@@ -1,6 +1,7 @@
 package cireconcile
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -886,5 +887,76 @@ func TestAListenerThatStartsAsksForAnOldRerunOnlyWhereSomebodyWaits(t *testing.T
 				}
 			})
 		})
+	}
+}
+
+func (h *harness) fillRecord() {
+	h.t.Helper()
+	key := cirecord.Key(gitHubOwner, gitHubName, pullNumber, headSHA)
+	entry, err := h.ci.Get(key)
+	if err != nil {
+		h.t.Fatalf("read the record: %v", err)
+	}
+	fields := map[string]json.RawMessage{}
+	if err := json.Unmarshal(entry.Value(), &fields); err != nil {
+		h.t.Fatalf("decode the record: %v", err)
+	}
+	fields["overflowed"] = json.RawMessage("true")
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		h.t.Fatalf("encode the record: %v", err)
+	}
+	if _, err := h.ci.Update(key, raw, entry.Revision()); err != nil {
+		h.t.Fatalf("mark the record full: %v", err)
+	}
+}
+
+func TestAReadOfAFullRecordAsksGitHubForNoListItCannotKeep(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		rerun      rerunAttempt
+		runs, jobs int
+	}{
+		{"an ended re-run with no end on record", rerunAllJobs("success").withoutEnd(), 1, 0},
+		{"a re-run short of jobs", rerunFailedJobs("success"), 0, 1},
+	} {
+		for _, asked := range []string{"whole read", "verify request"} {
+			for _, full := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, %s, full %t", tc.name, asked, full), func(t *testing.T) {
+					t.Parallel()
+					h := newHarness(t, verdictAppID)
+					h.listHead()
+					h.rerunListed(tc.rerun)
+					h.rerunDelivered(rerunFirst())
+					h.rerunDelivered(tc.rerun)
+					if full {
+						h.fillRecord()
+					}
+					pull, want := fakePull{number: pullOfRerun, sha: headSHA}, [2]int{tc.runs, tc.jobs}
+					sent := h.github.count()
+					if asked == "whole read" {
+						h.askWholeRead(pull)
+						h.pass()
+						want[1] = 0
+					} else {
+						h.requestVerify(contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA})
+						h.verifyPass()
+					}
+					if full {
+						want = [2]int{}
+					}
+					if read := len(h.github.sincePath(sent, runsOf(pull))); read != 1 {
+						t.Fatalf("GitHub was asked for the head's check runs %d times, want once, or this case tests nothing", read)
+					}
+					if got := [2]int{h.workflowRunListings(sent, pull), len(h.github.sincePath(sent, rerunJobsPath))}; got != want {
+						t.Fatalf("GitHub was asked for %d lists of workflow runs and %d of jobs, want %d and %d", got[0], got[1], want[0], want[1])
+					}
+					if left := h.wholeReadAsked(pull); left != "" {
+						t.Fatalf("the read left the request for %.7s, want it answered", left)
+					}
+				})
+			}
+		}
 	}
 }

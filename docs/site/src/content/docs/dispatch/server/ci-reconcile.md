@@ -93,6 +93,9 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   A pass that lost the lease `ci-reconcile` to another process must not clear the request or give the head up (`duty.BeginFenced`), because the other process's pass can have read the head since.
   The stamp of a read that no request asked for does not show that the facts of the head's suites were recorded.
 
+- A read of a head whose record is marked `overflowed` asks GitHub for neither its workflow runs nor the jobs of its re-runs.
+  Such a record takes no further result, so each read would pay for these lists again and lose what they bring.
+
 - The end of a whole read must not clear a request that was made while it ran, also one for the same commit: GitHub can list a check run after the read asked for the runs.
   So the end compares `pull_request_heads.ci_read_whole_asks` with the count that it took before the read.
 
