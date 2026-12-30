@@ -143,7 +143,7 @@ type ArtifactHumanEditedEventPayload struct {
 // words) are present on an answered ask alone.
 type TextAsk struct {
 	BlockID            string    `json:"block_id"`
-	State              string    `json:"state,omitempty" enum:"open,answered,resolved"`
+	State              string    `json:"state,omitempty" closedset:"ask_state,v1"`
 	AnsweredBy         string    `json:"answered_by,omitempty"`
 	AnsweredAt         string    `json:"answered_at,omitempty"`
 	Selected           *[]string `json:"selected,omitempty"`
@@ -225,7 +225,7 @@ type TablePosition struct {
 // AnchorPosition is where a comment's or an ask's anchor's block stands in the live document. Set
 // by the single-record reads (GET /api/v1/comments/{id}, GET /api/v1/asks/{id}, GET
 // /api/v2/comments/{id}, GET /api/v2/asks/{id}) and by the ask an /api/v2 write of one answers
-// (api.completeWrittenAskV2), never by lists or events.
+// (docs.PositionOf), never by lists or events.
 type AnchorPosition struct {
 	AnchorBlock      *BlockPath `json:"anchor_block,omitempty"`
 	AnchorBlockError string     `json:"anchor_block_error,omitempty"`

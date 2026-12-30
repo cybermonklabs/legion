@@ -27,6 +27,7 @@
       "!!packages/contracts/schemas/dispatch-frame.schema.json",
       "!!packages/contracts/src/dispatch-api.generated.ts",
       "!!packages/contracts/src/dispatch-api-v2.generated.ts",
+      "!!packages/contracts/src/dispatch-api-test-hooks.generated.ts",
       "!!packages/dispatch/e2e/__recordings__",
       "!!packages/dispatch/e2e/tools/browser-cover/plant",
       "!!packages/dispatch/e2e/tools/replay",
@@ -43,6 +44,7 @@
       "!!packages/envoy/internal/dispatch/api/testdata/v1-member-bytes",
       "!!packages/envoy/internal/dispatch/api/testdata/search_task_origins",
       "!!packages/envoy/internal/dispatch/api/testdata/caller_answers_base.json",
+      "!!packages/envoy/internal/dispatch/api/tests/graph/testdata/under_absent_fingerprint.json",
       "!!packages/envoy/internal/dispatch/legion/metrics/testdata",
       "!!packages/envoy/internal/dispatch/legionfacts/testdata",
       "!!packages/envoy/internal/dispatch/textversions/testdata",
@@ -75,11 +77,14 @@
       "!packages/envoy-client/src/__tests__/fixtures/dispatch-tool.schema.json",
       "!packages/envoy-client/src/__tests__/fixtures/command-surface.json",
       "!packages/dispatch/web/src/features/refs/__fixtures__/display-trees.json",
+      "!packages/contracts/schemas/daemon-state/**",
       "!packages/contracts/schemas/dispatch-openapi.json",
       "!packages/contracts/schemas/dispatch-openapi-v2.json",
+      "!packages/contracts/schemas/dispatch-openapi-test-hooks.json",
       "!packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json",
       "!packages/contracts/schemas/dispatch-openapi/**",
       "!packages/contracts/schemas/dispatch-openapi-v2/**",
+      "!packages/contracts/schemas/dispatch-openapi-test-hooks/**",
       "!packages/contracts/fixtures/session-grant.json",
       "!packages/contracts/fixtures/github-envelopes/**",
       "!packages/daemon/internal/githubtest/testdata/captured/**",
@@ -144,12 +149,15 @@
   "overrides": [
     {
       "includes": [
+        "packages/envoy-client/src/native/actor.ts",
         "packages/envoy-client/src/native/hand-over.ts",
         "packages/envoy-client/src/native/heartbeat.ts",
         "packages/envoy-client/src/native/host.ts",
         "packages/envoy-client/src/native/lease.ts",
         "packages/envoy-client/src/native/read-copy.ts",
         "packages/envoy-client/src/native/role.ts",
+        "packages/envoy-client/src/native/row.ts",
+        "packages/envoy-client/src/native/standstill.ts",
         "packages/envoy-client/src/native/wait.ts"
       ],
       "linter": {
@@ -190,7 +198,9 @@
                       "!./hand-over",
                       "!./host",
                       "!./lease",
-                      "!./wait"
+                      "!./wait",
+                      "!./row",
+                      "!./standstill"
                     ],
                     "message": "A role's decisions import the contracts and each other alone: no connection, clock or inbox. role-actor.ts carries them out."
                   }
@@ -202,8 +212,31 @@
       }
     },
     {
+      "includes": ["packages/envoy-client/src/native/actor.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["**", "!./clock"],
+                    "message": "The actor uses only the clock that its caller gives it."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       "includes": ["packages/dispatch/web/src/**"],
       "linter": {
+        "domains": {
+          "react": "recommended"
+        },
         "rules": {
           "style": {
             "noRestrictedImports": {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -8,7 +9,10 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -135,38 +139,104 @@ func TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval(t *testing.T) {
 	check(now, 2)
 }
 
+func startListenerWithoutItsWakeGrant(t *testing.T) (*testnats.Server, string, listenerDeliveryHarness) {
+	t.Helper()
+	server, uri := testnats.StartConfig(t, listenerGrantConfig(bus.LegionWakeTopic), []string{"-js"}, false)
+	uri = asListenerUser(t, uri)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the listener's user: %v", err)
+	}
+	t.Cleanup(client.Close)
+	return server, uri, newListenerDeliveryHarnessOn(t, client)
+}
+
+const followedWakeNotStored = "listener followed-topic wake not stored"
+
 func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 	t.Parallel()
-	const warn = "listener followed-topic wake not stored"
-	for _, retry := range []bool{true, false} {
-		name := "last delivery without the grant"
-		if retry {
-			name = "grant restored on redelivery"
+	server, uri, harness := startListenerWithoutItsWakeGrant(t)
+	const sessionID = "ses_followed_grant"
+	putWakeFollower(t, harness, sessionID, followedTeamTopic, true)
+	handler := durableTestHandler(t, wireTestRoleForwarder(t, harness.config))
+	seen := make(chan *natsgo.MsgMetadata, 2)
+	acks := watchAcks(t, uri)
+	run := startEnvelopeDeliveryThrough(t, harness, func(_ context.Context, msg *natsgo.Msg) {
+		meta, err := msg.Metadata()
+		if err != nil {
+			t.Errorf("read followed delivery metadata: %v", err)
+			return
 		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			server, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
-			uri = asListenerUser(t, uri)
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
-			if err != nil {
-				t.Fatalf("connect the listener's user: %v", err)
+		handler(msg)
+		seen <- meta
+	}, sessionID, listenerTestEnvelope(followedTeamTopic, "followed-grant"))
+	first := testwait.Receive(t, "the handler to settle its first delivery", seen)
+	if got := storedWakeCount(t, harness.client); got != 0 {
+		t.Errorf("the stream holds %d wake reports under the denied grant, want none", got)
+	}
+	info, err := harness.client.JS().ConsumerInfo(bus.Stream, run.consumer)
+	if err != nil {
+		t.Fatalf("read the durable after the denied publish: %v", err)
+	}
+	if first.NumDelivered != 1 || info.NumAckPending != 1 {
+		t.Fatalf("delivery %d left %d ack pending, want delivery 1 left pending for redelivery", first.NumDelivered, info.NumAckPending)
+	}
+	sentBack := acks.answer(t, run.consumer, first.Sequence.Stream, 1)
+	if !sentBack.waited(durableRetryDelay) {
+		t.Fatalf("the handler sent %s to the denied delivery, want a NAK asking the server to wait %s", sentBack, durableRetryDelay)
+	}
+	if err := server.Reload(t, listenerGrantConfig()); err != nil {
+		t.Fatalf("give the listener its wake grant: %v", err)
+	}
+	acks.redeliverNow(t, sentBack)
+	second := testwait.Receive(t, "the handler to settle the redelivery", seen)
+	if second.NumDelivered != 2 || second.Sequence.Stream != first.Sequence.Stream {
+		t.Errorf("redelivery = %+v, want the second delivery of stream seq %d", second, first.Sequence.Stream)
+	}
+	if got := storedWakeCount(t, harness.client); got != 1 {
+		t.Errorf("the stream holds %d wake reports after redelivery, want one", got)
+	}
+	if lines := harness.logs.Lines(followedWakeNotStored); len(lines) != 0 {
+		t.Errorf("terminal warnings below the last delivery = %v, want none", lines)
+	}
+	awaitDurableState(t, harness.client, run.consumer, 0, first.Sequence.Stream)
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAFollowedWakeNeverStoredGivesItsMessageUpAtTheLastTry(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		live bool
+	}{
+		{"its only follower is stopped", false},
+		{"a live follower's own consumer holds the message", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Listener, "followed-wake", time.Hour)
+			_, uri, harness := startListenerWithoutItsWakeGrant(t)
+			const stopped, live = "ses_followed_stopped", "ses_followed_live"
+			putWakeFollower(t, harness, stopped, followedTeamTopic, true)
+			if row.live {
+				putWakeFollower(t, harness, live, followedTeamTopic, false)
+				if err := harness.sessions.Put(live, session.SessionEntry{SelfSubscribed: true, MachineID: harness.config.machineID, Delivery: session.DeliveryConsumer, Epoch: "e", ConsumerStart: 1}); err != nil {
+					t.Fatalf("register %s's entry: %v", live, err)
+				}
+				testwait.Eventually(t, "the entry of "+live+" to be readable", func() bool {
+					_, err := harness.sessions.Get(live)
+					return err == nil
+				})
 			}
-			t.Cleanup(client.Close)
-			harness := newListenerDeliveryHarnessOn(t, client)
-			const sessionID = "ses_followed_grant"
-			putWakeFollower(t, harness, sessionID, followedTeamTopic, true)
-			cfg := harness.config
-			handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
-			seen := make(chan *natsgo.MsgMetadata, 2)
-			item := listenerTestEnvelope(followedTeamTopic, "followed-grant")
+			handler := durableTestHandler(t, wireTestRoleForwarder(t, harness.config))
+			seen := make(chan *natsgo.MsgMetadata, 1)
 			acks := watchAcks(t, uri)
-			run := startEnvelopeDeliveryThrough(t, harness, func(msg *natsgo.Msg) {
+			item := listenerTestEnvelope(followedTeamTopic, "followed-grant")
+			run := startEnvelopeDeliveryThrough(t, harness, func(_ context.Context, msg *natsgo.Msg) {
 				meta, err := msg.Metadata()
 				if err != nil {
 					t.Errorf("read followed delivery metadata: %v", err)
 					return
 				}
-				if !retry && meta.NumDelivered < consumerMaxDeliver {
+				if meta.NumDelivered < consumerMaxDeliver {
 					if err := msg.Nak(); err != nil {
 						t.Errorf("send back an early delivery: %v", err)
 					}
@@ -174,49 +244,28 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 				}
 				handler(msg)
 				seen <- meta
-			}, sessionID, item)
-			first := testwait.Receive(t, "the handler to settle its first delivery", seen)
-			if got := storedWakeCount(t, client); got != 0 {
+			}, stopped, item)
+			last := testwait.Receive(t, "the handler to settle the last delivery", seen)
+			if answer := acks.answer(t, run.consumer, last.Sequence.Stream, consumerMaxDeliver); !answer.acknowledged() {
+				t.Errorf("the handler sent %s to the last delivery, want an acknowledgement", answer)
+			}
+			if got := durableOutcomesOf(t, lines, bus.ListenerDurable(harness.config.machineID), last.Sequence.Stream, consumerMaxDeliver); !slices.Equal(got, []string{"give_up"}) {
+				t.Errorf("the lines say the last delivery ended as %v, want one give_up", got)
+			}
+			if got := storedWakeCount(t, harness.client); got != 0 {
 				t.Errorf("the stream holds %d wake reports under the denied grant, want none", got)
 			}
-			if retry {
-				info, err := client.JS().ConsumerInfo(bus.Stream, run.consumer)
-				if err != nil {
-					t.Fatalf("read the durable after the denied publish: %v", err)
-				}
-				if first.NumDelivered != 1 || info.NumAckPending != 1 {
-					t.Fatalf("delivery %d left %d ack pending, want delivery 1 left pending for redelivery", first.NumDelivered, info.NumAckPending)
-				}
-				sentBack := acks.answer(t, run.consumer, first.Sequence.Stream, 1)
-				if !sentBack.waited(durableRetryDelay) {
-					t.Fatalf("the handler sent %s to the denied delivery, want a NAK asking the server to wait %s", sentBack, durableRetryDelay)
-				}
-				if err := server.Reload(t, listenerGrant()); err != nil {
-					t.Fatalf("give the listener its wake grant: %v", err)
-				}
-				acks.redeliverNow(t, sentBack)
-				second := testwait.Receive(t, "the handler to settle the redelivery", seen)
-				if second.NumDelivered != 2 || second.Sequence.Stream != first.Sequence.Stream {
-					t.Errorf("redelivery = %+v, want the second delivery of stream seq %d", second, first.Sequence.Stream)
-				}
-				if got := storedWakeCount(t, client); got != 1 {
-					t.Errorf("the stream holds %d wake reports after redelivery, want one", got)
-				}
-				if lines := harness.logs.Lines(warn); len(lines) != 0 {
-					t.Errorf("terminal warnings below the last delivery = %v, want none", lines)
-				}
-			} else {
-				lines := slices.Collect(strings.Lines(harness.logs.Lines(warn)))
-				if first.NumDelivered != consumerMaxDeliver || len(lines) != 1 || !strings.Contains(lines[0], `"level":"WARN"`) {
-					t.Errorf("delivery %d logged %v, want one WARN at delivery %d", first.NumDelivered, lines, consumerMaxDeliver)
-				}
+			if skipped, counted := bodySeriesValue(metricsBody(t, harness), `test_messages_delivered{delivery_status="skipped"}`); counted != row.live || row.live && skipped != 1 {
+				t.Errorf("the message was left to %v live followers' own consumers (counted: %t), want one where a live one follows and none counted where none does", skipped, counted)
 			}
-			awaitDurableState(t, client, run.consumer, 0, first.Sequence.Stream)
-			if !retry {
-				handler(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
-				if lines := slices.Collect(strings.Lines(harness.logs.Lines(warn))); len(lines) != 2 || !strings.Contains(lines[1], `"level":"WARN"`) {
-					t.Errorf("last delivery and delivery without metadata logged %v, want one WARN for each", lines)
-				}
+			if logged := harness.logs.Lines("listener delivery failed"); len(logged) != 0 {
+				t.Errorf("a delivery failed beside the wake: %v", logged)
+			}
+			awaitDurableState(t, harness.client, run.consumer, 0, last.Sequence.Stream)
+			handler(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
+			warned := slices.Collect(strings.Lines(harness.logs.Lines(followedWakeNotStored)))
+			if len(warned) != 2 || !strings.Contains(warned[0], `"level":"WARN"`) || !strings.Contains(warned[1], `"level":"WARN"`) {
+				t.Errorf("last delivery and delivery without metadata logged %v, want one WARN for each", warned)
 			}
 		})
 	}

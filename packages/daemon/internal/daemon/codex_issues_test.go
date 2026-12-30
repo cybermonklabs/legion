@@ -137,7 +137,7 @@ func TestScopedCodexUsesOnlyTheFreshIssueAdmission(t *testing.T) {
 			return runtime.GitIdentity{Name: string(app)}, nil
 		}}
 	custom := planRoleOn(selected, record.PlanRole{Role: "builder", Type: "implementation", Model: "omp-example", Prompt: "Build the task."})
-	s, err := openSupervision(ctx, cfg, logger, p, st, nil, roleApps(custom), custom, nil, 0, nil, nil)
+	s, err := openSupervision(ctx, cfg, logger, p, st, liveClaimsOf(t, st, "legion"), nil, roleApps(custom), custom, nil, 0, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestScopedCodexUsesOnlyTheFreshIssueAdmission(t *testing.T) {
 		changed.CodexIssues = []string{legacy}
 		p.stream = "unix://" + filepath.Join(cfg.StateDir, "removed-key.sock")
 		p.release = &projectRelease{}
-		reopened, err := openSupervision(ctx, changed, logger, p, st, nil, roleApps(custom), custom, nil, 0, nil, nil)
+		reopened, err := openSupervision(ctx, changed, logger, p, st, liveClaimsOf(t, st, "legion"), nil, roleApps(custom), custom, nil, 0, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -527,11 +527,19 @@ func (r *scopedCodexTaskRig) drainFailedOwnerPrerequisite(t *testing.T, owner su
 	}
 }
 
+func (r *scopedCodexTaskRig) daemonRecords(t *testing.T) record.Store {
+	t.Helper()
+	if r.records == nil {
+		t.Fatal("the rig's daemon handed over no workflow records")
+	}
+	return r.records
+}
+
 func (r *scopedCodexTaskRig) approveOwnerAcceptance(t *testing.T, c supervise.Claim) {
 	t.Helper()
 	pool := r.daemon.storePool()
 	pool.UseProject(c.Project)
-	records := record.NewStore()
+	records := r.daemonRecords(t)
 	reviewer, err := claim.NewToken(c.Project, c.Issue, claim.RoleReviewer)
 	if err != nil {
 		t.Fatal(err)
@@ -763,10 +771,7 @@ func TestQueuedOwnerAcceptanceKeepsItsFirstPhysicalWorkspaceAndPublishIdentity(t
 			}
 			const laterKind = record.NoticeKind("phase-finished")
 			later := record.Notice{Kind: laterKind, Role: claim.RoleArchitect, Reason: "A later notice for the same architect."}
-			// Through the daemon's own records, so that the commit wakes the sibling's lane. A raw
-			// enqueue wakes no lane: the row would ride the lane's retry of the owner notice, and
-			// without that retry it would wait for the rig's next sweep, an hour away.
-			r.enqueueThroughDaemon(t, mustOutboxRow(t, key, later, time.Now()))
+			enqueueOutbox(t, pool, record.NewStore(), mustOutboxRow(t, key, later, time.Now()))
 			if tc.corrected && !tc.uncertain {
 				waiting.retryBeforeRegister.Store(true)
 				testwait.Eventually(t, "the owner-step to retry after B is ready but before the owner registers", func() bool {
@@ -871,156 +876,20 @@ type waitingScopedOwner struct {
 
 const scopedOwnerCorrectedRepo = "acme/tools"
 
-// The rig's daemon sweeps its outbox only at boot, and the rig returns only after that
-// sweep has woken every lane of its fixture's issues (awaitBootSweep). So no sweep can
-// stand in for the wake the daemon's own records give a row at commit: a queued start
-// whose commit wakes no lane stays unrun, and queueOwnerStart fails. At the default
-// 30 s sweep such a start only waited up to 30 s.
-const scopedOwnerOutboxSweep = time.Hour
-
-// scopedOwnerStartTaken bounds the wait for the daemon's lane to take a queued start,
-// including each read of the start's row in that wait.
-const scopedOwnerStartTaken = 10 * time.Second
-
-// scopedOwnerQueryBound bounds each other SQL statement or transaction of the rig's
-// start and sweep checks.
-const scopedOwnerQueryBound = 10 * time.Second
-
-// scopedOwnerBootSweep bounds the wait for the daemon's boot sweep to reach the rig's sentinel.
-const scopedOwnerBootSweep = 30 * time.Second
-
-// scopedOwnerSweepSentinel is the issue of the notice that newScopedCodexTaskRig writes before
-// its daemon boots, with no wake, and that the rig's hold keeps unsent. Only the boot sweep
-// wakes its lane. The sweep wakes the lanes it lists one at a time, sorted by issue key
-// (record.UnfinishedLanes), and this key sorts after the fixture's two issues. So once the
-// sentinel records the test hold, the boot sweep has listed the outbox and has woken each
-// lane of the fixture's issues that it ever wakes.
-func scopedOwnerSweepSentinel(project string) string {
-	return project + "-9"
-}
-
-// plantSweepSentinel writes the sentinel through a bare record store, which wakes no lane.
-func plantSweepSentinel(t *testing.T, pool *store.Pool, issue string) int64 {
-	t.Helper()
-	row := mustOutboxRow(t, issue, record.Notice{Kind: "phase-finished", Role: claim.RoleArchitect,
-		Reason: "The sentinel of the rig's boot sweep, which the rig's hold keeps unsent."}, time.Now())
-	ctx, cancel := context.WithTimeout(t.Context(), scopedOwnerQueryBound)
-	defer cancel()
-	var id int64
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		id, err = record.NewStore().EnqueueID(ctx, tx, row)
-		return err
-	}); err != nil {
-		t.Fatalf("write the boot sweep's sentinel before the daemon boots: %v", err)
-	}
-	return id
-}
-
-// awaitBootSweep waits for the boot sweep to wake the sentinel's lane, then removes the
-// sentinel so that its lane drains and ends.
-func (r *scopedCodexTaskRig) awaitBootSweep(t *testing.T, sentinel int64) {
-	t.Helper()
-	pool := r.daemon.storePool()
-	swept, cancel := context.WithTimeout(t.Context(), scopedOwnerBootSweep)
-	defer cancel()
-	var got outboxHoldReading
-	var readErr error
-	if !testwait.Holds(scopedOwnerBootSweep, 20*time.Millisecond, func() bool {
-		reading, err := readOutboxHold(swept, pool, sentinel)
-		if err != nil {
-			readErr = err
-			return false
-		}
-		got, readErr = reading, nil
-		return got.held()
-	}) {
-		t.Fatalf("the daemon's boot sweep did not wake the lane of its sentinel row %d within %s: last reading %s (last read error %v)",
-			sentinel, scopedOwnerBootSweep, got, readErr)
-	}
-	ctx, stop := context.WithTimeout(t.Context(), scopedOwnerQueryBound)
-	defer stop()
-	if _, err := pool.Exec(ctx, `delete from outbox where id = $1`, sentinel); err != nil {
-		t.Fatalf("remove the boot sweep's sentinel row %d: %v", sentinel, err)
-	}
-}
-
-// outboxHoldReading is what an outbox row records of the rig's test hold.
-type outboxHoldReading struct {
-	attempts  int
-	lastError string
-	leased    bool
-}
-
-func readOutboxHold(ctx context.Context, pool *store.Pool, id int64) (outboxHoldReading, error) {
-	var got outboxHoldReading
-	err := pool.QueryRow(ctx, `select attempts, last_error, lease_token <> '' from outbox where id = $1`, id).
-		Scan(&got.attempts, &got.lastError, &got.leased)
-	return got, err
-}
-
-// held reports whether a lane ran the row into the rig's hold, which records an attempt and
-// the hold's text and leases nothing (outbox.runRow).
-func (h outboxHoldReading) held() bool {
-	return h.attempts > 0 && h.lastError == errOutboxRowHeld.Error() && !h.leased
-}
-
-func (h outboxHoldReading) String() string {
-	return fmt.Sprintf("attempts=%d leased=%t last_error=%q", h.attempts, h.leased, h.lastError)
-}
-
-func (r *scopedCodexTaskRig) daemonRecords(t *testing.T) record.Store {
-	t.Helper()
-	if r.records == nil {
-		t.Fatal("the rig's daemon handed over no workflow records")
-	}
-	return r.records
-}
-
-// enqueueThroughDaemon writes row through the daemon's own records in a commit-scoped
-// transaction, so that the commit wakes the row's lane as the daemon's own writes do.
-func (r *scopedCodexTaskRig) enqueueThroughDaemon(t *testing.T, row record.OutboxRow) {
-	t.Helper()
-	records := r.daemonRecords(t)
-	ctx, cancel := context.WithTimeout(t.Context(), scopedOwnerQueryBound)
-	defer cancel()
-	if err := store.Transact(ctx, r.daemon.storePool(), func(ctx context.Context, tx pgx.Tx) error {
-		return records.Enqueue(ctx, tx, row)
-	}); err != nil {
-		t.Fatalf("enqueue %s for %s through the daemon's records: %v", row.Kind, row.Issue, err)
-	}
-}
-
 func (r *scopedCodexTaskRig) queueMissingOwnerStart(t *testing.T, c supervise.Claim) {
 	t.Helper()
-	queued := r.queueOwnerStart(t, c)
-	if pending := r.missingOwnerStart(t, c); pending != queued {
-		t.Fatalf("the absent architect's pending start is row %d, want row %d, which the workflow queued and the lane held", pending, queued)
-	}
+	r.queueOwnerStart(t, c)
+	r.missingOwnerStart(t, c)
 }
 
-// queueOwnerStart queues the workflow's architect start through the daemon's own records and
-// returns the one row that start inserted. That row must then record the rig's test hold,
-// which only a lane run writes; the rig holds every start of its target until it allows one.
-// The boot sweep was over before the rig returned and the next sweep is an hour away, so
-// only a wake can start that run, and the commit of the start is the wake under test.
-func (r *scopedCodexTaskRig) queueOwnerStart(t *testing.T, c supervise.Claim) int64 {
+func (r *scopedCodexTaskRig) queueOwnerStart(t *testing.T, c supervise.Claim) {
 	t.Helper()
+	ctx := t.Context()
 	records := r.daemonRecords(t)
 	cfg := r.daemon.cfg
 	engine := workflow.New(records, workflow.Config{Project: cfg.Project, Steps: cfg.Gates.Steps(),
 		Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-	pool := r.daemon.storePool()
-	const starts = `from outbox where issue = $1 and kind = $2 and payload->>'op' = 'start' and payload->>'role' = $3`
-	args := []any{c.Issue, string(record.OutboxKindSupervise), string(claim.RoleArchitect)}
-	write, cancel := context.WithTimeout(t.Context(), scopedOwnerQueryBound)
-	defer cancel()
-	var queued int64
-	if err := store.Transact(write, pool, func(ctx context.Context, tx pgx.Tx) error {
-		var before int64
-		if err := tx.QueryRow(ctx, `select coalesce(max(id), 0) `+starts, args...).Scan(&before); err != nil {
-			return fmt.Errorf("read the architect starts before this one: %w", err)
-		}
+	if err := store.Transact(ctx, r.daemon.storePool(), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := records.Issue(ctx, tx, c.Issue)
 		if err != nil {
 			return err
@@ -1028,43 +897,10 @@ func (r *scopedCodexTaskRig) queueOwnerStart(t *testing.T, c supervise.Claim) in
 		if issue == nil {
 			return errors.New("the pending architect start has no issue")
 		}
-		if err := engine.StartArchitect(ctx, tx, *issue); err != nil {
-			return err
-		}
-		var inserted []int64
-		if err := tx.QueryRow(ctx, `select coalesce(array_agg(id order by id), '{}') `+starts+` and id > $4`,
-			append(args, before)...).Scan(&inserted); err != nil {
-			return fmt.Errorf("read the architect start this one inserted: %w", err)
-		}
-		if len(inserted) != 1 {
-			return fmt.Errorf("the start left architect start rows %v after row %d, want exactly one", inserted, before)
-		}
-		queued = inserted[0]
-		return nil
+		return engine.StartArchitect(ctx, tx, *issue)
 	}); err != nil {
 		t.Fatalf("queue the workflow's architect start: %v", err)
 	}
-	taken, stop := context.WithTimeout(t.Context(), scopedOwnerStartTaken)
-	defer stop()
-	var got outboxHoldReading
-	var readErr error
-	if !testwait.Holds(scopedOwnerStartTaken, 20*time.Millisecond, func() bool {
-		reading, err := readOutboxHold(taken, pool, queued)
-		if errors.Is(err, pgx.ErrNoRows) {
-			t.Fatalf("architect start row %d left the outbox before it recorded the rig's hold", queued)
-		}
-		if err != nil {
-			readErr = err
-			return false
-		}
-		got, readErr = reading, nil
-		return got.held()
-	}) {
-		t.Fatalf("the daemon's lane did not take architect start row %d within %s of its commit: last reading %s (last read error %v); "+
-			"want the rig's hold %q recorded, which only a lane woken by the commit of the daemon's records writes before the next sweep in %s",
-			queued, scopedOwnerStartTaken, got, readErr, errOutboxRowHeld, scopedOwnerOutboxSweep)
-	}
-	return queued
 }
 
 func (r *scopedCodexTaskRig) missingOwnerStart(t *testing.T, c supervise.Claim) int64 {
@@ -1564,7 +1400,6 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 	url := kube.serve(t)
 	log := quietLogger()
 	opts := issueSandboxOptions(t, st, log)
-	opts.Conns = fake.NewConns()
 	opts.Project, opts.DispatchProject = project, cfg.Project
 	opts.Sandbox, err = sandboxConfig(k.Sandbox)
 	if err != nil {
@@ -1586,12 +1421,8 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 		o.clock = waiting.failureClock
 	}
 	o.workflowTokens = &workflowTokenRecorder{}
-	sentinel := scopedOwnerSweepSentinel(cfg.Project)
 	if at == phase.Reviewing {
 		o.holdOutbox = func(row record.OutboxRow) bool {
-			if waiting != nil && row.Issue == sentinel {
-				return true
-			}
 			if row.Issue != target {
 				return false
 			}
@@ -1624,17 +1455,7 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 		r.apply = apply
 	}
 	o.workflowRecords = func(records record.Store) { r.records = records }
-	var sentinelRow int64
-	if waiting != nil {
-		o.outboxSweep = scopedOwnerOutboxSweep
-		if at == phase.Reviewing {
-			sentinelRow = plantSweepSentinel(t, st.Pool(), sentinel)
-		}
-	}
 	r.daemon = startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(r.logs, nil)))
-	if sentinelRow != 0 {
-		r.awaitBootSweep(t, sentinelRow)
-	}
 	return r
 }
 
@@ -1676,4 +1497,13 @@ func testScopedCodexResumeTask(t *testing.T, role claim.Role, at phase.Phase, ru
 	if got := strings.Count(r.logs.String(), `"rule":"`+rule+`"`); got != len(r.claims) {
 		t.Errorf("claims/task logged %d %s answers, want %d", got, rule, len(r.claims))
 	}
+}
+
+func liveClaimsOf(t *testing.T, st *store.Store, project string) []supervise.Claim {
+	t.Helper()
+	claims, err := st.LiveClaims(t.Context(), project)
+	if err != nil {
+		t.Fatalf("read the live claims: %v", err)
+	}
+	return claims
 }

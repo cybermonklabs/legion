@@ -68,6 +68,20 @@ harness_test(
 )
 
 harness_test(
+    name = "chromium_launcher_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "chromium_launcher_test",
+    ],
+    data = [
+        "chromium.bzl",
+        "chromium_launcher_test.py",
+    ],
+)
+
+harness_test(
     name = "slow_tests_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
@@ -143,6 +157,10 @@ tool_harness_test(
     data = [
         "bazel_patterns.py",
         "check-inventory.sh",
+        "ratchet_moves.py",
+        "size_ratchet.py",
+        "slow_tests.py",
+        "test-inventory.sh",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],

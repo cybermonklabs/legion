@@ -3,10 +3,9 @@ package store
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
 func TestTheVersionRowShapeRefusesEveryInvalidDelta(t *testing.T) {
@@ -133,9 +132,8 @@ func TestTheVersionRowShapeRefusesEveryInvalidDelta(t *testing.T) {
 	for _, tc := range invalid {
 		t.Run("refuses "+tc.name, func(t *testing.T) {
 			_, err := s.Pool.Exec(ctx, insertSQL, tc.textForm, tc.deltaBase, tc.delta, tc.textSHA256, tc.textLength, tc.schemaVersion)
-			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
-				t.Errorf("%s: err = %v, want PostgreSQL SQLSTATE 23514 (check_violation)", tc.name, err)
+			if !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+				t.Errorf("%s: err = %v, want PostgreSQL SQLSTATE %s (check_violation)", tc.name, err, pgerrcode.CheckViolation)
 			}
 		})
 	}

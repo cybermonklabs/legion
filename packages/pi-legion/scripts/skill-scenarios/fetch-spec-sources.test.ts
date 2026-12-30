@@ -1,5 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -41,6 +41,7 @@ function io(fetch: (input: string) => Promise<Response>) {
 test("an --out inside a checkout, or a reference of another shape, exits 2 and reads nothing", async () => {
   const checkout = dir("checkout");
   mkdirSync(path.join(checkout, ".git"));
+  writeFileSync(path.join(checkout, ".git", "HEAD"), "ref: refs/heads/main\n");
   const sent: string[] = [];
   const fetch = (input: string): Promise<Response> => {
     sent.push(input);

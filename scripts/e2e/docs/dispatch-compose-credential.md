@@ -14,7 +14,10 @@ bazel test --config=ci //scripts:dispatch_compose_credential_live_test
 This small, short test uses declared binaries and loaded images; it builds or pulls nothing at test runtime.
 It loads its images inside its own time, so Dispatch runs from `//packages/envoy:dispatch_proof_image`: the smoke image's Debian layers, account, user and environment, with `envoy-dispatch` and the web app as its only programs.
 Bazel starts the PostgreSQL server that the target declares ([Optional servers for a target](../../../docs/testing/bazel-test-services.md)) before the test runs, and stops it when the target ends.
-The test refuses a server URL whose host is no loopback address or whose port is outside the machine's local port range, then creates the broker's and Dispatch's databases there with the declared `psql`, passing the password in `PGPASSWORD`.
+The test refuses a server URL whose host is no loopback address or whose port is outside the machine's local port range.
+The test gives the broker an empty database and clones Dispatch's prepared database from the `postgres_dispatch_client` service.
+The template already holds the checkout's migrations and search indexes, so the admitted start can use that schema directly.
+Both database commands use the declared `psql` and pass the password in `PGPASSWORD`.
 It starts its own real identity issuer, real broker and NATS auth-callout hub, then starts the production Compose Dispatch twice against that same hub.
 The issuer, broker, NATS hub and production Compose Dispatch use the daemon's host network, where the broker and Dispatch reach that PostgreSQL server on the loopback.
 The test uses the production entrypoint, image user and read-only token-directory bind.
@@ -30,9 +33,12 @@ Both limits count from the start of the test's process, and the test's timeout (
 Sanitized logs and health, connection, refusal and resource summaries are retained in the test outputs.
 The test log records phase times and bounded sanitized container logs on failure.
 The two starts share their run-owned data volume so that Dispatch keeps its generated signing key while a stopped predecessor's database registration expires.
+Between the two starts, the driver stops the admitted container by its immutable identifier and requires Docker to remove it without force before starting the unset-directory service.
 Teardown removes only the run's Compose service, helper containers, volumes and staged path.
 Cleanup retains confirmed immutable container IDs when a later inspection fails, and reconciles uncertain acquisitions only when it can read their ownership labels.
 Containers are removed by ID; volumes require fresh ownership validation because their names are not immutable IDs.
+When time permits, the batch of container removals can use more than two seconds.
+It leaves time for the volume ownership check, volume removal, staging path cleanup and staging helper removal within the same teardown deadline.
 The confirmed staging helper attempts marker-checked path removal before helper removal, including when its running state is unknown.
 The staging parent is created exclusively; path removal refuses a symbolic link or a mismatched ownership marker.
 Inspection and cleanup errors remain failures even when other owned resources are removed.
@@ -76,8 +82,8 @@ Before clients, builds or directory creation, the proof clears `PGHOSTADDR`, `PG
 A `service` key is refused even when empty, and these psql-backed paths also refuse any `sslpassword` key.
 Refusals identify the input and reason without printing connection-string values.
 
-`psql_env` moves the password forms that `pg-url.sh`'s splitter recognizes into `PGPASSWORD`.
-A libpq-accepted spelling such as the raw query key `password ` is not recognized by that splitter and remains in psql's URL argument.
+`psql_env` moves the URL's password into `PGPASSWORD` with `pg-url.sh`'s splitter.
+The splitter reads a query key as libpq does, with percent escapes decoded and the spaces around it dropped, so `password ` is the password too.
 Python receives the DSN in its environment for the database URL rewrite.
 The manual proof serializes libpq's validated settings back into a PostgreSQL URI, replacing only the database and application-name marker, and checks the result with libpq.
 The proof writes Dispatch's URL into a private Compose env file, protecting literal dollars from Compose interpolation.

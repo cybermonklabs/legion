@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The broker records each answer GitHub gives to one of its own GitHub App calls.
+  The existing `github_quota_refusal` record carries the response fields for answers
+  the refusal classifier counts. Other answers use `broker: GitHub answered a mint call`,
+  which the `github-quota-seen` metric reads to identify credentials that received a response.
+  Both records carry the request path, status, and GitHub's `ratelimit_remaining`,
+  `ratelimit_reset`, `ratelimit_resource`, and `retry_after` when GitHub sends them.
+time: 2026-12-28T22:10:49Z
+custom:
+  Issue: INFRA-3663

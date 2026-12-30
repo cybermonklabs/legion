@@ -47,7 +47,7 @@ import {
 } from "../writes/keyed-write";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { IssuesTable } from "./IssuesTable";
-import { issuePageOf } from "./issue-page-fixture";
+import { issuePageOf, pageRequests, readsWhole } from "./issue-page-fixture";
 import { issueTableLayout } from "./issues-table-columns";
 import type { IssueListing } from "./issues-table-data";
 import { ISSUE_ROW_ATTRIBUTE, ISSUE_TABLE_COLUMNS } from "./issues-table-model";
@@ -174,12 +174,13 @@ function table(
     );
   };
   const listing = spyOn(api, "listIssues").mockImplementation((options = {}) =>
-    whole !== undefined && options.advances !== undefined
-      ? whole
-      : Promise.resolve(answered(options))
+    Promise.resolve(answered(options))
   );
   const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) =>
-    issuePageOf(await answered(options), options)
+    issuePageOf(
+      await (whole !== undefined && readsWhole(options) ? whole : answered(options)),
+      options
+    )
   );
   const state = spyOn(api, "getMyState").mockResolvedValue({});
   const registry = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) =>
@@ -478,8 +479,14 @@ test("the epic name dialog refuses an empty name, says why on its submit, and ta
   expect(heldNotDisabled(submit, "Create epic")).toBe(true);
   expect(submit).toHaveAccessibleDescription("Type a name first.");
   expect(submit).toHaveAttribute("title", "Type a name first.");
+  const cancel = within(dialog).getByRole("button", { name: "Cancel" });
   await user.tab();
+  expect(cancel).toHaveFocus();
   await user.tab();
+  expect(name).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(cancel).toHaveFocus();
+  await user.click(submit);
   expect(submit).toHaveFocus();
   await user.keyboard("{Enter}");
   expect(submit).toHaveFocus();
@@ -488,6 +495,10 @@ test("the epic name dialog refuses an empty name, says why on its submit, and ta
   await user.type(name, "Billing");
   expect(submit).not.toHaveAttribute("aria-disabled");
   expect(submit).not.toHaveAttribute("title");
+  await user.tab();
+  await user.tab();
+  expect(submit).toHaveFocus();
+  await user.click(name);
   await user.keyboard("{Enter}");
   await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
 });
@@ -514,11 +525,18 @@ test("Merge… is refused and says why until an epic is picked, and then asks", 
   await user.click(merge);
   expect(merge).toHaveFocus();
   expect(screen.queryByRole("dialog", { name: "Merge this epic?" })).toBeNull();
+  const into = screen.getByRole("button", { name: pickNamed("Merge into another epic") });
+  await user.tab({ shift: true });
+  expect(into).toHaveFocus();
+  expect(merge.tabIndex).toBe(-1);
 
-  await user.click(screen.getByRole("button", { name: pickNamed("Merge into another epic") }));
+  await user.click(into);
   await user.click(screen.getByRole("option", { name: "Target" }));
   expect(merge).not.toHaveAttribute("aria-disabled");
   expect(merge).not.toHaveAttribute("title");
+  act(() => into.focus());
+  await user.tab();
+  expect(merge).toHaveFocus();
   await user.click(merge);
   expect(await screen.findByRole("dialog", { name: "Merge this epic?" })).toBeInTheDocument();
 });
@@ -679,9 +697,7 @@ test("a partially refused batch keeps selection and identifies the writes alread
   await user.click(screen.getByRole("checkbox", { name: "Select CORE-2" }));
   await user.click(screen.getByRole("button", { name: "Take out of epic" }));
   expect((await screen.findByRole("alert")).textContent).toContain("1 of 2 changes saved.");
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Select CORE-1" }).checked).toBe(
-    true
-  );
+  expect(screen.getByRole("checkbox", { name: "Select CORE-1" })).toBeChecked();
   expect(screen.getByRole("row", { name: "CORE-1 Work CORE-1" }).getAttribute("data-moved")).toBe(
     "true"
   );
@@ -1157,18 +1173,28 @@ test("x selects the focused issue and the bar is told, in the order the table li
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   await user.keyboard("j");
   await user.keyboard("x");
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Select CORE-1" }).checked).toBe(
-    true
-  );
+  expect(screen.getByRole("checkbox", { name: "Select CORE-1" })).toBeChecked();
   expect(readSelectedIssues()).toEqual(["CORE-1"]);
   await user.keyboard("j");
   await user.keyboard("x");
   expect(readSelectedIssues()).toEqual(["CORE-1", "CORE-2"]);
   await user.keyboard("x");
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "Select CORE-2" }).checked).toBe(
-    false
-  );
+  expect(screen.getByRole("checkbox", { name: "Select CORE-2" })).not.toBeChecked();
   expect(readSelectedIssues()).toEqual(["CORE-1"]);
+});
+
+test("a click that moves no focus, as Safari makes it, on the one marked row's checkbox takes the focus from the bar it closes", async () => {
+  const user = userEvent.setup();
+  table([issue("CORE-1"), issue("CORE-2")]);
+  const box = await screen.findByRole("checkbox", { name: "Select CORE-1" });
+  await user.click(box);
+  const clear = screen.getByRole("button", { name: "Clear selection" });
+  act(() => clear.focus());
+  expect(document.activeElement).toBe(clear);
+  act(() => box.click());
+  expect(box).not.toBeChecked();
+  expect(clear.isConnected).toBe(false);
+  expect(document.activeElement).toBe(box);
 });
 
 test("an issue the table stops listing drops out of the selection and out of what the bar acts on", async () => {
@@ -1181,8 +1207,8 @@ test("an issue the table stops listing drops out of the selection and out of wha
   await waitFor(() => expect(readSelectedIssues()).toEqual(["CORE-1"]));
   expect(screen.queryByRole("checkbox", { name: "Select CORE-2" })).toBeNull();
   await user.clear(screen.getByRole("searchbox", { name: "Search issues" }));
-  const second = await screen.findByRole<HTMLInputElement>("checkbox", { name: "Select CORE-2" });
-  expect(second.checked).toBe(false);
+  const second = await screen.findByRole("checkbox", { name: "Select CORE-2" });
+  expect(second).not.toBeChecked();
   expect(readSelectedIssues()).toEqual(["CORE-1"]);
 });
 
@@ -2662,6 +2688,20 @@ test("a column filter press that sends the List off to read its issues leaves th
   expect(view).toHaveFocus();
 });
 
+function rowsBehindQueueHead(count: number): IssueSummary[] {
+  const queued = {
+    advances: [{ id: "ship-it", inherited: false }],
+    labels: ["legion"],
+    priority: 1,
+  };
+  return [
+    ...Array.from({ length: count }, (_, index) =>
+      issue(`CORE-${index + 1}`, { ...queued, rank: `a${String(index + 1).padStart(3, "0")}` })
+    ),
+    issue(`CORE-${count + 1}`, { ...queued, rank: "B" }),
+  ];
+}
+
 function firstPageBehindQueueHead() {
   const sent: { path: string; body: unknown }[] = [];
   const send = spyOn(api, "send").mockImplementation(async (request) => {
@@ -2669,16 +2709,7 @@ function firstPageBehindQueueHead() {
     return savedIssue(request.path.slice(request.path.lastIndexOf("/") + 1)) as never;
   });
   restores.push(() => send.mockRestore());
-  const advances = [{ id: "ship-it", inherited: false }];
-  const rows = Array.from({ length: 200 }, (_, index) =>
-    issue(`CORE-${index + 1}`, {
-      advances,
-      labels: ["legion"],
-      priority: 1,
-      rank: `a${String(index + 1).padStart(3, "0")}`,
-    })
-  );
-  rows.push(issue("CORE-201", { advances, labels: ["legion"], priority: 1, rank: "B" }));
+  const rows = rowsBehindQueueHead(200);
   const later = Promise.withResolvers<void>();
   table(
     rows,
@@ -2749,6 +2780,48 @@ test("Start next from the selection bar waits for the whole read before placing 
     );
   } finally {
     await act(async () => later.resolve());
+  }
+});
+
+test("Start next and Next say the issues could not be loaded once the whole read fails, and are busy again on Retry", async () => {
+  const user = userEvent.setup();
+  const advances = [{ id: "ship-it", inherited: false }];
+  const rows = Array.from({ length: 201 }, (_, index) => issue(`CORE-${index + 1}`, { advances }));
+  const again = Promise.withResolvers<IssueSummary[]>();
+  const { pages } = table(
+    rows,
+    "?size=25&page=8",
+    { whole: Promise.reject(new Error("offline")) },
+    { listing: { advances: "ship-it" } }
+  );
+  try {
+    await screen.findByRole("button", { name: "Retry loading issues" });
+    const mark = document.querySelector<HTMLElement>(`[${ISSUE_ROW_ATTRIBUTE}] input`);
+    if (mark === null) throw new Error("No issue row is drawn");
+    await user.click(mark);
+    const held = [
+      screen.getByRole("button", { name: /^Start next/ }),
+      screen.getByRole("button", { name: "Next ›" }),
+    ];
+    for (const button of held) {
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).not.toHaveAttribute("aria-busy");
+      expect(button).toHaveAccessibleDescription("Could not load issues.");
+    }
+    pages.mockImplementation(async (options) =>
+      issuePageOf(readsWhole(options) ? await again.promise : rows, options)
+    );
+    await user.click(screen.getByRole("button", { name: "Retry loading issues" }));
+    for (const button of held) {
+      await waitFor(() => expect(button).toHaveAttribute("aria-busy", "true"));
+      expect(button).not.toHaveAccessibleDescription();
+    }
+    await act(async () => again.resolve(rows));
+    for (const button of held) {
+      await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled"));
+    }
+  } finally {
+    await act(async () => again.resolve(rows));
   }
 });
 
@@ -3314,12 +3387,11 @@ test("a scoped table lists the issues the server answers for the priority, over 
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   expect(listedKeys().sort()).toEqual(["CORE-2", "OPS-3"]);
   expect(screen.queryByRole("row", { name: "CORE-1 Work CORE-1" })).toBeNull();
-  expect(pages.mock.calls.map(([options]) => options)).toEqual([
-    { advances: ["PRI-7"], open: true, limit: 200, offset: 0 },
-  ]);
-  expect(listing.mock.calls.map(([options]) => options)).toEqual([
-    { advances: ["PRI-7"], open: true },
-  ]);
+  expect(pageRequests(pages)).toEqual({
+    first: [{ advances: ["PRI-7"], open: true, limit: 200, offset: 0 }],
+    whole: [{ advances: ["PRI-7"], open: true, limit: 250, offset: 0 }],
+  });
+  expect(listing).not.toHaveBeenCalled();
   expect(screen.getByRole("table", { name: "Priority issues table" })).toBeDefined();
   expect(screen.queryByRole("table", { name: "Project issues table" })).toBeNull();
   expect(localStorage.getItem("dispatch.project-table.priority-work")).toBe(
@@ -3651,10 +3723,10 @@ async function mergeInto(
   await user.click(screen.getByRole("button", { name: "Merge…" }));
 }
 
-async function noticeOnceDone(text: string) {
+async function noticeOnceDone(text: string, region = "Project issues") {
   await waitFor(() =>
     expect(
-      within(screen.getByRole("region", { name: "Project issues" })).getByRole("status").textContent
+      within(screen.getByRole("region", { name: region })).getByRole("status").textContent
     ).toContain(text)
   );
 }
@@ -4397,6 +4469,58 @@ test("Finish of a start next whose rank write was refused sends it again, with n
   expect(refusedWrites(client)).toEqual([]);
 });
 
+test("a page that fails while Finish reads the whole list ends Finish in an error with no write but the retry, and Finish again sends the rest", async () => {
+  const user = userEvent.setup();
+  const rows = rowsBehindQueueHead(250);
+  const sent: EpicWrite[] = [];
+  let refuse = true;
+  answerIssuePatches().mockImplementation(async (key, input) => {
+    sent.push(["PATCH", key, input]);
+    if (refuse) {
+      refuse = false;
+      throw new ApiError(400, { code: "REFUSED_ONCE", error: "refused once" });
+    }
+    rewrite(rows, key, { rank: `A-${key}` });
+    return savedIssue(key);
+  });
+  const { client, pages } = table(rows, "?size=25", undefined, {
+    listing: { advances: "ship-it" },
+  });
+  await screen.findByRole("group", { name: "Issues by status" });
+  for (const key of ["CORE-1", "CORE-2"])
+    await user.click(await screen.findByRole("checkbox", { name: `Select ${key}` }));
+  await user.click(
+    within(screen.getByRole("toolbar", { name: "Selected issues" })).getByRole("button", {
+      name: /^Start next$/,
+    })
+  );
+  await screen.findByRole("alert");
+  const refused: EpicWrite = ["PATCH", "CORE-2", { rank: { before: "CORE-251" } }];
+  expect(sent).toEqual([refused]);
+
+  let unread = true;
+  pages.mockImplementation(async (options) => {
+    if (unread && !options.open && options.offset > 0)
+      throw new ApiError(500, { error: "Dispatch could not read it" });
+    return issuePageOf(rows, options);
+  });
+  await pressFinish(user);
+  await waitFor(() =>
+    expect(screen.getByRole("alert").textContent).toBe("Dispatch could not read it")
+  );
+  await screen.findByRole("region", { name: "Interrupted table action" });
+  expect(sent).toEqual([refused, refused]);
+  expect(refusedWrites(client)).toEqual([]);
+
+  unread = false;
+  await pressFinish(user);
+  await noticeOnceDone("Finished the interrupted action.", "Priority issues");
+  expect(sent).toEqual([refused, refused, ["PATCH", "CORE-1", { rank: { before: "CORE-2" } }]]);
+  await waitFor(() =>
+    expect(screen.queryByRole("toolbar", { name: "Selected issues" })).toBeNull()
+  );
+});
+
 const REGISTRY_OPENS = [
   "Priority",
   "Queue",
@@ -4413,7 +4537,7 @@ const REGISTRY_OPENS = [
 ];
 
 const ticked = (name: string) =>
-  (screen.getByRole("checkbox", { name }) as HTMLInputElement).checked;
+  screen.getByRole("checkbox", { name }).getAttribute("aria-checked") === "true";
 
 test("a table given the columns it opens with shows those alone, with the row's checkbox, and offers every other one unticked", async () => {
   const user = userEvent.setup();

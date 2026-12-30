@@ -18,6 +18,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -60,6 +61,8 @@ type privateRigOptions struct {
 	url          string
 	operatorMade bool
 	logs         io.Writer
+	relay        *relayRig
+	clock        clock.Clock
 }
 
 func newPrivateRig(t *testing.T) *privateRig {
@@ -83,11 +86,17 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 		if options.nakDelay > 0 {
 			relays.nakDelay = options.nakDelay
 		}
+		if options.clock != nil {
+			relays.clock = options.clock
+		}
 	}
 	var rig *edgeRig
-	if options.url == "" {
+	switch {
+	case options.relay != nil:
+		rig = newEdgeRigServingOn(t, nil, options.relay, configure)
+	case options.url == "":
 		rig = newEdgeRigServing(t, nil, configure)
-	} else {
+	default:
 		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOnAs(t, relayRigClient(t, options.url), options.url, relayPauseFirst, relayPauseMax, nil), configure)
 	}
 	conn = rig.harness.client.Connection
@@ -1044,7 +1053,7 @@ func TestReachesProjectReadsEachFamilyAProjectIsNamedIn(t *testing.T) {
 func TestThePrivateTopicRuleOfATokenNamingINFRA(t *testing.T) {
 	t.Parallel()
 	private := newPrivateProjects(nil, nil)
-	private.recordRead([]string{"PRIV"}, "")
+	private.recordRead([]string{"PRIV"}, "", private.now())
 	hold := &privateHold{named: []string{"INFRA"}, source: private}
 	for topic, want := range map[string]bool{
 		privTopic:                                                             true,
@@ -1074,7 +1083,7 @@ func TestThePrivateTopicRuleOfATokenNamingINFRA(t *testing.T) {
 		}
 	}
 	publicProjects := newPrivateProjects(nil, nil)
-	publicProjects.recordRead(nil, "")
+	publicProjects.recordRead(nil, "", publicProjects.now())
 	public := &privateHold{named: []string{"INFRA"}, source: publicProjects}
 	if got, err := public.topicRefused(privIntruder, "notifications.dispatch.issue.>"); got || err != nil {
 		t.Errorf("with no private project, topicRefused of a wildcard = %v, %v, want false", got, err)
@@ -1097,14 +1106,14 @@ func TestAPrivateHoldRechecksTheListBeforeEachDecision(t *testing.T) {
 	now := time.Now()
 	private := newPrivateProjects(nil, logging.New("test"))
 	private.now = func() time.Time { return now }
-	private.recordRead(nil, "")
+	private.recordRead(nil, "", private.now())
 	request := httptest.NewRequest(http.MethodPost, "/", nil)
 	request = request.WithContext(context.WithValue(request.Context(), brokerCallerKey{}, ciphertoken.Caller{Projects: []string{"INFRA"}}))
 	hold := private.holdOf(request)
 	if refusal := hold.roleRefusal(privRole); refusal != nil {
 		t.Fatalf("a public project's role was refused: %+v", refusal)
 	}
-	private.recordRead([]string{"PRIV"}, "")
+	private.recordRead([]string{"PRIV"}, "", private.now())
 	if refusal := hold.roleRefusal(privRole); refusal == nil || refusal.status != http.StatusForbidden {
 		t.Errorf("a hold made before PRIV became private did not refuse its role: %+v", refusal)
 	}
@@ -1121,7 +1130,7 @@ func TestAPrivateHoldRechecksTheListBeforeEachDecision(t *testing.T) {
 	if refusal := hold.roleRefusal("legion-infra-infra-1-architect"); refusal != nil {
 		t.Errorf("the token's own role needs no list: %+v", refusal)
 	}
-	private.recordRead(nil, "")
+	private.recordRead(nil, "", private.now())
 	if refusal := hold.roleRefusal(privRole); refusal != nil {
 		t.Errorf("a hold whose list recovered still refused a public project's role: %+v", refusal)
 	}
@@ -1372,7 +1381,7 @@ func TestTheHandOffHoldOfAStoppedLegionAgent(t *testing.T) {
 	t.Parallel()
 	listed := func(projects ...string) *privateProjects {
 		copied := newPrivateProjects(nil, logging.New("test"))
-		copied.recordRead(projects, "")
+		copied.recordRead(projects, "", copied.now())
 		return copied
 	}
 	private, public, blind := listed("PRIV"), listed(), newPrivateProjects(nil, logging.New("test"))

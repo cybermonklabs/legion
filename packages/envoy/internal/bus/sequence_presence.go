@@ -13,6 +13,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 // SequenceBinding identifies the notification stream by metadata ID or CI epoch, but not both.
@@ -61,20 +63,19 @@ func (c *Client) ReadSequencePresence(ctx context.Context, binding SequenceBindi
 			result.Err = sequenceUnknown(target.Sequence, errors.New("sequence must be positive"))
 			continue
 		}
-		reply, err := c.readExactSequence(ctx, target.Sequence)
+		answer, err := c.readExactSequence(ctx, target.Sequence)
 		if err != nil {
 			collectionErr = err
 			result.Err = sequenceUnknown(target.Sequence, err)
 			continue
 		}
-		present, notFound, err := decodeExactSequence(reply.Data, target.Sequence)
 		switch {
-		case present:
+		case answer.present:
 			result.Presence = SequencePresent
-		case notFound:
+		case answer.notFound:
 			ambiguous = true
 		default:
-			result.Err = sequenceUnknown(target.Sequence, err)
+			result.Err = sequenceUnknown(target.Sequence, answer.err)
 		}
 	}
 	if !ambiguous {
@@ -113,10 +114,25 @@ func sequenceUnknown(seq uint64, cause error) error {
 	return fmt.Errorf("bus: notification sequence %d remains unresolved: %w", seq, cause)
 }
 
-func (c *Client) readExactSequence(ctx context.Context, seq uint64) (*nats.Msg, error) {
+type exactAnswer struct {
+	present, notFound bool
+	err               error
+}
+
+func (c *Client) readExactSequence(ctx context.Context, seq uint64) (exactAnswer, error) {
 	request := strconv.AppendUint([]byte(`{"seq":`), seq, 10)
 	request = append(request, `,"no_hdr":true}`...)
-	return c.requestConfirmed(ctx, storedMessageAPI, request)
+	reply, err := c.requestConfirmed(ctx, storedMessageAPI, request)
+	if err != nil {
+		return exactAnswer{}, err
+	}
+	var answer exactAnswer
+	answer.present, answer.notFound, answer.err = decodeExactSequence(reply.Data, seq)
+	if answer.notFound {
+		eventline.APIErrorCode("Client.readExactSequence", "STREAM.MSG.GET", int(nats.JSErrCodeMessageNotFound))
+	}
+	eventline.APIError("Client.readExactSequence", "STREAM.MSG.GET", answer.err)
+	return answer, nil
 }
 
 func decodeExactSequence(data []byte, seq uint64) (present, notFound bool, err error) {
@@ -138,7 +154,7 @@ func decodeExactSequence(data []byte, seq uint64) (present, notFound bool, err e
 			return false, true, nil
 		}
 		if response.Message != nil {
-			return false, false, fmt.Errorf("exact GET returned both a message and error %v", response.Error)
+			return false, false, fmt.Errorf("exact GET returned both a message and error %w", response.Error)
 		}
 		return false, false, fmt.Errorf("exact GET failed: %w", response.Error)
 	}
@@ -162,7 +178,9 @@ func (c *Client) readSequenceSnapshot(ctx context.Context, binding SequenceBindi
 	if err != nil {
 		return sequenceSnapshot{}, err
 	}
-	return decodeSequenceSnapshot(reply.Data, binding)
+	snapshot, err := decodeSequenceSnapshot(reply.Data, binding)
+	eventline.APIError("Client.readSequenceSnapshot", "STREAM.INFO", err)
+	return snapshot, err
 }
 
 func (binding SequenceBinding) valid() bool {
@@ -178,6 +196,7 @@ func decodeSequenceSnapshot(data []byte, binding SequenceBinding) (sequenceSnaps
 		Created time.Time `json:"created"`
 		Config  *struct {
 			Name     string            `json:"name"`
+			Replicas int               `json:"num_replicas"`
 			Metadata map[string]string `json:"metadata"`
 		} `json:"config"`
 		State *struct {
@@ -200,7 +219,7 @@ func decodeSequenceSnapshot(data []byte, binding SequenceBinding) (sequenceSnaps
 	if response.Type != "io.nats.jetstream.api.v1.stream_info_response" || response.Config == nil || response.Config.Name != Stream {
 		return sequenceSnapshot{}, errors.New("detailed stream info has an unexpected type or stream name")
 	}
-	if err := answeredByLeader(response.Cluster); err != nil {
+	if err := answeredByLeader(response.Cluster, response.Config.Replicas); err != nil {
 		return sequenceSnapshot{}, err
 	}
 	if binding.StreamID != "" {
