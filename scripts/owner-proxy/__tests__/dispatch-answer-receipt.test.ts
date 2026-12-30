@@ -165,12 +165,17 @@ function withDispatchOrigin(run: () => Promise<void>, server = origin, isolatedO
   });
 }
 
-test("a historical answer link uses the public origin when the API uses a service address", () =>
+test.each([
+  "http://dispatch.example-ns.svc.cluster.local:8766",
+  "https://dispatch.example-ns.svc.cluster.local:8766",
+  "http://127.0.0.1:8766",
+])("a historical answer link uses the public origin with an unattested API origin %s", (server) =>
   withDispatchOrigin(async () => {
     expect(dispatchAnswerEventLink(item, "questions", 42)).toBe(
       "https://dispatch.example/api/v1/issues/FIX-10/events?ids=42"
     );
-  }, "http://dispatch.example-ns.svc.cluster.local:8766"));
+  }, server)
+);
 
 test("an attested isolated answer link stays on the isolated origin", () => {
   const isolated = "http://127.0.0.1:8766";

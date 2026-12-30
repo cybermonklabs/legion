@@ -1,6 +1,7 @@
 import { dispatchOrigin } from "./act-request.ts";
 import { dispatchAskTarget } from "./dispatch-ask.ts";
 import { asObject, stringField, stringsField } from "./json.ts";
+import { isolatedReportOrigin } from "./report-destination.ts";
 
 export function isDispatchEventId(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
@@ -8,16 +9,6 @@ export function isDispatchEventId(value: unknown): value is number {
 
 function issueEventsPath(issue: string) {
   return `/api/v1/issues/${issue}/events`;
-}
-
-function answerLinkOrigin(origin: string | undefined): string {
-  try {
-    return dispatchOrigin(origin);
-  } catch (error) {
-    const publicUrl = process.env.DISPATCH_PUBLIC_URL;
-    if (origin !== undefined || !publicUrl) throw error;
-    return dispatchOrigin(publicUrl);
-  }
 }
 
 export function dispatchAnswerEventLink(
@@ -37,7 +28,9 @@ export function dispatchAnswerEventLink(
     const path = issue
       ? `${issueEventsPath(issue)}?ids=${eventId}`
       : `/api/v2/events/${eventId}?${query}`;
-    return new URL(path, answerLinkOrigin(origin)).href;
+    const publicOrigin = process.env.DISPATCH_PUBLIC_URL || undefined;
+    const linkOrigin = origin ?? isolatedReportOrigin() ?? publicOrigin;
+    return new URL(path, dispatchOrigin(linkOrigin)).href;
   } catch {
     return;
   }
