@@ -41,7 +41,8 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	world.SeedHiddenComment(t, rig.Handler, rig.Database)
 	world.SeedAnsweredThenResolved(t, rig.Handler, rig.Database)
-	callers := readersOfBlocks(t, rig)
+	const privateProject = "ASPV"
+	callers := readersOfBlocks(t, rig, privateProject)
 
 	const requirement = "An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n"
 	const kept, dropped = "# Blocks\n\nA paragraph that stays.\n", "\n:::requirement{#r2}\nA block that goes and comes back.\n:::\n"
@@ -62,7 +63,6 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 		}, apitest.BrokerTestPerson)
 		return w
 	}
-	const privateProject = "ASPV"
 	apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": privateProject, "name": "A private project"}, "alice")
 	public, private := write(apitest.AsOfProject), write(privateProject)
 	apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+world.Parent+"/comments",
@@ -175,9 +175,15 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 	}
 
 	without := readAll("without a block's own values", rig, callers, routes...)
+	for _, caller := range callers {
+		read := fmt.Sprintf("GET /api/v1/artifacts/%s/text?blocks=true as %s, now", private.spec, caller.Name)
+		if answer, member := without[read], caller.Login != ""; strings.HasPrefix(answer, "200 ") != member {
+			t.Errorf("%s answers %q, want 200 for the owner and the member of the private project alone", read, answer)
+		}
+	}
 	requireTheCensusAgrees("the database that the server wrote", rig.Database)
 	restored := testserver.NewAsOfRigOn(t, storetest.Restore(t, rig.Database), testserver.TestServerOptions{})
-	for _, differing := range differences(without, readAll("on a restored copy", restored, readersOfBlocks(t, restored), routes...)) {
+	for _, differing := range differences(without, readAll("on a restored copy", restored, readersOfBlocks(t, restored, privateProject), routes...)) {
 		t.Errorf("a read answers otherwise on a restored copy: %s", differing)
 	}
 	requireTheCensusAgrees("a restored copy", restored.Database)
@@ -213,15 +219,18 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 	}
 }
 
-func readersOfBlocks(t *testing.T, rig *testserver.AsOfRig) []apitest.AsOfReader {
+func readersOfBlocks(t *testing.T, rig *testserver.AsOfRig, private string) []apitest.AsOfReader {
 	t.Helper()
-	callers := slices.DeleteFunc(rig.Callers(t), func(caller apitest.AsOfReader) bool {
-		return caller.Login == "" && caller.Name != "a token without person"
-	})
-	if len(callers) != 3 {
-		t.Fatalf("the readers are %+v, want the author of the private finding, another person and a token that names nobody", callers)
+	callers := rig.Callers(t)
+	outsider := slices.IndexFunc(callers, func(caller apitest.AsOfReader) bool { return caller.Name == "a token without person" })
+	if outsider < 0 {
+		t.Fatal("the rig has no token without person, so no reader stands outside the private project")
 	}
-	return callers
+	return []apitest.AsOfReader{
+		rig.CallerNaming(t, apitest.BrokerTestPerson, apitest.BrokerTestSession, private),
+		rig.CallerNaming(t, apitest.AsOfOtherPerson, apitest.AsOfOtherSession, private),
+		callers[outsider],
+	}
 }
 
 func makePrivate(t *testing.T, rig *testserver.AsOfRig, project string) {
@@ -236,6 +245,9 @@ func makePrivate(t *testing.T, rig *testserver.AsOfRig, project string) {
 	}); err != nil {
 		t.Fatalf("make %s private: %v", project, err)
 	}
+	apitest.SeedExec(t, rig.Database, "list a member beside the owner of the private project",
+		`insert into project_access (project_key, principal_kind, principal, added_by) values ($1, $2, $3, $4)`,
+		project, access.PrincipalPerson, apitest.AsOfOtherPerson, by)
 }
 
 func answerWithoutItsReadTime(answer apitest.AsOfAnswer) string {

@@ -488,6 +488,15 @@ func (r *AsOfRig) UntiedCaller(t *testing.T) apitest.AsOfReader {
 	return caller
 }
 
+func (r *AsOfRig) CallerNaming(t *testing.T, person, session string, projects ...string) apitest.AsOfReader {
+	t.Helper()
+	answer := ciphertokentest.NarrowedAnswers(t, r.key.Jkt, session, time.Now().Add(time.Hour).Unix())["machine-login"]
+	answer.Person, answer.Projects = person, projects
+	caller := apitest.AsOfReader{Name: "a read-only token of " + person + " that names " + strings.Join(projects, " and "), Token: "asof-naming-" + person, Person: true, Login: person}
+	r.Broker.Says(caller.Token, answer)
+	return caller
+}
+
 func (r *AsOfRig) Read(t *testing.T, caller apitest.AsOfReader, target string, counted bool) apitest.AsOfAnswer {
 	t.Helper()
 	request := r.key.Presenting(t, http.MethodGet, target, caller.Token, nil)
