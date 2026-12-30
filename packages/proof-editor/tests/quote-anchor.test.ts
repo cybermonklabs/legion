@@ -165,10 +165,16 @@ test("an exact range can span a single hard break", () => {
   });
 });
 
-test("an exact range is omitted when the selection spans two successive hard breaks", () => {
+test("an exact range keeps UTF-16 offsets across two successive hard breaks", () => {
   const hardBreak = schema.node("hardbreak");
-  const document = doc([schema.text("a"), hardBreak, hardBreak, schema.text("b")]);
-  expect(blockQuoteRange(document, 1, 5)).toBeUndefined();
+  const document = doc([schema.text("x📒"), hardBreak, hardBreak, schema.text("ledger!")]);
+  expect(blockQuoteRange(document, 2, 12)).toEqual({
+    block_id: "block-1",
+    from: 1,
+    quote: "📒 ledger",
+    to: 11,
+  });
+  expect(blockQuoteRange(document, 5, 12)).toBeUndefined();
 });
 
 test("text inside front matter cannot supply an exact range", () => {

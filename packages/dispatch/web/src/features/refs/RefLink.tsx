@@ -581,6 +581,7 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
     } else {
       anchor.setAttribute("href", path);
       anchor.setAttribute("data-dispatch-ref", reference);
+      anchor.toggleAttribute("data-dispatch-authored-link", reads === "words");
     }
     const { host, wordsKept } = portalHost(link, reads === "words");
     targets.push({

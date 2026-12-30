@@ -98,7 +98,8 @@ export function escapeLineStart(text: string): string {
 function codeSpan(text: string): string {
   const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((run) => run[0].length));
   const fence = "`".repeat(longest + 1);
-  const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
+  const edgeSpaces = text.startsWith(" ") && text.endsWith(" ") && /[^ ]/.test(text);
+  const pad = text.startsWith("`") || text.endsWith("`") || edgeSpaces ? " " : "";
   return `${fence}${pad}${text}${pad}${fence}`;
 }
 
@@ -312,14 +313,19 @@ export function readSelectionMarkdown(range: Range, root: Node) {
   };
 
   const link = (anchor: Element, ctx: Context): void => {
-    const reference = anchor.getAttribute("data-dispatch-ref");
+    const authored = anchor.hasAttribute("data-dispatch-authored-link");
+    const chip = authored ? anchor.querySelector(".dispatch-reference") : null;
+    const reference =
+      !authored || (chip !== null && range.intersectsNode(chip))
+        ? anchor.getAttribute("data-dispatch-ref")
+        : null;
     if (reference !== null) {
       writer.append(reference, ctx, anchor);
       return;
     }
     const href = anchor.getAttribute("data-dispatch-href") ?? anchor.getAttribute("href") ?? "";
     const picture = anchor.querySelector("img");
-    if (picture !== null && href !== "") {
+    if (picture !== null && href !== "" && range.intersectsNode(picture)) {
       writer.append(
         `![${escapeMarkdownText(picture.getAttribute("alt") ?? "")}](${destination(href)})`,
         ctx,
@@ -331,7 +337,7 @@ export function readSelectionMarkdown(range: Range, root: Node) {
     children(anchor, ctx);
     if (href === "") return;
     const plain = selectedText(anchor).trim();
-    if (plain === href && /^(https?:|mailto:|dispatch:)/.test(href)) {
+    if (!authored && plain === href && /^(https?:|mailto:|dispatch:)/.test(href)) {
       writer.replaceSince(start, href, anchor);
       return;
     }

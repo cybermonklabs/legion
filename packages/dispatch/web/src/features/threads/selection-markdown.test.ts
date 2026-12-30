@@ -1,5 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 
+import { scanReferences } from "../doc/drawn-titles";
+import { createDoc, createEditor } from "../doc/editor";
+import { compiledBlockSchema } from "../doc/schema";
+import { collectReferenceAnchors } from "../refs/RefLink";
 import {
   escapeLineStart,
   escapeMarkdownText,
@@ -103,6 +107,16 @@ test("a code span holds its text as it reads, with no escape, whatever backticks
   expect(markdownOf("<p>press <kbd>q</kbd></p>")).toEqual(["press `q`"]);
 });
 
+test("selected inline code keeps spaces at both edges", () => {
+  const code = "<p><code>prefix  flag  suffix</code></p>";
+  expect(markdownOf(code, (root) => between(root, "  flag  ", "  flag  "))).toEqual([
+    "`   flag   `",
+  ]);
+  expect(markdownOf(code, (root) => between(root, "  flag", "flag"))).toEqual(["`  flag`"]);
+  expect(markdownOf(code, (root) => between(root, "flag", "flag  "))).toEqual(["`flag  `"]);
+  expect(markdownOf(code, (root) => between(root, "  ", "  "))).toEqual(["`  `"]);
+});
+
 test("a code block is one block: its fence, its language, and its lines as they are", () => {
   expect(
     markdownOf('<pre data-language="ts"><code>const a = "*";\n\n  return __a__;\n</code></pre>')
@@ -129,6 +143,58 @@ test("a link keeps its text and where it goes; a bare address stays bare", () =>
     "[plan](</files/my plan (v2).md>)",
   ]);
   expect(markdownOf("<p><a>plain</a></p>")).toEqual(["plain"]);
+});
+
+test("a selection inside an authored Dispatch web link keeps its label, mark and destination", async () => {
+  const href = `${window.location.origin}/issues/PANE-5/spec`;
+  const reference = "dispatch://PANE-5/spec";
+  const root = document.body.appendChild(document.createElement("div"));
+  const ydoc = await createDoc();
+  try {
+    const editor = await createEditor(root, {
+      access: "read",
+      awareness: null,
+      blockSchema: compiledBlockSchema,
+      onAskBlockHosts: () => {},
+      user: { color: "#f59e0b", name: "alice" },
+      watchPicture: () => () => {},
+      ydoc,
+    });
+    try {
+      editor.setMarkdown(`Before [the *new design draft*](${href}) and [${href}](${href}) after.`);
+      editor.setReferences({
+        mentions: new Map(),
+        onKeys: () => {},
+        scan: scanReferences,
+        statusMark: (document) => document.createElement("span"),
+        targets: new Map([[href, { href, reference, title: "Design specification" }]]),
+      });
+      const { dom } = editor.view;
+      expect(dom.querySelector("a")).toHaveAttribute("data-dispatch-ref", reference);
+      expect(selectionMarkdown(between(dom, "design", "design"), dom)).toEqual([
+        `[*design*](${href})`,
+      ]);
+      const chip = between(dom, "Design specification", "Design specification");
+      expect(selectionMarkdown(chip, dom)).toEqual([reference]);
+    } finally {
+      await editor.destroy();
+    }
+  } finally {
+    ydoc.destroy();
+  }
+});
+
+test("a worded Markdown reference keeps part of its label after its link is resolved", () => {
+  const path = "/issues/PANE-5/spec";
+  const root = document.body.appendChild(document.createElement("div"));
+  root.className = "dispatch-markdown";
+  root.innerHTML = `<p>Before <a href="${window.location.origin}${path}">the <em>new design draft</em></a> after.</p>`;
+  collectReferenceAnchors(root);
+  expect(root.querySelector("a")).toHaveAttribute("href", path);
+  expect(root.querySelector("a")).toHaveAttribute("data-dispatch-ref", "dispatch://PANE-5/spec");
+  expect(selectionMarkdown(between(root, "design", "design"), root)).toEqual([
+    `[*design*](${path})`,
+  ]);
 });
 
 test("a Dispatch reference drawn as a chip posts as the reference", () => {

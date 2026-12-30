@@ -25,6 +25,7 @@ import type { Comment, Message } from "../../api/types";
 import { armHeldControl, pressOfWrite } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
 import { INBOX_THREAD_SEND } from "../inbox/inbox-row";
+import { loadDraftParties } from "../refs/draft-party-reader";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { commentQuery, messageQuery } from "../refs/reference-target";
 import {
@@ -50,6 +51,7 @@ import { type SessionSends, useSessionSends } from "./useSessionSends";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadDraftParties();
 });
 
 const sentMessage = {

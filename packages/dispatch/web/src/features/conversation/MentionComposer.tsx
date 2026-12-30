@@ -572,6 +572,7 @@ interface MentionComposerProps {
   readonly owner: ComposerOwner;
   readonly ownMoves?: number;
   readonly palette?: keyof typeof TONES;
+  readonly quoteVisible?: boolean;
   readonly replyKept?: boolean;
   readonly replyTo?: ReplyTarget | null;
   readonly replyParent?: ReplyParent;
@@ -611,6 +612,7 @@ export function MentionComposer({
   owner,
   ownMoves = 0,
   palette = "main",
+  quoteVisible = true,
   replyKept = false,
   replyParent,
   replyTo = null,
@@ -884,7 +886,11 @@ export function MentionComposer({
     replyTo,
     standing,
   });
-  useQuoteIntake(composerName, insertQuote);
+  useQuoteIntake(
+    composerName,
+    insertQuote,
+    () => quoteVisible && !outgoing.sending && !outgoing.sendingNow()
+  );
 
   const { refusal } = outgoing;
   const inboxReadHeld = inInbox && outgoing.readHeld;
@@ -1096,6 +1102,7 @@ export function MentionComposer({
     finishingRetry,
     formRef,
     inline,
+    keepNothing,
     onClose,
     onSent,
     outgoing,

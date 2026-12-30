@@ -723,6 +723,53 @@ func TestSavedQuoteSourceResolvesUnindexedVersion(t *testing.T) {
 	}
 }
 
+func TestSavedQuoteSourceResolvesFrontMatter(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour})
+	handler := rig.Handler
+	issue := rig.Issue(t, apitest.PrivateTestProject, "Cites saved front matter", nil)
+	const front = "---\ntitle: Archived source\nsummary: Check the amber signal\n---"
+	const current = "---\ntitle: Current source\nsummary: Check the violet signal\n---"
+	doc := testserver.CreateIssueDocument(t, handler, issue, "notes.md", front+"\n\nThe archived body.\n")
+	later := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "notes.md", current+"\n\nThe current body.\n")
+	if later.Artifact.ID != doc.ID || later.Version.Number != 2 {
+		t.Fatalf("replacement wrote version %d of %s, want version 2 of %s", later.Version.Number, later.Artifact.ID, doc.ID)
+	}
+
+	path := "/api/v1/artifacts/" + doc.ID + "/versions/1"
+	tree := apitest.TreeAt(t, handler, path, "markdown_tree")
+	var root apitest.FootnotedTreeNode
+	if err := json.Unmarshal(tree, &root); err != nil {
+		t.Fatal(err)
+	}
+	if root.Type != "doc" || len(root.Content) < 1 || root.Content[0].Type != "frontmatter" ||
+		len(root.Content[0].Content) != 1 || root.Content[0].Content[0].Text != front {
+		t.Fatalf("opened version 1 tree = %s, want its front matter %q", tree, front)
+	}
+	id, _ := root.Content[0].Attrs["blockId"].(string)
+	if !pmdoc.IsSavedQuoteBlockID(id) {
+		t.Fatalf("opened version 1 front matter has blockId %q, want a saved quote source ID", id)
+	}
+	block := refs.BlockRef("dispatch://"+issue+"/artifact/"+doc.Slug, id)
+	source := block + "@v1"
+	graph := apitest.GraphEdges(t, handler, url.Values{"to": {source}}).Node
+	if graph.BlockID != id || graph.Pin == nil || graph.Pin.Ref != source || graph.Pin.Version != 1 || graph.Pin.Text != front {
+		t.Fatalf("read source %s: node=%+v pin=%+v, want %q from version 1", source, graph, graph.Pin, front)
+	}
+
+	targetPath := apitest.ReferenceTargetsOf(source, block+"@v2")
+	preview := testserver.ListRead(t, handler, targetPath, apitest.ListReadOptions{Trees: true})
+	apitest.WantStatus(t, "preview saved front matter", preview, http.StatusOK)
+	targets := apitest.DecodeBody[displaymodel.ReferenceTargets](t, preview).Targets
+	if len(targets) != 2 || targets[0].Ref != source || targets[0].Gone || targets[0].Pin == nil ||
+		targets[0].Pin.Text != front || !targets[1].Gone || targets[1].Pin != nil {
+		t.Fatalf("front matter previews = %+v, want %q from %s only", targets, front, source)
+	}
+	if shown := apitest.ReadFootnotedTree(t, json.RawMessage(targets[0].Pin.TextTree)).Text; shown != front {
+		t.Fatalf("preview tree text = %q, want the full front matter %q", shown, front)
+	}
+}
+
 func TestTheReferencesReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.BlockIndexHandler(t)

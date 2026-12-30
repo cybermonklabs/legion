@@ -14,6 +14,10 @@ export function issueComposerKey(issueKey: string, outline: boolean): QueryKey {
   return [outline ? "issue-composer" : "conversation-composer", issueKey];
 }
 
+export function issueDocumentCommentKey(issueKey: string, outline: boolean): QueryKey {
+  return [...issueComposerKey(issueKey, outline), "document-comment"];
+}
+
 export function commentListKey(owner: Exclude<ComposerOwner, { kind: "session" }>): QueryKey {
   return owner.kind === "issue"
     ? ["comments", owner.issueKey]

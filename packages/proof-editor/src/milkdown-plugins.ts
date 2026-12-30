@@ -86,7 +86,9 @@ export function configureDispatchLinks(
       typeof href === "string" && /^https?:\/\//iu.test(href)
         ? webLinkReference?.(href)
         : undefined;
-    return reference === undefined ? attributes : { ...attributes, "data-dispatch-ref": reference };
+    return reference === undefined
+      ? attributes
+      : { ...attributes, "data-dispatch-authored-link": "", "data-dispatch-ref": reference };
   });
 }
 

@@ -31,6 +31,7 @@ const (
 	DisplayAnswer
 	// DisplayQuoteVersion adds source addresses to the saved reading tree.
 	// The ordinal distinguishes repeated prose, and the digest keeps changed words from inheriting an address.
+	// Front matter uses ordinal zero to preserve the addresses of the blocks that follow it.
 	DisplayQuoteVersion
 )
 
@@ -71,10 +72,11 @@ func nameSavedQuoteBlocks(doc *Node, target string) (found *Node) {
 	})
 	ordinal := 0
 	Walk(doc, func(node *Node) bool {
-		if !isTextblock(node.Type) {
+		if isTextblock(node.Type) {
+			ordinal++
+		} else if node.Type != "frontmatter" {
 			return true
 		}
-		ordinal++
 		words := TextContent(node)
 		if node.ID() == "" && strings.TrimSpace(words) != "" {
 			digest := TextSum(strconv.Itoa(ordinal) + "\x00" + node.Type + "\x00" + words)

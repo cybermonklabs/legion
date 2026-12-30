@@ -117,8 +117,13 @@ export function blockQuoteRange(
   }
   const id = blockIdOf(block);
   if (id === null) return undefined;
-  const { text: quote } = indexedQuoteText(block.cut(localFrom, localTo));
-  if (quote.length !== localTo - localFrom || quote.trim() === "" || /\p{Surrogate}/u.test(quote)) {
+  const { positions, text: quote } = indexedQuoteText(block.cut(localFrom, localTo));
+  if (
+    positions[0] !== 0 ||
+    positions.at(-1) !== localTo - localFrom - 1 ||
+    quote.trim() === "" ||
+    /\p{Surrogate}/u.test(quote)
+  ) {
     return undefined;
   }
   return { block_id: id, from: localFrom, to: localTo, quote };

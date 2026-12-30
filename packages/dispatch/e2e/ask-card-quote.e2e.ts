@@ -51,7 +51,7 @@ import {
 } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
 import { watchLiveSockets } from "./live-socket-watch";
-import { settledValue } from "./settled";
+import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 
 const WIDE = { height: 900, width: 1440 };
@@ -192,8 +192,11 @@ async function expectQuoted(box: Locator, value: string): Promise<void> {
 async function postedSourceLink(page: Page, id: string): Promise<Locator> {
   const card = page.getByTestId(`margin-comment-${id}`).filter({ visible: true });
   const reopen = page.getByRole("button", { name: /^Open review panel/ });
-  await expect.poll(async () => (await card.isVisible()) || (await reopen.isVisible())).toBe(true);
-  if (!(await card.isVisible())) await reopen.click();
+  const state = await settledState("posted quote in the review panel", [
+    ["visible", card],
+    ["closed", reopen],
+  ]);
+  if (state === "closed") await reopen.click();
   await expect(card).toBeVisible();
   if ((await card.getAttribute("aria-expanded")) === "false") {
     await card.locator(":scope > button[aria-expanded=false]").press("Enter");
@@ -1277,6 +1280,7 @@ for (const surface of [
   "saved Spec",
   "saved Spec in outline",
 ] as const) {
+  // SLOW(>=2s): open the reader, select text, submit the quote and follow its source.
   test(`document Quote reply opens the composer from ${surface} @phone`, async ({
     context,
     page,
@@ -1410,6 +1414,7 @@ for (const surface of [
   });
 }
 
+// SLOW(>=2s): span two live paragraphs, send the quote and follow its first block.
 test("a live project quote keeps selected words across paragraphs and links to the first block @phone", async ({
   page,
 }, testInfo) => {
@@ -1612,6 +1617,7 @@ for (const change of [
   });
 }
 
+// SLOW(>=2s): replace the live paragraph, send from the saved version and follow its source.
 test("a saved project quote links to the saved block without anchoring to its live replacement @phone", async ({
   page,
 }) => {
@@ -1661,7 +1667,7 @@ test("a saved project quote links to the saved block without anchoring to its li
   );
   await form.getByRole("button", { name: "Send", exact: true }).click();
   const response = await sent;
-  expect(response.ok()).toBe(true);
+  expect(response.status()).toBe(201);
   const stored = await response.json();
   expect(stored).toMatchObject({ anchor: null, body: expect.stringContaining(reference) });
   const preview = await page.request.get(
@@ -1689,6 +1695,7 @@ for (const mode of ["live", "saved", "live across an empty paragraph"] as const)
   const title = emptyBetween
     ? "a live project quote from an editor child boundary spans an empty paragraph"
     : `a ${mode} project quote from an editor child boundary links to its first selected block`;
+  // SLOW(>=2s): send from a document selection, edit the live source and follow the stored link.
   test(`${title} @phone`, async ({ page }) => {
     await seedProject();
     const preceding = "This preceding paragraph is outside the quote.";
@@ -1726,6 +1733,13 @@ for (const mode of ["live", "saved", "live across an empty paragraph"] as const)
         const document = root.ownerDocument;
         const selection = document.getSelection();
         if (selection === null) throw new Error("Expected a browser selection");
+        const textOffset = (node: Node, offset: number) => {
+          if (!root.contains(node)) return null;
+          const prefix = document.createRange();
+          prefix.setStart(root, 0);
+          prefix.setEnd(node, offset);
+          return prefix.toString().length;
+        };
         const atBoundary = (range: Range) =>
           range.startContainer === root && range.startOffset === boundary;
         const range = document.createRange();
@@ -1736,6 +1750,8 @@ for (const mode of ["live", "saved", "live across an empty paragraph"] as const)
         const selectedRange = selection.getRangeAt(0);
         const initial = {
           atChildBoundary: atBoundary(selectedRange),
+          from: textOffset(selectedRange.startContainer, selectedRange.startOffset),
+          to: textOffset(selectedRange.endContainer, selectedRange.endOffset),
           text: selectedRange.toString(),
         };
         const beforeQuote = (event: MouseEvent) => {
@@ -1752,6 +1768,8 @@ for (const mode of ["live", "saved", "live across an empty paragraph"] as const)
           console.log(
             `editor-root-quote:${JSON.stringify({
               atChildBoundary: actual !== undefined && atBoundary(actual),
+              from: actual && textOffset(actual.startContainer, actual.startOffset),
+              to: actual && textOffset(actual.endContainer, actual.endOffset),
               text: actual?.toString() ?? "",
             })}`
           );
@@ -1763,6 +1781,8 @@ for (const mode of ["live", "saved", "live across an empty paragraph"] as const)
     );
     expect(selected.atChildBoundary).toBe(true);
     expect(selected.text).toMatch(/^The ledger moves first\.\s*The mirror follows$/);
+    expect(selected.from).toBe(preceding.length);
+    expect(selected.to).toBe(preceding.length + selected.text.length);
     const boundaryAtClick = page.waitForEvent("console", {
       predicate: (message) => message.text().startsWith("editor-root-quote:"),
     });
@@ -1773,7 +1793,11 @@ for (const mode of ["live", "saved", "live across an empty paragraph"] as const)
     const actionSelection = JSON.parse(
       (await boundaryAtClick).text().slice("editor-root-quote:".length)
     );
-    expect(actionSelection.text).toBe(selected.text);
+    expect(actionSelection).toMatchObject({
+      from: selected.from,
+      text: selected.text,
+      to: selected.to,
+    });
     const form = page.locator("[data-margin-composer]");
     const field = form.getByRole("textbox", { name: "Comment", exact: true });
     await expect(field).toBeFocused();
@@ -1820,6 +1844,7 @@ for (const mode of ["live", "saved", "live across an empty paragraph"] as const)
 }
 
 for (const boundary of ["start", "end", "both", "both with empty paragraphs"] as const) {
+  // SLOW(>=2s): select at an editor boundary, submit the exact range and follow its source.
   test(`a live project quote from a single block anchors at the editor boundary (${boundary}) @phone`, async ({
     page,
   }) => {
@@ -1859,9 +1884,18 @@ for (const boundary of ["start", "end", "both", "both with empty paragraphs"] as
         const document = root.ownerDocument;
         const selection = document.getSelection();
         if (selection === null) throw new Error("Expected a browser selection");
+        const textOffset = (node: Node, offset: number) => {
+          if (!root.contains(node)) return null;
+          const prefix = document.createRange();
+          prefix.setStart(root, 0);
+          prefix.setEnd(node, offset);
+          return prefix.toString().length;
+        };
         const describe = (actual: Range) => ({
           startsAtRoot: actual.startContainer === root && actual.startOffset === startIndex,
           endsAtRoot: actual.endContainer === root && actual.endOffset === endIndex,
+          from: textOffset(actual.startContainer, actual.startOffset),
+          to: textOffset(actual.endContainer, actual.endOffset),
           text: actual.toString(),
         });
         const range = document.createRange();
@@ -1891,7 +1925,7 @@ for (const boundary of ["start", "end", "both", "both with empty paragraphs"] as
       },
       { block, boundary }
     );
-    expect(selection).toEqual({
+    expect(selection).toMatchObject({
       startsAtRoot: boundary !== "end",
       endsAtRoot: boundary !== "start",
       text:
@@ -1901,6 +1935,9 @@ for (const boundary of ["start", "end", "both", "both with empty paragraphs"] as
             ? "ledger moves first."
             : "The ledger moves first.",
     });
+    const from = boundary === "end" ? 4 : 0;
+    expect(selection.from).toBe("Unselected before.".length + from);
+    expect(selection.to).toBe("Unselected before.".length + from + selection.text.length);
     const atClick = page.waitForEvent("console", {
       predicate: (message) => message.text().startsWith("single-block-quote:"),
     });
@@ -1909,7 +1946,11 @@ for (const boundary of ["start", "end", "both", "both with empty paragraphs"] as
       .getByRole("button", { name: "Quote reply" })
       .dispatchEvent("click");
     const actionSelection = JSON.parse((await atClick).text().slice("single-block-quote:".length));
-    expect(actionSelection?.text).toBe(selection.text);
+    expect(actionSelection).toMatchObject({
+      from: selection.from,
+      text: selection.text,
+      to: selection.to,
+    });
     const form = page.locator("[data-margin-composer]");
     const field = form.getByRole("textbox", { name: "Comment", exact: true });
     const markdown = selection.text.replace("ledger", "**ledger**");
@@ -1929,7 +1970,6 @@ for (const boundary of ["start", "end", "both", "both with empty paragraphs"] as
     expect(response.status()).toBe(201);
     const stored = await response.json();
     expect(stored.body).toBe(quote + reply);
-    const from = boundary === "end" ? 4 : 0;
     const expected = {
       block_id: block,
       from,
@@ -2002,16 +2042,18 @@ for (const change of ["shifted", "replaced", "edited"] as const) {
     await form.getByRole("button", { name: "Send", exact: true }).click();
     const response = await sent;
     if (change === "shifted") {
-      expect(response.ok()).toBe(true);
+      expect(response.status()).toBe(201);
       expect(await response.json()).toMatchObject({ anchor: { block_id: block, quote: "ledger" } });
     } else {
-      expect(response.ok()).toBe(false);
+      expect(response.status()).toBe(409);
+      expect(await response.json()).toMatchObject({ code: "ANCHOR_ORPHANED" });
       await expect(field).toHaveValue(quote + reply);
     }
   });
 }
 
 for (const surface of ["Verification tab", "Inbox approval reader"] as const) {
+  // SLOW(>=2s): open the Verification or approval document and enter its quote in the composer.
   test(`document Quote reply opens the composer from the ${surface} @phone`, async ({
     page,
   }, testInfo) => {

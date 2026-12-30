@@ -3,7 +3,7 @@ import { type RefObject, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
-import { issueComposerKey } from "../conversation/composer-model";
+import { issueDocumentCommentKey } from "../conversation/composer-model";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { useMargin } from "../margin/margin-context";
 import { withBlock } from "../refs/block-reference";
@@ -69,7 +69,7 @@ export function useDocumentQuoteReply(
     const source = buildDispatchReference(block ?? route);
     const quoteBlocks = [...blocks, `[Source document](${source})`];
     if (key !== null) {
-      quoteInto(issueComposerKey(key, choice === "outline"), quoteBlocks);
+      quoteInto(issueDocumentCommentKey(key, choice === "outline"), quoteBlocks);
       void navigate(buildIssuePath({ key, kind: "conversation" }));
     } else if (route.kind === "document") {
       let sourceSnapshot: { snapshot: string; quote: string } | undefined;
