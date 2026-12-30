@@ -877,7 +877,7 @@ func registryOutsiders(t *testing.T, rig *privateRig) map[string]registryCall {
 	return outsiders
 }
 
-func registryState(t *testing.T, rig *privateRig) map[string]string {
+func agentRegistryState(t *testing.T, rig *privateRig) map[string]string {
 	t.Helper()
 	kv, err := rig.harness.client.JS().KeyValue(bus.LegionAgentBucket)
 	if err != nil {
@@ -898,9 +898,9 @@ func registryState(t *testing.T, rig *privateRig) map[string]string {
 	return state
 }
 
-func requireRegistryState(t *testing.T, rig *privateRig, before map[string]string, asked string) {
+func requireAgentRegistryState(t *testing.T, rig *privateRig, before map[string]string, asked string) {
 	t.Helper()
-	if after := registryState(t, rig); !maps.Equal(after, before) {
+	if after := agentRegistryState(t, rig); !maps.Equal(after, before) {
 		t.Errorf("%s changed the registry: before %v, after %v", asked, before, after)
 	}
 }
@@ -951,13 +951,13 @@ func TestAnOutsiderWritesNothingForAPrivateAgent(t *testing.T) {
 				} else if slices.Contains(row.projects, "INFRA") {
 					callers = rig.services(t)
 				}
-				before := registryState(t, rig)
+				before := agentRegistryState(t, rig)
 				for name, call := range callers {
 					for _, write := range registryWrites(t, good, forged) {
 						asked := fmt.Sprintf("%s writing %s, the agent's entry stored %t", name, write.form, entered)
 						answer := call(http.MethodPut, write.path, write.body)
 						requireHeldRegistryWrite(t, answer, asked)
-						requireRegistryState(t, rig, before, asked)
+						requireAgentRegistryState(t, rig, before, asked)
 						if !entered {
 							withoutEntry[name+write.form] = answer.Body.String()
 						} else if first, seen := withoutEntry[name+write.form]; seen && first != answer.Body.String() {
@@ -972,7 +972,7 @@ func TestAnOutsiderWritesNothingForAPrivateAgent(t *testing.T) {
 						answer := call(http.MethodPut, write.path, write.body)
 						requireNoPrivateAgentNamed(t, answer, asked)
 						requirePrivateProjectsUnknown(t, answer, asked)
-						requireRegistryState(t, rig, before, asked)
+						requireAgentRegistryState(t, rig, before, asked)
 					}
 				}
 				rig.read(t)
@@ -994,7 +994,7 @@ func TestACallerWithoutATokenStoresNoAgentOfAPrivateProject(t *testing.T) {
 	changed.Title = "another title"
 	controller := registryEntry("ses_registry_new", "priv", "", "controller")
 	controller.RoleToken = "legion-priv-controller"
-	before := registryState(t, rig)
+	before := agentRegistryState(t, rig)
 	for _, row := range []struct {
 		name  string
 		entry legionagents.Entry
@@ -1009,7 +1009,7 @@ func TestACallerWithoutATokenStoresNoAgentOfAPrivateProject(t *testing.T) {
 			for _, write := range registryWrites(t, registryEntry("ses_registry_good", "infra", "INFRA-32", "tester"), row.entry) {
 				asked := name + " writing " + row.name + " as " + write.form
 				requireHeldRegistryWrite(t, call(http.MethodPut, write.path, write.body), asked)
-				requireRegistryState(t, rig, before, asked)
+				requireAgentRegistryState(t, rig, before, asked)
 			}
 		}
 	}
@@ -1055,22 +1055,22 @@ func TestAnOutsiderStatesNothingForAPrivateProjectsDaemon(t *testing.T) {
 	daemon := registryDaemon(t, rig, "PRIV")
 	for _, answering := range []bool{true, false} {
 		requireStatus(t, daemon(http.MethodPut, path, state(answering)), http.StatusOK, "PRIV's daemon stating whether it answers")
-		before := registryState(t, rig)
+		before := agentRegistryState(t, rig)
 		for name, call := range registryOutsiders(t, rig) {
 			asked := fmt.Sprintf("%s stating answering %t over %t", name, !answering, answering)
 			answer := call(http.MethodPut, path, state(!answering))
-			requireRegistryState(t, rig, before, asked)
+			requireAgentRegistryState(t, rig, before, asked)
 			if answer.Code != http.StatusForbidden {
 				t.Errorf("%s: status %d (%s), want 403", asked, answer.Code, strings.TrimSpace(answer.Body.String()))
 			}
 		}
 	}
 	rig.private.view.Store(nil)
-	before := registryState(t, rig)
+	before := agentRegistryState(t, rig)
 	for name, call := range rig.services(t) {
 		asked := name + " stating answering with an unknown private list"
 		requirePrivateProjectsUnknown(t, call(http.MethodPut, path, state(true)), asked)
-		requireRegistryState(t, rig, before, asked)
+		requireAgentRegistryState(t, rig, before, asked)
 	}
 }
 
@@ -1181,13 +1181,13 @@ func TestARegistryConflictNamesNoPrivateAgentToAnOutsider(t *testing.T) {
 			t.Fatalf("store the misplaced entry: %v", err)
 		}
 		rig.makePrivate(t, "PRIV")
-		before := registryState(t, rig)
+		before := agentRegistryState(t, rig)
 		writes := registryWrites(t, good, registryEntry(id, "infra", "INFRA-31", "tester"))
 		for name, call := range registryOutsiders(t, rig) {
 			for _, write := range writes {
 				asked := name + " writing " + write.form
 				requireHeldRegistryWrite(t, call(http.MethodPut, write.path, write.body), asked)
-				requireRegistryState(t, rig, before, asked)
+				requireAgentRegistryState(t, rig, before, asked)
 			}
 		}
 		control := rig.callDispatch(t, http.MethodPut, writes[0].path, writes[0].body)

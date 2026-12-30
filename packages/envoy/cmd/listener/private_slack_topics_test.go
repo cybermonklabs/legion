@@ -34,7 +34,7 @@ func TestSlackTopicListsHideOnlyNamedPrivateChannels(t *testing.T) {
 		{"both owners", []string{"PRIV", "OTHER"}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			hold := &privateHold{named: row.projects, source: private}
+			hold := &privateHold{allowed: row.projects, source: private}
 			for _, topic := range []string{exact, channel, thread} {
 				if refused, err := hold.topicRefused("ses_slack_topics", topic); err != nil || refused != row.refused {
 					t.Errorf("topic %s: refused %t, error %v; want %t, nil", topic, refused, err, row.refused)

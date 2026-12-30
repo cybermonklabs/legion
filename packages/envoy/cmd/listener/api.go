@@ -396,14 +396,14 @@ func (p *privateProjects) storageHold(readers []string) *privateHold {
 	if p == nil {
 		return nil
 	}
-	return &privateHold{named: readers, source: p}
+	return &privateHold{allowed: readers, source: p}
 }
 
 func (p *privateProjects) directReaders(recipient session.SessionEntry) []string {
 	if p == nil {
 		return nil
 	}
-	return mailScope(recipient, p.now()).projects
+	return mailScope(recipient, p.now()).receives
 }
 
 type forwardVerdictKind uint8
@@ -1426,7 +1426,7 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 			if !strings.Contains(entry.Dir, dirFilter) || !strings.Contains(entry.Title, titleFilter) {
 				continue
 			}
-			hidden, err := hold.hidesScope(entryScope(entry.SessionEntry))
+			hidden, err := hold.over(entry.SessionID).hidesScope(entryScope(entry.SessionEntry))
 			if err != nil {
 				writePrivateHoldError(w, err)
 				return
@@ -2346,7 +2346,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			}
 			landed = true
 			if brokerToken || !own {
-				if err := d.sessions.ClaimCredentialWithin(ctx, body.SessionID, registration, registeringProjects(r), brokerToken, registeringProjectsCheckedAt(r)); err != nil {
+				if err := d.sessions.ClaimCredentialWithin(ctx, body.SessionID, registration, registeringProjects(r), brokerToken); err != nil {
 					writeStoreError(ctx, w, fmt.Errorf("record the role claimant's credential: %w", err), http.StatusServiceUnavailable)
 					return
 				}
@@ -2891,8 +2891,7 @@ func (d *listenerDeps) registerSession(
 	ctx context.Context,
 	budgetEnds time.Time,
 	machineID string,
-	body listenerwire.SubscribeRequest, planned, projects []string, brokerToken bool,
-	projectsCheckedAt int64,
+	body listenerwire.SubscribeRequest, planned []string, projects session.TokenProjects, brokerToken bool,
 	hold *edgeTopicHold,
 	notice *registrationGap,
 	move *registrationMove,
@@ -2956,7 +2955,7 @@ func (d *listenerDeps) registerSession(
 		}
 		var leftOut []filterLeftOut
 		plan, leftOut = planWithoutLeftOut(body.SessionID, plan)
-		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, brokerToken, projectsCheckedAt, hold.scopeIsUnknown(), notice, move, admissionPrincipal, admissionKey)
+		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, brokerToken, hold.scopeIsUnknown(), notice, move, admissionPrincipal, admissionKey)
 		registered.dropped = dropped
 		if refusal != nil {
 			filtered = filtered || refusal.filtered
@@ -3027,8 +3026,7 @@ func (d *listenerDeps) registerPass(
 	ctx context.Context,
 	budgetEnds time.Time,
 	machineID string,
-	body listenerwire.SubscribeRequest, plan store.InterestPlan, projects []string, brokerToken bool,
-	projectsCheckedAt int64,
+	body listenerwire.SubscribeRequest, plan store.InterestPlan, projects session.TokenProjects, brokerToken bool,
 	scopeUnknown bool,
 	notice *registrationGap,
 	move *registrationMove,
@@ -3072,7 +3070,6 @@ func (d *listenerDeps) registerPass(
 	}
 	observeRegistrationBeforeEntryWrite(ctx, body.SessionID)
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, brokerToken, session.SessionEntry{})
-	entry.ProjectsCheckedAt = projectsCheckedAt
 	entry.AdmissionToken = session.NewAdmissionToken(admissionPrincipal, admissionKey)
 	if scopeUnknown {
 		entry = entry.WithoutCredential()
@@ -3428,7 +3425,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				slog.String("session_id", body.SessionID), slog.String("reason", string(refusal.Reason)), slog.Int("status", refusal.status))
 			refusals.writeJSON(w, r, refusal.Reason, refusal.status, listenerwire.DeliveryRefusal{Error: refusal.Error, Reason: string(refusal.Reason)})
 		}
-		registered, refusal, err := d.registerUnchanged(ctx, machineID, body, requested, projects, brokerToken, registeringProjectsCheckedAt(r), principal, keyThumbprint, admission, hold, notice)
+		registered, refusal, err := d.registerUnchanged(ctx, machineID, body, requested, projects, brokerToken, principal, keyThumbprint, admission, hold, notice)
 		unchanged = registered.unchanged
 		if refusal != nil {
 			answerRefusal(refusal)
@@ -3474,7 +3471,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			defer d.consumers.registrations.finish(body.SessionID, generation, nil)
 		}
 		recordedKey, proofHash, issueProof, rekey := admission.RegistrationKey(keyThumbprint, presentedProof, caller.ActsForPersonOf(admission.KeyPrincipal()))
-		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, registeringProjectsCheckedAt(r), hold, notice, move, logger, principal, recordedKey)
+		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, hold, notice, move, logger, principal, recordedKey)
 		unchanged = registered.unchanged
 		if refusal != nil {
 			answerRefusal(refusal)

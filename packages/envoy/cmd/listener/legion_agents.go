@@ -294,7 +294,7 @@ func (h *privateHold) legionSessionRefusal(scope sessionScope) error {
 	if !scope.known {
 		return h.unseen(scope)
 	}
-	if slices.ContainsFunc(scope.projects, func(project string) bool { return slices.Contains(h.named, project) }) {
+	if slices.ContainsFunc(scope.projects, func(project string) bool { return slices.Contains(h.allowed, project) }) {
 		return nil
 	}
 	for _, project := range scope.projects {

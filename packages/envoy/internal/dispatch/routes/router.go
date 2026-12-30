@@ -462,7 +462,7 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 	authWhoamiPath.HandleFunc(mux, background.LimitRun(background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares))))
 	cspReportsPath.HandleFunc(mux, background.LimitRun(accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares)))
 	rumForwardRoute.HandleFunc(mux, background.LimitRun(background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares))))
-	githubRESTPath.HandleFunc(mux, background.LimitRun(background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest), shares))))
+	githubRESTPath.HandleFunc(mux, background.LimitRun(background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest), shares))))
 	dashboardPath.HandleFunc(mux, background.LimitRun(r.staticHandler))
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, background.LimitRun(accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares)))

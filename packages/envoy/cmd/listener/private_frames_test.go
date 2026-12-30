@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -422,17 +423,39 @@ func TestARoleClaimedWhileItsProjectWasPublicHandsNothingOnceItIsPrivate(t *test
 	}
 }
 
-func consumerInfo(t *testing.T, rig *privateRig, sessionID string) *natsgo.ConsumerInfo {
+func readConsumer(t *testing.T, rig *privateRig, sessionID string) (*natsgo.ConsumerInfo, error) {
 	t.Helper()
 	name, ok := bus.SessionConsumerName(sessionID)
 	if !ok {
 		t.Fatalf("no session consumer name for %s", sessionID)
 	}
-	info, err := rig.harness.client.JS().ConsumerInfo(bus.Stream, name)
+	return rig.harness.client.JS().ConsumerInfo(bus.Stream, name)
+}
+
+func consumerInfo(t *testing.T, rig *privateRig, sessionID string) *natsgo.ConsumerInfo {
+	t.Helper()
+	info, err := readConsumer(t, rig, sessionID)
 	if err != nil {
 		t.Fatalf("read the session consumer of %s: %v", sessionID, err)
 	}
 	return info
+}
+
+func polledConsumer(t *testing.T, rig *privateRig, sessionID string) *natsgo.ConsumerInfo {
+	t.Helper()
+	info, err := readConsumer(t, rig, sessionID)
+	if err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		t.Fatalf("read the session consumer of %s: %v", sessionID, err)
+	}
+	return info
+}
+
+func awaitConsumer(t *testing.T, what string, rig *privateRig, sessionID string, done func(*natsgo.ConsumerInfo) bool) {
+	t.Helper()
+	testwait.Until(t, what, func() (*natsgo.ConsumerInfo, bool) {
+		info := polledConsumer(t, rig, sessionID)
+		return info, info != nil && done(info)
+	})
 }
 
 func TestAGivenBackFrameWaitsAndADroppedFrameIsNotDeliveredLater(t *testing.T) {

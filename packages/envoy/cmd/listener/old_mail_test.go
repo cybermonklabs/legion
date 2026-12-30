@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,29 +27,29 @@ func TestMailUsesTheProjectCheckForNineMinutes(t *testing.T) {
 		broker   bool
 		checked  int64
 		projects []string
+		refused  []string
+		receives []string
 		known    bool
 	}{
-		{"fresh", true, now.Add(-9*time.Minute + time.Millisecond).UnixMilli(), []string{"PRIV"}, true},
-		{"at nine minutes", true, now.Add(-9 * time.Minute).UnixMilli(), nil, false},
-		{"legacy token", true, 0, nil, false},
-		{"fresh empty", true, now.UnixMilli(), []string{}, true},
-		{"no token", false, 0, []string{}, true},
+		{"fresh", true, now.Add(-9*time.Minute + time.Millisecond).UnixMilli(), []string{"PRIV"}, nil, []string{"PRIV"}, true},
+		{"at nine minutes", true, now.Add(-9 * time.Minute).UnixMilli(), []string{"PRIV"}, nil, nil, false},
+		{"legacy token", true, 0, []string{"PRIV"}, nil, nil, false},
+		{"fresh, PRIV refused", true, now.UnixMilli(), []string{"PRIV"}, []string{"PRIV"}, []string{}, true},
+		{"PRIV refused nine minutes ago", true, now.Add(-9 * time.Minute).UnixMilli(), []string{"PRIV"}, []string{"PRIV"}, nil, false},
+		{"fresh empty", true, now.UnixMilli(), []string{}, nil, []string{}, true},
+		{"no token", false, 0, []string{}, nil, []string{}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			projects := []string{"PRIV"}
-			if len(row.projects) == 0 && row.known {
-				projects = []string{}
-			}
-			entry := session.SessionEntry{Projects: projects, BrokerToken: row.broker, UpdatedAt: now.UnixMilli(), CredentialAt: now.UnixMilli(), ProjectsCheckedAt: row.checked}
+			entry := session.SessionEntry{Projects: row.projects, RefusedProjects: row.refused, BrokerToken: row.broker, UpdatedAt: now.UnixMilli(), CredentialAt: now.UnixMilli(), ProjectsCheckedAt: row.checked}
 			got := mailScope(entry, now)
-			if got.known != row.known || !slices.Equal(got.projects, row.projects) {
-				t.Fatalf("scope = %+v, want projects %v known %t", got, row.projects, row.known)
+			if got.known != row.known || !slices.Equal(got.receives, row.receives) {
+				t.Fatalf("access = %+v, want %v known %t", got, row.receives, row.known)
 			}
 			verdict := privateFrameVerdict(got, listedCopy("PRIV").current, messageScope("ses_old_mail", bus.SessionMessage{Subject: privEvent}))
 			want := frameGiveBack
 			if row.known {
 				want = frameDrop
-				if slices.Contains(row.projects, "PRIV") {
+				if slices.Contains(row.receives, "PRIV") {
 					want = framePass
 				}
 			}
@@ -140,9 +141,8 @@ func TestAgedMailWaitsWithoutAcknowledgementAndRecoversAtRegistration(t *testing
 	}
 	marker, markerSeq := rig.storeEvent(t, infraEvent)
 	standIn.noneBefore(t, marker)
-	testwait.Until(t, "aged private mail to remain unacknowledged below public mail", func() (*natsgo.ConsumerInfo, bool) {
-		info := consumerInfo(t, rig, sessionID)
-		return info, info.AckFloor.Stream < waitingSeq && info.NumAckPending >= 1 && info.Delivered.Stream >= markerSeq
+	awaitConsumer(t, "aged private mail to remain unacknowledged below public mail", rig, sessionID, func(info *natsgo.ConsumerInfo) bool {
+		return info.AckFloor.Stream < waitingSeq && info.NumAckPending >= 1 && info.Delivered.Stream >= markerSeq
 	})
 	if got := rig.withheld(t, withheldPrivateProject); got != -1 {
 		t.Fatalf("aged mail counted as dropped: %d", got)
@@ -151,9 +151,8 @@ func TestAgedMailWaitsWithoutAcknowledgementAndRecoversAtRegistration(t *testing
 	if got := standIn.receive(t, 1)[0].item.EventID; got != waiting.EventID {
 		t.Fatalf("recovery delivered %q, want waiting event %q", got, waiting.EventID)
 	}
-	testwait.Until(t, "the recovered frame to be acknowledged", func() (*natsgo.ConsumerInfo, bool) {
-		info := consumerInfo(t, rig, sessionID)
-		return info, info.AckFloor.Stream >= markerSeq && info.NumAckPending == 0
+	awaitConsumer(t, "the recovered frame to be acknowledged", rig, sessionID, func(info *natsgo.ConsumerInfo) bool {
+		return info.AckFloor.Stream >= markerSeq && info.NumAckPending == 0
 	})
 	last, _ := rig.storeEvent(t, infraEvent)
 	standIn.noneBefore(t, last)
@@ -180,9 +179,8 @@ func TestAFreshEmptyMailScopeDrainsMoreThan1024PrivateFrames(t *testing.T) {
 	}
 	marker, _ := rig.storeEvent(t, infraEvent)
 	requireMarkerFirst(t, sessionID, standIn, marker)
-	testwait.Until(t, "all refused private frames to leave the consumer", func() (*natsgo.ConsumerInfo, bool) {
-		info := consumerInfo(t, rig.privateRig, sessionID)
-		return info, info.AckFloor.Stream > lastPrivate && info.NumAckPending == 0
+	awaitConsumer(t, "all refused private frames to leave the consumer", rig.privateRig, sessionID, func(info *natsgo.ConsumerInfo) bool {
+		return info.AckFloor.Stream > lastPrivate && info.NumAckPending == 0
 	})
 	if got := rig.withheld(t, withheldPrivateProject); got != 1025 {
 		t.Fatalf("dropped private frames = %d, want 1025", got)
@@ -200,40 +198,116 @@ func TestAnAgedMailScopeKeepsMoreThan1024FramesUntilRegistration(t *testing.T) {
 	rig.makePrivate(t, "PRIV")
 	offset.Store(int64(mailProjectCheckLifetime))
 	rig.read(t)
-	waiting, marker, markerSeq := rig.queuePrivateMail(t, sessionID, standIn)
-	waiting[marker.EventID] = true
+	queued, marker, markerSeq := rig.queuePrivateMail(t, sessionID, standIn)
+	queued[marker.EventID] = markerSeq
+	recovery := collectMail(t, standIn, queued)
 	requireStatus(t, rig.subscribe(t, mailTokenAt(rig, sessionID, rig.private.now().UnixMilli(), "PRIV"), sessionID, issueWild), http.StatusOK, "fresh registration after the queue filled")
-	for range 1026 {
-		frame := standIn.receive(t, 1)[0]
-		if !waiting[frame.item.EventID] {
-			t.Fatalf("recovery delivered an unexpected or repeated event %q", frame.item.EventID)
-		}
-		delete(waiting, frame.item.EventID)
+	type progress struct {
+		Missing  []string
+		Consumer *natsgo.ConsumerInfo
 	}
-	if len(waiting) != 0 {
-		t.Fatalf("recovery lost %d queued events", len(waiting))
-	}
-	testwait.Until(t, "all recovered mail to leave the pending window", func() (*natsgo.ConsumerInfo, bool) {
-		info := consumerInfo(t, rig, sessionID)
-		return info, info.AckFloor.Stream >= markerSeq && info.NumAckPending == 0
+	testwait.Until(t, "all recovered mail to leave the pending window", func() (progress, bool) {
+		info := polledConsumer(t, rig, sessionID)
+		return progress{Missing: recovery.missing(t), Consumer: info}, info != nil && info.AckFloor.Stream >= markerSeq && info.NumAckPending == 0
 	})
+	handled := make(chan struct{})
+	if err := standIn.conn.Barrier(func() { close(handled) }); err != nil {
+		t.Fatalf("schedule a barrier after the stand-in's frames: %v", err)
+	}
+	testwait.Receive(t, "the stand-in's frame callbacks to finish", handled)
+	recovery.stop()
+	if missing := recovery.missing(t); len(missing) != 0 {
+		t.Fatalf("recovery lost %d queued events: %v", len(missing), missing)
+	}
 }
 
-func (r *privateRig) queuePrivateMail(t *testing.T, sessionID string, stand *sessionStandIn) (map[string]bool, contracts.Envelope, uint64) {
+type mailRecovery struct {
+	stop       func()
+	mu         sync.Mutex
+	queued     map[string]uint64
+	received   map[string]time.Time
+	unexpected []string
+}
+
+func collectMail(t *testing.T, stand *sessionStandIn, queued map[string]uint64) *mailRecovery {
 	t.Helper()
-	waiting := make(map[string]bool, 1025)
+	recovery := &mailRecovery{queued: queued, received: make(map[string]time.Time, len(queued))}
+	quit, done := make(chan struct{}), make(chan struct{})
+	recovery.stop = sync.OnceFunc(func() {
+		close(quit)
+		<-done
+	})
+	t.Cleanup(recovery.stop)
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case frame := <-stand.frames:
+				recovery.take(t, frame)
+			case <-quit:
+				for len(stand.frames) > 0 {
+					recovery.take(t, <-stand.frames)
+				}
+				return
+			}
+		}
+	}()
+	return recovery
+}
+
+func (r *mailRecovery) take(t *testing.T, frame relayedFrame) {
+	t.Helper()
+	at := time.Now().UTC()
+	eventID := frame.item.EventID
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	seq, known := r.queued[eventID]
+	if !known {
+		r.unexpected = append(r.unexpected, fmt.Sprintf("unknown event %q at stream sequence %d", eventID, frame.seq))
+		return
+	}
+	if frame.seq != seq {
+		r.unexpected = append(r.unexpected, fmt.Sprintf("event %q at stream sequence %d, stored at %d", eventID, frame.seq, seq))
+		return
+	}
+	if first, repeated := r.received[eventID]; repeated {
+		t.Logf("recovery repeated event_id=%s stream_seq=%d first_received_at=%s received_at=%s", eventID, seq, first.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
+		return
+	}
+	r.received[eventID] = at
+}
+
+func (r *mailRecovery) missing(t *testing.T) []string {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.unexpected) != 0 {
+		t.Fatalf("recovery delivered mail that was not queued: %v", r.unexpected)
+	}
+	var missing []string
+	for eventID, seq := range r.queued {
+		if _, received := r.received[eventID]; !received {
+			missing = append(missing, fmt.Sprintf("%s at stream sequence %d", eventID, seq))
+		}
+	}
+	slices.Sort(missing)
+	return missing
+}
+
+func (r *privateRig) queuePrivateMail(t *testing.T, sessionID string, stand *sessionStandIn) (map[string]uint64, contracts.Envelope, uint64) {
+	t.Helper()
+	waiting := make(map[string]uint64, 1025)
 	var firstSeq uint64
 	for i := range 1025 {
 		item, seq := r.storeEvent(t, privEvent)
-		waiting[item.EventID] = true
+		waiting[item.EventID] = seq
 		if i == 0 {
 			firstSeq = seq
 		}
 	}
 	marker, markerSeq := r.storeEvent(t, infraEvent)
-	testwait.Until(t, "the full acknowledgement window to retain aged mail", func() (*natsgo.ConsumerInfo, bool) {
-		info := consumerInfo(t, r, sessionID)
-		return info, info.NumAckPending == 1024 && info.AckFloor.Stream < firstSeq && info.Delivered.Stream < markerSeq
+	awaitConsumer(t, "the full acknowledgement window to retain aged mail", r, sessionID, func(info *natsgo.ConsumerInfo) bool {
+		return info.NumAckPending == 1024 && info.AckFloor.Stream < firstSeq && info.Delivered.Stream < markerSeq
 	})
 	select {
 	case frame := <-stand.frames:

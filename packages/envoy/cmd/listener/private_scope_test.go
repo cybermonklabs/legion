@@ -82,7 +82,7 @@ func registerScoped(t *testing.T, known *session.KnownSessions, principal string
 		if err != nil {
 			t.Fatalf("admit %s: %v", sessionID, err)
 		}
-		if err := known.RecordRegistrationWithin(testwait.Context(t), admission, session.KnownSession{SessionID: sessionID, Principal: principal, Scope: session.NewKnownScope(principal, projects)}, nil); err != nil {
+		if err := known.RecordRegistrationWithin(testwait.Context(t), admission, session.KnownSession{SessionID: sessionID, Principal: principal, Scope: session.NewKnownScope(principal, session.TokenProjects{Named: projects})}, nil); err != nil {
 			t.Fatalf("record %s: %v", sessionID, err)
 		}
 		testwait.Eventually(t, "the copy of "+sessionID+"'s record", func() bool {
@@ -376,12 +376,12 @@ func TestAReadThatNeedsAKnownRecordTheStoreDoesNotAnswerIs503(t *testing.T) {
 func TestAStoppedSessionIsJudgedByOneRegistrationsScope(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
-	hold := &privateHold{named: []string{"INFRA"}, source: listedCopy("PRIV")}
+	hold := &privateHold{allowed: []string{"INFRA"}, source: listedCopy("PRIV")}
 	entry := func(projects ...string) session.SessionEntry {
 		return session.SessionEntry{MachineID: "test-machine", Projects: projects, BrokerToken: true, UpdatedAt: 2_000, CredentialAt: 2_000}
 	}
 	record := func(lastSeen int64, projects ...string) session.KnownSession {
-		return session.KnownSession{Principal: "p", PrincipalRecorded: true, Scope: session.NewKnownScope("p", projects), LastSeen: lastSeen}
+		return session.KnownSession{Principal: "p", PrincipalRecorded: true, Scope: session.NewKnownScope("p", session.TokenProjects{Named: projects}), LastSeen: lastSeen}
 	}
 	for _, row := range []struct {
 		name     string
@@ -820,10 +820,10 @@ func TestAHolderReadThatFailedNamesNoHolderThePrivateRuleMayHide(t *testing.T) {
 			hold  *privateHold
 			names bool
 		}{
-			{"a broker token, PRIV private", nil, &privateHold{named: []string{"INFRA"}, source: listedCopy("PRIV")}, false},
-			{"a broker token, no list", nil, &privateHold{named: []string{"INFRA"}, source: newPrivateProjects(nil, logger)}, false},
+			{"a broker token, PRIV private", nil, &privateHold{allowed: []string{"INFRA"}, source: listedCopy("PRIV")}, false},
+			{"a broker token, no list", nil, &privateHold{allowed: []string{"INFRA"}, source: newPrivateProjects(nil, logger)}, false},
 			{"no request the rule holds (control)", nil, nil, true},
-			{"a token no private project is hidden from (control)", nil, &privateHold{named: []string{"INFRA", "PRIV"}, source: listedCopy("PRIV")}, true},
+			{"a token no private project is hidden from (control)", nil, &privateHold{allowed: []string{"INFRA", "PRIV"}, source: listedCopy("PRIV")}, true},
 			{"the edge (control)", &edgeScope{logger: logger}, nil, false},
 		} {
 			answered := unresolvedHolder(row.scope, row.hold, "lead-reviewer", err, logger)

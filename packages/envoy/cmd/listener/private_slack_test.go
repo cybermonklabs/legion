@@ -63,7 +63,7 @@ func TestSlackFramesUseTheStoredChannelAndTheReadersProjects(t *testing.T) {
 				t.Fatal(err)
 			}
 			msg := bus.SessionMessage{Subject: row.subject, Data: data, Header: natsgo.Header{native.HeaderOriginSubject: {row.origin}}}
-			verdict := privateFrameVerdictWithSlack(sessionScope{projects: row.projects, known: row.known}, rig.private, messageScope("ses_reader", msg))
+			verdict := privateFrameVerdictWithSlack(mailAccess{receives: row.projects, known: row.known}, rig.private, messageScope("ses_reader", msg))
 			if verdict.action != row.want {
 				t.Errorf("action %d (%q), want %d", verdict.action, verdict.reason, row.want)
 			}
@@ -93,7 +93,7 @@ func TestSlackFramesRequireEveryMatchingPrivateProject(t *testing.T) {
 		{[]string{"OTHER"}, frameDrop},
 		{[]string{"PRIV", "OTHER"}, framePass},
 	} {
-		if got := privateFrameVerdictWithSlack(sessionScope{projects: row.projects, known: true}, rig.private, scope); got.action != row.want {
+		if got := privateFrameVerdictWithSlack(mailAccess{receives: row.projects, known: true}, rig.private, scope); got.action != row.want {
 			t.Errorf("projects %v: action %d (%q), want %d", row.projects, got.action, got.reason, row.want)
 		}
 	}
@@ -102,7 +102,7 @@ func TestSlackFramesRequireEveryMatchingPrivateProject(t *testing.T) {
 func TestSlackChannelValuesRefreshWithoutAKeyChange(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
-	held := sessionScope{known: true}
+	held := mailAccess{known: true}
 	verdict := func(channel string) frameVerdict {
 		subject := "notifications.slack.T123." + channel + ".message"
 		data, err := json.Marshal(map[string]string{"topic": subject, "source": "slack"})
@@ -192,7 +192,7 @@ func TestSlackChannelValuesAreRelistedWithinTenSecondsAfterALostUpdate(t *testin
 		if second == 10 {
 			want = frameDrop
 		}
-		if got := privateFrameVerdictWithSlack(sessionScope{known: true}, rig.private, scope); got.action != want {
+		if got := privateFrameVerdictWithSlack(mailAccess{known: true}, rig.private, scope); got.action != want {
 			t.Errorf("at second %d: action %d (%q), want %d", second, got.action, got.reason, want)
 		}
 	}
@@ -243,7 +243,7 @@ func TestSlackFramesWaitForAnUnreadableList(t *testing.T) {
 			t.Fatal(err)
 		}
 		scope := messageScope("ses_reader", bus.SessionMessage{Subject: row.subject, Data: data})
-		if got := privateFrameVerdictWithSlack(sessionScope{projects: row.projects, known: true}, source, scope); got.action != row.want {
+		if got := privateFrameVerdictWithSlack(mailAccess{receives: row.projects, known: true}, source, scope); got.action != row.want {
 			t.Errorf("subject %s: action %d (%q), want %d", row.subject, got.action, got.reason, row.want)
 		}
 	}

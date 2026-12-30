@@ -358,16 +358,18 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 	})
 
 	t.Run("unknown", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-		defer cancel()
 		claim, tokens := claimed(t, "unknown")
+		ctx, call := heldCallContext(t.Context())
+		call.stopRead = make(chan context.CancelFunc, 1)
 		principal := claim.Principal
 		answered := make(chan error, 1)
 		fault.Arm(commitfaulttest.Held, "")
 		go func() { answered <- connections.CompleteLink(ctx, claim, user, tokens, nil) }()
 		held := testwait.Receive(t, "the completion's held COMMIT", fault.Held)
-		if err := testwait.Receive(t, "the completion's answer past its deadline", answered); !errors.Is(err, ErrGitHubLinkOutcomeUnknown) {
-			t.Fatalf("a completion whose outcome no read settled before its deadline: %v, want ErrGitHubLinkOutcomeUnknown", err)
+		call.awaitQueuedBehindItsCommit(t, database, answered)
+		testwait.Receive(t, "the completion's settlement read to cancel", call.stopRead)()
+		if err := testwait.Receive(t, "the completion's answer after its settlement read ends", answered); !errors.Is(err, ErrGitHubLinkOutcomeUnknown) {
+			t.Fatalf("a completion whose held commit no read settled: %v, want ErrGitHubLinkOutcomeUnknown", err)
 		}
 		if err := held.Release(); err != nil {
 			t.Fatal(err)
@@ -385,6 +387,7 @@ type heldCallKey struct{}
 type heldCall struct {
 	commitPID atomic.Uint32
 	latestPID atomic.Uint32
+	stopRead  chan context.CancelFunc
 }
 
 func heldCallContext(ctx context.Context) (context.Context, *heldCall) {
@@ -404,6 +407,25 @@ func (heldCallWatch) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data p
 }
 
 func (heldCallWatch) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (heldCallWatch) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if call, watched := ctx.Value(heldCallKey{}).(*heldCall); watched && call.stopRead != nil {
+		for _, query := range data.Batch.QueuedQueries {
+			if strings.Contains(query.SQL, "from github_pending_links") && strings.Contains(query.SQL, "for update") {
+				call.latestPID.Store(conn.PgConn().PID())
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				call.stopRead <- cancel
+				break
+			}
+		}
+	}
+	return ctx
+}
+
+func (heldCallWatch) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (heldCallWatch) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func (call *heldCall) awaitQueuedBehindItsCommit(t *testing.T, database *Store, answered chan error) {
 	t.Helper()

@@ -37,7 +37,7 @@ func TestAKnownRowKeepsEveryFieldOfItsRecord(t *testing.T) {
 			if field.Type() == reflect.TypeFor[*KnownExpiry]() {
 				field.Set(reflect.ValueOf(&KnownExpiry{StreamID: "stream", Owed: []ExpiryCandidate{{Sequence: 3}}}))
 			} else {
-				field.Set(reflect.ValueOf(NewKnownScope(record.Principal, built)))
+				field.Set(reflect.ValueOf(NewKnownScope(record.Principal, TokenProjects{Named: built, Refused: []string{"INFRA"}})))
 			}
 		default:
 			t.Fatalf("KnownSession.%s is a %s, which this test sets no value of", value.Type().Field(i).Name, field.Kind())
@@ -74,13 +74,14 @@ func TestAKnownRowKeepsEveryFieldOfItsRecord(t *testing.T) {
 		t.Errorf("a caller's change reached the scope rows share: %v", got)
 	}
 	other := record
-	other.Scope = NewKnownScope(record.Principal, []string{"PRIV"})
+	other.Scope = NewKnownScope(record.Principal, TokenProjects{Named: []string{"PRIV"}})
 	if newKnownRow(other, kvchunk.Layout{}).session().Scope == first.session().Scope {
 		t.Errorf("control: a row of another scope shares the first scope's copy")
 	}
-	for _, pair := range []struct{ held, later []string }{
-		{nil, []string{}},
-		{[]string{"INFRA", "PRIV"}, []string{"INFRA\x00PRIV"}},
+	for _, pair := range []struct{ held, later TokenProjects }{
+		{TokenProjects{}, TokenProjects{Named: []string{}}},
+		{TokenProjects{Named: []string{"INFRA", "PRIV"}}, TokenProjects{Named: []string{"INFRA\x00PRIV"}}},
+		{TokenProjects{Named: []string{"PRIV"}}, TokenProjects{Named: []string{"PRIV"}, Refused: []string{"PRIV"}}},
 	} {
 		const principal = "shared-key@example.com"
 		held := newKnownRow(KnownSession{SessionID: "ses_held", LastSeen: 1, Scope: NewKnownScope(principal, pair.held)}, kvchunk.Layout{})
@@ -146,7 +147,7 @@ func TestAClaimsRefreshKeepsTheCredentialAndALandedClaimRecordsItsOwn(t *testing
 			}
 			if row.landed {
 				now.Advance(time.Second)
-				if err := r.ClaimCredentialWithin(ctx, sessionID, registration, []string{"INFRA"}, true, 0); err != nil {
+				if err := r.ClaimCredentialWithin(ctx, sessionID, registration, TokenProjects{Named: []string{"INFRA"}}, true); err != nil {
 					t.Fatalf("record the landed claim's credential: %v", err)
 				}
 			}
@@ -221,7 +222,7 @@ func TestAClaimsCredentialIsWrittenOnlyOverTheRegistrationItsRefreshLeft(t *test
 				case row.between != nil:
 					row.between(t, other, now, sessionID, frozen)
 				}
-				if err := r.ClaimCredentialWithin(ctx, sessionID, registration, row.claims, row.claimBroker, 0); err != nil {
+				if err := r.ClaimCredentialWithin(ctx, sessionID, registration, TokenProjects{Named: row.claims}, row.claimBroker); err != nil {
 					t.Fatalf("record the claim's credential: %v", err)
 				}
 				stored, found, err := other.StoredByWriter(ctx, sessionID)
@@ -279,7 +280,7 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 			if projects == nil {
 				return
 			}
-			if err := r.ClaimCredentialWithin(testwait.Context(t), sessionID, registration, projects, broker, 0); err != nil {
+			if err := r.ClaimCredentialWithin(testwait.Context(t), sessionID, registration, TokenProjects{Named: projects}, broker); err != nil {
 				t.Fatalf("record the claim's credential on %s: %v", sessionID, err)
 			}
 		}
@@ -504,11 +505,11 @@ func scopedCopy(t *testing.T, known *KnownSessions, sessionID string, bucket, he
 }
 
 func scopedRecord(principal string, projects []string, lastSeen int64) KnownSession {
-	return KnownSession{Principal: principal, PrincipalRecorded: true, Scope: NewKnownScope(principal, projects), LastSeen: lastSeen}
+	return KnownSession{Principal: principal, PrincipalRecorded: true, Scope: NewKnownScope(principal, TokenProjects{Named: projects}), LastSeen: lastSeen}
 }
 
 func scoped(sessionID, principal string, projects []string) KnownSession {
-	return KnownSession{SessionID: sessionID, Principal: principal, Scope: NewKnownScope(principal, projects)}
+	return KnownSession{SessionID: sessionID, Principal: principal, Scope: NewKnownScope(principal, TokenProjects{Named: projects})}
 }
 
 func storedProjects(t *testing.T, known *KnownSessions, sessionID string) []string {
@@ -711,7 +712,7 @@ func TestAKnownScopeIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 	holds := func(context.Context) (SessionEntry, bool, error) {
 		return SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt}, true, nil
 	}
-	if err := known.RecordClaimScopeWithin(testwait.Context(t), sessionID, []string{"PRIV"}, claim, holds, nil); err != nil {
+	if err := known.RecordClaimScopeWithin(testwait.Context(t), sessionID, TokenProjects{Named: []string{"PRIV"}}, claim, holds, nil); err != nil {
 		t.Fatalf("record the broker claim's scope: %v", err)
 	}
 	claimed := read("the claim's record")
@@ -846,7 +847,7 @@ func TestAClaimsScopeIsWrittenToTheLeadersRecordOfItsRegistration(t *testing.T) 
 			t.Parallel()
 			known := openKnown(t, func() time.Time { return clock })
 			liveRead := row.set(t, known)
-			if err := known.RecordClaimScopeWithin(testwait.Context(t), sessionID, []string{"PRIV"}, claim, liveRead, nil); err != nil {
+			if err := known.RecordClaimScopeWithin(testwait.Context(t), sessionID, TokenProjects{Named: []string{"PRIV"}}, claim, liveRead, nil); err != nil {
 				t.Fatalf("record the claim's scope: %v", err)
 			}
 			entry, err := known.watch().KV().Get(sessionID)
@@ -1002,7 +1003,7 @@ func TestRowsOfOneScopeShareItAcrossAGarbageCollection(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			record.Scope = NewKnownScope(record.Principal, []string{"INFRA"})
+			record.Scope = NewKnownScope(record.Principal, TokenProjects{Named: []string{"INFRA"}})
 			first := newKnownRow(record, kvchunk.Layout{})
 			runtime.GC()
 			second := newKnownRow(record, kvchunk.Layout{})
@@ -1058,7 +1059,7 @@ func TestAClaimsKnownScopeStaysWithTheAuthorityItChecked(t *testing.T) {
 			live := func(context.Context) (SessionEntry, bool, error) {
 				return SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt}, true, nil
 			}
-			if err := known.RecordClaimScopeWithin(ctx, sessionID, []string{"PRIV"}, claim, live, nil); err != nil {
+			if err := known.RecordClaimScopeWithin(ctx, sessionID, TokenProjects{Named: []string{"PRIV"}}, claim, live, nil); err != nil {
 				t.Fatal(err)
 			}
 			stored, found, err := known.Read(ctx, sessionID)
@@ -1140,7 +1141,7 @@ func TestALegacyAdmissionTokenStaysUnboundThroughAClaim(t *testing.T) {
 			if !claim.AuthoritySettled(Admission{}, "person:ada@example.com", "ada-key") {
 				t.Fatal("the persisted legacy token was treated as an identity binding")
 			}
-			if err := registry.ClaimCredentialWithin(ctx, sessionID, claim, []string{"OPEN"}, true, 0); err != nil {
+			if err := registry.ClaimCredentialWithin(ctx, sessionID, claim, TokenProjects{Named: []string{"OPEN"}}, true); err != nil {
 				t.Fatal(err)
 			}
 			stored, found, err := registry.StoredByWriter(ctx, sessionID)

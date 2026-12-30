@@ -145,7 +145,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 			d.consumers.recordInterestRowHold(sessionID, filterAfterUnsubscribe, held.cause)
 		}
 	}
-	projects, made, err := d.sessions.NarrowCredentialWithin(ctx, sessionID, hold.private.named)
+	projects, made, err := d.sessions.NarrowCredentialWithin(ctx, sessionID, hold.private.allowed)
 	if err != nil {
 		return unavailable("narrow the session's recorded projects", err)
 	}
@@ -456,8 +456,10 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, readAt time
 var errPrivateProjectsUnsynced = fmt.Errorf("the bucket holds no %q completion marker", bus.PrivateProjectsSyncedKey)
 
 type privateHold struct {
-	named  []string
-	source *privateProjects
+	allowed []string
+	issued  []string
+	session string
+	source  *privateProjects
 }
 
 func (p *privateProjects) holdOf(r *http.Request) *privateHold {
@@ -471,11 +473,25 @@ func (p *privateProjects) holdOf(r *http.Request) *privateHold {
 		return nil
 	}
 	caller, _ := brokerCaller(r)
-	return &privateHold{named: caller.Projects, source: p}
+	return &privateHold{allowed: caller.Projects, issued: caller.NamedProjects(), session: caller.Session, source: p}
+}
+
+func (h *privateHold) asIssued() *privateHold {
+	if h == nil {
+		return nil
+	}
+	return &privateHold{allowed: h.issued, issued: h.issued, session: h.session, source: h.source}
+}
+
+func (h *privateHold) over(sessionID string) *privateHold {
+	if h == nil || sessionID == "" || h.session != sessionID {
+		return h
+	}
+	return h.asIssued()
 }
 
 func (h *privateHold) refuses(project string) (bool, error) {
-	if h == nil || project == "" || project == contracts.NoProject || slices.Contains(h.named, project) {
+	if h == nil || project == "" || project == contracts.NoProject || slices.Contains(h.allowed, project) {
 		return false, nil
 	}
 	private, readable := h.source.current()
@@ -490,7 +506,7 @@ func (h *privateHold) unnamed() ([]string, error) {
 	if !readable {
 		return nil, errPrivateProjectsUnknown
 	}
-	return slices.DeleteFunc(slices.Clone(private), func(project string) bool { return slices.Contains(h.named, project) }), nil
+	return slices.DeleteFunc(slices.Clone(private), func(project string) bool { return slices.Contains(h.allowed, project) }), nil
 }
 
 var errHidden = errors.New("the session or Legion agent belongs to a private project the access token does not name")
@@ -588,7 +604,7 @@ func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string
 }
 
 func (h *privateHold) hides(projects []string) (bool, error) {
-	if h == nil || len(projects) == 0 || slices.ContainsFunc(projects, func(project string) bool { return slices.Contains(h.named, project) }) {
+	if h == nil || len(projects) == 0 || slices.ContainsFunc(projects, func(project string) bool { return slices.Contains(h.allowed, project) }) {
 		return false, nil
 	}
 	private, readable := h.source.current()
@@ -600,19 +616,30 @@ func (h *privateHold) hides(projects []string) (bool, error) {
 
 type sessionScope struct {
 	projects []string
+	refused  []string
 	known    bool
 }
 
+type mailAccess struct {
+	receives []string
+	known    bool
+}
+
+func (s sessionScope) mail() mailAccess {
+	receives := slices.DeleteFunc(slices.Clone(s.projects), func(project string) bool { return slices.Contains(s.refused, project) })
+	return mailAccess{receives: receives, known: s.known}
+}
+
 func entryScope(entry session.SessionEntry) sessionScope {
-	return sessionScope{projects: entry.Projects, known: len(entry.Projects) > 0 || entry.CredentialRecorded()}
+	return sessionScope{projects: entry.Projects, refused: entry.RefusedProjects, known: len(entry.Projects) > 0 || entry.CredentialRecorded()}
 }
 
 func recordScope(record session.KnownSession) sessionScope {
-	return sessionScope{projects: record.ScopeProjects(), known: record.ScopeRecorded()}
+	return sessionScope{projects: record.ScopeProjects(), refused: record.ScopeRefusedProjects(), known: record.ScopeRecorded()}
 }
 
 func (s sessionScope) same(other sessionScope) bool {
-	return s.known == other.known && (!s.known || slices.Equal(s.projects, other.projects))
+	return s.known == other.known && (!s.known || slices.Equal(s.projects, other.projects) && slices.Equal(s.refused, other.refused))
 }
 
 var errSessionUnjudged = fmt.Errorf("read a session's known-session record, which says whose session it is: %w", session.ErrKnownSessionsUnavailable)
@@ -687,7 +714,7 @@ func (d *listenerDeps) shownSessionEntry(ctx context.Context, r *http.Request, s
 		return liveSessionEntry(ctx, d.clk(), d.sessions, sessionID, bound, accept, d.sessions.Refresh)
 	}
 	entry, state := d.sessions.Lookup(sessionID)
-	if accept(state) && scope.shows(entry) && hold.unseen(entryScope(entry)) == nil {
+	if accept(state) && scope.shows(entry) && hold.over(sessionID).unseen(entryScope(entry)) == nil {
 		return entry, state, nil
 	}
 	read, readState, err := readSessionEntry(ctx, d.clk(), d.sessions, sessionID, bound, accept, d.sessions.Refresh)
@@ -709,7 +736,7 @@ func (d *listenerDeps) shownSessionEntry(ctx context.Context, r *http.Request, s
 
 func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session.SessionEntry, state session.State, err error) (soughtSession, error) {
 	if err == nil {
-		unseen := hold.unseen(entryScope(entry))
+		unseen := hold.over(sessionID).unseen(entryScope(entry))
 		switch {
 		case unseen == nil:
 			return soughtSession{entry: entry, state: state}, nil
@@ -773,7 +800,7 @@ func (h *privateHold) hidesRecorded(known *session.KnownSessions, sessionID stri
 	case !held:
 		scopes = []sessionScope{{}}
 	}
-	return h.hidesScope(scopes...)
+	return h.over(sessionID).hidesScope(scopes...)
 }
 
 func (h *privateHold) hidesSession(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, error) {
@@ -811,7 +838,7 @@ func (h *privateHold) hidesHolder(sessions *session.SessionRegistry, known *sess
 
 func (h *privateHold) hidesEntry(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string, entry session.SessionEntry) (bool, error) {
 	if entry.MachineID != "" && notGone(sessions.EntryState(entry)) {
-		return h.hidesScope(entryScope(entry))
+		return h.over(sessionID).hidesScope(entryScope(entry))
 	}
 	record, recorded := known.Get(sessionID)
 	return h.hidesRecorded(known, sessionID, entry, record, recorded, true)

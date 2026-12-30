@@ -1,6 +1,7 @@
 package ciphertoken
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -13,11 +14,27 @@ const (
 )
 
 func (c Caller) Principal() string {
-	projects := c.Projects
+	return oauthwire.Principal(oauthwire.OnBehalfOf(c.Person, c.Service, c.Consented != nil, c.SignIn), c.ProjectScope, c.NamedProjects(), c.ReadOnly)
+}
+
+// NamedProjects answers every project the token names, those among them included that Dispatch
+// refused its person when Cipher last asked, which Projects leaves out.
+func (c Caller) NamedProjects() []string {
 	if c.IssuedProjects != nil {
-		projects = c.IssuedProjects
+		return c.IssuedProjects
 	}
-	return oauthwire.Principal(oauthwire.OnBehalfOf(c.Person, c.Service, c.Consented != nil, c.SignIn), c.ProjectScope, projects, c.ReadOnly)
+	return c.Projects
+}
+
+// RefusedProjects answers the projects of NamedProjects that Projects leaves out.
+func (c Caller) RefusedProjects() []string {
+	var refused []string
+	for _, project := range c.NamedProjects() {
+		if !slices.Contains(c.Projects, project) {
+			refused = append(refused, project)
+		}
+	}
+	return refused
 }
 
 func IdentityPrincipal(subject string) string {

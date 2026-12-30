@@ -443,6 +443,16 @@ func TestAStopAfterTheComparisonServesNothing(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if err := database.FillWorkflowStepOrder(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			report, err := readiness.Check(t.Context(), database.Pool, build)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !report.Ready() {
+				t.Fatalf("the release's prerequisites are missing: %v", report.Missing)
+			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			gate := newReadinessGate(http.NotFoundHandler())

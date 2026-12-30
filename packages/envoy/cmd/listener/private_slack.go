@@ -27,7 +27,7 @@ func (s copyScope) slackChannels() []string {
 	return slices.Compact(channels)
 }
 
-func privateFrameVerdictWithSlack(held sessionScope, source *privateProjects, scope copyScope) frameVerdict {
+func privateFrameVerdictWithSlack(held mailAccess, source *privateProjects, scope copyScope) frameVerdict {
 	view := source.fresh()
 	verdict := privateFrameVerdict(held, view.current, scope)
 	if verdict.action != framePass {
@@ -39,14 +39,14 @@ func privateFrameVerdictWithSlack(held sessionScope, source *privateProjects, sc
 	return verdict
 }
 
-func privateSlackVerdict(held sessionScope, view *privateProjectsView, channels []string) frameVerdict {
+func privateSlackVerdict(held mailAccess, view *privateProjectsView, channels []string) frameVerdict {
 	if len(channels) == 0 {
 		return framePasses()
 	}
 	if view == nil {
 		return frameGivesBack()
 	}
-	lacks := func(project string) bool { return !held.known || !slices.Contains(held.projects, project) }
+	lacks := func(project string) bool { return !held.known || !slices.Contains(held.receives, project) }
 	matched, waits := false, false
 	for _, channel := range channels {
 		named, unknown := contracts.SlackChannelProjects(channel, view.slack)
@@ -79,7 +79,7 @@ func (h *privateHold) slackTopicRefused(topic string) (bool, error) {
 	}
 	named, _ := contracts.SubjectProjectsWithSlack(topic, view.slack)
 	for _, project := range named {
-		if !slices.Contains(h.named, project) {
+		if !slices.Contains(h.allowed, project) {
 			return true, nil
 		}
 	}

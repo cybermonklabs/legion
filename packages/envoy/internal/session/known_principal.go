@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -93,14 +92,14 @@ func (s *KnownSessions) readAfterFailedWrite(ctx context.Context, record KnownSe
 
 func (k *KnownSession) markRegistration() {
 	k.PrincipalRecorded = true
-	k.Scope = &KnownScope{projects: slices.Clone(k.scopeProjects()), principal: k.Principal}
+	k.Scope = NewKnownScope(k.Principal, k.tokenProjects())
 }
 
 type Admission struct {
 	revision      uint64
 	streamCreated time.Time
 	holds         bool
-	scope         []string
+	scope         TokenProjects
 	scoped        bool
 	keyPrincipal  string
 	keyThumbprint string
@@ -134,8 +133,8 @@ func (a Admission) HeldKey() string { return a.keyThumbprint }
 // before it cleared the principal. It is empty where no record stood or none could be decoded.
 func (a Admission) Registration() KnownSession { return leaderRegistration(a.head) }
 
-func (a Admission) Holds(projects []string, keyThumbprint string) bool {
-	return a.holds && a.scoped && slices.Equal(a.scope, projects) && a.keyThumbprint == keyThumbprint
+func (a Admission) Holds(projects TokenProjects, keyThumbprint string) bool {
+	return a.holds && a.scoped && a.scope.Same(projects) && a.keyThumbprint == keyThumbprint
 }
 
 const (
@@ -245,7 +244,7 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 			admission.prior = &prior
 		}
 		admission.holds = held.PrincipalRecorded && admission.prior != nil
-		admission.scope, admission.scoped = held.scopeProjects(), held.ScopeRecorded()
+		admission.scope, admission.scoped = held.tokenProjects(), held.ScopeRecorded()
 		keyedUnrecorded := !held.PrincipalRecorded && held.KeyThumbprint != ""
 		othersKey := held.PrincipalRecorded && held.KeyThumbprint != "" && holder != held.Principal
 		if keyedUnrecorded || othersKey {
@@ -348,7 +347,7 @@ func (s *KnownSessions) leaderRecordOf(ctx context.Context, record KnownSession)
 	case !found || !stored.PrincipalRecorded:
 		return leaderNamesNone, nil
 	case stored.Principal == record.Principal && stored.KeyThumbprint == record.KeyThumbprint &&
-		stored.ScopeRecorded() && slices.Equal(stored.scopeProjects(), record.scopeProjects()):
+		stored.ScopeRecorded() && stored.tokenProjects().Same(record.tokenProjects()):
 		return leaderNamesRegistration, nil
 	}
 	return leaderNamesAnother, nil

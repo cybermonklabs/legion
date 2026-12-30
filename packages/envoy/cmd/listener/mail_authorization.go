@@ -37,9 +37,6 @@ func (a *mailAuthorization) names(sessionID string) bool {
 	if owner, alias := contracts.TaskSubagentOwner(sessionID); alias {
 		sessionID = owner
 	}
-	if caller, bound := brokerCaller(a.request); bound && caller.Session == sessionID {
-		return true
-	}
 	hidden, err := a.deps.privateProjects.holdOf(a.request).hidesSession(a.deps.sessions, a.deps.known, sessionID)
 	return err == nil && !hidden
 }
@@ -167,6 +164,7 @@ func unboundScopeUnknown(ctx context.Context, d *listenerDeps, hold *privateHold
 var errPrivateScopeLoss = errors.New("the claim or registration would remove a stored private project while the known-session store is unavailable")
 
 func entryAdmittedWithoutKnownSessions(hold *privateHold, entry session.SessionEntry) error {
+	hold = hold.asIssued()
 	for _, project := range entry.Projects {
 		refused, err := hold.refuses(project)
 		if err != nil {

@@ -44,7 +44,7 @@ func (s stopScopeRig) claimsLive(t *testing.T, projects ...string) ClaimRegistra
 	if err != nil {
 		t.Fatalf("refresh the session for the claim: %v", err)
 	}
-	if err := s.r.ClaimCredentialWithin(testwait.Context(t), stopScopeSession, registration, projects, true, 0); err != nil {
+	if err := s.r.ClaimCredentialWithin(testwait.Context(t), stopScopeSession, registration, TokenProjects{Named: projects}, true); err != nil {
 		t.Fatalf("write the claim's credential: %v", err)
 	}
 	return registration
@@ -55,7 +55,7 @@ func (s stopScopeRig) claimsKnown(t *testing.T, registration ClaimRegistration, 
 	live := func(ctx context.Context) (SessionEntry, bool, error) {
 		return s.r.StoredByWriter(ctx, stopScopeSession)
 	}
-	if err := s.known.RecordClaimScopeWithin(testwait.Context(t), stopScopeSession, projects, registration, live, nil); err != nil {
+	if err := s.known.RecordClaimScopeWithin(testwait.Context(t), stopScopeSession, TokenProjects{Named: projects}, registration, live, nil); err != nil {
 		t.Fatalf("write the claim's scope on the known-session record: %v", err)
 	}
 }

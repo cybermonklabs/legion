@@ -99,7 +99,7 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 			t.Fatal("the known-session copy has no record of the registration before the outage")
 		}
 		recorded.Principal = "earlier@example.com"
-		recorded.Scope = session.NewKnownScope(recorded.Principal, []string{"INFRA"})
+		recorded.Scope = session.NewKnownScope(recorded.Principal, session.TokenProjects{Named: []string{"INFRA"}})
 		admission, err := rig.deps.known.AdmitRegistration(testwait.Context(t), privIntruder, recorded.Principal, nil, nil)
 		if err != nil {
 			t.Fatal(err)

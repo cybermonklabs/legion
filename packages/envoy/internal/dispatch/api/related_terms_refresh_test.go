@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -11,16 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func refreshTermStatsPass(t *testing.T, database *store.Store, project string) searchTermRefresh {
@@ -176,11 +171,10 @@ func queuedChanges(t *testing.T, database *store.Store) int {
 
 func TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt(t *testing.T) {
 	t.Parallel()
-	handler, database, srv := relatedTermsServer(t)
+	handler, database, _ := relatedTermsServer(t)
 	const project = "TERM"
 	issue := createInteractionIssue(t, handler, project, "Astrolabe survey", "The astrolabe measures altitude.\n")
 	document := createProjectDocument(t, handler, project, "atlas.md", "# Atlas\n\nThe plateau ranges north.\n")
-	awaitTermStatsRefresh(t, srv, project)
 	refreshTermStatsPass(t, database, project)
 
 	var comment, ask, message string
@@ -249,7 +243,6 @@ func TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt(t *testing.T) {
 	} {
 		t.Run(change.name, func(t *testing.T) {
 			change.apply(t)
-			awaitTermStatsRefresh(t, srv, project)
 			applied := refreshTermStatsPass(t, database, project)
 			if applied.Mode != searchTermModeStep || applied.Changes == 0 {
 				t.Fatalf("the pass ran mode=%s changes=%d, want a step that applied something", applied.Mode, applied.Changes)
@@ -278,28 +271,6 @@ func TestRefreshRebuildsInFullAfterTheOldReleaseWroteTheRow(t *testing.T) {
 		t.Fatalf("%d changes are still queued, want the full build to have dropped the ones it counted", queued)
 	}
 	assertCountsEqualAFullRebuild(t, fixture.database, fixture.project)
-}
-
-func TestRefreshFromTheRelatedCheckAppliesTheQueuedChanges(t *testing.T) {
-	t.Parallel()
-	handler, database, srv := relatedTermsServer(t)
-	const project = "ENSURE"
-	issue := createInteractionIssue(t, handler, project, "Astrolabe survey", "The astrolabe measures altitude.\n")
-	awaitTermStatsRefresh(t, srv, project)
-	refreshTermStatsPass(t, database, project)
-
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'The gnomon casts a shadow.')
-	`, issue.Key); err != nil {
-		t.Fatalf("write a comment: %v", err)
-	}
-	if result := testwait.Receive(t, "the check's refresh of the term statistics to end", srv.ensureSearchTermStats(t.Context(), project)); result.Err != nil {
-		t.Fatalf("the check's refresh failed: %v", result.Err)
-	}
-	if queued := queuedChanges(t, database); queued != 0 {
-		t.Fatalf("%d changes are still queued after the check's refresh", queued)
-	}
-	assertCountsEqualAFullRebuild(t, database, project)
 }
 
 func TestRefreshCountsAWriterThatCommitsAfterAPass(t *testing.T) {
@@ -361,7 +332,9 @@ func TestRefreshCountsAProjectCreatedSinceTheLastPass(t *testing.T) {
 		}
 	}
 
-	RefreshEverySearchTermStats(ctx, fixture.database.Pool)
+	if outcome, err := RefreshEverySearchTermStats(ctx, fixture.database.Pool); err != nil || outcome.MissingInputs != "" {
+		t.Fatalf("refresh every project's term statistics: %+v, %v", outcome, err)
+	}
 
 	var items int
 	if err := fixture.database.Pool.QueryRow(ctx,
@@ -395,7 +368,9 @@ func TestAPassDropsTheQueuedChangesThatNameNoProject(t *testing.T) {
 		t.Fatal("the delete queued nothing, so the test holds nothing")
 	}
 
-	RefreshEverySearchTermStats(ctx, fixture.database.Pool)
+	if outcome, err := RefreshEverySearchTermStats(ctx, fixture.database.Pool); err != nil || outcome.MissingInputs != "" {
+		t.Fatalf("refresh every project's term statistics: %+v, %v", outcome, err)
+	}
 
 	if queued := queuedChanges(t, fixture.database); queued != 0 {
 		t.Fatalf("%d changes that name no project are still queued after a pass", queued)
@@ -410,9 +385,74 @@ func TestAPassDropsTheQueuedChangesThatNameNoProject(t *testing.T) {
 	}
 }
 
+const releaseBeforeRelatedTermsSQL = `
+with body as (
+  select search_document_text($2::text) as text
+),
+text_lexemes as (
+  select u.lexeme, coalesce(array_length(u.positions, 1), 1) as tf
+    from body cross join lateral unnest(search_vector('', body.text)) u
+),
+totals as (
+  select items, refreshed_at from search_term_totals where project_key = $1
+),
+own_items as (
+  select i.search from issues i cross join totals t
+   where i.key = $3 and i.project_key = $1 and i.created_at <= t.refreshed_at
+  union all
+  select v.search from artifacts a cross join totals t
+    join lateral (select v.search from artifact_versions v
+                  where v.artifact_id = a.id and v.created_at <= t.refreshed_at
+                  order by v.number desc limit 1) v on true
+   where a.kind = 'doc' and a.project_key = $1 and (a.issue_key = $3 or a.id = $4::uuid)
+  union all
+  select c.search from comments c cross join totals t
+    left join issues i on i.key = c.issue_key
+    left join artifacts a on a.id = c.artifact_id
+   where (c.issue_key = $3 or c.artifact_id = $4::uuid) and coalesce(i.project_key, a.project_key) = $1
+     and c.created_at <= t.refreshed_at
+  union all
+  select k.search from asks k cross join totals t
+    left join issues i on i.key = k.issue_key
+    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+   where (k.issue_key = $3 or coalesce(k.artifact_id, k.block_artifact_id) = $4::uuid)
+     and coalesce(i.project_key, a.project_key) = $1 and k.created_at <= t.refreshed_at
+  union all
+  select m.search from messages m cross join totals t
+    join issues i on i.key = m.issue_key
+   where m.issue_key = $3 and i.project_key = $1 and m.created_at <= t.refreshed_at
+),
+own_counts as (
+  select u.lexeme, count(*) as n
+    from own_items o cross join lateral unnest(o.search) u
+   where u.lexeme in (select lexeme from text_lexemes)
+   group by u.lexeme
+),
+words as (
+  select w.word, min(w.n) as n
+    from regexp_split_to_table(search_text($5::text), '\s+') with ordinality w(word, n)
+   where w.word <> ''
+   group by w.word
+),
+surfaces as (
+  select distinct on (u.lexeme) u.lexeme, regexp_replace(w.word, '^[^[:alnum:]]+|[^[:alnum:]]+$', '', 'g') as word
+    from words w
+    cross join lateral (select to_tsvector('english', w.word) as vector) wv
+    cross join lateral unnest(wv.vector) u
+   order by u.lexeme, length(wv.vector) > 1, w.n
+)
+select l.lexeme, l.tf, quote_literal(l.lexeme),
+       case when s.ndoc is not null then greatest(s.ndoc - coalesce(o.n, 0), 0) end,
+       coalesce(sf.word, ''), t.items
+  from text_lexemes l
+  left join totals t on true
+  left join search_term_stats s on t.items is not null and s.project_key = $1 and s.lexeme = l.lexeme
+  left join own_counts o on o.lexeme = l.lexeme
+  left join surfaces sf on sf.lexeme = l.lexeme`
+
 func relatedTermDF(t *testing.T, database *store.Store, project, text, excludeIssue string) map[string]int {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), relatedTermsSQL, project, text, excludeIssue, nil, text)
+	rows, err := database.Pool.Query(context.Background(), releaseBeforeRelatedTermsSQL, project, text, excludeIssue, nil, text)
 	if err != nil {
 		t.Fatalf("read the related terms of %s: %v", project, err)
 	}
@@ -622,25 +662,48 @@ func TestOnePassDrainsAQueueDeeperThanOneBatch(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "DEEP")
 	ctx := context.Background()
-	if _, err := fixture.database.Pool.Exec(ctx, `
-		insert into comments (issue_key, author, body)
-		select $1, '{"kind":"user","id":"alice"}', 'Sighting ' || n || ' of the gnomon at azimuth ' || n || '.'
-		  from generate_series(1, 150) n
-	`, fixture.issueKey); err != nil {
-		t.Fatalf("write the comments: %v", err)
+	for n := range 2000 {
+		fixture.addTermComment(t, fmt.Sprintf("Sighting %d of the gnomon at azimuth %d.", n+1, n+1))
+	}
+	if queued := queuedChanges(t, fixture.database); queued != 2000 {
+		t.Fatalf("search_term_queue holds %d changes before upkeep, want the 2000 committed comments", queued)
+	}
+	if drain := drainSearchItemsQueue(ctx, fixture.database); drain != searchItemsDrained {
+		t.Fatalf("the search items worker's pass ended %d, want its queue drained (%d)", drain, searchItemsDrained)
+	}
+	var itemsQueued, indexed int
+	if err := fixture.database.Pool.QueryRow(ctx, `
+		select (select count(*) from search_items_queue),
+		       (select count(*) from search_items
+		         where project_key = $1 and kind = 'comment'
+		           and search @@ plainto_tsquery('english', 'gnomon azimuth sighting'))
+	`, fixture.project).Scan(&itemsQueued, &indexed); err != nil {
+		t.Fatalf("read the keyword index after upkeep: %v", err)
+	}
+	t.Logf("search_items_queue after upkeep = %d rows (limit 500)", itemsQueued)
+	if itemsQueued > 500 {
+		t.Fatalf("search_items_queue holds %d rows after upkeep, want at most 500", itemsQueued)
+	}
+	if indexed != 2000 {
+		t.Fatalf("the keyword index holds %d matching comments after upkeep, want all 2000", indexed)
 	}
 
 	applied := refreshTermStatsPass(t, fixture.database, fixture.project)
-	if applied.Mode != searchTermModeStep || applied.Changes != 150 {
-		t.Fatalf("the pass ran mode=%s changes=%d, want every one of the 150 queued comments", applied.Mode, applied.Changes)
+	if applied.Mode != searchTermModeStep || applied.Changes != 2000 {
+		t.Fatalf("the pass ran mode=%s changes=%d, want every one of the 2000 queued comments", applied.Mode, applied.Changes)
 	}
-	if queued := queuedChanges(t, fixture.database); queued != 0 {
+	queued := queuedChanges(t, fixture.database)
+	t.Logf("search_term_queue after one refresh pass = %d rows (limit 500)", queued)
+	if queued > 500 {
+		t.Fatalf("search_term_queue holds %d rows after one refresh pass, want at most 500", queued)
+	}
+	if queued != 0 {
 		t.Fatalf("%d changes are still queued after the pass", queued)
 	}
 	const text = "gnomon azimuth sighting astrolabe"
 	stepped := relatedTermDF(t, fixture.database, fixture.project, text, "")
-	if stepped["gnomon"] != 150 {
-		t.Fatalf("df of 'gnomon' after the pass = %d, want the 150 comments", stepped["gnomon"])
+	if stepped["gnomon"] != 2000 {
+		t.Fatalf("df of 'gnomon' after the pass = %d, want the 2000 comments", stepped["gnomon"])
 	}
 	if _, err := fixture.database.Pool.Exec(ctx,
 		`update search_term_totals set snapshot = null where project_key = $1`, fixture.project); err != nil {
@@ -682,7 +745,6 @@ from search_term_totals where project_key = $1`
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestSearchTermItemsAnswerWhatMainsStatementDoes(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "ITEMS")
@@ -734,52 +796,4 @@ func termItemVectors(t *testing.T, database *store.Store, statement, project str
 	}
 	slices.Sort(vectors)
 	return vectors
-}
-
-func TestARefreshFromTheRelatedCheckEndsAtItsRequestsLimit(t *testing.T) {
-	t.Parallel()
-	gate := storetest.NewStatementGate()
-	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{tracer: gate})
-	const project = "ENSURE"
-	createInteractionIssue(t, handler, project, "Astrolabe survey", "The astrolabe measures altitude.\n")
-	awaitTermStatsRefresh(t, srv, project)
-	ctx := context.Background()
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, `lock table search_term_stats in access exclusive mode`); err != nil {
-		t.Fatalf("hold the term statistics: %v", err)
-	}
-	runs := clocktest.New(fakeClockEpoch)
-	client, leave := context.WithCancel(t.Context())
-	defer leave()
-	limit := fakeClockEpoch.Add(10 * time.Minute)
-	request, end := (runlimit.Limit{Clock: runs, Until: limit}).End(client)
-	defer end()
-	started := make(chan context.Context, 1)
-	gate.Arm(func(query pgx.TraceQueryStartData) bool {
-		return query.SQL == searchTermStatsStep || query.SQL == searchTermStatsClear
-	}, func(ctx context.Context, _ *pgx.Conn) { started <- ctx })
-	refreshed := srv.ensureSearchTermStats(request, project)
-	waitForDatabaseLocks(t, holder, 1)
-	refreshing := testwait.Receive(t, "the held refresh's database statement to begin", started)
-	leave()
-	runs.Set(limit.Add(-time.Nanosecond))
-	if err := refreshing.Err(); err != nil {
-		t.Fatalf("the held refresh's database context ended before its request's limit after the client left: %v", err)
-	}
-	select {
-	case early := <-refreshed:
-		t.Fatalf("the held refresh ended before its request's limit after the client left: %+v", early)
-	default:
-	}
-	runs.Set(limit)
-	if err := refreshing.Err(); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("the held refresh's database context at its request's limit = %v, want context.DeadlineExceeded", err)
-	}
-	if result := testwait.Receive(t, "the held refresh to end at its request's limit", refreshed); !errors.Is(result.Err, context.DeadlineExceeded) {
-		t.Fatalf("the held refresh ended with %v, want context.DeadlineExceeded", result.Err)
-	}
 }

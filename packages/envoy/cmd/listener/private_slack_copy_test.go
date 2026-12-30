@@ -40,14 +40,14 @@ func TestSlackOriginScopeReachesTheEdgeWithoutChangingItsVerdict(t *testing.T) {
 			{[]string{"OPEN"}, frameDrop},
 			{[]string{"PRIV"}, framePass},
 		} {
-			held := sessionScope{projects: row.projects, known: true}
+			held := mailAccess{receives: row.projects, known: true}
 			for _, judged := range []copyScope{messageScope(reader, stored), copyScopeOf(reader, subject, first, data)} {
 				if got := privateFrameVerdictWithSlack(held, private, judged); got.action != row.want {
 					t.Errorf("origin %s, projects %v: action %d (%q), want %d", origin, row.projects, got.action, got.reason, row.want)
 				}
 			}
 		}
-		if got := privateFrameVerdictWithSlack(sessionScope{projects: []string{"OPEN"}, known: true}, private, copyScopeOf(reader, own, own, data)); got.action != framePass {
+		if got := privateFrameVerdictWithSlack(mailAccess{receives: []string{"OPEN"}, known: true}, private, copyScopeOf(reader, own, own, data)); got.action != framePass {
 			t.Fatal("control: the copy is already withheld without its Slack origin")
 		}
 	}

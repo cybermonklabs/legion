@@ -141,7 +141,7 @@ func TestAPublicRoleClaimFiltersItsMergedInterestsAndRefreshesItsOwnScope(t *tes
 				}
 				reduced := "authorization-reduced-scope"
 				claims := sessionAnswer(privOwner, "outside@example.com", rig.caller.JKT())
-				claims.Projects = []string{}
+				claims.Projects, claims.IssuedProjects = []string{}, projects
 				checked := claims.ProjectsCheckedAt
 				rig.broker.Says(reduced, claims)
 				answer := rig.call(t, http.MethodPost, reduced, path, body)
@@ -154,8 +154,11 @@ func TestAPublicRoleClaimFiltersItsMergedInterestsAndRefreshesItsOwnScope(t *tes
 					t.Errorf("the role answer did not filter the merged interests: %s", answer.Body.String())
 				}
 				entry, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), privOwner)
-				if err != nil || !found || !entry.BrokerToken || len(entry.Projects) != 0 || entry.ProjectsCheckedAt != checked {
-					t.Errorf("the landed own claim did not record the empty effective scope and its original check: %+v, %t, %v", entry, found, err)
+				if err != nil || !found || !entry.BrokerToken || !slices.Equal(entry.Projects, projects) || !slices.Equal(entry.RefusedProjects, projects) || entry.ProjectsCheckedAt != checked {
+					t.Errorf("the landed own claim did not record the token's projects %v as refused with their original check: %+v, %t, %v", projects, entry, found, err)
+				}
+				if _, shown := listed(t, rig.callShared(t, http.MethodGet, "/v1/sessions", ""))[privOwner]; shown != mixed {
+					t.Errorf("the shared key reads the claimant of %v in the list of sessions %t, want %t", projects, shown, mixed)
 				}
 				if holder := rig.holder(t, "authorization-lead"); holder != privOwner {
 					t.Errorf("the own public claim holds %q, want %s", holder, privOwner)
@@ -700,7 +703,7 @@ func TestARegistryWriteWaitsForAPrivateAgentsUnreadableRecord(t *testing.T) {
 				requireStatus(t, rig.call(t, http.MethodDelete, owner, "/v1/sessions/"+privOwner, ""), http.StatusOK, "stop the private agent")
 				mailAuthorizationKnownStore(t, rig, unreadable)
 			}
-			before := registryState(t, rig)
+			before := agentRegistryState(t, rig)
 			writes := registryWrites(t, registryEntry("ses_registry_good", "infra", "INFRA-32", "tester"), registryEntry(privOwner, "infra", "INFRA-31", "tester"))
 			for name, call := range registryOutsiders(t, rig) {
 				for _, write := range writes {
@@ -710,7 +713,7 @@ func TestARegistryWriteWaitsForAPrivateAgentsUnreadableRecord(t *testing.T) {
 					if answer.Code != http.StatusServiceUnavailable || answer.Header().Get("Retry-After") != "1" {
 						t.Errorf("%s: status %d, Retry-After %q (%s), want 503 to retry", asked, answer.Code, answer.Header().Get("Retry-After"), strings.TrimSpace(answer.Body.String()))
 					}
-					requireRegistryState(t, rig, before, asked)
+					requireAgentRegistryState(t, rig, before, asked)
 				}
 			}
 		})

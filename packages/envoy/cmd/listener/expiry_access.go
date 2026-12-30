@@ -56,7 +56,7 @@ func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAcce
 			return frameDrops(facts.ReferencesUnread)
 		}
 		for _, project := range facts.Referenced {
-			if slices.Contains(held.projects, project) || (readable && !slices.Contains(private, project)) {
+			if slices.Contains(held.receives, project) || (readable && !slices.Contains(private, project)) {
 				continue
 			}
 			if !readable || !held.known {
@@ -71,7 +71,7 @@ func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAcce
 	if facts.SlackChannels == nil {
 		if view == nil || slices.ContainsFunc(view.slack, func(project contracts.PrivateProject) bool {
 			return (project.SlackChannels == nil || len(project.SlackChannels) > 0) &&
-				(!held.known || !slices.Contains(held.projects, project.Project))
+				(!held.known || !slices.Contains(held.receives, project.Project))
 		}) {
 			return frameGivesBack()
 		}

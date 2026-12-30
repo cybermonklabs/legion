@@ -130,10 +130,11 @@ func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, publ
 		scopes = []sessionScope{{}}
 	}
 	for _, last := range scopes {
-		if !last.known {
-			last = sessionScope{known: true}
+		access := last.mail()
+		if !access.known {
+			access = mailAccess{known: true}
 		}
-		switch privateFrameVerdictWithSlack(last, cfg.private, published()).action {
+		switch privateFrameVerdictWithSlack(access, cfg.private, published()).action {
 		case framePass:
 		case frameGiveBack:
 			return false, errPrivateProjectsUnknown

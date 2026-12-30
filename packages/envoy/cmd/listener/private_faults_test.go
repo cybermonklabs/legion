@@ -119,7 +119,7 @@ func TestAHandedOffRolePublishNamesNoRecipientThePrivateRuleHides(t *testing.T) 
 	const hidden, shown = "ses_handed_priv", "ses_handed_pub"
 	registerScoped(t, rig.deps.known, "named:PRIV:agent@example.com", []string{"PRIV"}, hidden)
 	registerScoped(t, rig.deps.known, "named:PUB:agent@example.com", []string{"PUB"}, shown)
-	send := &roleSend{d: rig.deps, ctx: t.Context(), private: &privateHold{named: []string{"INFRA"}, source: listedCopy("PRIV")}}
+	send := &roleSend{d: rig.deps, ctx: t.Context(), private: &privateHold{allowed: []string{"INFRA"}, source: listedCopy("PRIV")}}
 	if got := send.shownRecipient(hidden); got != "" {
 		t.Errorf("the hand-off to PRIV's session names recipient %q, want none", got)
 	}
@@ -743,7 +743,7 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						if err := rig.deps.sessions.ClaimCredentialWithin(testwait.Context(t), sessionID, registration, []string{"INFRA", "PRIV"}, true, time.Now().UnixMilli()); err != nil {
+						if err := rig.deps.sessions.ClaimCredentialWithin(testwait.Context(t), sessionID, registration, session.TokenProjects{Named: []string{"INFRA", "PRIV"}, CheckedAt: time.Now().UnixMilli()}, true); err != nil {
 							t.Fatal(err)
 						}
 					}
