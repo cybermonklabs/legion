@@ -81,7 +81,7 @@ func searchAsOfCutArms(cut string, scope meaningProjectScope, seen int) [3]searc
 	askProject := " and " + searchAsOfAsksOfEveryProject
 	messageProject := project(searchAsOfIssueProject("m.issue_key"))
 	if scope == meaningOneProject {
-		askProject, messageProject = " and "+searchAsOfAsksOfProject, " and "+searchAsOfMessagesOfProject
+		askProject, messageProject = " and "+searchAsOfMappedAsksOfProject, " and "+searchAsOfMappedMessagesOfProject
 	}
 	const postSelection = `e.id as window_id, e.covers, t.item, t.kept`
 	postColumns := []meaningColumn{{"window_id", "text"}, {"covers", "text[]"}, {"item", "uuid"}, {"kept", "jsonb"}}
@@ -113,6 +113,20 @@ func searchAsOfCutArms(cut string, scope meaningProjectScope, seen int) [3]searc
 	return [...]searchAsOfCutArm{issue, ask, message}
 }
 
+const searchAsOfMappedProjectIssues = `(select present_issue.key from public.issues present_issue where present_issue.project_key = $2)`
+
+var searchAsOfMappedAsksOfProject = `($2 = '' or k.issue_key in ` + searchAsOfMappedProjectIssues + `
+                   or case when k.issue_key is null then ` + searchAsOfAskDocumentProject + ` = $2 end)`
+
+const searchAsOfMappedMessagesOfProject = `($2 = '' or m.issue_key in ` + searchAsOfMappedProjectIssues + `)`
+
+func searchAsOfKeptPostFilters(posts, cut string) string {
+	const created = `(entry.kept->>'created_at')::timestamptz`
+	return searchStatusFilter(searchAsOfIssueStatusOf(searchAsOfEntryIssue, cut)) + `
+     and (case when q.updated_since is null or ` + created + ` >= q.updated_since then true
+               else coalesce(` + searchAsOfEditedAt(posts, windowItemUUID) + `, ` + created + `) >= q.updated_since end)`
+}
+
 func searchAsOfArm(present *meaningVectorArmKind, name, selection, cutReads, projection string) *meaningVectorArmKind {
 	k := &meaningVectorArmKind{
 		name: name, kind: present.kind, search: present.search, graph: present.graph,
@@ -124,17 +138,6 @@ func searchAsOfArm(present *meaningVectorArmKind, name, selection, cutReads, pro
 		cutReads: cutReads, projection: projection,
 	}
 	return k
-}
-
-const (
-	searchAsOfMessagesOfProject = `($2 = '' or m.issue_key in (select present_issue.key from public.issues present_issue where present_issue.project_key = $2))`
-	searchAsOfEntryCreatedAt    = `(entry.kept->>'created_at')::timestamptz`
-)
-
-func searchAsOfKeptPostFilters(posts, cut string) string {
-	return searchStatusFilter(searchAsOfIssueStatusOf(searchAsOfEntryIssue, cut)) + `
-     and (case when q.updated_since is null or ` + searchAsOfEntryCreatedAt + ` >= q.updated_since then true
-               else coalesce(` + searchAsOfEditedAt(posts, windowItemUUID) + `, ` + searchAsOfEntryCreatedAt + `) >= q.updated_since end)`
 }
 
 func searchAsOfHiddenItems(name, kind string, seen int) string {
