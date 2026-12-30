@@ -54,8 +54,8 @@ func awaitDurableAckLines(t *testing.T, lines *eventlinetest.Lines, durable stri
 // hand-back of an envelope whose head row was not stored, the acknowledgement of a merge's envelope
 // that it keeps for reconcile once the head-write cap is spent, an ack line since reconcile's replay
 // applies it, and the acknowledgement that gives up one it could not keep, a give_up line and no ack
-// line. The cap is shrunk to two deliveries (capHeadWriteDeliveriesAt), and branch_commits is away,
-// so a merge's head write fails at every delivery (withoutBranchCommits), as
+// line. The cap is shrunk to two deliveries (capHeadWriteDeliveriesAt), and branch_commits takes no
+// row, so a merge's head write fails at every delivery (refuseBranchCommits), as
 // TestAnEnvelopeWhoseHeadRowNeverStoresIsAcknowledgedAtTheCap drives it; with the table of owed
 // envelopes away too, the keep fails until twice the cap's deliveries.
 //
@@ -65,7 +65,7 @@ func TestTheDeliveryIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	seedDeliveryProject(t, ctx, pool)
-	withoutBranchCommits(t, ctx, pool)
+	refuseBranchCommits(t, ctx, pool)
 	capHeadWriteDeliveriesAt(t, 2)
 	redeliverHeadWritesSoon(t)
 	ackWaitPastTheRun(t)

@@ -392,7 +392,7 @@ func storeHeadSpellings(t *testing.T, ctx context.Context, pool *store.Pool, spe
 	at := formerHeadsAt(0)
 	for _, repo := range spellings {
 		if _, err := pool.Exec(ctx, insertHeadForAttribution, repo, number, formerH0, "legion/work", "main", "open",
-			&at, &at, AttributionRuleVersion, kept, string(sourceBranch)); err != nil {
+			&at, &at, AttributionRuleVersion, kept, string(sourceBranch), AttributionRuleVersion); err != nil {
 			t.Fatalf("store the head under %s: %v", repo, err)
 		}
 	}
