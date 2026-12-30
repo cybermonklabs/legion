@@ -1105,8 +1105,13 @@ async function attachmentWriteHandsOn(
     );
     if (label === "Attach to…" || label === "Re-attach to…") {
       const search = await screen.findByRole("combobox", { name: "Search components" });
-      await user.type(search, "dispatch server");
-      await user.keyboard("{ArrowDown}{Enter}{Escape}");
+      if (by === "Enter") {
+        await user.type(search, "dispatch server");
+        await user.keyboard("{ArrowDown}{Enter}{Escape}");
+      } else {
+        await user.click(screen.getByRole("option", { name: "server · Dispatch server" }));
+        await user.keyboard("{Escape}");
+      }
     } else {
       expect(armed, `the press of ${label} does not arm the hand-off of the focus`).toBe(true);
     }
@@ -1141,10 +1146,10 @@ async function attachmentWriteHandsOn(
 }
 
 for (const press of ATTACHMENT_PRESSES) {
-  test(`${press[0]} hands the focus on at its press`, () =>
+  test(`${press[0]}, pressed with Enter, hands the focus on at its press`, () =>
     attachmentWriteHandsOn(press, "Enter", "lands"));
 
-  test(`${press[0]} that may have been made hands the focus on once the tree read again takes its row`, () =>
+  test(`${press[0]}, pressed with the mouse and perhaps made, hands the focus on once the tree read again takes its row`, () =>
     attachmentWriteHandsOn(press, "the mouse", "may have been made"));
 }
 

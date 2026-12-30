@@ -92,7 +92,7 @@ export function useLeavingWatch<T = true>(): LeavingWatch<T> {
   return watch;
 }
 
-export function useHandOn<Left extends object = HTMLElement>(
+export function useHandOn<Left extends object>(
   to: (left: Left) => HTMLElement | null | undefined
 ): (left: Left) => void {
   const left = useRef<Left | null>(null);
