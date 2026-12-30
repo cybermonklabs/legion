@@ -40,6 +40,8 @@ type testRun struct {
 	recall             string
 	prewarmRan         time.Duration
 	sqlProxy           any
+	hours              func(gate, record *neighbourHoursFile)
+	noHours            bool
 }
 
 var testDigest = "@sha256:" + strings.Repeat("0", 64)
@@ -129,6 +131,18 @@ func withoutLine(lines []measure, id string) []measure {
 	return out
 }
 
+// testNeighbourHours is a reading as of at that holds, of the profile that a neighbourFile with no
+// profile_sha256 names.
+func testNeighbourHours(at time.Time) neighbourHoursFile {
+	newer := at.Add(-24 * time.Hour)
+	end := at.Truncate(time.Hour)
+	f := neighbourHoursFile{At: at, ReadAt: at, NewerSnapshot: &newer, AgeS: 86400, WindowStart: at.Add(-neighbourHoursMost), WindowEnd: at, WindowWhy: "no release",
+		WholeHours: 2, Hours: []neighbourHour{{Start: end.Add(-2 * time.Hour), WorkS: 900, InWindow: true}, {Start: end.Add(-time.Hour), WorkS: 1100, InWindow: true}},
+		Calibrated: neighbourHour{Start: end.Add(-48 * time.Hour), WorkS: 1000, InWindow: true}, Ratio: 1.1, Holds: true, Why: "within a fifth"}
+	f.Busiest = &f.Hours[1]
+	return f
+}
+
 func writeTestRun(t *testing.T, root string, i int, r testRun) string {
 	t.Helper()
 	dir := filepath.Join(root, fmt.Sprintf("%s-%d", r.shape, i))
@@ -212,6 +226,15 @@ func writeTestRun(t *testing.T, root string, i int, r testRun) string {
 	record["sql_proxy"] = proxy
 	if !r.noRecord {
 		write(shapeRunRecordFile, record)
+	}
+	if start, ok := record["replay_start"].(string); ok && r.c == shapeShared && !r.noHours {
+		replay := at(t, start)
+		gate, held := testNeighbourHours(replay.Add(-time.Hour)), testNeighbourHours(replay)
+		if r.hours != nil {
+			r.hours(&gate, &held)
+		}
+		write(neighbourHoursGateFileName, gate)
+		write(neighbourHoursFileName, held)
 	}
 	for name, text := range r.texts {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
