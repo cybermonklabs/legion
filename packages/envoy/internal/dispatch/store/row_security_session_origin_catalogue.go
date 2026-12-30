@@ -38,6 +38,7 @@ func sessionOriginCatalogue() map[string][]RowSecuritySessionOrigin {
 			where subject.id = t.ask_id and (subject.issue_key is not null or document.session_id is null and document.project_key is not null))`
 	eventSource := `t.issue_key is null and t.project_key is null and (` + noneOf(RowSecurityClasses["events"].Parents) + `)`
 	runWriterSession := `case when t.caller_kind = 'session' and octet_length(t.caller_id) < 253 then t.caller_id end`
+	lastWritten := "coalesce(t.edited_at, t.created_at)"
 	return map[string][]RowSecuritySessionOrigin{
 		"artifact_reviews": {
 			writer("artifact_reviews", "t.created_at", conversationArtifact),
@@ -57,7 +58,7 @@ func sessionOriginCatalogue() map[string][]RowSecuritySessionOrigin {
 			},
 		},
 		"asks": {
-			writtenBy("t.author", "t.created_at", "t.issue_key is null and "+conversationArtifact),
+			writtenBy("t.author", lastWritten, "t.issue_key is null and "+conversationArtifact),
 		},
 		"broadcasts": {
 			writer("broadcasts", "t.created_at", ""),
@@ -66,7 +67,7 @@ func sessionOriginCatalogue() map[string][]RowSecuritySessionOrigin {
 			writtenBy("t.error_author", "null::timestamptz", "t.error is not null"),
 		},
 		"comments": {
-			writtenBy("t.author", "t.created_at", "t.issue_key is null and "+conversationArtifact),
+			writtenBy("t.author", lastWritten, "t.issue_key is null and "+conversationArtifact),
 		},
 		"decision_keeps": {
 			conversation("null::timestamptz", "true"),
@@ -115,10 +116,10 @@ func sessionOriginCatalogue() map[string][]RowSecuritySessionOrigin {
 			writtenBy("t.error_author", "null::timestamptz", "t.error is not null"),
 		},
 		"messages": {
-			writer("messages", "t.created_at", "t.issue_key is null"),
+			writer("messages", lastWritten, "t.issue_key is null"),
 			{
 				Session:   "substring(t.target from 9)",
-				WrittenAt: "t.created_at",
+				WrittenAt: lastWritten,
 				When:      "t.issue_key is null and t.target like 'session:%' and coalesce(t.recipient_decided, '" + RecipientSeen + "') = '" + RecipientSeen + "'",
 				Kind:      RowSecuritySessionRecipient,
 			},

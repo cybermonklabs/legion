@@ -11,15 +11,23 @@ import (
 // has no star, and each other text that starts with one stays a refusal of its own.
 const undecidedMark = `^\*(session:.+|writer:(session|person):.+|writer:system)$`
 
+const judgedProjectsSQL = `select project.key from public.projects project where project.visibility is distinct from 'public'
+      or (select newest.state from public.project_privacy_preparations newest where newest.project_key = project.key
+        order by newest.revision desc limit 1) is distinct from 'cancelled'
+        and exists(select from public.project_privacy_preparations prepared where prepared.project_key = project.key)`
+
 // sessionUseRulesSQL are the functions by which a stamp, the walk over old entries and the waiting job decide an entry.
 // session_use_waits alone says whether a session is decided for one cause, so the job takes no row that a stamp would
-// leave as it is.
+// leave as it is. In session_use_facts, known_times has the line of each project of which a use is known, and
+// project_times has none while the origin of the session is not known, since the unknown one can have used each before.
 var sessionUseRulesSQL = strings.NewReplacer(
 	"{{mark}}", QuoteLiteral(undecidedMark),
 	"{{marks}}", SessionUseViewerMarksSQL("public.dispatch_viewer_person()",
 		"case when current_setting('dispatch.viewer_session_proven', true) = 'true' then public.dispatch_viewer_session() end"),
 	"{{privacy}}", accessrule.PrivacyRequiredSQL,
 	"{{longest}}", strconv.Itoa(MaxSessionIDBytes),
+	"{{unrecorded}}", usedBeforeRecordsSQL("a"),
+	"{{judged}}", judgedProjectsSQL,
 ).Replace(`create function public.session_use_undecided(target text) returns boolean
 language sql immutable parallel safe
 as $$ select coalesce(target ~ {{mark}}, false) $$;
@@ -72,7 +80,7 @@ create function public.session_use_own_facts(named_session text, out entered boo
   out projects_unknown boolean, out origin_known boolean, out closed_at timestamptz, out project_times jsonb)
 language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
   with held as materialized (
-    select s.*, a.id is not null and a.session_use_times is null as unrecorded,
+    select s.*, a.id is not null and {{unrecorded}} as unrecorded,
       coalesce(a.target_project_keys, '{}') || array[a.project_key] as stored_projects
     from (values (named_session)) named(id)
     left join public.session_use_sessions s on s.session_id = named.id
@@ -136,7 +144,7 @@ $$;
 revoke all on function public.session_use_own_facts(text) from public;
 
 create function public.session_use_facts(named_session text, out entered boolean, out sealed boolean,
-  out projects_unknown boolean, out origin_known boolean, out closed_at timestamptz, out project_times jsonb)
+  out projects_unknown boolean, out origin_known boolean, out closed_at timestamptz, out project_times jsonb, out known_times jsonb)
 language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   reached text[] := array[named_session];
@@ -165,13 +173,14 @@ begin
   ), origins as materialized (
     select whole and bool_and(facts.origin_known) as known from facts
   ), lines as (
-    select line.key as project, case when bool_or(line.value = 'null'::jsonb) or not bool_and(origins.known) then null::timestamptz
+    select line.key as project, case when bool_or(line.value = 'null'::jsonb) then null::timestamptz
       else min((line.value #>> '{}')::timestamptz) end as line
-    from facts cross join origins cross join lateral jsonb_each(facts.project_times) line group by line.key
+    from facts cross join lateral jsonb_each(facts.project_times) line group by line.key
   )
   select bool_and(facts.entered), bool_and(facts.sealed), bool_or(facts.projects_unknown), (select origins.known from origins),
-    max(facts.closed_at), coalesce((select jsonb_object_agg(lines.project, lines.line) from lines), '{}'::jsonb)
-    into entered, sealed, projects_unknown, origin_known, closed_at, project_times from facts;
+    max(facts.closed_at), coalesce((select jsonb_object_agg(lines.project, case when origins.known then lines.line end) from lines cross join origins), '{}'::jsonb),
+    coalesce((select jsonb_object_agg(lines.project, lines.line) from lines), '{}'::jsonb)
+    into entered, sealed, projects_unknown, origin_known, closed_at, project_times, known_times from facts;
 end
 $$;
 revoke all on function public.session_use_facts(text) from public;
@@ -233,10 +242,7 @@ begin
     return held;
   end if;
   if walked is null then
-    candidates := array(select project.key from public.projects project where project.visibility is distinct from 'public'
-      or (select newest.state from public.project_privacy_preparations newest where newest.project_key = project.key
-        order by newest.revision desc limit 1) is distinct from 'cancelled'
-        and exists(select from public.project_privacy_preparations prepared where prepared.project_key = project.key));
+    candidates := array({{judged}});
   else
     candidates := array[walked];
   end if;

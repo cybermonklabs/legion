@@ -162,6 +162,7 @@ func TestProvenSessionUseCacheKeepsRepeatedExactTuple(t *testing.T) {
 	t.Parallel()
 	trace := &poolStatements{}
 	rig := newBrokerTokenRigOn(t, testServerOptions{tracer: trace})
+	seedSessionProjects(t, rig.database, brokerTestProject)
 	caller := newBrokerCaller(t)
 	rig.broker.Says("same-exact-use", liveNamedToken(caller.jkt))
 	request := func() {
@@ -229,6 +230,7 @@ func TestProvenSessionUseCacheMissesChangedExactTuple(t *testing.T) {
 func TestNamedReadsRecordAfterRouteValidationBeforeHandler(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	seedSessionProjects(t, database, "READ")
 	issue := createProjectIssue(t, handler, "READ", "A read with its own use", "")
 	token := mintPersonalToken(t, handler, "alice", "read use", nil).Token
 	for _, row := range []struct {
@@ -328,6 +330,7 @@ func TestPublicSessionUseRetriesAndAlertsUntilItsRecordCommits(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	logs, logger := serverLog()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake, logger: logger})
+	seedSessionProjects(t, database, "RETRY")
 	issue := createProjectIssue(t, handler, "RETRY", "A public request whose evidence must catch up", "")
 	token := mintPersonalToken(t, handler, "alice", "retry a use", nil).Token
 	const session = "ses_public_retry_until_commit"

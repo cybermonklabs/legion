@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
@@ -1255,6 +1257,29 @@ func TestProvenUseKeepsPlacementAndSkipsOnlyExactAlreadyToldIdentity(t *testing.
 	}
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAnEdgesReportIsNoUseFromBeforeTheRecords(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	plant(t, database, "projects", map[string]any{"key": "PA"})
+	plant(t, database, "events", map[string]any{"type": "issue.updated", "actor": map[string]any{"kind": "session", "id": "wrote-before"}})
+	for session, want := range map[string]string{"first-seen": "person@example.com, known", "wrote-before": "nobody, unknown"} {
+		use := evidenceUse(0, session, "PA")
+		if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: session, Person: *use.Person, Project: "PA", Projects: *use.Projects, Broker: true, AtEdge: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			_, err := RecordProvenSessionUse(t.Context(), tx, oauthwire.SessionUse{Session: session, Principal: use.Principal, Person: use.Person, Service: use.Service, ProjectScope: use.ProjectScope, Projects: use.Projects}, true)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := evidenceSQL(t, database, `select coalesce(held.person, 'nobody') || case when facts.projects_unknown then ', unknown' else ', known' end
+			from agent_sessions held cross join lateral public.session_use_facts(held.id) facts where held.id = $1`, session); got != want {
+			t.Errorf("%s, which an edge reported first, has as its only person and its projects: %s, want %s", session, got, want)
+		}
 	}
 }
 

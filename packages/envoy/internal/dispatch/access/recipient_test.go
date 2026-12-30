@@ -222,6 +222,25 @@ func settleWaitSessions(t *testing.T, database *store.Store) {
 	}
 }
 
+func waitUse(t *testing.T, database *store.Store, session, project string) {
+	t.Helper()
+	state, err := store.ReadSessionUseState(t.Context(), database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	use := oauthwire.NumberedUse{Number: state.Broker + 1, Kind: oauthwire.UseRecord, Session: session, Principals: []string{}, CoveredBy: []int64{},
+		TokenUse: oauthwire.TokenUse{Person: new(carol), ProjectScope: new("person"), Projects: &[]string{project}}}
+	issued := oauthwire.NumberedUse{Number: use.Number + 1, Kind: oauthwire.IssuedWithYes, Session: session, UseNumber: new(use.Number), Principals: []string{}, CoveredBy: []int64{}}
+	for _, row := range []oauthwire.NumberedUse{use, issued} {
+		waitInTx(t, database, func(tx pgx.Tx) error {
+			_, err := store.IngestBrokerUses(t.Context(), tx, oauthwire.NumberedUses{After: row.Number - 1, BrokerNewest: row.Number, Uses: []oauthwire.NumberedUse{row},
+				KnewRowRulesSince: state.RowRulesSince, KnewEffectiveOn: new(true), HeldOwn: []int64{}, NotHeldOwn: []int64{},
+				OwnUses: []oauthwire.OwnSessionUse{}, HistoricalAccounts: []oauthwire.HistoricalAccount{}})
+			return err
+		})
+	}
+}
+
 func requireWaitCause(t *testing.T, database *store.Store, table, id, want string) {
 	t.Helper()
 	wait, err := store.SessionUseWaitSQL(table, "item")
@@ -380,6 +399,41 @@ func TestAnUndecidedNewMessageIsReadAtOnceOnlyByItsReceiver(t *testing.T) {
 			requireRecipientReads(t, database, row.reader, "messages", message, "", row.want)
 		})
 	}
+}
+
+func TestAWaitingMessageIsKeptFromWhoMayNotSeeWhatItsWriterHadUsedByThen(t *testing.T) {
+	t.Parallel()
+	database := seedAccess(t)
+	settleWaitSessions(t, database)
+	write := func() string { return waitMessage(t, database, waitProven(waitUnknownWriter), "session:"+waitReader) }
+	before, edited := write(), write()
+	waitUse(t, database, waitUnknownWriter, "PRIV")
+	after := write()
+	waitExec(t, database, `update messages set body = 'new words', edited_at = now() where id = $1`, edited)
+	for _, row := range []struct{ name, message, outsider string }{
+		{"written before the use", before, waitReads},
+		{"edited after the use", edited, waitRefused},
+		{"written after the use", after, waitRefused},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			requireWaitCause(t, database, "messages", row.message, "origin")
+			requireRecipientReads(t, database, waitReaderOf(waitReader, alice), "messages", row.message, "", row.outsider)
+			requireRecipientReads(t, database, waitReaderOf(waitReader, carol, "PRIV"), "messages", row.message, "", waitReads)
+		})
+	}
+}
+
+func TestAWaitingMessageReachesALimitedReceiverWhoseWriterUsedAPublicProject(t *testing.T) {
+	t.Parallel()
+	database := seedAccess(t)
+	settleWaitSessions(t, database)
+	const receiver = "limited-reader"
+	waitExec(t, database, `insert into session_history_complete (complete_from) values ('-infinity')`)
+	waitExec(t, database, `insert into agent_sessions (id, person) values ($1, $2)`, receiver, bob)
+	waitUse(t, database, waitUnknownWriter, "PUB")
+	message := waitMessage(t, database, waitProven(waitUnknownWriter), "session:"+receiver)
+	requireWaitCause(t, database, "messages", message, "origin")
+	requireRecipientReads(t, database, waitReaderOf(receiver, bob, "PRIV"), "messages", message, "", waitReads)
 }
 
 func TestAWriterOfUnknownOriginReachesNoReceiverInARestoreGap(t *testing.T) {

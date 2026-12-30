@@ -65,16 +65,24 @@ func sessionUseClass(table string) (RowSecurityTable, error) {
 	return class, nil
 }
 
-// SessionUseKnownTargetsSQL is the second projects of a stored row without its marks. A null list stays null, and a null
-// or another reserved key stays in the list. A table that can hold no mark gives its own second projects, in the type of
-// its target column, and one without second projects gives an empty list.
+// SessionUseKnownTargetsSQL is the second projects of a stored row, with those that a session it waits for is known to have
+// used by the time of its words in place of the marks. A null list stays null, and a null or another reserved key stays in
+// the list. A table that can hold no mark gives its own second projects, in the type of its target column, and one without
+// second projects gives an empty list. The statement needs the rights of the tables' owner.
 func SessionUseKnownTargetsSQL(table, alias string) (string, error) {
 	class, err := sessionUseClass(table)
 	switch {
 	case err != nil:
 		return "", err
 	case class.Undecided:
-		return "public.session_use_unmarked(" + alias + "." + class.TargetColumn() + ")", nil
+		lines, err := sessionUseLines(table, nil)
+		if err != nil {
+			return "", err
+		}
+		targets := "t." + class.TargetColumn()
+		return "(select case when " + targets + " is not null then public.session_use_unmarked(" + targets + ") || array(select used.key from (" + lines +
+			") line cross join lateral public.session_use_facts(line.session_id) facts cross join lateral jsonb_each(facts.known_times) used where used.key in (" + judgedProjectsSQL +
+			") and (used.value = 'null'::jsonb or line.written_at is null or line.written_at >= (used.value #>> '{}')::timestamptz)) end from (select " + alias + ".*) t)", nil
 	case class.HasTargets() && len(class.CustomKeyColumns) == 0:
 		return alias + "." + class.TargetColumn(), nil
 	}
@@ -93,7 +101,11 @@ func SessionUseWaitSQL(table, alias string) (string, error) {
 	if !class.Undecided {
 		return "null::text", nil
 	}
-	return "(select case when " + SessionUseUndecidedSQL("t") + " then coalesce((select line.waits from (" + sessionUseLines(table, nil) +
+	lines, err := sessionUseLines(table, nil)
+	if err != nil {
+		return "", err
+	}
+	return "(select case when " + SessionUseUndecidedSQL("t") + " then coalesce((select line.waits from (" + lines +
 		") line order by array_position(array['uses', 'old', 'origin'], line.waits) limit 1), 'uses') end from (select " + alias + ".*) t)", nil
 }
 
@@ -108,34 +120,48 @@ func SessionUseClosedSQL(table, alias string) (string, error) {
 	if !class.Undecided {
 		return "false", nil
 	}
-	return "(select " + SessionUseUndecidedSQL("t") + " and exists (select from (" + sessionUseLines(table, nil) +
+	lines, err := sessionUseLines(table, nil)
+	if err != nil {
+		return "", err
+	}
+	return "(select " + SessionUseUndecidedSQL("t") + " and exists (select from (" + lines +
 		") line cross join lateral public.session_use_facts(line.session_id) facts where facts.closed_at >= line.since) from (select " + alias + ".*) t)", nil
 }
 
-const noSessionUseLines = "select null::text as session_id, null::timestamptz as since, null::text as waits where false"
+const noSessionUseLines = "select null::text as session_id, null::timestamptz as since, null::text as waits, null::timestamptz as written_at where false"
 
 // sessionUseLines selects what row t of name waits for: its own lines, and those of each row whose second projects it
-// takes as they change. A row that copied words once has lines of its own for them.
-func sessionUseLines(name string, path []string) string {
+// takes as they change. A row that copied words once has lines of its own for them. written_at is when the row's words of
+// that session were last written, and null where nobody can tell.
+func sessionUseLines(name string, path []string) (string, error) {
 	path = append(slices.Clone(path), name)
 	var lines []string
 	if RowSecurityClasses.judgesSessionUse(name) {
-		lines = append(lines, "select held.session_id, held.since, held.waits from public.session_use_waiting held where held.source_table = '"+
+		origins, err := RowSecurityClasses.sessionOriginsOfRowSQL(name)
+		if err != nil {
+			return "", err
+		}
+		lines = append(lines, "select held.session_id, held.since, held.waits, (select case when bool_and(origin.written_at is not null) then max(origin.written_at) end from "+
+			origins+" origin where origin.session = held.session_id) as written_at from public.session_use_waiting held where held.source_table = '"+
 			name+"' and held.row_key = "+sessionUseRowKeySQL(name, "t"))
 	}
 	for _, edge := range sessionUseSources(RowSecurityClasses[name].Targets) {
 		if edge.Copy || slices.Contains(path, edge.Table) || !RowSecurityClasses[edge.Table].Undecided {
 			continue
 		}
-		if above := sessionUseLines(edge.Table, path); above != noSessionUseLines {
-			lines = append(lines, "select above.session_id, above.since, above.waits from (select p.* from public."+edge.Table+" p where "+edge.On+
+		above, err := sessionUseLines(edge.Table, path)
+		if err != nil {
+			return "", err
+		}
+		if above != noSessionUseLines {
+			lines = append(lines, "select above.session_id, above.since, above.waits, above.written_at from (select p.* from public."+edge.Table+" p where "+edge.On+
 				") t cross join lateral ("+above+") above")
 		}
 	}
 	if len(lines) == 0 {
-		return noSessionUseLines
+		return noSessionUseLines, nil
 	}
-	return strings.Join(lines, " union all ")
+	return strings.Join(lines, " union all "), nil
 }
 
 // sessionUseKeyColumns are the primary keys, in their own order, of the tables with waiting lines or queued dependants

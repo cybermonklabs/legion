@@ -538,6 +538,27 @@ func TestAPersonalUseAfterTheWalkHidesWhatIsWrittenLater(t *testing.T) {
 	requireWaitingRead(t, database, 2, waitingMember, 1)
 }
 
+func TestAnEditedMessageTakesTheProjectsUsedBeforeItsEdit(t *testing.T) {
+	t.Parallel()
+	database := waitingWorkStore(t)
+	waitingMessage(t, database, 1, "timed")
+	waitingMessage(t, database, 2, "timed")
+	issued := evidenceRow(2, oauthwire.IssuedWithYes, "timed")
+	issued.UseNumber = new(int64(1))
+	for _, row := range []oauthwire.NumberedUse{evidenceUse(1, "timed", "PA"), issued} {
+		evidenceBatch(t, database, oauthwire.NumberedUses{After: row.Number - 1, Uses: []oauthwire.NumberedUse{row}, BrokerNewest: row.Number,
+			KnewRowRulesSince: new(workActivation), KnewEffectiveOn: new(true)})
+	}
+	changeRow(t, database, `update messages set body = 'words after the use', edited_at = now() where id = $1`, workMessage(2))
+	waitingSeal(t, database, "timed")
+	waitingStep(t, database)
+	for number, outsider := range map[int]int{1: 1, 2: 0} {
+		requireWaitingCause(t, database, number, "")
+		requireWaitingRead(t, database, number, waitingOutsider, outsider)
+		requireWaitingRead(t, database, number, waitingMember, 1)
+	}
+}
+
 func TestASessionNameTooLongForEvidenceTakesEveryPrivateProjectAtOnce(t *testing.T) {
 	t.Parallel()
 	database := waitingWorkStore(t)

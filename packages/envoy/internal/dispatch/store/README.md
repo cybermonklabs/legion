@@ -1209,6 +1209,8 @@ A session passes its marks only where the credential proves it (`dispatch.viewer
 What a session's own credential posts in a person's name takes the marks of that session (`session_use_writer`), since the words can come from a project that this person may not read.
 `dispatch_viewer_marks()` builds them as elements of an array, since a session's name can hold the comma that joins `dispatch.viewer_sees`.
 A stamp writes marks only while row security is on and something is or can become private (`session_use_judging`).
+A marked row names none of the projects that its session is already known to have used, so that its writer reads it whatever the present credential sees.
+The judgement of a receiving session adds them (`SessionUseKnownTargetsSQL`): it refuses the row to a session that may not read one that was used by the time of the row's words.
 
 `session_use_waiting` holds a line for each row and session that it waits for, with the reason: `uses`, `old` or `origin`.
 Two writers stamp a row again without a request:

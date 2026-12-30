@@ -357,8 +357,18 @@ func ownSessionHash(own oauthwire.OwnSessionUse) string {
 	return evidenceSessionSHA256(own.Session)
 }
 
-const historicalSessionEvidenceSQL = `exists(select from public.agent_sessions where id=$1 and session_use_times is null)
-	or not exists(select from public.agent_sessions where id=$1) and (
+// onlyEdgeReportedSQL is whether the row alias of agent_sessions holds nothing but reports of edge listeners. Whoever
+// breaks into one can name any session, so such a row is no use from before the records.
+func onlyEdgeReportedSQL(alias string) string {
+	return "(" + alias + ".placed_by_edge and not " + alias + ".seen_before)"
+}
+
+func usedBeforeRecordsSQL(alias string) string {
+	return "(" + alias + ".session_use_times is null and not " + onlyEdgeReportedSQL(alias) + ")"
+}
+
+var historicalSessionEvidenceSQL = `exists(select from public.agent_sessions s where s.id=$1 and ` + usedBeforeRecordsSQL("s") + `)
+	or not exists(select from public.agent_sessions s where s.id=$1 and not ` + onlyEdgeReportedSQL("s") + `) and (
 		exists(select from public.events where actor->>'kind'='session' and actor->>'id'=$1)
 		or exists(select from public.events where actor->'act'->>'session'=$1)
 		or exists(select from public.session_owners where session_id=$1))`
@@ -385,7 +395,7 @@ func enterEvidenceSessions(ctx context.Context, tx pgx.Tx, sessions []string) er
 	}
 	_, err := tx.Exec(ctx, `update public.session_use_sessions held set historical_projects_unknown=true,historical_person_unknown=true,
 		historical_project_keys=array(select distinct p from unnest(held.historical_project_keys||coalesce(s.target_project_keys,'{}')||array[s.project_key]) p where p<>'' order by p)
-		from public.agent_sessions s where held.session_id=any($1::text[]) and s.id=held.session_id and s.session_use_times is null
+		from public.agent_sessions s where held.session_id=any($1::text[]) and s.id=held.session_id and `+usedBeforeRecordsSQL("s")+`
 		and (not (held.historical_projects_unknown and held.historical_person_unknown)
 			or not held.historical_project_keys @> array(select p from unnest(coalesce(s.target_project_keys,'{}')||array[s.project_key]) p where p<>''))`, sessions)
 	return err
@@ -1374,12 +1384,12 @@ func readSessionEvidence(ctx context.Context, q Queryer, session string, brokerC
 	var historicalProjects []string
 	if err := q.QueryRow(ctx, `select coalesce((select broker_sealed from public.session_use_sessions where session_id=$1),false),
 		coalesce((select historical_projects_unknown from public.session_use_sessions where session_id=$1),`+historicalSessionEvidenceSQL+`)
-			or $2 and exists(select from public.agent_sessions where id=$1 and session_use_times is null),
+			or $2 and exists(select from public.agent_sessions s where s.id=$1 and `+usedBeforeRecordsSQL("s")+`),
 		coalesce((select historical_person_unknown from public.session_use_sessions where session_id=$1),`+historicalSessionEvidenceSQL+`)
-			or $2 and exists(select from public.agent_sessions where id=$1 and session_use_times is null),
+			or $2 and exists(select from public.agent_sessions s where s.id=$1 and `+usedBeforeRecordsSQL("s")+`),
 		array(select p from public.session_use_sessions cross join lateral unnest(historical_project_keys) p where session_id=$1
 			union select p from public.agent_sessions s cross join lateral unnest(coalesce(s.target_project_keys,'{}')||array[s.project_key]) p
-				where $2 and s.id=$1 and s.session_use_times is null and p<>'')`,
+				where $2 and s.id=$1 and `+usedBeforeRecordsSQL("s")+` and p<>'')`,
 		session, includeUnprojected).Scan(&result.Sealed, &historicalUnknown, &historicalPerson, &historicalProjects); err != nil {
 		return result, err
 	}
