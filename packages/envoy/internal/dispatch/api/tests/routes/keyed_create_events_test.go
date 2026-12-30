@@ -18,13 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 type createProofEventBuilder func(*testing.T, *httptest.ResponseRecorder, []createProofRow) []createProofExpectedEvent
@@ -455,10 +456,7 @@ func createProofDocumentEvents(fixture createProofFixture) func(*testing.T, *tes
 			if err := tour.Database.Pool.QueryRow(t.Context(), `select id::text from asks where block_artifact_id = $1::uuid and block_id = 'tour-way'`, id).Scan(&askID); err != nil {
 				t.Fatal(err)
 			}
-			ask, err := api.ServerLoadAskForTest(createProofEventServer(t, tour), t.Context(), tour.Database.Pool, askID)
-			if err != nil {
-				t.Fatal(err)
-			}
+			ask, _, _ := createProofAskState(t, tour, askID)
 			priorAsk = &ask
 		}
 		body := createProofObject(t, request.Body)
@@ -580,20 +578,8 @@ func createProofAskEvents(fixture createProofFixture) func(*testing.T, *testserv
 	return func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) createProofEventBuilder {
 		t.Helper()
 		body := createProofObject(t, request.Body)
-		served := createProofEventServer(t, tour)
 		if strings.Contains(fixture.Route, "/asks/{id}") {
-			ask, err := api.ServerLoadAskForTest(served, t.Context(), tour.Database.Pool, request.Path["id"])
-			if err != nil {
-				t.Fatal(err)
-			}
-			owner, scope, err := api.ServerLoadAskOwnerAndScopeForTest(served, t.Context(), tour.Database.Pool, ask.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ownerKey := "artifact:" + core.DerefForTest(owner.ArtifactID)
-			if owner.IssueKey != nil {
-				ownerKey = "issue:" + *owner.IssueKey
-			}
+			ask, ownerKey, scope := createProofAskState(t, tour, request.Path["id"])
 			var document createProofDocumentState
 			if strings.HasPrefix(fixture.Route, "PATCH ") {
 				if ask.BlockArtifactID == nil {
@@ -640,7 +626,7 @@ func createProofAskEvents(fixture createProofFixture) func(*testing.T, *testserv
 					}
 				}
 				instructions, _ := body["instructions"].(string)
-				original := api.AskWordingReadForTest(ask)
+				original := asks.WordingOf(ask)
 				result := []createProofExpectedEvent{createProofEventFields("ask.rewriting", ownerKey, map[string]any{
 					"id": ask.ID, "scope_artifact_id": scope, "rewrite.state": model.RewriteRewriting,
 					"rewrite.by": model.RewriteByPerson, "rewrite.original": original,
@@ -682,8 +668,8 @@ func createProofAskEvents(fixture createProofFixture) func(*testing.T, *testserv
 			if strings.HasSuffix(fixture.Route, "/approval-requests") {
 				path = "ask.id"
 				documents := []model.AskApprovalDocument{{ArtifactID: id, Name: target.Artifact.Name, Version: target.Version, RequestedVersion: target.Version}}
-				fields["question"] = docs.ApprovalQuestion(documents, createProofText(body["summary"]))
-				fields["kind"], fields["options"] = "approval", api.ApprovalAskOptionsForTest
+				fields["question"] = asks.ApprovalQuestion(documents, createProofText(body["summary"]))
+				fields["kind"], fields["options"] = "approval", asking.ApprovalOptions
 				fields["approval.documents"] = documents
 			} else if options, present := body["options"]; present {
 				fields["options"] = options

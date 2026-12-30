@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -32,19 +33,14 @@ func createProofEventList(events ...createProofExpectedEvent) createProofEventBu
 
 func createProofAskState(t *testing.T, tour *testserver.RouteTour, id string) (model.Ask, string, string) {
 	t.Helper()
-	served := createProofEventServer(t, tour)
-	ask, err := api.ServerLoadAskForTest(served, t.Context(), tour.Database.Pool, id)
+	stored, err := asks.StoredUnchecked(t.Context(), tour.Database.Pool, id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner, scope, err := api.ServerLoadAskOwnerAndScopeForTest(served, t.Context(), tour.Database.Pool, id)
-	if err != nil {
-		t.Fatal(err)
+	if stored.Ask.IssueKey != nil {
+		return stored.Ask, "issue:" + *stored.Ask.IssueKey, stored.Scope
 	}
-	if owner.IssueKey != nil {
-		return ask, "issue:" + *owner.IssueKey, scope
-	}
-	return ask, "artifact:" + core.DerefForTest(owner.ArtifactID), scope
+	return stored.Ask, "artifact:" + core.DerefForTest(stored.Ask.ArtifactID), stored.Scope
 }
 
 func questionBlockCreateProofFixtures() []createProofFixture {

@@ -129,10 +129,7 @@ func workflowCreateProofFixtures() []createProofFixture {
 						}
 					},
 					Before: func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) func(*testing.T, *httptest.ResponseRecorder, []createProofRow, []createProofEvent) {
-						ask, err := api.ServerLoadAskForTest(createProofEventServer(t, tour), t.Context(), tour.Database.Pool, request.Path["id"])
-						if err != nil {
-							t.Fatal(err)
-						}
+						ask, _, _ := createProofAskState(t, tour, request.Path["id"])
 						if ask.IssueKey == nil || *ask.IssueKey != issueKey || ask.Approval == nil || len(ask.Approval.Documents) != len(covered) {
 							t.Fatalf("approval fixture lost its setup owner or covered documents: %+v", ask)
 						}
