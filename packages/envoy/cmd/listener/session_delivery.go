@@ -35,7 +35,7 @@ const (
 	consumerPluginMinimumVersion = "14.1.0"
 )
 
-const sessionConsumerCallTimeout = 5 * time.Second
+const sessionConsumerCallTimeout = bus.SessionConsumerCallTimeout
 
 // noGrantBackoff is how long, after a consumer call the server refused for want of a grant, every
 // registration that asks for a consumer is refused no_grant without a call to the server; the next
@@ -72,6 +72,7 @@ type sessionDeliveryOutcome struct {
 	toldResume *session.ToldResumePoint
 	creating   bool
 	createLate bool
+	made       bool
 	wasStopped bool
 	warnings   []string
 }
@@ -963,6 +964,7 @@ func (m *sessionDelivery) consumerAnswer(sessionID, streamID, epoch string, star
 		ackFloor:          start.AckFloor,
 		heard:             m.mark(),
 		creating:          creating,
+		made:              start.Created && !start.Adopted && !creating,
 		toldResume:        toldResume,
 	}
 }
@@ -1134,7 +1136,7 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 				landed.StartSeq, landed.Gap, landed.AckFloor = start, false, start-1
 				created = false
 			}
-			landed.Created = created
+			landed.Created, landed.Adopted = created, true
 		}
 	}
 	m.createsMu.Lock()
