@@ -2,6 +2,10 @@ package docs
 
 import "github.com/sjawhar/envoy/internal/dispatch/model"
 
+func skillScenariosBatch(start *batchTree, ops []model.EditOp) (editBatch, error) {
+	return applyBatch(start, ops, nil, "")
+}
+
 func skillScenariosCoverage(start *batchTree, ops []model.EditOp, precondition model.EditPrecondition, tokens SkillScenariosTokens) ([]model.EditBlockPrecondition, error) {
 	unguarded, err := requirePreconditionCoverage(start, ops, precondition, tokens.Document)
 	if failed, ok := err.(*ErrPreconditionFailed); ok {

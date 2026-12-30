@@ -497,6 +497,32 @@ func CreateStream(t testing.TB, js jetstream.JetStream, config jetstream.StreamC
 	return stream
 }
 
+// PublishRepeated stores count messages, awaiting each batch before sending the next.
+func PublishRepeated(t testing.TB, ctx context.Context, js jetstream.JetStream, subject string, data []byte, count int) {
+	t.Helper()
+	const batchSize = 512
+	var futures [batchSize]jetstream.PubAckFuture
+	for first := 0; first < count; first += batchSize {
+		batch := futures[:min(batchSize, count-first)]
+		for i := range batch {
+			future, err := js.PublishAsync(subject, data)
+			if err != nil {
+				t.Fatalf("publish %s message %d of %d: %v", subject, first+i+1, count, err)
+			}
+			batch[i] = future
+		}
+		for i, future := range batch {
+			select {
+			case <-future.Ok():
+			case err := <-future.Err():
+				t.Fatalf("acknowledge %s message %d of %d: %v", subject, first+i+1, count, err)
+			case <-ctx.Done():
+				t.Fatalf("wait for acknowledgement of %s message %d of %d: %v", subject, first+i+1, count, ctx.Err())
+			}
+		}
+	}
+}
+
 const namedInFailure = 10
 
 func assertCreatedEmpty(t testing.TB, stream jetstream.Stream, name string) {
