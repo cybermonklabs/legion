@@ -342,6 +342,30 @@ func TestAnAnswerOfBeforeTheNextTurn(t *testing.T) {
 	}
 }
 
+// The message could start a turn when the launcher was asked. A person stopped another turn since.
+func TestAnAnswerOfBeforeAStopStartsNoTurn(t *testing.T) {
+	h := startHub(t)
+	h.fates["m1"] = "silent"
+	r := join(t, h)
+	r.put("m1")
+	h.awaitAsked(1)
+	h.mu.Lock()
+	h.beginLocked("")
+	h.held["m1"] = true
+	h.endLocked(acp.StopReasonCancelled)
+	h.late(mayStart)
+	h.mu.Unlock()
+	h.awaitAsked(2)
+	h.mu.Lock()
+	require.Equal(t, 1, h.turns, "the message started a turn after the stop")
+	h.mu.Unlock()
+	h.begin()
+	h.waitFor("m1")
+	h.save()
+	r.wantSettled("m1")
+	require.Equal(t, 2, h.turns)
+}
+
 // The launcher can say only now that an earlier stop dropped the message, which it has offered anew
 // since. Its answer counts and not that line.
 func TestALateDropHoldsNothing(t *testing.T) {
