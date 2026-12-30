@@ -186,11 +186,7 @@ func TestTheWakeRowsNameEachWriter(t *testing.T) {
 			t.Error("a wake row without role storage passed")
 		}
 	}
-	listenersAlone := Family{
-		Pattern:        "notifications.legion.*.wake",
-		Writers:        listenerProcesses,
-		WriterAccounts: map[string][]string{"first-hold": {"CLIENTS"}, "containment": {"CLIENTS"}},
-	}
+	listenersAlone := Family{Pattern: "notifications.legion.*.wake", Writers: listenerProcesses}
 	if namesEachWakeWriter(listenersAlone) == nil {
 		t.Error("a wake row naming the listener processes alone passed")
 	}

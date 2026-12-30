@@ -22,17 +22,18 @@ func TestEachRowNamesTheAccountsOfItsWriters(t *testing.T) {
 		reviewed.IdentitySessionMove: nil,
 	}
 	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
-		layout := productionInput(t, step).Layout
+		judged := newJudge(productionInput(t, step))
 		for _, family := range reviewed.Families() {
 			var want []string
 			for _, writer := range family.Writers {
-				accounts := accountsOf(layout, writer)
+				accounts := accountsOf(judged.l, writer)
 				if known, ok := withoutPlacement[writer]; ok {
 					require.Empty(t, accounts, "%s: %s has a place now", step, writer)
 					accounts = known
 				} else if writer == reviewed.IdentityHeldOperator {
-					store := accountHolding(layout, streamOf(family.Pattern))
+					store := storeAccount(judged, step, family.Pattern)
 					require.Contains(t, accounts, store, "%s: no operator of a hold stands beside the store of %s", step, family.Pattern)
+					require.Equal(t, store, family.CaptureAccount[string(step)], "%s: the account that captures %s", step, family.Pattern)
 					accounts = []string{store}
 				} else {
 					require.NotEmpty(t, accounts, "%s: no account holds %s, a writer of %s", step, writer, family.Pattern)
@@ -56,24 +57,18 @@ func accountsOf(layout natslayout.Layout, identity string) []string {
 	return accounts
 }
 
-func streamOf(pattern string) string {
+func storeAccount(judged *judge, step natslayout.Step, pattern string) string {
+	stream := bus.Stream
 	if key, ok := strings.CutPrefix(pattern, kvKeys); ok {
 		bucket, _, _ := strings.Cut(key, ".")
-		return kvStream + bucket
+		stream = kvStream + bucket
+	} else if pattern == bus.MailboxHoldBarrier {
+		stream = native.MailboxStream
 	}
-	if pattern == bus.MailboxHoldBarrier {
-		return native.MailboxStream
+	if account := judged.holder(stream); account != "" {
+		return account
 	}
-	return bus.Stream
-}
-
-func accountHolding(layout natslayout.Layout, stream string) string {
-	for _, account := range layout.StoreAccounts() {
-		if slices.Contains(account.JetStream.Streams, stream) {
-			return account.Name
-		}
-	}
-	if layout.Step == natslayout.StepFirstHold {
+	if step == natslayout.StepFirstHold {
 		return natslayout.JetStreamAccount
 	}
 	return natslayout.StoreAccount
