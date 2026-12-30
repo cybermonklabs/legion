@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -108,5 +109,38 @@ func TestAStartThatKeepsAHeldMessageNamesTheLegacyProcessOnce(t *testing.T) {
 		if _, exists := got[0].attr(key); !exists {
 			t.Errorf("legacy start log omits %s", key)
 		}
+	}
+}
+
+func TestRetiringATaskBeforeACommandProcessStartsQueuesNoRelaunchSentence(t *testing.T) {
+	t.Parallel()
+	for _, byCommand := range []bool{false, true} {
+		t.Run(fmt.Sprintf("command process=%t", byCommand), func(t *testing.T) {
+			restored := fixture(StateQueued)
+			restored.Generation = 3
+			restored.Pending.Phase, restored.Pending.Generation, restored.Pending.Entry = phase.Implementing, 3, 7
+			restored.EndedWork = EndedWork{Generation: 2, Cause: "the previous process ended during its turn", Turn: true}
+			h := newHarnessOf(t, restored)
+			h.m.deps.TaskByCommand = func(Claim) bool { return byCommand }
+			if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
+				t.Fatal(err)
+			}
+			before := h.claim().Budgets
+			retired, err := h.m.RetireStoppedTask(h.ctx, phase.Implementing, 3, 7)
+			if err != nil || !retired {
+				t.Fatalf("retirement=%t err=%v, want retired with no retry error", retired, err)
+			}
+			c := h.claim()
+			if c.Budgets != before || c.EndedWork.Told {
+				t.Fatalf("retirement changed budgets or credited untold work: %+v", c)
+			}
+			if byCommand {
+				if c.Pending != nil {
+					t.Fatalf("command process kept a recovery delivery: %+v", c.Pending)
+				}
+			} else if c.Pending == nil || !c.Pending.Relaunch() {
+				t.Fatalf("legacy control lost its recovery sentence: %+v", c.Pending)
+			}
+		})
 	}
 }

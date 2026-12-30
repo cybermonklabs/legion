@@ -143,6 +143,9 @@ func (m *Machine) queueRelaunch(ctx context.Context) error {
 		}
 		return nil
 	}
+	if m.deps.TaskByCommand != nil && m.deps.TaskByCommand(m.claim) {
+		return nil
+	}
 	if !ended.Tells() || m.claim.Pending != nil || m.claim.Role == claim.RoleController {
 		return nil
 	}
