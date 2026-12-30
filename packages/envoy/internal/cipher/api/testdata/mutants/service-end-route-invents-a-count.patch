@@ -1,0 +1,18 @@
+# service-end-route-invents-a-count: a 503 gives a count of zero where the broker's half is not confirmed.
+# package: ./cmd/cipherd/
+# must fail: TestTheEndRouteAcrossTwoDatabases/one-database/a-side-that-refuses-the-write
+# must fail: TestTheEndRouteAcrossTwoDatabases/two-databases/a-side-that-refuses-the-write
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -255,10 +255,7 @@
+ 	met, atBroker := s.endAtTheBroker(ctx, end)
+ 	stored, atLogin := s.endAtTheLogin(ctx, end)
+ 	if atBroker != nil || atLogin != nil {
+-		var meets *natsEndMeets
+-		if atBroker == nil {
+-			meets = new(meetsOf(met))
+-		}
++		meets := new(meetsOf(met))
+ 		writeEndUnconfirmed(w, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", meets, atBroker, atLogin)
+ 		return
+ 	}

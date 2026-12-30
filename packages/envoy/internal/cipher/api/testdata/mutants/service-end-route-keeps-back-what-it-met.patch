@@ -1,0 +1,17 @@
+# service-end-route-keeps-back-what-it-met: a 503 leaves out what the end met where the broker's half is confirmed.
+# package: ./internal/cipher/api/
+# must fail: TestAnEndThatTheHubCannotStoreIsHalfAnEnd
+# package: ./cmd/cipherd/
+# must fail: TestTheEndRouteAcrossTwoDatabases/one-database/a-side-that-refuses-the-write
+# must fail: TestTheEndRouteAcrossTwoDatabases/two-databases/a-side-that-refuses-the-write
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -215,7 +215,7 @@
+ 
+ func writeEndUnconfirmed(w http.ResponseWriter, status int, code string, meets *natsEndMeets, atBroker, atLogin error) {
+ 	logUnavailable("store the end of a pod or an account", errors.Join(atBroker, atLogin), "broker_stored", atBroker == nil, "login_stored", atLogin == nil)
+-	writeJSON(w, status, natsEndUnconfirmed{Code: code, Error: unconfirmedEnd(atBroker, atLogin), natsEndMeets: meets})
++	writeJSON(w, status, natsEndUnconfirmed{Code: code, Error: unconfirmedEnd(atBroker, atLogin)})
+ }
+ 
+ func (s *server) endNATSService(w http.ResponseWriter, r *http.Request, operator string) {
