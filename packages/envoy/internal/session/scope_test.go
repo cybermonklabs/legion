@@ -525,13 +525,13 @@ func TestAKnownRecordKeepsTheKindOfItsLastCredential(t *testing.T) {
 		{"a claim with a token for the same projects", unmarked().WithCredential(false), new(true), nil, true, true, false},
 		{"a claim with a token over a record of an earlier build", unmarked(), new(true), nil, true, true, false},
 		{"a stop of an entry without a token", unmarked().WithCredential(true), nil, new(false), false, true, true},
+		{"a stop of an entry without a token after a claim with one", unmarked().WithCredential(false), new(true), new(false), false, true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			clock := time.Now()
 			known := openKnown(t, func() time.Time { return clock })
 			const sessionID, admissionToken = "ses_kind_of_credential", "admission-a"
-			row.registered.registration = admissionToken
 			registers := func() {
 				if err := register(t, known, KnownSession{SessionID: sessionID, Principal: principal, Scope: row.registered}); err != nil {
 					t.Fatalf("record the registration: %v", err)
