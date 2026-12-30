@@ -350,6 +350,12 @@ func TestACommitHoldsAMergeIsReadOnceAndKeptForGood(t *testing.T) {
 	if got, err := branches.CommitHolds(ctx, pool, nil, "acme/widgets", unread, merge, later, false); got != HoldUnknown || !errors.Is(err, githubapp.ErrNoAppKey) {
 		t.Fatalf("CommitHolds(%s) with no reader = %v, %v; want HoldUnknown and %v", unread, got, err, githubapp.ErrNoAppKey)
 	}
+	failed, cancel := context.WithCancel(ctx)
+	cancel()
+	if got, err := branches.CommitHolds(failed, pool, nil, "acme/widgets", unread, merge, later, false); got != HoldUnknown ||
+		!errors.Is(err, context.Canceled) || errors.Is(err, githubapp.ErrNoAppKey) {
+		t.Fatalf("CommitHolds(%s) with a failed store read and no reader = %v, %v; want HoldUnknown and the store read's error", unread, got, err)
+	}
 	for commit, want := range map[string]int32{after: 1, before: 1, unread: 2} {
 		if got := reads[commit].Load(); got != want {
 			t.Errorf("GitHub was asked about %s %d times, want %d", commit, got, want)

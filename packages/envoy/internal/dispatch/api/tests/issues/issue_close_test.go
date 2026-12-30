@@ -1510,7 +1510,9 @@ func TestAVerifiedChildCloseUsesTheTerminalPullOfItsParentsJoinedMerge(t *testin
 
 // With no GitHub reader, Dispatch cannot ask whether the parent's protected merge holds the child's
 // accepted commit, so the child's after_merge check compares with nothing because Dispatch holds
-// no reader, and not for a failed read. Its newest result stays unknown, as a failed read leaves it.
+// no reader, and not for a failed read, on the v1 results read and the v2 checks read alike. The
+// child's pass is unknown for that reason, and the check's pass_stands unknown for read_failed, as
+// a failed read leaves it.
 func TestAChildCheckOfAParentsJoinedMergeComparesNothingWithNoGitHubReader(t *testing.T) {
 	t.Parallel()
 	j := newChildJoinedMerge(t, testserver.NewCloseRigWithNoGitHubReader(t, "VCLCN"))
@@ -1519,10 +1521,23 @@ func TestAChildCheckOfAParentsJoinedMergeComparesNothingWithNoGitHubReader(t *te
 		t.Fatalf("the fixture holds a GitHub reader, want the deployment that holds none")
 	}
 	j.observe(t, j.terminalIssue, j.terminalPull, apitest.IntegrationCommit, apitest.MergeCommit)
-	read := apitest.ReadResults(t, child.Handler, child.Issue)
-	apitest.ComparedNothing(t, read, "d1", model.ReasonNoGitHubReader, model.PassStandsUnknown)
-	if stood := apitest.CheckOf(t, read, "d1").PassStands; stood.Reason != model.PassStandsReasonReadFailed {
-		t.Fatalf("the check answers pass_stands %+v, want unknown for %s", stood, model.PassStandsReasonReadFailed)
+	check := "dispatch://" + child.Issue + "/artifact/verification-md#b-d1"
+	pass := testserver.RecordAfterMerge(t, child.Handler, child.Issue, check, "tester", "pass", apitest.MergeCommit)
+	for _, read := range []struct {
+		route   string
+		results apitest.IssueResults
+	}{
+		{"GET /api/v1/issues/{key}/results", apitest.ReadResults(t, child.Handler, child.Issue)},
+		{"GET /api/v2/issues/{key}/checks", testserver.ReadChecksV2(t, child.Handler, child.Issue)},
+	} {
+		apitest.ComparedNothing(t, read.results, "d1", model.ReasonNoGitHubReader, model.PassStandsUnknown)
+		if stood := apitest.CheckOf(t, read.results, "d1").PassStands; stood.Reason != model.PassStandsReasonReadFailed {
+			t.Errorf("%s: the check answers pass_stands %+v, want unknown for %s", read.route, stood, model.PassStandsReasonReadFailed)
+		}
+		stands := apitest.StandsAt(t, read.results, "d1", pass, read.route+": the child's pass", model.CommitUnknown, false)
+		if stands.Reason != model.ReasonNoGitHubReader || stands.Repo != "" {
+			t.Errorf("%s: the child's pass stands %+v, want unknown for %s in the issue's own repository", read.route, stands, model.ReasonNoGitHubReader)
+		}
 	}
 }
 
