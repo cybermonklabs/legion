@@ -403,6 +403,8 @@ func recordWindowPullRequestEvent(ctx context.Context, db windowDB, e windowEnve
 				changed_files = case when $14::bigint is not null then $14 when $3 <> '' and $3 <> f.head_sha then null else f.changed_files end,
 				additions = case when $15::bigint is not null then $15 when $3 <> '' and $3 <> f.head_sha then null else f.additions end,
 				deletions = case when $16::bigint is not null then $16 when $3 <> '' and $3 <> f.head_sha then null else f.deletions end,
+				file_counts_read_at = case when coalesce($14::bigint, $15::bigint, $16::bigint) is not null
+					then stamp.written_at else f.file_counts_read_at end,
 				closed_head = case when $12 and $10::timestamptz is not null and (f.event_at is null or $10 > f.event_at)
 					then null else f.closed_head end,
 				updated_at = stamp.written_at,

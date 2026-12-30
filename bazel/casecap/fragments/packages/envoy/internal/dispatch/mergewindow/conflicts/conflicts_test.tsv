@@ -26,6 +26,7 @@
 ["TestClientSendsForwardMergePairs64AtATime"]	300
 ["TestCloneRecreationClearsHaveCommitsAndKnownCommitsDoNotRefetch"]	300
 ["TestDisjointShortCircuit"]	300
+["TestFileListBaseProofUsesOnlyCachedHistory"]	300
 ["TestForwardMergesKeepsCustomContextCausesPrivateBeforeARequest"]	300
 ["TestForwardMergesKeepsTheAnswersOfEveryRequestThatCompleted"]	300
 ["TestGitArgvGuardsEveryOutsideValue"]	300

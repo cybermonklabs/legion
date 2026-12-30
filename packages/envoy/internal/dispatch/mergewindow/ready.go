@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 )
 
+const unreadCodeOwnersPrefix = "changed files or CODEOWNERS data for #"
+
 // QueuePlaceUnread is whether pr's queue place was not read at Head: it may be in the merge queue
 // though no read says so. The loader marks UnreadQueue while a queued row's queue_head differs
 // from Head; a QueueHead that is not "" and differs from Head is unread on its own too, so a
@@ -154,7 +156,7 @@ func reviewApproval(pr PullRequest) Readiness {
 		return Readiness{}
 	}
 	if slices.Contains(pr.Unread, UnreadCodeOwners) {
-		return Readiness{Unread: fmt.Sprintf("the code owners of #%d", pr.Number), Fact: UnreadCodeOwners}
+		return Readiness{Unread: fmt.Sprintf("%s%d", unreadCodeOwnersPrefix, pr.Number), Fact: UnreadCodeOwners}
 	}
 	for _, set := range pr.CodeOwners {
 		met, at, refusal := ownersStand(pr, set, short)
