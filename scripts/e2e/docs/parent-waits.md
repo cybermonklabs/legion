@@ -1,14 +1,20 @@
 # parent-waits.sh
 
 `parent-waits.sh` runs the daemon against a PostgreSQL database and a fresh NATS broker per case.
-The Go tests seed an implementing parent and drive child observations through the Dispatch and GitHub stand-ins.
+The Go tests drive a whole daemon through the Dispatch and GitHub stand-ins.
+Most cases run on the current task wire: a task stand-in in front of the Dispatch board (`taskFront` in `parent_waits_tasks_live_test.go`) serves each issue's workflow snapshot, task takes, launch bindings, releases and the verified close.
+It refuses to close a parent while a child is open (`CLOSE_CHILD_OPEN`), and it makes a task that needs a task bound to a child ready only once that child is done.
+`TestComposedWorkflowOpenChildLive` in `composed_workflows_needs_live_test.go` checks the same readiness rule against real Dispatch.
 
 ```sh
-bazel test //scripts:parent_waits_released_and_closed_test //scripts:parent_waits_held_boot_test
+bazel test //scripts:parent_waits_released_and_closed_test //scripts:parent_waits_no_child_input_test \
+  //scripts:parent_waits_older_wire_test //scripts:parent_waits_held_boot_test \
+  //scripts:parent_waits_stream_orders_test //scripts:parent_waits_restart_orders_test \
+  //scripts:parent_waits_listing_orders_test
 ```
 
 `bash scripts/e2e/parent-waits.sh --list-parts` lists the parts.
-Pass a part as the sole argument to run it by hand, or omit the argument to run both.
+Pass a part as the sole argument to run it by hand, or omit the argument to run every part.
 Running by hand requires `go`, `awk`, `python3`, and `LEGION_TEST_PG_DSN` for a PostgreSQL server on loopback.
 Set `LEGION_E2E_NATS_BIN` to use an existing `nats-server` executable.
 Bazel supplies the database, broker and Go driver and gives each part a 60-second deadline.
@@ -16,19 +22,60 @@ The script compares `PARENT_WAITS_DECLARED_PARTS` from Bazel with its matrix and
 
 | Part | Case | What the driver asserts |
 | :--- | :--- | :--- |
-| `released-and-closed` | `TestParentWaitsLive` | The released child moves the parent to `awaiting_children` and releases its slot. The worker and architect receive notices. The implementer's completion after the release is refused (`HANDOFF_NO_RUN`: its claim serves no imported launch) and the parent stays in `awaiting_children` with no slot. |
+| `released-and-closed` | `TestParentWaitsLive` | On a default plan with a preceding task, a task bound to the child and a tester that needs the child's result, the architect's todo releases the child and the child's task starts once. Only the tester waits: the parent keeps its slot and preceding attempt, a later owner plan's independent reviewer starts while the child is open, and the daemon never asks to take the tester before Dispatch makes it ready. Dispatch refuses the architect's close over the open child. The child's verified close starts the tester once and then the parent's own close at a later revision. No effect happens twice (see below). |
 | `released-and-closed` | `TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive` | A person's move of a closed child that was a tree of its own to `in_progress` without a Legion label leaves the parent's work and durable outbox history undisturbed before and after the child's event. |
+| `no-child-input` | `TestParentWaitsWithoutAChildInputLive` | A default plan and an owner plan that bind no task to their open child start their work beside it and keep their slots, with no wait on the child. Dispatch refuses each parent's own close while the child is open, and the child's close starts a new close decision at a later revision. |
+| `older-wire` | `TestParentWaitsOnTheOlderWireLive` | Dispatch serves a plan whose tasks name no role (`PositionalPlan`). The release of a child that no task binds leaves the implementing root in its slot with its implementer working, and a root that already waited on its open child before the conversion keeps that wait (R20, R31). |
 | `held-boot` | `TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive` | An already-applied `todo` at the same sequence in the boot listing cannot replace the child's recorded close or disturb the parent's work. |
+| `stream-orders` | `TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive` | Retired orders 1 to 3, below. |
+| `restart-orders` | `TestTheParentsWorkThroughARestartAroundItsChildsCloseLive` | Retired orders 4 to 7, below. |
+| `listing-orders` | `TestTheParentsWorkThroughABootListingAroundItsChildsCloseLive` | Retired orders 8 to 12, below. |
+
+### The retired close orders
+
+#13801 retired twelve phase-era cases in which a child's close raced its echoes, a restart or a boot listing.
+The three order parts run each of them on the task wire, one tree a row, in one daemon, beside a parent whose plan binds no task to its open child.
+In every row an earlier release's own `testing` write of the child sits in the child's log before the close, as a historical input: the daemon writes no `testing` now.
+Dispatch closes the child on the daemon's request.
+Each row checks that Dispatch refuses the parent's close while the child is open, that the parent keeps its slot and preceding attempt, that only the task that declares the child's result waits, that it is taken once and only while ready, that the child's task is taken and closed once, that the parent is closed once, and that no effect happens twice for one input.
+A row where a person moves the child after the close (rows 3, 6, 7, 10 and 11) adds no task, so the child's passed task still stands and the daemon asks Dispatch to close the child again at the person's revision.
+That row checks the second close, that the declared consumer is taken only after it, and that the child's task is taken once.
+After a restart the daemon relaunches the child's claim, so a restarted row counts the child's task takes, not its process starts.
+The parent with no child input starts its work, keeps its slot, and has its own close refused until a person closes its child.
+
+An effect here is something the daemon did, as the receiver saw it: a process the fake runtime started, a take or close the Dispatch stand-in accepted, or a notice the daemon published (its `outbox notice published` line).
+Each case counts those effects; a notice row published twice, or a notice whose text matches one already published for the same issue and input, fails the case.
+A person's move of the child after its close is a new input: the notices the daemon writes after that move are counted apart from the ones before it, so the child's admission notice after the person's `todo` is not a repeat.
+A notice row the outbox writes but never publishes is not an effect and is listed, not counted: for example, a catch-up that a newer catch-up for the same architect replaced before it was sent.
+
+| Row | Retired case | Order on the task wire |
+| :--- | :--- | :--- |
+| 1 | `TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive` | The earlier echo, then the close, reach the stream after the daemon asked the close. |
+| 2 | `TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive` | The close reaches the stream before the earlier echo. |
+| 3 | `TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive` | A person moves the child to `todo` as Dispatch closes it; the close and the move reach the stream after. |
+| 4 | `TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive` | The daemon stops before the echo and the close reach it; they reach the stream while it is down. |
+| 5 | `TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive` | The echo and the close never reach the stream; the boot's listing and the child's history carry them. |
+| 6 | `TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive` | As row 5, with a person's move to `in_progress` after the close. |
+| 7 | `TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive` | As row 5, with a person's round trip through `in_progress` back to `testing` after the close. |
+| 8 | `TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive` | The boot lists the child as it stood before its close; the echo and the close reach the stream while the daemon is down. |
+| 9 | `TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive` | As row 8, with the echo and the close reaching the stream only after the boot applied the listing. |
+| 10 | `TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive` | The boot lists a person's round trip through `in_progress` back to `testing` after the close; its events reach the stream after the boot. |
+| 11 | `TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive` | As row 10, with events that never reach the stream: the boot's listing and the child's history alone carry them. |
+| 12 | `TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive` | The boot lists the close over the earlier echo; the events reach the stream after the boot. |
+
+The listing part keeps each row's order of listing, close and person's move, but not two mechanics the phase-era rows used.
+No live case holds a listing row behind an unrelated delivery stalled at the boot (rows 8 to 10).
+No live case answers the boot's history read with HTTP 503 and lets the refresher's retry read it again (rows 9, 11 and 12); `boot_listing_write_test.go` covers that retry.
 
 The script runs `TestParentWaitsTemplate` once per invocation.
 It creates a connection-disabled database template and drops it after the case runner returns.
 Each case gets its own database cloned from the template and its own driver process.
-The `equal-sequence-todo` case gives the Go driver a five-minute deadline when run by hand.
+Each case gives its Go driver a 50-second deadline, so a wait that never ends gives up and prints its diagnostics inside the part's 60-second Bazel deadline.
 With Go test wrapping enabled, Bazel receives one JUnit report for the selected cases.
 The script records the required case names before it starts them, so a missing case fails the report.
 
 `PARENT_WAITS_EVIDENCE_DIR` defaults to a fresh directory under `TMPDIR`.
-It holds `transcript.log`, the template and case output in `cases.log`, and the selected case directories `released-child/`, `closed-root-child/`, and `equal-sequence-todo/`.
+It holds `transcript.log`, the template and case output in `cases.log`, and one directory for each selected case, named by its step in the matrix.
 Each case directory holds its transcript, `nats.log`, `daemon.log` and `proof.log`.
 
 ## Negative controls
@@ -36,15 +83,42 @@ Each case directory holds its transcript, `nats.log`, `daemon.log` and `proof.lo
 Run each mutation separately with the same fixture.
 A control must reach its named assertion and exit nonzero there.
 
-- Make `record.ChildOpen` return false for every child.
-  In `released-child`, the check for the ended-phase message fails after the architect releases the child.
+- Treat a task with no attempt as not ready while any child of the issue is open, in `taskGraphInputs` and in `launchSelectedTask`: a parent-wide wait.
+  `TestParentWaitsLive` and `TestParentWaitsWithoutAChildInputLive` each give up at step 1 waiting for the parent's first implementer process.
 
-- In `record.ChildOpen`, move the `ClosedByItsRecord` branch above the own-tree branch.
-  In `closed-root-child`, the assertion that a newer observation leaves the parent's work unchanged fails before the child's event.
+- Drop `delegated` from the needs of `waiting` in the plan of `TestParentWaitsLive`.
+  Step 1 fails: the daemon takes the consumer while the child is open.
+
+- Set `refusesOpenChildren` to false in the task stand-in, so Dispatch closes a parent over an open child.
+  `TestParentWaitsLive` gives up at step 4 waiting for the `CLOSE_CHILD_OPEN` answer to the architect's close.
+
+- In the unbound todo path of `task_reconcile.go`, take a session's `todo` only where the snapshot names a parent task, and drop the check that a later event superseded it.
+  `TestParentWaitsOnTheOlderWireLive` gives up at step 2 waiting for the child in the root's tree.
+
+- Restore `usesLegacyChildWaits` in `admit.go` to the older-wire test, so admission invents a child wait from a plan that names no role.
+  `TestParentWaitsOnTheOlderWireLive` fails at step 2: the root is in `awaiting_children` with no slot.
+
+- Treat every task with no attempt and no bound child as ready, in `taskGraphInputs` and in `launchSelectedTask`.
+  `TestParentWaitsLive` fails at step 1: the daemon asked to take `waiting` while it was not ready.
+
+- After the daemon records a take, ask Dispatch to take the same task again.
+  `TestParentWaitsLive` fails at step 5: the second take of `waiting` came while it was not ready.
+
+- Make `usesLegacyChildWaits` in `admit.go` return true for every plan, and in `record.ChildOpen` move the `ClosedByItsRecord` branch above the own-tree branch.
+  In `closed-root-child`, the assertion that moving the child to `in_progress` leaves the parent's work unchanged fails before the child's event: the parent is in `awaiting_children` with no slot.
+  With only the `usesLegacyChildWaits` change, `closed-root-child` passes: the failure comes from the branch order.
+  The branch order alone changes nothing on the current wire, since admission there calls `SuppressImplicitChildWaits` and invents no child wait.
 
 - For `equal-sequence-todo`, the regression is a boot listing that re-admits the closed child at its already-applied sequence.
-  `applyListed` requires both a newer event sequence and proof of a status move before it re-admits from this listing.
-  A control that admits that listing must reach the child-state assertion starting `equal-sequence todo listing re-admitted the committed close of own-tree child`, before the separate parent-work assertion.
+  The boot listing keeps that row for a retained pass, since the recorded `done` differs from the listed `todo` (`admit.NeedsRetainedListing`), and `applyListed` reads it in the boot's recovery pass and in each owed admission pass.
+  So the test reads the child only after an owed admission pass of the new boot.
+  `applyListed` re-admits a listed `todo` only at an event sequence the record has not taken and with proof of a move back to `todo`; a listing proves no move, so removing the sequence check alone changes nothing.
+  A control that re-admits there without both checks must reach the child-state assertion starting `equal-sequence todo listing re-admitted the committed close of own-tree child`, before the separate parent-work assertion.
+
+- In `admit.go`, queue the child's admission notice (`workflow.ChildAdmittedNotice`) twice where admission gives a child its first phase.
+  `TestParentWaitsLive` fails at its effect check: the daemon published the same notice for the child twice for the first input.
+  `TestTheParentsWorkThroughABootListingAroundItsChildsCloseLive` fails the same way for its first tree's child.
+  In that run the catch-up that a newer catch-up replaced is listed as a row the outbox wrote and never published, and is not counted.
 
 ## Related tests
 

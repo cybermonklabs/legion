@@ -136,6 +136,7 @@ func TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive(t *te
 	if err := r.st.Pool().QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox_written").Scan(&mark); err != nil {
 		t.Fatal(err)
 	}
+	var owedPasses int
 	r.restart(func() {
 		r.write("the closed own-tree child whose last applied observation is still todo", func(tx pgx.Tx) error {
 			child, err := r.records.Issue(context.Background(), tx, r.child)
@@ -148,10 +149,21 @@ func TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive(t *te
 			child.DispatchStatus, child.HandedOver = "todo", true
 			return recordtest.WriteIssue(context.Background(), tx, r.records, *child)
 		})
+		if err := r.st.Pool().QueryRow(t.Context(), "select count(*) from processed_events where source = $1", owedPassSource).Scan(&owedPasses); err != nil {
+			t.Fatal(err)
+		}
 		r.board.place(r.child, "todo", r.key, true)
 		r.board.listing()
 		r.dispatchCaughtUp()
 	})
+	testwait.Eventually(t, "an owed admission pass of the new boot, which applies the retained todo listing of the child", func() bool {
+		var passes int
+		if err := r.st.Pool().QueryRow(t.Context(), "select count(*) from processed_events where source = $1", owedPassSource).Scan(&passes); err != nil {
+			t.Fatal(err)
+		}
+		return passes > owedPasses
+	})
+	r.note("the new boot ran an owed admission pass, which applies the retained todo listing of %s, after its boot listing kept that listing for it", r.child)
 	child, _ := r.childAndMirror(r.child)
 	if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.Generation != 1 || child.LastDispatchSeq != 1 {
 		t.Fatalf("equal-sequence todo listing re-admitted the committed close of own-tree child %s: got %+v", r.child, child)
