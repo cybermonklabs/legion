@@ -3,7 +3,14 @@ import type { IssueTreeNode, IssueTreeRead } from "@legion/contracts/dispatch-ap
 import { api, type WriteBounds, type WriteRequest } from "../../api/client";
 import type { Actor, DisplayTree } from "../../api/types";
 
-export type NodeAnswer = Omit<NonNullable<IssueTreeNode["answer"]>, "text_tree"> & {
+export type NodeAnswer = Omit<
+  NonNullable<IssueTreeNode["answer"]>,
+  "at" | "by" | "first_at" | "selected" | "text_tree"
+> & {
+  readonly at?: string;
+  readonly by?: Actor;
+  readonly first_at?: string;
+  readonly selected: readonly string[];
   readonly text_tree?: DisplayTree;
 };
 

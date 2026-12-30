@@ -1,5 +1,10 @@
-import type { Actor } from "../../api/types";
-import type { ConversationNode, NodeResolution, ResolutionKind } from "./conversation-wire";
+import type { Actor, DisplayTree } from "../../api/types";
+import type {
+  ConversationNode,
+  NodeAnswer,
+  NodeResolution,
+  ResolutionKind,
+} from "./conversation-wire";
 
 const RESOLUTION_KINDS: readonly unknown[] = [
   "resolved",
@@ -63,12 +68,43 @@ function resolutionOf(value: unknown): NodeResolution | undefined {
   };
 }
 
+function isWholeAnswer(fields: Fields): fields is Fields & NodeAnswer {
+  return (
+    isActor(fields.by) &&
+    isString(fields.at) &&
+    (fields.first_at === undefined || isString(fields.first_at)) &&
+    Array.isArray(fields.selected) &&
+    fields.selected.every(isString) &&
+    (fields.text === null || isString(fields.text))
+  );
+}
+
+function answerOf(value: unknown): NodeAnswer | undefined {
+  if (!isFields(value)) return undefined;
+  if (isWholeAnswer(value)) return value;
+  const { at, by, first_at, selected, text, text_tree } = value;
+  return {
+    at: isString(at) ? at : undefined,
+    by: isActor(by) ? by : undefined,
+    ...(isString(first_at) ? { first_at } : {}),
+    selected: servesOf(selected) ?? [],
+    text: isString(text) ? text : null,
+    ...(text_tree === undefined ? {} : { text_tree: text_tree as DisplayTree }),
+  };
+}
+
 export function readNode(node: ConversationNode): ConversationNode {
   const attributes = attributesOf(node.attributes);
   const serves = servesOf(node.serves);
   const resolution = resolutionOf(node.resolution);
-  if (attributes === node.attributes && serves === node.serves && resolution === node.resolution) {
+  const answer = answerOf(node.answer);
+  if (
+    attributes === node.attributes &&
+    serves === node.serves &&
+    resolution === node.resolution &&
+    answer === node.answer
+  ) {
     return node;
   }
-  return { ...node, attributes, resolution, serves };
+  return { ...node, answer, attributes, resolution, serves };
 }

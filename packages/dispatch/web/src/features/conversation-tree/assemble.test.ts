@@ -305,6 +305,62 @@ test("a serves, attributes or resolution of the wrong shape costs only that fiel
   );
 });
 
+test("an answer that is not an object is left out, and an answer whose parts have the wrong shape keeps its question answered with only those parts left out", () => {
+  const wrong = (node: ConversationNode, fields: Record<string, unknown>) =>
+    ({ ...node, ...fields }) as unknown as ConversationNode;
+  const Q2 = rowIdOf("ask", IDS.q2);
+  const shaped = (q1: Record<string, unknown>, q2: unknown) =>
+    assembleTree(
+      sampleNodes().map((node) => {
+        if (node.id === IDS.q1) return wrong(node, { answer: q1 });
+        if (node.id === IDS.q2) return wrong(node, { answer: q2 });
+        return node;
+      })
+    );
+  const broken = shaped(
+    { at: 5, by: null, first_at: 3, selected: "Under the answer", text: null },
+    null
+  );
+  const q1 = broken.rows.get(Q1);
+  if (q1 === undefined) throw new Error("the tree holds no first question");
+  expect(isOpenQuestion(q1)).toBe(false);
+  expect(broken.rows.get(ANSWER)).toMatchObject({
+    at: null,
+    by: undefined,
+    chosen: [],
+    person: false,
+    text: "",
+  });
+  expect(broken.rows.get(R1)?.parent).toBe(Q1);
+  const q2 = broken.rows.get(Q2);
+  if (q2 === undefined) throw new Error("the tree holds no second question");
+  expect(q2.node.answer).toBeUndefined();
+  expect(isOpenQuestion(q2)).toBe(true);
+  expect(broken.rows.has(answerRowId(Q2))).toBe(false);
+  const partly = shaped(
+    {
+      at: "2026-12-20T11:00:00Z",
+      by: { id: 3 },
+      selected: [1, "Under the answer"],
+      text: "Under the answer.",
+    },
+    7
+  );
+  expect(partly.rows.get(ANSWER)).toMatchObject({
+    at: "2026-12-20T11:00:00Z",
+    by: undefined,
+    chosen: ["Under the answer"],
+    person: false,
+    text: "Under the answer.",
+  });
+  expect(partly.rows.get(R1)?.parent).toBe(ANSWER);
+  expect(partly.rows.get(Q2)?.node.answer).toBeUndefined();
+  const plain = sampleNodes();
+  expect(assembleTree(plain).rows.get(Q1)?.node).toBe(
+    plain.find((node) => node.id === IDS.q1) as ConversationNode
+  );
+});
+
 test("the map lists each root, the rows that hold requirements, and marks what waits: an open question for any reader, a proposal only for a reader who may settle", () => {
   const tree = assembleTree(sampleNodes());
   const settling = treeMap(tree, true, READER.id);
