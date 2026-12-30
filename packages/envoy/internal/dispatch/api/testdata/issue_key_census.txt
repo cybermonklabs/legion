@@ -298,6 +298,7 @@ core.CommentInput occurrence none
 core.CommentInput quote none
 core.CommentInput reply_to none
 core.CommentInput reply_to_block none
+core.CommentInput responds_to issue
 core.CommentInput suggestion.replace_with none
 core.CommentInput turn none
 core.CommentInput under issue
@@ -2096,6 +2097,7 @@ routes.CreateAskInput options[].description none
 routes.CreateAskInput options[].id none
 routes.CreateAskInput options[].label none
 routes.CreateAskInput question none
+routes.CreateAskInput responds_to issue
 routes.CreateAskInput under issue
 routes.CreateAskInput urgency none
 routes.DeclineAskInput actor.act.agent none

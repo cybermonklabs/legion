@@ -125,8 +125,12 @@ type IssueTreeDocumentNode struct {
 // dispatch:// address of the node it names (`dispatch://<ISSUE>`, `dispatch://<ISSUE>/ask/<id>`,
 // `dispatch://<ISSUE>/comment/<id>`, `dispatch://<ISSUE>/message/<id>`,
 // `dispatch://requirement/<id>` or `dispatch://check/<id>`), absent on a reply and where the reader
-// may not see that node. A requirement or a check that is gone has State rejected, with RejectedBy
-// and RejectedAt from the write that made it gone, and keeps its place and what stands under it;
+// may not see that node; and RespondsTo on an ask or a comment whose writer said it responds to an
+// earlier ask or comment of the issue that stood under the same node (graphstore.TupleRespondsTo),
+// that row's canonical address (`dispatch://<ISSUE>/ask/<id>` or `dispatch://<ISSUE>/comment/<id>`),
+// absent where it holds no link and where the reader may not see that row. A requirement or a
+// check that is gone has State rejected, with RejectedBy and RejectedAt from the write that made it
+// gone, and keeps its place and what stands under it;
 // one that its writer made gone itself, a withdrawal, has State withdrawn, with WithdrawnBy and
 // WithdrawnAt, while a listed node stands under it, and is not in the read with nothing under it.
 // Its writer is the same session or personal token that wrote it, or the same person acting
@@ -177,6 +181,7 @@ type IssueTreeNode struct {
 	Serves         []string             `json:"serves,omitempty"`
 	On             *IssueTreeOn         `json:"on,omitempty"`
 	Under          string               `json:"under,omitempty"`
+	RespondsTo     string               `json:"responds_to,omitempty"`
 }
 
 // IssueTreeOn is the place in a document's text a comment was written on: the document's address

@@ -15,6 +15,9 @@ var (
 	// AfterNamesNoSibling is an after that names neither the node the write's under names nor a
 	// node that stands right under it that the writer can read.
 	AfterNamesNoSibling = Condition{"after names no node under under"}
+	// RespondsToNamesNoSibling is an ask's or a comment's responds_to that names no comment or ask of
+	// its issue the writer can read, or one that stands under another node than the write's under.
+	RespondsToNamesNoSibling = Condition{"responds_to names no sibling"}
 )
 
 var (

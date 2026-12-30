@@ -52,6 +52,7 @@ type CommentInput struct {
 	Visibility string       `json:"visibility" enum:"project,author"`
 	Under      *string      `json:"under" description:"The dispatch:// address of the node of the issue's conversation tree the comment is written under: the issue itself, which writes it at the top of the tree, a requirement or a check of the issue, a rejected one included, or an ask or a comment of the issue, which makes it the reply to that ask or comment."`
 	After      *string      `json:"after" description:"With under, the dispatch:// address of the node right above the comment's place among the nodes that stand right under under, or under's own address for the first place. The comment stays at that place whatever is written later. A rejected or withdrawn node stays on the page, so after may name it. Without after, the comment stands after every node under under made before it."`
+	RespondsTo *string      `json:"responds_to" description:"The dispatch:// address of an earlier ask or comment of the issue that stands right under the same node of the issue's conversation tree as this comment, dispatch://KEY/ask/<id> or dispatch://KEY/comment/<id>: the row this comment responds to. Without under the comment is written under that same node, and without after it stands after that row and the rows that respond to it."`
 	Actor      *model.Actor `json:"actor"`
 }
 
@@ -552,16 +553,24 @@ func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request,
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if err := commentRespondsToInput(owner, input); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	input, err := commentUnderInput(owner, input)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var reader model.Actor
-	if input.Under != nil {
+	if input.Under != nil || input.RespondsTo != nil {
 		if reader, ok = s.underReader(w, r); !ok {
 			return
 		}
+	}
+	if input, err = s.commentRespondsTo(r.Context(), reader, owner, input); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	bodyParties := pmdoc.ReadBodyReferences(input.Body, s.Deps.Origins)
 	delivery, parties, err := ValidateCommentMentions(input, bodyParties)
@@ -620,6 +629,14 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 		documentCtx = docs.WithCommentMarks(documentCtx)
 	}
 	place, err := commentUnderPlace(r.Context(), tx, validated.Reader, Deref(owner.IssueKey), input.Under)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	responds, err := readRespondsTo(r.Context(), tx, validated.Reader, Deref(owner.IssueKey), input.RespondsTo, "the comment")
+	if err == nil {
+		err = responds.refuseUnder(Deref(input.Under))
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -708,7 +725,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	ranked, err := afterRank(r.Context(), tx, actor, Deref(owner.IssueKey), Deref(input.Under), input.After,
+	ranked, err := treeTuples(r.Context(), tx, actor, Deref(owner.IssueKey), Deref(input.Under), input.After, responds,
 		graphstore.KindComment, rowID, reads.createdAt)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

@@ -63,6 +63,55 @@ func (s *Server) underReaderOf(ctx context.Context, caller model.Actor) (model.A
 	return reader.Reader(), nil
 }
 
+// commentRespondsToInput refuses a responds_to that the owner or another member of the input leaves
+// no place for: a comment on a document stands in no tree, and an anchor, a reply_to, an ask_id, a
+// reply_to_block or a suggestion already says where the comment stands.
+func commentRespondsToInput(owner Owner, input CommentInput) error {
+	if input.RespondsTo == nil {
+		return nil
+	}
+	if owner.IssueKey == nil {
+		return Errorf(apicode.InvalidComment,
+			"responds_to links a comment to an ask or a comment of its issue's conversation tree, and a comment on a project document stands in no tree: send it without responds_to")
+	}
+	for _, member := range []struct {
+		name string
+		set  bool
+	}{
+		{"anchor", input.Anchor != nil}, {"reply_to", input.ReplyTo != nil}, {"ask_id", input.AskID != nil},
+		{"reply_to_block", input.ReplyToBlock != nil}, {"suggestion", input.Suggestion != nil},
+	} {
+		if member.set {
+			return Errorf(apicode.InvalidComment,
+				"%[1]s says where the comment stands, and responds_to stands it beside the row it names: send responds_to, with under where you need it, or %[1]s alone", member.name)
+		}
+	}
+	return nil
+}
+
+// commentRespondsTo reads the row the comment's responds_to names, on the pool, so that a comment
+// that sends no under takes the node that row stands right under as its under, and so a reply to
+// that node's ask or comment, before its deliveries are resolved. The write reads the row again
+// under its lock (readRespondsTo).
+func (s *Server) commentRespondsTo(ctx context.Context, reader model.Actor, owner Owner, input CommentInput) (CommentInput, error) {
+	if input.RespondsTo == nil {
+		return input, nil
+	}
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return input, err
+	}
+	responds, err := readRespondsTo(ctx, pool, reader, Deref(owner.IssueKey), input.RespondsTo, "the comment")
+	if err != nil {
+		return input, err
+	}
+	if input.Under != nil {
+		return input, responds.refuseUnder(*input.Under)
+	}
+	input.Under = &responds.parentAddress
+	return commentUnderInput(owner, input)
+}
+
 func commentUnderInput(owner Owner, input CommentInput) (CommentInput, error) {
 	if input.After != nil && input.Under == nil {
 		return input, Errorf(apicode.InvalidComment, "after places the comment among the nodes under its under: send under with it")
@@ -230,16 +279,6 @@ func afterKey(ctx context.Context, q store.Queryer, issue, under string, after *
 		return "", refused
 	}
 	return key, nil
-}
-
-func afterRank(
-	ctx context.Context, q store.Queryer, who model.Actor, issue, under string, after *string, kind, id string, at time.Time,
-) ([]graphstore.Tuple, error) {
-	key, err := afterKey(ctx, q, issue, under, after, kind, id, at)
-	if err != nil || key == "" {
-		return nil, err
-	}
-	return []graphstore.Tuple{graphstore.RankTuple(kind, id, key, who, at, graphstore.NoEvent)}, nil
 }
 
 func underNodeNames(items []string, kinds []string) string {

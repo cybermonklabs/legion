@@ -54,10 +54,13 @@ type Block struct {
 // Under is a node of an issue's conversation tree that a new ask stands under, by one part_of:
 // its kind, its id and its canonical dispatch:// address, which the ask.opened event names. Rank
 // is the ask's place key among the nodes right under it where the writer named the node right
-// above the ask, or "" where the ask stands at the time it was made.
+// above the ask or a row it responds to, or "" where the ask stands at the time it was made.
+// RespondsKind and RespondsID are the ask or comment right under the same node that the ask
+// responds to (graphstore.TupleRespondsTo), "" for none.
 type Under struct {
-	Kind, ID, Address string
-	Rank              string
+	Kind, ID, Address        string
+	Rank                     string
+	RespondsKind, RespondsID string
 }
 
 // NewFor starts a new ask of the issue, or else of the document, with an id, the transaction's
@@ -139,6 +142,10 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 		facts = append(facts, graphstore.PlacedUnder(graphstore.KindAsk, ask.ID, new.Under.Kind, new.Under.ID, ask.Author, ask.CreatedAt, graphstore.NoEvent))
 		if new.Under.Rank != "" {
 			facts = append(facts, graphstore.RankTuple(graphstore.KindAsk, ask.ID, new.Under.Rank, ask.Author, ask.CreatedAt, graphstore.NoEvent))
+		}
+		if new.Under.RespondsID != "" {
+			facts = append(facts, graphstore.RespondedTo(graphstore.KindAsk, ask.ID, new.Under.RespondsKind, new.Under.RespondsID,
+				ask.Author, ask.CreatedAt, graphstore.NoEvent))
 		}
 	}
 	node := graphstore.PlanUncaused(nodes, facts)

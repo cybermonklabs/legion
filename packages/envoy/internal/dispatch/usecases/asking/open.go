@@ -22,13 +22,16 @@ type NewAsk struct {
 	Under *Under
 }
 
-// Under is the dispatch:// address that a new ask names as the node it is written under, the
-// address of the node right above its place among the nodes under that node or nil, and the reader
-// whose sight judges them: an address of a node that reader may not read names nothing.
+// Under is the dispatch:// address that a new ask names as the node it is written under, or "" where
+// it names none and responds_to says where it stands; the address of the node right above its place
+// among the nodes under that node or nil; the address of the earlier ask or comment beside it that
+// it responds to or nil; and the reader whose sight judges them: an address of a node that reader
+// may not read names nothing.
 type Under struct {
-	Address string
-	After   *string
-	Reader  model.Actor
+	Address    string
+	After      *string
+	RespondsTo *string
+	Reader     model.Actor
 }
 
 // Quoted is the anchor of a new ask, or nothing where the ask quotes nothing. VersionEvent

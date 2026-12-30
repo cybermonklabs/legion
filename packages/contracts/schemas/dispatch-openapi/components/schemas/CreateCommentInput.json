@@ -83,6 +83,13 @@
         "string"
       ]
     },
+    "responds_to": {
+      "description": "The dispatch:// address of an earlier ask or comment of the issue that stands right under the same node of the issue's conversation tree as this comment, dispatch://KEY/ask/\u003cid\u003e or dispatch://KEY/comment/\u003cid\u003e: the row this comment responds to. Without under the comment is written under that same node, and without after it stands after that row and the rows that respond to it.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "suggestion": {
       "properties": {
         "replace_with": {
