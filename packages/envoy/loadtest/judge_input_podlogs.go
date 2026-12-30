@@ -49,7 +49,7 @@ func readStepPodLogs(step string, window reportWindow, driverAgent string) (step
 	if err != nil {
 		return stepPodLogs{}, err
 	}
-	rl := &requestLines{byFamily: map[routeFamily][]int64{}, window: window, agent: driverAgent}
+	rl := &requestLines{byFamily: map[routeFamily][]int64{}, calls: callTallies{}, window: window, agent: driverAgent}
 	if len(logs) == 0 {
 		rl.unread = "the step holds no " + finalLogPrefix + "<pod>" + finalLogSuffix + ", the Dispatch pods' logs the run followed"
 		return stepPodLogs{requests: rl, sweep: &compactionSweepReading{Unmeasured: rl.unread}, recounts: &upkeepRecountReading{Unmeasured: rl.unread}}, nil

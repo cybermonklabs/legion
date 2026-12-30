@@ -291,6 +291,7 @@ steps=(
   "steps 5 and 6's raise and count|$(rline2 "secrets='/work/secrets/background-start-pw." 'sh -c name=')"
   "step 7's start of the worker|$(rline 'scale deployment dispatch-worker --replicas 1')"
   "step 7's Legion window|$(rline "/loadgen/publishing?mode=window")"
+  "the reader of the CI record watch|$(rline2 "secrets='/work/secrets/ci-records-pw." 'sh -c name=')"
   "the window's run|$(rline2 "secrets='/work/secrets/replay-mix-pw." 'sh -c name=')"
   "the window's webhook sender|$(rline2 "secrets='/work/secrets/webhooks-pw." 'sh -c name=')"
   "the read of the window's attribution passes|$(rline '/work/loadgen attribution-passes ')"
@@ -359,6 +360,11 @@ got=$(grep '^pr-subscribers-pw ' "$fake/runner-starts") || fail "replay-mix star
 [[ $got == *"/work/loadgen pr-subscribers -listener http://listener.$ns.svc:9020 -listener-token-file /work/secrets/pr-subscribers-pw."*"/listener-token -nats nats://nats.$ns.svc:4222 -heads /work/copy/seeded-heads.json -copy /work/copy/copy.json -multiple 10 -out /work/steps/pw/pr-subscribers.json" ]] ||
   fail "the subscribers are not loadgen pr-subscribers at the run's multiple on the seeded heads with the listener's token by file: $got"
 grep -qx 'pr-subscribers-pw' "$fake/runner-stops" || fail "replay-mix did not stop loadgen pr-subscribers: $(cat "$fake/runner-stops" 2>/dev/null)"
+got=$(grep '^ci-records-pw ' "$fake/runner-starts") || fail "replay-mix started no loadgen ci-records"
+[[ $got == *"/work/loadgen ci-records -meta /work/steps/pw/meta.json -pg-file /work/secrets/ci-records-pw."*"/pg-url -nats nats://nats.$ns.svc:4222 -heads /work/copy/seeded-heads.json -out /work/steps/pw/ci-records.json" ]] ||
+  fail "the reader of the CI record watch does not read the run's window, the copy's database by file, its NATS and its heads into the step: $got"
+[ "$(grep -xE 'ci-records-pw|pg-pw' "$fake/runner-stops" | paste -sd' ')" = "ci-records-pw pg-pw" ] ||
+  fail "replay-mix did not end the reader of the CI record watch as the window ended, before pg-statements: $(cat "$fake/runner-stops" 2>/dev/null)"
 got=$(grep '^replay-mix-pw ' "$fake/runner-starts") || fail "the window ran no loadgen run"
 [[ $got == *" -step-parts pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream,ci_lane,pr_subscribers,phase,webhooks,attribution "* ]] ||
   fail "the window's run does not declare each harness part, including the CI lane, the phase, webhook sender and, on a seed's copy, the attribution pass: $got"
@@ -389,8 +395,8 @@ jq -e '.clock == {source: "coordinator /proc/uptime CLOCK_BOOTTIME, fixed epoch 
   "$run_dir/steps/pw/phase.json" >/dev/null ||
   fail "phase.json lost a causal domain, common BOOTTIME clock or final watermark: $(cat "$run_dir/steps/pw/phase.json")"
 cmp -s "$run_dir/steps/pw/phase.json" "$fake/runner/work/steps/pw/phase.json" || fail "phase.json did not reach the runner's step directory"
-grep -qF 'rollout.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json' "$fake/kubectl.log" &&
-  grep -qE '^pw [^ ]+ .* background-start\.json background-end\.json( |$)' "$fake/job-files-runs" ||
+grep -qF 'rollout.json phase.json background-before.json background-drain.json background-held.json background-base.json replay-prepared.json' "$fake/kubectl.log" &&
+  grep -qE '^pw [^ ]+ .* background-start\.json background-end\.json .*webhooks\.json( |$)' "$fake/job-files-runs" ||
   fail "replay-mix does not ship the phase's files, the two background counts and the window sender's record with the step's files: $(cat "$fake/job-files-runs")"
 
 ! grep -qF -- ' -c envoy-dispatch --timestamps ' "$fake/kubectl.log" || fail "a pre-window phase that passed read the Dispatch pods' logs"
@@ -626,6 +632,12 @@ for bad in "--phase-duration 5m|--phase-duration belongs to --background-multipl
   run_cluster replay-mix --namespace "$ns" bad --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}" "${flags[@]}"
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "replay-mix took ${bad%%|*}, or refused it otherwise than '${bad#*|}': exit $RC: $(tail -n 3 "$tmp/out")"
 done
+local other_day=$tmp/mix-2026-11-29.json
+jq '.source = {from: "2026-11-29T04:00:00Z", to: "2026-11-30T04:00:00Z"}' "$replay_mix_file" >"$other_day"
+run_cluster replay-mix --namespace "$ns" bad --mix "$agents_mix_file" --rate-multiple 12.5 --session-multiple 12.5 --mix-hour peak --duration 1m "${embed_args[@]}" \
+  --schedule "$replay_schedule_file" --background-multiple 10 --phase-duration 5m --embed-pending 1500 --phase-mix "$other_day" --webhook-rates "$rates"
+{ ((RC != 0)) && grep -F -- "--webhook-rates" "$tmp/out" | grep -qF -- "--phase-mix '$other_day'"; } ||
+  fail "replay-mix took --webhook-rates of another day than --phase-mix's: exit $RC: $(tail -n 3 "$tmp/out")"
 [ ! -d "$run_dir/steps/bad" ] || fail "a refused replay-mix made its step directory"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the pre-window runs exited $RC: $(cat "$tmp/out")"
@@ -637,6 +649,9 @@ for bad in "--background-multiple 2 --phase-duration 1m --embed-pending 1500|who
   run_cluster replay-mix --namespace "$ns" bad --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}" "${flags[@]}"
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "replay-mix took ${bad%%|*}: exit $RC: $(tail -n 3 "$tmp/out")"
 done
+run_cluster replay-mix --namespace "$ns" bad --mix "$agents_mix_file" --rate-multiple 12.5 --session-multiple 12.5 --mix-hour peak --duration 1m "${embed_args[@]}" --schedule "$replay_schedule_file"
+{ ((RC != 0)) && grep -F -- '--github-fake' "$tmp/out" | grep -qF forward-merge; } ||
+  fail "replay-mix took a mix that holds the forward-merge route on a copy with no GitHub fake: exit $RC: $(tail -n 3 "$tmp/out")"
 [ ! -d "$run_dir/steps/bad" ] || fail "a refused replay-mix made its step directory"
 cp -- "$run_dir/state.json" "$tmp/prewindow-all-state.json" || fail "could not keep the run's state.json"
 jq '.layout = "split"' "$tmp/prewindow-all-state.json" >"$run_dir/state.json" || fail "could not mark the run's layout split in state.json"
@@ -652,7 +667,7 @@ FAKE_COPY_SOURCE=seed run_cluster replay-mix --namespace "$ns" nf --mix "$replay
 { [ ! -d "$run_dir/steps/nf" ] && ! grep -qE '^replay-mix-nf ' "$fake/runner-starts"; } || fail "replay-mix started something of a run on a seed's copy with no GitHub fake"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the refused pre-window runs exited $RC: $(cat "$tmp/out")"
-pass "replay-mix refuses before the step is made each malformed phase or sender flag, a phase on layout all, a sender with no GitHub fake, a pre-window phase on a split copy with no GitHub fake, and a seed's run with no --merges-per-day or no --github-fake"
+pass "replay-mix refuses before the step is made each malformed phase or sender flag, a phase on layout all, rates of another day than the mix's or the phase's mix, a sender or a mix with the forward-merge route with no GitHub fake, a pre-window phase on a split copy with no GitHub fake, and a seed's run with no --merges-per-day or no --github-fake"
 }
 
 part_prewindow_stop_pods() {
@@ -665,6 +680,8 @@ jq -n '{items: [
 jq '.items |= map(.metadata.uid = (if .metadata.name == "dispatch-old" then "00000000-0000-4000-a000-000000000003" else "00000000-0000-4000-a000-000000000004" end))' \
   "$fake/stop-old.json" >"$fake/stop-replacement.json"
 printf '0\n' >"$fake/stop-clock"
+jq -n '{kind: "List", items: [("dispatch", "dispatch-rooms") | {kind: "Deployment", metadata: {name: .}}]}' |
+  kubectl -n "$ns" apply --server-side -f - || fail "the setup could not apply the Deployments that step 4 scales"
 # shellcheck disable=SC2016 # expanded by the command under test
 fault='dispatch_replicas() { printf "dispatch 1\ndispatch-rooms 1\ndispatch-worker 1\n"; }
 copy_is_ours() { return 0; }

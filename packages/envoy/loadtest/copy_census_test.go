@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -233,6 +234,97 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 	}
 	if strings.Contains(md, "`PRIV`") {
 		t.Errorf("census markdown names the private key PRIV")
+	}
+}
+
+// TestTheCensusTakesTheLastFullDayWhenTheWindowPassesTheRecoveryPoint: a copy of production, one a
+// dump was restored into or one outside the pod, holds nothing after its recovery point, so a
+// write-target window that ends after it is replaced by the last full UTC day before it, whether
+// the window starts after the recovery point or before it. A window that ends at the recovery point
+// is kept, and so is any window of a seed, whose events are all of the minutes around its end. The
+// record keeps the window asked for beside the one used, and names none when none was asked for.
+func TestTheCensusTakesTheLastFullDayWhenTheWindowPassesTheRecoveryPoint(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "DAYS", 1)
+	recovery := time.Date(2026, 12, 1, 10, 30, 0, 0, time.UTC)
+	day := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	const fixture = "loadtest.fixture"
+	for i, at := range []time.Time{
+		day.Add(-time.Second), day, day.Add(12 * time.Hour), day.Add(24*time.Hour - time.Second),
+		day.Add(24 * time.Hour), day.Add(29 * time.Hour), recovery.Add(time.Hour),
+	} {
+		if _, err := database.Pool.Exec(ctx, `insert into events (project_key, seq, type, actor, payload, notify, created_at)
+			values ('DAYS', $1, $2, '{"kind":"user","id":"alice"}', '{}', false, $3)`, 1000+i, fixture, at); err != nil {
+			t.Fatalf("write the event of %s: %v", at, err)
+		}
+	}
+	const seed, outside, dump = "a seed", "outside the pod", "a dump"
+	lastFull := reportWindow{From: day, To: day.Add(24 * time.Hour)}
+	later := reportWindow{From: day.Add(5 * 24 * time.Hour), To: day.Add(6 * 24 * time.Hour)}
+	across := reportWindow{From: day.Add(28 * time.Hour), To: day.Add(52 * time.Hour)}
+	upTo := reportWindow{From: recovery.Add(-24 * time.Hour), To: recovery}
+	for _, c := range []struct {
+		copyOf, window string
+		asked          *reportWindow
+		used           reportWindow
+		events         int64
+	}{
+		{seed, "across the recovery point", &across, across, 2},
+		{outside, "after the recovery point", &later, lastFull, 3},
+		{dump, "after the recovery point", &later, lastFull, 3},
+		{dump, "across the recovery point", &across, lastFull, 3},
+		{dump, "up to the recovery point", &upTo, upTo, 4},
+		{dump, "that nobody asked for", nil, upTo, 4},
+	} {
+		target := copyTargetInfo{Tier: "storetest"}
+		switch c.copyOf {
+		case outside:
+			target.Tier = "cloudsql"
+		case dump:
+			conn, err := database.Pool.Acquire(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = writeRestoreSource(ctx, conn.Conn(), copySource{Kind: copySourceDump, SnapshotTime: recovery, BuildStartedAt: recovery})
+			conn.Release()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		var from, to time.Time
+		if c.asked != nil {
+			from, to = c.asked.From, c.asked.To
+		}
+		rec, err := runCopyCensus(ctx, database.Pool, recovery, from, to, target)
+		if err != nil {
+			t.Fatalf("the census of %s, with a window %s: %v", c.copyOf, c.window, err)
+		}
+		raw, err := json.Marshal(rec.WriteTargets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			From, To time.Time
+			Asked    *reportWindow
+			Targets  []copyWriteTarget
+		}
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if used := (reportWindow{From: got.From, To: got.To}); used != c.used || !reflect.DeepEqual(got.Asked, c.asked) {
+			t.Errorf("the census of %s, with a window %s, names the window used %v and asked for %v, want %v and %v", c.copyOf, c.window, used, got.Asked, c.used, c.asked)
+		}
+		var events int64
+		for _, target := range got.Targets {
+			if target.EventType == fixture && target.Project == "DAYS" {
+				events = target.Count
+			}
+		}
+		if events != c.events {
+			t.Errorf("the census of %s, with a window %s, counts %d events, want %d", c.copyOf, c.window, events, c.events)
+		}
 	}
 }
 
