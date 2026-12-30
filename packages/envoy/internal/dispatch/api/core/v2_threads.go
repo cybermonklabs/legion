@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 
-	"errors"
 	"fmt"
 	"net/http"
 
@@ -56,11 +55,9 @@ const MessageThreadText = "Each thread is one row: its root message's own fields
 	"attempts in deliveries, and replies, every message replying to it, oldest first, each with its own attempts."
 
 func (s *Server) ReadHeldV2(ctx context.Context, id, what, exists string, missing error, more ...any) error {
-	held := false
-	if _, err := uuid.Parse(id); err == nil && !HidesID(ctx, id) {
-		if err := s.Deps.Store.Pool.QueryRow(ctx, exists, append([]any{id}, more...)...).Scan(&held); err != nil {
-			return fmt.Errorf("read whether the %s exists: %w", what, err)
-		}
+	held, err := HeldV2(ctx, s.Deps.Store.Pool, id, what, exists, more...)
+	if err != nil {
+		return err
 	}
 	if !held {
 		return missing
@@ -76,14 +73,14 @@ func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what,
 	return refusal == nil
 }
 
-var errNotHeldV2 = errors.New("no row has the id")
-
-func (s *Server) HeldV2(r *http.Request, id, what, exists string, more ...any) (held bool, err error) {
-	err = s.ReadHeldV2(r.Context(), id, what, exists, errNotHeldV2, more...)
-	if errors.Is(err, errNotHeldV2) {
+func HeldV2(ctx context.Context, q Queryer, id, what, exists string, more ...any) (held bool, err error) {
+	if _, err := uuid.Parse(id); err != nil || HidesID(ctx, id) {
 		return false, nil
 	}
-	return err == nil, err
+	if err := q.QueryRow(ctx, exists, append([]any{id}, more...)...).Scan(&held); err != nil {
+		return false, fmt.Errorf("read whether the %s exists: %w", what, err)
+	}
+	return held, nil
 }
 
 const MessageHeldSQL = `select exists (select 1 from messages where id = $1)`

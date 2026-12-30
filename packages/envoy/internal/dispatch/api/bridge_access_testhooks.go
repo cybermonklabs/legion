@@ -7,7 +7,6 @@ import (
 
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -55,33 +54,29 @@ var RegisterAuthSecondsForTest = registerAuthSeconds
 
 var RouteFactsOfForTest = routeFactsOf
 
-var ServerAllowedProjectLoginForTest = (*server).AllowedProjectLogin
-
 func ServerAuthSecondsForTest(v *server) **metrics.Histogram { return &v.AuthSeconds }
-
-func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.BetweenPersonPageReads }
+func ServerBetweenPersonPageReadsForTest(v *server) *func()  { return &v.BetweenPersonPageReads }
 
 var ServerChangeIssueStatusForTest = (*server).changeIssueStatus
 
-var ServerDecideBrokerTokenForTest = (*server).decideBrokerToken
-
 var ServerDefineSubjectForTest = (*server).defineSubject
-
 var ServerDocumentSocketStillReadsRoomForTest = (*server).documentSocketStillReadsRoom
-
-var ServerDrainBeforeAnswerForTest = (*server).drainBeforeAnswer
 
 var ServerHiddenDocumentAnswerForTest = (*server).hiddenDocumentAnswer
 
+var ServerJudgeSignInForTest = (*server).judgeSignIn
+
+var ServerJudgeV2AuthoritiesForTest = (*server).judgeV2Authorities
+
+var ServerJudgeV2BodyForTest = (*server).judgeV2Body
+
 var ServerLeaveOutPastWaitingOnForTest = (*server).LeaveOutPastWaitingOn
+
+var ServerListSessionAnswersForTest = (*server).listSessionAnswers
 
 func ServerLiveChecksAwaitingUpgradeForTest(v *server) *atomic.Int64 {
 	return &v.LiveChecksAwaitingUpgrade
 }
-
-func ServerLoneCRCallersForTest(v *server) *auth.CallerLog { return &v.LoneCRCallers }
-
-var ServerRefuseLimitedTokenForTest = (*server).RefuseLimitedToken
 
 func ServerSearchLogKeyForTest(v *server) []byte { return v.SearchLogKey }
 
@@ -104,7 +99,5 @@ const StoredFilePickerUploadForTest = storedFilePickerUpload
 const TextNotFoundMessageForTest = textNotFoundMessage
 
 var TokenScopesForTest = tokenScopes
-
-var VaryOnDisplayTreesForTest = varyOnDisplayTrees
 
 var WithDocumentSocketCallerForTest = withDocumentSocketCaller

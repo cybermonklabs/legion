@@ -37,8 +37,8 @@ func projectStatusControllerMatches(ctx context.Context, q Queryer, writer Issue
 	return projectControllerMatches(ctx, q, writer, project, controllerStatusSessionSelect)
 }
 
-func lockProjectStatusControllerMatch(ctx context.Context, tx pgx.Tx, writer IssueWriter, project string) (bool, error) {
-	return projectControllerMatches(ctx, tx, writer, project, controllerStatusSessionSelect+` for share`)
+func lockProjectStatusControllerMatch(ctx context.Context, q Queryer, writer IssueWriter, project string) (bool, error) {
+	return projectControllerMatches(ctx, q, writer, project, controllerStatusSessionSelect+` for share`)
 }
 
 func projectP0ControllerMatches(ctx context.Context, q Queryer, writer IssueWriter, project string) (bool, error) {
@@ -46,9 +46,14 @@ func projectP0ControllerMatches(ctx context.Context, q Queryer, writer IssueWrit
 	return projectControllerMatches(ctx, q, writer, project, controllerP0SessionSelect)
 }
 
-func LockProjectP0ControllerMatch(ctx context.Context, tx pgx.Tx, project, session string) (bool, error) {
+func LockProjectP0ControllerMatch(ctx context.Context, q Queryer, project, session string) (bool, error) {
 	defer AuthTimeOf(ctx).Span()()
-	return queryProjectControllerMatch(ctx, tx, controllerP0SessionSelect+` for share`, project, session)
+	return queryProjectControllerMatch(ctx, q, controllerP0SessionSelect+` for share`, project, session)
+}
+
+func readProjectP0ControllerMatch(ctx context.Context, q Queryer, project, session string) (bool, error) {
+	defer AuthTimeOf(ctx).Span()()
+	return queryProjectControllerMatch(ctx, q, controllerP0SessionSelect, project, session)
 }
 
 func projectControllerMatches(ctx context.Context, q Queryer, writer IssueWriter, project, statement string) (bool, error) {

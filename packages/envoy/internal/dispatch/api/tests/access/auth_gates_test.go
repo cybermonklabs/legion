@@ -215,9 +215,9 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		return map[string]any{"project": own.Key, "title": title, "parent": parent, "blocked_by": []string{own.Issue}, "force": true}
 	}
 	return []apitest.GateRow{
-		{What: "a person's read of an issue", Gate: "core.(*Server).SightOf", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue, nil)},
+		{What: "a person's read of an issue", Gate: "core.ReadSightRow", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue, nil)},
 		{What: "a person's read of an issue's subscribers", Gate: "core.IssueProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/subscribers", nil)},
-		{What: "a person's read of an issue's references", Gate: "core.(*Server).SightOf", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/references", nil)},
+		{What: "a person's read of an issue's references", Gate: "core.ReadSightRow", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/references", nil)},
 		{What: "a person's read of an issue's events", Gate: "core.(*Server).EventSeesUnknownReplySource", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/events", nil)},
 		{What: "a person's read of what an issue waits on", Gate: "core.askSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/legion", nil)},
 		{What: "a person's read of the Legion board", Gate: "core.AsksSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/projects/"+own.Key+"/legion/board", nil)},
@@ -253,7 +253,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a credential's result of a check", Gate: "core.IssueProject", Status: http.StatusOK, Send: by(apitest.ScopedToken, http.MethodPost, issue+"/results/dry-run", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))},
 		{What: "a credential's retraction of a result", Gate: "core.IssueProject", Status: http.StatusCreated, Send: by(apitest.ScopedToken, http.MethodPost, "/api/v1/results/"+own.Result+"/retract", map[string]any{"reason": "It read another commit."})},
 		{What: "a credential's read of a head's checks", Gate: "api.(*server).getCIVerification", Status: http.StatusNotFound, Send: by(apitest.ScopedToken, http.MethodGet, apitest.CiVerificationPath("v1", own.Issue, apitest.CiVerificationHead()), nil)},
-		{What: "an approve-only token's answer to an ask", Gate: "api.(*server).askKind", Status: http.StatusForbidden, Send: func() *httptest.ResponseRecorder {
+		{What: "an approve-only token's answer to an ask", Gate: "api.askKind", Status: http.StatusForbidden, Send: func() *httptest.ResponseRecorder {
 			answer := caller.Presenting(t, http.MethodPost, "/api/v1/asks/"+own.Ask+"/answer", approver, map[string]any{"text": "This way.", "expected_edited_at": nil})
 			answer.Header.Set(contracts.IdempotencyKeyHeader, "an-approve-only-answer")
 			return rig.Serve(answer)
@@ -353,15 +353,15 @@ func limitedMemberGateRows(t *testing.T, gates *testserver.GateReads) []apitest.
 		return gates.Inside(timed, asked, func(r *http.Request) error { return gate(r.Context()) })
 	}
 	return []apitest.GateRow{
-		{What: "their issue given to another person", Gate: "core.(*Server).AllowedProjectLogin", Status: http.StatusOK, Send: send(http.MethodPatch, issue, map[string]any{"assignee": apitest.NamedPersonAuthor})},
-		{What: "their mention of another person", Gate: "core.visiblePersonMentions", Status: http.StatusCreated, Send: send(http.MethodPost, issue+"/comments",
+		{What: "their issue given to another person", Gate: "core.AllowedProjectLogin", Status: http.StatusOK, Send: send(http.MethodPatch, issue, map[string]any{"assignee": apitest.NamedPersonAuthor})},
+		{What: "their mention of another person", Gate: "core.VisiblePersonMentions", Status: http.StatusCreated, Send: send(http.MethodPost, issue+"/comments",
 			map[string]any{"body": "The notes are ready.", "mentions": []map[string]string{{"target": "person:" + apitest.NamedPersonAuthor}}})},
 		{What: "their read of an issue's events", Gate: "core.(*namedPeopleFilter).names", Status: http.StatusOK, Send: send(http.MethodGet, issue+"/events", nil)},
 		{What: "their edit beside another person's", Gate: "core.(*Server).participantsSeen", Status: http.StatusConflict, Send: inside(func(context.Context) error {
 			return &docs.ErrEditLost{ArtifactID: document, Participants: []model.Actor{{Kind: "user", ID: apitest.NamedPersonAuthor}}}
 		})},
 		{What: "their read of an ask at a past time", Gate: "core.ReadAskSeen", Status: http.StatusOK, Send: atPresentCut("/api/v1/asks/" + ask)},
-		{What: "their read of an issue's asks at a past time", Gate: "core.(*Server).SightOf", Status: http.StatusOK, Send: atPresentCut(issue + "/asks")},
+		{What: "their read of an issue's asks at a past time", Gate: "core.ReadSightRow", Status: http.StatusOK, Send: atPresentCut(issue + "/asks")},
 		{What: "their read of a past ask", Gate: "core.(*Server).LeaveOutPastWaitingOn", Status: http.StatusOK, Send: inside(func(ctx context.Context) error {
 			past := asof.WithCut(ctx, asof.CutAt(time.Now()))
 			return api.ServerLeaveOutPastWaitingOnForTest(timed, past, []model.Ask{{ID: ask, WaitingOnPerson: apitest.AccessRestricted}}, func(int) string { return "" })

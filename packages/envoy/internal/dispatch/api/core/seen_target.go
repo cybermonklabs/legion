@@ -41,10 +41,14 @@ type hiddenNames struct {
 }
 
 func MarkHidden(r *http.Request, ids, issues []string) *http.Request {
-	held, _ := r.Context().Value(hiddenKey{}).(hiddenNames)
-	return r.WithContext(context.WithValue(r.Context(), hiddenKey{}, hiddenNames{
+	return r.WithContext(WithHidden(r.Context(), ids, issues))
+}
+
+func WithHidden(ctx context.Context, ids, issues []string) context.Context {
+	held, _ := ctx.Value(hiddenKey{}).(hiddenNames)
+	return context.WithValue(ctx, hiddenKey{}, hiddenNames{
 		ids: slices.Concat(held.ids, ids), issues: slices.Concat(held.issues, issues),
-	}))
+	})
 }
 
 func HidesID(ctx context.Context, id string) bool {
@@ -61,6 +65,6 @@ func HidesIssue(ctx context.Context, key string) bool {
 	return slices.Contains(held.issues, key)
 }
 
-func HidesPathTarget(r *http.Request) bool {
-	return HidesID(r.Context(), r.PathValue("id")) || HidesIssue(r.Context(), r.PathValue("key"))
+func HidesPathTarget(ctx context.Context, path PathValues) bool {
+	return HidesID(ctx, path.PathValue("id")) || HidesIssue(ctx, path.PathValue("key"))
 }
