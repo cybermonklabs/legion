@@ -39,7 +39,6 @@ export interface MarginProps {
   collapsed?: boolean;
   onCollapsedChange?(collapsed: boolean): void;
   onWidthChange?(width: number): void;
-  openListRequest?: { readonly locationKey: string };
   width?: number;
 }
 
@@ -48,7 +47,6 @@ export function Margin({
   collapsed,
   onCollapsedChange,
   onWidthChange,
-  openListRequest,
   width,
 }: MarginProps): ReactNode {
   const { key } = useLocation();
@@ -61,7 +59,6 @@ export function Margin({
     return () => acts.abort();
   }, [given, key]);
   const model = useMarginSheet(addressActs);
-  const reach = model.sheet.reach;
   const {
     columnShown,
     draws,
@@ -70,20 +67,6 @@ export function Margin({
     railShown,
     width: marginWidth,
   } = useMarginLayout({ collapsed, width });
-  const handledListRequest = useRef<typeof openListRequest>(undefined);
-  useEffect(() => {
-    if (
-      !columnShown ||
-      drawer !== undefined ||
-      isCompactViewport ||
-      openListRequest?.locationKey !== key ||
-      openListRequest === handledListRequest.current
-    ) {
-      return;
-    }
-    handledListRequest.current = openListRequest;
-    reach();
-  }, [columnShown, drawer, isCompactViewport, key, openListRequest, reach]);
   const resizePointer = useRef<
     { pointerId: number; startWidth: number; startX: number } | undefined
   >(undefined);
@@ -149,7 +132,6 @@ export function Margin({
               if (model.composer !== undefined) {
                 grantComposeFocus(model.composer.anchor.artifact);
               }
-              reach();
               onCollapsedChange?.(false);
             }}
             type="button"

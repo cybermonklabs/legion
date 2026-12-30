@@ -143,12 +143,6 @@ export function useMarginSheet(
   const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
   const [sheetThreadKey, setSheetThreadKey] = useState<string>();
   const [showResolved, setShowResolved] = useState(false);
-  const [reachedIssue, setReachedIssue] = useState<string>();
-  const reach = useCallback(() => {
-    if (issueKey !== undefined && !newPage && reachedIssue !== issueKey) {
-      setReachedIssue(issueKey);
-    }
-  }, [issueKey, newPage, reachedIssue]);
   const readerClosed = useRef({ review: false, thread: false });
   const openReview = useCallback((ownerId: string) => {
     readerClosed.current.review = false;
@@ -173,15 +167,11 @@ export function useMarginSheet(
     sheetReplyKey,
     { untilDeadline: true }
   );
-  const closeThread = useCallback(
-    (revealList = false) => {
-      if (sheetReplySendingNow()) return;
-      readerClosed.current.thread = true;
-      setSheetThreadKey(undefined);
-      if (revealList) reach();
-    },
-    [reach, sheetReplySendingNow]
-  );
+  const closeThread = useCallback(() => {
+    if (sheetReplySendingNow()) return;
+    readerClosed.current.thread = true;
+    setSheetThreadKey(undefined);
+  }, [sheetReplySendingNow]);
   const marginRef = useRef<HTMLElement>(null);
   const issue = useQuery({
     ...issueQuery(issueKey, newPage),
@@ -199,9 +189,8 @@ export function useMarginSheet(
     () => ({
       everyAskAtOnce: newPage,
       issueRead: !issue.isPending,
-      reached: issueKey !== undefined && reachedIssue === issueKey,
     }),
-    [issue.isPending, issueKey, newPage, reachedIssue]
+    [issue.isPending, newPage]
   );
   const visibleArtifactId = visibleArtifact?.id;
   const documentCompose =
@@ -741,7 +730,6 @@ export function useMarginSheet(
       closedByReader: (dialog) => readerClosed.current[dialog],
       closeThread,
       expanded: sheetExpanded,
-      reach,
       replySending: sheetReplySending,
       thread: sheetThreadKey === undefined ? undefined : threadsByKey.get(sheetThreadKey),
       toggle: toggleSheet,

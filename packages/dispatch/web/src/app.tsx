@@ -71,7 +71,6 @@ import {
 } from "./features/issue-page/margin-slot";
 import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
 import { continuesExpiredFollowing } from "./features/issue-page/slots/following";
-import type { MarginProps } from "./features/margin/Margin";
 import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
@@ -635,7 +634,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     (stored) => stored === "hidden",
     (hidden) => (hidden ? "hidden" : "shown")
   );
-  const [marginListRequest, setMarginListRequest] = useState<MarginProps["openListRequest"]>();
   const [marginWidth, setMarginWidth] = useUserPreference(
     "shell.margin-width",
     (storedWidth) => {
@@ -655,9 +653,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const agentSheetTrigger = useRef<HTMLButtonElement>(null);
   if (agentSheetOpen && (!workspace.shown || !isCompactViewport)) setAgentSheetOpen(false);
   const location = useLocation();
-  if (marginListRequest !== undefined && marginListRequest.locationKey !== location.key) {
-    setMarginListRequest(undefined);
-  }
   const [issuePageChoice] = useIssuePageChoice();
   const issueFrame =
     issuePageChoice === "outline" &&
@@ -889,7 +884,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           label: "Toggle margin",
           run: () => {
             armBarFor(document.activeElement);
-            setMarginListRequest(marginHidden ? { locationKey: location.key } : undefined);
             setMarginHidden(!marginHidden);
           },
           when: () => !isCompactViewport && hasMargin,
@@ -1183,7 +1177,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
               collapsed={marginHidden}
               onCollapsedChange={setMarginHidden}
               onWidthChange={setMarginWidth}
-              openListRequest={marginListRequest}
               width={marginWidth}
             />
           </ErrorBoundary>

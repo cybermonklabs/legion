@@ -415,11 +415,15 @@ export function useMarginItems(
   });
   const showsDecisions =
     owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
-  const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id, {
-    everyAskAtOnce: asksRead?.everyAskAtOnce ?? !(showsDecisions && tab === "comments"),
-    issueRead: asksRead?.issueRead ?? true,
-    reached: (asksRead?.reached ?? false) || tab === "pinned",
-  });
+  const answeredAsks = useAnsweredAsks(
+    owner,
+    visibleArtifact?.id,
+    {
+      everyAskAtOnce: asksRead?.everyAskAtOnce ?? !(showsDecisions && tab === "comments"),
+      issueRead: asksRead?.issueRead ?? true,
+    },
+    tab === "pinned"
+  );
   usePageReadsPending(owner !== undefined && answeredAsks.pending);
   const pinnedMarkers = useMemo(() => pinnedConversations(dismissed), [dismissed]);
   const pinnedMessageIds = useMemo(
