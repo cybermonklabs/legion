@@ -168,14 +168,15 @@ func TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt(t *testing.T) {
 }
 
 // The first form of the filtered count pass's author index served a test of author ->> 'id'
-// (SearchItemsAuthorIDSQL). The build replaces it, and the index it leaves serves the pass alone.
+// (FilteredPassAuthorIDSQL). The build replaces it, and the index it leaves serves the pass and no such
+// test; a query by project and kind can still read it.
 func TestTheFilteredPassAuthorIndexServesNoTestOfAuthorArrowArrowID(t *testing.T) {
 	t.Parallel()
 	store := withoutSearchIndexes(t)
 	ctx := context.Background()
 	const index = "search_items_project_kind_author"
 	const ofOneKind = `select ctid from search_items where kind = 'comment' and author ->> 'id' = 'someone@example.com'`
-	const ofThePass = `select ctid from search_items where project_key = 'CORE' and kind = 'comment' and (` + SearchItemsAuthorIDSQL + `) = 'someone@example.com'`
+	const ofThePass = `select ctid from search_items where project_key = 'CORE' and kind = 'comment' and (` + FilteredPassAuthorIDSQL + `) = 'someone@example.com'`
 	onlyIndex := func() []string {
 		t.Helper()
 		rows, err := store.Pool.Query(ctx, `select 'drop index ' || c.relname from pg_index i join pg_class c on c.oid = i.indexrelid
@@ -221,7 +222,7 @@ func TestTheFilteredPassAuthorIndexServesNoTestOfAuthorArrowArrowID(t *testing.T
 		t.Fatalf("%d indexes are named after %s once the first form is replaced, want 1", forms, index)
 	}
 	requireServes(ofOneKind, "author ->> 'id'", false, "with the index of this build")
-	requireServes(ofThePass, SearchItemsAuthorIDSQL, true, "with the index of this build")
+	requireServes(ofThePass, FilteredPassAuthorIDSQL, true, "with the index of this build")
 }
 
 // FilteredPassIndexesCurrentSQL holds only while each of the filtered count pass's four indexes is

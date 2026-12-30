@@ -203,7 +203,7 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 		}
 		if !hasIndex {
 			apitest.SeedExec(t, w.database, "provision the fixture's pass index",
-				`create index search_items_project_kind_author on public.search_items using btree (project_key, kind, ((`+store.SearchItemsAuthorIDSQL+`)))`)
+				`create index search_items_project_kind_author on public.search_items using btree (project_key, kind, ((`+store.FilteredPassAuthorIDSQL+`)))`)
 		}
 		requireFilteredIndexesReady(t, w.database, true)
 		apitest.SeedExec(t, w.database, "drop a pass index", `drop index public.search_items_project_kind_author`)
@@ -311,7 +311,7 @@ func requireFilteredIndexesReady(t *testing.T, database *store.Store, ready bool
 
 // The filtered count pass finds an author's items by the author in its author index, in the statement
 // a search sends. The control is that statement with the author's id written as author ->> 'id', which
-// the index does not serve (store.SearchItemsAuthorIDSQL).
+// the index does not serve (store.FilteredPassAuthorIDSQL).
 func TestTheFilteredPassFindsAnAuthorsItemsByTheAuthorInItsIndex(t *testing.T) {
 	t.Parallel()
 	const index = "search_items_project_kind_author"
@@ -322,16 +322,16 @@ func TestTheFilteredPassFindsAnAuthorsItemsByTheAuthorInItsIndex(t *testing.T) {
 	options.Clock, options.Tracer = w.clock, tracer
 	_, _, _, w.served = testserver.NewRegisteredTestServer(t, options)
 	author := filteredFilters[slices.IndexFunc(filteredFilters, func(filter filteredFilter) bool { return filter.name == "author" })]
-	requireByAuthor := func(t testing.TB, plan json.RawMessage) {
+	requireByAuthor := func(t testing.TB, plan json.RawMessage, author string) {
 		t.Helper()
 		var reads []string
 		for _, scan := range explaintest.IndexScans(t, plan) {
-			if scan.Index == index && strings.Contains(scan.Cond, store.SearchItemsAuthorIDSQL) {
+			if scan.Index == index && strings.Contains(scan.Cond, author) {
 				return
 			}
 			reads = append(reads, scan.Index+" by "+scan.Cond)
 		}
-		t.Errorf("the pass reads no %s by the author; it reads:\n  %s", index, strings.Join(reads, "\n  "))
+		t.Errorf("the pass reads no %s by %s; it reads:\n  %s", index, author, strings.Join(reads, "\n  "))
 	}
 	for _, kind := range filteredKinds {
 		t.Run(kind, func(t *testing.T) {
@@ -346,10 +346,11 @@ func TestTheFilteredPassFindsAnAuthorsItemsByTheAuthorInItsIndex(t *testing.T) {
 			planned := func(sql string) json.RawMessage {
 				return explaintest.AnalyzedPlanUnder(t, t.Context(), w.database.Pool, sql, []string{"set local enable_seqscan = off"}, forcedWalkArgs(sent[0].args)...)
 			}
-			requireByAuthor(t, planned(sent[0].sql))
-			asArrow := planned(strings.ReplaceAll(sent[0].sql, store.SearchItemsAuthorIDSQL, "author ->> 'id'"))
-			explaintest.RequireControlFails(t, "the pass by author ->> 'id'", "the control", "a pass that finds an author's items from one that tests each item of the kind", asArrow,
-				func(tb testing.TB) { requireByAuthor(tb, asArrow) })
+			requireByAuthor(t, planned(sent[0].sql), store.FilteredPassAuthorIDSQL)
+			const arrow = "author ->> 'id'"
+			asArrow := planned(strings.ReplaceAll(sent[0].sql, store.FilteredPassAuthorIDSQL, arrow))
+			explaintest.RequireControlFails(t, "the pass by "+arrow, "the control", "a pass that finds an author's items from one that tests each item of the kind", asArrow,
+				func(tb testing.TB) { requireByAuthor(tb, asArrow, arrow) })
 		})
 	}
 }
