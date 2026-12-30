@@ -248,6 +248,21 @@ class PackagePartsStepTest(BuildAndTestStep):
                 self.assertEqual(ran.returncode, 0, ran.stderr)
                 self.assertEqual(ran.stdout, "cleanup\n" if changed else "")
 
+    def test_the_build_service_keeps_the_disk_and_still_reserves_room_for_reports(self):
+        setup = 'PATH=/dev/null; df() { :; }; sudo() { echo "sudo $1"; }; fallocate() { echo "reserve $2"; }\n'
+        oidc = dict(ACTIONS_ID_TOKEN_REQUEST_URL="https://token.invalid")
+        deletes = "sudo rm\nsudo docker\n"
+        keeps = "Build service: Build and test runs its actions on the build service, so this step deletes nothing.\n"
+        # build-service.sh signs in only with both the secret and an OIDC token; with either missing,
+        # Build and test runs its actions on this runner, which needs the room.
+        for given, deleted in [({}, deletes), (oidc, deletes), (dict(LEGION_BUILD_SERVICE="false", **oidc), deletes),
+                               (dict(LEGION_BUILD_SERVICE="true"), deletes),
+                               (dict(LEGION_BUILD_SERVICE="true", **oidc), keeps)]:
+            with self.subTest(given=given):
+                ran = self.bash(setup + STEPS["Free disk space"], self.temp, **given)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertEqual(ran.stdout, deleted + "reserve 256M\n")
+
     @classmethod
     def metadata(cls, part):
         receipt = f"{cls.environment['GITHUB_RUN_ID']}:{cls.environment['GITHUB_RUN_ATTEMPT']}:{part}"
