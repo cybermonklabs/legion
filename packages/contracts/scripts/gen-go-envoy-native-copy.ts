@@ -3,11 +3,12 @@ import {
   goImports,
   goPlainText,
   goStruct,
-  goWords,
   readFunction,
   renderGoForms,
+  wordGuards,
   writeCondition,
 } from "./gen-go-envoy-native-forms";
+import { SESSION_HEADER_NAMES } from "./gen-go-envoy-native-session-mail";
 import { checkListed, goConstBlock } from "./gen-go-words";
 
 const BOUNDS: Readonly<Record<string, readonly [string, number]>> = {
@@ -40,17 +41,19 @@ const DOCS = {
 export function renderEnvoyNativeCopyGo(): string {
   checkListed("src/envoy-native-copy.ts", copy, [...Object.keys(BOUNDS), ...TABLES]);
   const headers = copy.COPY_HEADER_FIELDS;
-  const constant = (field: (typeof headers)[number]) => `CopyHeader${field.go}`;
+  const live: Readonly<Record<string, string>> = SESSION_HEADER_NAMES;
+  const constant = (field: (typeof headers)[number]) => live[field.name] ?? `Header${field.go}`;
   const sources = headers.filter((field) => "absentWith" in field).map((field) => field.go);
   const body = `${goConstBlock(
     "// The bounds of a stored copy's text, its mention keys and body, of a project_removed word's body,\n// and of a copy's and a gap entry's header block and a gap entry's body, each derived in\n// src/envoy-native-copy.ts.",
     Object.values(BOUNDS)
   )}
 ${goConstBlock(
-  "// The headers of a stored copy. Generated from COPY_HEADER_FIELDS.",
-  headers.map((field) => [constant(field), field.header])
+  "// The headers of a stored copy beside those of a live copy (HeaderMailboxID and the names after it).\n// Generated from COPY_HEADER_FIELDS.",
+  headers.filter((field) => !(field.name in live)).map((field) => [constant(field), field.header])
 )}
-${goWords(HEADER_FORMS)}
+// copyKindWords is every kind that fan-out writes, in COPY_KINDS's order.
+var copyKindWords = append(slices.Clone(sessionMailCopyKinds), SessionLiveGap)
 
 ${goStruct(
   HEADER_FORMS,
@@ -63,7 +66,8 @@ var copyHeaderFields = [][2]string{${headers
     .join(", ")}}
 
 // ParseCopyHeader reads the headers of a stored copy or a gap entry, and refuses a missing, doubled
-// or malformed one, one that the entry does not hold, and a transport header.
+// or malformed one, one that the entry does not hold, and a transport header. It takes a kind that
+// fan-out does not list, as a newer release writes, where the kind is a session word.
 func ParseCopyHeader(lines map[string][]string) (CopyHeader, error) {
 r := readHeaderRecord("copy header", lines, copyHeaderFields)
 v := readCopyHeader(r)
@@ -71,9 +75,9 @@ return *v, r.failed()
 }
 
 // Encode writes the headers that v holds, without transport headers, and refuses what
-// ParseCopyHeader refuses.
+// ParseCopyHeader refuses and a kind that fan-out does not list.
 func (v CopyHeader) Encode() (map[string][]string, error) {
-lines := make(map[string][]string, ${headers.length})
+${wordGuards(HEADER_FORMS, "CopyHeader")}lines := make(map[string][]string, ${headers.length})
 ${headers
   .map((field) => {
     const write = `lines[${constant(field)}] = []string{${goPlainText(field, `v.${field.go}`)}}`;

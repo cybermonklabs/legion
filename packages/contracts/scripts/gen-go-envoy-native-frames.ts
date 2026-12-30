@@ -92,8 +92,6 @@ import {
   SESSION_SERVICE_FRAME_HEADER_BASE_BYTES,
   SOURCE_SEQ_HEADER,
   SOURCE_STREAM_ID_HEADER,
-  STORE_IDENTITY_MAX_BYTES,
-  STORE_IDENTITY_PATTERN,
   STORED_READ_ITEM_FIXED_MAX_BYTES,
   STORED_READ_MAX_WAIT_MS,
   STORED_READ_PAGE_MAX_ITEMS,
@@ -238,7 +236,6 @@ ${constBlock(
     ["NatsSizeFieldMaxDigits", NATS_SIZE_FIELD_MAX_DIGITS],
     ["NatsSubscriptionIDMaxDigits", NATS_SUBSCRIPTION_ID_MAX_DIGITS],
     ["StreamIDMaxBytes", STREAM_ID_MAX_BYTES],
-    ["StoreIdentityMaxBytes", STORE_IDENTITY_MAX_BYTES],
     ["ProjectKeyMaxBytes", PROJECT_KEY_MAX_BYTES],
     ["JetStreamHeaderMaxBytes", JETSTREAM_HEADER_MAX_BYTES],
     ["JSONSequenceMax", JSON_SEQUENCE_MAX],
@@ -316,9 +313,5 @@ ${constBlock(
 // streamIDPattern is STREAM_ID_PATTERN of src/envoy-native-frames.ts, the form of a mailbox or
 // source stream identity (ValidStreamID).
 var streamIDPattern = ${goRegexp(STREAM_ID_PATTERN)}
-
-// storeIdentityPattern is STORE_IDENTITY_PATTERN of src/envoy-native-frames.ts, the form of a
-// mailbox or log identity of fan-out's copies and forms (ValidStoreIdentity).
-var storeIdentityPattern = ${goRegexp(STORE_IDENTITY_PATTERN)}
 `;
 }

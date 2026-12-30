@@ -6,6 +6,6 @@
  	}
 -	v.Began = readKnown(r, "began", readFanoutBegan)
 +	v.Began = readFanoutBegan(r.object("began", r.fields["began"]))
- 	v.MailboxID = r.matching("mailbox_id", ValidStoreIdentity, "a store identity")
- 	v.MailboxSeq = r.uintText("mailbox_seq", 0, JSONSequenceMax)
- 	v.NamedSeq = r.uintText("named_seq", 0, JSONSequenceMax)
+ 	v.MailboxID = r.storeID("mailbox_id")
+ 	v.MailboxSeq = r.uintText("mailbox_seq", 0)
+ 	v.NamedSeq = r.uintText("named_seq", 0)

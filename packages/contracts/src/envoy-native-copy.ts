@@ -5,17 +5,23 @@ import {
   type Forms,
   type FormValue,
   formMaxBytes,
+  listedWord,
   plainTextMaxBytes,
   readFormObject,
 } from "./envoy-native-forms";
 import { NATS_MSG_ID_HEADER, NATS_TTL_HEADER, type NativeHeaders } from "./envoy-native-frames";
 import { SESSION_WORD_MAX_BYTES } from "./envoy-native-session-call";
+import {
+  SESSION_LIVE_GAP,
+  SESSION_LIVE_HEADERS,
+  SESSION_MAIL_COPY_KINDS,
+} from "./envoy-native-session-mail";
 
 export const COPY_TEXT_MAX_BYTES = 1_000_000;
 export const COPY_MENTION_KEYS_MAX_BYTES = 16_384;
 export const COPY_PUBLISHERS = ["agent", "dispatch", "github", "envoy", "legion-daemon"] as const;
 export type CopyPublisher = (typeof COPY_PUBLISHERS)[number];
-export const COPY_KINDS = ["message", "too_large", "project_removed", "gap"] as const;
+export const COPY_KINDS = [...SESSION_MAIL_COPY_KINDS, SESSION_LIVE_GAP] as const;
 export type CopyKind = (typeof COPY_KINDS)[number];
 export const FANOUT_GAP_REASONS = [
   "stood_still",
@@ -38,14 +44,14 @@ export const COPY_HEADER_FIELDS = [
   {
     name: "mailbox_id",
     go: "MailboxID",
-    header: "Envoy-Mailbox-Id",
+    header: SESSION_LIVE_HEADERS.mailbox_id,
     kind: "store",
     doc: "The identity of the mailbox store under which the entry's number and the one before it count.",
   },
   {
     name: "before",
     go: "MailboxBefore",
-    header: "Envoy-Mailbox-Before",
+    header: SESSION_LIVE_HEADERS.before,
     kind: "uint",
     zero: "calls v58 line 387",
     doc: "The mailbox number of the session's entry before this one.",
@@ -53,48 +59,49 @@ export const COPY_HEADER_FIELDS = [
   {
     name: "log_seq",
     go: "LogSeq",
-    header: "Envoy-Log-Seq",
+    header: SESSION_LIVE_HEADERS.log_seq,
     kind: "uint",
-    absentWith: ["kind", "gap"],
+    absentWith: ["kind", SESSION_LIVE_GAP],
     doc: "The log number of the copy's message.",
   },
   {
     name: "log_id",
     go: "LogID",
-    header: "Envoy-Log-Id",
+    header: SESSION_LIVE_HEADERS.log_id,
     kind: "store",
     doc: "The complete log identity under which the copy's log number counts; for a gap entry, the one under which its last lost log number counts, or the log identity at writing.",
   },
   {
     name: "list_seq",
     go: "ListSeq",
-    header: "Envoy-List-Seq",
+    header: SESSION_LIVE_HEADERS.list_seq,
     kind: "uint",
-    absentWith: ["kind", "gap"],
+    absentWith: ["kind", SESSION_LIVE_GAP],
     doc: "The first-writing number of the list that judged the copy at its log position.",
   },
   {
     name: "message_id",
     go: "MessageID",
-    header: "Envoy-Message-Id",
+    header: SESSION_LIVE_HEADERS.message_id,
     kind: "digest",
     doc: "The message's id, the same for each copy of it.",
   },
   {
     name: "kind",
     go: "Kind",
-    header: "Envoy-Kind",
+    header: SESSION_LIVE_HEADERS.kind,
     kind: "word",
     words: COPY_KINDS,
+    openWords: "calls v93 line 430",
     wordPrefix: "CopyKind",
-    doc: "What the entry holds, which gives the form of its body.",
+    doc: `What the entry holds, which gives the form of its body: one of COPY_KINDS when fan-out writes it, and any word of 1 to ${SESSION_WORD_MAX_BYTES} of [a-z0-9_-] when it is read, so the read service gives out a stored copy of a newer kind (calls v93 line 430).`,
   },
   {
     name: "log_time",
     go: "LogTime",
     header: "Envoy-Log-Time",
     kind: "time",
-    absentWith: ["kind", "gap"],
+    absentWith: ["kind", SESSION_LIVE_GAP],
     doc: "When the log stored the copy's message, in nanoseconds since 1970.",
   },
   {
@@ -103,7 +110,6 @@ export const COPY_HEADER_FIELDS = [
     header: "Envoy-Change",
     kind: "uint",
     zero: "calls v58 lines 99, 401",
-    uint64: "calls v58 lines 99, 401",
     doc: "The change by which the session came to this path when fan-out wrote the entry.",
   },
 ] as const satisfies readonly HeaderField[];
@@ -116,8 +122,8 @@ type SourceField = Extract<
 >["name"];
 
 export type CopyHeader =
-  | (Required<HeaderFields> & { readonly kind: Exclude<CopyKind, "gap"> })
-  | (Omit<HeaderFields, SourceField | "kind"> & { readonly kind: "gap" });
+  | Required<HeaderFields>
+  | (Omit<HeaderFields, SourceField | "kind"> & { readonly kind: typeof SESSION_LIVE_GAP });
 
 const FIELD_OF_HEADER: ReadonlyMap<string, string> = new Map(
   COPY_HEADER_FIELDS.map((field) => [field.header.toLowerCase(), field.name])
@@ -137,11 +143,15 @@ export function parseCopyHeader(lines: NativeHeaders): CopyHeader {
   return readFormObject(HEADER_FORMS, "CopyHeader", "copy header", Object.fromEntries(values));
 }
 
-export function copyHeaderLines(header: CopyHeader): NativeHeaders {
+export function copyHeaderLines(header: CopyHeader & { readonly kind: CopyKind }): NativeHeaders {
   const held: Readonly<Record<string, unknown>> = header;
-  const lines = COPY_HEADER_FIELDS.flatMap((field) =>
-    held[field.name] === undefined ? [] : [[field.header, String(held[field.name])] as const]
-  );
+  const lines = COPY_HEADER_FIELDS.flatMap((field) => {
+    const value = held[field.name];
+    if (value === undefined) return [];
+    return [
+      [field.header, field.kind === "word" ? listedWord(field, value) : String(value)] as const,
+    ];
+  });
   parseCopyHeader(lines);
   return lines;
 }
@@ -162,7 +172,7 @@ function headerBlockMaxBytes(holding?: readonly [field: string, word: string]): 
     const value =
       holding !== undefined && field.name === holding[0]
         ? holding[1].length
-        : plainTextMaxBytes(field);
+        : plainTextMaxBytes(field, "written");
     return bytes + field.header.length + ": \r\n".length + value;
   }, "NATS/1.0\r\n\r\n".length);
 }

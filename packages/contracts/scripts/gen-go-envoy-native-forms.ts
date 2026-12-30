@@ -6,7 +6,6 @@ import {
   standingsOf,
   standsAlways,
 } from "../src/envoy-native-forms";
-import { JSON_SEQUENCE_MAX } from "../src/envoy-native-frames";
 import { blockComment, goWordList } from "./gen-go-words";
 
 export type Root = "exported" | "hidden";
@@ -170,28 +169,21 @@ function bound(field: FormField): number {
   return field.max ?? fail(`${field.name} names no bound`);
 }
 
-function goRange(field: FormField): string {
-  const range = numberRange(field) ?? fail(`${field.name} is no number`);
-  const most =
-    range.most === BigInt(JSON_SEQUENCE_MAX)
-      ? "JSONSequenceMax"
-      : range.most === 2n ** 64n - 1n
-        ? "math.MaxUint64"
-        : fail(`${field.name} has no Go name for its bound ${range.most}`);
-  return `${range.least}, ${most}`;
+function least(field: FormField): bigint {
+  return (numberRange(field) ?? fail(`${field.name} is no number`)).least;
 }
 
 function readExpression(field: FormField): string {
   const k = JSON.stringify(field.name);
   switch (field.kind) {
     case "uint":
-      return `r.uintText(${k}, ${goRange(field)})`;
+      return `r.uintText(${k}, ${least(field)})`;
     case "time":
-      return `r.timeText(${k}, ${numberRange(field)?.least ?? fail(`${field.name} is no number`)})`;
+      return `r.timeText(${k}, ${least(field)})`;
     case "ms":
-      return `r.integerWithin(${k}, ${goRange(field)})`;
+      return `r.integerWithin(${k}, ${least(field)}, JSONSequenceMax)`;
     case "store":
-      return `r.matching(${k}, ValidStoreIdentity, "a store identity")`;
+      return `r.storeID(${k})`;
     case "stream":
       return `r.streamIdentity(${k})`;
     case "id":
@@ -213,7 +205,7 @@ function readExpression(field: FormField): string {
     case "true":
       return `r.boolean(${k})`;
     case "uints":
-      return `r.uintTexts(${k}, ${bound(field)}, ${goRange(field)})`;
+      return `r.uintTexts(${k}, ${bound(field)}, ${least(field)})`;
     case "mentions":
       return `r.mentions(${k}, ${bound(field)})`;
     case "subject":
@@ -350,7 +342,7 @@ return o.bytes()
 `;
 }
 
-function wordGuards(forms: Forms, name: string): string {
+export function wordGuards(forms: Forms, name: string): string {
   return fieldsOf(forms, name)
     .filter((field) => field.openWords !== undefined)
     .map((field) => {
@@ -385,11 +377,18 @@ function rootFunctions(forms: Forms, name: string, root: Root): string {
   const decode = `${exported ? "D" : "d"}ecode${name}`;
   const encode = exported ? "Encode" : "encode";
   const known = knownChecks(forms, name);
+  const optional = fieldsOf(forms, name).filter((field) => field.readOptional !== undefined);
+  const reads = [
+    `${decode} reads a stored ${name} and refuses what its form does not hold.`,
+    ...optional.map(
+      (field) => `It leaves ${field.go} nil where the stored ${field.name} is absent or malformed.`
+    ),
+  ].join(" ");
   const back =
     known === ""
       ? decode
       : `func(raw []byte) (${name}, error) {\nback, err := ${decode}(raw)\n${known}return back, err\n}`;
-  return `${exported ? `// ${decode} reads a stored ${name} and refuses what its form does not hold.\n` : ""}func ${decode}(raw []byte) (${name}, error) {
+  return `${exported ? `${blockComment(reads, "// ").join("\n")}\n` : ""}func ${decode}(raw []byte) (${name}, error) {
 r := readRecord(${JSON.stringify(name)}, raw, ${name}MaxBytes)
 r.refuseRepeatedMember(raw)
 v := read${name}(r)

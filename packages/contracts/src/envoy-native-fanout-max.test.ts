@@ -1,25 +1,19 @@
 import { expect, test } from "bun:test";
 import * as c from "./envoy-native-copy";
 import * as f from "./envoy-native-fanout";
-import {
-  headerBlockBytes,
-  JSON_SEQUENCE_MAX,
-  STORE_IDENTITY_MAX_BYTES,
-  STREAM_ID_MAX_BYTES,
-} from "./envoy-native-frames";
+import { headerBlockBytes, JSON_SEQUENCE_MAX, STREAM_ID_MAX_BYTES } from "./envoy-native-frames";
 import { FANOUT_BUCKET } from "./envoy-native-marks";
-import { SESSION_WORD_MAX_BYTES } from "./envoy-native-session-call";
+import { SESSION_STORE_ID_MAX_BYTES, SESSION_WORD_MAX_BYTES } from "./envoy-native-session-call";
 import {
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_SESSION_LIST_MAX_BYTES,
 } from "./envoy-native-subjects";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
-const u = 18446744073709551615n;
 const ns = 9223372036854775807n;
 const seq = BigInt(JSON_SEQUENCE_MAX);
 const id = "f".repeat(32);
-const store = "s".repeat(STORE_IDENTITY_MAX_BYTES);
+const store = "s".repeat(SESSION_STORE_ID_MAX_BYTES);
 const digest = "f".repeat(64);
 const entry = {
   log_seq: seq,
@@ -47,7 +41,7 @@ for (const [name, text, max] of [
         log_id: store,
         log_seq: seq,
         log_time: ns,
-        change: u,
+        change: seq,
         from_change: seq,
         list: entry,
         previous_list: entry,
@@ -72,7 +66,7 @@ for (const [name, text, max] of [
         named_log_id: store,
         named_at: ns,
         empty_at: ns,
-        stopped: { cause: "mailboxes_full", since: ns },
+        stopped: { cause: "hub_refused", since: ns },
       }),
     f.FANOUT_PLACE_MAX_BYTES,
   ],
@@ -92,7 +86,7 @@ for (const [name, text, max] of [
         list_log_id: store,
         list_write_id: id,
         list_count_from: seq,
-        change: u,
+        change: seq,
         reason: "rights_not_readable",
         new_session: {
           counts: Array(f.FANOUT_NEW_SESSION_NAMES).fill({ count: seq, last_seq: seq }),
@@ -194,7 +188,7 @@ test("the largest copy and gap header blocks reach their bounds", () => {
     message_id: digest,
     kind: "project_removed",
     log_time: ns,
-    change: u,
+    change: seq,
   } as const;
   expect(headerBlockBytes(c.copyHeaderLines(largest))).toBe(c.COPY_HEADER_BLOCK_MAX_BYTES);
   expect(c.parseCopyHeader(c.copyHeaderLines(largest))).toEqual(largest);

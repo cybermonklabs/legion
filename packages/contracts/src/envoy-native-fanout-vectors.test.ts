@@ -4,7 +4,6 @@ import numbers from "../fixtures/envoy-native/fanout-numbers.json";
 import * as copy from "./envoy-native-copy";
 import * as fanout from "./envoy-native-fanout";
 import { numberRange } from "./envoy-native-forms";
-import { isStoreIdentity } from "./envoy-native-frames";
 
 const codecs = {
   FanoutRow: [fanout.decodeFanoutRow, fanout.encodeFanoutRow],
@@ -69,13 +68,24 @@ test("a place whose began is absent or malformed is read without it, and never w
 test("copy headers read and write the shared values", () => {
   for (const lines of vectors.headers.valid) {
     const decoded = copy.parseCopyHeader(lines as [string, string][]);
-    expect(copy.copyHeaderLines(decoded)).toEqual(lines as [string, string][]);
+    expect(copy.copyHeaderLines(decoded as never)).toEqual(lines as [string, string][]);
   }
   for (const lines of vectors.headers.refused)
     expect(
       () => copy.parseCopyHeader(lines as [string, string][]),
       JSON.stringify(lines)
     ).toThrow();
+});
+
+test("a copy of a kind that fan-out does not list is read by its header, and never written", () => {
+  expect(vectors.unlisted_header_kinds.length).toBeGreaterThan(0);
+  for (const lines of vectors.unlisted_header_kinds) {
+    const header = copy.parseCopyHeader(lines as [string, string][]);
+    expect(lines).toContainEqual(["Envoy-Kind", header.kind]);
+    expect(() => copy.copyHeaderLines(header as never), header.kind).toThrow(
+      "is no word of its list"
+    );
+  }
 });
 
 test("the copy header's encoder refuses the shared invalid values", () => {
@@ -223,11 +233,6 @@ for (const c of numbers.numbers) {
     }
   });
 }
-
-test("mailbox and log identities hold up to 97 bytes of the store characters", () => {
-  for (const id of vectors.store_identities.valid) expect(isStoreIdentity(id)).toBe(true);
-  for (const id of vectors.store_identities.refused) expect(isStoreIdentity(id)).toBe(false);
-});
 
 test("a behind mark's encoder takes its list only as one JSON object", () => {
   const mark = fanout.decodeFanoutBehind(vectors.forms.FanoutBehind.valid[0] as string);

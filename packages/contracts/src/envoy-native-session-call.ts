@@ -18,7 +18,6 @@ export const SESSION_STORE_ID_MAX_BYTES = 97;
 export const SESSION_STORE_ID_PATTERN = new RegExp(
   `^[A-Za-z0-9._-]{1,${SESSION_STORE_ID_MAX_BYTES}}$`
 );
-/** The most bytes of a word that `SESSION_WORD_PATTERN` takes. */
 export const SESSION_WORD_MAX_BYTES = HEARTBEAT_REFUSAL_CODE_MAX_BYTES;
 /** A refusal's code, a copy's kind and a gap's reason, also those of a later release. */
 export const SESSION_WORD_PATTERN = HEARTBEAT_REFUSAL_CODE_PATTERN;
@@ -76,7 +75,7 @@ export function isWord(value: unknown): value is string {
   return typeof value === "string" && SESSION_WORD_PATTERN.test(value);
 }
 
-export function storeId(reader: RecordReader, key: "mailbox_id" | "log_id"): string {
+export function storeId(reader: RecordReader, key: string): string {
   return reader.matching(key, (value) => SESSION_STORE_ID_PATTERN.test(value), STORE_ID);
 }
 

@@ -25,13 +25,7 @@ export const FANOUT_BEHIND_REASONS = [
   "rights_not_readable",
 ] as const;
 export type FanoutBehindReason = (typeof FANOUT_BEHIND_REASONS)[number];
-export const FANOUT_STOP_CAUSES = [
-  "sign_note",
-  "loss_look",
-  "hub_refused",
-  "settings",
-  "mailboxes_full",
-] as const;
+export const FANOUT_STOP_CAUSES = ["sign_note", "loss_look", "hub_refused", "settings"] as const;
 export type FanoutStopCause = (typeof FANOUT_STOP_CAUSES)[number];
 
 const KEY_SUBJECT_PREFIX = `$KV.${FANOUT_BUCKET}.`;
@@ -218,7 +212,6 @@ export const FANOUT_WIRE_FORMS = {
       go: "Change",
       kind: "uint",
       zero: "calls v58 lines 99, 401",
-      uint64: "calls v58 lines 99, 401",
       when: "copy",
       doc: "The change by which the session came to its path, as the newest copy or gap names it (Envoy-Change).",
     },
@@ -325,8 +318,8 @@ export const FANOUT_WIRE_FORMS = {
       name: "began",
       go: "Began",
       kind: "FanoutBegan",
-      readOptional: "calls v81",
-      doc: "Where the slice began under this bucket. The writer sets it at the slice's first place there, and changes it only where an owner could not read it, and then to number 0. A reader that finds it absent or malformed reads the place without it, as not known, and a write without it is refused (calls v81).",
+      readOptional: "calls v91 part 2",
+      doc: "Where the slice began under this bucket. The writer sets it at the slice's first place there, and changes it only where an owner could not read it, and then to number 0. A reader that finds it absent or malformed reads the place without it, as not known, and a write without it is refused (calls v91 part 2).",
     },
     {
       name: "mailbox_id",
@@ -463,7 +456,6 @@ export const FANOUT_WIRE_FORMS = {
       go: "Change",
       kind: "uint",
       zero: "calls v58 lines 99, 401",
-      uint64: "calls v58 lines 99, 401",
       doc: "The change by which the session came to its path.",
     },
     {

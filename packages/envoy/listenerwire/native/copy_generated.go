@@ -5,7 +5,6 @@ package native
 
 import (
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 )
@@ -18,33 +17,20 @@ const (
 	CopyMentionKeysMaxBytes = 16384
 	CopyBodyMaxBytes        = 1024674
 	RemovalBodyMaxBytes     = 59
-	CopyHeaderBlockMaxBytes = 535
-	FanoutGapHeaderMaxBytes = 419
+	CopyHeaderBlockMaxBytes = 531
+	FanoutGapHeaderMaxBytes = 415
 	FanoutGapMaxBytes       = 141
 )
 
-// The headers of a stored copy. Generated from COPY_HEADER_FIELDS.
+// The headers of a stored copy beside those of a live copy (HeaderMailboxID and the names after it).
+// Generated from COPY_HEADER_FIELDS.
 const (
-	CopyHeaderMailboxID     = "Envoy-Mailbox-Id"
-	CopyHeaderMailboxBefore = "Envoy-Mailbox-Before"
-	CopyHeaderLogSeq        = "Envoy-Log-Seq"
-	CopyHeaderLogID         = "Envoy-Log-Id"
-	CopyHeaderListSeq       = "Envoy-List-Seq"
-	CopyHeaderMessageID     = "Envoy-Message-Id"
-	CopyHeaderKind          = "Envoy-Kind"
-	CopyHeaderLogTime       = "Envoy-Log-Time"
-	CopyHeaderChange        = "Envoy-Change"
+	HeaderLogTime = "Envoy-Log-Time"
+	HeaderChange  = "Envoy-Change"
 )
 
-const (
-	CopyKindMessage        = "message"
-	CopyKindTooLarge       = "too_large"
-	CopyKindProjectRemoved = "project_removed"
-	CopyKindGap            = "gap"
-)
-
-// copyKindWords is every word, in CopyHeader's kind's order.
-var copyKindWords = []string{CopyKindMessage, CopyKindTooLarge, CopyKindProjectRemoved, CopyKindGap}
+// copyKindWords is every kind that fan-out writes, in COPY_KINDS's order.
+var copyKindWords = append(slices.Clone(sessionMailCopyKinds), SessionLiveGap)
 
 // CopyHeader names a stored mailbox copy or a gap entry. A gap entry names no source message: its
 // LogSeq, ListSeq and LogTime are zero.
@@ -62,7 +48,9 @@ type CopyHeader struct {
 	ListSeq uint64
 	// The message's id, the same for each copy of it.
 	MessageID string
-	// What the entry holds, which gives the form of its body.
+	// What the entry holds, which gives the form of its body: one of COPY_KINDS when fan-out writes
+	// it, and any word of 1 to 64 of [a-z0-9_-] when it is read, so the read service gives out a
+	// stored copy of a newer kind (calls v93 line 430).
 	Kind string
 	// When the log stored the copy's message, in nanoseconds since 1970.
 	LogTime int64
@@ -73,8 +61,8 @@ type CopyHeader struct {
 func readCopyHeader(r *recordReader) *CopyHeader {
 	r.keys([]string{"mailbox_id", "before", "log_id", "message_id", "kind", "change"}, "log_seq", "list_seq", "log_time")
 	v := new(CopyHeader)
-	v.MailboxID = r.matching("mailbox_id", ValidStoreIdentity, "a store identity")
-	v.MailboxBefore = r.uintText("before", 0, JSONSequenceMax)
+	v.MailboxID = r.storeID("mailbox_id")
+	v.MailboxBefore = r.uintText("before", 0)
 	if !r.holds("kind", "gap") {
 		r.required("log_seq")
 	}
@@ -82,9 +70,9 @@ func readCopyHeader(r *recordReader) *CopyHeader {
 		if r.holds("kind", "gap") {
 			r.fail("%s is not held here", "log_seq")
 		}
-		v.LogSeq = r.uintText("log_seq", 1, JSONSequenceMax)
+		v.LogSeq = r.uintText("log_seq", 1)
 	}
-	v.LogID = r.matching("log_id", ValidStoreIdentity, "a store identity")
+	v.LogID = r.storeID("log_id")
 	if !r.holds("kind", "gap") {
 		r.required("list_seq")
 	}
@@ -92,10 +80,10 @@ func readCopyHeader(r *recordReader) *CopyHeader {
 		if r.holds("kind", "gap") {
 			r.fail("%s is not held here", "list_seq")
 		}
-		v.ListSeq = r.uintText("list_seq", 1, JSONSequenceMax)
+		v.ListSeq = r.uintText("list_seq", 1)
 	}
 	v.MessageID = r.digest("message_id")
-	v.Kind = r.word("kind", copyKindWords)
+	v.Kind = r.sessionWord("kind")
 	if !r.holds("kind", "gap") {
 		r.required("log_time")
 	}
@@ -105,14 +93,15 @@ func readCopyHeader(r *recordReader) *CopyHeader {
 		}
 		v.LogTime = r.timeText("log_time", 1)
 	}
-	v.Change = r.uintText("change", 0, math.MaxUint64)
+	v.Change = r.uintText("change", 0)
 	return v
 }
 
-var copyHeaderFields = [][2]string{{CopyHeaderMailboxID, "mailbox_id"}, {CopyHeaderMailboxBefore, "before"}, {CopyHeaderLogSeq, "log_seq"}, {CopyHeaderLogID, "log_id"}, {CopyHeaderListSeq, "list_seq"}, {CopyHeaderMessageID, "message_id"}, {CopyHeaderKind, "kind"}, {CopyHeaderLogTime, "log_time"}, {CopyHeaderChange, "change"}}
+var copyHeaderFields = [][2]string{{HeaderMailboxID, "mailbox_id"}, {HeaderMailboxBefore, "before"}, {HeaderLogSeq, "log_seq"}, {HeaderLogID, "log_id"}, {HeaderListSeq, "list_seq"}, {HeaderMessageID, "message_id"}, {HeaderKind, "kind"}, {HeaderLogTime, "log_time"}, {HeaderChange, "change"}}
 
 // ParseCopyHeader reads the headers of a stored copy or a gap entry, and refuses a missing, doubled
-// or malformed one, one that the entry does not hold, and a transport header.
+// or malformed one, one that the entry does not hold, and a transport header. It takes a kind that
+// fan-out does not list, as a newer release writes, where the kind is a session word.
 func ParseCopyHeader(lines map[string][]string) (CopyHeader, error) {
 	r := readHeaderRecord("copy header", lines, copyHeaderFields)
 	v := readCopyHeader(r)
@@ -120,24 +109,27 @@ func ParseCopyHeader(lines map[string][]string) (CopyHeader, error) {
 }
 
 // Encode writes the headers that v holds, without transport headers, and refuses what
-// ParseCopyHeader refuses.
+// ParseCopyHeader refuses and a kind that fan-out does not list.
 func (v CopyHeader) Encode() (map[string][]string, error) {
+	if !slices.Contains(copyKindWords, v.Kind) {
+		return nil, fmt.Errorf("native: CopyHeader: %s %q is no word of its list", "kind", v.Kind)
+	}
 	lines := make(map[string][]string, 9)
-	lines[CopyHeaderMailboxID] = []string{v.MailboxID}
-	lines[CopyHeaderMailboxBefore] = []string{strconv.FormatUint(v.MailboxBefore, 10)}
+	lines[HeaderMailboxID] = []string{v.MailboxID}
+	lines[HeaderMailboxBefore] = []string{strconv.FormatUint(v.MailboxBefore, 10)}
 	if v.Kind != "gap" || v.LogSeq != 0 {
-		lines[CopyHeaderLogSeq] = []string{strconv.FormatUint(v.LogSeq, 10)}
+		lines[HeaderLogSeq] = []string{strconv.FormatUint(v.LogSeq, 10)}
 	}
-	lines[CopyHeaderLogID] = []string{v.LogID}
+	lines[HeaderLogID] = []string{v.LogID}
 	if v.Kind != "gap" || v.ListSeq != 0 {
-		lines[CopyHeaderListSeq] = []string{strconv.FormatUint(v.ListSeq, 10)}
+		lines[HeaderListSeq] = []string{strconv.FormatUint(v.ListSeq, 10)}
 	}
-	lines[CopyHeaderMessageID] = []string{v.MessageID}
-	lines[CopyHeaderKind] = []string{v.Kind}
+	lines[HeaderMessageID] = []string{v.MessageID}
+	lines[HeaderKind] = []string{v.Kind}
 	if v.Kind != "gap" || v.LogTime != 0 {
-		lines[CopyHeaderLogTime] = []string{strconv.FormatInt(v.LogTime, 10)}
+		lines[HeaderLogTime] = []string{strconv.FormatInt(v.LogTime, 10)}
 	}
-	lines[CopyHeaderChange] = []string{strconv.FormatUint(v.Change, 10)}
+	lines[HeaderChange] = []string{strconv.FormatUint(v.Change, 10)}
 	if _, err := ParseCopyHeader(lines); err != nil {
 		return nil, err
 	}
@@ -280,7 +272,7 @@ func readFanoutGap(r *recordReader) *FanoutGap {
 		if r.holds("reason", "subagent_mail_before_list") {
 			r.fail("%s is not held here", "last_lost_log_seq")
 		}
-		v.LastLostLogSeq = r.uintText("last_lost_log_seq", 1, JSONSequenceMax)
+		v.LastLostLogSeq = r.uintText("last_lost_log_seq", 1)
 	}
 	v.Since = r.integerWithin("since", 1, JSONSequenceMax)
 	return v
