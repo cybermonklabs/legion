@@ -118,6 +118,20 @@ func (d *droppingDispatch) IssueEvent(_ context.Context, key string, id int64) (
 	return storedEvent(d.logs[key], key, id)
 }
 
+// ListChildren answers the children of parent from the stand-in's listing, as Dispatch's read of an
+// issue's children does: the issue worker's stop walks them (workflow.StopWalk).
+func (d *droppingDispatch) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var children []dispatch.IssueSummary
+	for _, summary := range d.listed {
+		if summary.Parent != nil && *summary.Parent == parent {
+			children = append(children, summary)
+		}
+	}
+	return children, nil
+}
+
 func (d *droppingDispatch) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -698,22 +712,20 @@ func deliveredID(event intake.DispatchIssue) string {
 	return intake.DispatchEventID(1000 + event.Seq)
 }
 
-// TestAStoppedRootsTodoResumesItAtItsEventUnlessALaterStatusChangeSupersedesIt holds a person's todo of
-// a stopped root to the issue worker, which takes every Dispatch issue notification on the task path
-// (configureTaskWorkflow, intake/task_issue.go handoffIssue). The worker takes the todo at its own
-// event, with the workflow Dispatch shows now: the todo resumes the root while Dispatch still shows
-// it at todo, and a later change of its status supersedes it (checkTaskRootAdmission,
-// TaskAdmissionSuperseded), so the root keeps its stop until its next todo. A read of the reconcile
-// before the notifications changes neither outcome. The control hands the todo's notification to the
-// worker before the later edit, where the todo must resume the root.
-func TestAStoppedRootsTodoResumesItAtItsEventUnlessALaterStatusChangeSupersedesIt(t *testing.T) {
+// TestAStoppedRootsTodoTheReconcileReadPastALaterEditResumesItOnItsEvent holds a person's todo of a
+// stopped root to the issue worker, which takes every Dispatch issue notification on the task path
+// (configureTaskWorkflow, intake/task_issue.go handoffIssue). The todo resumes the root once at its
+// own event, after a later retitle or in_progress as before it, and a read of the reconcile before
+// the notifications changes nothing of that: the listing leaves a stopped root's todo to its own
+// event (listingHoldsStoppedTodo). After a later backlog the root stays stopped: the worker takes the
+// todo while Dispatch shows the root parked, which resumes nothing (applyTaskLifecycle).
+func TestAStoppedRootsTodoTheReconcileReadPastALaterEditResumesItOnItsEvent(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
 	todo := func(summary *dispatch.IssueSummary) { summary.Status = "todo" }
 	type laterEdit struct {
 		name, changed string
 		edit          func(*dispatch.IssueSummary)
-		supersedes    bool
 		stopsAgain    bool
 	}
 	type outcome struct{ stopped, got *record.Issue }
@@ -748,8 +760,8 @@ func TestAStoppedRootsTodoResumesItAtItsEventUnlessALaterStatusChangeSupersedesI
 	}
 	for _, later := range []laterEdit{
 		{name: "a retitle", changed: "title", edit: func(summary *dispatch.IssueSummary) { summary.Title = "retitled in Dispatch" }},
-		{name: "a person's in_progress", changed: "status", edit: func(summary *dispatch.IssueSummary) { summary.Status = "in_progress" }, supersedes: true},
-		{name: "a person's backlog again", changed: "status", edit: backlog, supersedes: true, stopsAgain: true},
+		{name: "a person's in_progress", changed: "status", edit: func(summary *dispatch.IssueSummary) { summary.Status = "in_progress" }},
+		{name: "a person's backlog again", changed: "status", edit: backlog, stopsAgain: true},
 	} {
 		control := resume("the control: the todo's notification before "+later.name, later, 0, true)
 		if (control.got.StoppedBy != "") != later.stopsAgain || control.got.Generation != control.stopped.Generation+1 {
@@ -761,12 +773,12 @@ func TestAStoppedRootsTodoResumesItAtItsEventUnlessALaterStatusChangeSupersedesI
 			what := fmt.Sprintf("the notifications of the todo and %s taken after both, with %d reads of the reconcile before them", later.name, reads)
 			got := resume(what, later, reads, false)
 			switch {
-			case later.supersedes && (got.got.StoppedBy != reconcileRunning || got.got.Generation != got.stopped.Generation):
-				t.Errorf("%s left %s at %s/%s generation %d stopped by %q; want its stop kept at generation %d: %s supersedes the todo before the worker takes it",
-					what, reconcileRunning, got.got.Phase, got.got.Status, got.got.Generation, got.got.StoppedBy, got.stopped.Generation, later.name)
-			case !later.supersedes && (got.got.StoppedBy != "" || got.got.Generation != got.stopped.Generation+1 ||
+			case later.stopsAgain && (got.got.StoppedBy != reconcileRunning || got.got.Phase == phase.Implementing):
+				t.Errorf("%s left %s at %s/%s generation %d stopped by %q; want it still stopped by itself: Dispatch showed it parked when the worker took the todo",
+					what, reconcileRunning, got.got.Phase, got.got.Status, got.got.Generation, got.got.StoppedBy)
+			case !later.stopsAgain && (got.got.StoppedBy != "" || got.got.Generation != got.stopped.Generation+1 ||
 				got.got.Phase != control.got.Phase || got.got.Status != control.got.Status):
-				t.Errorf("%s left %s at %s/%s generation %d stopped by %q; want it resumed once, as the control leaves it, %s/%s generation %d with no stop",
+				t.Errorf("%s left %s at %s/%s generation %d stopped by %q; want it resumed once on its own todo, as the control leaves it, %s/%s generation %d with no stop",
 					what, reconcileRunning, got.got.Phase, got.got.Status, got.got.Generation, got.got.StoppedBy,
 					control.got.Phase, control.got.Status, got.stopped.Generation+1)
 			}
