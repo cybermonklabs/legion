@@ -40,6 +40,7 @@ paths:
   - packages/envoy/internal/contracts/github_authority_event.go
   - packages/envoy/internal/contracts/github_authority_event_test.go
   - packages/envoy/internal/contracts/github_snippet_event_compatibility_test.go
+  - packages/envoy/cmd/dispatch/boot_config_delivery.go
   - packages/envoy/cmd/dispatch/merge_window_tail.go
   - packages/envoy/cmd/dispatch/merge_window_tail_test.go
   - packages/envoy/cmd/dispatch/settings_merge_window.go
@@ -57,4 +58,6 @@ paths:
   - packages/envoy/cmd/dispatch/merge_bot_sizes_test.go
   - packages/envoy/cmd/dispatch/merge_bot_stacks_test.go
   - packages/envoy/cmd/dispatch/merge_group_cancel_settings_test.go
+  - packages/envoy/cmd/dispatch/settings_delivery.go
+  - packages/envoy/cmd/dispatch/settings_delivery_test.go
 ---
