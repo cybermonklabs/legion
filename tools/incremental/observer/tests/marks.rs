@@ -1507,7 +1507,8 @@ type Beside<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [(&'a str, &'a str
 #[test]
 fn what_a_unit_beside_put_into_a_memory_was_there_for_the_other_one() {
     let (none, with_two): (&[&str], &[(&str, &str)]) = (&["tool/none"], &[("tool/none", "two")]);
-    let cases: [Beside; 7] = [
+    // The order `else` is somebody's who is no unit: it puts a file there.
+    let cases: [Beside; 8] = [
         ("after its look", &["works one", "ask tool/none", "begin two", "make tool/none", "end two"], &[], with_two),
         (
             "and it looked again",
@@ -1540,6 +1541,13 @@ fn what_a_unit_beside_put_into_a_memory_was_there_for_the_other_one() {
             none,
             &[],
         ),
+        // Nobody can tell whether it was there in the moment of the look.
+        (
+            "somebody else put it there, and only the other one saw that",
+            &["works one", "ask tool/none", "else tool/none", "begin two", "read tool/none", "end two"],
+            &[],
+            &[],
+        ),
     ];
     for (number, (name, orders, wants, with)) in cases.into_iter().enumerate() {
         let (scratch, mut settings) = ready(&format!("missed-at-once-{number}"));
@@ -1547,7 +1555,10 @@ fn what_a_unit_beside_put_into_a_memory_was_there_for_the_other_one() {
         scratch.write("tool/x", "x\n");
         let mut worker = start(&settings, &scratch.at);
         for order in [orders, &["ask end"]].concat() {
-            assert_eq!(worker.ask(order), "ok", "{name}: {order}");
+            match order.strip_prefix("else ") {
+                Some(at) => drop(scratch.write(at, "else\n")),
+                None => assert_eq!(worker.ask(order), "ok", "{name}: {order}"),
+            }
         }
         let missed = worker.watched.missed("one", &[scratch.at.join("tool")], &[]);
         assert_eq!(missed, wants, "{name}");
