@@ -832,3 +832,81 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_ring_waits",
+    size = "small",
+    srcs = ["tests/codex-host-records.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'goes on from another one'"],
+    env = {"LEGION_CONTROL": "ring-waits"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_ring_one_name",
+    size = "small",
+    srcs = ["tests/codex-host-records.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'goes on from another one'"],
+    env = {"LEGION_CONTROL": "ring-one-name"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_no_header",
+    size = "small",
+    srcs = ["tests/codex-host-records.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'first row of the source is no header'"],
+    env = {"LEGION_CONTROL": "no-header"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_negative_place",
+    size = "small",
+    srcs = ["tests/codex-host-records.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'names a negative place'"],
+    env = {"LEGION_CONTROL": "negative-place"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_names_file",
+    size = "small",
+    srcs = ["tests/codex-host-records.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'names no history names its file'"],
+    env = {"LEGION_CONTROL": "names-file"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_told_once",
+    size = "small",
+    srcs = ["tests/codex-host-records.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'is told once where a link'"],
+    env = {"LEGION_CONTROL": "told-once"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
