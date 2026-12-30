@@ -65,6 +65,14 @@ func TestEveryMailPathIsJudgedByTheAppliedList(t *testing.T) {
 	job := func(t *testing.T) *session {
 		return newJobSession(t, "ses_a", 15*time.Minute, ciphertoken.ProjectScopeNamed, "ACME")
 	}
+	machine := func(scope string, projects ...string) func(*testing.T) *session {
+		return func(t *testing.T) *session {
+			s := newJobSession(t, "ses_a", 15*time.Minute, scope, projects...)
+			s.answer.Service, s.answer.HoldPerson = "example-fleet", "Person@example.com"
+			return s
+		}
+	}
+	underTheirName, withAProject := machine(ciphertoken.ProjectScopePerson), machine(ciphertoken.ProjectScopeNamed, "ACME")
 	inTime := func(list accesswire.List) *people.State { return applied(keepsTheProject, 10*time.Minute, list) }
 	held := acme(accesswire.Public)
 	held.OnHold = []string{"person@example.com"}
@@ -79,20 +87,25 @@ func TestEveryMailPathIsJudgedByTheAppliedList(t *testing.T) {
 		state   *people.State
 		want    string
 	}{
-		"a full member with a public project":            {person, rights.MemberFull, nil, inTime(acme(accesswire.Public)), ""},
-		"a job with a public project":                    {job, "", unanswered, inTime(acme(accesswire.Public)), ""},
-		"a full member with a project that turned away":  {person, rights.MemberFull, nil, inTime(acme(accesswire.Private)), labelAccessLost},
-		"a job with a project that turned away":          {job, "", unanswered, inTime(acme(accesswire.Private)), labelAccessLost},
-		"a limited member with an unnamed project":       {person, rights.MemberLimited, nil, inTime(acme(accesswire.Public)), labelAccessLost},
-		"a full member whom the list limits":             {person, rights.MemberFull, nil, inTime(limited), labelAccessLost},
-		"a full member whom the list limits and names":   {person, rights.MemberFull, nil, inTime(limitedAndNamed), ""},
-		"a person whom the list holds":                   {person, rights.MemberFull, nil, inTime(held), labelMembershipHeld},
-		"a person whose kind nobody can tell":            {person, rights.MemberUnknown, unanswered, inTime(acme(accesswire.Public)), labelPathTryAgain},
-		"a limited member after the contact is lost":     {person, rights.MemberLimited, nil, applied(keepsTheProject, 0, acme(accesswire.Public, "person@example.com")), labelAccessContactLost},
-		"a full member after the contact is lost":        {person, rights.MemberFull, nil, applied(keepsTheProject, 0, acme(accesswire.Public)), ""},
-		"a person before any list is applied":            {person, rights.MemberFull, nil, &people.State{}, labelAccessListUnread},
-		"a person while the stored list cannot be read":  {person, rights.MemberFull, nil, &people.State{Unread: people.ErrSource}, labelAccessListUnread},
-		"a full member with a project that is not there": {person, rights.MemberFull, nil, inTime(accesswire.List{}), labelAccessLost},
+		"a full member with a public project":                                     {person, rights.MemberFull, nil, inTime(acme(accesswire.Public)), ""},
+		"a job with a public project":                                             {job, "", unanswered, inTime(acme(accesswire.Public)), ""},
+		"a full member with a project that turned away":                           {person, rights.MemberFull, nil, inTime(acme(accesswire.Private)), labelAccessLost},
+		"a job with a project that turned away":                                   {job, "", unanswered, inTime(acme(accesswire.Private)), labelAccessLost},
+		"a limited member with an unnamed project":                                {person, rights.MemberLimited, nil, inTime(acme(accesswire.Public)), labelAccessLost},
+		"a full member whom the list limits":                                      {person, rights.MemberFull, nil, inTime(limited), labelAccessLost},
+		"a full member whom the list limits and names":                            {person, rights.MemberFull, nil, inTime(limitedAndNamed), ""},
+		"a person whom the list holds":                                            {person, rights.MemberFull, nil, inTime(held), labelMembershipHeld},
+		"a person whose kind nobody can tell":                                     {person, rights.MemberUnknown, unanswered, inTime(acme(accesswire.Public)), labelPathTryAgain},
+		"a limited member after the contact is lost":                              {person, rights.MemberLimited, nil, applied(keepsTheProject, 0, acme(accesswire.Public, "person@example.com")), labelAccessContactLost},
+		"a full member after the contact is lost":                                 {person, rights.MemberFull, nil, applied(keepsTheProject, 0, acme(accesswire.Public)), ""},
+		"a person before any list is applied":                                     {person, rights.MemberFull, nil, &people.State{}, labelAccessListUnread},
+		"a person while the stored list cannot be read":                           {person, rights.MemberFull, nil, &people.State{Unread: people.ErrSource}, labelAccessListUnread},
+		"a full member with a project that is not there":                          {person, rights.MemberFull, nil, inTime(accesswire.List{}), labelAccessLost},
+		"a machine under the name of a held person":                               {underTheirName, "", unanswered, inTime(held), labelMembershipHeld},
+		"a machine under the name of a limited person":                            {withAProject, "", unanswered, inTime(limited), ""},
+		"a machine under the name of a limited person, after the contact is lost": {withAProject, "", unanswered, applied(keepsTheProject, 0, limited), ""},
+		"a machine under the only name in a private project":                      {withAProject, "", unanswered, inTime(acme(accesswire.Private, "person@example.com")), labelAccessLost},
+		"a machine's own service in a private project that names it":              {withAProject, "", unanswered, inTime(acme(accesswire.Private, "example-fleet")), labelAccessLost},
 	} {
 		for path, admission := range everyPath {
 			t.Run(name+"/"+path, func(t *testing.T) {
@@ -150,34 +163,48 @@ func TestALoginThatDependsOnTheContactEndsWithIt(t *testing.T) {
 			})
 		}
 	}
-	for path, admission := range everyPath {
-		t.Run("nothing left but the margin/"+path, func(t *testing.T) {
-			t.Parallel()
-			s := newJobSession(t, "ses_a", 15*time.Minute, ciphertoken.ProjectScopeNamed, "ACME")
-			_, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: judgedPath(admission, applied(keepsTheProject, contactMargin, private)),
-				NativeGrant: fixtureNativeGrant, Lists: listAnswer("a-list", nil, nil)}, nil, s.request(t, "nonce"))
-			requirePathRefusal(t, err, "ses_a", labelAccessContactLost)
-		})
+	for name, left := range map[string]time.Duration{
+		"less left than the margin":              time.Second,
+		"nothing left but the margin":            contactMargin,
+		"less than a second left but the margin": contactMargin + time.Second - time.Millisecond,
+	} {
+		for path, admission := range everyPath {
+			t.Run(name+"/"+path, func(t *testing.T) {
+				t.Parallel()
+				now := time.Now()
+				s := newJobSession(t, "ses_a", 15*time.Minute, ciphertoken.ProjectScopeNamed, "ACME")
+				_, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return now }, Paths: judgedPath(admission, applied(keepsTheProject, left, private)),
+					Member: memberIs("", errors.New("a job has no person")), NativeGrant: fixtureNativeGrant, Lists: listAnswer("a-list", nil, nil)}, nil, s.requestAt(t, "nonce", now))
+				requirePathRefusal(t, err, "ses_a", labelAccessContactLost)
+			})
+		}
 	}
 }
 
 func TestTheEndOfADependentLoginIsToldByTheHubsClock(t *testing.T) {
 	t.Parallel()
 	for _, ahead := range []time.Duration{-2 * time.Minute, 2 * time.Minute} {
-		t.Run(ahead.String(), func(t *testing.T) {
-			t.Parallel()
-			now := time.Now().Truncate(time.Second)
-			hub := now.Add(ahead)
-			s := newJobSession(t, "ses_a", 15*time.Minute, ciphertoken.ProjectScopeNamed, "ACME")
-			request := s.requestAt(t, "nonce", now)
-			request.IssuedAt = hub
-			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return now },
-				Paths: judgedPath(sessionpath.Admission{Path: sessionpath.Legacy}, applied(keepsTheProject, time.Minute, acme(accesswire.Private, jobService)))}, nil, request)
-			require.NoError(t, err)
-			ends, live := loginEnd(request.IssuedAt, now, decision)
-			require.True(t, live)
-			require.Equal(t, hub.Add(58*time.Second), ends)
-		})
+		for left, want := range map[time.Duration]time.Duration{
+			time.Minute:                          58 * time.Second,
+			time.Minute + 999*time.Millisecond:   58 * time.Second,
+			time.Minute - 500*time.Millisecond:   57 * time.Second,
+			time.Minute - 999999*time.Nanosecond: 57 * time.Second,
+		} {
+			t.Run(ahead.String()+"/"+left.String(), func(t *testing.T) {
+				t.Parallel()
+				now := time.Now().Truncate(time.Second)
+				hub := now.Add(ahead)
+				s := newJobSession(t, "ses_a", 15*time.Minute, ciphertoken.ProjectScopeNamed, "ACME")
+				request := s.requestAt(t, "nonce", now)
+				request.IssuedAt = hub
+				decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return now }, Member: memberIs("", errors.New("a job has no person")),
+					Paths: judgedPath(sessionpath.Admission{Path: sessionpath.Legacy}, applied(keepsTheProject, left, acme(accesswire.Private, jobService)))}, nil, request)
+				require.NoError(t, err)
+				ends, live := loginEnd(request.IssuedAt, now, decision)
+				require.True(t, live)
+				require.Equal(t, hub.Add(want), ends, "the login ends less than %s before the contact, or a whole second too early", contactMargin)
+			})
+		}
 	}
 }
 
@@ -281,7 +308,8 @@ func TestAListThatKeepsChangingEndsWithTheTimeOfOneStore(t *testing.T) {
 	t.Parallel()
 	s := newJobSession(t, "ses_a", 15*time.Minute, ciphertoken.ProjectScopeNamed, "ACME")
 	state := applied(keepsTheProject, 10*time.Minute, acme(accesswire.Public))
-	_, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: judgedPath(sessionpath.Admission{Path: sessionpath.Native}, state), NativeGrant: fixtureNativeGrant,
+	_, err := Decide(t.Context(), Deps{Introspect: introspector(s), Paths: judgedPath(sessionpath.Admission{Path: sessionpath.Native}, state),
+		Member: memberIs("", errors.New("a job has no person")), NativeGrant: fixtureNativeGrant,
 		Lists: func(ctx context.Context, _ string, _ sessionlist.List, _ time.Duration) (string, []string, error) {
 			if err := ctx.Err(); err != nil {
 				return "", nil, err
