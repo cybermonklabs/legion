@@ -8,6 +8,7 @@ import type { Locator, Page, Route, TestInfo } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
+import { type FirstLoadRecord, TIMING_MARK } from "../web/src/lib/timing-contract";
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -1155,6 +1156,34 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
   }
 });
 
+// SLOW(>=2s): it seeds an issue and loads its Threads tab.
+test("Shift+S that folds the focused filter chip away moves the focus to +1 more, and the next one back to the chip @webkit @firefox", async ({
+  browser,
+}) => {
+  await createProject({ key: "CHIP", name: "Chip" });
+  const issue = await createIssue({ project: "CHIP", title: "A bar with room for one chip" });
+  await createAsk(issue.key, { question: "Which window does the mirror replay?" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.addInitScript(() => localStorage.setItem("dispatch.shell.sidebar:alice", "hidden"));
+    await page.setViewportSize({ height: 900, width: 1280 });
+    await page.goto(`/issues/${issue.key}/threads?threads=1&type=question`);
+    const chip = page.getByRole("button", { name: "Remove Type: Question filter" });
+    await chip.focus();
+    await expect(chip).toBeFocused();
+
+    await page.keyboard.press("Shift+S");
+    await expect(chip).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "1 more filter" })).toBeFocused();
+
+    await page.keyboard.press("Shift+S");
+    await expect(chip).toBeFocused();
+  } finally {
+    await alice.close();
+  }
+});
+
 const IMPLEMENTER = {
   id: "e2e-threads-implementer",
   kind: "session" as const,
@@ -1554,6 +1583,97 @@ test("sorted by Type, the newest thread's row a pixel inside the list's lower ed
       })
       .toBe(head?.seq ?? -1);
     expect(marks).toHaveLength(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+test("behind ?threads=1 the shell reads the Threads tab as its issue's page: the sidebar marks the issue, Recents, the search bar and Create issue name the issue and its project, and like the Inbox it draws no margin", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "ALPHA", name: "Alpha" });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  await createComment(issue.key, { body: "The mirror caught up after the restart." });
+  await putIssueState(issue.key, { pinned: true });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threadsAt(issue.key));
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(1);
+    await expect(
+      page.locator('a[aria-current="page"]').filter({ hasText: issue.key }),
+      "the sidebar marks the issue as the page"
+    ).toHaveCount(1);
+    await expect(
+      page.getByTestId("margin-sheet"),
+      "the shell draws a margin beside the Threads tab"
+    ).toHaveCount(0);
+    await picture(page, testInfo, "threads-shell-1440.png");
+
+    const bar = page.getByRole("dialog", { name: "Search" });
+    await page.keyboard.press("Control+k");
+    await expect(
+      bar.getByRole("group", { name: "Recent" }).getByRole("option", {
+        name: new RegExp(`^${issue.key}(?:\\s|$)`),
+      }),
+      "the Threads tab adds its issue to Recents"
+    ).toHaveCount(1);
+    await expect(bar.getByTestId("search-scope")).toContainText(`Acting on ${issue.key}`);
+    await page.keyboard.press("Escape");
+    await expect(bar).toHaveCount(0);
+
+    await page.locator("body").focus();
+    await page.keyboard.press("c");
+    const dialog = page.getByRole("dialog", { name: "Create issue" });
+    await expect(dialog.getByRole("textbox", { name: "Title" })).toBeFocused();
+    await expect(
+      dialog.getByRole("button", { name: /^Project/u }),
+      "Create issue picks the issue's project"
+    ).toContainText("CORE");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): three loads, each read after the page goes quiet.
+test("a load of the Threads tab records its first screen from its first row, from its empty line, and on a phone from the opened thread", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const empty = await createIssue({ project: "CORE", title: "Nothing said yet" });
+  const comment = await createComment(issue.key, {
+    body: "The mirror caught up after the restart.",
+  });
+  const alice = await asUser(browser, "alice");
+  try {
+    for (const [what, width, height, path] of [
+      ["the first row", 1440, 900, threadsAt(issue.key)],
+      ["the empty line", 1440, 900, threadsAt(empty.key)],
+      ["the opened thread", 390, 844, threadsAt(issue.key, comment.id)],
+    ] as const) {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height, width });
+      await page.goto(path);
+      const record = await page.waitForFunction(
+        (name) => {
+          const entries = performance.getEntriesByName(name, "mark") as PerformanceMark[];
+          return entries.find(({ detail }) => detail?.view === "issue")?.detail;
+        },
+        TIMING_MARK.firstLoad,
+        { timeout: 30_000 }
+      );
+      const load = (await record.jsonValue()) as FirstLoadRecord;
+      expect(load.tab, what).toBe("threads");
+      expect(
+        { missing: load.first_screen_missing, readable: load.first_screen_readable },
+        `the load records ${what} as its first screen`
+      ).toEqual({ missing: false, readable: true });
+      expect(load.first_screen_ms, what).not.toBeNull();
+      await page.close();
+    }
   } finally {
     await alice.close();
   }

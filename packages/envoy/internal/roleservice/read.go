@@ -3,6 +3,7 @@ package roleservice
 import (
 	"context"
 	"errors"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -92,11 +93,25 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 		return nil, false, errors.New("its text is no UTF-8")
 	}
 	sure = true
-	text, err = frameprojects.Read(body).Cut(func(project string) bool {
-		answer := r.by.Sees(project, r.public(ctx))
-		sure = sure && answer != rolelease.Unknown
-		return answer == rolelease.Yes
-	}, func() bool { return r.by.SeesAll })
+	read := frameprojects.Read(body)
+	seesAll := func() bool { return r.by.SeesAll }
+	text, err = read.Cut(frameprojects.Reader{
+		Session: r.by.Session,
+		Sees: func(project string) bool {
+			answer := r.by.Sees(project, r.public(ctx))
+			sure = sure && answer != rolelease.Unknown
+			return answer == rolelease.Yes
+		},
+		SeesUnplaced: seesAll, SeesUnknownQuote: seesAll,
+		SeesResult: func(project string) bool {
+			return r.by.SeesAll || project != "" && (project == read.Owner || slices.Contains(r.by.Projects, project))
+		},
+		KeepsUnsourced: r.by.SeesAll,
+	})
+	if err != nil {
+		return nil, sure, err
+	}
+	text, err = frameprojects.WithoutListenerFields(text)
 	return text, sure, err
 }
 
