@@ -114,8 +114,8 @@ func writeSeedCloneHeads(ctx context.Context, tx pgx.Tx, spans []copyProjectSpan
 		}
 		for place, key := range keys {
 			repo := repos[written%len(repos)]
-			numbers[repo]++
-			number := numbers[repo]
+			numbers[strings.ToLower(repo)]++
+			number := numbers[strings.ToLower(repo)]
 			state := "open"
 			switch (place + 1) % 10 {
 			case 7, 8, 9:
@@ -241,7 +241,8 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 		}
 		h.seededAlready = h.head.SHA == githubfake.HeadSHA(h.head.Repo, h.head.Number)
 		seeded = seeded || h.seededAlready
-		largest[h.head.Repo] = max(largest[h.head.Repo], h.head.Number)
+		repo := strings.ToLower(h.head.Repo)
+		largest[repo] = max(largest[repo], h.head.Number)
 		if h.head.RepositoryID > 0 {
 			repositoryIDs[strings.ToLower(h.head.Repo)] = h.head.RepositoryID
 		}
@@ -323,8 +324,9 @@ func seedPullRequestHeads(ctx context.Context, tx pgx.Tx, spans map[string]int, 
 				}
 				replicaKey = source.project + "-" + strconv.Itoa(source.issueNumber+r*span)
 			}
-			largest[source.head.Repo]++
-			number := largest[source.head.Repo]
+			repo := strings.ToLower(source.head.Repo)
+			largest[repo]++
+			number := largest[repo]
 			sha := githubfake.HeadSHA(source.head.Repo, number)
 			row := make(map[string]any, len(source.row))
 			for k, v := range source.row {
@@ -466,7 +468,7 @@ func runPRHeads(args []string) error {
 		return err
 	}
 	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, pg)
+	conn, err := pgx.Connect(ctx, dsnWithSetting(pg, copySessionSetting))
 	if err != nil {
 		return fmt.Errorf("connect to the copy's database: %w", err)
 	}

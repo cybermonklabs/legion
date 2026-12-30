@@ -3029,7 +3029,7 @@ var copyRules = map[string]copyTableRule{
 	},
 	"doc_room_state": {
 		Table:        copyRuleReplicate,
-		UUIDCols:     []string{"artifact_id"},
+		UUIDCols:     []string{"artifact_id", "owner"},
 		PKCols:       []string{"artifact_id"},
 		ReplicaWhere: `exists (select from artifacts a where a.id = t.artifact_id)`,
 		PrivateScrubWhere: `exists (
@@ -3041,10 +3041,12 @@ var copyRules = map[string]copyTableRule{
 			)
 		)`,
 		NoEventIDCols: map[string]string{
-			"generation": "how many times the document's stored history was pruned, rebuilt or deleted, a count",
-			"head":       "the version the document's stored history stands at",
+			"generation":  "how many times the document's stored history was pruned, rebuilt or deleted, a count",
+			"head":        "the version the document's stored history stands at",
+			"owner_fence": "how many times a server process took the document, a count",
 		},
-		Why: "live room state follows its artifact and is reconciled after reseeding; removal tombstones without artifacts remain once",
+		Why: "live room state follows its artifact and is reconciled after reseeding; removal tombstones without artifacts remain once; " +
+			"owner names a server process of production, so no row of the copy keeps it or its owner_fence (settleRoomHeads)",
 	},
 	"issue_close_requests": {
 		Table:        copyRuleReplicate,
