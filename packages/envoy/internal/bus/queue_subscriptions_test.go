@@ -49,6 +49,48 @@ func TestQueueSubscriptionsMoveToTheClientsReplacementConnection(t *testing.T) {
 	require.ErrorIs(t, err, nats.ErrNoResponders)
 }
 
+func TestAnEndWithNoTimeLeftLeavesTheServerNoSubscriptionOfTheQueue(t *testing.T) {
+	t.Parallel()
+	subjects := []string{"envoy.queue.first", "envoy.queue.second", "envoy.queue.third"}
+	over := make(chan struct{})
+	close(over)
+	for _, row := range []struct {
+		name       string
+		duringSend int
+	}{
+		{name: "once a Renew has subscribed each subject"},
+		{name: "while a Renew subscribes the second subject", duringSend: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			conn := testnats.Connect(t, testnats.URL(t))
+			t.Cleanup(conn.Close)
+			client := &Client{name: t.Name()}
+			t.Cleanup(func() { forgetClient(client) })
+			require.NoError(t, client.install(conn, false, true))
+			subscriptions := client.QueueSubscriptions("test-queue", subjects, func(*nats.Msg) {})
+			end := func() { testwait.Returns(t, "End to return", func() { subscriptions.End(over) }) }
+			sends := 0
+			client.beforeCoreSendFlush = func() {
+				if sends++; sends == row.duringSend {
+					end()
+				}
+			}
+			require.NoError(t, subscriptions.Renew())
+			if row.duringSend == 0 {
+				for _, subject := range subjects {
+					require.Len(t, testnats.Subscriptions(t, conn, subject), 1, "control: the subscriptions to %s before End", subject)
+				}
+				end()
+			}
+			require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+			for _, subject := range subjects {
+				require.Empty(t, testnats.Subscriptions(t, conn, subject), "the subscriptions to %s after End", subject)
+			}
+		})
+	}
+}
+
 func TestAQueueSubscriptionIsJudgedByItsOwnRefusalAlone(t *testing.T) {
 	t.Parallel()
 	const served, foreign = "envoy.queue.served", "envoy.queue.foreign"

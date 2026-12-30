@@ -277,6 +277,23 @@ func TestARefusedServiceSubscriptionIsTriedAgain(t *testing.T) {
 	}
 }
 
+func (hub *dispatchHub) recordAgent(t *testing.T, sessionID string) {
+	t.Helper()
+	agents, err := legionagents.Open(t.Context(), hub.admin.Conn, legionagents.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open the legion agent registry: %v", err)
+	}
+	putLegionAgent(t, agents, legionAgentEntry(sessionID, "INFRA-204", "implementer"))
+	stateAnswering(t, agents, "infra", true)
+}
+
+func (hub *dispatchHub) requireHandoffs(t *testing.T, what, sessionID string, want uint64) {
+	t.Helper()
+	if count, data := handoffs(t, hub.admin, sessionID); count != want {
+		t.Fatalf("%s: the stream holds %d hand-offs for %s, want %d; the last: %s", what, count, sessionID, want, data)
+	}
+}
+
 func TestTheEndpointsReadThePrivateListWithNoSessionConsumerGrant(t *testing.T) {
 	t.Parallel()
 	const agent, words = "ses_listed_agent", "the words of this message"
@@ -287,12 +304,7 @@ func TestTheEndpointsReadThePrivateListWithNoSessionConsumerGrant(t *testing.T) 
 	if err := hub.privateProjects.Delete(bus.PrivateProjectsSyncedKey); err != nil {
 		t.Fatalf("take the list's completion marker away: %v", err)
 	}
-	agents, err := legionagents.Open(t.Context(), hub.admin.Conn, legionagents.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("open the legion agent registry: %v", err)
-	}
-	putLegionAgent(t, agents, legionAgentEntry(agent, "INFRA-204", "implementer"))
-	stateAnswering(t, agents, "infra", true)
+	hub.recordAgent(t, agent)
 	hub.listen(t, dispatchEndpointsEnv+"=on", bus.NoSessionConsumerGrantEnvVar+"=true").awaitEndpoints(t, true)
 	conn := hub.dispatch(t)
 	resolve := func(request map[string]any) map[string]any {
@@ -304,18 +316,12 @@ func TestTheEndpointsReadThePrivateListWithNoSessionConsumerGrant(t *testing.T) 
 		sent.Payload = messageTo(t, issue, agent, words)
 		return resolveRequest(sent, agent)
 	}
-	requireHandoffs := func(what string, want uint64) {
-		t.Helper()
-		if count, data := handoffs(t, hub.admin, agent); count != want {
-			t.Fatalf("%s: the stream holds %d hand-offs for %s, want %d; the last: %s", what, count, agent, want, data)
-		}
-	}
 	private, public := itemOf("PRIV-7"), itemOf("INFRA-7")
 
 	for what, request := range map[string]map[string]any{"a private item": private, "a public item": public} {
 		requireRefusal(t, what+" before the list is finished", resolve(request), listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
 	}
-	requireHandoffs("before the list is finished", 0)
+	hub.requireHandoffs(t, "before the list is finished", agent, 0)
 
 	if _, err := hub.privateProjects.Put(bus.PrivateProjectsSyncedKey, []byte("synced")); err != nil {
 		t.Fatalf("finish the list: %v", err)
@@ -326,11 +332,40 @@ func TestTheEndpointsReadThePrivateListWithNoSessionConsumerGrant(t *testing.T) 
 	if got := resolve(private); got["outcome"] != listenerwire.DispatchOutcomeUnknown {
 		t.Fatalf("a private item is answered %v, want unknown", got)
 	}
-	requireHandoffs("a private item", 0)
+	hub.requireHandoffs(t, "a private item", agent, 0)
 	if got := resolve(public); got["outcome"] != listenerwire.DispatchOutcomeHandedOff {
 		t.Fatalf("control: a public item is answered %v, want handed_off", got)
 	}
-	requireHandoffs("control: a public item", 1)
+	hub.requireHandoffs(t, "control: a public item", agent, 1)
+}
+
+func TestTheListenerBesideDispatchReadsThePrivateListWithTheEndpointsOff(t *testing.T) {
+	t.Parallel()
+	const agent, words = "ses_listed_agent", "the words of this message"
+	hub := startDispatchHub(t)
+	if _, err := hub.privateProjects.Put("PRIV", []byte("private")); err != nil {
+		t.Fatalf("list PRIV as private: %v", err)
+	}
+	hub.recordAgent(t, agent)
+	hub.listen(t, bus.NoSessionConsumerGrantEnvVar+"=true", "ENVOY_UNPLACEABLE_RETRY_WINDOW="+aloneWindow.String()).WaitForOutput(t, `"msg":"durable receiving"`)
+	deliver := func(issue string) {
+		t.Helper()
+		sent := dispatchItem(agent)
+		sent.Payload = messageTo(t, issue, agent, words)
+		ack, err := hub.admin.PublishAckWithin(testwait.Context(t), sent)
+		if err != nil {
+			t.Fatalf("store an item of %s for %s: %v", issue, agent, err)
+		}
+		awaitDurableState(t, hub.admin, bus.ListenerDurable(endpointsMachine), 0, ack.Sequence)
+	}
+
+	deliver("PRIV-7")
+	hub.requireHandoffs(t, "a private item", agent, 0)
+	if wakes := storedWakeCopies(t, hub.admin, wakeKindAgent, agent)[bus.LegionWakeTopic]; len(wakes) != 1 || strings.Contains(string(wakes[0].data), words) {
+		t.Fatalf("a private item left the wakes %v, want one, with no word of the item", wakes)
+	}
+	deliver("INFRA-7")
+	hub.requireHandoffs(t, "control: a public item", agent, 1)
 }
 
 func TestTheEndpointsRefuseALoginThatCannotReadThePrivateList(t *testing.T) {
