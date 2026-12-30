@@ -1,0 +1,234 @@
+package cipherclient
+
+import (
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+	"syscall"
+	"unicode"
+
+	"github.com/sjawhar/envoy/internal/dpopproof"
+)
+
+// DispatchTokenFileVar names the file holding the Dispatch broker access token.
+const DispatchTokenFileVar = "DISPATCH_BROKER_TOKEN_FILE"
+
+// DispatchDPoPKeyFileVar names the file holding the key the Dispatch broker token is bound to.
+const DispatchDPoPKeyFileVar = "DISPATCH_BROKER_DPOP_KEY_FILE"
+
+// TokenFiles names a Dispatch token file, its key file, and the service URL. ProofOrigin, when
+// set, is the public origin the proof names when the request goes to the Kubernetes Service.
+type TokenFiles struct{ TokenFile, KeyFile, URL, ProofOrigin string }
+
+// DispatchTokenFiles resolves the file-backed Dispatch credential from the environment.
+// The boolean is true when either file variable is set, including when the settings are refused.
+func DispatchTokenFiles(getenv func(string) string) (TokenFiles, bool, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	token, key := getenv(DispatchTokenFileVar), getenv(DispatchDPoPKeyFileVar)
+	if token == "" && key == "" {
+		return TokenFiles{}, false, nil
+	}
+	target := getenv("DISPATCH_URL")
+	var problems []string
+	for _, setting := range []struct{ name, value string }{
+		{DispatchTokenFileVar, token}, {DispatchDPoPKeyFileVar, key}, {"DISPATCH_URL", target},
+	} {
+		if setting.value == "" {
+			problems = append(problems, setting.name+" is not set")
+		}
+	}
+	for _, name := range []string{
+		"DISPATCH_TOKEN_BROKER", "DISPATCH_TOKEN_BROKER_READ", "DISPATCH_TOKEN_BROKER_AS_OF",
+		"DISPATCH_TOKEN", "DISPATCH_TOKEN_FILE", BrokerURLVar, IdentityVar,
+	} {
+		if getenv(name) != "" {
+			problems = append(problems, name+" is set")
+		}
+	}
+	if len(problems) != 0 {
+		return TokenFiles{}, true, fmt.Errorf("%s and %s go together, with DISPATCH_URL, as the dispatch command's only Dispatch credential: %s",
+			DispatchTokenFileVar, DispatchDPoPKeyFileVar, strings.Join(problems, "; "))
+	}
+	parsed, targetOrigin := parseCredentialURL(target)
+	if targetOrigin == "" {
+		return TokenFiles{}, true, errors.New("DISPATCH_URL must be an http or https URL")
+	}
+	files := TokenFiles{TokenFile: token, KeyFile: key, URL: WithoutTrailingSlashes(target)}
+	if public := getenv("DISPATCH_PUBLIC_URL"); public != "" {
+		publicURL, publicOrigin := parseCredentialURL(public)
+		if publicOrigin == "" || publicURL.Port() != "" && strings.Trim(publicURL.Port(), "0") == "" {
+			return TokenFiles{}, true, errors.New("DISPATCH_PUBLIC_URL must be an http or https URL")
+		}
+		if publicOrigin != targetOrigin {
+			if !strings.HasSuffix(strings.ToLower(parsed.Hostname()), ".svc.cluster.local") {
+				return TokenFiles{}, true, errors.New("DISPATCH_URL is neither on DISPATCH_PUBLIC_URL's origin nor at a Kubernetes Service name (a host that ends in .svc.cluster.local), and beside the token files it must be one of the two: each proof the token files sign names DISPATCH_PUBLIC_URL's origin, and the dispatch command sends such a proof to that origin or to a Service name alone, never to another server")
+			}
+			files.ProofOrigin = publicOrigin
+		}
+	}
+	return files, true, nil
+}
+
+// NewTokenFilesTransport reads and presents the files on each request to files.URL's origin.
+func NewTokenFilesTransport(files TokenFiles, base http.RoundTripper) http.RoundTripper {
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	_, origin := parseCredentialURL(files.URL)
+	return &dispatchFileTransport{files: files, origin: origin, base: base}
+}
+
+type dispatchFileTransport struct {
+	files  TokenFiles
+	origin string
+	base   http.RoundTripper
+}
+
+func (t *dispatchFileTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	signed, err := t.sign(r)
+	if err != nil {
+		closeCredentialRequest(r)
+		return nil, err
+	}
+	return t.base.RoundTrip(signed)
+}
+
+func (t *dispatchFileTransport) sign(r *http.Request) (*http.Request, error) {
+	target := credentialRequestOrigin(r)
+	if t.origin == "" || target != t.origin {
+		origin := t.origin
+		if origin == "" {
+			origin = "undefined"
+		}
+		if target == "" {
+			target = "a URL that is not http or https"
+		}
+		return nil, fmt.Errorf("the token %s names goes to DISPATCH_URL's origin (%s) alone, and this request is for %s",
+			DispatchTokenFileVar, origin, target)
+	}
+	proofOrigin := t.files.ProofOrigin
+	if proofOrigin == "" {
+		proofOrigin = target
+	}
+	path := r.URL.EscapedPath()
+	if path == "" {
+		path = "/"
+	}
+	token, err := dispatchFileToken(t.files.TokenFile)
+	if err != nil {
+		return nil, err
+	}
+	key, err := dispatchFileKey(t.files.KeyFile)
+	if err != nil {
+		return nil, err
+	}
+	proof, err := dpopproof.Sign(key, strings.ToUpper(r.Method), proofOrigin+path, "", dpopproof.TokenHash(token))
+	if err != nil {
+		return nil, err
+	}
+	signed := authorizedCredentialRequest(r, token)
+	signed.Header.Set("DPoP", proof)
+	if _, keyed := signed.Header["Idempotency-Key"]; keyed {
+		signed.GetBody = nil
+	}
+	if _, keyed := signed.Header["X-Idempotency-Key"]; keyed {
+		signed.GetBody = nil
+	}
+	return signed, nil
+}
+
+func readDispatchCredentialFile(setting, path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err == nil {
+		return strings.TrimFunc(string(data), dispatchSpace), nil
+	}
+	code := "an error"
+	for errno, name := range map[syscall.Errno]string{
+		syscall.ENOENT: "ENOENT", syscall.EACCES: "EACCES", syscall.EPERM: "EPERM", syscall.EISDIR: "EISDIR",
+		syscall.ENOTDIR: "ENOTDIR", syscall.ELOOP: "ELOOP", syscall.ENAMETOOLONG: "ENAMETOOLONG",
+	} {
+		if errors.Is(err, errno) {
+			code = name
+			break
+		}
+	}
+	return "", fmt.Errorf("%s names %s, which could not be read (%s)", setting, path, code)
+}
+
+func dispatchSpace(r rune) bool {
+	return r == '\uFEFF' || r != '\u0085' && unicode.IsSpace(r)
+}
+
+func dispatchFileToken(path string) (string, error) {
+	token, err := readDispatchCredentialFile(DispatchTokenFileVar, path)
+	if err != nil {
+		return "", err
+	}
+	if token == "" {
+		return "", fmt.Errorf("%s names %s, which holds no token: it is empty or blank", DispatchTokenFileVar, path)
+	}
+	if strings.ContainsFunc(token, func(r rune) bool { return dispatchSpace(r) || unicode.IsControl(r) }) {
+		return "", fmt.Errorf("%s names %s, which holds whitespace or a control character inside its token", DispatchTokenFileVar, path)
+	}
+	return token, nil
+}
+
+const dispatchPKCS8Label = "PRIVATE KEY"
+
+var dispatchPKCS8PEM = regexp.MustCompile("^-----BEGIN " + dispatchPKCS8Label +
+	`-----\r?\n(?:[A-Za-z0-9+/=]+\r?\n)+-----END ` + dispatchPKCS8Label + "-----$")
+
+func dispatchFileKey(path string) (*ecdsa.PrivateKey, error) {
+	text, err := readDispatchCredentialFile(DispatchDPoPKeyFileVar, path)
+	if err != nil {
+		return nil, err
+	}
+	if !dispatchPKCS8PEM.MatchString(text) {
+		return nil, fmt.Errorf("%s names %s, which does not hold one P-256 private key in PKCS#8 PEM", DispatchDPoPKeyFileVar, path)
+	}
+	block, _ := pem.Decode([]byte(text))
+	if block != nil {
+		parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+		if err == nil {
+			if key, ok := parsed.(*ecdsa.PrivateKey); ok && key.Curve == elliptic.P256() {
+				return key, nil
+			}
+			return nil, fmt.Errorf("%s's key %s is not a P-256 key (%s), and a DPoP proof is signed ES256",
+				DispatchDPoPKeyFileVar, path, dispatchKeyKind(parsed))
+		}
+	}
+	return nil, fmt.Errorf("read %s's key %s: it does not parse as a PKCS#8 PEM private key", DispatchDPoPKeyFileVar, path)
+}
+
+func dispatchKeyKind(key any) string {
+	switch key := key.(type) {
+	case *ecdsa.PrivateKey:
+		return "EC " + key.Curve.Params().Name
+	case *rsa.PrivateKey:
+		return "RSA with no curve"
+	case ed25519.PrivateKey:
+		return "OKP Ed25519"
+	default:
+		return "OKP X25519"
+	}
+}
+
+func parseCredentialURL(raw string) (*url.URL, string) {
+	u, err := url.Parse(strings.TrimFunc(raw, dispatchSpace))
+	if err != nil {
+		return nil, ""
+	}
+	return u, credentialOrigin(u)
+}

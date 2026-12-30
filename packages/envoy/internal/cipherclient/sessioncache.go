@@ -1,0 +1,177 @@
+package cipherclient
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+)
+
+const sessionCacheVersion = 1
+const sessionReadLeastLife = 5 * time.Minute
+
+type sessionCacheKey struct {
+	Version   int    `json:"v"`
+	Broker    string `json:"broker_url"`
+	Origin    string `json:"origin"`
+	Principal string `json:"principal"`
+	Session   string `json:"session"`
+	Scope     string `json:"scope"`
+	Cut       string `json:"cut"`
+}
+
+func (k sessionCacheKey) name() string {
+	data, _ := json.Marshal(k)
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:])
+}
+
+type sessionCacheLookup struct {
+	dir string
+	key sessionCacheKey
+}
+
+type sessionAccess struct {
+	token     *Token
+	key       *ecdsa.PrivateKey
+	session   string
+	cache     sessionCacheLookup
+	tokenFile bool
+}
+
+func sessionTokenFresh(token *Token, scope string, now time.Time) bool {
+	return token != nil && now.Before(token.Expiry) && now.Before(token.renewsAt) &&
+		!token.renewsAt.After(token.Expiry) && (scope != oauthwire.ScopeRead || token.Expiry.Sub(now) >= sessionReadLeastLife)
+}
+
+type sessionCacheEntry struct {
+	sessionCacheKey
+	Token        sessionCacheToken `json:"token"`
+	TradeSession string            `json:"trade_session"`
+	Key          []byte            `json:"key"`
+}
+
+type sessionCacheToken struct {
+	AccessToken         string          `json:"access_token"`
+	TokenType           string          `json:"token_type"`
+	Expiry              time.Time       `json:"expiry"`
+	RenewsAt            time.Time       `json:"renews_at"`
+	CredentialID        string          `json:"credential_id"`
+	CredentialExpiresAt time.Time       `json:"credential_expires_at"`
+	Scope               string          `json:"scope"`
+	ApproveRequest      *ApproveRequest `json:"approve_request,omitempty"`
+	Path                string          `json:"envoy_path,omitempty"`
+	PathPlace           *int64          `json:"envoy_path_place,omitempty"`
+	PathProblem         string          `json:"envoy_path_problem,omitempty"`
+	ListDiffers         string          `json:"envoy_list_differs,omitempty"`
+	Authority           json.RawMessage `json:"authority,omitempty"`
+}
+
+func cacheSessionToken(t *Token) sessionCacheToken {
+	return sessionCacheToken{
+		AccessToken: t.AccessToken, TokenType: t.TokenType, Expiry: t.Expiry, RenewsAt: t.renewsAt,
+		CredentialID: t.CredentialID, CredentialExpiresAt: t.CredentialExpiresAt, Scope: t.Scope,
+		ApproveRequest: t.ApproveRequest, Path: t.Path, PathPlace: t.PathPlace, PathProblem: t.PathProblem,
+		ListDiffers: t.ListDiffers, Authority: t.authority,
+	}
+}
+
+func (t sessionCacheToken) restore() *Token {
+	return &Token{
+		AccessToken: t.AccessToken, TokenType: t.TokenType, Expiry: t.Expiry, renewsAt: t.RenewsAt,
+		CredentialID: t.CredentialID, CredentialExpiresAt: t.CredentialExpiresAt, Scope: t.Scope,
+		ApproveRequest: t.ApproveRequest, Path: t.Path, PathPlace: t.PathPlace, PathProblem: t.PathProblem,
+		ListDiffers: t.ListDiffers, authority: t.Authority,
+	}
+}
+
+type lockedSessionCache struct {
+	root   *os.Root
+	lock   *os.File
+	name   string
+	lookup sessionCacheLookup
+}
+
+func (c *lockedSessionCache) close() {
+	_ = c.lock.Close()
+	_ = c.root.Close()
+}
+
+func (c *lockedSessionCache) load() *sessionCacheEntry {
+	file := openSessionCacheFile(c.root, c.name, os.O_RDONLY)
+	if file == nil {
+		return nil
+	}
+	defer file.Close()
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return nil
+	}
+	var entry sessionCacheEntry
+	if json.Unmarshal(data, &entry) != nil || entry.sessionCacheKey != c.lookup.key ||
+		!validFileAccessToken(entry.Token.AccessToken) || !strings.EqualFold(entry.Token.TokenType, "DPoP") {
+		return nil
+	}
+	return &entry
+}
+
+func (c *lockedSessionCache) live(now time.Time, refused string) *sessionAccess {
+	entry := c.load()
+	if entry == nil || entry.Token.AccessToken == refused {
+		return nil
+	}
+	token := entry.Token.restore()
+	if !sessionTokenFresh(token, c.lookup.key.Scope, now) {
+		return nil
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(entry.Key)
+	key, ok := parsed.(*ecdsa.PrivateKey)
+	if err != nil || !ok || key.Curve != elliptic.P256() {
+		return nil
+	}
+	return &sessionAccess{token: token, key: key, session: entry.TradeSession, cache: c.lookup}
+}
+
+func (c *lockedSessionCache) store(access *sessionAccess) {
+	key, err := x509.MarshalPKCS8PrivateKey(access.key)
+	if err != nil {
+		return
+	}
+	data, err := json.Marshal(sessionCacheEntry{
+		sessionCacheKey: c.lookup.key,
+		Token:           cacheSessionToken(access.token), TradeSession: access.session, Key: key,
+	})
+	if err != nil {
+		return
+	}
+	name := ".token-" + rand.Text() + ".tmp"
+	file, err := c.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return
+	}
+	defer c.root.Remove(name)
+	if err = file.Chmod(0600); err == nil {
+		_, err = file.Write(data)
+	}
+	if err == nil {
+		err = file.Sync()
+	}
+	if closeErr := file.Close(); err == nil && closeErr == nil {
+		_ = c.root.Rename(name, c.name)
+	}
+}
+
+func (c *lockedSessionCache) drop(token string) {
+	if entry := c.load(); entry != nil && entry.Token.AccessToken == token {
+		_ = c.root.Remove(c.name)
+	}
+}

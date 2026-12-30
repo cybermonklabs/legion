@@ -1,0 +1,272 @@
+package cipherclient
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/jws"
+	"github.com/sjawhar/envoy/internal/dpopproof"
+)
+
+func credentialFixture(t *testing.T, cfg SessionCredentialConfig) *SessionCredential {
+	t.Helper()
+	c, err := NewSessionCredential(cfg)
+	if err != nil {
+		t.Fatal("construct session credential")
+	}
+	c.brokerRoute = func(func(string) string) error { return nil }
+	c.principal = func(getenv func(string) string) (string, error) { return getenv("TEST_PRINCIPAL"), nil }
+	c.newClient = func(_ context.Context, getenv func(string) string, own string, read *ReadTrade, opts SessionClientOptions) (*SessionClient, error) {
+		session := own
+		if session == "" {
+			session = getenv("AGENT_SECRETS_SESSION")
+		}
+		config := Config{BrokerURL: cipheraddr.New(getenv("AGENT_SECRETS_URL")), Key: testKey(t), Subject: projectedStub(), Session: session, HTTP: ownHTTPClient(t), UserAgent: opts.UserAgent, Log: opts.Log}
+		if read != nil {
+			config.Scope = "read"
+			config.AsOf = read.AsOf
+		}
+		client, err := New(config)
+		return &SessionClient{Client: client, Session: session}, err
+	}
+	return c
+}
+
+func credentialAnswer(n int, form url.Values) (int, map[string]any) {
+	return http.StatusOK, map[string]any{
+		"access_token": "fixture-" + strconv.Itoa(n), "token_type": "DPoP", "expires_in": 3600,
+		"credential_id": "example", "credential_expires_at": "2050-01-01T00:00:00Z", "scope": form.Get("scope"),
+		"authority": map[string]any{"fixture": "present"}, "envoy_path_place": 3,
+	}
+}
+
+func assertCredentialProof(t *testing.T, authorization, compact, method, target string, key *ecdsa.PrivateKey) {
+	t.Helper()
+	token, ok := strings.CutPrefix(authorization, "DPoP ")
+	if !ok || token == "" {
+		t.Error("request lacked DPoP authorization")
+		return
+	}
+	var claims struct {
+		JTI string `json:"jti"`
+		HTM string `json:"htm"`
+		HTU string `json:"htu"`
+		ATH string `json:"ath"`
+	}
+	pub, err := jws.Verify(compact, "dpop+jwt", &claims, &claims.JTI)
+	if err != nil {
+		t.Error("request lacked a valid signed DPoP proof")
+		return
+	}
+	if claims.HTM != method || claims.HTU != target || claims.ATH != dpopproof.TokenHash(token) {
+		t.Error("proof failed to bind the request method, target, and token")
+	}
+	if key != nil && !key.PublicKey.Equal(pub.Key) {
+		t.Error("proof was signed by a different key")
+	}
+}
+
+func TestSessionCredentialValidatesConfigWithoutReads(t *testing.T) {
+	for _, origin := range []string{"", "file://local", "https:example.test", "https://example.test/", "https://example.test/a", "https://example.test?", "https://example.test#", "https://user@example.test", "https://:443"} {
+		if _, err := NewSessionCredential(SessionCredentialConfig{Origin: origin}); err == nil {
+			t.Error("an invalid origin was accepted")
+		}
+	}
+	if _, err := NewSessionCredential(SessionCredentialConfig{Origin: "https://example.test", AsOf: "1999-12-31T23:59:59Z"}); err == nil {
+		t.Error("the cut was accepted without a read trade")
+	}
+	if _, err := NewSessionCredential(SessionCredentialConfig{Origin: "https://example.test:8443", Getenv: func(string) string {
+		t.Fatal("the constructor read the environment")
+		return ""
+	}}); err != nil {
+		t.Fatal("a valid origin was refused")
+	}
+}
+
+func TestSessionCredentialRefusesForeignOriginBeforeTradeOrSend(t *testing.T) {
+	c := credentialFixture(t, SessionCredentialConfig{Origin: "https://example.test"})
+	c.newClient = func(context.Context, func(string) string, string, *ReadTrade, SessionClientOptions) (*SessionClient, error) {
+		t.Error("client constructed for a foreign origin")
+		return nil, nil
+	}
+	base := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("request was sent to a foreign origin")
+		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+	})
+	request, err := http.NewRequestWithContext(t.Context(), "POST", "https://example.test:8443/action", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := c.Transport(base).RoundTrip(request); err == nil || resp != nil {
+		t.Fatal("foreign origin was not refused")
+	}
+}
+
+func TestSessionCredentialSharesColdTradeAmongGoroutines(t *testing.T) {
+	broker := newStubBroker(t, credentialAnswer)
+	const target = "https://example.test"
+	c := credentialFixture(t, SessionCredentialConfig{Origin: target, Getenv: func(name string) string {
+		if name == "AGENT_SECRETS_URL" {
+			return broker.URL()
+		}
+		return ""
+	}})
+	var sent atomic.Int64
+	rt := c.Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		sent.Add(1)
+		assertCredentialProof(t, r.Header.Get("Authorization"), r.Header.Get("DPoP"), "GET", target+"/resource", nil)
+		if r.Header.Get("Authorization") != "DPoP fixture-0" {
+			t.Error("request did not present the first trade's token")
+		}
+		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+	}))
+	var workers sync.WaitGroup
+	start := make(chan struct{})
+	for range 10 {
+		workers.Go(func() {
+			<-start
+			if status, err := credentialCall(t.Context(), rt, target+"/resource?x=1"); err != nil || status != 200 {
+				t.Error("request failed")
+			}
+		})
+	}
+	close(start)
+	workers.Wait()
+	if len(broker.Requests()) != 1 || sent.Load() != 10 {
+		t.Errorf("got %d trades and %d requests, want 1 and 10", len(broker.Requests()), sent.Load())
+	}
+}
+
+func TestSessionCredentialRetriesWithServerNonce(t *testing.T) {
+	broker := newStubBroker(t, credentialAnswer)
+	const target = "https://example.test"
+	c := credentialFixture(t, SessionCredentialConfig{Origin: target, Getenv: func(name string) string {
+		if name == "AGENT_SECRETS_URL" {
+			return broker.URL()
+		}
+		return ""
+	}})
+	calls := 0
+	rt := c.Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		_, claims, err := decodeProof(r.Header.Get("DPoP"))
+		if err != nil {
+			t.Error("request lacked a DPoP proof")
+		}
+		if calls == 1 {
+			return &http.Response{StatusCode: 400, Header: http.Header{"Dpop-Nonce": {"test-challenge"}}, Body: io.NopCloser(strings.NewReader(`{"error":"use_dpop_nonce"}`))}, nil
+		}
+		if claims["nonce"] != "test-challenge" {
+			t.Error("retry did not sign the nonce")
+		}
+		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+	}))
+	if status, err := credentialCall(t.Context(), rt, target+"/resource"); err != nil || status != 200 || calls != 2 || len(broker.Requests()) != 1 {
+		t.Error("server's nonce challenge did not get one signed resend of the same credential")
+	}
+}
+
+func TestSessionCredentialReplaysOnlyAnInactiveTokenAndReplayableBody(t *testing.T) {
+	const refusal = `{"code":"BROKER_TOKEN_NOT_ACTIVE"}`
+	for _, tc := range []struct {
+		name                     string
+		rewind, refuseAgain      bool
+		wantStatus, wantRequests int
+	}{
+		{"fresh trade and replay", true, false, 200, 2},
+		{"second refusal", true, true, 401, 2},
+		{"streaming body", false, false, 401, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := newStubBroker(t, credentialAnswer)
+			runtime := privateRuntimeFixture(t)
+			env := map[string]string{"AGENT_SECRETS_URL": broker.URL(), "XDG_RUNTIME_DIR": runtime}
+			requireSessionCacheOS(t)
+			const target = "https://example.test"
+			cfg := SessionCredentialConfig{Origin: target, Getenv: func(name string) string { return env[name] }}
+			warm := credentialFixture(t, cfg).Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+			}))
+			if _, err := credentialCall(t.Context(), warm, target); err != nil {
+				t.Error("could not warm the credential")
+			}
+			var seen []string
+			base := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				seen = append(seen, r.Header.Get("Authorization"))
+				body, err := io.ReadAll(r.Body)
+				r.Body.Close()
+				if err != nil || string(body) != "example write" {
+					t.Error("the transport did not present the complete request body")
+				}
+				if len(seen) == 1 || tc.refuseAgain {
+					return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader(refusal))}, nil
+				}
+				return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+			})
+			credential := credentialFixture(t, cfg).Transport(base)
+			r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, target, strings.NewReader("example write"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.rewind {
+				r.GetBody = nil
+			}
+			resp, err := credential.RoundTrip(r)
+			if err != nil {
+				t.Fatal("credential request failed")
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != tc.wantStatus || len(seen) != tc.wantRequests {
+				t.Errorf("status %d and %d sends, want %d and %d", resp.StatusCode, len(seen), tc.wantStatus, tc.wantRequests)
+			}
+			if len(seen) == 0 || seen[0] != "DPoP fixture-0" || len(seen) == 2 && seen[1] != "DPoP fixture-1" {
+				t.Error("the request failed to present the expected credential for its attempt")
+			}
+			if trades := len(broker.Requests()); trades != tc.wantRequests {
+				t.Errorf("%d trades, want %d", trades, tc.wantRequests)
+			}
+			if resp.StatusCode == 401 {
+				var answer map[string]string
+				if json.NewDecoder(resp.Body).Decode(&answer) != nil || answer["code"] != "BROKER_TOKEN_NOT_ACTIVE" {
+					t.Error("the final refusal body was not preserved")
+				}
+			}
+			wantNext := tc.wantRequests
+			if tc.wantStatus == 200 {
+				wantNext--
+			}
+			if _, err := credentialCall(t.Context(), credentialFixture(t, cfg).Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Header.Get("Authorization") != "DPoP fixture-"+strconv.Itoa(wantNext) {
+					t.Error("a later process would load a refused token or miss the fresh one")
+				}
+				return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+			})), target); err != nil {
+				t.Error("could not use the credential after refusal")
+			}
+		})
+	}
+}
+
+func credentialCall(ctx context.Context, transport http.RoundTripper, target string) (int, error) {
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := transport.RoundTrip(r)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	_, err = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode, err
+}
