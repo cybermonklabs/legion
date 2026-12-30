@@ -3,7 +3,7 @@ import type { Locator } from "@playwright/test";
 
 import { CONTROL } from "../web/src/components/control-names";
 import { createAsk } from "./api";
-import { control, controlRow } from "./filters";
+import { control, controlRow, shutMore } from "./filters";
 import { nextFrames } from "./frames";
 import { drawer, seedAsk, session } from "./inbox-drawer";
 import { seedCommentThread } from "./inbox-threads";
@@ -66,6 +66,14 @@ for (const hasTouch of [false, true]) {
         const bar = controlRow(drawer(page));
         await expect(bar.getByRole("button", { name: /^Blocked on you: 12 items/ })).toBeVisible();
         await expect(control(bar, CONTROL.panelTrigger)).toHaveAccessibleName("Filter · 1");
+        await control(bar, CONTROL.moreMenu).click();
+        const more = page.getByRole("menu", { name: "More" });
+        await expect(more.getByRole("menuitem", { exact: true, name: "View" })).toBeVisible();
+        await expect(
+          more.getByRole("menuitem", { exact: true, name: "Mark all read" }),
+          "Mark all read in More, which only an unread reply offers"
+        ).toHaveCount(unread ? 1 : 0);
+        await shutMore(drawer(page));
         await page.evaluate(() => document.fonts.ready);
         for (const width of [640, 670, 700, 733]) {
           await page.setViewportSize({ height: 900, width: width + BESIDE_THE_BAR });

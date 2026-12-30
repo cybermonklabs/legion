@@ -489,6 +489,34 @@ test("a View menu Shift+V opened in More and a press elsewhere closed with it is
   }
 });
 
+test("Escape on the View menu Shift+V opened in More leaves the focus on More once the place the key was pressed on has left the page", async () => {
+  const user = userEvent.setup();
+  const sizes = installResizeObserver();
+  const restore = layOutBar({ width: 639 });
+  const page = (rowDrawn: boolean) => (
+    <KeymapProvider>
+      <Scoped scope="inbox">
+        {rowDrawn ? <button type="button">A row</button> : null}
+        <KeyedRow keyScope="inbox" narrowDisplayInMore />
+      </Scoped>
+    </KeymapProvider>
+  );
+  const view = render(page(true));
+  try {
+    act(() => screen.getByRole("button", { name: "A row" }).focus());
+    await user.keyboard(VIEW_KEY);
+    expect(await screen.findByRole("dialog", { name: "View" })).toBeInTheDocument();
+    view.rerender(page(false));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "View" })).toBeNull();
+    expect(screen.getByRole("button", { name: "More" })).toHaveFocus();
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
+  }
+});
+
 test("inside an open panel neither key acts, and Escape still hands the focus back to where the panel's key was pressed", async () => {
   const user = userEvent.setup();
   const view = render(<InboxPage />);

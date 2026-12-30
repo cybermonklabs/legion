@@ -328,6 +328,25 @@ test("a bar with filters and no search box takes the narrow form at 733 px, and 
   }
 });
 
+test("a bar with no search box keeps the narrow form at 733 px while no filter is on", async () => {
+  const restore = layOutBar({ width: 733 });
+  const view = render(
+    <Bar
+      actions={[pressAction("Mark all read", { more: true })]}
+      narrowDisplayInMore
+      narrowings={[]}
+      search={undefined}
+    />
+  );
+  try {
+    expect(within(row()).queryByRole("button", { name: "View" })).toBeNull();
+    expect((await openMore(userEvent.setup())).items).toEqual(["View", "Mark all read"]);
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 test("with the narrow display rule, an open display menu closes as the window narrows the bar and hands the focus to More", async () => {
   const user = userEvent.setup();
   const sizes = installResizeObserver();
