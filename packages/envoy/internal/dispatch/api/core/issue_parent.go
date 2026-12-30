@@ -133,22 +133,13 @@ func RefuseUnseenDependencies(ctx context.Context, q Queryer, caller string, wai
 	return nil
 }
 
-// SeenDependencies answers the issues of keys that exist and that the caller may see. A write that
-// refuses the others takes no lock for them: a count of its trees that they changed would tell the
-// caller which of them exist.
-func SeenDependencies(ctx context.Context, q Queryer, caller string, keys []string) ([]string, error) {
+// SeesDependencies says whether each issue of keys exists and the caller may see it. A write that names
+// another one is refused, so it takes no tree for what it names: a count of those trees would tell the
+// caller which of the issues exist.
+func SeesDependencies(ctx context.Context, q Queryer, caller string, keys []string) (bool, error) {
 	named, err := readDependencyKeys(ctx, q, keys)
-	if err != nil {
-		return nil, err
-	}
 	unseen := unseenDependency(ctx, caller)
-	seen := make([]string, 0, len(named))
-	for _, dependency := range named {
-		if dependency.project != "" && !unseen(dependency) {
-			seen = append(seen, dependency.key)
-		}
-	}
-	return seen, nil
+	return !slices.ContainsFunc(named, func(dependency dependencyKey) bool { return dependency.project == "" || unseen(dependency) }), err
 }
 
 func unseenDependency(ctx context.Context, caller string) func(dependencyKey) bool {

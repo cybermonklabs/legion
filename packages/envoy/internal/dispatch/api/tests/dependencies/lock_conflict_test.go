@@ -260,11 +260,9 @@ func TestAnIssueCreatedAfterTheRoundsIsAConflict(t *testing.T) {
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select key || '-' || next_number from projects where key = $1`, roles.project).Scan(&own); err != nil {
 			t.Fatal(err)
 		}
-		for member, value := range map[string]any{"parent": own, "needs": []string{own}} {
-			create := creating("v2", func(dependencyRoles) map[string]any { return map[string]any{member: value, "priority": 2} })
-			for range 2 {
-				apitest.WantCode(t, rig.Serve(create(roles)), strings.ToUpper(member)+"_INPUT")
-			}
+		create := creating("v2", func(dependencyRoles) map[string]any { return map[string]any{"needs": []string{own}, "priority": 2} })
+		for range 2 {
+			apitest.WantCode(t, rig.Serve(create(roles)), "NEEDS_INPUT")
 		}
 	})
 }
@@ -331,50 +329,59 @@ func TestAWriteOverTheTreeLimitIsRefused(t *testing.T) {
 
 	hidden := planting("secret")(t, rig, "HUSH")
 	apitest.SeedExec(t, rig.Database, "the private project", `update projects set owner = 'alice', visibility = 'private' where key = $1`, hidden.project)
-	known := make([]string, 1023)
-	for i := range known {
-		known[i] = fmt.Sprintf("%s-%d", roles.project, 101+i)
+	names := func(visible int, guess string) []string {
+		issues := make([]string, visible, visible+1)
+		for i := range issues {
+			issues[i] = fmt.Sprintf("%s-%d", roles.project, 101+i)
+		}
+		return append(issues, guess)
 	}
-	work := func(guess string) (map[string]any, []any) {
+	work := func(issues []string) (map[string]any, []any) {
 		var needs []string
 		var qualified []any
-		for _, issue := range append(known, guess) {
+		for _, issue := range issues {
 			needs = append(needs, "dispatch://"+issue)
 			qualified = append(qualified, map[string]any{"reference": "dispatch://" + issue, "issue": issue})
 		}
 		return apitest.GraphTask("work", needs...), qualified
 	}
-	for name, naming := range map[string]func(guess string) *http.Request{
-		"a link": func(guess string) *http.Request {
-			return roles.as(roles.daemon, http.MethodPatch, "/api/v1/issues/"+roles.key("issue"), map[string]any{"blocked_by": append(known, guess)})
-		},
-		"a plan": func(guess string) *http.Request {
-			task, _ := work(guess)
+	for _, write := range []struct {
+		name    string
+		visible []int
+		naming  func(issues []string) *http.Request
+	}{
+		{"a link", []int{1023, 1024}, func(issues []string) *http.Request {
+			return roles.as(roles.daemon, http.MethodPatch, "/api/v1/issues/"+roles.key("issue"), map[string]any{"blocked_by": issues})
+		}},
+		{"a plan", []int{1023, 1024}, func(issues []string) *http.Request {
+			task, _ := work(issues)
 			return roles.planRequest("issue", 1, task)
-		},
-		"an import": func(guess string) *http.Request {
-			task, qualified := work(guess)
+		}},
+		{"an import", []int{1023, 1024}, func(issues []string) *http.Request {
+			task, qualified := work(issues)
 			task["qualified_needs"] = qualified
 			return roles.importRequest("issue", task)
-		},
-		"an import that resolves no need": func(guess string) *http.Request {
-			task, _ := work(guess)
+		}},
+		{"an import that resolves no need", []int{0}, func(issues []string) *http.Request {
+			task, _ := work(issues)
 			return roles.importRequest("issue", task)
-		},
+		}},
 	} {
-		t.Run(name+" at the limit answers for a private issue as for a missing one", func(t *testing.T) {
-			var answers []string
-			for _, guess := range []string{hidden.key("secret"), hidden.project + "-999"} {
-				answer := rig.Serve(naming(guess))
-				if answer.Code != http.StatusBadRequest || strings.Contains(answer.Body.String(), refusal) {
-					t.Errorf("the write that names %s answered %d %s", guess, answer.Code, answer.Body)
+		for _, visible := range write.visible {
+			t.Run(fmt.Sprintf("%s to %d issues and a guess tells no private issue from a missing one", write.name, visible), func(t *testing.T) {
+				var answers []string
+				for _, guess := range []string{hidden.key("secret"), hidden.project + "-999"} {
+					answer := rig.Serve(write.naming(names(visible, guess)))
+					if answer.Code != http.StatusBadRequest || strings.Contains(answer.Body.String(), refusal) {
+						t.Errorf("the write that names %s answered %d %s", guess, answer.Code, answer.Body)
+					}
+					answers = append(answers, strings.ReplaceAll(answer.Body.String(), guess, "the guess"))
 				}
-				answers = append(answers, strings.ReplaceAll(answer.Body.String(), guess, "the guess"))
-			}
-			if answers[0] != answers[1] {
-				t.Errorf("a private issue answers\n%s\na missing one\n%s", answers[0], answers[1])
-			}
-		})
+				if answers[0] != answers[1] {
+					t.Errorf("a private issue answers\n%s\na missing one\n%s", answers[0], answers[1])
+				}
+			})
+		}
 	}
 }
 

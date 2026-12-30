@@ -268,11 +268,19 @@ func (s *server) lockPlanDependencies(ctx context.Context, tx pgx.Tx, write plan
 		if write.carry != nil {
 			write.carry(current, candidate.Tasks)
 		}
-		seen, err := core.SeenDependencies(ctx, q, write.caller, issuesNamedByPlans(&candidate))
+		reads := issuesNamedByPlans(current)
+		added := slices.DeleteFunc(issuesNamedByPlans(&candidate), func(issue string) bool {
+			_, read := slices.BinarySearch(reads, issue)
+			return read
+		})
+		sees, err := core.SeesDependencies(ctx, q, write.caller, added)
 		if err != nil {
 			return err
 		}
-		if err := holder.Hold(ctx, append(issuesNamedByPlans(current), seen...)); err != nil {
+		if sees {
+			reads = append(reads, added...)
+		}
+		if err := holder.Hold(ctx, reads); err != nil {
 			return err
 		}
 		held.refusal = nil
