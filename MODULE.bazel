@@ -229,6 +229,7 @@ use_repo(
     "com_github_go_logr_logr",
     "com_github_go_logr_stdr",
     "com_github_go_webauthn_webauthn",
+    "com_github_google_go_containerregistry",
     "com_github_google_go_github_v93",
     "com_github_google_pprof",
     "com_github_google_uuid",
