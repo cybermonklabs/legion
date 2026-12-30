@@ -75,7 +75,7 @@ type rigSetup struct {
 	secrets   []memory.Secret
 	projects  projectaccess.Access
 	profiles  string
-	groups    record.Directory
+	groups    requests.GroupMembers
 	hold      func(*store.Store) *hold.Gate
 	pageClock clock.Clock
 }
