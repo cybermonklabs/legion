@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -4012,6 +4013,45 @@ func TestDecodeStoredEnvelopeTakesNoCaseFoldedFormatMember(t *testing.T) {
 		var item contracts.Envelope
 		if err := decodeStoredEnvelope(body, &item); err != nil {
 			t.Errorf("%s: decodeStoredEnvelope = %v; want the envelope decoded with no format", member, err)
+		}
+	}
+}
+
+func TestDecodeStoredEnvelopeTakesAndRefusesEachFieldsForms(t *testing.T) {
+	t.Parallel()
+	const fields = `"event_id":"e1","source":"agent","source_event_id":"s1","topic":"notifications.agent.INFRA.x","dedupe_key":"d1","payload_summary":"p","trace_id":"t1"`
+	for _, row := range []struct {
+		name, body string
+		taken      bool
+		format     contracts.EnvelopeFormat
+	}{
+		{"a payload that is an object", `{` + fields + `,"issued_at":1700000000,"payload":{}}`, false, 0},
+		{"an issued_at that is text", `{` + fields + `,"issued_at":"1700000000"}`, false, 0},
+		{"an expects_reply that is true", `{` + fields + `,"issued_at":1700000000,"expects_reply":true}`, false, 0},
+		{"a sender that is text", `{` + fields + `,"issued_at":1700000000,"sender":"ses_sender"}`, false, 0},
+		{"a byte order mark", "\xef\xbb\xbf" + `{` + fields + `,"issued_at":1700000000}`, false, 0},
+		{"a role that is null", `{` + fields + `,"issued_at":1700000000,"role":null}`, true, 0},
+		{"a later format", `{` + fields + `,"issued_at":1700000000,"format":2}`, true, 2},
+		{"no format", `{` + fields + `,"issued_at":1700000000}`, true, 0},
+	} {
+		var item contracts.Envelope
+		if err := decodeStoredEnvelope([]byte(row.body), &item); (err == nil) != row.taken || item.Format != row.format {
+			t.Errorf("%s: decodeStoredEnvelope = format %v, %v; want it taken %t with format %v", row.name, item.Format, err, row.taken, row.format)
+		}
+	}
+}
+
+func TestDecodeStoredEnvelopeTakesExactKeysAlone(t *testing.T) {
+	t.Parallel()
+	plain := listenerTestEnvelope("notifications.github.acme.private.push", "exact-keys")
+	for _, member := range []string{
+		`"Topic":"notifications.team.a"`, `"TOPIC":"notifications.team.a"`, `"Role":"INFRA.reviewer"`, `"Dedupe_Key":"another"`, `"Issued_At":"text"`, `"PAYLOAD":{}`,
+		`"role":"INFRA.reviewer","role":null`, `"topic":"notifications.team.a","topic":"` + plain.Topic + `"`,
+	} {
+		var item contracts.Envelope
+		body := fmt.Appendf(bytes.TrimSuffix(marshalListenerEnvelope(t, plain), []byte("}")), ",%s}", member)
+		if err := decodeStoredEnvelope(body, &item); err != nil || !reflect.DeepEqual(item, plain) {
+			t.Errorf("a message with %s after its fields reads as %+v, %v; want %+v", member, item, err, plain)
 		}
 	}
 }

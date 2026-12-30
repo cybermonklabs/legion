@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
@@ -105,6 +106,9 @@ func frameAnswerUnknownVerdict() frameVerdict {
 func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
 
 func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
+	if scope.refusal != "" {
+		return frameDrops(scope.refusal)
+	}
 	if _, verdict, record := privateRecordFrame(scope); record {
 		if verdict.action == framePass {
 			verdict = edgeRulesVerdict(repositories, projects, privateRecordRules(scope))
@@ -176,14 +180,13 @@ func (s copyScope) readableText() frameprojects.Text {
 }
 
 func cutFrame(text frameprojects.Text, reader frameprojects.Reader) frameVerdict {
-	shown, err := text.Cut(reader)
-	if err != nil {
+	projected, err := copyrules.Cut(text, reader)
+	switch {
+	case err != nil:
 		return frameUnread(err)
-	}
-	if bytes.Equal(shown, text.Data) {
+	case projected == nil:
 		return framePasses()
 	}
-	projected := json.RawMessage(shown)
 	return frameVerdict{action: framePass, projected: &projected}
 }
 

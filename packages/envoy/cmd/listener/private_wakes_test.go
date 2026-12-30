@@ -141,8 +141,8 @@ func TestAPrivateEventIsDecodedOnceForAllItsStoppedFollowers(t *testing.T) {
 	now := time.Now()
 	cfg.now = func() time.Time { return now }
 	allocations := func(subject string) float64 {
-		message := deliveryMessage{data: marshalListenerEnvelope(t, listenerTestEnvelope(subject, subject)), subject: subject}
-		return testing.AllocsPerRun(10, func() { countPrivateWakes(cfg, message, subject) })
+		frame := checkedStoredFrame(t, subject, marshalListenerEnvelope(t, listenerTestEnvelope(subject, subject)))
+		return testing.AllocsPerRun(10, func() { countPrivateWakes(cfg, frame) })
 	}
 	one, all := allocations(privateWakeAllocsFewSubject), allocations(privateWakeAllocsAllSubject)
 	alonetest.Measured(t, "%v allocations for an event with 1 stopped follower, %v for one with %d", one, all, privateWakeFollowers)
@@ -155,9 +155,11 @@ func TestAFailedDeliveryOfAPrivateEventIsNotReportedInPublic(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, subject, topic string
+		counted              int64
 	}{
-		{"the subject alone is private", privateLaneEvent, privEvent},
-		{"the envelope's topic alone is private", followedTeamTopic, privateLaneEvent},
+		{"the subject alone is private", privateLaneEvent, privEvent, 1},
+		{"the envelope's topic alone is private, on a subject that anyone publishes", followedTeamTopic, privateLaneEvent, 0},
+		{"the envelope's topic alone is private, on another issue's subject", infraEvent, privateLaneEvent, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -169,6 +171,9 @@ func TestAFailedDeliveryOfAPrivateEventIsNotReportedInPublic(t *testing.T) {
 			item.Payload = `{"delivery":{"mode":"bogus"}}`
 			stored := storeOnSubject(t, harness, row.subject, item)
 			requireNothingInPublic(t, harness, func() { handFollowedMessage(t, harness.client, handler, stored) })
+			if got := counterValue(t, metricsBody(t, harness), privateWakesUnsentMetric+`{reason="`+privateWakeStopped+`"}`); got != row.counted {
+				t.Errorf("%s{reason=%q} = %d after a message on %s, want %d", privateWakesUnsentMetric, privateWakeStopped, got, row.subject, row.counted)
+			}
 
 			if row.topic == privEvent {
 				exceptions, err := harness.client.Conn.SubscribeSync(bus.ExceptionTopicPrefix + privEvent)
