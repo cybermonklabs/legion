@@ -75,7 +75,6 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	}
 
 	r.d.stop()
-	r.person(http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"status": "todo"}, http.StatusOK, nil)
 	r.reboot()
 	testwait.Eventually(t, "the re-admission of "+root, func() bool {
 		got, ok := r.d.state().Issues[root]
