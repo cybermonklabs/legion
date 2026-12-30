@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { PressButton, type PressProps, type TextVariant } from "./Button";
+import { PressButton, type PressProps, type TextCorner, type TextVariant } from "./Button";
 import { useTooltipsOn } from "./TooltipsOff";
 
 type TextButtonTone = "default" | "muted" | "inherit";
@@ -12,6 +12,7 @@ const VARIANT: Readonly<Record<TextButtonTone, TextVariant>> = {
 
 export type TextButtonProps = Omit<PressProps, "type"> & {
   readonly tone?: TextButtonTone;
+  readonly corner?: TextCorner;
 } & (
     | { readonly children: string; readonly wrap?: false }
     | { readonly children: ReactNode; readonly wrap: true }

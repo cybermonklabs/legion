@@ -14,6 +14,7 @@ This package has no `AGENTS.md`.
 - `@legion/design/ui` provides React controls such as buttons, fields, menus, dialogs, popovers and tooltips.
   Many of the controls, including dialogs and popovers, wrap Base UI and share focus and layering behaviour.
   A pending or refused `Button` stays focusable and suppresses activation.
+  A `TextButton` has no corner of its own, so its focus ring is square; its `corner` gives the ring the corner of a filled shape drawn inside it.
 
 - `@legion/design/dom` builds a button, a menu list and its items, a field and a file input with plain DOM, for a consumer without React such as the proof editor inside a ProseMirror view.
   They take their classes from the modules the React controls use (`src/ui/button-look.ts`, `src/ui/field-look.ts` and `src/ui/list-row.ts`) and import neither React nor a component file, and a unit test compares their markup with the React controls'.
