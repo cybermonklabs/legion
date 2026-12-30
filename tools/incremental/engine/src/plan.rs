@@ -381,6 +381,13 @@ impl Plan {
         reads.map(|other| self.all[*other].unit.unit.as_str())
     }
 
+    /// Whether this unit is one of those that read from that other one without needing it ([`Self::reads`]).
+    pub fn reads_from(&self, unit: &str, other: &str) -> bool {
+        let (Some(no), Some(other)) = (self.by_name.get(unit), self.by_name.get(other)) else { return false };
+        // They were added in the order of their numbers.
+        self.all[*no].reads.binary_search(other).is_ok()
+    }
+
     /// The unit that made this one, the one that made that, and so on.
     pub fn makers(&self, name: &str) -> impl Iterator<Item = &str> {
         let maker = self.by_name.get(name).and_then(|no| self.all[*no].maker);

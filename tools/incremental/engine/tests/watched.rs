@@ -1020,8 +1020,8 @@ fn the_engine_takes_the_digests_that_the_recorder_made() {
     assert!(String::from_utf8_lossy(&stamps).contains(&digest));
 }
 
-/// The recorder sees that `two` changed what `one` looks at while both ran. So the record of `one` is not used, and in the next run
-/// one of the two waits until the other one has ended. `other`, which has nothing to do with it, runs beside `one`. What `two`
+/// The recorder sees that `two` changed what `one` looks at while both ran, in two runs in a row. So the record of `one` is not
+/// used, and in the run after them one of the two waits until the other one has ended. `other`, which has nothing to do with it, runs beside `one`. What `two`
 /// writes is what was there, so all rest then.
 #[test]
 fn units_that_raced_by_what_the_recorder_saw_take_turns_and_any_other_one_runs_beside_them() {
@@ -1055,8 +1055,10 @@ fn units_that_raced_by_what_the_recorder_saw_take_turns_and_any_other_one_runs_b
         };
         (format!("{units:?}"), said, [is_beside("one", "two"), is_beside("one", "other")])
     };
-    let (_, said, beside) = next("one");
-    assert_eq!((beside, said.contains("take turns")), ([true; 2], false), "{said}");
+    for text in ["one", "again"] {
+        let (_, said, beside) = next(text);
+        assert_eq!((beside, said.contains("take turns")), ([true; 2], false), "{text}: {said}");
+    }
     project.scratch.write("memory/meet", "");
     let (why, said, beside) = next("two");
     assert!(why.contains("raced: shared: two changed it beside this one"), "{why}");
@@ -1093,7 +1095,7 @@ fn units_that_wait_for_each_other_without_needing_each_other_end_although_they_r
                 until [ -e memory/$next ]; do sleep 0.01; n=$((n+1)); [ $n -lt 4000 ] || { : > memory/gave-up; break; }; done";
     project.scratch.write("wait.sh", wait);
     project.scratch.write("shared", "same\n");
-    for (text, waits) in [("1", false), ("2", true), ("3", false)] {
+    for (text, waits) in [("0", false), ("1", false), ("2", true), ("3", false)] {
         project.scratch.write("one.txt", text);
         for file in ["all", "1", "2", "3", "4", "began"] {
             let _ = std::fs::remove_file(project.scratch.path(&format!("memory/{file}")));

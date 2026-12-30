@@ -6,7 +6,7 @@ use crate::message::{Claim, Ended, Kept, Observer, Question, Unit, Unplaced, Use
 use crate::plan::Plan;
 use crate::plugin::WithoutRun;
 use crate::store::Record;
-use crate::turns::{Beside, Runs};
+use crate::turns::{Beside, Meet, Runs};
 use crate::{Early, Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -785,7 +785,7 @@ impl<'a, 'b> Drive<'a, 'b> {
                     continue;
                 }
                 Verdict::Run(why) => {
-                    self.engine.note_to_run(&unit.unit, &why);
+                    self.engine.note_to_run(&unit.unit, &why, self.plan.reads(&unit.unit).next().is_some());
                     self.queue.push((unit, why));
                     continue;
                 }
@@ -806,7 +806,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             done.push(unit.unit.clone());
             let end = match given {
                 Ok(Some(why)) => {
-                    self.engine.note_to_run(&unit.unit, &why);
+                    self.engine.note_to_run(&unit.unit, &why, self.plan.reads(&unit.unit).next().is_some());
                     self.queue.push((unit, why));
                     continue;
                 }
@@ -869,7 +869,7 @@ impl<'a, 'b> Drive<'a, 'b> {
         let (turns, running) = (self.engine.turns(), self.running());
         let mut seen = BTreeSet::new();
         for (place, (unit, _)) in self.queue.iter().enumerate() {
-            if running.keeps_out(turns, &unit.unit).is_some() {
+            if self.keeps_out(&running, &unit.unit).is_some() {
                 continue;
             }
             let is_alone = |unit: &Unit| unit.asker.is_none() || self.alone.contains(&unit.unit);
@@ -882,7 +882,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             };
             let mut with = running.clone();
             let group = self.queue.iter().enumerate().skip(place).filter(|(_, (other, _))| {
-                let is_one = is_with(other) && with.keeps_out(turns, &other.unit).is_none();
+                let is_one = is_with(other) && self.keeps_out(&with, &other.unit).is_none();
                 if is_one {
                     with.add(turns, &other.unit);
                 }
@@ -909,11 +909,16 @@ impl<'a, 'b> Drive<'a, 'b> {
         running
     }
 
+    /// Why this unit does not start beside those ([`crate::turns`]).
+    fn keeps_out<'s>(&'s self, beside: &Beside<'s>, unit: &'s str) -> Option<Meet<'s>> {
+        beside.keeps_out(self.engine.turns(), |one, other| self.plan.reads_from(one, other), unit)
+    }
+
     /// Whether a unit waits for this one.
     fn holds(&self, unit: &str) -> bool {
-        let (turns, mut beside) = (self.engine.turns(), Beside::default());
-        beside.add(turns, unit);
-        self.queue.iter().any(|(one, _)| beside.keeps_out(turns, &one.unit).is_some())
+        let mut beside = Beside::default();
+        beside.add(self.engine.turns(), unit);
+        self.queue.iter().any(|(one, _)| self.keeps_out(&beside, &one.unit).is_some())
     }
 
     /// Lets all go that wait, where a unit for which one waits runs much longer than the last time.
@@ -934,9 +939,9 @@ impl<'a, 'b> Drive<'a, 'b> {
     /// else would tell the user why. Gives whether any waits though a place is free.
     fn tell_turns(&mut self) -> bool {
         let (turns, running) = (self.engine.turns(), self.running());
-        let mut waits: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut waits: BTreeMap<Meet, Vec<&str>> = BTreeMap::new();
         for (unit, _) in &self.queue {
-            if let Some(place) = running.keeps_out(turns, &unit.unit) {
+            if let Some(place) = self.keeps_out(&running, &unit.unit) {
                 waits.entry(place).or_default().push(&unit.unit);
             }
         }
@@ -944,7 +949,7 @@ impl<'a, 'b> Drive<'a, 'b> {
         let holds = |one: &&str| {
             let mut beside = Beside::default();
             beside.add(turns, one);
-            beside.keeps_out(turns, units[0]).is_some()
+            self.keeps_out(&beside, units[0]).is_some()
         };
         let first: Vec<&str> = self.at_work().filter(holds).collect();
         let more = if waits.len() > 1 { format!(", and so at {} more", waits.len() - 1) } else { String::new() };

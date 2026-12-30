@@ -284,9 +284,10 @@ impl Drop for Limit {
     }
 }
 
-/// Without the second half of the rule the two would run at once in each run, and no run would be the last one.
+/// Without the second half of the rule the two would run at once in each run, and no run would be the last one. Where they meet
+/// for the first time, the next run starts them at once: most rest after that.
 #[test]
-fn two_units_that_raced_run_one_after_the_other_in_the_next_run_and_then_rest() {
+fn two_units_that_raced_twice_run_one_after_the_other_in_the_next_run_and_then_rest() {
     let _limit = Limit::new(60);
     let scratch = Scratch::new();
     // `c` disturbs nobody. It has no record that can be used, so it runs each time, beside whichever of those two runs.
@@ -302,9 +303,11 @@ fn two_units_that_raced_run_one_after_the_other_in_the_next_run_and_then_rest() 
     let names = |plugin: &Closures| -> Vec<String> {
         plugin.started.borrow_mut().drain(..).flatten().map(|one| one.unit).collect()
     };
-    let (_, later) = drive_and_later(&scratch, &mut plugin);
-    assert_eq!(later.keys().collect::<Vec<_>>(), ["a", "b"]);
-    assert_eq!(names(&plugin), ["a", "b", "c"]);
+    for _ in 0..2 {
+        let (_, later) = drive_and_later(&scratch, &mut plugin);
+        assert_eq!(later.keys().collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(names(&plugin), ["a", "b", "c"]);
+    }
     let (_, later) = drive_and_later(&scratch, &mut plugin);
     assert_eq!(later, BTreeMap::new());
     assert_eq!(names(&plugin), ["a", "c", "b"], "`b` waits for `a`, and `c` for nobody");
@@ -353,11 +356,18 @@ fn one_record_that_names_the_other_unit_is_enough_and_a_unit_that_does_not_run_h
             let mut plugin = Closures::new(order.map(unit).into(), |_, asked| yes(asked), does);
             plugin.takes = 2;
             plugin.takes_turns = true;
-            let (_, later) = drive_and_later(&scratch, &mut plugin);
-            assert_eq!(later.keys().collect::<Vec<_>>(), ["a"]);
-            std::thread::sleep(std::time::Duration::from_millis(70));
+            // Whoever comes first, `b` runs until `a` has ended.
+            plugin.slowest = Some("b".to_owned());
+            for text in ["two", "three"] {
+                let (_, later) = drive_and_later(&scratch, &mut plugin);
+                assert_eq!(later.keys().collect::<Vec<_>>(), ["a"], "{order:?}, {then}, {text}");
+                std::thread::sleep(std::time::Duration::from_millis(70));
+                if text == "two" {
+                    scratch.write("b.in", text);
+                }
+            }
             match then {
-                "both" => scratch.write("b.in", "two"),
+                "both" => scratch.write("b.in", "three"),
                 "gone" => plugin.units = vec![unit("a")],
                 _ => {}
             }
@@ -391,10 +401,12 @@ fn the_record_of_the_unit_that_is_given_out_later_is_enough_too() {
     plugin.takes = 2;
     plugin.takes_turns = true;
     plugin.slowest = Some("b".to_owned());
-    let (_, later) = drive_and_later(&scratch, &mut plugin);
-    assert_eq!(later.keys().collect::<Vec<_>>(), ["a"]);
-    std::thread::sleep(std::time::Duration::from_millis(70));
-    scratch.write("b.in", "two");
+    for text in ["two", "three"] {
+        let (_, later) = drive_and_later(&scratch, &mut plugin);
+        assert_eq!(later.keys().collect::<Vec<_>>(), ["a"]);
+        std::thread::sleep(std::time::Duration::from_millis(70));
+        scratch.write("b.in", text);
+    }
     let runs = until_rest(&mut plugin, &scratch, 4);
     assert_eq!(runs, [[["b"], ["a"]]], "`a` ran beside `b` again, or was given out before it");
 }
@@ -410,7 +422,8 @@ fn two_units_of_one_request_that_raced_go_in_two() {
     plugin.takes = 4;
     plugin.takes_turns = true;
     let runs = until_rest(&mut plugin, &scratch, 4);
-    assert_eq!(runs, [vec![vec!["a".to_owned(), "b".to_owned()]], vec![vec!["a".to_owned()], vec!["b".to_owned()]]]);
+    let (at_once, in_turn) = (vec![vec!["a", "b"]], vec![vec!["a"], vec!["b"]]);
+    assert_eq!(runs, [at_once.clone(), at_once, in_turn]);
 }
 
 /// Of many units that all meet at one place each met only those that ran beside it. Were it kept apart from these alone, by their
@@ -428,7 +441,7 @@ fn units_of_which_only_some_run_at_once_rest_too() {
             plugin.takes = jobs;
             plugin.takes_turns = true;
             let runs = until_rest(&mut plugin, &scratch, jobs);
-            assert_eq!(runs.len(), 2, "{count} units, {jobs} at once: {runs:?}");
+            assert!(runs.len() <= 3, "{count} units, {jobs} at once: {runs:?}");
         }
     }
 }
@@ -463,7 +476,7 @@ fn units_that_never_rest_take_turns_only_once() {
         })
         .collect();
     // `c` left what lies there, so it is kept at first, and runs once the other two have changed that.
-    assert_eq!(runs, ["a+b+c", "a b c", "a+b c", "a+b c", "a+b c", "a+b c"]);
+    assert_eq!(runs, ["a+b+c", "a+b c", "a b c", "a+b c", "a+b c", "a+b c"]);
 }
 
 /// Made-up projects: which places each unit changes and looks at, who asks for it, whom it needs, how many may run beside it.

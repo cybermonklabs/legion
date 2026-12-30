@@ -119,7 +119,7 @@ def test_units_that_met_start_again_each_time_where_the_host_asks_for_no_turns(
 def test_a_unit_that_waits_for_its_place_does_not_count_as_one_that_runs_long(
     tmp_path: pathlib.Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    assert _ran_of_two(tmp_path / "root", None)
+    assert [_ran_of_two(tmp_path / "root", None) for _ in range(2)] == [True] * 2
     assert _ran_of_two(tmp_path / "root", 1, 2), "both start again, in turn, and `a` only after 12 s"
     assert "nobody waits any more" not in caplog.text
     assert not _ran_of_two(tmp_path / "root", 1), "and rest"
@@ -129,11 +129,11 @@ def test_small_units_all_have_their_turn_in_one_run(tmp_path: pathlib.Path, capl
     """Twelve units of 0.5 s take 3 s on two places, and 6 s in turn. That is less than a minute more, so all rest after one run."""
     meet = [f"u{number}" for number in range(12)]
     ran = []
-    for take_turns in (None, 2, 2):
+    for take_turns in (2, 2, 2, 2):
         host = Places(2, [], meet, 0, 0.5)
         _run(tmp_path / "root", host, take_turns)
         ran.append(len(host.ran))
-    assert ran == [12, 12, 0]
+    assert ran == [12, 12, 12, 0], "at once, once more at once, in turn"
     assert "nobody waits any more" not in caplog.text
     [said] = re.findall(r".*take turns in this run.*", caplog.text)
     assert "one of them changes r/x while another one looks there. " in said
@@ -148,7 +148,7 @@ def test_the_turns_may_take_a_minute_more_or_as_long_as_the_units_take_on_the_pl
     meet = [f"u{number}" for number in range(8)]
 
     def runs(places: int) -> Places:
-        for first_s in (0.5, 62):
+        for first_s in (0.5, 0.5, 62):
             host = Places(places, [], meet, 0, 0.5, first_s=first_s, says_ms=25_000)
             _run(tmp_path / str(places) / "root", host, None if first_s < 1 else places)
         return host
@@ -165,7 +165,7 @@ def test_the_turns_may_take_a_minute_more_or_as_long_as_the_units_take_on_the_pl
 
 
 def test_who_waits_for_a_unit_that_fails_starts_at_once(tmp_path: pathlib.Path) -> None:
-    assert _ran_of_two(tmp_path / "root", None)
+    assert [_ran_of_two(tmp_path / "root", None) for _ in range(2)] == [True] * 2
     host = Places(8, BESIDE, ["a", "b"], 0.05, 0.5, fails=True)
     began = time.monotonic()
     _run(tmp_path / "root", host, 8)

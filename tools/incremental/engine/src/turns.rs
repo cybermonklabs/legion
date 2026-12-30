@@ -1,11 +1,15 @@
 //! Which units take turns in a run, so that one starts only when the other one has ended.
 //!
 //! Where two units run at the same time and one changes what the other one looks at, the record of the other one is not used, and
-//! it runs again. Side by side the two can meet there in each run, and no run would be the last one. So the next run starts one
-//! of them only when the other one has ended, where the caller asked for that ([`crate::Engine::take_turns`]). Else each such run
-//! starts them again. This saves runs, and says nothing of what a record is worth. So it may cost one slow run, and it never
-//! keeps a run from its end:
+//! it runs again. Side by side the two can meet there in each run, and no run would be the last one. So one of them starts only
+//! when the other one has ended, where the caller asked for that ([`crate::Engine::take_turns`]). Else each such run starts them
+//! again. This saves runs, and says nothing of what a record is worth. So it may cost one slow run, and it never keeps a run from
+//! its end:
 //!
+//! - **It begins with the third start in a row.** The first run of a project makes what all look at, and most units rest after the
+//!   second one, side by side. So a unit waits only where its last start was already one because of a unit beside it.
+//! - **It waits at the place where the two met, and for all from which it reads.** Of many units that all look at what the others
+//!   make, each meets those that run beside it, and in the next run it would meet others.
 //! - **It is tried once for a unit and a place.** Where the two ran one after the other and the unit runs again all the same,
 //!   because of the same place, waiting brings nothing there: each of them leaves something else, as in a database that they
 //!   share. Then the unit waits for nobody there, until it was kept once or runs for another reason.
@@ -29,6 +33,9 @@ pub struct Tried {
     /// The units that started last because of one that had run beside them. Most rest after that start, so nobody waits for it.
     again: BTreeSet<String>,
 }
+
+/// Stands in [`Tried`] for all that the units make from which one reads.
+const MADE: &str = "";
 
 /// By how much turns may make any run longer, also one that takes less than that without them. Small units that wait for one another
 /// so have their turn in one run, and all rest after it. For units that run for minutes or hours the time of the run itself is the
@@ -61,10 +68,10 @@ pub struct Turns {
     /// Whether it was said that units take turns in this run.
     is_told: bool,
     tried: Tried,
-    /// The units whose last start was one because of a unit beside them already.
+    /// The units that are to run and whose last start was already one because of a unit beside them.
     due: BTreeSet<String>,
-    /// For the measurement: whether only these wait.
-    is_late: bool,
+    /// Those of them that wait for all from which they read.
+    reads: BTreeSet<String>,
     /// Whether `tried` is another one than at the begin.
     is_other: bool,
     price: Price,
@@ -110,6 +117,7 @@ struct Run {
 /// Units that run at the same time.
 #[derive(Clone, Default)]
 pub struct Beside<'a> {
+    units: Vec<&'a str>,
     looked: BTreeSet<&'a str>,
     changed: BTreeSet<&'a str>,
 }
@@ -124,8 +132,7 @@ impl Turns {
     /// turns: nobody waits from its begin on, and it tries nothing. A unit that it keeps rests all the same.
     pub fn begin(tried: Tried, places: Option<usize>) -> Self {
         let is_off = places.is_none();
-        let is_late = std::env::var_os("TURNS_LATE").is_some();
-        Self { places: places.unwrap_or(0), tried, is_late, is_over: is_off, is_untried: is_off, ..Self::default() }
+        Self { places: places.unwrap_or(0), tried, is_over: is_off, is_untried: is_off, ..Self::default() }
     }
 
     /// Whether a unit could start where so many are open.
@@ -144,14 +151,17 @@ impl Turns {
         for other in &with {
             self.met.entry(other.clone()).or_default().changed.insert(place.to_owned());
         }
-        let is_tried = self.tried.at.get(unit).is_some_and(|places| places.contains_key(place))
-            || self.is_late && !self.due.contains(unit);
+        let is_tried = self.has_tried(unit, place);
         let one = self.met.entry(unit.to_owned()).or_default();
-        if !is_tried {
+        if !is_tried && self.due.contains(unit) {
             one.looked.insert(place.to_owned());
         }
         one.with.append(&mut with);
         &one.with
+    }
+
+    fn has_tried(&self, unit: &str, place: &str) -> bool {
+        self.tried.at.get(unit).is_some_and(|places| places.contains_key(place))
     }
 
     /// Notes that this unit is to run for this reason. What it tried stays where the reason is at the same place, and where
@@ -163,13 +173,20 @@ impl Turns {
         let Some(places) = self.tried.at.get_mut(unit) else { return };
         let before = places.len();
         match place_of(why) {
-            Lies::At(path) => places.retain(|place, let_go| *let_go || place == path),
+            Lies::At(path) => places.retain(|place, let_go| *let_go || place == path || place == MADE),
             Lies::Elsewhere => places.retain(|_, let_go| *let_go),
             Lies::Unclear => {}
         }
         self.is_other |= places.len() != before;
         if places.is_empty() {
             self.tried.at.remove(unit);
+        }
+    }
+
+    /// Notes that this unit reads what others make, without needing them. Where it waits, it waits for all of them.
+    pub fn reads_others(&mut self, unit: &str) {
+        if self.due.contains(unit) && !self.has_tried(unit, MADE) {
+            self.reads.insert(unit.to_owned());
         }
     }
 
@@ -181,8 +198,13 @@ impl Turns {
             true => self.tried.again.insert(unit.to_owned()),
             false => self.tried.again.remove(unit),
         };
-        if let Some(met) = self.met.get(unit).filter(|met| !met.looked.is_empty() && !self.is_untried) {
-            self.waits.entry(unit.to_owned()).or_default().extend(met.looked.iter().cloned());
+        if self.is_untried {
+            return;
+        }
+        let looked = self.met.get(unit).into_iter().flat_map(|met| &met.looked).cloned();
+        let places: BTreeSet<String> = looked.chain(self.reads.contains(unit).then(|| MADE.to_owned())).collect();
+        if !places.is_empty() {
+            self.waits.entry(unit.to_owned()).or_default().extend(places);
         }
     }
 
@@ -231,7 +253,12 @@ impl Turns {
         }
         for (unit, places) in self.waits.iter().filter(|(unit, _)| self.ran.contains(*unit)) {
             for place in places {
-                if changers.get(place.as_str()).is_some_and(|all| all.iter().any(|one| one != unit)) {
+                let is_tried = match place.as_str() {
+                    // Where only units ran that it does not read from, it rests, and that takes this back.
+                    MADE => self.ran.len() > 1,
+                    place => changers.get(place).is_some_and(|all| all.iter().any(|one| one != unit)),
+                };
+                if is_tried {
                     let let_go = self.let_go.contains(unit);
                     let before = self.tried.at.entry(unit.clone()).or_default().insert(place.clone(), let_go);
                     self.is_other |= before != Some(let_go);
@@ -280,20 +307,51 @@ impl Runs {
 
 impl<'a> Beside<'a> {
     /// Adds a unit that runs too.
-    pub fn add(&mut self, turns: &'a Turns, unit: &str) {
-        let Some(met) = turns.met.get(unit).filter(|_| !turns.is_over) else { return };
-        self.looked.extend(met.looked.iter().map(String::as_str));
-        self.changed.extend(met.changed.iter().map(String::as_str));
+    pub fn add(&mut self, turns: &'a Turns, unit: &'a str) {
+        if turns.is_over {
+            return;
+        }
+        self.units.push(unit);
+        if let Some(met) = turns.met.get(unit) {
+            self.looked.extend(met.looked.iter().map(String::as_str));
+            self.changed.extend(met.changed.iter().map(String::as_str));
+        }
     }
 
-    /// The place for which this unit does not start beside them: one of the two looked there and the other one changed it. The
-    /// place says that, and not only the names. Of many units that all look at one place and change it each met only those that
-    /// ran beside it, so with the names alone each run would have others meet there.
-    pub fn keeps_out(&self, turns: &'a Turns, unit: &str) -> Option<&'a str> {
-        let met = turns.met.get(unit)?;
-        let of_it = met.looked.iter().filter(|place| self.changed.contains(place.as_str()));
-        let of_them = met.changed.iter().filter(|place| self.looked.contains(place.as_str()));
-        of_it.chain(of_them).next().map(String::as_str)
+    /// Why this unit does not start beside them: one of the two looked at a place and the other one changed it, or one of them
+    /// `reads` what the other one makes. Of many units that all look at one place and change it each met only those that ran beside
+    /// it, so with the names of these alone each run would have others meet there.
+    pub fn keeps_out(&self, turns: &'a Turns, reads: impl Fn(&str, &str) -> bool, unit: &'a str) -> Option<Meet<'a>> {
+        let met = turns.met.get(unit);
+        let of_it = met.into_iter().flat_map(|met| &met.looked).filter(|place| self.changed.contains(place.as_str()));
+        let of_them = met.into_iter().flat_map(|met| &met.changed).filter(|place| self.looked.contains(place.as_str()));
+        if let Some(place) = of_it.chain(of_them).next() {
+            return Some(Meet::At(place));
+        }
+        let from = |one: &str, other: &str| turns.reads.contains(one) && reads(one, other);
+        let of_one = |other: &&'a str| match from(unit, other) {
+            true => Some(Meet::Made(other)),
+            false => from(other, unit).then_some(Meet::Made(unit)),
+        };
+        self.units.iter().find_map(of_one)
+    }
+}
+
+/// Where two units meet.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Meet<'a> {
+    /// At this place.
+    At(&'a str),
+    /// At what this unit makes.
+    Made(&'a str),
+}
+
+impl std::fmt::Display for Meet<'_> {
+    fn fmt(&self, to: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::At(place) => write!(to, "{place}"),
+            Self::Made(unit) => write!(to, "what {unit} makes"),
+        }
     }
 }
 
@@ -324,7 +382,7 @@ fn place_of(why: &Why) -> Lies<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Beside, Runs, Tried, Turns, lets_go_after};
+    use super::{Beside, Meet, Runs, Tried, Turns, lets_go_after};
     use crate::message::{Answer, Question, Why};
     use std::time::{Duration, Instant};
 
@@ -339,7 +397,21 @@ mod tests {
         run_with(tried, why, ran, Some(2))
     }
 
+    /// What the store says where the last start of these was one because of a unit beside them.
+    fn again(units: &[&str], mut tried: Tried) -> Tried {
+        tried.again.extend(units.iter().map(|unit| (*unit).to_owned()));
+        tried
+    }
+
+    /// Begins a run in which all of these are to run, and in which each may wait.
+    fn begin(units: &[&str], places: usize) -> Turns {
+        let mut turns = Turns::begin(again(units, Tried::default()), Some(places));
+        units.iter().for_each(|unit| turns.runs(unit, &changed("db")));
+        turns
+    }
+
     fn run_with(tried: Tried, why: &Why, ran: &[&str], places: Option<usize>) -> (bool, Tried) {
+        let tried = again(&["b"], tried);
         let mut turns = Turns::begin(tried.clone(), places);
         turns.runs("b", why);
         turns.note("b", "db", ["a".to_owned()]);
@@ -347,7 +419,7 @@ mod tests {
         let waits = {
             let mut beside = Beside::default();
             beside.add(&turns, "a");
-            beside.keeps_out(&turns, "b").is_some()
+            beside.keeps_out(&turns, |_, _| false, "b").is_some()
         };
         ran.iter().for_each(|unit| turns.ends(unit, false));
         (waits, turns.end().cloned().unwrap_or(tried))
@@ -355,10 +427,10 @@ mod tests {
 
     #[test]
     fn a_unit_waits_once_at_a_place_and_again_only_after_it_was_kept_or_ran_for_another_reason() {
-        let (waits, tried) = run(Tried::new(), &changed("db"), &["a", "b"]);
-        assert!(waits && tried["b"].contains_key("db"), "{tried:?}");
+        let (waits, tried) = run(Tried::default(), &changed("db"), &["a", "b"]);
+        assert!(waits && tried.at["b"].contains_key("db"), "{tried:?}");
         let (waits, tried) = run(tried, &changed("db"), &["a", "b"]);
-        assert!(!waits && tried["b"].contains_key("db"), "it brought nothing: {tried:?}");
+        assert!(!waits && tried.at["b"].contains_key("db"), "it brought nothing: {tried:?}");
         for why in [changed("in.txt"), Why::NoRecord] {
             assert!(run(tried.clone(), &why, &["a", "b"]).0, "it runs for another reason: {why:?}");
         }
@@ -375,21 +447,22 @@ mod tests {
     /// But what rests in it rests.
     #[test]
     fn a_run_without_turns_holds_nobody_back_and_tries_nothing() {
-        assert_eq!(run_with(Tried::new(), &changed("db"), &["a", "b"], None), (false, Tried::new()));
-        let (_, tried) = run(Tried::new(), &changed("db"), &["a", "b"]);
+        let nothing = again(&["b"], Tried::default());
+        assert_eq!(run_with(Tried::default(), &changed("db"), &["a", "b"], None), (false, nothing));
+        let (_, tried) = run(Tried::default(), &changed("db"), &["a", "b"]);
         assert_eq!(run_with(tried.clone(), &changed("db"), &["a", "b"], None), (false, tried.clone()));
         let mut turns = Turns::begin(tried, None);
         let now = Instant::now();
         turns.waits(true, now);
         assert_eq!(turns.had_a_turn(now + Duration::from_hours(1)), None, "nobody waited");
         turns.ends("b", true);
-        assert_eq!(turns.end(), Some(&Tried::new()));
+        assert_eq!(turns.end(), Some(&Tried::default()));
     }
 
     /// `a` ran on until `b` was let go. It may wait for what `b` does, so `b` does not wait for it again, whatever it runs for.
     #[test]
     fn a_unit_that_was_let_go_waits_again_only_after_it_was_kept() {
-        let mut turns = Turns::default();
+        let mut turns = begin(&["b"], 2);
         turns.note("b", "db", ["a".to_owned()]);
         turns.is_given_out("b", Duration::ZERO);
         turns.lets_all_go();
@@ -401,32 +474,101 @@ mod tests {
         }
         let mut turns = Turns::begin(tried, Some(2));
         turns.ends("b", true);
-        assert_eq!(turns.end(), Some(&Tried::new()));
+        assert_eq!(turns.end(), Some(&Tried::default()));
     }
 
     #[test]
     fn a_place_is_not_tried_where_nobody_ran_for_whom_the_unit_waits() {
-        assert_eq!(run(Tried::new(), &changed("db"), &["b"]).1, Tried::new());
+        assert!(run(Tried::default(), &changed("db"), &["b"]).1.at.is_empty());
         // What the two do in this run says nothing of waiting: they were given out before anybody knew.
-        let mut turns = Turns::begin(Tried::new(), Some(2));
+        let mut turns = Turns::begin(Tried::default(), Some(2));
         turns.is_given_out("b", Duration::ZERO);
         turns.note("b", "db", ["a".to_owned()]);
         ["a", "b"].iter().for_each(|unit| turns.ends(unit, false));
         assert_eq!(turns.end(), None);
     }
 
+    /// `b` starts because of `a` for the first time, and once more after that. It is the second of these starts that waits. A start
+    /// for another reason between the two, or a run that keeps it, begins the count anew; a run in which nobody decided it does not.
+    #[test]
+    fn a_unit_waits_only_where_its_last_start_was_because_of_a_unit_beside_it_too() {
+        let next = |tried: &Tried, met: bool| {
+            let mut turns = Turns::begin(tried.clone(), Some(2));
+            turns.runs("b", &changed(if met { "db" } else { "in.txt" }));
+            if met {
+                turns.note("b", "db", ["a".to_owned()]);
+            }
+            turns.is_given_out("b", Duration::ZERO);
+            let mut beside = Beside::default();
+            beside.add(&turns, "a");
+            let waits = beside.keeps_out(&turns, |_, _| false, "b").is_some();
+            // Only `b` ran, so it tried nothing.
+            turns.ends("b", false);
+            (waits, turns.end().cloned().unwrap_or_else(|| tried.clone()))
+        };
+        let (waits, once) = next(&Tried::default(), true);
+        assert!(!waits && once == again(&["b"], Tried::default()), "{once:?}");
+        assert!(next(&once, true).0);
+        assert_eq!(next(&once, false), (false, Tried::default()));
+        let mut kept = Turns::begin(once.clone(), Some(2));
+        kept.ends("b", true);
+        assert_eq!(kept.end(), Some(&Tried::default()));
+        let mut other = Turns::begin(once, Some(2));
+        other.runs("c", &Why::NoRecord);
+        other.is_given_out("c", Duration::ZERO);
+        other.ends("c", false);
+        assert_eq!(other.end(), None, "`b` still waits in the next run");
+    }
+
+    /// Each of these reads what all others make, and met one of them at one file. In the next run it would meet another one at another
+    /// file. So it waits for all from which it reads, and `other`, from which none reads, waits for nobody. That is tried once too,
+    /// at whichever of the files they meet after that.
+    #[test]
+    fn a_unit_waits_for_all_from_which_it_reads_and_not_only_for_the_one_that_it_met() {
+        let reads = |one: &str, from: &str| one != from && one != "other" && from != "other";
+        let next = |tried: &Tried, place: &str| {
+            let mut turns = Turns::begin(tried.clone(), Some(4));
+            for unit in ["a", "b", "c", "other"] {
+                turns.runs(unit, &changed(place));
+                if unit != "other" {
+                    turns.note(unit, place, ["gone".to_owned()]);
+                    turns.reads_others(unit);
+                }
+                turns.is_given_out(unit, Duration::ZERO);
+            }
+            let waits = |running: &'static str, unit: &'static str| {
+                let mut beside = Beside::default();
+                beside.add(&turns, running);
+                beside.keeps_out(&turns, reads, unit).map(|meet| meet.to_string())
+            };
+            let all = [waits("a", "b"), waits("c", "a"), waits("other", "a"), waits("b", "other")];
+            ["a", "b", "c", "other"].iter().for_each(|unit| turns.ends(unit, false));
+            (all, turns.end().cloned().unwrap_or_else(|| tried.clone()))
+        };
+        let (waits, tried) = next(&Tried::default(), "out/a");
+        assert_eq!(waits, [const { None }; 4], "it is the first start in a row");
+        let (waits, tried) = next(&tried, "out/b");
+        assert_eq!(waits, [Some("what a makes".to_owned()), Some("what c makes".to_owned()), None, None]);
+        let (waits, tried) = next(&tried, "out/c");
+        assert_eq!(waits, [const { None }; 4], "it brought nothing");
+        let mut kept = Turns::begin(tried, Some(4));
+        ["a", "b", "c"].iter().for_each(|unit| kept.ends(unit, true));
+        assert_eq!(kept.end(), Some(&Tried::default()));
+    }
+
     #[test]
     fn only_units_that_met_at_a_place_wait_and_only_one_that_looked_there_for_one_that_changed_it() {
-        let mut turns = Turns::default();
+        let mut turns = begin(&["b", "c"], 2);
         // `a` changed it; `b` and `c` only looked.
         turns.note("b", "db", ["a".to_owned()]);
         turns.note("c", "db", ["a".to_owned()]);
-        let waits = |running: &str, unit: &str| {
+        ["b", "c"].iter().for_each(|unit| turns.is_given_out(unit, Duration::ZERO));
+        let waits = |running: &'static str, unit: &'static str| {
             let mut beside = Beside::default();
             beside.add(&turns, running);
-            beside.keeps_out(&turns, unit)
+            beside.keeps_out(&turns, |_, _| false, unit)
         };
-        assert_eq!([waits("a", "b"), waits("b", "a"), waits("c", "a")], [Some("db"); 3]);
+        assert_eq!([waits("a", "b"), waits("b", "a"), waits("c", "a")], [Some(Meet::At("db")); 3]);
         assert_eq!([waits("b", "c"), waits("a", "other"), waits("other", "b")], [None; 3]);
     }
 
@@ -512,11 +654,11 @@ mod tests {
         assert_eq!(host.lets_go(), 15);
     }
 
-    /// Ten units meet at one place, and each took so long the last time. Gives how many of them had their turn when nobody waited any
-    /// more, and those that tried it.
-    fn had_turns(took: Duration, places: usize) -> (usize, Vec<String>) {
-        let mut turns = Turns::begin(Tried::new(), Some(places));
+    /// Ten units meet at one place, and each took so long the last time, while units that have nothing to do with it are open at so
+    /// many places. Gives how many of them had their turn when nobody waited any more, and those that tried it.
+    fn had_turns_beside(took: Duration, places: usize, open: usize) -> (usize, Vec<String>) {
         let units: Vec<String> = (0..10).map(|number| format!("u{number}")).collect();
+        let mut turns = begin(&units.iter().map(String::as_str).collect::<Vec<_>>(), places);
         for unit in &units {
             turns.note(unit, "db", units.iter().filter(|other| *other != unit).cloned());
             turns.is_given_out(unit, took);
@@ -525,15 +667,26 @@ mod tests {
         for unit in &units {
             let mut beside = Beside::default();
             beside.add(&turns, unit);
-            if units.iter().any(|other| other != unit && beside.keeps_out(&turns, other).is_some()) {
-                turns.waits(true, now);
+            if units.iter().any(|other| other != unit && beside.keeps_out(&turns, |_, _| false, other).is_some()) {
+                turns.waits(turns.has_a_place(open), now);
                 now += took;
                 had += 1;
             }
             turns.ends(unit, false);
             assert!(turns.had_a_turn(now).is_none() || had < 10, "the last one keeps nobody waiting");
         }
-        (had, turns.end().expect("another one").keys().cloned().collect())
+        (had, turns.end().expect("another one").at.keys().cloned().collect())
+    }
+
+    fn had_turns(took: Duration, places: usize) -> (usize, Vec<String>) {
+        had_turns_beside(took, places, 1)
+    }
+
+    /// Who waits while each place is taken would not start without turns either.
+    #[test]
+    fn turns_cost_nothing_while_no_place_is_free() {
+        assert_eq!(had_turns_beside(Duration::from_mins(5), 2, 1).0, 6);
+        assert_eq!(had_turns_beside(Duration::from_mins(5), 2, 2).0, 10);
     }
 
     /// Ten units of 5 minutes, two at once, take 25 minutes, so the turns may take that long too, and then the rest runs at once. Those

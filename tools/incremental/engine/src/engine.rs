@@ -3755,9 +3755,12 @@ impl<'a> Engine<'a> {
     }
 
     /// Notes that this unit is to run for this reason, and by its last record whom it met when it ran last: one with which it
-    /// raced, or one that makes what changed while it ran.
-    pub(crate) fn note_to_run(&mut self, unit: &str, why: &Why) {
+    /// raced, or one that makes what changed while it ran. `reads_others` is whether it reads what units make that it does not need.
+    pub(crate) fn note_to_run(&mut self, unit: &str, why: &Why, reads_others: bool) {
         self.turns.runs(unit, why);
+        if reads_others {
+            self.turns.reads_others(unit);
+        }
         let last = self.pending.iter().rfind(|record| record.unit == unit).map(|record| &record.complete);
         let last = last.or_else(|| self.store.records(unit).first().map(|record| &record.complete));
         let gap = match last {
