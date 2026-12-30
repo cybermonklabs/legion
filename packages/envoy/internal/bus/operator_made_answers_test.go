@@ -292,3 +292,43 @@ func TestTheCIStreamReadNamesAMissingTableStoresMaker(t *testing.T) {
 		})
 	}
 }
+
+// With StreamsOperatorMadeEnvVar set, the read that the retention steps decide on (readServedStream)
+// names a stream deleted while the client runs and the step that makes it, as the client's StreamInfo
+// does.
+func TestAnOperatorMadeServedReadNamesAMissingStreamsMaker(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
+	adminJS, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := *streamCfg
+	made.Replicas = 1
+	if _, err := adminJS.AddStream(&made); err != nil {
+		t.Fatalf("make the notification stream: %v", err)
+	}
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithEnvironment(operatorMadeEnvironment))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	clientJS, err := client.Connection().JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := client.readsOwnRefusals(client.Connection(), clientJS)
+	if _, err := readServedStream(reads, Stream); err != nil {
+		t.Fatalf("read the stream while the hub holds it: %v", err)
+	}
+	if err := adminJS.DeleteStream(Stream); err != nil {
+		t.Fatalf("delete the stream: %v", err)
+	}
+	_, err = readServedStream(reads, Stream)
+	var missing *StoreNotMadeError
+	if !errors.As(err, &missing) || missing.Stream != Stream || !missing.ProcessMakesIt || !errors.Is(err, nats.ErrStreamNotFound) {
+		t.Fatalf("the read of a deleted stream = %v, want %s named as missing with its maker, over the server's answer", err, Stream)
+	}
+}
