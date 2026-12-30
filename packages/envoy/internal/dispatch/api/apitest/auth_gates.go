@@ -20,6 +20,7 @@ var namedByTheirCaller = []string{
 	"core.currentGoingMembership", "identity.(*Membership).ConfirmCurrent",
 	"api.closureBudget.Query", "refs.taggedQueryer.Query", "refs.taggedQueryer.QueryRow", "core.(*Server).ReadHeldV2", "core.HeldV2", "core.(*Server).sendStage", "asks.(*Reads).Send", "asks.FactsUnchecked", "api.askFacts", "core.ProjectNamedPeople", "goingrun.Read",
 	"identity.CookieIdentity.Principal", "graphstore.ScopeOf", "specresults.IsProjectsDefaultRepository", "issues.ProjectsNameRepository",
+	"workflowstore.ReadRunLaunch", "core.ReadIssueActorRole",
 }
 
 var closureSuffix = regexp.MustCompile(`(\.func\d+|-range\d+|\.\d+|\[\.\.\.\])+$`)

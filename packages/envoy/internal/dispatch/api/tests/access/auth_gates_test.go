@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -32,9 +33,9 @@ import (
 
 var whatIsNoGate = map[string][]string{
 	"the handler goes on to use what it reads, and an access clause only bounds it": {
-		"github.(*Server).githubAccount", "asks.(*Reads).beside", "api.(*server).defineSubject", "api.(*server).issueChildBranch", "core.(*Server).IssueCoverage", "api.(*server).issueEventBasis",
+		"github.(*Server).githubAccount", "asks.(*Reads).beside", "api.(*server).defineSubject", "api.(*server).dryRunCheckResultFrom", "api.(*server).issueChildBranch", "core.(*Server).IssueCoverage", "api.(*server).issueEventBasis",
 		"core.(*Server).readDuplicateCandidates", "core.(*Server).readEventPage", "api.(*server).readGoingRunWithPlan", "api.(*server).readIssueDetails",
-		"api.(*server).readIssueParts", "core.(*Server).ReadPersonNodes", "core.(*Server).RelatedSearch", "api.(*server).resolveCheckRows",
+		"api.(*server).readIssueParts", "core.(*Server).ReadPersonNodes", "core.(*Server).RelatedSearch", "api.(*server).resolveCheckRows", "api.(*server).retireReportLaunch",
 		"api.(*server).undoGoingEffects", "api.WaitingPairs", "core.ReadIssueWriteRows", "core.relatedMatchKeywords",
 		"deliveryrank.(*Loaded).readInputs", "deliveryrank.(*rankExplanation).readDone", "deliveryrank.readClosure", "deliveryrank.readStackLending",
 		"goingplan.readGoingPlan", "goingrun.LockOwned", "refs.IssueDescendants", "refs.loadArtifactNodes", "refs.loadCommentNodes",
@@ -68,9 +69,10 @@ var whatIsNoGate = map[string][]string{
 // own handler is given, since a layer outside keeps a GET's 200 until the handler has returned, and at
 // the server's edge, for what a layer answers itself. A request that sends no statement is not checked.
 //
-// Controls: each timer of a gate removed alone fails this test or a row of auth_series_test.go here
-// or in the routes package, but for the two of gateCallerScopes, the one of refuseLimitedToken and the
-// one of presentedCredential, which hold only work in memory and what optionalActor's own timer holds.
+// Controls: each timer of a gate removed alone fails this test, a row of auth_series_test.go here or in
+// the routes package, or TestALateBodysQuestionIsObservedAndItsWaitIsNot in the rest package, but for the
+// two of gateCallerScopes, the one of RefuseLimitedToken and the one of PresentedCredential, which hold
+// only work in memory and what OptionalActor's own timer holds.
 // requireAgentTokenV2, refuseLimitedToken and gateCallerScopes stopping their timers after their
 // refusals each fail the row of a request they refuse.
 func TestEachAccessReadOfARequestIsOnItsOpenTimer(t *testing.T) {
@@ -213,6 +215,29 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 	child := func(title string) map[string]any {
 		return map[string]any{"project": own.Key, "title": title, "parent": parent, "blocked_by": []string{own.Issue}, "force": true}
 	}
+	asDaemon := func(method, path string, body any) func() *httptest.ResponseRecorder {
+		return by("daemon-"+own.Key, method, path, body)
+	}
+	workflow := "/api/v2/issues/" + own.Issue
+	keyedReport := func() *httptest.ResponseRecorder {
+		return rig.Serve(testserver.SignedRunReport(t, caller, "daemon-"+own.Key, workflow+"/runs/"+uuid.NewString()+"/reports", report.Submission{
+			Launch: 1, BindingID: uuid.NewString(), Session: apitest.BrokerTestSession,
+			Facts: report.Facts{Summary: "A report of a run that no launch holds.", Commit: "0123456789abcdef0123456789abcdef01234567", Body: `{}`},
+		}, uuid.NewString()))
+	}
+	admitted := apitest.CreatedIssue(t, "file an issue to admit", rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": own.Key, "title": "Admitted once", "force": true})).Key
+	apitest.WantStatus(t, "make it ready to admit", rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+admitted, map[string]any{"status": "todo", "labels": []string{"legion"}}), http.StatusOK)
+	var beforeAdmission int64
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, admitted).Scan(&beforeAdmission); err != nil {
+		t.Fatal(err)
+	}
+	admit := func() *httptest.ResponseRecorder {
+		asked := caller.Presenting(t, http.MethodPatch, "/api/v2/issues/"+admitted, "daemon-"+own.Key,
+			map[string]any{"status": "in_progress", "expected_sequence": beforeAdmission, "check_admission": true})
+		asked.Header.Set(contracts.IdempotencyKeyHeader, "an-admission-kept-with-its-events")
+		return rig.Serve(asked)
+	}
+	apitest.WantStatus(t, "admit it", admit(), http.StatusOK)
 	return []apitest.GateRow{
 		{What: "a person's read of an issue", Gate: "core.ReadSightRow", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue, nil)},
 		{What: "a person's read of an issue's subscribers", Gate: "core.IssueProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/subscribers", nil)},
@@ -283,6 +308,14 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		}},
 		{What: "a person's read of a person's page", Gate: "core.(*Server).ReadPersonNodes", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/people/"+apitest.BrokerTestPerson+"/nodes", nil)},
 		{What: "a daemon's read of a run's report", Gate: "api.(*server).readRunReport", Status: http.StatusNotFound, Send: by("daemon-"+own.Key, http.MethodGet, "/api/v2/issues/"+own.Issue+"/runs/"+uuid.NewString()+"/report", nil)},
+		{What: "a report whose key asks for its issue's project", Gate: "api.readReportProject", Status: http.StatusNotFound, Send: keyedReport},
+		{What: "a report whose key asks whose team works its run", Gate: "api.(*server).checkRunReportKeyCaller", Status: http.StatusNotFound, Send: keyedReport},
+		{What: "a report whose key asks for the launch it reports", Gate: "api.readReportSubmissionLaunch", Status: http.StatusNotFound, Send: keyedReport},
+		{What: "a daemon's check of a prepared pull request", Gate: "api.(*server).preparedPullBasis", Status: http.StatusOK, Send: asDaemon(http.MethodPost, workflow+apitest.PreparedPullRoute, apitest.PreparedPullBody(own.Issue))},
+		{What: "a session's read of an issue's workflow", Gate: "api.readWorkflowPeopleFor", Status: http.StatusOK, Send: asDaemon(http.MethodGet, workflow+"/workflow", nil)},
+		{What: "a daemon's repeat of an admission whose receipt names events", Gate: "api.(*server).visibleAdmissionEventIDs", Status: http.StatusOK, Send: admit},
+		{What: "a controller's check of whether it may make an issue P0", Gate: "core.readProjectP0ControllerMatch", Status: http.StatusOK, Send: by(controller, http.MethodPost, "/api/v2/me/capability-checks",
+			map[string]any{"command": "dispatch_issue_update", "targets": map[string]string{"issue": own.Issue}, "policy": map[string]any{"priority": 0, "actor": apitest.NamedSession(apitest.BrokerTestSession)}})},
 		{What: "a person's search for related work, an issue left out", Gate: "api.(*server).requireProjectIssue", Status: http.StatusOK, Send: asPerson(http.MethodPost, "/api/v1/projects/"+own.Key+"/related",
 			map[string]any{"title": "The parent", "exclude_issue": own.Issue, "keywords_only": true})},
 		{What: "a person's read of the children of an issue, behind blockers", Gate: "api.visibleTreeBlockers", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/issues/"+parent+"/tree?kind=issue", nil)},

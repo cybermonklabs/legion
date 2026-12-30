@@ -1138,11 +1138,11 @@ func TestAnUndosWriteReadsItsPersonsGrantsInItsObservedAuthTime(t *testing.T) {
 	apitest.E4IssueTitle(t, w.Alice, issue, "", "Unpublished chart")
 }
 
-// Two gates are answered by Envoy and send no statement: whether a session took over a direct
-// conversation it asks to read, and whether a session's own credential is bound to the key its live
+// Three gates are answered by Envoy and send no statement: whether a session took over a direct
+// conversation it asks to read, whether one took over the delivery it answers, and whether a session's own credential is bound to the key its live
 // registration was made with. Envoy's answer to each is in its request's one observation.
 //
-// Control: either call without its span is observed under the hold, and still once.
+// Control: each call without its span is observed under the hold, and still once.
 func TestAGateThatEnvoyAnswersIsInItsRequestsObservedAuthTime(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1187,6 +1187,22 @@ func TestAGateThatEnvoyAnswersIsInItsRequestsObservedAuthTime(t *testing.T) {
 				return rig.Handler, box.Presenting(t, http.MethodPost, "/api/v2/session-moves", "a-box-token",
 					map[string]string{"sandbox_uid": "019a0000-1234-7000-8000-000000000003", "registration_proof": "a-proof"})
 			}},
+		{"a delegated token's reply to a delivery of another session", "/v1/sessions/s1/successors", core.AuthBrokerTokenForTest, http.StatusForbidden,
+			func(t *testing.T) http.Handler {
+				live, sent := true, []map[string]any{}
+				return apitest.SessionListenerHandler(t, &live, &sent)
+			},
+			func(t *testing.T, options testserver.TestServerOptions) (http.Handler, *http.Request) {
+				rig, caller := testserver.NewBrokerTokenRigOn(t, options, apitest.ServeDelegationForTest), testserver.NewBrokerCaller(t)
+				rig.Broker.SaysRaw("a-delegated-token", apitest.DelegationWireAnswer(t, caller.Jkt, "s2"))
+				created := apitest.PostAgentMessage(t, rig.Handler, "s1", map[string]any{"body": "Where is the dashboard?", "delivery": "aside"}, "alice")
+				if created.Code != http.StatusCreated {
+					t.Fatalf("direct message: status=%d body=%s", created.Code, created.Body.String())
+				}
+				root := apitest.DecodeBody[model.Message](t, created).ID
+				testserver.AwaitIntentsSettled(t, rig.Database, root)
+				return rig.Handler, caller.Presenting(t, http.MethodPost, "/api/v1/messages/"+root+"/reply", "a-delegated-token", map[string]any{"attempt": 1, "body": "It is here."})
+			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1217,5 +1233,61 @@ func TestAGateThatEnvoyAnswersIsInItsRequestsObservedAuthTime(t *testing.T) {
 				t.Errorf("%s was observed with %.3f s, want at least the %s the test held Envoy's answer", row.name, observed, apitest.AccessHeld)
 			}
 		})
+	}
+}
+
+// A run report that waited for GitHub asks the broker again whether its writer's credential stands,
+// and the broker's answer is in the request's one observation.
+//
+// Control: recheckBrokerWriter without its span is observed under the hold.
+func TestABrokerWritersFreshAuthorityIsInItsRequestsObservedAuthTime(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	var holding atomic.Bool
+	asked, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	let := func() { once.Do(func() { close(release) }) }
+	defer let()
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Metrics: registry}, func(options *ciphertoken.Options) {
+		options.HTTP = &http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if holding.Load() && r.URL.Path == ciphertoken.IntrospectPath {
+				close(asked)
+				select {
+				case <-release:
+				case <-t.Context().Done():
+					return nil, t.Context().Err()
+				}
+			}
+			return http.DefaultTransport.RoundTrip(r)
+		})}
+	})
+	caller := testserver.NewBrokerCaller(t)
+	const token = "a-broker-writer-with-fresh-authority"
+	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
+	request := caller.Presenting(t, http.MethodPut, "/api/v2/issues/TEST-1/plans/a-plan", token, nil)
+	prior, _, err := api.ServerOptionalActorForTest(rig.Served, request)
+	if err != nil {
+		t.Fatalf("resolve the original credential: %v", err)
+	}
+	handler := api.ServerTimeAuthForTest(rig.Served, func(w http.ResponseWriter, r *http.Request) {
+		core.AuthTimeNameForTest(core.AuthTimeOfForTest(r.Context()), core.CredentialBrokerTokenForTest, nil, r)
+		if err := api.ServerRecheckBrokerWriterForTest(rig.Served, r, rig.Database.Pool, prior); err != nil {
+			api.ServerWriteHandlerErrorForTest(rig.Served, w, r, err)
+			return
+		}
+		core.WriteJSON(w, http.StatusOK, map[string]bool{"accepted": true})
+	})
+	before, sum := testserver.AuthCounts(t, registry), testserver.AuthSum(t, registry, core.AuthBrokerTokenForTest)
+	holding.Store(true)
+	answered := apitest.StartResultRequest(handler, request)
+	testwait.Receive(t, "the fresh broker authority read", asked)
+	testwait.Span(t, apitest.AccessHeld, apitest.WhyAccessIsHeld)
+	let()
+	if response := testwait.Receive(t, "the broker writer's answer", answered); response.Code != http.StatusOK {
+		t.Fatalf("the writer's authority check: %d %s", response.Code, response.Body.String())
+	}
+	testserver.RequireAuthMoved(t, "the fresh broker writer check", before, testserver.AuthCounts(t, registry), map[core.AuthCredentialForTest]int64{core.AuthBrokerTokenForTest: 1})
+	if observed := testserver.AuthSum(t, registry, core.AuthBrokerTokenForTest) - sum; observed < apitest.AccessHeld.Seconds() {
+		t.Errorf("the fresh writer check was observed with %.3f s, want at least %s", observed, apitest.AccessHeld)
 	}
 }

@@ -80,6 +80,8 @@ func ServerLoneCRCallersForTest(v *server) *auth.CallerLog { return &v.LoneCRCal
 
 func ServerSearchLogKeyForTest(v *server) []byte { return v.SearchLogKey }
 
+var ServerRecheckBrokerWriterForTest = (*server).recheckBrokerWriter
+
 var ServerSignInLoginForTest = (*server).SignInLogin
 
 var ServerWhileCallerResolvesForTest = (*server).whileCallerResolves

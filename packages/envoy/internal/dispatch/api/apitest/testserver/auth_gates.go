@@ -53,6 +53,8 @@ var unmarkedGates = []string{
 	api.DocumentProjectsByIDForTest,
 	"select team_project, coalesce(task->>'team_issue', '')",
 	"select exists (select 1 from workflow_task_attempts",
+	"from workflow_run_launches where issue_key = $1 and run_id = $2 and launch = $3",
+	"select p.key, p.proven_sessions, coalesce(h.role, '')",
 }
 
 func isGateRead(sql string) bool {
