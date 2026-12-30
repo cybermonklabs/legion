@@ -40,7 +40,6 @@ type childAdoptionLive struct {
 	built               *built
 	tree, filler, spare string
 	architect           *childAdoptionArchitect
-	seq                 int64
 }
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
@@ -65,7 +64,7 @@ func newChildAdoptionLive(t *testing.T) *childAdoptionLive {
 	rt.InPod = true
 	r := &childAdoptionLive{
 		liveProof: proof, rt: rt, built: &built{},
-		tree: proof.cfg.Project + "-1", filler: proof.cfg.Project + "-2", spare: proof.cfg.Project + "-24", seq: 1,
+		tree: proof.cfg.Project + "-1", filler: proof.cfg.Project + "-2", spare: proof.cfg.Project + "-24",
 	}
 	r.seedTrees()
 	proof.board.approve(childAdoptionGate, 1, 1)
@@ -113,7 +112,7 @@ func (r *childAdoptionLive) seedTrees() {
 			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: key, Project: r.cfg.Project,
 				Title: key, Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: fmt.Sprintf("A%d", i),
-				LastDispatchSeq: r.seq, HandedOver: true,
+				LastDispatchSeq: 1, HandedOver: true,
 			}, phase.Planning); err != nil {
 				return err
 			}
@@ -236,7 +235,12 @@ func (r *childAdoptionLive) state() api.State {
 
 func (r *childAdoptionLive) waiting(key string) bool {
 	r.t.Helper()
-	return slices.Contains(r.state().Admission.Waiting, key)
+	return waitingForAdmissionSlot(r.state(), key)
+}
+
+func waitingForAdmissionSlot(state api.State, key string) bool {
+	line := state.Issues[key].WaitingLine
+	return slices.Contains(state.Admission.Waiting, key) && (line == nil || line.HoldsSlot == nil || !*line.HoldsSlot)
 }
 
 func (r *childAdoptionLive) waitFor(what, key string, want func(api.Issue) bool) api.Issue {
@@ -289,16 +293,17 @@ func planning(issue api.Issue) bool {
 
 func (r *childAdoptionLive) runsInTree(key string) api.Issue {
 	r.t.Helper()
-	got := r.waitFor(key+" planning on a slot of its own with its planner's claim and its own architect's", key, func(got api.Issue) bool {
-		return planning(got) && got.Architect != nil && got.Slot != nil
+	got := r.waitFor(key+" admitted on a slot of its own with its own architect's claim", key, func(got api.Issue) bool {
+		return got.Architect != nil && got.Slot != nil &&
+			(got.WaitingLine == nil || got.WaitingLine.Kind != record.LineQueuedRoot.String())
 	})
 	architect := r.token(key, claim.RoleArchitect)
 	testwait.Eventually(r.t, "the launch of "+string(architect), func() bool { return r.launched(architect) })
 	if r.waiting(key) {
-		r.t.Fatalf("%s is still in admission.waiting %v", key, r.state().Admission.Waiting)
+		r.t.Fatalf("%s still waits for an admission slot: %+v", key, r.issue(key).WaitingLine)
 	}
-	r.note("read back: %s is in %s at generation %d on admission slot %d with its planner's claim %s and its own architect's claim %s, the fake runtime asked to launch %s, not in admission.waiting",
-		key, got.Phase, got.Generation, got.Slot.Index, got.Workers[claim.RolePlanner].Claim.State, got.Architect.State, architect)
+	r.note("read back: %s is in %s at generation %d on admission slot %d with its own architect's claim %s, the fake runtime asked to launch %s",
+		key, got.Phase, got.Generation, got.Slot.Index, got.Architect.State, architect)
 	return got
 }
 
@@ -459,7 +464,7 @@ func (r *childAdoptionLive) ancestryHeldPastAParkedRootOnItsChain() {
 		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: q, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: q, Project: r.cfg.Project,
 			Title: q, Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "E",
-			LastDispatchSeq: r.seq, HandedOver: true,
+			LastDispatchSeq: 1, HandedOver: true,
 		}, phase.Done)
 		return err
 	})
@@ -517,7 +522,7 @@ func (r *childAdoptionLive) ancestryHeldRootQueuesOnceARecordedAncestorLeaves() 
 		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: q, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: tree, Project: r.cfg.Project,
 			Title: q, Parent: &tree, Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "D",
-			LastDispatchSeq: r.seq,
+			LastDispatchSeq: 1,
 		}, phase.Done)
 		return err
 	})
@@ -585,7 +590,7 @@ func (r *childAdoptionLive) takesTheFreeSlot(key string) {
 	})
 	testwait.Eventually(t, "the launch of "+string(architect), func() bool { return r.launched(architect) })
 	state := r.state()
-	if slices.Contains(state.Admission.Waiting, key) || !slices.Contains(state.Admission.Active, key) {
+	if waitingForAdmissionSlot(state, key) || !slices.Contains(state.Admission.Active, key) {
 		t.Fatalf("%s holds slot %d, but admission.active is %v and admission.waiting %v: want it active and not waiting", key, got.Slot.Index, state.Admission.Active, state.Admission.Waiting)
 	}
 	r.note("read back: %s holds admission slot %d with its architect's claim %s, the fake runtime was asked to launch %s, admission.active %v, admission.waiting %v",
@@ -613,17 +618,29 @@ func (r *childAdoptionLive) publishIssue(key, status, parent string, handed bool
 func (r *childAdoptionLive) publishIssueBy(actor map[string]string, key, status, parent string, handed bool) {
 	r.t.Helper()
 	r.board.place(key, status, parent, handed)
-	r.seq++
+	if !r.board.feeds(key) {
+		r.board.feed(key, 1)
+	}
+	id := r.board.skipEventID()
+	var raw json.RawMessage
 	var parentKey any
 	if parent != "" {
 		parentKey = parent
 	}
-	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
-		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
-		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
-		"payload": map[string]any{
-			"key": key, "status": status, "title": key, "parent": parentKey, "rank": "M",
-			"labels": liveDispatchLabels(handed), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
-		},
+	r.board.storeAtNext(key, func(seq int64) (int64, json.RawMessage) {
+		var err error
+		raw, err = json.Marshal(map[string]any{
+			"id": id, "issue_key": key, "project": r.cfg.Project, "seq": seq, "type": "issue.updated",
+			"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
+			"payload": map[string]any{
+				"key": key, "status": status, "title": key, "parent": parentKey, "rank": "M",
+				"labels": liveDispatchLabels(handed), "last_seq": seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
+			},
+		})
+		if err != nil {
+			r.t.Fatalf("encode the Dispatch event of %s at %d: %v", key, seq, err)
+		}
+		return id, raw
 	})
+	r.publishEnvelope("notifications.dispatch.issue."+key+".issue.updated", "dispatch", fmt.Sprintf("dispatch-%d", id), string(raw))
 }

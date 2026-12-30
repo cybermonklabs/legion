@@ -519,7 +519,11 @@ func mergeAttestationInput(r *tasksRig, target, input string) string {
 
 func newAttestationRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
 	t.Helper()
-	nats := workflowNATS(t)
+	return newAttestationRigOn(t, workflowNATS(t), "")
+}
+
+func newAttestationRigOn(t *testing.T, nats, root string) (*tasksRig, *dispatch.HTTPClient) {
+	t.Helper()
 	proof := newLiveProofOn(t, nats)
 	r := newTasksPodRig(t, &proof, false)
 	r.repo.Identify(attestationRepositoryID)
@@ -551,7 +555,7 @@ func newAttestationRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
 		}
 		routes.ServeHTTP(w, req)
 	}})
-	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL})
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, root: root})
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""

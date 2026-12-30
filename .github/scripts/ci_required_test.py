@@ -33,7 +33,11 @@ class RequiredFixture(unittest.TestCase):
         self.git('config', 'user.name', 'test')
         self.write('bazel', r'''#!/bin/sh
 set -eu
-printf "%s\n" "$@" > query
+case "$*" in
+    *'rdeps($graph,'*) output=proof-query ;;
+    *) output=query ;;
+esac
+printf "%s\n" "$@" > "$output"
 case "$*" in
     *'attr(size,'*)
         cat results
@@ -48,7 +52,7 @@ case "$*" in
         esac
         ;;
     *'kind(".* rule$", $pool)'*) cat present ;;
-    *'rdeps($graph,'*) cat .git/proof-results ;;
+    *'rdeps($graph,'*) if [ -f .git/proof-results ]; then cat .git/proof-results; fi ;;
     *) exit 2 ;;
 esac
 exit "${STATUS:-0}"
@@ -552,6 +556,31 @@ sh_test rule //scripts:stage1_skeleton_test
         result = self.select(self.git('rev-parse', 'HEAD'), rows, mode=('larger',))
         self.assertEqual(['//scripts:phase_entry_converge_test', '//scripts:stage1_skeleton_test'],
                          result.stdout.splitlines())
+
+    def test_larger_selects_a_daemon_proof_from_its_go_input(self):
+        driver = 'packages/daemon/sub/phase_entry_converge_live_test.go'
+        unrelated = 'packages/daemon/sub/unrelated.go'
+        build = 'source file //packages/daemon/sub:BUILD.bazel\n'
+        self.write(driver, 'package daemon\n')
+        self.write(unrelated, 'package daemon\n')
+        self.base = self.commit()
+
+        self.write(driver, 'package daemon\n// A change to the proof driver.\n')
+        self.write('.git/proof-results', '//scripts:phase_entry_converge_test\n')
+        result = self.select(self.commit(), build, mode=('larger',))
+        self.assertEqual(['//scripts:phase_entry_converge_test'], result.stdout.splitlines())
+        query = (self.root / 'proof-query').read_text()
+        self.assertIn('//packages/daemon/sub:phase_entry_converge_live_test\\.go', query)
+        self.assertIn('//scripts:phase_entry_converge_test', query)
+
+        self.git('reset', '--hard', self.base)
+        self.write(unrelated, 'package daemon\n// A file outside the proof inputs.\n')
+        self.write('.git/proof-results')
+        self.git('add', '--', unrelated)
+        self.git('commit', '-qm', 'change only an unrelated Go file')
+        result = self.select(self.git('rev-parse', 'HEAD'), build, mode=('larger',))
+        self.assertEqual([], result.stdout.splitlines())
+        self.assertIn('//packages/daemon/sub:unrelated\\.go', (self.root / 'proof-query').read_text())
 
     def test_larger_tests_have_no_vets_or_omissions(self):
         self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')

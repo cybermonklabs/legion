@@ -33,10 +33,7 @@ DEMOTION_EXCEPTIONS = set()
 DAEMON_LIVE_PROOFS = {
     '//scripts:child_adoption_test',
     '//scripts:composed_workflows_test',
-    '//scripts:left_issue_reads_test',
-    '//scripts:owner_steps_client_test',
     '//scripts:phase_entry_converge_test',
-    '//scripts:task_copies_test',
 }
 
 DISPATCH = 'packages/envoy/internal/dispatch'
@@ -270,27 +267,27 @@ def workspace_changed(base, head):
                     'packages/daemon/docker/worker.Dockerfile'))
 
 
-def affected_live_proofs(proofs, base, head, definitions):
-    if not proofs:
-        return set()
+def affected_live_proofs(base, head, definitions, fallback):
     changes = git('diff', '--name-status', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
     fields = iter(changes.split('\0')[:-1])
     inputs = set()
+    ambiguous = False
     for status, path in zip(fields, fields, strict=True):
         candidate = PurePosixPath(path)
         if (status not in ('A', 'M') or not re.fullmatch(r'[a-zA-Z0-9_./+-]+', path)
                 or candidate.suffix in ('.bzl', '.bazel', '.bazelrc')
                 or candidate.name in ('BUILD', '.bazelrc', '.bazelversion', 'WORKSPACE')):
-            return proofs
+            ambiguous = True
+            continue
         package = next(parent for parent in candidate.parents
                        if (str(parent) if parent.parts else '') in definitions)
         package_name = package.as_posix() if package.parts else ''
         inputs.add(f'//{package_name}:{candidate.relative_to(package).as_posix()}')
     if not inputs:
-        sys.exit('No changed input paths for the selected daemon live proofs')
+        return fallback if ambiguous else set()
     sources = '|'.join(re.escape(label) for label in sorted(inputs))
     query = (
-        f'let proofs = set({" ".join(sorted(proofs))}) in let graph = deps($proofs) in '
+        f'let proofs = set({" ".join(sorted(DAEMON_LIVE_PROOFS))}) in let graph = deps($proofs) in '
         f'$proofs intersect rdeps($graph, filter("^({sources})$", kind("source file", $graph)))'
     )
     rows = subprocess.check_output([
@@ -298,9 +295,9 @@ def affected_live_proofs(proofs, base, head, definitions):
         '--order_output=no', '--output=label', query,
     ], text=True)
     affected = set(rows.splitlines())
-    if affected - proofs:
-        sys.exit(f'Unexpected daemon live proof query result: {sorted(affected - proofs)}')
-    return affected
+    if affected - DAEMON_LIVE_PROOFS:
+        sys.exit(f'Unexpected daemon live proof query result: {sorted(affected - DAEMON_LIVE_PROOFS)}')
+    return affected | fallback if ambiguous else affected
 
 
 def select(base, head, mode='required'):
@@ -315,7 +312,7 @@ def select(base, head, mode='required'):
     labels = query_labels(packages, mode, models=models, extra_test=guard)
     if mode == 'larger':
         proofs = labels & DAEMON_LIVE_PROOFS
-        labels = (labels - proofs) | affected_live_proofs(proofs, base, head, new_tree)
+        labels = (labels - proofs) | affected_live_proofs(base, head, new_tree, proofs)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':

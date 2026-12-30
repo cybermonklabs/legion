@@ -3,494 +3,109 @@
 package daemon
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
-	"regexp"
-	"strings"
-	"sync"
+	"os"
 	"testing"
-	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const convergeBase = "main"
-
-const (
-	convergeFirstHead  = "ce10000000000000000000000000000000000000"
-	convergeSecondHead = "ce20000000000000000000000000000000000000"
-)
-
-const convergeTesterReason = "the tests show a fault in the code; back to implementing"
-
-const (
-	convergeWakeRate  = 6
-	convergeWakeBurst = 1
-)
-
-const convergeOwedBound = 2 * time.Minute
-
-type phaseEntryConvergeLive struct {
-	liveIssueProof
-	imp, test *convergeClaimant
-	queued    string
-}
-
-//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
+//nolint:paralleltest // the live fixture restores the process environment.
 func TestAPhaseEntryConvergesOnARunningDaemonLive(t *testing.T) {
+	nats := os.Getenv(liveNATSURLEnv)
+	if nats == "" {
+		t.Skip("scripts/e2e/phase-entry-converge.sh supplies the broker")
+	}
 	fixtureenv.Live(t)
-	r := newPhaseEntryConvergeLive(t)
-	r.step("run1-the-testers-start-waits-for-the-launch-the-pace-holds", r.theStartWaitsForTheLaunch)
-	r.step("run1-the-testers-backward-move-queues-the-implementing-entry", r.theBackwardMoveQueuesTheImplementingEntry)
-	r.step("run1-the-held-entry-is-refused-and-dropped-unsent-before-entry-2-is-worked", r.theHeldEntryIsRefusedAndTheCurrentEntryIsWorked)
-	r.step("the-state-carries-the-phase-entry-and-the-entry-the-role-was-given", r.stateCarriesBothNumbers)
-}
+	r, client := newAttestationRigOn(t, nats, os.Getenv(proofCheckoutEnv))
+	branch := claim.IssueBranch(r.key) + ".a"
+	base := r.repo.Head(t, "main")
+	old := r.repo.Commit(t, branch, map[string]string{"input.txt": "broken\n"}, "Implement the input")
+	checkBranch := claim.IssueBranch(r.key) + ".check"
+	r.git.Run(r.repo.Dir(), "git", "update-ref", "refs/heads/"+checkBranch, old)
+	provider, pull := attestationPull(r, checkBranch, old, base)
+	pullResult := &report.ResultPullRequest{Repository: liveRepo, Number: pull}
+	verification := r.document("verification.md", `:::check{#joined-proof when="before_merge" surface="cli" run="check the input" negative_control="The original input fails the check."}
+The check must pass on the current pull request head.
+::::
+`)
+	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	ref := "dispatch://" + r.key + "/artifact/plan-md#b-"
+	plan := r.document("plan.md", fmt.Sprintf(`:::plan_task{#a role="implementer" merges="false"}
+Implement the input.
+::::
 
-func newPhaseEntryConvergeLive(t *testing.T) *phaseEntryConvergeLive {
-	t.Helper()
-	r := &phaseEntryConvergeLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/phase-entry-converge.sh",
-		convergeBase, "the issue whose phase entries converge")}
-	r.serveGitHub(&liveGitHub{sha: convergeFirstHead})
-	r.seed()
-	r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = convergeWakeRate, convergeWakeBurst
-	r.boot(func(o *overrides) { o.clock = nil })
-	return r
-}
+:::plan_task{#c role="tester" needs=%[1]q attests=%[1]q}
+Check the input on the pull request and name it if it fails.
+::::
 
-func (r *phaseEntryConvergeLive) seed() {
-	r.t.Helper()
-	r.seedImplementing(convergeFirstHead)
-	r.note("seeded: %s implementing on pull request #%d at %s, base %s, its implementer mid-launch serving run 1",
-		r.key, r.number, convergeFirstHead, convergeBase)
-}
+:::plan_task{#review role="reviewer" needs=%[2]q attests=%[2]q}
+Review the tested revision.
+::::
+`, ref+"a", ref+"c"))
+	if status, body := r.registerPlan(plan, 1); status != http.StatusOK {
+		t.Fatalf("register the task plan = %d %s, want 200", status, body)
+	}
+	approveTypedPlan(r)
 
-func (r *phaseEntryConvergeLive) waitingLaunch(token claim.Token) (api.WakeWaiting, bool) {
-	r.t.Helper()
-	for _, waiting := range r.d.state().WakesWaiting {
-		if waiting.Claim == token && waiting.Kind == "launch" {
-			return waiting, true
+	var repaired string
+	var firstTester, currentTester attestationTask
+	r.step("a-failed-check-returns-the-input-to-implementation", func() {
+		implementer := takeAttestationTask(r, client, "a", claim.RoleImplementer, "", 0)
+		snapshot := readTypedPlan(t, client, r.key)
+		if tester := typedPlanSlot(t, snapshot, "c"); tester.Ready || tester.LaunchReady || tester.Attempt != "" {
+			t.Fatalf("tester %v can start before implementation reports", tester)
 		}
-	}
-	return api.WakeWaiting{}, false
-}
-
-type convergeStart struct {
-	id       int64
-	role     claim.Role
-	entry    int64
-	attempts int
-	lastErr  string
-}
-
-func (r *phaseEntryConvergeLive) startRows() []convergeStart {
-	r.t.Helper()
-	rows, err := r.st.Pool().Query(context.Background(),
-		`select id, coalesce(payload->>'role', ''), coalesce((payload->>'entry')::bigint, 0), attempts, coalesce(last_error, '')
-			from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' order by id`, r.key)
-	if err != nil {
-		r.t.Fatalf("list the start rows of %s: %v", r.key, err)
-	}
-	defer rows.Close()
-	var starts []convergeStart
-	for rows.Next() {
-		var start convergeStart
-		var role string
-		if err := rows.Scan(&start.id, &role, &start.entry, &start.attempts, &start.lastErr); err != nil {
-			r.t.Fatalf("read a start row of %s: %v", r.key, err)
+		implemented := implementer.submit(t, client, report.Facts{Summary: "Implemented the input.", Commit: old, Body: "{}", PullRequest: pullResult})
+		implementer.worker.endTurn()
+		firstTester = takeAttestationTask(r, client, "c", claim.RoleTester, old, 0)
+		requireAttestationInputs(t, readTypedPlan(t, client, r.key), firstTester.start.Run,
+			[]dispatch.WorkflowInput{{Attempt: implemented.Run, Attests: true}})
+		firstTester.submit(t, client, report.Facts{Summary: "The input fails.", Commit: old, Verdict: "pass", Body: "{}", FailedTasks: []string{"a"}})
+		recordAttestationCheck(r, old, "fail")
+		awaitAttestationCheck(r, client, old, "no", "fail")
+		firstTester.worker.endTurn()
+		fixer := takeAttestationTask(r, client, "a", claim.RoleImplementer, "", 0)
+		if fixer.start.Run == implementer.start.Run {
+			t.Fatalf("the failed check reused implementation attempt %s", fixer.start.Run)
 		}
-		start.role = claim.Role(role)
-		starts = append(starts, start)
-	}
-	if err := rows.Err(); err != nil {
-		r.t.Fatalf("list the start rows of %s: %v", r.key, err)
-	}
-	return starts
-}
-
-func (r *phaseEntryConvergeLive) entries() (phaseEntry, givenEntry int64) {
-	r.t.Helper()
-	issue := r.issue(r.key)
-	return issue.PhaseEntry, issue.GivenEntry
-}
-
-type convergeClaimant struct {
-	*liveSession
-	mu      sync.Mutex
-	turn    bool
-	prompt  string
-	prompts chan shimwire.Prompt
-}
-
-func (r *phaseEntryConvergeLive) servedClaimant(role claim.Role, session string, inTurn bool) *convergeClaimant {
-	r.t.Helper()
-	c := &convergeClaimant{liveSession: r.register(role, session), prompts: make(chan shimwire.Prompt, 8), turn: inTurn}
-	c.sh.serve(c.serve)
-	c.ready()
-	return c
-}
-
-func (c *convergeClaimant) serve() {
-	reader := c.sh.lines
-	for {
-		line, err := reader.ReadBytes('\n')
-		if err != nil {
-			return
+		repaired = r.repo.Commit(t, branch, map[string]string{"input.txt": "fixed\n"}, "Repair the input")
+		r.git.Run(r.repo.Dir(), "git", "update-ref", "refs/heads/"+checkBranch, repaired)
+		moveAttestationPull(r, provider, pull, old, repaired)
+		fixed := fixer.submit(t, client, report.Facts{Summary: "Repaired the input.", Commit: repaired, Body: "{}", PullRequest: pullResult})
+		fixer.worker.endTurn()
+		currentTester = takeAttestationTask(r, client, "c", claim.RoleTester, repaired, 0)
+		if currentTester.start.Run == firstTester.start.Run {
+			t.Fatalf("the repaired head reused tester attempt %s", currentTester.start.Run)
 		}
-		frame, err := shimwire.Decode(line)
-		if err != nil {
-			continue
-		}
-		switch f := frame.(type) {
-		case shimwire.NegotiateProtocol:
-			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
-		case shimwire.GetState:
-			c.mu.Lock()
-			streaming := c.turn
-			c.mu.Unlock()
-			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
-			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
-		case shimwire.Prompt:
-			c.mu.Lock()
-			inTurn := c.turn
-			c.mu.Unlock()
-			if inTurn {
-				c.send(busyAnswer(f))
-				continue
-			}
-			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
-			c.mu.Lock()
-			c.turn, c.prompt = true, f.ID
-			c.mu.Unlock()
-			c.send(shimwire.AgentStart{DeliveryID: f.DeliveryID})
-			select {
-			case c.prompts <- f:
-			case <-c.sh.stopping:
-				return
-			}
-		}
-	}
-}
-
-func (c *convergeClaimant) send(frame shimwire.Frame) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err := c.sh.writer.WriteFrame(frame); err != nil {
-		c.p.t.Errorf("send %s for %s: %v", frame.FrameType(), c.token, err)
-	}
-}
-
-func (c *convergeClaimant) endTurn() {
-	t := c.p.t
-	t.Helper()
-	c.mu.Lock()
-	prompt := c.prompt
-	c.turn, c.prompt = false, ""
-	c.mu.Unlock()
-	c.send(shimwire.AgentEnd{})
-	if prompt != "" {
-		c.send(shimwire.PromptResult{ID: prompt, AgentInvoked: true})
-	}
-	testwait.Eventually(t, fmt.Sprintf("the %s out of its turn", c.role), func() bool {
-		return claimHeldIn(c.p.d.claim(c.token), supervise.StateIdle, func() supervise.ClaimState {
-			return storedClaimState(t, c.p.st.Pool(), c.token)
-		})
+		requireAttestationInputs(t, readTypedPlan(t, client, r.key), currentTester.start.Run,
+			[]dispatch.WorkflowInput{{Attempt: fixed.Run, Attests: true}})
 	})
-}
-
-func (c *convergeClaimant) awaitPrompt(what string, bound time.Duration) shimwire.Prompt {
-	t := c.p.t
-	t.Helper()
-	select {
-	case prompt := <-c.prompts:
-		return prompt
-	case <-time.After(bound):
-		t.Fatalf("the %s was sent no task within %s: %s", c.role, bound, what)
-		return shimwire.Prompt{}
-	}
-}
-
-func (c *convergeClaimant) drainPrompts() []shimwire.Prompt {
-	var drained []shimwire.Prompt
-	for {
-		select {
-		case prompt := <-c.prompts:
-			drained = append(drained, prompt)
-		default:
-			return drained
+	r.step("a-report-for-the-old-head-cannot-complete-the-current-task", func() {
+		stale := report.Facts{Summary: "The original head passed.", Commit: old, Verdict: "pass", Body: "{}"}
+		_, err := currentTester.send(t, client, stale)
+		requireAttestationRefusal(t, err, http.StatusConflict, "RUN_REPORT_CONFLICT", "the run or launch is not current")
+		view := readTypedPlan(t, client, r.key)
+		if current := attestationAttempt(t, view, currentTester.start.Run); current.Report != nil || current.PassStands {
+			t.Fatalf("the refused report changed the current tester attempt: %+v", current)
 		}
-	}
-}
-
-func (r *phaseEntryConvergeLive) theStartWaitsForTheLaunch() {
-	t := r.t
-	tester := r.token(claim.RoleTester)
-	r.imp = r.servedClaimant(claim.RoleImplementer, "ses_implementer", false)
-	r.note("the implementer is registered and ready on the launch this boot made for the claim the fixture left mid-launch; that launch spent the burst of %d wake(s) a minute in bursts of %d",
-		convergeWakeRate, convergeWakeBurst)
-	first := r.imp.awaitPrompt("the initial implementing task the ready repair sends", convergeOwedBound)
-	testwait.Eventually(t, "the initial implementing delivery confirmed through the worker stream", func() bool {
-		working, found, err := r.st.ReadClaim(context.Background(), r.imp.token)
-		if err != nil || !found {
-			t.Fatalf("read the implementer's claim: found %t, error %v", found, err)
+		requireAttestationGateHeld(t, view)
+	})
+	r.step("the-current-test-report-opens-review-on-the-repaired-head", func() {
+		passed := currentTester.submit(t, client, report.Facts{Summary: "The repaired input passes.", Commit: repaired, Verdict: "pass", Body: "{}"})
+		currentTester.worker.endTurn()
+		recordAttestationCheck(r, repaired, "pass")
+		check := awaitAttestationCheck(r, client, repaired, "yes", "")
+		reviewer := takeAttestationTask(r, client, "review", claim.RoleReviewer, repaired, 0)
+		view := readTypedPlan(t, client, r.key)
+		requireAttestationResult(t, view, "c", passed)
+		requireAttestationInputs(t, view, reviewer.start.Run, []dispatch.WorkflowInput{{Attempt: passed.Run, Attests: true}})
+		if current := attestationAttempt(t, view, passed.Run); current.CheckSerial != check.Serial {
+			t.Fatalf("the tester used check %d, want %d for head %s", current.CheckSerial, check.Serial, repaired)
 		}
-		return working.State == supervise.StateWorking && working.Pending != nil &&
-			working.Pending.ID == first.DeliveryID && working.Pending.Phase == phase.Implementing &&
-			!working.Pending.ConfirmedAt.IsZero()
 	})
-	r.note("read back: the initial implementing delivery %s reached the worker stream and its task's turn confirmed it", first.DeliveryID)
-	if status, failure := r.imp.complete("implemented it", convergeFirstHead, "", r.imp.report("implement")); status != http.StatusOK {
-		t.Fatalf("the implementer's completion = %d %s %s, want 200", status, failure.Code, failure.Error)
-	}
-	r.note("drove POST /legion/v1/handoff/complete for the implementer at %s from its initial task's turn, which it goes on in: 200", convergeFirstHead)
-	got := r.waitFor("the issue in testing", func(got api.Issue) bool { return got.Phase == phase.Testing })
-	r.note("read back: %s is in %s, status %s", r.key, got.Phase, got.Status)
-
-	var queued *api.DeliveryView
-	testwait.Eventually(t, "the tester's claim queued the task of its first entry", func() bool {
-		for _, c := range r.d.claims() {
-			if c.Token == tester {
-				queued = c.Pending
-				return queued != nil
-			}
-		}
-		return false
-	})
-	waiting, held := r.waitingLaunch(tester)
-	if !held {
-		t.Fatalf("the daemon holds no launch for %s, want the one its pace has not let run: the proof turns on that wait", tester)
-	}
-	if r.launched(tester) {
-		t.Fatalf("the fake runtime was asked to start a process for %s, want no launch while the pace holds it", tester)
-	}
-	phaseEntry, givenEntry := r.entries()
-	if phaseEntry != 1 || givenEntry != 1 || queued.Phase != phase.Testing {
-		t.Fatalf("the state reads phaseEntry %d, givenEntry %d with the tester holding %+v, want entry 1 queued as the testing phase's task",
-			phaseEntry, givenEntry, queued)
-	}
-	if _, held = r.waitingLaunch(tester); !held || r.launched(tester) {
-		t.Fatalf("the launch of %s has run while this check read the start, want it still held by the pace", tester)
-	}
-	r.queued = queued.ID
-	r.note("read back: the tester's claim holds delivery %s, the %s phase's task, with phaseEntry %d and givenEntry %d; its launch is due at %s and no process has been started for it",
-		queued.ID, queued.Phase, phaseEntry, givenEntry, waiting.DueAt.UTC().Format(time.RFC3339Nano))
-}
-
-func (r *phaseEntryConvergeLive) theBackwardMoveQueuesTheImplementingEntry() {
-	t := r.t
-	tester, implementer := r.token(claim.RoleTester), r.token(claim.RoleImplementer)
-	r.awaitLaunch(tester)
-	r.note("the pace let the tester's launch run: the fake runtime started its process")
-	r.test = r.servedClaimant(claim.RoleTester, "ses_tester", true)
-	testwait.Eventually(t, "the tester's agent answered its entry-1 task busy", func() bool {
-		c := r.d.claim(tester)
-		return c.InTurn && c.Pending != nil && c.Pending.ID == r.queued && c.Pending.DeliveredAt == nil
-	})
-	if sent := r.test.drainPrompts(); len(sent) != 0 {
-		t.Fatalf("the tester took %s, want its agent's busy answer: it is in a turn of its own", sent[0].DeliveryID)
-	}
-	r.note("read back: the tester is working in a turn of its own and holds delivery %s unsent: its agent answered the send busy", r.queued)
-
-	if status, failure := r.test.moveBack(phase.Implementing, convergeTesterReason); status != http.StatusOK {
-		t.Fatalf("the tester's backward move to implementing = %d %s %s, want 200", status, failure.Code, failure.Error)
-	}
-	back := r.waitFor("the issue back in implementing on its raised entry", func(got api.Issue) bool {
-		return got.Phase == phase.Implementing && got.PhaseEntry > 0
-	})
-	var owed *supervise.Delivery
-	testwait.Eventually(t, "the implementer's claim queued the task of the entry the move back raised", func() bool {
-		stored, found, err := r.st.ReadClaim(context.Background(), implementer)
-		if err != nil || !found {
-			t.Fatalf("read the implementer's claim: found %t, error %v", found, err)
-		}
-		owed = stored.Pending
-		return owed != nil && owed.Entry == back.PhaseEntry &&
-			owed.Generation == back.Generation && owed.Phase == phase.Implementing
-	})
-	if !owed.DeliveredAt.IsZero() || !owed.ConfirmedAt.IsZero() || len(r.imp.drainPrompts()) != 0 {
-		t.Fatalf("the implementer was sent or confirmed its new entry's task %+v while it and the tester were in their turns, want it held", owed)
-	}
-	r.note("drove POST /legion/v1/phase/backward for the tester, to implementing, from a turn of its own: 200; %s is in implementing on entry %d, and the implementer's claim holds that entry's task %s unsent",
-		r.key, back.PhaseEntry, owed.ID)
-	testwait.Eventually(t, "the implementing entry's start row consumed before the lane is locked", func() bool {
-		return len(r.startRows()) == 0
-	})
-	phaseEntry, givenEntry := r.entries()
-	if phaseEntry != back.PhaseEntry || givenEntry != phaseEntry || !strings.Contains(owed.Task, "Reason: "+convergeTesterReason) {
-		t.Fatalf("the implementing state reads phaseEntry %d, givenEntry %d with task %+v, want the move's own entry and task",
-			phaseEntry, givenEntry, owed)
-	}
-	implementing, found, err := r.st.ReadClaim(context.Background(), implementer)
-	if err != nil || !found {
-		t.Fatalf("read the implementer's claim: found %t, error %v", found, err)
-	}
-	if pending := implementing.Pending; pending == nil || pending.ID != owed.ID || pending.Entry != phaseEntry ||
-		pending.Generation != r.issue(r.key).Generation || pending.Phase != phase.Implementing ||
-		!pending.ConfirmedAt.IsZero() || !pending.DeliveredAt.IsZero() {
-		t.Fatalf("the implementer holds %+v, want its current implementing entry %d pending, unconfirmed and undelivered", pending, phaseEntry)
-	}
-	r.note("read back: the implementing entry's task is queued with phaseEntry %d and givenEntry %d, and no start row remains",
-		phaseEntry, givenEntry)
-}
-
-func (r *phaseEntryConvergeLive) theHeldEntryIsRefusedAndTheCurrentEntryIsWorked() {
-	t := r.t
-	ctx := context.Background()
-	tester, implementer := r.token(claim.RoleTester), r.token(claim.RoleImplementer)
-
-	lock, err := r.st.Pool().BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		t.Fatalf("take the lane's lock: %v", err)
-	}
-	locked := true
-	defer func() {
-		if locked {
-			_ = lock.Rollback(ctx)
-		}
-	}()
-	if _, err := lock.Exec(ctx, "select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || $1::text))", r.key); err != nil {
-		t.Fatalf("take the lane's lock on %s: %v", r.key, err)
-	}
-	r.note("holding the issue-lane lock before the implementer's second push and completion")
-
-	r.push(convergeSecondHead)
-	if status, failure := r.imp.complete("fixed the fault the tests showed", convergeSecondHead, "", r.imp.report("implement")); status != http.StatusOK {
-		t.Fatalf("the implementer's second completion = %d %s %s, want 200", status, failure.Code, failure.Error)
-	}
-	r.note("moved the branch of #%d to %s, the implementer's push, then drove its completion there, still in its first turn: 200", r.number, convergeSecondHead)
-	r.waitFor("the issue in testing again", func(got api.Issue) bool { return got.Phase == phase.Testing })
-	testwait.Eventually(t, "the tester's phases row raised to entry 2", func() bool {
-		phaseEntry, _ := r.entries()
-		return phaseEntry == 2
-	})
-	phaseEntry, givenEntry := r.entries()
-	if now := r.d.claim(tester).Pending; now == nil || now.ID != r.queued || now.DeliveredAt != nil || now.ConfirmedAt != nil {
-		t.Fatalf("the tester holds %+v, want the task of entry 1 (%s) still unconfirmed and undelivered", now, r.queued)
-	}
-	if phaseEntry != 2 || givenEntry != 1 {
-		t.Fatalf("the state reads phaseEntry %d, givenEntry %d where the tester's claim holds entry 1's task, want 2 and 1", phaseEntry, givenEntry)
-	}
-	starts := r.startRows()
-	if len(starts) != 1 || starts[0].role != claim.RoleTester || starts[0].entry != 2 {
-		t.Fatalf("the start rows of %s = %+v, want the one the second testing entry wrote for the tester", r.key, starts)
-	}
-	r.note("read back: phaseEntry %d, givenEntry %d — the tester still holds entry 1's task (%s) unsent, and the start row of entry 2 (#%d, %d attempt(s)) waits: %s",
-		phaseEntry, givenEntry, r.queued, starts[0].id, starts[0].attempts, starts[0].lastErr)
-
-	held, found, err := r.st.ReadClaim(ctx, tester)
-	if err != nil || !found {
-		t.Fatalf("read the tester's claim: found %t, error %v", found, err)
-	}
-	if pending := held.Pending; held.State != supervise.StateWorking || held.ServingGeneration != 0 ||
-		pending == nil || pending.ID != r.queued || pending.Entry != 1 || pending.Phase != phase.Testing ||
-		pending.Generation != r.issue(r.key).Generation || !pending.ConfirmedAt.IsZero() || !pending.DeliveredAt.IsZero() {
-		t.Fatalf("the tester is %s with ServingGeneration %d holding %+v, want its own turn with no retired run and entry 1's task unconfirmed, undelivered and of the current testing generation",
-			held.State, held.ServingGeneration, pending)
-	}
-	r.note("read back under the lock: ServingGeneration=%d, and held task %s is entry %d of generation %d in phase %s, unconfirmed and undelivered",
-		held.ServingGeneration, held.Pending.ID, held.Pending.Entry, held.Pending.Generation, held.Pending.Phase)
-
-	status, failure := r.test.complete("tested the first head", convergeFirstHead, "pass", r.test.report("test"))
-	if status != http.StatusConflict || failure.Code != "HANDOFF_STALE_ENTRY" {
-		t.Fatalf("the old-head completion attributed to held entry 1 = %d %s %s, want 409 HANDOFF_STALE_ENTRY", status, failure.Code, failure.Error)
-	}
-	for _, identifier := range []struct {
-		what    string
-		pattern *regexp.Regexp
-	}{
-		{"served entry 1", regexp.MustCompile(`(?i)\bentry\s+1\b`)},
-		{"current entry 2", regexp.MustCompile(`(?i)\bentry\s+2\b`)},
-		{"old head " + convergeFirstHead, regexp.MustCompile(`\b` + regexp.QuoteMeta(convergeFirstHead) + `\b`)},
-		{"current head " + convergeSecondHead, regexp.MustCompile(`\b` + regexp.QuoteMeta(convergeSecondHead) + `\b`)},
-	} {
-		if !identifier.pattern.MatchString(failure.Error) {
-			t.Fatalf("the refusal = %q, want it to identify the %s", failure.Error, identifier.what)
-		}
-	}
-	r.note("read back under the lock: the old-head completion attributed to held entry 1 = 409 %s — %s", failure.Code, failure.Error)
-	if after := r.issue(r.key); after.Phase != phase.Testing || after.PhaseEntry != 2 {
-		t.Fatalf("%s is in %s on entry %d after the refused completion, want testing on entry 2", r.key, after.Phase, after.PhaseEntry)
-	}
-	row := rolePhaseRow(t, r.st.Pool(), r.key, claim.RoleTester)
-	if row.Verdict != "" || row.HandoffCommit != "" || row.HandoffRecord != "" || row.HandoffVersion != 0 {
-		t.Fatalf("the tester's phases row holds verdict %q at commit %q with handoff %q version %d after the refusal, want none",
-			row.Verdict, row.HandoffCommit, row.HandoffRecord, row.HandoffVersion)
-	}
-	r.note("read back: %s remains in testing on entry 2, with no tester verdict or handoff recorded", r.key)
-
-	r.test.endTurn()
-	r.note("the tester's own turn ended while the issue-lane lock remains held")
-	r.imp.endTurn()
-	r.note("the implementer's turn ended while the issue-lane lock remains held")
-	noTesterPrompt := func() {
-		if sent := r.test.drainPrompts(); len(sent) != 0 {
-			t.Fatalf("the tester was sent %s while entry 2's start was locked, want entry 1 (%s) retired unsent", sent[0].DeliveryID, r.queued)
-		}
-	}
-	testwait.Eventually(t, "the obsolete tester task retired unsent while entry 2's start stays locked", func() bool {
-		noTesterPrompt()
-		return r.d.claim(tester).Pending == nil
-	})
-	noTesterPrompt()
-	testwait.Eventually(t, "the implementer's task of the implementing phase dropped unsent", func() bool {
-		return r.d.claim(implementer).Pending == nil
-	})
-	if sent := r.imp.drainPrompts(); len(sent) != 0 {
-		t.Fatalf("the implementer was sent %s, want no task: the one its entry held was for implementing, which the issue has left", sent[0].DeliveryID)
-	}
-	r.note("read back under the lock: the obsolete tester task %s and the implementer's implementing task retired unsent", r.queued)
-	if err := lock.Rollback(ctx); err != nil {
-		t.Fatalf("let the lane's lock go: %v", err)
-	}
-	locked = false
-
-	second := r.test.awaitPrompt("the task of the entry the phase is on", convergeOwedBound)
-	if second.DeliveryID == r.queued {
-		t.Fatalf("the tester was sent obsolete delivery %s, want entry 2's own task on the same connection", second.DeliveryID)
-	}
-	testwait.Eventually(t, "the tester given the entry the phase is on", func() bool {
-		phaseEntry, givenEntry = r.entries()
-		return phaseEntry == 2 && givenEntry == 2
-	})
-	r.note("read back: the tester was sent %s (%s), and the state reads phaseEntry %d, givenEntry %d",
-		second.DeliveryID, firstLine(second.Message), phaseEntry, givenEntry)
-
-	if status, failure := r.test.complete("tested the fix", convergeSecondHead, "pass", r.test.report("test")); status != http.StatusOK {
-		t.Fatalf("the completion of entry 2's work = %d %s %s, want 200", status, failure.Code, failure.Error)
-	}
-	r.test.endTurn()
-	moved := r.waitFor("the issue in reviewing", func(got api.Issue) bool { return got.Phase == phase.Reviewing })
-	r.note("drove POST /legion/v1/handoff/complete in the turn entry 2's task started: 200, and %s is in %s", r.key, moved.Phase)
-}
-
-func (r *phaseEntryConvergeLive) stateCarriesBothNumbers() {
-	t := r.t
-	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		t.Fatalf("GET /legion/v1/state = %d %s, want 200", status, body)
-	}
-	var state struct {
-		Issues map[string]map[string]json.RawMessage `json:"issues"`
-	}
-	if err := json.Unmarshal(body, &state); err != nil {
-		t.Fatalf("decode the state: %v", err)
-	}
-	issue, recorded := state.Issues[r.key]
-	if !recorded {
-		t.Fatalf("the state records no issue %s", r.key)
-	}
-	phaseEntry, carriesPhase := issue["phaseEntry"]
-	givenEntry, carriesGiven := issue["givenEntry"]
-	if !carriesPhase || !carriesGiven {
-		t.Fatalf("the state's %s carries phaseEntry %t and givenEntry %t, want both keys", r.key, carriesPhase, carriesGiven)
-	}
-	r.note("read back from GET /legion/v1/state: %s carries phaseEntry %s and givenEntry %s", r.key, phaseEntry, givenEntry)
 }
