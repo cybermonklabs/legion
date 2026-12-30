@@ -15,13 +15,14 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func variantsOf(route core.ApiRouteForTest, cut string) []apitest.ReadVariant {
@@ -169,11 +170,11 @@ func requireWorkflowTreeVariant(t *testing.T, bare, carried *httptest.ResponseRe
 		var varies bool
 		for _, line := range response.Header().Values("Vary") {
 			for _, field := range strings.Split(line, ",") {
-				varies = varies || strings.EqualFold(strings.TrimSpace(field), core.DisplayTreesHeaderForTest)
+				varies = varies || strings.EqualFold(strings.TrimSpace(field), texttrees.Header)
 			}
 		}
 		if !varies {
-			t.Errorf("workflow Vary = %v, want %s", response.Header().Values("Vary"), core.DisplayTreesHeaderForTest)
+			t.Errorf("workflow Vary = %v, want %s", response.Header().Values("Vary"), texttrees.Header)
 		}
 	}
 	plain := apitest.DecodeBody[map[string]any](t, bare)
@@ -215,7 +216,7 @@ func (w *DriveWorld) storedTextAnswer(t *testing.T, route core.ApiRouteForTest, 
 		request = apitest.NewDispatchRequest(t, route.Method, target, body, apitest.DrivePerson)
 	}
 	if trees {
-		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(texttrees.Header, "1")
 	}
 	if route.Method != http.MethodGet {
 		request.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("stored-text-%d", apitest.StoredTextReadings.Add(1)))
@@ -232,7 +233,7 @@ var pieceFields = map[reflect.Type]apitest.PieceField{
 	reflect.TypeOf(api.DecisionReadingForTest{}):      {Field: "Text", Of: func(map[string]any) bool { return true }},
 	reflect.TypeOf(api.CommentBodyBlockV2ForTest{}):   {Field: "Text", Of: func(map[string]any) bool { return true }},
 	reflect.TypeOf(model.ReplyBlock{}): {Field: "Text", Of: func(holder map[string]any) bool {
-		return core.ItemBodyBlockForTest(core.ReplyBlockOwnerForTest(apitest.MemberString(holder, "node")))
+		return refs.ItemBodyBlock(refs.ReplyBlockOwner(apitest.MemberString(holder, "node")))
 	}},
 }
 

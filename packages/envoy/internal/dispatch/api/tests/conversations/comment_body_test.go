@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -311,7 +312,7 @@ func TestCommentBodyUnderTheTreesHeaderCarriesItsTreesAndTheETagASaveTakes(t *te
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": first + "\n\n" + second}, "alice")
 	_, etag := testserver.CommentBodyRead(t, handler, comment.ID)
 	serve := func(request *http.Request) *httptest.ResponseRecorder {
-		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(texttrees.Header, "1")
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 		return response

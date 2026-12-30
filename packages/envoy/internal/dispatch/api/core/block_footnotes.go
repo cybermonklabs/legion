@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -27,7 +28,7 @@ type BlockTreeSource struct {
 	Piece  bool     `json:"-" dispatch:"private"`
 }
 
-func RegisterBlockTree(trees *DisplayTreeReader, mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, markdown string, source BlockTreeSource) {
+func RegisterBlockTree(trees *texttrees.Reader, mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, markdown string, source BlockTreeSource) {
 	if trees == nil || markdown == "" {
 		return
 	}
@@ -38,12 +39,12 @@ func RegisterBlockTree(trees *DisplayTreeReader, mode pmdoc.DisplayMode, field *
 		trees.TextIn(mode, field, markdown)
 		return
 	}
-	trees.into(mode, func(tree json.RawMessage) {
+	trees.Into(mode, func(tree json.RawMessage) {
 		if shown, ok := WithoutStandInDefinitions(tree, len(source.Labels)); ok {
 			*field = displaymodel.DisplayTree(shown)
 			return
 		}
-		*field = displaymodel.DisplayTree(builtDisplayTree(pmdoc.TextSum(markdown), markdown, mode))
+		*field = displaymodel.DisplayTree(texttrees.Build(pmdoc.TextSum(markdown), markdown, mode))
 	}, pmdoc.WithStandInDefinitions(markdown, source.Labels))
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -107,8 +108,8 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: model.AskAnswer{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "every read that answers an ask's answer", Only: nil},
 	{Row: model.AskResolution{}, Field: "Reason", Form: apitest.TreeSibling, Mode: nil, Reads: "every read that answers an ask's resolution", Only: nil},
 	{Row: model.AskEditPrevious{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "an ask's recorded rewordings", Only: nil},
-	{Row: core.RewriteWordingReadForTest{}, Field: "Body", Form: apitest.TreeSibling, Mode: nil, Reads: "an ask rewrite's original question", Only: nil},
-	{Row: api.OpenAskForTest{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/asks/open", Only: nil},
+	{Row: displaymodel.RewriteWordingRead{}, Field: "Body", Form: apitest.TreeSibling, Mode: nil, Reads: "an ask rewrite's original question", Only: nil},
+	{Row: askroutes.OpenAsk{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/asks/open", Only: nil},
 	{Row: displaymodel.MyAnswerItem{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "the caller's answer history, the row of /api/v2 and the item /api/v1's row embeds", Only: nil},
 	{Row: displaymodel.SessionAnswerWithTrees{}, Field: "Text", Form: apitest.TreeSibling, Mode: kindMode, Reads: "the session answers reads", Only: nil},
 	{Row: displaymodel.SessionAnswerWithTrees{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "the session answers reads", Only: nil},
@@ -195,7 +196,7 @@ var plainTextFields = []plainTextField{
 	{model.IssueBlocker{}, "Title", plainIssueTitle},
 	{displaymodel.IssueSummary{}, "Title", plainIssueTitle},
 	{core.IssueSummaryForTest{}, "Title", plainIssueTitle},
-	{core.InboxIssueForTest{}, "Title", plainIssueTitle},
+	{displaymodel.InboxIssue{}, "Title", plainIssueTitle},
 	{api.IssueMapHeadForTest{}, "Title", plainIssueTitle},
 	{api.IssueMapOutsideForTest{}, "Title", plainIssueTitle},
 	{core.LegionBoardCardForTest{}, "Title", plainIssueTitle},
@@ -211,7 +212,7 @@ var plainTextFields = []plainTextField{
 	{core.ArtifactV2ForTest{}, "Name", plainDocumentName},
 	{core.DocumentSummaryForTest{}, "Name", plainDocumentName},
 	{core.IssueSummaryDocumentForTest{}, "Name", plainDocumentName},
-	{core.InboxDocumentForTest{}, "Name", plainDocumentName},
+	{displaymodel.InboxDocument{}, "Name", plainDocumentName},
 	{model.OpenAskDocument{}, "Name", plainDocumentName},
 	{model.MyReviewDocument{}, "Name", plainDocumentName},
 	{model.SearchArtifact{}, "Name", plainDocumentName},

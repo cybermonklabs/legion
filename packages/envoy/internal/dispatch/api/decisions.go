@@ -13,22 +13,23 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type issueDecisions struct {
 	Entries []decisionEntry `json:"entries"`
 	// kept for one release: compat-objects
-	Document      *string            `json:"document"`
-	OpenQuestions []core.IssueAskRow `json:"open_questions"`
+	Document      *string                    `json:"document"`
+	OpenQuestions []displaymodel.IssueAskRow `json:"open_questions"`
 	// kept for one release: compat-objects
 	Decisions []displaymodel.Decision `json:"decisions"`
 }
@@ -48,8 +49,8 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 		s.readSpecMarkDecisions(w, r, who, key)
 		return
 	}
-	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
-	answer := issueDecisions{OpenQuestions: []core.IssueAskRow{}}
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	answer := issueDecisions{OpenQuestions: []displaymodel.IssueAskRow{}}
 	var err error
 	if answer.Entries, answer.Decisions, err = s.decisionEntries(r.Context(), who, key, reader); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -77,7 +78,7 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, who model.Actor, key string) {
 	ctx := r.Context()
-	answer := issueDecisions{Entries: []decisionEntry{}, Decisions: []displaymodel.Decision{}, OpenQuestions: []core.IssueAskRow{}}
+	answer := issueDecisions{Entries: []decisionEntry{}, Decisions: []displaymodel.Decision{}, OpenQuestions: []displaymodel.IssueAskRow{}}
 	var refKey string
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
 		select a.ref_key from artifacts a
@@ -92,7 +93,7 @@ func (s *server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, w
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.ReadDisplayTrees(ctx, core.WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
 	entries, _, err := s.decisionEntriesForSpec(ctx, who, key, reader, refKey)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -152,64 +153,28 @@ func (s *server) issueSpecDocument(ctx context.Context, key string) (model.Artif
 }
 
 func artifactMissing(err error) bool {
-	var apiErr *core.ApiError
+	var apiErr *apicode.Refused
 	if !errors.As(err, &apiErr) {
 		return false
 	}
 	return apiErr.Code == apicode.ArtifactNotFound || apiErr.Code == apicode.ArtifactReferenceAmbiguous
 }
 
-var specOpenQuestionsQuery = `
-		select ` + inboxsql.AskReadColumns + `, ` + core.AskReaderScopeColumn(3) + ` ` + inboxsql.AskReadFrom + `
-		where a.issue_key = $1 and a.block_artifact_id = $2::uuid
-		  and exists (
-			select 1 from document_blocks d
-			where d.artifact_id = a.block_artifact_id and d.block_id = a.block_id and d.type = any($4::text[]))
-		order by a.created_at, a.id
-	`
-
 func (s *server) specOpenQuestions(
-	ctx context.Context, who model.Actor, key, specID string, reader *core.DisplayTreeReader,
-) ([]core.IssueAskRow, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, specOpenQuestionsQuery, key, specID, refs.VisibilityArg(who), pmdoc.WaitingTypes())
+	ctx context.Context, who model.Actor, key, specID string, reader *texttrees.Reader,
+) ([]displaymodel.IssueAskRow, error) {
+	answer, err := s.AskReads().Read(ctx, asks.Reader{Who: who}, asks.OpenQuestions(key, specID))
 	if err != nil {
 		return nil, err
 	}
-	questions := []core.IssueAskRow{}
-	var scope *string
-	for rows.Next() {
-		ask, reply, err := core.ScanAskRead(rows, &scope)
-		if undecodable, ok := errors.AsType[*docs.UndecodableAskError](err); ok {
-			s.Log().Warn("dispatch: an ask whose stored value does not decode is left out of the issue's open questions",
-				"ask", undecodable.AskID, "issue", key, "err", err)
-			continue
-		}
-		if err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if ask.State != "open" {
-			continue
-		}
-		ask.Scope = model.ScopeNamed(scope)
-		questions = append(questions, core.IssueAskRow{Ask: ask, LastReply: reply})
+	for _, undecodable := range answer.Undecoded {
+		s.Log().Warn("dispatch: an ask whose stored value does not decode is left out of the issue's open questions",
+			"ask", undecodable.AskID, "issue", key, "err", undecodable)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	listed := make([]*model.Ask, len(questions))
-	for index := range questions {
-		listed[index] = &questions[index].Ask
-	}
-	if err := s.AttachOpenedEventIDs(ctx, s.Deps.Store.Pool, listed); err != nil {
-		return nil, err
-	}
-	if err := attachAskBacklinkCounts(ctx, s.Deps.Store.Pool, who, listed); err != nil {
-		return nil, err
-	}
-	for index := range questions {
-		questions[index].Shape(reader)
+	questions := make([]displaymodel.IssueAskRow, len(answer.Asks))
+	for index, read := range answer.Asks {
+		questions[index].Ask, questions[index].LastReply = read.Ask, read.LastReply
+		reader.ShapeAsk(&questions[index].ShapedAsk)
 	}
 	return questions, nil
 }
@@ -268,7 +233,7 @@ func (s *server) issueDecisionOf(ctx context.Context, who model.Actor, key, bloc
 	var deleted *model.Artifact
 	for index, document := range documents {
 		decision, onNode, err := s.KeptDecision(ctx, who, document, blockID)
-		if refused, ok := errors.AsType[*core.ApiError](err); ok && refused.Code == apicode.BlockNotFound {
+		if refused, ok := errors.AsType[*apicode.Refused](err); ok && refused.Code == apicode.BlockNotFound {
 			continue
 		}
 		if err != nil {

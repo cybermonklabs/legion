@@ -75,10 +75,16 @@ func (l *Ledger) logger() *slog.Logger {
 	return l.service.logger
 }
 
-func (l *Ledger) openQueue(tx pgx.Tx, hooks writequeue.Hooks) {
-	hooks.Reads, hooks.Discarded = l.ReadContext, l.release
-	l.writes = writequeue.New(tx, hooks)
-	l.Asks = asks.NewUnsent(l.writes)
+func (l *Ledger) openQueue(tx pgx.Tx) {
+	l.openQueueWith(writequeue.New(tx, writequeue.Hooks{Reads: l.ReadContext, Discarded: l.release}))
+}
+
+func (l *Ledger) openQueueWith(writes *writequeue.Writes) {
+	var origins text.Origins
+	if l.service != nil {
+		origins = l.service.origins
+	}
+	l.writes, l.Asks = writes, asks.NewUnsent(writes, origins)
 }
 
 func (l *Ledger) Queue(step writequeue.Step) error { return l.writes.Queue(step) }
@@ -97,7 +103,7 @@ func queueFor(ctx context.Context, tx pgx.Tx) *Ledger {
 }
 
 func unsentAsks(ctx context.Context, tx pgx.Tx) *asks.Unsent {
-	if ledger := queueFor(ctx, tx); ledger != nil {
+	if ledger := ledgerFrom(ctx); ledger != nil && ledger.writes != nil && ledger.writes.Tx() == tx {
 		return ledger.Asks
 	}
 	return nil
@@ -123,7 +129,7 @@ func writeExec(ctx context.Context, tx pgx.Tx, what, sql string, args ...any) er
 
 func queueWrites(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 	ledger := &Ledger{}
-	ledger.openQueue(tx, writequeue.Hooks{})
+	ledger.openQueue(tx)
 	return withLedger(ctx, ledger), ledger
 }
 
@@ -289,10 +295,6 @@ type PendingAnchor struct {
 }
 
 func (l *Ledger) RegisterPendingAnchor(row PendingAnchor) {
-	if row.Kind == MarkAsk {
-		l.Asks.KeepAnchor(row.ID, row.Anchor)
-		return
-	}
 	artifactID := row.Anchor.ArtifactID
 	if l.anchors == nil {
 		l.anchors = make(map[string][]*PendingAnchor)
@@ -425,31 +427,6 @@ func (l *Ledger) PendingAsk(id string) (refs.PendingBlockAsk, bool) {
 	return l.Asks.PendingAsk(id)
 }
 
-func (l *Ledger) QueueAskParts(
-	ctx context.Context,
-	ask model.Ask,
-	indexed refs.AskText,
-	origins text.Origins,
-	document *refs.PendingDocument,
-	at time.Time,
-	questionReconciled bool,
-	beside model.ReferenceChanges,
-) (model.ReferenceChanges, error) {
-	if err := l.writes.Refusal(); err != nil {
-		return model.ReferenceChanges{}, err
-	}
-	ctx = l.ReadContext(ctx)
-	reader := refs.NewReaderInScope(ctx, l.writes.Tx(), ask.Author, "ask", ask.ID, origins, document)
-	changes, parts, err := planAskPartsCounted(ctx, l.writes.Tx(), reader, ask, indexed, at, questionReconciled, beside)
-	if err != nil {
-		return model.ReferenceChanges{}, err
-	}
-	if err := l.Queue(parts); err != nil {
-		return model.ReferenceChanges{}, err
-	}
-	return changes, nil
-}
-
 func pendingArtifact(ctx context.Context, artifactID string) (refs.DocumentAddress, bool) {
 	ledger := ledgerFrom(ctx)
 	if ledger == nil {
@@ -480,29 +457,15 @@ func (l *Ledger) queuedReferences(source refs.Target) ([]refs.Target, bool) {
 	if l == nil {
 		return nil, false
 	}
-	if source.Kind == "ask" {
-		return l.Asks.References(source.ID)
-	}
 	held, queued := l.referenced[source]
 	return held, queued
 }
 
 func (l *Ledger) keepReferences(source refs.Target, held []refs.Target) {
-	if source.Kind == "ask" {
-		l.Asks.KeepReferences(source.ID, held)
-		return
-	}
 	if l.referenced == nil {
 		l.referenced = make(map[refs.Target][]refs.Target)
 	}
 	l.referenced[source] = held
-}
-
-func planSettle(ctx context.Context, tx pgx.Tx, askID string, change asks.Change) (asks.Settled, error) {
-	if unsent := unsentAsks(ctx, tx); unsent != nil {
-		return unsent.PlanSettle(ctx, askID, change)
-	}
-	return asks.PlanSettle(ctx, tx, askID, change)
 }
 
 func (l *Ledger) PendingReview(artifactID string) (model.ArtifactReview, bool) {
@@ -584,10 +547,12 @@ var errUnjoined = errors.New("docs: the operation needs a transaction joined wit
 
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 	ledger := &Ledger{service: s, tx: tx}
-	ledger.openQueue(tx, writequeue.Hooks{
+	ledger.openQueueWith(writequeue.New(tx, writequeue.Hooks{
+		Reads:        ledger.ReadContext,
 		LastWrites:   ledger.commitWrites,
 		AroundCommit: ledger.commitConsuming,
-	})
+		Discarded:    ledger.release,
+	}))
 	return withLedger(ctx, ledger), ledger
 }
 
@@ -839,7 +804,6 @@ func (l *Ledger) release() {
 	l.lockedOwners = nil
 	l.membersAhead = nil
 	l.events = nil
-	l.Asks = asks.NewUnsent(l.writes)
 	l.endRebuilds()
 }
 

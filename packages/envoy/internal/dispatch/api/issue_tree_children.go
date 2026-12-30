@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -150,7 +151,7 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		return displaymodel.IssueTreeRead{}, err
 	}
 	used := len(frame) + 1
-	preparer := issueTreeTextSource{query: tx, trees: core.WantsDisplayTrees(r)}
+	preparer := issueTreeTextSource{query: tx, trees: texttrees.Wanted(r)}
 	for i := range children {
 		child := &children[i]
 		child.Needs = slices.DeleteFunc(child.Needs, func(key string) bool { return !allowed[key] })
