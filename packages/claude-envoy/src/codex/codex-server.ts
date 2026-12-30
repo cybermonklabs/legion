@@ -1554,10 +1554,7 @@ function startCodexThreadRuntime(
             if (ready) moveTo(next)
             return
           }
-          if (isMoved && !ended) {
-            stop(async () => true)
-            return
-          }
+          if (isMoved && !ended) return
           if (ended !== recordEnded) {
             recordEnded = ended
             if (ended) delivery?.sessionEnded()
