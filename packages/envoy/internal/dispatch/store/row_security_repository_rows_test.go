@@ -46,6 +46,7 @@ func repositoryRowsKeyCase(t *testing.T) rowSecurityKeyCase {
 			fillRowSecurityKeyCaseTables(t, database, repositoryRowsInSourceOrder(t)...)
 		},
 		Move: func(t *testing.T, database *Store) {
+			changeRow(t, database, `delete from workflow_task_pull_requests where repo = 'acme/widgets' and number = 1 and issue_key = 'KEYCASE-1'`)
 			changeRow(t, database, `update delivery_pull_requests set `+wordsNamingNothing+` where repo = 'acme/widgets' and number = 1`)
 			changeRow(t, database, `update delivery_pull_requests set issue_key = 'KEYCASE-2', attribution_title_keys = '{KEYCASE-2}' where repo = 'acme/widgets' and number = 1`)
 			changeRow(t, database, `update pull_request_heads set issue_key = 'KEYCASE-2' where repo = 'acme/widgets' and number = 1`)
@@ -58,11 +59,11 @@ func repositoryRowsKeyCase(t *testing.T) rowSecurityKeyCase {
 		WriteOld: repositoryRowsOldWrites,
 		Verify: func(t *testing.T, database *Store, phase string) {
 			t.Helper()
-			want := "{SEEDA} t t"
+			want := "{*,SEEDA} t t"
 			if phase == "moved" {
 				want = "{SEEDB} f f"
 			}
-			history := "{SEEDA,SEEDB} t t"
+			history := "{*,SEEDA,SEEDB} t t"
 			if phase == "moved" {
 				history = "{SEEDA,SEEDB} f f"
 			}
