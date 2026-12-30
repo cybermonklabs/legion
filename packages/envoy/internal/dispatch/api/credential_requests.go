@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"io"
 
@@ -139,7 +140,7 @@ func (s *server) approveCredentialRecord(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	defer write.stop()
-	body, err := client.Approve(write.ctx, r.PathValue("id"), decision, brokerApproverAtBrowser(r))
+	body, err := client.Approve(write.ctx, r.PathValue("id"), decision, core.BrokerApproverAtBrowser(r))
 	if !s.refuseDecisionRelay(w, r, write, err) {
 		core.RelayBrokerResponse(w, r, body, err)
 	}
@@ -159,7 +160,7 @@ func (s *server) denyCredentialRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer write.stop()
-	body, err := client.Deny(write.ctx, r.PathValue("id"), decision, brokerApproverAtBrowser(r))
+	body, err := client.Deny(write.ctx, r.PathValue("id"), decision, core.BrokerApproverAtBrowser(r))
 	if !s.refuseDecisionRelay(w, r, write, err) {
 		core.RelayBrokerResponse(w, r, body, err)
 	}
