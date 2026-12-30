@@ -98,6 +98,7 @@ test("the Steps tab draws each task's runs as a table, a running run as running"
 
 test("Steps links each attempt to its recorded session even when the agent names match", async () => {
   const tab = renderTab(async () => ({
+    conversation_sessions: ["omp:original-actor", "omp:replacement-actor"],
     issue: "CORE-1",
     tasks: [
       {
@@ -111,7 +112,7 @@ test("Steps links each attempt to its recorded session even when the agent names
             attempt: 2,
             session: "omp:replacement-actor",
           }),
-          record({ id: "unrecorded", agent: "parser-worker", attempt: 3, session: "" }),
+          record({ id: "unavailable", agent: "parser-worker", attempt: 3, session: "omp:missing" }),
           record({ id: "legacy", agent: "parser-worker", attempt: 4, session: "worker/one" }),
         ],
         task: "default",
@@ -120,8 +121,8 @@ test("Steps links each attempt to its recorded session even when the agent names
   }));
   try {
     const table = await screen.findByRole("table", { name: "Steps of task default" });
-    const [, original, replacement, unrecorded, legacy] = within(table).getAllByRole("row");
-    if (!original || !replacement || !unrecorded || !legacy) {
+    const [, original, replacement, unavailable, legacy] = within(table).getAllByRole("row");
+    if (!original || !replacement || !unavailable || !legacy) {
       throw new Error("Expected four attempt rows");
     }
     expect(within(original).getByRole("link", { name: "parser-worker" })).toHaveAttribute(
@@ -132,8 +133,8 @@ test("Steps links each attempt to its recorded session even when the agent names
       "href",
       "/agents/omp%3Areplacement-actor/live"
     );
-    expect(within(unrecorded).getByText("parser-worker")).toBeInTheDocument();
-    expect(within(unrecorded).queryByRole("link")).not.toBeInTheDocument();
+    expect(within(unavailable).getByText("parser-worker")).toBeInTheDocument();
+    expect(within(unavailable).queryByRole("link")).not.toBeInTheDocument();
     expect(within(legacy).getByText("parser-worker")).toHaveAttribute("title", "worker/one");
     expect(within(legacy).queryByRole("link")).not.toBeInTheDocument();
   } finally {
@@ -145,6 +146,7 @@ test.each([".", ".."])(
   "Steps leaves a run whose recorded session is %s as plain text, as no agent page has that path",
   async (session) => {
     const tab = renderTab(async () => ({
+      conversation_sessions: ["omp:named"],
       issue: "CORE-1",
       tasks: [
         {

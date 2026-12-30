@@ -40,7 +40,7 @@ import {
   projectsQuery,
   userStateQuery,
 } from "../api/queries";
-import { refreshQueries } from "../api/query-refresh";
+import { ownQuery, refreshQueries } from "../api/query-refresh";
 import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
 import { issueAsk } from "../features/inbox/inbox-fixture";
@@ -2181,11 +2181,17 @@ test("a project access change refreshes that project's access and Finished reads
   const otherFinished = ["project-plans", "OTHER", 0, "another-request"];
   queryClient.setQueryData(finished, { items: [] });
   queryClient.setQueryData(otherFinished, { items: [] });
+  const otherSteps = ["issue", "OTHER-1", "steps"];
+  queryClient.setQueryData(otherSteps, { issue: "OTHER-1", tasks: [] });
+  const pins = ["issues", "pinned"];
+  queryClient.setQueryData(pins, [{ key: "PROJ-1" }]);
   refreshQueries(queryClient, eventRefreshTargets(eventsByType["project.access_changed"], "alice"));
   expect(queryClient.getQueryState(changed)?.isInvalidated).toBe(true);
   expect(queryClient.getQueryState(unchanged)?.isInvalidated).toBe(false);
   expect(queryClient.getQueryState(finished)?.isInvalidated).toBe(true);
   expect(queryClient.getQueryState(otherFinished)?.isInvalidated).toBe(false);
+  expect(queryClient.getQueryState(otherSteps)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(pins)?.isInvalidated).toBe(true);
 });
 
 test("a project.controller_changed refreshes no reads and needs no artifact", () => {
@@ -2203,9 +2209,53 @@ test.each(["merge_bot.group_recorded", "merge_window.stack_lending_changed"] as 
   }
 );
 
-test("an access_group.changed refreshes none of this page's reads and needs no owner", () => {
-  expect(refreshedReads(eventsByType["access_group.changed"])).toEqual([]);
+test("an access group change refreshes Finished reads across projects", () => {
+  const queryClient = new QueryClient();
+  const finished = ["project-plans", "PROJ", 50, "page-request"];
+  const otherFinished = ["project-plans", "OTHER", 0, "another-request"];
+  const access = ["project-access", "PROJ"];
+  queryClient.setQueryData(finished, { items: [] });
+  queryClient.setQueryData(otherFinished, { items: [] });
+  queryClient.setQueryData(access, { owner: "alice" });
+  const issue = ["issue", "OTHER-1"];
+  const steps = [...issue, "steps"];
+  queryClient.setQueryData(issue, { key: "OTHER-1" });
+  queryClient.setQueryData(steps, { issue: "OTHER-1", tasks: [] });
+  const pins = ["issues", "pinned"];
+  queryClient.setQueryData(pins, [{ key: "OTHER-1" }]);
+  refreshQueries(queryClient, eventRefreshTargets(eventsByType["access_group.changed"], "alice"));
+  expect(queryClient.getQueryState(finished)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(otherFinished)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(access)?.isInvalidated).toBe(false);
+  expect(queryClient.getQueryState(issue)?.isInvalidated).toBe(false);
+  expect(queryClient.getQueryState(steps)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(pins)?.isInvalidated).toBe(true);
 });
+
+test.each(["access_group.changed", "project.access_changed"] as const)(
+  "%s reaches the owner of a Steps read before its in-flight answer lands",
+  async (type) => {
+    const queryClient = new QueryClient();
+    const queryKey = issueStepsQuery("OTHER-1").queryKey;
+    const answer = Promise.withResolvers<{ tasks: [] }>();
+    let notifications = 0;
+    const owner = ownQuery(queryClient, queryKey, () => {
+      notifications += 1;
+    });
+    const pending = queryClient.fetchQuery({ queryKey, queryFn: () => answer.promise });
+
+    try {
+      expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("fetching");
+      refreshQueries(queryClient, eventRefreshTargets(eventsByType[type], "alice"));
+      expect(notifications).toBe(1);
+    } finally {
+      owner.stop();
+      answer.resolve({ tasks: [] });
+      await pending;
+      queryClient.clear();
+    }
+  }
+);
 
 test("a github_repository.invalidated refreshes no reads and needs no artifact", () => {
   expect(eventRefreshTargets(eventsByType["github_repository.invalidated"], "alice")).toEqual([]);
