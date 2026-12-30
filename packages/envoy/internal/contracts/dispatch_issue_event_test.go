@@ -49,6 +49,21 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			untouched: `{"number":7,"from":"PUB-1","to":null,"source":"none"}`,
 		},
 		{
+			name: "pull request whose quoted trailer names a hidden issue behind a tab", kind: "issue.pull_request_attribution_changed",
+			hidden:    `{"number":7,"from":"PUB-1","to":"PUB-2","source":"body_trailer","reason":"the body's trailer \"Dispatch: PUB-2\\tPRIV-7\""}`,
+			untouched: `{"number":7,"from":"PUB-1","to":"PUB-2","source":"body_trailer"}`,
+		},
+		{
+			name: "pull request whose quoted trailer names a hidden issue behind a space that does not break", kind: "issue.pull_request_attribution_changed",
+			hidden:    `{"number":7,"from":"PUB-1","to":"PUB-2","source":"commit_trailer","reason":"the trailer \"Dispatch: PUB-2\\u00a0PRIV-7\" of commit 1 of 2"}`,
+			untouched: `{"number":7,"from":"PUB-1","to":"PUB-2","source":"commit_trailer"}`,
+		},
+		{
+			name: "pull request whose quoted trailer names a visible issue behind a tab, below a hidden parent", kind: "issue.pull_request_attribution_changed",
+			hidden:    `{"number":7,"from":"PUB-1","to":"PUB-2","parent":"PRIV-1","source":"body_trailer","reason":"the body's trailer \"Dispatch: PUB-2\\tPUB-3\""}`,
+			untouched: `{"number":7,"from":"PUB-1","to":"PUB-2","parent":null,"source":"body_trailer","reason":"the body's trailer \"Dispatch: PUB-2\\tPUB-3\""}`,
+		},
+		{
 			name: "comment", kind: "comment.created",
 			hidden:    `{"id":"1","reply_block_projects":["PRIV"],"reply_block":{"text":"Private words","node":"comment/2#b2","quote":"words","block_id":"b2"},"body":"A reply"}`,
 			untouched: `{"id":"1","reply_block":{"text":"","node":"comment/2#b2","block_id":"b2"},"body":"A reply"}`,
