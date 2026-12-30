@@ -4,16 +4,11 @@ import { type ReactNode, useRef, useState } from "react";
 import { SearchBox } from "../../components/SearchBox";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { textPrimaryOnSurface } from "../../theme/classes";
-import {
-  backdrop50,
-  borderDefault,
-  card,
-  kbdHint,
-  textMutedOnSurface,
-} from "../../theme/shell-classes";
+import { borderDefault, kbdHint, textMutedOnSurface } from "../../theme/shell-classes";
 import { REF_PICKER_TRIGGERS, type RefPickerDoor } from "../refs/ref-picker";
+import { AppDialog } from "./AppDialog";
 import { type KeyBindingDescription, type KeymapScope, keyTokens } from "./keymap";
-import { useCloseOnNavigation, useDialog } from "./useDialog";
+import { useCloseOnNavigation } from "./useDialog";
 
 const SCOPE_LABELS: Record<KeymapScope, string> = {
   "agent-live": "Agent workspace",
@@ -154,13 +149,9 @@ export function ShortcutHelp({
   onClose: () => void;
   snapshot: readonly KeyBindingDescription[] | null;
 }): ReactNode {
-  const open = snapshot !== null;
   const [filter, setFilter] = useState("");
   const filterRef = useRef<HTMLInputElement>(null);
-  const dialog = useDialog<HTMLDivElement>({ initialFocusRef: filterRef, onClose, open });
-  const list = useRef<HTMLDivElement>(null);
-  useNamedScrollers(list, { enabled: open, name: SHORTCUT_LIST, selfOnly: true });
-  useCloseOnNavigation(open, onClose);
+  useCloseOnNavigation(snapshot !== null, onClose);
 
   if (snapshot === null) {
     return null;
@@ -176,53 +167,57 @@ export function ShortcutHelp({
     needle === "" ? WRITING_KEYS : WRITING_KEYS.filter((entry) => matches(entry, WRITING_LABEL));
 
   return (
-    <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={onClose} />
-      <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center xl:p-4 xl:pt-20">
-        <div
-          aria-label="Keyboard shortcuts"
-          aria-modal="true"
-          className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden border shadow-2xl xl:max-w-2xl xl:rounded-lg ${card} ${borderDefault}`}
-          ref={dialog.containerRef}
-          role="dialog"
-        >
-          <div className={`flex items-center gap-3 border-b p-3 ${borderDefault}`}>
-            <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>
-              Keyboard shortcuts
-            </h2>
-            <SearchBox
-              className="min-w-0 flex-1"
-              label="Filter shortcuts"
-              onChange={setFilter}
-              placeholder="Filter"
-              ref={filterRef}
-              value={filter}
-            />
-            <Button onClick={onClose} variant="ghost">
-              Close
-            </Button>
-          </div>
-          <div className="overflow-y-auto p-3" ref={list}>
-            {shown.length === 0 && writing.length === 0 ? (
-              <p className={`px-2 py-3 text-sm ${textMutedOnSurface}`}>No shortcuts match</p>
-            ) : (
-              <>
-                {scopes.map((scope) => (
-                  <ShortcutSection
-                    key={scope}
-                    label={SCOPE_LABELS[scope]}
-                    rows={shown.filter((entry) => entry.scope === scope)}
-                  />
-                ))}
-                {writing.length === 0 ? null : (
-                  <ShortcutSection label={WRITING_LABEL} rows={writing} />
-                )}
-              </>
-            )}
-          </div>
-        </div>
+    <AppDialog
+      backdrop={50}
+      className="flex flex-col overflow-hidden! p-0!"
+      initialFocusRef={filterRef}
+      label="Keyboard shortcuts"
+      onClose={onClose}
+      placement="top"
+      width="2xl"
+    >
+      <div className={`flex items-center gap-3 border-b p-3 ${borderDefault}`}>
+        {/* biome-ignore lint/plugin: the titles of the app's dialogs are 16 px, a step the scale does not have */}
+        <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>Keyboard shortcuts</h2>
+        <SearchBox
+          className="min-w-0 flex-1"
+          label="Filter shortcuts"
+          onChange={setFilter}
+          placeholder="Filter"
+          ref={filterRef}
+          value={filter}
+        />
+        <Button onClick={onClose} variant="ghost">
+          Close
+        </Button>
       </div>
-    </>
+      <ShortcutScroller>
+        {shown.length === 0 && writing.length === 0 ? (
+          <p className={`px-2 py-3 text-sm ${textMutedOnSurface}`}>No shortcuts match</p>
+        ) : (
+          <>
+            {scopes.map((scope) => (
+              <ShortcutSection
+                key={scope}
+                label={SCOPE_LABELS[scope]}
+                rows={shown.filter((entry) => entry.scope === scope)}
+              />
+            ))}
+            {writing.length === 0 ? null : <ShortcutSection label={WRITING_LABEL} rows={writing} />}
+          </>
+        )}
+      </ShortcutScroller>
+    </AppDialog>
+  );
+}
+
+function ShortcutScroller({ children }: { children: ReactNode }): ReactNode {
+  const list = useRef<HTMLDivElement>(null);
+  useNamedScrollers(list, { name: SHORTCUT_LIST, selfOnly: true });
+  return (
+    <div className="overflow-y-auto p-3" ref={list}>
+      {children}
+    </div>
   );
 }
 
