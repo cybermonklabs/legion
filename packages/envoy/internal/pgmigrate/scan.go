@@ -14,6 +14,8 @@ func nonTransactionalHeader(sql string) bool {
 	return strings.TrimSuffix(line, "\r") == nonTransactionalMarker
 }
 
+const directivePrefix = "-- pgmigrate:"
+
 const nonTransactionalMarker = directivePrefix + "non-transactional"
 
 func misplacedMarker(name, sql string, header int) error {
@@ -186,33 +188,21 @@ func blankSQLText(text string, out []byte, at int, body, stringsToo bool) {
 	}, nil)
 }
 
-// Statements returns nonempty SQL statements with top-level comments blanked.
-// It preserves quoted text, including dollar-quoted function bodies.
+// Statements is the statements of text as psql sends them, each without the comments around and
+// inside it, but with the comments of a dollar-quoted body, which are the body's own text.
 func Statements(text string) []string {
-	var blanked strings.Builder
-	blanked.Grow(len(text))
+	out := []byte(text)
+	blankSQLText(text, out, 0, true, false)
+	blanked := string(out)
 	var statements []string
-	from, copied := 0, 0
+	from := 0
 	cut := func(to int) {
-		blanked.WriteString(text[copied:to])
-		copied = to
-		if statement := strings.TrimSpace(blanked.String()[from:to]); statement != "" {
+		if statement := strings.TrimSpace(blanked[from:to]); statement != "" {
 			statements = append(statements, statement)
 		}
 	}
 	lexSQL(text, true, func(token sqlToken) {
-		switch {
-		case token.kind == sqlComment:
-			blanked.WriteString(text[copied:token.start])
-			for i := token.start; i < token.end; i++ {
-				c := text[i]
-				if c != '\n' && c != '\r' {
-					c = ' '
-				}
-				blanked.WriteByte(c)
-			}
-			copied = token.end
-		case token.kind == sqlOther && text[token.start:token.end] == ";":
+		if token.kind == sqlOther && text[token.start:token.end] == ";" {
 			cut(token.start)
 			from = token.end
 		}

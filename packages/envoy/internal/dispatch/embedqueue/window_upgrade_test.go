@@ -23,6 +23,7 @@ import (
 
 func openWindowUpgradeDatabase(t *testing.T) *store.Store {
 	t.Helper()
+	before := storetest.MigrationBefore(t, 20261230112000)
 	return storetest.OpenFrom(t, "embedqueue: inherited window memberships before preparation", func(databaseURL string) error {
 		ctx := context.Background()
 		database, err := store.Open(ctx, databaseURL)
@@ -31,9 +32,25 @@ func openWindowUpgradeDatabase(t *testing.T) *store.Store {
 		}
 		storetest.WithBuildDeadline(database)
 		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, 20261229015639)
+		if err := database.MigrateThrough(ctx, before); err != nil {
+			return err
+		}
+		_, err = database.Pool.Exec(ctx, queuedWindowStatementsBeforePreparation)
+		return err
 	})
 }
+
+const queuedWindowStatementsBeforePreparation = `
+	create function public.embedding_queue_windows(p_kind text, p_owner text)
+	returns table (id text, covers text[], content_hash text) language sql stable as $$
+	  select q.id, q.covers, q.content_hash from public.embedding_queue q
+	  where q.kind = p_kind and split_part(q.id, '#', 1) = p_owner
+	$$;
+	create function public.embedding_queue_drop_windows(p_kind text, p_owner text, p_kept text[]) returns void
+	language sql as $$
+	  delete from public.embedding_queue q
+	  where q.kind = p_kind and split_part(q.id, '#', 1) = p_owner and q.id <> all(p_kept)
+	$$`
 
 func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *testing.T) {
 	t.Parallel()
@@ -282,7 +299,7 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 				t.Fatalf("the old writer must clear debt and stamp the incoming source version despite stale covers: %v", err)
 			}
 
-			if err := database.MigrateThrough(ctx, 20261229174720); err != nil {
+			if err := database.MigrateThrough(ctx, 20261230112200); err != nil {
 				t.Fatalf("install window preparation without another source write: %v", err)
 			}
 			service := docs.New(docs.Deps{Store: database, Settle: time.Hour})

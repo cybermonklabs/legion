@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "journal",
+    srcs = [
+        "journal.go",
+        "save.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentrun/journal",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/envoy/launcherwire",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "journal_test",
+    size = "small",
+    srcs = [
+        "journal_test.go",
+        "save_test.go",
+    ],
+    embed = [":journal"],
+    deps = ["//packages/envoy/launcherwire"],
+)

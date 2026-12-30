@@ -3,22 +3,23 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 func (s *server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
-	includeDeleted, ok := includeDeletedQuery(w, r)
+	includeDeleted, ok := core.IncludeDeletedQuery(w, r)
 	if !ok {
 		return
 	}
 	unlinked := r.URL.Query().Get("unlinked") == "true"
-	var shape readShape
-	shape.flag("include_deleted", includeDeleted)
-	shape.given("unlinked", unlinked)
-	noteReadShape(r.Context(), shape)
+	var shape core.ReadShape
+	shape.Flag("include_deleted", includeDeleted)
+	shape.Given("unlinked", unlinked)
+	core.NoteReadShape(r.Context(), shape)
 	project := r.PathValue("key")
-	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, project); err != nil {
-		s.writeHandlerError(w, r, err)
+	if _, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, project); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	query := `
@@ -32,9 +33,9 @@ func (s *server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 		query += ` and artifact_deletions.deleted_at is null`
 	}
 	query += ` order by created_at, id`
-	s.writeArtifactList(w, r, query, project)
+	s.WriteArtifactList(w, r, query, project)
 }
 
 func (s *server) uploadProjectArtifact(w http.ResponseWriter, r *http.Request) {
-	s.uploadArtifactFor(w, r, artifactTarget{Project: r.PathValue("key")})
+	s.UploadArtifactFor(w, r, core.ArtifactTarget{Project: r.PathValue("key")})
 }

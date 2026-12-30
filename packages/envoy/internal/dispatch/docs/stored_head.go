@@ -12,7 +12,6 @@ import (
 )
 
 func (s *Service) flushOtherRooms(ctx context.Context, ledger *Ledger, artifactID string) error {
-	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	if read, ahead := ledger.takeMembersAhead(artifactID); ahead {
 		_, _, _, err := s.roomQueries.askRead(ctx, read, artifactID, roomQueryFlush)

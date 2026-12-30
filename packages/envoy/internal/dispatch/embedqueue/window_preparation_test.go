@@ -27,7 +27,7 @@ func openPreparedWindowDatabase(t *testing.T) *store.Store {
 		}
 		storetest.WithBuildDeadline(database)
 		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, 20261229073104)
+		return database.MigrateThrough(ctx, 20261230112300)
 	})
 }
 

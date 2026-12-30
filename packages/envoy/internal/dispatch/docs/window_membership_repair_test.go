@@ -302,7 +302,7 @@ func membershipUnreadableSource(t *testing.T, database *store.Store, writer *Ser
 
 func membershipRequireSource(t *testing.T, service *Service, document, source string) {
 	t.Helper()
-	markdown, blocks, hasState, err := service.textWithBlocksAndState(t.Context(), document)
+	markdown, blocks, hasState, err := service.indexedRead(t.Context(), document)
 	switch source {
 	case "readable":
 		if err != nil || !hasState {

@@ -59,8 +59,8 @@ func (r *seedRun) startDraw() error {
 	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
 	r.legion = newLegionPlan(r.sizes)
 	r.plan = newPlan(r.sizes, r.legion)
-	if r.sizes.inboxReader != "" {
-		if err := r.plan.planInboxReader(r.sizes.inboxReader); err != nil {
+	if r.sizes.reader.Login != "" {
+		if err := r.plan.planInboxReader(r.sizes.reader); err != nil {
 			return err
 		}
 	}

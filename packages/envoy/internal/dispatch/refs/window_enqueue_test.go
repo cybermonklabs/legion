@@ -533,7 +533,7 @@ func openPreparedWindowDatabase(t *testing.T) *store.Store {
 		}
 		storetest.WithBuildDeadline(database)
 		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, 20261229073104)
+		return database.MigrateThrough(ctx, 20261230112300)
 	})
 }
 
@@ -652,5 +652,67 @@ func TestPreparedRefsWindowWriteRestoresCurrentTextAndIncomingCovers(t *testing.
 				t.Errorf("an identical refs write changed window ctid/xmin:\nbefore %v\nafter %v", before, after)
 			}
 		})
+	}
+}
+
+// TestAnOwnersQueuedWindowsAreReachedByKey: a connection keeps the plan that it made while the queue was near empty, and a
+// plan that scans the queue then scans it at every size.
+func TestAnOwnersQueuedWindowsAreReachedByKey(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openWindowDatabase(t, true)
+	var owner string
+	inTransaction(t, database, "create the owner", func(tx pgx.Tx) error {
+		owner = createWindowOwners(t, tx, "KEYS", "reached-by-key")[0]
+		return nil
+	})
+	for _, sql := range []string{`alter table embedding_queue set (autovacuum_enabled = false)`, `vacuum analyze embedding_queue`} {
+		if _, err := database.Pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	single := storetest.SingleConnection(t, database)
+	windows := twentyWindows("A window reached by its key")
+	scansOf := func(what string, use func(tx pgx.Tx) error) int {
+		t.Helper()
+		var scans int
+		inTransaction(t, single, what, func(tx pgx.Tx) error {
+			count := func() (n int, err error) {
+				err = tx.QueryRow(ctx, `select coalesce(sum(seq_scan), 0)::int from pg_stat_xact_user_tables
+					where relid = 'public.embedding_queue'::regclass`).Scan(&n)
+				return n, err
+			}
+			before, err := count()
+			if err != nil {
+				return err
+			}
+			if err := use(tx); err != nil {
+				return err
+			}
+			after, err := count()
+			scans = after - before
+			return err
+		})
+		return scans
+	}
+	const runsPastAKeptPlan = 7
+	for range runsPastAKeptPlan {
+		if n := scansOf("read the block states", func(tx pgx.Tx) error {
+			_, err := BlockEmbeddingStates(ctx, tx, DocumentWindowKind, owner)
+			return err
+		}); n != 0 {
+			t.Fatalf("the read of an owner's block states scanned the queue %d times, want its rows reached by key", n)
+		}
+		if n := scansOf("write the windows", func(tx pgx.Tx) error {
+			return writeWindows(ctx, tx, DocumentWindowKind, owner, windows, testBlockState)
+		}); n != 0 {
+			t.Fatalf("the write of an owner's windows scanned the queue %d times, want its rows reached by key", n)
+		}
+	}
+	if n := scansOf("the control", func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `select count(*) from embedding_queue`)
+		return err
+	}); n != 1 {
+		t.Fatalf("the control's scan of the queue counted as %d scans, want 1", n)
 	}
 }

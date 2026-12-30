@@ -69,6 +69,10 @@ var proofAlgorithmNames = func() []string {
 	return names
 }()
 
+// Caller is who presents a token, as the broker's answer names them. StoredPath, StoredPathPlace,
+// PathProblem, PathInstall and ListDiffers are the answer's members of the same names
+// (oauthwire.Introspection), "" and nil from a verifier that does not ask for them and from a broker
+// built before them.
 type Caller struct {
 	Session       string
 	Person        string
@@ -89,17 +93,25 @@ type Caller struct {
 	// answer's validity no later than it, and an answer whose not-held deadline the broker's hold
 	// gate judged passed (oauthwire.NotHeldUntilPassed) holds for no time, which every check
 	// answers ErrStandingLapsed (Exhausted).
-	NotHeldUntil  time.Time
-	ApproveOnly   bool
-	Delegated     bool
-	ActingSession string
-	DeploysOnly   bool
-	Approve       bool
-	Cut           time.Time
-	LegionStatus  bool
-	IssueCreate   bool
+	NotHeldUntil    time.Time
+	ApproveOnly     bool
+	Delegated       bool
+	ActingSession   string
+	DeploysOnly     bool
+	Approve         bool
+	Cut             time.Time
+	LegionStatus    bool
+	IssueCreate     bool
+	StoredPath      string
+	StoredPathPlace *int64
+	PathProblem     string
+	PathInstall     string
+	ListDiffers     string
 }
 
+// Options are what New makes a Verifier with. AsksStoredPath has each of its introspections ask for
+// the stored mail path of the token's session. It holds for the verifier's whole life, since the
+// verifier keeps and shares each answer by its token alone.
 type Options struct {
 	BrokerURL    string
 	Account      Account
@@ -118,6 +130,7 @@ type Options struct {
 	ServesApproveOnly bool
 	ServesDelegation  bool
 	ServesDeploys     bool
+	AsksStoredPath    bool
 }
 
 type Verifier struct {
@@ -146,6 +159,7 @@ type Verifier struct {
 	servesApproveOnly bool
 	servesDelegation  bool
 	servesDeploys     bool
+	asksStoredPath    bool
 }
 
 type proofOrigin struct {
@@ -224,6 +238,7 @@ func New(options Options) (*Verifier, error) {
 		servesApproveOnly: options.ServesApproveOnly,
 		servesDelegation:  options.ServesDelegation,
 		servesDeploys:     options.ServesDeploys,
+		asksStoredPath:    options.AsksStoredPath,
 	}, nil
 }
 

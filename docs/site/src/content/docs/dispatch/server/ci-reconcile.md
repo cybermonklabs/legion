@@ -67,6 +67,14 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   That is safe because the run listing keeps every attempt (`filter=all`): an older set of a suite's runs can only make the process hold its answer more often.
   A process with no set, as after a restart, skips that comparison; the suite's times still hold the answer for the quiet time.
 
+- The verify loop takes its verify requests and read requests from one queue, the longest waiting first, because a backlog can end every pass at its time limit: an order by kind, or by the state of the pull request, would then leave the last group waiting.
+
+- `verifyAnswerConcurrency` limits the answers that run at once and not the requests that they start, so the verify loop also paces its REST requests (`cireconcile.VerifyRequestPace`).
+  Every caller under an installation shares the 900 points a minute of [GitHub's secondary rate limit](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#about-secondary-rate-limits), and eight answers with no pace could start about 1,700 requests a minute.
+
+- A GitHub read can hang until the request's time limit, and GitHub can end a slow one with a `502` after about 10 seconds.
+  So while other requests wait, the requests whose last failed attempt held its place longer than `verifyLimitedAfter` share `verifyLimitedPlaces` places; the loop still retries them and does not give them up for being slow.
+
 - GitHub can leave a GitHub Actions suite in progress after its last run completed, so an open GitHub Actions suite alone, with its times known, must not hold the verify answer for good.
   `actionsSuiteQuiet` covers the moment between a job's end and GitHub's creation of the jobs that depend on it.
 
@@ -81,6 +89,9 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   Where GitHub refused the list of workflow runs, the pass keeps the request.
   A pass that lost the lease `ci-reconcile` to another process must not clear the request or give the head up (`duty.BeginFenced`), because the other process's pass can have read the head since.
   The stamp of a read that no request asked for does not show that the facts of the head's suites were recorded.
+
+- The end of a whole read must not clear a request that was made while it ran, also one for the same commit: GitHub can list a check run after the read asked for the runs.
+  So the end compares `pull_request_heads.ci_read_whole_asks` with the count that it took before the read.
 
 - GitHub counts no `304` against the primary rate limit, so a repeated read sends the `ETag` of the last answer that the client kept, unless it is `githubapp.Unconditional`.
   The client keeps no answer over `responseLimit`, so an unchanged page over that size costs a full request each time.
@@ -112,6 +123,7 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   It deletes the request with no answer where it gives the episode up (`ci verify gave up an episode`) or the head no longer needs one.
   So a listener that finds its request gone must read the record again before it gives the episode up.
   An ERROR `checks verify still unanswered` points to Dispatch's verify loop: it is down, behind, or unable to read the head or write its answer.
+  At its pace the loop answers an estimated 625 heads in ten minutes, at four requests a head, so a larger burst can put it behind with no fault.
   Look first for a WARN `checks verify stream not read` or `checks verify request not read` beside it, because the listener then could not see what Dispatch did with the request.
 
 - GitHub answers an installation-token request that names no permission with every permission that the installation holds, so Dispatch must name the permissions in each request.
@@ -129,3 +141,9 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   A start write that a shutdown cancelled could also lose the id of a row that Postgres had already committed.
   The outcome `cancelled` keeps a later reader from taking a pass that a shutdown cut short for a finished one.
   No one signal shows that a pass with no end still runs: a killed process counts as live for a while, a session that the database has not closed still holds the lease, and neither shows that a later pass has started.
+
+- A pass also records in that row what it owed before it read any head: the event time of the oldest pull request head that still needed a CI read, and the number of such heads with no event time.
+  That read has no limit, so the pass's bounded selection cannot hide the oldest head.
+  `owed_read_at` stays null where a rate limit, an unbound CI record writer or a failed read prevented the measurement, so that such a pass never reads as one that owed nothing.
+  While the legacy readers answer, `envoy_dispatch_ci_oldest_unread_head_seconds` and `envoy_dispatch_ci_unread_undated_heads` come from the newest row that has it.
+  [Missing and stale samples](/legion/dispatch/server/metrics/#missing-and-stale-samples) says when each has no sample.

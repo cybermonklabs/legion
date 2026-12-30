@@ -132,7 +132,7 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 			return settled, err
 		}
 	}
-	live, liveBlocks, hasState, readErr := s.textWithBlocksAndState(ctx, id)
+	read, live, liveBlocks, hasState, readErr := s.stampedText(ctx, id)
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
@@ -184,7 +184,7 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 		}
 		return false, err
 	}
-	if err := pmdoc.AdmitDeclared(declared); err != nil {
+	if err := pmdoc.AdmitDeclared(declared, stored); err != nil {
 		return false, newerContent(err)
 	}
 	var indexed *int
@@ -217,6 +217,11 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 	rows, err := indexedBlocks(ctx, tx, id)
 	if err != nil {
 		return false, err
+	}
+	if unreadable || !hasState {
+		if replaced, err := documentReplaced(ctx, tx, id, read); err != nil || replaced {
+			return false, err
+		}
 	}
 	markdown, blocks := live, liveBlocks
 	if (unreadable || !hasState) && indexed != nil && *indexed == number && len(rows) == 0 {

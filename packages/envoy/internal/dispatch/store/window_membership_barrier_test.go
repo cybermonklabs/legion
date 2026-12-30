@@ -11,7 +11,7 @@ import (
 func TestWindowMembershipBarrierWaitsForAnEarlierBodyAndRecapturesAfterRestart(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	database := openMigratedTestStore(t, 20261229015639)
+	database := openMigratedTestStore(t, migrationBefore(t, windowPreparationVersion))
 	seedSwitchProject(t, database)
 	switchExec(t, database.Pool, `insert into artifacts (id, project_key, slug, name, kind, created_by)
 		values ($1, 'SWIT', 'membership', 'Membership', 'doc', '{"kind":"user","id":"alice"}')`, switchWindowOwner)
@@ -36,7 +36,7 @@ func TestWindowMembershipBarrierWaitsForAnEarlierBodyAndRecapturesAfterRestart(t
 		called <- err
 	}()
 	waitForPIDQueuedBehind(t, holder, pid)
-	if err := database.MigrateThrough(ctx, 20261229174720); err != nil {
+	if err := database.MigrateThrough(ctx, 20261230112200); err != nil {
 		t.Fatal(err)
 	}
 	var barrier WindowMembershipBarrier
@@ -72,7 +72,7 @@ func TestWindowMembershipBarrierWaitsForAnEarlierBodyAndRecapturesAfterRestart(t
 
 func TestWindowMembershipCompletionRejectsUnfinishedPhasesAndOwnerDebt(t *testing.T) {
 	t.Parallel()
-	database := openMigratedTestStore(t, 20261229174720)
+	database := openMigratedTestStore(t, 20261230112200)
 	for _, sql := range []string{
 		`update embedding_window_membership_repair set completed_at = now() where id`,
 		`update embedding_window_membership_repair set seed_kind = 1 where id`,

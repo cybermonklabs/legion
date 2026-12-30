@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   collectClassTokens,
@@ -10,6 +9,7 @@ import {
 } from "@legion/design/checks";
 
 import { DISPATCH_CLASS_MODULES } from "./class-strings";
+import { readAppStyles } from "./read-app-styles";
 
 if (import.meta.main) {
   const { css, hrefs } = readBuiltStyles(
@@ -24,7 +24,7 @@ if (import.meta.main) {
   const [missingClass] = missingBuiltClasses(css, tokens);
   assert.ok(missingClass === undefined, `"${missingClass}" has no rule in the built stylesheet.`);
 
-  const source = sourceTokenNames(readFileSync(join(import.meta.dir, "..", "styles.css"), "utf8"));
+  const source = sourceTokenNames(readAppStyles());
   const missing = missingBuiltColorTokens(css, source);
   assert.deepEqual(
     missing,

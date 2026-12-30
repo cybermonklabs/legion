@@ -41,6 +41,7 @@ declare
   v_held text[] := array[]::text[];
   v_next text[];
   v_primary text[];
+  v_demotion boolean := false;
 begin
   if tg_op = 'INSERT' then
     if v_marking is not true then
@@ -51,6 +52,8 @@ begin
     select -pg_catalog.count(*), pg_catalog.array_agg(distinct artifact_id) into v_count, v_artifacts from old_rows;
   else
     v_artifacts := array[old.artifact_id, new.artifact_id];
+    v_demotion := old.markdown is not null and new.markdown is null
+      and new.artifact_id = old.artifact_id and new.number = old.number;
   end if;
 
   -- Take the owning issues' slots without locking the artifact row. At READ COMMITTED
@@ -83,7 +86,7 @@ begin
       on conflict (mark_id) do nothing;
     end if;
   end if;
-  if v_marking then
+  if v_marking and not v_demotion then
     perform public.search_upkeep_emit_issue_text(v_primary);
     perform public.search_upkeep_emit_count('document_version', v_count);
   end if;
