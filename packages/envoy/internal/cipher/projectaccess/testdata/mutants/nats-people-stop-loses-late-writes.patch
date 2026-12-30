@@ -1,0 +1,14 @@
+# nats-people-stop-loses-late-writes: the stop closes the store without waiting for late writes.
+# package: ./cmd/cipherd/
+# must fail: TestStopWaitsForARereadRunAfterItsAnswer
+--- a/packages/envoy/cmd/cipherd/boot.go
++++ b/packages/envoy/cmd/cipherd/boot.go
+@@ -182,7 +182,7 @@
+ 	if err := <-metricsDrained; err != nil {
+ 		s.Log.Warn("broker: metrics shutdown", "error", err)
+ 	}
+-	if s.WaitKept != nil {
++	if s.WaitKept != nil && s.CloseStore == nil {
+ 		if err := s.WaitKept(shutdownCtx); err != nil {
+ 			s.Log.Warn("broker: an answer of Dispatch's about a person was still being stored when the shutdown's budget ran out", "error", err)
+ 		}
