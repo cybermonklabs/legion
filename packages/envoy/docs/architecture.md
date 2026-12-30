@@ -102,8 +102,15 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A no-lease listener runs its ordinary single-pod holder work too.
   Before deleting a consumer the listener records its ack floor on `notifications.envoy.resume.<session id>`, a lane that no session consumer's filter takes.
   The machine's durable acknowledges those records without relaying them. A session that returns with no resume point of its own can start after the recorded floor.
+  In the fixed naming mode a relay restart that makes the consumer again records that floor too, before its delete, so where a stop, a crash or the end of the receive term cuts it between its delete and its create, the next create of the session starts no later than that floor plus 1, whatever resume point the registration sends.
+  A restart that cannot write the record deletes nothing.
+  The restart's write holds only over the record it read: where another writer's record came first, the restart reads the consumer and the record again.
+  Once the consumer exists again, the listener puts the record back as the restart found it, unless a later record was written; where that write fails, or the restarting listener stops first, the floor stays and a later create can repeat messages.
+  A record put back names when it was first written (`since`), and a create counts its life from then, and a restart's record that was left behind (`restart` marks it) is put back by no later restart.
+  A position that a restart found past the stream's end stays judged so for the retries of its create and for a deregistration after a failed restart, since the restart's own record moves the stream's end.
+  In the fresh naming mode a restart writes no resume record, since the session's selection record holds the new start before the restart deletes anything.
   The inactive threshold (`inactiveThresholdFor`, `bus.InactiveThresholdFor`) is the longer of the session record's lifetime and the gone horizon, plus one reap interval, one sweep interval and `inactiveThresholdMargin`, with a floor of `bus.SessionConsumerInactiveThreshold`.
-  That threshold lets the server remove a consumer the listener did not delete. Only the listener's delete records a resume floor.
+  That threshold lets the server remove a consumer the listener did not delete. That removal records no resume floor; only the listener records one, before a delete of its own.
   When a session registers from a stopped interest row with no resume point, pending start or resume record for this stream, its new consumer starts at the stream's first sequence so it receives retained messages on its kept topics.
 
 - A frame too large to publish: a frame carries the stored message's bytes under the relay's own headers, so a message stored with less room than those headers take cannot reach its session whole.
@@ -1138,7 +1145,7 @@ Production promises no bound on distinct deliveries: receipt state kept across l
 - `session_gone`: the messages a session's consumer still owed when it is deleted, `NumPending` plus `NumAckPending` from the info the delete read.
   The code that deletes the consumer counts them: a clean stop (`sessionDelivery.deleteAfterAnswer`), the session reaper (`session.SessionReaper.DeleteConsumer`), the consumer sweep (`sessionConsumerSweep`) or the retry by name (`sessionDelivery.retryFailedDeletes`), each through `sessionDelivery.tryDelete`, which counts only a delete that found a consumer.
 
-Each such delete first records the consumer's floor on the session's resume lane (`SessionConsumers.Delete`, `recordResumeFloorAt`), and the next registration of that session id makes its consumer at that floor plus 1.
+Each such delete first records the consumer's floor on the session's resume lane (`SessionConsumers.Delete`, `recordDeregisteredFloor`), and the next registration of that session id makes its consumer at that floor plus 1.
 So a session that registers again within the stream's age is delivered its `session_gone` messages again, and since its new relay's boundary is the stream's last sequence at its start, their receipts count as receipts after a hand-over, not as delivered: the reason tells a reading these messages apart.
 A session record that lapses out of the bucket while its consumer stays is no expiry: its relay ends (`relayCancelSessionGone`) and hands its frames back to that consumer, and the session is delivered them when it registers again.
 The inactive threshold a session consumer carries deletes that consumer on the server, which no listener sees, so nothing counts what that consumer owed.
