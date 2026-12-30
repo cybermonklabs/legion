@@ -367,6 +367,7 @@ export function createRecordedUserTurns<Effort>(
             const blocks = claudeContentBlocks(pictures.content)
             const uuid = personInputUuid(identity)
             let end: DeliveredMessage["end"]
+            let named: string | undefined
             const unsaved = Promise.withResolvers<never>()
             unsaved.promise.catch(() => undefined)
             if (options.inbox !== undefined) {
@@ -417,6 +418,7 @@ export function createRecordedUserTurns<Effort>(
                   attribute: async (row) => {
                     checked()
                     await runtime.attribute(identity, row, said)
+                    named = row
                     checked()
                   },
                   recordRecovered: (row) => runtime.attribute(identity, row, said),
@@ -495,12 +497,14 @@ export function createRecordedUserTurns<Effort>(
                 row.catch(() => undefined)
               }
             }
-            const isUnread = end !== undefined && !runtime.wasCarried(identity)
-            if (stop === "withdrawn" && isUnread) return withdrawn()
+            const isTakenBack =
+              stop === "withdrawn" && end !== undefined && !runtime.wasCarried(identity)
+            const isOnDisk = named === undefined || (await runtime.names(identity, named))
+            if (isTakenBack && isOnDisk) return withdrawn()
             const isLetGo = (await Promise.race([end, undefined])) === "let go"
-            const effect = isLetGo ? undefined : await runtime.find(identity)
+            const effect = isTakenBack || isLetGo ? undefined : await runtime.find(identity)
             if (effect !== undefined) return { kind: "conversation", shown: true, effect }
-            if (stop === "withdrawn") return withdrawn()
+            if (stop === "withdrawn" && isOnDisk) return withdrawn()
             const answer = await postFinal({ error: CLAUDE_STOP_NOT_KNOWN })
             return "refused" in answer
               ? { kind: "failed", shown: false, reason: answer.refused }

@@ -685,6 +685,35 @@ test("a Stop after the write names the message, and its one row stays handled", 
   expect(second.appends()).toBe(0)
 })
 
+test("a Stop on a message that is written and not on disk yet tells its person that the outcome is not known", async () => {
+  const at = await conversation()
+  let isOnDisk = false
+  const absent = { kind: "absent" } as const
+  const running = busyProcess(at, {
+    holdsRequests: true,
+    records: ({ findNamedRow, findRow }) => ({
+      findNamedRow: async (...row) => (isOnDisk ? await findNamedRow(...row) : absent),
+      findRow: async (...row) => (isOnDisk ? await findRow(...row) : absent),
+    }),
+  })
+  const sent = running.send(FIRST)
+  await until("the UUID of the message's row to be saved", async () => {
+    const [row] = await at.showing(WORDS)
+    return row !== undefined && (await running.named(FIRST)) === row.uuid
+  })
+  await settled()
+  expect((await running.stop()).withdrawn).toEqual([FIRST])
+  await sent.settled
+  expect(running.told).toEqual([{ error: CLAUDE_STOP_NOT_KNOWN }])
+  expect(await running.outcomes()).toEqual(["stop-not-known"])
+  isOnDisk = true
+  await running.end()
+
+  const second = busyProcess(at)
+  await second.send(FIRST).settled
+  expect(second.appends()).toBe(0)
+})
+
 test("a Stop whose note fails while the row's UUID is still being saved tells the person that the outcome is not known", async () => {
   const at = await conversation()
   const saving = Promise.withResolvers<void>()

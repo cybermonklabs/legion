@@ -149,6 +149,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Only a bridge that still knows the earlier copy can say that it did not run; a terminal session has the record alone.
   The host itself tells the person of each attempt that the Stop took back and Dispatch does not mark, once the records hold the withdrawal; what became of another attempt of the message changes nothing in that.
   A person's message that has its line, and that no request has carried yet, is one that Claude Code has, as the person's turn or as a card: the person is told that its outcome is not known.
+  So is one whose line has a saved name and is not on disk yet, since Claude Code writes its lines a moment later.
   That holds for each attempt by itself, and also where Claude Code refuses the Stop's note.
   The Stop's answer does not wait for a card.
 
