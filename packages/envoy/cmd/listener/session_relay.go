@@ -2536,6 +2536,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			continue
 		}
 		read, _ := roleframe.Read(msg.Data)
+		if strings.HasPrefix(msg.Subject, native.ProgramTopicPrefix) {
+			read.Role = ""
+		}
 		verdict, taken := m.judgeFrame(ctx, sessionID, streamID, msg, read, m.laneVerdict(ctx, sessionID, msg), nil)
 		if taken.handled {
 			if taken.ended {
@@ -2725,6 +2728,12 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, read roleframe.Frame, lane frameVerdict, reserve func() bool) (frameVerdict, roleFrameResult) {
 	if strings.HasPrefix(msg.Subject, native.SessionListPrefix) {
 		return frameDrops(withheldSessionList), roleFrameResult{}
+	}
+	if strings.HasPrefix(msg.Subject, native.ProgramTopicPrefix) {
+		topic, _, err := roleframe.Field(msg.Data, "topic")
+		if err != nil || topic != msg.Subject {
+			return frameDrops(withheldProgramTopicMismatch), roleFrameResult{}
+		}
 	}
 	formOf, underForm := formSession(msg.Subject)
 	if underForm && formOf != sessionID {
