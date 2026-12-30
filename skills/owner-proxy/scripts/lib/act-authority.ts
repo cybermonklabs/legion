@@ -5,7 +5,15 @@ import { loadConfig, type ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { readJudgeInstructions } from "./judge-instructions.ts";
 
-export class ActAuthorityChanged extends Error {}
+export type InstructionRefusal = "instructions_changed" | "instructions_unreadable";
+
+export class ActAuthorityChanged extends Error {
+  declare readonly cause?: InstructionRefusal;
+
+  constructor(message: string, cause?: InstructionRefusal) {
+    super(message, { cause });
+  }
+}
 
 export interface ReleasedGrant {
   name: string;
@@ -47,11 +55,15 @@ export function sendingAuthority(
     const current = await readJudgeInstructions(fresh, project, records).catch(() => undefined);
     if (!current || loadConfig(config.path).changed_at !== fresh.changed_at) {
       throw new ActAuthorityChanged(
-        "The verdict’s current instruction revision could not be confirmed."
+        "The verdict’s current instruction revision could not be confirmed.",
+        "instructions_unreadable"
       );
     }
     if (current.revision !== judged) {
-      throw new ActAuthorityChanged("The verdict’s instruction revision changed before sending.");
+      throw new ActAuthorityChanged(
+        "The verdict’s instruction revision changed before sending.",
+        "instructions_changed"
+      );
     }
   };
 }

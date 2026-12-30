@@ -128,9 +128,80 @@ test("a hold on the question's document name blocks an otherwise valid answer", 
   expect((await prepareDispatchAct({ ...ctx, config }, get)).status).toBe("wait");
 });
 
+test("a saved Dispatch receipt links to the event that carries the original decision", async () => {
+  const origin = "https://dispatch.example";
+  const priorOrigin = process.env.DISPATCH_URL;
+  process.env.DISPATCH_URL = origin;
+  const act = { session: judge, token_id: token };
+  const text = `Ship with the rollback ready.\n\nThe owner's proxy wrote this.\n\nOwner proxy act distinct-intent (judge ${judge}).`;
+  const answer = { user: owner, selected: ["Proceed"], text, at, act };
+  const current = {
+    user: owner,
+    selected: ["Later"],
+    text: "Wait for checks.",
+    at: "2026-11-26T01:00:00Z",
+  };
+  const ctx = { ...fixture({ write_event_ids: [2711, 2712, 2713] }), text };
+  try {
+    const result = await verifyDispatchAct(ctx, async (path) => {
+      if (path === readPath)
+        return {
+          ask: { ...waiting, state: "answered", answer: current },
+          answers: [answer, current],
+        };
+      const url = new URL(path, origin);
+      const candidate = Number(url.pathname.split("/").at(-1));
+      if (![2711, 2712, 2713].includes(candidate)) throw new Error(`Unexpected path ${path}`);
+      return {
+        id: candidate,
+        type: "ask.answered",
+        project: "DEMO",
+        actor: {
+          kind: "user",
+          id: owner,
+          act: candidate === 2711 ? { ...act, session: other } : act,
+        },
+        payload: {
+          id: askId,
+          answer: candidate === 2713 ? { ...answer, selected: ["Later"] } : answer,
+        },
+      };
+    });
+    expect(result).toMatchObject({
+      status: "confirmed",
+      receipt: {
+        source_event_id: 2712,
+        link: "https://dispatch.example/api/v1/issues/DEMO-1/events?ids=2712",
+        decision: "Proceed, Ship with the rollback ready.",
+      },
+    });
+  } finally {
+    if (priorOrigin === undefined) delete process.env.DISPATCH_URL;
+    else process.env.DISPATCH_URL = priorOrigin;
+  }
+});
+
+test("a source answer and event agreeing on a different option cannot confirm the verdict", async () => {
+  const act = { session: judge, token_id: token };
+  const answer = { user: owner, selected: ["Later"], text: words, at, act };
+  const result = await verifyDispatchAct(fixture({ write_event_ids: [2712] }), async (path) => {
+    if (path === readPath) return { ask: { ...waiting, state: "answered", answer } };
+    if (!path.startsWith("/api/v2/events/2712?")) throw new Error(`Unexpected path ${path}`);
+    return {
+      id: 2712,
+      type: "ask.answered",
+      project: "DEMO",
+      actor: { kind: "user", id: owner, act },
+      payload: { id: askId, answer },
+    };
+  });
+  expect(result.status).toBe("unknown");
+});
+
 test("confirmation identifies the original answer after the source changes", async () => {
   const answer = {
     user: owner,
+    selected: ["Proceed"],
     text: words,
     at,
     act: { session: judge, token_id: token },
@@ -186,7 +257,7 @@ test("confirmation identifies the original answer after the source changes", asy
 
 test("a lost write response recovers the exact event from the pre-send horizon", async () => {
   const act = { session: judge, token_id: token };
-  const answer = { user: owner, text: words, at, act };
+  const answer = { user: owner, selected: ["Proceed"], text: words, at, act };
   const currentAnswer = { ...answer, id: "answer-block" };
   const paths: string[] = [];
   const match = await verifyDispatchAct(fixture({ source_event_head: 2690 }), async (path) => {

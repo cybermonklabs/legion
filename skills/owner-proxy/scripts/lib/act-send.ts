@@ -1,7 +1,13 @@
 import { dispatchActRouteFailure, prepareDispatchAct } from "../kinds/dispatch/acts.ts";
 import { readAsDispatchOwner } from "../kinds/dispatch/transport.ts";
-import { prepareGitHubAct } from "../kinds/github/acts.ts";
-import { ActAuthorityChanged, type ReleasedGrant, sendingAuthority } from "./act-authority.ts";
+import { prepareGitHubAct, refreshGitHubAct } from "../kinds/github/acts.ts";
+import type { GitHubRead } from "../kinds/github/transport.ts";
+import {
+  ActAuthorityChanged,
+  type InstructionRefusal,
+  type ReleasedGrant,
+  sendingAuthority,
+} from "./act-authority.ts";
 import { finishAct, reportAct } from "./act-finish.ts";
 import { brokerCommand, writeCredential, writeGrant } from "./act-grant.ts";
 import {
@@ -21,7 +27,7 @@ import {
   currentActRevision,
   transitionAct,
 } from "./act-state.ts";
-import type { ActWrite } from "./act-types.ts";
+import type { ActWrite, PreparedAct } from "./act-types.ts";
 import { loadConfig, type ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { field, stringField } from "./json.ts";
@@ -74,16 +80,39 @@ async function cancelBeforeSend(
   ledger: Ledger,
   entry: ProxyEntry,
   session: string,
-  reason: string
+  reason: string,
+  authorityCause?: InstructionRefusal
 ) {
-  const failure = "pre_send_failure";
   const retry = await transitionAct(ledger, entry, session, "cancelled", {
     reason,
     state: "retry",
-    act_failure: failure,
+    act_failure: "pre_send_failure",
+    ...(authorityCause && { authority_cause: authorityCause }),
   });
-  await reportAct({ config, ledger }, retry, failure, reason);
+  await reportAct({ config, ledger }, retry);
   return actResult(retry);
+}
+
+async function cancelPreparation(
+  ledger: Ledger,
+  entry: ProxyEntry,
+  session: string,
+  prepared: Exclude<PreparedAct, { status: "ready" }>,
+  github: boolean
+) {
+  return actResult(
+    await transitionAct(ledger, entry, session, "cancelled", {
+      reason: prepared.reason,
+      state: prepared.linked_item
+        ? "waiting_linked_github"
+        : prepared.status === "changed"
+          ? "retry"
+          : prepared.status === "wait" && github
+            ? "waiting_dependency"
+            : "final",
+      ...(prepared.linked_item && { linked_item: prepared.linked_item }),
+    })
+  );
 }
 
 export async function reverseGitHub(
@@ -164,25 +193,13 @@ async function runReleased(
     if (failure) return cancelBeforeSend(config, ledger, previous, session, failure);
   }
   const context = { config, entry: previous, records, text: actText(previous) };
+  const readGitHub: GitHubRead = (_config, _repository, path) => auth.request(path);
   const prepared =
     service === "github"
-      ? await prepareGitHubAct(context, (_, __, path) => auth.request(path))
+      ? await prepareGitHubAct(context, readGitHub)
       : await prepareDispatchAct(context, get);
-  if (prepared.status !== "ready") {
-    return actResult(
-      await transitionAct(ledger, previous, session, "cancelled", {
-        reason: prepared.reason,
-        state: prepared.linked_item
-          ? "waiting_linked_github"
-          : prepared.status === "changed"
-            ? "retry"
-            : prepared.status === "wait" && service === "github"
-              ? "waiting_dependency"
-              : "final",
-        ...(prepared.linked_item && { linked_item: prepared.linked_item }),
-      })
-    );
-  }
+  if (prepared.status !== "ready")
+    return cancelPreparation(ledger, previous, session, prepared, service === "github");
   let sending: ProxyEntry;
   try {
     sending = await transitionAct(
@@ -204,7 +221,24 @@ async function runReleased(
     );
   } catch (error) {
     if (!(error instanceof ActAuthorityChanged)) throw error;
-    return cancelBeforeSend(config, ledger, previous, session, error.message);
+    return cancelBeforeSend(config, ledger, previous, session, error.message, error.cause);
+  }
+  if (service === "github") {
+    const refreshed = await refreshGitHubAct(context, prepared.write, readGitHub).catch(
+      () => undefined
+    );
+    if (!refreshed)
+      return cancelBeforeSend(
+        config,
+        ledger,
+        sending,
+        session,
+        "The GitHub source could not be checked before sending."
+      );
+    if (refreshed.status !== "ready")
+      return cancelPreparation(ledger, sending, session, refreshed, true);
+    if (refreshed.observed_attempt !== undefined)
+      sending = { ...sending, write_observed_attempt: refreshed.observed_attempt };
   }
   let row = sending;
   try {

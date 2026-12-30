@@ -4,7 +4,8 @@ import { actResult, actText, authorizeAct, githubRepository, transitionAct } fro
 import type { ActCheck, ActWrite, UndoCheck } from "./act-types.ts";
 import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
-import { reportUsingLedger } from "./failure-report.ts";
+import { actNotice } from "./failure-notice.ts";
+import { recordActNotice } from "./failure-report.ts";
 import { stringField } from "./json.ts";
 import { type Ledger, stopIsCurrent } from "./ledger.ts";
 
@@ -18,37 +19,28 @@ interface Finish {
 
 export async function reportAct(
   { config, ledger }: Pick<Finish, "config" | "ledger">,
-  row: ProxyEntry,
-  type: string,
-  message: string
+  row: ProxyEntry
 ): Promise<void> {
-  const records = await ledger.readDays();
-  const key = `${type}:${row.id}`;
-  if (records.some(({ failure_key }) => failure_key === key)) return;
-  const parent = records.findLast(({ type }) => type === "start")?.session;
-  await reportUsingLedger(
-    config,
-    {
-      type,
-      key,
-      message,
-      at: row.at,
-      kind: row.kind,
-      item: row.item,
-      session: stringField(row, "judge_session"),
-    },
-    parent,
-    ledger
-  );
+  const failure = actNotice(row);
+  if (failure) await recordActNotice(config, failure, ledger);
 }
 
 export async function finishStaleAct(options: Finish) {
   const { config, ledger, entry, session, undo } = options;
   const write = entry.undo_write as ActWrite | undefined;
   let row = entry;
+  if (entry.kind === "deployments" && entry.undo_state === "pending") {
+    row = await transitionAct(ledger, entry, session, "stale_caught", {
+      state: "final",
+      undo_state: "not_sent",
+      undo_reason: "GitHub cannot undo a deployment approval.",
+    });
+    await reportAct(options, row);
+    return actResult(row);
+  }
   let outcome = "No reversal was possible";
   let verification: UndoCheck | undefined;
-  if (write) {
+  if (write && (entry.undo_state === "pending" || entry.undo_state === "sending")) {
     if (entry.undo_state === "pending" && undo) {
       try {
         const decision = await authorizeAct(config, await ledger.readDays(), entry);
@@ -58,7 +50,15 @@ export async function finishStaleAct(options: Finish) {
       }
     }
     const records = await ledger.readDays();
-    row = records.findLast(({ intent_id }) => intent_id === entry.intent_id) ?? entry;
+    const updated = entry.intent_id
+      ? records.findLast(({ intent_id }) => intent_id === entry.intent_id)
+      : undefined;
+    row = updated ?? entry;
+    const terminal = row.undo_state !== "pending" && row.undo_state !== "sending";
+    if (terminal && (row.state === "final" || row.state === "retry")) {
+      await reportAct(options, row);
+      return actResult(row);
+    }
     if (row.undo_state === "pending" && !undo && !stopIsCurrent(records))
       return actResult(row, "pending");
     if (row.undo_state === "sending") {
@@ -72,12 +72,7 @@ export async function finishStaleAct(options: Finish) {
       ...(verification?.read_back && { undo_read_back: verification.read_back }),
     });
   }
-  await reportAct(
-    options,
-    row,
-    "stale_caught",
-    [stringField(entry, "reason"), outcome].filter(Boolean).join(". ")
-  );
+  await reportAct(options, row);
   return actResult(row);
 }
 
@@ -88,12 +83,7 @@ export async function finishAct(options: Finish) {
     const row = await transitionAct(ledger, entry, session, "unknown", {
       reason: "No sending attribution was recorded",
     });
-    await reportAct(
-      options,
-      row,
-      "unknown_write",
-      "No original sender and credential identity was recorded for this write."
-    );
+    await reportAct(options, row);
     return actResult(row);
   }
   const records = await ledger.readDays();
@@ -109,7 +99,7 @@ export async function finishAct(options: Finish) {
       reason: checked.reason,
       ...(checked.read_back && { read_back: checked.read_back }),
     });
-    await reportAct(options, row, "unknown_write", checked.reason);
+    await reportAct(options, row);
     return actResult(row);
   }
   if (checked.status === "stale") {
@@ -123,10 +113,11 @@ export async function finishAct(options: Finish) {
     });
     return finishStaleAct({ ...options, entry: row });
   }
-  return actResult(
-    await transitionAct(ledger, entry, session, "confirmed", {
-      source_id_kind: "native",
-      ...checked.receipt,
-    })
-  );
+  const row = await transitionAct(ledger, entry, session, "confirmed", {
+    source_id_kind: "native",
+    ...checked.receipt,
+    ...(checked.reason && { reason: checked.reason, act_failure: "act_receipt_notice" }),
+  });
+  if (checked.reason) await reportAct(options, row);
+  return actResult(row);
 }

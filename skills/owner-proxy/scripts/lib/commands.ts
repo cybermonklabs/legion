@@ -1,3 +1,4 @@
+import { withVisibleDispatchWrite } from "./dispatch-visible-write.ts";
 import { field } from "./json.ts";
 import type { CommandText, DocumentInsert } from "./record-doc.ts";
 
@@ -13,6 +14,15 @@ interface CaptureOptions {
   cwd?: string;
   env?: Record<string, string | undefined>;
   stdin?: string;
+}
+
+export function captureDispatchNoticeCommand(
+  cmd: ["dispatch", "proxy" | "api" | "comment", ...string[]],
+  destination: string,
+  options: CaptureOptions
+): Promise<CommandResult> {
+  const env = { ...(options.env ?? process.env) };
+  return withVisibleDispatchWrite(destination, () => captureCommand(cmd, { ...options, env }), env);
 }
 
 export async function captureCommand(

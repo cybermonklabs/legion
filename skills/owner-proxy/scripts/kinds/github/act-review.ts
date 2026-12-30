@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type {
   ActCheck,
   ActContext,
@@ -17,6 +18,7 @@ import {
   teamName,
 } from "../code-owner-reviews/review-api.ts";
 import { instant, positiveId } from "../deployments/api.ts";
+import { headActivity } from "./act-review-activity.ts";
 import type { GitHubRead } from "./transport.ts";
 
 const reviewActions = {
@@ -98,6 +100,31 @@ export async function prepareReviewAct(ctx: ActContext, read: GitHubRead): Promi
   };
 }
 
+export async function refreshReviewAct(
+  ctx: ActContext,
+  write: ActWrite,
+  read: GitHubRead
+): Promise<PreparedAct> {
+  const { target, head, event } = bindReview(ctx);
+  const expected: ActWrite = {
+    path: `${pullPath(target)}/reviews`,
+    method: "POST",
+    body: { event, commit_id: head, body: ctx.text },
+  };
+  if (!isDeepStrictEqual(write, expected)) {
+    return { status: "changed", reason: "The prepared review request changed." };
+  }
+  const raw = await readPull(read, ctx.config, target);
+  const pull = pullBinding(raw, target);
+  if (pull.head !== head) return { status: "changed", reason: "The pull request head moved." };
+  if (pull.state !== "open" || !requested(ctx, target, raw))
+    return {
+      status: "answered",
+      reason: "The pull request no longer waits for this owner's review.",
+    };
+  return { status: "ready", write };
+}
+
 export async function verifyReviewAct(ctx: ActContext, read: GitHubRead): Promise<ActCheck> {
   const { target, head, state } = bindReview(ctx);
   const matches: Record<string, unknown>[] = [];
@@ -121,14 +148,13 @@ export async function verifyReviewAct(ctx: ActContext, read: GitHubRead): Promis
   const id = positiveId(review?.id);
   const actedAt = instant(review?.submitted_at);
   const link = stringField(review, "html_url");
-  const [pullLink, anchor] = link.split("#");
+  const [pullLink] = link.split("#");
   const source = pullTarget(pullLink ?? "");
   if (
     matches.length !== 1 ||
     !review ||
     !id ||
-    !actedAt ||
-    anchor !== `pullrequestreview-${id}` ||
+    link !== `${pullLink}#pullrequestreview-${id}` ||
     source?.repository.toLowerCase() !== target.repository.toLowerCase() ||
     source.number !== target.number
   ) {
@@ -138,38 +164,114 @@ export async function verifyReviewAct(ctx: ActContext, read: GitHubRead): Promis
         "GitHub did not return one review by the owner with the exact act text and judged head.",
     };
   }
-  const raw = await readPull(read, ctx.config, target);
-  const pull = pullBinding(raw, target);
   const receipt: ActReceipt = {
     source_id: String(id),
     source_id_kind: "native",
-    acted_at: actedAt,
+    ...(actedAt && { acted_at: actedAt }),
     link,
-    read_back: {
-      review,
-      pull: { ...pull, title: stringField(raw, "title"), body: stringField(raw, "body") },
-    },
+    read_back: { review },
+  };
+  const snapshot = await readPull(read, ctx.config, target)
+    .then((raw) => ({ raw, pull: pullBinding(raw, target) }))
+    .catch(() => undefined);
+  if (!snapshot) {
+    receipt.read_back.head_change = { ordering: "unknown" };
+    return {
+      status: "confirmed",
+      receipt,
+      reason: "GitHub recorded the review. The current pull request head could not be checked.",
+    };
+  }
+  const { raw, pull } = snapshot;
+  receipt.read_back.pull = {
+    ...pull,
+    title: stringField(raw, "title"),
+    body: stringField(raw, "body"),
   };
   if (pull.head !== head) {
+    const movement =
+      actedAt &&
+      (await headActivity(ctx.config, read, target, raw, head, pull.head).catch(() => undefined));
+    const order = actedAt && movement ? Date.parse(movement.at) - Date.parse(actedAt) : 0;
+    const ordering = order < 0 ? "before" : order > 0 ? "after" : "unknown";
+    receipt.read_back.head_change = { ordering, ...(movement && { activity: movement.activity }) };
+    receipt.read_back.needs_review = pull.state === "open";
     const reason = `The review targeted ${head}. The pull request head is now ${pull.head}.`;
-    if (review.state === "DISMISSED") return { status: "stale", receipt, reason };
+    if (ordering === "after") {
+      return {
+        status: "confirmed",
+        receipt,
+        reason: `${reason} GitHub recorded the review before the head moved.`,
+      };
+    }
+    if (ordering === "unknown") {
+      return {
+        status: "confirmed",
+        receipt,
+        reason: `${reason} GitHub could not establish whether the head moved before the review.`,
+      };
+    }
     return {
       status: "stale",
       receipt,
       reason,
-      undo: {
-        path: `${pullPath(target)}/reviews/${id}/dismissals`,
-        method: "PUT",
-        body: {
-          event: "DISMISS",
-          message: `The owner's proxy withdrew its stale review of ${head}.`,
+      ...(review.state !== "DISMISSED" && {
+        undo: {
+          path: `${pullPath(target)}/reviews/${id}/dismissals`,
+          method: "PUT",
+          body: {
+            event: "DISMISS",
+            message: `The owner's proxy withdrew its stale review of ${head}.`,
+          },
         },
-      },
+      }),
     };
   }
   if (review.state === "DISMISSED")
-    return { status: "unknown", reason: "GitHub has already dismissed the review." };
+    return { status: "confirmed", receipt, reason: "GitHub has already dismissed the review." };
   return { status: "confirmed", receipt };
+}
+
+export async function refreshReviewUndo(ctx: ActContext, write: ActWrite, read: GitHubRead) {
+  const { target, head, state } = bindReview(ctx);
+  const before = field(ctx.entry.read_back, "review");
+  const id = positiveId(field(before, "id"));
+  const path = `${pullPath(target)}/reviews/${id}`;
+  const replacement = stringField(field(ctx.entry.read_back, "pull"), "head");
+  const headChange = field(ctx.entry.read_back, "head_change");
+  if (
+    !id ||
+    write.path !== `${path}/dismissals` ||
+    write.method !== "PUT" ||
+    write.body.event !== "DISMISS" ||
+    !commitSha.test(replacement) ||
+    field(headChange, "ordering") !== "before"
+  )
+    return false;
+  const result = await read(ctx.config, target.repository, path);
+  if (!result.ok) return false;
+  const review: unknown = await result.json();
+  if (
+    field(review, "id") !== id ||
+    field(review, "state") !== state ||
+    field(review, "commit_id") !== head ||
+    field(review, "body") !== ctx.text ||
+    field(review, "submitted_at") !== field(before, "submitted_at") ||
+    !sameOwner(ctx, review)
+  )
+    return false;
+  const pull = await readPull(read, ctx.config, target);
+  if (pullBinding(pull, target).head !== replacement) return false;
+  const movement = await headActivity(ctx.config, read, target, pull, head, replacement);
+  const prior = field(headChange, "activity");
+  const submittedAt = instant(field(review, "submitted_at"));
+  return Boolean(
+    movement &&
+      submittedAt &&
+      Date.parse(movement.at) < Date.parse(submittedAt) &&
+      movement.at === instant(field(prior, "timestamp")) &&
+      field(movement.activity, "id") === field(prior, "id")
+  );
 }
 
 export async function verifyReviewUndo(ctx: ActContext, write: ActWrite, read: GitHubRead) {

@@ -1,4 +1,4 @@
-import { verifyGitHubAct } from "../kinds/github/acts.ts";
+import { refreshGitHubUndo, verifyGitHubAct } from "../kinds/github/acts.ts";
 import { ActAuthorityChanged, type ReleasedGrant, sendingAuthority } from "./act-authority.ts";
 import { authenticatedAct } from "./act-request.ts";
 import { actText, authorizeAct, transitionAct } from "./act-state.ts";
@@ -28,8 +28,9 @@ export async function sendGitHubReversal(
   if (expected.status !== "stale" || JSON.stringify(expected.undo) !== JSON.stringify(write)) {
     return { status: "The source no longer has the recorded stale act to reverse" };
   }
+  let sending: ProxyEntry;
   try {
-    await transitionAct(
+    sending = await transitionAct(
       ledger,
       source,
       session,
@@ -50,6 +51,15 @@ export async function sendGitHubReversal(
   } catch (error) {
     if (!(error instanceof ActAuthorityChanged)) throw error;
     return { status: error.message };
+  }
+  if (!(await refreshGitHubUndo({ ...context, entry: sending }, write, read).catch(() => false))) {
+    const reason = "GitHub did not confirm the stale act was still safe to reverse.";
+    await transitionAct(ledger, sending, session, "stale_caught", {
+      state: "final",
+      undo_state: "not_sent",
+      undo_reason: reason,
+    });
+    return { status: reason };
   }
   try {
     const response = await auth.request(write.path, write);

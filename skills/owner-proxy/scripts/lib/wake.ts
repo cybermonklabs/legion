@@ -18,7 +18,7 @@ import {
 import { ConfigError, effectiveMode, KINDS, loadConfig, type ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { sendFailure } from "./failure-delivery.ts";
-import { deliverFailure, reportParent } from "./failure-report.ts";
+import { deliverFailure, recordActNotice, reportParent } from "./failure-report.ts";
 import { asObject } from "./json.ts";
 import { judgeDirectory } from "./judge-runtime.ts";
 import { openLedger } from "./ledger.ts";
@@ -29,6 +29,7 @@ import { DISPATCH_KINDS } from "./wake-events.ts";
 import { refreshWriteGrants } from "./wake-grants.ts";
 import { graphClaims } from "./wake-graph-claims.ts";
 import { registeredOverdueWork, wakeHooks } from "./wake-hooks.ts";
+import { withWakeReportLimit } from "./wake-report-limit.ts";
 
 function scopeSource(
   source: Source,
@@ -90,7 +91,11 @@ function judgeRunning(session: string): boolean {
   );
 }
 
-export async function wakeCommand(args: string[], configPath?: string) {
+export function wakeCommand(args: string[], configPath?: string) {
+  return withWakeReportLimit(() => runWakeCommand(args, configPath));
+}
+
+async function runWakeCommand(args: string[], configPath?: string) {
   const { values } = parseArgs({ args, options: { "github-event-json": { type: "string" } } });
   const input = values["github-event-json"];
   if (input !== undefined && input !== "-")
@@ -173,6 +178,7 @@ export async function wakeCommand(args: string[], configPath?: string) {
       const parent = await reportParent(config, ledger);
       return deliverFailure(config, failure, parent, sendFailure, previous);
     },
+    reportNotice: (failure) => recordActNotice(config, failure, ledger),
     dispatch: dispatchActive
       ? {
           pageSize: EVENT_PAGE_SIZE,

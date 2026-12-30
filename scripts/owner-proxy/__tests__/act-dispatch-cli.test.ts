@@ -63,6 +63,9 @@ for (const scenario of [
           ? "ASK_WAITING_PERSON_CHANGED"
           : undefined;
     const dir = await mkdtemp(join(tmpdir(), "owner-proxy-test-secrets-"));
+    const commentsPath = "/api/v1/issues/DEMO-1/comments";
+    const noticeAuthor = { kind: "user", id: "reporter@example.com", proven: true };
+    const comments: { id: string; body: string; author: typeof noticeAuthor }[] = [];
     const calls: string[] = [];
     let answer: Record<string, unknown> | null = null;
     let retireBeforeSending: (() => Promise<unknown>) | undefined;
@@ -72,9 +75,23 @@ for (const scenario of [
       async fetch(request) {
         const url = new URL(request.url);
         const path = url.pathname;
-        calls.push(`${request.method} ${path}`);
         if (request.headers.get("authorization") !== `Bearer ${bearer}`)
           return new Response("", { status: 401 });
+        if (path === "/api/v1/whoami") {
+          return Response.json({ kind: "user", login: noticeAuthor.id, scopes: ["person"] });
+        }
+        if (path === commentsPath) {
+          if (request.method === "GET") return Response.json(comments);
+          const comment = {
+            id: crypto.randomUUID(),
+            body: await request.text(),
+            author: noticeAuthor,
+            edited_at: null,
+          };
+          comments.push(comment);
+          return Response.json({ ...comment, people: [{ login: owner }] }, { status: 201 });
+        }
+        calls.push(`${request.method} ${path}`);
         if (path === "/auth/whoami") {
           if (scenario === "pre-send")
             return new Response("Fixture upstream unavailable", { status: 503 });
@@ -120,6 +137,7 @@ for (const scenario of [
           answer = {
             user: owner,
             at,
+            selected: body.selected,
             text: body.text,
             act: {
               session: sender,
@@ -184,6 +202,13 @@ for (const scenario of [
       const config = join(dir, "proxy.yaml");
       const ledgerPath = join(dir, "ledger.md");
       const noticePath = join(dir, "owner-notice");
+      const privateReportPath = join(dir, "legion", "owner-proxy", "reports.jsonl");
+      const attested = scenario === "pre-send" || scenario === "retired-instructions";
+      const attestation = join(dir, "isolated-dispatch-origin");
+      if (attested) {
+        await Bun.write(attestation, server.url.origin);
+        await chmod(attestation, 0o600);
+      }
       const releaseLog = join(dir, "write-release");
       const inheritanceLog = join(dir, "child-inheritance");
       const observe = (label: string) =>
@@ -193,7 +218,7 @@ for (const scenario of [
       const flockFixture = join(dir, "flock");
       await Bun.write(
         flockFixture,
-        `#!/bin/sh\ncase "$*" in\n  *.ledger-location.lock*) label=location;;\n  *) label=ledger;;\nesac\n${observe("$label")}exec "${flock}" "$@"\n`
+        `#!/bin/sh\ncase "$*" in\n  *.ledger-location.lock*) label=location;;\n  '--exclusive --wait 5 0') label=report;;\n  *) label=ledger;;\nesac\n${observe("$label")}exec "${flock}" "$@"\n`
       );
       await chmod(flockFixture, 0o700);
       const observed = Bun.spawnSync([flockFixture, "--version"], {
@@ -216,7 +241,7 @@ for (const scenario of [
       const dispatchFixture = join(dir, "dispatch");
       await Bun.write(
         dispatchFixture,
-        `#!/bin/sh\nif [ "$1" = comment ]; then\n  [ "$2" = --ref ] && [ "$3" = dispatch://DEMO-1 ] || exit 7\n${observe("notice")}  cat >> "$ACT_NOTICE"\n  exit 0\nfi\n[ "$1" = api ] || exit 4\nshift\nwhile [ "$1" != --path ]; do shift; done\nshift\nexec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"\n`
+        `#!/bin/sh\nif [ "$1" = comment ]; then\n  [ "$2" = --ref ] && [ "$3" = dispatch://DEMO-1 ] || exit 7\n${observe("notice")}  tee "$ACT_NOTICE" | curl -fsS -H 'Authorization: Bearer ${bearer}' --data-binary @- "$DISPATCH_URL${commentsPath}"\n  exit $?\nfi\n[ "$1" = api ] || exit 4\nshift\nwhile [ "$1" != --path ]; do shift; done\nshift\nexec curl -fsS -H 'Authorization: Bearer ${bearer}' "$DISPATCH_URL$1"\n`
       );
       await chmod(dispatchFixture, 0o700);
       const envoyFixture = join(dir, "envoy");
@@ -316,6 +341,8 @@ for (const scenario of [
         XDG_STATE_HOME: dir,
         OMP_SESSION_ID: judge,
         DISPATCH_URL: server.url.origin,
+        DISPATCH_TOKEN_BROKER: "0",
+        OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: attested ? attestation : undefined,
         ACT_SCENARIO: scenario,
         ACT_NOTICE: noticePath,
         ACT_RELEASE_LOG: releaseLog,
@@ -408,7 +435,7 @@ for (const scenario of [
       } else if (unknown) {
         expect(calls.filter((call) => call === `POST ${askPath}/answer`)).toHaveLength(1);
         expect(act.some((entry) => entry.type === "confirmed")).toBe(false);
-        expect(await Bun.file(noticePath).text()).toContain(`dispatch://DEMO-1/ask/${ask}`);
+        expect(await Bun.file(privateReportPath).text()).toContain(`dispatch://DEMO-1/ask/${ask}`);
       } else if (refusal) {
         expect(act.at(-1)).toMatchObject({ reason: refusal, state: "retry" });
         expect(answer).toBeNull();
@@ -418,15 +445,18 @@ for (const scenario of [
         expect(answer).toBeNull();
         expect(act.at(-1)).toMatchObject({ state: "retry", mode: "decide" });
         expect(await Bun.file(noticePath).text()).toContain(`dispatch://DEMO-1/ask/${ask}`);
-        expect(
-          rows.filter((record) => record.type === "report" && record.failure_item === verdict.item)
-        ).toHaveLength(1);
+        const reports = rows.filter(
+          (record) => record.type === "report" && record.failure_item === verdict.item
+        );
+        expect(reports.filter(({ owner_delivered }) => owner_delivered === true)).toEqual([
+          expect.objectContaining({ owner_receipt: comments[0]?.id }),
+        ]);
       } else if (missingRoute) {
         expect(await Bun.file(releaseLog).exists()).toBe(false);
         expect(calls).toEqual(routeCatalogue);
         expect(answer).toBeNull();
         expect(act.at(-1)).toMatchObject({ act_failure: "pre_send_failure", state: "retry" });
-        const notice = await Bun.file(noticePath).text();
+        const notice = await Bun.file(privateReportPath).text();
         expect(notice).toContain(server.url.origin);
         expect(notice).toContain("GET /api/v2/events/{id}");
         expect(notice).toContain(`dispatch://DEMO-1/ask/${ask}`);
@@ -448,7 +478,12 @@ for (const scenario of [
         ).toBe(true);
         expect(act.at(-1)).toMatchObject({ state: "retry" });
         const inheritance = (await Bun.file(inheritanceLog).text()).trim().split("\n");
-        expect(new Set(inheritance)).toEqual(new Set(["location no", "ledger no", "notice no"]));
+        expect([...new Set(inheritance)].sort()).toEqual([
+          "ledger no",
+          "location no",
+          "notice no",
+          "report no",
+        ]);
       } else if (linked) {
         expect(calls).toEqual([...routeCatalogue, ...releasedReads]);
         expect(answer).toBeNull();
@@ -490,9 +525,11 @@ for (const scenario of [
       expect(second).toBe(0);
       expect(replay.status).toBe("replaced");
       expect(calls).toHaveLength(callCount);
-      expect(await Bun.file(noticePath).exists()).toBe(
-        scenario === "pre-send" || unknown || missingRoute || scenario === "retired-instructions"
-      );
+      const reported =
+        scenario === "pre-send" || unknown || missingRoute || scenario === "retired-instructions";
+      expect(await Bun.file(privateReportPath).exists()).toBe(reported);
+      expect(await Bun.file(noticePath).exists()).toBe(attested);
+      expect(comments).toHaveLength(attested ? 1 : 0);
       expect(await Bun.file(ledgerPath).text()).not.toContain(bearer);
     } finally {
       server.stop(true);

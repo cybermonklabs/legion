@@ -1,4 +1,4 @@
-import type { ActCheck, ActContext, ActReceipt, ActWrite } from "../../lib/act-types.ts";
+import type { ActContext, ActReceipt, ActWrite } from "../../lib/act-types.ts";
 import { field, stringField } from "../../lib/json.ts";
 import { repositoryName } from "../code-owner-reviews/review-api.ts";
 import {
@@ -86,10 +86,7 @@ export async function currentRun(api: DeploymentReads, id: number): Promise<Run>
   return run;
 }
 
-export function changedRun(run: Run, bound: BoundDeployment): string | undefined {
-  if (run.attempt !== bound.attempt) {
-    return `GitHub shows attempt ${run.attempt}. The judgement was for attempt ${bound.attempt}.`;
-  }
+export function changedDeploymentIdentity(run: Run, bound: BoundDeployment): string | undefined {
   if (run.head !== bound.head || run.workflowFile !== bound.workflow) {
     return "The deployment run's head or workflow file changed.";
   }
@@ -101,61 +98,25 @@ export function deploymentReceipt(
   run: Run,
   job?: GateJob
 ): ActReceipt {
-  const id = positiveId(review.id);
-  const reviewAttempt = positiveId(review.run_attempt);
-  const actedAt = instant(review.submitted_at) ?? instant(review.created_at);
   const gateLink = deploymentUrl(bound.repository, bound.id, bound.environment.id);
-  const sourceUrl = URL.parse(stringField(review, "html_url"));
-  const link =
-    sourceUrl?.origin === "https://github.com" &&
-    !sourceUrl.username &&
-    !sourceUrl.password &&
-    sourceUrl.pathname.toLowerCase() === `/${bound.repository}${bound.path}`
-      ? stringField(review, "html_url")
-      : gateLink;
+  const binding = job
+    ? `${bound.id}/${run.attempt}/${bound.environment.id}`
+    : `${bound.id}/${bound.environment.id}`;
   return {
-    source_id: id
-      ? String(id)
-      : `${bound.id}/${reviewAttempt ?? bound.attempt}/${bound.environment.id}:${stringField(review, "comment").split("\n").at(-1)}`,
-    source_id_kind: id ? "native" : "intent_marker",
-    ...(actedAt && { acted_at: actedAt }),
-    link,
+    source_id: `${binding}:${stringField(review, "comment").split("\n").at(-1)}`,
+    source_id_kind: "intent_marker",
+    link: gateLink,
     read_back: {
       review,
       run,
       ...(job && { job }),
       environment: bound.environment,
       judged_attempt: bound.attempt,
+      ...(job
+        ? { [bound.state === "approved" ? "approved_attempt" : "rejected_attempt"]: run.attempt }
+        : { attempt_attribution: "unknown" }),
       write_binding: "run_and_environment",
-    },
-  };
-}
-
-export function changedDeploymentReceipt(
-  bound: BoundDeployment,
-  run: Run,
-  matches: readonly Record<string, unknown>[],
-  reason: string
-): ActCheck {
-  const review = matches.length === 1 ? matches[0] : undefined;
-  const attempt = positiveId(review?.run_attempt);
-  if (review && attempt !== undefined && attempt !== bound.attempt)
-    return {
-      status: "stale",
-      receipt: deploymentReceipt(bound, review, run),
-      reason: `${reason} GitHub recorded the decision on attempt ${attempt}. No reversal was sent to the replacement attempt.`,
-    };
-  if (review && attempt === bound.attempt && run.attempt !== bound.attempt)
-    return { status: "confirmed", receipt: deploymentReceipt(bound, review, run) };
-  return {
-    status: "unknown",
-    reason: `${reason} GitHub did not prove which attempt received the run-level decision.`,
-    read_back: {
-      run,
-      judged_attempt: bound.attempt,
-      environment: bound.environment,
-      write_binding: "run_and_environment",
-      ...(review ? { review } : { matching_reviews: matches }),
+      attempt_condition: "unsupported",
     },
   };
 }

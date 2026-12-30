@@ -36,12 +36,17 @@ export function linkedGitHubItem(question: string): string | undefined {
 }
 
 export function linkedReceiptMatches(receipt: WakeFields, githubItem: string) {
+  if (
+    receipt.type !== "confirmed" ||
+    typeof receipt.item !== "string" ||
+    receipt.item.toLowerCase() !== githubItem.toLowerCase()
+  )
+    return false;
+  if (receipt.kind === "deployments") return /#environment-\d+$/i.test(githubItem);
+  if (receipt.kind !== "code_owner_reviews") return false;
   return (
-    receipt.type === "confirmed" &&
-    (receipt.kind === "code_owner_reviews" || receipt.kind === "deployments") &&
-    typeof receipt.item === "string" &&
-    receipt.item.toLowerCase() === githubItem.toLowerCase() &&
-    (receipt.kind !== "deployments" || /#environment-\d+$/i.test(githubItem))
+    field(field(receipt.read_back, "review"), "state") !== "DISMISSED" &&
+    field(receipt.read_back, "head_change") === undefined
   );
 }
 
@@ -141,6 +146,18 @@ export async function prepareLinkedQuestion(
       : review.action === "approve"
         ? "approved the pull request"
         : "requested changes";
+  const attempt = field(
+    review.read_back,
+    review.action === "approve" ? "approved_attempt" : "rejected_attempt"
+  );
+  const qualification =
+    review.kind !== "deployments"
+      ? ""
+      : field(review.read_back, "attempt_attribution") === "unknown"
+        ? " for this run and environment. GitHub did not identify the attempt"
+        : typeof attempt === "number"
+          ? ` on attempt ${attempt}`
+          : "";
   const { revision: instructionsRevision } = await readJudgeInstructions(fresh, project, records);
   return ledger.append(
     newEntry({
@@ -160,7 +177,7 @@ export async function prepareLinkedQuestion(
       instructions_revision: instructionsRevision,
       sample_draw: sample,
       sample: sample < fresh.sample,
-      act_text: `I ${statement}. [GitHub decision](${reviewLink})`,
+      act_text: `I ${statement}${qualification}. [GitHub decision](${reviewLink})`,
       evidence: [{ link: reviewLink, quote: stringField(review, "act_text") }],
       confirms_act: review.id,
     }),

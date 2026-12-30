@@ -25,11 +25,12 @@ export interface ActReceipt {
   acted_at?: string;
   token_id?: string;
   link: string;
+  decision?: string;
   read_back: Record<string, unknown>;
 }
 
 export type ActCheck =
-  | { status: "confirmed"; receipt: ActReceipt }
+  | { status: "confirmed"; receipt: ActReceipt; reason?: string }
   | { status: "unknown"; reason: string; read_back?: Record<string, unknown> }
   | { status: "stale"; receipt: ActReceipt; reason: string; undo?: ActWrite };
 

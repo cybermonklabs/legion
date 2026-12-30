@@ -6,12 +6,12 @@ import type {
   PreparedAct,
   UndoCheck,
 } from "../../lib/act-types.ts";
-import { stringField } from "../../lib/json.ts";
+import { field, stringField } from "../../lib/json.ts";
+import { positiveId } from "../deployments/api.ts";
 import { packetGateJob } from "../deployments/workflow-job.ts";
 import {
   type BoundDeployment,
-  changedDeploymentReceipt,
-  changedRun,
+  changedDeploymentIdentity,
   currentRun,
   deploymentAct,
   deploymentReceipt,
@@ -29,8 +29,9 @@ export async function prepareDeploymentAct(
 ): Promise<PreparedAct> {
   const { api, bound } = deploymentAct(ctx, read);
   const run = await currentRun(api, bound.id);
-  const changed = changedRun(run, bound);
-  if (changed) return { status: "changed", reason: changed };
+  const changed = changedDeploymentIdentity(run, bound);
+  if (changed || run.attempt < bound.attempt)
+    return { status: "changed", reason: changed ?? "GitHub returned an older workflow attempt." };
   if (run.status !== "waiting")
     return { status: "answered", reason: "The deployment run stopped waiting." };
   const pending = await pendingGate(api, bound.id, bound.environment);
@@ -48,10 +49,33 @@ export async function prepareDeploymentAct(
     if (refusal) return refusal;
   }
   const { job } = await packetGateJob(api, run, bound.environment, true);
+  if (job?.name !== bound.job.name || (run.attempt === bound.attempt && job.id !== bound.job.id)) {
+    return {
+      status: "changed",
+      reason: "GitHub did not bind the pending environment to the judged job.",
+    };
+  }
+  const write = deploymentWrite(api, bound, bound.state, ctx.text);
+  const refreshed = await refreshDeploymentAct(ctx, write, read);
+  return refreshed.status === "ready" ? { status: "ready", write } : refreshed;
+}
+
+export async function refreshDeploymentAct(
+  ctx: ActContext,
+  write: ActWrite,
+  read: GitHubRead
+): Promise<PreparedAct & { observed_attempt?: number }> {
+  const { api, bound } = deploymentAct(ctx, read);
+  if (!isDeepStrictEqual(write, deploymentWrite(api, bound, bound.state, ctx.text)))
+    return { status: "changed", reason: "The prepared deployment request changed." };
+  const observed = await currentRun(api, bound.id);
   const live = await pendingGate(api, bound.id, bound.environment);
   const final = await currentRun(api, bound.id);
-  const moved = changedRun(final, bound);
-  if (moved) return { status: "changed", reason: moved };
+  const moved = changedDeploymentIdentity(final, bound);
+  if (moved || final.attempt < bound.attempt)
+    return { status: "changed", reason: moved ?? "GitHub returned an older workflow attempt." };
+  if (observed.attempt !== final.attempt || changedDeploymentIdentity(observed, bound))
+    return { status: "changed", reason: "The deployment run changed while GitHub read its gate." };
   if (
     final.status !== "waiting" ||
     !live ||
@@ -64,13 +88,7 @@ export async function prepareDeploymentAct(
       reason: "The judged environment no longer waits for this owner's decision.",
     };
   }
-  if (job?.id !== bound.job.id || job.name !== bound.job.name) {
-    return {
-      status: "changed",
-      reason: "GitHub did not bind the pending environment to the judged job.",
-    };
-  }
-  return { status: "ready", write: deploymentWrite(api, bound, bound.state, ctx.text) };
+  return { status: "ready", write, observed_attempt: final.attempt };
 }
 
 function exactReview(
@@ -95,16 +113,8 @@ function reversalComment(ctx: ActContext) {
 export async function verifyDeploymentAct(ctx: ActContext, read: GitHubRead): Promise<ActCheck> {
   const { api, bound } = deploymentAct(ctx, read);
   const run = await currentRun(api, bound.id);
-  const matchingReviews = async () => {
-    const history = await gateReviews(api, bound.id, bound.environment);
-    return {
-      history,
-      matches: history.filter((review) => exactReview(ctx, review, ctx.text, bound.state)),
-    };
-  };
-  const { history, matches } = await matchingReviews();
-  const moved = changedRun(run, bound);
-  if (moved) return changedDeploymentReceipt(bound, run, matches, moved);
+  const history = await gateReviews(api, bound.id, bound.environment);
+  const matches = history.filter((review) => exactReview(ctx, review, ctx.text, bound.state));
   const [review] = matches;
   if (matches.length !== 1 || !review) {
     return {
@@ -113,86 +123,105 @@ export async function verifyDeploymentAct(ctx: ActContext, read: GitHubRead): Pr
         "GitHub did not return one decision by the owner with the exact act text and environment.",
     };
   }
-  if (review.run_attempt !== undefined && review.run_attempt !== bound.attempt)
-    return changedDeploymentReceipt(bound, run, matches, "The review names a different attempt.");
-  const initialGate = await pendingGate(api, bound.id, bound.environment);
-  const { job } = await packetGateJob(api, run, bound.environment, Boolean(initialGate));
-  if (job?.id !== bound.job.id || job.name !== bound.job.name) {
-    const current = await currentRun(api, bound.id);
-    const changed = changedRun(current, bound);
-    if (changed)
-      return changedDeploymentReceipt(bound, current, (await matchingReviews()).matches, changed);
-    return { status: "unknown", reason: "GitHub did not bind the decision to the judged job." };
-  }
-  let replacement: string | undefined;
-  if (bound.state === "approved") {
-    try {
-      replacement = await readNewerGate(api, run, bound, "approved");
-    } catch (error) {
-      return {
-        status: "unknown",
-        reason: error instanceof Error ? error.message : String(error),
-        read_back: deploymentReceipt(bound, review, run, job).read_back,
-      };
-    }
-  }
-  const pending = replacement ? await pendingGate(api, bound.id, bound.environment) : undefined;
-  const pendingJob = pending
-    ? (await packetGateJob(api, run, bound.environment, true).catch(() => undefined))?.job
-    : undefined;
-  const live =
-    pendingJob?.id === bound.job.id && pendingJob.name === bound.job.name
-      ? await pendingGate(api, bound.id, bound.environment)
-      : undefined;
-  const comment = reversalComment(ctx);
-  const rejections = history.filter((row) => exactReview(ctx, row, comment, "rejected"));
-  const rejected = rejections.length === 1 && rejections[0]?.run_attempt === bound.attempt;
-  const released =
-    replacement &&
-    !live &&
-    rejections.length === 0 &&
-    (await releasedJob(api, bound).catch(() => undefined));
-  const final = await currentRun(api, bound.id);
-  const changed = changedRun(final, bound);
-  if (changed)
-    return changedDeploymentReceipt(bound, final, (await matchingReviews()).matches, changed);
-  const receipt = deploymentReceipt(bound, review, final, job);
-  if (!replacement) return { status: "confirmed", receipt };
-  const reason = `GitHub accepted an approval of a superseded run. The newer run is ${replacement}.`;
-  const reviewable =
-    live?.environment.name === bound.environment.name && live.owned && live.eligible;
-  const outcome = rejected
-    ? "rejected"
-    : rejections.length
-      ? "unconfirmed_rejection"
-      : reviewable
-        ? "pending"
-        : released
-          ? "released"
-          : "unavailable";
-  receipt.read_back = {
-    ...receipt.read_back,
-    replacement,
-    outcome,
-    ...(rejections.length > 0 && { observed_rejections: rejections }),
-    ...(released && { released_job: released }),
-  };
-  if (reviewable && rejections.length === 0) {
+  const observedAttempt = positiveId(field(ctx.entry, "write_observed_attempt"));
+  const writeAttempt = observedAttempt ?? bound.attempt;
+  const runReceipt = deploymentReceipt(bound, review, run);
+  const readBack = runReceipt.read_back;
+  if (observedAttempt !== undefined) readBack.write_observed_attempt = observedAttempt;
+  const changed = changedDeploymentIdentity(run, bound);
+  if (changed || writeAttempt < bound.attempt || run.attempt < bound.attempt) {
     return {
-      status: "stale",
-      receipt,
-      reason,
-      undo: deploymentWrite(api, bound, "rejected", comment),
+      status: "unknown",
+      reason: changed ?? "GitHub did not return the judged deployment run or a later attempt.",
+      read_back: readBack,
     };
   }
-  const result = {
-    rejected: "GitHub recorded the proxy's rejection.",
-    unconfirmed_rejection: "GitHub did not prove a unique rejection of the judged attempt.",
-    pending: "The deployment is still pending.",
-    unavailable: "GitHub offers no rejection for this gate and did not confirm job release.",
-    released: "GitHub shows that the judged job has passed its gate.",
-  }[outcome];
-  return { status: "stale", receipt, reason: `${reason} ${result}` };
+  const attemptUnknown = {
+    status: "confirmed",
+    reason:
+      "GitHub recorded the decision for the judged run and environment. The write has no attempt condition, and the read-back could not prove which attempt received it.",
+    receipt: runReceipt,
+  } as const;
+  if (run.attempt !== writeAttempt) return attemptUnknown;
+
+  const evidence = await (async () => {
+    const gate = await pendingGate(api, bound.id, bound.environment);
+    const { job } = await packetGateJob(api, run, bound.environment, Boolean(gate));
+    return { job, checked: await currentRun(api, bound.id) };
+  })().catch(() => undefined);
+  if (!evidence) return attemptUnknown;
+  const { checked, job } = evidence;
+  const changedDuringRead = changedDeploymentIdentity(checked, bound);
+  if (changedDuringRead) {
+    return {
+      status: "unknown",
+      reason: changedDuringRead,
+      read_back: { ...readBack, current_run: checked },
+    };
+  }
+  if (checked.attempt !== run.attempt) {
+    readBack.current_run = checked;
+    return attemptUnknown;
+  }
+  if (!job) return attemptUnknown;
+  if (job.name !== bound.job.name || (run.attempt === bound.attempt && job.id !== bound.job.id)) {
+    return {
+      status: "unknown",
+      reason: "GitHub did not bind the decision to the judged job.",
+      read_back: readBack,
+    };
+  }
+
+  const receipt = deploymentReceipt(bound, review, checked, job);
+  if (checked.attempt !== bound.attempt) {
+    return {
+      status: "confirmed",
+      receipt,
+      reason: `GitHub recorded the decision on attempt ${checked.attempt}. The judgement named attempt ${bound.attempt}. GitHub accepts the write by run and environment, so a rerun can receive it.`,
+    };
+  }
+  if (bound.state !== "approved") return { status: "confirmed", receipt };
+
+  try {
+    const replacement = await readNewerGate(api, checked, bound, "approved");
+    if (replacement) {
+      receipt.read_back.replacement = replacement;
+      receipt.read_back.supersession = "order_unknown";
+      receipt.read_back.needs_review = true;
+    }
+    const pending = replacement ? await pendingGate(api, bound.id, bound.environment) : undefined;
+    const released =
+      replacement && !pending ? await releasedJob(api, bound).catch(() => undefined) : undefined;
+    const current = await currentRun(api, bound.id);
+    if (current.attempt !== checked.attempt || changedDeploymentIdentity(current, bound)) {
+      receipt.read_back.current_run = current;
+      return {
+        status: "confirmed",
+        receipt,
+        reason: `GitHub recorded the decision on attempt ${checked.attempt}. The run changed during read-back. Its current attempt is ${current.attempt}.`,
+      };
+    }
+    if (!replacement) return { status: "confirmed", receipt };
+    receipt.read_back.outcome = pending ? "pending" : released ? "released" : "unavailable";
+    if (released) receipt.read_back.released_job = released;
+    const state = pending
+      ? "The original gate is still pending."
+      : released
+        ? "The original job passed its gate."
+        : "GitHub could not confirm that the original job passed its gate.";
+    return {
+      status: "confirmed",
+      receipt,
+      reason: `GitHub shows a newer approved run at ${replacement}. Its approval history does not establish which approval came first. ${state}`,
+    };
+  } catch (error) {
+    receipt.read_back.supersession = "lookup_failed";
+    return {
+      status: "confirmed",
+      receipt,
+      reason: `GitHub recorded the original decision. The replacement lookup could not be completed. ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
 }
 
 export async function verifyDeploymentUndo(
@@ -204,13 +233,24 @@ export async function verifyDeploymentUndo(
   const comment = reversalComment(ctx);
   if (!isDeepStrictEqual(write, deploymentWrite(api, bound, "rejected", comment)))
     return { confirmed: false };
+  const observed = await currentRun(api, bound.id);
   const history = await gateReviews(api, bound.id, bound.environment);
   const run = await currentRun(api, bound.id);
   const matches = history.filter((row) => exactReview(ctx, row, comment, "rejected"));
   const review = matches.length === 1 ? matches[0] : undefined;
   if (!review) return { confirmed: false };
   return {
-    confirmed: review.run_attempt === bound.attempt,
-    read_back: deploymentReceipt(bound, review, run).read_back,
+    confirmed:
+      observed.attempt === bound.attempt &&
+      run.attempt === bound.attempt &&
+      !changedDeploymentIdentity(observed, bound) &&
+      !changedDeploymentIdentity(run, bound),
+    read_back: {
+      review,
+      run,
+      judged_attempt: bound.attempt,
+      write_binding: "run_and_environment",
+      attempt_condition: "unsupported",
+    },
   };
 }

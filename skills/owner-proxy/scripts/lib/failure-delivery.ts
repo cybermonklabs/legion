@@ -1,10 +1,25 @@
-import { captureCommand } from "./commands.ts";
+import { type CommandResult, captureCommand, captureDispatchNoticeCommand } from "./commands.ts";
+import { type NativeNoticeReceipt, sendNativeNotice } from "./failure-native-notice.ts";
 import type { ReportDelivery } from "./failure-report.ts";
 import { field } from "./json.ts";
 import { recordName, recordSlug } from "./record-doc.ts";
+import { sendWakeReportPost } from "./wake-report-limit.ts";
 
 async function run(command: string[], stdin?: string): Promise<string> {
   const result = await captureCommand(command, { timeoutMs: 30_000, stdin });
+  return commandOutput(command, result);
+}
+
+async function runNotice(
+  command: ["dispatch", "api" | "comment", ...string[]],
+  path: string,
+  stdin?: string
+): Promise<string> {
+  const result = await captureDispatchNoticeCommand(command, path, { timeoutMs: 30_000, stdin });
+  return commandOutput(command, result);
+}
+
+function commandOutput(command: string[], result: CommandResult): string {
   if (result.code === 0) return result.stdout;
   if (
     command[0] === "envoy" &&
@@ -67,33 +82,98 @@ async function documentId(delivery: Extract<ReportDelivery, { channel: "ask" }>)
   return id;
 }
 
-export async function sendFailure(delivery: ReportDelivery): Promise<string | undefined> {
+export async function sendFailure(
+  delivery: ReportDelivery
+): Promise<string | NativeNoticeReceipt | undefined> {
   switch (delivery.channel) {
-    case "comment":
-      await run(
-        [
-          "dispatch",
-          "comment",
-          "--ref",
-          delivery.issue,
-          "--mention-person",
-          delivery.owner,
-          "--body-file",
-          "-",
-        ],
-        delivery.body
-      );
+    case "comment": {
+      const issue = /^(?:dispatch:\/\/)?([A-Z][A-Z0-9]*-\d+)$/.exec(delivery.issue)?.[1];
+      if (!issue) throw new Error("An owner report requires a Dispatch issue key");
+      const path = `/api/v1/issues/${issue}/comments`;
+      const command: ["dispatch", "comment", ...string[]] = [
+        "dispatch",
+        "comment",
+        "--ref",
+        delivery.issue,
+        "--mention-person",
+        delivery.owner,
+        "--body-file",
+        "-",
+      ];
+      const summarize = async (count: number) => {
+        const body = `${count} additional owner proxy reports were deferred.`;
+        if (delivery.notice) await runNotice(command, path, body);
+        else await run(command, body);
+      };
+      if (delivery.notice) {
+        return sendNativeNotice(
+          {
+            notice: delivery.notice,
+            path,
+            body: delivery.body,
+            recipient: delivery.owner,
+            question: false,
+          },
+          async (readPath) => JSON.parse(await run(["dispatch", "api", "--path", readPath])),
+          async (body) => {
+            await runNotice(command, path, body);
+          },
+          summarize
+        );
+      }
+      const sent = await sendWakeReportPost(async () => {
+        await run(command, delivery.body);
+      }, summarize);
+      if (!sent) throw new Error("Dispatch notice deferred by the wake limit");
       break;
+    }
     case "ask": {
       const issue = /^dispatch:\/\/([A-Z][A-Z0-9]*-\d+)\//.exec(delivery.document ?? "")?.[1];
       const path = issue
         ? `/api/v1/issues/${encodeURIComponent(issue)}/asks`
         : `/api/v1/artifacts/${encodeURIComponent(await documentId(delivery))}/asks`;
-      const output = await run(
-        ["dispatch", "api", "--method", "POST", "--path", path, "--body-file", "-"],
-        JSON.stringify({ asked_of: delivery.asked_of, question: delivery.body })
-      );
-      const id = field(JSON.parse(output), "id");
+      const post = async (body: string, actor?: { kind: string; id: string }): Promise<unknown> => {
+        const command: ["dispatch", "api", ...string[]] = [
+          "dispatch",
+          "api",
+          "--method",
+          "POST",
+          "--path",
+          path,
+          "--body-file",
+          "-",
+        ];
+        const input = JSON.stringify({
+          asked_of: delivery.asked_of,
+          question: body,
+          ...(actor && { actor: { kind: actor.kind, id: actor.id } }),
+        });
+        return JSON.parse(
+          delivery.notice ? await runNotice(command, path, input) : await run(command, input)
+        );
+      };
+      const summarize = async (count: number) => {
+        await post(`${count} additional owner proxy reports were deferred.`);
+      };
+      if (delivery.notice) {
+        return sendNativeNotice(
+          {
+            notice: delivery.notice,
+            path,
+            body: delivery.body,
+            recipient: delivery.asked_of,
+            question: true,
+          },
+          async (readPath) => JSON.parse(await run(["dispatch", "api", "--path", readPath])),
+          post,
+          summarize
+        );
+      }
+      let id: unknown;
+      const sent = await sendWakeReportPost(async () => {
+        id = field(await post(delivery.body), "id");
+      }, summarize);
+      if (!sent) throw new Error("Dispatch notice deferred by the wake limit");
       if (typeof id !== "string")
         throw new Error("Dispatch returned no ask ID for the owner report");
       return id;

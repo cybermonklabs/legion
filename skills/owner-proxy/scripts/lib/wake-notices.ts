@@ -1,12 +1,9 @@
 import type { WorkItem } from "../kinds/registry.ts";
-import type { ProxyFailure } from "./failure-report.ts";
-import { stringField } from "./json.ts";
+import { actNotice } from "./failure-notice.ts";
 import { VERDICT_AFTER_ARRIVAL_MS, VERDICT_AFTER_FREE_MS } from "./wake-queue.ts";
 import { itemKey, stableRevision, type WakeState } from "./wake-state.ts";
 
-export function isActNotice({ type }: ProxyFailure) {
-  return type === "unknown_write" || type === "stale_caught" || type === "pre_send_failure";
-}
+export { isActNotice } from "./failure-notice.ts";
 
 export async function reportActNotices(state: WakeState): Promise<void> {
   const attempted = new Set(
@@ -15,34 +12,8 @@ export async function reportActNotices(state: WakeState): Promise<void> {
       .flatMap((row) => [row.attempted_key, row.failure_key])
   );
   for (const entry of state.records) {
-    const item = stringField(entry, "item");
-    if (!item) continue;
-    const type =
-      entry.type === "unknown"
-        ? "unknown_write"
-        : entry.type === "stale_caught" && entry.state !== "undo_pending"
-          ? "stale_caught"
-          : entry.act_failure === "pre_send_failure"
-            ? "pre_send_failure"
-            : undefined;
-    if (!type) continue;
-    const key = `${type}:${entry.id}`;
-    if (attempted.has(key)) continue;
-    const message = [
-      stringField(entry, "reason") || `The write for ${item} has no confirmed source receipt.`,
-      type === "stale_caught" && stringField(entry, "undo_state"),
-    ]
-      .filter(Boolean)
-      .join(". ");
-    await state.report({
-      type,
-      key,
-      message,
-      at: entry.at,
-      item,
-      kind: entry.kind,
-      session: stringField(entry, "judge_session") || undefined,
-    });
+    const failure = actNotice(entry);
+    if (failure && !attempted.has(failure.key)) await state.report(failure);
   }
 }
 

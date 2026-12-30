@@ -1,9 +1,5 @@
 import { expect, test } from "bun:test";
-import {
-  prepareGitHubAct,
-  verifyGitHubAct,
-  verifyGitHubUndo,
-} from "../../../skills/owner-proxy/scripts/kinds/github/acts.ts";
+import * as githubActs from "../../../skills/owner-proxy/scripts/kinds/github/acts.ts";
 import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
 import type {
   ActContext,
@@ -11,6 +7,8 @@ import type {
   PreparedAct,
 } from "../../../skills/owner-proxy/scripts/lib/act-types.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+
+const { prepareGitHubAct, verifyGitHubAct, verifyGitHubUndo } = githubActs;
 
 const repo = "example/service";
 const path = "/repos/example/service";
@@ -91,7 +89,7 @@ function fixture() {
     [41, "Deploy"],
     [42, "Deploy"],
   ]);
-  const jobId = (id: number) => (id === 41 ? 821 : 822);
+  const jobId = (id: number, attempt: number) => (id === 41 ? 821 : 822) + (attempt - 1) * 100;
   const calls: string[] = [];
   const writes: ActWrite[] = [];
   const afterRead = new Map<string, () => void>();
@@ -125,19 +123,19 @@ function fixture() {
             environment: "stage",
             created_at: created,
             creator: { login: "github-actions[bot]", type: "Bot" },
-            log_url: `${base}/${id}/job/${jobId(id)}`,
+            log_url: `${base}/${id}/job/${jobId(id, attempt)}`,
           },
         ]);
       }
       const job = {
-        id: jobId(id),
+        id: jobId(id, attempt),
         run_id: id,
         run_attempt: attempt,
         head_sha: sha,
         name: jobNames.get(id),
         status: gates.get(id)?.length ? "waiting" : "in_progress",
       };
-      if (request === `/actions/jobs/${jobId(id)}`) return respond(job);
+      if (request === `/actions/jobs/${jobId(id, attempt)}`) return respond(job);
       if (request === `${sourcePath}/attempts/${attempt}/jobs?per_page=100`) {
         return respond({ total_count: 1, jobs: [job] });
       }
@@ -148,9 +146,9 @@ function fixture() {
     runRows.push(next);
     next.status = "in_progress";
     gates.set(next.id, []);
-    history.set(next.id, [{ ...approval, id: 6721, comment: "The newer run was approved" }]);
+    history.set(next.id, [{ ...approval, comment: "The newer run was approved" }]);
   }
-  function send(write: ActWrite, recordAttempt = true) {
+  function send(write: ActWrite) {
     expect(write.path).toBe(actionPath);
     expect(write.method).toBe("POST");
     const { state, environment_ids, comment } = write.body;
@@ -160,12 +158,10 @@ function fixture() {
     writes.push(write);
     if (!gates.get(41)?.length) return new Response(null, { status: 422 });
     history.get(41)?.push({
-      id: 6192 + writes.length - 1,
       user: owner,
       environments: [environment],
       state,
       comment,
-      ...(recordAttempt && { run_attempt: old.run_attempt }),
     });
     if (state === "rejected") gates.set(41, []);
     return Response.json([{ id: 241, environment: "stage", sha: oldSha }]);
@@ -186,6 +182,39 @@ function fixture() {
   };
 }
 
+test.each(["gate release", "jobs read failure"] as const)(
+  "keeps the proved run decision when attempt evidence is interrupted by %s",
+  async (change) => {
+    const f = fixture();
+    const prepared = await prepareGitHubAct(context, f.read);
+    if (prepared.status !== "ready") throw new Error("Expected an approval request");
+    expect(f.send(prepared.write).ok).toBe(true);
+    const jobsPath = `${path}/actions/runs/41/attempts/1/jobs?per_page=100`;
+    if (change === "gate release")
+      f.afterRead.set(actionPath, () => {
+        f.gates.set(41, []);
+        f.old.status = "in_progress";
+      });
+    const reads: string[] = [];
+    const read: GitHubRead = (config, repository, route) => {
+      reads.push(route);
+      return change === "jobs read failure" && route === jobsPath
+        ? Promise.resolve(new Response(null, { status: 502 }))
+        : f.read(config, repository, route);
+    };
+    const checked = await verifyGitHubAct(context, read);
+    expect(reads).toContain(jobsPath);
+    expect(checked).toMatchObject({
+      status: "confirmed",
+      reason: expect.any(String),
+      receipt: { link: oldItem, read_back: { review: approval, attempt_attribution: "unknown" } },
+    });
+    if (checked.status !== "confirmed") throw new Error("Expected a confirmed run decision");
+    expect(checked.receipt.read_back).not.toHaveProperty("approved_attempt");
+    expect(checked).not.toHaveProperty("undo");
+  }
+);
+
 const ready = {
   status: "ready",
   write: {
@@ -204,89 +233,92 @@ test("a newer waiting run cannot supersede an already accepted approval", async 
   f.old.status = "in_progress";
 
   const checked = await verifyGitHubAct(context, f.read);
-  expect(checked).toMatchObject({ status: "confirmed", receipt: { source_id: "6192" } });
+  expect(checked).toMatchObject({
+    status: "confirmed",
+    receipt: {
+      source_id_kind: "intent_marker",
+      read_back: { approved_attempt: 1, review: approval },
+    },
+  });
   expect(checked).not.toHaveProperty("undo");
 });
 
-test("detects a newer same-job run after the final read and rejects only the still-pending old gate", async () => {
-  const f = fixture();
-  expect(await prepareGitHubAct(context, f.read)).toEqual(ready);
-  expect(f.calls.at(-1)).toBe(`${path}/actions/runs/41`);
-  f.plantApprovedReplacement();
-  expect(f.send(ready.write).ok).toBe(true);
-  f.old.status = "in_progress";
-  const verified = await verifyGitHubAct(context, f.read);
-  expect(verified).toMatchObject({
-    status: "stale",
-    receipt: {
-      link: oldItem,
-      read_back: { review: { id: 6192, ...approval }, replacement: newItem, outcome: "pending" },
-    },
-    undo: {
-      path: actionPath,
-      method: "POST",
-      body: { state: "rejected", environment_ids: [environment.id] },
-    },
-  });
-  if (verified.status !== "stale" || !verified.undo)
-    throw new Error("Expected a rejection request");
-  const reversal = { ...approval, state: "rejected", comment: "An independent review" };
-  expect(await verifyGitHubUndo(context, verified.undo, f.read)).toMatchObject({
-    confirmed: false,
-  });
-  f.history.get(41)?.push(reversal);
-  expect(await verifyGitHubUndo(context, verified.undo, f.read)).toMatchObject({
-    confirmed: false,
-  });
-  expect(f.send(verified.undo).ok).toBe(true);
-  expect(await verifyGitHubUndo(context, verified.undo, f.read)).toMatchObject({
-    confirmed: true,
-    read_back: {
-      review: { id: 6193, state: "rejected", run_attempt: 1 },
-      judged_attempt: 1,
-    },
-  });
-  expect(f.writes).toEqual([ready.write, verified.undo]);
-});
+test.each(["before the POST", "after the POST", "during read-back"] as const)(
+  "preserves the exact deployment decision when a replacement approves %s without source timestamps",
+  async (order) => {
+    const f = fixture();
+    expect(await prepareGitHubAct(context, f.read)).toEqual(ready);
+    expect(f.calls.at(-1)).toBe(`${path}/actions/runs/41`);
+    if (order === "before the POST") f.plantApprovedReplacement();
+    expect(f.send(ready.write).ok).toBe(true);
+    if (order === "after the POST") f.plantApprovedReplacement();
+    if (order === "during read-back")
+      f.afterRead.set(`${path}/actions/runs/41/approvals?per_page=100`, f.plantApprovedReplacement);
+    f.old.status = "in_progress";
 
-test("stale deployment preserves a replacement-attempt rejection without confirming it", async () => {
+    const checked = await verifyGitHubAct(context, f.read);
+    expect(checked).toMatchObject({
+      status: "confirmed",
+      reason: expect.any(String),
+      receipt: {
+        source_id_kind: "intent_marker",
+        link: oldItem,
+        read_back: {
+          review: approval,
+          approved_attempt: 1,
+          attempt_condition: "unsupported",
+          replacement: newItem,
+          supersession: "order_unknown",
+          outcome: "pending",
+        },
+      },
+    });
+    expect(checked).not.toHaveProperty("undo");
+    expect(f.writes).toEqual([ready.write]);
+  }
+);
+
+test("does not attribute a recorded rejection to the original attempt when GitHub reruns the run", async () => {
   const f = fixture();
-  expect(await prepareGitHubAct(context, f.read)).toEqual(ready);
-  expect(f.send(ready.write).ok).toBe(true);
-  f.plantApprovedReplacement();
-  const checked = await verifyGitHubAct(context, f.read);
-  if (checked.status !== "stale" || !checked.undo) throw new Error("Expected a rejection request");
+  const rejection: ActWrite = {
+    path: actionPath,
+    method: "POST",
+    body: {
+      state: "rejected",
+      environment_ids: [8],
+      comment: `${text}\n\nThe owner's proxy rejects this superseded deployment.`,
+    },
+  };
   f.old.run_attempt = 2;
-  expect(f.send(checked.undo).ok).toBe(true);
-  expect(await verifyGitHubUndo(context, checked.undo, f.read)).toMatchObject({
+  expect(f.send(rejection).ok).toBe(true);
+  expect(await verifyGitHubUndo(context, rejection, f.read)).toMatchObject({
     confirmed: false,
     read_back: {
-      review: { id: 6193, state: "rejected", run_attempt: 2 },
+      review: { comment: rejection.body.comment, state: "rejected" },
       judged_attempt: 1,
       run: { attempt: 2 },
     },
   });
 });
 
-test("stale deployment does not offer rejection if its gate closes during the last job read", async () => {
+test("records the original job release when its gate closes during replacement read-back", async () => {
   const f = fixture();
   expect(await prepareGitHubAct(context, f.read)).toEqual(ready);
   expect(f.send(ready.write).ok).toBe(true);
   f.plantApprovedReplacement();
   f.old.status = "in_progress";
   f.afterRead.set(`${path}/actions/runs/42/attempts/1/jobs?per_page=100`, () => {
-    f.afterRead.set(`${path}/actions/runs/41/attempts/1/jobs?per_page=100`, () => {
-      f.gates.set(41, []);
-    });
+    f.gates.set(41, []);
   });
 
   const checked = await verifyGitHubAct(context, f.read);
   expect(f.gates.get(41)).toEqual([]);
   expect(checked).not.toHaveProperty("undo");
   expect(checked).toMatchObject({
-    status: "stale",
+    status: "confirmed",
+    reason: expect.any(String),
     receipt: {
-      source_id: "6192",
+      source_id_kind: "intent_marker",
       read_back: { replacement: newItem, outcome: "released" },
     },
   });
@@ -308,8 +340,11 @@ test("stale deployment does not use approval from a replacement that reruns duri
   expect(f.next.run_attempt).toBe(2);
   expect(checked).not.toHaveProperty("undo");
   expect(checked).toMatchObject({
-    status: "unknown",
-    read_back: { review: { id: 6192, run_attempt: 1 }, judged_attempt: 1 },
+    status: "confirmed",
+    reason: expect.any(String),
+    receipt: {
+      read_back: { review: approval, approved_attempt: 1, supersession: "lookup_failed" },
+    },
   });
   expect(f.writes).toEqual([ready.write]);
 });
@@ -322,40 +357,31 @@ test("stale deployment does not use approval history while the replacement gate 
   f.gates.set(42, pending);
 
   const checked = await verifyGitHubAct(context, f.read);
-  expect(checked).toMatchObject({ status: "confirmed", receipt: { source_id: "6192" } });
+  expect(checked).toMatchObject({
+    status: "confirmed",
+    receipt: { source_id_kind: "intent_marker", read_back: { review: approval } },
+  });
   expect(checked).not.toHaveProperty("undo");
 });
 
-test("stale deployment retains an attempt-less rejection without confirming or repeating it", async () => {
+test("keeps a confirmed deployment decision if the replacement list read fails", async () => {
   const f = fixture();
   expect(await prepareGitHubAct(context, f.read)).toEqual(ready);
   expect(f.send(ready.write).ok).toBe(true);
-  f.plantApprovedReplacement();
-  const checked = await verifyGitHubAct(context, f.read);
-  if (checked.status !== "stale" || !checked.undo) throw new Error("Expected a rejection request");
-  expect(f.send(checked.undo, false).ok).toBe(true);
-
-  expect(await verifyGitHubUndo(context, checked.undo, f.read)).toMatchObject({
-    confirmed: false,
-    read_back: {
-      review: { id: 6193, state: "rejected", comment: checked.undo.body.comment },
-      judged_attempt: 1,
-      run: { attempt: 1 },
-    },
-  });
-  const rechecked = await verifyGitHubAct(context, f.read);
-  expect(rechecked).toMatchObject({
-    status: "stale",
+  const read: GitHubRead = (config, repository, route) =>
+    route.startsWith(`${path}/actions/runs?`)
+      ? Promise.resolve(new Response(null, { status: 502 }))
+      : f.read(config, repository, route);
+  const checked = await verifyGitHubAct(context, read);
+  expect(checked).toMatchObject({
+    status: "confirmed",
+    reason: expect.any(String),
     receipt: {
-      source_id: "6192",
-      read_back: {
-        outcome: "unconfirmed_rejection",
-        observed_rejections: [{ id: 6193 }],
-      },
+      link: oldItem,
+      read_back: { review: approval, job: { id: 821 }, supersession: "lookup_failed" },
     },
   });
-  expect(rechecked).not.toHaveProperty("undo");
-  expect(f.writes).toHaveLength(2);
+  expect(checked).not.toHaveProperty("undo");
 });
 
 test("records a released stale approval without inventing a native review ID or timestamp", async () => {
@@ -367,7 +393,7 @@ test("records a released stale approval without inventing a native review ID or 
   f.history.set(41, [approval]);
   const checked = await verifyGitHubAct(context, f.read);
   expect(checked).toMatchObject({
-    status: "stale",
+    status: "confirmed",
     reason: expect.stringContaining(newItem),
     receipt: {
       link: oldItem,
@@ -375,7 +401,7 @@ test("records a released stale approval without inventing a native review ID or 
     },
   });
   expect(checked).not.toHaveProperty("undo");
-  if (checked.status === "stale") {
+  if (checked.status === "confirmed") {
     expect(checked.receipt).toMatchObject({
       source_id: "41/1/8:Owner proxy act intent (judge session).",
       source_id_kind: "intent_marker",
@@ -392,34 +418,116 @@ test("does not confirm a different writer with the same login", async () => {
   expect(await verifyGitHubAct(context, f.read)).toMatchObject({ status: "confirmed" });
 });
 
-test("preserves evidence of a write accepted during a rerun of the same deployment", async () => {
+test("confirms the run and environment when a rerun leaves the receiving attempt unresolved", async () => {
   const f = fixture();
   const prepared = await prepareGitHubAct(context, f.read);
-  expect(prepared).toEqual(ready);
   if (prepared.status !== "ready") throw new Error("Expected an approval request");
   f.old.run_attempt = 2;
   expect(f.send(prepared.write).ok).toBe(true);
-  const acceptedOnRerun = {
-    ...approval,
-    id: 6192,
-    run_attempt: 2,
-  };
   const checked = await verifyGitHubAct(context, f.read);
   expect(checked).toMatchObject({
-    status: "stale",
-    receipt: { source_id: "6192", read_back: { review: acceptedOnRerun, judged_attempt: 1 } },
+    status: "confirmed",
+    reason: expect.any(String),
+    receipt: {
+      link: oldItem,
+      read_back: {
+        review: approval,
+        judged_attempt: 1,
+        run: { attempt: 2 },
+        attempt_attribution: "unknown",
+        write_binding: "run_and_environment",
+      },
+    },
+  });
+  if (checked.status !== "confirmed") throw new Error("Expected a confirmed run decision");
+  expect(checked.receipt.read_back).not.toHaveProperty("approved_attempt");
+  expect(checked).not.toHaveProperty("undo");
+});
+
+test("keeps the original attempt independently proved before a rerun during the replacement lookup", async () => {
+  const f = fixture();
+  expect(await prepareGitHubAct(context, f.read)).toEqual(ready);
+  expect(f.send(ready.write).ok).toBe(true);
+  const query = new URLSearchParams({ created: `>=${created}`, per_page: "100" });
+  f.afterRead.set(`${path}/actions/runs?${query}`, () => {
+    f.old.run_attempt = 2;
+  });
+  const checked = await verifyGitHubAct(context, f.read);
+  expect(checked).toMatchObject({
+    status: "confirmed",
+    reason: expect.any(String),
+    receipt: {
+      read_back: {
+        review: approval,
+        approved_attempt: 1,
+        job: { id: 821 },
+        current_run: { attempt: 2 },
+      },
+    },
   });
   expect(checked).not.toHaveProperty("undo");
 });
 
-test("keeps the matched source decision when GitHub cannot identify its attempt", async () => {
+test("attributes the approval to a different attempt when matching pre-POST and source observations prove it", async () => {
+  const f = fixture();
+  expect(await prepareGitHubAct(context, f.read)).toEqual(ready);
+  f.old.run_attempt = 2;
+  const refreshed = await githubActs.refreshGitHubAct(context, ready.write, f.read);
+  expect(refreshed).toEqual({ ...ready, observed_attempt: 2 });
+  expect(f.send(ready.write).ok).toBe(true);
+  const observed = { ...context, entry: { ...entry, write_observed_attempt: 2 } };
+  const checked = await verifyGitHubAct(observed, f.read);
+  expect(checked).toMatchObject({
+    status: "confirmed",
+    reason: expect.any(String),
+    receipt: {
+      link: oldItem,
+      read_back: { review: approval, judged_attempt: 1, approved_attempt: 2, job: { id: 921 } },
+    },
+  });
+  expect(checked).not.toHaveProperty("undo");
+});
+
+test.each(["environment ID", "head SHA", "workflow path"] as const)(
+  "refresh refuses a prepared deployment when the %s changes before the send",
+  async (changed) => {
+    const f = fixture();
+    expect(await prepareGitHubAct(context, f.read)).toEqual(ready);
+    if (changed === "environment ID") {
+      f.gates.set(41, [{ ...pending[0], environment: { ...environment, id: 9 } }]);
+    } else if (changed === "head SHA") {
+      f.old.head_sha = newSha;
+    } else {
+      f.old.path = ".github/workflows/other-deploy.yml";
+    }
+    const refreshed = await githubActs.refreshGitHubAct(context, ready.write, f.read);
+    if (refreshed.status === "ready") f.send(refreshed.write);
+    expect(refreshed.status).toBe(changed === "environment ID" ? "answered" : "changed");
+    expect(f.writes).toEqual([]);
+    expect(f.history.get(41)).toEqual([]);
+  }
+);
+
+test("refresh refuses a deployment when GitHub reruns between the gate and run reads", async () => {
+  const f = fixture();
+  expect(await prepareGitHubAct(context, f.read)).toEqual(ready);
+  f.afterRead.set(actionPath, () => {
+    f.old.run_attempt = 2;
+  });
+  expect(await githubActs.refreshGitHubAct(context, ready.write, f.read)).toMatchObject({
+    status: "changed",
+  });
+  expect(f.writes).toEqual([]);
+});
+
+test("does not confirm a native decision when the source changes the judged SHA", async () => {
   const f = fixture();
   expect((await prepareGitHubAct(context, f.read)).status).toBe("ready");
-  f.old.run_attempt = 2;
+  f.old.head_sha = f.next.head_sha;
   f.history.set(41, [approval]);
   expect(await verifyGitHubAct(context, f.read)).toMatchObject({
     status: "unknown",
-    read_back: { review: approval, judged_attempt: 1, run: { attempt: 2 } },
+    read_back: { review: approval, run: { head: f.next.head_sha } },
   });
 });
 

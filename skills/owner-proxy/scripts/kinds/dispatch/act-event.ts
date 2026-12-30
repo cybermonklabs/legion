@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ActContext } from "../../lib/act-types.ts";
+import { isDispatchEventId } from "../../lib/dispatch-answer-receipt.ts";
 import { field, stringField } from "../../lib/json.ts";
 import { EVENT_PAGE_SIZE, readDispatchEventIndex } from "./source.ts";
 
@@ -8,19 +10,16 @@ function matchingAct(ctx: ActContext, act: unknown, tokenId: string) {
   return field(act, "session") === ctx.entry.judge_session && field(act, "token_id") === tokenId;
 }
 
-function eventId(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
-}
-
 export async function dispatchAnswerEvent(
   ctx: ActContext,
   ask: string,
   at: string,
+  readBack: unknown,
   tokenId: string,
   get: Get
 ) {
   const candidates = Array.isArray(ctx.entry.write_event_ids)
-    ? ctx.entry.write_event_ids.filter(eventId)
+    ? ctx.entry.write_event_ids.filter(isDispatchEventId)
     : [];
   const kind = ctx.entry.kind === "questions" ? "ask" : "approval";
   const project = ctx.entry.project ?? "";
@@ -41,6 +40,7 @@ export async function dispatchAnswerEvent(
       field(actor, "kind") === "user" &&
       stringField(actor, "id").toLowerCase() === ctx.config.owner.email.toLowerCase() &&
       field(answer, "text") === ctx.text &&
+      isDeepStrictEqual(field(answer, "selected") ?? [], field(readBack, "selected") ?? []) &&
       matchingAct(ctx, field(actor, "act"), tokenId) &&
       matchingAct(ctx, field(answer, "act"), tokenId)
     )
@@ -49,7 +49,7 @@ export async function dispatchAnswerEvent(
   for (const id of new Set(candidates)) await check(id);
   if (matching.length > 0) return matching.length === 1 ? matching[0] : undefined;
   const head = ctx.entry.source_event_head;
-  if (head !== 0 && !eventId(head)) return;
+  if (head !== 0 && !isDispatchEventId(head)) return;
   let after = head;
   for (let page = 0; page < 4; page++) {
     const events = await readDispatchEventIndex(ctx.config, after, (_, path) => get(path));

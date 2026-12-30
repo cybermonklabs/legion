@@ -53,6 +53,7 @@ export interface WakeRuntime {
   reportActiveGrants?(state: WakeState): Promise<void>;
   session?: string;
   report(failure: ProxyFailure, previous?: ReportProgress): Promise<ReportAttempt>;
+  reportNotice?(failure: ProxyFailure): Promise<WakeEntry | undefined>;
   alwaysAsk: readonly string[];
   judgeRunning?(session: string): boolean;
   reconcile?: boolean;

@@ -7,10 +7,17 @@ import type {
 } from "../../lib/act-types.ts";
 import {
   prepareDeploymentAct,
+  refreshDeploymentAct,
   verifyDeploymentAct,
   verifyDeploymentUndo,
 } from "./act-deployment.ts";
-import { prepareReviewAct, verifyReviewAct, verifyReviewUndo } from "./act-review.ts";
+import {
+  prepareReviewAct,
+  refreshReviewAct,
+  refreshReviewUndo,
+  verifyReviewAct,
+  verifyReviewUndo,
+} from "./act-review.ts";
 import { type GitHubRead, readAsGitHubOwner } from "./transport.ts";
 
 export async function prepareGitHubAct(
@@ -25,6 +32,29 @@ export async function prepareGitHubAct(
     default:
       throw new Error("The entry does not name a GitHub act.");
   }
+}
+
+export async function refreshGitHubAct(
+  ctx: ActContext,
+  write: ActWrite,
+  read: GitHubRead
+): Promise<PreparedAct & { observed_attempt?: number }> {
+  switch (ctx.entry.kind) {
+    case "code_owner_reviews":
+      return refreshReviewAct(ctx, write, read);
+    case "deployments":
+      return refreshDeploymentAct(ctx, write, read);
+    default:
+      throw new Error("The entry does not name a GitHub act.");
+  }
+}
+
+export async function refreshGitHubUndo(
+  ctx: ActContext,
+  write: ActWrite,
+  read: GitHubRead
+): Promise<boolean> {
+  return ctx.entry.kind === "code_owner_reviews" && (await refreshReviewUndo(ctx, write, read));
 }
 
 export async function verifyGitHubAct(

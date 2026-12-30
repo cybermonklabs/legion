@@ -85,12 +85,9 @@ async function prepareAuthority(dir: string) {
   return { path, principles, writer, config, grant, saveGrant, intent };
 }
 
-test.each([
-  ["changed", "The verdict’s instruction revision changed before sending."],
-  ["unreadable", "The verdict’s current instruction revision could not be confirmed."],
-] as const)(
-  "refuses to send with a distinct reason when instructions are %s",
-  async (state, reason) => {
+test.each(["changed", "unreadable"] as const)(
+  "refuses to send with a distinct cause when instructions are %s",
+  async (state) => {
     const dir = await mkdtemp(join(tmpdir(), "owner-proxy-act-authority-"));
     try {
       const { principles, writer, config, grant, intent } = await prepareAuthority(dir);
@@ -99,7 +96,9 @@ test.each([
       await expect(check(records)).resolves.toBeUndefined();
       if (state === "changed") await Bun.write(principles, "Wait for the synthetic review.");
       else await rm(principles);
-      await expect(check(records)).rejects.toThrow(reason);
+      const refusal = await check(records).catch((error: unknown) => error);
+      expect(refusal).toBeInstanceOf(ActAuthorityChanged);
+      expect((refusal as ActAuthorityChanged).cause).toBe(`instructions_${state}`);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

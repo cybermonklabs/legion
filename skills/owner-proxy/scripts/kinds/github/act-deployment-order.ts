@@ -3,7 +3,6 @@ import {
   deploymentUrl,
   type Environment,
   environmentOf,
-  positiveId,
   type Run,
   rows,
   runOf,
@@ -24,21 +23,14 @@ export async function gateReviews(api: DeploymentReads, runId: number, gate: Env
 export function approvalState(
   reviews: readonly Record<string, unknown>[],
   run: Run,
-  confirmedComment?: string
+  confirmed?: { comment: string; attempt?: number }
 ): "approved" | "unknown" | "none" {
-  const applicable = reviews.filter(
-    ({ run_attempt }) => run_attempt === undefined || positiveId(run_attempt) === run.attempt
-  );
-  const approvals = applicable.filter(({ state }) => state === "approved");
+  const approvals = reviews.filter(({ state }) => state === "approved");
   if (!approvals.length) return "none";
-  if (applicable.some(({ state }) => state === "rejected")) return "unknown";
-  return approvals.some((row) =>
-    confirmedComment
-      ? row.comment === confirmedComment
-      : run.attempt === 1 || row.run_attempt === run.attempt
-  )
-    ? "approved"
-    : "unknown";
+  if (reviews.some(({ state }) => state === "rejected")) return "unknown";
+  if (confirmed && !approvals.some(({ comment }) => comment === confirmed.comment))
+    return "unknown";
+  return run.attempt === 1 || confirmed?.attempt === run.attempt ? "approved" : "unknown";
 }
 
 export async function readNewerGate(

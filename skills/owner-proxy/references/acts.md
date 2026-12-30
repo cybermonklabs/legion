@@ -7,15 +7,24 @@ The parent makes a facts packet and an argument packet for each item. The argume
 | Kind | Write and binding | Read before and after the write |
 | --- | --- | --- |
 | `approvals` | Approve or request changes on the request, using each judged document and its listed version. | Read the request and every document version. Check that the request is open and each version is current. Read the reviews at the source and verify the verdict and version of every document in the request. |
-| `questions` | Answer a Dispatch ask with a fitting offered option or in your own words. Bind the write to the ask's `edited_at`. Link the evidence behind the answer. | Read the ask's state and `edited_at`. Read the answer from the ask after writing. |
-| `code_owner_reviews` | Approve or request changes at the judged `commit_id`. | Read the pull request's head and review request. Read back the review and verify its head, then compare with the current head. |
-| `deployments` | Approve or reject the judged run at its environment gate. Bind the act to its run ID, attempt and environment IDs. | Read the run, its gate and newer runs for the same job. Read the review decision and current gate state from the source. |
+| `questions` | Answer a Dispatch ask with a fitting offered option or in your own words. Bind the write to the ask's `edited_at`. Link the evidence behind the answer. | Read the ask's state and `edited_at`. Verify the selected options in both the answer history and the numbered answer event. |
+| `code_owner_reviews` | Approve or request changes at the judged `commit_id`. | Read the pull request's head and review request. Read back the exact review and compare its submission time with source evidence of any head movement. |
+| `deployments` | Approve or reject the judged run at its environment gate. Bind to the run, head SHA, workflow path, and environment ID. | Read the run, its gate and newer runs for the same job. Verify that the judged gate still waits immediately before sending. Read back the exact decision and record the attempt when GitHub proves it. |
 
 1. **Run the act.** From the judge that recorded the verdict run `bun "$SKILL_DIR/scripts/owner-proxy.ts" act --entry <verdict-id> --config <path>`. The judge runner also calls this path after it records its verdict. The command reloads the configuration and ledger, checks the current source revision, and uses the broker's recorded write grant for one act. A sampled verdict stays in the ledger.
 
-2. **Read the receipt.** Find the confirmed row with the original `judge_session`, the authenticated `token_id`, and the source receipt in `source_id`. `mode_scope` records whether the owner's round or the item's project round authorized the act. On Dispatch, `source_event_id` holds the numeric ID of the independently read `ask.answered` event. `source_id` holds the same ID as text, and `source_id_kind` is `event`. An approval's `read_back.reviews` also holds the review of each requested document. A GitHub review uses its review ID. If a deployment approval history lacks a native row ID, the matching comment identifies the act in its run, attempt and environment. Both ledger backends carry these fields.
+2. **Read the receipt.** Find the confirmed row with the original `judge_session`, the authenticated `token_id`, and the source receipt in `source_id`.
+   `mode_scope` records whether the owner's round or the item's project round authorized the act.
+   A Dispatch receipt links to the independently read `ask.answered` event and records that event in `source_event_id`.
+   An approval also records each requested document's review in `read_back.reviews`.
+   A GitHub review uses its review ID.
+   A deployment receipt ties the decision text to its run and environment.
+   GitHub does not offer an attempt condition on the deployment write.
+   The receipt records a proved attempt difference or uncertainty, and the proxy reports it once to the owner.
 
 3. **Recover a stopped judge.** Give `bun "$SKILL_DIR/scripts/owner-proxy.ts" act --entry <entry-id> --recover --config <path>` to a recovery worker. It takes the original judge's process lock. It cancels an unsent intent and reads back a `sending` or `sent` intent. An `unknown` result leaves the item for the owner. A `stale_caught` row records the source receipt and the outcome of any reversal.
+   A reversal requires source evidence that the disqualifying change came before the original write.
+   When that order is unclear, keep the original receipt and report what the source could establish.
 
 ## Deployment verdict
 

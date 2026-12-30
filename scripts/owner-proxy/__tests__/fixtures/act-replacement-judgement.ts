@@ -31,7 +31,6 @@ const question = "Proceed with the synthetic change?";
 
 interface ModelRead {
   session: string;
-  message: string;
   principle: string;
 }
 
@@ -74,7 +73,7 @@ async function runModel() {
   }
   let principle = "";
   for await (const line of createInterface({ input: process.stdin })) {
-    const { id, message } = JSON.parse(line) as { id: string; message: string };
+    const { id } = JSON.parse(line) as { id: string };
     if (!reader && id === "judgement-1") {
       for (const name of [
         "owner_proxy_facts",
@@ -91,7 +90,7 @@ async function runModel() {
       const session = process.argv[process.argv.indexOf("--session-id") + 1];
       await Bun.write(
         join(directory, "fixture-model.json"),
-        JSON.stringify({ session, message, principle })
+        JSON.stringify({ session, principle })
       );
     }
     const reply = reader

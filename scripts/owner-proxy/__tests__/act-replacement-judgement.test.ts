@@ -46,7 +46,7 @@ test("a cancelled stale act queues a judge that reads the replacement instructio
     expect(result.cancelled).toMatchObject({
       judge_session: result.original.session,
       verdict_id: result.original.verdict?.id,
-      reason: "The verdict’s instruction revision changed before sending.",
+      authority_cause: "instructions_changed",
       state: "retry",
     });
     expect(result.original.types).toEqual([
@@ -69,16 +69,12 @@ test("a cancelled stale act queues a judge that reads the replacement instructio
       mode: "decide",
     });
     expect(result.newRevision).not.toBe(result.oldRevision);
-    const firstPrompt =
-      "Call owner_proxy_facts, dispatch_decision_support, then owner_proxy_instructions.";
     expect(result.original.model).toMatchObject({
       session: result.original.session,
-      message: expect.stringContaining(firstPrompt),
       principle: "Approve the synthetic fixture change.",
     });
     expect(result.replacement?.model).toMatchObject({
       session: result.replacement?.session,
-      message: expect.stringContaining(firstPrompt),
       principle: "Hold the synthetic fixture change for the owner.",
     });
   } finally {

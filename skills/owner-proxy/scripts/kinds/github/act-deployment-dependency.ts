@@ -70,10 +70,11 @@ export async function replacementApproval(
   }
   const pending = await pendingGate(api, id, bound.environment);
   const comment = stringField(field(confirmation?.read_back, "review"), "comment");
+  const attempt = positiveId(field(confirmation?.read_back, "approved_attempt"));
   const approved = approvalState(
     await gateReviews(api, id, bound.environment),
     current,
-    comment || undefined
+    comment ? { comment, attempt } : undefined
   );
   if (pending && (!comment || approved !== "approved")) {
     return {
