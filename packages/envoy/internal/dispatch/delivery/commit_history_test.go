@@ -1821,7 +1821,7 @@ type storedHeadState struct {
 	origin                   creditOrigin
 }
 
-func (r *wholeHistoryRig) wantHeadState(t *testing.T, step string, want storedHeadState) {
+func (r *wholeHistoryRig) headState(t *testing.T, step string) storedHeadState {
 	t.Helper()
 	var got storedHeadState
 	if err := r.pool.QueryRow(r.ctx, `select checked_at is not null, base_sha_unordered, coalesce(base_sha, ''), coalesce(issue_key, ''), coalesce(credit_origin, 0)
@@ -1834,8 +1834,41 @@ func (r *wholeHistoryRig) wantHeadState(t *testing.T, step string, want storedHe
 		t.Fatalf("%s: list the stale heads: %v", step, err)
 	}
 	got.offered = slices.ContainsFunc(stale, func(head PullRequestHead) bool { return head.Number == r.h.number })
-	if got != want {
+	return got
+}
+
+func (r *wholeHistoryRig) wantHeadState(t *testing.T, step string, want storedHeadState) {
+	t.Helper()
+	if got := r.headState(t, step); got != want {
 		t.Errorf("%s: #%d's head row is %+v, want %+v", step, r.h.number, got, want)
+	}
+}
+
+func TestAnEventThatSaysOpenKeepsAMarkedRowsCertifiedCredit(t *testing.T) {
+	t.Parallel()
+	for _, event := range []struct{ name, at string }{
+		{"an older event", "2026-11-28T13:10:00Z"},
+		{"an event of the same second", "2026-11-28T13:30:00Z"},
+		{"a newer event", "2026-11-28T13:50:00Z"},
+	} {
+		t.Run(event.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 8690, false)
+			r.h.merged = false
+			r.linkTo(t, r.issues.own)
+			r.labeled(t, "opened", "2026-11-28T13:30:00Z")
+			certified := r.headState(t, "after the first event")
+			if !certified.read || certified.offered || certified.issue != r.issues.own || certified.origin != creditDirect {
+				t.Fatalf("#%d's head row is %+v, want it read and credited to %s by its link", r.h.number, certified, r.issues.own)
+			}
+			left, err := NewAttributor().LeaveClosedHeadsUnread(r.ctx, r.pool, gadgetsRepo, "main", strings.Repeat("1", 40), fmt.Sprintf("feat: the work (#%d)", r.h.number))
+			if err != nil || left != 1 {
+				t.Fatalf("the push that may have merged #%d marked %d rows (%v), want 1", r.h.number, left, err)
+			}
+			r.labeled(t, "late", event.at)
+			certified.read, certified.offered = false, true
+			r.wantHeadState(t, "after "+event.name+" on the marked row", certified)
+		})
 	}
 }
 

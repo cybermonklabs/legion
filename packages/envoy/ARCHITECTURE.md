@@ -1008,7 +1008,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A plan's read of the pull request a task names reads no whole-history comparison either: where the list may be cut, it takes the keys a whole read stored at the merged head and base, and otherwise credits from the list and files no keys from it.
   A pull request that has not merged is credited from the commits its writes read, and its keys are filed and taken under the parser's version.
   An intake event or reconcile pass retains immutable verified history separately from an application's outcome, so same-pass backfill and replay defer after rejection, while a distinct completion can reuse messages after fresh metadata validates the same immutable identity, head, base and held-repository identity and a new guarded application wins.
-  A history that GitHub refuses for good, of 10,000 commits or more or whose comparison counts another number of commits than the merged pull request, leaves incomplete a row whose issue only its commits can decide, and that read credits nobody from the cut list; a later results read at that head still can.
+  A history that GitHub refuses for good, of 10,000 commits or more or whose comparison counts another number of commits than the merged pull request, leaves incomplete a row whose issue its commits can still decide, and that read credits nobody from the cut list; a later results read at that head still can.
   A delivery step stamps only the matching merged head read, with the same head, base and positive immutable pull and held-repository identities, while its judgement still depends on commits, its base is unambiguous and no unread mark is newer than its read.
   An unmatched head, an ambiguous base or a newly linked issue remains eligible for an ordinary refresh, which judges the non-commit evidence even when the history remains permanently refused.
   An envelope that clears a cut-list credit preserves the unread mark its guarded head write left, including an older event's refusal and an ambiguous base in the same second.
@@ -1025,12 +1025,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An older backfill or merge completion that replaces the cut-list credit leaves the delivery row's inputs stale, while an answer older than a head that already holds whole-history credit stores its text as fresh where it names that head's own issue.
   Where it names another, a long history is not applied and a short one is stored stale.
 
-- While a repository ID is unknown, certified cut-list credit is kept by no read of GitHub as new as the row, and by no event as new that carries the repository's ID and the pull request's: an issue that the recorded IDs hold replaces it, and otherwise both rows credit nobody and the head row is incomplete, stamped read unless its read of the commits failed for now, and keeps the cut certificate as the sign that it waits.
+- While a repository ID is unknown, certified cut-list credit on a row that stores the pull request's IDs is kept by no read of GitHub as new as the row, and by no event as new that carries both IDs: an issue that the recorded IDs hold replaces it, and otherwise both rows credit nobody and the head row is incomplete and keeps the cut certificate as the sign that it waits.
   An event that carries neither ID keeps the credit of a row that stores them, as it keeps any credit that it cannot identify.
   An older event or read does not credit a waiting row, whose current title or body can be what it waits for, and does not leave it unread, because no read settles it before that ID is recorded.
   Such a write files the whole keys it read, and a delivery read as new as the row also stores its proof and fresh inputs; a stored walk reads nothing, so it leaves the cut credit for the next event or read.
   A waiting row stays incomplete through later events, refreshes, backfills and stored walks while it still needs the missing ID and names no issue that the recorded IDs hold, because a complete answer would say that the pull request has no issue.
-  A newer event that carries neither ID also ends the wait.
+  A newer event that carries neither ID also ends the wait of a row that stores them.
   No write clears a waiting row again, because a clear makes the delivery inputs stale and the next pass would repeat the whole read.
   Naming the credit or the read inputs ends the certificate, so each write that leaves a row waiting, the stamp of a refresh that GitHub refuses included, stores it again.
   The reconcile offers a waiting row that stands read a refresh once a project records the pull request's repository ID, and not before.
