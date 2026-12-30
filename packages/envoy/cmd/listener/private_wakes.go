@@ -112,7 +112,7 @@ func (s wakeSession) agentOf(projects []string) (agent, unread bool) {
 	if s.owner != "" && !slices.Contains(projects, s.owner) {
 		return false, false
 	}
-	return !s.unread && recorded && s.owner != "", s.unread
+	return !s.unread && (recorded || len(s.scopes) == 0) && s.owner != "", s.unread
 }
 
 func (s wakeSession) owners(private []string) (owners []string, judged bool) {
