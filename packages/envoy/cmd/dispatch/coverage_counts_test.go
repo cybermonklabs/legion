@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -340,17 +341,85 @@ func TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped(t *testing.T) {
 	}
 }
 
+func fillUnswitchedDatabase(t *testing.T, database *store.Store) map[string]string {
+	t.Helper()
+	fake := startAzureEmbeddingsFake(t)
+	identity := fake.identity(t, "embed-x")
+	upkeepExec(t, database, `insert into projects (key, name, default_assignee) values ('OLD', 'Older', 'alice')`)
+	upkeepExec(t, database, `insert into issues (key, project_key, number, title, created_by, rank, created_at)
+		select 'OLD-' || number, 'OLD', number, 'An issue ' || state, '{"kind":"user","id":"alice"}', 'A', now() - interval '9 hours'
+		from unnest(array['waiting', 'stale', 'stored', 'dead']) with ordinality as s(state, number)`)
+	upkeepExec(t, database, `select embeddings_enqueue_window('document_block', 'document_block/older#' || state, 'A window ' || state, array['b1'])
+		from unnest(array['waiting', 'stale', 'stored', 'dead']) as s(state)`)
+	upkeepExec(t, database, `update embeddings set embedding = array_fill(1::real, array[1536])::vector, model = $1,
+		embedded_hash = content_hash, embedded_at = now() where text_snapshot ~ 'stale|stored'`, identity)
+	upkeepExec(t, database, `update issues set title = title || ' since its vector' where title ~ 'stale'`)
+	upkeepExec(t, database, `select embeddings_enqueue_window(kind, id, text_snapshot || ' since its vector', covers)
+		from embeddings where kind = 'document_block' and text_snapshot ~ 'stale'`)
+	upkeepExec(t, database, `update embeddings set dead = true, dead_model = $1, confirmed_failures = 10, attempt_count = 12
+		where text_snapshot ~ 'dead'`, identity)
+	upkeepExec(t, database, `update embeddings set next_attempt_at = now() + interval '1 day', pending_since = now() - interval '1 hour' *
+		array_position(array['waiting', 'stale', 'stored', 'dead'], substring(text_snapshot from 'waiting|stale|stored|dead'))`)
+	storetest.QueuePendingEmbeddings(t, database)
+	return fake.settings("embed-x")
+}
+
+func requireFilledUnswitched(t *testing.T, database *store.Store) {
+	t.Helper()
+	if !upkeepSQLBool(t, database, `select activated_at is null and not search_upkeep_has_switched()
+		and search_upkeep_kept_triggers_stand() from search_upkeep_state where id`) {
+		t.Fatal("the filled database has switched before the server starts")
+	}
+	const want = "document_block dead, document_block stale, document_block stored, document_block waiting, " +
+		"issue dead, issue stale, issue stored, issue waiting"
+	var states string
+	upkeepRequire(t, database.Pool.QueryRow(t.Context(), `select coalesce(string_agg(kind || ' ' || state, ', ' order by kind, state), '')
+		from (select e.kind, case when e.dead then 'dead' when e.embedding is null then 'waiting'
+				when e.embedded_hash = e.content_hash then 'stored' else 'stale' end as state,
+				q.id is not null and (q.content_hash, q.dead) = (e.content_hash, e.dead) as queued
+			from embeddings e left join embedding_queue q using (kind, id)) item
+		where queued = (state <> 'stored')`).Scan(&states))
+	if states != want {
+		t.Fatalf("before the server starts the filled database holds %q, want %q, each but the stored ones queued", states, want)
+	}
+}
+
+func requireFilledStatesCounted(t *testing.T, process *dispatchProcess) {
+	t.Helper()
+	kinds := readUpkeepCoverage(t, process, upkeepCoveragePaths[0]).Kinds
+	for kind, got := range map[string]model.SearchCoverageCounts{"issue": kinds.Issue, "document_block": kinds.DocumentBlock} {
+		if got.Current < 1 || got.Lacking < 2 || got.Failed != 1 {
+			t.Errorf("%s: the route counts %+v at the end, want the stored, the waiting, the stale and the dead one among them", kind, got)
+		}
+	}
+}
+
 func TestTheCoverageRoutesServeBeforeActivationWithEitherMigrateStep(t *testing.T) {
 	t.Parallel()
-	for _, step := range []string{"on", "off"} {
-		t.Run(step, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, step string
+		filled     bool
+	}{
+		{"on", "on", false},
+		{"off", "off", false},
+		{"on, filled", "on", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.WithCoverageClock(t, storetest.Open(t))
 			env := stepEnvironment(t, database)
-			env["DISPATCH_MIGRATE_STEP"] = step
-			if step == "on" {
+			env["DISPATCH_MIGRATE_STEP"] = tc.step
+			var embedder map[string]string
+			if tc.filled {
+				embedder = fillUnswitchedDatabase(t, database)
+			}
+			if tc.step == "on" {
 				releaseResult(t, env, 0, "", "migrate")
 			}
+			if tc.filled {
+				requireFilledUnswitched(t, database)
+			}
+			maps.Copy(env, embedder)
 			env["DATABASE_URL"] = storetest.CoverageClockDSN(t, database)
 			hold := takeUpkeepLaneHold(t, database)
 			process := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, database), dispatchOptions{
@@ -379,36 +448,51 @@ func TestTheCoverageRoutesServeBeforeActivationWithEitherMigrateStep(t *testing.
 				return true
 			})
 			assertUpkeepRoutes(t, database, upkeepCoverageSource(t), process)
+			if tc.filled {
+				requireFilledStatesCounted(t, process)
+			}
 		})
 	}
 }
 
 func TestAnAPIOnlyServerKeepsCoverageExactWithoutAWorker(t *testing.T) {
 	t.Parallel()
-	database := storetest.WithCoverageClock(t, storetest.Open(t))
-	env := stepEnvironment(t, database)
-	env["DISPATCH_MIGRATE_STEP"] = "off"
-	env["DISPATCH_ROLES"] = "api"
-	env["DATABASE_URL"] = storetest.CoverageClockDSN(t, database)
-	process := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, database), dispatchOptions{
-		WebDist: env["DISPATCH_WEB_DIST"], Env: env,
-	})
-	process.waitHealthy(t)
-	waitReadyz(t, process)
-	assertUpkeepRoutes(t, database, readCoverageOracles(t).before, process)
-	process.call(t, http.MethodPost, "/api/v1/projects", `{"key":"COV","name":"Coverage"}`, http.StatusCreated)
-	var issue model.Issue
-	created := process.call(t, http.MethodPost, "/api/v1/issues",
-		`{"project":"COV","title":"An API-only write with no upkeep worker","force":true}`, http.StatusCreated)
-	if err := json.Unmarshal(created, &issue); err != nil || issue.Key == "" {
-		t.Fatalf("issue create returned %s: %v", created, err)
-	}
-	assertUpkeepRoutes(t, database, readCoverageOracles(t).before, process)
-	process.call(t, http.MethodPatch, "/api/v1/issues/"+issue.Key,
-		`{"title":"An API-only edit with no upkeep worker"}`, http.StatusOK)
-	assertUpkeepRoutes(t, database, readCoverageOracles(t).before, process)
-	if upkeepSQLBool(t, database, `select activated_at is not null from search_upkeep_state where id`) {
-		t.Fatal("the api-only process activated search upkeep without a worker")
+	for name, filled := range map[string]bool{"new": false, "filled": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.WithCoverageClock(t, storetest.Open(t))
+			env := stepEnvironment(t, database)
+			env["DISPATCH_MIGRATE_STEP"] = "off"
+			env["DISPATCH_ROLES"] = "api"
+			env["DATABASE_URL"] = storetest.CoverageClockDSN(t, database)
+			if filled {
+				maps.Copy(env, fillUnswitchedDatabase(t, database))
+				requireFilledUnswitched(t, database)
+			}
+			process := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, database), dispatchOptions{
+				WebDist: env["DISPATCH_WEB_DIST"], Env: env,
+			})
+			process.waitHealthy(t)
+			waitReadyz(t, process)
+			assertUpkeepRoutes(t, database, readCoverageOracles(t).before, process)
+			process.call(t, http.MethodPost, "/api/v1/projects", `{"key":"COV","name":"Coverage"}`, http.StatusCreated)
+			var issue model.Issue
+			created := process.call(t, http.MethodPost, "/api/v1/issues",
+				`{"project":"COV","title":"An API-only write with no upkeep worker","force":true}`, http.StatusCreated)
+			if err := json.Unmarshal(created, &issue); err != nil || issue.Key == "" {
+				t.Fatalf("issue create returned %s: %v", created, err)
+			}
+			assertUpkeepRoutes(t, database, readCoverageOracles(t).before, process)
+			process.call(t, http.MethodPatch, "/api/v1/issues/"+issue.Key,
+				`{"title":"An API-only edit with no upkeep worker"}`, http.StatusOK)
+			assertUpkeepRoutes(t, database, readCoverageOracles(t).before, process)
+			if upkeepSQLBool(t, database, `select activated_at is not null from search_upkeep_state where id`) {
+				t.Fatal("the api-only process activated search upkeep without a worker")
+			}
+			if filled {
+				requireFilledStatesCounted(t, process)
+			}
+		})
 	}
 }
 

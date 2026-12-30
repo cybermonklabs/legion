@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -194,19 +195,40 @@ func TestEachStepLocksOneTableUnderTheSwitch(t *testing.T) {
 func TestTheRetirementResumesAfterEveryPartWhileRequestsWrite(t *testing.T) {
 	t.Parallel()
 	store := openSwitchedStore(t)
+	switchExec(t, store.Pool, `insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
+		values ('SWIT', 1, 'live/arch', 'main', 1, '{"kind":"system","id":"test"}')`)
+	switchExec(t, store.Pool, `insert into architecture_snapshots (id, project_key, commit, files) values (906, 'SWIT', 'c1', '{}')`)
 	left := upkeepStanding(t, store)
 	calls := 0
 	for len(left) != 0 {
 		calls++
 		ctx, stop := context.WithCancel(t.Context())
-		store.retirementHooks.afterDrop = func(context.Context, string) { stop() }
+		var stopped []string
+		stopBefore := func(_ context.Context, name string) {
+			stopped = append(stopped, name)
+			stop()
+		}
+		store.retirementHooks = retirementHooks{beforeCheck: stopBefore, beforeCommit: stopBefore}
 		dropped, err := store.RetireSearchUpkeep(ctx)
+		stop()
+		if standing := upkeepStanding(t, store); !slices.Equal(standing, left) {
+			t.Fatalf("after a stop before the commit of %q %q stand, want %q", stopped, standing, left)
+		}
+		if !errors.Is(err, context.Canceled) || len(dropped) != 0 || len(stopped) != 1 {
+			t.Fatalf("stopped before the commit of %q, the retirement dropped %q, %v; want one stop, nothing dropped and %v", stopped, dropped, err, context.Canceled)
+		}
+		ctx, stop = context.WithCancel(t.Context())
+		store.retirementHooks = retirementHooks{afterDrop: func(context.Context, string) { stop() }}
+		dropped, err = store.RetireSearchUpkeep(ctx)
 		stop()
 		if err != nil && !errors.Is(err, context.Canceled) {
 			t.Fatalf("call %d: %v", calls, err)
 		}
 		if len(dropped) == 0 || len(dropped) > len(left) || !slices.Equal(dropped, left[:len(dropped)]) {
 			t.Fatalf("call %d dropped %q, want the first of %q", calls, dropped, left)
+		}
+		if last := dropped[len(dropped)-1]; last != stopped[0] {
+			t.Fatalf("call %d dropped the part that ends with %s, want the part stopped before, which ends with %s", calls, last, stopped[0])
 		}
 		left = left[len(dropped):]
 		if standing := upkeepStanding(t, store); !slices.Equal(standing, left) {
@@ -224,42 +246,172 @@ func TestTheRetirementResumesAfterEveryPartWhileRequestsWrite(t *testing.T) {
 			`select text_snapshot from embedding_queue where kind = 'document_block' and id = $1 || '#b1'`, window)
 		switchExec(t, store.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('issue', 'SWIT-' || $1::int, 'x', 'x')`, calls)
 		switchExec(t, store.Pool, `delete from embeddings where kind = 'issue' and id = 'SWIT-' || $1::int`, calls)
+		importer := beginSwitchTx(t, store)
+		switchExec(t, importer, `delete from components where project_key = 'SWIT' and source_id = 1`)
+		switchExec(t, importer, `insert into components (project_key, id, title, prose, paths, snapshot_id, source_id)
+			values ('SWIT', $1, $1, '', '{}', 906, 1)`, window)
+		if err := importer.Commit(context.Background()); err != nil {
+			t.Fatalf("replace the components after call %d: %v", calls, err)
+		}
+		switchExec(t, store.Pool, `insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id,
+				check_version, check_sha256, role, commit_sha, verdict, actor)
+			select issue_key, issue_key, id, 'k1', 1, 'digest', 'tester', repeat('a', 40), 'pass', '{"kind":"user","id":"alice"}'
+			from artifacts where issue_key = 'SWIT-' || $1::int`, calls)
+		switchExec(t, store.Pool, `insert into handoffs (issue_key, phase, version, body, author)
+			select 'SWIT-1', 'implement', coalesce(max(version), 0) + 1, '{}', '{"kind":"user","id":"alice"}'
+			from handoffs where issue_key = 'SWIT-1' and phase = 'implement'`)
+		requireSwitchText(t, store.Pool, "the component, the check results and the newest handoff", fmt.Sprintf("%s, %d, %d", window, calls, calls),
+			`select concat_ws(', ', (select string_agg(id, ' ') from components), (select count(*) from check_results), (select max(version) from handoffs))`)
 	}
 	if calls != 17 {
 		t.Errorf("the retirement took %d parts, want 4 indexes and 13 steps", calls)
 	}
 }
 
+// ActivateSearchUpkeepForTest runs the server's search upkeep worker until it activates. The external
+// test package sets it, since the worker's package imports this one.
+var ActivateSearchUpkeepForTest func(t *testing.T, store *Store)
+
+func openNewActivatedStore(t *testing.T) *Store {
+	t.Helper()
+	store := openTestStore(t)
+	ActivateSearchUpkeepForTest(t, store)
+	return store
+}
+
+func openStoreBeforeTheSwitchFunctions(t *testing.T) *Store {
+	t.Helper()
+	store := openTestStore(t)
+	if err := runDownScript(t, store, upkeepSwitchFunctionsFile, psqlStops); err != nil {
+		t.Fatalf("%s.down.sql: %v", upkeepSwitchFunctionsFile, err)
+	}
+	return store
+}
+
+func migrateToTheSwitchFunctions(t *testing.T, store *Store, switched, stand string) {
+	t.Helper()
+	requireSwitchText(t, store.Pool, "whether the kept triggers stand before the migration", "true", keptTriggersStand)
+	if err := store.Migrate(t.Context()); err != nil {
+		t.Fatalf("migrate to the switch functions: %v", err)
+	}
+	requireSwitchText(t, store.Pool, "the switch record after the migration", switched, upkeepSwitched)
+	requireSwitchText(t, store.Pool, "whether the kept triggers stand after the migration", stand, keptTriggersStand)
+}
+
+func openEmptyActivatedStore(t *testing.T) *Store {
+	t.Helper()
+	store := openStoreBeforeTheSwitchFunctions(t)
+	migrateToTheSwitchFunctions(t, store, "false", "true")
+	ActivateSearchUpkeepForTest(t, store)
+	return store
+}
+
+func openStoreActivatedBeforeTheSwitchFunctions(t *testing.T) *Store {
+	t.Helper()
+	store := openStoreBeforeTheSwitchFunctions(t)
+	seedSwitchProject(t, store)
+	insertSwitchIssue(t, store.Pool, 1, "Written before the switch")
+	enqueueSwitchWindows(t, store.Pool, switchWindow{"b1", "A window before the switch", []string{"b1"}})
+	ActivateSearchUpkeepForTest(t, store)
+	migrateToTheSwitchFunctions(t, store, "true", "false")
+	return store
+}
+
+type lockedUpkeepTable struct {
+	name, mode    string
+	before        []string
+	lockedEarlier bool
+}
+
+func tablesTheStepsLock() []lockedUpkeepTable {
+	var before []string
+	locked := map[string]bool{}
+	for _, index := range retiredUpkeepIndexes {
+		before = append(before, index.qualified(index.name))
+		locked[index.table] = true
+	}
+	tables := []lockedUpkeepTable{{name: "search_upkeep_switched", mode: "row share", before: slices.Clone(before)}}
+	for _, step := range retiredUpkeepSteps {
+		var names []string
+		for _, object := range step {
+			if object.kind != retiredUpkeepFunction {
+				names = append(names, cmp.Or(object.relation, object.name))
+			}
+		}
+		slices.Sort(names)
+		for _, name := range slices.Compact(names) {
+			tables = append(tables, lockedUpkeepTable{name, "row exclusive", slices.Clone(before), locked[name]})
+			locked[name] = true
+		}
+		before = append(before, qualifiedUpkeep(step)...)
+	}
+	return tables
+}
+
+func requireDeferralBehind(t *testing.T, store *Store, table lockedUpkeepTable) []string {
+	t.Helper()
+	standing := upkeepStanding(t, store)
+	left := standing
+	for len(left) != 0 && slices.Contains(table.before, left[0]) {
+		left = left[1:]
+	}
+	want := standing[:len(standing)-len(left)]
+	holder := beginSwitchTx(t, store)
+	hold := func() { switchExec(t, holder, "lock table public."+table.name+" in "+table.mode+" mode") }
+	if table.lockedEarlier && len(want) != 0 {
+		store.retirementHooks.afterDrop = func(_ context.Context, name string) {
+			if name == want[len(want)-1] {
+				hold()
+			}
+		}
+	} else {
+		hold()
+	}
+	dropped, err := store.RetireSearchUpkeep(t.Context())
+	store.retirementHooks.afterDrop = nil
+	if !errors.Is(err, ErrUpkeepRetirementDeferred) || !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || !slices.Equal(dropped, want) {
+		t.Fatalf("behind a %s lock of %s the retirement dropped %q, %v; want %q and a deferral at the lock timeout", table.mode, table.name, dropped, err, want)
+	}
+	if standing := upkeepStanding(t, store); !slices.Equal(standing, left) {
+		t.Fatalf("after the deferral behind %s %q stand, want %q", table.name, standing, left)
+	}
+	free := beginSwitchTx(t, store)
+	switchExec(t, free, `lock table public.search_upkeep_switched in row share mode nowait`)
+	for _, tx := range []interface{ Rollback(context.Context) error }{free, holder} {
+		if err := tx.Rollback(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dropped
+}
+
 func TestAStepBehindAHeldLockLeavesTheRestForTheNextTry(t *testing.T) {
 	t.Parallel()
+	tables := tablesTheStepsLock()
+	artifacts := slices.IndexFunc(tables, func(table lockedUpkeepTable) bool { return table.name == "artifacts" })
 	for _, tc := range []struct {
-		name, hold string
-		dropped    []string
+		name    string
+		open    func(*testing.T) *Store
+		held    []lockedUpkeepTable
+		dropped []string
 	}{
-		{"the release before at work", `lock table public.search_upkeep_switched in row share mode`, upkeepIndexesInOrder},
-		{"an open write of a later step's table", `lock table artifacts in row exclusive mode`, slices.Concat(upkeepIndexesInOrder, issuesUpkeepTriggers)},
+		{"the release before at work", openNewActivatedStore, tables[:1], upkeepIndexesInOrder},
+		{"an open write of a later step's table", openNewActivatedStore, tables[artifacts : artifacts+1], slices.Concat(upkeepIndexesInOrder, issuesUpkeepTriggers)},
+		{"each table in turn, new", openNewActivatedStore, tables, nil},
+		{"each table in turn, unswitched and empty", openEmptyActivatedStore, tables, nil},
+		{"each table in turn, switched", openStoreActivatedBeforeTheSwitchFunctions, tables, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			store := openSwitchedStore(t)
-			left := upkeepStanding(t, store)[len(tc.dropped):]
-			holder := beginSwitchTx(t, store)
-			switchExec(t, holder, tc.hold)
-			dropped, err := store.RetireSearchUpkeep(t.Context())
-			if !errors.Is(err, ErrUpkeepRetirementDeferred) || !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || !slices.Equal(dropped, tc.dropped) {
-				t.Fatalf("behind %q the retirement dropped %q, %v; want %q and a deferral at the lock timeout", tc.hold, dropped, err, tc.dropped)
+			store := tc.open(t)
+			var dropped []string
+			for _, table := range tc.held {
+				dropped = append(dropped, requireDeferralBehind(t, store, table)...)
 			}
-			if standing := upkeepStanding(t, store); !slices.Equal(standing, left) {
-				t.Fatalf("after the deferral %q stand, want %q", standing, left)
+			if tc.dropped != nil && !slices.Equal(dropped, tc.dropped) {
+				t.Fatalf("behind %s the retirement dropped %q, want %q", tc.held[0].name, dropped, tc.dropped)
 			}
-			free := beginSwitchTx(t, store)
-			switchExec(t, free, `lock table public.search_upkeep_switched in row share mode nowait`)
-			for _, tx := range []interface{ Rollback(context.Context) error }{free, holder} {
-				if err := tx.Rollback(context.Background()); err != nil {
-					t.Fatal(err)
-				}
-			}
-			requireRetirementCompletes(t, store, left)
+			requireRetirementCompletes(t, store, upkeepStanding(t, store))
 		})
 	}
 }

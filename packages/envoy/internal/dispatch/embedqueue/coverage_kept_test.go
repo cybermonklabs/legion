@@ -3,8 +3,12 @@ package embedqueue
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -257,5 +261,105 @@ func TestCoverageKeepsExactCountsAfterTheRealRetirement(t *testing.T) {
 	mustExec(t, db.Pool, `update search_upkeep_state set activated_at = null, ages_filled_at = null where id`)
 	if _, err := Coverage(t.Context(), db, configuredIdentity); !errors.Is(err, ErrCoverageNotFilled) {
 		t.Fatalf("coverage after an offline activation reset = %v, want %v", err, ErrCoverageNotFilled)
+	}
+}
+
+type betweenRetiredParts struct {
+	session atomic.Pointer[pgx.Conn]
+	parts   int
+	run     func()
+}
+
+func (b *betweenRetiredParts) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "pg_try_advisory_lock") {
+		b.session.Store(conn)
+	}
+	if conn == b.session.Load() && (data.SQL == "commit" || strings.HasPrefix(data.SQL, "drop index concurrently")) {
+		b.parts++
+	}
+	return ctx
+}
+
+func (b *betweenRetiredParts) TraceQueryEnd(_ context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if conn == b.session.Load() && conn.PgConn().TxStatus() == 'I' {
+		b.run()
+	}
+}
+
+const retiredPartsProject = "PART"
+
+func writeEveryCountedTable(t *testing.T, db *store.Store, number int) {
+	t.Helper()
+	key := fmt.Sprintf("%s-%d", retiredPartsProject, number)
+	seedIssue(t, db, retiredPartsProject, key, "An issue written between two parts")
+	document := seedSpec(t, db.Pool, retiredPartsProject, key, "A spec written between two parts")
+	mustExec(t, db.Pool, `select embedding_windows_enqueue('document_block', $1,
+		'[{"suffix":"b1","text":"A window written between two parts","covers":["b1"]}]')`, document)
+	if number > 1 {
+		withCoverageWrite(t, db, func(tx pgx.Tx) {
+			saveHeadIssueVector(t, tx, fmt.Sprintf("%s-%d", retiredPartsProject, number-1), configuredIdentity)
+		})
+	}
+	headWindowVector(t, db.Pool, key+"#stored", foreignIdentity, "A window stored between two parts", "2025-01-01")
+	insertComponent(t, db.Pool, retiredPartsProject, key, 907)
+	insertCheckResult(t, db.Pool, key, document)
+	mustExec(t, db.Pool, `insert into handoffs (issue_key, phase, version, body, author)
+		values ($1, 'implement', 1, '{}', '{"kind":"user","id":"alice"}')`, key)
+}
+
+func requireCoverageCountsItsSource(t *testing.T, db *store.Store, stage string) {
+	t.Helper()
+	storetest.WithCoverageComparison(t, db, true, func(time.Time) {
+		tx, err := db.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		for _, identity := range []string{configuredIdentity, foreignIdentity, ""} {
+			want, _ := coverageRowsOf(t, tx, headCoverageQuery, identity)
+			got, _ := reportRowsOf(readHeadCoverage(t, db, identity))
+			if !slices.Equal(got, want) {
+				t.Errorf("%s, identity %q:\n report %s\n source %s", stage, identity, strings.Join(got, "\n        "), strings.Join(want, "\n        "))
+			}
+		}
+	})
+}
+
+func TestCoverageCountsItsSourceBetweenEveryTwoRetiredParts(t *testing.T) {
+	t.Parallel()
+	db := storetest.WithCoverageClock(t, storetest.Open(t))
+	seedEveryCoverageState(t, db)
+	enqueueLegacyFixtures(t, db)
+	seedComponentsArchitecture(t, db.Pool, retiredPartsProject, 907)
+	stop := headCoverageWorker(t, db, nil)()
+	waitForHeadCoverage(t, db)
+	stop()
+
+	standing := func() []string {
+		names, err := store.RetiredUpkeepStanding(t.Context(), db.Pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return names
+	}
+	left, states := standing(), 0
+	requireCoverageCountsItsSource(t, db, "before the first part")
+	between := &betweenRetiredParts{run: func() {
+		after := standing()
+		if slices.Equal(after, left) {
+			return
+		}
+		gone := left[:len(left)-len(after)]
+		left = after
+		states++
+		requireCoverageCountsItsSource(t, db, fmt.Sprintf("once %q are gone", gone))
+		writeEveryCountedTable(t, db, states)
+		requireCoverageCountsItsSource(t, db, fmt.Sprintf("after the writes once %q are gone", gone))
+	}}
+	if _, err := storetest.TracedStore(t, db, between).RetireSearchUpkeep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 0 || states == 0 || states != between.parts {
+		t.Errorf("coverage was compared in %d states between the %d parts of the retirement, which left %q", states, between.parts, left)
 	}
 }
