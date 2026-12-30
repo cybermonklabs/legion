@@ -493,7 +493,10 @@ impl<'s> Up<'s> {
     }
 
     /// Settles these units, and says also why the next run starts those of which this one says so.
-    fn drive_and_later(&self, with_w: bool) -> (BTreeMap<String, End>, usize, BTreeMap<String, incremental::message::Why>) {
+    fn drive_and_later(
+        &self,
+        with_w: bool,
+    ) -> (BTreeMap<String, End>, usize, BTreeMap<String, incremental::message::Why>) {
         let mut units: Vec<Unit> = vec![unit("m"), needs("r", &["m"])];
         units[1].sees = self.in_part.then(|| vec![Seen::Asked(file(UP))]);
         if with_w {

@@ -233,6 +233,17 @@ Use them only if the new result is the same as one from nothing.
   Then only the newest result of the unit is kept, and only while that file is there: without it, the unit begins from nothing.
   Name the output that it reads of its last run in `parts`.
 
+- `own` names the places that are the unit's own doing, for a unit that looks at what it changed itself and does not say so in `asked`:
+  `{"changed": ["r/", "r/x"], "seen": ["r/x"], "listed": ["r"], "began": 1798608000000000000, "ended": 1798608001000000000}`.
+  `changed` has each path that the unit made, changed, renamed or removed and that is no output.
+  A directory that it only made ends with `/`; any other path stands for all below it too.
+  `seen` has those of them at which it looked after that, and `listed` the directories that it made and then listed.
+  A path is where the thing really is, with no link on the way to it, from the root or absolute.
+  `began` and `ended` are moments before and after all that the unit did, in nanoseconds of the system clock.
+  Without them the time counts from when the engine gave the unit out until it heard of the end, so give them where one process runs several units one after the other.
+  Where another unit that ran at the same time changed such a place, by its own `changed` or by an output, nobody knows what this one saw: its record is not used, the run says so and names the other unit and the place, and the next run starts it.
+  The other unit loses nothing by that, and neither do two units that only write to one place.
+
 An output that is a symbolic link is kept as the link: its text is the output, and the engine never reads through it to keep it, nor writes through it to put it back.
 A link in a directory that is an output is kept the same way.
 Where an output is itself a link, what it leads to is one more question of its unit, `file` or `tree` of the path that the link names from its own directory, as a reader of the output gets that; the unit runs when it is another one.
