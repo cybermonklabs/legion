@@ -418,6 +418,7 @@ func TestAStepOnProcessStartsTheDisplayTreeFillOnceReady(t *testing.T) {
 		made := textTreePartitionOf(t, database, version)
 		return made, made
 	})
+	process.awaitLinesQueuedSoFar(t)
 	if gate, start := process.logIndex(gateOpenedLine), process.logIndex(fillStarted); gate < 0 || start < gate {
 		t.Errorf("the display tree fill started at line %d of the log and the readiness gate opened at line %d; want the start after the gate", start, gate)
 	}
