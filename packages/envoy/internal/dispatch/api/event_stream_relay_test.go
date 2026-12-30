@@ -149,6 +149,40 @@ func TestTheEventStreamRelayUsesTheServersLogger(t *testing.T) {
 	})
 }
 
+type heldHorizonDB struct {
+	*store.Pool
+	asked chan struct{}
+}
+
+func (db heldHorizonDB) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
+	db.asked <- struct{}{}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestASubscriptionWaitsForABootMarkTakenAfterTheRelayWasMade(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	served := directServer(Deps{Store: database})
+	served.lifetime = t.Context()
+	asked := make(chan struct{}, 2)
+	served.horizonOnce.Do(func() {
+		served.eventHorizon = events.NewHorizon(heldHorizonDB{Pool: database.Pool, asked: asked})
+	})
+	relay := newEventStreamRelay(served, t.Context())
+	served.takeBootMark()
+	testwait.Receive(t, "the server's boot mark to ask for its connection", asked)
+
+	left, leave := context.WithCancel(t.Context())
+	leave()
+	if _, err := relay.Subscribe(left, liveEventsBuffer); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a subscription whose caller left while the boot mark was being taken answered %v, want context.Canceled", err)
+	}
+	if len(asked) != 0 {
+		t.Fatal("the relay marked the event log itself while the server's boot mark was being taken, want it to wait for the boot mark")
+	}
+}
+
 // A relay whose wait has begun refuses every later subscribe with SHUTTING_DOWN, though the
 // server's lifetime has not ended, and starts no generation for it: shutdown waits for the
 // relay's goroutines before the pool closes (server.waitBackground), and a generation started once

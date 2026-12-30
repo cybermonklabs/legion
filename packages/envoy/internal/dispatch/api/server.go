@@ -833,7 +833,7 @@ type Background struct {
 	// presents, which must act for a person. signIn says the credential is the browser's sign-in.
 	// A refusal is written, and ok is false. Only a missing sign-in can include formerHostOrigins.
 	PageLogin func(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool)
-	// EventHorizon answers the server's one events.Horizon (horizon(), event_stream_relay.go),
+	// EventHorizon answers the server's one events.Horizon (horizon(), server_events_state.go),
 	// built on the first call: the safe horizon every reader that pages the event log by a global
 	// id cursor reads up to. The suggestion outcome sweep takes it (RunSuggestionOutcomeSweep) so
 	// it trails that horizon as the live event feed does, rather than observing on a Horizon of

@@ -25,7 +25,7 @@ func newEventStreamRelay(s *server, lifetime context.Context) *events.EventStrea
 	deps := events.RelayDeps{
 		Horizon:  s.horizon,
 		Marks:    &s.eventMarks,
-		BootMark: s.bootMark,
+		BootMark: func() <-chan struct{} { return s.bootMark },
 		ReadLog: func(ctx context.Context, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
 			return s.readEventsAfterIDOnLog(ctx, model.Actor{}, after, afterAt, through, limit)
 		},

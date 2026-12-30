@@ -20,6 +20,7 @@ filegroup(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
+# gazelle:build_tags agentload
 # gazelle:build_tags basebuild
 # gazelle:build_tags testhooks
 
@@ -302,7 +303,9 @@ go_test(
             _TEST_MEMBERSHIP["references_access_backlinks"] +
             _TEST_MEMBERSHIP["references_access_hidden_nodes"] +
             _TEST_MEMBERSHIP["references_access_reserved"] +
-            _TEST_MEMBERSHIP["unreadable_rows"],
+            _TEST_MEMBERSHIP["unreadable_rows"] + [
+                "TestAnAgentViewRelaysTenTimesTheBusiestMinuteWithinASecond",
+            ],
         ),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
@@ -576,6 +579,25 @@ go_test(
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sync//semaphore",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_agent_load_smoke_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(["TestAnAgentViewRelaysTenTimesTheBusiestMinuteWithinASecond"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    shared = True,
+    tags = [
+        "exclusive-if-local",
+        "resources:memory:9600",
     ],
 )
 

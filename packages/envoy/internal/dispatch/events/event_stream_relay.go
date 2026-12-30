@@ -100,8 +100,9 @@ type RelayedEvent struct {
 
 // RelayDeps is what the relay takes from the process that runs it.
 // Horizon answers the process's one Horizon, asked for only once the relay has work, and Marks are
-// the marks its other readers add to. BootMark closes once the process's boot mark is in Marks or
-// could not be taken; nil is a process that takes none.
+// the marks its other readers add to. BootMark answers the channel that closes once the process's
+// boot mark is in Marks or could not be taken, asked for at each start of the relay, so the relay
+// may be made before the mark is taken; it answers nil in a process that takes none.
 // ReadLog answers at most limit events with IDs above after and at most through, in ID order.
 // It answers none if the event at after was not created at afterAt: the log was reset under it.
 // PageLimit is the limit the relay asks it for. Encode is the frame an event is sent as, Log the
@@ -111,7 +112,7 @@ type RelayDeps struct {
 	Pool         *store.Pool
 	Horizon      func() *Horizon
 	Marks        *EventMarks
-	BootMark     <-chan struct{}
+	BootMark     func() <-chan struct{}
 	ReadLog      func(ctx context.Context, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error)
 	Encode       func(event model.Event) ([]byte, error)
 	PageLimit    int
@@ -499,9 +500,9 @@ func (r *EventStreamRelay) firstRelayCursor(ctx context.Context, read func()) (i
 }
 
 func (r *EventStreamRelay) firstRelayFloor(ctx context.Context) (int64, error) {
-	if r.deps.BootMark != nil {
+	if mark := r.deps.BootMark(); mark != nil {
 		select {
-		case <-r.deps.BootMark:
+		case <-mark:
 		case <-ctx.Done():
 			return 0, ctx.Err()
 		}

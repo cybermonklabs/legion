@@ -41,9 +41,10 @@ func newRelayDeps(t *testing.T, database *store.Store) RelayDeps {
 	horizon := NewHorizon(pool)
 	horizon.PersistProven()
 	return RelayDeps{
-		Pool:    database.Pool,
-		Horizon: func() *Horizon { return horizon },
-		Marks:   &EventMarks{},
+		Pool:     database.Pool,
+		Horizon:  func() *Horizon { return horizon },
+		Marks:    &EventMarks{},
+		BootMark: func() <-chan struct{} { return nil },
 		ReadLog: func(ctx context.Context, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
 			rows, err := database.Pool.Query(ctx, `
 				select e.id, e.type, e.created_at from events e
