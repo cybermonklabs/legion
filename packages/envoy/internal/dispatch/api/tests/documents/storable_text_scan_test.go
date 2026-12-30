@@ -222,7 +222,7 @@ func (s *scanSource) read(p []byte) (int, error) {
 func unstorableTextByRunes(field string, value interface {
 	io.RuneScanner
 	io.ByteReader
-}) (*core.ApiError, error) {
+}) (*apicode.Refused, error) {
 	units := 0
 	for {
 		char, width, err := value.ReadRune()

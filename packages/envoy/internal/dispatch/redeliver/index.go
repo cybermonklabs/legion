@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/kvwatch dispatch://INFRA-7179
 package redeliver
 
 import (
@@ -93,10 +92,13 @@ func minute(at time.Time) time.Time { return at.UTC().Truncate(time.Minute) }
 const strayMargin = cursorOverlap + time.Minute
 
 func (s *Sweeper) scanIndex(filters []string) (keys []string, read int, err error) {
-	scan, err := kvwatch.ScanFilteredKeys(s.state, filters, "webhook redelivery index", kvwatch.ScanIdleTimeout, s.Logger, func(entry kvwatch.Entry) error {
-		keys = append(keys, entry.Key)
-		return nil
-	}, kvwatch.ScanMetaOnly())
+	scan, err := overReconnects(s.state, connectionLost, func() (kvwatch.KeyScan, error) {
+		keys = nil
+		return kvwatch.ScanFilteredKeys(s.state.KeyValue, filters, "webhook redelivery index", kvwatch.ScanIdleTimeout, s.Logger, func(entry kvwatch.Entry) error {
+			keys = append(keys, entry.Key)
+			return nil
+		}, kvwatch.ScanMetaOnly())
+	})
 	if err != nil {
 		return nil, 0, err
 	}
@@ -181,8 +183,12 @@ func (s *Sweeper) backfillIndex(floor, now time.Time, dryRun, olderBuild bool) (
 	if err != nil {
 		return false, err
 	}
+	s.unprocessable, s.unprocessableAt = 0, now
 	indexed := true
 	for _, stored := range open {
+		if unprocessable(stored.record.Delivery) {
+			s.unprocessable++
+		}
 		if readable[stored.record.Pending] {
 			continue
 		}

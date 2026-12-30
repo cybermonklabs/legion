@@ -16,10 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const (
@@ -105,7 +107,7 @@ var goneNodeUnderIssueQuery = `
 
 func findWrittenNode(ctx context.Context, q store.Queryer, who model.Actor, key, id string) (model.GraphNode, core.StoredEnd, error) {
 	node, end, err := findEndUnderIssue(ctx, q, who, key, id)
-	var refusal *core.ApiError
+	var refusal *apicode.Refused
 	if err == nil || !errors.As(err, &refusal) || refusal.Code.V1Status() != http.StatusNotFound {
 		return node, end, err
 	}
@@ -188,6 +190,10 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	target := stateTarget{kind: found.Kind, address: cmp.Or(found.Ref, id), end: end.Stored()}
+	conversation := graphstore.IsConversationKind(target.end.Kind)
+	if conversation {
+		writer.Credential = proving.Credential
+	}
 	if err := resultRefusal(target, found.State, asked); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -198,10 +204,24 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 	}
 	node, previous, err := writeNodeState(ctx, tx, nodeStateWrite{
 		issue: key, target: target, state: asked, who: writer, at: at,
-		allowed: func(stored graphstore.Node) error { return rule.refused(target, stored, proving) },
+		allowed: func(stored graphstore.Node) error {
+			if conversation {
+				if err := conversationStateAllowed(ctx, tx, stored, asked, proving); err != nil {
+					return err
+				}
+			}
+			return rule.refused(target, stored, proving)
+		},
 	})
 	if errors.Is(err, errNodeNotHeld) {
 		err = rule.unheld(target)
+	}
+	if conversation {
+		err = conversationnodes.StoreRefusal(err)
+	}
+	var changed []model.Event
+	if err == nil && conversation {
+		changed, err = s.queueNodeStateChanged(ctx, tx, writer, key, target.end.Kind, target.end.Id, previous)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -211,6 +231,7 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	s.Publish(ctx, changed...)
 	core.WriteJSON(w, http.StatusOK, stateWritten(target, node, previous))
 }
 
@@ -247,12 +268,12 @@ func (s *server) writeNodeStateRoute(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			if input.State == graphstore.StateGone {
-				if !proving.Credential.Holds(model.ScopePerson) {
+				if !graphstore.IsConversationKind(stored.Kind) && !proving.Credential.Holds(model.ScopePerson) {
 					return goneNotPermitted(target)
 				}
 				return nil
 			}
-			if takesTheSettleRule(stored.State, input.State) && !maySettle(proving, stored.MadeBy) {
+			if takesTheSettleRule(stored.State, input.State) && !graphstore.IsConversationKind(stored.Kind) && !maySettle(proving, stored.MadeBy) {
 				return core.Errorf(apicode.StateNotPermitted,
 					"this credential may not move the %s %s from %s to %s: a person makes any move into or out of proposed or settled, and any other caller only on a node whose author is the author this credential proves",
 					target.kind, target.address, stored.State, input.State)
@@ -282,6 +303,24 @@ func maySettle(proving, author model.Actor) bool {
 	return proving.Credential.Holds(model.ScopePerson) || graphstore.SameAuthor(author, proving)
 }
 
+func conversationStateAllowed(ctx context.Context, tx pgx.Tx, stored graphstore.Node, asked string, proving model.Actor) error {
+	held, found, err := graphstore.ReadConversationNode(ctx, tx, stored.Kind, stored.ID)
+	if err != nil || !found {
+		return err
+	}
+	err = graphstore.ConversationStateRefusal(stored.Kind, stored.ID, &held, asked, proving, false)
+	var permission *graphstore.ConversationPermissionError
+	switch {
+	case errors.As(err, &permission) && asked == graphstore.StateSettled:
+		return core.Errorf(apicode.SettleNotPermitted, "%s", permission.Error())
+	case errors.As(err, &permission):
+		return core.Errorf(apicode.StateNotPermitted, "%s", permission.Error())
+	case err != nil:
+		return core.Errorf(apicode.NodeStateNotWritable, "%s", err.Error())
+	}
+	return nil
+}
+
 // is 410 ARTIFACT_DELETED, proposed or not (refuseDeletedStandingDocument); the block node of an
 func (s *server) settleNode(w http.ResponseWriter, r *http.Request) {
 	var input core.ActorInput
@@ -297,7 +336,7 @@ func (s *server) settleNode(w http.ResponseWriter, r *http.Request) {
 			if stored.State != graphstore.StateProposed {
 				return notProposed(target, stored.State)
 			}
-			if !maySettle(proving, stored.MadeBy) {
+			if !graphstore.IsConversationKind(stored.Kind) && !maySettle(proving, stored.MadeBy) {
 				return core.Errorf(apicode.SettleNotPermitted,
 					"this credential may not settle the %s %s: a person settles any proposal, and any other caller only a proposal whose author is the author this credential proves",
 					target.kind, target.address)
@@ -377,10 +416,14 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	wantsTrees := core.WantsDisplayTrees(r)
-	footnotes := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
+	wantsTrees := texttrees.Wanted(r)
+	footnotes, err := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	read := issueProposed{Issue: key, Nodes: []proposedNode{}}
-	core.ShapeBuilt(wantsTrees, func(trees *core.DisplayTreeReader) {
+	texttrees.ShapeBuilt(wantsTrees, func(trees *texttrees.Reader) {
 		for _, target := range targets {
 			if node, found := resolved[target]; found {
 				proposed := proposedNode{Node: node.Node}
@@ -395,9 +438,9 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, resolved map[refs.Target]refs.ExcerptedNode, trees bool) map[refs.Target]core.BlockTreeSource {
+func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, resolved map[refs.Target]refs.ExcerptedNode, trees bool) (map[refs.Target]core.BlockTreeSource, error) {
 	if !trees {
-		return nil
+		return nil, nil
 	}
 	var keys []refs.Target
 	var texts map[refs.Target]core.DrawnText
@@ -417,10 +460,10 @@ func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, r
 		texts[target] = core.DrawnText{Block: cutFrom, Text: node.Excerpt.Text}
 	}
 	if len(keys) == 0 {
-		return nil
+		return nil, nil
 	}
 	var documents core.FootnoteDocuments
-	called, _ := core.CalledFootnotes(ctx, s.Server, keys, texts, 0, &documents)
+	called, _, err := core.CalledFootnotes(ctx, s.Server, keys, texts, 0, &documents)
 	documents.WarnUnread("GET /api/v1/issues/{key}/proposed")
-	return called
+	return called, err
 }

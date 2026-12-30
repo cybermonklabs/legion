@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
-func UnstorableText(field, value string) *ApiError {
+func UnstorableText(field, value string) *apicode.Refused {
 	if text.Storable(value) {
 		return nil
 	}
@@ -25,7 +25,7 @@ func UnstorableText(field, value string) *ApiError {
 func UnstorableTextReader(field string, value interface {
 	io.RuneScanner
 	io.ByteReader
-}) (*ApiError, error) {
+}) (*apicode.Refused, error) {
 	units := 0
 	buffered, _ := value.(*bufio.Reader)
 	for {
@@ -84,7 +84,7 @@ func unstorableBufferedRunes(value *bufio.Reader, units *int) error {
 	return err
 }
 
-func UnstorableJSON(prefix string, data []byte) *ApiError {
+func UnstorableJSON(prefix string, data []byte) *apicode.Refused {
 	place, value, found := nuljson.NulInJSON(prefix, data)
 	if !found {
 		return nil
@@ -92,7 +92,7 @@ func UnstorableJSON(prefix string, data []byte) *ApiError {
 	return UnstorableText(place, value)
 }
 
-func UnstorableForm(values map[string][]string) *ApiError {
+func UnstorableForm(values map[string][]string) *apicode.Refused {
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		for _, value := range values[name] {
 			if refusal := UnstorableText(nuljson.NulEscaped(name), value); refusal != nil {

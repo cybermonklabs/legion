@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -190,7 +192,7 @@ func followersAcrossTheBackfill(t *testing.T) {
 	followerRows := func(ask string) []string {
 		t.Helper()
 		var sessions []string
-		for _, row := range apitest.DecodeBody[api.AskFollowersReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask+"/followers", nil, "alice")).Followers {
+		for _, row := range apitest.DecodeBody[askroutes.AskFollowersRead](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask+"/followers", nil, "alice")).Followers {
 			sessions = append(sessions, "session:"+row.SessionID)
 		}
 		sort.Strings(sessions)
@@ -466,7 +468,7 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 			}
 		}
 		if core.ApiRouteDecodedForTest(route) || name == apitest.OutsideTaskGrantsReadRow {
-			code, _, _ := core.CodePairForTest(route.Version, apicode.QueryKeyUnknown)
+			code, _, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), apicode.QueryKeyUnknown)
 			sent, _ := url.ParseQuery(walk)
 			var refusal core.QueryKeyUnknownBody
 			_ = json.Unmarshal(walked.Body.Bytes(), &refusal)
@@ -649,17 +651,6 @@ func probeWithoutCredential(t *testing.T, handler http.Handler, route core.ApiRo
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
-}
-
-func routeProbeBodyValue(route core.ApiRouteForTest) any {
-	if route.Method == http.MethodGet {
-		return nil
-	}
-	var body map[string]any
-	if err := json.Unmarshal([]byte(testserver.RouteProbeBody(route)), &body); err != nil {
-		return nil
-	}
-	return body
 }
 
 type crossProject struct {
@@ -1052,7 +1043,7 @@ func crossProjectRequest(t *testing.T, handler http.Handler, route core.ApiRoute
 	case "POST /issues/{key}/artifacts/{slug}/versions", "POST /projects/{key}/artifacts/{slug}/versions":
 		return apitest.DispatchRequest(t, handler, route.Method, target, map[string]any{"summary": "A version under another project's key."}, "alice")
 	}
-	return apitest.DispatchRequest(t, handler, route.Method, target, routeProbeBodyValue(route), "alice")
+	return apitest.DispatchRequest(t, handler, route.Method, target, testserver.RouteProbeBodyValue(route), "alice")
 }
 
 func unversionedRoute(route core.ApiRouteForTest) string {

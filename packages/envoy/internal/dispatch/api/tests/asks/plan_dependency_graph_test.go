@@ -79,19 +79,19 @@ func TestDirectPlanSelectionFollowsTheQualifiedNeedWriterSchema(t *testing.T) {
 		t.Cleanup(restore)
 	}
 
-	t.Run("staged need at version 25", func(t *testing.T) {
-		withWriter(t, 25)
+	t.Run("staged need at version 26", func(t *testing.T) {
+		withWriter(t, 26)
 		got := tour.Serve(consumer.Selection(t, candidate, 2, task))
 		apitest.AssertPlanDependencyRefusal(t, got, "cannot introduce needs into other issues")
 		consumer.AssertSelected(t, consumer.Plan)
 	})
-	t.Run("enabled need at version 26", func(t *testing.T) {
-		withWriter(t, 26)
+	t.Run("enabled need at version 27", func(t *testing.T) {
+		withWriter(t, 27)
 		apitest.WantStatus(t, "select the same qualified need", tour.Serve(consumer.Selection(t, candidate, 2, task)), http.StatusOK)
 		consumer.AssertSelected(t, candidate)
 	})
-	t.Run("retained need at version 25", func(t *testing.T) {
-		withWriter(t, 25)
+	t.Run("retained need at version 26", func(t *testing.T) {
+		withWriter(t, 26)
 		consumer.Plan = candidate
 		apitest.EditToVersion(t, tour.Handler, consumer.Issue.Document, 2, map[string]any{
 			"op": "replace", "find": "Carry out work.", "with": "Carry out the revised work.",
@@ -865,7 +865,7 @@ func (w protectedMergeWaiters) report(t *testing.T, task string, number int, hea
 // finalize records one.
 func (w protectedMergeWaiters) Record(t *testing.T, number int, head, base, merge string) {
 	t.Helper()
-	w.writeHead(t, false, true, number, head, base, merge)
+	w.WriteHead(t, false, true, number, head, base, merge)
 }
 
 // land stores the producer's pull request number at head, merged into base at merge, through the
@@ -874,10 +874,10 @@ func (w protectedMergeWaiters) Record(t *testing.T, number int, head, base, merg
 // default branch, and withholds it while attributed is false.
 func (w protectedMergeWaiters) land(t *testing.T, number int, head, base, merge string, attributed bool) {
 	t.Helper()
-	w.writeHead(t, true, attributed, number, head, base, merge)
+	w.WriteHead(t, true, attributed, number, head, base, merge)
 }
 
-func (w protectedMergeWaiters) writeHead(t *testing.T, judged, attributed bool, number int, head, base, merge string) {
+func (w protectedMergeWaiters) WriteHead(t *testing.T, judged, attributed bool, number int, head, base, merge string) {
 	t.Helper()
 	now := time.Now().UTC()
 	issue := w.producer.Issue.Key

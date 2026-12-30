@@ -8,7 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type issueReferenceCounts struct {
@@ -47,14 +49,14 @@ func (s *server) readReferenceDisclosure(w http.ResponseWriter, r *http.Request,
 			core.WriteError(w, r, apicode.InvalidQuery, "direction must be out or in")
 			return true
 		}
-		if n, present, valid := core.ParseQueryInt(q, "limit", 1, 200); present {
+		if n, present, valid := apiform.QueryInt(q, "limit", 1, 200); present {
 			if !valid {
 				core.WriteError(w, r, apicode.InvalidQuery, "limit must be an integer from 1 to 200")
 				return true
 			}
 			limit = n
 		}
-		if n, present, valid := core.ParseQueryInt(q, "offset", 0, 1<<31-1); present {
+		if n, present, valid := apiform.QueryInt(q, "offset", 0, 1<<31-1); present {
 			if !valid {
 				core.WriteError(w, r, apicode.InvalidQuery, "offset must be a non-negative 32-bit integer")
 				return true
@@ -74,7 +76,7 @@ func (s *server) readReferenceDisclosure(w http.ResponseWriter, r *http.Request,
 		s.WriteHandlerError(w, r, err)
 		return true
 	}
-	trees := core.WantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	var answer any
 	if counts {
 		_, total := incomingReferenceDisclosure(read, 0, 0)
@@ -137,7 +139,7 @@ func referenceDisclosurePage(read refs.References, direction string, limit, offs
 		}
 	}
 	items := make([]referenceDisclosureRow, len(links))
-	core.ShapeBuilt(trees, func(reader *core.DisplayTreeReader) {
+	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
 		for index, link := range links {
 			row := &items[index].Row
 			*row = core.ReferenceLinkRead{Node: link.Node, Name: link.Name, Kinds: link.Kinds, Via: link.Via}

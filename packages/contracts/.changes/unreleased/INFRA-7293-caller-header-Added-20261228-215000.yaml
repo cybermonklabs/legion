@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The OpenAPI snapshots of both API versions (`schemas/dispatch-openapi/` and
+  `schemas/dispatch-openapi-v2/`) declare the `Dispatch-Caller` response header on every response
+  (including `default`) of every operation: the identity and cut `GET /api/v2/me` answers, every
+  member but `member_kind` and `admin`, as an RFC 9651 Dictionary, and absent where no credential
+  resolved.
+time: 2026-12-28T21:50:00Z
+custom:
+  Issue: INFRA-7293

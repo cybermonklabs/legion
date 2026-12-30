@@ -9,7 +9,15 @@ import (
 	"testing"
 )
 
-const SessionPersonOther = "bob"
+const (
+	SessionPersonOther        = "bob"
+	SessionPersonOtherSession = "ses_0b0b0b0b0b0b"
+	SessionPersonUnprovedID   = "session-no-broker-token-proved"
+)
+
+func NamedSession(session string) map[string]any {
+	return map[string]any{"kind": "session", "id": session}
+}
 
 // RequireSessionOfAnotherPersonRefused holds response to the person rule's refusal: 403
 // ACTOR_SESSION_MISMATCH, pointing at whoami, which names the person the caller's credential acts
