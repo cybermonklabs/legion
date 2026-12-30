@@ -1347,8 +1347,7 @@ var errCheckPastBound = errors.New("the socket's check did not answer within its
 // errCheckPastBound once socketCheckBound (zero: defaultSocketCheckBound) has passed on the real
 // clock with no answer, or with an answer the bound's end caused. The context check runs on ends at
 // the bound, so a read it waits on stops then; a check that does not read it still leaves its
-// socket's loop at the bound. The caller holds a place on SocketHandlers, and the check runs beside
-// it, so a shutdown keeps checking the sockets it still serves, and joins their checks.
+// socket's loop at the bound.
 func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) error) <-chan error {
 	answered := make(chan error, 1)
 	s.SocketHandlers.GoHeld(func() {

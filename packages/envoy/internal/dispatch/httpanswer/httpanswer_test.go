@@ -381,6 +381,45 @@ func TestAFramesWritesAndItsFlushShareOneBudget(t *testing.T) {
 	}
 }
 
+type pacedConnection struct {
+	*httptest.ResponseRecorder
+	clock     *clocktest.Fake
+	perSecond int
+	deadline  time.Time
+}
+
+func (c *pacedConnection) SetWriteDeadline(at time.Time) error {
+	c.deadline = at
+	return nil
+}
+
+func (c *pacedConnection) Write(p []byte) (int, error) {
+	c.clock.Advance(time.Duration(len(p)) * time.Second / time.Duration(c.perSecond))
+	if c.clock.Now().After(c.deadline) {
+		return 0, os.ErrDeadlineExceeded
+	}
+	return c.ResponseRecorder.Write(p)
+}
+
+func TestASteadyClientGetsADownloadThatOutlastsItsBound(t *testing.T) {
+	t.Parallel()
+	const bound = 20 * time.Second
+	body := strings.Repeat("x", 1<<20)
+	fake := clocktest.New(time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC))
+	began := fake.Now()
+	connection := &pacedConnection{ResponseRecorder: httptest.NewRecorder(), clock: fake, perSecond: 10 << 10}
+	Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		Declare(w, Download)
+		w.WriteHeader(http.StatusOK)
+		if n, err := io.WriteString(w, body); err != nil {
+			t.Errorf("the download's one write was cut after %d of %d bytes: %v", n, len(body), err)
+		}
+	}), Options{Clock: fake, Bounds: Bounds{Download: bound}}).ServeHTTP(connection, httptest.NewRequest(http.MethodGet, "/file", nil))
+	if took := fake.Now().Sub(began); took < 2*bound || connection.Body.Len() != len(body) {
+		t.Fatalf("the client got %d of %d bytes in %v, want all of them, over more than two bounds of %v", connection.Body.Len(), len(body), took, bound)
+	}
+}
+
 func TestTheLoggedPanicHoldsItsWholeValue(t *testing.T) {
 	t.Parallel()
 	logged := &logtest.Buffer{}

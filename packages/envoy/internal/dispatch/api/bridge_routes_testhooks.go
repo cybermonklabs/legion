@@ -216,6 +216,8 @@ var ServerReadV2BodyForTest = (*server).readV2Body
 
 var ServerRenewRequestKeyForTest = (*server).renewRequestKey
 
+var ServerRenewRequestKeyLeaseForTest = (*server).renewRequestKeyLease
+
 var ServerReportsContextEndForTest = (*server).reportsContextEnd
 
 func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.RouteStatusBeforeSummaries }

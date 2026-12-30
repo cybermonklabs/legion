@@ -7,10 +7,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -52,6 +55,60 @@ func TestBackgroundWaitJoinsCredentialCheckAfterItsTimeoutAnswer(t *testing.T) {
 		case <-waited:
 		case <-time.After(time.Second):
 			t.Fatal("the background joins did not return within 1 s after the credential check returned")
+		}
+	})
+}
+
+func TestASocketsHandlerReturnsOnlyOnceItsCheckLoopHasEnded(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		const every = time.Minute
+		loopWaits, letLoopGo := make(chan struct{}), make(chan struct{})
+		var holdNext atomic.Bool
+		held := clocktest.WithNow(clock.Real(), func() time.Time {
+			if holdNext.CompareAndSwap(true, false) {
+				close(loopWaits)
+				<-letLoopGo
+			}
+			return time.Now()
+		})
+		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{CredentialCheck: every, Clock: held})
+		checked, leave, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		handler := api.ServerWhileCallerResolvesForTest(served, func(*http.Request) error {
+			close(checked)
+			return nil
+		}, nil, func(http.ResponseWriter, *http.Request) { <-leave })
+		go func() {
+			defer close(returned)
+			handler(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ws/live", nil))
+		}()
+		synctest.Wait()
+		holdNext.Store(true)
+		testwait.Receive(t, "the socket's check loop to reach its check", loopWaits)
+		synctest.Wait()
+		select {
+		case <-checked:
+			t.Fatal("the credential check ran while the clock held the socket's check loop")
+		default:
+		}
+		close(leave)
+		synctest.Wait()
+		select {
+		case <-returned:
+			t.Fatal("the socket's handler returned while its check loop had a credential check still to start")
+		default:
+		}
+		close(letLoopGo)
+		synctest.Wait()
+		for what, done := range map[string]chan struct{}{"handler": returned, "credential check": checked} {
+			select {
+			case <-done:
+			default:
+				t.Errorf("the socket's %s had not ended once its check loop went on", what)
+			}
+		}
+		if left := api.ServerBackgroundForTest(served).Running(); len(left) != 0 {
+			t.Fatalf("the server still counts %v once the socket's handler and its check ended", left)
 		}
 	})
 }
