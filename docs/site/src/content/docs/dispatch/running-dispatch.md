@@ -1160,6 +1160,10 @@ A single line over 16 MiB leaves the log UNKNOWN.
 A failed job whose log request GitHub answers with API `404`, and whose completed rows in `events.ci_jobs_public` all show no runner, no steps and equal start and completion times, goes under `no_log_jobs` with that evidence, not under `unknown_logs`.
 Such jobs leave the coverage percentage (`jobs_with_log`) and the coverage alert.
 A signed-storage `404`, a job with steps, or a failed store read stays UNKNOWN.
+In `watch` mode, a final pass whose workflow-job projection has no receipt through the hour end is read again every 10 minutes, for at most 6 hours after the hour.
+While it waits, the report carries `projection_wait_until_utc`, and a restarted collector resumes only those hours.
+The wait holds the next hour until it ends.
+A `once` run reads the hour one time.
 Jobs outside the two intake sources use their producer's in-job records.
 
 ### Native cost receipts

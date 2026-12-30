@@ -529,6 +529,76 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(calls, ['api 11', 'broker', 'signed 11'])
         self.assertEqual(report['unknown_by_reason'], {'signed job log has a line over 16 MiB': 1})
 
+    def test_a_final_pass_behind_the_workflow_projection_is_read_again_until_it_catches_up(self):
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_collector as collector
+        behind = 'workflow_job_completions has no receipt through the hour end'
+        path = self.slot / 'actions-report.json'
+        argv = ['actions_refusal_collector.py', *self.arguments(scanner=str(self.root / 'clean-scanner'))]
+        with mock.patch.dict(os.environ, self.environment('behind')), mock.patch.object(sys, 'argv', argv), \
+                contextlib.redirect_stdout(io.StringIO()):
+            # A once run reads the hour one time and does not wait.
+            collector.main()
+            first = json.loads(path.read_text())['actions_job_tokens']
+            self.assertIn(behind, first['unknown_reasons'])
+            self.assertEqual(first['projection_wait_until_utc'],
+                             (self.end + dt.timedelta(hours=6)).isoformat().replace('+00:00', 'Z'))
+            # A report from before this change has no wait end, so a restart does not read its hour again.
+            report = json.loads(path.read_text())
+            until = report['actions_job_tokens'].pop('projection_wait_until_utc')
+            collector.write_json(path, report)
+            reads, _ = self.watch_hour(collector)
+            self.assertEqual(reads, 0)
+            report['actions_job_tokens']['projection_wait_until_utc'] = until
+            collector.write_json(path, report)
+            # The restart reads the hour again until the projection passes the hour end.
+            reads, _ = self.watch_hour(collector)
+        caught_up = json.loads(path.read_text())['actions_job_tokens']
+        self.assertEqual(reads, 2)
+        self.assertNotIn(behind, caught_up['unknown_reasons'])
+        self.assertNotIn('projection_wait_until_utc', caught_up)
+        self.assertEqual(sorted(entry['job_url'][-2:] for entry in caught_up['repositories'][REPO]['refusals']),
+                         ['11', '12'])
+
+    def stay_behind(self, case):
+        """Read the hour once, then in watch mode, while the workflow-job projection stays behind it."""
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_collector as collector
+        argv = ['actions_refusal_collector.py', *self.arguments(scanner=str(self.root / 'clean-scanner'))]
+        with mock.patch.dict(os.environ, self.environment(case)), mock.patch.object(sys, 'argv', argv), \
+                contextlib.redirect_stdout(io.StringIO()):
+            collector.main()
+            reads, clock = self.watch_hour(collector)
+        report = json.loads((self.slot / 'actions-report.json').read_text())['actions_job_tokens']
+        self.assertEqual(report['unknown_reasons'], ['workflow_job_completions has no receipt through the hour end'])
+        wait_end = self.end + dt.timedelta(hours=6)
+        self.assertLessEqual(clock, wait_end)
+        self.assertGreater(clock + collector.PROJECTION_RECHECK, wait_end)
+        self.assertGreater(reads, 20)
+        return report
+
+    def test_a_projection_that_stays_behind_ends_its_wait_six_hours_after_the_hour(self):
+        report = self.stay_behind('stuck')
+        self.assertEqual((report['refusals_found'], report['observed_result']), (0, 'UNKNOWN'))
+
+    def test_a_refusal_read_while_the_projection_stays_behind_is_observed(self):
+        report = self.stay_behind('stuck-refusal')
+        self.assertEqual((report['refusals_found'], report['observed_result']), (1, 'OBSERVED'))
+
+    def watch_hour(self, collector):
+        """Run the watch command's pass of the hour on a clock that each sleep moves forward."""
+        clock = [dt.datetime.now(dt.timezone.utc)]
+        reads = self.root / 'projection-reads'
+        before = len(reads.read_text().splitlines())
+
+        def sleep(seconds):
+            clock[0] += dt.timedelta(seconds=seconds)
+
+        with mock.patch.object(collector, 'clock_utc', lambda: clock[0]), \
+                mock.patch.object(collector, 'time', mock.Mock(sleep=sleep)):
+            collector.run_hour(self.end)
+        return len(reads.read_text().splitlines()) - before, clock[0]
+
     def test_storage_failure_does_not_retry(self):
         report, calls = self.run_case('storage-failure')
         self.assertEqual(calls, ['api 11', 'broker', 'signed 11'])
