@@ -1,0 +1,15 @@
+# service-end-error-renews: a watch read that failed renews the lost-contact limit
+# package: ./internal/cipher/proxy/
+# must fail: TestAnOpenCallThatLostContactEndsByItsOwnLastGoodReading/each_call_from_the_read_that_admitted_it_while_every_read_fails
+# must fail: TestOpenCallsOfAnEndedRuntime/while_the_store_fails
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -529,7 +529,7 @@
+ 		if depends.admitted > reading.began || call.cut {
+ 			continue
+ 		}
+-		if reading.live && (reading.checked || !call.spends(depends)) {
++		if reading.live || !reading.live {
+ 			depends.good = reading.at
+ 		}
+ 		checks = append(checks, check{call, call.info, call.chosen, call.presented.reading(), call.handled.reading()})

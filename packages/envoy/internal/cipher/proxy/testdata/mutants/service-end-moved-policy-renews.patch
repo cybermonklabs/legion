@@ -1,0 +1,14 @@
+# service-end-moved-policy-renews: a read of a grant whose release checks could not be made under the policy that moved renews the limit of a call that carries its value
+# package: ./internal/cipher/proxy/
+# must fail: TestAnOpenCallLosesContactByItsGrantsChecksAndNotByItsValue/a_policy_that_moved_and_checks_that_cannot_be_made
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -529,7 +529,7 @@
+ 		if depends.admitted > reading.began || call.cut {
+ 			continue
+ 		}
+-		if reading.live && (reading.checked || !call.spends(depends)) {
++		if reading.live {
+ 			depends.good = reading.at
+ 		}
+ 		checks = append(checks, check{call, call.info, call.chosen, call.presented.reading(), call.handled.reading()})

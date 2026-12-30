@@ -35,7 +35,7 @@ func TestCarryHoldLogsEveryKindThatDecidesNothing(t *testing.T) {
 			gate := hold.New(hold.Config{Access: client, Now: time.Now})
 			var records logtest.Recorder
 			s := &Server{hold: gate, log: slog.New(&records)}
-			if cut := s.carryHold(t.Context(), operator); cut != nil {
+			if _, cut := s.carryHold(t.Context(), operator, time.Time{}); cut != nil {
 				t.Fatalf("carryHold(%s) = %+v; want nil, the call left alone", operator, cut)
 			}
 			lines := 0

@@ -1,0 +1,15 @@
+# service-end-watch-every-13s: the watch reads a grant every 13 seconds, so the calls of an ended grant outlive their ten seconds
+# package: ./internal/cipher/proxy/
+# must fail: TestTheTimesOfAnOpenCallAddUp
+# must fail: TestOpenCallsOfAnEndedRuntime/while_the_store_answers
+--- a/packages/envoy/internal/cipher/proxy/proxy.go
++++ b/packages/envoy/internal/cipher/proxy/proxy.go
+@@ -63,7 +63,7 @@
+ //
+ // While any call of a grant is open, the grant costs one connection read per interval, whatever the
+ // count of its calls: the values a pod holds are read again only once the policy version has moved.
+-const watchInterval = 4 * time.Second
++const watchInterval = 13 * time.Second
+ 
+ // watchReadBound is how long one watch read of a grant may take, its hold check and its values with
+ // it. It is no longer than watchInterval, so a read that stalls delays no later one, and apart from
