@@ -41,12 +41,7 @@ import type { DwellRef } from "../shell/useDwell";
 import { quoteInto } from "../threads/quote-reply";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { Avatar } from "./Avatar";
-import {
-  agentThreadOf,
-  type BeginReply,
-  type ReplyTarget,
-  replyTargets,
-} from "./composer-model";
+import { agentThreadOf, type BeginReply, type ReplyTarget, replyTargets } from "./composer-model";
 import {
   type CommentDeliveryAttempt,
   type Conversation,
