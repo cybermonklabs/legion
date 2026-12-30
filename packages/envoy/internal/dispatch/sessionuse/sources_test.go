@@ -7,7 +7,11 @@ import (
 
 func TestContentSourcesNeverTreatMissingOrPartialAsClean(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct { body string; complete bool; count int }{
+	for _, row := range []struct {
+		body     string
+		complete bool
+		count    int
+	}{
 		{`{}`, false, 0},
 		{`{"transcriptSources":{"kind":"none"}}`, true, 0},
 		{`{"transcript_sources":{"kind":"sessions","sessions":["parent","parent","root"]}}`, true, 2},

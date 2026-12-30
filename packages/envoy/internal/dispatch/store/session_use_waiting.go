@@ -75,7 +75,7 @@ func SessionUseKnownTargetsSQL(table, alias string) (string, error) {
 		return "", err
 	case class.Undecided:
 		return "public.session_use_unmarked(" + alias + "." + class.TargetColumn() + ")", nil
-	case class.HasTargets():
+	case class.HasTargets() && len(class.CustomKeyColumns) == 0:
 		return alias + "." + class.TargetColumn(), nil
 	}
 	return "'{}'::text[]", nil

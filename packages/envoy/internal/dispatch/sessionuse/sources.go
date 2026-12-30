@@ -23,12 +23,20 @@ func ContentSources(content json.RawMessage) Sources {
 		Camel json.RawMessage `json:"transcriptSources"`
 		Snake json.RawMessage `json:"transcript_sources"`
 	}
-	if json.Unmarshal(content, &fields) != nil { return unknownSources() }
-	if len(fields.Camel) == 0 { return normalizeSources(fields.Snake) }
+	if json.Unmarshal(content, &fields) != nil {
+		return unknownSources()
+	}
+	if len(fields.Camel) == 0 {
+		return normalizeSources(fields.Snake)
+	}
 	camel := normalizeSources(fields.Camel)
-	if len(fields.Snake) == 0 { return camel }
+	if len(fields.Snake) == 0 {
+		return camel
+	}
 	snake := normalizeSources(fields.Snake)
-	if camel.Kind == snake.Kind && slices.Equal(camel.Sessions, snake.Sessions) { return camel }
+	if camel.Kind == snake.Kind && slices.Equal(camel.Sessions, snake.Sessions) {
+		return camel
+	}
 	merged := camel.Merge(snake)
 	merged.Kind = "incomplete"
 	return merged

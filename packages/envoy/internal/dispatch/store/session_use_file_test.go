@@ -17,18 +17,16 @@ var (
 	sessionFileSession  = Viewer{Open: true, Session: sessionFileOwner, SessionProven: true, Sees: []string{"SEEDA", "SEEDB"}}
 )
 
-// The seed makes no message about an undelivered notice, so the way back from a notice to a message is left out.
+// A notice of an undelivered event is on the event's issue, and an event of a session's own file has none.
 func sessionFileDependants() []string {
 	reached := map[string]bool{"artifacts": true}
 	for changed := true; changed; {
 		changed = false
 		for name, class := range RowSecurityClasses {
-			if reached[name] || !class.Undecided {
+			if reached[name] || !class.Undecided || name == "outbox_role_undelivered_notes" {
 				continue
 			}
-			if slices.ContainsFunc(RowSecurityClasses.undecidedSources(name), func(source RowSecurityParent) bool {
-				return reached[source.Table] && (name != "messages" || source.Table != "outbox_role_undelivered_notes")
-			}) {
+			if slices.ContainsFunc(RowSecurityClasses.undecidedSources(name), func(source RowSecurityParent) bool { return reached[source.Table] }) {
 				reached[name], changed = true, true
 			}
 		}
@@ -66,8 +64,6 @@ func sessionFileSeedOverrides(table string) map[string]string {
 		"refs":                   {"from_kind": "'artifact'", "from_id": file + "::text", "to_kind": "'issue'", "to_id": issue},
 		"message_block_refs":     {"to_kind": "'artifact'", "to_id": fileKey},
 		"workflow_tuples":        {"to_kind": "'artifact'", "to_id": fileKey, "kind": "'mentions'"},
-		"outbox_role_undelivered_notes": {"event_id": "(select id from events order by id limit 1)", "issue_key": issue, "artifact_id": file,
-			"message_id": "null", "posted_at": "null"},
 	}[table])
 	return row
 }

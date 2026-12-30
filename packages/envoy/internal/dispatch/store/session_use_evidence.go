@@ -166,7 +166,7 @@ func validEvidenceHash(value string) bool {
 }
 
 func canonicalEvidenceStrings(values []string) []string {
-	values = slices.Clone(values)
+	values = append([]string{}, values...)
 	slices.Sort(values)
 	return slices.Compact(values)
 }
@@ -497,7 +497,7 @@ func storeEvidenceClosure(ctx context.Context, tx pgx.Tx, hash, session string, 
 		projects = []string{}
 	}
 	_, err := tx.Exec(ctx, `insert into public.session_use_closures as held(session_sha256,session_id,project_keys,own_number,broker_retained)
-		values($1,nullif($2,''),$3,nullif($4,0),$5) on conflict(session_sha256) do update set
+		values($1,nullif($2,''),$3,nullif($4::bigint,0),$5) on conflict(session_sha256) do update set
 		session_id=coalesce(held.session_id,excluded.session_id),
 		project_keys=array(select distinct p from unnest(held.project_keys||excluded.project_keys) p order by p),
 		own_number=case when excluded.own_number is not null then greatest(held.own_number,excluded.own_number) else held.own_number end,

@@ -627,7 +627,7 @@ func TestOutstandingCapacityRefusesNewButNotIdenticalOwnUse(t *testing.T) {
 	own := personalEvidence("existing-capacity")
 	number := recordEvidenceOwn(t, database, own)
 	changeRow(t, database, `insert into session_use_own_records(number,session_id,session_sha256,use,identity_sha256,names_project,broker_required)
-		select $1+n,'capacity-'||n,$2,jsonb_build_object('number',$1+n),'capacity-'||n,false,true from generate_series(1,9999) n`, number, evidenceSessionSHA256("capacity"))
+		select $1::bigint+n,'capacity-'||n,$2,jsonb_build_object('number',$1::bigint+n),'capacity-'||n,false,true from generate_series(1,9999) n`, number, evidenceSessionSHA256("capacity"))
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -1020,7 +1020,7 @@ func TestOperatorRestoreStopsAtCapacityWithoutEvictingAnEntry(t *testing.T) {
 	database := openTestStore(t)
 	number := recordEvidenceOwn(t, database, personalEvidence("capacity-restore"))
 	changeRow(t, database, `insert into session_use_own_records(number,session_id,session_sha256,use,identity_sha256,names_project,broker_required)
-		select $1+n,'held-'||n,$2,jsonb_build_object('number',$1+n),'held-'||n,false,true from generate_series(1,9999) n`, number, evidenceSessionSHA256("held"))
+		select $1::bigint+n,'held-'||n,$2,jsonb_build_object('number',$1::bigint+n),'held-'||n,false,true from generate_series(1,9999) n`, number, evidenceSessionSHA256("held"))
 	beginEvidenceRestore(t, database, oauthwire.SessionUseRestore{ID: "full-restore", All: true, Projects: []string{"PA"}}, true)
 	step := stepEvidenceRestore(t, database, "full-restore")
 	if !step.WaitingForBroker || step.Done || len(step.Sessions) != 0 {
