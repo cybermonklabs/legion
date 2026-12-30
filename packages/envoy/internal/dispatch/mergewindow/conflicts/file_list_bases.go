@@ -129,7 +129,7 @@ func (g *gitRunner) fileListGraph(ctx context.Context, args ...string) ([]byte, 
 func (g *gitRunner) fileListBaseStatus(ctx context.Context, live string, p FileListBasePair) FileListBaseStatus {
 	if p.Base != live {
 		_, err := g.fileListGraph(ctx, "merge-base", "--is-ancestor", "--", p.Base, live)
-		if exitOne(err) {
+		if ExitedOne(err) {
 			return FileListBaseNotAncestor
 		}
 		if err != nil {
