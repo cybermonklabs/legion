@@ -1697,10 +1697,11 @@ included, and is not revoked. A grant of a secret whose `requesters` names the g
 once a read of the group, two hours old or newer, no longer lists the session's person, as it does
 once the list drops a person. While the group is stale or was never read, the list cannot say who
 is on it: a new request it decides is denied `requester-group-unread`; a live grant is paused, not
-revoked: its release, a request that would reuse it and the airlock's next read of it are answered
-`503 ROSTER_UNAVAILABLE`, which the session sends again, the airlock ends none of its open calls,
-and it releases again once a read lists the person; and an approval of a pending request is
-refused and leaves it pending. A grant a member approved rests on that
+revoked: its release, a request that would reuse it and the airlock where it checks the group (at
+each connection for a secret with a requester role, at its next read of the grant's values
+otherwise) are answered `503 ROSTER_UNAVAILABLE`, which the session sends again, the airlock ends
+none of its open calls, and it releases again once a read lists the person; and an approval of a
+pending request is refused and leaves it pending. A grant a member approved rests on that
 member, and releases only while the group admits the member who decided it, whoever owns the
 secret now. Where the group is stale or was never read, its release is refused as a lapsed grant
 (`GRANT_NOT_LIVE`); where the group was read in the last 2 hours and does not list that member, its
