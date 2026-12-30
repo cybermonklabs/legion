@@ -100,7 +100,11 @@ export function resetStreamedTurns(state: AgentConversation, boundary: number): 
       ([key, seq]) => seq > boundary || (!key.startsWith("m:") && !key.startsWith("t:"))
     )
   );
-  const remembered = [...(rememberedSubagents ?? [])].filter(([, { seq }]) => seq > boundary);
+  const listed = listedSubagents(state.subagents);
+  const listSeq = state.subagents?.seq ?? 0;
+  const remembered = [...(rememberedSubagents ?? [])].filter(
+    ([key, { seq }]) => (listed.has(key) ? listSeq : seq) > boundary
+  );
   return {
     ...header,
     ...(remembered.length === 0 ? {} : { rememberedSubagents: new Map(remembered) }),
@@ -164,21 +168,44 @@ function sameLine(left: AgentStreamSubagent, right: AgentStreamSubagent): boolea
   );
 }
 
+function listedSubagents(
+  frame: AgentStreamSubagentsFrame | undefined
+): ReadonlyMap<string, AgentStreamSubagent> {
+  return new Map(
+    (frame?.subagents ?? []).flatMap((subagent) =>
+      subagent.toolCallId === undefined
+        ? []
+        : [[rememberedKey(subagent.toolCallId, subagent.id), subagent] as const]
+    )
+  );
+}
+
 function rememberSubagents(
   known: ReadonlyMap<string, RememberedSubagent> | undefined,
-  { seq, subagents }: AgentStreamSubagentsFrame
+  previous: AgentStreamSubagentsFrame | undefined,
+  frame: AgentStreamSubagentsFrame
 ): ReadonlyMap<string, RememberedSubagent> | undefined {
-  let next: Map<string, RememberedSubagent> | undefined;
-  for (const subagent of subagents) {
-    if (subagent.toolCallId === undefined) continue;
-    const key = rememberedKey(subagent.toolCallId, subagent.id);
-    const last = (next ?? known)?.get(key);
-    if (last !== undefined && sameLine(last.subagent, subagent)) continue;
-    next ??= new Map(known);
-    next.delete(key);
-    next.set(key, { seq, subagent });
+  const listed = listedSubagents(frame);
+  const changed: [string, RememberedSubagent][] = [];
+  for (const [key, subagent] of listed) {
+    const last = known?.get(key);
+    if (last === undefined || !sameLine(last.subagent, subagent)) {
+      changed.push([key, { seq: frame.seq, subagent }]);
+    }
   }
-  if (next === undefined) return known;
+  const leftAt = previous?.seq ?? 0;
+  for (const key of listedSubagents(previous).keys()) {
+    const last = known?.get(key);
+    if (last !== undefined && !listed.has(key) && last.seq < leftAt) {
+      changed.push([key, { ...last, seq: leftAt }]);
+    }
+  }
+  if (changed.length === 0) return known;
+  const next = new Map(known);
+  for (const [key, entry] of changed) {
+    next.delete(key);
+    next.set(key, entry);
+  }
   for (const key of next.keys()) {
     if (next.size <= SUBAGENTS_REMEMBERED) break;
     next.delete(key);
@@ -236,7 +263,11 @@ export function applyRenderableFrame(
   if (frame.kind === "subagents") {
     if (state.subagents !== undefined && state.subagents.seq >= frame.seq) return state;
     const subagents = latestRowEach(frame);
-    const rememberedSubagents = rememberSubagents(state.rememberedSubagents, subagents);
+    const rememberedSubagents = rememberSubagents(
+      state.rememberedSubagents,
+      state.subagents,
+      subagents
+    );
     return { ...state, subagents, ...(rememberedSubagents && { rememberedSubagents }) };
   }
   if (frame.kind === "context" || frame.kind === "context-cleared") {
@@ -511,9 +542,16 @@ export function mergeHistory(
     for (const message of older.messages) ids.add(message.id);
     historyMessages = ids;
   }
+  const replaced = Object.keys(older.results).flatMap((id) => {
+    const seq = state.applied[`t:${id}`];
+    return seq === undefined ? [] : [[`page:${id}`, seq] as const];
+  });
   return {
     ...state,
     ...(historyMessages === undefined ? {} : { historyMessages }),
+    ...(replaced.length > 0 && {
+      applied: { ...state.applied, ...Object.fromEntries(replaced) },
+    }),
     messages:
       older.messages.length === 0 ? kept : [...older.messages, ...kept].sort(compareMessages),
     results:
@@ -560,7 +598,8 @@ function lineChild(
 ): AgentStreamToolChild {
   const remembered = rememberedSubagents?.get(rememberedKey(toolCallId, child.id));
   if (remembered === undefined || !agentStreamSubagentEnded(remembered.subagent)) return child;
-  const resultSeq = applied[`t:${toolCallId}`];
+  const seq = applied[`t:${toolCallId}`];
+  const resultSeq = seq === applied[`page:${toolCallId}`] ? undefined : seq;
   const newer =
     resultSeq === undefined
       ? endRank(remembered.subagent) > endRank(child)
