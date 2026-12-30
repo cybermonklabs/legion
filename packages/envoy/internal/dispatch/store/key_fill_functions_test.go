@@ -29,6 +29,7 @@ var functionsThatTheKeyFillRuns = map[string]string{
 	"search_coverage_issue_classes":         "it returns while the counted columns stay",
 	"search_items_word_counts_after_update": "it adds the words of rows whose text or own project changed, which are none",
 	"search_word_counts_add":                "search_items_word_counts_after_update calls it with no row",
+	"search_upkeep_embedding_rows":          "it returns while the text, its hash, the vector and the state stay",
 	"session_titles_writer_source":          "it keeps the writer of a title, for the keys",
 }
 

@@ -111,7 +111,7 @@ func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMeta
 	metadata := RowSecurityMetadata{
 		Columns: RowSecurityColumns(classes, table),
 		Complete: `filter_project_keys is not null and array_position(filter_project_keys, null) is null` +
-			` and not ('' = any(filter_project_keys)) and filter_projects_truncated is not null` +
+			` and not ('' = any(filter_project_keys)) and filter_projects_truncated is not null and names_project is not null` +
 			` and maker_key is not null and maker_key <> '' and (maker_project_key is null or maker_project_key <> '')`,
 		Placement: RowSecurityPlacement{
 			RowProject:         "null::text",
@@ -124,7 +124,7 @@ func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMeta
 	}
 	if table == "search_opened_hits" {
 		metadata.ExpectedKeys = `select r.filter_project_keys as key_filter_project_keys,` +
-			` r.filter_projects_truncated as key_filter_projects_truncated,` +
+			` r.filter_projects_truncated as key_filter_projects_truncated, r.names_project as key_names_project,` +
 			` r.maker_key as key_maker_key, r.maker_project_key as key_maker_project_key` +
 			` from public.search_records r where r.id = t.search_id`
 		metadata.Placement.WriterOrigin = "case when exists (select from public.search_records r where r.id = t.search_id) then 'parent' else 'unknown' end"
@@ -136,6 +136,7 @@ func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMeta
 		` union all select t.filters->>'number_project' where t.filters ? 'number_project'` +
 		` ) named where key is not null order by key) as key_filter_project_keys,` +
 		` coalesce((t.filters->>'project_count')::integer, 0) > jsonb_array_length(coalesce(t.filters->'projects', '[]'::jsonb)) as key_filter_projects_truncated,` +
+		` jsonb_array_length(coalesce(t.filters->'projects', '[]'::jsonb)) > 0 as key_names_project,` +
 		` case when t.caller_kind = 'session' then 'session:' || t.caller_id` +
 		` when t.caller_kind in ('user', 'token') or (t.caller_kind = 'broker-token' and t.caller_id not like 'service:%' and t.caller_id not like 'ci-results:%')` +
 		` then 'person:' || public.user_threads_login(t.caller_id) else 'deployment' end as key_maker_key,` +

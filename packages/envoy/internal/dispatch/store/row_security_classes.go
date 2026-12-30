@@ -240,6 +240,7 @@ type RowSecurityParent struct {
 type RowSecurityTable struct {
 	Class                           RowSecurityClass
 	Key                             string
+	OwnerKey                        string
 	Parties                         string
 	Parents                         []RowSecurityParent
 	Owner                           string
@@ -328,6 +329,14 @@ func (t RowSecurityTable) KeyColumn() string {
 		return t.Key
 	}
 	return "project_key"
+}
+
+// OwnerColumn is the column that holds the owner of a row of the table that is no project's.
+func (t RowSecurityTable) OwnerColumn() string {
+	if t.OwnerKey != "" {
+		return t.OwnerKey
+	}
+	return "owner"
 }
 
 // PartiesColumn is the column that holds the persons who may read a row of the table that is no
@@ -435,7 +444,7 @@ func (l RowSecurityList) KeyColumns(name string) []string {
 	if !table.TargetOnly {
 		columns = append(columns, table.KeyColumn())
 		if l.HoldsOwner(name) {
-			columns = append(columns, "owner", table.PartiesColumn())
+			columns = append(columns, table.OwnerColumn(), table.PartiesColumn())
 		}
 	}
 	if table.HasTargets() {
@@ -843,7 +852,7 @@ var RowSecurityClasses = RowSecurityList{
 	"doc_pending_authors":            {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"doc_refused_clients":            {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"doc_retired_clients":            {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
-	"doc_room_state":                 {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
+	"doc_room_state":                 {Class: RowSecurityOwned, OwnerKey: "owner_key", Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"doc_snapshots":                  {Class: RowSecurityOwned, Parents: from{copiedRowOf(documentOf("artifact_id"))}, Unkeyed: true},
 	"doc_updates":                    {Class: RowSecurityOwned, Parents: from{copiedRowOf(documentOf("artifact_id"))}, Unkeyed: true},
 	"document_block_texts":           {Class: RowSecurityOwned, Parents: from{copiedRowOf(requiredRowOf("artifact_versions", `p.artifact_id = t.artifact_id and p.number = t.version`, "true"))}, Unkeyed: true},

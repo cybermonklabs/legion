@@ -34,6 +34,7 @@ type keyFill struct {
 	rowLimit   time.Duration
 	afterMarks bool
 	turn       string
+	writes     []string
 }
 
 var errKeyFillFirstUseHeld = errors.New("a session's first use holds a key needed by the fill, or another batch moved its progress")
@@ -46,7 +47,7 @@ func (l RowSecurityList) keyFills() []keyFill {
 	fills := []keyFill{{table: "agent_sessions", over: "events", statement: sessionsOfEvents, firstUses: newSessionsOfEvents}}
 	fills = append(fills, keyFill{table: "agent_sessions", progress: "agent_sessions_projects", places: sessionsToPlace})
 	fills = append(fills, keyFill{table: "agent_sessions", progress: "agent_sessions_keys"})
-	fills = append(fills, keyFill{table: "session_titles", progress: "session_titles_writer", statement: sessionTitleWritersOfEvents})
+	fills = append(fills, keyFill{table: "session_titles", progress: "session_titles_writer", statement: sessionTitleWritersOfEvents, writes: []string{"writer_actor"}})
 	seen := map[string]bool{"agent_sessions": true}
 	var add func(string)
 	add = func(name string) {
@@ -82,6 +83,9 @@ func (l RowSecurityList) keyFills() []keyFill {
 			) select count(*), count(*), 0 from changed`
 		}
 		fills = append(fills, fill)
+		if receipt, written := errorReceipts[name]; written {
+			fills = append(fills, receipt.projectsFrom(name))
+		}
 	}
 	for _, name := range []string{"artifact_versions", "artifacts", "asks", "comments", "messages", "broadcasts", "check_results", "check_result_retractions", "handoffs", "definitions", "going_requests", "going_runs", "going_plans", "going_plan_rows", "going_request_posts", "going_request_sources", "going_events", "going_run_steps", "going_run_events", "comment_deliveries", "message_deliveries", "events"} {
 		add(name)
@@ -242,18 +246,26 @@ var errorReceipts = map[string]errorReceipt{
 }
 
 func (r errorReceipt) of(delivery, event string) string {
+	return r.ofAttempt(delivery, event) + " and " + event + ".payload ->> 'error' = " + delivery + ".error"
+}
+
+func (r errorReceipt) ofAttempt(delivery, event string) string {
 	on := event + ".type = '" + r.event + "' and coalesce(" + event + ".payload ->> 'comment_id', " + event + ".payload ->> 'message_id') = " + delivery + "." + r.post + "::text" +
-		" and " + event + ".payload ->> 'attempt' = " + delivery + ".attempt::text and " + event + ".payload ->> 'error' = " + delivery + ".error"
+		" and " + event + ".payload ->> 'attempt' = " + delivery + ".attempt::text"
 	if r.post == "comment_id" {
 		on += " and " + event + ".payload ->> 'target' = " + delivery + ".target"
 	}
 	return on
 }
 
+// authorsIn names the author of a delivery's error, and gives the delivery the projects of whoever wrote an error of the
+// attempt: a receipt in events keeps such a text after a later state cleared or replaced it, and takes its projects from
+// the delivery.
 func (r errorReceipt) authorsIn(table string) keyFill {
-	return keyFill{table: table, progress: table + "_error_author", unsourced: "t.error is not null and t.error_author is null", statement: `
+	const unnamed = `delivery.error is not null and delivery.error_author is null`
+	return keyFill{table: table, progress: table + "_error_author", writes: []string{"error_author"}, unsourced: "t.error is not null and t.error_author is null", statement: `
 	with named as materialized (
-		select delivery.ctid as row_place, delivery.error, receipt.actor
+		select delivery.ctid as row_place, delivery.error, receipt.actor, texts.projects
 		from public.` + table + ` delivery
 		left join lateral (
 			select event.actor
@@ -262,17 +274,53 @@ func (r errorReceipt) authorsIn(table string) keyFill {
 			order by event.id desc
 			limit 1
 		) receipt on true
-		where delivery.ctid >= $1::tid and delivery.ctid < $2::tid and delivery.error is not null and delivery.error_author is null
-			and (receipt.actor is not null or array_position(delivery.copied_project_keys, '` + EveryProjectTarget + `') is null)
+		cross join lateral (
+			select coalesce(array_agg(distinct placed.project), '{}') as projects
+			from public.events event
+			cross join lateral (
+				select p.key as project from public.projects p where p.key = event.actor ->> 'project'
+				union all
+				select held.project_key from public.agent_sessions held
+				where event.actor ->> 'kind' = 'session' and held.id = event.actor ->> 'id' and held.placed_by_broker
+					and not exists (select from public.projects p where p.key = event.actor ->> 'project')
+			) placed
+			where ` + r.ofAttempt("delivery", "event") + ` and event.payload ->> 'error' is not null and placed.project is not null
+		) texts
+		where delivery.ctid >= $1::tid and delivery.ctid < $2::tid
+			and (` + unnamed + ` and (receipt.actor is not null or array_position(delivery.copied_project_keys, '` + EveryProjectTarget + `') is null)
+				or not texts.projects <@ coalesce(delivery.copied_project_keys, '{}'))
 			and ` + plannedAsFewRows("delivery") + `
 	), changed as (
-		update public.` + table + ` delivery set error_author = named.actor,
-			copied_project_keys = case when named.actor is null then array_append(delivery.copied_project_keys, '` + EveryProjectTarget + `') else delivery.copied_project_keys end
+		update public.` + table + ` delivery set error_author = case when ` + unnamed + ` then named.actor else delivery.error_author end,
+			copied_project_keys = array(select distinct project from unnest(delivery.copied_project_keys || named.projects
+				|| case when ` + unnamed + ` and named.actor is null then array['` + EveryProjectTarget + `'] end) project)
 		from named
-		where delivery.ctid = named.row_place and delivery.error = named.error and delivery.error_author is null
+		where delivery.ctid = named.row_place and delivery.error is not distinct from named.error
 		returning 1
 	)
 	select (select count(*) from named), (select count(*) from changed), 0
+`}
+}
+
+// projectsFrom gives a receipt that holds an error's text the projects of its delivery. The step of events passes over a
+// receipt with its keys, and a server from before error_author wrote such a one without the project of the error's author.
+func (r errorReceipt) projectsFrom(table string) keyFill {
+	return keyFill{table: "events", over: table, progress: table + "_error_receipts", statement: `
+	with owed as materialized (
+		select event.ctid as row_place, event.id, delivery.target_project_keys as projects
+		from public.` + table + ` delivery
+		join public.events event on ` + r.ofAttempt("delivery", "event") + `
+		where delivery.ctid >= $1::tid and delivery.ctid < $2::tid
+			and event.payload ->> 'error' is not null
+			and not delivery.target_project_keys <@ event.copied_project_keys
+			and ` + plannedAsFewRows("delivery") + `
+	), changed as (
+		update public.events event set copied_project_keys = array(select distinct project from unnest(event.copied_project_keys || owed.projects) project)
+		from owed
+		where event.ctid = owed.row_place and event.id = owed.id
+		returning 1
+	)
+	select (select count(*) from owed), (select count(*) from changed), 0
 `}
 }
 
@@ -496,7 +544,7 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 			return err
 		}
 	}
-	guard := classes.guardKeyFill(fill.table, ownStatement)
+	guard := classes.guardKeyFill(fill.table, ownStatement, fill.writes...)
 	guard.turn = fill.turn
 	var changed []string
 	var passed string

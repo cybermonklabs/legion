@@ -4,6 +4,8 @@
 -- new project would not find the row, and would take the history for one that was never replaced. The row of a removed
 -- document outlives the document and keeps the keys that it had.
 --
+-- The owner stands in owner_key here, because the table's own column owner names the server process that holds the document.
+--
 -- The columns have no default: an earlier build writes without them. A row from before gets its keys from its next write
 -- or from the key fill.
 --
@@ -22,7 +24,7 @@ source_0_present boolean := false;
 source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
 
 begin
-if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.project_key is null and old.owner_key is null; end if;
 t := new;
 t := new;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id)) then
@@ -33,11 +35,11 @@ if (t.artifact_id) is not null then
   with source_rows as materialized (select p.owner, p.parties, p.subject_project from public.artifacts p where (p.id = t.artifact_id) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
 end if;
 end if;
-select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
+select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner_key, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
 		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties where (t.artifact_id is not null) and not source_0_present) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
 new.project_key := k.key_project_key;
-new.owner := k.key_owner;
+new.owner_key := k.key_owner_key;
 new.parties := k.key_parties;
 return new;
 end
@@ -743,14 +745,14 @@ return null;
 end
 $$;
 revoke all on function public.artifacts_row_security_propagate() from public;
-alter table public.doc_room_state add column project_key text, add column owner text, add column parties text[];
+alter table public.doc_room_state add column project_key text, add column owner_key text, add column parties text[];
 
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    grant select (project_key, owner, parties) on public.doc_room_state to dispatch_reader;
+    grant select (project_key, owner_key, parties) on public.doc_room_state to dispatch_reader;
   end if;
 end
 $$;
-create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "owner", "parties", "project_key" on public.doc_room_state for each row execute function public.doc_room_state_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.doc_room_state for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.doc_room_state_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "owner_key", "parties", "project_key" on public.doc_room_state for each row execute function public.doc_room_state_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.doc_room_state for each row when ((old.project_key is null and old.owner_key is null) and (new.project_key is null and new.owner_key is null)) execute function public.doc_room_state_row_security_stamp();

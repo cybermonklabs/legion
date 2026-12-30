@@ -141,7 +141,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		}}}
 		fixture.sources = 1
 
-	case "check_state_serials", "issue_components", "issue_task_progress_rules":
+	case "check_state_serials", "issue_components", "issue_role_holder_revisions", "issue_task_progress_rules":
 		fixture.row = map[string]string{"issue_key": keyFillIssue}
 	case "design_gate_publications", "design_gates":
 		fixture.row = map[string]string{"issue": keyFillIssue}
@@ -170,7 +170,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 
 	case "legion_event_cursors", "legion_settings":
 		fixture.row = map[string]string{"project": keyFillProject}
-	case "project_controllers", "project_rank_orders", "project_role_holder_marks":
+	case "legion_fences", "project_controllers", "project_rank_orders", "project_role_holder_marks":
 		fixture.row = map[string]string{"project_key": keyFillProject}
 	case "projects":
 		fixture.row = map[string]string{"key": `'G' || n`}
@@ -211,6 +211,25 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		receipt["payload"] = `jsonb_build_object('` + written.post + `', ` + keyFillSource(posts, "n") + `, 'target', 'role:tester', 'attempt', 1, 'error', ` + words + `)`
 		later := maps.Clone(receipt)
 		later["payload"] = `jsonb_build_object('` + written.post + `', ` + keyFillSource(posts, fmt.Sprint(place)) + `, 'target', 'role:tester', 'attempt', 1)`
+		fixture.beside = []keyFillClone{{relation: "events", row: receipt}}
+		fixture.named = []keyFillClone{{relation: "events", rows: silent, row: later}}
+		fixture.sources = 1
+	case "comment_deliveries_error_receipts", "message_deliveries_error_receipts":
+		const silent = 1000
+		written := errorReceipts[fill.over]
+		posts := strings.TrimSuffix(written.post, "_id") + "s"
+		words := `'Words of the agent ' || n`
+		fixture.row = map[string]string{written.post: keyFillSource(posts, "n"), "attempt": `2`, "state": `'failed'`, "error": words,
+			"copied_project_keys": `'{SEEDB}'::text[]`, "target_project_keys": `'{SEEDB}'::text[]`}
+		if written.post == "comment_id" {
+			fixture.row["target"] = `'role:tester'`
+		}
+		receipt := maps.Clone(event)
+		receipt["type"] = QuoteLiteral(written.event)
+		receipt["payload"] = `jsonb_build_object('` + written.post + `', ` + keyFillSource(posts, "n") + `, 'target', 'role:tester', 'attempt', 2, 'error', ` + words + `)`
+		receipt["copied_project_keys"], receipt["target_project_keys"] = `'{}'::text[]`, `'{}'::text[]`
+		later := maps.Clone(receipt)
+		later["payload"] = `jsonb_build_object('` + written.post + `', ` + keyFillSource(posts, fmt.Sprint(place)) + `, 'target', 'role:tester', 'attempt', 2)`
 		fixture.beside = []keyFillClone{{relation: "events", row: receipt}}
 		fixture.named = []keyFillClone{{relation: "events", rows: silent, row: later}}
 		fixture.sources = 1

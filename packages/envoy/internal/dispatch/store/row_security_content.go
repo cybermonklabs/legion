@@ -9,6 +9,7 @@ import (
 var searchRecordKeyColumns = []RowSecurityColumn{
 	{Name: "filter_project_keys", Type: "text[]"},
 	{Name: "filter_projects_truncated", Type: "boolean"},
+	{Name: "names_project", Type: "boolean"},
 	{Name: "maker_key", Type: "text"},
 	{Name: "maker_project_key", Type: "text"},
 }
@@ -62,7 +63,7 @@ var contentRelations = []string{
 	"embeddings", "event_write_ids", "events", "file_text", "going_events", "going_plan_landings", "going_plan_rows", "going_plans",
 	"going_request_posts", "going_request_sources", "going_requests", "going_run_events", "going_run_steps", "going_runs", "handoffs",
 	"issue_component_members", "issue_components", "issue_external_links", "issue_facts", "issue_filings",
-	"issue_links", "issue_role_holders", "issue_role_session_holders", "issue_task_progress_rules",
+	"issue_links", roleHolderRevisions, "issue_role_holders", "issue_role_session_holders", "issue_task_progress_rules",
 	"item_person_mentions", "kept_delivery_expiries",
 	"meaning_vectors", "meaning_vectors_default", "message_block_state", "message_blocks", "message_deliveries",
 	"message_send_request_keys", "messages", "outbox_role_copy_expiries", "post_body_history",
@@ -153,6 +154,11 @@ func init() {
 	messages.EveryProjectWhen, messages.EveryProjectReader = undeliveredNotice, true
 	messages.Changes = append(messages.Changes, rowOf("messages", "p.in_reply_to = t.id and p.project_key is null"))
 	RowSecurityClasses["messages"] = messages
+	for _, name := range slices.Sorted(maps.Keys(errorReceipts)) {
+		table := RowSecurityClasses[name]
+		table.EveryProjectReader = true
+		RowSecurityClasses[name] = table
+	}
 	for _, name := range []string{"user_agent_state", "user_agent_read", "user_agent_pin", "user_agent_reply_read"} {
 		table := RowSecurityClasses[name]
 		table.Parents, table.Owner = nil, "'person:' || t.login"
@@ -292,6 +298,7 @@ func init() {
 	RowSecurityClasses["events"] = event
 	contentMigrationRegistry = beforeJoinedStage(RowSecurityClasses)
 	contentMigrationRegistry[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
+	contentMigrationRegistry[roleHolderRevisions] = RowSecurityTable{Class: RowSecurityOpen}
 	documentRevisionSources(RowSecurityClasses)
 	for _, name := range []string{"issue_sessions", "search_coverage_issues"} {
 		table := RowSecurityClasses[name]

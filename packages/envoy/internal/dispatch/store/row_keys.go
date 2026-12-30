@@ -230,7 +230,7 @@ func (l RowSecurityList) keyStatement(name, rows string, copying bool) (string, 
 }
 
 func (l RowSecurityList) keyStatementAnswering(name, rows string, copying bool, returning, answer string) (string, error) {
-	keys, err := l.keysOfRow(name, copying)
+	keys, err := l.keysOfRowFrom(name, copying, copying, true, !copying, nil)
 	if err != nil {
 		return "", err
 	}
@@ -284,10 +284,12 @@ func (l RowSecurityList) markedCopyPending(name, row string) string {
 }
 
 func (l RowSecurityList) keysOfRow(name string, copying bool) (string, error) {
-	return l.keysOfRowFrom(name, copying, copying, true, nil)
+	return l.keysOfRowFrom(name, copying, copying, true, false, nil)
 }
 
-func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retainCopies bool, read *stampSourceCache) (string, error) {
+// keysOfRowFrom answers the keys that row t should hold. keepsPlacement answers the placement by its writer that a row with
+// keys stores, as its trigger does, and not the one that the writer's session would give it today.
+func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retainCopies, keepsPlacement bool, read *stampSourceCache) (string, error) {
 	table := l[name]
 	reachable := l.reachableMarkers()
 	targets, err := l.targetKeysOfRow(name, copiesFilled, copying || retainCopies, reachable[name], read)
@@ -319,15 +321,15 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 			owner, parties := "null::text", "null::text[]"
 			filled := "t." + key + " is not null"
 			if holdsOwner {
-				owner, parties = "t.owner", "t."+table.PartiesColumn()
-				filled += " or t.owner is not null"
+				owner, parties = "t."+table.OwnerColumn(), "t."+table.PartiesColumn()
+				filled += " or t." + table.OwnerColumn() + " is not null"
 			}
 			home("t."+key, owner, parties, "where "+filled, "t.writer_decides", "t.writer_origin")
 		}
 		if copying && parent.Copy {
 			owner, parties := "null::text", "null::text[]"
 			if holdsOwner {
-				owner, parties = "t.owner", "t."+table.PartiesColumn()
+				owner, parties = "t."+table.OwnerColumn(), "t."+table.PartiesColumn()
 			}
 			home("t."+key, owner, parties, "", "t.writer_decides", "t.writer_origin")
 			continue
@@ -349,7 +351,7 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 		}
 		owner, parties := "null::text", "null::text[]"
 		if l.HoldsOwner(parent.Table) {
-			owner, parties = "p.owner", "p."+above.PartiesColumn()
+			owner, parties = "p."+above.OwnerColumn(), "p."+above.PartiesColumn()
 		}
 		predicate := ""
 		if retainCopies && (name == "going_requests" && parent.Table == "projects" || name == "going_runs" && (parent.Table == "issues" || parent.Table == "projects")) {
@@ -366,8 +368,11 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 	}
 	if table.Writer {
 		if copying {
-			home("t."+key, "t.owner", "t."+table.PartiesColumn(), "", "t.writer_decides", "t.writer_origin")
+			home("t."+key, "t."+table.OwnerColumn(), "t."+table.PartiesColumn(), "", "t.writer_decides", "t.writer_origin")
 		} else {
+			if keepsPlacement {
+				home("t."+key, "t."+table.OwnerColumn(), "t."+table.PartiesColumn(), "where not ("+l.unfilledRow(name, "t")+")", "t.writer_decides", "t.writer_origin")
+			}
 			writer := l.writerKeys(name)
 			if read != nil {
 				writer = "(select recorded_writer.project_key as project_key, recorded_writer.owner as owner, recorded_writer.parties as parties, recorded_writer.writer_origin as writer_origin)"
@@ -398,7 +403,7 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 			}
 			parties = "array(select distinct person from (select unnest(home.parties) as person union all " + thread + ") thread where person like 'person:%' order by person)"
 		}
-		selected = append(selected, "case when home.project is null then home.owner end as key_owner", "case when home.project is null then "+parties+" end as key_"+table.PartiesColumn())
+		selected = append(selected, "case when home.project is null then home.owner end as key_"+table.OwnerColumn(), "case when home.project is null then "+parties+" end as key_"+table.PartiesColumn())
 	}
 	selected = append(selected, targets...)
 	if table.Writer {

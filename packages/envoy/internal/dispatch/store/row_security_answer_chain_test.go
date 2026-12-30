@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -146,6 +147,35 @@ func TestAReplyWrittenWhileTheFillRunsHasItsKeysBeforeTheFillIsDone(t *testing.T
 	if record := readKeyFill(t, database, "messages"); !record.done {
 		t.Errorf("the fill reads %+v, want done", record)
 	}
+}
+
+// TestAReplyWhoseSessionGetsItsProjectLaterLeavesTheFillAnEnd: the fill reads a direct reply again although it has its
+// keys, because its people follow the message above it, and its own update must find nothing left to change there.
+func TestAReplyWhoseSessionGetsItsProjectLaterLeavesTheFillAnEnd(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	fillClock(t, database)
+	seedContentProjects(t, database)
+	const question, reply = "9c000000-0000-4000-8000-000000000003", "9c000000-0000-4000-8000-000000000004"
+	changeRow(t, database, `insert into key_fills (table_name, started_at) values ('messages', now()) on conflict (table_name) do update set started_at = excluded.started_at`)
+	changeRow(t, database, `insert into agent_sessions (id) values ('late session')`)
+	changeRow(t, database, `insert into messages (id, target, author, body) values ($1, 'session:late session', '{"kind":"user","id":"carol"}', 'Can this ship?')`, question)
+	changeRow(t, database, `insert into messages (id, target, author, body, in_reply_to) values ($1, 'person:carol', '{"kind":"session","id":"late session"}', 'Yes.', $2)`, reply, question)
+	const keys = `select to_jsonb(t) from messages t where id = $1`
+	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), keys, reply), `{"project_key":null,"owner":"session:late session"}`)
+	changeRow(t, database, `update agent_sessions set project_key = 'SEEDB', placed_by_broker = true where id = 'late session'`)
+
+	batches := 0
+	around := func(_ context.Context, batch func() (bool, error)) (bool, error) {
+		if batches++; batches > 20 {
+			return false, errors.New("the fill of messages has not ended after 20 batches")
+		}
+		return batch()
+	}
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, []keyFill{{table: "messages", around: around}}); err != nil {
+		t.Fatal(err)
+	}
+	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), keys, reply), `{"project_key":null,"owner":"session:late session"}`)
 }
 
 // TestAnEditOfAnOldMessageStampsNoneOfItsAnswers: while the fill is paused part way, a person's request writes the row that

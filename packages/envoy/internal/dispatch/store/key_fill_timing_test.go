@@ -639,6 +639,8 @@ func (p keyFillProof) sourcesOf(t *testing.T, fill keyFill, place string) (named
 		source("events", `p.actor ->> 'kind' = 'session' and p.actor ->> 'id' = t.session_id and p.created_at = t.titled_at`)
 	case "comment_deliveries_error_author", "message_deliveries_error_author":
 		source("events", errorReceipts[fill.table].of("t", "p"))
+	case "comment_deliveries_error_receipts", "message_deliveries_error_receipts":
+		source("events", errorReceipts[fill.over].of("t", "p"))
 	case "search_records":
 		source("agent_sessions", `t.caller_kind = 'session' and p.id = t.caller_id`)
 	case "search_opened_hits":
@@ -679,6 +681,9 @@ func unsettledKeyFillRows(t *testing.T, database *Store, fill keyFill) int64 {
 	case "comment_deliveries_error_author", "message_deliveries_error_author":
 		statement = `select count(*) from public.` + fill.table + ` t where exists (select from public.events e
 			where ` + errorReceipts[fill.table].of("t", "e") + ` and t.error_author is distinct from e.actor)`
+	case "comment_deliveries_error_receipts", "message_deliveries_error_receipts":
+		statement = `select count(*) from public.` + fill.over + ` t join public.events e on ` + errorReceipts[fill.over].of("t", "e") + `
+			where not t.target_project_keys <@ e.target_project_keys`
 	default:
 		metadata := rowSecurityMetadataOf(t, fill.table)
 		stored, expected := make([]string, len(metadata.Columns)), make([]string, len(metadata.Columns))

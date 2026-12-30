@@ -19,7 +19,7 @@ import (
 func requireRoomStateKeys(t *testing.T, database *store.Store, what, artifactID, want string) {
 	t.Helper()
 	var held string
-	if err := database.Pool.QueryRow(testwait.Context(t), `select concat_ws(' ', coalesce(project_key, '-'), coalesce(owner, '-'), removed)
+	if err := database.Pool.QueryRow(testwait.Context(t), `select concat_ws(' ', coalesce(project_key, '-'), coalesce(owner_key, '-'), removed)
 		from doc_room_state where artifact_id = $1`, artifactID).Scan(&held); err != nil {
 		t.Fatalf("%s: read the keys of the room state row: %v", what, err)
 	}

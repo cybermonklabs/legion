@@ -5,7 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -19,9 +19,15 @@ var (
 	errOthersTurn    = errors.New("another batch has its turn, or the rest after it")
 )
 
-const keyFillTurn = "the key fill"
+// A turn names the process as well, because each sleeps through its own rest and keeps to that of every other.
+func (s *Store) keyFillTurn() string { return "the key fill " + s.process() }
 
-var sessionTuplesTurn = sync.OnceValue(func() string { return "session tuples " + rand.Text() })
+func (s *Store) sessionTuplesTurn() string { return "session tuples " + s.process() }
+
+func (s *Store) process() string {
+	s.processNamed.Do(func() { s.processName = rand.Text() })
+	return s.processName
+}
 
 func takeBatchTurn(ctx context.Context, tx pgx.Tx, by string) error {
 	var free, rests bool
@@ -48,8 +54,21 @@ func takeBatchTurn(ctx context.Context, tx pgx.Tx, by string) error {
 
 func endBatchTurn(ctx context.Context, tx pgx.Tx, by string) error {
 	if _, err := tx.Exec(ctx, `update key_fill_control set waits_for = null, rest_by = $1,
-		rest_until = clock_timestamp() + (clock_timestamp() - transaction_timestamp())`, by); err != nil {
+		rest_until = clock_timestamp() + (clock_timestamp() - transaction_timestamp()) * greatest(1, 1 / duty - 1)`, by); err != nil {
 		return fmt.Errorf("leave a rest after a batch: %w", err)
+	}
+	return nil
+}
+
+// restForAll makes the rest after the last batch as long as pause for every process, so that they keep to one pace together.
+// An attempt that never got its turn leaves no rest: it would keep out whoever it waits for.
+func (s *Store) restForAll(ctx context.Context, by string, pause time.Duration, batchErr error) error {
+	if by == "" || errors.Is(batchErr, errOthersTurn) || errors.Is(batchErr, errMigrationRuns) || errors.Is(batchErr, errSessionTupleMarkLeft) {
+		return nil
+	}
+	if _, err := s.Pool.Exec(ctx, `update key_fill_control set rest_by = $1, rest_until = clock_timestamp() + $2::bigint * interval '1 microsecond'
+		where rest_by is not distinct from $1 or coalesce(rest_until, '-infinity') < clock_timestamp()`, by, pause.Microseconds()); err != nil {
+		return fmt.Errorf("leave the rest after a batch for every process: %w", err)
 	}
 	return nil
 }

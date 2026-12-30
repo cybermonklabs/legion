@@ -239,6 +239,7 @@ var contentOldAssignments = map[string]string{
 	"handoffs":                     "body = body || ' writer update'",
 	"issue_component_members":      "component_id = component_id || '-updated'",
 	"issue_components":             "reason = 'writer update'",
+	"issue_role_holder_revisions":  "revision = revision + 1",
 	"issue_sessions":               "first_at = first_at - interval '1 microsecond'",
 	"item_person_mentions":         "writer = '{\"kind\":\"user\",\"id\":\"dave\"}'",
 	"kept_delivery_expiries":       "forward_unconfirmed = not forward_unconfirmed",

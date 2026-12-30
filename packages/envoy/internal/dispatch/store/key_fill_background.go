@@ -32,12 +32,12 @@ type KeyFillWait func(duty float64, walBytesPerSecond int64, elapsed time.Durati
 // each batch, whether or not it failed, it sleeps on c for what wait answers. It writes no batch of graph_tuples while a
 // session tuple mark is left.
 func (s *Store) FillKeysInBackground(ctx context.Context, log *slog.Logger, c clock.Clock, wait KeyFillWait) error {
-	return s.fillKeys(ctx, log, RowSecurityClasses, inBackground(rowSecurityKeyFills(), s.inTurn(c, s.pausedAndPaced(c, wait))))
+	return s.fillKeys(ctx, log, RowSecurityClasses, inBackground(rowSecurityKeyFills(), s.keyFillTurn(), s.inTurn(c, s.pausedAndPaced(c, wait))))
 }
 
-func inBackground(fills []keyFill, around aroundBatch) []keyFill {
+func inBackground(fills []keyFill, turn string, around aroundBatch) []keyFill {
 	for index := range fills {
-		fills[index].around, fills[index].afterMarks, fills[index].turn = around, fills[index].table == filledLast, keyFillTurn
+		fills[index].around, fills[index].afterMarks, fills[index].turn = around, fills[index].table == filledLast, turn
 	}
 	return fills
 }
@@ -87,7 +87,11 @@ func (s *Store) pausedAndPaced(c clock.Clock, wait KeyFillWait) aroundBatch {
 		if err := s.Pool.QueryRow(ctx, `select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint`, start).Scan(&walBytes); err != nil {
 			return false, errors.Join(batchErr, fmt.Errorf("read the write-ahead log after a key fill batch: %w", err))
 		}
-		if err := c.Sleep(ctx, max(wait(duty, walBytesPerSecond, elapsed, walBytes), elapsed)); err != nil {
+		pause := max(wait(duty, walBytesPerSecond, elapsed, walBytes), elapsed)
+		if err := s.restForAll(ctx, s.keyFillTurn(), pause, batchErr); err != nil {
+			return false, errors.Join(batchErr, err)
+		}
+		if err := c.Sleep(ctx, pause); err != nil {
 			return false, err
 		}
 		return done, batchErr

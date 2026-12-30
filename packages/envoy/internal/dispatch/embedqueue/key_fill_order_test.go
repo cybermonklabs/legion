@@ -1,6 +1,7 @@
 package embedqueue
 
 import (
+	"context"
 	"log/slog"
 	"strings"
 	"testing"
@@ -21,7 +22,9 @@ func TestAKeyFillGivesWayToTheEmbedder(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
-	rows := seedDocumentWindows(t, database)
+	activateTestQueue(t, database)
+	deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: &fakeEmbedder{}})
+	rows, _ := seedChangedDocument(t, database)
 	unkey := `update embeddings set ` + strings.Join(store.RowSecurityClasses.KeyColumns("embeddings"), ` = null, `) + ` = null`
 	withTableTriggersOff(t, database, "embeddings", func(q querier) { mustExec(t, q, unkey) })
 
@@ -62,7 +65,13 @@ func TestAKeyFillGivesWayToTheEmbedder(t *testing.T) {
 	if _, err := holder.Exec(ctx, holdEmbedding, rows[1].kind, rows[1].id); err != nil {
 		t.Fatal(err)
 	}
-	committed := startBehind(t, database, holder, vectorsCommitted.of(rows), `set deadlock_timeout = '5s'`)
+	stored := vectorsStored.of(deps, rows)
+	committed := startBehind(t, database, holder, rowsWriter{stored.name, func(ctx context.Context, backend *store.Store) error {
+		if _, err := backend.Pool.Exec(ctx, `set deadlock_timeout = '5s'`); err != nil {
+			return err
+		}
+		return stored.run(ctx, backend)
+	}})
 	close(goOn)
 	if err, early := storetest.WaitForQueuedBehind(t, holder, pid, filled); early {
 		t.Fatalf("the fill did not wait for the held window: %v", err)

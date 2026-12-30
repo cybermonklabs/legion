@@ -1,9 +1,11 @@
 -- 20261229080301_search_records_row_security.up.sql — the projects that a search was held to, and who made it.
 --
--- search_records and search_opened_hits get four columns each. filter_project_keys holds the projects
+-- search_records and search_opened_hits get five columns each. filter_project_keys holds the projects
 -- that the search named, and filter_projects_truncated says that it named more than the record keeps.
+-- names_project says whether it was held to a project at all: a search for a number without a project
+-- also names the project that a bare number is looked up in, and shows what it found in every project.
 -- maker_key names the person or the agent session that searched, or 'deployment', and maker_project_key
--- the project that the session had at that time. An opened hit copies all four from its record.
+-- the project that the session had at that time. An opened hit copies all five from its record.
 --
 -- Every new row gets them from a trigger. The columns are empty in the rows from before, and the key
 -- fill has the triggers set them in its own batches. While no row of agent_sessions names a project for
@@ -30,6 +32,7 @@ begin
   ) named where key is not null order by key);
   new.filter_projects_truncated := coalesce((new.filters->>'project_count')::integer, 0)
     > jsonb_array_length(coalesce(new.filters->'projects', '[]'::jsonb));
+  new.names_project := jsonb_array_length(coalesce(new.filters->'projects', '[]'::jsonb)) > 0;
   new.maker_key := case
     when new.caller_kind = 'session' then 'session:' || new.caller_id
     when new.caller_kind in ('user', 'token') or
@@ -62,8 +65,8 @@ as $$
 begin
   perform 1 from public.search_records r where r.id = new.search_id for key share;
   if not found then raise foreign_key_violation using message = 'the search record is missing'; end if;
-  select r.filter_project_keys, r.filter_projects_truncated, r.maker_key, r.maker_project_key
-    into new.filter_project_keys, new.filter_projects_truncated, new.maker_key, new.maker_project_key
+  select r.filter_project_keys, r.filter_projects_truncated, r.names_project, r.maker_key, r.maker_project_key
+    into new.filter_project_keys, new.filter_projects_truncated, new.names_project, new.maker_key, new.maker_project_key
     from public.search_records r where r.id = new.search_id;
   return new;
 end
@@ -77,12 +80,12 @@ as $$
 declare
   passed bigint;
 begin
-  if (new.filter_project_keys, new.filter_projects_truncated, new.maker_key, new.maker_project_key)
-    is distinct from (old.filter_project_keys, old.filter_projects_truncated, old.maker_key, old.maker_project_key) then
+  if (new.filter_project_keys, new.filter_projects_truncated, new.names_project, new.maker_key, new.maker_project_key)
+    is distinct from (old.filter_project_keys, old.filter_projects_truncated, old.names_project, old.maker_key, old.maker_project_key) then
     update public.search_opened_hits hit set maker_key = new.maker_key
     where search_id = new.id
-      and (hit.filter_project_keys, hit.filter_projects_truncated, hit.maker_key, hit.maker_project_key)
-        is distinct from (new.filter_project_keys, new.filter_projects_truncated, new.maker_key, new.maker_project_key)
+      and (hit.filter_project_keys, hit.filter_projects_truncated, hit.names_project, hit.maker_key, hit.maker_project_key)
+        is distinct from (new.filter_project_keys, new.filter_projects_truncated, new.names_project, new.maker_key, new.maker_project_key)
       and (hit.maker_key is not null
         or exists (select from public.key_fills fill where fill.table_name = 'search_opened_hits' and fill.started_at is not null));
     get diagnostics passed = row_count;
@@ -101,19 +104,21 @@ lock table public.search_records, public.search_opened_hits in access exclusive 
 alter table public.search_records
   add column filter_project_keys text[],
   add column filter_projects_truncated boolean,
+  add column names_project boolean,
   add column maker_key text,
   add column maker_project_key text;
 alter table public.search_opened_hits
   add column filter_project_keys text[],
   add column filter_projects_truncated boolean,
+  add column names_project boolean,
   add column maker_key text,
   add column maker_project_key text;
 
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    grant select (filter_project_keys, filter_projects_truncated, maker_key, maker_project_key) on public.search_records to dispatch_reader;
-    grant select (filter_project_keys, filter_projects_truncated, maker_key, maker_project_key) on public.search_opened_hits to dispatch_reader;
+    grant select (filter_project_keys, filter_projects_truncated, names_project, maker_key, maker_project_key) on public.search_records to dispatch_reader;
+    grant select (filter_project_keys, filter_projects_truncated, names_project, maker_key, maker_project_key) on public.search_opened_hits to dispatch_reader;
   end if;
 end
 $$;
