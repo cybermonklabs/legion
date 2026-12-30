@@ -4,12 +4,12 @@ import {
   type ProseMirrorNode,
 } from "@legion/proof-editor/display";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
-import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
   useContext,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -67,6 +67,7 @@ import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./ref
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { buildDispatchReference } from "./routes";
 import type { TaskCommentScope } from "./task-comments";
+import { sameDisplayTree } from "./tree-fragment";
 
 const NO_ANCHORS: readonly ReferenceAnchor[] = [];
 const NO_PICTURES: readonly PictureAnchor[] = [];
@@ -736,7 +737,7 @@ class PreservingPaintRunner {
 export function useRenderedMarkdown(
   root: RefObject<HTMLElement | null>,
   markdown: string,
-  tree: DisplayTree | undefined,
+  incomingTree: DisplayTree | undefined,
   paint: PaintMarkdown,
   {
     pictures = "block",
@@ -758,6 +759,15 @@ export function useRenderedMarkdown(
     transformReferences,
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
+  const previousTree = useRef(incomingTree);
+  const tree = useMemo(
+    () =>
+      sameDisplayTree(previousTree.current, incomingTree) ? previousTree.current : incomingTree,
+    [incomingTree]
+  );
+  useLayoutEffect(() => {
+    previousTree.current = tree;
+  }, [tree]);
   const onRenderedRef = useRef(onRendered);
   const onPaintFailedRef = useRef(onPaintFailed);
   useLayoutEffect(() => {
@@ -930,9 +940,7 @@ export function useRenderedMarkdown(
       };
       const replacesPending = wasPending.current;
       if (runner === undefined) wasPending.current = owed();
-      const first =
-        painted.current !== markdown ||
-        replaceEqualDeep(paintedTree.current, tree) !== paintedTree.current;
+      const first = painted.current !== markdown || !sameDisplayTree(paintedTree.current, tree);
       let releaseTheirPlace: (() => void) | undefined;
       const releasePlace = (): void => {
         const release = releaseTheirPlace;
