@@ -43,6 +43,11 @@ func (s *server) createSearchOpenedHit(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusCreated, hit)
 }
 
+func searchRecordNotFound(id string) *apicode.Refused {
+	return core.Errorf(apicode.SearchRecordNotFound,
+		"no search record has the id %s: a search stores its record once it has answered, so a hit opened at once may be sent again a moment later", id)
+}
+
 func (s *server) storeSearchOpenedHit(ctx context.Context, search string, input searchOpenedHitInput) (searchOpenedHit, error) {
 	callerKind, callerID := searchorigin.Caller(ctx)
 	tx, err := s.Begin(ctx)
@@ -57,8 +62,7 @@ func (s *server) storeSearchOpenedHit(ctx context.Context, search string, input 
 		select caller_kind, caller_id, page_offset, result_kinds, result_ids
 		  from search_records where id = $1::uuid for key share`, search).Scan(&recordKind, &recordID, &offset, &kinds, &ids)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return searchOpenedHit{}, core.Errorf(apicode.SearchRecordNotFound,
-			"no search record has the id %s: a search stores its record once it has answered, so a hit opened at once may be sent again a moment later", search)
+		return searchOpenedHit{}, searchRecordNotFound(search)
 	}
 	if err != nil {
 		return searchOpenedHit{}, fmt.Errorf("read search record %s: %w", search, err)
