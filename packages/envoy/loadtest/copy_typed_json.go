@@ -305,7 +305,7 @@ func (s *copyJSONShape) write(in *json.Decoder, out *bytes.Buffer, path string, 
 		if !s.holds(value) {
 			return refused()
 		}
-		return writeJSONString(out, s.Kind, value, image)
+		return writeCopyJSONString(out, s.Kind, value, image)
 	}
 	switch {
 	case token == json.Delim('{') && (s.Kind == copyJSONObject || s.Kind == copyJSONMap):
@@ -323,7 +323,7 @@ func (s *copyJSONShape) write(in *json.Decoder, out *bytes.Buffer, path string, 
 			if s.Kind == copyJSONMap {
 				field, at, keyImage = s.Element, path+".*", image
 			}
-			if err := writeJSONString(out, copyJSONIdentity, key, keyImage); err != nil {
+			if err := writeCopyJSONString(out, copyJSONIdentity, key, keyImage); err != nil {
 				return err
 			}
 			out.WriteByte(':')
@@ -372,7 +372,7 @@ func (s *copyJSONShape) holds(value string) bool {
 	return true
 }
 
-func writeJSONString(out *bytes.Buffer, kind, value string, image copyJSONImage) error {
+func writeCopyJSONString(out *bytes.Buffer, kind, value string, image copyJSONImage) error {
 	if value != "" {
 		var err error
 		if value, err = image(kind, value); err != nil {
