@@ -187,7 +187,8 @@ export class Order {
     const told = event.kind === "restore" ? [] : [...gapsIn(after)].filter(([n]) => !known.has(n));
     if (event.kind !== "restore" && this.lists.answered(before, after, answer, shown, isNamed, now))
       find("confirmed-loss", "a confirmed list was lost, and no gap and no answer says so");
-    const gapFault = this.gaps.observe(event, before, after, this.reader, now, base, isWhole);
+    const look = { before, after, reader: this.reader, now, base, isWhole };
+    const gapFault = this.gaps.observe(event, look);
     if (gapFault !== undefined) find("repeated-gap", gapFault);
     if (event.kind !== "restore") {
       const { reader } = this;

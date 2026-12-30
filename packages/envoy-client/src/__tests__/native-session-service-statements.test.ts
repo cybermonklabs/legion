@@ -1,31 +1,23 @@
 import { expect, test } from "bun:test";
-import { A, B, C, HOUR } from "../../test/native/session-mail/bench";
+import { A, B, C } from "../../test/native/session-mail/bench";
 import {
   opening,
   type ServiceOrderEvent,
-  type Store,
 } from "../../test/native/session-mail/service-order-events";
 import { replayServiceOrder } from "../../test/native/session-mail/service-order-search";
-
-const list = (program = 0): ServiceOrderEvent => ({ kind: "list", program });
-const beat = (program = 0): ServiceOrderEvent => ({ kind: "heartbeat", program });
-const mail = (program = 0): ServiceOrderEvent => ({ kind: "mail", program });
-const checkpoint = (id: number): ServiceOrderEvent => ({ kind: "checkpoint", id });
-const grow = (by: number): ServiceOrderEvent => ({ kind: "grow-log", by });
-const message = (id: number): ServiceOrderEvent => ({ kind: "stored-message", id });
-const time = (hours: number): ServiceOrderEvent => ({ kind: "pass-time", ms: hours * HOUR });
-const second: ServiceOrderEvent = { kind: "second-program" };
-const add = (topic: string, program = 0): ServiceOrderEvent => ({
-  kind: "add-topic",
-  topic,
-  program,
-});
-const restore = (
-  checkpoint: number,
-  stores: Store[],
-  fresh: Store[] = [],
-  id = 100
-): ServiceOrderEvent => ({ kind: "restore", checkpoint, stores, fresh, id });
+import {
+  add,
+  beat,
+  checkpoint,
+  grow,
+  list,
+  mail,
+  message,
+  remove,
+  restore,
+  second,
+  time,
+} from "../../test/native/session-mail/service-order-words";
 
 const ORDERS: { name: string; events: ServiceOrderEvent[] }[] = [
   {
@@ -122,7 +114,7 @@ const ORDERS: { name: string; events: ServiceOrderEvent[] }[] = [
       beat(),
       restore(14, ["records", "mailboxes", "fanout"], ["mailboxes"], 42),
       list(),
-      { kind: "remove-topic", topic: B, program: 1 },
+      remove(B, 1),
     ],
   },
   {
@@ -174,7 +166,7 @@ const ORDERS: { name: string; events: ServiceOrderEvent[] }[] = [
       list(),
       restore(22, ["log", "records", "mailboxes"], ["mailboxes"], 37),
       beat(),
-      { kind: "remove-topic", topic: B, program: 0 },
+      remove(B),
     ],
   },
   {
