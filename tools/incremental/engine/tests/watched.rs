@@ -783,6 +783,28 @@ fn a_run_without_answers_writes_nothing_new() {
     assert!(project.scratch.store_dir().join("answers").join(run).is_file(), "{record}");
 }
 
+/// `collect` removes the note of a run that no record names any more, once the note is a day old, and leaves the note of a run
+/// whose record is there, however old it is.
+#[test]
+fn collecting_removes_the_note_of_a_run_that_no_record_names() {
+    let project = answered(SERVER);
+    assert_eq!(project.ran(), ["name"]);
+    let dir = project.scratch.store_dir().join("answers");
+    let run = project.records("name")[0]["by"]["answers"].as_str().unwrap().to_owned();
+    let gone = "0123456789abcdef0123456789abcdef".to_owned();
+    fs::write(dir.join(&gone), "").unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+    for name in [&gone, &run] {
+        fs::File::options().append(true).open(dir.join(name)).unwrap().set_modified(old).unwrap();
+    }
+    let collected = project.engine("collect").output().unwrap();
+    assert!(collected.status.success(), "{}", String::from_utf8_lossy(&collected.stderr));
+    assert!(!dir.join(&gone).exists(), "the note of no record's run");
+    assert!(dir.join(&run).is_file(), "the note of the run whose record is there");
+    let (again, errors) = project.said();
+    assert!(again["name"].starts_with("kept"), "{again:?} {errors}");
+}
+
 /// The second run starts with this priority. A unit that asked for its own runs, and one that did not is kept. They write
 /// nothing in the project, which a unit would find in its next run.
 fn a_changed_priority_runs_only_the_unit_that_asked_for_it(starter: &[&'static str]) {
