@@ -539,8 +539,9 @@ func TestAReplyFarDownAChainStaysInItsConversation(t *testing.T) {
 
 // TestTheBridgeRefusesAMessageWithNeitherAnIssueNorASession: a stored message that no comment can be
 // made of stops the bridge's migration, whose error counts such messages alone. Nothing of the bridge
-// is made, so a Retry of that message on the release before is stored. Once each names an issue or a
-// session, the migrations run to their end.
+// is made, so a Retry of that message on the release before is stored, and that release's worker
+// writes a message's row of search_items and writes it again after an edit. Once each names an issue
+// or a session, the migrations run to their end.
 func TestTheBridgeRefusesAMessageWithNeitherAnIssueNorASession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -561,7 +562,7 @@ func TestTheBridgeRefusesAMessageWithNeitherAnIssueNorASession(t *testing.T) {
 		}
 	}
 	message(new(bridgeIssue), new("role:reviewer"))
-	message(new(bridgeIssue), nil)
+	onIssue := message(new(bridgeIssue), nil)
 	message(nil, new("session:s1"))
 	toRole := message(nil, new("role:reviewer"))
 	b.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'steer', '', 'failed')`, toRole)
@@ -574,6 +575,12 @@ func TestTheBridgeRefusesAMessageWithNeitherAnIssueNorASession(t *testing.T) {
 		values ($1, (select coalesce(max(attempt), 0) + 1 from message_deliveries where message_id = $1), 'steer', '', 'pending', now(),
 		        '{"kind":"user","id":"alice"}')`, toRole)
 	b.want("the attempts after the Retry", "1 failed, 2 pending", messageAttempts, toRole)
+	for _, text := range []string{"fathom", "gannet"} {
+		b.exec(`insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
+			values ('message', $1, 'BRIDGE', now(), 'message', $1, $2, to_tsvector('english', $2))
+			on conflict (kind, id) do update set text = excluded.text, search = excluded.search`, onIssue, text)
+		b.want("the words the release before finds the message by", text, `select text from search_items where kind = 'message'`)
+	}
 
 	message(nil, new("session:"))
 	refused("20261227170104 refuses: 2 message(s)")

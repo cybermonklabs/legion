@@ -404,6 +404,7 @@ A row of `search_text_versions` of that kind is one that a build before release 
 No source of `search_items` reads the kind `message`: a queue row of that kind, which a write of a build before release 1 makes, deletes the item's row of that kind (`DrainSearchItemsQueue`).
 A row of that kind beside the comment's would count the post's words twice in `search_word_counts` and in the bm25 indexes' statistics, so `search_items` holds none once a process of release 1 serves.
 The trigger `search_items_no_message` drops each write of one, because the worker and the fill of a build before release 1 write them, and the release pass deletes the rows that stood before it (`store.DeleteMessageSearchItems`).
+It is made after the bridge (`20261227170105_search_items_no_message`), so a build before release 1 on a database that the bridge refuses still finds its messages by those rows.
 A build before release 1 then finds a moved post by its words as its comment alone, beside release 1 and after a rollback.
 A comment with no issue and no document is in no search source: the `comments_search` trigger's condition leaves its `search` null and `search_items_queue_by_id` queues nothing for it (`20261227170014_comments_search_owned`).
 The trigger `search_items_comment_owner` drops each write of a `search_items` row for such a comment, because the fill of a build before release 1 reads every comment (`20261227170015_search_items_comment_owner`).
