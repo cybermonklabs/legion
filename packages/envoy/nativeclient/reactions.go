@@ -39,6 +39,7 @@ type standing struct {
 	wanted    bool
 	held      bool
 	epoch     uint64
+	newer     bool
 	lost      bool
 	forbidden bool
 	wishes    bool
@@ -91,6 +92,7 @@ func afterRead(raw []byte, s standing) (verdict, error) {
 		return verdict{}, nil
 	case native.LeaseResultNoLease:
 		switch {
+		case s.newer:
 		case s.held:
 			return verdict{do: claimAgain}, nil
 		case s.lost:
@@ -100,6 +102,7 @@ func afterRead(raw []byte, s standing) (verdict, error) {
 	}
 	h := a.Holder
 	switch {
+	case a.HolderEpoch < s.epoch:
 	case s.ending && h == nil:
 	case h == nil || h.Session != s.session:
 		if concerns || !s.wanted || s.ending {

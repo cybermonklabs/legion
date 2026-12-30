@@ -2674,3 +2674,32 @@ func TestCase_E5_TheAnswerToTheClaimEndsTheSearch(t *testing.T) {
 		pushWithin(t, "the end takes", time.Since(begun), 1500*time.Millisecond, 3*time.Second)
 	})
 }
+
+func TestAShortEndAsksEachQuarterOfItsBound(t *testing.T) {
+	t.Parallel()
+	for bound, pause := range map[time.Duration]time.Duration{2 * time.Second: 500 * time.Millisecond, 8 * time.Second: time.Second} {
+		t.Run(bound.String(), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.svc.treat = func(q request, _ int) *treatment { return &treatment{loseRequest: q.Verb == native.RoleCallVerbClaim} }
+				r.start(t)
+				after(time.Second)
+				r.Release(reviewer)
+				before := len(r.svc.sent(native.RoleCallVerbRead, reviewer))
+				ctx, cancel := context.WithTimeout(context.Background(), bound)
+				defer cancel()
+				r.End(ctx)
+				looks := r.svc.sent(native.RoleCallVerbRead, reviewer)[before:]
+				if len(looks) < 2 {
+					t.Fatalf("%d looks go out in the end, want one for each %s", len(looks), pause)
+				}
+				for i, look := range looks[1:] {
+					if got := look.At.Sub(looks[i].At); got != pause {
+						t.Errorf("look %d follows after %s, want %s", i+2, got, pause)
+					}
+				}
+			})
+		})
+	}
+}

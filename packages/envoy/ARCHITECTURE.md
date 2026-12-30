@@ -575,9 +575,11 @@ The four share one module, which pins their dependency versions, and one image; 
   A claim serves only the wish of the host that it was made for: once the host gave the role up or asked for it in another way, it does not go again, and a late `held` counts only if the host still wants the role.
   An epoch ends in one function (`endEpoch` in `holder.go`): after that no call goes under it, no answer that names it makes a hold, and what the host has handled goes out under the next epoch.
   Nothing is owed any more once the role has gone to somebody else or a release of it was answered `done`; rights that do not reach the role's project for a time end nothing of it.
-  The session knows one epoch of a role at a time, and a newer one makes every lower one over (`newEpoch`): a release concerns the epoch that it knows, and an answer for a lower one changes nothing.
-  A claim that went out can win until it is settled: by its own answer, by a look at the holder that went out long enough after it, or by one that names an epoch no answer had named, where it is the only claim that is out (`unsettled` in `search.go`).
-  The library stores the claims that are out and what the looks named, and works out from them each time whether one can still win: a stored conclusion would be wrong after the next event.
+  The session knows one epoch of a role at a time, and a newer one makes every lower one over (`newEpoch`): a release concerns the epoch that it knows, and an answer that names a lower one changes nothing.
+  An answer that names no epoch speaks only of what the library knew when its call went out, so a slow `no_lease` ends no epoch that a faster answer has named since.
+  A claim that went out can win until it is settled (`search.go`): by its own answer, by a look at the holder that went out ten seconds after it, or by a look that names an epoch no answer had named, where it is the only claim that can have won it.
+  A new epoch belongs to one of the claims that were out when the look went, so it settles the last of them only once the others have had their answers, and not because the others have grown old.
+  From the moment at which the host ends the session no claim goes out, also none that was only waiting for its turn.
   A refused claim that went out before the question whose answer last told of the holder says nothing of the holder: what that answer told decides whether the host hears of a loss or one more claim goes.
   No epoch is held again while a release of it is on its way, since that release could arrive late and free the role: a claim waits until the release is answered, unless the service told every try of it to wait.
   A connection never reconnects by itself, since nats.go would subscribe the subjects of the old rights again: the session dials a new one with `natsdial`, whose only bound is the caller's context, claims, and reads from the first copy.

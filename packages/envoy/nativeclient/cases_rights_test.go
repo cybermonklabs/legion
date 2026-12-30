@@ -1333,3 +1333,35 @@ func TestWhatIsOwedOutlivesAProjectThatIsPrivateForATime(t *testing.T) {
 		})
 	}
 }
+
+func TestALookThatWaitsGivesWayToTheOneBeforeAClaimByForce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, planner)
+		r.start(t)
+		after(10 * time.Second)
+		looks := len(r.svc.sent(native.RoleCallVerbRead, planner))
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == native.RoleCallVerbRead && n == looks+1 {
+				return &treatment{answer: unavailable(q.Verb, time.Minute)}
+			}
+			return nil
+		}
+		tenureClaim(t, r, planner, true)
+		after(time.Second)
+		r.SetRights(rights("narrow"))
+		after(5 * time.Second)
+		wantHeard(t, r, planner, nativeclient.WordHeld, nativeclient.WordNotAllowed)
+		tenureClaim(t, r, planner, true)
+		after(3 * time.Minute)
+		at := map[time.Time]int{}
+		for _, q := range r.svc.sent(native.RoleCallVerbRead, planner)[looks:] {
+			if at[q.At]++; at[q.At] > 1 {
+				t.Errorf("%d reads of the holder go out in one moment, %s", at[q.At], q.At)
+			}
+		}
+		if len(at) < 2 {
+			t.Fatalf("%d reads go out, want one after the time that the service named", len(at))
+		}
+	})
+}

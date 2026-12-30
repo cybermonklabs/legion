@@ -842,3 +842,64 @@ func TestCase_C5_TheHolderIsNotKnown(t *testing.T) {
 		pushWithin(t, "the word comes after the superseded", lost[0].At.Sub(asked), 5*time.Second, 5*time.Second+4*lag)
 	})
 }
+
+func TestAReceiptWaitsFiveSecondsAfterAnAnswer(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = func(*given) *nativeclient.Answer { return nil }
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == native.RoleCallVerbReceipt && n == 2 {
+				return &treatment{loseRequest: true}
+			}
+			return nil
+		}
+		r.svc.store(reviewer, "one")
+		r.start(t)
+		after(3 * time.Second)
+		r.svc.with(func() { delete(r.svc.leases, reviewer) })
+		r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+		after(30 * time.Second)
+		sent := r.svc.sent(native.RoleCallVerbReceipt, reviewer)
+		if len(sent) != 3 {
+			t.Fatalf("%d receipts go out, want one under the lost lease and two under the next", len(sent))
+		}
+		pushWithin(t, "the receipt goes again", sent[2].At.Sub(sent[1].At), 5*time.Second, 6250*time.Millisecond)
+	})
+}
+
+func TestALossWithoutAHolderDropsNothingThatIsOwed(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = func(*given) *nativeclient.Answer { return nil }
+		r.svc.store(reviewer, "one")
+		r.start(t)
+		after(3 * time.Second)
+		r.svc.with(func() {
+			r.svc.treat = func(q request, _ int) *treatment {
+				switch q.Verb {
+				case native.RoleCallVerbCatchup:
+					return &treatment{answer: catchupAnswer(native.RoleCatchupAnswer{Result: native.RoleCatchupResultSuperseded})}
+				case native.RoleCallVerbReceipt:
+					return &treatment{loseRequest: true}
+				}
+				return nil
+			}
+			delete(r.svc.leases, reviewer)
+		})
+		r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+		pushRaw(r, reviewer.Name, 1001)
+		after(time.Second)
+		if lost := wordsOf(r, reviewer, nativeclient.WordLost); len(lost) != 1 || lost[0].Holder != nil {
+			t.Fatalf("the host hears %+v, want one loss without a holder", lost)
+		}
+		r.svc.with(func() { r.svc.treat = nil })
+		tenureClaim(t, r, reviewer, false)
+		after(time.Minute)
+		wantTexts(t, r, reviewer, "one")
+		if n := r.svc.unread(reviewer); n != 0 {
+			t.Errorf("%d messages that the host has handled are not confirmed", n)
+		}
+	})
+}

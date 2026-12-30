@@ -985,7 +985,7 @@ func TestCase_K15(t *testing.T) {
 	t.Parallel()
 	const read, claim = native.RoleCallVerbRead, native.RoleCallVerbClaim
 	other := leaseAnswer(native.RoleLeaseRead{
-		Result: native.LeaseResultLease, Holder: (&lease{session: otherSession, process: "other"}).holder(), HolderEpoch: 1,
+		Result: native.LeaseResultLease, Holder: (&lease{session: otherSession, process: "other"}).holder(), HolderEpoch: 1002,
 	})
 	for _, run := range []struct {
 		name        string

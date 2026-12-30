@@ -31,6 +31,7 @@ type call struct {
 	why   purpose
 	wish  int
 	epoch uint64
+	knew  uint64
 	body  func() ([]byte, error)
 	read  func(raw []byte) (verdict, error)
 	react func(verdict)
@@ -48,7 +49,7 @@ type call struct {
 	cancel context.CancelFunc
 }
 
-type pause struct{ since, until time.Time }
+type pause struct{ asked, since, until time.Time }
 
 func (c *call) stop() {
 	if c.cancel != nil {
@@ -89,7 +90,9 @@ func (h *holder) begin(c *call, now time.Time) *call {
 
 func (h *holder) pause(c *call, until, now time.Time) {
 	maps.DeleteFunc(h.pauses, func(_ string, p pause) bool { return !p.until.After(now) })
-	h.pauses[c.key] = pause{since: c.since, until: until}
+	if !h.pauses[c.key].until.After(until) {
+		h.pauses[c.key] = pause{asked: c.went, since: c.since, until: until}
+	}
 }
 
 func (h *holder) send(c *call, now time.Time) {
@@ -116,7 +119,7 @@ func (h *holder) send(c *call, now time.Time) {
 	if c.since.IsZero() {
 		c.since = now
 	}
-	c.went = now
+	c.went, c.knew = now, h.epoch
 	if c.key == c.verb {
 		h.silent[c.key] = c.since
 	}
@@ -179,7 +182,7 @@ func (h *holder) needless(c *call) bool {
 			return !h.searches()
 		}
 		if c.why == beside {
-			return false
+			return c.went.IsZero() && h.asking != nil && h.asking.verb == native.RoleCallVerbRead
 		}
 		if c.why == beforeForce {
 			return h.releasing || !h.wish.force || c.wish != h.wish.number
@@ -235,7 +238,7 @@ func (h *holder) askBlindly() {
 }
 
 func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
-	if c.open != mine {
+	if c.open != mine || h.link != nil && h.link.replaced() {
 		return
 	}
 	c.open = 0
@@ -272,8 +275,10 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 		h.leaseGone = true
 	}
 	c.stop()
-	c.since = time.Time{}
-	delete(h.pauses, c.key)
+	c.tries, c.since = 0, time.Time{}
+	if !h.pauses[c.key].asked.After(c.went) {
+		delete(h.pauses, c.key)
+	}
 	delete(h.silent, c.key)
 	h.movedAt = now
 	switch c.verb {
@@ -283,10 +288,8 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 			h.sees(c.went, a.Holder)
 		}
 	case native.RoleCallVerbClaim:
-		h.renewed, h.answeredEpoch = c.went, max(h.answeredEpoch, v.epoch)
-		h.out = slices.DeleteFunc(h.out, func(t try) bool { return t.number == mine })
-		h.settle()
-		h.stopLooks()
+		h.renewed = c.went
+		h.claimAnswered(mine, v.epoch)
 	}
 	if h.outlived(c) && v.do != giveUp && (v.do != lose || h.hasLease()) {
 		h.forget(c)
@@ -312,13 +315,21 @@ func (h *holder) said(c *call) {
 }
 
 func (h *holder) decided(c *call, v verdict) {
-	if c.verb == native.RoleCallVerbClaim && (v.do == lose || v.do == pend) && c.went.Before(h.heard.asked) {
+	names := v.do == lose || v.do == pend
+	switch isOlder := c.went.Before(h.heard.asked); {
+	case names && isOlder && c.verb == native.RoleCallVerbClaim:
 		h.refusedLate(c)
+		return
+	case names && isOlder:
+		h.forget(c)
 		return
 	}
 	h.said(c)
 	if c.verb == native.RoleCallVerbClaim {
 		h.leaseGone = false
+		if names {
+			h.sees(c.went, v.holder)
+		}
 	}
 	if v.do == holdAndClaim && v.epoch <= h.dead {
 		v.do = claimSoftly
@@ -368,23 +379,28 @@ func (h *holder) newAsk(why purpose) *call {
 		body: func() ([]byte, error) {
 			return native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: h.role.Name, Project: h.role.Project})
 		},
-		read: func(raw []byte) (verdict, error) { return afterRead(raw, h.standing()) },
 	}
+	standing := func() standing {
+		s := h.standing()
+		s.newer = c.knew != h.epoch
+		return s
+	}
+	c.read = func(raw []byte) (verdict, error) { return afterRead(raw, standing()) }
 	c.react = func(v verdict) { h.decided(c, v) }
 	if why == afterBlind {
-		c.read = func(raw []byte) (verdict, error) { return afterBlindClaim(raw, h.standing()) }
+		c.read = func(raw []byte) (verdict, error) { return afterBlindClaim(raw, standing()) }
 	}
 	if why == beforeForce {
 		var seen *uint64
 		c.read = func(raw []byte) (v verdict, err error) {
-			v, seen, err = beforeHardClaim(raw, h.standing())
+			v, seen, err = beforeHardClaim(raw, standing())
 			return v, err
 		}
 		c.react = func(v verdict) {
 			h.said(c)
 			if v.do == nothing {
 				switch {
-				case !h.held:
+				case !h.held || seen == nil && c.knew != h.epoch || seen != nil && *seen < h.epoch:
 				case seen != nil:
 					h.superseded(h.saidAt)
 				default:

@@ -7,14 +7,16 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+const claimSettles = 10 * time.Second
+
 type try struct {
 	number uint64
 	went   time.Time
 }
 
-type look struct {
-	asked time.Time
+type newest struct {
 	epoch uint64
+	from  []try
 }
 
 type sighting struct {
@@ -22,26 +24,37 @@ type sighting struct {
 	holder *native.RoleLeaseHolder
 }
 
-func unsettled(out []try, asked time.Time, settles time.Duration, found look, answered uint64) []try {
-	left := slices.DeleteFunc(slices.Clone(out), func(t try) bool { return !asked.Before(t.went.Add(settles)) })
-	if len(left) == 1 && found.epoch > answered && found.asked.After(left[0].went) {
-		return nil
-	}
-	return left
-}
-
-func (h *holder) settle() {
-	h.out = unsettled(h.out, h.lookedAt, h.s.times.End, h.found, h.answeredEpoch)
+func without(tries []try, number uint64) []try {
+	return slices.DeleteFunc(slices.Clone(tries), func(t try) bool { return t.number == number })
 }
 
 func (h *holder) looked(asked time.Time, epoch uint64) {
+	if epoch > max(h.found.epoch, h.answeredEpoch) {
+		h.found = newest{epoch: epoch}
+		if !asked.Before(h.lookedAt) && !slices.ContainsFunc(h.out, func(t try) bool { return !t.went.Before(asked) }) {
+			h.found.from = h.out
+		}
+		h.settle()
+	}
 	if asked.After(h.lookedAt) {
 		h.lookedAt = asked
 	}
-	if epoch > h.found.epoch {
-		h.found = look{asked: asked, epoch: epoch}
+	h.out = slices.DeleteFunc(slices.Clone(h.out), func(t try) bool { return !asked.Before(t.went.Add(claimSettles)) })
+}
+
+func (h *holder) claimAnswered(number, epoch uint64) {
+	h.answeredEpoch = max(h.answeredEpoch, epoch)
+	h.out, h.found.from = without(h.out, number), without(h.found.from, number)
+	if epoch == h.found.epoch {
+		h.found.from = nil
 	}
 	h.settle()
+}
+
+func (h *holder) settle() {
+	if len(h.found.from) == 1 {
+		h.out = without(h.out, h.found.from[0].number)
+	}
 }
 
 func (h *holder) sees(asked time.Time, holder *native.RoleLeaseHolder) {
@@ -66,13 +79,13 @@ func (h *holder) refusedLate(c *call) {
 
 func (h *holder) searches() bool {
 	owed := h.owes && (len(h.ends) > 0 || h.row.busy())
-	return h.ending && len(h.out) > 0 && (owed || !h.wanted && !h.hasLease())
+	return h.ending && len(h.out) > 0 && (owed || !h.wanted)
 }
 
 func (h *holder) nextLook() time.Time {
 	at := h.endSince
 	if !h.lastLook.IsZero() {
-		at = h.lastLook.Add(min(h.s.times.PauseLeast, h.endUntil.Sub(h.endSince)/4))
+		at = h.lastLook.Add(h.lookPause)
 	}
 	if p := h.pauses[native.RoleCallVerbRead]; p.until.After(at) {
 		return p.until

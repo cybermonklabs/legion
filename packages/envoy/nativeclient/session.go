@@ -549,7 +549,7 @@ func (s *Session) End(ctx context.Context) {
 		return
 	}
 	for _, h := range s.holders() {
-		h.post(func() { h.finish(until) })
+		h.post(func() { h.finish(until, wait+farewell) })
 	}
 	if !none {
 		s.within(ctx, wait, s.allDone)
@@ -623,6 +623,12 @@ func (l *link) warnOnce(what string, err error) {
 	}
 }
 
+func (l *link) replaced() bool {
+	l.s.mu.Lock()
+	defer l.s.mu.Unlock()
+	return l.change != l.s.changes
+}
+
 func (l *link) call(verb string, body []byte) (Pending, error) {
 	subject, err := native.RoleCallSubject(verb, l.s.cfg.Session, l.rights.Context)
 	if err != nil {
@@ -631,7 +637,7 @@ func (l *link) call(verb string, body []byte) (Pending, error) {
 	l.s.sending.Lock()
 	defer l.s.sending.Unlock()
 	l.s.mu.Lock()
-	over := l.s.saidEnd || l.change != l.s.changes
+	over := l.s.saidEnd || l.change != l.s.changes || l.s.ending && verb == native.RoleCallVerbClaim
 	l.s.mu.Unlock()
 	if over {
 		return nil, errOver

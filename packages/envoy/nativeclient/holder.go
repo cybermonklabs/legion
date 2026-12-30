@@ -64,7 +64,7 @@ type holder struct {
 	claimAt       time.Time
 	claimWhy      purpose
 	claimSent     time.Time
-	found         look
+	found         newest
 	heard         sighting
 	lookedAt      time.Time
 	renewed       time.Time
@@ -103,18 +103,19 @@ type holder struct {
 	newer      map[string]bool
 	savedGap   time.Time
 
-	told     WordKind
-	loser    native.RoleLeaseHolder
-	owed     bool
-	ending   bool
-	endSince time.Time
-	endUntil time.Time
-	arriving *call
-	looks    []*call
-	lastLook time.Time
-	lastCall lastCall
-	still    stillness
-	offline  time.Time
+	told      WordKind
+	loser     native.RoleLeaseHolder
+	owed      bool
+	ending    bool
+	endSince  time.Time
+	endUntil  time.Time
+	arriving  *call
+	looks     []*call
+	lastLook  time.Time
+	lookPause time.Duration
+	lastCall  lastCall
+	still     stillness
+	offline   time.Time
 }
 
 type lastCall struct {
@@ -289,10 +290,14 @@ func (h *holder) hasRoomForALook(now time.Time) bool {
 	if c == nil || h.losing != nil || len(h.looks) != 0 {
 		return false
 	}
-	if c.verb == native.RoleCallVerbRelease {
-		return h.checkOwn && (h.forbidden || h.keptItsPlace(c, now))
+	waits := h.due(c).After(now) && (c.paused || h.keptItsPlace(c, now))
+	switch c.verb {
+	case native.RoleCallVerbRelease:
+		return h.checkOwn && h.forbidden || (h.checkOwn || h.checkNow) && waits
+	case native.RoleCallVerbClaim:
+		return h.checkNow && !h.needless(c) && waits
 	}
-	return h.checkNow && c.verb == native.RoleCallVerbClaim && !h.needless(c) && h.due(c).After(now) && (c.paused || h.keptItsPlace(c, now))
+	return false
 }
 
 func (h *holder) keptItsPlace(c *call, now time.Time) bool {
@@ -568,10 +573,15 @@ const (
 )
 
 func (h *holder) newEpoch(epoch uint64) {
-	if epoch != h.epoch {
-		h.releaseEnds()
-		h.epoch, h.dead = epoch, max(h.dead, epoch-1)
+	if epoch == h.epoch {
+		return
 	}
+	if c := h.asking; c != nil && c.verb == native.RoleCallVerbRelease {
+		c.stop()
+		h.asking = nil
+	}
+	h.releaseEnds()
+	h.epoch, h.dead = epoch, max(h.dead, epoch-1)
 }
 
 func (h *holder) endEpoch(how epochEnd) {
@@ -611,7 +621,11 @@ func (h *holder) leave() {
 }
 
 func (h *holder) lose(holder *native.RoleLeaseHolder) {
-	h.endEpoch(goneToAnother)
+	how := goneToAnother
+	if holder == nil {
+		how = givenUp
+	}
+	h.endEpoch(how)
 	h.lost(holder)
 }
 
@@ -982,8 +996,9 @@ func (h *holder) endsLater(until time.Time) {
 	h.releaseBy = h.within(now.Add(h.s.times.End))
 }
 
-func (h *holder) finish(until time.Time) {
+func (h *holder) finish(until time.Time, bound time.Duration) {
 	h.ending, h.endSince, h.endUntil = true, h.now(), until
+	h.lookPause = min(h.s.times.PauseLeast, bound/4)
 	h.releaseBy = h.within(h.releaseBy)
 	h.newWish(wish{})
 	switch c := h.asking; {

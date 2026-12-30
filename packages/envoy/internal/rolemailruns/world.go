@@ -33,6 +33,7 @@ const (
 	ToldLost       Told = "lost"
 	ToldNotAllowed Told = "not allowed"
 	ToldNewer      Told = "a message waits for a newer release"
+	ToldUnreadable Told = "a message could not be read"
 	ToldSilent     Told = "no answer"
 )
 
@@ -156,9 +157,11 @@ type world struct {
 }
 
 type role struct {
-	lease *lease
-	mail  []*stored
-	gapAt uint64
+	lease       *lease
+	mail        []*stored
+	heardBroken int
+	gapPage     map[uint64]int
+	gapAt       uint64
 
 	wanted  bool
 	forced  time.Time
@@ -186,7 +189,7 @@ type present struct {
 	gapsGiven []uint64
 
 	back, taken, carried, onWay int
-	putOff                      *hostCall
+	putOff, gapOff              *hostCall
 	lastOff                     time.Time
 
 	heard, goes   uint64
@@ -208,6 +211,7 @@ type present struct {
 	askAt         time.Time
 	wordAt        time.Time
 	twiceAt       time.Time
+	isUp          bool
 	claimMode     string
 	askSent       bool
 	heldSinceAsk  bool
@@ -219,14 +223,19 @@ type present struct {
 	lostAgain     bool
 	named, lostTo string
 	toldNewer     bool
+	toldBroken    int
 	silentAt      time.Time
 	supersededOf  string
 	supersededAt  time.Time
-	ownAt         time.Time
+	notAllowedAt  time.Time
+	otherAt       time.Time
+	readAt        time.Time
+	ownAt, whoAt  time.Time
 	claimedAgain  time.Time
 
 	holdOpen, mailOpen *sent
 	unanswered, owed   map[string]time.Time
+	began              map[string]time.Time
 	steppedAt          time.Time
 	newerTold          int
 	pushedAt           time.Time
@@ -236,8 +245,12 @@ type known struct {
 	goneAt                time.Time
 	stoppedOn             int
 	stoppedAt             time.Time
+	within                time.Duration
 	beatNot               time.Time
 	waits, untaken, ready map[string]bool
+	given                 map[string]bool
+	takenAt               map[string]time.Time
+	pages                 int
 	brought               map[string][]native.RoleMailCopy
 	ends                  map[string]uint64
 	mayWait               map[string]time.Time
@@ -380,6 +393,7 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 		}
 		return
 	}
+	c.at = time.Now()
 	w.say("%s", c)
 	f := w.fault(verb, c.l)
 	w.judgeCall(c, rights)
@@ -388,6 +402,9 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 		if _, ok := open[k]; !ok {
 			open[k] = sentAt
 		}
+	}
+	if _, ok := r.began[k]; !ok {
+		r.began[k] = sentAt
 	}
 	w.lastSent[k] = sentAt
 	if !w.up {
@@ -475,6 +492,7 @@ func (o *Outside) letGo(l string, handBack bool) {
 	} else {
 		client.Release(w.Named(l))
 	}
+	w.gaveUp(l)
 }
 
 func (w *world) givesUp(l string, handBack bool) {
@@ -492,12 +510,18 @@ func (w *world) givesUp(l string, handBack bool) {
 	w.judgeGoes(l)
 }
 
+func (w *world) gaveUp(l string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.of[l].isUp = !w.of[l].wanted
+}
+
 func (w *world) hostSpeaks(l string) {
 	r, now := w.of[l], time.Now()
 	if r.wordAt.Equal(now) {
 		r.twiceAt = now
 	}
-	r.wordAt = now
+	r.wordAt, r.isUp = now, false
 }
 
 func (w *world) breakConnection() {
@@ -640,10 +664,14 @@ func (o *Outside) Heartbeat(end bool, answer func(Beat, time.Duration)) {
 
 func (w *world) forget() {
 	for _, r := range w.of {
-		r.present = present{unanswered: map[string]time.Time{}, owed: map[string]time.Time{}, steppedAt: time.Now()}
+		r.gapPage = map[uint64]int{}
+		for _, m := range r.mail {
+			m.page = 0
+		}
+		r.present = present{unanswered: map[string]time.Time{}, owed: map[string]time.Time{}, began: map[string]time.Time{}, steppedAt: time.Now()}
 	}
 	w.known = known{
-		waits: map[string]bool{}, untaken: map[string]bool{}, brought: map[string][]native.RoleMailCopy{}, ready: map[string]bool{}, ends: map[string]uint64{}, mayWait: map[string]time.Time{},
+		waits: map[string]bool{}, untaken: map[string]bool{}, given: map[string]bool{}, takenAt: map[string]time.Time{}, brought: map[string][]native.RoleMailCopy{}, ready: map[string]bool{}, ends: map[string]uint64{}, mayWait: map[string]time.Time{},
 		sentAt: map[string]going{}, lastSent: map[string]time.Time{}, notUntil: map[string]time.Time{}, dead: map[string]bool{},
 	}
 }

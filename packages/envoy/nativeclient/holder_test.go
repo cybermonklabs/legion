@@ -2,11 +2,15 @@ package nativeclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -261,5 +265,319 @@ func TestANewerEpochEndsTheReleaseOfTheOneBefore(t *testing.T) {
 	h.decided(&call{verb: native.RoleCallVerbClaim, why: renewal}, verdict{do: hold, epoch: 8})
 	if !h.hasLease() || h.epoch != 9 {
 		t.Errorf("after an older claim is answered the session holds the epoch %d %t, want 9", h.epoch, h.hasLease())
+	}
+}
+
+func TestARefusalThatIsLate(t *testing.T) {
+	t.Parallel()
+	other := &native.RoleLeaseHolder{Session: "s3", ClientInstanceID: "p3", HolderState: "live"}
+	for name, run := range map[string]struct {
+		do     reaction
+		before func(h *holder)
+		claims bool
+		lost   bool
+	}{
+		"nobody has the role":                       {do: lose, claims: true},
+		"nobody has it, and it was pending":         {do: pend, claims: true},
+		"another session has it":                    {do: lose, before: func(h *holder) { h.sees(time.Now(), other) }, lost: true},
+		"an older look named nobody":                {do: lose, before: func(h *holder) { h.sees(time.Now(), other); h.sees(time.Now().Add(-time.Second), nil) }, lost: true},
+		"the host has asked again":                  {do: lose, before: func(h *holder) { h.newWish(wish{open: true}) }},
+		"the session has the lease":                 {do: lose, before: func(h *holder) { h.held, h.epoch = true, 8 }},
+		"the program ends":                          {do: lose, before: func(h *holder) { h.ending = true }},
+		"a look waits for a claim without an epoch": {do: lose, before: func(h *holder) { h.wish.blind = true }, claims: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := loneHolder()
+			h.claimed(false)
+			c := h.nextAsk(time.Now())
+			c.went = time.Now().Add(-3 * time.Second)
+			h.sees(time.Now().Add(-2*time.Second), nil)
+			if run.before != nil {
+				run.before(h)
+			}
+			h.decided(c, verdict{do: run.do, holder: &native.RoleLeaseHolder{Session: "s2", ClientInstanceID: "p2", HolderState: "live"}})
+			if h.claimDue != run.claims || h.wish.blind {
+				t.Errorf("one more claim is due %t, want %t; a look for a blind claim waits %t", h.claimDue, run.claims, h.wish.blind)
+			}
+			if told := h.told == WordLost; told != run.lost || run.lost && h.loser.Session != "s3" || h.told == WordPending {
+				t.Errorf("the host hears %q by %q, want a loss %t", h.told, h.loser.Session, run.lost)
+			}
+		})
+	}
+}
+
+func TestAnEpochIsOverWhereverTheRoleGoes(t *testing.T) {
+	t.Parallel()
+	for name, ends := range map[string]func(*holder){
+		"another process of the session has the role": func(h *holder) {
+			h.decided(&call{verb: native.RoleCallVerbRead, why: beside}, verdict{do: pend})
+		},
+		"a look before a claim by force finds no lease": func(h *holder) {
+			h.claimed(true)
+			look := h.nextAsk(time.Now())
+			look.knew = h.epoch
+			raw, err := native.EncodeRoleLeaseRead(native.RoleLeaseRead{Result: native.LeaseResultNoLease})
+			if err != nil {
+				panic(err)
+			}
+			v, err := look.read(raw)
+			if err != nil {
+				panic(err)
+			}
+			look.react(v)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := loneHolder()
+			h.wanted, h.held, h.owes, h.epoch = true, true, true, 8
+			ends(h)
+			h.released(native.RoleReleaseModeRelease)
+			if h.releasing {
+				t.Error("the host gives the role up, and a release goes for an epoch that is over")
+			}
+		})
+	}
+}
+
+func TestAnEpochThatArrivesAfterNotAllowedGoesBackAtOnce(t *testing.T) {
+	t.Parallel()
+	h, now := loneHolder(), time.Now()
+	h.row.flow()
+	h.row.add(nil, []*entry{{id: "one", order: 2, item: Item{Copy: &Copy{ID: "one"}}}}, false)
+	if _, started, _, _ := h.row.next(); started == nil {
+		t.Fatal("the host gets no message")
+	}
+	h.forbidden = true
+	h.giveUp(9, now)
+	if c := h.nextAsk(now); c == nil || c.verb != native.RoleCallVerbRelease || c.epoch != 9 {
+		t.Errorf("beside a call that the host has open the next call is %+v, want the release of 9", c)
+	}
+}
+
+func TestOnlyTheFirstLookThatNamesAnEpochCounts(t *testing.T) {
+	t.Parallel()
+	h, now := loneHolder(), time.Now()
+	h.looked(now, 5)
+	h.out = []try{{number: 1, went: now.Add(time.Second)}}
+	h.looked(now.Add(2*time.Second), 5)
+	if len(h.out) != 1 {
+		t.Error("a claim is settled by a look that names an epoch from before it")
+	}
+	h.looked(now.Add(3*time.Second), 6)
+	if len(h.out) != 0 {
+		t.Error("a claim is not settled by a look that names a new epoch")
+	}
+}
+
+type sendOnly struct {
+	Connection
+	sent *[]string
+}
+
+func (c sendOnly) Send(subject string, _ nats.Header, _ []byte, _ string) (Pending, error) {
+	*c.sent = append(*c.sent, strings.Split(subject, ".")[3])
+	return noAnswer{}, nil
+}
+
+type noAnswer struct{}
+
+func (noAnswer) Answer(ctx context.Context) ([]byte, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+const (
+	loneSession = "01a2a80a-e8ad-7241-9081-1218b905fdad"
+	loneContext = "abababababababababababababababababababababababababababababababab"
+)
+
+func loneLink(s *Session) (l *link, sent *[]string) {
+	sent = new([]string)
+	s.cfg.Session, s.cfg.ClientInstanceID = loneSession, "process-1"
+	return &link{s: s, conn: sendOnly{sent: sent}, rights: Rights{Context: loneContext}}, sent
+}
+
+func TestAClaimGoesOutOnlyBeforeTheEndBegins(t *testing.T) {
+	t.Parallel()
+	ends := func(s *Session) {
+		s.mu.Lock()
+		s.ending = true
+		s.mu.Unlock()
+	}
+	for _, verb := range []string{native.RoleCallVerbClaim, native.RoleCallVerbRead, native.RoleCallVerbReceipt, native.RoleCallVerbRelease} {
+		t.Run(verb, func(t *testing.T) {
+			t.Parallel()
+			l, sent := loneLink(&Session{})
+			if _, err := l.call(verb, nil); err != nil || !slices.Equal(*sent, []string{verb}) {
+				t.Fatalf("before the end %v go out (%v), want one %s", *sent, err, verb)
+			}
+			l.s.sending.Lock()
+			called := make(chan error)
+			go func() {
+				_, err := l.call(verb, nil)
+				called <- err
+			}()
+			ends(l.s)
+			l.s.sending.Unlock()
+			err := <-called
+			if stays := errors.Is(err, errOver) && len(*sent) == 1; stays != (verb == native.RoleCallVerbClaim) {
+				t.Errorf("a %s waited to go out while the end began: %v went out (%v)", verb, *sent, err)
+			}
+		})
+	}
+}
+
+func TestAReceiptGoesOutOnlyBeforeAnotherHolderIsNamed(t *testing.T) {
+	t.Parallel()
+	for _, first := range []string{"the receipt goes out", "the answer names another session"} {
+		t.Run(first+" first", func(t *testing.T) {
+			t.Parallel()
+			h, now := loneHolder(), time.Now()
+			l, sent := loneLink(h.s)
+			h.link = l
+			h.s.ctx = t.Context()
+			h.held, h.owes, h.epoch = true, true, 8
+			look := h.newAsk(routine)
+			look.open, look.went, look.knew, look.at = 1, now, 8, now.Add(time.Minute)
+			h.asking = look
+			h.end(loneContext, 1, nil, now)
+			answer := func() {
+				h.answered(look, 1, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 9, Holder: &native.RoleLeaseHolder{
+					Session: "01a2a80a-e8ad-7241-9081-1218b905bbb0", ClientInstanceID: "p", HolderState: "live",
+				}}), nil)
+			}
+			var want []string
+			if first == "the receipt goes out" {
+				h.step()
+				want = []string{native.RoleCallVerbReceipt}
+			}
+			answer()
+			for _, c := range h.ends {
+				c.at = time.Time{}
+			}
+			h.step()
+			if !slices.Equal(*sent, want) {
+				t.Errorf("%v went out, want %v", *sent, want)
+			}
+		})
+	}
+}
+
+func TestAnOlderAnswerEndsNoNewerEpoch(t *testing.T) {
+	t.Parallel()
+	other := &native.RoleLeaseHolder{Session: "01a2a80a-e8ad-7241-9081-1218b905bbb0", ClientInstanceID: "p", HolderState: "live"}
+	for _, why := range []purpose{routine, beforeForce} {
+		for name, run := range map[string]struct {
+			answer native.RoleLeaseRead
+			knew   uint64
+			ends   bool
+		}{
+			"no lease, asked before the epoch was known":  {native.RoleLeaseRead{Result: native.LeaseResultNoLease}, 0, false},
+			"no lease, asked after it":                    {native.RoleLeaseRead{Result: native.LeaseResultNoLease}, 8, true},
+			"another session, with a lower epoch":         {native.RoleLeaseRead{Result: native.LeaseResultLease, Holder: other, HolderEpoch: 7}, 0, false},
+			"another session, with a higher epoch":        {native.RoleLeaseRead{Result: native.LeaseResultLease, Holder: other, HolderEpoch: 9}, 0, true},
+			"nobody, with the epoch that the session has": {native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 8}, 8, true},
+		} {
+			t.Run(fmt.Sprintf("%s, for %d", name, why), func(t *testing.T) {
+				t.Parallel()
+				h, now := loneHolder(), time.Now()
+				h.wanted, h.held, h.owes, h.epoch = true, true, true, 8
+				if why == beforeForce {
+					h.newWish(wish{open: true, force: true})
+				}
+				look := h.newAsk(why)
+				look.open, look.went, look.knew = 1, now, run.knew
+				h.asking = look
+				h.answered(look, 1, leaseRead(t, run.answer), nil)
+				if h.hasLease() == run.ends {
+					t.Errorf("the session holds the epoch 8 %t after the answer", h.hasLease())
+				}
+			})
+		}
+	}
+}
+
+func TestTheReleaseOfANewerEpochWaitsForNoOlderOne(t *testing.T) {
+	t.Parallel()
+	h, now := loneHolder(), time.Now()
+	h.ending, h.endSince, h.endUntil = true, now, now.Add(time.Second)
+	h.held, h.epoch = true, 1
+	h.release(now)
+	h.asking = h.newRelease()
+	h.asking.open, h.asking.went = 1, now
+	h.finds(2, now)
+	if c := h.nextAsk(now); !h.mayAsk() || c == nil || c.verb != native.RoleCallVerbRelease || c.epoch != 2 {
+		t.Errorf("a call may go %t, and the next one is %+v, want the release of 2", h.mayAsk(), c)
+	}
+}
+
+func TestALookGoesBesideAReleaseThatWaits(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		set  func(*holder, time.Time)
+		want bool
+	}{
+		"the service has named a wait":  {func(h *holder, _ time.Time) { h.asking.paused = true }, true},
+		"it has had no answer for long": {func(h *holder, now time.Time) { h.unheard[h.asking.key] = now.Add(-h.s.times.Repeat) }, true},
+		"it went out a moment ago":      {func(h *holder, now time.Time) { h.unheard[h.asking.key] = now }, false},
+		"it goes again now":             {func(h *holder, now time.Time) { h.asking.paused, h.asking.at = true, now }, false},
+	} {
+		h, now := loneHolder(), time.Now()
+		h.link = &link{s: h.s}
+		h.held, h.epoch, h.claimSent = true, 1, now
+		h.release(now)
+		h.asking = h.newRelease()
+		h.asking.at = now.Add(30 * time.Minute)
+		run.set(h, now)
+		h.beat()
+		if got := h.hasRoomForALook(now); got != run.want {
+			t.Errorf("%s: a look goes beside the release %t, want %t", name, got, run.want)
+		}
+	}
+}
+
+func TestAnAnswerUnderReplacedRightsCountsForNothing(t *testing.T) {
+	t.Parallel()
+	h, now := loneHolder(), time.Now()
+	h.link = &link{s: h.s}
+	h.ending, h.endSince, h.endUntil = true, now, now.Add(time.Minute)
+	h.out = []try{{number: 1, went: now.Add(-claimSettles)}}
+	look := h.newAsk(atEnd)
+	look.open, look.went = 2, now
+	h.s.changes = 1
+	h.answered(look, 2, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultNoLease}), nil)
+	if len(h.out) != 1 {
+		t.Error("a claim is settled by an answer that came after the rights had changed")
+	}
+	h.s.changes = 0
+	h.answered(look, 2, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultNoLease}), nil)
+	if len(h.out) != 0 {
+		t.Error("a claim is not settled by an answer under the present rights")
+	}
+}
+
+func TestAnOlderLookNamesNoHolder(t *testing.T) {
+	t.Parallel()
+	holder := func(session string) *native.RoleLeaseHolder {
+		return &native.RoleLeaseHolder{Session: session, ClientInstanceID: "p", HolderState: "live"}
+	}
+	const second, third = "01a2a80a-e8ad-7241-9081-1218b905bbb0", "01a2a80a-e8ad-7241-9081-1218b905ccc0"
+	for _, ending := range []bool{false, true} {
+		h, now := loneHolder(), time.Now()
+		h.wanted, h.ending = true, ending
+		claim, look := h.newClaim(routine), h.newAsk(beside)
+		claim.open, claim.went, look.open, look.went = 1, now.Add(2*time.Second), 2, now.Add(time.Second)
+		h.asking, h.looks = claim, []*call{look}
+		raw, err := native.EncodeRoleClaimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther, Holder: holder(third)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.answered(claim, 1, raw, nil)
+		h.answered(look, 2, leaseRead(t, native.RoleLeaseRead{Result: native.LeaseResultLease, Holder: holder(second), HolderEpoch: 5}), nil)
+		if h.told != WordLost || h.loser.Session != third {
+			t.Errorf("the session ends %t: the host has heard %s of %s in the end, want the loss to %s", ending, h.told, h.loser.Session, third)
+		}
 	}
 }
