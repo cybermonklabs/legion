@@ -30,7 +30,7 @@ import (
 
 func connectRoomBus(t *testing.T, endpoint, role string, keys auth.SigningKeys) *envoybus.Rooms {
 	t.Helper()
-	rooms, err := envoybus.ConnectRooms(t.Name()+"/"+role, []string{endpoint}, func(string) (string, bool) { return "", false }, keys.Derive(roomKeysInfo))
+	rooms, err := envoybus.ConnectRooms(t.Name()+"/"+role, []string{endpoint}, func(string) (string, bool) { return "", false }, natscred.Credential{}, keys.Derive(roomKeysInfo))
 	if err != nil {
 		t.Fatalf("connect %s to the room bus: %v", role, err)
 	}

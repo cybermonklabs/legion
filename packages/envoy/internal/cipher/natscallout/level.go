@@ -2,7 +2,6 @@ package natscallout
 
 import (
 	"encoding/json"
-	"fmt"
 	"slices"
 
 	"github.com/sjawhar/envoy/natsgrant"
@@ -86,5 +85,5 @@ func levelsLabel(levels []answerableLevel) (string, error) {
 }
 
 func loginName(levels []int) string {
-	return fmt.Sprintf("%s levels=%d-%d", connectionName, slices.Min(levels), slices.Max(levels))
+	return natslevel.OfferName(connectionName, slices.Min(levels), slices.Max(levels))
 }

@@ -983,7 +983,8 @@ func TestTheSpecVectorPassNarrowsOnlyWithNoEarlierBuildOnFreshAndUpgradedSchemas
 		}},
 		{name: "upgraded from main 8e961beb", upgraded: true, open: func(t *testing.T) *store.Store {
 			t.Helper()
-			return storetest.OpenFrom(t, processestest.UpgradedFromMain8e961bebKey, processestest.MigrateUpgradedFromMain8e961beb)
+			migrations := processestest.NewMigrations(storetest.WithBuildDeadline)
+			return storetest.OpenFrom(t, processestest.UpgradedFromMain8e961bebKey, migrations.MigrateUpgradedFromMain8e961beb)
 		}},
 	} {
 		t.Run(sc.name, func(t *testing.T) {
