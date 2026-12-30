@@ -12,7 +12,7 @@ import {
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
-import { placeInView } from "../doc/readers-place";
+import { moveTheScroll, placeInView } from "../doc/readers-place";
 import { AgentName } from "./AgentName";
 import { RefKindIcon } from "./kind-icons";
 import { PlainText } from "./plain-text";
@@ -302,6 +302,20 @@ function showInList(option: HTMLElement): void {
   else if (at.bottom > bottom) list.scrollTop += at.bottom - bottom;
 }
 
+function showWithItsField(list: HTMLElement): void {
+  list.style.removeProperty("--available-height");
+  const { top } = list.getBoundingClientRect();
+  placeInView(list, { block: "nearest" });
+  if (list.getBoundingClientRect().top === top) return;
+  const field = document.activeElement;
+  if (!(field instanceof HTMLTextAreaElement)) return;
+  const { height } = list.getBoundingClientRect();
+  const cut = Math.ceil(-field.getBoundingClientRect().top);
+  if (cut <= 0 || cut > height / 2) return;
+  list.style.setProperty("--available-height", `${height - cut}px`);
+  moveTheScroll(list, Math.min(0, Math.floor(field.getBoundingClientRect().top)));
+}
+
 export function RefPickerList({
   id,
   layoutAbove,
@@ -319,6 +333,8 @@ export function RefPickerList({
 }): ReactNode {
   const rowIdPrefix = useId();
   const activeOption = useRef<HTMLDivElement | null>(null);
+  const list = useRef<HTMLDivElement | null>(null);
+  const shown = useRef<{ height: number; layoutAbove: string | undefined } | undefined>(undefined);
   const tooltips = useTooltips();
   const placed = useRef<
     | {
@@ -331,6 +347,18 @@ export function RefPickerList({
   >(undefined);
   const activeIndex =
     picker.activeId === undefined ? -1 : picker.rows.findIndex((row) => row.id === picker.activeId);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `rows` is the trigger: a commit that changes them can give the list another height
+  useLayoutEffect(() => {
+    const box = list.current;
+    if (!picker.open || pageStill || box === null) {
+      shown.current = undefined;
+      return;
+    }
+    const last = shown.current;
+    if (last?.layoutAbove === layoutAbove && last?.height === box.offsetHeight) return;
+    showWithItsField(box);
+    shown.current = { height: box.offsetHeight, layoutAbove };
+  }, [picker.open, picker.rows, layoutAbove, pageStill]);
   useLayoutEffect(() => {
     if (!picker.open || activeIndex === -1) {
       placed.current = undefined;
@@ -409,9 +437,10 @@ export function RefPickerList({
   return (
     <Listbox
       aria-label={words.label}
-      className={`max-h-52 overflow-y-auto rounded-lg border p-1 ${surfaceRecessedBg}`}
+      className={`relative z-(--layer-popup) max-h-[min(13rem,var(--available-height,13rem))] overflow-y-auto rounded-lg border p-1 ${surfaceRecessedBg}`}
       data-testid="ref-picker"
       id={id}
+      ref={list}
     >
       {picker.rows.map(row)}
       <RefPickerNotes picker={picker} words={words} />

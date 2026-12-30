@@ -143,8 +143,11 @@ function Harness({
   );
 }
 
-function renderThread(commands?: AgentStreamCommand[]): HTMLTextAreaElement {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+function renderThread(
+  commands?: AgentStreamCommand[],
+  agents = Promise.resolve([planner])
+): HTMLTextAreaElement {
+  const listAgents = spyOn(api, "listAgents").mockReturnValue(agents);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice@example.com" }]);
   const search = spyOn(api, "search").mockImplementation(async (query: string) =>
     searchResponse(
@@ -219,6 +222,21 @@ test("each of the three doors opens the picker over the live composer", async ()
       "Messages: I told the relay to retry",
     ])
   );
+});
+
+test("the highlighted row stays in the list's view when agents that come later move it", async () => {
+  const user = userOnFakeClock();
+  const agents = Promise.withResolvers<(typeof planner)[]>();
+  const input = renderThread(undefined, agents.promise);
+  await type(user, input, "@");
+  await waitFor(() => expect(drawnRows()).toEqual(["People: alice@example.com"]));
+  const person = screen.getByRole("option", { name: /^alice/ });
+  expect(person).toHaveAttribute("aria-selected", "true");
+  const shown = spyOn(person, "scrollIntoView");
+  agents.resolve([planner]);
+  await waitFor(() => expect(drawnRows()[0]).toBe("Agents: Planner"));
+  expect(person).toHaveAttribute("aria-selected", "true");
+  await waitFor(() => expect(shown).toHaveBeenCalledWith({ block: "nearest" }));
 });
 
 test("this box offers an issue's message as every box does, and asks the search for every kind", async () => {

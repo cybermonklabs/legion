@@ -890,6 +890,49 @@ for (const trigger of ["@", "#", "[["] as const) {
   });
 }
 
+const CREW = ["Ada", "Bea", "Cyd", "Dee", "Eve", "Fay", "Gus", "Hal"];
+
+for (const line of ["in the middle", "at the foot"] as const) {
+  // SLOW(>=2s): a live document is opened, and its list three times in one line.
+  test(`in a window of 280 px the list of a document's line ${line} of it is whole in the window at the start, the middle and the end of the line, and so is each row an arrow goes to @webkit @firefox`, async ({
+    page,
+  }) => {
+    const lines = Array.from({ length: 30 }, (_, at) => `Line ${at + 1}.`);
+    const document = await DOCUMENT_PAGES[0].seed(`${ANCHOR}\n\n${lines.join("\n\n")}\n`);
+    await setLiveSessions(
+      CREW.map((title) => ({ session_id: `crew-${title.toLowerCase()}`, title }))
+    );
+    await page.setViewportSize({ height: 700, width: 280 });
+    await openSpec(page, document.owner.issue, ANCHOR);
+    const list = refPicker(page);
+    const stand: ScrollLogicalPosition = line === "at the foot" ? "end" : "center";
+    for (const [at, letters] of [
+      ["the start", ""],
+      ["the middle", `${"n".repeat(9)} `],
+      ["the end", `${"n".repeat(18)} `],
+    ]) {
+      await placeCaret(page, "after", line === "at the foot" ? "Line 20." : ANCHOR);
+      await page.keyboard.press("Enter");
+      await page.keyboard.type(letters);
+      await page.evaluate((block) => {
+        const { anchorNode } = window.getSelection() ?? {};
+        const box = anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement;
+        box?.scrollIntoView({ block });
+      }, stand);
+      await page.keyboard.type("@");
+      await expect(list.getByRole("option", { name: "Hal" }), at).toBeAttached();
+      await expect(list, at).toBeInViewport({ ratio: 1 });
+      await expect(highlightedRow(list), at).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press("ArrowUp");
+      await expect(highlightedRow(list), at).not.toContainText("Ada");
+      await expect(highlightedRow(list), at).toBeInViewport({ ratio: 1 });
+      await expect(list, at).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press("Escape");
+      await expect(list, at).toHaveCount(0);
+    }
+  });
+}
+
 // SLOW(>=2s): seed the reference world, then open the issue composer and its live document.
 test("a delivering comment picker omits non-routable sessions that the document can cite", async ({
   browser,

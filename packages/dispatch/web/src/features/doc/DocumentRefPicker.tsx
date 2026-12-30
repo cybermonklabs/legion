@@ -7,8 +7,9 @@ import type {
   ReferenceInsertion,
   ReferencePickerCaret,
 } from "@legion/proof-editor";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { placeWaiting } from "../../components/waiting-place";
 import { RefPickerList } from "../refs/RefPickerList";
 import { type RefPickerInsertion, readTrigger } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
@@ -27,6 +28,42 @@ function documentInsertion(insertion: RefPickerInsertion): ReferenceInsertion {
 
 function opensDoor(caret: ReferencePickerCaret | undefined): boolean {
   return caret !== undefined && readTrigger(caret.text, caret.text.length, "marks") !== undefined;
+}
+
+function AtCaret({
+  caret,
+  children,
+}: {
+  caret: ReferencePickerCaret;
+  children: ReactNode;
+}): ReactNode {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const box = ref.current;
+    const list = box?.firstElementChild;
+    if (box === null || list == null) return;
+    const { scrollTop } = list;
+    const { style } = box;
+    style.removeProperty("--available-height");
+    style.removeProperty("--available-width");
+    style.bottom = "auto";
+    style.left = `${caret.left}px`;
+    style.top = `${caret.bottom + LIST_GAP_PX}px`;
+    const { bottom, right } = box.getBoundingClientRect();
+    if (bottom > window.innerHeight || right > window.innerWidth) {
+      const line = new DOMRect(caret.left, caret.top, 0, caret.bottom - caret.top);
+      placeWaiting(box, line, { gap: LIST_GAP_PX });
+    }
+    if (list.scrollTop !== scrollTop) list.scrollTop = scrollTop;
+  });
+  return (
+    <div
+      className="fixed z-(--layer-popup) flex max-h-(--available-height) w-80 max-w-(--available-width) flex-col"
+      ref={ref}
+    >
+      {children}
+    </div>
+  );
 }
 
 export function DocumentRefPicker({
@@ -89,14 +126,11 @@ export function DocumentRefPicker({
 
   if (!enabled || caret === undefined || !picker.open) return null;
   return (
-    <div
-      className="fixed z-50 w-80"
-      style={{ left: `${caret.left}px`, top: `${caret.bottom + LIST_GAP_PX}px` }}
-    >
+    <AtCaret caret={caret}>
       <RefPickerList
         onTake={(insertion) => editor?.insertReference(documentInsertion(insertion))}
         picker={picker}
       />
-    </div>
+    </AtCaret>
   );
 }

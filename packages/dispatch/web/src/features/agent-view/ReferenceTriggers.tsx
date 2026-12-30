@@ -18,6 +18,7 @@ import {
   useState,
 } from "react";
 
+import { roomOver } from "../../components/focus-place";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
@@ -55,6 +56,12 @@ export function writeTriggerPick(
 }
 
 const WRITING = dispatchWritingBox("agent-live-composer", "agent-message");
+
+const EDGE_PX = 8;
+
+function keepInSight(list: HTMLElement | null): void {
+  list?.style.setProperty("--available-height", `${roomOver(list) - EDGE_PX}px`);
+}
 
 function doorChars(door: RefPickerDoor): string {
   const trigger = REF_PICKER_TRIGGERS.find((candidate) => candidate.door === door);
@@ -102,11 +109,12 @@ function RefRow({
   row: RefPickerRow;
 }): ReactNode {
   const highlighted = unstable_useTriggerPopoverScopeContext().highlightedIndex === index;
+  const shownAt = highlighted ? index : undefined;
   const element = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // that box, and moves no box the page's place-keeping watches.
-    if (highlighted) element.current?.scrollIntoView?.({ block: "nearest" });
-  }, [highlighted]);
+    if (shownAt !== undefined) element.current?.scrollIntoView?.({ block: "nearest" });
+  }, [shownAt]);
   return (
     <ComposerPrimitive.Unstable_TriggerPopoverItem asChild index={index} item={item}>
       <div
@@ -343,10 +351,11 @@ export function ReferenceTriggers({
           adapter={adapter}
           aria-label="References"
           char={chars}
-          className={`absolute right-0 bottom-full left-0 z-10 mb-2 flex max-h-72 flex-col gap-1 overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`}
+          className={`absolute right-0 bottom-full left-0 z-(--layer-popup) mb-2 flex max-h-[min(18rem,var(--available-height))] flex-col gap-1 overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`}
           isLoading={picker.state === "loading"}
           key={chars}
           matcher={matchers[door]}
+          ref={(list) => keepInSight(list)}
         >
           <ComposerPrimitive.Unstable_TriggerPopover.Directive formatter={formatters[door]} />
           <ComposerPrimitive.Unstable_TriggerPopoverItems className="contents">
