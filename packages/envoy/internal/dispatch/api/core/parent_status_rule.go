@@ -61,27 +61,30 @@ type IssueWriter struct {
 }
 
 func (s *Server) RequestWriter(r *http.Request, supplied *model.Actor) (IssueWriter, error) {
-	return s.writerBy(r, supplied, s.RecordedActor)
-}
-
-func (s *Server) judgedWriter(r *http.Request, supplied *model.Actor) (IssueWriter, error) {
-	return s.writerBy(r, supplied, s.judgedActor)
-}
-
-func (s *Server) writerBy(r *http.Request, supplied *model.Actor, resolve func(*http.Request, model.Actor, bool, *model.Actor) (model.Actor, error)) (IssueWriter, error) {
-	caller, human, ok := AdmittedCallerOf(r)
-	if !ok {
-		return IssueWriter{}, ErrNoAdmittedCaller
-	}
-	actor, err := resolve(r, caller, human, supplied)
+	writer, noted, err := s.ResolveRequestWriter(r, supplied)
 	if err != nil {
 		return IssueWriter{}, err
+	}
+	if err := s.writeAsSession(r, writer.Caller, noted, supplied); err != nil {
+		return IssueWriter{}, err
+	}
+	return writer, nil
+}
+
+func (s *Server) ResolveRequestWriter(r *http.Request, supplied *model.Actor) (IssueWriter, string, error) {
+	caller, human, ok := AdmittedCallerOf(r)
+	if !ok {
+		return IssueWriter{}, "", ErrNoAdmittedCaller
+	}
+	actor, noted, err := s.ResolveRecordedActor(r, caller, human, supplied)
+	if err != nil {
+		return IssueWriter{}, "", err
 	}
 	callerProject, _, err := s.CallerProject(r)
 	if err != nil {
-		return IssueWriter{}, err
+		return IssueWriter{}, "", err
 	}
-	return IssueWriter{Actor: actor, Credential: caller.Credential, Caller: caller, CallerProject: callerProject}, nil
+	return IssueWriter{Actor: actor, Credential: caller.Credential, Caller: caller, CallerProject: callerProject}, noted, nil
 }
 
 type statusChangeOptions struct {

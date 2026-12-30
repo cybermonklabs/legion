@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 
 	"regexp"
 	"runtime"
@@ -46,10 +47,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 
-	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -81,8 +80,8 @@ type ServiceTokenVerifier interface {
 
 // AgentPublisher is what a person's targeted message is queued through when no store of the
 // listener's holds its session (queueForUnknownSession, message_queue_publish.go): the bus client
-// (*bus.Client) where the deployment has NATS, and an AgentPublishRecorder in a test process that
-// has none.
+// (*bus.Client) where the deployment has NATS, and in dispatchd-test, the testhooks build, an
+// AgentPublishRecorder in a process that has none.
 type AgentPublisher interface {
 	// PublishReportingDuplicateWithin publishes the envelope and returns once the stream has
 	// acknowledged it, reporting whether the stream already held it. ctx bounds the whole publish,
@@ -140,12 +139,7 @@ type Deps struct {
 	// RewriteDefine is a person's Rewrite and Define (rewrite_define.go); nil is
 	// a deployment that sets no model group for them (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
-	RewriteDefine *RewriteDefine
-	// TestModels are the models a request may name in its Dispatch-Test-Model header in place of
-	// Rewrite's and Define's own model (test_model.go; cmd/dispatch: DISPATCH_TEST_MODELS), each
-	// with its share of its deployment's pacer. Only a server with TestHooksEnabled reads the
-	// header; nil names none.
-	TestModels               map[string]reviewer.Model
+	RewriteDefine            *RewriteDefine
 	Envoy                    envoy.Directory
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
@@ -153,24 +147,16 @@ type Deps struct {
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
 	Files files.Store
+	// TestHooks is the switch of the test hooks (TestHooks): on, routes() mounts each hook at its
+	// two paths (servedDeclarations) and register starts the hooks' fan-out (startTestHooks). It is
+	// empty in the production build, which holds no hook; dispatchd-test's main turns it on.
+	TestHooks TestHooks
 	// LargeFileStorage is the place the deployment keeps files larger than an upload may be
 	// (cmd/dispatch: DISPATCH_LARGE_FILE_STORAGE); the refusal of such an upload names it
 	// (uploadTooLarge). Empty is a deployment that names none.
 	LargeFileStorage string
-	TestHooksEnabled bool
 	// InvocationsDeclared controls the whole-document OpenAPI declaration, never invocation handling.
 	InvocationsDeclared bool
-	// SafeDeleteHooks are the test switches shared with the document service.
-	SafeDeleteHooks *safedeletehooks.Switches
-	// BeforeDeliveryCommit is what a test process runs inside the transaction of every write
-	// that makes a delivery, after its write batch and before its commit, with the kind and the
-	// id of the post it writes; its error rolls that write back. nil, which every deployment
-	// leaves it, runs nothing; only a test process sets it (cmd/dispatch:
-	// DISPATCH_TEST_DELIVERY_COMMIT, under the test hooks), so an end-to-end run can hold a
-	// write open at that point and kill the process there, or end it in a rollback. register
-	// wires it into the server's own seam (server.beforeDeliveryCommit), which a test of this
-	// package sets directly and with the transaction beside it.
-	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
 	// Notices is the process's one shared LISTEN connection (the pglisten.Hub cmd/dispatch
 	// builds), the one a message create's and a Retry's wait for the relay's outcome hears on: the
 	// relay's settle notice (dispatch_delivery_settled) for the attempt it waits on, and the hub's
@@ -187,18 +173,18 @@ type Deps struct {
 	CredentialCheck time.Duration
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
 	// lists (routeRosterTTL, issue_route_status.go). Zero keeps five seconds; only a test process
-	// sets another (cmd/dispatch: DISPATCH_TEST_ROUTE_ROSTER_TTL, under the test hooks), so a row
+	// sets another (cmd/dispatch: DISPATCH_TEST_ROUTE_ROSTER_TTL, in dispatchd-test), so a row
 	// that reads two processes inside one answer's life needs no timing window.
 	RouteRosterTTL time.Duration
 	// ListenerTakeoverWindow replaces how long a sender keeps trying a listener that is being
 	// replaced (listenerTakeoverWindow, envoy_resolve.go). Zero keeps twelve seconds; a
 	// deployment leaves it zero, and only a test process sets another (cmd/dispatch:
-	// DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, under the test hooks), so a send to a session that
+	// DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, in dispatchd-test), so a send to a session that
 	// is gone settles without sleeping the production window.
 	ListenerTakeoverWindow time.Duration
 	// DefineBound replaces how long one Define may run (DefineBound, definitions.go). Zero keeps
 	// 150 seconds; a deployment leaves it zero, and only a test process sets a shorter one
-	// (cmd/dispatch: DISPATCH_TEST_DEFINE_BOUND, under the test hooks), so a browser row whose
+	// (cmd/dispatch: DISPATCH_TEST_DEFINE_BOUND, in dispatchd-test), so a browser row whose
 	// Define the database holds sees Dispatch end it without sleeping the production bound.
 	DefineBound time.Duration
 	AdviceBound time.Duration
@@ -208,7 +194,7 @@ type Deps struct {
 	// failed-observation warning and the failed-persist warning (events.Horizon.SetStallWarning).
 	// Zero keeps the horizon's own five and thirty seconds; a deployment leaves both zero, and
 	// only a test process sets another (cmd/dispatch: DISPATCH_TEST_HORIZON_STALL_AFTER and
-	// DISPATCH_TEST_HORIZON_WARN_EVERY, under the test hooks), so a test whose wait keys on the
+	// DISPATCH_TEST_HORIZON_WARN_EVERY, in dispatchd-test), so a test whose wait keys on the
 	// stall warning sees it inside its own patience.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
@@ -420,8 +406,8 @@ type Server struct {
 
 // queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
 // serves both the plain-read and in-transaction paths. A loader that reads
-// several statements at once queues them in one batch on it (loadArtifactDetails,
-// loadAskDetails) rather than spending a round trip on each.
+// several statements at once queues them in one batch on it (loadArtifactDetails)
+// rather than spending a round trip on each.
 type Queryer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
@@ -831,23 +817,35 @@ func serviceCaller(issuer, subject string) string {
 }
 
 func (s *Server) RecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
-	if !present {
-		var err error
-		if caller, err = s.BearerSessionActor(r, caller, supplied); err != nil {
-			return model.Actor{}, err
-		}
+	actor, noted, err := s.ResolveRecordedActor(r, caller, present, supplied)
+	if err != nil {
+		return model.Actor{}, err
 	}
-	return caller.Recorded(), nil
+	if err := s.writeAsSession(r, caller, noted, supplied); err != nil {
+		return model.Actor{}, err
+	}
+	return actor, nil
 }
 
-func (s *Server) judgedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
-	if !present {
-		var err error
-		if caller, err = s.JudgedSessionActor(r, caller, supplied); err != nil {
-			return model.Actor{}, err
-		}
+func NoteActorSession(r *http.Request, noted string, supplied *model.Actor) {
+	if noted == "" {
+		return
 	}
-	return caller.Recorded(), nil
+	accesslog.Note(r.Context(), accesslog.KindSession, noted)
+	if named := apiform.NamedSession(supplied); named != "" {
+		accesslog.NoteActingSession(r.Context(), named)
+	}
+}
+
+func (s *Server) ResolveRecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, string, error) {
+	if present {
+		return caller.Recorded(), "", nil
+	}
+	actor, noted, err := s.ResolveBearerSession(r, caller, supplied)
+	if err != nil {
+		return model.Actor{}, "", err
+	}
+	return actor.Recorded(), noted, nil
 }
 
 // credentialProvesSession is whether the request's credential proved a session of its own - a
@@ -881,31 +879,35 @@ func actScopes(credential *model.Credential) []string {
 	return credential.Scopes
 }
 
+// BearerSessionActor resolves the session a bearer caller acts as, records that it is in use, and charges
+// the request's database time to it or, for a delegated token, to the session that acts for its subject. A
+// caller that may discard the answer takes ResolveBearerSession, which records and charges nothing. A
+// check that makes no request takes SessionActorOf.
 func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
-	actor, err := s.JudgedSessionActor(r, authenticated, supplied)
+	actor, noted, err := s.ResolveBearerSession(r, authenticated, supplied)
 	if err != nil {
 		return model.Actor{}, err
 	}
-	if err := s.recordNamedSession(r.Context(), authenticated, actor.ID); err != nil {
+	if err := s.writeAsSession(r, authenticated, noted, supplied); err != nil {
 		return model.Actor{}, err
 	}
 	return actor, nil
 }
 
-func (s *Server) JudgedSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
 	var q Queryer
 	if s.Deps.Store != nil {
 		q = s.Deps.Store.Pool
 	}
 	actor, err := SessionActorOf(r.Context(), q, authenticated, supplied)
 	if err != nil {
-		return model.Actor{}, err
+		return model.Actor{}, "", err
 	}
-	if !CredentialProvesSession(authenticated) {
-		apiform.WarnLoneCR(r.Context(), "actor.id", actor.ID)
+	if CredentialProvesSession(authenticated) {
+		return actor, notedSession(actor.ID, authenticated.Credential), nil
 	}
-	accesslog.Note(r.Context(), accesslog.KindSession, actor.ID)
-	return actor, nil
+	apiform.WarnLoneCR(r.Context(), "actor.id", actor.ID)
+	return actor, actor.ID, nil
 }
 
 func SessionActorOf(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
@@ -1205,8 +1207,8 @@ func limitedTokenRefusal(credential *model.Credential, facts limitedTokenFacts, 
 	return nil
 }
 
-// credentialNeedsBrowserRefusal is the message of the refusal shared by the whole-route gate
-// (refuseLimitedToken) and the state gate (writeCredentialNeedsBrowser).
+// CredentialNeedsBrowserRefusal is the message of the refusal shared by the whole-route gate
+// (RefuseLimitedToken) and the state gate (CredentialNeedsBrowserError).
 const CredentialNeedsBrowserRefusal = "this request presents a box sign-in token with approve; sign in to Dispatch in a browser to use this credential route"
 
 func CredentialNeedsBrowserError() *apicode.Refused {
@@ -1294,8 +1296,8 @@ func (s *Server) actingPersonFrom(r *http.Request, actor model.Actor) (model.Act
 	if err != nil {
 		return model.Actor{}, err
 	}
-	if person.Act != nil && strings.TrimSpace(sent) != "" {
-		if err := s.recordNamedSession(r.Context(), actor, person.Act.Session); err != nil {
+	if named := strings.TrimSpace(sent); person.Act != nil && named != "" {
+		if err := s.actThroughSession(r, actor, named); err != nil {
 			return model.Actor{}, err
 		}
 	}
@@ -1367,35 +1369,37 @@ func personActor(caller model.Actor, session string) model.Actor {
 }
 
 func (s *Server) ActSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
-	acting, err := s.actingSession(r, actor, supplied)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-	}
-	return acting, err == nil
-}
-
-func (s *Server) actingSession(r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, error) {
 	acting, err := apiform.ActingSession(r.Context(), actor, supplied, s.mayNameSession)
 	if err != nil {
-		return model.Actor{}, err
+		s.WriteHandlerError(w, r, err)
+		return model.Actor{}, false
 	}
-	if acting.Act == nil || supplied == nil || supplied.Kind != "session" || strings.TrimSpace(supplied.ID) == "" {
-		return acting, nil
+	if named := apiform.NamedSession(supplied); acting.Act != nil && named != "" {
+		caller, _, ok := s.AdmittedCaller(w, r)
+		if !ok {
+			return model.Actor{}, false
+		}
+		if err := s.actThroughSession(r, caller, named); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return model.Actor{}, false
+		}
 	}
-	caller, _, ok := AdmittedCallerOf(r)
-	if !ok {
-		return model.Actor{}, ErrNoAdmittedCaller
-	}
-	if err := s.recordNamedSession(r.Context(), caller, acting.Act.Session); err != nil {
-		return model.Actor{}, err
-	}
-	return acting, nil
+	return acting, true
 }
 
 func ActSessionOf(ctx context.Context, q Queryer, actor model.Actor, supplied *model.Actor) (model.Actor, error) {
-	return apiform.ActingSession(apiform.WithLoneCRs(ctx, func(string) {}), actor, supplied, func(ctx context.Context, person model.Actor, session string) error {
+	return apiform.ActingSession(apiform.WithLoneCRs(ctx, func(string) {}), actor, supplied, mayNameSessionIn(q))
+}
+
+// UnchangedActSessionOf is apiform.UnchangedActingSession for a check, which reads through q.
+func UnchangedActSessionOf(ctx context.Context, q Queryer, actor model.Actor, supplied *model.Actor) (string, error) {
+	return apiform.UnchangedActingSession(ctx, actor, supplied, mayNameSessionIn(q))
+}
+
+func mayNameSessionIn(q Queryer) func(ctx context.Context, person model.Actor, session string) error {
+	return func(ctx context.Context, person model.Actor, session string) error {
 		return PathSessionPersonRefusal(ctx, q, person, session)
-	})
+	}
 }
 
 func (s *Server) CallerHoldsScope(r *http.Request, scope string) bool {
@@ -1503,28 +1507,6 @@ func DecodeJSONBody(r *http.Request, value any) ([]byte, error) {
 	}
 	LogUndeclaredMembers(r, value, body)
 	return body, nil
-}
-
-// decodeJSONTestHook is decodeJSON for a route this tree alone calls: the test hooks, mounted only
-// under Deps.TestHooksEnabled. No page or command of another build reaches one, so a member the
-// hook does not declare is a mistake in the test that sent it, and is refused by name rather than
-// ignored.
-func DecodeJSONTestHook(r *http.Request, value any) error {
-	body, err := ReadJSONBody(r, value, MaxJSONRequestBytes, ErrJSONTooLarge)
-	if err != nil {
-		return err
-	}
-	return RefuseUndeclaredMembers(value, body)
-}
-
-// refuseUndeclaredMembers is decodeJSONTestHook's refusal on its own, for a test hook that reads
-// its body itself and decodes it after: it answers the error naming the top-level members of body
-// that value's type does not declare, and nil when it declares them all.
-func RefuseUndeclaredMembers(value any, body []byte) error {
-	if undeclared := UndeclaredMembers(value, body); len(undeclared) > 0 {
-		return Errorf(apicode.InvalidJSON, "the hook does not take: %s", strings.Join(undeclared, ", "))
-	}
-	return nil
 }
 
 // readJSONBody decodes r's body, at most limit bytes of it, into value and returns the bytes it
@@ -1681,16 +1663,20 @@ func RenderCode(version ApiVersion, code apicode.Code, callStatus int) (string, 
 	return name, status
 }
 
-// refusalSite is the file and line of the first caller outside the error writers, for
-// renderCode's log line.
+var refusalWriters = map[string]bool{}
+
+func init() {
+	for _, writer := range []any{RenderCode, WriteVersionedError, WriteError, writeErrorAt, RefusalPair, (*Server).WriteHandlerError} {
+		refusalWriters[runtime.FuncForPC(reflect.ValueOf(writer).Pointer()).Name()] = true
+	}
+}
+
 func refusalSite() string {
 	pcs := make([]uintptr, 16)
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
 	for {
 		frame, more := frames.Next()
-		switch frame.Function[strings.LastIndex(frame.Function, ".")+1:] {
-		case "RenderCode", "WriteVersionedError", "WriteError", "writeErrorAt", "RefusalPair", "WriteHandlerError":
-		default:
+		if !refusalWriters[frame.Function] {
 			return frame.File + ":" + strconv.Itoa(frame.Line)
 		}
 		if !more {
