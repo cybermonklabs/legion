@@ -160,7 +160,7 @@ const resultIndexWait = time.Second
 
 func withResultIndexRetry[T any](ctx context.Context, s *server, waited *bool, read func() (T, error)) (T, error) {
 	result, err := read()
-	refusal, ok := err.(*core.ApiError)
+	refusal, ok := err.(*apicode.Refused)
 	if !ok || refusal.Code != apicode.BlockIndexOwed || *waited {
 		return result, err
 	}
