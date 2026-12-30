@@ -147,6 +147,26 @@ for (const source of ["page", "live"] as const) {
       ack(rig);
     }
   });
+  test(`NF1: a ${source} copy whose format is no whole number is refused as unreadable`, () => {
+    const mail = copy(1, {
+      body: JSON.stringify({ ...JSON.parse(envelopeText("new")), format: 1.5 }),
+    });
+    const rig = new Rig().start();
+    if (source === "page") rig.answer("mail", page([mail]));
+    else {
+      rig.answer("mail", page([], 0n));
+      ack(rig);
+      rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: mail } }).run();
+    }
+    const [act] = rig.given();
+    if (act?.kind !== "give") throw new Error("the host has no word of the copy");
+    expect(act.item).toMatchObject({ kind: "unreadable", reason: { kind: "unreadable" } });
+    rig.event({ kind: "word", call: act.call, word: "handled" }).run();
+    expect(rig.last("refuse").request).toMatchObject({
+      request: { seq: 1n, reason: { kind: "unreadable" } },
+    });
+  });
+
   test(`NF2: ${source} a crash before saving a newer-format word leaves its copy unread`, () => {
     const mail = copy(1, { kind: "newer_format", word: "future" });
     const rig = new Rig().start();

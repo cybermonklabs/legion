@@ -316,6 +316,36 @@ describe("LV12, fourth run: the host puts off a copy of m1 while m2 is present",
       rig.advance(6_000);
       expect(messages(rig)).toEqual(["m1", "x", "m1"]);
     });
+
+  test("what stands before it goes at once, a gap too, and what stands behind it waits with it", () => {
+    const rig = openInFirst([copy(1, { message_id: "x" })]);
+    moved(rig.word("m1", "not-now"), 4n);
+    const lost = { ...gap(20), mailbox_id: "m2" };
+    const copies = [copy(2, { message_id: "y" }), again(3), copy(4, { message_id: "z" })];
+    rig.answer("mail", page(copies, 4n, { ...second, gaps: [lost] }));
+    expect(rig.given().filter(({ item }) => item.kind === "gap")).toHaveLength(1);
+    expect(messages(giveGap(rig, "handled"))).toEqual(["m1", "x", "y"]);
+    rig.advance(3_000).word("y", "handled").advance(5_999);
+    expect(messages(rig)).toEqual(["m1", "x", "y"]);
+    expect(messages(rig.advance(6_000))).toEqual(["m1", "x", "y", "m1", "z"]);
+  });
+});
+
+test("rule 3: the page after a recovery gives its gap at once, though the host has just put off a copy", () => {
+  const rig = idle();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(2n) }).run();
+  rig.answer("mail", page([copy(1), copy(2)])).word("m2", "not-now");
+  const none = { ...known(2n), list_seq: null };
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: none }).run();
+  rig.answer("list", { status: "no_list" });
+  saveAll(rig);
+  rig.answer("list", STORED);
+  saveAll(rig);
+  rig.answer("mail", page([copy(3)], 3n, { gaps: [gap()] }));
+  expect(rig.given().filter(({ item }) => item.kind === "gap")).toHaveLength(1);
+  giveGap(rig, "handled").advance(4_999);
+  expect(messages(rig)).toEqual(["m1", "m2"]);
+  expect(messages(rig.advance(5_000))).toEqual(["m1", "m2", "m2", "m3"]);
 });
 
 describe("rule 5: a receipt names the newest message that the host handled, also after its mailbox has gone", () => {

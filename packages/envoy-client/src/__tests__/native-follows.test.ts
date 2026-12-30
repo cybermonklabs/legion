@@ -113,12 +113,12 @@ describe("sign-in and recovery", () => {
     const out = lost(end?.id);
     expect(marks(out)).toEqual(["end", "mark"]);
     expect(nextList(out, 0)).toBeUndefined();
-    for (const state of [saved(out), askEndFailed(out, end?.id ?? 0)]) {
+    for (const state of [saved(out), askEndFailed(out)]) {
       expect(state.news).toEqual([]);
       expect(state.listWasAsked).toBe(true);
       expect(nextList(state, 0)).toMatchObject({ whole: true, add: ["T"] });
     }
-    expect(askEndFailed(ended, end?.id ?? 0)).toBe(ended);
+    expect(askEndFailed(ended)).toBe(ended);
   });
   test("FO5: a page that came before a newer no_list ends no mark", () => {
     const state = answer(pastGaps(remembered(hostList(), { listWasAsked: true })), {
