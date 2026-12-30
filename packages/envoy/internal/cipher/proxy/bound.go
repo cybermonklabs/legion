@@ -836,7 +836,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			// longer holds.
 			post = ""
 			if secret.Limited || secret.ChannelsOnly {
-				checked := slackChecks(r, info.host, *secret)
+				// MUTANT: the post is held to the channels the call started with.
+				checks := *secret
+				checks.Channels = started.Channels
+				checked := slackChecks(r, info.host, checks)
 				if checked.why != "" {
 					refuse(http.StatusForbidden, checked.code, checked.why)
 					return
