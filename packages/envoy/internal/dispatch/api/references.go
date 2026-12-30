@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -165,7 +166,10 @@ func (s *server) shapeGraphReads(ctx context.Context, node model.GraphNode, list
 	if err != nil {
 		return core.GraphNodeRead{}, nil, err
 	}
-	footnotes := s.ReadGraphFootnotes(ctx, node, footnoted, trees, &prefixes)
+	footnotes, err := s.ReadGraphFootnotes(ctx, node, footnoted, trees, &prefixes)
+	if err != nil {
+		return core.GraphNodeRead{}, nil, err
+	}
 	reader := s.ReadDisplayTrees(ctx, trees)
 	edges := graphEdgeReads(list.edges, trees, footnotes.Excerpts, s.graphExcerptsHidden(list, trees))
 	read := core.GraphNodeRead{GraphNode: node}
@@ -268,7 +272,7 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if tagState != nil && aad != nil {
+	if tagState != nil && aad != nil && bytes.Equal(aad, s.questionMapAAD(trees, kind, canonicalID, who)) {
 		if etag, sealErr := s.QuestionMapSeal.Seal(aad, *tagState); sealErr == nil {
 			w.Header().Set("ETag", etag)
 		}
