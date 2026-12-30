@@ -1,0 +1,14 @@
+# nats-people-commit-gets-less-than-a-question: after a slow Dispatch a write gets less than the 0.2 s that are kept for it.
+# package: ./internal/cipher/natscallout/
+# must fail: TestASignInWhosePartsTakeAllTheirTimeIsAnsweredWithinItsBudget/slowest-hold-row/kept-kind-at-the-last-moment/long-commits
+--- a/packages/envoy/internal/cipher/natscallout/turn.go
++++ b/packages/envoy/internal/cipher/natscallout/turn.go
+@@ -47,7 +47,7 @@
+ 	turn, _ := ctx.Value(turnKey{}).(*turn)
+ 	longest := limit
+ 	if turn != nil {
+-		longest = max(limit, turn.ends.Sub(clk.Now())-keep)
++		longest = turn.ends.Sub(clk.Now()) - keep
+ 	}
+ 	ctx, cancel := clk.WithTimeout(ctx, longest)
+ 	return logindb.WithPlace(ctx, questions{turn, clk, limit}), cancel
