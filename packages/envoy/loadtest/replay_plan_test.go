@@ -941,6 +941,9 @@ func TestReplayFlagsRefuseBadInputs(t *testing.T) {
 	if err != nil || m.asMap()["read"] != 0.5 || m.pick(0.49) != rkRead || m.pick(0.51) != rkSearch {
 		t.Fatalf("parseReadMix: %v %v", m, err)
 	}
+	if err := runReplayPlan(nil); err == nil || !strings.Contains(err.Error(), "-replay-inputs") || strings.Contains(err.Error(), "-source") {
+		t.Fatalf("replay-plan with no -replay-inputs: got %v, want a refusal naming -replay-inputs without -source", err)
+	}
 }
 
 // If this test fails because it is brittle, delete it.

@@ -141,7 +141,7 @@ func TestAgentDeliveryReadsTheSessionStoreWhileTheCacheIsCold(t *testing.T) {
 	if reports := deliveryRecords(t, harness.logs.String(), "listener agent wake reported"); len(reports) != 0 {
 		t.Fatalf("%d wake lines, want none: the bucket holds the target's record:\n%s", len(reports), harness.logs.String())
 	}
-	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, target)
+	requireNoWake(t, newTestWakeReporter(t, harness.client), wakes, wakeKindAgent, target)
 }
 
 func TestAnAgentDeliveryLogsAtWarnASessionReadThatDidNotAnswer(t *testing.T) {
@@ -263,7 +263,7 @@ func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, h
 	}
 	control := item
 	control.Topic = subject
-	if err := publishDeliveryException(harness.config.clk(), harness.client, control, "delivery_failed", ""); err != nil {
+	if err := publishTestException(harness.client, control, "delivery_failed", ""); err != nil {
 		t.Fatalf("control: publish an exception on %s's lane: %v", subject, err)
 	}
 	if _, err := exceptions.NextMsgWithContext(testwait.Context(t)); err != nil {
@@ -342,7 +342,7 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 			t.Errorf("%s = %d, want no series at all - the message was never failed", deliveredSeries("failed"), got)
 		}
 		requireNoException(t, run)
-		requireNoWake(t, newWakeReporter(t.Context(), run.harness.client), wakes, wakeKindAgent, target)
+		requireNoWake(t, newTestWakeReporter(t, run.harness.client), wakes, wakeKindAgent, target)
 	}
 
 	t.Run("a session with no record waits once, then reports one wake", func(t *testing.T) {

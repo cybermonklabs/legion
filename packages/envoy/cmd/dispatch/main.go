@@ -147,7 +147,7 @@ func runDispatch(startup *startupState) {
 	startup.configureWakes()
 	startup.startStoreLoops()
 	closePrivateProjects := startup.startPrivateProjects()
-	defer closePrivateProjects()
+	defer closeTogether(closePrivateProjects, startup.closeRooms)
 	stopGitHubLoops := startup.startGitHubLoops()
 	defer func() {
 		startup.cancel()
