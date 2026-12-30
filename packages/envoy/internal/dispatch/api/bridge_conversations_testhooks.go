@@ -43,6 +43,8 @@ type AgentInterruptNoAnswerResponseForTest = agentInterruptNoAnswerResponse
 
 type AgentInterruptResponseForTest = agentInterruptResponse
 
+const AgentLastActivityQueryForTest = agentLastActivityQuery
+
 func AgentMessageV2AgentConversationMessageForTest(v *agentMessageV2) agentConversationMessage {
 	return v.agentConversationMessage
 }

@@ -194,6 +194,53 @@ func TestTwoCallersReadTheirOwnRolesFromOneStoredRoster(t *testing.T) {
 	requireAgents("/api/v2/agents/states?role="+hiddenRole, apitest.SightOutsider, whole)
 }
 
+// TestTheAgentsListsCountLiveForAReaderWhoDoesNotSeeEveryRow holds a kept row that is wrong on purpose. While a project is
+// private, both readers get what asks and events hold, and once none is, the kept row.
+func TestTheAgentsListsCountLiveForAReaderWhoDoesNotSeeEveryRow(t *testing.T) {
+	t.Parallel()
+	const session = "session-of-SEEN-0001"
+	newest, wrong := time.Date(2026, 12, 4, 11, 0, 0, 0, time.UTC), time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *testserver.SightFixture) {
+		apitest.SeedExec(t, f.Rig.Database, "place the session in SEEN",
+			`insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightSeen)
+		apitest.SeedExec(t, f.Rig.Database, "open one ask of the session on each project's issue", `
+			insert into asks (issue_key, author, question, state)
+			select key, jsonb_build_object('kind', 'session', 'id', $2::text), 'A question', 'open' from unnest($1::text[]) key`,
+			[]string{f.Seen.Issue, f.Hidden.Issue}, session)
+		apitest.SeedExec(t, f.Rig.Database, "write the session's newest event", `
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			select $1::text, max(seq) + 1, 'message.created', jsonb_build_object('kind', 'session', 'id', $2::text), '{}', false, $3::timestamptz
+			from events where issue_key = $1::text`, f.Seen.Issue, session, newest)
+	})
+	holdAgentActivity(t, f.Rig.Database, map[string]api.AgentActivityForTest{
+		session: *api.NewAgentActivityForTest(api.AgentActivityFieldsForTest{OpenAsks: 7, LastActivity: &wrong}),
+	})
+	listenerURL, _ := apitest.SessionsListener(t, apitest.ListenerAnswer(t, []envoy.Session{
+		{SessionID: session, MachineID: "box", Roles: []string{}, Capabilities: []string{}, LastSeen: 100, State: envoy.StateLive},
+	}))
+	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: f.Rig.Database, EnvoyURL: listenerURL})
+
+	type agent struct {
+		OpenAsks     int       `json:"open_asks"`
+		LastActivity time.Time `json:"last_activity"`
+	}
+	requireLists := func(when string, want agent) {
+		t.Helper()
+		for _, login := range []string{apitest.SightControl, apitest.SightOutsider} {
+			first := apitest.DecodeBody[[]agent](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, login))
+			second := apitest.DecodeBody[core.PageForTest[agent]](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents", nil, login)).Items
+			for version, listed := range map[string][]agent{"v1": first, "v2": second} {
+				if len(listed) != 1 || listed[0].OpenAsks != want.OpenAsks || !listed[0].LastActivity.Equal(want.LastActivity) {
+					t.Errorf("%s: %s of the agents as %s lists %+v, want the one session with %+v", when, version, login, listed, want)
+				}
+			}
+		}
+	}
+	requireLists("while a project is private", agent{2, newest})
+	f.HiddenNoLonger(t)
+	requireLists("once no project is private", agent{7, wrong})
+}
+
 var agentsListTimes = regexp.MustCompile(`"last_activity":"[^".]*(?:\.([0-9]+))?Z"`)
 
 func agentsListBeforeTheListing(sessions []envoy.Session, kept map[string]api.AgentActivityForTest) *httptest.ResponseRecorder {

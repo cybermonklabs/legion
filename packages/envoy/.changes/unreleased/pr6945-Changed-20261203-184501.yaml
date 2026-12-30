@@ -34,8 +34,10 @@ body: |-
   commit that owes any of these kept values at an isolation level other than READ COMMITTED is
   refused with SQLSTATE 55000. After writes that skipped triggers, such as a bulk load in
   replica mode, run the rebuild that `internal/dispatch/store/README.md` describes before
-  serving. The six new tables declare their row classes in the schema inventory. The
-  cross-project activity aggregate stays open for classification before private projects are enabled.
+  serving. The six new tables declare their row classes in the schema inventory. While
+  the deployment holds a private project, both agent lists count a session's open asks and read its
+  last activity from `asks` and `events` in the request, as before, because a kept total cannot leave
+  out what its reader may not see.
 time: 2026-12-03T18:45:01Z
 custom:
   Issue: pr6945

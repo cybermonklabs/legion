@@ -19,11 +19,76 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 )
+
+func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (map[string]int, error) {
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
+		select a.author->>'id', count(*)::int
+		from `+askrows.Unchecked(askrows.Author, askrows.RowOpen, askrows.IssueOpen)+` a
+		where a.row_open
+			and a.author->>'kind' = 'session'
+			and a.author->>'id' = any($1::text[])
+			and a.issue_open
+		group by a.author->>'id'
+	`, sessionIDs)
+	if err != nil {
+		return nil, fmt.Errorf("query agent open asks: %w", err)
+	}
+	defer rows.Close()
+
+	counts := make(map[string]int)
+	for rows.Next() {
+		var sessionID string
+		var count int
+		if err := rows.Scan(&sessionID, &count); err != nil {
+			return nil, fmt.Errorf("scan agent open asks: %w", err)
+		}
+		counts[sessionID] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate agent open asks: %w", err)
+	}
+	return counts, nil
+}
+
+const agentLastActivityQuery = `
+		select s.id, e.created_at
+		from unnest($1::text[]) s(id)
+		cross join lateral (
+			select created_at
+			from events
+			where actor->>'kind' = 'session' and actor->>'id' = s.id
+			order by created_at desc
+			limit 1
+		) e
+	`
+
+func (s *server) agentLastActivity(ctx context.Context, sessionIDs []string) (map[string]time.Time, error) {
+	rows, err := s.Deps.Store.Pool.Query(ctx, agentLastActivityQuery, sessionIDs)
+	if err != nil {
+		return nil, fmt.Errorf("query agent activity: %w", err)
+	}
+	defer rows.Close()
+
+	activity := make(map[string]time.Time)
+	for rows.Next() {
+		var sessionID string
+		var createdAt time.Time
+		if err := rows.Scan(&sessionID, &createdAt); err != nil {
+			return nil, fmt.Errorf("scan agent activity: %w", err)
+		}
+		activity[sessionID] = createdAt
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate agent activity: %w", err)
+	}
+	return activity, nil
+}
 
 const agentActivityQuery = `
 		select k.session_id, k.open_asks, k.last_activity
@@ -181,20 +246,56 @@ func (s *server) seenListedSessions(ctx context.Context, listing *core.AgentsLis
 	return seen, nil
 }
 
-func (s *server) readListedActivity(ctx context.Context, listing *core.AgentsListing, seen []bool) ([]core.ListedActivity, error) {
-	ids := listing.IDs
-	if seen != nil {
-		ids = make([]string, 0, len(listing.IDs))
-		for slot, id := range listing.IDs {
-			if seen[slot] {
-				ids = append(ids, id)
-			}
+func (s *server) liveAgentActivity(ctx context.Context, sessionIDs []string) (map[string]agentActivity, error) {
+	openAsks, err := s.agentOpenAskCounts(ctx, sessionIDs)
+	if err != nil {
+		return nil, err
+	}
+	lastActivity, err := s.agentLastActivity(ctx, sessionIDs)
+	if err != nil {
+		return nil, err
+	}
+	live := make(map[string]agentActivity, len(sessionIDs))
+	for _, id := range sessionIDs {
+		activity := agentActivity{openAsks: openAsks[id]}
+		if at, active := lastActivity[id]; active {
+			activity.lastActivity = &at
 		}
-		if len(ids) == 0 {
-			return nil, nil
+		live[id] = activity
+	}
+	return live, nil
+}
+
+func (s *server) seenListedActivity(ctx context.Context, listing *core.AgentsListing, seen []bool) ([]core.ListedActivity, error) {
+	ids := make([]string, 0, len(listing.IDs))
+	for slot, id := range listing.IDs {
+		if seen[slot] {
+			ids = append(ids, id)
 		}
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, agentActivityQuery, ids)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	live, err := s.liveAgentActivity(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	activity := make([]core.ListedActivity, len(listing.IDs))
+	for _, id := range ids {
+		listed := core.ListedActivity{OpenAsks: live[id].openAsks}
+		if at := live[id].lastActivity; at != nil {
+			listed.LastActivity, listed.Active = *at, true
+		}
+		activity[listing.Slots[id]] = listed
+	}
+	return activity, nil
+}
+
+func (s *server) readListedActivity(ctx context.Context, listing *core.AgentsListing, seen []bool) ([]core.ListedActivity, error) {
+	if seen != nil {
+		return s.seenListedActivity(ctx, listing, seen)
+	}
+	rows, err := s.Deps.Store.Pool.Query(ctx, agentActivityQuery, listing.IDs)
 	if err != nil {
 		return nil, fmt.Errorf("query agent activity: %w", err)
 	}

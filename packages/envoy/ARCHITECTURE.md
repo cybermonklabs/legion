@@ -452,6 +452,10 @@ The three share one module, which pins their dependency versions, and one image;
   A deferred settlement with no owed value returns without inspecting the temporary tables.
   Release and boot fills use the migration login, which owns the source tables.
 
+- An agent list answers the kept open-ask count and last activity only to a reader who sees every row (`access.SeesEveryRow`).
+  For each other reader the request counts them from `asks` and `events`, because no policy can take a hidden issue out of a kept total.
+  One private project makes that every reader.
+
 - No index of `priority_members` covers `last_seq`, `last_event_at` or `last_event_at_seq`, in its keys, its included columns or its predicate (`TestNoIndexOfPriorityMembersCoversAColumnEachEventWrites`).
   Every event of a member issue writes the three on each of its rows.
   If an index covered one, no such update would be heap-only, and each index of the table whose predicate the new row meets, that one included, would take an entry at each event.

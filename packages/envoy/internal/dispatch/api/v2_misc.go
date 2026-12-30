@@ -233,6 +233,20 @@ func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if seen != nil {
+		ids := make([]string, len(sessions))
+		for index, session := range sessions {
+			ids[index] = session.SessionID
+		}
+		live, err := s.liveAgentActivity(r.Context(), ids)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		for index, id := range ids {
+			activities[index] = live[id]
+		}
+	}
 	items := make([]core.AgentResponse, len(sessions))
 	for index, session := range sessions {
 		items[index] = agentAnswerRow(session, activities[index])
