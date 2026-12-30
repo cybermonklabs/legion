@@ -15,6 +15,7 @@ import {
   STORED,
 } from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
+import { isHostAsked } from "../native/follows";
 import { status } from "../native/session";
 
 const NO_LIST = { status: "no_list", last_write: null };
@@ -140,6 +141,33 @@ describe("rule 9: the gap of an answer is saved with its list, and that write en
     const { gap: none, ...answer } = changedWith();
     host.saveAll(host.start().answer("list", answer));
     expect(host.gaps).toEqual([]);
+  });
+
+  test("LO15.5: nor does the changed of a newer list in another log, whose service still has the base", () => {
+    const host = remembering();
+    const { gap: none, ...answer } = changedWith({ list: listOf(12n, ["T", "U"], "l2") });
+    const rig = host.start().answer("list", answer);
+    expect(isHostAsked(rig.state.follows)).toBe(false);
+    host.saveAll(rig);
+    expect(host.gaps).toEqual([]);
+    expect(host.saved).toMatchObject([
+      {
+        list: { topics: ["T", "U"], at: { logId: "l2", listSeq: 12n } },
+        takenOn: [{ topic: "U", reason: "changed_elsewhere" }],
+      },
+    ]);
+    expect(host.options.listWasAsked).toBeFalsy();
+  });
+
+  test("GP8.5: a recovery that is repeated without a confirmation keeps the service's times and names none of its own", () => {
+    const host = remembering();
+    const service = { ...lost, open_start: true as const };
+    recovering(host).answer("list", storedWith({ gap: service }));
+    const rig = host.start(5_000).answer("list", changedWith({ gap: service }));
+    host.saveAll(rig);
+    expect(host.gaps).toEqual([{ ...service, followsSlept: true }]);
+    expect(status(rig.state).listConfirmedAt).toBeUndefined();
+    expect([...status(rig.state).nothingMissingAt]).toEqual([]);
   });
 
   test("LO15.6 and LO15.7: the gap is saved with the start that the service gave it, and with its mark where it has one", () => {

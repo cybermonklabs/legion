@@ -351,6 +351,19 @@ describe("rule 10: a removal is told once", () => {
     }
   });
 
+  test.each([
+    { when: "still waits", settles: (state: Follows) => state, told: [OFF] },
+    { when: "has succeeded", settles: saved, told: [] },
+  ])("a list with the topic in added says nothing of a newer removal whose save $when", (run) => {
+    const { state: out, call } = send(change(following(), [follow("x", "X")]));
+    const older = { ...stored(list(12, ["T", "X"])), added: ["T"] };
+    const next = takeAnswer(run.settles(tell(out, 13)), call, older, 0, () => 0);
+    expect(words(next)).toEqual(run.told);
+    expect(next.news.at(-1)?.news.list?.topics).toEqual(["X"]);
+    expect(goes(saved(next))).toEqual(["saved T"]);
+    expect(words(tell(saved(next), 13))).toEqual([]);
+  });
+
   test("nor does it hide that another program ends the topic once more", () => {
     const { state, call } = send(change(following(), [follow("x", "X")]));
     let next = takeAnswer(tell(state, 12), call, changed(list(13, ["T"])), 0, () => 0);
