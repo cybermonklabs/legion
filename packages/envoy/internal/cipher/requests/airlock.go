@@ -879,7 +879,7 @@ func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, de
 			case policy.ReasonRequesterNotListed:
 				return nil, asEndedGrant(grantID, m.endFenced(ctx, set, projectFacts{}, grantID, requesterNotListed(name)))
 			case policy.ReasonRequesterGroupUnread:
-				return nil, RequesterGroupUnread{Name: name}
+				return nil, ErrGrantNotLive
 			}
 		}
 	}
