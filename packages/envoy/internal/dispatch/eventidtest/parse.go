@@ -151,6 +151,11 @@ type sqlWalker struct {
 // readNestedSQL walks the nested text sql. An ordinary error leaves the caller free to choose its
 // fallback; a parserPanicError must be returned without retrying or reporting unreadable SQL.
 func (w *sqlWalker) readNestedSQL(sql string) error {
+	if w.parses != nil {
+		if _, seen := w.parses.sql[sql]; seen {
+			return nil
+		}
+	}
 	walk := func() error { return w.parses.walkSQL(sql, w.visitor, w.parses.nestedSQL) }
 	if w.visitor.NestedSQL == nil {
 		return walk()
