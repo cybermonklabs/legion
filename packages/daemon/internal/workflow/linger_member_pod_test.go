@@ -127,7 +127,7 @@ func TestDispatchChildCloseReplacesSuspensionOnlyWhenVerified(t *testing.T) {
 			seedRunClaim(t, rig.pool, waitChild, claim.RoleImplementer, waitGeneration, "working", "lingering-implementer")
 			revision := rig.issue(waitChild).LastDispatchSeq + 1
 			if tc.stale {
-				rig.observe(intake.DispatchIssue{Key: waitChild, Seq: revision + 1, Type: "issue.updated", Status: "testing",
+				rig.observe(intake.DispatchIssue{Key: waitChild, Seq: revision + 1, Type: "issue.updated", Status: "in_progress",
 					Title: waitChild, Parent: waitRoot, Rank: "V", ResolvedRepo: waitRepo})
 				if got := rig.issue(waitChild).LastDispatchSeq; got != revision+1 {
 					t.Fatalf("the newer Dispatch revision = %d, want %d", got, revision+1)

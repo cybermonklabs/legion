@@ -44,6 +44,8 @@ func AnsweredOnTheWallClock(t testing.TB, options ...ConnectOption) []ConnectOpt
 	return bustest.AnsweredOnTheWallClock(t, options...)
 }
 
+type NoBatches = bustest.NoBatches
+
 func Close(t testing.TB, client *Client) {
 	t.Helper()
 	bustest.Close(t, client)
@@ -58,10 +60,6 @@ func ConnectFixture(t testing.TB, uri string) *natsgo.Conn {
 
 func Fixture(conn *natsgo.Conn) *natsgo.Conn {
 	return bustest.Fixture(conn)
-}
-
-func Provision(conn *natsgo.Conn, replicas int) error {
-	return bustest.Provision(conn, replicas)
 }
 
 func ProvisionURL(t testing.TB, uri string, replicas int, options ...ConnectOption) {

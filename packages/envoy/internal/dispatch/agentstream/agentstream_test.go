@@ -14,12 +14,13 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topicmatch"
 )
 
 type controlResponder struct {
@@ -80,8 +81,8 @@ func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 	responder.mu.Lock()
 	reply := responder.reply
 	responder.mu.Unlock()
-	if !bus.SubjectContains(bus.SessionReplies(sessionID), reply) {
-		t.Fatalf("the replay asked on reply subject %q, which the session's grant entry %q does not admit", reply, bus.SessionReplies(sessionID))
+	if !topicmatch.SubjectContains(envoybustest.SessionReplies(sessionID), reply) {
+		t.Fatalf("the replay asked on reply subject %q, which the session's grant entry %q does not admit", reply, envoybustest.SessionReplies(sessionID))
 	}
 
 	before := responder.replies.Load()
@@ -171,7 +172,7 @@ func checkInterruptRoundTrip(t *testing.T, source *agentstream.NATS, sub *natsgo
 	if err != nil {
 		t.Fatalf("read the interrupt request: %v", err)
 	}
-	if !bus.SubjectContains(bus.SessionReplies(sessionID), request.Reply) {
+	if !topicmatch.SubjectContains(envoybustest.SessionReplies(sessionID), request.Reply) {
 		t.Fatalf("reply subject %q is outside the session's grant", request.Reply)
 	}
 	var gotJSON, wantJSON any
@@ -257,6 +258,20 @@ func TestTheStopShapesAreTheContractsFixtures(t *testing.T) {
 	}
 	if _, ok := agentstream.ParseInterruptAnswer(agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop","extension":null}`)); !ok {
 		t.Fatal("an unrelated extension made the answer invalid")
+	}
+}
+
+func TestAnImagePieceIsAHistoryPageTheRelayPasses(t *testing.T) {
+	const sessionID = "ses_picture"
+	data := strings.Repeat("QUJD", (contracts.AgentStreamHistoryBytes-1024)/4)
+	next := strings.Repeat("c", contracts.AgentStreamHistoryCursorBytes)
+	for name, piece := range map[string]string{
+		"a piece before another": `{"frames":[],"image":{"data":"` + data + `","next":"` + next + `"},"kind":"history","session_id":"` + sessionID + `","v":1}`,
+		"the last piece":         `{"frames":[],"image":{"data":"` + data + `"},"kind":"history","session_id":"` + sessionID + `","v":1}`,
+	} {
+		if !agentstream.ValidHistoryPage(agentstream.Frame(piece), sessionID) {
+			t.Errorf("%s: ValidHistoryPage refuses the piece a publisher writes", name)
+		}
 	}
 }
 

@@ -15,17 +15,13 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 	if err != nil {
 		return nil, err
 	}
-	contextID := strings.Repeat("0", 64)
-	roleSession, err := RoleSession(sessionID, contextID)
-	if err != nil {
-		return nil, err
-	}
 	list := strings.Join(projects, ", ")
 	grants := map[string]Permissions{
 		"SessionPattern()":    SessionPattern(),
 		"Daemon()":            Daemon(),
 		"Measure()":           Measure(),
 		"IntakeReceiver()":    IntakeReceiver(),
+		"BrokerWake()":        BrokerWake(),
 		"JSRead()":            JSRead(),
 		"StepDown()":          StepDown(),
 		"OSSVFind()":          OSSVFind(),
@@ -35,8 +31,6 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 		"ConsumerAge()":       ConsumerAge(),
 		"ConsumerDrill()":     ConsumerDrill(),
 		"CaptureRead()":       CaptureRead(),
-		"RoleService()":       RoleService(),
-		"RolePassListener()":  RolePassListener(),
 		"AuditRead()":         AuditRead(),
 		"AuditDrill()":        AuditDrill(),
 		"AuditDrillControl()": AuditDrillControl(),
@@ -53,7 +47,6 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 		"WithRoleLeaseKeyDeny(HoldProbe())":  WithRoleLeaseKeyDeny(HoldProbe()),
 	}
 	grants["Session("+sessionID+")"] = session
-	grants["RoleSession("+sessionID+", "+contextID+")"] = roleSession
 	grants["ProofFrontier("+list+")"] = frontier
 	scoped, err := WithinProjects(Daemon(), projects, daemonAccount)
 	if err != nil {
@@ -66,6 +59,9 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 			return nil, err
 		}
 		for _, row := range rows {
+			if row.FixedName {
+				continue
+			}
 			connection := row.Name + "/" + generation
 			grant, err := DaemonGenerationGrant(projects, daemonAccount, connection)
 			if err != nil {
@@ -74,8 +70,8 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 			grants["DaemonGenerationGrant("+list+", "+daemonAccount+", "+connection+")"] = grant
 		}
 	}
-	for _, phase := range []OperatorPhase{OperatorPhaseReleased, OperatorPhasePrepare, OperatorPhaseHeld} {
-		grants["Operator("+string(phase)+")"] = Operator(phase)
+	for _, phase := range OperatorPhases() {
+		grants[operatorBuilder(phase)] = Operator(phase)
 	}
 	for _, id := range machineIDs {
 		edge, err := Edge(id, projects)
@@ -87,9 +83,6 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 		grants["WebhookListener("+id+")"] = WebhookListener(id)
 		grants["WebhookListenerHost("+id+")"] = WebhookListenerHost(id)
 		grants["Dispatch("+id+")"] = Dispatch(id)
-		if roleDispatch, err := RoleDispatch(id); err == nil {
-			grants["RoleDispatch("+id+")"] = roleDispatch
-		}
 		grants["Host("+id+")"] = Host(id)
 		grants["Edge("+id+", "+list+")"] = edge
 	}

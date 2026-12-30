@@ -113,6 +113,7 @@ harness_test(
     size = "small",
     src = "docker/worker-notice-sources-test.py",
     data = [
+        "docker/claude-code-acp/package.json",
         "docker/codegraph/package.json",
         "docker/language-servers/package.json",
         "docker/worker.Dockerfile",
@@ -198,7 +199,6 @@ exports_files(
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/launcher:__pkg__",
         "//packages/daemon/internal/podsafety:__pkg__",
-        "//packages/daemon/internal/rolerules:__pkg__",
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/daemon/internal/workspace:__pkg__",
         "//packages/pi-legion:__pkg__",

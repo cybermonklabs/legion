@@ -40,7 +40,6 @@ const (
 	credentialOIDC            = "oidc"
 	credentialGoogle          = "google"
 	credentialBroker          = "broker"
-	credentialRolePass        = "role_pass"
 )
 
 const (
@@ -55,7 +54,7 @@ const refusedWithoutBroker = "refused_without_broker_token"
 
 func newListenerRequests(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_listener_requests_total",
-		"Requests /v1 admitted, and role sends the role service handed over, by the credential that admitted each (shared_token, none, none_broker_token, oidc, google, broker, or role_pass for a hand-over) and the route it reached")
+		"Requests /v1 admitted, by the credential that admitted each (shared_token, none, none_broker_token, oidc, google, broker) and the route it reached")
 }
 
 type listenerAPIAuth struct {
@@ -559,7 +558,7 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 	switch {
 	case errors.Is(err, errBrokerTokensStarting):
 		w.Header().Set("Retry-After", "1")
-		refusals.writeError(w, r, refusedTokensOpening, http.StatusServiceUnavailable, "service starting")
+		refusals.writeError(w, r, refusedTokensOpening, http.StatusServiceUnavailable, listenerwire.ServiceStarting)
 	case errors.Is(err, ciphertoken.ErrStandingLapsed):
 		refuseLapsedBrokerToken(w, r, refusals)
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
@@ -656,8 +655,18 @@ func isStopRequest(r *http.Request) bool {
 }
 
 func stopOutlivesItsCaller(r *http.Request, clk clock.Timeouts) (*http.Request, context.CancelFunc) {
-	ctx, release := clock.WithShownTimeout(clk, context.WithoutCancel(r.Context()), stopRequestBound())
+	caller := r.Context()
+	ctx, release := clock.WithShownTimeout(clk, context.WithValue(context.WithoutCancel(caller), stopCallerKey{}, caller), stopRequestBound())
 	return r.WithContext(ctx), release
+}
+
+type stopCallerKey struct{}
+
+func callerContext(r *http.Request) context.Context {
+	if caller, ok := r.Context().Value(stopCallerKey{}).(context.Context); ok {
+		return caller
+	}
+	return r.Context()
 }
 
 func stopRequestBound() time.Duration {

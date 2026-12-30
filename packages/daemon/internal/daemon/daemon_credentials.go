@@ -210,10 +210,9 @@ func listenerUnanswered(err error) bool {
 }
 
 func (p plan) roles(envoyURL string, pool *store.Pool, log *slog.Logger) notify.Roles {
-	listener := p.listener.publisher(envoyURL)
-	var side notify.Roles = listener
-	if p.roleService != nil {
-		side = notify.BySide(p.roleService, listener)
+	side := p.roleSide
+	if side == nil {
+		side = p.listener.publisher(envoyURL)
 	}
 	return epochKeeper{Roles: side, pool: pool, log: log}
 }

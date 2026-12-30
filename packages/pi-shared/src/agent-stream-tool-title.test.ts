@@ -34,6 +34,7 @@ function publishedCall(args: unknown): Extract<AgentStreamPart, { type: "tool-ca
   const publisher = new AgentStreamPublisher({
     now: () => 1_000,
     publish: (_subject, payload) => void frames.push(JSON.parse(payload) as AgentStreamFrame),
+    transcriptSources: () => ({ kind: "none" }),
   });
   publisher.noteViewer();
   publisher.record(

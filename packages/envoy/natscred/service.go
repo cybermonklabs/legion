@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/natsconn"
 )
 
 const ServiceUser = "service"
@@ -23,10 +24,6 @@ const StepDownUser = "stepdown"
 // CaptureReadUser selects an account's capture-read entry and its natsgrant.CaptureRead grant,
 // separately from the default entry.
 const CaptureReadUser = "capture-read"
-
-// RoleServiceUser is the CONNECT user of the role service, whose one connection holds the
-// natsgrant.RoleService grant.
-const RoleServiceUser = "role-service"
 
 // AuditDrillUser and AuditDrillControlUser select an account's audit-drill and audit-drill-control
 // entries, so one account can hold both beside its default entry.
@@ -47,14 +44,14 @@ const HoldCensusUser = "hold-census"
 const OperatorUserPrefix = "operator-"
 
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
-// platform identity token: ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser,
-// AuditDrillUser, AuditDrillControlUser, HoldCensusUser, or OperatorUserPrefix and one account word
-// of lower-case letters, digits and '_'. Every other user is no service's, so the auth service reads
-// no platform token beside it. Which entry a user asks for, and whether a step declares the store
-// account an operator user names, is the auth service's to decide.
+// platform identity token: ServiceUser, StepDownUser, CaptureReadUser, AuditDrillUser,
+// AuditDrillControlUser, HoldCensusUser, or OperatorUserPrefix and one account word of lower-case
+// letters, digits and '_'. Every other user is no service's, so the auth service reads no platform
+// token beside it. Which entry a user asks for, and whether a step declares the store account an
+// operator user names, is the auth service's to decide.
 func IsServiceUser(user string) bool {
 	switch user {
-	case ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser, AuditDrillUser, AuditDrillControlUser, HoldCensusUser:
+	case ServiceUser, StepDownUser, CaptureReadUser, AuditDrillUser, AuditDrillControlUser, HoldCensusUser:
 		return true
 	}
 	word, operator := strings.CutPrefix(user, OperatorUserPrefix)
@@ -79,11 +76,6 @@ func Service(reader TokenReader) (nats.Option, Keeper) {
 
 func StepDown(reader TokenReader) (nats.Option, Keeper) {
 	return serviceCredentialOf(reader, StepDownUser)
-}
-
-// RoleService is the connection credential of the role service.
-func RoleService(reader TokenReader) (nats.Option, Keeper) {
-	return serviceCredentialOf(reader, RoleServiceUser)
 }
 
 func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {
@@ -120,6 +112,9 @@ func (c *serviceCredential) token() string {
 func (c *serviceCredential) clk() clock.Clock {
 	return cmp.Or[clock.Clock](c.clock, clock.Real())
 }
+
+// Failed does nothing: each login reads the token again.
+func (c *serviceCredential) Failed(error) {}
 
 func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	ctx, stop := untilClosed(ctx, nc)
@@ -180,7 +175,10 @@ func probe(nc *nats.Conn, user, token string) error {
 	opts.WebSocketConnectionHeaders, opts.WebSocketConnectionHeadersHandler = from.WebSocketConnectionHeaders, from.WebSocketConnectionHeadersHandler
 	opts.User, opts.Password = user, token
 	opts.AllowReconnect = false
-	conn, err := opts.Connect()
+	conn, err := natsconn.Connect("", func(o *nats.Options) error {
+		*o = opts
+		return nil
+	})
 	if err != nil {
 		return err
 	}

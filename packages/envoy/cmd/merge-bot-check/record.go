@@ -9,17 +9,20 @@ import (
 )
 
 type workflowRun struct {
-	ID             int64     `json:"id"`
-	Event          string    `json:"event"`
-	HeadBranch     string    `json:"head_branch"`
-	HeadSHA        string    `json:"head_sha"`
-	Attempt        int       `json:"run_attempt"`
-	Status         string    `json:"status"`
-	Conclusion     string    `json:"conclusion"`
-	Path           string    `json:"path"`
-	DisplayTitle   string    `json:"display_title"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID           int64     `json:"id"`
+	Event        string    `json:"event"`
+	HeadBranch   string    `json:"head_branch"`
+	HeadSHA      string    `json:"head_sha"`
+	Attempt      int       `json:"run_attempt"`
+	Status       string    `json:"status"`
+	Conclusion   string    `json:"conclusion"`
+	Path         string    `json:"path"`
+	DisplayTitle string    `json:"display_title"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+	PullRequests []struct {
+		Number int `json:"number"`
+	} `json:"pull_requests,omitempty"`
 	HeadRepository struct {
 		FullName string `json:"full_name"`
 	} `json:"head_repository"`
@@ -33,6 +36,7 @@ type runActor struct {
 }
 
 type job struct {
+	HeadSHA     string    `json:"head_sha,omitempty"`
 	ID          int64     `json:"id"`
 	Name        string    `json:"name"`
 	Status      string    `json:"status"`
