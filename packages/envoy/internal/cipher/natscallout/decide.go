@@ -33,8 +33,8 @@ import (
 // the operator is admitted: a connection without its labels could not be found and ended.
 // NativeGrant is the grant of a session on sessionpath.Native and Lists stores its list of projects
 // (sessionlist.Store.Hold); without either such a session is refused. Ended says whether the operator has
-// ended the pod of a service's token, or its account's tokens from issued and before (ends.Store.IsEnded);
-// without it no service is asked about.
+// ended the pod of a platform token, or its account's tokens from issued and before (ends.Store.IsEnded);
+// without it no service and no session is asked about.
 type Deps struct {
 	Introspect       func(ctx context.Context, token string) (oauthwire.Introspection, error)
 	ServiceToken     func(ctx context.Context, raw string) (identity.Caller, error)
@@ -517,6 +517,9 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 		expires = longest
 	}
 	decision.Expires = expires
+	if refused := sessionEnded(ctx, deps, answer.Records); refused != nil {
+		return Decision{}, refused
+	}
 	decision, err = outsideTheHold(ctx, deps, decision)
 	if err != nil {
 		return Decision{}, err
