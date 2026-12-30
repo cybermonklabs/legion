@@ -22,8 +22,10 @@ var errReadinessIncomplete = errors.New("readiness sweep incomplete")
 
 const windowReadinessLastAttempt = `greatest(w.github_readiness_complete_at, w.github_readiness_empty_at)`
 
-const windowReadinessFirstPush = `least(w.github_readiness_push_at, w.github_readiness_census_push_at,
-	case when w.base_moved_at > ` + windowReadinessLastAttempt + ` then w.base_moved_at end)`
+const windowReadinessLegacyPush = `case when w.base_moved_at > greatest(` + windowReadinessLastAttempt + `, '-infinity')
+	then w.base_moved_at end`
+
+const windowReadinessFirstPush = `least(w.github_readiness_push_at, w.github_readiness_census_push_at, ` + windowReadinessLegacyPush + `)`
 
 const windowReadinessGapOwed = `(g.repo is null or g.repo = w.repo) and
 	g.recorded_at > greatest(w.github_readiness_complete_at, w.github_readiness_prior_empty_at, '-infinity')`
@@ -286,13 +288,15 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		return false, err
 	}
 	if len(census.heads) == 0 {
+		claimedPush := `least(w.github_readiness_census_push_at, case when w.base_moved_at <= $2
+			then ` + windowReadinessLegacyPush + ` end)`
 		_, err := duty.ExecFenced(ctx, r.pool, `update merge_window_repositories w
 			set github_readiness_prior_empty_at = case when w.github_readiness_empty_at < $2
 					then w.github_readiness_empty_at else w.github_readiness_prior_empty_at end,
 				github_readiness_empty_at = greatest(w.github_readiness_empty_at, $2),
 				github_readiness_census_failures = null,
-				github_readiness_census_push_at = case when known.has_open_pulls then w.github_readiness_census_push_at end,
-				github_readiness_retry_at = case when known.has_open_pulls and w.github_readiness_census_push_at is not null
+				github_readiness_census_push_at = case when known.has_open_pulls then `+claimedPush+` end,
+				github_readiness_retry_at = case when known.has_open_pulls and `+claimedPush+` is not null
 					or exists(select from merge_window_event_gaps g where (g.repo is null or g.repo = w.repo)
 						and g.recorded_at <= $2
 						and g.recorded_at > greatest(w.github_readiness_complete_at, w.github_readiness_empty_at, '-infinity'))

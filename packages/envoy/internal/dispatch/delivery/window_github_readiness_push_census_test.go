@@ -313,10 +313,28 @@ func TestGitHubReadinessPushCensusRetriesOneStaleBase(t *testing.T) {
 
 func TestGitHubReadinessPushCensusKeepsKnownReleaseTipAfterStaleAnswer(t *testing.T) {
 	t.Parallel()
+	testGitHubReadinessPushCensusKeepsKnownReleaseTip(t, false)
+}
+
+func TestGitHubReadinessPushCensusKeepsReleaseTipObservedBeforePush(t *testing.T) {
+	t.Parallel()
+	testGitHubReadinessPushCensusKeepsKnownReleaseTip(t, true)
+}
+
+func testGitHubReadinessPushCensusKeepsKnownReleaseTip(t *testing.T, observedBeforePush bool) {
+	t.Helper()
 	ctx := t.Context()
 	f := newPushCensusFixture(t, "release", 1)
 	if err := ConfigureTaskReadinessRepositories(ctx, f.r.pool, []string{pushCensusRepo}); err != nil {
 		t.Fatal(err)
+	}
+	if observedBeforePush {
+		f.answer("release-new")
+		f.advanceTo(t, f.clock.Now().Add(time.Hour+time.Second))
+		if listed, _ := f.runDue(t); !listed {
+			t.Fatal("control: the hourly census did not see the release commit before the push")
+		}
+		f.requireBase(t, "release-new")
 	}
 	f.push(t, "release", "base", "release-new")
 	requireTip := func() {
@@ -628,6 +646,35 @@ func TestGitHubReadinessLandingReadsUnknownReleaseTip(t *testing.T) {
 	}
 }
 
+func TestGitHubReadinessCensusReplacesStaleAnswerAfterUnknownReleaseTip(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newPushCensusFixture(t, "release", 1)
+	if err := ConfigureTaskReadinessRepositories(ctx, f.r.pool, []string{pushCensusRepo}); err != nil {
+		t.Fatal(err)
+	}
+	seedLandingReadinessPull(t, f.r)
+	f.push(t, "release", "unseen-intermediate", "release-new")
+	var known bool
+	if err := f.r.pool.QueryRow(ctx, `select sha is not null from workflow_task_readiness_base_tips
+		where repo = $1 and base_ref = 'release'`, pushCensusRepo).Scan(&known); err != nil || known {
+		t.Fatalf("control: the push with an unmatched predecessor should leave the tip unknown: %v", err)
+	}
+	before := f.named.Load()
+	f.runTargeted(t)
+	if f.named.Load()-before != 1 {
+		t.Fatalf("control: expected one immediate landing read, sent %d", f.named.Load()-before)
+	}
+	f.requireBase(t, "base")
+
+	f.answer("release-new")
+	f.advanceTo(t, f.clock.Now().Add(pushCensusBound+time.Second))
+	if listed, _ := f.runDue(t); !listed {
+		t.Fatal("the push did not start its census")
+	}
+	f.requireBase(t, "release-new")
+}
+
 func TestGitHubReadinessPushCensusLandingMovesBeforeHeadRetry(t *testing.T) {
 	t.Parallel()
 	f := newPushCensusFixture(t, "main", 1)
@@ -736,20 +783,70 @@ func TestGitHubReadinessPushCensusRetriesFalseZeroAfterOldWriter(t *testing.T) {
 	testReadinessPushCensusRetriesFalseZero(t, true)
 }
 
+func TestGitHubReadinessInitialCensusRetriesFalseZeroAfterOldWriter(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 1)
+	if _, err := f.r.pool.Exec(t.Context(), `update merge_window_repositories
+		set github_readiness_complete_at = null, github_readiness_empty_at = null where repo = $1`, pushCensusRepo); err != nil {
+		t.Fatal(err)
+	}
+	f.recordOldWriterMove(t)
+	f.requireCensusRetryAfterFalseZero(t)
+}
+
+func TestGitHubReadinessCensusRetriesFalseZeroAfterOldWriterDuringClaim(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 1)
+	clock := &pushCensusClaimClock{censusPacingClock: censusPacingClock{f.clock}, afterClaim: func() {
+		f.recordOldWriterMove(t)
+	}}
+	f.r.clock = clock
+	f.advanceTo(t, f.clock.Now().Add(time.Hour+time.Second))
+	f.requireCensusRetryAfterFalseZero(t)
+	if clock.afterClaim != nil {
+		t.Fatal("control: the old writer did not run after the census claim")
+	}
+}
+
+type pushCensusClaimClock struct {
+	censusPacingClock
+	afterClaim func()
+}
+
+func (c *pushCensusClaimClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d == windowReadinessSweepTimeout && c.afterClaim != nil {
+		afterClaim := c.afterClaim
+		c.afterClaim = nil
+		afterClaim()
+	}
+	return c.censusPacingClock.WithTimeout(ctx, d)
+}
+
+func (f *pushCensusFixture) recordOldWriterMove(t *testing.T) {
+	t.Helper()
+	tag, err := f.r.pool.Exec(t.Context(), `update merge_window_repositories
+		set base_sha = 'new-base', base_moved_at = clock_timestamp()
+		where repo = $1 and github_readiness_push_at is null and github_readiness_census_push_at is null`, pushCensusRepo)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("record the move using the old writer's columns: %v, %v", tag, err)
+	}
+}
+
 func testReadinessPushCensusRetriesFalseZero(t *testing.T, oldWriter bool) {
 	t.Helper()
 	f := newPushCensusFixture(t, "main", 1)
-	f.answer("new-base")
 	if oldWriter {
-		tag, err := f.r.pool.Exec(t.Context(), `update merge_window_repositories
-			set base_sha = 'new-base', base_moved_at = clock_timestamp()
-			where repo = $1 and github_readiness_push_at is null and github_readiness_census_push_at is null`, pushCensusRepo)
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("record the push using the old writer's columns: %v", err)
-		}
+		f.recordOldWriterMove(t)
 	} else {
 		f.push(t, "main", "base", "new-base")
 	}
+	f.advanceTo(t, f.clock.Now().Add(pushCensusBound))
+	f.requireCensusRetryAfterFalseZero(t)
+}
+
+func (f *pushCensusFixture) requireCensusRetryAfterFalseZero(t *testing.T) {
+	t.Helper()
+	f.answer("new-base")
 	f.fake.mu.Lock()
 	f.fake.reply = func(w http.ResponseWriter, _, query string) bool {
 		if !isReadinessRunListing(query) {
@@ -763,7 +860,6 @@ func testReadinessPushCensusRetriesFalseZero(t *testing.T, oldWriter bool) {
 		return true
 	}
 	f.fake.mu.Unlock()
-	f.advanceTo(t, f.clock.Now().Add(pushCensusBound))
 	if listed, _ := f.runDue(t); !listed {
 		t.Fatal("the push did not start its census by the deadline")
 	}

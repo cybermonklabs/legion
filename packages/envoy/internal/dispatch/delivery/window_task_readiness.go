@@ -35,7 +35,8 @@ func recordWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, sha string
 			insert into workflow_task_readiness_base_tips as held (repo, base_ref, sha, observed_at)
 			values ($1, $2, $3, $4)
 			on conflict (repo, base_ref) do update
-			set sha = excluded.sha, observed_at = excluded.observed_at
+			set sha = excluded.sha, observed_at = excluded.observed_at,
+				pushed_at = case when held.sha = excluded.sha then held.pushed_at end
 			where held.observed_at < excluded.observed_at
 				and (not $5::bool or held.sha is null or held.sha = excluded.sha
 					or held.pushed_at is null or held.pushed_at <= excluded.observed_at - $6::interval)
@@ -51,13 +52,14 @@ func recordWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, sha string
 func advanceWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, before, after string, at *time.Time) error {
 	_, err := tx.Exec(ctx, `
 		insert into workflow_task_readiness_base_tips as held (repo, base_ref, sha, observed_at, pushed_at)
-		select $1, $2, nullif($4, ''), clock_timestamp(), clock_timestamp()
+		select $1, $2, nullif($4, ''), clock_timestamp(), case when $4 <> '' then clock_timestamp() end
 		where exists (select from workflow_task_readiness_repositories watched where watched.repo = $1)
 		on conflict (repo, base_ref) do update
-		set sha = case when held.sha = $3 then excluded.sha end,
-			observed_at = excluded.observed_at, pushed_at = excluded.pushed_at
-		where held.sha is distinct from excluded.sha
-		  and (held.sha = $3 or $5::timestamptz is null or held.observed_at <= $5)`, repo, base, before, after, at)
+		set sha = case when held.sha = $3 or held.sha = excluded.sha then excluded.sha end,
+			observed_at = excluded.observed_at,
+			pushed_at = case when held.sha = $3 or held.sha = excluded.sha then excluded.pushed_at end
+		where case when held.sha is not distinct from excluded.sha then held.sha is not null and held.pushed_at is null
+			else held.sha = $3 or $5::timestamptz is null or held.observed_at <= $5 end`, repo, base, before, after, at)
 	return err
 }
 
