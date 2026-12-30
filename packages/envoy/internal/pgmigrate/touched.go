@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -179,8 +180,6 @@ type keyedPattern struct {
 	keywords []string
 }
 
-var patternHead = regexp.MustCompile(`^\(\?is\)\\b(?:\(\?:([a-z]+(?:\|[a-z]+)*)\)|([a-z]+))\\s`)
-
 var keyedPatterns = func() map[*regexp.Regexp]keyedPattern {
 	keyed := map[*regexp.Regexp]keyedPattern{}
 	patterns := slices.Clone(touchedIndexPatterns)
@@ -188,18 +187,71 @@ var keyedPatterns = func() map[*regexp.Regexp]keyedPattern {
 		patterns = append(patterns, form.pattern)
 	}
 	for _, pattern := range patterns {
-		head := patternHead.FindStringSubmatch(pattern.String())
-		if head == nil {
-			continue
+		if key, ok := keyPattern(pattern); ok {
+			keyed[pattern] = key
 		}
-		keywords := []string{head[2]}
-		if head[1] != "" {
-			keywords = strings.Split(head[1], "|")
-		}
-		keyed[pattern] = keyedPattern{anchored: regexp.MustCompile(`\A(?:` + pattern.String() + `)`), keywords: keywords}
 	}
 	return keyed
 }()
+
+func keyPattern(pattern *regexp.Regexp) (keyedPattern, bool) {
+	tree, err := syntax.Parse(pattern.String(), syntax.Perl)
+	if err != nil || tree.Op != syntax.OpConcat || len(tree.Sub) < 2 || tree.Sub[0].Op != syntax.OpWordBoundary {
+		return keyedPattern{}, false
+	}
+	keywords, ok := literalWords(tree.Sub[1])
+	if !ok {
+		return keyedPattern{}, false
+	}
+	for i, keyword := range keywords {
+		if keyword == "" || !isASCIIWordByte(keyword[0]) {
+			return keyedPattern{}, false
+		}
+		keywords[i] = strings.ToLower(keyword)
+	}
+	return keyedPattern{anchored: regexp.MustCompile(`\A(?:` + pattern.String() + `)`), keywords: keywords}, true
+}
+
+func literalWords(tree *syntax.Regexp) ([]string, bool) {
+	switch tree.Op {
+	case syntax.OpEmptyMatch:
+		return []string{""}, true
+	case syntax.OpLiteral:
+		for _, r := range tree.Rune {
+			if r >= utf8.RuneSelf {
+				return nil, false
+			}
+		}
+		return []string{string(tree.Rune)}, true
+	case syntax.OpAlternate:
+		var words []string
+		for _, sub := range tree.Sub {
+			subWords, ok := literalWords(sub)
+			if !ok {
+				return nil, false
+			}
+			words = append(words, subWords...)
+		}
+		return words, true
+	case syntax.OpConcat:
+		words := []string{""}
+		for _, sub := range tree.Sub {
+			subWords, ok := literalWords(sub)
+			if !ok {
+				return nil, false
+			}
+			var joined []string
+			for _, word := range words {
+				for _, subWord := range subWords {
+					joined = append(joined, word+subWord)
+				}
+			}
+			words = joined
+		}
+		return words, true
+	}
+	return nil, false
+}
 
 func (t matchText) findAllSubmatch(pattern *regexp.Regexp) [][]string {
 	keyed, ok := keyedPatterns[pattern]

@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Identity struct {
@@ -288,15 +290,19 @@ func recheckAll(ctx context.Context, q versionTable, table string, migrations []
 		return nil, fmt.Errorf("read %s: %w", table, err)
 	}
 	defer rows.Close()
-	text := true
-	for _, field := range rows.FieldDescriptions() {
-		text = text && field.Format == pgx.TextFormatCode
+	judgeRaw := len(rows.FieldDescriptions()) == 1+len(IdentityColumnNames)
+	for i, field := range rows.FieldDescriptions() {
+		types := rawIdentityTypes
+		if i == 0 {
+			types = rawVersionTypes
+		}
+		judgeRaw = judgeRaw && field.Format == pgx.TextFormatCode && slices.Contains(types, field.DataTypeOID)
 	}
 	byVersion := migrationsByVersion(migrations)
 	check := &VersionCheck{}
 	for rows.Next() {
 		check.Recorded++
-		if raw := rows.RawValues(); text && len(raw) == 4 && raw[1] != nil {
+		if raw := rows.RawValues(); judgeRaw && raw[1] != nil {
 			if version, ok := rawVersion(raw[0]); ok {
 				if migration, ok := byVersion[version]; ok && matchesRecorded(migration, raw[1], raw[2], raw[3]) {
 					check.Matching++
@@ -321,13 +327,18 @@ func recheckAll(ctx context.Context, q versionTable, table string, migrations []
 	return check.Backfills, writeFixes(ctx, q, table, check.Backfills)
 }
 
+var (
+	rawVersionTypes  = []uint32{pgtype.Int2OID, pgtype.Int4OID, pgtype.Int8OID}
+	rawIdentityTypes = []uint32{pgtype.TextOID, pgtype.VarcharOID}
+)
+
 func rawVersion(raw []byte) (int, bool) {
-	if len(raw) == 0 || len(raw) > 18 {
+	if len(raw) == 0 {
 		return 0, false
 	}
 	version := 0
 	for _, c := range raw {
-		if c < '0' || c > '9' {
+		if c < '0' || c > '9' || version > (math.MaxInt-int(c-'0'))/10 {
 			return 0, false
 		}
 		version = version*10 + int(c-'0')

@@ -99,3 +99,29 @@ func TestKeyedMatchingLeavesTextAboveASCIIToTheWholePattern(t *testing.T) {
 		t.Errorf("control: the keyed path on %q found %q and the pattern %q; the pattern's case folding above ASCII should find a match the keyed path cannot", code, got, want)
 	}
 }
+
+func TestKeyingLeavesAPatternWhoseMatchesNeedNotStartAtAKeywordToTheWholePattern(t *testing.T) {
+	t.Parallel()
+	for _, expr := range []string{
+		`(?is)\block\s+table|update\s+(\w+)`,
+		`(?is)\block\s+table|\bupdate\s+(\w+)`,
+		`(?is)\block\s+table|^lock`,
+		`(?is)\block\s+table|()`,
+		`(?is)\b(?:lock)?\s+table`,
+		`(?is)\b\w+\s+table`,
+		`(?is)\b(?:\(|lock)\s+table`,
+		`(?is)lock\s+table`,
+	} {
+		if key, ok := keyPattern(regexp.MustCompile(expr)); ok {
+			t.Errorf("%s was keyed on %q, but its matches need not start at one of those words after a non-word byte", expr, key.keywords)
+		}
+	}
+	for _, pattern := range touchedPatterns() {
+		if _, ok := keyPattern(pattern); !ok {
+			t.Errorf("control: %s was not keyed", pattern)
+		}
+	}
+	if key, ok := keyPattern(regexp.MustCompile(`(?is)\b(?:create|alter|drop)\s+policy`)); !ok || !reflect.DeepEqual(key.keywords, []string{"create", "alter", "drop"}) {
+		t.Errorf("control: the policy pattern was keyed %t on %q, want on create, alter and drop", ok, key.keywords)
+	}
+}
