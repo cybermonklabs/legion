@@ -101,6 +101,8 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 		{name: "a mode that the holder does not take", payload: `{"delivery":{"mode":"steer"}}`,
 			arrange: func(t *testing.T, rig *passRig) { rig.claimed(t, passHolder, passRole, "INFRA") }, status: http.StatusForbidden, says: `"reason":"capability"`},
 		{name: "a reserved key", key: roleForwardDedupePrefix + "own-", status: http.StatusBadRequest},
+		{name: "a listener whose stop waits for no more sends", arrange: func(t *testing.T, rig *passRig) { rig.deps.delivery.reports.raising.CloseAdmission() },
+			status: http.StatusServiceUnavailable, says: errListenerStopping.Error(), hides: listenerwire.CodeMaybeStored},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -161,6 +163,9 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 			}
 			if !strings.Contains(passed.body, row.says) || row.hides != "" && strings.Contains(passed.body, row.hides) {
 				t.Fatalf("the hand-over answered %s, want it to say %q and never %q", passed.body, row.says, row.hides)
+			}
+			if passed.retryAfterMS != routed.retryAfterMS || row.status == http.StatusServiceUnavailable && passed.retryAfterMS == 0 {
+				t.Fatalf("the hand-over is to be sent again after %d ms and the publish route's send after %d ms, want one time, and one with every 503", passed.retryAfterMS, routed.retryAfterMS)
 			}
 			copies := rig.copies(t, row.subject)
 			if len(copies) != row.stored {
