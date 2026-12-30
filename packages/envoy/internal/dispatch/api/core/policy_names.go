@@ -35,11 +35,11 @@ type (
 	//go:fix inline
 	ProjectPathForAPI = ProjectPath
 	//go:fix inline
-	sightClass = SightClass
+	SightClassForAPI = SightClass
 	//go:fix inline
 	documentOwnerKind = DocumentOwnerKind
 	//go:fix inline
-	cliBinding = CLIBinding
+	CliBinding = CLIBinding
 	//go:fix inline
 	dataCheck = DataCheck
 	//go:fix inline
