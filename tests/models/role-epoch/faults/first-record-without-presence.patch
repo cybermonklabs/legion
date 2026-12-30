@@ -1,0 +1,22 @@
+# first-record-without-presence: a mark gets its first record on no live presence or on one from before the generation, which violates suspendUnmatchedIsWoken.
+--- a/tests/models/role-epoch/lease_suspend.qnt
++++ b/tests/models/role-epoch/lease_suspend.qnt
+@@ -217,7 +217,7 @@
+   // A session with a live presence gets the first record of its standing mark. Every other making keeps the
+   // mark that the record names.
+   def makingFor(x: str): MarkId =
+-    if (suspends.live.contains(x) and suspends.marks.get(x).state == "standing") suspends.marks.get(x).id else suspends.records.get(x).form.id
++    if (suspends.marks.get(x).state == "standing") suspends.marks.get(x).id else suspends.records.get(x).form.id
+   // The record of x may be made for the mark id after a read of the lease that seen shows. A lost record
+   // waits until the presence is live and each role that it lost has a holder again. The first record of a
+   // mark needs a live presence, and where no complete form stands, one that was stored in this generation:
+@@ -226,8 +226,7 @@
+     val r = suspends.records.get(x)
+     val live = suspends.live.contains(x)
+     if (r.state == "lost") live and (r.freed == Set() or seen.holder != "")
+-    else if (not(wasComplete(r))) live and suspends.beats.get(x) >= seen.generation
+-    else live or lastComplete(r).id == id
++    else true
+   }
+ 
+   // The generation object is read after the leases: a making whose generation it no longer names ends.

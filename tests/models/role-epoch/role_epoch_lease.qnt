@@ -3,7 +3,7 @@
 // start, so that its steps reach that concern's schedules within the depth that the checks
 // simulate: today's claims alone, activation, generations, receipts, expiry, recipient refusal,
 // retention, recovery, input claims, legacy exposure, a prefix continuation, the forwards of a
-// role with no lease, or its CONTROL operations.
+// role with no lease, its CONTROL operations, or the suspend records of its sessions.
 module role_epoch_lease_steps {
   import role_epoch as R from "./role_epoch"
   import lease_log.* from "./lease_log"
@@ -22,9 +22,11 @@ module role_epoch_lease_steps {
   import lease_forward.* from "./lease_forward"
   import lease_control.* from "./lease_control"
   import lease_control_state.* from "./lease_control_state"
+  import lease_suspend.* from "./lease_suspend"
+  import lease_suspend_state.* from "./lease_suspend_state"
   import lease_safety as P from "./lease_safety"
 
-  pure val FOCI = ["legacy", "migrate", "generation", "receipts", "expiry", "refusal", "retain", "recover", "inputs", "owner", "exposure", "scan", "forward", "control"]
+  pure val FOCI = ["legacy", "migrate", "generation", "receipts", "expiry", "refusal", "retain", "recover", "inputs", "owner", "exposure", "scan", "forward", "control", "suspend"]
 
   // The concern a trace exercises.
   var focus: str
@@ -298,14 +300,17 @@ module role_epoch_lease_steps {
     apply(start),
   }
 
-  // A trace of focus f starts from one of f's lease states, and one of control from a stage of an
-  // earlier operation.
+  // A trace of focus f starts from one of f's lease states, one of control from a stage of an earlier
+  // operation, and one of suspend from a stage of an earlier suspend.
   action initFocus(f: str): bool = if (f == "control") {
     nondet stage = 0.to(4).oneOf()
-    all { initWith(f, CONTROL_NOW), controls' = controlFixture(stage) }
+    all { initWith(f, CONTROL_NOW), controls' = controlFixture(stage), initSuspends }
+  } else if (f == "suspend") {
+    nondet stage = 0.to(SUSPEND_STAGES).oneOf()
+    all { initWith(f, suspendStart(stage)), initControls, suspends' = suspendFixture(stage) }
   } else {
     nondet start = FIXTURES.get(f).oneOf()
-    all { initWith(f, start), initControls }
+    all { initWith(f, start), initControls, initSuspends }
   }
 
   action legacyStep = all { R::step, apply({ ...now, outcome: NO_OUTCOME }) }
@@ -341,7 +346,12 @@ module role_epoch_lease_steps {
     all { focus == "forward", any { forwardStep, forwardStep, any { prepare, quiesce, commitActivation } } },
   }
 
-  action step = all { focus' = focus, if (focus == "control") controlStep else all { focusStep, keepControls } }
+  action step = all {
+    focus' = focus,
+    if (focus == "control") all { controlStep, keepSuspends }
+    else if (focus == "suspend") all { suspendStep, keepControls }
+    else all { focusStep, keepControls, keepSuspends },
+  }
 
   // The properties and witnesses of today's claims and the destinations' fences.
   val noFormerHolderAfterTheNewHoldersFirstCommit = R::noFormerHolderAfterTheNewHoldersFirstCommit
@@ -421,6 +431,7 @@ module role_epoch_lease_steps {
 module role_epoch_lease {
   import role_epoch_lease_steps as S
   import lease_control as C from "./lease_control"
+  import lease_suspend as U from "./lease_suspend"
   action init = { nondet i = 0.to(S::FOCI.length() - 1).oneOf() S::initFocus(S::FOCI[i]) }
   action step = S::step
 
@@ -472,6 +483,11 @@ module role_epoch_lease {
   val controlHeadCountsOperations = C::controlHeadCountsOperations
   val controlMoveDecidesEachOpenId = C::controlMoveDecidesEachOpenId
   val controlClosesWhatItDecided = C::controlClosesWhatItDecided
+  val suspendRoleHasOneHolder = U::suspendRoleHasOneHolder
+  val suspendRecoveryKeepsHolders = U::suspendRecoveryKeepsHolders
+  val suspendUnmatchedIsWoken = U::suspendUnmatchedIsWoken
+  val suspendMatchedIsNotWoken = U::suspendMatchedIsNotWoken
+  val suspendGoneMarkWakesEnd = U::suspendGoneMarkWakesEnd
 
   observation holderChanged = S::holderChanged
   observation restoredAndRaised = S::restoredAndRaised
@@ -485,6 +501,9 @@ module role_epoch_lease {
   observation knownDecisionKept = S::knownDecisionKept
   observation ownerReplaced = S::ownerReplaced
   observation prefixedForwardStored = S::prefixedForwardStored
+  observation suspendRecordGivesRoleBack = U::suspendRecordGivesRoleBack
+  observation suspendLostRoleIsWoken = U::suspendLostRoleIsWoken
+  observation suspendAbsentMarkRecordEnds = U::suspendAbsentMarkRecordEnds
 }
 
 // One module for each focus: the same model with that focus at every trace's start.
@@ -557,4 +576,10 @@ module role_epoch_lease_control {
   import role_epoch_lease_steps.*
   import lease_control.* from "./lease_control"
   action init = initFocus("control")
+}
+
+module role_epoch_lease_suspend {
+  import role_epoch_lease_steps.*
+  import lease_suspend.* from "./lease_suspend"
+  action init = initFocus("suspend")
 }

@@ -1,0 +1,12 @@
+# unknown-mark-matches-record: a mark whose visibility is unknown matches a record, which violates suspendUnmatchedIsWoken.
+--- a/tests/models/role-epoch/lease_suspend.qnt
++++ b/tests/models/role-epoch/lease_suspend.qnt
+@@ -406,7 +406,7 @@
+   // The service takes a standing mark as one that the record r matches.
+   pure def matchedBy(m: SuspendMark, r: SuspendRecord, scoped: bool, projectsRead: bool): bool = {
+     val complete = if (r.state == "complete") r.form else if (r.state == "incomplete") r.last else NO_FORM
+-    all { m.visible, scoped, projectsRead, complete != NO_FORM, complete.id == m.id }
++    all { scoped, projectsRead, complete != NO_FORM, complete.id == m.id }
+   }
+   // The record's time is over: its mark ended for the record's N or a later one, or 72 hours passed since a
+   // pass noted that the mark reads absent.

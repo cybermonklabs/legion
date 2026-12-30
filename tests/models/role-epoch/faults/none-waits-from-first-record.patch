@@ -1,0 +1,12 @@
+# none-waits-from-first-record: the answer that none waits comes from a record that is still incomplete, which violates suspendRecoveryKeepsHolders.
+--- a/tests/models/role-epoch/lease_suspend.qnt
++++ b/tests/models/role-epoch/lease_suspend.qnt
+@@ -301,7 +301,7 @@
+       m.state == "standing",
+       m.visible,
+       not(s.unscoped.contains(x)),
+-      r.state == "complete",
++      r.state != "lost",
+       r.form.id == m.id,
+       r.form.roles == (if (l.holder == x) roleForm(m.id, l.pair).roles else Map()),
+     }

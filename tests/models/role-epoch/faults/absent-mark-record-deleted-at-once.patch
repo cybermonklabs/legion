@@ -1,0 +1,12 @@
+# absent-mark-record-deleted-at-once: the first pass that reads a mark absent deletes its record, which violates suspendUnmatchedIsWoken.
+--- a/tests/models/role-epoch/lease_suspend.qnt
++++ b/tests/models/role-epoch/lease_suspend.qnt
+@@ -413,7 +413,7 @@
+   pure def recordEnds(m: SuspendMark, r: SuspendRecord, day: int): str =
+     if (r == NO_RECORD) ""
+     else if (endedFor(m, r.form.id)) "ended"
+-    else if (absentFor(m, r.form.id) and r.noted > 0 and day > r.noted) "expired"
++    else if (absentFor(m, r.form.id)) "expired"
+     else ""
+ 
+   // The record of x ends, and with it what an answer of its time promised.

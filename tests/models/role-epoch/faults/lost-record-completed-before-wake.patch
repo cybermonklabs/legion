@@ -1,0 +1,13 @@
+# lost-record-completed-before-wake: a lost record is made again before its session runs and the role that it lost has a holder, which violates suspendUnmatchedIsWoken.
+--- a/tests/models/role-epoch/lease_suspend.qnt
++++ b/tests/models/role-epoch/lease_suspend.qnt
+@@ -225,8 +225,7 @@
+   def mayMake(x: str, id: MarkId, seen: LeaseSeen): bool = {
+     val r = suspends.records.get(x)
+     val live = suspends.live.contains(x)
+-    if (r.state == "lost") live and (r.freed == Set() or seen.holder != "")
+-    else if (not(wasComplete(r))) live and suspends.beats.get(x) >= seen.generation
++    if (not(wasComplete(r))) live and suspends.beats.get(x) >= seen.generation
+     else live or lastComplete(r).id == id
+   }
+ 

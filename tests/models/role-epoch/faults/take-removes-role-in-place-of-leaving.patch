@@ -1,0 +1,12 @@
+# take-removes-role-in-place-of-leaving: a take removes the role from the holder's record in place of marking it as leaving, which violates suspendUnmatchedIsWoken.
+--- a/tests/models/role-epoch/lease_suspend.qnt
++++ b/tests/models/role-epoch/lease_suspend.qnt
+@@ -141,7 +141,7 @@
+     val answer = takeAnswer(r, suspends.live.contains(x), t.seen.pair, readable)
+     val goesOn = if (Set("marked", "absent").contains(answer)) { ...t, state: "marked" } else NO_TAKE
+     val s = { ...suspends, takes: suspends.takes.set(who, goesOn) }
+-    val marked = { ...withRecordOf(s, x, { ...r, form: leavingIn(r.form, t.seen.pair), last: leavingIn(r.last, t.seen.pair) }), taking: s.taking.set(x, t.seen.generation) }
++    val marked = { ...withRecordOf(s, x, { ...r, form: { ...r.form, roles: Map() }, last: { ...r.last, roles: Map() } }), taking: s.taking.set(x, t.seen.generation) }
+     all {
+       t.state == "read",
+       commitSuspends(if (answer == "marked") marked else s, suspendEvent("takeMark", who, answer)),

@@ -1,0 +1,12 @@
+# leaving-ignores-pair: a take marks the role as leaving whatever pair the record has, which violates suspendRecoveryKeepsHolders.
+--- a/tests/models/role-epoch/lease_suspend.qnt
++++ b/tests/models/role-epoch/lease_suspend.qnt
+@@ -127,8 +127,6 @@
+     if (not(readable)) "unavailable"
+     else if (r == NO_RECORD) "absent"
+     else if (r.state == "lost" and not(live)) "marked"
+-    else if (pairBelow(kept, pair)) "remake"
+-    else if (pairBelow(pair, kept)) "again"
+     else "marked"
+   }
+ 

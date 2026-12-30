@@ -1,0 +1,12 @@
+# record-complete-without-lease-rewrite: a record is complete before the leases that it names are written again, which violates suspendRoleHasOneHolder.
+--- a/tests/models/role-epoch/lease_suspend.qnt
++++ b/tests/models/role-epoch/lease_suspend.qnt
+@@ -271,7 +271,7 @@
+   action makeComplete(x: str): bool = {
+     val k = suspends.makings.get(x)
+     val r = suspends.records.get(x)
+-    val written = k.state == "rewritten" or (k.state == "stored" and not(names(r.form)))
++    val written = k.state == "rewritten" or k.state == "stored"
+     all {
+       written,
+       if (r.rev != k.record or world.object.generation != k.seen.generation) endMaking(x, "conflict")
