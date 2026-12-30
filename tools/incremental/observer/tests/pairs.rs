@@ -607,6 +607,26 @@ fn what_another_unit_did_to_ones_own_place_is_not_ones_own() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A removal finds nothing and is let go, another unit makes the file, and then the kernel makes the call and takes that away.
+/// To the recorder that call was to do nothing. Which of the two is first is another one each time, and about one time in ten
+/// meets this.
+#[test]
+fn a_unit_is_not_kept_where_a_removal_that_had_found_nothing_took_its_file() {
+    let mut cases = Cases::new("pairs-tried");
+    let orders = "b cd r/d2; both write r/l/z 0|remove ../d1/z; a mkdir r/l/../d1/z; b mkdir ../d1/x";
+    let (mut gone, mut wrong) = (0, Vec::new());
+    for _ in 0..100 {
+        let [end, _] = cases.case(&lines(orders), false);
+        gone += usize::from(end.saw.iter().any(|(order, said)| order.starts_with("mkdir") && said == "ok"));
+        if end.is_wrong() {
+            wrong.push(end.text());
+        }
+    }
+    println!("{gone} of 100 files were taken away, {} units kept wrongly", wrong.len());
+    assert!(gone > 0, "no file was taken away, so this shows nothing");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Its record holds two answers about one right, so it would run again anyway. It says beside whom it ran too, so that it runs
 /// without that one then.
 #[test]
