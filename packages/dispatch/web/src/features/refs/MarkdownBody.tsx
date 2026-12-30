@@ -17,7 +17,7 @@ import { RecordIssue } from "./role-holders";
 import { buildDispatchReference, buildReferencePath } from "./routes";
 import { drawTaskCheckboxes } from "./task-checkboxes";
 import { drawnTree, type TaskCommentScope } from "./task-comments";
-import type { TextSource } from "./text-references";
+import { isSessionMessage, type TextSource } from "./text-references";
 import { TIME_LINK_ATTRIBUTE, timeLinkIssue } from "./time-link";
 import { UnfurlRead } from "./Unfurl";
 import {
@@ -367,7 +367,7 @@ function PaintedBody({
     {
       decorate: !inline && retainBlocks ? markPreservedBlock : undefined,
       keepsPlace,
-      localizeAgentTimestamps: !asEditor && localizeAgentTimestamps,
+      localizeAgentTimestamps: !asEditor && (localizeAgentTimestamps || isSessionMessage(source)),
       pictures: inline ? "inline" : "block",
       onRendered: onRendered === undefined ? undefined : () => onRendered(),
       onPaintFailed,

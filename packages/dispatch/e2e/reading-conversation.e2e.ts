@@ -45,7 +45,17 @@ test("activity-event-body: a pinned Activity event draws every form of a stored 
   page,
 }) => {
   const world = await seedReadingWorld();
-  await createComment(world.host.key, { body: readingText(world) }, readingAgent);
+  await createComment(
+    world.host.key,
+    { body: `The comment says 2026-03-08T06:30:00Z. ${readingText(world)}` },
+    readingAgent
+  );
+  await createMessage(
+    world.host.key,
+    { body: "The message says 2026-03-08T06:30:00Z." },
+    readingAgent
+  );
+  await createMessage(world.host.key, { body: "The human says 2026-03-08T06:30:00Z." });
 
   await page.goto(`/issues/${world.host.key}/activity`);
   const row = page
@@ -59,6 +69,20 @@ test("activity-event-body: a pinned Activity event draws every form of a stored 
   await margin.getByRole("tab", { name: "Pinned" }).click();
 
   await expectReadsReferences(margin.locator("article").locator(RENDERED_BODY), world, "link");
+  const utc = 'time[datetime="2026-03-08T06:30:00Z"]';
+  const comment = margin.locator("article").filter({ hasText: "The comment says" });
+  await expect(comment).toContainText("2026-03-08T06:30:00Z");
+  await expect(comment.locator(utc)).toHaveCount(0);
+
+  const activity = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
+  const message = activity.filter({ hasText: "The message says" });
+  await expect(message.locator(utc)).toBeVisible();
+  const human = activity.filter({ hasText: "The human says" });
+  await expect(human).toContainText("2026-03-08T06:30:00Z");
+  await expect(human.locator(utc)).toHaveCount(0);
+  await message.getByRole("button", { name: "Pin" }).click();
+  const pinnedMessage = margin.locator("article").filter({ hasText: "The message says" });
+  await expect(pinnedMessage.locator(utc)).toBeVisible();
 });
 
 // SLOW(>=2s): the reading world's seeding and an ask, then one cold load of the Activity tab;

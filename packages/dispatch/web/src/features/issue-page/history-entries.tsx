@@ -590,9 +590,14 @@ function Turn({
         {turn.deleted === null ? (
           <MarkdownBody
             taskComments={WHOLE_TEXT}
-            localizeAgentTimestamps={turn.kind === "message" && turn.author.kind === "session"}
             markdown={turn.body}
-            source={textSourceOf(turn.kind, turn.id, issueKey, turn.questionDocument)}
+            source={textSourceOf(
+              turn.kind,
+              turn.id,
+              issueKey,
+              turn.questionDocument,
+              turn.author.kind
+            )}
             surface="issue-page-history-turn"
             tree={turn.bodyTree}
             wholeText

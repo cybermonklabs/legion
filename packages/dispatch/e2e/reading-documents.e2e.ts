@@ -111,7 +111,11 @@ test("margin-pinned-conversation: a conversation pinned to the margin draws ever
   page,
 }) => {
   const world = await seedReadingWorld();
-  const message = await createMessage(world.host.key, { body: readingText(world) }, readingAgent);
+  const message = await createMessage(
+    world.host.key,
+    { body: `The window opens at 2026-03-08T06:30:00Z. ${readingText(world)}` },
+    readingAgent
+  );
 
   await page.goto(`/issues/${world.host.key}/conversation`);
   const turn = conversationTurn(page, "message", message.id);
@@ -125,6 +129,7 @@ test("margin-pinned-conversation: a conversation pinned to the margin draws ever
   await expect(pinned).toHaveCount(1);
 
   await expectReadsReferences(pinned.locator(RENDERED_BODY), world, "link");
+  await expect(pinned.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();
 });
 
 // SLOW(>=2s): the reading world, a project document and a suggestion on it, and its page drawn

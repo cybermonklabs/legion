@@ -8,7 +8,7 @@ import { usePlainHeadline } from "./plain-text";
 import { RecordIssue } from "./role-holders";
 import { SEARCH_HIGHLIGHT_SELECTOR, SearchHighlightClassName } from "./search-highlight";
 import type { TaskCommentScope } from "./task-comments";
-import type { TextSource } from "./text-references";
+import { isSessionMessage, type TextSource } from "./text-references";
 import { sameDisplayTree } from "./tree-fragment";
 import { type DecorateMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
@@ -27,7 +27,6 @@ export function MarkdownPreview({
   lead,
   lines,
   linkLook,
-  localizeAgentTimestamps = false,
   markdown,
   onTextPaint,
   source,
@@ -44,7 +43,6 @@ export function MarkdownPreview({
   lead?: string;
   lines: 1 | 2 | 3;
   linkLook?: "text";
-  localizeAgentTimestamps?: boolean;
   markdown: string;
   onTextPaint?: (hasWords: boolean) => void;
   source?: TextSource;
@@ -121,7 +119,7 @@ export function MarkdownPreview({
     {
       pictures: "inline",
       decorate,
-      localizeAgentTimestamps,
+      localizeAgentTimestamps: isSessionMessage(source),
       onRendered: textPaint,
       rawHtml: "text",
       references,

@@ -229,9 +229,14 @@ function ConversationReply({
           <PostBody
             taskComments={WHOLE_TEXT}
             deleted={postDeletion(reply)}
-            localizeAgentTimestamps={reply.author.kind === "session"}
             markdown={reply.body}
-            source={textSourceOf("message", reply.id, issueKey, reply.question_document)}
+            source={textSourceOf(
+              "message",
+              reply.id,
+              issueKey,
+              reply.question_document,
+              reply.author.kind
+            )}
             surface="conversation-reply"
             tree={reply.body_tree}
             wholeText
@@ -389,7 +394,13 @@ function MessageTurnText({
   onQuoteReply: QuoteReply | undefined;
 }): ReactNode {
   const deleted = postDeletion(item.root);
-  const source = textSourceOf("message", item.root.id, issueKey, item.root.question_document);
+  const source = textSourceOf(
+    "message",
+    item.root.id,
+    issueKey,
+    item.root.question_document,
+    item.root.author.kind
+  );
   return (
     <QuotableText
       onQuote={
@@ -401,7 +412,6 @@ function MessageTurnText({
       <PostBody
         taskComments={WHOLE_TEXT}
         deleted={deleted}
-        localizeAgentTimestamps={item.root.author.kind === "session"}
         markdown={item.root.body}
         source={source}
         surface={item.kind === "message" ? "conversation-message" : "conversation-targeted-message"}

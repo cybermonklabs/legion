@@ -3,7 +3,7 @@ import { referenceSpans } from "@legion/contracts/reference-spans";
 import { stepCharacters } from "@legion/contracts/text-cut";
 
 import { dispatchOrigins } from "../../api/origins";
-import type { GraphEdge } from "../../api/types";
+import type { Actor, GraphEdge } from "../../api/types";
 import { routeItem } from "./block-reference";
 import { codeRanges, isInCode, leadingMarkLength, type TextExtent } from "./code-ranges";
 import {
@@ -39,6 +39,11 @@ export interface TextSource {
   readonly id: string;
   readonly issue: string | undefined;
   readonly document: string | null | undefined;
+  readonly authorKind?: Actor["kind"] | undefined;
+}
+
+export function isSessionMessage(source: TextSource | undefined): boolean {
+  return source?.kind === "message" && source.authorKind === "session";
 }
 
 export function textSourceKind(kind: string): TextSource["kind"] | undefined {
@@ -57,11 +62,18 @@ export function textSourceOf(
   kind: TextSource["kind"] | undefined,
   id: string | null | undefined,
   issue: string | null | undefined,
-  document: string | null | undefined
+  document: string | null | undefined,
+  authorKind?: Actor["kind"]
 ): TextSource | undefined {
   return kind === undefined || id === null || id === undefined || id === ""
     ? undefined
-    : { document, id, issue: issue ?? undefined, kind };
+    : {
+        document,
+        id,
+        issue: issue ?? undefined,
+        kind,
+        ...(authorKind === undefined ? {} : { authorKind }),
+      };
 }
 
 export function documentSourceOf(
@@ -79,7 +91,8 @@ export function excerptSource(node: GraphEdge["node"]): TextSource | undefined {
     kind,
     holder.id,
     node.issue_key,
-    kind === "artifact" ? holder.id : holder.question_document
+    kind === "artifact" ? holder.id : holder.question_document,
+    kind === "message" && node.made_by?.length === 1 ? node.made_by[0]?.kind : undefined
   );
 }
 

@@ -176,9 +176,14 @@ function BroadcastRecipientRow({
           <div className={textPrimaryOnCanvas}>
             <MarkdownBody
               taskComments={WHOLE_TEXT}
-              localizeAgentTimestamps={reply.author.kind === "session"}
               markdown={reply.body}
-              source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
+              source={textSourceOf(
+                "message",
+                reply.id,
+                reply.issue_key,
+                reply.question_document,
+                reply.author.kind
+              )}
               surface="broadcast-recipient-reply"
               tree={reply.body_tree}
               wholeText

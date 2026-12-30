@@ -191,8 +191,9 @@ function drawnRows(): string[] {
   return within(list)
     .queryAllByRole("option")
     .map((option) => {
-      const kind = option.getAttribute("data-ref-kind") as RefPickerKind;
-      return `${pickerTestKind(kind)}: ${option.querySelector("span span")?.textContent ?? ""}`;
+      const kind = option.getAttribute("data-ref-kind");
+      const label = option.querySelector("span span")?.textContent ?? "";
+      return kind === "date" ? label : `${pickerTestKind(kind as RefPickerKind)}: ${label}`;
     });
 }
 
@@ -204,6 +205,7 @@ test("each of the three doors opens the picker over the live composer", async ()
   await waitFor(() =>
     expect(drawnRows().sort()).toEqual([
       "Agents: Planner",
+      "Date",
       "People: alice@example.com",
       "Roles: planner",
     ])

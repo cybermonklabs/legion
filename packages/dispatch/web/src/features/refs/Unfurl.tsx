@@ -6,6 +6,7 @@ import { type ReactNode, useContext, useMemo } from "react";
 import { api } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
 import { GITHUB } from "../../api/queries";
+import type { Actor } from "../../api/types";
 import { cardHoverBorder } from "../../theme/classes";
 import {
   borderDefault,
@@ -27,6 +28,7 @@ import {
   type TextReading,
   type TextReference,
   type TextSource,
+  textSourceOf,
 } from "./text-references";
 import { useTextReferences } from "./useTextReferences";
 
@@ -45,10 +47,11 @@ const CARD_BODY_CLASS = `mt-1 ${textSecondaryOnSurface}`;
 
 function cardRecord(
   route: DispatchReferenceRoute,
-  questionDocument: string | null | undefined
+  questionDocument: string | null | undefined,
+  authorKind: Actor["kind"] | undefined
 ): TextSource | undefined {
   if (route.kind === "ask" || route.kind === "comment" || route.kind === "message") {
-    return { document: questionDocument, id: route.id, issue: route.key, kind: route.kind };
+    return textSourceOf(route.kind, route.id, route.key, questionDocument, authorKind);
   }
   if (route.kind === "document" && route.item !== undefined) {
     return {
@@ -77,7 +80,7 @@ type ReferenceCard =
   | { readonly dispatch?: undefined; readonly github: GitHubReference };
 
 function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
-  const { title, deleted, description, descriptionTree, edited, questionDocument } =
+  const { title, cited, deleted, description, descriptionTree, edited, questionDocument } =
     useReferenceTarget(card.route, { text: true });
   const href = useReferenceHref(card.route);
 
@@ -100,7 +103,7 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
                 className={CARD_BODY_CLASS}
                 lines={2}
                 markdown={description}
-                source={cardRecord(card.route, questionDocument)}
+                source={cardRecord(card.route, questionDocument, cited?.author?.kind)}
                 surface="dispatch-reference-card"
                 tree={descriptionTree}
                 wholeText={targetTextIsWhole(card.route)}

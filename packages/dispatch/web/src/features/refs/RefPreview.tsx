@@ -304,7 +304,6 @@ function HeadingEdited({
 }
 
 function Body({
-  localizeAgentTimestamps = false,
   deleted = null,
   markdown,
   source,
@@ -313,7 +312,6 @@ function Body({
   wholeText = false,
 }: {
   deleted?: PostDeletion | null;
-  localizeAgentTimestamps?: boolean;
   markdown: string;
   source?: TextSource;
   taskComments: TaskCommentScope;
@@ -326,7 +324,6 @@ function Body({
       className={`mt-1 ${textSecondaryOnSurface}`}
       deleted={deleted}
       lines={3}
-      localizeAgentTimestamps={localizeAgentTimestamps}
       markdown={markdown}
       source={source}
       surface="reference-hover-card"
@@ -507,7 +504,13 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const source =
     item === undefined
       ? documentSourceOf(artifact?.id, issue)
-      : textSourceOf(item.kind, item.id, issue, node.parent?.question_document);
+      : textSourceOf(
+          item.kind,
+          item.id,
+          issue,
+          node.parent?.question_document,
+          node.made_by?.length === 1 ? node.made_by[0]?.kind : undefined
+        );
   const pin = node.pin;
   const text = blockText(node);
   const textTree = blockTextTree(node);
@@ -630,13 +633,13 @@ function MessagePreview({ route }: { route: DispatchReferenceRoute }): ReactNode
       <Body
         taskComments={WHOLE_TEXT}
         deleted={postDeletion(message.message)}
-        localizeAgentTimestamps={message.message.author.kind === "session"}
         markdown={message.message.body}
         source={textSourceOf(
           "message",
           message.message.id,
           message.message.issue_key,
-          message.message.question_document
+          message.message.question_document,
+          message.message.author.kind
         )}
         tree={message.message.body_tree}
         wholeText

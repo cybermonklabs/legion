@@ -152,10 +152,15 @@ const ThreadTurnView = memo(function ThreadTurnView({
         <PostBody
           taskComments={WHOLE_TEXT}
           deleted={turn.deleted}
-          localizeAgentTimestamps={turn.kind === "message" && turn.author.kind === "session"}
           markdown={turn.body}
           preservePaintedNodes
-          source={textSourceOf(turn.kind, turn.id, turn.issue, turn.questionDocument)}
+          source={textSourceOf(
+            turn.kind,
+            turn.id,
+            turn.issue,
+            turn.questionDocument,
+            turn.author.kind
+          )}
           surface="inbox-thread-turn"
           tree={turn.tree}
           wholeText

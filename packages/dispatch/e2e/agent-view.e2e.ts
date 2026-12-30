@@ -505,8 +505,10 @@ test("the conversation view replays what the session held, streams its next turn
 test("agent UTC timestamps in prose display in the reader's time zone", async ({ browser }) => {
   const opensAt = "2026-03-08T06:30:00Z";
   const closesAt = "2026-03-08T07:30:00Z";
+  const writtenOpen = `${opensAt} (UTC)`;
+  const writtenClose = "2026-03-08 07:30:00Z UTC";
   const humanWords = `Keep the schedule at ${opensAt}.`;
-  const writtenSchedule = `The window opens at ${opensAt} and closes at ${closesAt}.`;
+  const writtenSchedule = `The window opens at ${writtenOpen} and closes at ${writtenClose}.`;
   const withoutZone = "The date is 2026-03-08, or 2026-03-08T06:30:00 without a time zone.";
   const url = `https://example.com/log/${opensAt}`;
   const body = [
@@ -642,8 +644,8 @@ test("agent UTC timestamps in prose display in the reader's time zone", async ({
       });
       expect(copied).toEqual({
         instants: [
-          [opensAt, opensAt],
-          [closesAt, closesAt],
+          [opensAt, writtenOpen],
+          [closesAt, writtenClose],
         ],
         text: writtenSchedule,
       });

@@ -17,6 +17,7 @@ import {
 import { conversationTurn, RENDERED_BODY, referenceAgent } from "./reference-surfaces";
 import { searchable } from "./search";
 import { expect, type Locator, type Page, test } from "./test";
+import { asUser } from "./users";
 
 async function searchPalette(page: Page): Promise<Locator> {
   await page.goto("/");
@@ -85,7 +86,11 @@ test("dispatch-reference-card: a card's two lines draw every form of its target'
   page,
 }) => {
   const world = await seedReadingWorld();
-  const target = await createMessage(world.host.key, { body: readingText(world) }, referenceAgent);
+  const target = await createMessage(
+    world.host.key,
+    { body: `The window opens at 2026-03-08T06:30:00Z. ${readingText(world)}` },
+    referenceAgent
+  );
   const referring = await createMessage(
     world.host.key,
     { body: `dispatch://${world.host.key}/message/${target.id}` },
@@ -98,29 +103,47 @@ test("dispatch-reference-card: a card's two lines draw every form of its target'
     .getByRole("link");
   await expect(card).toHaveCount(1);
   await expectReadsReferences(card.locator("[data-markdown-preview]"), world, "inert");
+  await expect(card.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();
 });
 
 // SLOW(>=2s): the reading world, a comment and a message, and the host's Conversation drawn
 test("reference-hover-card: the hover card over a reference to a comment draws every form of its stored references as names that link nothing", async ({
+  browser,
   page,
 }) => {
   const world = await seedReadingWorld();
-  const comment = await createComment(world.host.key, { body: readingText(world) }, referenceAgent);
+  const comment = await createComment(
+    world.host.key,
+    { body: `The window opens at 2026-03-08T06:30:00Z. ${readingText(world)}` },
+    referenceAgent
+  );
   const card = await hoverCard(page, world, `dispatch://${world.host.key}/comment/${comment.id}`);
   await expectReadsReferences(card, world, "inert");
-});
+  await expect(card).toContainText("2026-03-08T06:30:00Z");
+  await expect(card.locator('time[datetime="2026-03-08T06:30:00Z"]')).toHaveCount(0);
 
-test("reference-hover-card-message: the preview displays a session's timestamp in local time", async ({
-  page,
-}) => {
-  const world = await seedReadingWorld();
   const message = await createMessage(
     world.host.key,
     { body: "The window opens at 2026-03-08T06:30:00Z." },
     referenceAgent
   );
-  const card = await hoverCard(page, world, `dispatch://${world.host.key}/message/${message.id}`);
-  await expect(card.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();
+  const context = await asUser(browser, "alice", {
+    locale: "en-US",
+    timezoneId: "America/New_York",
+  });
+  try {
+    const reader = await context.newPage();
+    const messageCard = await hoverCard(
+      reader,
+      world,
+      `dispatch://${world.host.key}/message/${message.id}`
+    );
+    const stamp = messageCard.locator('time[datetime="2026-03-08T06:30:00Z"]');
+    await expect(stamp).toBeVisible();
+    await expect(stamp).toHaveText("3/8/2026, 1:30:00 AM");
+  } finally {
+    await context.close();
+  }
 });
 
 // SLOW(>=2s): the reading world, an ask and a message, and the host's Conversation drawn before
@@ -196,6 +219,14 @@ test("referenced-by-excerpt: a backlink's excerpt draws every form of a stored r
 }) => {
   const world = await seedReadingWorld();
   await createComment(world.host.key, { body: readingText(world) }, referenceAgent);
+  await createMessage(
+    world.host.key,
+    { body: `The backlog opens at 2026-03-08T06:30:00Z. See ${world.addressed.key}.` },
+    referenceAgent
+  );
+  await createMessage(world.host.key, {
+    body: `The dashboard opens at 2026-03-08T06:30:00Z. See ${world.addressed.key}.`,
+  });
 
   await page.goto(`/issues/${world.addressed.key}`);
   await openIssueDetails(page);
@@ -203,5 +234,12 @@ test("referenced-by-excerpt: a backlink's excerpt draws every form of a stored r
   await header.getByRole("button", { name: /^Referenced by/ }).click();
   const panel = header.getByRole("region", { name: "Referenced by" });
   await expect(panel).toContainText(`Comment · ${world.host.key}`);
-  await expectReadsReferences(panel.locator(".dispatch-markdown"), world, "link");
+  const commentExcerpt = panel.locator(".dispatch-markdown").filter({ hasText: READING_LEAD });
+  await expectReadsReferences(commentExcerpt, world, "link");
+  const bodies = panel.locator(".dispatch-markdown, [data-markdown-preview]");
+  const agentExcerpt = bodies.filter({ hasText: "The backlog opens at" });
+  await expect(agentExcerpt.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();
+  const humanExcerpt = bodies.filter({ hasText: "The dashboard opens at" });
+  await expect(humanExcerpt).toContainText("2026-03-08T06:30:00Z");
+  await expect(humanExcerpt.locator('time[datetime="2026-03-08T06:30:00Z"]')).toHaveCount(0);
 });
