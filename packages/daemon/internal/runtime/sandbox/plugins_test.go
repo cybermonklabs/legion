@@ -1128,6 +1128,8 @@ func TestTheDispatchGuardRefusesANonExecutableForwarderOrAMissingBundle(t *testi
 	plugins := testPlugins()
 	plugins.PiDispatch = "9.5.0"
 	manifest := fmt.Sprintf(`{"name":"@sjawhar/pi-legion","version":%q,"legion":{"daemonApiVersion":%d}}`, plugins.PiLegion, plugins.Contract)
+	// Every case that names pi-dispatch also creates pi-envoy as a directory,
+	// since installBlock traverses pi-envoy/../pi-dispatch to reach the sibling.
 	for name, tc := range map[string]struct {
 		// extra lines appended to the fake bun after it writes the manifest
 		extra   string
@@ -1137,14 +1139,18 @@ func TestTheDispatchGuardRefusesANonExecutableForwarderOrAMissingBundle(t *testi
 			extra: "mkdir -p node_modules/@sjawhar/pi-envoy/dist\n: >node_modules/@sjawhar/pi-envoy/dist/dispatch.js\n",
 		},
 		"valid trio with executable forwarder and its bundle": {
-			extra: "mkdir -p node_modules/@sjawhar/pi-dispatch/bin node_modules/@sjawhar/pi-dispatch/dist\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nchmod +x node_modules/@sjawhar/pi-dispatch/bin/dispatch\nprintf 'module.exports={}\\n' >node_modules/@sjawhar/pi-dispatch/dist/dispatch.js\n",
+			extra: "mkdir -p node_modules/@sjawhar/pi-envoy node_modules/@sjawhar/pi-dispatch/bin node_modules/@sjawhar/pi-dispatch/dist\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nchmod +x node_modules/@sjawhar/pi-dispatch/bin/dispatch\nprintf 'module.exports={}\\n' >node_modules/@sjawhar/pi-dispatch/dist/dispatch.js\n",
 		},
 		"non-executable forwarder without pi-envoy bundle": {
-			extra:   "mkdir -p node_modules/@sjawhar/pi-dispatch/bin node_modules/@sjawhar/pi-dispatch/dist\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nprintf 'module.exports={}\\n' >node_modules/@sjawhar/pi-dispatch/dist/dispatch.js\n",
+			extra:   "mkdir -p node_modules/@sjawhar/pi-envoy node_modules/@sjawhar/pi-dispatch/bin node_modules/@sjawhar/pi-dispatch/dist\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nprintf 'module.exports={}\\n' >node_modules/@sjawhar/pi-dispatch/dist/dispatch.js\n",
 			refused: true,
 		},
 		"executable forwarder without its bundle": {
-			extra:   "mkdir -p node_modules/@sjawhar/pi-dispatch/bin\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nchmod +x node_modules/@sjawhar/pi-dispatch/bin/dispatch\n",
+			extra:   "mkdir -p node_modules/@sjawhar/pi-envoy node_modules/@sjawhar/pi-dispatch/bin\nprintf '#!/bin/sh\\n' >node_modules/@sjawhar/pi-dispatch/bin/dispatch\nchmod +x node_modules/@sjawhar/pi-dispatch/bin/dispatch\n",
+			refused: true,
+		},
+		"directory at bin/dispatch instead of a file": {
+			extra:   "mkdir -p node_modules/@sjawhar/pi-envoy node_modules/@sjawhar/pi-dispatch/bin/dispatch node_modules/@sjawhar/pi-dispatch/dist\nprintf 'module.exports={}\\n' >node_modules/@sjawhar/pi-dispatch/dist/dispatch.js\n",
 			refused: true,
 		},
 	} {
@@ -1289,64 +1295,73 @@ func TestABlockWorkLaunchUsesItsOwnImageDispatchResult(t *testing.T) {
 
 func TestARetainedPodSelectsDispatchByItsOwnImageNotTheNewRequestWorkType(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name         string
-		report       bootprobe.ImageReport
-		podBlockWork bool
-		want         bool
-	}{
-		{name: "kept regular-image pod uses imageDispatchPlugin",
-			report:       bootprobe.ImageReport{DispatchPlugin: true},
-			podBlockWork: false,
-			want:         true,
-		},
-		{name: "kept block-work-image pod uses blockWorkDispatchPlugin",
-			report:       bootprobe.ImageReport{BlockWorkDispatchPlugin: true},
-			podBlockWork: true,
-			want:         true,
-		},
-		{name: "kept regular-image pod ignores blockWorkDispatchPlugin",
-			report:       bootprobe.ImageReport{BlockWorkDispatchPlugin: true},
-			podBlockWork: false,
-			want:         false,
-		},
-		{name: "kept block-work-image pod ignores imageDispatchPlugin",
-			report:       bootprobe.ImageReport{DispatchPlugin: true},
-			podBlockWork: true,
-			want:         false,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			vm := testMicroVM()
-			vm.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage}
-			opts := goldenOptions()
-			opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
-			r, err := configure(opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			r.InstallProbeReport(tc.report)
-			spec := workerSpec(t)
-			l, err := r.prepare(spec)
-			if err != nil {
-				t.Fatal(err)
-			}
-			l.kept = &keptPod{blockWorkImage: tc.podBlockWork}
-			argv := launcherCommand(l, r).Argv
-			var dispatch []string
-			for i := 0; i+1 < len(argv); i++ {
-				if argv[i] == "--extension" && strings.HasSuffix(argv[i+1], "/pi-dispatch") {
-					dispatch = append(dispatch, argv[i+1])
-				}
-			}
-			got := len(dispatch) > 0
-			if got != tc.want {
-				t.Fatalf("retained pod (blockWorkImage=%v) loads pi-dispatch: %v, want %v (dispatch extensions: %q)",
-					tc.podBlockWork, got, tc.want, dispatch)
-			}
+	// A block-work pod kept for a launch that is no longer block work must use
+	// blockWorkDispatchPlugin (the pod's image), not imageDispatchPlugin (the
+	// new request's work type). The reverse must also hold.
+	t.Run("block-work pod retained for a regular launch", func(t *testing.T) {
+		t.Parallel()
+		vm := testMicroVM()
+		vm.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage}
+		g := newRig(t, nil, withOptions(func(o *Options) {
+			o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
+		}))
+		loc := g.spawn(workerSpec(t))
+		if pod := g.pod(loc.Sandbox.Name); !hasIssueBlockWork(&pod.Spec) {
+			t.Fatal("the spawned pod has no block work volumes, so this case proves nothing")
+		}
+		// Restart with block work deselected for this issue but keep the same
+		// MicroVM, so the pod shape does not drift and the pod is kept.
+		deselected := *vm
+		deselected.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage, Issues: []string{"OTHER-999"}}
+		r2 := restartedOver(t, g, loc, func(o *Options) {
+			o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: &deselected}
 		})
-	}
+		// Only block-work image has dispatch; the regular image does not.
+		r2.InstallProbeReport(bootprobe.ImageReport{BlockWorkDispatchPlugin: true})
+		kept := resumeTester(t, g, r2, loc)
+		if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
+			t.Fatalf("Resume replaced the pod; this test is about the pod a launch keeps")
+		}
+		start := lastStart(t, g, workerToken)
+		hasDispatch := slices.ContainsFunc(start.Argv, func(arg string) bool {
+			return strings.HasSuffix(arg, "/pi-dispatch")
+		})
+		if !hasDispatch {
+			t.Fatal("the kept block-work pod's launch omits pi-dispatch, want it present: the pod's image carries dispatch even though the new request is not block work")
+		}
+	})
+	t.Run("regular pod retained for a block-work launch", func(t *testing.T) {
+		t.Parallel()
+		vm := testMicroVM()
+		// Block work selects only a different issue, so this issue's pod has no block work volumes.
+		vm.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage, Issues: []string{"OTHER-999"}}
+		g := newRig(t, nil, withOptions(func(o *Options) {
+			o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
+		}))
+		loc := g.spawn(workerSpec(t))
+		if pod := g.pod(loc.Sandbox.Name); hasIssueBlockWork(&pod.Spec) {
+			t.Fatal("the spawned pod has block work volumes, so this case proves nothing of a regular pod")
+		}
+		// Restart with block work now selecting every issue.
+		allSelected := *vm
+		allSelected.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage}
+		r2 := restartedOver(t, g, loc, func(o *Options) {
+			o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: &allSelected}
+		})
+		// Only regular image has dispatch; the block-work image does not.
+		r2.InstallProbeReport(bootprobe.ImageReport{DispatchPlugin: true})
+		kept := resumeTester(t, g, r2, loc)
+		if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
+			t.Fatalf("Resume replaced the pod; this test is about the pod a launch keeps")
+		}
+		start := lastStart(t, g, workerToken)
+		hasDispatch := slices.ContainsFunc(start.Argv, func(arg string) bool {
+			return strings.HasSuffix(arg, "/pi-dispatch")
+		})
+		if !hasDispatch {
+			t.Fatal("the kept regular pod's launch omits pi-dispatch, want it present: the pod's image carries dispatch even though the new request would use the block-work image")
+		}
+	})
 }
 
 func TestImageReportRoundTripPreservesBlockWorkDispatchPlugin(t *testing.T) {

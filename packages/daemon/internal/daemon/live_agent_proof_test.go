@@ -309,7 +309,24 @@ func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	}
 	testbin.OMPHome(t, omp, home)
 	plugins := proofPluginsDir()
-	for _, pkg := range []string{"pi-envoy", "pi-legion", "pi-dispatch"} {
+	type pluginSource struct {
+		pkg    string
+		parent string // "packages" or "plugins"
+	}
+	sources := []pluginSource{
+		{pkg: "pi-envoy", parent: "packages"},
+		{pkg: "pi-legion", parent: "packages"},
+		{pkg: "pi-dispatch", parent: "plugins"},
+	}
+	for _, src := range sources {
+		pkg := src.pkg
+		// When packing from a checkout that predates pi-dispatch, skip it.
+		if plugins == "" {
+			if _, err := os.Stat(filepath.Join(root, src.parent, pkg)); os.IsNotExist(err) {
+				t.Logf("pack: %s/%s not present in %s, skipping", src.parent, pkg, root)
+				continue
+			}
+		}
 		tarball := filepath.Join(plugins, pkg+".tgz")
 		if plugins == "" {
 			packed := filepath.Join(work, "pack-"+pkg)
@@ -361,8 +378,8 @@ func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 			installed = append(installed, plugin.Name+"@"+plugin.Version)
 		}
 	}
-	if len(installed) != 3 {
-		t.Fatalf("the profile %s has %v enabled, want this checkout's pi-envoy, pi-legion and pi-dispatch", profile, installed)
+	if len(installed) < 2 || len(installed) > 3 {
+		t.Fatalf("the profile %s has %v enabled, want at least pi-envoy and pi-legion (and pi-dispatch when present in the checkout)", profile, installed)
 	}
 	fmt.Printf("   plugins %s in Oh My Pi profile %s under %s\n", strings.Join(installed, " and "), profile, home)
 }
