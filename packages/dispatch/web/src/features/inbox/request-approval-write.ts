@@ -70,19 +70,34 @@ function asRequestedNow(client: QueryClient, subject: string, kept: ReviewScope)
   };
 }
 
+function namesNewerThanShown(
+  { others, requested: approved }: ReviewScope,
+  requested: NonNullable<ReviewScope["requested"]>
+): boolean {
+  const text = others.find(
+    (queryKey) => isVersionText(queryKey) && queryKey[1] === requested.artifactId
+  );
+  const shown = text === undefined ? approved?.version : Number(text[3]);
+  return shown !== undefined && requested.version > shown;
+}
+
 function retryHeldBecause(
   client: QueryClient,
-  { others, read, requested }: ReviewScope,
-  drawn: boolean,
+  kept: ReviewScope,
+  subject: string,
   stopped: boolean
 ): keyof typeof APPROVAL_REQUEST_WORDS | null {
+  const { others, read, requested } = asRequestedNow(client, subject, kept);
+  const drawn = scopeDrawn(client, subject);
   const kindOf = (queryKey: QueryKey) => readState(client, queryKey).kind;
   const texts = others.filter(isVersionText);
   if ([read, ...texts].some((queryKey) => kindOf(queryKey) === "refused")) return "unreadable";
   if (others.some((queryKey) => kindOf(queryKey) === "refused")) return "unreadable_other";
-  if (requested !== null && namesNewer(client, requested)) {
-    if (!drawn) return "newer_unshown";
-    return kindOf(read) === "old" ? "newer" : "newer_loading";
+  if (requested !== null) {
+    if (!drawn && namesNewerThanShown(kept, requested)) return "newer_unshown";
+    if (drawn && namesNewer(client, requested)) {
+      return kindOf(read) === "old" ? "newer" : "newer_loading";
+    }
   }
   if (!stopped) return null;
   const missing = (drawn ? texts : [read, ...others]).filter(
@@ -106,12 +121,7 @@ export const requestApprovalWrite = defineWriteKind<ReviewScope>({
   kept: keptScope,
   name: "request-approval",
   retryRefusal: (client, { detail, status, subject = "" }) => {
-    const held = retryHeldBecause(
-      client,
-      asRequestedNow(client, subject, detail),
-      scopeDrawn(client, subject),
-      status === "refused"
-    );
+    const held = retryHeldBecause(client, detail, subject, status === "refused");
     return held === null ? null : APPROVAL_REQUEST_WORDS[held];
   },
   storedAs: storedAsPlain,

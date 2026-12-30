@@ -18,7 +18,12 @@ import { pickIn } from "../../__tests__/issue-picks";
 import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
-import { keptBeforeReload, keptWriteOf, reloadWith } from "../../__tests__/reloaded-write";
+import {
+  keptBeforeReload,
+  keptWriteOf,
+  reloadWith,
+  signedInClient,
+} from "../../__tests__/reloaded-write";
 import {
   answerArtifactReviews,
   answerAskAnswers,
@@ -1489,6 +1494,13 @@ async function expectApproveHeld(
   );
 }
 
+async function expectNoReviewDialog(why: string): Promise<void> {
+  const open = screen.getByRole("button", { name: "Request changes" });
+  await userEvent.setup().click(open);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(open).toHaveAccessibleDescription(why);
+}
+
 async function approveOnceShown(): Promise<HTMLElement> {
   const approve = await screen.findByRole("button", { name: "Approve" });
   await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled"));
@@ -1642,10 +1654,16 @@ test("an approval sends nothing until the pane has drawn the text that it has re
   try {
     await screen.findByRole("region", { name: "Document version 4" });
     await expectApproveHeld(answerAsk, "textLoading");
+    await expectNoReviewDialog(
+      "You can request changes once the text of this request is shown here. It is still loading."
+    );
 
     await act(async () => drawn.resolve());
     await screen.findByText("This version could not be rendered: no such block");
     await expectApproveHeld(answerAsk, "textFailed");
+    await expectNoReviewDialog(
+      "You can request changes once the text of this request is shown here. It could not be loaded."
+    );
   } finally {
     act(() => writesOf(client).clear());
     view.unmount();
@@ -4144,6 +4162,22 @@ async function loadRequest(client: QueryClient): Promise<void> {
   await readFor(client, ["artifact", "artifact-v"], async () => verificationDocument());
 }
 
+const listVersionFive = (client: QueryClient) =>
+  readFor(client, ["artifact", "artifact-1"], async () => ({
+    ...phoneSpec("awaiting"),
+    versions: [version(4), version(5)],
+  }));
+
+async function drawRequestAtFive(client: QueryClient, shown: number): Promise<void> {
+  const { view } = renderPane({
+    ask: twoDocumentApproval(undefined, 5),
+    client,
+    seed: (seeded) => seedTwoDocuments(seeded, shown),
+  });
+  await screen.findByRole("region", { name: `Document version ${shown}` });
+  view.unmount();
+}
+
 test.each([
   {
     breaks: (client: QueryClient) =>
@@ -4164,17 +4198,14 @@ test.each([
   {
     breaks: (client: QueryClient) =>
       readFor(client, inboxQuery().queryKey, async () => [twoDocumentApproval(undefined, 5)]),
-    heals: (client: QueryClient) =>
-      readFor(client, ["artifact", "artifact-1"], async () => ({
-        ...phoneSpec("awaiting"),
-        versions: [version(4), version(5)],
-      })),
+    heals: (client: QueryClient) => drawRequestAtFive(client, 5),
     name: "its request names a newer version than the pane showed",
+    stays: [(client: QueryClient) => drawRequestAtFive(client, 4), listVersionFive],
     why: "This request is for a newer version than the text you approved. Open the request in your Inbox to read that version.",
   },
 ])(
   "Pending changes holds an Inbox Approve kept through a reload while $name, then sends it under the same key",
-  async ({ breaks, heals, why }) => {
+  async ({ breaks, heals, stays = [], why }) => {
     await warmMarkdownRenderer();
     const user = userEvent.setup();
     const answers = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
@@ -4197,11 +4228,59 @@ test.each([
       await loadRequest(client);
       await breaks(client);
       await expectHeld(why);
+      for (const stay of stays) {
+        await stay(client);
+        await expectHeld(why);
+      }
 
       await heals(client);
       await user.click(cornerRetry());
       await waitFor(() => expect(answers.mock.calls.length).toBe(2));
       expect(answers.mock.calls[1]?.[2].key).toBe(key);
+    } finally {
+      act(() => writes.clear());
+      corner.unmount();
+      client.clear();
+      answers.mockRestore();
+    }
+  }
+);
+
+test.each([
+  { does: "is sent again by itself", named: 4 },
+  { does: "stops, and says why, instead of being sent again by itself", named: 5 },
+])(
+  "after a reload, a recent Inbox Approve of version 4 $does while its request names version $named",
+  async ({ named }) => {
+    await warmMarkdownRenderer();
+    const user = userEvent.setup();
+    const answers = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+    const { key, kept } = await approveKeptAtReload(user, answers);
+    window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(kept));
+    const client = signedInClient();
+    const writes = writesOf(client);
+    await loadRequest(client);
+    await listVersionFive(client);
+    await readFor(client, inboxQuery().queryKey, async () => [
+      twoDocumentApproval(undefined, named),
+    ]);
+    const corner = render(
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
+    try {
+      act(() => writes.resume("alice"));
+      if (named === 4) {
+        await waitFor(() => expect(answers.mock.calls.length).toBe(2));
+        expect(answers.mock.calls[1]?.[2].key).toBe(key);
+        return;
+      }
+      await waitFor(() => expect(writes.rows()[0]?.status).toBe("refused"));
+      expect(answers.mock.calls.length).toBe(1);
+      expect(reasonOf(cornerRetry())).toBe(
+        "This request is for a newer version than the text you approved. Open the request in your Inbox to read that version."
+      );
     } finally {
       act(() => writes.clear());
       corner.unmount();
