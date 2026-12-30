@@ -13,6 +13,8 @@ test("a toolbar button says its label and a count above zero, with its glyph out
   expect(button.getAttribute("title")).toBeNull();
   fireEvent.click(button);
   expect(press).toHaveBeenCalledTimes(1);
+  rerender(<ToolbarButton count={1000} label="Filter" />);
+  expect(screen.getByRole("button", { name: "Filter · 1,000" }).textContent).toBe("Filter · 1,000");
   rerender(<ToolbarButton count={0} label="Filter" />);
   expect(screen.getByRole("button", { name: "Filter" }).textContent).toBe("Filter");
 });
@@ -23,6 +25,10 @@ test("a button of only a glyph keeps its words as its name and title, and draws 
   expect(button.getAttribute("title")).toBe("Filter · 3");
   expect(button.textContent).toBe("3");
   expect(button.querySelector("svg")?.getAttribute("data-icon")).toBe("funnel");
+  rerender(<ToolbarButton count={1000} glyph="funnel" glyphOnly label="Filter" />);
+  expect(button.getAttribute("aria-label")).toBe("Filter · 1,000");
+  expect(button.getAttribute("title")).toBe("Filter · 1,000");
+  expect(button.textContent).toBe("99+");
   rerender(
     <ToolbarButton glyph="funnel" glyphOnly label="Filter" title="Only the owner filters" />
   );
@@ -59,6 +65,8 @@ test("a word with its count is one hidden text, drawn the same while the count i
   expect(glyph?.textContent).toBe("You 3");
   expect(glyph?.getAttribute("aria-hidden")).toBe("true");
   expect(glyph?.className).toBe("text-xs tabular-nums");
+  rerender(<ToolbarGlyph glyph={{ count: 1000, words: "You" }} />);
+  expect(container.firstElementChild?.textContent).toBe("You 1,000");
   rerender(<ToolbarGlyph glyph={{ count: "unknown", words: "You" }} />);
   expect(container.firstElementChild?.textContent).toBe("You");
   expect(container.firstElementChild?.className).toBe("text-xs tabular-nums");
