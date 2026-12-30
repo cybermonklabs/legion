@@ -16,6 +16,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -151,8 +154,8 @@ func TestAnEventWithoutItsProjectsIsHiddenWhileAProjectIsPrivate(t *testing.T) {
 		for _, id := range []string{"ses_infra", "ses_service"} {
 			subject, notice := undeliveredFrame(t)
 			stateSubject, state := checkStateFrame(t, nil)
-			told, _ := relays.judgeFrame(t.Context(), id, "", bus.SessionMessage{Subject: subject, Data: notice}, framePasses(), nil)
-			stands, _ := relays.judgeFrame(t.Context(), id, "", bus.SessionMessage{Subject: stateSubject, Data: state}, framePasses(), nil)
+			told := judgedFrame(t, relays, id, bus.SessionMessage{Subject: subject, Data: notice})
+			stands := judgedFrame(t, relays, id, bus.SessionMessage{Subject: stateSubject, Data: state})
 			if id == step.hidesFrom {
 				if shown := shownCheckState(t, stands, state); told.action != frameDrop || shown != noResult {
 					t.Errorf("%s: %s gets the notice with action %d and the state with %s, want no notice and no result", step.name, id, told.action, shown)
@@ -237,7 +240,7 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		{"no entry, no list", blind, "ses_unadmitted", infraEvent, nil, frameGiveBack},
 		{"no copy at all", nil, "ses_infra", privEvent, nil, framePass},
 	} {
-		got, _ := relays(row.copied).judgeFrame(t.Context(), row.session, "", bus.SessionMessage{Subject: row.subject, Data: row.data}, framePasses(), nil)
+		got := judgedFrame(t, relays(row.copied), row.session, bus.SessionMessage{Subject: row.subject, Data: row.data})
 		got = atItsSession(got, row.data)
 		if got.action != row.want {
 			t.Errorf("%s: action %d (%q), want %d", row.name, got.action, got.reason, row.want)
@@ -249,7 +252,7 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 
 	private := func(copied *privateProjects, session string) func(string, []byte) frameVerdict {
 		return func(subject string, data []byte) frameVerdict {
-			verdict, _ := relays(copied).judgeFrame(t.Context(), session, "", bus.SessionMessage{Subject: subject, Data: data}, framePasses(), nil)
+			verdict := judgedFrame(t, relays(copied), session, bus.SessionMessage{Subject: subject, Data: data})
 			return atItsSession(verdict, data)
 		}
 	}
@@ -813,28 +816,33 @@ func TestRelayProjectsPlanReferencesAgainstCurrentPrivacy(t *testing.T) {
 	check(approved, "plan-after-private", true)
 }
 
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWithThatProject(t *testing.T) {
-	t.Parallel()
-	const role, sender = "lead-reviewer", "ses_priv_role_sender"
+	const role = "lead-reviewer"
+	eventLines := eventlinetest.Install(t, eventline.Listener, "private-role-messages", time.Hour)
 	with, without := []string{"INFRA", "PRIV"}, []string{"INFRA"}
-	for _, row := range []struct {
+	for index, row := range []struct {
 		name                    string
 		projects                []string
 		subject                 string
 		topic, key              string
 		reaches, withheld, ends bool
+		sentTo                  []string
 	}{
-		{name: "a holder without the project", projects: without, subject: "PRIV." + role, withheld: true},
-		{name: "a holder with the project (control)", projects: with, subject: "PRIV." + role, reaches: true},
-		{name: "a holder without the project, on a literal *", projects: without, subject: "PRIV.*", ends: true},
-		{name: "a holder without the project, on a literal >", projects: without, subject: "PRIV.>", ends: true},
-		{name: "a holder with the project, on a literal *", projects: with, subject: "PRIV.*", ends: true},
+		{name: "a holder without the project", projects: without, subject: "PRIV." + role, withheld: true, sentTo: []string{role}},
+		{name: "a holder with the project (control)", projects: with, subject: "PRIV." + role, reaches: true, sentTo: []string{role}},
+		{name: "a holder without the project, on a literal *", projects: without, subject: "PRIV.*", ends: true, sentTo: []string{role}},
+		{name: "a holder without the project, on a literal >", projects: without, subject: "PRIV.>", ends: true, sentTo: []string{role}},
+		{name: "a holder with the project, on a literal *", projects: with, subject: "PRIV.*", ends: true, sentTo: []string{role}},
+		{name: "a literal * that the message's topic repeats", projects: with, subject: "PRIV.*", topic: contracts.RoleTopicPrefix + "PRIV.*", ends: true, sentTo: []string{"PRIV.*"}},
 		{name: "a literal * under the holder's own agent topic", projects: without, subject: "PRIV.*", topic: contracts.LegacyAgentSubject(privIntruder), ends: true},
+		{name: "a literal * whose topic names a project's own role", projects: with, subject: "PRIV.*", topic: contracts.RoleTopicPrefix + "PRIV." + privRole, ends: true, sentTo: []string{privRole}},
 		{name: "a literal > under an event's topic", projects: without, subject: "PRIV.>", topic: privEvent, ends: true},
 		{name: "a literal * under a forward's dedupe key", projects: without, subject: "PRIV.*", key: roleForwardDedupePrefix + "forged", ends: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			sender := fmt.Sprintf("ses_priv_role_sender_%d", index)
 			rig := newPrivateRig(t)
 			token := rig.personToken(privIntruder, row.projects...)
 			standIn := startSessionStandIn(t, rig.url, privIntruder, answerDone)
@@ -883,6 +891,15 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 				"source": item.Source, "source_session": sender, "subject": contracts.RoleTopicPrefix + row.subject}), skipped()-before
 			if wantLines := map[bool]int{true: 1}[row.ends]; len(lines) != wantLines || ended != int64(wantLines) {
 				t.Errorf("the lane wrote %d lines of an ended message and counted %d, want %d", len(lines), ended, wantLines)
+			}
+			var sentTo []string
+			for _, entry := range eventLines.Entries(t) {
+				if entry["event"] == "envoy.role_send" && entry["path"] == "core_lane" && entry["caller"] == sender {
+					sentTo = append(sentTo, fmt.Sprint(entry["role"]))
+				}
+			}
+			if wantSends := append(slices.Clone(row.sentTo), role); !slices.Equal(sentTo, wantSends) {
+				t.Errorf("the lane's envoy.role_send lines name the roles %v, want %v", sentTo, wantSends)
 			}
 		})
 	}
@@ -975,4 +992,11 @@ func TestAStoredRoleMessageOnAWildcardSubjectLeavesNoKeptCopy(t *testing.T) {
 		}
 		requireEnded(t, rig, wildcard)
 	})
+}
+
+func judgedFrame(t *testing.T, relays *sessionRelays, session string, msg bus.SessionMessage) frameVerdict {
+	t.Helper()
+	read, _ := roleframe.Read(msg.Data)
+	verdict, _ := relays.judgeFrame(t.Context(), session, "", msg, read, framePasses(), nil)
+	return verdict
 }
