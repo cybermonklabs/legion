@@ -184,7 +184,7 @@ test("a selection inside an authored Dispatch web link keeps its label, mark and
   }
 });
 
-test("a worded Markdown reference keeps part of its label after its link is resolved", () => {
+test("quoting part of a rendered Dispatch link keeps its label and canonical reference", () => {
   const path = "/issues/PANE-5/spec";
   const root = document.body.appendChild(document.createElement("div"));
   root.className = "dispatch-markdown";
@@ -193,7 +193,7 @@ test("a worded Markdown reference keeps part of its label after its link is reso
   expect(root.querySelector("a")).toHaveAttribute("href", path);
   expect(root.querySelector("a")).toHaveAttribute("data-dispatch-ref", "dispatch://PANE-5/spec");
   expect(selectionMarkdown(between(root, "design", "design"), root)).toEqual([
-    `[*design*](${path})`,
+    "[*design*](dispatch://PANE-5/spec)",
   ]);
 });
 

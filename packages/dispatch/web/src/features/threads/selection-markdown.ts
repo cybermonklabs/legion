@@ -315,15 +315,14 @@ export function readSelectionMarkdown(range: Range, root: Node) {
   const link = (anchor: Element, ctx: Context): void => {
     const authored = anchor.hasAttribute("data-dispatch-authored-link");
     const chip = authored ? anchor.querySelector(".dispatch-reference") : null;
-    const reference =
-      !authored || (chip !== null && range.intersectsNode(chip))
-        ? anchor.getAttribute("data-dispatch-ref")
-        : null;
-    if (reference !== null) {
+    const reference = anchor.getAttribute("data-dispatch-ref");
+    if (reference !== null && (!authored || (chip !== null && range.intersectsNode(chip)))) {
       writer.append(reference, ctx, anchor);
       return;
     }
-    const href = anchor.getAttribute("data-dispatch-href") ?? anchor.getAttribute("href") ?? "";
+    const shownHref =
+      anchor.getAttribute("data-dispatch-href") ?? anchor.getAttribute("href") ?? "";
+    const href = shownHref.startsWith("/") ? (reference ?? shownHref) : shownHref;
     const picture = anchor.querySelector("img");
     if (picture !== null && href !== "" && range.intersectsNode(picture)) {
       writer.append(
