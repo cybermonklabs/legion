@@ -1230,6 +1230,7 @@ describe("the session this publisher serves", () => {
       expect(publisher.replay(next)).toEqual({
         earlier: null,
         frames: [],
+        seq: 1_000_003,
         session_id: next,
         transcriptSources: { kind: "none" },
         unwatchedThrough: notice.seq,
@@ -3084,4 +3085,62 @@ describe("a row's place in the conversation", () => {
     publisher.backfill(SUBJECT, [{ event: dated, position: { at: 50 } }]);
     expect(placed(published)).toEqual([["e:dated", 50]]);
   });
+});
+
+test("an event's kind rides on its row live, in a replay, after a restore and on an earlier page, and an event with no kind carries none", async () => {
+  const rows = [
+    { content: "Ran the hook.", eventKind: "notice", id: "hook", origin: "Oh My Pi hook context" },
+    { content: "The summary.", eventKind: "compaction", id: "cut", origin: "Oh My Pi compaction" },
+    { content: "Hello.", id: "peer", origin: "Oh My Pi IRC message" },
+    { content: "Odd.", eventKind: "teammate", id: "odd", origin: "A newer runtime" },
+  ].map((row, index) => ({ ...row, role: "event", timestamp: 100 + index }));
+  const kinds = (frames: readonly LiveFrame[]) =>
+    frames.flatMap((frame) =>
+      frame.kind === "message" ? [[frame.message.id, frame.message.eventKind ?? null]] : []
+    );
+  const expected = [
+    ["e:hook", "notice"],
+    ["e:cut", "compaction"],
+    ["e:peer", null],
+    ["e:odd", null],
+  ];
+
+  const { published, publisher } = harness();
+  publisher.noteViewer();
+  for (const row of rows) publisher.record(SUBJECT, row, false);
+  expect(kinds(published)).toEqual(expected);
+  expect(kinds(publisher.replay("s1").frames)).toEqual(expected);
+
+  const restored = harness().publisher;
+  restored.restore(rows);
+  restored.noteViewer();
+  expect(kinds(restored.replay("s1").frames)).toEqual(expected);
+
+  const older = Array.from({ length: AGENT_STREAM_LIMITS.historyMessages }, (_, index) => ({
+    content: `later ${index}`,
+    id: `later-${index}`,
+    origin: "Oh My Pi",
+    role: "event",
+    timestamp: 200 + index,
+  }));
+  const transcript = [...rows, ...older];
+  const paged = new AgentStreamPublisher({
+    journalOrder: true,
+    now: () => 1_000,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  paged.replaceConversation(SUBJECT);
+  paged.attachHistory("s1", {
+    read: () => ({
+      messages: transcript,
+      withMessageBodies: (use) => use(async (message) => message),
+    }),
+  });
+  paged.restore(transcript);
+  paged.noteViewer();
+  const replay = paged.replay("s1");
+  if (typeof replay.earlier !== "string") throw new Error("Expected an earlier page");
+  const earlier = await paged.history("s1", replay.earlier);
+  expect(kinds(earlier?.frames ?? [])).toEqual(expected);
 });
