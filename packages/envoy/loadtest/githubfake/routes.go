@@ -617,7 +617,7 @@ func (c *call) pullRequest(state string) answer {
 func headBranch(number int) string { return "head-" + strconv.Itoa(number) }
 
 func (f *Fake) pullRequestPayload(full string, number int, state string) map[string]any {
-	facts, repository := f.pullOf(full, number), f.repositoryID(full)
+	facts := f.pullOf(full, number)
 	if state == "" {
 		state = "open"
 		if facts.closed {
@@ -638,9 +638,9 @@ func (f *Fake) pullRequestPayload(full string, number int, state string) map[str
 		"html_url": "https://github.com/" + full + "/pull/" + strconv.Itoa(number), "user": map[string]string{"login": author},
 		"labels": labels, "merged": merged, "merged_at": mergedAt, "merge_commit_sha": mergeCommit, "locked": false,
 		"created_at": created, "updated_at": updated, "additions": 0, "deletions": 0, "changed_files": 0,
-		"head": map[string]any{"ref": headBranch(number), "sha": facts.head, "repo": map[string]any{"id": repository, "full_name": full}},
+		"head": map[string]any{"ref": headBranch(number), "sha": facts.head, "repo": map[string]any{"id": facts.repositoryID, "full_name": full}},
 		"base": map[string]any{"ref": defaultBranch, "sha": f.branchSHA(full, defaultBranch),
-			"repo": map[string]any{"id": repository, "full_name": full, "archived": false}},
+			"repo": map[string]any{"id": facts.repositoryID, "full_name": full, "archived": false}},
 	}
 }
 

@@ -32,6 +32,7 @@ type repositoryAnswer struct {
 
 type pullAnswer struct {
 	ID             int64      `json:"id"`
+	Title          string     `json:"title"`
 	State          string     `json:"state"`
 	Merged         bool       `json:"merged"`
 	MergedAt       *time.Time `json:"merged_at"`
@@ -130,7 +131,7 @@ func TestTheFakeAnswersAPullRequestWithTheIDsItsHeadHolds(t *testing.T) {
 	t.Parallel()
 	const repositoryID, pullID = 5_000_000_001, 5_000_000_003
 	held, other := openHead, githubfake.Head{Repository: "acme/widgets", Number: 7, State: "open"}
-	held.RepositoryID, held.PullRequestID = repositoryID, pullID
+	held.IssueKey, held.RepositoryID, held.PullRequestID = "WORK-3", repositoryID, pullID
 	base := serve(t, githubfake.Options{Latency: githubfake.LatencyNone, Heads: []githubfake.Head{held, other}})
 	token := mint(t, base, "acme/widgets")
 	repository := repositoryAnswer{ID: repositoryID, FullName: "acme/widgets"}
@@ -146,6 +147,12 @@ func TestTheFakeAnswersAPullRequestWithTheIDsItsHeadHolds(t *testing.T) {
 		t.Errorf("a mint for the repository %d answers %s; want a token of it alone", repositoryID, body)
 	}
 	tip := branchSHA(t, base, token, "acme/widgets", "main")
+	answered := pullOf(t, base, token, held.Number)
+	if id, pull, title := held.Identity(); answered.Base.Repo.ID != id || answered.ID != pull || answered.Title != title ||
+		title != "WORK-3: Pull request 3" || tip != githubfake.BranchSHA("acme/widgets", "main") {
+		t.Errorf("GET pulls/%d answers %+v on main at %s; want the ids %d and %d and the title %q that a delivery of it sends, on main at %s",
+			held.Number, answered, tip, id, pull, title, githubfake.BranchSHA("acme/widgets", "main"))
+	}
 	for _, want := range []struct {
 		number   int
 		id       int64
