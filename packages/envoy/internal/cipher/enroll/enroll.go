@@ -1225,16 +1225,16 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 	} else if kind == "pod" && podErr != nil && (!podChecked || errors.Is(podErr, podperson.ErrManagedPodUnverified)) {
 		return Renewal{}, podErr
 	}
+	if recipient != nil {
+		if _, err := s.checkManagedRecipient(oauthstore.WithTx(ctx, tx), podToken, claims, issuer, subject, operator, renewal.RuntimeID, recipient); err != nil {
+			return Renewal{}, err
+		}
+	}
 	renewal.LeaseExpires = time.Now().Add(s.Lease).Truncate(time.Microsecond)
 	if _, err := tx.Exec(ctx, `update enrollments set lease_expires_at=$2,
 		pod_token_renewed_at = case when $3 then coalesce(pod_token_renewed_at, now()) else pod_token_renewed_at end
 		where id=$1`, id, renewal.LeaseExpires, kind == "pod" && withToken); err != nil {
 		return Renewal{}, err
-	}
-	if recipient != nil {
-		if _, err := s.checkManagedRecipient(oauthstore.WithTx(ctx, tx), podToken, claims, issuer, subject, operator, renewal.RuntimeID, recipient); err != nil {
-			return Renewal{}, err
-		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Renewal{}, err
