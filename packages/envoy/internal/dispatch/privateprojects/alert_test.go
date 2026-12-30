@@ -142,7 +142,6 @@ func TestTheMessageServersAreAskedEveryTwoSecondsWithNoFurtherPass(t *testing.T)
 		running.Wait()
 	})
 	r.clicked(t)
-	r.clock.AwaitArmedAt(t, "the next question to the event store", r.clock.Now().Add(15*time.Second))
 	for question := range time.Duration(5) {
 		require.Equal(t, question*2*time.Second-beforeEntry, testwait.Receive(t, "a question to the message servers", asked))
 		r.clock.AwaitArmedAt(t, "the next question to the message servers", r.clock.Now().Add(2*time.Second))

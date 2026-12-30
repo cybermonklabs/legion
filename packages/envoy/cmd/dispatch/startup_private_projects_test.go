@@ -143,6 +143,7 @@ func (p *dispatchProcess) requireMissingAnswer(t *testing.T, key string, answer 
 
 func (p *dispatchProcess) waited(t *testing.T, want lineWant) time.Duration {
 	t.Helper()
+	p.awaitLoggedLine(t, want)
 	lines := p.linesMatching(want)
 	if len(lines) != 1 {
 		t.Fatalf("the process logged %d lines of %s, want one:\n%s", len(lines), want, p.Output.String())

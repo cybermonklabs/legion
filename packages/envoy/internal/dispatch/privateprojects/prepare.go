@@ -96,10 +96,20 @@ func (w *Writer) prepareOne(ctx context.Context, project envoybus.MissingProject
 		w.lostEntry(project.Project)
 	}
 	projects, err := access.ReadPrivacy(ctx, w.DB, map[string]int64{project.Project: 0})
-	if err == nil && w.privacy != nil {
-		w.privacy[project.Project] = projects[project.Project]
+	if err != nil {
+		return envoybus.ProjectPrivacy{}, err
 	}
-	return privacyOf(projects[project.Project]), err
+	now := projects[project.Project]
+	if w.privacy != nil {
+		w.privacy[project.Project] = now
+	}
+	if changed {
+		return privacyOf(now), nil
+	}
+	if w.Count != nil {
+		w.Count.noteLost([]envoybus.MissingProject{{Project: project.Project, Revision: now.Newest}})
+	}
+	return envoybus.ProjectPrivacy{Deferred: true}, nil
 }
 
 func (w *Writer) lostEntry(project string) {

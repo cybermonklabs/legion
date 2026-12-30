@@ -23,10 +23,9 @@ import (
 )
 
 const (
-	missingEnvoy      = "Envoy"
-	missingEventStore = "Dispatch's event store"
-	missingOwnCheck   = "Dispatch's own check"
-	missingStores     = "privacy stores"
+	missingEnvoy    = "Envoy"
+	missingOwnCheck = "Dispatch's own check"
+	missingStores   = "privacy stores"
 )
 
 const (
@@ -58,7 +57,6 @@ type CountConfig struct {
 	Wait       time.Duration
 	Stores     []string
 	Restricted func(context.Context) (bool, error)
-	EventStore func(context.Context) ([]string, error)
 	Checks     func(since time.Time) []access.SwitchCondition
 	Clock      clock.Clock
 	Logger     *slog.Logger
@@ -70,22 +68,20 @@ type CountConfig struct {
 // the entry's revision and the list's store, so a restart, a lost entry and a newer switch each
 // begin it again. Every Dispatch process counts, and the first that is through ends the switch.
 type Count struct {
-	config         CountConfig
-	copies         func(context.Context) (envoybus.PrivateProjectsCopies, error)
-	confirm        func(ctx context.Context, project, storeID string, expected envoybus.StoredPrivateProject) (bool, error)
-	lockWait       time.Duration
-	serversWake    chan struct{}
-	eventStoreWake chan struct{}
+	config      CountConfig
+	copies      func(context.Context) (envoybus.PrivateProjectsCopies, error)
+	confirm     func(ctx context.Context, project, storeID string, expected envoybus.StoredPrivateProject) (bool, error)
+	lockWait    time.Duration
+	serversWake chan struct{}
 
-	mu         sync.Mutex
-	going      []string
-	compared   bool
-	lost       map[string]int64
-	quiet      quiet
-	unread     error
-	counts     map[string]*counted
-	stopped    map[string]string
-	eventStore eventStoreAnswer
+	mu       sync.Mutex
+	going    []string
+	compared bool
+	lost     map[string]int64
+	quiet    quiet
+	unread   error
+	counts   map[string]*counted
+	stopped  map[string]string
 }
 
 type counted struct {
@@ -107,19 +103,17 @@ func NewCount(config CountConfig) *Count {
 	config.Logger = cmp.Or(config.Logger, slog.Default())
 	return &Count{
 		config: config, copies: config.Bucket.Copies, confirm: config.Bucket.Confirm, lockWait: lockWait,
-		serversWake: make(chan struct{}, 1), eventStoreWake: make(chan struct{}, 1),
-		counts: map[string]*counted{}, stopped: map[string]string{}, lost: map[string]int64{},
+		serversWake: make(chan struct{}, 1), counts: map[string]*counted{}, stopped: map[string]string{}, lost: map[string]int64{},
 	}
 }
 
 // Run does what a count needs between the passes until ctx ends: while a project goes private it
-// asks Envoy's message servers and Dispatch's event store, and once a minute it names each project
-// that has been going private for too long.
+// asks Envoy's message servers, and once a minute it names each project that has been going private
+// for too long.
 func (c *Count) Run(ctx context.Context) {
 	var loops sync.WaitGroup
 	for _, loop := range []duty.WokenLoop{
 		{Wake: c.serversWake, Pass: c.askServers},
-		{Wake: c.eventStoreWake, Pass: c.askEventStore},
 		{Pass: c.nameTheLate},
 	} {
 		loop.Clock = c.config.Clock
@@ -175,13 +169,14 @@ func (c *Count) Compared() bool {
 	return c.compared
 }
 
-// Lost reports whether a pass found the entry of the project's row revision missing from Envoy's
-// list and no pass since has found it there. Until a newer row's entry is, a listener can take the
-// project for public, whatever the row says.
+// Lost reports whether the project's row revision, or a newer row, is one whose entry a pass found
+// missing from Envoy's list, and no pass since has found the entry of revision itself there. A
+// listener can take the project for public meanwhile, whatever the row says. No pass writes an older
+// row's entry again, so the older row stays lost for an answer that is still being read.
 func (c *Count) Lost(project string, revision int64) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return revision != 0 && c.lost[project] == revision
+	return revision != 0 && revision <= c.lost[project]
 }
 
 func (c *Count) noteLost(projects []envoybus.MissingProject) {
@@ -195,10 +190,11 @@ func (c *Count) noteLost(projects []envoybus.MissingProject) {
 func (c *Count) noteStanding(entries map[string]envoybus.StoredPrivateProject) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	maps.DeleteFunc(c.lost, func(project string, revision int64) bool {
-		entry, listed := entries[project]
-		return listed && entry.Entry.Revision == revision
-	})
+	for project, lost := range c.lost {
+		if entry, listed := entries[project]; listed && entry.Entry.Revision <= lost {
+			c.lost[project] = entry.Entry.Revision - 1
+		}
+	}
 }
 
 // Missing names what a project that goes private still waits for, sinceClick after its newest
@@ -274,11 +270,9 @@ func (c *Count) follow(going []string) {
 		c.quiet, c.unread = quiet{}, nil
 	}
 	if first {
-		for _, wake := range []chan struct{}{c.serversWake, c.eventStoreWake} {
-			select {
-			case wake <- struct{}{}:
-			default:
-			}
+		select {
+		case c.serversWake <- struct{}{}:
+		default:
 		}
 	}
 }
@@ -302,7 +296,7 @@ func (c *Count) judge(ctx context.Context, project string, newest int64, synced 
 		c.stop(project, "its entry named another switch")
 		return
 	case synced.StoreID == "":
-		c.stop(project, "the store of Envoy's list carries no identity")
+		c.stop(project, "Envoy's list carries no identity or is not marked as complete")
 		return
 	case !restricted:
 		c.stop(project, "Envoy had no answer that something is private")
@@ -377,7 +371,7 @@ func (c *Count) checks(count *counted) []access.SwitchCondition {
 	if len(own) == 0 {
 		own = []access.SwitchCondition{nil}
 	}
-	return append(slices.Clone(own), c.eventStoreCheck(count.began))
+	return own
 }
 
 func (c *Count) stillThrough(count *counted) bool {
@@ -418,7 +412,7 @@ func (c *Count) finish(ctx context.Context, project string, count *counted, wait
 		if !count.failed && !errors.Is(ctx.Err(), context.Canceled) {
 			c.config.Logger.Warn(unfinishedLine, "project", project, "error", err)
 		}
-		count.failed, count.missing = true, []string{missingOwnCheck}
+		count.failed, count.missing, count.unconfirmed = true, []string{missingOwnCheck}, nil
 		return
 	}
 	if ended.Unconfirmed != nil && count.unconfirmed == nil {

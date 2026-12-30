@@ -142,7 +142,7 @@ func TestARefusedClickSaysWhyAndWritesNothing(t *testing.T) {
 			RowRules: func(context.Context, pgx.Tx) (string, error) { return "the table messages has no row rule", nil }},
 			login: apitest.AccessOwner, code: apicode.PrivateSwitchRowRules, says: "the table messages has no row rule"},
 		{name: "a Slack channel of another private project", options: testserver.TestServerOptions{PrivateSwitch: true, RowRules: rowRulesHold},
-			login: apitest.AccessOwner, code: apicode.PrivateSwitchSlackChannel, says: channel},
+			login: apitest.AccessOwner, code: apicode.PrivateSwitchSlackChannel, says: "Slack channel " + channel + " belongs to another private project"},
 	} {
 		t.Run(refused.name, func(t *testing.T) {
 			t.Parallel()

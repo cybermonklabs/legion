@@ -44,7 +44,8 @@ type privateProjectsListed struct {
 }
 
 // ProjectPrivacy is the database's newest switch and its project's Slack channels.
-// Deferred holds an entry whose project lock another transaction owns.
+// Deferred puts an entry off to a later pass: another transaction owns its project's lock, or
+// another process has changed its switch since the database was read.
 type ProjectPrivacy struct {
 	Explained     bool
 	Newest        int64
@@ -76,6 +77,7 @@ type StoredPrivateProject struct {
 }
 
 // PrivateProjectsSync reports the comparison and the exact entries and store it observed.
+// StoreID is empty while the list lacks its completion marker, since a listener then reads no list.
 // Again asks the caller to continue unfinished work without its normal interval.
 type PrivateProjectsSync struct {
 	Compared     bool
@@ -91,8 +93,8 @@ type PrivateProjectsSync struct {
 // ReadPrivacy reads every private project, every unfinished switch and the named entries.
 type ReadPrivacy = func(context.Context, map[string]int64) (map[string]ProjectPrivacy, error)
 
-// PreparePrivacy appends needed preparations before any entry is written. A held lock
-// returns that project's previous state with Deferred set, for the caller to retry last.
+// PreparePrivacy appends needed preparations before any entry is written. A project whose lock is
+// held, or whose switch has changed since the database was read, answers with Deferred set.
 // An error leaves out each project whose preparation failed and keeps the others' answers.
 type PreparePrivacy = func(context.Context, []MissingProject) (map[string]ProjectPrivacy, error)
 
@@ -174,9 +176,12 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy, prepare Pr
 	pass.StoreID = standing.state.StreamID
 	pass.Entries = map[string]StoredPrivateProject{}
 	recovering := standing.state.RecoveryBefore != "" && (standing.state.StreamID == "" || standing.confirmed != standing.state.StreamID)
+	marked := standing.marked
 	defer func() {
-		if recovering {
+		if recovering || !marked {
 			pass.StoreID = ""
+		}
+		if recovering {
 			pass.Entries = nil
 		}
 	}()
@@ -305,6 +310,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy, prepare Pr
 			pass.Again = pass.Again || outOfTime(writeCtx, err)
 			return pass, fmt.Errorf("put %s in KV bucket %s: %w", PrivateProjectsSyncedKey, PrivateProjectsBucket, err)
 		}
+		marked = true
 		return pass, nil
 	}
 	if len(pass.Unexplained) == 0 {
@@ -314,7 +320,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy, prepare Pr
 }
 
 func outOfTime(ctx context.Context, err error) bool {
-	return ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded)
+	return !errors.Is(err, ErrPublishDenied) && (ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded))
 }
 
 func entryOf(says ProjectPrivacy) privacyentry.Entry {

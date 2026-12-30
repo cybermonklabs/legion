@@ -47,14 +47,13 @@ func TestWriterJoinsItsCountLoopsWhenStopped(t *testing.T) {
 		Bucket: writer.Bucket, DB: writer.DB, Events: writer.Events, Wait: time.Hour,
 		Stores: []string{"sessions"}, Clock: timers, Logger: writer.Logger,
 		Restricted: func(context.Context) (bool, error) { return true, nil },
-		EventStore: func(ctx context.Context) ([]string, error) {
-			close(started)
-			<-ctx.Done()
-			close(stopped)
-			return nil, ctx.Err()
-		},
 	})
-	count.copies = func(context.Context) (envoybus.PrivateProjectsCopies, error) { return allCurrent, nil }
+	count.copies = func(ctx context.Context) (envoybus.PrivateProjectsCopies, error) {
+		close(started)
+		<-ctx.Done()
+		close(stopped)
+		return envoybus.PrivateProjectsCopies{}, ctx.Err()
+	}
 	writer.Count, writer.Clock = count, timers
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -66,8 +65,8 @@ func TestWriterJoinsItsCountLoopsWhenStopped(t *testing.T) {
 		cancel()
 		testwait.Receive(t, "the writer after cancellation", done)
 	})
-	testwait.Receive(t, "the count's event-store loop", started)
+	testwait.Receive(t, "the count's question to the message servers", started)
 	cancel()
-	testwait.Receive(t, "the count's event-store loop to stop", stopped)
+	testwait.Receive(t, "the count's question to the message servers to stop", stopped)
 	testwait.Receive(t, "the writer to join all count loops", done)
 }

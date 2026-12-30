@@ -53,8 +53,6 @@ type countRig struct {
 	held       atomic.Pointer[envoybus.StoredPrivateProject]
 	answer     func(at time.Duration) (envoybus.PrivateProjectsCopies, error)
 	restricted bool
-	public     []string
-	publicErr  error
 	own        string
 	ownErr     error
 	checking   func()
@@ -78,7 +76,6 @@ func newCountRig(t *testing.T) *countRig {
 	r.config = CountConfig{
 		DB: r.database.Pool, Events: events.NewBroker(), Wait: envoyWait, Stores: []string{"sessions"},
 		Restricted: func(context.Context) (bool, error) { return r.restricted, nil },
-		EventStore: func(context.Context) ([]string, error) { return r.public, r.publicErr },
 		Checks: func(since time.Time) []access.SwitchCondition {
 			r.since = since
 			return []access.SwitchCondition{func(context.Context, pgx.Tx, string, int64) (string, error) {
@@ -151,7 +148,6 @@ func (r *countRig) step(t *testing.T, d time.Duration) {
 	t.Helper()
 	r.clock.Advance(d)
 	r.count.askServers(t.Context())
-	r.count.askEventStore(t.Context())
 	r.pass(t)
 }
 
@@ -303,12 +299,6 @@ func TestEachMissingConditionAloneHoldsBackPrivate(t *testing.T) {
 		{"the database's own check fails", missingOwnCheck,
 			func(_ *testing.T, r *countRig) { r.ownErr = errNoAnswer },
 			func(_ *testing.T, r *countRig) { r.ownErr = nil }},
-		{"a replica of the event store shows the project as public", missingEventStore,
-			func(_ *testing.T, r *countRig) { r.public = []string{"ONE", "PUB"} },
-			func(_ *testing.T, r *countRig) { r.public = []string{"PUB"} }},
-		{"a replica of the event store does not answer", missingEventStore,
-			func(_ *testing.T, r *countRig) { r.publicErr = errNoAnswer },
-			func(_ *testing.T, r *countRig) { r.publicErr = nil }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -334,7 +324,6 @@ func TestAPartThatIsNotWiredEndsNoSwitch(t *testing.T) {
 	}{
 		{"the waiting time", missingEnvoy, func(config *CountConfig) { config.Wait = 0 }},
 		{"the answer that something is private", missingEnvoy, func(config *CountConfig) { config.Restricted = nil }},
-		{"the event store", missingEventStore, func(config *CountConfig) { config.EventStore = nil }},
 		{"the database's own check", missingOwnCheck, func(config *CountConfig) { config.Checks = nil }},
 		{"a database's own check that holds none", missingOwnCheck, func(config *CountConfig) {
 			config.Checks = func(time.Time) []access.SwitchCondition { return nil }
@@ -481,7 +470,7 @@ func TestAnEntryWrittenAgainAfterItsLastReadEndsNoSwitch(t *testing.T) {
 		name string
 		end  func(t *testing.T, r *countRig)
 	}{
-		{"while the pass takes the event store's last answer", func(t *testing.T, r *countRig) {
+		{"while Dispatch's own check runs", func(t *testing.T, r *countRig) {
 			r.checking = r.writeEntry
 			r.step(t, natsgrant.PrivateProjectsCopiesEvery)
 			r.checking = func() {}
@@ -561,6 +550,28 @@ func TestAnEntryThatEnvoyDoesNotConfirmIsLoggedAndNamedWithItsCause(t *testing.T
 	}
 }
 
+func TestAnEndThatFailsForgetsWhyEnvoyDidNotConfirm(t *testing.T) {
+	t.Parallel()
+	r := newCountRig(t)
+	r.begun(t)
+	r.run(t, envoyWait-natsgrant.PrivateProjectsCopiesEvery)
+	r.count.confirm = func(context.Context, string, string, envoybus.StoredPrivateProject) (bool, error) {
+		return false, errNoAnswer
+	}
+	r.step(t, natsgrant.PrivateProjectsCopiesEvery)
+	require.Equal(t, []string{missingEnvoy}, r.count.Missing("ONE", r.newestRevision(t, "ONE"), envoyWait))
+	r.ownErr = errors.New("the own check fails in this test")
+	r.step(t, natsgrant.PrivateProjectsCopiesEvery)
+	r.clickedAgo(t, 91*time.Minute)
+	r.count.nameTheLate(t.Context())
+	require.Equal(t, []string{missingOwnCheck}, r.namedLate(t))
+	late, _ := logtest.LineWhere(logtest.JSONLines(t, r.logs.String()), func(line map[string]any) bool { return line["message"] == lateLine })
+	require.Empty(t, late["envoy"], "the alert gives Envoy's cause of an earlier end for one that Dispatch's own check held back")
+	r.ownErr = nil
+	r.step(t, natsgrant.PrivateProjectsCopiesEvery)
+	require.Equal(t, []string{unconfirmedLine + ": ONE", unfinishedLine + ": ONE", lateLine + ": ONE", unconfirmedLine + ": ONE"}, r.warnings(t))
+}
+
 func TestAnEndThatFindsItsProjectHeldHoldsUpNoOther(t *testing.T) {
 	t.Parallel()
 	r := newCountRig(t)
@@ -636,7 +647,7 @@ func TestASingleServersListCarriesACountToItsEnd(t *testing.T) {
 		lose func(t *testing.T, r *countRig, lose func())
 	}{
 		{"its entry stands the whole time", nil},
-		{"its entry is lost and written again while the pass takes the event store's last answer", func(t *testing.T, r *countRig, lose func()) {
+		{"its entry is lost and written again while Dispatch's own check runs", func(t *testing.T, r *countRig, lose func()) {
 			r.checking = lose
 			r.step(t, natsgrant.PrivateProjectsCopiesEvery)
 			r.checking = func() {}

@@ -50,9 +50,9 @@ func (c *Count) nameTheLate(ctx context.Context) time.Time {
 		return next
 	}
 	for _, project := range late {
-		missing, envoy, eventStore := c.missingLate(project)
+		missing, envoy := c.missingLate(project)
 		c.config.Logger.Warn(lateLine, "project", project.key, "since", project.askedAt.UTC().Format(time.RFC3339),
-			"missing", strings.Join(missing, ", "), "envoy", envoy, "event_store", eventStore)
+			"missing", strings.Join(missing, ", "), "envoy", envoy)
 	}
 	return next
 }
@@ -71,7 +71,7 @@ func (c *Count) readLate(ctx context.Context) ([]lateProject, error) {
 	})
 }
 
-func (c *Count) missingLate(project lateProject) (missing []string, envoy, eventStore string) {
+func (c *Count) missingLate(project lateProject) (missing []string, envoy string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	missing = project.stores
@@ -95,9 +95,6 @@ func (c *Count) missingLate(project lateProject) (missing []string, envoy, event
 			envoy = "its waiting time runs since " + laterOf(count.began, c.quiet.since).UTC().Format(time.RFC3339)
 		}
 	}
-	if c.eventStore.err != nil {
-		eventStore = c.eventStore.err.Error()
-	}
 	slices.Sort(missing)
-	return slices.Compact(missing), envoy, eventStore
+	return slices.Compact(missing), envoy
 }

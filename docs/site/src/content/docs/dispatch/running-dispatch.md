@@ -2067,7 +2067,8 @@ For a project that was made private after the database's backup, the bucket is t
    Nothing else knows of that project.
 4. Start this release or a later one.
    `legion-envoy-v51.1.1` deletes the bucket's entry of each project that the restored database calls public.
-   If you must run it first, give it a NATS login that cannot write the bucket.
+   If you must run it first, give it a NATS login that cannot write the bucket, and let nobody reach it.
+   With that login it deletes nothing, but it does not make those projects private again either: every full member can read them there until this release runs.
 5. Look in Dispatch's log for `dispatch: compared the list of private projects with the database before serving`.
    With that line, Dispatch made each project of the bucket private again before it served a request, but for those that the third line of the table below names.
    With the last line of the table in its place, Dispatch serves although a private project can be public: stop it, repair the cause, and start it again.
@@ -2081,7 +2082,8 @@ Then read these warnings in Dispatch's log:
 | Line | What it means |
 | --- | --- |
 | `dispatch: restored a private project in the database` | The project in `project` is private again. Its owner or an administrator checks its list, since somebody removed after the backup can be on it again. With `found="no project"`, the database did not have the project at all: it was made again empty, and an administrator owns it. |
-| `dispatch: a private project's entry was lost from the private-projects bucket` | The project is going private again. If somebody made it public after the backup, its owner or an administrator makes it public once more. |
+| `dispatch: a private project's entry was lost from the private-projects bucket` | The project is going private again, and the whole wait starts anew. If somebody made it public after the backup, its owner or an administrator makes it public once more. |
+| `dispatch: a project has been going private for more than 90 minutes` | The project in `project` stays hidden, and its pages say **Going private**, until what `missing` names is there. For Envoy, `envoy` says what is wrong or since when the wait runs. |
 | `dispatch: a private project is missing from the database, and no administrator who has signed in can own it` | An administrator has to sign in. Until then any full member can create a project with that key. |
 | `dispatch: serving without having compared the list of private projects with the database` | Until the next comparison, this process shows each project as the restored database has it. |
 

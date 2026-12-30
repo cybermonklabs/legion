@@ -938,11 +938,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Every Dispatch process, whatever its roles, writes `envoy_private_projects` with no lease, since a process that serves requests must compare the two stores before it serves them.
   A pass reads the keys before the database and writes or deletes each key only over the revision it read, or a first write over no delete that is newer than its list, so a slow pass undoes no newer key, and the next pass writes what another process's write kept it from writing.
-  A missing committed entry starts a newer preparation before any entry is written, and a restore preserves the entry's historical row before adding its newer preparation.
-  A preparation ends only after the process has read its exact stored entry and observed thirty uninterrupted minutes of current copies in one leader term, with a fresh quiet answer at the end.
-  The process then checks the event store and database prerequisites and confirms the entry again under the project's lock before appending its committed row.
+  A committed switch whose entry is missing gets a newer preparation, and its key is written for that preparation alone.
+  While the database refuses the preparation, another transaction holds the project, or another process has changed the switch since the pass read it, the pass writes the other projects' keys and leaves this one for later.
+  A restore preserves the entry's historical row before adding its newer preparation.
+  A preparation ends only after the process has read its exact stored entry on a list that carries the completion marker, and has observed thirty uninterrupted minutes of current copies in one leader term, with a fresh quiet answer at the end.
+  The process then checks the database prerequisites and confirms the entry again under the project's lock before appending its committed row.
   Missing prerequisites leave the switch unfinished, and every process runs the overdue-switch timer independently of the comparison pass, one that keeps no list of its own among them.
-  A committed project whose entry a pass finds missing reads as going private again from then on, until a newer switch replaces the row, because a listener that reads the list takes the project for public meanwhile.
+  A committed switch whose entry a pass finds missing reads as going private from then on, until an entry of that same switch stands again, because a listener that reads the list takes the project for public meanwhile.
+  That holds beside a newer switch and a second loss too, so an answer that read the older row never calls the project private.
 
 - Before a session gets a frame, the listener takes out of its Dispatch event what names a project that the session may not see (`frameprojects.Text.Cut`).
   What the event holds for the servers alone (`contracts.WithoutReferenceProjects`) goes in the last step before the session (`lastFrameStep`, `cmd/listener/edge_frames.go`), after every verdict: at the relay inside the network, and at an edge listener at the socket, because the socket judges the event again by its own token, which can name fewer projects than the registration's.

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -346,6 +347,42 @@ func TestAPassThatRanOutOfTimeWaitsAsUsualOnlyWhereNATSRefusedEachKey(t *testing
 	}
 }
 
+func TestAPassWhoseWriteTheGrantRefusesIsFollowedByTheUsualWait(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		keys    int
+		latency time.Duration
+	}{
+		{"one key", 1, 0},
+		{"twelve keys", 12, 0},
+		{"one key, and NATS answers slowly", 1, 300 * time.Millisecond},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			grant := natsgrant.Dispatch("example-dispatch")
+			grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
+			r := newRig(t, grant)
+			r.fillPublic(t)
+			for i := range row.keys {
+				key := fmt.Sprintf("K%c", 'A'+i)
+				r.create(t, key, owner)
+				r.setVisibility(t, key, "private")
+			}
+			proxy := testnats.StartProxy(t, r.server)
+			r.server = proxy.URL()
+			r.bucket = r.connect(t, "refused-by-the-grant")
+			proxy.SetLatency(row.latency)
+			writer := r.restarted(t)
+			timers := clocktest.New(time.Now())
+			writer.Clock = timers
+			start(t, writer)
+			next := timers.AwaitArmed(t, "the loop's wait after the first pass", 1)
+			require.Contains(t, r.logs.String(), "write KA in KV bucket", "control: the first key was not written")
+			require.Contains(t, r.logs.String(), "Permissions Violation for Publish", "control: the grant refused the write")
+			require.Equal(t, Interval, next[0].Sub(timers.Now()), "the wait before the next pass")
+		})
+	}
+}
+
 func TestAPrivateProjectWhoseEntryIsLostReadsAsGoingPrivateUntilItsNewSwitchStands(t *testing.T) {
 	r := newPublicRig(t)
 	r.create(t, "AA", owner)
@@ -369,6 +406,80 @@ func TestAPrivateProjectWhoseEntryIsLostReadsAsGoingPrivateUntilItsNewSwitchStan
 	r.requireCurrentEntry(t, "AA")
 	require.False(t, writer.Count.Lost("AA", r.newestRevision(t, "AA")), "AA's new switch reads as lost")
 	require.True(t, writer.Count.Lost("AA", committed), "a read from before the new switch takes AA for private")
+}
+
+func (r *rig) countedWriter(t *testing.T) *Writer {
+	t.Helper()
+	writer := r.restarted(t)
+	writer.Count = NewCount(CountConfig{Bucket: writer.Bucket, DB: writer.DB, Events: writer.Events, Logger: writer.Logger})
+	return writer
+}
+
+func TestASecondLossLeavesTheFirstLostRowLost(t *testing.T) {
+	r := newPublicRig(t)
+	writer := r.countedWriter(t)
+	r.finishedPrivate(t, writer, "ONE")
+	first := r.newestRevision(t, "ONE")
+	r.loseEntry(t, "ONE")
+	writer.pass(t.Context())
+	require.True(t, writer.Count.Lost("ONE", first))
+	r.finishSwitch(t, "ONE")
+	writer.pass(t.Context())
+	second := r.newestRevision(t, "ONE")
+	r.loseEntry(t, "ONE")
+	writer.pass(t.Context())
+	require.True(t, writer.Count.Lost("ONE", second))
+	require.True(t, writer.Count.Lost("ONE", first), "an answer that read the first lost row takes ONE for private after the second loss")
+	require.Contains(t, r.newestRow(t, "ONE"), " preparing")
+	require.False(t, writer.Count.Lost("ONE", r.newestRevision(t, "ONE")), "ONE's new switch reads as lost")
+}
+
+func TestALostEntryThatStandsAgainNoLongerReadsAsLost(t *testing.T) {
+	r := newPublicRig(t)
+	writer := r.countedWriter(t)
+	r.finishedPrivate(t, writer, "ONE")
+	earlier := r.newestRevision(t, "ONE")
+	r.loseEntry(t, "ONE")
+	writer.pass(t.Context())
+	r.finishSwitch(t, "ONE")
+	writer.pass(t.Context())
+	committed, entry := r.newestRevision(t, "ONE"), r.value(t, "ONE")
+	r.loseEntry(t, "ONE")
+	r.refusePreparationsOf(t, "ONE")
+	writer.pass(t.Context())
+	require.True(t, writer.Count.Lost("ONE", committed))
+	kv, err := r.admin.KeyValue(topology.PrivateProjectsBucket)
+	require.NoError(t, err)
+	_, err = kv.Put("ONE", []byte(entry))
+	require.NoError(t, err)
+	writer.pass(t.Context())
+	require.Equal(t, committed, r.newestRevision(t, "ONE"))
+	require.False(t, writer.Count.Lost("ONE", committed), "ONE reads as lost although its entry stands again")
+	require.True(t, writer.Count.Lost("ONE", earlier), "an answer that read the row before takes ONE for private")
+}
+
+func TestASwitchThatAnotherProcessEndsBesideALostEntryIsPutOffToTheNextPass(t *testing.T) {
+	r := newPublicRig(t)
+	writer := r.countedWriter(t)
+	r.setVisibility(t, "ONE", "private")
+	writer.pass(t.Context())
+	r.requireKeys(t, "ONE")
+	kv, err := r.admin.KeyValue(topology.PrivateProjectsBucket)
+	require.NoError(t, err)
+	require.NoError(t, kv.Delete("ONE"))
+	afterTheRead := storetest.NewCommitBetweenReads("project_privacy_preparations")
+	writer.DB = storetest.TracedStore(t, r.database, afterTheRead).Pool
+	afterTheRead.Arm(func() { r.finishSwitch(t, "ONE") })
+	writer.pass(t.Context())
+	require.True(t, afterTheRead.Fired())
+	require.Contains(t, r.newestRow(t, "ONE"), " committed", "control: the other process ended the switch after this pass had read it")
+	r.requireKeys(t)
+	require.True(t, writer.again, "a key that was put off waits for the usual time")
+	require.True(t, writer.Count.Lost("ONE", r.newestRevision(t, "ONE")), "ONE reads as private although its entry is lost and no new switch has begun")
+	writer.pass(t.Context())
+	require.Contains(t, r.newestRow(t, "ONE"), " preparing")
+	r.requireCurrentEntry(t, "ONE")
+	require.Equal(t, 1, strings.Count(r.logs.String(), "entry was lost"))
 }
 
 func TestALostEntryPreparationDoesNotReplaceAPersonsNewerDecision(t *testing.T) {

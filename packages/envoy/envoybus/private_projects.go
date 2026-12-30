@@ -18,7 +18,8 @@ type PrivateProjects struct {
 }
 
 // ProjectPrivacy is the database's newest switch and its project's Slack channels.
-// Deferred holds an entry whose project lock another transaction owns.
+// Deferred puts an entry off to a later pass: another transaction owns its project's lock, or
+// another process has changed its switch since the database was read.
 type ProjectPrivacy struct {
 	Explained     bool
 	Newest        int64
@@ -55,12 +56,13 @@ type StoredPrivateProject struct {
 	Entry    PrivateProjectEntry
 }
 
-// PreparePrivacy appends needed preparations before any entry is written. A held lock
-// returns that project's previous state with Deferred set, for the caller to retry last.
+// PreparePrivacy appends needed preparations before any entry is written. A project whose lock is
+// held, or whose switch has changed since the database was read, answers with Deferred set.
 // An error leaves out each project whose preparation failed and keeps the others' answers.
 type PreparePrivacy = func(context.Context, []MissingProject) (map[string]ProjectPrivacy, error)
 
 // PrivateProjectsSync reports the comparison and the exact entries and store it observed.
+// StoreID is empty while the list lacks its completion marker, since a listener then reads no list.
 // Again asks the caller to continue unfinished work without its normal interval.
 type PrivateProjectsSync struct {
 	Compared     bool

@@ -174,7 +174,7 @@ func (w *Writer) pass(ctx context.Context) {
 		syncErr = err
 	}
 	if w.Count != nil && ctx.Err() == nil {
-		if syncErr != nil {
+		if syncErr != nil && !errors.Is(syncErr, errUnprepared) {
 			synced.Compared = false
 		}
 		w.Count.Pass(ctx, synced, w.privacy)

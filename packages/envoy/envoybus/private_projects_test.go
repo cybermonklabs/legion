@@ -510,6 +510,7 @@ func TestASyncMarksNoBucketThatLacksAPrivateProject(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, synced.Unexplained, 1)
 	require.Zero(t, hub.marked(t), "the bucket reads as complete without BB, which is private")
+	require.Empty(t, synced.StoreID, "a list without its marker names a store to count on")
 	stands["BB"] = at(2, committed)
 	requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"BB"}}, stands)
 	require.NotZero(t, hub.marked(t))

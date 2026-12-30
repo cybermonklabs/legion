@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -14,10 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -148,6 +145,7 @@ func TestAStartTellsTheAccessAnswersWhatItsListWasComparedWith(t *testing.T) {
 			if click.status != http.StatusConflict || click.code() != started.answered {
 				t.Errorf("the owner makes TWO private: %d %s, want 409 %s", click.status, click.body, started.answered)
 			}
+			process.awaitLoggedLine(t, process.listeningWant())
 			if lines := process.linesMatching(refusedStart); len(lines) != 0 {
 				t.Errorf("Dispatch refused a start it made:\n%s", rawLines(lines))
 			}
@@ -203,6 +201,7 @@ func TestAStartWithTheSwitchOnServesWhileNATSIsAway(t *testing.T) {
 	}()
 	process, first := restored.start(t, relay.url)
 	first.require(t, process, http.StatusOK)
+	process.awaitLoggedLine(t, notComparedLine)
 	unchecked := logLine("dispatch: starting without having checked that Dispatch may write Envoy's list of private projects").at("WARNING")
 	if lines := process.linesMatching(unchecked); len(lines) != 1 {
 		t.Errorf("%d lines say that the login was not checked, want one:\n%s", len(lines), process.Output.String())
@@ -213,51 +212,75 @@ func TestAStartWithTheSwitchOnServesWhileNATSIsAway(t *testing.T) {
 	}
 }
 
-func TestTheCountAsksTheEventStoreAsTheReadLogin(t *testing.T) {
+func TestAnEventStoreThatDoesNotAnswerHoldsNoSwitchBack(t *testing.T) {
 	t.Parallel()
-	const reader, readerPassword = "example_reader", "example-reader-password"
-	for _, configured := range []struct {
-		name     string
-		switches map[string]string
-		env      map[string]string
-		login    string
-	}{
-		{"with a read login", privateSwitchOn(), map[string]string{"DISPATCH_CLICKHOUSE_READ_USER": reader, "DISPATCH_CLICKHOUSE_READ_PASSWORD": readerPassword}, reader + " " + readerPassword},
-		{"without one", privateSwitchOn(), nil, telemetrytest.Schema.User + " " + telemetrytest.Schema.Password},
-		{"with the switch to private turned off", map[string]string{}, nil, telemetrytest.Schema.User + " " + telemetrytest.Schema.Password},
+	eventStore := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "this event store answers nothing", http.StatusServiceUnavailable)
+	}))
+	testcleanup.Add(t, eventStore.Close)
+	restored := newRestoredStart(t)
+	for _, statement := range []string{
+		`update projects set visibility = 'private' where key = 'ONE'`,
+		`insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+			values ('ONE', 7, 'preparing', '` + privateStartOwner + `', now() - interval '91 minutes')`,
 	} {
-		t.Run(configured.name, func(t *testing.T) {
-			t.Parallel()
-			asked := make(chan string, 1)
-			eventStore := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				statement, _ := io.ReadAll(r.Body)
-				if strings.Contains(string(statement), "groupArray(project_key) FROM events.public_projects") {
-					select {
-					case asked <- r.Header.Get("X-ClickHouse-User") + " " + r.Header.Get("X-ClickHouse-Key"):
-					default:
-					}
-				}
-				http.Error(w, "this event store answers nothing", http.StatusServiceUnavailable)
-			}))
-			testcleanup.Add(t, eventStore.Close)
-			restored := newRestoredStart(t)
-			for _, statement := range []string{
-				`update projects set visibility = 'private' where key = 'ONE'`,
-				`insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
-					values ('ONE', 7, 'preparing', '` + privateStartOwner + `', now())`,
-			} {
-				if _, err := restored.database.Pool.Exec(t.Context(), statement); err != nil {
-					t.Fatalf("%s: %v", statement, err)
-				}
-			}
-			restored.env = configured.switches
-			maps.Copy(restored.env, eventStoreSettings(eventStore.URL))
-			maps.Copy(restored.env, configured.env)
-			process, first := restored.start(t, restored.nats)
-			first.require(t, process, http.StatusNotFound)
-			if login := testwait.Receive(t, "the count to ask the event store what it shows as public", asked); login != configured.login {
-				t.Errorf("the count asks the event store as %q, want %q", login, configured.login)
-			}
-		})
+		if _, err := restored.database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	restored.env = privateSwitchOn()
+	maps.Copy(restored.env, eventStoreSettings(eventStore.URL))
+	process, first := restored.start(t, restored.nats)
+	first.require(t, process, http.StatusNotFound)
+	late := logLine("dispatch: a project has been going private for more than 90 minutes").at("WARNING")
+	process.awaitLoggedLine(t, late.holding("project", "ONE").holding("missing", "Envoy, archive"))
+	if lines := rawLines(process.linesMatching(late)); strings.Contains(lines, "event store") || strings.Contains(lines, "event_store") {
+		t.Errorf("the alert names the event store:\n%s", lines)
+	}
+}
+
+func TestALongerListOfStoresChangesNothingForAPrivateProject(t *testing.T) {
+	t.Parallel()
+	restored := newRestoredStart(t)
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('TWO', 'Two', '` + privateStartOwner + `')`,
+		`update projects set visibility = 'private' where key in ('ONE', 'TWO')`,
+		`insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+			values ('ONE', 6, 'preparing', '` + privateStartOwner + `', now() - interval '3 hours'),
+				('ONE', 7, 'committed', '` + privateStartOwner + `', now() - interval '2 hours'),
+				('TWO', 8, 'preparing', '` + privateStartOwner + `', now() - interval '2 hours')`,
+		`insert into project_privacy_acks (project_key, revision, store, held, acked_at)
+			values ('ONE', 6, 'archive', 'held', now() - interval '2 hours')`,
+	} {
+		if _, err := restored.database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	_, js := streamCheckBus(t, restored.admin)
+	bucket, err := js.KeyValue(bus.PrivateProjectsBucket)
+	if err != nil {
+		t.Fatalf("open the private-projects bucket: %v", err)
+	}
+	if _, err := bucket.Put("ONE", []byte("7 committed")); err != nil {
+		t.Fatalf("put the key of ONE: %v", err)
+	}
+	restored.env = privateSwitchOn()
+	restored.env["DISPATCH_PRIVACY_STORES"] += ",catalogue/system:serviceaccount:stores:catalogue"
+	process, first := restored.start(t, restored.nats)
+	first.require(t, process, http.StatusNotFound)
+	process.awaitLoggedLine(t, logLine("dispatch: the private-projects bucket holds the private projects"))
+	late := logLine("dispatch: a project has been going private for more than 90 minutes").at("WARNING")
+	process.awaitLoggedLine(t, late.holding("project", "TWO").holding("missing", "archive, catalogue"))
+	if lines := process.linesMatching(late.holding("project", "ONE")); len(lines) != 0 {
+		t.Errorf("the alert, which names the projects in the order of their keys, names ONE before TWO, although ONE is private:\n%s", rawLines(lines))
+	}
+	answer := process.send(t, http.MethodGet, "/api/v2/projects/ONE/access", "", asUser(privateStartOwner))
+	var record model.ProjectAccess
+	if err := json.Unmarshal(answer.body, &record); err != nil || record.Visibility != model.ProjectPrivate || record.Closing != nil {
+		t.Errorf("the owner reads ONE's access: %d %s (%v), want private with no closing", answer.status, answer.body, err)
+	}
+	var rows int
+	if err := restored.database.Pool.QueryRow(t.Context(), `select count(*) from project_privacy_preparations where project_key = 'ONE'`).Scan(&rows); err != nil || rows != 2 {
+		t.Errorf("ONE has %d rows of its switch (%v), want the two from before the start", rows, err)
 	}
 }

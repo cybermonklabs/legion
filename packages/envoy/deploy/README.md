@@ -74,6 +74,7 @@ Where [the upgrade guide](../../../docs/site/src/content/docs/dispatch/running-d
 4. Before starting `legion-envoy-v51.1.1`, give it a NATS login that cannot write `envoy_private_projects`, or keep that list elsewhere until the current build runs.
    Preserve the original bucket's records through the restore and return them to the current build.
    No older build may delete a private project's entry.
+   Let nobody reach `legion-envoy-v51.1.1` either: it does not make a private project private again after the restore, so every full member can read it there until the current build runs.
    Then pull and start the older release with `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml pull dispatch` and `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml up -d --no-deps dispatch`.
 
 5. Once the guide's query answers `0`, start the deployer's service again, and let it start with the host.

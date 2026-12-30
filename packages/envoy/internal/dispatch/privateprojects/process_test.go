@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -73,7 +74,6 @@ func (r *countRig) live(t *testing.T, until time.Duration, processes ...*dispatc
 		r.clock.Advance(natsgrant.PrivateProjectsCopiesEvery)
 		for _, p := range processes {
 			p.Count.askServers(t.Context())
-			p.Count.askEventStore(t.Context())
 		}
 		if r.at()%passEvery != 0 && until-r.at() > lastPasses {
 			continue
@@ -284,6 +284,38 @@ func TestAStoreThatReportedBeforeARestoreReportsAgain(t *testing.T) {
 	r.report(t)
 	p.pass(t.Context())
 	require.Contains(t, r.newestRow(t, "ONE"), " committed")
+}
+
+func TestAPreparationThatFailsHoldsUpNoOtherProjectsSwitch(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t)
+	p := r.startProcess(t, "writer")
+	r.finishedPrivate(t, p.Writer, "PUB")
+	began := r.counting(t, p)
+	r.live(t, began+29*time.Minute, p)
+	r.loseEntry(t, "PUB")
+	r.refusePreparationsOf(t, "PUB")
+	r.requirePrivateFirstAt(t, began+envoyWait, p)
+	require.Contains(t, p.logs.String(), "refused preparation", "control: the database refused the other project's new preparation")
+	r.requireKeys(t, "ONE")
+}
+
+func TestNoSwitchEndsOnAListThatAnotherProjectsPreparationLeavesUnmarked(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t)
+	p := r.startProcess(t, "writer")
+	r.finishedPrivate(t, p.Writer, "PUB")
+	require.NoError(t, r.admin.DeleteKeyValue(topology.PrivateProjectsBucket))
+	r.provision(t)
+	allow := r.refusePreparationsOf(t, "PUB")
+	r.live(t, r.counting(t, p)+envoyWait+time.Minute, p)
+	r.requireKeys(t, "ONE")
+	r.requireGoingPrivate(t)
+	require.Equal(t, []string{missingEnvoy}, p.Count.Missing("ONE", r.newestRevision(t, "ONE"), envoyWait))
+	allow()
+	p.pass(t.Context())
+	r.requireKeys(t, "ONE", "PUB")
+	r.requirePrivateFirstAt(t, r.at()+envoyWait, p)
 }
 
 func TestARepairThatCannotEndHoldsUpNoOtherProjectsSwitch(t *testing.T) {

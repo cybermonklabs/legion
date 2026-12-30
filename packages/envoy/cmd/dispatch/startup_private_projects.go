@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -42,15 +41,7 @@ func (state *startupState) openPrivateProjects() (closeBucket func()) {
 	if state.boot.PrivateSwitch {
 		state.checkPrivateProjectsGrant(bucket)
 	}
-	count.Bucket, count.EventStore = bucket, privateprojects.NoEventStore
-	if clickHouse := state.boot.ClickHouse; clickHouse.Enabled() {
-		store, err := privateprojects.NewEventStore(clickHouse.URL, cmp.Or(clickHouse.Read, clickHouse.Schema))
-		if err != nil {
-			slog.Error("dispatch: read the event store's public projects", "error", err)
-			state.exitBoot()
-		}
-		count.EventStore = store.Public
-	}
+	count.Bucket = bucket
 	state.privateProjects = bucket
 	state.privateSwitches = privateprojects.NewCount(count)
 	return func() { closeNATSOnExit(clock.Real(), "private-projects", bucket.Close) }

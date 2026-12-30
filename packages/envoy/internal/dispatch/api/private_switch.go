@@ -87,7 +87,7 @@ func refuseSharedSlackChannel(ctx context.Context, tx pgx.Tx, key string) error 
 	if err != nil || channel == "" {
 		return err
 	}
-	return core.Errorf(apicode.PrivateSwitchSlackChannel, "the Slack channel %s belongs to another private project", channel)
+	return core.Errorf(apicode.PrivateSwitchSlackChannel, "Slack channel %s belongs to another private project", channel)
 }
 
 func (s *server) privateSwitchesCompared() bool {
