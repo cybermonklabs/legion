@@ -17,6 +17,7 @@ import {
 import { settledInRealTime, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { settled } from "@legion/test-fixtures/wait";
 import { type CommentOwner, commentFrame } from "../test/comment-frames";
+import { RecordedDispatch } from "../test/recorded-dispatch";
 import {
   ACCEPT_WITHDRAWN,
   type AcceptedUserTurnDelivery,
@@ -279,6 +280,61 @@ test.each([
   }
   expect(forgotten).toEqual(refused.keeps ? [] : [`${MESSAGE}#1`]);
 });
+
+for (const [kind, frame] of [
+  ["message", personSends("!make deploy")],
+  ["post", personPosts("!make deploy")],
+] as const) {
+  test.each([
+    { ending: "is the turn when its kept request is sent again", isKept: true },
+    { ending: "is a card, and no turn, once that request is gone", isKept: false },
+  ])(`a ${kind} whose take lost its answer $ending`, async ({ isKept }) => {
+    const stored = new RecordedDispatch();
+    stored.stores(frame);
+    let losesAnswers = true;
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const answer = await stored.answer(new URL(String(input)), init);
+      if (answer === undefined) throw new Error(`no route for ${String(input)}`);
+      if (losesAnswers) throw new TypeError("The socket connection was closed unexpectedly");
+      return answer;
+    }) as typeof fetch;
+    const dispatch = async (deadlineMs: number) =>
+      new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
+        deadlineMs,
+        writeRetry: { ...DISPATCH_WRITE_RETRY, pause: async () => undefined },
+      });
+    let kept: RetainedUserTurnRequest | undefined;
+    const frameComes = (session: ReturnType<typeof host>) =>
+      acceptUserTurn({
+        ...session,
+        rendered: renderInbound(frame, SESSION, DIRECT),
+        retained: {
+          request: async (_delivery, create) => {
+            kept ??= create?.();
+            return kept;
+          },
+          forget: async () => {
+            kept = undefined;
+          },
+        },
+      });
+
+    const first = host({ dispatch });
+    await expect(frameComes(first)).rejects.toBeInstanceOf(DispatchWriteUnsettledError);
+    losesAnswers = false;
+    if (!isKept) kept = undefined;
+    const takes = stored.accepts.length;
+    const back = host({ dispatch, handledAlready: isKept ? [...first.recorded] : [] });
+    const accepted = taken(await frameComes(back));
+
+    expect(stored.accepts).toHaveLength(takes + 1);
+    expect(accepted?.turn).toEqual(
+      isKept ? { body: "!make deploy", messageId: MESSAGE, mode: "steer" } : undefined
+    );
+    expect(back.refusals.map(({ reason }) => reason)).toEqual(isKept ? [] : ["failed"]);
+    expect(kept === undefined).toBe(!isKept);
+  });
+}
 
 test("an attempt this session already handled is never accepted twice", async () => {
   const session = host({ handledAlready: [`${MESSAGE}#1`] });

@@ -25,7 +25,7 @@ import (
 )
 
 func TestTaskCutoverCannotIntroduceAnUncertifiedQualifiedNeed(t *testing.T) {
-	apitest.UseQualifiedNeedWriterSchema(t, 26)
+	apitest.UseQualifiedNeedWriterSchema(t, 27)
 	rig := testserver.NewTaskWorkflowRig(t)
 	source := testserver.NewDependencyPlanIssue(t, rig.RouteTour, "source")
 	reference := "dispatch://" + source.Issue.Key
@@ -645,7 +645,7 @@ func TestKeyedImportedPlanTextReplayChecksTheCurrentHolder(t *testing.T) {
 	}), importID, planID, 1)
 	const oldSession, newSession = "session-architect", "session-architect-replacement"
 	key := uuid.NewString()
-	put := func(session, requestKey string) *httptest.ResponseRecorder {
+	put := func(session, requestKey, invocation string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := rig.RequestFor(t, http.MethodPut, "/plans/"+planID, rig.Daemon, map[string]any{
 			"source": "owner", "plan_group": "owner", "generation": 1, "tasks": []any{},
@@ -655,15 +655,25 @@ func TestKeyedImportedPlanTextReplayChecksTheCurrentHolder(t *testing.T) {
 		if requestKey != "" {
 			request.Header.Set(contracts.IdempotencyKeyHeader, requestKey)
 		}
+		if invocation != "" {
+			request.Header.Set(contracts.DispatchInvocationIDHeader, invocation)
+			request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
+		}
 		return rig.Serve(request)
 	}
-	first := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "select edited text with a key", put(oldSession, key), http.StatusOK))
+	first := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "select edited text with a key", put(oldSession, key, ""), http.StatusOK))
 	if first.Version == nil || *first.Version != 2 || len(first.Attempts) != 1 || first.Attempts[0].Attempt != attemptID {
 		t.Fatalf("the first keyed write did not return the expected selected revision and running custody: %+v", first)
 	}
-	again := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "authorized holder can replay with the same key", put(oldSession, key), http.StatusOK))
+	again := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "authorized holder can replay with the same key", put(oldSession, key, ""), http.StatusOK))
 	if !reflect.DeepEqual(again, first) {
 		t.Fatalf("same holder got %+v from the keyed retry, want %+v", again, first)
+	}
+	const invocation = "plan-text-edit"
+	stepped := apitest.WantStatus(t, "the holder sends the edit as a step", put(oldSession, key, invocation), http.StatusOK)
+	repeated := apitest.WantStatus(t, "the holder repeats the step", put(oldSession, key, invocation), http.StatusOK)
+	if apitest.Replayed(stepped) || !apitest.Replayed(repeated) || !reflect.DeepEqual(apitest.DecodeBody[model.PlanRecord](t, repeated), first) {
+		t.Fatalf("the step answered %s and its repeat %s with headers %v, want one stored step of the selection %+v", stepped.Body, repeated.Body, repeated.Header(), first)
 	}
 	before, err := core.CurrentTaskArchitectForTest(t.Context(), rig.Database.Pool, issue)
 	if err != nil || before != oldSession {
@@ -677,11 +687,14 @@ func TestKeyedImportedPlanTextReplayChecksTheCurrentHolder(t *testing.T) {
 	if got := readCustody(); err != nil || after != newSession || after == before || got == nil || got.Attempt != custody.Attempt {
 		t.Fatalf("failed to replace the proven holder while keeping its attempt: before %q, after %q (%v), slot %+v", before, after, err, got)
 	}
-	apitest.WantStatus(t, "the old holder cannot replay without a key", put(oldSession, ""), http.StatusForbidden)
+	apitest.WantStatus(t, "the old holder cannot replay without a key", put(oldSession, "", ""), http.StatusForbidden)
 	t.Run("a keyed receipt cannot bypass the replaced holder", func(t *testing.T) {
-		apitest.WantStatus(t, "the old holder cannot replay with its original key", put(oldSession, key), http.StatusForbidden)
+		apitest.WantStatus(t, "the old holder cannot replay with its original key", put(oldSession, key, ""), http.StatusForbidden)
 	})
-	apitest.WantStatus(t, "the replacement holder can obtain the exact selection", put(newSession, ""), http.StatusOK)
+	t.Run("a stored step cannot bypass the replaced holder", func(t *testing.T) {
+		apitest.WantStatus(t, "the old holder cannot replay its step", put(oldSession, key, invocation), http.StatusForbidden)
+	})
+	apitest.WantStatus(t, "the replacement holder can obtain the exact selection", put(newSession, "", ""), http.StatusOK)
 }
 
 func TestOrdinaryPlanWritesStillUseKeyedReplay(t *testing.T) {
@@ -774,67 +787,16 @@ func TestTaskCutoverContinuationRequiresTheExactImplementation(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)
 			issue := rig.Issue.Key
-			team, plan, imported, build := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 			actor := rig.Worker(t, "session-0123456789abcdef")
-			var task string
-			if err := rig.Database.Pool.QueryRow(t.Context(), `select 'converted-' || md5(jsonb_build_array($1::text, 1, 'default', 2)::text)`, issue).Scan(&task); err != nil {
-				t.Fatal(err)
-			}
-			tester := map[string]any{"id": task, "role": "tester", "type": "testing", "merges": false, "workspace": "issue", "model": "provider/test"}
-			tasks := []map[string]any{tester}
-			var attempts, inputs []map[string]any
-			if mode != "empty plan" {
-				tester["needs"], tester["attests"] = []string{"default"}, []string{"default"}
-				tasks = append([]map[string]any{{"id": "default", "role": "implementer", "merges": false}}, tasks...)
-				attempts = []map[string]any{{"id": build, "task": "default", "team_run": team, "current": true, "decision": "pass",
-					"launches": []map[string]any{{"number": 1, "session": "session-first-worker", "binding_id": uuid.NewString(),
-						"agent_key": "implementer", "placement": map[string]any{"workspace": "issue", "place_key": "legion/" + issue}}},
-					"report": map[string]any{"id": uuid.NewString(), "issue": issue, "run": build, "launch": 1, "session": "session-first-worker",
-						"status": "applied", "summary": "Built", "body": "", "commit": apitest.TaskWorkflowHead}}}
-				inputs = []map[string]any{{"attempt": build, "attests": true}}
-			} else {
-				attempts = []map[string]any{}
-			}
-			original := map[string]any{"import_id": imported, "team_run": team,
-				"plan": map[string]any{"id": plan, "source": "default", "generation": 1, "tasks": tasks}, "attempts": attempts}
-			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, original), imported, plan, 1)
-			id := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")), []byte(issue+"/1/default/step/2/1"))
-			binding := uuid.NewSHA1(id, []byte("launch/1")).String()
-			agent := "legion-leg-leg-1-tester"
-			step := apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue))), map[string]any{
-				"role": "tester", "type": "testing", "agent": agent})
-			place := map[string]any{"workspace": "issue", "place_key": "legion/" + issue, "revision": apitest.TaskWorkflowHead}
-			launch := map[string]any{"number": 1, "binding_id": binding, "agent_key": agent, "session": actor.Token, "placement": place}
-			attempt := map[string]any{"id": id.String(), "task": task, "team_run": team, "current": true, "role": "tester", "type": "testing",
-				"legacy_task": "default", "legacy_place": 2, "started_at": apitest.StepStart, "launches": []map[string]any{launch}}
-			if len(inputs) > 0 {
-				attempt["inputs"] = inputs
-			}
-			var handoff string
-			if mode == "earlier pass" {
-				if err := rig.Database.Pool.QueryRow(t.Context(), `insert into handoffs (issue_key, phase, version, body, author, step_session)
-					values ($1,'test',1,'{"tested":"HEAD"}',jsonb_build_object('kind','session','id',$2::text),$2) returning id::text`, issue, actor.Token).Scan(&handoff); err != nil {
-					t.Fatal(err)
-				}
-				step = apitest.WithFields(step, map[string]any{"ended_at": apitest.StepEnd, "result": "passed", "report": handoff, "session": actor.Token})
-				attempt["report"] = map[string]any{"id": uuid.NewSHA1(id, []byte("settled report")).String(), "run": id.String(), "issue": issue,
-					"launch": 1, "session": actor.Token, "summary": "Tested", "body": `{"tested":"HEAD"}`, "verdict": "pass", "commit": apitest.TaskWorkflowHead,
-					"status": "applied", "handoff_id": handoff, "handoff_version": 1}
-			}
-			rig.WriteStep(t, rig.Issue, id.String(), step)
-			commits := map[string]any{"start_commit": apitest.TaskWorkflowHead}
-			if handoff != "" {
-				commits["end_commit"] = apitest.TaskWorkflowHead
-			}
-			written := rig.Send(t, rig.StepRoute(t, testserver.TourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set"}),
-				testserver.StepWriteOf(rig.Issue, id.String(), commits), "")
-			apitest.WantStatus(t, "publish the earlier daemon's exact checkout commits", written, http.StatusOK)
+			continuation := testserver.PrepareTaskContinuation(t, rig, actor.Token, mode != "empty plan", mode == "earlier pass")
+			attempt := continuation.Attempt
+			launch := attempt["launches"].([]map[string]any)[0]
+			place := launch["placement"].(map[string]any)
 			put := func(a map[string]any) *httptest.ResponseRecorder {
-				return rig.Call(t, http.MethodPut, "/workflow/import/continuation", rig.Daemon, map[string]any{
-					"import_id": imported, "plan_id": plan, "generation": 1, "start": 1, "attempt": a})
+				return rig.Call(t, http.MethodPut, "/workflow/import/continuation", rig.Daemon, continuation.Body(a))
 			}
 			if mode == "native winner" {
-				rig.Take(t, task, team)
+				rig.Take(t, attempt["task"].(string), attempt["team_run"].(string))
 				before := rig.Snapshot(t)
 				apitest.WantStatus(t, "native winner", put(attempt), http.StatusConflict)
 				if !reflect.DeepEqual(before, rig.Snapshot(t)) {
@@ -850,14 +812,16 @@ func TestTaskCutoverContinuationRequiresTheExactImplementation(t *testing.T) {
 			}
 			if report, ok := attempt["report"].(map[string]any); ok {
 				apitest.WantStatus(t, "changed earlier report", put(apitest.WithFields(attempt, map[string]any{"report": apitest.WithFields(report, map[string]any{"body": "different"})})), http.StatusConflict)
+				unborn := apitest.NextIssueKey(t, rig.Database, core.LegionProjectOfForTest(issue))
+				apitest.WantStatus(t, "another issue's report", put(apitest.WithFields(attempt, map[string]any{"report": apitest.WithFields(report, map[string]any{"issue": unborn})})), http.StatusConflict)
 			}
-			apitest.CheckImportReceipt(t, put(attempt), imported, plan, 1)
-			apitest.CheckImportReceipt(t, put(attempt), imported, plan, 0)
-			if handoff != "" {
+			apitest.CheckImportReceipt(t, put(attempt), continuation.Import, continuation.Plan, 1)
+			apitest.CheckImportReceipt(t, put(attempt), continuation.Import, continuation.Plan, 0)
+			if continuation.Handoff != "" {
 				var saved, session string
 				if err := rig.Database.Pool.QueryRow(t.Context(), `select handoff_id::text, session from workflow_run_reports join workflow_run_launches
-					using (issue_key,run_id,launch) where issue_key = $1 and run_id = $2`, issue, id.String()).Scan(&saved, &session); err != nil || saved != handoff || session != actor.Token {
-					t.Fatalf("saved handoff %q and worker %q, want %q and %q: %v", saved, session, handoff, actor.Token, err)
+					using (issue_key,run_id,launch) where issue_key = $1 and run_id = $2`, issue, attempt["id"]).Scan(&saved, &session); err != nil || saved != continuation.Handoff || session != actor.Token {
+					t.Fatalf("saved handoff %q and worker %q, want %q and %q: %v", saved, session, continuation.Handoff, actor.Token, err)
 				}
 			}
 		})

@@ -43,7 +43,14 @@ import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { runStops, type Stop } from "./cleanup-sequence"
-import { holdFiles, queueAppServer, queuedCalls, takeCall } from "./codex-queue-standin"
+import {
+  clientIdOf,
+  holdFiles,
+  queueAppServer,
+  queuedCalls,
+  storeCall,
+  takeCall,
+} from "./codex-queue-standin"
 import { codexRecordOutage } from "./codex-record-outage"
 import {
   ISSUE_MESSAGE_TOPIC,
@@ -306,6 +313,7 @@ export interface QueueRun {
 export interface RelayedFrame {
   readonly subject: string
   readonly payload: string
+  readonly scopeSubject?: string
   readonly storedAt?: string
   readonly seq?: number
   readonly delivered?: number
@@ -515,7 +523,7 @@ exit "$(cat "$call/exit")"
         runs.push({
           thread: words[words.indexOf("--thread") + 1],
           message: message.slice("--message=".length),
-          clientId: Bun.randomUUIDv7(),
+          clientId: clientIdOf(queue, basename(call)),
           pid: Number(readFileSync(join(call, "pid"), "utf8")),
           end({ code, stderr } = STORED) {
             writeFileSync(join(call, "stderr"), stderr)
@@ -779,6 +787,14 @@ exit "$(cat "$call/exit")"
       readonly clientId: string
     }[] = []
     let nativeTaken = 0
+    let cutAdd:
+      | { readonly isStored: boolean; readonly closes: boolean; readonly arrived: () => void }
+      | undefined
+    const cutNextAdd = (isStored: boolean, closes = false): Promise<void> => {
+      const { promise, resolve } = Promise.withResolvers<void>()
+      cutAdd = { isStored, closes, arrived: resolve }
+      return promise
+    }
     const nextNativeRun = async () => {
       const run = await waitUntil("another native Codex queue input", () => nativeRuns[nativeTaken])
       nativeTaken += 1
@@ -839,7 +855,17 @@ exit "$(cat "$call/exit")"
               )
               return
             }
-            nativeRuns.push({ thread, message: input.text, clientId })
+            const cut = cutAdd
+            cutAdd = undefined
+            if (cut?.isStored !== false) {
+              storeCall(queue, { id: clientId, thread, text: input.text })
+              nativeRuns.push({ thread, message: input.text, clientId })
+            }
+            if (cut !== undefined) {
+              cut.arrived()
+              if (cut.closes) connection.close()
+              return
+            }
             connection.send(
               JSON.stringify({
                 id,
@@ -1018,11 +1044,14 @@ exit "$(cat "$call/exit")"
       end,
       subscribed,
       takesNoMail,
-      recordOutage: () => codexRecordOutage(codexHostRecordsFile(state, session())),
+      recordOutage: (of: string = session()) => codexRecordOutage(codexHostRecordsFile(state, of)),
+      cannotRead: (left: string): boolean =>
+        stderr?.text().includes(`Codex session ${left} cannot be read`) === true,
       waitsForRecords,
       send,
       nextRun,
       nextNativeRun,
+      cutNextAdd,
       handOver,
       nativeQueue,
       relay,

@@ -941,6 +941,10 @@ describe("a Stop says only what it knows", () => {
         await settlement(back, again);
         expect(back.settled(again)).toEqual(["done"]);
         expect(runsIn(cwd)).toBe("");
+        await until(
+          "the person to hear of the command",
+          rowProbe(() => dispatch.replies.length > 0)
+        );
         expect(dispatch.replies.map(({ body }) => body)).toEqual([
           expect.objectContaining({ attempt: 1, ...told }),
         ]);

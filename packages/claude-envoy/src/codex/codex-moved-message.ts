@@ -10,12 +10,13 @@ async function itemOf(
 ): Promise<CodexInboxItem> {
   if (item.identity === undefined) {
     const content = await runtime.card(identity, item.content)
-    return { ...item, content, cardIdentity: identity }
+    return { ...item, content, cardIdentity: identity, cameByMove: true }
   }
   const { take } = item
   return {
     ...item,
     identity,
+    cameByMove: true,
     ...(take === undefined ? {} : { take: { ...take, sessionId: identity.sessionId } }),
   }
 }

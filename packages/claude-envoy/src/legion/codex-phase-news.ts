@@ -17,10 +17,9 @@ import { setTimeout as delay } from "node:timers/promises"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import type { RetainedUserTurnRequest } from "@legion/pi-shared/accept-user-turn"
 import { z } from "zod"
-import { retryHookTake } from "../codex/codex-inbox"
-import { hasCodexHostRecords, threadIdShape } from "../codex/codex-thread-id"
+import { recordCodexTake, retryHookTake } from "../codex/codex-inbox"
+import { threadIdShape } from "../codex/codex-thread-id"
 import { withStagedStateFile } from "../session-state"
-import { recordTakenMessage } from "../taken-messages"
 
 const JOURNAL_BUSY_MS = 500
 const JOURNAL_RETRY_MS = 50
@@ -734,13 +733,10 @@ export async function recordManagedCodexNativeTake(
   const handoff = await readManagedCodexHandoffByClient(source, clientId)
   if (handoff === null) return
   await acceptManagedCodexAdmission(source, clientId)
-  const stateDirectory = dirname(dirname(handoff.inbox))
-  if (!hasCodexHostRecords(stateDirectory, source.sessionID)) {
-    await recordTakenMessage(stateDirectory, {
-      sessionId: source.sessionID,
-      messageId: handoff.messageId,
-    })
-  }
+  await recordCodexTake(dirname(dirname(handoff.inbox)), {
+    sessionId: source.sessionID,
+    messageId: handoff.messageId,
+  })
 }
 
 export async function readPreparedCodexHandoffs(
@@ -791,15 +787,26 @@ export async function retryManagedCodexAdmission(
   clientId: string,
 ): Promise<void> {
   return withPhaseNews(source, (database) => {
-    database.run(
-      `
-      UPDATE managed_handoff SET admission = 'prepared'
-      WHERE claim_token = ? AND client_id = ? AND admission = 'attempted'
-        AND sequence IN (SELECT sequence FROM phase_input WHERE generation <= ?
-          AND settled = 0 AND host_confirmed = 0)
-    `,
-      [source.claimToken, clientId, source.generation],
-    )
+    database.transaction(() => {
+      database.run(
+        `
+        UPDATE phase_input SET settled = 0
+        WHERE generation <= ? AND host_confirmed = 0
+          AND sequence IN (SELECT sequence FROM managed_handoff
+            WHERE claim_token = ? AND client_id = ?)
+      `,
+        [source.generation, source.claimToken, clientId],
+      )
+      database.run(
+        `
+        UPDATE managed_handoff SET admission = 'prepared'
+        WHERE claim_token = ? AND client_id = ? AND admission <> 'prepared'
+          AND sequence IN (SELECT sequence FROM phase_input
+            WHERE generation <= ? AND host_confirmed = 0)
+      `,
+        [source.claimToken, clientId, source.generation],
+      )
+    })()
   })
 }
 

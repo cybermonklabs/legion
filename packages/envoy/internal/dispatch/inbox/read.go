@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -299,6 +300,7 @@ type columns struct {
 	snapshot                              string
 	total, asksWaiting, threadsUnread     int
 	byType                                map[string]int
+	visibility                            []byte
 	entries, asks, replies, sides         []pgtype.UndecodedBytes
 	askBlocks, commentBlocks              []pgtype.UndecodedBytes
 	edits, followers, reaches             []pgtype.UndecodedBytes
@@ -314,7 +316,7 @@ func (c *columns) targets(counting bool) []any {
 		return head
 	}
 	return append(head,
-		&c.entries, &c.asks, &c.replies, &c.sides, &c.askBlocks, &c.commentBlocks,
+		&c.visibility, &c.entries, &c.asks, &c.replies, &c.sides, &c.askBlocks, &c.commentBlocks,
 		&c.edits, &c.followers, &c.reaches, &c.parts, &c.rewrites, &c.backlinks,
 		&c.reviews, &c.requests, &c.versions,
 		&c.threads, &c.answers, &c.threadRanks, &c.agents, &c.titles,
@@ -339,6 +341,10 @@ func scanPage(rows pgx.Rows, built statement) (Page, error) {
 	}
 	if built.counting {
 		return page, nil
+	}
+	var err error
+	if page.Viewer, err = access.ArgumentViewer(c.visibility); err != nil {
+		return Page{}, err
 	}
 	// The records are decoded after the row's connection goes back to the pool, so they decode with
 	// a type map of their own: a connection's map memoizes plans and is not safe to share.

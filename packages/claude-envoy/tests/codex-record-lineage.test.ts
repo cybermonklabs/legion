@@ -205,6 +205,23 @@ test("a fork takes mail once a broken row behind it is put right in the same fil
   expect(await run.relay(inherited)).toBe("done")
 })
 
+test("a fork takes mail although the first row of the rollout behind it is broken", async () => {
+  const run = open(FORK)
+  const cards = {
+    inherited: run.mail("evt-inherited", "shown to the source before the fork"),
+    unseen: run.mail("evt-unseen", "never shown"),
+  }
+  const source = run.rollout({ thread: THREAD, made: 1 })
+  source.append(...inputRows(run.card(cards.inherited)))
+  const fork = run.rollout({ made: 2, base: source.here(), forkedFrom: THREAD })
+  const broken = readFileSync(source.path)
+  broken[0] = "x".charCodeAt(0)
+  writeFileSync(source.path, broken)
+  await run.start(fork)
+  expect(run.takesNoMail()).toBe(false)
+  expect(await run.fates(cards)).toEqual({ inherited: "done", unseen: "queued" })
+})
+
 type Conversation = ReturnType<typeof open>
 
 async function handed(

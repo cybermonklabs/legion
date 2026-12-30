@@ -29,7 +29,7 @@ After the restart the conversation must have the message exactly once, and Envoy
 - If PostgreSQL has the line, nothing shows again.
   That is so after the kill in the commit, which PostgreSQL ends without the program.
 
-- If it has not, the message comes again, and says that it may be a repeat and what to check first.
+- If it has not, the message comes again, and says that it may be a repeat.
 
 At the end the message comes once more, and nothing changes.
 

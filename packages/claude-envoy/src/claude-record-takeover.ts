@@ -6,6 +6,7 @@ import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import {
   computeLegacyTakeover,
+  legacyCardIdentity,
   needsLegacyTakeover,
 } from "@legion/envoy-client/host/legacy-takeover"
 import {
@@ -30,7 +31,7 @@ import type { HostFileRecords } from "./host-file-records"
 import {
   type ReplayStateFile,
   type ReplayStateWriter,
-  readReplayState,
+  readKeptReplayState,
   replayStateFile,
 } from "./replay-state"
 import type { TakenLines } from "./taken-lines"
@@ -130,9 +131,10 @@ export async function takeOverClaudeRecords(options: {
     const turnsPath = userTurnStateFile(options.stateDirectory, binding.sessionId)
     const takesPath = takenMessagesDirectory(options.stateDirectory, binding.sessionId)
     const sources: LegacySourcePosition[] = []
-    const [replaySource, turnsFile] = await Promise.all([source(replayPath), source(turnsPath)])
-    const replay: ReplayStateFile =
-      replaySource === undefined ? { ledger: [] } : await readReplayState(replayPath)
+    const [replayFile, turnsFile] = await Promise.all([source(replayPath), source(turnsPath)])
+    const kept = replayFile === undefined ? undefined : await readKeptReplayState(replayPath)
+    const replaySource = kept === undefined ? undefined : replayFile
+    const replay: ReplayStateFile = kept ?? { ledger: [] }
     const olderTurns = turnsFile === undefined ? undefined : await readOlderUserTurnState(turnsPath)
     const turns: UserTurnStateFile = olderTurns ?? { handled: [], commands: [], rows: [] }
     if (turns.waiting !== undefined) {
@@ -224,12 +226,8 @@ export async function takeOverClaudeRecords(options: {
     const attempts = new Map<string, { readonly id: string; readonly attempt: number }>()
     const firstAttempt = firstAttempts(turns.handled, commandStates.keys())
     for (const key of new Set([...turns.handled, ...commandStates.keys()])) {
-      const match = /^(.+)#([1-9][0-9]*)$/.exec(key)
-      const id = match?.[1]
-      const attempt = Number(match?.[2])
-      if (id === undefined || !Number.isSafeInteger(attempt))
-        return { kind: "unavailable", reason: "Legacy Dispatch attempt has invalid attribution" }
-      attempts.set(key, { id, attempt })
+      const end = key.lastIndexOf("#")
+      attempts.set(key, { id: key.slice(0, end), attempt: Number(key.slice(end + 1)) })
     }
     const olderPeople = [...attempts.values()].flatMap(({ id, attempt }) =>
       (["aside", "steer"] as const).map((mode) => personIdentity(binding, id, attempt, mode)),
@@ -326,6 +324,10 @@ export async function takeOverClaudeRecords(options: {
     )
     if (confirmed.kind === "unavailable") return confirmed
     const effects = confirmed.kind === "found" ? confirmed.value : []
+    const keysByEvent = new Map<string, string>()
+    for (const { event_id: eventId, dedupe_key: key } of replay.ledger) {
+      if (eventId !== undefined && key !== undefined) keysByEvent.set(eventId, key)
+    }
     const imports: HostRecord[] = []
     for (const [index, { identity, legacy }] of unhandled.entries()) {
       const effect = effects[index]
@@ -339,7 +341,10 @@ export async function takeOverClaudeRecords(options: {
           binding,
           "completion",
           {
-            identity,
+            identity: legacyCardIdentity(
+              identity,
+              identity.dedupeKey ?? keysByEvent.get(identity.eventId ?? ""),
+            ),
             confirmation: "confirmed",
             outcome:
               legacy === true

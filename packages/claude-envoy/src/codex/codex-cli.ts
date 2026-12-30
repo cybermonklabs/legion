@@ -6,6 +6,7 @@ import { createConnection, type Socket } from "node:net"
 import { dirname, isAbsolute, join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { z } from "zod"
+import { readKeptTextSync } from "../kept-file"
 import {
   codexPhaseNewsDirectory,
   type PhaseSource,
@@ -17,7 +18,7 @@ import {
   readPrivateRoleState,
 } from "../legion/codex-role-binding"
 import { withStagedStateFile, writeAtomicStateFile } from "../session-state"
-import { QUEUE_RUN_MAX_MS } from "./codex-inbox"
+import { QUEUE_RUN_MAX_MS } from "./codex-run-claims"
 
 const UNIX_REMOTE_PREFIX = "unix://"
 
@@ -57,6 +58,10 @@ function childEnv(command: CodexCommand): Record<string, string> {
 
 export class CodexQueueRefusedError extends Error {
   override readonly name = "CodexQueueRefusedError"
+}
+
+export class CodexQueueUnansweredError extends Error {
+  override readonly name = "CodexQueueUnansweredError"
 }
 
 const QUEUE_FULL_STDERR =
@@ -349,6 +354,7 @@ export async function queueCodexRelayDelivery(
   signal: AbortSignal,
   prepared?: CodexRelayBinding,
   admission?: CodexQueueAdmission,
+  clientId: string = admission?.clientId ?? Bun.randomUUIDv7(),
 ): Promise<void> {
   if (!isCodexQueueRemote(remote)) throw new Error("The Codex relay requires a private Unix queue")
   const socketPath = remote.slice(UNIX_REMOTE_PREFIX.length)
@@ -362,7 +368,6 @@ export async function queueCodexRelayDelivery(
   }
   const bound = AbortSignal.any([signal, AbortSignal.timeout(QUEUE_RUN_MAX_MS)])
   bound.throwIfAborted()
-  const clientId = admission?.clientId ?? Bun.randomUUIDv7()
   if (!relayClientID.safeParse(clientId).success) throw new Error("Invalid native Codex client ID")
   const directory = codexPhaseNewsDirectory(home, threadId)
   const receiptsRoot = await lstat(dirname(directory))
@@ -465,6 +470,9 @@ export async function queueCodexRelayDelivery(
     )
     try {
       await reply.promise
+    } catch (error) {
+      if (!submitted || refused) throw error
+      throw new CodexQueueUnansweredError(messageFor(error), { cause: error })
     } finally {
       bound.removeEventListener("abort", stop)
       socket.terminate()
@@ -506,14 +514,16 @@ export function readSpilledEnding(text: string): SpilledEndingAt | undefined {
   }
 }
 
-export function readSpilledText(ending: SpilledEndingAt, head: string): string | undefined {
-  let text: string
-  try {
-    text = readFileSync(ending.file, "utf8")
-  } catch {
-    return undefined
-  }
-  return Buffer.byteLength(text) === ending.bytes && text.startsWith(head) ? text : undefined
+export function readSpilledText(
+  { file, bytes }: SpilledEndingAt,
+  head: string,
+): string | undefined {
+  const text = readKeptTextSync(file, (whole) => {
+    const held = Buffer.byteLength(whole)
+    if (held !== bytes) throw new Error(`it holds ${held} bytes of ${bytes}`)
+    return whole
+  })
+  return text?.startsWith(head) === true ? text : undefined
 }
 
 export function fitArgument(text: string, spillDirectory: string | undefined): string {
@@ -712,15 +722,24 @@ const QueuePage = z.object({
   data: z.array(
     z.object({
       id: z.string(),
+      clientUserMessageId: z.string().nullish(),
       input: z.array(z.object({ text: z.string().optional() }).passthrough()),
     }),
   ),
   nextCursor: z.string().nullish(),
 })
 
+const QueueRemoval = z.object({ deleted: z.boolean() })
+
+export interface QueuedInput {
+  readonly id: string
+  readonly clientId: string | undefined
+  readonly text: string
+}
+
 export interface CodexQueueReader {
-  holds(threadId: string, isIt: (input: string) => boolean): Promise<boolean>
-  take(threadId: string, isIt: (input: string) => boolean): Promise<boolean>
+  list(threadId: string): Promise<readonly QueuedInput[]>
+  remove(threadId: string, queuedId: string): Promise<boolean>
   end(): void
 }
 
@@ -738,10 +757,8 @@ export function codexQueueReader(command: CodexCommand): CodexQueueReader {
       clearTimeout(timer)
     }
   }
-  const find = async (
-    threadId: string,
-    isIt: (input: string) => boolean,
-  ): Promise<string | undefined> => {
+  const list: CodexQueueReader["list"] = async (threadId) => {
+    const inputs: QueuedInput[] = []
     let cursor: string | null | undefined
     do {
       let page: z.output<typeof QueuePage>
@@ -755,26 +772,25 @@ export function codexQueueReader(command: CodexCommand): CodexQueueReader {
           said.endsWith(`no rollout found for thread id ${threadId}`) ||
           said.startsWith(`thread/queue/list: session ${threadId} is archived.`)
         ) {
-          return undefined
+          return []
         }
         throw error
       }
-      const found = page.data.find(({ input }) =>
-        isIt(input.map(({ text }) => text ?? "").join("")),
-      )
-      if (found !== undefined) return found.id
+      for (const { id, clientUserMessageId, input } of page.data) {
+        const text = input.map((part) => part.text ?? "").join("")
+        inputs.push({ id, clientId: clientUserMessageId ?? undefined, text })
+      }
       cursor = page.nextCursor
     } while (typeof cursor === "string")
-    return undefined
+    return inputs
+  }
+  const remove: CodexQueueReader["remove"] = async (threadId, queuedSubmissionId) => {
+    const answer = await call("thread/queue/delete", { threadId, queuedSubmissionId })
+    return QueueRemoval.parse(answer).deleted
   }
   return {
-    holds: async (threadId, isIt) => (await find(threadId, isIt)) !== undefined,
-    async take(threadId, isIt) {
-      const queuedSubmissionId = await find(threadId, isIt)
-      if (queuedSubmissionId === undefined) return false
-      await call("thread/queue/delete", { threadId, queuedSubmissionId })
-      return true
-    },
+    list,
+    remove,
     end: server.end,
   }
 }

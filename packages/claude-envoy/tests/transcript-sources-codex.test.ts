@@ -437,6 +437,23 @@ test.each<[string, number, TranscriptSources]>([
   },
 )
 
+test("a Codex fork goes on with the list beside its parent's first rollout, also after the parent went back", async () => {
+  const stated = await statedAtStart(
+    "fork",
+    (rollout, header) => writeRows(rollout, [changed(header, FORKED), TURN]),
+    {
+      prepare: async (home, header) => {
+        await beginParent(home, header)
+        const back = `rollout-2026-12-28T01-00-00-${PARENT}_01a2beba-523f-7280-8ed9-00000000000b.jsonl`
+        const base = { thread_id: PARENT, end_ordinal_exclusive: 1, end_byte_offset: 1 }
+        const own = changed(header, { id: PARENT, history_base: base })
+        await writeRows(join(home, "sessions", back), [own, TURN])
+      },
+    },
+  )
+  expect(stated).toEqual(NAMED)
+})
+
 test("a Codex fork cannot tell where the file of its parent holds another thread", async () => {
   const stated = await statedAtStart(
     "fork",

@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-
 	"fmt"
 	"slices"
 	"strings"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -64,14 +64,14 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q Queryer, caller RuleCall
 			call.rankVisibility = access.VisibilityArgument(caller.Viewer)
 		}
 	}
-	read, err := readIssueWrite(ctx, q, call)
+	read, err := ReadIssueWrite(ctx, q, call)
 	if err != nil {
 		return nil, err
 	}
 	if err := originalIssueReferencesReadable(ctx, q, caller, read.parentKey, read.targets); err != nil {
 		return nil, err
 	}
-	var closeEdit *closeBasisEdit
+	var closeEdit *CloseBasisEdit
 	if read.ordinaryClose() {
 		if err := probeEqualMove(ctx, q, call); err != nil {
 			return nil, err
@@ -133,6 +133,9 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q Queryer, caller RuleCall
 		}
 	}
 	if err := issueSequenceRefusal(input.ExpectedSeq, before, step != nil); err != nil {
+		return nil, err
+	}
+	if err := checkIssueAdmission(ctx, q, call, before); err != nil {
 		return nil, err
 	}
 	if step != nil && step.Leaves != nil {
@@ -316,7 +319,7 @@ func closeMoveAtCall(call IssueWriteCall) *RuleAtCall {
 		"so only the call decides whether the plan refuses the move")
 }
 
-func (s *Server) closeSettlesAtCall(ctx context.Context, q Queryer, key string, edit *closeBasisEdit) (*RuleAtCall, error) {
+func (s *Server) closeSettlesAtCall(ctx context.Context, q Queryer, key string, edit *CloseBasisEdit) (*RuleAtCall, error) {
 	read, err := s.startCloseCheckRead(ctx, q, key, edit)
 	if err != nil || read == nil || read.Refusal != nil {
 		return nil, err
@@ -325,7 +328,7 @@ func (s *Server) closeSettlesAtCall(ctx context.Context, q Queryer, key string, 
 		"moves the sequence; failing close checks stop that save, and the call then answers ISSUE_CHECKS_NOT_PASSING"), nil
 }
 
-func (s *Server) CloseChecksAtCall(ctx context.Context, q Queryer, key string, edit *closeBasisEdit) (*RuleAtCall, error) {
+func (s *Server) CloseChecksAtCall(ctx context.Context, q Queryer, key string, edit *CloseBasisEdit) (*RuleAtCall, error) {
 	read, err := s.startCloseCheckRead(ctx, q, key, edit)
 	if err != nil || read == nil {
 		return nil, err
@@ -360,12 +363,13 @@ func (s *Server) CloseChecksAtCall(ctx context.Context, q Queryer, key string, e
 }
 
 func issueAskStatesAtCall(ctx context.Context, q Queryer, key string, closing bool) (*RuleAtCall, error) {
-	asks := `a.issue_key = $1 and a.state = 'open'`
+	asks := askrows.Judged(askrows.IssueKey, askrows.RowOpen) + ` a where a.issue_key = $1 and a.row_open`
 	if !closing {
-		asks = `a.issue_key = $1 and ` + RestorableAsk + ` and (a.kind <> 'approval' or a.approval is null)`
+		asks = askrows.Judged(askrows.IssueKey, askrows.Restorable, askrows.Kind, askrows.Approval) +
+			` a where a.issue_key = $1 and a.restorable and (a.kind <> 'approval' or a.approval is null)`
 	}
 	var writes bool
-	if err := q.QueryRow(ctx, `select exists (select 1 from asks a where `+asks+`)`, key).Scan(&writes); err != nil {
+	if err := q.QueryRow(ctx, `select exists (select 1 from `+asks+`)`, key).Scan(&writes); err != nil {
 		return nil, err
 	}
 	if closing && !writes {
@@ -386,7 +390,8 @@ func issueAskStatesAtCall(ctx context.Context, q Queryer, key string, closing bo
 }
 
 func reopenReadsNewerContentAtCall(ctx context.Context, q Queryer, key string) (*RuleAtCall, error) {
-	rows, err := q.Query(ctx, `select a.approval from asks a where a.issue_key = $1 and `+RestorableAsk+` and a.kind = 'approval' and a.approval is not null`, key)
+	rows, err := q.Query(ctx, `select a.approval from `+askrows.Judged(askrows.IssueKey, askrows.Restorable, askrows.Kind, askrows.Approval)+` a
+		where a.issue_key = $1 and a.restorable and a.kind = 'approval' and a.approval is not null`, key)
 	if err != nil {
 		return nil, fmt.Errorf("list the approval requests a reopen of %s restores: %w", key, err)
 	}

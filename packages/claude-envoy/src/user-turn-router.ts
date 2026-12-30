@@ -310,7 +310,7 @@ interface RecordedTurnInput {
   readonly start: () => void
   readonly guard: <T>(write: () => Promise<T>) => Promise<T | "withdrawn">
   readonly stopped: Promise<"withdrawn" | "not-known">
-  readonly frame?: UserTurnAcceptFrame & Pick<ConsumerFrame, "late">
+  readonly frame?: UserTurnAcceptFrame & Pick<ConsumerFrame, "late" | "scopeSubject">
 }
 
 export interface PreparedRecordedTurn {

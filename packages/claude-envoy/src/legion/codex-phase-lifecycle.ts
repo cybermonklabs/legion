@@ -27,10 +27,8 @@ import {
   readCodexRelayDelivery,
   readRecoverableCodexRelayDeliveries,
 } from "../codex/codex-cli"
-import { hookTakeState } from "../codex/codex-inbox"
-import { hasCodexHostRecords } from "../codex/codex-thread-id"
+import { hookTakeState, recordCodexTake } from "../codex/codex-inbox"
 import { writeAtomicStateFile } from "../session-state"
-import { recordTakenMessage } from "../taken-messages"
 import { clearUpdateAnswered, readUpdateAnsweredMark } from "../update-answered-marker"
 import {
   type CodexWaitDeclaration,
@@ -353,9 +351,7 @@ export async function runCodexPhaseLifecycle(deps: {
         if (!(await confirmCodexHookTake(phaseSource, receipt))) continue
       }
       if (receipt.updateMark !== null) ignoredUpdateMarks.add(receipt.updateMark)
-      if (!hasCodexHostRecords(pluginData, claim.sessionID)) {
-        await recordTakenMessage(pluginData, taken)
-      }
+      await recordCodexTake(pluginData, taken)
       const target: CodexRelayNewsTarget =
         receipt.waitId === null && receipt.declaration !== null
           ? { kind: "declaration", sequence: receipt.declaration }

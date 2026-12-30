@@ -130,6 +130,31 @@ export function repeats(held: Held, next: HandledIdentity, now: number): boolean
   });
 }
 
+export function mayRepeat(held: HandledIdentity, next: HandledIdentity): boolean {
+  if (repeats(heldAs(held, STILL_HELD), next, 0)) return true;
+  const { person } = next;
+  const earlier = held.person;
+  return (
+    earlier !== undefined &&
+    person !== undefined &&
+    earlier.resource === person.resource &&
+    earlier.id === person.id &&
+    earlier.target === person.target &&
+    earlier.attempt < person.attempt &&
+    (person.edited_at === undefined ||
+      (earlier.edited_at !== undefined &&
+        Date.parse(person.edited_at) <= Date.parse(earlier.edited_at)))
+  );
+}
+
+export function isSameAttempt({ person }: HandledIdentity, other: HandledIdentity): boolean {
+  return (
+    person !== undefined &&
+    person.id === other.person?.id &&
+    person.attempt === other.person.attempt
+  );
+}
+
 export function findRepeat<Candidate>(
   candidates: readonly Candidate[],
   heldBy: (candidate: Candidate) => Held,
@@ -201,9 +226,12 @@ export function heldOf(completion: ProjectedCompletion): Held {
   const { identity, outcome } = completion;
   const seenAt = completionEffectTime(completion);
   const held = heldAs(identity, seenAt);
-  return seenAt === undefined && outcome.kind === "passed-over"
-    ? { ...held, mode: identity.person?.mode }
-    : held;
+  if (seenAt !== undefined || outcome.kind !== "passed-over") return held;
+  return {
+    ...held,
+    mode: identity.person?.mode,
+    silent: outcome.heldElsewhere ?? held.silent,
+  };
 }
 
 export type RecordedOutcome = ConfirmedOutcome | UnconfirmedOutcome | ImportedOutcome;
@@ -222,8 +250,7 @@ export type DeliveryDecision<Outcome = RecordedOutcome> =
     };
 
 export const MAY_BE_A_REPEAT =
-  "This may be a repeat: the session ended before it could tell whether you had this message. " +
-  "Check first what was already done about it.";
+  "This may be a repeat: the session ended before it could tell whether you had this message.";
 
 export function decideDelivery<Outcome = RecordedOutcome>(
   view: RecordView,

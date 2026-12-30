@@ -103,7 +103,7 @@ func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 		apitest.SeedExec(t, tour.Database, "the other project made private", `
 			update projects set owner = 'alice', visibility = 'private' where key = $1
 		`, privateProject)
-		want := core.ApiErrorMessageForTest(core.OutsideProjectScopeErrorForTest(apitest.BrokerTestProject))
+		want := core.OutsideProjectScopeErrorForTest(apitest.BrokerTestProject).Message
 		for _, write := range privateWrites {
 			response := present(write.method, write.path, write.body)
 			if code, message := testserver.RefusalOf(t, response); response.Code != http.StatusForbidden || code != apicode.ProjectScope.Name() || message != want {

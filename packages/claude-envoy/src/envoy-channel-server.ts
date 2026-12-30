@@ -59,7 +59,7 @@ import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
 import type { Binding, HostRead, RecordView } from "@legion/envoy-client/host/records"
-import { recordsOutage } from "@legion/envoy-client/host/records-outage"
+import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage"
 import {
   inboundRestoredNoticeText,
   inboundUnavailableNoticeText,
@@ -347,6 +347,7 @@ interface ChannelNotificationOf<Block> {
   readonly carried?: string
   readonly inputUuid?: string
   readonly repeats?: string
+  readonly cameByMove?: true
 }
 
 export type ChannelNotification = ChannelNotificationOf<ModContentBlock>
@@ -896,7 +897,10 @@ interface ChannelNotifierOf<Notification> {
     relayDeliveryKey?: string,
     checkRecipient?: () => void,
   ): Promise<ChannelNotificationOutcome> | Promise<void>
-  card?(notification: Notification): Promise<ChannelNotificationOutcome | undefined>
+  card?(
+    notification: Notification,
+    relayDeliveryKey?: string,
+  ): Promise<ChannelNotificationOutcome | undefined>
   note?(content: string): Promise<void> | undefined
 }
 
@@ -1123,6 +1127,7 @@ type HostRecordsOptions =
             readonly open: OpenHostRecords
             readonly file: (sessionId: string) => string
             readonly isLost?: NonNullable<ClaudeRecordRuntimeOptions["isLost"]>
+            readonly leaves?: (previous: string, next: string) => Promise<void>
           }
       readonly router?: BuildRouter<UserTurnRouter, [records: ClaudeRecordRuntime]>
     }
@@ -2115,7 +2120,7 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
                 input.deliveryWritten?.(deliveryKey)
                 const card = notification(shown, shown.content)
                 return shown.envelope !== undefined && input.notifier.card !== undefined
-                  ? input.notifier.card(card)
+                  ? input.notifier.card(card, deliveryKey)
                   : input.notifier.notification(card, deliveryKey, () => {
                       try {
                         checkRecipient()
@@ -2347,6 +2352,7 @@ interface ChannelSessionStateOf<Routing, RecordRouting, Records, RecordDelivery>
   handoffDeliveryPending: boolean
   unopened: RestoredDelivery | undefined
   isForkUnsaved: boolean
+  saveRefused: PromiseWithResolvers<string>
   sessionLeft: PromiseWithResolvers<void>
   relay: Relay | undefined
   shortRegistryKeys: Map<string, string> | undefined
@@ -2389,6 +2395,7 @@ function newChannelSessionState(
     handoffDeliveryPending: false,
     unopened: undefined,
     isForkUnsaved: false,
+    saveRefused: Promise.withResolvers<string>(),
     sessionLeft: Promise.withResolvers<void>(),
     relay: undefined,
     shortRegistryKeys: undefined,
@@ -2755,6 +2762,8 @@ function installChannelSetup<Host extends object, Mod>(
       },
     },
   })
+  const refusalOf = (save: Promise<void>): Promise<string | undefined> =>
+    Promise.race([save.then(() => undefined), vars.saveRefused.promise])
 
   return {
     vars,
@@ -2789,6 +2798,7 @@ function installChannelSetup<Host extends object, Mod>(
     deregister,
     dedupe,
     tellGapNotice,
+    refusalOf,
     ledger,
   }
 }
@@ -2995,6 +3005,7 @@ function installRelay(
     serialized,
     dedupe,
     tellGapNotice,
+    refusalOf,
     ledger,
   } = scope
   const heartbeat: ChannelSessionLater["heartbeat"] = (...args) => later.heartbeat(...args)
@@ -3433,7 +3444,7 @@ function installRelay(
   ): Promise<void> {
     if (vars.replaced) return
     if (topics.length === 0 && exactShortKeys.length === 0) {
-      if (settledShortKeys.length > 0) await ledger.released([], settledShortKeys)
+      if (settledShortKeys.length > 0) await refusalOf(ledger.released([], settledShortKeys))
       return
     }
     const observed = vars.shortRegistryKeys
@@ -3448,7 +3459,7 @@ function installRelay(
       for (const topic of expandSubscriptionTopics(topics)) observed.delete(topic)
       for (const key of exactShortKeys) observed.delete(normalizeSubscriptionTopic(key))
     }
-    await ledger.released(topics, settledShortKeys)
+    await refusalOf(ledger.released(topics, settledShortKeys))
   }
 
   const inboundOutage = inboundUnavailableWithTopics(
@@ -3632,21 +3643,38 @@ function installRecordRestore(
     restoreTurns,
   } = scope
   let recordsFailure: string | undefined
-  const outage = recordsOutage({
-    show: (text) => {
-      showStatus(text).catch((error: unknown) => {
-        sessionStderr(
-          `envoy-channel: the session could not be told whether its records answer — ${messageFor(error)}\n`,
-        )
+  const outages = new Map<string, RecordsOutage>()
+  const outageOf = (sessionId: string): RecordsOutage => {
+    let outage = outages.get(sessionId)
+    if (outage === undefined) {
+      outage = recordsOutage({
+        show: (text) => {
+          showStatus(text).catch((error: unknown) => {
+            sessionStderr(
+              `envoy-channel: the session could not be told whether its records answer — ${messageFor(error)}\n`,
+            )
+          })
+        },
+        stopping: () => vars.shuttingDown || identity.id !== sessionId,
       })
-    },
-    stopping: () => vars.shuttingDown,
-  })
+      outages.set(sessionId, outage)
+    }
+    return outage
+  }
+  const openSavedFork = (): void => {
+    later.registrations.register().catch((error: unknown) => {
+      if (vars.shuttingDown) return
+      sessionStderr(
+        `envoy-channel: could not open the relay of a fork whose follows are saved now (${messageFor(error)}); ${later.registrations.retryingText("the next heartbeat retries")}\n`,
+      )
+    })
+  }
   const restoreRecords = async (
     config: NonNullable<DispatchSessionOptions["hostRecords"]>,
     sessionId: string,
   ): Promise<ReplayStateFile | undefined> => {
     const binding = { sessionId, journalId: sessionId }
+    const outage = outageOf(sessionId)
     const file =
       "open" in config ? config.file(sessionId) : claudeHostRecordsFile(config.configDir, sessionId)
     const openRecords =
@@ -3692,10 +3720,16 @@ function installRecordRestore(
       records: opened.records,
       log: (line) => sessionStderr(`envoy-channel: ${line}\n`),
       refused: (answer, askedAt) => {
-        if (vars.recorded === active) outage.refused(answer, file, askedAt)
+        const isOpen = vars.recorded === active
+        if (isOpen && vars.isForkUnsaved) outage.openRefused(answer, file, askedAt)
+        else outage.refused(answer, file, askedAt)
+        if (!isOpen) return
+        vars.saveRefused.resolve(answer.reason)
+        vars.saveRefused = Promise.withResolvers<string>()
       },
       answered: () => {
-        if (vars.recorded === active) outage.answered()
+        outage.answered()
+        if (vars.recorded === active && vars.isForkUnsaved) openSavedFork()
       },
       tell: (notice, named) => tellAnswer(notice, sessionId, named),
       ...("isLost" in config && config.isLost !== undefined ? { isLost: config.isLost } : {}),
@@ -3752,6 +3786,7 @@ function installDeliveryOpening(
     identity,
     userTopics,
     sessionStderr,
+    refusalOf,
     ledger,
     openRelay,
     followedTopics,
@@ -3783,10 +3818,6 @@ function installDeliveryOpening(
     for (const topic of expandSubscriptionTopics(rememberedTopics(replay.state?.topics))) {
       userTopics.add(topic)
       followedTopics.follow(topic)
-    }
-    if (vars.isForkUnsaved) {
-      await ledger.followedChanged()
-      vars.isForkUnsaved = false
     }
     vars.unopened = {
       sessionID,
@@ -3841,6 +3872,11 @@ function installDeliveryOpening(
   const openDelivery = async (): Promise<void> => {
     const delivery = await restoreDelivery()
     if (delivery === undefined) return
+    if (vars.isForkUnsaved) {
+      const refusal = await refusalOf(ledger.followedChanged())
+      if (refusal !== undefined) throw new RecordsClosedError(refusal)
+      vars.isForkUnsaved = false
+    }
     if (options.hostRecords !== undefined) await adoptRegisteredInterests()
     if (vars.shuttingDown) return
     openRelay(
@@ -4029,6 +4065,10 @@ function installSessionAdoption(
     if (next === undefined || next === identity.id) return undefined
     if (vars.connectionLost !== undefined) return undefined
     const previous = identity.id
+    const { hostRecords } = options
+    if (hostRecords !== undefined && "leaves" in hostRecords) {
+      await hostRecords.leaves?.(previous, next)
+    }
     const isFork = (await readForkedFrom(handoffFile, next)).includes(previous)
     const nextSubject = legacyAgentSubject(next)
     followedTopics.follow(nextSubject)
@@ -4970,6 +5010,14 @@ export async function runEnvoyChannelServer(): Promise<void> {
           env: process.env,
           log: phaseLog,
         })
+  const agentTold =
+    inbox === undefined
+      ? {}
+      : {
+          tellAgent: async (content: string) => {
+            await inbox.notification({ content })
+          },
+        }
   const toolDefinitions = [
     ...channelToolDefinitions(),
     ...(daemon === undefined ? [] : [legionToolDefinition(), phaseHookToolDefinition()]),
@@ -4987,6 +5035,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
         dispatch: claimDispatch,
+        ...agentTold,
       }
       const answer = await answerLegionTool(
         legionRuntime,
@@ -5333,6 +5382,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
               session: sessionID,
               dispatch: () => claimDispatch(sessionID),
               signal,
+              ...agentTold,
               warn: logLegionLine,
             })
           }

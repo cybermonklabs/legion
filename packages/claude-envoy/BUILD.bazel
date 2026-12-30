@@ -214,13 +214,24 @@ _CODEX_POD_SESSION_TESTS = [
     "tests/codex-pod-session.test.ts",
 ]
 
+_CODEX_HOOK_TAKE_TESTS = ["tests/codex-hook-take.test.ts"]
+
+_CODEX_HOOK_TAKE_SERVER_ROWS = "(a card that comes again|a managed worker.s message|a person.s message to|the notice of) "
+
+_CODEX_NEW_THREAD_TESTS = ["tests/codex-new-thread.test.ts"]
+
+_CODEX_NEW_THREAD_HELD_ROWS = "(a message that a killed process|with a role, after) "
+
+_CODEX_TAKEOVER_TESTS = ["tests/codex-record-takeover.test.ts"]
+
+_CODEX_TAKEOVER_MARK_ROWS = "(a marked|where an earlier release.s hook) "
+
 _CODEX_TAKE_TESTS = [
     "tests/codex-attempt-identity.test.ts",
-    "tests/codex-hook-take.test.ts",
     "tests/codex-managed-accept.test.ts",
-    "tests/codex-new-thread.test.ts",
     "tests/codex-queue-records.test.ts",
     "tests/codex-take-rule.test.ts",
+    "tests/codex-whereabouts.test.ts",
 ]
 
 _CODEX_RECORD_TESTS = [
@@ -228,10 +239,9 @@ _CODEX_RECORD_TESTS = [
     "tests/codex-record-gaps.test.ts",
     "tests/codex-record-lineage.test.ts",
     "tests/codex-record-sync.test.ts",
-    "tests/codex-record-takeover.test.ts",
 ]
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _CODEX_TAKE_TESTS + _CODEX_RECORD_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_POD_SESSION_TESTS + [
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _CODEX_TAKE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_POD_SESSION_TESTS + [
     test_file
     for test_files in _CODEX_ROLE_TESTS.values()
     for test_file in test_files
@@ -360,6 +370,54 @@ bun_test(
     for name, srcs, bun_args in [
         ("bun_test_codex_records", _CODEX_RECORD_TESTS, []),
         ("bun_test_codex_takes", _CODEX_TAKE_TESTS, []),
+        (
+            "bun_test_codex_hook_take_rest",
+            _CODEX_HOOK_TAKE_TESTS,
+            [
+                "-t",
+                "'^(?!%s)'" % _CODEX_HOOK_TAKE_SERVER_ROWS,
+            ],
+        ),
+        (
+            "bun_test_codex_hook_take_server",
+            _CODEX_HOOK_TAKE_TESTS,
+            [
+                "-t",
+                "'^%s'" % _CODEX_HOOK_TAKE_SERVER_ROWS,
+            ],
+        ),
+        (
+            "bun_test_codex_new_thread_held",
+            _CODEX_NEW_THREAD_TESTS,
+            [
+                "-t",
+                "'^%s'" % _CODEX_NEW_THREAD_HELD_ROWS,
+            ],
+        ),
+        (
+            "bun_test_codex_new_thread_rest",
+            _CODEX_NEW_THREAD_TESTS,
+            [
+                "-t",
+                "'^(?!%s)'" % _CODEX_NEW_THREAD_HELD_ROWS,
+            ],
+        ),
+        (
+            "bun_test_codex_takeover_marks",
+            _CODEX_TAKEOVER_TESTS,
+            [
+                "-t",
+                "'^%s'" % _CODEX_TAKEOVER_MARK_ROWS,
+            ],
+        ),
+        (
+            "bun_test_codex_takeover_rest",
+            _CODEX_TAKEOVER_TESTS,
+            [
+                "-t",
+                "'^(?!%s)'" % _CODEX_TAKEOVER_MARK_ROWS,
+            ],
+        ),
         (
             "bun_test_codex_pod_session_messages",
             _CODEX_POD_SESSION_TESTS,
@@ -624,15 +682,6 @@ exports_files(
 exports_files(
     ["codex/.codex-plugin/plugin.json"],
     visibility = ["//packages/daemon/cmd/legion:__pkg__"],
-)
-
-filegroup(
-    name = "owner_client",
-    srcs = glob(
-        ["src/**"],
-        exclude = ["**/*.test.ts"],
-    ) + ["package.json"],
-    visibility = ["//scripts:__pkg__"],
 )
 
 filegroup(

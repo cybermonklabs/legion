@@ -94,6 +94,7 @@ export type NoDisplayOutcome =
       readonly shown: false;
       readonly reason: string;
       readonly knownToDispatch?: true | undefined;
+      readonly heldElsewhere?: true | undefined;
     }
   | { readonly kind: "stop-not-known"; readonly shown: false; readonly answer: DispatchAnswer };
 export type LegacyEvidence =
@@ -222,6 +223,7 @@ export type HostRecordPayloads = {
     readonly identity: HandledIdentity;
     readonly thread: string;
     readonly digest: string;
+    readonly clientId?: string | undefined;
     readonly process: {
       readonly pid: number;
       readonly started?: string | undefined;
@@ -450,6 +452,7 @@ const answerOutcomes = [
         shown: z.literal(false),
         reason: z.string(),
         knownToDispatch: z.literal(true).optional(),
+        heldElsewhere: z.literal(true).optional(),
       })
       .passthrough()
   ),
@@ -717,6 +720,7 @@ export const HostRecordSchema = z.discriminatedUnion("kind", [
           identity: HandledIdentitySchema,
           thread: text,
           digest: text,
+          clientId: text.optional(),
           process: z
             .object({
               pid: z.number().int().positive(),

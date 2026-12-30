@@ -43,8 +43,8 @@ test.each([
         ...colour,
         "text-sm",
         "font-medium",
-        "any-pointer-coarse:before:min-h-11",
-        "any-pointer-coarse:before:min-w-11",
+        "any-pointer-coarse:before:min-h-[min(44px,2.75rem)]",
+        "any-pointer-coarse:before:min-w-[min(44px,2.75rem)]",
         "not-aria-disabled:hover:underline",
         "aria-disabled:opacity-60",
       ])
@@ -147,6 +147,39 @@ test("a press on a held submit button asks for nothing in a form that validates 
   expect(asked).not.toHaveBeenCalled();
   expect(sent).not.toHaveBeenCalled();
 });
+
+test("a press on a held submit button that asks for no check of its form asks for nothing", () => {
+  const asked = mock(() => {});
+  render(
+    <form>
+      <input aria-label="Repository" onInvalid={asked} required />
+      <Button formNoValidate pending type="submit">
+        Save as draft
+      </Button>
+    </form>
+  );
+  fireEvent.click(screen.getByRole("button", { name: /^Save as draft/ }));
+  expect(asked).not.toHaveBeenCalled();
+});
+
+test.each(["noValidate", "hasAttribute", "reportValidity"])(
+  "a press on a held submit button asks for a missing value in a form with a field named %s",
+  (name) => {
+    const asked = mock(() => {});
+    render(
+      <form>
+        <input aria-label="Repository" name={name} onInvalid={asked} required />
+        <Button pending type="submit">
+          Add source
+        </Button>
+      </form>
+    );
+    const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Repository" });
+    Object.defineProperty(field.form, name, { value: field });
+    fireEvent.click(screen.getByRole("button", { name: /^Add source/ }));
+    expect(asked).toHaveBeenCalledTimes(1);
+  }
+);
 
 test("a refused button shows its reason on hover in place of its own title, and is described by it once", () => {
   render(

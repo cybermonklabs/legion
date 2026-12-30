@@ -70,7 +70,7 @@ func SeedArtifactCreatedPayload(ctx context.Context, tx pgx.Tx, id string, chang
 }
 
 func SeedAskAnsweredPayload(ask model.Ask, changes model.ReferenceChanges, scope string) any {
-	return core.AnswerTransition(model.Actor{}, nil, nil, core.AnswerOptions{}).Payload(model.NewAskEventPayload(ask, changes, scope))
+	return model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(ask, changes, scope)}
 }
 
 func seededIssue(ctx context.Context, tx pgx.Tx, key string) (model.Issue, error) {

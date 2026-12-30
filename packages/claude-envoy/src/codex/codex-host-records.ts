@@ -13,6 +13,7 @@ import {
   findRepeat,
   type HandledIdentity,
   heldAs,
+  heldOf,
   namesOf,
   repeats,
   STILL_HELD,
@@ -48,9 +49,7 @@ import {
   type DispatchItemLabel,
   INBOX_CONTEXT_HEADER,
   inboxDeliveries,
-  QUEUE_RUN_MAX_MS,
   readDispatchItemLabel,
-  uuidV7Time,
 } from "./codex-inbox"
 import { olderIdentity } from "./codex-older-item"
 import {
@@ -60,11 +59,12 @@ import {
   rolloutRowKey,
 } from "./codex-record-rows"
 import { jsonObject } from "./codex-rollouts"
+import { claimRuns, RUN_SAVE_MAX_MS, uuidV7Time } from "./codex-run-claims"
+import { type CodexSourceReads, codexSourceReads } from "./codex-source-reads"
 import { codexHostRecordsFile } from "./codex-thread-id"
+import { forkSources } from "./codex-transcript-sources"
 
 export { codexHostRecordsFile }
-
-export const RUN_SAVE_MAX_MS = 10_000
 
 type CodexRunOutcome = "queued" | "refused" | "not-known"
 
@@ -91,6 +91,8 @@ export type CodexHeldInput = HostRecordPayloads["queued-input"] & {
 
 export interface CodexHostRecords extends HostFileRecords {
   nameThread(): Promise<HostRead<readonly string[]>>
+  sourceThreads(): Promise<readonly string[]>
+  readonly sourceReads: CodexSourceReads
   prepareCard(identity: HandledIdentity, content: string): Promise<HostRead<string>>
   recordRun(
     identity: HandledIdentity,
@@ -105,11 +107,18 @@ export interface CodexHostRecords extends HostFileRecords {
     thread: string,
     process: CodexHeldInput["process"],
     id?: string,
+    clientId?: string,
   ): Promise<HostRead<string>>
-  heldInput(
+  openInputs(
     identity: HandledIdentity,
     refused: ReadonlySet<string>,
-  ): Promise<HostRead<CodexHeldInput>>
+  ): Promise<HostRead<readonly CodexHeldInput[]>>
+  heldInputs(thread: string): Promise<HostRead<readonly CodexHeldInput[]>>
+  hadHandled(
+    identity: HandledIdentity,
+    before: number,
+  ): Promise<{ readonly kind: "found"; readonly value: boolean } | Unavailable>
+  nameHeld(held: CodexHeldInput, clientId: string): Promise<HostWrite>
   whereShown(
     identity: HandledIdentity,
     thread: string,
@@ -151,6 +160,7 @@ export interface CodexHostRecordsOptions {
   readonly stateDirectory: string
   readonly transcriptPath?: () => string | null
   readonly steps: HostFileSteps
+  readonly sourceReads?: CodexSourceReads
   readonly now?: () => number
 }
 
@@ -281,6 +291,19 @@ function secretOf(view: RecordView): string | undefined {
   return undefined
 }
 
+function inputsIn(view: RecordView): CodexHeldInput[] {
+  return view.records.flatMap(({ record }) =>
+    record?.kind === "queued-input"
+      ? [{ ...record.payload, id: record.id, at: record.recordedAt }]
+      : [],
+  )
+}
+
+const isSameAdd = (left: CodexHeldInput, right: CodexHeldInput): boolean =>
+  left.thread === right.thread &&
+  left.digest === right.digest &&
+  namesKey(left.identity) === namesKey(right.identity)
+
 function recordedThreads(view: RecordView): readonly string[] {
   return view.records.flatMap(({ record }) =>
     record?.kind === "session-thread" ? [record.payload.thread] : [],
@@ -292,7 +315,13 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
   const now = options.now ?? Date.now
   const thread = options.thread ?? binding.sessionId
   let threads: readonly string[] = [thread]
-  const rollouts = createCodexRecordRows({ ...options, thread, threads: () => threads })
+  const { sourceReads = codexSourceReads(Infinity) } = options
+  const rollouts = createCodexRecordRows({
+    ...options,
+    thread,
+    threads: () => threads,
+    sourceReads,
+  })
   const contexts = new Map<string, readonly CodexInboxItem[]>()
   const copiedContexts = new Map<string, readonly CodexInboxItem[] | undefined>()
   const spills = resolve(options.stateDirectory, "codex-long-messages")
@@ -312,7 +341,10 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
   /** Only for the cards in a context: the identities in another thread's index name that thread. */
   function copiedItems(text: string): readonly CodexInboxItem[] | undefined {
     if (!copiedContexts.has(text)) {
-      copiedContexts.set(text, contextOfAnyThread(options.stateDirectory, text))
+      const items = sourceReads.readSync("the kept hook contexts of other Codex threads", () =>
+        contextOfAnyThread(options.stateDirectory, text),
+      )
+      copiedContexts.set(text, items)
     }
     return copiedContexts.get(text)
   }
@@ -481,34 +513,22 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       (run) => !run.identities.some((identity) => repeats(cards, identity, now())),
     )
     const open = rows.filter((row) => row.kind === "user" && !given.has(row.key))
-    const claim = (
-      row: CodexRecordRow,
-      pick: (runs: readonly CodexQueueRun[]) => CodexQueueRun | undefined,
-    ): void => {
-      const digest = inputDigest(row.text)
-      const run = pick(
-        waiting.filter((each) => each.digest === digest && !consumed.has(each.runId)),
-      )
-      if (run === undefined) return
+    const claim = (row: CodexRecordRow, run: CodexQueueRun): void => {
       consumed.add(run.runId)
       for (const identity of run.identities) give(row, identity, run)
     }
+    const claims = claimRuns(waiting, open, ({ text, clientId }) => ({
+      digest: inputDigest(text),
+      clientId,
+    }))
+    for (const [row, run] of claims) claim(row, run)
     for (const row of open) {
-      const { clientId } = row
-      const madeAt = clientId === undefined ? undefined : uuidV7Time(clientId)
-      if (madeAt === undefined) continue
-      claim(
-        row,
-        (same) =>
-          same.find((run) => run.clientId === clientId) ??
-          same.findLast(
-            (run) =>
-              run.clientId === undefined && madeAt >= run.at && madeAt <= run.at + QUEUE_RUN_MAX_MS,
-          ),
+      if (row.clientId !== undefined) continue
+      const digest = inputDigest(row.text)
+      const run = waiting.find(
+        (each) => each.digest === digest && !consumed.has(each.runId) && row.at >= each.at,
       )
-    }
-    for (const row of open) {
-      if (row.clientId === undefined) claim(row, (same) => same.find((run) => row.at >= run.at))
+      if (run !== undefined) claim(row, run)
     }
     return found
   }
@@ -523,47 +543,54 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     return personRows(view, rows, [...recorded, ...unrecordedRuns(view, olderRuns)], olderPeople)
   }
 
+  const rowOf = async (
+    identity: HandledIdentity,
+    asOf: number,
+    before = Infinity,
+  ): Promise<HostRead<RowReference>> => {
+    const read = await records.read(binding)
+    if (read.kind === "unavailable") return read
+    const view = read.kind === "found" ? read.value : undefined
+    const shown = await shownRows(view)
+    if (shown.kind !== "found") return shown
+    try {
+      const rows = shown.value.filter(({ at }) => at <= before)
+      const times = new Map(rows.map((row) => [row.key, row.at]))
+      const people = personRows(view, rows)
+      const named = (known: readonly CodexLegacyRow[]): RowReference | undefined =>
+        findRepeat(
+          known,
+          ({ identity: held, row }) => heldAs(held, times.get(rolloutRowKey(row)) || now()),
+          identity,
+          asOf,
+        )?.row
+      const marked = (): RowReference | undefined => {
+        const secret = view === undefined ? undefined : secretOf(view)
+        if (secret === undefined) return undefined
+        const wanted = new Set(marksOf(identity, secret))
+        return findRepeat(
+          shownCards(rows, people).flatMap(({ row, content }) => {
+            const marks = readCardMarks(content)
+            return marks?.some((mark) => wanted.has(mark)) ? [{ row, marks }] : []
+          }),
+          ({ row, marks }) => heldByMarks(marks, secret, row.at || now()),
+          identity,
+          asOf,
+        )?.row.reference
+      }
+      const row = named(people) ?? marked() ?? named(olderRows(rows, identity.eventId))
+      return row === undefined ? { kind: "absent" } : { kind: "found", value: row }
+    } catch (error) {
+      return unavailable(error)
+    }
+  }
+
   const records: HostFileRecords = createHostFileRecords({
     file: codexHostRecordsFile(options.stateDirectory, binding.sessionId),
     binding,
     journal: rollouts.journal,
     steps: options.steps,
-    async findRow(address, identity, asOf) {
-      const read = await records.read(address)
-      if (read.kind === "unavailable") return read
-      const view = read.kind === "found" ? read.value : undefined
-      const rows = await shownRows(view)
-      if (rows.kind !== "found") return rows
-      try {
-        const times = new Map(rows.value.map((row) => [row.key, row.at]))
-        const people = personRows(view, rows.value)
-        const named = (known: readonly CodexLegacyRow[]): RowReference | undefined =>
-          findRepeat(
-            known,
-            ({ identity: held, row }) => heldAs(held, times.get(rolloutRowKey(row)) || now()),
-            identity,
-            asOf,
-          )?.row
-        const marked = (): RowReference | undefined => {
-          const secret = view === undefined ? undefined : secretOf(view)
-          if (secret === undefined) return undefined
-          const wanted = new Set(marksOf(identity, secret))
-          return findRepeat(
-            shownCards(rows.value, people).flatMap(({ row, content }) => {
-              const marks = readCardMarks(content)
-              return marks?.some((mark) => wanted.has(mark)) ? [{ row, marks }] : []
-            }),
-            ({ row, marks }) => heldByMarks(marks, secret, row.at || now()),
-            identity,
-            asOf,
-          )?.row.reference
-        }
-        const row = named(people) ?? marked() ?? named(olderRows(rows.value, identity.eventId))
-        return row === undefined ? { kind: "absent" } : { kind: "found", value: row }
-      } catch (error) {
-        return unavailable(error)
-      }
-    },
+    findRow: (_address, identity, asOf) => rowOf(identity, asOf),
     async confirmRows(address, rows) {
       const synced = await rollouts.sync(rows)
       if (synced.kind !== "found") return synced
@@ -616,6 +643,8 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       threads = [...new Set([...named, thread])]
       return { kind: "found", value: threads }
     },
+    sourceReads,
+    sourceThreads: () => forkSources(options.codexHome, threads, sourceReads),
     async prepareCard(identity, content) {
       if (identity.sessionId !== binding.sessionId) {
         return unavailable("the card's recipient is another session")
@@ -657,32 +686,74 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       const isSaved = saved.kind === "found" && saved.value.outcome === outcome
       return records.append(binding, isSaved ? [] : runRecords(binding, { ...run, outcome }, now()))
     },
-    async recordHeld(identity, input, inThread, process, id = randomUUID()) {
+    async recordHeld(identity, input, inThread, process, id = randomUUID(), clientId) {
       const read = await records.read(binding)
       if (read.kind === "unavailable") return read
       if (read.kind === "found" && read.value.records.some(({ record }) => record?.id === id)) {
         return { kind: "found", value: id }
       }
-      const payload = { identity, thread: inThread, digest: inputDigest(input), process }
+      const payload = {
+        identity,
+        thread: inThread,
+        digest: inputDigest(input),
+        process,
+        ...(clientId === undefined ? {} : { clientId }),
+      }
       const held = hostRecord(binding, "queued-input", payload, now(), id)
       const written = await records.append(binding, [held])
       return written.kind === "committed" ? { kind: "found", value: id } : written
     },
-    async heldInput(identity, refused) {
+    async openInputs(identity, refused) {
       const read = await records.read(binding)
       if (read.kind !== "found") return read
       const view = read.value
-      const held = view.records.findLast(({ record }) => {
-        if (record?.kind !== "queued-input" || refused.has(record.id)) return false
-        const queued = record.payload.identity
-        return (
+      const open = inputsIn(view).filter(
+        ({ id, identity: queued }) =>
+          !refused.has(id) &&
           repeats(heldAs(queued, STILL_HELD), identity, now()) &&
-          decideDelivery(view, queued, undefined, now()).kind !== "handled"
-        )
-      })?.record
-      return held?.kind === "queued-input"
-        ? { kind: "found", value: { ...held.payload, id: held.id, at: held.recordedAt } }
-        : { kind: "absent" }
+          decideDelivery(view, queued, undefined, now()).kind !== "handled",
+      )
+      const isNamedLater = (held: CodexHeldInput, at: number): boolean =>
+        held.clientId === undefined &&
+        open.slice(at + 1).some((later) => later.clientId !== undefined && isSameAdd(held, later))
+      return { kind: "found", value: open.filter((held, at) => !isNamedLater(held, at)).reverse() }
+    },
+    async heldInputs(inThread) {
+      const read = await records.read(binding)
+      if (read.kind !== "found") return read
+      const held = inputsIn(read.value).filter(({ thread: own }) => own === inThread)
+      return { kind: "found", value: held.sort((left, right) => left.at - right.at) }
+    },
+    async hadHandled(identity, before) {
+      const read = await records.read(binding)
+      if (read.kind === "unavailable") return read
+      const view = read.kind === "found" ? read.value : undefined
+      const hadIt = (view === undefined ? [] : inputsIn(view)).some(
+        ({ at, identity: queued }) =>
+          at <= before && repeats(heldAs(queued, STILL_HELD), identity, Infinity),
+      )
+      const end = hadIt ? Infinity : before
+      const handled = view?.completions.some(
+        (completion) =>
+          completion.recordedAt <= end && repeats(heldOf(completion), identity, Infinity),
+      )
+      if (handled === true) return { kind: "found", value: true }
+      const row = await rowOf(identity, Infinity, end)
+      return row.kind === "unavailable" ? row : { kind: "found", value: row.kind === "found" }
+    },
+    async nameHeld({ id: _id, at: _at, ...held }, clientId) {
+      const read = await records.read(binding)
+      if (read.kind === "unavailable") return read
+      const run = (read.kind === "found" ? recordedRuns(read.value) : []).findLast(
+        (each) =>
+          each.clientId === undefined &&
+          each.digest === held.digest &&
+          each.identities.some((identity) => namesKey(identity) === namesKey(held.identity)),
+      )
+      return await records.append(binding, [
+        hostRecord(binding, "queued-input", { ...held, clientId }, now()),
+        ...(run === undefined ? [] : runRecords(binding, { ...run, clientId }, now())),
+      ])
     },
     async whereShown(identity, inThread) {
       const turn = await rollouts.latestTurn(inThread)
@@ -719,6 +790,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     },
     async takenLines(olderRuns = [], olderPeople = []) {
       const read = await records.read(binding)
+      if (read.kind === "unavailable" && read.lost !== true) return read
       const view = read.kind === "found" ? read.value : undefined
       const rows = await shownRows(view)
       if (rows.kind !== "found") return rows
@@ -762,6 +834,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     },
     async listLegacyRows(olderRuns = [], olderPeople = []) {
       const read = await records.read(binding)
+      if (read.kind === "unavailable" && read.lost !== true) return read
       const view = read.kind === "found" ? read.value : undefined
       const rows = await shownRows(view)
       if (rows.kind !== "found") return rows
@@ -773,7 +846,8 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
             return identity === undefined ? [] : [{ identity, row: row.reference }]
           },
         )
-        return { kind: "found", value: [...cards, ...posts] }
+        const own = posts.filter(({ identity }) => identity.sessionId === binding.sessionId)
+        return { kind: "found", value: [...cards, ...own] }
       } catch (error) {
         return unavailable(error)
       }

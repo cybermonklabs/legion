@@ -1,9 +1,25 @@
 import { expect, spyOn, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { appendFile, mkdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises"
+import {
+  appendFile,
+  mkdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  unlink,
+  writeFile,
+} from "node:fs/promises"
 import { join } from "node:path"
+import { legacyAgentSubject } from "@legion/contracts"
+import { renderInbound } from "@legion/envoy-client/delivery"
 import { addCardMarks, personInputUuid } from "@legion/envoy-client/host/card-correlation"
-import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
+import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
+import {
+  decideDelivery,
+  digestOfWords,
+  type HandledIdentity,
+} from "@legion/envoy-client/host/identity"
 import { createDeliveryCoordinator } from "@legion/envoy-client/host/record-delivery"
 import {
   type DurableReceipt,
@@ -13,6 +29,7 @@ import {
   type RowReference,
   receiptCoversRow,
 } from "@legion/envoy-client/host/records"
+import { savedFollows } from "@legion/envoy-client/host/saved-follows"
 import {
   recordsConformance,
   repeatLineConformance,
@@ -21,11 +38,15 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { unreadRowPrompt } from "../hooks/mod-protocol"
 import { blockedPaths } from "../tests/blocked-paths"
 import { storedRow } from "../tests/claude-stored-rows"
+import { personSendFrame } from "../tests/dispatch-frames"
 import { createClaudeHostRecords } from "./claude-host-records"
 import type { ClaudeKeeper, ClaudeKeeperSaved } from "./claude-keeper"
 import { createClaudeRecordRuntime } from "./claude-record-delivery"
-import { takeOverClaudeRecords } from "./claude-record-takeover"
+import { personIdentity, takeOverClaudeRecords } from "./claude-record-takeover"
 import { withHostFileLock } from "./host-file-records"
+import { replayStateFile, writeReplayState } from "./replay-state"
+import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "./taken-messages"
+import { userTurnStateFile } from "./user-turn-state"
 
 const temp = temporaryDirectories("claude-host-records-")
 const binding = { sessionId: "0c3b6f6e-0000-4000-8000-000000000001", journalId: "journal-a" }
@@ -836,6 +857,150 @@ test("a takeover with long paths sends its rows in requests far below the 4 MiB 
   )
   expect(requests.flatMap(({ rows }) => rows)).toEqual(covered.map(([, row]) => row))
 })
+
+const HOUR = 3_600_000
+const SHOWN_AT = Date.parse("2026-12-24T00:00:00Z")
+const SAME = "44444444-4444-4444-8444-444444444444"
+const OTHER = "55555555-5555-4555-8555-555555555555"
+const inbound = (eventId: string, source: string, fields: object): string =>
+  JSON.stringify({
+    event_id: eventId,
+    source,
+    topic: legacyAgentSubject(binding.sessionId),
+    issued_at: SHOWN_AT,
+    payload_summary: "CI passed on the head",
+    ...fields,
+  })
+const OLDER_SENDERS: Readonly<Record<string, (eventId: string, name: string) => string>> = {
+  GitHub: (eventId, name) =>
+    inbound(eventId, "github", { source_event_id: name, dedupe_key: `github.${name}` }),
+  Slack: (eventId, name) =>
+    inbound(eventId, "slack", { source_event_id: name, dedupe_key: `slack.${name}` }),
+  "another agent": (eventId, name) =>
+    inbound(eventId, "agent", { source_session: "ses_peer", dedupe_key: `publish.${name}` }),
+  "a person on Dispatch": (eventId, name) =>
+    personSendFrame({
+      session: binding.sessionId,
+      eventId,
+      messageId: name,
+      body: "Look at the tests.",
+      attempt: eventId === "first-envelope" ? 1 : 2,
+    }),
+}
+
+test.each([
+  ["GitHub", "handled"],
+  ["Slack", "handled"],
+  ["another agent", "handled"],
+  ["a person on Dispatch", "unseen"],
+] as const)(
+  "a card of %s that an earlier release showed hides its event under another envelope id for 72 hours after its line, and then it is %s",
+  async (sender, later) => {
+    const raw = OLDER_SENDERS[sender]
+    if (raw === undefined) throw new Error(`no frame of ${sender}`)
+    const { sessionId } = binding
+    const rendered = (eventId: string, name: string) =>
+      renderInbound(raw(eventId, name), sessionId, legacyAgentSubject(sessionId))
+    const { content, envelope } = rendered("first-envelope", SAME)
+    const key = envelope?.dedupe_key
+    if (key === undefined) throw new Error("the older envelope has no key")
+    const paths = await setup()
+    const timestamp = new Date(SHOWN_AT).toISOString()
+    await writeFile(paths.transcriptPath, user("older", content, { timestamp }))
+    const stateDirectory = join(paths.configDir, "state")
+    await writeReplayState(replayStateFile(stateDirectory, sessionId), {
+      ledger: [{ event_id: "first-envelope", dedupe_key: key, at: SHOWN_AT }],
+    })
+    const taken = await takeOverClaudeRecords({
+      binding,
+      records: createClaudeHostRecords({ binding, ...paths }),
+      stateDirectory,
+      now: () => SHOWN_AT + 2 * HOUR,
+    })
+    if (taken.kind !== "found") throw new Error(JSON.stringify(taken))
+
+    const decided = (eventId: string, name: string, at: number) =>
+      decideDelivery(taken.value, frameIdentity(sessionId, rendered(eventId, name)), undefined, at)
+        .kind
+    expect({
+      again: decided("second-envelope", SAME, SHOWN_AT + 71 * HOUR),
+      later: decided("second-envelope", SAME, SHOWN_AT + 73 * HOUR),
+      other: decided("third-envelope", OTHER, SHOWN_AT + 71 * HOUR),
+    }).toEqual({ again: "handled", later, other: "unseen" })
+  },
+)
+
+const OLDER_TOPIC = "notifications.team.old.all"
+const WHOLE_STATE = { topics: [OLDER_TOPIC], noted: "handled", isMarkKnown: true }
+const OLDER_FILES = {
+  "list of deliveries": {
+    path: (state: string) => replayStateFile(state, binding.sessionId),
+    without: { ...WHOLE_STATE, topics: undefined },
+  },
+  "list of attempts": {
+    path: (state: string) => userTurnStateFile(state, binding.sessionId),
+    without: { ...WHOLE_STATE, noted: "unseen", isMarkKnown: false },
+  },
+  "mark of a taken message": {
+    path: (state: string) =>
+      join(takenMessagesDirectory(state, binding.sessionId), takenMarkerName(SAME)),
+    without: { ...WHOLE_STATE, isMarkKnown: false },
+  },
+} as const
+
+for (const older of Object.keys(OLDER_FILES) as (keyof typeof OLDER_FILES)[]) {
+  test.each(["is gone", "is damaged", "cannot be read once"] as const)(
+    `the first start where the earlier release's ${older} %s`,
+    async (state) => {
+      const { path, without } = OLDER_FILES[older]
+      const paths = await setup()
+      const { sessionId } = binding
+      const stateDirectory = join(paths.configDir, "state")
+      await writeFile(paths.transcriptPath, user("noted-row", "Look at the tests."))
+      await writeReplayState(replayStateFile(stateDirectory, sessionId), {
+        ledger: [],
+        state: { topics: [OLDER_TOPIC] },
+      })
+      await recordTakenMessage(stateDirectory, { sessionId, messageId: SAME })
+      await writeFile(
+        userTurnStateFile(stateDirectory, sessionId),
+        JSON.stringify({
+          handled: [`${OTHER}#1`, `${SAME}#1`],
+          commands: [],
+          rows: [{ row: "noted-row", message_id: OTHER }],
+        }),
+      )
+      const start = () =>
+        takeOverClaudeRecords({
+          binding,
+          records: createClaudeHostRecords({ binding, ...paths }),
+          stateDirectory,
+          now: () => SHOWN_AT,
+        })
+      const file = path(stateDirectory)
+      if (state === "is gone") await rm(file)
+      else if (state === "is damaged") await writeFile(file, "{")
+      else {
+        const disk = blockedPaths()
+        disk.block(file)
+        expect((await start()).kind).toBe("unavailable")
+        disk.release()
+      }
+
+      const opened = await start()
+      expect(opened.kind).toBe("found")
+      if (opened.kind !== "found") return
+      const noted = personIdentity(binding, OTHER, 1, "steer")
+      expect<unknown>({
+        topics: savedFollows(opened.value).state?.topics,
+        noted: decideDelivery(opened.value, noted, undefined, SHOWN_AT).kind,
+        isMarkKnown: [...opened.value.attempts.values()].some(
+          ({ payload }) => payload.takenAt !== undefined,
+        ),
+      }).toEqual(state === "cannot be read once" ? WHOLE_STATE : without)
+    },
+  )
+}
 
 const lastReceipt = (
   saved: ClaudeKeeperSaved,

@@ -1,19 +1,11 @@
-import { rm } from "node:fs/promises"
 import { messageFor } from "@legion/envoy-client/errors"
 import { z } from "zod"
 import { pluginDataDirectory } from "../src/claude-session"
 import { processIdentity } from "../src/codex/codex-process-reads"
 import { rolloutThreadId } from "../src/codex/codex-rollout-name"
 import { isPersonsTurn } from "../src/codex/codex-rollouts"
-import {
-  codexEndedFile,
-  codexProcessId,
-  codexSessionRecordFile,
-  readCodexSessionRecord,
-  recordOfProcess,
-  writeCodexSessionRecord,
-} from "../src/codex/codex-session-record"
-import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { readServedCodexSession, serveCodexSession } from "../src/codex/codex-served-session"
+import { codexProcessId, recordOfProcess } from "../src/codex/codex-session-record"
 
 const PromptInput = z.object({
   session_id: z.string().min(1),
@@ -29,20 +21,15 @@ async function returnToThread(raw: unknown): Promise<void> {
   if (pluginData === undefined || agent_id !== undefined || transcript_path === null) return
   if (rolloutThreadId(transcript_path) !== session_id.toLowerCase()) return
   const pid = codexProcessId()
-  const file = codexSessionRecordFile(pluginData, pid)
-  const record = await readCodexSessionRecord(file)
-  if (record === undefined || record.session_id === session_id) return
+  const served = await readServedCodexSession(pluginData, pid)
+  if (served === undefined) return
+  const { isMoveOver, record } = served
+  const hasBegun = record.session_id === session_id
+  if (hasBegun && isMoveOver) return
   if (!recordOfProcess(record, processIdentity(pid).started)) return
-  if (!(await isPersonsTurn(transcript_path, turn_id))) return
-  await rm(codexEndedFile(pluginData, pid, session_id), { force: true })
-  await writeCodexSessionRecord(file, {
-    ...record,
-    cwd,
-    session_id,
-    source: "resume",
-    transcript_path,
-  })
-  await writeSessionHandoff(sessionHandoffFile(pluginData, pid), session_id)
+  if (!hasBegun && !(await isPersonsTurn(transcript_path, turn_id))) return
+  const moved = { ...record, cwd, session_id, source: "resume", transcript_path }
+  await serveCodexSession(pluginData, pid, hasBegun ? record : moved)
 }
 
 try {

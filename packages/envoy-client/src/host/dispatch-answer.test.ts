@@ -34,6 +34,11 @@ const DELIVERY: DispatchDelivery = {
 const NOT_ALLOWED = new DispatchServiceError("REPLY_FORBIDDEN", 403, "the thread is closed");
 const UNAVAILABLE = new DispatchServiceError("UNAVAILABLE", 503, "starting");
 const NOT_SIGNED_IN = new DispatchServiceError("UNAUTHENTICATED", 401, "the token is not accepted");
+const OLDER_BUILD = new DispatchServiceError(
+  "NO_ROUTE",
+  404,
+  `${NO_ROUTE_MESSAGE_PREFIX}POST /direct-replies`
+);
 
 beforeEach(() => void jest.useFakeTimers());
 afterEach(() => void jest.useRealTimers());
@@ -135,7 +140,6 @@ describe("sendDispatchAnswer", () => {
   test.each([
     ["an outage", UNAVAILABLE],
     ["no answer", new DispatchUnreachableError("no answer", false, "ETIMEDOUT")],
-    ["a release of Dispatch in progress", new DispatchNoRouteError()],
     [
       "an outage behind the session's proxy",
       new AirlockRefusedError(503, "BROKER_UNAVAILABLE", "starting"),
@@ -249,6 +253,51 @@ describe("sendDispatchAnswer", () => {
     await pass(20 * MINUTE);
     expect(await end).toEqual({ kind: "stored" });
     expect(steps).toHaveLength(2);
+  });
+
+  test.each([
+    ["the route's own refusal", OLDER_BUILD],
+    ["the client's error for it", new DispatchNoRouteError()],
+  ])(
+    "an older build of Dispatch that alone answers (%s) is told once after ten minutes, and the newer one stores the answer once",
+    async (_, error) => {
+      const started = Date.now();
+      const { end, pass, steps, tries } = send(() =>
+        Date.now() - started < 30 * MINUTE ? error : undefined
+      );
+
+      await pass(9 * MINUTE);
+      expect(steps).toEqual([]);
+
+      await pass(3 * MINUTE);
+      expect(steps).toHaveLength(1);
+      expect(steps[0]).toContain("older build of Dispatch");
+      expect(steps[0]).toContain(POST);
+      expect(steps[0]).toContain(ANSWER);
+      expect(steps[0]).not.toContain(error.message);
+      expect(steps[0]).not.toContain("dispatch comment");
+
+      await pass(17 * MINUTE);
+      expect(steps).toHaveLength(1);
+
+      await pass(6 * MINUTE);
+      expect(await end).toEqual({ kind: "stored" });
+      expect(steps).toHaveLength(2);
+      expect(tries.filter((at) => at - started >= 30 * MINUTE)).toHaveLength(1);
+    }
+  );
+
+  test("an older build of Dispatch that answers for nine minutes is told to nobody, and the newer one stores the answer once", async () => {
+    const started = Date.now();
+    const { end, pass, steps, tries } = send(() =>
+      Date.now() - started < 9 * MINUTE ? OLDER_BUILD : undefined
+    );
+
+    await pass(15 * MINUTE);
+
+    expect(await end).toEqual({ kind: "stored" });
+    expect(steps).toEqual(["ended"]);
+    expect(tries.filter((at) => at - started >= 9 * MINUTE)).toHaveLength(1);
   });
 
   test("an outage between two refusals of the sign-in does not start the ten minutes again", async () => {

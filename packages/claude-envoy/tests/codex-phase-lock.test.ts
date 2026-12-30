@@ -14,7 +14,6 @@ import { LegionWaitNewsRequest } from "@legion/contracts/legion-api"
 import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { until } from "@legion/test-fixtures/wait"
-import { createCodexDelivery } from "../src/codex/codex-delivery"
 import {
   codexInboxDirectory,
   hookTakeState,
@@ -42,6 +41,7 @@ import {
   retainManagedCodexAcceptance,
   returnCodexHookTake,
 } from "../src/legion/codex-phase-news"
+import { codexDelivery, managedHandoffs } from "./codex-delivery-options"
 import {
   databaseIn,
   endsBeforeMoreTries,
@@ -56,7 +56,6 @@ import { codexRoleFixture, registration, threadId } from "./codex-role-fixture"
 import { codexHomes, recordFor, startCodexServer } from "./codex-server-process"
 import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
-import { takenIsShown } from "./taken-is-shown"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const { scratch } = codexRoleFixture()
@@ -631,19 +630,20 @@ test("a stop at a lock asks the phase database for a waiting message once more, 
   const inbox = codexInboxDirectory(home, threadId)
   const messageId = crypto.randomUUID()
   let checks = 0
-  const delivery = createCodexDelivery({
-    answer: takenIsShown,
+  const delivery = codexDelivery({
     sessionId: () => threadId,
     inboxDirectory: () => inbox,
-    async prepareManagedHandoff(proposed, item) {
-      const { entry } = await prepareManagedCodexHandoff(source, inbox, proposed.entry, item)
-      return { inbox, entry, item, stage: true }
-    },
-    async managedHandoffTaken({ entry }) {
-      checks += 1
-      return (await readManagedCodexHandoff(source, inbox, entry))?.hostConfirmed === 1
-    },
-    keepManagedHandoff: ({ entry }) => hasPendingCodexHookTake(source, inbox, entry),
+    managed: managedHandoffs({
+      async prepare(proposed, item) {
+        const { entry } = await prepareManagedCodexHandoff(source, inbox, proposed.entry, item)
+        return { inbox, entry, item, stage: true }
+      },
+      async isTaken({ entry }) {
+        checks += 1
+        return (await readManagedCodexHandoff(source, inbox, entry))?.hostConfirmed === 1
+      },
+      isPending: ({ entry }) => hasPendingCodexHookTake(source, inbox, entry),
+    }),
     queue: async () => undefined,
     warn: () => undefined,
   })

@@ -14,7 +14,6 @@ import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts"
 import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
-import { createCodexDelivery } from "../src/codex/codex-delivery"
 import { type CodexHostRecords, createCodexHostRecords } from "../src/codex/codex-host-records"
 import {
   type CodexInboxItem,
@@ -31,7 +30,6 @@ import {
 } from "../src/codex/codex-inbox"
 import { type ProcessIdentity, processIdentity, psNow } from "../src/codex/codex-process-reads"
 import { codexProcessId } from "../src/codex/codex-session-record"
-import { codexTakes } from "../src/codex/codex-takes"
 import { hostFileSteps } from "../src/host-file-records"
 import {
   completeCodexHookNews,
@@ -41,6 +39,8 @@ import {
   releaseCodexHookTake,
 } from "../src/legion/codex-phase-news"
 import { procStat } from "../src/session-identity"
+import { StartupDeferral } from "../src/startup-deferral"
+import { codexDelivery, settleAlone, takesOf } from "./codex-delivery-options"
 import {
   codexConversations,
   hookContextRow,
@@ -127,12 +127,12 @@ async function fixture() {
     accept,
     inbox: codexInboxDirectory(home, THREAD),
     takes: (store: CodexHostRecords = records) =>
-      codexTakes(home, () => undefined, {
-        sessionOf: () => THREAD,
+      takesOf({
+        stateDirectory: home,
+        command: () => {
+          throw new Error("no message was given to Codex's queue")
+        },
         of: () => store,
-        hold: () => undefined,
-        process: () => ({ pid: process.pid }),
-        standing: () => ({ isPod: false, role: "none" }),
         signal: stopping.signal,
       }),
     async marked(item: CodexInboxItem): Promise<CodexInboxItem> {
@@ -263,6 +263,12 @@ const hookEnds: readonly (readonly [string, HookEnd, "wait" | "again"])[] = [
   ],
 ]
 
+async function takenItem(f: Fixture) {
+  const entry = await putInbox(f.inbox, person)
+  expect(await takeInbox(f.inbox, "hook")).toHaveLength(1)
+  return { inbox: f.inbox, entry, thread: THREAD, item: person }
+}
+
 test.each(hookEnds)("the message of %s", async (_name, end, expected) => {
   const f = await fixture()
   const now = Date.now()
@@ -270,7 +276,8 @@ test.each(hookEnds)("the message of %s", async (_name, end, expected) => {
   try {
     f.rollout.append(turnStarted, ...(end.rows ?? []))
     const id = crypto.randomUUID()
-    await noteHookTake(f.inbox, "1.json", {
+    const held = await takenItem(f)
+    await noteHookTake(f.inbox, held.entry, {
       id,
       hook: processes[end.hook],
       codex: processes[end.codex ?? "running"],
@@ -281,10 +288,9 @@ test.each(hookEnds)("the message of %s", async (_name, end, expected) => {
       await noteHookFinished(f.inbox, id, now - end.finishedAgo)
     }
     const takes = f.takes()
-    const held = { thread: THREAD, item: person, takes: await hookTakes(f.inbox, "1.json") }
-    expect(await takes.answer(THREAD, held)).toBe(expected)
+    expect(await takes.entry(held, THREAD)).toBe(expected)
     f.rollout.append(hookContextRow(inboxContext([person])))
-    expect(await takes.answer(THREAD, held)).toBe("shown")
+    expect(await takes.entry(held, THREAD)).toBe("shown")
   } finally {
     clock.mockRestore()
     await f.close()
@@ -295,8 +301,9 @@ test("a hook that was killed before it could take gives nothing back of the hook
   const f = await fixture()
   try {
     f.rollout.append(turnStarted)
+    const held = await takenItem(f)
     for (const hook of ["ended", "running"] as const) {
-      await noteHookTake(f.inbox, "1.json", {
+      await noteHookTake(f.inbox, held.entry, {
         id: crypto.randomUUID(),
         hook: processes[hook],
         codex: processes.running,
@@ -304,9 +311,8 @@ test("a hook that was killed before it could take gives nothing back of the hook
         toolUseId: TOOL_USE,
       })
     }
-    const held = { thread: THREAD, item: person, takes: await hookTakes(f.inbox, "1.json") }
-    expect(held.takes).toHaveLength(2)
-    expect(await f.takes().answer(THREAD, held)).toBe("wait")
+    expect(await hookTakes(f.inbox, held.entry)).toHaveLength(2)
+    expect(await f.takes().entry(held, THREAD)).toBe("wait")
   } finally {
     await f.close()
   }
@@ -354,15 +360,14 @@ const STATUS: CodexInboxItem = { content: "envoy:\n  notice: Envoy is back", sta
 
 function deliverInTurn(f: Fixture, item: CodexInboxItem, records = f.records) {
   const takes = f.takes(records)
-  const delivery = createCodexDelivery({
+  const delivery = codexDelivery({
     sessionId: () => THREAD,
     inboxDirectory: () => f.inbox,
-    heldByHook: (item) => takes.heldByHook(item),
-    answer: (current, held) => takes.answer(current, held),
+    settle: takes.settle,
+    entry: takes.entry,
     queue: async () => {
       throw new Error("nothing goes to Codex's queue while the turn runs")
     },
-    warn: () => undefined,
   })
   let done = false
   delivery.turnStarted()
@@ -522,24 +527,26 @@ test("a file of the release before this one, whose hook can bring no row, goes t
   const takes = f.takes()
   const looked = Promise.withResolvers<unknown>()
   const queued: CodexInboxItem[] = []
-  const delivery = createCodexDelivery({
+  const delivery = codexDelivery({
     sessionId: () => THREAD,
     inboxDirectory: () => f.inbox,
-    heldByHook: async (one) => {
-      const held = await takes.heldByHook(one)
-      looked.resolve(held)
-      return held
+    settle: async (...asked) => {
+      const settled = await takes.settle(...asked)
+      looked.resolve(settled)
+      return settled
     },
-    answer: (current, held) => takes.answer(current, held),
+    entry: takes.entry,
     queue: async (one) => {
       queued.push(one)
     },
-    warn: () => undefined,
   })
   try {
     delivery.turnStarted()
     const again = delivery.deliver(item)
-    expect(await looked.promise).toMatchObject({ thread: THREAD, item, isSame: true })
+    expect(await looked.promise).toMatchObject({
+      kind: "join",
+      held: { thread: THREAD, item, isSame: true },
+    })
     f.rollout.append(turnEnded)
     await until("the message in Codex's queue", async () => {
       await delivery.turnEnded()
@@ -584,12 +591,16 @@ test("a Retry waits for the hook that has its first attempt, but not for a row o
     await before.stop()
 
     const retry = { ...person, dispatchAttempt: 2, identity: personAttempt(2) }
-    const takes = f.takes()
-    expect(await takes.heldByHook(retry)).toMatchObject({ thread: THREAD, item: person })
+    const { settle } = f.takes()
+    const ask = () => settle(THREAD, retry, { ...settleAlone, isOwned: async () => true })
+    expect(await ask()).toMatchObject({
+      kind: "join",
+      held: { thread: THREAD, item: person, isSame: false },
+    })
     f.rollout.append(hookContextRow(context))
-    expect(await takes.heldByHook(retry)).toMatchObject({ thread: THREAD, item: person })
+    await expect(ask()).rejects.toBeInstanceOf(StartupDeferral)
     clock.mockReturnValue(Date.now() + DELIVERY_DUPLICATE_WINDOW_MS)
-    expect(await takes.heldByHook(retry)).toBeUndefined()
+    expect(await ask()).toEqual({ kind: "give", wasGiven: false })
   } finally {
     clock.mockRestore()
     await before.close()
@@ -709,25 +720,35 @@ test("a row that Codex writes while the message is looked up settles it", async 
 test("a take that a later hook made during the look stays with that hook", async () => {
   const f = await fixture()
   let retaken = ""
-  const delivery = createCodexDelivery({
+  const records: CodexHostRecords = {
+    ...f.records,
+    async whereShown(...args) {
+      const seen = await f.records.whereShown(...args)
+      const [name] = filesIn(f, "taken")
+      if (name !== undefined && retaken === "") {
+        retryHookTake(f.inbox, name)
+        retaken = contextOf((await runHook(f)).stdout)
+      }
+      return seen
+    },
+  }
+  const { settle, entry } = f.takes(records)
+  const delivery = codexDelivery({
     sessionId: () => THREAD,
     inboxDirectory: () => f.inbox,
-    answer: async () => {
-      const [name = ""] = filesIn(f, "taken")
-      retryHookTake(f.inbox, name)
-      retaken = contextOf((await runHook(f)).stdout)
-      return "again"
-    },
+    settle,
+    entry,
     queue: async () => undefined,
-    warn: () => undefined,
     pollMs: 60_000,
   })
+  f.rollout.append(turnStarted, toolCallRow())
   delivery.turnStarted()
   const pending = delivery.deliver(person)
   pending.catch(() => undefined)
   try {
     await until("the message waiting for a hook", () => filesIn(f, "waiting").length === 1)
     await runHook(f)
+    f.rollout.append(turnEnded)
     await delivery.sessionResumed()
     expect(retaken).toBe(inboxContext([person]))
     expect(filesIn(f, "taken")).toHaveLength(1)
@@ -773,8 +794,8 @@ async function bothInOneHook(f: Fixture) {
     append: () => f.rollout.append(hookContextRow(context), turnEnded),
     answers: () =>
       Promise.all(
-        held.map(async ({ item, name }) =>
-          takes.answer(THREAD, { thread: THREAD, item, takes: await hookTakes(f.inbox, name) }),
+        held.map(({ item, name }) =>
+          takes.entry({ inbox: f.inbox, entry: name, thread: THREAD, item }, THREAD),
         ),
       ),
   }
@@ -835,6 +856,25 @@ test("a hook that takes only a status line keeps no notes", async () => {
   }
 })
 
+test("a hook's finished note stays until the last message of its output goes back", async () => {
+  const f = await fixture()
+  try {
+    f.rollout.append(turnStarted, toolCallRow())
+    const names = [await putInbox(f.inbox, person), await putInbox(f.inbox, card)]
+    await runHook(f)
+    const left: number[] = []
+    for (const name of names) {
+      retryHookTake(f.inbox, name)
+      left.push(filesIn(f, "finished").length)
+    }
+    expect(left).toEqual([1, 0])
+    expect(filesIn(f, "takes")).toEqual([])
+    expect([...filesIn(f, "waiting")].sort()).toEqual(names)
+  } finally {
+    await f.close()
+  }
+})
+
 test("a later delivery clears the notes of a row that was already found", async () => {
   const f = await fixture()
   try {
@@ -845,7 +885,10 @@ test("a later delivery clears the notes of a row that was already found", async 
     if (take === undefined) throw new Error("the hook did not record its take")
     f.rollout.append(hookContextRow(context), turnEnded)
 
-    expect(await f.takes().heldByHook(card)).toBeUndefined()
+    expect(await f.takes().settle(THREAD, card, settleAlone)).toEqual({
+      kind: "give",
+      wasGiven: false,
+    })
     expect(await hookTakes(f.inbox, name)).toEqual([])
     expect(await hookFinishedAt(f.inbox, take.id)).toBeUndefined()
   } finally {

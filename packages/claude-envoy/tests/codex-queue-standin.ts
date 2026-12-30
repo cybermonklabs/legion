@@ -1,6 +1,9 @@
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
+
+export const QUEUE_FULL =
+  "Error: failed to queue session message: thread/queue/add failed: queue cannot contain more than 100 submissions (code -32600)"
 
 export const queueAppServer = (calls: string): string =>
   `if [ "$1" = app-server ]; then
@@ -10,8 +13,19 @@ fi`
 
 export interface QueuedCall {
   readonly id: string
+  readonly clientId: string
   readonly thread: string
   readonly text: string
+}
+
+const CLIENT_ID_LENGTH = 36
+const FILE_CLOCK_LAG_MS = 10
+
+export function clientIdOf(calls: string, id: string): string {
+  if (id.length === CLIENT_ID_LENGTH) return id
+  const madeAt = Math.floor(statSync(join(calls, id, "args")).mtimeMs) + FILE_CLOCK_LAG_MS
+  const time = madeAt.toString(16).padStart(12, "0")
+  return `${time.slice(0, 8)}-${time.slice(8)}-7000-8000-${id.padStart(12, "0")}`
 }
 
 export function queuedCalls(calls: string): readonly QueuedCall[] {
@@ -28,12 +42,18 @@ export function queuedCalls(calls: string): readonly QueuedCall[] {
       const words = readFileSync(args, "utf8").split("\0")
       return {
         id,
+        clientId: clientIdOf(calls, id),
         at: statSync(args).mtimeMs,
         thread: words[words.indexOf("--thread") + 1] ?? "",
         text: words.find((word) => word.startsWith("--message="))?.slice("--message=".length) ?? "",
       }
     })
     .sort((left, right) => left.at - right.at)
+}
+
+export function storeCall(calls: string, { id, thread, text }: Omit<QueuedCall, "clientId">): void {
+  mkdirSync(join(calls, id))
+  writeFileSync(join(calls, id, "args"), ["--thread", thread, `--message=${text}`].join("\0"))
 }
 
 export function takeCall(calls: string, id: string): void {
@@ -72,7 +92,7 @@ async function serve(calls: string): Promise<void> {
         .filter(({ thread }) => thread === params?.threadId)
         .map((queued) => ({
           id: queued.id,
-          clientUserMessageId: queued.id,
+          clientUserMessageId: queued.clientId,
           input: [{ type: "text", text: queued.text, text_elements: [] }],
           responsesapiClientMetadata: null,
         }))

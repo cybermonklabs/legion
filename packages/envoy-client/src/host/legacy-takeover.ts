@@ -1,7 +1,14 @@
 import { dedupeKeyNamesItsEvent } from "@legion/contracts";
 import { readInboundCard } from "../inbound-card";
 import type { HandledIdentity } from "./identity";
-import { commandKey, decideDelivery, digestOfWords, namesOf, wordsKey } from "./identity";
+import {
+  commandKey,
+  decideDelivery,
+  digestOfWords,
+  isSameAttempt,
+  namesOf,
+  wordsKey,
+} from "./identity";
 import type {
   Binding,
   CommandPayload,
@@ -245,14 +252,6 @@ export function queuedCommand(
     if (command.state === "queued" && wordsKey(command.identity) === words) return command;
   }
   return undefined;
-}
-
-function isSameAttempt({ person }: HandledIdentity, other: HandledIdentity): boolean {
-  return (
-    person !== undefined &&
-    person.id === other.person?.id &&
-    person.attempt === other.person.attempt
-  );
 }
 
 export function wasTakenBack(

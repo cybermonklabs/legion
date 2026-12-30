@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test"
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test"
 import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as fsPromises from "node:fs/promises"
 import { readdir, rm } from "node:fs/promises"
@@ -23,10 +23,12 @@ import {
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { errors } from "@nats-io/nats-core"
 import type { Subprocess } from "bun"
+import { SESSION_START_HOOK_TIMEOUT_MS } from "../hooks/codex-hook-bounds"
 import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
 import { createClaudeRecordRuntime } from "../src/claude-record-delivery"
@@ -65,7 +67,11 @@ import {
   writeCodexSessionRecord,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
-import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
+import {
+  CODEX_BETWEEN_SESSIONS_REFUSAL,
+  CODEX_COMMAND_REFUSAL,
+  createCodexUserTurnRouter,
+} from "../src/codex/codex-user-turns"
 import { hostFileSteps } from "../src/host-file-records"
 import { takeWithdrawn } from "../src/user-turn-router"
 import { FakeNats, waitFor } from "./channel-session-harness"
@@ -459,10 +465,12 @@ describe("the Codex live view", () => {
     expect(messages[2]?.["parts"]).toEqual([
       {
         argsText: '{\n  "cmd": "ls"\n}',
+        kind: "execute",
         title: "ls",
         toolCallId: "c1",
         toolName: "exec_command",
         type: "tool-call",
+        view: { command: "ls", kind: "execute" },
       },
     ])
     expect(messages[3]).toMatchObject({ dispatchMessageId: "message-2" })
@@ -724,6 +732,7 @@ describe("the Codex router of a person's messages", () => {
       readonly acceptThrows?: Error
       readonly askThrows?: Error
       readonly posting?: (attempt: number) => Promise<void>
+      readonly running?: string
     } = {},
   ) {
     const home = join(directory, `router-${crypto.randomUUID()}`)
@@ -777,6 +786,7 @@ describe("the Codex router of a person's messages", () => {
         replySessions.push(acceptingSessionId)
         await options.posting?.(replies.length)
       },
+      runningSession: () => options.running ?? THREAD,
       sessionId: () => live,
       warn: (text) => {
         warnings.push(text)
@@ -864,6 +874,27 @@ describe("the Codex router of a person's messages", () => {
       reason: "side turn failed",
     })
     expect(session.replies).toEqual([{ key: expect.any(String), error: "side turn failed" }])
+  })
+
+  test("a BTW whose Codex stays between two sessions is asked in neither, and its asker is told once no hook can still end the move", async () => {
+    const session = await harness("unused", { running: "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5c" })
+    const turn = await session.prepare(send("btw", "which file?"))
+    jest.useFakeTimers()
+    try {
+      const began = Date.now()
+      const effect = turn?.work().effect
+      await turnsUntil("the answer", () => session.replies.length > 0, {
+        each: () => jest.advanceTimersByTime(100),
+      })
+      expect(Date.now() - began).toBeGreaterThanOrEqual(SESSION_START_HOOK_TIMEOUT_MS)
+      expect(await effect).toMatchObject({ kind: "failed", shown: false })
+    } finally {
+      jest.useRealTimers()
+    }
+    expect(session.asked).toEqual([])
+    expect(session.replies).toEqual([
+      { key: expect.any(String), error: CODEX_BETWEEN_SESSIONS_REFUSAL },
+    ])
   })
 
   for (const [body, command, bodySuffix] of [

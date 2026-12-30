@@ -3,10 +3,9 @@ import { readdir } from "node:fs/promises"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
-import { createCodexDelivery } from "../src/codex/codex-delivery"
 import { type CodexInboxItem, codexInboxDirectory, putInbox } from "../src/codex/codex-inbox"
+import { codexDelivery } from "./codex-delivery-options"
 import { recordedTakes } from "./recorded-takes"
-import { takenIsShown } from "./taken-is-shown"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("codex-tool-hook-subagent")
@@ -153,8 +152,7 @@ test.each([
     const directory = scratch()
     const inbox = codexInboxDirectory(directory, ROOT)
     const queued: CodexInboxItem[] = []
-    const delivery = createCodexDelivery({
-      answer: takenIsShown,
+    const delivery = codexDelivery({
       inboxDirectory: () => inbox,
       sessionId: () => ROOT,
       queue: async (item) => {

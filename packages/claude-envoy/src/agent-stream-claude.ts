@@ -76,6 +76,7 @@ export interface ClaudeStreamMessage {
   readonly toolCallId?: string
   readonly toolName?: string
   readonly isError?: boolean
+  readonly details?: unknown
 }
 
 export type StreamInput = ClaudeStreamMessage | AgentStreamEvent
@@ -93,6 +94,10 @@ export function claudeRowStreamId(role: "assistant" | "user", uuid: string): str
 }
 
 type AppendEvent = Extract<ModEvent, { kind: "append" }>
+
+export type ClaudeAppendEvent = AppendEvent & { readonly result?: unknown }
+
+export type ClaudeModEvent = Exclude<ModEvent, AppendEvent> | ClaudeAppendEvent
 
 export type ClaudeRowSender =
   | { readonly role: "user" }
@@ -132,9 +137,9 @@ export interface ClaudeAgentStreamDeps {
 }
 
 export interface ClaudeAgentStream {
-  readonly record: (subject: string, event: ModEvent, paneCard?: string) => void
+  readonly record: (subject: string, event: ClaudeModEvent, paneCard?: string) => void
   readonly appendMessages: (
-    event: AppendEvent,
+    event: ClaudeAppendEvent,
     at: number | undefined,
     mode?: "metadata",
     claimedCard?: string,
@@ -478,7 +483,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
   }
 
   function* appendMessages(
-    event: AppendEvent,
+    event: ClaudeAppendEvent,
     at: number | undefined,
     mode?: "metadata",
     claimedCard?: string,
@@ -498,7 +503,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
   }
 
   function* projectAppend(
-    event: AppendEvent,
+    event: ClaudeAppendEvent,
     at: number | undefined,
     mode: "metadata" | undefined,
     claimedCard: string | undefined,
@@ -571,6 +576,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
           timestamp: at,
           toolCallId,
           ...(origin.tool === undefined ? {} : { toolName: origin.tool }),
+          ...(event.result === undefined ? {} : { details: event.result }),
         }
       }
       return
@@ -690,7 +696,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     yield row(roleOf(message), content)
   }
 
-  const recordAppend = (subject: string, event: AppendEvent, paneCard?: string): void => {
+  const recordAppend = (subject: string, event: ClaudeAppendEvent, paneCard?: string): void => {
     const { uuid } = event
     if (event.door === "response") {
       if (activeStep !== undefined && event.origin.kind === "model") {

@@ -189,6 +189,14 @@ export function rolloutHead(
   }
 }
 
+function readRow(line: string): ReturnType<typeof jsonObject> {
+  try {
+    return jsonObject(JSON.parse(line))
+  } catch {
+    return undefined
+  }
+}
+
 async function readRolloutHead(path: string): Promise<CodexRolloutHead | undefined> {
   const { file, stamp } = await openRollout(path)
   try {
@@ -197,7 +205,7 @@ async function readRolloutHead(path: string): Promise<CodexRolloutHead | undefin
       const piece = await readExactly(file, at, Math.min(HEAD_CHUNK_BYTES, stamp.size - at))
       const end = piece.indexOf(10)
       pieces.push(end === -1 ? piece : piece.subarray(0, end))
-      if (end !== -1) return rolloutHead(jsonObject(JSON.parse(Buffer.concat(pieces).toString())))
+      if (end !== -1) return rolloutHead(readRow(Buffer.concat(pieces).toString()))
       at += piece.length
     }
     return undefined

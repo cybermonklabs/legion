@@ -221,6 +221,7 @@ interface Fold {
   olderEntries: number;
   used: boolean;
   copiedThrough: number;
+  olderCopiedThrough: number;
   failure: Extract<HostRead<never>, { kind: "unavailable" }> | undefined;
 }
 
@@ -239,6 +240,7 @@ export interface JournalSurvey {
   readonly olderEntries: number;
   readonly used: boolean;
   readonly copiedThrough: number;
+  readonly olderCopiedThrough: number;
 }
 
 export interface EntryRecords {
@@ -284,6 +286,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     olderEntries: 0,
     used: false,
     copiedThrough: -1,
+    olderCopiedThrough: -1,
     failure: undefined,
   });
 
@@ -343,6 +346,8 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
         (receipt !== undefined && field(receipt, "host_records") !== true)
       ) {
         into.olderEntries += 1;
+        const writer = stringField(field(entry, "data"), "session_id");
+        if (writer !== undefined && writer !== binding.sessionId) into.olderCopiedThrough = ordinal;
       }
       return;
     }
@@ -654,10 +659,10 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     async survey() {
       const walked = await walk(binding);
       if (walked.kind !== "found") return walked;
-      const { cards, tagged, olderEntries, used, copiedThrough } = walked.value;
+      const { cards, tagged, olderEntries, used, copiedThrough, olderCopiedThrough } = walked.value;
       return {
         kind: "found",
-        value: { entries, cards, tagged, olderEntries, used, copiedThrough },
+        value: { entries, cards, tagged, olderEntries, used, copiedThrough, olderCopiedThrough },
       };
     },
     effectOf: (row) => effectOf(binding, row),

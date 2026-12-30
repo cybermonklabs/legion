@@ -1,4 +1,3 @@
-import { rm } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { formatOpenAsksSummary } from "@legion/envoy-client/dispatch-execute"
@@ -11,9 +10,9 @@ import { version as codexPackageVersion } from "../codex/package.json" with { ty
 import { pluginDataDirectory } from "../src/claude-session"
 import { acceptingCodexOwner, codexServersDirectory, deadlineProbe } from "../src/codex/codex-owner"
 import { PS_TIMEOUT_MS, processStarted } from "../src/codex/codex-process-reads"
+import { serveCodexSession } from "../src/codex/codex-served-session"
 import {
   type CodexSessionRecord,
-  codexEndedFile,
   codexExecutable,
   codexHome,
   codexProcessId,
@@ -25,17 +24,11 @@ import {
   recordOfProcess,
   sharedAppServer,
   sharedCodexRecordFile,
-  writeCodexSessionRecord,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
 import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-standby"
 import { threadIdShape } from "../src/codex/codex-thread-id"
-import { codexSources, isForkOf } from "../src/codex/codex-transcript-sources"
-import {
-  readSessionHandoff,
-  sessionHandoffFile,
-  writeSessionHandoff,
-} from "../src/session-identity"
+import { codexSources } from "../src/codex/codex-transcript-sources"
 import {
   keepTranscriptSources,
   reportUnkeptSources,
@@ -110,18 +103,6 @@ async function sessionEnd(raw: unknown): Promise<void> {
     if (shared) {
       if (record.generation !== undefined) await markSharedCodexThreadEnded(file, record.generation)
     } else await markSessionEnded(pluginData, pid, input.session_id)
-  }
-}
-
-async function comesFromServed(handoff: string, home: string, rollout: string): Promise<boolean> {
-  try {
-    const served = await readSessionHandoff(handoff)
-    return served !== undefined && (await isForkOf(home, rollout, served))
-  } catch (error) {
-    process.stderr.write(
-      `envoy: could not read which session this fork came from, so it follows none of the earlier topics — ${messageFor(error)}\n`,
-    )
-    return false
   }
 }
 
@@ -238,15 +219,7 @@ async function sessionStart(raw: unknown): Promise<void> {
             })
           }
         } else {
-          await rm(codexEndedFile(pluginData, pid, input.session_id), { force: true })
-          await writeCodexSessionRecord(codexSessionRecordFile(pluginData, pid), record)
-          const handoff = sessionHandoffFile(pluginData, pid)
-          await writeSessionHandoff(
-            handoff,
-            input.session_id,
-            input.source === "fork" &&
-              (await comesFromServed(handoff, record.codex_home, record.transcript_path)),
-          )
+          await serveCodexSession(pluginData, pid, record)
         }
       }
     } catch (error) {

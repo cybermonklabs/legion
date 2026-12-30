@@ -8,13 +8,13 @@ import {
   inboxContext,
   noteHookFinished,
   noteHookTake,
+  recordCodexTake,
   retryHookTake,
   takeInbox,
 } from "../src/codex/codex-inbox"
 import { processIdentity } from "../src/codex/codex-process-reads"
 import { rolloutThreadId } from "../src/codex/codex-rollout-name"
 import { codexProcessId } from "../src/codex/codex-session-record"
-import { hasCodexHostRecords } from "../src/codex/codex-thread-id"
 import {
   codexHookContextDigest,
   completeCodexHookOutput,
@@ -28,7 +28,6 @@ import {
   readCodexThreadMarker,
   readPrivateRoleState,
 } from "../src/legion/codex-role-binding"
-import { recordTakenMessage } from "../src/taken-messages"
 import { readUpdateAnsweredMark } from "../src/update-answered-marker"
 
 async function managedParent(sessionID: string) {
@@ -173,24 +172,22 @@ async function postToolUse(text: string): Promise<void> {
     }
   }
   const session = registeredCodexSession(process.env) ?? sessionId
-  if (!hasCodexHostRecords(pluginData, session)) {
-    await Promise.all(
-      taken.map(async ({ item }) => {
-        if (parent !== undefined && isAcceptedDispatchMessage(item, sessionId)) return
-        const take =
-          item.take ??
-          (item.dispatchMessageId === undefined
-            ? undefined
-            : { sessionId: session, messageId: item.dispatchMessageId })
-        if (take === undefined || hasCodexHostRecords(pluginData, take.sessionId)) return
-        try {
-          await recordTakenMessage(pluginData, take)
-        } catch (error) {
-          process.stderr.write(`envoy: could not record a Codex hook take — ${String(error)}\n`)
-        }
-      }),
-    )
-  }
+  await Promise.all(
+    taken.map(async ({ item }) => {
+      if (parent !== undefined && isAcceptedDispatchMessage(item, sessionId)) return
+      const take =
+        item.take ??
+        (item.dispatchMessageId === undefined
+          ? undefined
+          : { sessionId: session, messageId: item.dispatchMessageId })
+      if (take === undefined) return
+      try {
+        await recordCodexTake(pluginData, take)
+      } catch (error) {
+        process.stderr.write(`envoy: could not record a Codex hook take — ${String(error)}\n`)
+      }
+    }),
+  )
   if (taken.every(({ item }) => item.status === true)) return
   try {
     await noteHookFinished(inbox, reservation)

@@ -35,12 +35,10 @@ import {
   queueCodexRelayDelivery,
   readCodexRelayDelivery,
 } from "../src/codex/codex-cli"
-import { createCodexDelivery } from "../src/codex/codex-delivery"
 import { type CodexHostRecords, createCodexHostRecords } from "../src/codex/codex-host-records"
 import { codexInboxDirectory, putInbox, takenBy, withdrawWaiting } from "../src/codex/codex-inbox"
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
 import { codexCardNotifier } from "../src/codex/codex-server"
-import { codexTakes } from "../src/codex/codex-takes"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import { startChannelSession } from "../src/envoy-channel-server"
@@ -57,6 +55,7 @@ import { SessionIdentity } from "../src/session-identity"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { markVersionedUpdateAnswered, readUpdateAnsweredMark } from "../src/update-answered-marker"
 import { FakeNats, optionsWithRecords } from "./channel-session-harness"
+import { codexDelivery, managedHandoffs, takesOf } from "./codex-delivery-options"
 import { codexWrites, inputRows } from "./codex-record-fixture"
 import { recordedTakes } from "./codex-recorded-takes"
 import { collected } from "./row-deadline"
@@ -666,14 +665,18 @@ Database.prototype.run = function (query, ...args) {
       let store: CodexHostRecords | undefined
       let runtime: ClaudeRecordRuntime | undefined
       const stopping = new AbortController()
-      const takes = codexTakes(home, () => undefined, {
-        sessionOf: (thread) => thread,
+      const takes = takesOf({
+        stateDirectory: home,
+        command: () => ({
+          executable: "/unused-codex-cli",
+          codexHome: home,
+          env: { LEGION_CODEX_QUEUE_REMOTE: `unix://${role.queueSocket}` },
+        }),
         of: () => {
           if (store === undefined) throw new Error("the fixture's records are not open")
           return store
         },
         hold: () => runtime?.hold,
-        process: () => ({ pid: process.pid }),
         standing: () => ({ isPod: true, role: "held" }),
         signal: stopping.signal,
       })
@@ -681,17 +684,19 @@ Database.prototype.run = function (query, ...args) {
       await mkdir(inbox, { recursive: true })
       const nativeWithoutKey: string[] = []
       const hookConfirmations: { entry: string; confirmed: boolean }[] = []
-      const delivery = createCodexDelivery({
-        answer: async () => "wait",
+      const delivery = codexDelivery({
+        entry: async () => "wait",
         inboxDirectory: (sessionId) => codexInboxDirectory(home, sessionId),
         sessionId: () => threadId,
-        prepareManagedHandoff: async (proposed, item) => ({ ...proposed, item, stage: true }),
-        async managedHandoffTaken({ inbox: directory, entry }) {
-          const source = { home, sessionID: threadId, retryLockedUntil: neverEnds }
-          const confirmed = await hasConfirmedCodexHookTake(source, directory, entry)
-          hookConfirmations.push({ entry, confirmed })
-          return confirmed
-        },
+        managed: managedHandoffs({
+          prepare: async (proposed, item) => ({ ...proposed, item, stage: true }),
+          async isTaken({ inbox: directory, entry }) {
+            const source = { home, sessionID: threadId, retryLockedUntil: neverEnds }
+            const confirmed = await hasConfirmedCodexHookTake(source, directory, entry)
+            hookConfirmations.push({ entry, confirmed })
+            return confirmed
+          },
+        }),
         warn: () => undefined,
         async queue(item, deliveryKey) {
           if (deliveryKey === undefined) {
@@ -743,16 +748,7 @@ Database.prototype.run = function (query, ...args) {
             )
             return
           }
-          await takes.queue(
-            {
-              executable: "/unused-codex-cli",
-              codexHome: home,
-              env: { LEGION_CODEX_QUEUE_REMOTE: `unix://${role.queueSocket}` },
-            },
-            threadId,
-            item,
-            { deliveryKey, signal: stopping.signal },
-          )
+          await takes.queue(threadId, item, { deliveryKey, signal: stopping.signal })
         },
       })
       const notifier = codexCardNotifier(delivery.deliver)
@@ -798,6 +794,7 @@ Database.prototype.run = function (query, ...args) {
                   dispatch,
                   records,
                   reply,
+                  runningSession: () => threadId,
                   sessionId: () => threadId,
                   warn: () => undefined,
                 })

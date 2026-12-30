@@ -4,8 +4,10 @@ import {
   closeSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  truncateSync,
   writeFileSync,
   writeSync,
 } from "node:fs"
@@ -37,6 +39,7 @@ import {
   latestTurnCwd,
   transcriptReader,
 } from "../src/codex/codex-transcript"
+import { blockedPaths } from "./blocked-paths"
 
 const FIXTURE = join(import.meta.dir, "fixtures", "codex", "rollout-0.154.0.jsonl")
 
@@ -76,6 +79,7 @@ describe("transcriptReader", () => {
       "settings",
       "user",
       "tool-call",
+      "tool-item",
       "event",
       "tool-result",
       "assistant",
@@ -95,6 +99,14 @@ describe("transcriptReader", () => {
       id: "fc_20",
       kind: "tool-call",
       name: "exec_command",
+    })
+    expect(events.find((event) => event.kind === "tool-item")).toEqual({
+      at: Date.parse("2026-11-13T23:59:18.724Z"),
+      callId: "call_20",
+      endedAt: 1_794_614_358_724,
+      exitCode: 0,
+      kind: "tool-item",
+      startedAt: 1_794_614_358_724,
     })
     const result = events.find((event) => event.kind === "tool-result")
     expect(result).toMatchObject({ callId: "call_20", kind: "tool-result" })
@@ -868,17 +880,26 @@ describe("the sender of a row this plugin delivered", () => {
       ])
     })
 
-    test("whose spill file is gone is the start Codex got and the spill line, its path hidden", () => {
-      const { argument, inbox } = queue()
-      rmSync(join(inbox, "long-messages"), { recursive: true })
-      const line = userMessageLine("queued", argument, queueClientId(QUEUED_AT + 40))
+    test.each<[string, (file: string) => void]>([
+      ["is gone", (file) => rmSync(file)],
+      ["is cut off", (file) => truncateSync(file, 20)],
+      ["cannot be read", (file) => blockedPaths().block(file)],
+    ])(
+      "whose spill file %s is the start Codex got and the spill line, its path hidden",
+      (_, lose) => {
+        const { argument, inbox } = queue()
+        const files = join(inbox, "long-messages")
+        const [file = ""] = readdirSync(files)
+        lose(join(files, file))
+        const line = userMessageLine("queued", argument, queueClientId(QUEUED_AT + 40))
 
-      const [row] = transcriptReader(inboxDeliveries(inbox))(line)
-      expect(row?.kind).toBe("user")
-      const text = row?.kind === "user" ? row.text : ""
-      expect(text.startsWith("word word")).toBe(true)
-      expect(text.endsWith(spilledEnding(Buffer.byteLength(longCard), "[local path]"))).toBe(true)
-    })
+        const [row] = transcriptReader(inboxDeliveries(inbox))(line)
+        expect(row?.kind).toBe("user")
+        const text = row?.kind === "user" ? row.text : ""
+        expect(text.startsWith("word word")).toBe(true)
+        expect(text.endsWith(spilledEnding(Buffer.byteLength(longCard), "[local path]"))).toBe(true)
+      },
+    )
   })
 
   const delegation =

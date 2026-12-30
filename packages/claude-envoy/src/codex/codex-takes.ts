@@ -1,17 +1,12 @@
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { messageFor } from "@legion/envoy-client/errors"
-import {
-  type HandledIdentity,
-  heldAs,
-  isSameMessage,
-  repeats,
-  STILL_HELD,
-} from "@legion/envoy-client/host/identity"
+import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { createStoreHold, type StoreHold } from "@legion/envoy-client/host/record-delivery"
 import type { HostRead, Unavailable } from "@legion/envoy-client/host/records"
+import type { RecordsOutage } from "@legion/envoy-client/host/records-outage"
 import { untilAborted } from "../claude-record-delivery"
-import { processExists } from "../session-identity"
+import { HeldElsewhereError } from "../held-elsewhere"
 import { StartupDeferral } from "../startup-deferral"
 import {
   type CodexCommand,
@@ -24,40 +19,37 @@ import {
   queueCodexRelayDelivery,
   queueMessage,
 } from "./codex-cli"
-import type { HeldMessage, HookHeldItem } from "./codex-delivery"
-import {
-  type CodexHeldInput,
-  type CodexHostRecords,
-  type CodexQueueRun,
-  inputDigest,
-  RUN_SAVE_MAX_MS,
-} from "./codex-host-records"
+import type { HeldEnd, Settled, SettleHelp } from "./codex-delivery"
+import type { CodexHeldInput, CodexHostRecords, CodexQueueRun } from "./codex-host-records"
 import {
   type CodexInboxItem,
   codexInboxDirectory,
   forgetHookTakes,
-  type HookTake,
-  hookFinishedAt,
   itemIdentity,
-  itemsWithHooks,
-  QUEUE_RUN_MAX_MS,
   recordQueued,
+  withdrawWaiting,
 } from "./codex-inbox"
-import { olderIdentity } from "./codex-older-item"
-import { hasProcessEnded, processStartTime } from "./codex-process-reads"
-import { codexThreadGone } from "./codex-session-record"
+import { RUN_SAVE_MAX_MS } from "./codex-run-claims"
+import type { CodexSessionsBefore, SessionBefore } from "./codex-sessions-before"
 import {
-  decideTake,
-  type HookFact,
-  type PlaceFact,
-  type TakeAnswer,
-  type TakeFacts,
-  type TurnFact,
+  type AskedSession,
+  decideCopy,
+  decideEntry,
+  decideMove,
+  type EntryAnswer,
+  type SessionStanding,
 } from "./codex-take-rule"
+import {
+  type CodexHandoffSpot,
+  type CodexPlaces,
+  codexWhereabouts,
+  type InboxEntry,
+  type QueuedCopy,
+  type Whereabouts,
+} from "./codex-whereabouts"
 
 export interface CodexTakes {
   queue(
-    command: CodexCommand,
     thread: string,
     item: CodexInboxItem,
     relay?: {
@@ -67,55 +59,76 @@ export interface CodexTakes {
       readonly admission?: CodexQueueAdmission | undefined
     },
   ): Promise<void>
-  isWithCodex(
-    command: CodexCommand,
-    thread: string,
-    item: CodexInboxItem,
-    waits: () => void,
-  ): Promise<boolean>
+  settle(thread: string, item: CodexInboxItem, help: SettleHelp): Promise<Settled>
   movedFrom(item: CodexInboxItem, thread: string): HandledIdentity | undefined
-  heldByHook(item: CodexInboxItem): Promise<HookHeldItem | undefined>
-  answer(current: string, held: HeldMessage): Promise<TakeAnswer>
-  isLost(
-    command: CodexCommand,
-    thread: string,
-    identity: HandledIdentity,
-    signal: AbortSignal,
-  ): Promise<boolean>
+  entry(held: InboxEntry, current: string): Promise<EntryAnswer>
+  whereIsEntry(held: InboxEntry): Promise<Whereabouts>
+  isLost(thread: string, identity: HandledIdentity, signal: AbortSignal): Promise<boolean>
 }
 
-export interface CodexTakeRecords {
+export interface CodexTakeOptions {
+  readonly stateDirectory: string
+  readonly command: () => CodexCommand
+  readonly warn: (text: string) => void
   readonly sessionOf: (thread: string) => string
   readonly of: (sessionId: string) => CodexHostRecords
+  readonly before: CodexSessionsBefore
+  readonly handoffs: (identity: HandledIdentity) => Promise<readonly CodexHandoffSpot[]>
   readonly hold: (sessionId: string) => StoreHold | undefined
   readonly process: () => CodexHeldInput["process"]
-  readonly standing: () => Pick<TakeFacts, "isPod" | "role">
+  readonly standing: () => SessionStanding
+  readonly outage: Pick<RecordsOutage, "answered" | "refused" | "waits">
   readonly signal: AbortSignal
+  readonly lookAgainMs?: number
+  readonly lookAgainMaxMs?: number
+  readonly beforeMaxMs?: number
 }
 
 const RECORD_RETRY_MS = 250
 const LOOK_AGAIN_MS = 1_500
 const LOOK_AGAIN_MAX_MS = 10_000
+const BEFORE_MAX_MS = 60_000
+const PLACES = "its inbox or Codex's queue"
 
-export function codexTakes(
-  stateDirectory: string,
-  warn: (text: string) => void,
-  records: CodexTakeRecords,
-): CodexTakes {
+interface Waits {
+  readonly kind: "wait"
+  readonly isWithCodex: boolean
+  readonly unread?: string | undefined
+  readonly end?: Promise<HeldEnd> | undefined
+}
+
+type Step = Settled | { readonly kind: "moved" } | Waits
+
+const isUnavailable = (answer: { readonly kind: string }): answer is Unavailable =>
+  answer.kind === "unavailable"
+
+export function codexTakes(options: CodexTakeOptions): CodexTakes {
+  const {
+    stateDirectory,
+    warn,
+    outage,
+    signal: ends,
+    lookAgainMs = LOOK_AGAIN_MS,
+    lookAgainMaxMs = LOOK_AGAIN_MAX_MS,
+    beforeMaxMs = BEFORE_MAX_MS,
+  } = options
   let told: string | undefined
   const outageWait = async (reason: string): Promise<void> => {
     if (reason !== told) warn(`a Codex queue run waits for its record — ${reason}`)
     told = reason
-    await delay(RECORD_RETRY_MS, undefined, { signal: records.signal })
+    await delay(RECORD_RETRY_MS, undefined, { signal: ends })
   }
   const unopened = createStoreHold({ awaitRetry: outageWait })
   const ask = <Answer extends { readonly kind: string }>(
     sessionId: string,
     question: () => Promise<Answer | Unavailable>,
   ): Promise<Answer> =>
-    (records.hold(sessionId) ?? unopened).ask(question, (work) =>
-      untilAborted(work, records.signal),
-    )
+    (options.hold(sessionId) ?? unopened).ask(question, (work) => untilAborted(work, ends))
+  const askOnce: CodexPlaces["ask"] = async (_sessionId, question) => {
+    const answer = await untilAborted(question(), ends)
+    if (isUnavailable(answer)) throw new Error(answer.reason)
+    return answer
+  }
   const untilSaved = async <Value>(
     sessionId: string,
     save: () => Promise<HostRead<Value>>,
@@ -127,202 +140,290 @@ export function codexTakes(
     }
   }
 
-  const running = new Set<string>()
-  const stored = new Set<string>()
+  const running = new Map<string, PromiseWithResolvers<HeldEnd>>()
+  const over = new Set<string>()
   const refused = new Set<string>()
 
   let reader: CodexQueueReader | undefined
-  let readers = 0
-  let unread: string | undefined
+  let lookers = 0
   const closeReader = (): void => {
     reader?.end()
     reader = undefined
   }
-
-  const findInput = async (
-    command: CodexCommand,
-    { thread, digest }: CodexHeldInput,
-    takesOut: boolean,
-  ): Promise<boolean> => {
-    const isIt = (input: string): boolean => inputDigest(input) === digest
-    reader ??= codexQueueReader(command)
-    return await (takesOut ? reader.take(thread, isIt) : reader.holds(thread, isIt))
-  }
-
-  const look = async (
-    command: CodexCommand,
-    thread: string,
-    held: CodexHeldInput,
-  ): Promise<"shown" | "held" | "open" | "nowhere"> => {
-    const { identity } = held
-    const { sessionId } = identity
-    const read = async () =>
-      (await ask(sessionId, () => records.of(sessionId).whereShown(identity, held.thread))).value
-    const isOther = held.thread !== thread
-    const takesOut =
-      isOther &&
-      ((await codexThreadGone(stateDirectory, held.thread, held.process)) ||
-        (await read()).turn?.state === "interrupted")
-    const isFound = await findInput(command, held, takesOut)
-    if (isFound) stored.add(held.id)
-    const { turn, isShown } = await read()
-    if (isShown) return "shown"
-    if (isFound && !takesOut) return "held"
-    if (running.has(held.id)) return "open"
-    if (!stored.has(held.id) && Date.now() - held.at < QUEUE_RUN_MAX_MS) return "open"
-    if (turn?.state !== "running") return "nowhere"
-    const { pid } = isOther ? held.process : records.process()
-    const started = await processStartTime(pid)
-    const isAlive = started === undefined ? processExists(pid) : turn.at >= started
-    return isAlive ? "open" : "nowhere"
-  }
-
-  const giftEnd = async (
-    command: CodexCommand,
-    thread: string,
-    identity: HandledIdentity,
-    waits: () => void,
-    signal: AbortSignal,
-  ): Promise<"not given" | "shown" | "answered" | "lost"> => {
-    let hasWaited = false
-    let wasNowhere = false
-    let pause = LOOK_AGAIN_MS
-    readers += 1
+  const reading = async <Value>(read: (from: CodexQueueReader) => Promise<Value>) => {
+    reader ??= codexQueueReader(options.command())
     try {
-      for (;;) {
-        const held = await ask(identity.sessionId, () =>
-          records.of(identity.sessionId).heldInput(identity, refused),
-        )
-        if (held.kind === "absent") return hasWaited ? "answered" : "not given"
-        let seen: "shown" | "held" | "open" | "nowhere" = "open"
-        try {
-          seen = await look(command, thread, held.value)
-          unread = undefined
-        } catch (error) {
-          signal.throwIfAborted()
-          closeReader()
-          const reason = messageFor(error)
-          if (reason !== unread) warn(`a message waits for a look at Codex's queue — ${reason}`)
-          unread = reason
-        }
-        if (seen === "shown") {
-          return isSameMessage(held.value.identity, identity) ? "shown" : "answered"
-        }
-        if (seen === "nowhere") {
-          if (wasNowhere) return "lost"
-          pause = LOOK_AGAIN_MS
-        }
-        wasNowhere = seen === "nowhere"
-        hasWaited = true
-        if (seen === "held") waits()
-        await delay(pause, undefined, { signal })
-        pause = Math.min(pause * 2, LOOK_AGAIN_MAX_MS)
-      }
+      return await read(reader)
+    } catch (error) {
+      closeReader()
+      throw error
+    }
+  }
+  const looking = async <Value>(look: () => Promise<Value>): Promise<Value> => {
+    lookers += 1
+    try {
+      return await look()
     } finally {
-      readers -= 1
-      if (readers === 0) closeReader()
+      lookers -= 1
+      if (lookers === 0) closeReader()
+    }
+  }
+  const unread = new Map<SettleHelp, string>()
+  const isRead = (help: SettleHelp): void => {
+    if (unread.delete(help) && unread.size === 0) outage.answered()
+  }
+  const isUnread = (help: SettleHelp, reason: string): void => {
+    if (!unread.values().some((told) => told === reason)) {
+      warn(`a message waits until every place where it can be was read — ${reason}`)
+    }
+    unread.set(help, reason)
+    outage.refused({ kind: "unavailable", reason }, PLACES)
+  }
+  const unanswered = new Map<string, { readonly since: number; readonly waits: Set<SettleHelp> }>()
+  const isAnswered = (before: string, help: SettleHelp): void => {
+    const waits = unanswered.get(before)?.waits
+    waits?.delete(help)
+    if (waits?.size === 0) unanswered.delete(before)
+  }
+  const isPastWait = (before: string, help: SettleHelp, reason: string): boolean => {
+    const known = unanswered.get(before)
+    if (known !== undefined) {
+      known.waits.add(help)
+      return performance.now() - known.since >= beforeMaxMs
+    }
+    unanswered.set(before, { since: performance.now(), waits: new Set([help]) })
+    warn(
+      `Codex session ${before} cannot be read: a message waits for it for ${beforeMaxMs / 1_000} seconds at most, and can then show a second time — ${reason}`,
+    )
+    return false
+  }
+
+  const places: CodexPlaces = {
+    stateDirectory,
+    records: options.of,
+    ask,
+    queue: { list: (thread) => reading((from) => from.list(thread)) },
+    handoffs: options.handoffs,
+    process: options.process,
+    adds: {
+      isRunning: (id) => running.has(id),
+      isOver: (id) => over.has(id),
+      refused,
+    },
+    signal: ends,
+    lookAgainMs,
+  }
+  const whereabouts = codexWhereabouts(places)
+  const whereaboutsBefore = codexWhereabouts({ ...places, ask: askOnce })
+
+  const takeOut = async (
+    sessionId: string,
+    { thread, input, held }: QueuedCopy,
+  ): Promise<boolean> => {
+    const { id, clientId } = input
+    if (held !== undefined && held.clientId === undefined && clientId !== undefined) {
+      await ask(sessionId, () => options.of(sessionId).nameHeld(held, clientId))
+    }
+    return await reading((from) => from.remove(thread, id))
+  }
+
+  const endOf = (where: Whereabouts, help: SettleHelp): Promise<HeldEnd> | undefined => {
+    if (where.kind === "in our inbox") return help.endOf(where.held)
+    if (where.kind !== "with codex") return undefined
+    if (where.spot === "hook") return help.endOf(where.held)
+    return where.held === undefined ? undefined : running.get(where.held.id)?.promise
+  }
+
+  const stepOf = async (
+    identity: HandledIdentity,
+    thread: string,
+    leftAt: number | undefined,
+    help: SettleHelp,
+  ): Promise<Step> => {
+    const { isOwned } = help
+    const asked: AskedSession = leftAt === undefined ? "own session" : "session before"
+    const where =
+      leftAt === undefined
+        ? await whereabouts.whereIs(identity, thread)
+        : await whereaboutsBefore.whereWas(identity, thread, leftAt)
+    const wait = {
+      kind: "wait",
+      isWithCodex: where.kind === "with codex",
+      unread: where.kind === "not known" ? where.reason : undefined,
+      end: endOf(where, help),
+    } as const
+    const moved = (isMoved: boolean): Step => (isMoved ? { kind: "moved" } : wait)
+    const answer = decideCopy(where, asked)
+    switch (answer.kind) {
+      case "wait":
+        return wait
+      case "stays":
+        throw new HeldElsewhereError("Codex has this message for the session before this one")
+      case "take out":
+        return moved(await takeOut(identity.sessionId, answer.copy))
+      case "take away": {
+        const { held, isSame, lane } = answer
+        if (await isOwned(held)) {
+          return asked === "own session" ? { kind: "join", held: { ...held, isSame } } : wait
+        }
+        if (lane === "waiting") return moved(await withdrawWaiting(held.inbox, held.entry))
+        forgetHookTakes(held.inbox, held.entry)
+        return { kind: "moved" }
+      }
+      case "shown": {
+        const { held, isSame } = answer
+        if (held !== undefined && !(await isOwned(held))) {
+          forgetHookTakes(held.inbox, held.entry)
+        }
+        if (asked === "session before") {
+          throw new HeldElsewhereError("the session before this one showed this message")
+        }
+        if (!isSame) throw new StartupDeferral("another copy of this message was shown")
+        return { kind: "shown" }
+      }
+      case "join":
+        return { kind: "join", held: { ...answer.held, isSame: answer.isSame } }
+      case "give":
+        return answer
+    }
+  }
+
+  const pauses = (help: SettleHelp) => {
+    let pause = lookAgainMs
+    return async ({ isWithCodex, end }: Pick<Waits, "isWithCodex" | "end">): Promise<void> => {
+      if (isWithCodex || end !== undefined || pause === lookAgainMaxMs) help.waits()
+      const paused = delay(pause, undefined, { signal: ends })
+      pause = Math.min(pause * 2, lookAgainMaxMs)
+      await (end === undefined ? paused : Promise.race([paused, end]))
+    }
+  }
+
+  const settleIn = async (
+    identity: HandledIdentity,
+    thread: string,
+    leftAt: number | undefined,
+    help: SettleHelp,
+  ): Promise<Settled> => {
+    let hasWaited = false
+    const pause = pauses(help)
+    for (;;) {
+      const step = await help.inTurn(async (): Promise<Step> => {
+        try {
+          return await stepOf(identity, thread, leftAt, help)
+        } catch (error) {
+          if (error instanceof HeldElsewhereError || error instanceof StartupDeferral) {
+            if (leftAt !== undefined) isAnswered(identity.sessionId, help)
+            throw error
+          }
+          ends.throwIfAborted()
+          return { kind: "wait", isWithCodex: false, unread: messageFor(error) }
+        }
+      })
+      const reason = step.kind === "wait" ? step.unread : undefined
+      if (leftAt === undefined) {
+        if (reason === undefined) isRead(help)
+        else isUnread(help, reason)
+      } else if (reason === undefined) isAnswered(identity.sessionId, help)
+      else if (isPastWait(identity.sessionId, help, reason)) {
+        return { kind: "give", wasGiven: false }
+      }
+      if (step.kind === "moved") {
+        hasWaited = false
+        continue
+      }
+      if (step.kind === "give" && hasWaited && !step.wasGiven) {
+        const answered = "another copy or a new record now answers for this message"
+        throw leftAt === undefined
+          ? new StartupDeferral(answered)
+          : new HeldElsewhereError(answered)
+      }
+      if (step.kind !== "wait") return step
+      const { isWithCodex, end } = step
+      if (isWithCodex || end !== undefined) hasWaited = true
+      void end?.then((how) => {
+        if (how === "free") hasWaited = false
+      })
+      await pause(step)
+    }
+  }
+
+  const sessionsBefore = async (
+    sessionId: string,
+    help: SettleHelp,
+  ): Promise<readonly SessionBefore[]> => {
+    const pause = pauses(help)
+    for (;;) {
+      try {
+        const before = await options.before.of(sessionId)
+        isRead(help)
+        return before
+      } catch (error) {
+        ends.throwIfAborted()
+        isUnread(help, messageFor(error))
+      }
+      await pause({ isWithCodex: false })
+    }
+  }
+
+  const settleBefore = async (identity: HandledIdentity, help: SettleHelp): Promise<void> => {
+    for (const { sessionId, leftAt } of await sessionsBefore(identity.sessionId, help)) {
+      await settleIn({ ...identity, sessionId }, sessionId, leftAt, help).finally(() =>
+        unanswered.get(sessionId)?.waits.delete(help),
+      )
+    }
+  }
+
+  const clearShown = async (sessionId: string, { isOwned }: SettleHelp): Promise<void> => {
+    for (const held of await whereabouts.entriesWithHooks(sessionId)) {
+      if (await isOwned(held)) continue
+      if ((await whereabouts.whereIsEntry(held)).kind !== "shown") continue
+      forgetHookTakes(held.inbox, held.entry)
     }
   }
 
   const notOwn = (): StartupDeferral =>
     new StartupDeferral("the message belongs to the Codex session before this one")
 
-  const hookFact = async (
-    thread: string,
-    sessionId: string | undefined,
-    { id, hook, codex, turnId, toolUseId }: HookTake,
-  ): Promise<HookFact> => {
-    if (!(await hasProcessEnded(hook))) return { state: "runs" }
-    const finishedAt = await hookFinishedAt(codexInboxDirectory(stateDirectory, thread), id)
-    if (finishedAt === undefined) return { state: "ended without its note" }
-    const isCodexOver = await hasProcessEnded(codex)
-    const canAsk = !isCodexOver && turnId !== null && sessionId !== undefined
-    const calls = canAsk
-      ? (await ask(sessionId, () => records.of(sessionId).endedTurnCalls(thread, turnId))).value
-      : undefined
-    const turn: TurnFact = canAsk ? (calls === undefined ? "open" : "over") : "not known"
-    return {
-      state: "finished",
-      isCodexOver,
-      turn,
-      isCallInRollout: toolUseId !== null && calls?.has(toolUseId) === true,
-      sinceNoteMs: Date.now() - finishedAt,
-    }
-  }
-
-  const rowWithoutIdentity = (item: CodexInboxItem, hooks: readonly HookFact[]) => {
-    if (item.dispatchMessageId !== undefined) return "not known"
-    return hooks.length === 0 || hooks.some(({ state }) => state === "finished")
-      ? "found"
-      : "absent"
-  }
-
-  const answer: CodexTakes["answer"] = async (current, { thread, item, takes }) => {
-    const standing = { thread: thread === current ? "current" : "older" } as const
-    if (takes === undefined) {
-      const place: PlaceFact = { kind: "waiting" }
-      return decideTake({ row: "absent", place, ...standing, ...records.standing() })
-    }
-    const identity = itemIdentity(item)
-    const hooks = await Promise.all(
-      takes.map((take) => hookFact(thread, identity?.sessionId, take)),
-    )
-    const read =
-      identity === undefined
-        ? undefined
-        : (
-            await ask(identity.sessionId, () =>
-              records.of(identity.sessionId).whereShown(identity, thread),
-            )
-          ).value
-    const state = read?.turn?.state
-    const turn: TurnFact = state === undefined ? "not known" : state === "running" ? "open" : "over"
-    return decideTake({
-      row: read === undefined ? rowWithoutIdentity(item, hooks) : read.isShown ? "found" : "absent",
-      place: { kind: "taken", hooks, turn },
-      ...standing,
-      ...records.standing(),
-    })
-  }
-
   return {
-    async queue(command, thread, item, relay) {
+    async queue(thread, item, relay) {
       const argument = fitArgument(item.content, join(stateDirectory, "codex-long-messages"))
-      const clientId = relay?.admission?.clientId
-      const sessionId = records.sessionOf(thread)
-      const named = itemIdentity(item)
-      if (named !== undefined && named.sessionId !== sessionId) throw notOwn()
-      const shown = relay === undefined ? named : undefined
-      const heldId = crypto.randomUUID()
-      const held =
-        shown !== undefined
-          ? await untilSaved(sessionId, () =>
-              records.of(sessionId).recordHeld(shown, argument, thread, records.process(), heldId),
-            )
-          : undefined
-      const { identity } = item
+      const sessionId = options.sessionOf(thread)
+      const identity = itemIdentity(item)
+      if (identity !== undefined && identity.sessionId !== sessionId) throw notOwn()
+      const clientId =
+        relay === undefined ? undefined : (relay.admission?.clientId ?? Bun.randomUUIDv7())
+      const command = options.command()
+      const store = (): CodexHostRecords => options.of(sessionId)
       const runId = crypto.randomUUID()
-      const isOwnRun = identity?.person !== undefined
       let run: CodexQueueRun | undefined
-      if (held !== undefined) running.add(held)
-      try {
-        for (;;) {
-          run = isOwnRun
-            ? await untilSaved(sessionId, () =>
-                records.of(sessionId).recordRun(identity, argument, clientId, runId),
+      let held: string | undefined
+      for (;;) {
+        const startedAt = Date.now()
+        run =
+          identity?.person === undefined
+            ? undefined
+            : await untilSaved(sessionId, () =>
+                store().recordRun(identity, argument, clientId, runId),
               )
-            : undefined
-          const savedAt = run?.at ?? Date.now()
-          recordQueued(
-            codexInboxDirectory(stateDirectory, thread),
-            argument,
-            item,
-            undefined,
-            clientId,
-            run?.runId,
+        recordQueued(
+          codexInboxDirectory(stateDirectory, thread),
+          argument,
+          item,
+          undefined,
+          clientId,
+          run?.runId,
+        )
+        if (identity !== undefined) {
+          const heldId = crypto.randomUUID()
+          held = await untilSaved(sessionId, () =>
+            store().recordHeld(identity, argument, thread, options.process(), heldId, clientId),
           )
-          if (Date.now() - savedAt < RUN_SAVE_MAX_MS) break
         }
+        if (Date.now() - startedAt < RUN_SAVE_MAX_MS) break
+      }
+      const add = Promise.withResolvers<HeldEnd>()
+      if (held !== undefined) running.set(held, add)
+      try {
         if (relay === undefined) await queueMessage(command, thread, argument)
         else {
           const remote = command.env["LEGION_CODEX_QUEUE_REMOTE"]
@@ -336,6 +437,7 @@ export function codexTakes(
             relay.signal,
             relay.prepared,
             relay.admission,
+            clientId,
           )
         }
       } catch (error) {
@@ -343,86 +445,72 @@ export function codexTakes(
           if (held !== undefined) refused.add(held)
           const made = run
           if (made !== undefined) {
-            await ask(sessionId, () => records.of(sessionId).recordRunOutcome(made, "refused"))
+            await ask(sessionId, () => store().recordRunOutcome(made, "refused"))
           }
         }
         throw error
       } finally {
         if (held !== undefined) {
           running.delete(held)
-          stored.add(held)
+          over.add(held)
+          add.resolve(refused.has(held) ? "free" : "answered")
         }
         await pastMillisecond(Date.now())
       }
       if (run === undefined) return
-      const outcome = await records.of(sessionId).recordRunOutcome(run, "queued")
+      const outcome = await store().recordRunOutcome(run, "queued")
       if (outcome.kind === "unavailable") {
         warn(`could not record that Codex queued a message — ${outcome.reason}`)
       }
     },
-    async isWithCodex(command, thread, item, waits) {
+    async settle(thread, item, help) {
       const identity = itemIdentity(item)
-      if (identity === undefined) return false
-      if (identity.sessionId !== records.sessionOf(thread)) throw notOwn()
-      const end = await giftEnd(command, thread, identity, waits, records.signal)
-      if (end === "not given" || end === "lost") return false
-      if (end === "shown") return true
-      throw new StartupDeferral("another copy or a new record now answers for this message")
+      if (identity === undefined) return { kind: "give", wasGiven: false }
+      const { sessionId } = identity
+      if (sessionId !== options.sessionOf(thread)) throw notOwn()
+      const settled = looking(async (): Promise<Settled> => {
+        const own = await settleIn(identity, thread, undefined, help)
+        await clearShown(sessionId, help)
+        if (own.kind === "join") {
+          const { held } = own
+          return itemIdentity(held.item) === undefined
+            ? { kind: "join", held: { ...held, item } }
+            : own
+        }
+        const mayRepeat =
+          item.cameByMove === true && !options.standing().isPod && identity.source !== "envoy"
+        if (own.kind === "give" && mayRepeat) await settleBefore(identity, help)
+        return own
+      }).finally(() => isRead(help))
+      outage.waits(settled)
+      return await settled
     },
     movedFrom(item, thread) {
-      const named = itemIdentity(item)
-      if (named === undefined || named.sessionId === records.sessionOf(thread)) return undefined
-      const answer = decideTake({
-        row: "absent",
-        place: { kind: "waiting" },
-        thread: "older",
-        ...records.standing(),
-      })
-      if (answer !== "next") throw notOwn()
-      return named
-    },
-    async heldByHook(item) {
       const identity = itemIdentity(item)
-      if (identity === undefined) return undefined
-      const { sessionId } = identity
-      const store = records.of(sessionId)
-      const threads = await untilSaved(sessionId, () => store.nameThread())
-      for (const thread of threads) {
-        const inbox = codexInboxDirectory(stateDirectory, thread)
-        for (const { name, item: held } of await itemsWithHooks(inbox)) {
-          const older = olderIdentity(held, sessionId)
-          const isOlderCopy =
-            older !== undefined && repeats(heldAs(older, STILL_HELD), identity, Date.now())
-          const own = isOlderCopy ? identity : itemIdentity(held)
-          if (own === undefined) continue
-          const isSought = repeats(heldAs(own, STILL_HELD), identity, Date.now())
-          const { isShown } = (await ask(sessionId, () => store.whereShown(own, thread))).value
-          const isRepeat = async (): Promise<boolean> =>
-            (await ask(sessionId, () => store.repeatedRow(identity))).kind === "found"
-          if (isShown && !(isSought && (await isRepeat()))) {
-            await forgetHookTakes(inbox, name)
-            continue
-          }
-          if (!isSought) continue
-          return {
-            inbox,
-            entry: name,
-            thread,
-            item: isOlderCopy ? item : held,
-            isSame: isSameMessage(own, identity),
-          }
-        }
+      if (identity === undefined || identity.sessionId === options.sessionOf(thread)) {
+        return undefined
       }
-      return undefined
+      if (decideMove(options.standing()) !== "next") throw notOwn()
+      return identity
     },
-    answer,
-    async isLost(command, thread, identity, signal) {
-      for (;;) {
-        signal.throwIfAborted()
-        const end = await giftEnd(command, thread, identity, () => undefined, signal)
-        if (end !== "not given") return end === "lost"
-        await delay(LOOK_AGAIN_MS, undefined, { signal })
-      }
+    async entry(held, current) {
+      const where = await whereabouts.whereIsEntry(held)
+      const thread = held.thread === current ? "current" : "older"
+      return decideEntry(where, { thread, ...options.standing() })
+    },
+    whereIsEntry: (held) => whereabouts.whereIsEntry(held),
+    async isLost(thread, identity, signal) {
+      return await looking(async () => {
+        let pause = lookAgainMs
+        for (;;) {
+          signal.throwIfAborted()
+          const where = await whereabouts.whereIs(identity, thread)
+          if (where.kind === "shown") return false
+          if (where.kind === "nowhere" && where.wasGiven) return true
+          await delay(pause, undefined, { signal })
+          pause = Math.min(pause * 2, lookAgainMaxMs)
+        }
+      })
     },
   }
 }

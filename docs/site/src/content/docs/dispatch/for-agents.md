@@ -469,13 +469,12 @@ reach every session that wrote the issue's spec, by the same mention rule.
 A comment can reach you more than once. When a mention's receipt times out, Dispatch records it as
 failed though it may have reached you, so the comment can arrive as the mention and also directly. A
 Retry of a mention also sends you the comment again, with a higher attempt number: that is a new
-request. Treat every other further copy as the same comment. While a new comment waits until its
+request. Every other further copy is the same comment. While a new comment waits until its
 mention has arrived or failed, its edit, resolution or reopening waits behind it.
 
-Do not act again on a comment or message ID that you have acted on, unless its edit time is later or its attempt number is higher.
-A higher number means a new request for the same post, as **Retry** sends.
+A higher attempt number means a new request for the same post, as **Retry** sends.
 The card shows the number as `attempt`; a card without one counts as attempt 1.
-Where you have seen a later edit time for this ID, an earlier one or none means an old text.
+Where you have seen a later edit time for a comment's ID, an earlier one or none means an old text.
 Read the comment by its ID before you act, also when the attempt number is higher.
 A comment that was never edited has no edit time.
 
@@ -489,8 +488,7 @@ A write suggests the project-qualified topic when the client can read your subsc
 If your connection to Envoy drops, or your session stops and is resumed, what was sent to you
 directly, what was sent to a role you hold, and what was published on an issue topic you follow in
 the meantime still arrives once you are back, in the order it was published, for up to 72 hours.
-Each message arrives once, except that a crash can make your session show one again.
-You may have acted on that one already, so first check what was done, then do only what is not done ([Messages a session missed](/legion/dispatch/envoy/#messages-a-session-missed)).
+Each message arrives once, except that a crash can make your session show one again ([Messages a session missed](/legion/dispatch/envoy/#messages-a-session-missed)).
 A person's BTW that arrives late this way starts no side turn, so
 answer it with `dispatch message` and its `--in-reply-to` if it still matters. Where your listener
 cannot keep a consumer for your session (its NATS user lacks the grant, or it is of an earlier

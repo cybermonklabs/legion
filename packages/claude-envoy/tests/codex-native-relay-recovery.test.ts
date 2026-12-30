@@ -201,7 +201,7 @@ test.skipIf(nativeBinary === undefined)(
         }
       },
     })
-    let reader: CodexQueueReader | undefined
+    let opened: CodexQueueReader | undefined
     try {
       await writeFile(
         join(home, "config.toml"),
@@ -220,11 +220,14 @@ test.skipIf(nativeBinary === undefined)(
         { mode: 0o600 },
       )
       const first = await startNativeApp(binary, home, workspace, join(root, "first.sock"))
-      reader = codexQueueReader({
+      const reader = codexQueueReader({
         executable: binary,
         codexHome: home,
         env: { HOME: home, PATH: process.env["PATH"] },
       })
+      opened = reader
+      const textsOf = async (threadId: string): Promise<readonly string[]> =>
+        (await reader.list(threadId)).map(({ text }) => text)
       const expectedPending = (id: string) => [
         { clientUserMessageId: id, input: [{ type: "text" as const, text: pendingText }] },
       ]
@@ -310,7 +313,6 @@ test.skipIf(nativeBinary === undefined)(
         )
         expect(await readRecoverableCodexRelayDeliveries(home, thread.id)).toEqual([])
 
-        const isTaken = (text: string): boolean => text === takenText
         await queueCodexRelayDelivery(
           first.remote,
           home,
@@ -319,11 +321,11 @@ test.skipIf(nativeBinary === undefined)(
           "relay-taken",
           stop.signal,
         )
-        expect(await reader.holds(thread.id, isTaken)).toBe(true)
-        expect(await reader.take(thread.id, isTaken)).toBe(true)
-        expect(await reader.holds(thread.id, isTaken)).toBe(false)
-        expect(await reader.holds(thread.id, (text) => text === pendingText)).toBe(true)
-        expect(await reader.holds("019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b", () => true)).toBe(false)
+        const taken = (await reader.list(thread.id)).find(({ text }) => text === takenText)
+        if (taken === undefined) throw new Error("the queue does not list the message")
+        expect(await reader.remove(thread.id, taken.id)).toBe(true)
+        expect(await textsOf(thread.id)).toEqual([pendingText])
+        expect(await textsOf("019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b")).toEqual([])
         expect(
           Queued.parse(await first.rpc("thread/queue/list", { threadId: thread.id })).data,
         ).toEqual(expectedPending(pendingId))
@@ -397,13 +399,13 @@ test.skipIf(nativeBinary === undefined)(
           }),
         )
         await second.rpc("thread/archive", { threadId: thread.id })
-        expect(await reader.holds(thread.id, () => true)).toBe(false)
+        expect(await textsOf(thread.id)).toEqual([])
       } finally {
         await second.close()
       }
     } finally {
       stop.abort()
-      reader?.end()
+      opened?.end()
       held.resolve()
       await model.stop(true)
     }

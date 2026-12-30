@@ -23,6 +23,7 @@ import {
   rolloutHead,
   threadRollouts,
 } from "./codex-rollouts"
+import type { CodexSourceReads } from "./codex-source-reads"
 
 interface ShownInput {
   readonly kind: "user" | "hook"
@@ -150,10 +151,13 @@ export function createCodexRecordRows(options: {
   readonly thread: string
   readonly threads: () => readonly string[]
   readonly transcriptPath?: () => string | null
+  readonly sourceReads: CodexSourceReads
 }) {
+  const { sourceReads } = options
   const binding = { ...options.binding }
   const held = new Map<string, HeldRollout>()
   let closed = false
+  let isCut = false
   let lane: Promise<unknown> = Promise.resolve()
 
   async function contentOf(rollout: HeldRollout): Promise<ReadRollout> {
@@ -279,7 +283,8 @@ export function createCodexRecordRows(options: {
     if (last === -1 || rollout.ordinals[last] !== base.endOrdinalExclusive - 1) {
       throw new Error(`the Codex rollout ${path} has no row where its successor goes on from`)
     }
-    if (rollout.firstUnread !== undefined && rollout.firstUnread < base.endByteOffset) {
+    const { firstUnread = 0 } = rollout
+    if (firstUnread > 0 && firstUnread < base.endByteOffset) {
       throw new Error(`the Codex rollout ${path} holds a row that cannot be read`)
     }
   }
@@ -321,6 +326,7 @@ export function createCodexRecordRows(options: {
   async function rows(): Promise<readonly CodexRecordRow[]> {
     if (closed) throw new Error("the Codex session has let go of its rollouts")
     await placeOwn()
+    isCut = false
     const through = new Map<HeldRollout, number>()
     const include = async (
       rollout: HeldRollout,
@@ -335,16 +341,23 @@ export function createCodexRecordRows(options: {
       const end = base?.endByteOffset ?? content.complete
       through.set(rollout, Math.max(end, through.get(rollout) ?? 0))
       const next = content.head?.base
-      if (next === undefined) return
+      if (next === undefined) {
+        if (content.firstUnread === 0) isCut = true
+        return
+      }
       const [latest = rollout] = successors
       const isRunning = latest.owner === options.thread
-      const ancestor = await ancestorOf(rollout, next, isRunning)
-      if (ancestor === undefined) {
-        if (!isRunning) return
-        throw new Error(`the Codex rollout ${next.rolloutId} behind this one is missing`)
-      }
-      await include(ancestor, next, [...successors, rollout])
-      rollout.ancestor ??= ancestor
+      const isRead = await sourceReads.read(`the Codex rollout ${next.rolloutId}`, async () => {
+        const ancestor = await ancestorOf(rollout, next, isRunning)
+        if (ancestor === undefined) {
+          if (!isRunning) return true
+          throw new Error(`the Codex rollout ${next.rolloutId} behind this one is missing`)
+        }
+        await include(ancestor, next, [...successors, rollout])
+        rollout.ancestor ??= ancestor
+        return true
+      })
+      if (isRead === undefined) isCut = true
     }
     for (const rollout of [...held.values()]) {
       if (rollout.owner === undefined) continue
@@ -383,7 +396,7 @@ export function createCodexRecordRows(options: {
     const isOnlyThread = options.thread === binding.sessionId
     const lost = missing.find((row) => {
       const file = rolloutFile(row)
-      return isOnlyThread || isRolloutOf(file, options.thread) || present.has(file)
+      return isRolloutOf(file, options.thread) || (!isCut && (isOnlyThread || present.has(file)))
     })
     if (lost === undefined) return shown
     const path = present.get(rolloutFile(lost))
@@ -468,6 +481,7 @@ export function createCodexRecordRows(options: {
     endedTurnCalls: (thread: string, turnId: string) =>
       inTurn(() => endedTurnCalls(thread, turnId)),
     isWhole: () =>
+      !isCut &&
       held.size > 0 &&
       held
         .values()

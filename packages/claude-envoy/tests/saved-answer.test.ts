@@ -146,6 +146,7 @@ function sideQuestionsOn(
       ? claudeRouter(f, runtime, reply, { fork: ask })
       : createCodexUserTurnRouter({
           records: runtime,
+          runningSession: () => sessionId,
           sessionId: () => sessionId,
           ask,
           deliver: unused,

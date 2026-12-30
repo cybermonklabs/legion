@@ -98,7 +98,8 @@ No take is recorded for it, and a line that still waits when the server starts a
 During a turn, the row is the hook context that Codex writes. The same text quoted by a person or printed by a tool takes nothing.
 A card has a mark of its own, and its row takes the card with that mark. A card pasted at the terminal takes nothing.
 A person's words have no mark, so before each `codex queue` run of them the server records the message with a digest of the exact input.
-A row takes the newest run of the same input whose 30-second limit covers the time in the row's version-7 client id.
+A row takes the newest run of the same input that began at most 40 seconds before the time in the row's version-7 client id.
+An entry of Codex's queue is known in the same way, so the same words that somebody else queues in those seconds can be taken for the message.
 Words typed at the terminal have a version-4 client id and take nothing.
 Codex writes the client id in a second row. If it stops between the two, the first row takes the oldest run of the same input that Codex did not refuse.
 In that one case, the same words typed at the terminal also count as the message.
@@ -108,6 +109,7 @@ A row that is put right in the file counts again at the next read, without a res
 A rollout that is archived or deleted while the session runs is still read, because the server keeps its file open. An archived one still counts at its new place.
 A deleted one of the running thread no longer proves a take: new messages still reach Codex, but one that it shows gets no `done`.
 In a registered pod the record names each thread that ran the session, and the rollouts of all of them count, archived ones too.
+Codex answers nothing about the queue of an archived thread, so that queue counts as empty: a message that waits there shows in the running thread, and once more if a person takes the old thread out of the archive.
 An older thread whose rollout is deleted stops nothing: what the record says is handled stays handled, and a message that only that rollout showed can show again.
 An older thread's rollout that is there and cannot be read, or has lost a row that the records name, stops all messages as the running thread's does.
 The plugin reads no rollout that Codex has compressed. With Codex's `local_thread_store_compression` on (it is off by default), a session that needs such an older rollout takes no messages, and the log names the file.

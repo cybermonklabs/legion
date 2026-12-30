@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
 
@@ -106,15 +107,23 @@ func (s *Server) gateRunGrant(route ApiRoute, next http.HandlerFunc) http.Handle
 	}
 }
 
+func (s *Server) SignedRunGrant(w http.ResponseWriter, r *http.Request, rule CallerRule) (GoingGrant, bool) {
+	actor, human, ok := s.AdmittedCaller(w, r)
+	if !ok {
+		return GoingGrant{}, false
+	}
+	grant, named := s.GoingGrantOf(r, actor, human)
+	if !named || grant.Kind == goingGrantToken {
+		s.RefuseCaller(w, r, rule)
+		return GoingGrant{}, false
+	}
+	return grant, true
+}
+
 func (s *Server) gateSignedRunGrant(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		actor, human, ok := s.AdmittedCaller(w, r)
+		grant, ok := s.SignedRunGrant(w, r, route.Caller)
 		if !ok {
-			return
-		}
-		grant, named := s.GoingGrantOf(r, actor, human)
-		if !named || grant.Kind == goingGrantToken {
-			s.RefuseCaller(w, r, route.Caller)
 			return
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), RunGrantKey{}, grant)))
@@ -137,11 +146,13 @@ func (s *Server) goingGrantCallerChecked(ctx context.Context, q Queryer, run str
 		lock = " for share"
 	}
 	var grant GoingGrant
-	if err := q.QueryRow(ctx, `
-		select kind, login, generation, expires_at, token_id::text
-		from going_run_grants
-		where run_id = $1::uuid
-	`+lock, run).Scan(&grant.Kind, &grant.Login, &grant.Generation, &grant.Expires, &grant.Token); err != nil {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsGoingRunGrant, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select kind, login, generation, expires_at, token_id::text
+			from going_run_grants
+			where run_id = $1::uuid
+		`+lock, run).Scan(&grant.Kind, &grant.Login, &grant.Generation, &grant.Expires, &grant.Token)
+	}); err != nil {
 		return ResolvedCaller{}, fmt.Errorf("read the run's grant: %w", err)
 	}
 	switch grant.Kind {
@@ -243,15 +254,17 @@ func (s *Server) goingTokenCaller(ctx context.Context, q Queryer, grant GoingGra
 		return ResolvedCaller{}, GoingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
 	token := identity.KeptToken{ID: *grant.Token}
-	err := q.QueryRow(ctx, `
-		with current_token as materialized (
-			select owner, name, scopes, projects, revoked_at, expires_at
-			from agent_tokens
-			where id = $1::uuid`+lock+`
-		)
-		select owner, name, scopes, projects, revoked_at is not null, expires_at, expires_at <= clock_timestamp()
-		from current_token
-	`, token.ID).Scan(&token.Owner, &token.Name, &token.Scopes, &token.Projects, &token.Revoked, &token.ExpiresAt, &token.Expired)
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsGoingRunGrant, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			with current_token as materialized (
+				select owner, name, scopes, projects, revoked_at, expires_at
+				from agent_tokens
+				where id = $1::uuid`+lock+`
+			)
+			select owner, name, scopes, projects, revoked_at is not null, expires_at, expires_at <= clock_timestamp()
+			from current_token
+		`, token.ID).Scan(&token.Owner, &token.Name, &token.Scopes, &token.Projects, &token.Revoked, &token.ExpiresAt, &token.Expired)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ResolvedCaller{}, GoingGrantEnded{Reason: goingGrantTokenRevoked}
 	}

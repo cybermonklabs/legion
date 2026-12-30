@@ -60,7 +60,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   What a host asks of its records has one rule beside the others in `src/host/`: `queuedCommand` finds the text that is saved for a command that has not started.
 
 - One function, `sendDispatchAnswer` (`src/host/dispatch-answer.ts`), sends the answer to a side question and the outcome of a command on every host with records.
-  While Dispatch does not answer, or does not accept the session's sign-in, it sends the same text again until the session ends, and the message's frame stays open.
+  While Dispatch does not answer, does not accept the session's sign-in, or runs an older build that has no route for the answer, it sends the same text again until the session ends, and the message's frame stays open.
   Each try is one request: the function gives `post` the options of a client that sends no second one, since the client's own tries would come on top of the waits.
   Two cases are left to the client: it asks once more with a renewed sign-in, and about every three seconds, for up to 20 seconds, while Dispatch still works on a request with the same key.
   Dispatch's `reply` routes answer a repeat for the same attempt with the first reply that they stored, so sending again posts nothing twice there.
@@ -76,7 +76,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Oh My Pi no longer knows of that try after a restart, so there the notice gives only the refusal.
   Oh My Pi writes a notice's row only after it took the notice, so there the plugin first saves the notice as an entry of the journal that also holds the record.
   A notice names the attempt that it is about and its recipient, so a restart finds its row and shows it no second time.
-  The notice that an answer waits for the sign-in goes out beside the tries, since a session can take it only after a long turn, or not at all, and the answer must still go.
+  Once the sign-in or the older build has kept an answer waiting for `WAIT_NOTICE_MS`, the agent is told so, one time; an outage is told to nobody.
+  That notice goes out beside the tries, since a session can take it only after a long turn, or not at all, and the answer must still go.
   A host needs no retry and no notice of its own for these answers: once the outcome is on record, a repeat of the frame sends nothing.
 
 - Handled identities stay for the conversation's lifetime without count eviction.
@@ -88,6 +89,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A session can have the name of a source, so a card that prints such a name and wants no reply fits both, and it is read as the session's: that identity also holds the words' digest, and so hides no event of the source.
   An attempt is named as Dispatch's own key names it, by the message, its recipient and the number, so a copy in another mode is the same attempt.
   The mode counts in one case: an attempt that was passed over, such as a late side question, hides only copies in its own mode, since nobody saw it and it started nothing.
+  A copy that was passed over because another session of the same program had it (`heldElsewhere`) hides no other copy that would show, since this session never saw it.
   A corrected text of an attempt is a message of its own, also under the same key, and what a host keeps of the words, such as their row and input, stands under that text (`wordsKey`).
   A different attempt repeats only within 72 hours of the time when the agent saw the first one, which is the line's own time and not the time of its record.
   A copy that only the 72 hours hide gets a record of its own, so that it stays hidden after them.

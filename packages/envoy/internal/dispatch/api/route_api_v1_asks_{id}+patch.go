@@ -6,6 +6,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -37,15 +39,13 @@ var routePatchV1AsksId = core.DeclareRoute(core.RouteDecl{
 		fmt.Sprintf("Markdown larger than before and larger than %d MiB, or heavier than before and heavier than %s ",
 			pmdoc.MaxDocumentBytes>>20, core.RouteDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements)) +
 		"weighted elements. The ask text stays unchanged.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&server{Server: apiMoveServer}).editAsk(arg0, arg1)
-	},
+	Handler:       askRoute((*askroutes.Routes).Edit),
 	Successor:     core.SuccessorIs(http.MethodPatch, "/asks/{id}"),
 	WriteClass:    core.ScopeProjectForAPI,
 	WritesContent: true,
 	ID:            &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
 	HidesRow:      core.MissingRowV1,
-	Shape:         core.RouteShape{Status: http.StatusOK, Response: core.ShapedAsk{}, Request: editAskInput{}},
+	Shape:         core.RouteShape{Status: http.StatusOK, Response: displaymodel.ShapedAsk{}, Request: askroutes.EditAskInput{}},
 
 	DecisionBlockExempt: askEditExemption,
 })

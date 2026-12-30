@@ -1,29 +1,41 @@
 import { expect, jest, spyOn, test } from "bun:test"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { digestOfWords } from "@legion/envoy-client/host/identity"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
-import type { CodexCommand } from "../src/codex/codex-cli"
-import { createCodexDelivery } from "../src/codex/codex-delivery"
+import { settled as settledBeforeDeadline, until } from "@legion/test-fixtures/wait"
+import { type CodexCommand, CodexQueueRefusedError } from "../src/codex/codex-cli"
+import type { SettleHelp } from "../src/codex/codex-delivery"
 import { codexHostRecordsFile, createCodexHostRecords } from "../src/codex/codex-host-records"
 import {
+  type CodexInboxItem,
   codexInboxDirectory,
+  inboxContext,
   inboxDeliveries,
   putInbox,
   takeInbox,
-  uuidV7Time,
+  waitingItems,
+  withdrawWaiting,
 } from "../src/codex/codex-inbox"
-import { type CodexTakeRecords, codexTakes } from "../src/codex/codex-takes"
+import { uuidV7Time } from "../src/codex/codex-run-claims"
+import { codexSessionsBefore } from "../src/codex/codex-sessions-before"
+import type { CodexTakeOptions } from "../src/codex/codex-takes"
 import { transcriptReader } from "../src/codex/codex-transcript"
+import { HeldElsewhereError } from "../src/held-elsewhere"
 import { hostFileSteps, withHostFileLock } from "../src/host-file-records"
 import { StartupDeferral } from "../src/startup-deferral"
-import { queueAppServer } from "./codex-queue-standin"
-import { codexConversations, inputRows, NO_ANSWER, writeRollout } from "./codex-record-fixture"
+import { codexDelivery, settleAlone, takesOf } from "./codex-delivery-options"
+import { QUEUE_FULL, queueAppServer, storeCall } from "./codex-queue-standin"
+import {
+  codexConversations,
+  hookContextRow,
+  inputRows,
+  NO_ANSWER,
+  writeRollout,
+} from "./codex-record-fixture"
 import { recordedTakes } from "./recorded-takes"
-import { takenIsShown } from "./taken-is-shown"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("codex-takes")
@@ -111,16 +123,15 @@ function refuseWarnings(warning: string): never {
   throw new Error(warning)
 }
 
-const NO_PERSON_RUNS: CodexTakeRecords = {
-  sessionOf: (thread) => thread,
-  of: () => {
-    throw new Error("the run of a card asked for the records")
-  },
-  hold: () => undefined,
-  process: () => ({ pid: process.pid }),
-  standing: () => ({ isPod: false, role: "none" }),
-  signal: new AbortController().signal,
-}
+const takesWithoutRecords = (stateDirectory: string, command: () => CodexCommand) =>
+  takesOf({
+    stateDirectory,
+    command,
+    warn: refuseWarnings,
+    of: () => {
+      throw new Error("a message without a name asked for the records")
+    },
+  })
 
 test.each([0, 1])(
   "the row of a run that exits with %d names its message, and the next run of the same words names its own",
@@ -128,16 +139,18 @@ test.each([0, 1])(
     const directory = scratch()
     const earlier = await storingCodex(directory, exitCode)
     const later = await storingCodex(directory)
-    const takes = codexTakes(directory, refuseWarnings, NO_PERSON_RUNS)
+    let command = earlier.command
+    const takes = takesWithoutRecords(directory, () => command)
     const item = (dispatchMessageId: string) => ({ content: "identical body", dispatchMessageId })
     const runs: { readonly argument: string; readonly clientId: string }[] = []
     const clock = holdClockAtEachId(later.latestClientId)
     try {
-      const running = takes.queue(earlier.command, HOOK_THREAD, item("first"))
+      const running = takes.queue(HOOK_THREAD, item("first"))
       if (exitCode === 0) await running
       else await expect(running).rejects.toThrow(`queue exited ${exitCode}`)
       runs.push(await earlier.run())
-      await takes.queue(later.command, HOOK_THREAD, item("second"))
+      command = later.command
+      await takes.queue(HOOK_THREAD, item("second"))
       runs.push(await later.run())
     } finally {
       clock.restore()
@@ -171,15 +184,13 @@ test("a queue run whose record waits when the session ends saves nothing and que
     stateDirectory: directory,
     steps,
   })
-  const queued = codexTakes(directory, () => undefined, {
-    sessionOf: (thread) => thread,
+  const queued = takesOf({
+    stateDirectory: directory,
+    command: () => codex.command,
     of: () => records,
-    hold: () => undefined,
-    process: () => ({ pid: process.pid }),
-    standing: () => ({ isPod: false, role: "none" }),
     signal: stopping.signal,
   })
-    .queue(codex.command, thread, {
+    .queue(thread, {
       content: "a person's words",
       identity: {
         sessionId: thread,
@@ -237,8 +248,10 @@ test("a queue run waits while another call of its session gets no answer from th
   )
   await refused.promise
   const reached = Promise.withResolvers<void>()
-  const queued = codexTakes(directory, refuseWarnings, {
-    sessionOf: (thread) => thread,
+  const queued = takesOf({
+    stateDirectory: directory,
+    command: () => codex.command,
+    warn: refuseWarnings,
     of: () => records,
     hold: () => ({
       waiting: hold.waiting,
@@ -247,10 +260,7 @@ test("a queue run waits while another call of its session gets no answer from th
         return hold.ask(question, until)
       },
     }),
-    process: () => ({ pid: process.pid }),
-    standing: () => ({ isPod: false, role: "none" }),
-    signal: new AbortController().signal,
-  }).queue(codex.command, thread, {
+  }).queue(thread, {
     content: "a person's words",
     identity: {
       sessionId: thread,
@@ -359,17 +369,16 @@ test("a person's queue run in a pod's thread is saved under the pod's session", 
     target,
   } as const
   try {
-    await codexTakes(directory, refuseWarnings, {
+    await takesOf({
+      stateDirectory: directory,
+      command: () => codex.command,
+      warn: refuseWarnings,
       sessionOf: () => sessionId,
       of: (session) => {
         if (session !== sessionId) throw new Error(`no records of ${session}`)
         return records
       },
-      hold: () => undefined,
-      process: () => ({ pid: process.pid }),
-      standing: () => ({ isPod: false, role: "none" }),
-      signal: new AbortController().signal,
-    }).queue(codex.command, HOOK_THREAD, {
+    }).queue(HOOK_THREAD, {
       content: "Ship it.",
       identity: { sessionId, source: "dispatch", person },
     })
@@ -513,13 +522,12 @@ writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId, reco
 `,
         { mode: 0o700 },
       )
-      const takes = codexTakes(directory, refuseWarnings, NO_PERSON_RUNS)
-      const delivery = createCodexDelivery({
-        answer: takenIsShown,
+      const command = { executable: binary, codexHome: directory, env: {} }
+      const takes = takesWithoutRecords(directory, () => command)
+      const delivery = codexDelivery({
         inboxDirectory: () => inbox,
         sessionId: () => "thread",
-        queue: (item) =>
-          takes.queue({ executable: binary, codexHome: directory, env: {} }, "thread", item),
+        queue: (item) => takes.queue("thread", item),
         warn: refuseWarnings,
       })
       try {
@@ -557,15 +565,14 @@ writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId, reco
 
 test("a message of the session that a thread's switch has just named waits until the plugin follows that thread", async () => {
   const directory = scratch()
-  const asked = codexTakes(directory, refuseWarnings, NO_PERSON_RUNS).isWithCodex(
-    { executable: join(directory, "codex"), codexHome: directory, env: {} },
-    HOOK_THREAD,
-    {
-      content: "words",
-      cardIdentity: { sessionId: "the-resumed-thread", source: "github", eventId: "evt-early" },
-    },
-    () => undefined,
-  )
+  const takes = takesWithoutRecords(directory, () => {
+    throw new Error("nothing asks Codex's queue")
+  })
+  const item = {
+    content: "words",
+    cardIdentity: { sessionId: "the-resumed-thread", source: "github", eventId: "evt-early" },
+  }
+  const asked = takes.settle(HOOK_THREAD, item, settleAlone)
   await expect(asked).rejects.toBeInstanceOf(StartupDeferral)
 })
 
@@ -599,18 +606,16 @@ test("a message that is recorded as handled while the plugin waits for Codex's q
   try {
     await records.recordHeld(identity, "words", HOOK_THREAD, host)
     const waits = Promise.withResolvers<void>()
-    const asked = codexTakes(directory, (text) => warnings.push(text), {
-      sessionOf: (thread) => thread,
+    const asked = takesOf({
+      stateDirectory: directory,
+      command: () => ({ executable, codexHome: directory, env: {} }),
+      warn: (text) => warnings.push(text),
       of: () => records,
-      hold: () => undefined,
       process: () => host,
-      standing: () => ({ isPod: false, role: "none" }),
-      signal: new AbortController().signal,
-    }).isWithCodex(
-      { executable, codexHome: directory, env: {} },
+    }).settle(
       HOOK_THREAD,
       { content: "words", cardIdentity: identity },
-      waits.resolve,
+      { ...settleAlone, waits: waits.resolve },
     )
     await Promise.race([waits.promise, asked])
     const saved = await records.append(binding, [
@@ -634,6 +639,321 @@ test("a message that is recorded as handled while the plugin waits for Codex's q
   } finally {
     rollout.close()
     await records.close()
+  }
+})
+
+const LEFT = "01a2b5d3-56bd-7681-b489-339810d0ce49"
+const MOVED = "evt-moved"
+
+async function movedSession(given: Partial<CodexTakeOptions> = {}) {
+  const directory = scratch()
+  const calls = join(directory, "calls")
+  await mkdir(calls)
+  const reads = join(directory, "codex")
+  await writeFile(reads, `#!/bin/sh\n${queueAppServer(calls)}\n`, { mode: 0o700 })
+  let executable = reads
+  const rollouts = [LEFT, HOOK_THREAD].map((thread, made) =>
+    writeRollout(directory, { thread, made: made + 1 }),
+  )
+  const stores = new Map(
+    [LEFT, HOOK_THREAD].map((thread) => [
+      thread,
+      createCodexHostRecords({
+        binding: { sessionId: thread, journalId: thread },
+        codexHome: directory,
+        stateDirectory: directory,
+        steps: hostFileSteps(),
+      }),
+    ]),
+  )
+  const recordsOf = (thread: string) => {
+    const store = stores.get(thread)
+    if (store === undefined) throw new Error(`no records of ${thread}`)
+    return store
+  }
+  const itemFor = (sessionId: string, eventId = MOVED): CodexInboxItem => ({
+    content: `envoy:\n  id: ${eventId}\n  message: The build is green.`,
+    eventId,
+    cameByMove: true,
+    cardIdentity: {
+      sessionId,
+      source: "agent",
+      sessionMail: true,
+      eventId,
+      sender: "ses_peer",
+      wordsDigest: digestOfWords("The build is green."),
+    },
+  })
+  const plain = itemFor(LEFT)
+  if (plain.cardIdentity === undefined) throw new Error("the card has no identity")
+  const { cardIdentity } = plain
+  const marked = await recordsOf(LEFT).prepareCard(cardIdentity, plain.content)
+  if (marked.kind !== "found") throw new Error("the card got no mark")
+  const item = { ...plain, content: marked.value }
+  const before = codexSessionsBefore(directory)
+  let isBroken = false
+  let refusals = 0
+  const takes = takesOf({
+    stateDirectory: directory,
+    command: () => ({ executable, codexHome: directory, env: {} }),
+    of: (thread) => ({
+      ...recordsOf(thread),
+      async openInputs(...asked) {
+        const [{ eventId }] = asked
+        if (!isBroken || thread !== LEFT || eventId !== MOVED) {
+          return await recordsOf(thread).openInputs(...asked)
+        }
+        refusals += 1
+        return { kind: "unavailable", reason: "the record cannot be read" }
+      },
+    }),
+    before,
+    ...given,
+  })
+  return {
+    directory,
+    calls,
+    item,
+    leaves: () => before.note(LEFT, HOOK_THREAD),
+    breaks: (): (() => void) => {
+      isBroken = true
+      return () => {
+        isBroken = false
+      }
+    },
+    refusals: () => refusals,
+    inbox: codexInboxDirectory(directory, LEFT),
+    rollout: rollouts[0],
+    saves: async () => {
+      const held = await recordsOf(LEFT).recordHeld(cardIdentity, item.content, LEFT, {
+        pid: process.pid,
+      })
+      expect(held.kind).toBe("found")
+    },
+    async refusesLater() {
+      const [began, refuse] = [join(directory, "began"), join(directory, "refuse")]
+      executable = join(directory, "codex-full")
+      const lines = [
+        "#!/bin/sh",
+        `: > '${began}'`,
+        `while [ ! -e '${refuse}' ]; do sleep 0.02; done`,
+        `echo '${QUEUE_FULL}' >&2`,
+        "exit 1",
+      ]
+      await writeFile(executable, lines.join("\n"), { mode: 0o700 })
+      const refused = takes.queue(LEFT, item).catch((error: unknown) => error)
+      executable = reads
+      await until("the add to run", () => existsSync(began))
+      return { refused, refuse: () => writeFileSync(refuse, "") }
+    },
+    settle: (help: SettleHelp = settleAlone, eventId = MOVED) =>
+      takes.settle(HOOK_THREAD, itemFor(HOOK_THREAD, eventId), { ...help }),
+    async close() {
+      for (const rollout of rollouts) rollout.close()
+      for (const store of stores.values()) await store.close()
+    },
+  }
+}
+type MovedSession = Awaited<ReturnType<typeof movedSession>>
+
+const placesBefore: readonly (readonly [
+  string,
+  (moved: MovedSession) => Promise<void>,
+  "given" | "stays",
+])[] = [
+  ["has it nowhere", async () => undefined, "given"],
+  [
+    "has it in its inbox",
+    async ({ inbox, item }) => {
+      await putInbox(inbox, item)
+    },
+    "given",
+  ],
+  [
+    "has it in Codex's queue",
+    async ({ calls, item, saves }) => {
+      await saves()
+      storeCall(calls, { id: "1", thread: LEFT, text: item.content })
+    },
+    "stays",
+  ],
+  [
+    "showed it",
+    async ({ item, rollout, saves }) => {
+      await saves()
+      rollout?.append(...inputRows(item.content))
+    },
+    "stays",
+  ],
+  [
+    "showed it, and only its rollout still says so",
+    async ({ item, rollout }) => {
+      rollout?.append(hookContextRow(inboxContext([item])))
+    },
+    "stays",
+  ],
+]
+
+test.each(placesBefore)(
+  "after /new a message's copy for the next session, where the session before %s",
+  async (_, places, expected) => {
+    const moved = await movedSession()
+    try {
+      await places(moved)
+      await moved.leaves()
+      const settled = moved.settle()
+      if (expected === "given") {
+        expect(await settled).toEqual({ kind: "give", wasGiven: false })
+      } else await expect(settled).rejects.toBeInstanceOf(HeldElsewhereError)
+      expect(await waitingItems(moved.inbox)).toEqual([])
+    } finally {
+      await moved.close()
+    }
+  },
+)
+
+test("after /new a message that Codex refuses for the session before goes to the next session", async () => {
+  const moved = await movedSession()
+  try {
+    const { refused, refuse } = await moved.refusesLater()
+    await moved.leaves()
+    const waits = Promise.withResolvers<void>()
+    const settled = moved.settle({ ...settleAlone, waits: waits.resolve })
+    await Promise.race([waits.promise, settled])
+    refuse()
+    expect(await refused).toBeInstanceOf(CodexQueueRefusedError)
+    expect(await settled).toEqual({ kind: "give", wasGiven: false })
+  } finally {
+    await moved.close()
+  }
+})
+
+test("a session before whose records do not answer holds messages for a limited time, and one look each after that", async () => {
+  const warnings: string[] = []
+  const moved = await movedSession({
+    warn: (text) => warnings.push(text),
+    lookAgainMs: 1,
+    beforeMaxMs: 20,
+  })
+  try {
+    await moved.saves()
+    storeCall(moved.calls, { id: "1", thread: LEFT, text: moved.item.content })
+    await moved.leaves()
+    const answers = moved.breaks()
+    const given = settledBeforeDeadline("the message to be given", moved.settle())
+    expect(await given).toEqual({ kind: "give", wasGiven: false })
+    const looks = moved.refusals()
+    expect(looks).toBeGreaterThan(1)
+    expect(await moved.settle()).toEqual({ kind: "give", wasGiven: false })
+    expect(moved.refusals()).toBe(looks + 1)
+    expect(warnings).toEqual([expect.stringContaining(LEFT)])
+    answers()
+    await expect(moved.settle()).rejects.toBeInstanceOf(HeldElsewhereError)
+  } finally {
+    await moved.close()
+  }
+})
+
+test("a message whose place in the session before cannot be read shows within the limit while other mail is read there", async () => {
+  const moved = await movedSession({ lookAgainMs: 1, lookAgainMaxMs: 4, beforeMaxMs: 200 })
+  let isOver = false
+  try {
+    await moved.leaves()
+    moved.breaks()
+    const given = settledBeforeDeadline("the message to be given", moved.settle())
+    const others = (async () => {
+      while (!isOver) await moved.settle(settleAlone, "evt-other")
+    })()
+    try {
+      expect(await given).toEqual({ kind: "give", wasGiven: false })
+    } finally {
+      isOver = true
+      await others
+    }
+  } finally {
+    await moved.close()
+  }
+})
+
+test("once the session before says that it has a message, a later failed read there starts the limit again", async () => {
+  const warnings: string[] = []
+  const moved = await movedSession({
+    lookAgainMs: 1,
+    lookAgainMaxMs: 4,
+    warn: (text) => warnings.push(text),
+  })
+  try {
+    await moved.saves()
+    moved.rollout?.append(...inputRows(moved.item.content))
+    await moved.leaves()
+    for (const waits of [1, 2]) {
+      const answers = moved.breaks()
+      const seen = moved.refusals()
+      const settled = moved.settle().catch((error: unknown) => error)
+      await until("a refused read", () => moved.refusals() > seen)
+      answers()
+      expect(await settledBeforeDeadline("the message", settled)).toBeInstanceOf(HeldElsewhereError)
+      expect(warnings).toHaveLength(waits)
+    }
+  } finally {
+    await moved.close()
+  }
+})
+
+test("a message that waits for a copy which this plugin still holds for the session before lets later ones pass", async () => {
+  const moved = await movedSession()
+  try {
+    const entry = await putInbox(moved.inbox, moved.item)
+    await moved.leaves()
+    const passes = Promise.withResolvers<void>()
+    const end = Promise.withResolvers<"free">()
+    const settled = moved.settle({
+      ...settleAlone,
+      waits: passes.resolve,
+      isOwned: async (held) => held.entry === entry,
+      endOf: (held) => (held.entry === entry ? end.promise : undefined),
+    })
+    await settledBeforeDeadline("later ones to pass", Promise.race([passes.promise, settled]))
+    expect(await withdrawWaiting(moved.inbox, entry)).toBe(true)
+    end.resolve("free")
+    expect(await settled).toEqual({ kind: "give", wasGiven: false })
+  } finally {
+    await moved.close()
+  }
+})
+
+test("while a place of the session itself cannot be read, a message waits, lets later ones pass after its longest pause, and is told as an outage", async () => {
+  const told: string[] = []
+  let passedAfter: number | undefined
+  const moved = await movedSession({
+    lookAgainMs: 1,
+    lookAgainMaxMs: 4,
+    outage: {
+      waits: () => told.push("waits"),
+      refused: () => told.push("refused"),
+      answered: () => told.push("answered"),
+    },
+  })
+  const waiting = join(codexInboxDirectory(moved.directory, HOOK_THREAD), "waiting")
+  try {
+    await mkdir(dirname(waiting), { recursive: true })
+    symlinkSync(waiting, waiting)
+    const passes = Promise.withResolvers<void>()
+    const settled = moved.settle({
+      ...settleAlone,
+      waits: () => {
+        passedAfter ??= told.filter((each) => each === "refused").length
+        passes.resolve()
+      },
+    })
+    await settledBeforeDeadline("later ones to pass", Promise.race([passes.promise, settled]))
+    expect(passedAfter).toBe(3)
+    expect(told).not.toContain("answered")
+    rmSync(waiting)
+    expect(await settled).toEqual({ kind: "give", wasGiven: false })
+    expect(told.filter((each) => each !== "refused")).toEqual(["waits", "answered"])
+  } finally {
+    await moved.close()
   }
 })
 

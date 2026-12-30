@@ -13,7 +13,6 @@ import { createClaudeHostRecords } from "../src/claude-host-records"
 import type { DeliveryRecords } from "../src/claude-record-delivery"
 import { takeOverClaudeRecords } from "../src/claude-record-takeover"
 import { claudeHostRecordsFile } from "../src/claude-session"
-import { createCodexDelivery } from "../src/codex/codex-delivery"
 import { codexHostRecordsFile, createCodexHostRecords } from "../src/codex/codex-host-records"
 import { codexInboxDirectory } from "../src/codex/codex-inbox"
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
@@ -38,9 +37,9 @@ import {
   storeCalls,
   useScratchState,
 } from "./channel-session-harness"
+import { codexDelivery } from "./codex-delivery-options"
 import { inputRows, writeRollout } from "./codex-record-fixture"
 import { NO_TRANSCRIPT } from "./no-transcript"
-import { takenIsShown } from "./taken-is-shown"
 
 export const SESSION = "33333333-3333-4333-8333-333333333333"
 export const ANSWER = "The migration guard.\nIt waits for the second replica."
@@ -346,8 +345,7 @@ export function useAnsweringSessions() {
       },
       warn: () => undefined,
     })
-    const codex = createCodexDelivery({
-      answer: takenIsShown,
+    const codex = codexDelivery({
       sessionId: () => identity.id,
       inboxDirectory: (session) => codexInboxDirectory(directory, session),
       synchronize: async () => {
@@ -362,14 +360,7 @@ export function useAnsweringSessions() {
       },
       warn: () => undefined,
     })
-    const cards = codexCardNotifier(codex.deliver)
-    const queued: ChannelNotifier = {
-      ...cards,
-      card: async (notification) => {
-        await cards.notification(notification)
-        return undefined
-      },
-    }
+    const queued = codexCardNotifier(codex.deliver)
     const atBridge: ChannelNotification[] = []
     const pane: ChannelNotifier = {
       notification: async (notification) => {
@@ -437,6 +428,7 @@ export function useAnsweringSessions() {
                     ...(managed ? { managedAcceptance: managedAcceptance() } : {}),
                     records,
                     reply: watched(reply),
+                    runningSession: () => identity.id,
                     sessionId: () => identity.id,
                     warn: () => undefined,
                   })

@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  appendFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { join } from "node:path"
 import { SHOWN_BEFORE_UPDATE_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
 import { fitArgument } from "../src/codex/codex-cli"
@@ -12,13 +19,20 @@ import {
 } from "../src/codex/codex-inbox"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { replayStateFile, writeReplayState } from "../src/replay-state"
-import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
+import {
+  recordTakenMessage,
+  type TakenMessage,
+  takenMarkerName,
+  takenMessagesDirectory,
+} from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
+import { blockedPaths } from "./blocked-paths"
 import {
   codexConversations,
   hookContextRow,
   inputRows,
   type PersonOptions,
+  type RelayedFrame,
   type RolloutRow,
   turnInterrupted,
   typedRows,
@@ -27,6 +41,8 @@ import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
 
 const open = codexConversations()
 const THREAD = "01a2b5d3-56bd-7681-b489-339810d0ce49"
+const FORK = "01a2b5eb-c405-7902-98a7-2a8fe916f19d"
+const SECOND_FORK = "01a2b5e1-9773-7183-b963-f5d38c7c3d98"
 const TAKEN = "019c0000-0000-7000-8000-000000000001"
 const ATTRIBUTED = "019c0000-0000-7000-8000-000000000002"
 const ACCEPTED = "019c0000-0000-7000-8000-000000000003"
@@ -37,6 +53,16 @@ const ROLLBACK_TOPIC = "notifications.team.rollback.all"
 
 const RESUME = { stream_id: "stream-1", seq: 7 }
 
+const queueHistory = (directory: string, text: string): string =>
+  join(directory, "sent", `${createHash("sha256").update(text).digest("hex")}.json`)
+
+const FILE_STATES = {
+  "can be read": () => undefined,
+  "cannot be read at the first start": (file, disk) => disk.block(file),
+  "is gone": (file) => rmSync(file),
+  "is damaged": (file) => writeFileSync(file, "{"),
+} as const satisfies Record<string, (file: string, disk: ReturnType<typeof blockedPaths>) => void>
+
 function recordOldRun(
   directory: string,
   text: string,
@@ -45,7 +71,7 @@ function recordOldRun(
   at: number,
 ): void {
   recordQueued(directory, text, item, at)
-  const file = join(directory, "sent", `${createHash("sha256").update(text).digest("hex")}.json`)
+  const file = queueHistory(directory, text)
   const { sent } = JSON.parse(readFileSync(file, "utf8")) as { readonly sent: readonly object[] }
   writeFileSync(file, JSON.stringify({ sent: sent.with(-1, { ...sent.at(-1), take }) }))
 }
@@ -310,6 +336,100 @@ test("Codex takes over a message that today's release queued for a managed sessi
   expect(await run.fates(frames)).toEqual({ managed: "done" })
 })
 
+test.each([
+  ["can be read", "done"],
+  ["cannot be read at the first start", "done"],
+  ["is gone", "queued"],
+  ["is damaged", "queued"],
+] as const)(
+  "where the queue history of a person's message that Codex showed %s, a copy of the message is %s",
+  async (state, fate) => {
+    const run = open(THREAD)
+    const journal = run.rollout({ made: 1 })
+    const words = "The words whose queue history is on disk."
+    mkdirSync(join(run.state, "turns"))
+    writeFileSync(
+      userTurnStateFile(run.state, THREAD),
+      JSON.stringify({ handled: [`${ATTRIBUTED}#1`], commands: [], rows: [] }),
+    )
+    const queuedAt = Date.now() - 2_000
+    const inbox = codexInboxDirectory(run.state, THREAD)
+    const item = { content: words, eventId: `event-${ATTRIBUTED}`, dispatchMessageId: ATTRIBUTED }
+    recordQueued(inbox, words, item, queuedAt)
+    journal.append(...inputRows(words, Bun.randomUUIDv7("hex", queuedAt + 50), queuedAt + 100))
+    const disk = blockedPaths()
+    FILE_STATES[state](queueHistory(inbox, words), disk)
+
+    await run.start(journal)
+    disk.release()
+    await run.until("the session to register", run.subscribed)
+    expect(await run.relay(run.person(ATTRIBUTED, words))).toBe(fate)
+  },
+)
+
+test.each([
+  ["can be read", "done"],
+  ["cannot be read at the first start", "done"],
+  ["is gone", "queued"],
+  ["is damaged", "queued"],
+] as const)(
+  "where the file with the whole words of another agent's long card %s, a copy of the card is %s",
+  async (state, fate) => {
+    const run = open(THREAD)
+    const journal = run.rollout({ made: 1 })
+    const long = run.mail("evt-long", LONG)
+    const files = join(run.state, "codex-long-messages")
+    journal.append(...inputRows(fitArgument(run.card(long), files)))
+    const [file = ""] = readdirSync(files)
+    const disk = blockedPaths()
+    FILE_STATES[state](join(files, file), disk)
+
+    await run.start(journal)
+    disk.release()
+    await run.until("the session to register", run.subscribed)
+    expect(await run.relay(long)).toBe(fate)
+  },
+)
+
+test.each(["github", "slack"])(
+  "an older %s card hides the same source event under another envelope id",
+  async (source) => {
+    const topic = `notifications.${source}.acme.widgets.pr.7`
+    const run = open(THREAD, { follows: [topic] })
+    const journal = run.rollout({ made: 1 })
+    const shownAt = Date.now() - HOUR
+    const card = (eventId: string, sourceEventId: string): RelayedFrame => ({
+      subject: topic,
+      payload: JSON.stringify({
+        event_id: eventId,
+        source,
+        source_event_id: sourceEventId,
+        topic,
+        dedupe_key: `${source}.${sourceEventId}`,
+        issued_at: shownAt,
+        payload_summary: "CI passed on the head",
+      }),
+    })
+    const shown = card("first-envelope", "source-event")
+    journal.append(...inputRows(run.card(shown)))
+    await writeReplayState(replayStateFile(run.state, THREAD), {
+      ledger: [{ event_id: "first-envelope", dedupe_key: `${source}.source-event`, at: shownAt }],
+    })
+
+    await run.start(journal)
+    const frames = {
+      sameEnvelope: shown,
+      sameEvent: card("second-envelope", "source-event"),
+      otherEvent: card("third-envelope", "another-event"),
+    }
+    expect(await run.fates(frames)).toEqual({
+      sameEnvelope: "done",
+      sameEvent: "done",
+      otherEvent: "queued",
+    })
+  },
+)
+
 test("Codex knows the plain message that it showed, and its Retry, after the record file was deleted", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
@@ -331,11 +451,12 @@ test("Codex knows the plain message that it showed, and its Retry, after the rec
 })
 
 test.each([
-  ["at the upgrade", false],
-  ["at a later start without the earlier release's queue records", true],
+  ["at the upgrade", "can be read"],
+  ["at an upgrade that cannot read its queue history at once", "cannot be read at the first start"],
+  ["at a later start without the earlier release's queue records", "is gone"],
 ] as const)(
   "Codex takes a queued post that is only a pasted card for no card %s, and the plugin's own card of a message for one",
-  async (_, isLater) => {
+  async (_, state) => {
     const run = open(THREAD, { follows: [ISSUE_MESSAGE_TOPIC] })
     const journal = run.rollout({ made: 1 })
     const inbox = codexInboxDirectory(run.state, THREAD)
@@ -358,13 +479,52 @@ test.each([
       journal.append(...inputRows(content, Bun.randomUUIDv7("hex", queuedAt + 50), queuedAt + 100))
     }
 
+    const disk = blockedPaths()
+    if (state === "cannot be read at the first start") disk.block(queueHistory(inbox, pasted))
     await run.start(journal)
-    if (isLater) {
+    disk.release()
+    await run.until("the session to register", run.subscribed)
+    if (state === "is gone") {
       await run.kill()
       rmSync(inbox, { recursive: true })
       await run.start(journal)
     }
     expect(await run.fates(frames)).toEqual({ event: "queued", post: "done", ownByTopic: "done" })
+  },
+)
+
+test.each([
+  ["its source", "can be read"],
+  ["its source", "cannot be read at the first start"],
+  ["the source of its source", "can be read"],
+] as const)(
+  "a fork takes a queued post of %s that is only a pasted card for no card, where the queue history %s",
+  async (whose, state) => {
+    const run = open(FORK)
+    const event = run.mail("evt-pasted", "the build is green")
+    const pasted = run.card(event)
+    const inbox = codexInboxDirectory(run.state, THREAD)
+    const queuedAt = Date.now() - 2_000
+    const item = { content: pasted, dispatchMessageId: ATTRIBUTED }
+    recordOldRun(inbox, pasted, item, { sessionId: THREAD, messageId: ATTRIBUTED }, queuedAt)
+    let source = run.rollout({ thread: THREAD, made: 1 })
+    source.append(...inputRows(pasted, Bun.randomUUIDv7("hex", queuedAt + 50), queuedAt + 100))
+    if (whose === "the source of its source") {
+      source = run.rollout({
+        thread: SECOND_FORK,
+        made: 2,
+        base: source.here(),
+        forkedFrom: source.thread,
+      })
+    }
+    const fork = run.rollout({ made: 3, base: source.here(), forkedFrom: source.thread })
+    const disk = blockedPaths()
+    FILE_STATES[state](queueHistory(inbox, pasted), disk)
+
+    await run.start(fork)
+    disk.release()
+    await run.until("the session to register", run.subscribed)
+    expect(await run.relay(event)).toBe("queued")
   },
 )
 
@@ -389,26 +549,29 @@ test("a pod's session takes over a message that today's release queued to its th
   expect(await run.fates(frames)).toEqual({ queued: "done" })
 })
 
-test("Codex retains its takeover's follows and relay position when the old list is deleted", async () => {
-  const run = open(THREAD)
-  const journal = run.rollout({ made: 1 })
-  const file = replayStateFile(run.state, THREAD)
-  await writeReplayState(file, {
-    ledger: [],
-    state: { topics: [OLD_TOPIC] },
-    consumer: { follows: { [OLD_TOPIC]: 0 }, resume: RESUME },
-  })
-  await run.start(journal)
-  expect(run.firstRegistration()?.topics).toContain(OLD_TOPIC)
-  expect(run.firstRegistration()?.delivery.resume).toEqual(RESUME)
-  await run.kill()
+test.each(["is gone", "is damaged"] as const)(
+  "Codex retains its takeover's follows and relay position when the old list %s",
+  async (state) => {
+    const run = open(THREAD)
+    const journal = run.rollout({ made: 1 })
+    const file = replayStateFile(run.state, THREAD)
+    await writeReplayState(file, {
+      ledger: [],
+      state: { topics: [OLD_TOPIC] },
+      consumer: { follows: { [OLD_TOPIC]: 0 }, resume: RESUME },
+    })
+    await run.start(journal)
+    expect(run.firstRegistration()?.topics).toContain(OLD_TOPIC)
+    expect(run.firstRegistration()?.delivery.resume).toEqual(RESUME)
+    await run.kill()
 
-  rmSync(file)
-  await run.start(journal)
-  const first = run.firstRegistration()
-  expect(first?.topics).toContain(OLD_TOPIC)
-  expect(first?.delivery.resume).toEqual(RESUME)
-})
+    FILE_STATES[state](file)
+    await run.start(journal)
+    const first = run.firstRegistration()
+    expect(first?.topics).toContain(OLD_TOPIC)
+    expect(first?.delivery.resume).toEqual(RESUME)
+  },
+)
 
 test("Codex without the older plugin's files shows a post that a topic of the listener's row is owed, and hides one that the thread holds", async () => {
   const run = open(THREAD, { follows: [ISSUE_MESSAGE_TOPIC] })
@@ -448,31 +611,54 @@ test("Codex imports an older writer's new card and replaced follows after a roll
   }).toEqual({ showing: "done", topics: [ROLLBACK_TOPIC], resume: RESUME })
 })
 
-for (const source of ["replay", "attempts"] as const) {
-  test(`Codex registers nothing while the initialized legacy ${source} cannot be read`, async () => {
-    const run = open(THREAD)
-    const journal = run.rollout({ made: 1 })
-    const shown = run.mail("evt-shown", "the build is green")
-    journal.append(...inputRows(run.card(shown)))
-    const file =
-      source === "replay"
-        ? replayStateFile(run.state, THREAD)
-        : userTurnStateFile(run.state, THREAD)
-    if (source === "attempts") mkdirSync(join(run.state, "turns"))
-    writeFileSync(file, "not JSON\n")
+const OLDER_FILES = {
+  "list of deliveries": (state: string) => replayStateFile(state, THREAD),
+  "list of attempts": (state: string) => userTurnStateFile(state, THREAD),
+  "mark of a taken message": (state: string) =>
+    join(takenMessagesDirectory(state, THREAD), takenMarkerName(TAKEN)),
+} as const
+
+async function shownBeforeUpgrade(older: keyof typeof OLDER_FILES) {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  const shown = run.mail("evt-shown", "the build is green")
+  journal.append(...inputRows(run.card(shown)))
+  await writeReplayState(replayStateFile(run.state, THREAD), { ledger: [] })
+  await recordTakenMessage(run.state, { sessionId: THREAD, messageId: TAKEN })
+  writeFileSync(
+    userTurnStateFile(run.state, THREAD),
+    JSON.stringify({ handled: [`${TAKEN}#1`], commands: [], rows: [] }),
+  )
+  return { run, journal, shown, file: OLDER_FILES[older](run.state) }
+}
+
+const olderFiles = Object.keys(OLDER_FILES) as readonly (keyof typeof OLDER_FILES)[]
+
+test.each(olderFiles)(
+  "Codex registers nothing while the earlier release's %s cannot be read",
+  async (older) => {
+    const { run, journal, shown, file } = await shownBeforeUpgrade(older)
+    const disk = blockedPaths()
+    disk.block(file)
     await run.start(journal)
     expect({ subscriptions: run.subscribed(), registrations: run.registrations.length }).toEqual({
       subscriptions: false,
       registrations: 0,
     })
 
-    writeFileSync(
-      file,
-      JSON.stringify(
-        source === "replay" ? { ledger: [] } : { handled: [], commands: [], rows: [] },
-      ),
-    )
+    disk.release()
     await run.until("the session to register once the old state is readable", run.subscribed)
     expect(await run.relay(shown)).toBe("done")
-  })
-}
+  },
+)
+
+test.each([
+  ...olderFiles.map((older) => [older, "is damaged", "{"] as const),
+  ["list of attempts", "names one without its number", '{"handled":["an-attempt"]}'],
+] as const)("Codex takes its mail where the earlier release's %s %s", async (older, _, damage) => {
+  const { run, journal, shown, file } = await shownBeforeUpgrade(older)
+  writeFileSync(file, damage)
+  await run.start(journal)
+  expect(run.subscribed()).toBe(true)
+  expect(await run.relay(shown)).toBe("done")
+})

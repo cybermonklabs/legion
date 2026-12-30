@@ -15,7 +15,6 @@ import type { Unavailable } from "@legion/envoy-client/host/records"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { CodexQueueRefusedError } from "../src/codex/codex-cli"
-import { createCodexDelivery } from "../src/codex/codex-delivery"
 import { type CodexHostRecords, createCodexHostRecords } from "../src/codex/codex-host-records"
 import {
   type CodexInboxItem,
@@ -24,16 +23,19 @@ import {
   inboxContext,
   inboxDeliveries,
   putInbox,
+  readWaiting,
   recordQueued,
   retryHookTake,
   sentRuns,
   takeInbox,
 } from "../src/codex/codex-inbox"
 import { codexCardNotifier } from "../src/codex/codex-server"
-import { codexTakes } from "../src/codex/codex-takes"
+import type { CodexTakes } from "../src/codex/codex-takes"
 import { hostFileSteps } from "../src/host-file-records"
 import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
-import { queueAppServer, queuedCalls } from "./codex-queue-standin"
+import { blockedPaths } from "./blocked-paths"
+import { codexDelivery, takesOf } from "./codex-delivery-options"
+import { QUEUE_FULL, queueAppServer, queuedCalls } from "./codex-queue-standin"
 import {
   codexConversations,
   hookContextRow,
@@ -47,8 +49,6 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("codex-queue-records")
 const THREAD = "01a2b5d3-56bd-7681-b489-339810d0ce49"
-const QUEUE_FULL =
-  "Error: failed to queue session message: thread/queue/add failed: queue cannot contain more than 100 submissions (code -32600)"
 const binding = { sessionId: THREAD, journalId: THREAD }
 const openConversation = codexConversations()
 
@@ -104,13 +104,13 @@ function fixture(older = false) {
   const takes = (
     store: CodexHostRecords = records,
     warn: (text: string) => void = () => undefined,
+    used = command,
   ) =>
-    codexTakes(home, warn, {
-      sessionOf: () => THREAD,
+    takesOf({
+      stateDirectory: home,
+      command: () => used,
+      warn,
       of: () => store,
-      hold: () => undefined,
-      process: () => ({ pid: process.pid }),
-      standing: () => ({ isPod: false, role: "none" }),
       signal: stopping.signal,
     })
   return {
@@ -129,6 +129,15 @@ function fixture(older = false) {
     },
   }
 }
+
+const deliveryOf = (f: ReturnType<typeof fixture>, takes: CodexTakes) =>
+  codexDelivery({
+    sessionId: () => THREAD,
+    inboxDirectory: () => f.inbox,
+    settle: takes.settle,
+    entry: takes.entry,
+    queue: (item) => takes.queue(THREAD, item),
+  })
 
 async function accept(
   records: CodexHostRecords,
@@ -161,14 +170,7 @@ test.each(["empty", "unreadable"] as const)(
     const unread = Promise.withResolvers<void>()
     if (queue === "unreadable") writeFileSync(`${f.calls}.broken`, "")
     const takes = f.takes(f.records, () => unread.resolve())
-    const delivery = createCodexDelivery({
-      answer: (current, held) => takes.answer(current, held),
-      sessionId: () => THREAD,
-      inboxDirectory: () => f.inbox,
-      isWithCodex: (thread, item, waits) => takes.isWithCodex(f.command, thread, item, waits),
-      queue: (item) => takes.queue(f.command, THREAD, item),
-      warn: () => undefined,
-    })
+    const delivery = deliveryOf(f, takes)
     try {
       expect(
         (
@@ -197,18 +199,11 @@ test("a recovered input seen in Codex's queue releases B before A's row arrives"
   const first = person("first")
   const second = person("second")
   const takes = f.takes()
-  const delivery = createCodexDelivery({
-    answer: (current, held) => takes.answer(current, held),
-    sessionId: () => THREAD,
-    inboxDirectory: () => f.inbox,
-    isWithCodex: (thread, item, waits) => takes.isWithCodex(f.command, thread, item, waits),
-    queue: (item) => takes.queue(f.command, THREAD, item),
-    warn: () => undefined,
-  })
+  const delivery = deliveryOf(f, takes)
   let earlier: Promise<void> | undefined
   try {
     await accept(f.records, [first, second])
-    await takes.queue(f.command, THREAD, first)
+    await takes.queue(THREAD, first)
     earlier = delivery.deliver(first)
     earlier.catch(() => undefined)
     await delivery.deliver(second)
@@ -238,17 +233,17 @@ test.each(["held", "run", "history"] as const)(
     const delayed: CodexHostRecords = {
       ...f.records,
       async recordHeld(...args) {
-        if (slow === "held") ahead += 31_001
+        if (slow === "held") ahead = 31_001
         return f.records.recordHeld(...args)
       },
       async recordRun(...args) {
-        if (slow === "run") ahead += 31_001
+        if (slow === "run") ahead = 31_001
         return f.records.recordRun(...args)
       },
     }
     try {
       await accept(f.records, [item])
-      await f.takes(delayed).queue(f.command, THREAD, item)
+      await f.takes(delayed).queue(THREAD, item)
       const at = Date.now()
       const clientId = Bun.randomUUIDv7("hex", at)
       f.rollout.append(...inputRows(item.content, clientId, at))
@@ -283,7 +278,7 @@ test.each(["held", "run", "outcome"] as const)(
     writeFileSync(executable, `#!/bin/sh\necho '${QUEUE_FULL}' >&2\nexit 1\n`, { mode: 0o700 })
     try {
       await accept(f.records, [item])
-      const refused = f.takes(records).queue({ ...f.command, executable }, THREAD, item)
+      const refused = f.takes(records, undefined, { ...f.command, executable }).queue(THREAD, item)
       await expect(refused).rejects.toThrow(CodexQueueRefusedError)
       expect([...losing]).toEqual([])
       const read = await f.records.read(binding)
@@ -293,7 +288,7 @@ test.each(["held", "run", "outcome"] as const)(
         if (record?.kind !== "person-row" || !("attribution" in record.payload)) return []
         return [record.payload.attribution.queueOutcome]
       })
-      expect(saved).toEqual(["held", "not-known", "refused"])
+      expect(saved).toEqual(["not-known", "held", "refused"])
 
       const at = Date.now()
       f.rollout.append(...inputRows(item.content, Bun.randomUUIDv7("hex", at), at))
@@ -311,7 +306,7 @@ test("a failed inbox run cache starts no Codex command", async () => {
     await accept(f.records, [item])
     mkdirSync(f.inbox, { recursive: true })
     writeFileSync(join(f.inbox, "sent"), "not a directory")
-    await expect(f.takes().queue(f.command, THREAD, item)).rejects.toThrow()
+    await expect(f.takes().queue(THREAD, item)).rejects.toThrow()
     expect(queuedCalls(f.calls)).toEqual([])
   } finally {
     await f.close()
@@ -422,13 +417,7 @@ test.each(["dropped", "saved"] as const)(
     const f = fixture()
     const item = person("first")
     const takes = f.takes()
-    const delivery = createCodexDelivery({
-      sessionId: () => THREAD,
-      inboxDirectory: () => f.inbox,
-      answer: (current, held) => takes.answer(current, held),
-      queue: (item) => takes.queue(f.command, THREAD, item),
-      warn: () => undefined,
-    })
+    const delivery = deliveryOf(f, takes)
     let done = false
     let pending: Promise<void> | undefined
     try {
@@ -445,10 +434,12 @@ test.each(["dropped", "saved"] as const)(
           existsSync(join(f.inbox, "waiting")) &&
           readdirSync(join(f.inbox, "waiting")).length === 1,
       )
-      expect(await takeInbox(f.inbox, "hook")).toHaveLength(1)
+      const [taken] = await takeInbox(f.inbox, "hook")
+      if (taken === undefined) throw new Error("the hook took nothing")
       await delivery.sessionResumed()
       expect(done).toBe(false)
-      expect(await takes.answer(THREAD, { thread: THREAD, item, takes: [] })).toBe("wait")
+      const held = { inbox: f.inbox, entry: taken.name, thread: THREAD, item }
+      expect(await takes.entry(held, THREAD)).toBe("wait")
       if (outcome === "saved") f.rollout.append(hookContextRow(inboxContext([item])))
       f.rollout.append(turnEnded)
       await delivery.turnEnded()
@@ -474,10 +465,10 @@ test("a Retry's no-gift loss check remains cancellable while the delivery recove
   const looked = Promise.withResolvers<void>()
   const records: CodexHostRecords = {
     ...f.records,
-    async heldInput(...args) {
-      const held = await f.records.heldInput(...args)
+    async openInputs(...args) {
+      const open = await f.records.openInputs(...args)
       looked.resolve()
-      return held
+      return open
     },
   }
   const takes = f.takes(records)
@@ -487,7 +478,7 @@ test("a Retry's no-gift loss check remains cancellable while the delivery recove
     f.rollout.append(turnStarted)
     await putInbox(f.inbox, item)
     expect(await takeInbox(f.inbox, "hook")).toHaveLength(1)
-    lost = takes.isLost(f.command, THREAD, item.identity, end.signal)
+    lost = takes.isLost(THREAD, item.identity, end.signal)
     await looked.promise
     f.rollout.append(turnEnded)
     end.abort(new Error("the owning delivery was cancelled before its row"))
@@ -502,13 +493,7 @@ test("a Retry's no-gift loss check remains cancellable while the delivery recove
 test("a notice of the plugin itself, which no record names, is settled once the hook takes it", async () => {
   const f = fixture()
   const takes = f.takes()
-  const delivery = createCodexDelivery({
-    sessionId: () => THREAD,
-    inboxDirectory: () => f.inbox,
-    answer: (current, held) => takes.answer(current, held),
-    queue: (item) => takes.queue(f.command, THREAD, item),
-    warn: () => undefined,
-  })
+  const delivery = deliveryOf(f, takes)
   let done = false
   let pending: Promise<unknown> | undefined
   try {
@@ -565,9 +550,9 @@ test("dropped hook output with a concurrent Retry is queued once through its ori
   ])
 })
 
-test.each(["broken JSON", "missing runs", "unreadable"] as const)(
-  "a %s sent file does not hide another run and is logged once",
-  async (damage) => {
+test.each(["{", "{}"])(
+  "a damaged sent file that holds %s does not hide another run and is logged once, in one line",
+  async (text) => {
     const directory = join(scratch(), "inbox")
     recordQueued(
       directory,
@@ -576,8 +561,7 @@ test.each(["broken JSON", "missing runs", "unreadable"] as const)(
       1_000,
     )
     const file = join(directory, "sent", `${"f".repeat(64)}.json`)
-    if (damage === "unreadable") mkdirSync(file)
-    else writeFileSync(file, damage === "broken JSON" ? "{" : "{}")
+    writeFileSync(file, text)
     const warnings: string[] = []
     const warning = spyOn(process.stderr, "write").mockImplementation((text) => {
       warnings.push(String(text))
@@ -593,16 +577,111 @@ test.each(["broken JSON", "missing runs", "unreadable"] as const)(
       }
       expect(warnings).toHaveLength(1)
       expect(warnings[0]).toContain(file)
+      expect(warnings[0]?.trimEnd()).not.toContain("\n")
     } finally {
       warning.mockRestore()
     }
   },
 )
 
-test("an unreadable sent directory is not treated as an empty queue history", async () => {
-  const directory = scratch()
-  writeFileSync(join(directory, "sent"), "not a directory")
+test("a queue history is no shorter one while its directory or one file of it cannot be read", async () => {
+  const directory = join(scratch(), "inbox")
+  for (const id of ["first", "second"]) {
+    recordQueued(directory, id, { content: id, dispatchMessageId: id }, 1_000)
+  }
+  const sent = join(directory, "sent")
+  const [file = ""] = readdirSync(sent)
+  const disk = blockedPaths()
+  disk.block(join(sent, file))
   await expect(sentRuns(directory)).rejects.toThrow()
+  disk.release()
+  expect(await sentRuns(directory)).toHaveLength(2)
+
+  rmSync(sent, { recursive: true })
+  writeFileSync(sent, "not a directory")
+  await expect(sentRuns(directory)).rejects.toThrow()
+})
+
+test("a waiting message is none where its file is gone or damaged, and not known where it cannot be read", async () => {
+  const directory = join(scratch(), "inbox")
+  const item = person("first")
+  const name = await putInbox(directory, item)
+  const disk = blockedPaths()
+  disk.block(join(directory, "waiting", name))
+  await expect(readWaiting(directory, name)).rejects.toThrow(join(directory, "waiting", name))
+  disk.release()
+  expect(await readWaiting(directory, name)).toEqual(item)
+  writeFileSync(join(directory, "waiting", name), "{")
+  expect(await readWaiting(directory, name)).toBeUndefined()
+  expect(await readWaiting(directory, "gone.json")).toBeUndefined()
+})
+
+test.each(["hook", "server"] as const)(
+  "a waiting file that the %s cannot read, or that is damaged, keeps its place, is told once and holds no other",
+  async (taker) => {
+    const directory = join(scratch(), "inbox")
+    const waiting = join(directory, "waiting")
+    const names = [
+      await putInbox(directory, person("unread")),
+      await putInbox(directory, person("damaged")),
+      await putInbox(directory, person("good")),
+    ]
+    const [unread = "", damaged = "", good = ""] = names
+    writeFileSync(join(waiting, damaged), "{")
+    const disk = blockedPaths()
+    disk.block(join(waiting, unread))
+    const taken = async () => (await takeInbox(directory, taker)).map(({ name }) => name)
+    const left = async () => (await readdir(waiting)).filter((name) => name.endsWith(".json"))
+    const warning = spyOn(process.stderr, "write").mockImplementation(() => true)
+    try {
+      expect([await taken(), await taken()]).toEqual([[good], []])
+      expect((await left()).sort()).toEqual([unread, damaged])
+      const told = warning.mock.calls.map(([line]) => String(line))
+      expect(
+        [unread, damaged].map((name) => told.filter((line) => line.includes(name)).length),
+      ).toEqual([1, 1])
+      expect(told).toHaveLength(2)
+    } finally {
+      warning.mockRestore()
+    }
+    disk.release()
+    expect(await taken()).toEqual([unread])
+    expect(await left()).toEqual([damaged])
+  },
+)
+
+test("mail in a directory that cannot be listed is told once, and is taken once it can be", async () => {
+  const directory = join(scratch(), "inbox")
+  const waiting = join(directory, "waiting")
+  const name = await putInbox(directory, person("first"))
+  renameSync(waiting, `${waiting}.away`)
+  writeFileSync(waiting, "not a directory")
+  const warning = spyOn(process.stderr, "write").mockImplementation(() => true)
+  try {
+    expect([await takeInbox(directory, "server"), await takeInbox(directory, "server")]).toEqual([
+      [],
+      [],
+    ])
+    expect(warning.mock.calls.map(([line]) => String(line))).toEqual([
+      expect.stringContaining(waiting),
+    ])
+  } finally {
+    warning.mockRestore()
+  }
+  rmSync(waiting)
+  renameSync(`${waiting}.away`, waiting)
+  expect((await takeInbox(directory, "server")).map((taken) => taken.name)).toEqual([name])
+})
+
+test("a message whose file cannot be read once it was taken still reaches its taker", async () => {
+  const directory = join(scratch(), "inbox")
+  const item = person("first")
+  const name = await putInbox(directory, item)
+  const disk = blockedPaths()
+  const taken = await takeInbox(directory, "server", undefined, async () => {
+    disk.block(join(directory, "waiting", name))
+  })
+  expect(taken).toEqual([{ name, item }])
 })
 
 test("a run is not recorded over earlier runs of its words that cannot be read, and is over a torn record of them", async () => {

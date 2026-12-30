@@ -45,6 +45,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A label without an attempt, which an earlier release wrote, stands for the latest attempt accepted before the row.
   The reader takes each rollout of the thread whole, and each rollout of another thread only up to the point that names it, so a message that the source got after the fork still reaches the fork.
   A missing or unreadable rollout behind the thread makes its records unavailable, never empty, and so does the loss of a row that the records name.
+  Outside a pod, all reads of what a fork came from have one minute together (`src/codex/codex-source-reads.ts`): the fork then goes on without that source and the recorded rows behind it, the log names it, and a message in it can show a second time.
   A rollout of the thread, or of an older thread of the session, that is there only in Codex's compressed form counts as unreadable, since a row that no record names would otherwise show again.
   Codex names a new session's rollout before the file exists, so a missing file at that path alone does not make the records unavailable.
   When a fork's records open, one look at its rollouts is enough, since Codex queues the SessionStart hook only once the fork's own rollout holds [its history or the reference to it](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/core/src/session/session.rs#L2162-L2179), and no hook of the fork runs before that one.
@@ -54,7 +55,21 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A rollout that holds a broken row, or whose last read failed, is read again from its first byte, since its end does not show whether an earlier row was put right.
   A broken row of the rollout that the thread writes is passed over, so a message that stands only there counts as not shown.
   A broken row in the part of an older rollout that a later one goes on from makes the thread's records unavailable.
+  Outside a pod the same minute counts for it.
+  A broken first row ends the search for older rollouts at once, since only that row names the one before.
   Only a file that is still at a path can confirm a row.
+
+- `src/codex/codex-whereabouts.ts` alone answers where a message stands now, from the records, a managed role's handoffs, the inbox, the notes of its hooks, Codex's queue and the rollouts.
+  It reads the rollouts last, since a message moves from a waiting place to a row and never back.
+  Nothing goes to Codex before it has answered, and a place that cannot be read holds the message.
+  After a minute of that, the agent gets one status line with the reason.
+  A message that waits for such a place, for Codex or for the server's own next look lets later mail pass after about ten seconds at the longest.
+  `codex queue` tells nobody the client ID of the entry that it makes, so the server knows that entry by its words and the time in its ID.
+  A session that goes on after `/new` or `/resume` outside a pod asks the same about each session that it left in the last 72 hours, but only about what that session had when it was left: what it showed, or what Codex already held for it, does not show in the new one.
+  It asks only about mail that came to it by the move: what the plugin handed on, a role's mail, and mail that the listener handed over with the role (`src/came-by-move.ts`).
+  Mail that is its own from the start, such as a post on a topic that both sessions follow, shows in each of them.
+  A session before that cannot be read holds the new one's mail for a minute at most, and the log names it.
+  An older thread of a pod's own session has no such limit, since its messages are this session's own.
 
 - A person's words carry no mark in a Codex rollout, so the server records each `codex queue` run of them before the run starts.
   A run without Codex's own answer that it stored nothing counts as one that Codex can hold.
@@ -68,21 +83,22 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A queued post is no card either: a run names its message, and only the plugin's own card of that message prints the message's ID.
   The takeover reads an earlier release's runs before it reads the cards.
   A Codex delivery holds its place from the call that hands it over, so the next message does not wait for its row, and the cards of one turn share a hook.
-  What Codex's own queue is given is on record first, so a server that starts later looks for it there before it gives the message again.
+  What Codex's own queue is given is on record first, in every kind of session, so a server that starts later looks for it there before it gives the message again.
   A Retry waits for its first attempt in the same way, also in the server that gave it:
   the first attempt's line answers for both, and the Retry goes to Codex only once Codex has the first no more and wrote no line of it.
   A message that finds the turn over, by its own look at the transcript or while it is prepared, first hands Codex what waited in that turn, so no message goes before an earlier one.
   After a move to another session, a sweep that finds the role not known puts a message that it took back in its inbox, and a later sweep decides again.
-  A hook takes at most `HOOK_CONTEXT_MAX_BYTES` of cards, since Codex cuts the middle out of a longer context, and no row then shows a message that was cut.
+
+- A hook takes at most `HOOK_CONTEXT_MAX_BYTES` of cards, since Codex cuts the middle out of a longer context, and no row then shows a message that was cut.
   Before a hook takes a card, it notes its own process, the Codex process that runs it, the turn and the `tool_use_id`.
   Its last act, after its whole output, is a note that it finished.
   If it cannot save that note, it exits with 1, and Codex drops the output.
-  A card that has no row stays with a hook that still runs, however long that takes.
+  A card that has no row stays with a hook that still runs, however long that takes; later mail passes it.
   It goes back at once when the hook ended without the second note, since Codex takes a hook's output only after exit code 0.
-  After a finished hook it goes back once that Codex process has ended, or once that same turn has ended and the `tool_use_id` stands in a call row of the rollout.
+  After a finished hook it goes back once that Codex process has ended or has left the thread, or once that same turn has ended and the `tool_use_id` stands in a call row of the rollout.
   In code mode a tool inside a script stands in no call row and can outlive its turn, so there the card goes back once the turn has ended and the note is ten minutes old, which is Codex's default limit for a hook.
   A server that starts again leaves such a card with its hook too: the card that comes again waits for that take, and does not enter the inbox a second time.
-  The server removes the notes of a take once the message has its row.
+  The notes of a take go once the message has its row, or once it goes back.
   One case can still show a card twice: in code mode, another plugin's hook on the same tool that has a limit of more than ten minutes and still runs after that time.
 
 - A person's message that Dispatch accepted just before Codex's server died, with no `codex queue` run on record, comes after the restart once, as a card and not as the person's prompt; a managed role keeps the accepted request, so there it comes as the prompt.
@@ -90,6 +106,16 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - File-backed records use an OS advisory lock on a stable sidecar inode.
   The lock protects short read, repair, append and sync operations, and ends with its process.
   It is not a claim over delivery: no lock is held while a harness takes a message.
+
+- `src/kept-file.ts` reads every small file that says something about one message: an earlier release's lists and take markers, an inbox item, a hook's notes, a queue run, and the whole words of a long card.
+  A missing file says nothing.
+  A damaged file never becomes readable again, so it counts as missing, and the log names it once.
+  Any other failure means that the answer is not known, so the caller waits or opens the records again: a file counted as empty there would show a handled message a second time, or hide a new one for good.
+
+- An earlier release's delivery list names each card by its event ID, and the takeover gives the card of that ID in the transcript the dedupe key from the list.
+  So an event that comes again under another envelope counts as handled.
+  Where a key hides a message only for 72 hours, they count from the time of the card's line, as for every other card.
+  In a Codex fork, the takeover also reads the `codex queue` runs of each thread that the fork comes from, since their queued posts stand in the fork's history too.
 
 - The Codex bridge registers and readies the daemon claim with the thread ID and transcript path returned by the native app server before accepting the first task.
   The role server compares Codex's per-call `_meta.threadId` with the bridge marker and binds the daemon's claim to that thread, boot token and launch generation.
@@ -102,6 +128,12 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Update readiness uses that launcher to read the pushed head with Jujutsu's `--ignore-working-copy` option.
   Remote Git operations use the authorized repository from the launch and a private, read-only configuration.
   Local working copies use the retained checkout.
+
+- Two private files say which session a Codex process serves: the session record moves the transcript and the inbox, and the session handoff moves the registration, the followed topics and the role.
+  One function writes both, and the record comes first (`src/codex/codex-served-session.ts`).
+  So after a kill between the two, nothing more goes to the session that was left, and its mail goes back or waits until the next prompt or start ends the move.
+  In the other order, copies for the new session could show there while the server still queued the same messages for the older one.
+  A side question that comes between the two waits and holds up no other message; after 20 seconds, the limit of the start hook, its asker reads that it was not sent.
 
 - The role records a wait declaration in the private native thread journal before calling the daemon.
   If the reply is lost, the lifecycle can reconcile an exact standing wait from the daemon.
@@ -117,15 +149,16 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   No such try counts as a failed delivery: the third counted one would put a notice with a summary in place of the person's words.
   If Dispatch answers that request only with "already accepted", the message comes as a card, once.
   Nobody was shown it, and more tries would end in a notice with its summary.
-  A kept handoff serves only the event that it was made for.
+  A kept handoff serves only the message and the attempt that it was made for.
   So a Retry of a taken message, which Dispatch refuses, comes as a card of its own.
   Before inbox staging, Envoy transfers the accepted body and its wait target to one native client ID, which a server take keeps across fallback and restart.
   Receipt setup finishes before the queue attempt becomes durable.
-  Envoy opens the journal on several connections from one thread, so a write transaction there never gives up the thread before it ends: a second one would block the thread that has to commit the first.
+
+- Envoy opens the journal on several connections from one thread, so a write transaction there never gives up the thread before it ends: a second one would block the thread that has to commit the first.
   A queue attempt gives up the thread once before each try for the journal's lock and then checks the queue, so a queue that closed before the last check stops the attempt.
   From the last check to the add nothing gives up the thread: a close after the commit would leave an attempt that nothing sends again.
   The inbox sweep can retry the same ID after Codex refuses the input before insertion or reports that its 100-slot queue is full.
-  If the worker dies between recording the attempt and recording its reply, submission stays uncertain until Codex supplies evidence.
+  If the worker dies between recording the attempt and recording its reply, the next one looks for the input in Codex's queue and in the rollouts, and gives it to Codex again under the same ID where neither has it.
   The queue reply settles admission, and only exact parent consumption or the message's row in the rollout settles a managed take.
   A delivery key exists only for an authenticated Envoy envelope and is independent of the native message ID.
   When the reminder adopts an authenticated daemon owed response, it records the observed wait in the protected thread directory for the active launch generation.
@@ -156,8 +189,12 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - Every registry write goes through the session's one `serialized` chain: the listener merges topics and never removes one, so a write out of order restores what was removed.
   Nothing in the chain waits without a bound, since shutdown's deregistration queues behind it.
   So the opening of the next session does not wait for a save that the store of the session before it still refuses.
+  A step in the chain waits for a save only until the store refuses it or has not answered for 5 s: a fork whose first save is refused leaves the chain without a relay, and its relay opens as soon as that save goes through.
   A registration reaches the chain only through the session's `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`), which joins the registrations asked for while one waits into one and sends it inside the chain, so no step inside the chain asks the lane for a registration: it would wait for itself.
   Ending a visit at its DELETE invalidates its registration even before the shared identity changes, and a retry waiting in the chain must still be owed when it sends.
+
+- Each session of a process has its own outage of the records (`recordsOutage`), and hears of it only while it is the open one.
+  A fork that cannot save its follows has no relay to show whether a message waits, so its refused save counts as a start that failed.
 
 - A session's stop waits for an answer that is being posted to Dispatch and for its record, because an answer without its record is a message that the session seems not to have taken.
   It waits at most 3 s from its start, because a post can take 60 s: the worker shim kills its program 5 s after SIGTERM, and in a Claude Code pane the bridge kills Claude Code 3 s after SIGTERM.
@@ -191,7 +228,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Claude Code 2.1.339 and later also refuse a socket whose link count is not 1, and neither Claude Code nor the mod says so.
   A file system that reports two links for every socket, as gVisor's 9p does, then leaves the session with no mod: no live view, no `btw`, and outside a Legion pane no message reaches the model.
   The remedy is a private local `XDG_RUNTIME_DIR` (mode 0700), the first base the socket is looked for in.
-  In Legion this would hit an issue-pod role set to `claude` once the pods' Claude Code pin reaches 2.1.339: its socket goes under its `CLAUDE_CONFIG_DIR` on the issue volume, which is 9p under gVisor (`claudeConfigDir` in `packages/daemon/internal/runtime/sandbox/manifest.go`).
+  In Legion an issue-pod role set to `claude` gets that private base: the runtime tells it `XDG_RUNTIME_DIR=/var/run/legion/state/claude-run`, its own state directory under the fixed root, which comes from the pod's memory volume and no other role reaches, and the role's start wrapper makes it with mode 0700 before Claude Code starts (`claudeRuntimeDir` in `packages/daemon/internal/runtime/sandbox/manifest.go` and `startScript` in the same directory's `plugins.go`).
+  Without it the socket would go under the role's `CLAUDE_CONFIG_DIR` on the issue volume, which is 9p under gVisor, and the role would lose its mod once the pods' Claude Code pin reached 2.1.339.
 
 - No hook process trades this machine's device login: one detached reader per session does (`hooks/detached-reader.ts`), started so that it is no process of the hook's tree, group or session, and it exits only once the login's lock is let go.
   A host ends a hook at its timeout or on a cancel, and a trade may be refreshing the login, which spends its refresh token: an end before the new one is saved ends the login at the next refresh made more than five minutes later.
@@ -219,6 +257,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - What a transcript comes from is `incomplete` until a proof makes it `none` or `sessions`, and one function for each host knows the proofs: `claudeSources` in `src/claude-transcript-sources.ts` and `codexSources` in `src/codex/codex-transcript-sources.ts`.
   Each is given the list that an earlier start left and judges a later start too, and `keepTranscriptSources` only adds what it says to that list.
+  Each start waits for the source file's data sync even when it adds no entry, because another hook may have appended the same entry without syncing it yet.
   A wrong `none` shows somebody a conversation that is hidden from them, and nobody can take it back; an `incomplete` too many costs a reader one session.
   So a sign that is missing proves nothing, and neither does an option or a source that nobody has judged.
   A parent's own list counts only as far as that parent proved it, and a start that proves less than the whole keeps the list from being whole for good.
@@ -245,6 +284,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A command line speaks for the first session of its process alone.
   Each later start of its transcript is judged by the same options, with `--resume`, `--continue` and `--fork-session` beside them: these go on with a list that already says where the transcript comes from, and a compaction shows the arguments that its process was launched with.
   `--resume` with a file goes on under the id that the file's rows name, and the model then answers from the words of the file, which the transcript of that id does not show, so it proves nothing.
+  In a Legion pane it is also one that `legion claude-bridge` starts the session with: only the bridge writes into that session's `--input-format stream-json`, and it writes a user's turns and control messages there, where another program can write an assistant's answers.
+  Under tmux and in a pod alike, the bridge tells Claude Code in `LEGION_CLAUDE_BRIDGE_SESSION` which session it started, and the hook compares that with the session's own id.
+  A `claude` that an agent starts in the pane inherits the variable, so one with another id is judged as any other, and one that resumes the pane's own id counts as the bridge's: what such a process adds is the agent's own doing.
+  `LEGION_CLAUDE_SESSION_ID` cannot be that sign: only a pod sets it, and a claim that finds it waits for the mark that the pod's launcher writes beside a saved transcript.
   A machine without `/proc` shows the command line only through `ps`, without its quotes: such a line can prove that nothing in it opens a conversation, but never which session a fork copies.
   A word of the prompt looks like an option there, so for a later start a line that names a `.jsonl` file proves nothing, whatever else it holds.
   Linux before 4.2 gives no more than 4096 bytes of a command line, so a line of that length can be cut off and proves nothing.
@@ -281,11 +324,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
   - The background copy that `/fork` makes in Claude Code 2.1.358, whose process shows no session.
 
-  - A Claude Code session with `--input-format stream-json`, which a program drives, as the Agent SDK and a Legion pane do: that input also takes answers of an assistant.
+  - A Claude Code session with `--input-format stream-json`, which a program other than a Legion pane's bridge drives, as the Agent SDK does: that input also takes answers of an assistant.
 
   - A Claude Code session into which `/teleport` pulled a cloud session.
 
-  - A Claude Code session that the daemon restored in a new pod: the launcher's session store keeps the transcript and not the file beside it (`packages/daemon/internal/launcher/claude.go`).
+  - A Claude Code session of a Legion pod whose source list the keeper cannot prove whole under the rule in [packages/daemon/ARCHITECTURE.md](../daemon/ARCHITECTURE.md#agents-workspaces-and-pods).
 
   - A Codex thread of a release before 0.155.0 or of a pre-release, one that a client resumes with a history of its own, one that `thread/revert` cut back, and one that starts with the source `clear`.
     One Codex process serves several threads, so nothing shows which of them a cleared one follows.

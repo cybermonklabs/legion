@@ -7,12 +7,8 @@ import { renderInbound } from "@legion/envoy-client/delivery"
 import { MOVED_BTW_REFUSAL, MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
 import { processRunning } from "@legion/test-fixtures/process-end"
 import { span } from "@legion/test-fixtures/wait"
-import {
-  codexInboxDirectory,
-  inboxContext,
-  inboxDeliveries,
-  QUEUE_RUN_MAX_MS,
-} from "../src/codex/codex-inbox"
+import { codexInboxDirectory, inboxContext, inboxDeliveries } from "../src/codex/codex-inbox"
+import { QUEUE_RUN_MAX_MS } from "../src/codex/codex-run-claims"
 import { CODEX_COMMAND_REFUSAL } from "../src/codex/codex-user-turns"
 import { codexPhaseNewsDirectory } from "../src/legion/codex-phase-news"
 import {
@@ -173,6 +169,93 @@ test.each(HELD)(
   },
 )
 
+test("a managed worker's card that waits in Codex's queue when its server is killed is not given to Codex again by the next one", async () => {
+  const run = open(THREAD, { managed: true })
+  const journal = run.rollout({ made: 1 })
+  journal.append(turnStarted)
+  const env = { ...run.managedRole(journal), ...run.nativeQueue() }
+  await run.start(journal, { env })
+  const card = {
+    ...run.mail("evt-queued", "the build is green"),
+    seq: 1,
+    storedAt: new Date().toISOString(),
+  }
+  run.send(card)
+  const queued = await run.nextNativeRun()
+  expect(queued.message).toContain("the build is green")
+  await run.kill()
+
+  await run.start(journal, { env })
+  const repeat = run.send({ ...card, delivered: 2 })
+  run.send(run.mail("evt-after", "after it"))
+  expect((await run.nextNativeRun()).message).toContain("after it")
+  journal.append(...inputRows(queued.message, queued.clientId))
+  await run.until("the shown card's answer", () => repeat.answers().includes("done"))
+})
+
+test.each([
+  ["had not reached Codex", false],
+  ["had reached Codex", true],
+] as const)(
+  "a person's message to a managed worker whose server was killed before Codex answered the add shows once where the add %s",
+  async (_, isStored) => {
+    const run = open(THREAD, { managed: true })
+    const journal = run.rollout({ made: 1 })
+    const queue = run.nativeQueue()
+    await run.start(journal, { env: { ...run.managedRole(journal), ...queue } })
+    const message = run.person("019c0000-0000-7000-8000-000000000001", "Ship it.")
+    const cut = run.cutNextAdd(isStored)
+    run.send(message)
+    await cut
+    await run.kill()
+
+    await run.start(journal, { env: { ...run.managedRole(journal, 2), ...queue } })
+    const again = run.send(message)
+    const shown = await run.nextNativeRun()
+    expect(shown.message).toBe("Ship it.")
+    run.send(run.person("019c0000-0000-7000-8000-000000000002", "Tag it."))
+    expect((await run.nextNativeRun()).message).toBe("Tag it.")
+    journal.append(...inputRows(shown.message, shown.clientId))
+    writeFileSync(
+      join(codexPhaseNewsDirectory(run.home, THREAD), `${shown.clientId}.consumed.json`),
+      JSON.stringify({ threadId: THREAD, clientId: shown.clientId }),
+      { mode: 0o600 },
+    )
+    await run.until("the answer of the shown message", () => again.answers().includes("done"))
+  },
+)
+
+test.each([
+  ["had not reached Codex", false],
+  ["had reached Codex", true],
+] as const)(
+  "a person's message to a managed worker that goes on after Codex's queue closed without an answer to the add shows once where the add %s",
+  async (_, isStored) => {
+    const run = open(THREAD, { managed: true })
+    const journal = run.rollout({ made: 1 })
+    const queue = run.nativeQueue()
+    await run.start(journal, { env: { ...run.managedRole(journal), ...queue } })
+    const message = run.person("019c0000-0000-7000-8000-000000000001", "Ship it.")
+    const cut = run.cutNextAdd(isStored, true)
+    const first = run.send(message)
+    await cut
+    await run.until("the message to be given back", () => first.answers().includes("nak"))
+
+    const again = run.send(message)
+    const shown = await run.nextNativeRun()
+    expect(shown.message).toBe("Ship it.")
+    run.send(run.person("019c0000-0000-7000-8000-000000000002", "Tag it."))
+    expect((await run.nextNativeRun()).message).toBe("Tag it.")
+    journal.append(...inputRows(shown.message, shown.clientId))
+    writeFileSync(
+      join(codexPhaseNewsDirectory(run.home, THREAD), `${shown.clientId}.consumed.json`),
+      JSON.stringify({ threadId: THREAD, clientId: shown.clientId }),
+      { mode: 0o600 },
+    )
+    await run.until("the answer of the shown message", () => again.answers().includes("done"))
+  },
+)
+
 test.each([
   {
     state: "whose turn a kill ended before its line",
@@ -238,7 +321,7 @@ test.each([
     queued.end()
     await run.kill()
 
-    await run.start(journal)
+    await run.start(journal, { preload: run.clockAhead() })
     const retry = run.relay(run.person(FIRST_SEND, "Ship it.", { attempt: 2 }))
     await span(QUIET_MS, NO_ANSWER_COMES)
     expect(run.queuedRuns()).toBe(1)

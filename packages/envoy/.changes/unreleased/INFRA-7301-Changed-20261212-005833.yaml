@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The load test's replay preparation (`stack.sh replay-prepare`, `cluster.sh replay-prepare`) leaves four documents of the 2026-10-26 replay seed out of its block-index waits, by their artifact IDs and only for that seed's dump SHA-256: the block index owes them for good, because their rendering fails readback under block schema 15, so preparing that seed always timed out at the 3,600 s bound.
+  Every other owed row still counts, and `replay/prepared/<key>.json` records the seed and the four IDs as `block_index_excluded`.
+time: 2026-12-12T00:58:33Z
+custom:
+    Issue: INFRA-7301

@@ -1,9 +1,10 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { appendFileSync, existsSync } from "node:fs"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { processStarted } from "../src/codex/codex-process-reads"
 import { isPersonsTurn } from "../src/codex/codex-rollouts"
+import { readServedCodexSession } from "../src/codex/codex-served-session"
 import {
   type CodexSessionRecord,
   codexEndedFile,
@@ -12,6 +13,7 @@ import {
   readCodexSessionRecord,
   writeCodexSessionRecord,
 } from "../src/codex/codex-session-record"
+import * as sessionIdentity from "../src/session-identity"
 import {
   readForkedFrom,
   readSessionHandoff,
@@ -59,7 +61,7 @@ async function onTheFork() {
   await writeCodexSessionRecord(file, record)
   await writeSessionHandoff(handoff, SOURCE)
   await writeSessionHandoff(handoff, FORK, true)
-  return { data, file, handoff, record, source }
+  return { data, file, fork, handoff, record, source }
 }
 
 function startsTurn(rollout: Rollout, attribution: Readonly<Record<string, unknown>>): void {
@@ -123,6 +125,26 @@ test("a person's prompt in the thread that the fork came from records that threa
 })
 
 test.each([
+  ["the start of a fork", "fork", [SOURCE]],
+  ["a person's prompt", "resume", []],
+])(
+  "a prompt finishes the move of a hook that was killed between its two files at %s, whoever started its turn",
+  async (_, source, sources) => {
+    const { data, file, fork, handoff, record } = await onTheFork()
+    const begun = { ...record, source }
+    await writeCodexSessionRecord(file, begun)
+    await writeSessionHandoff(handoff, SOURCE)
+    startsTurn(fork, {})
+
+    const inFork = { session_id: FORK, cwd: "/fork", transcript_path: fork.path }
+    expect(await promptHook(data, inFork)).toEqual(SILENT)
+    expect(await readSessionHandoff(handoff)).toBe(FORK)
+    expect(await readForkedFrom(handoff, FORK)).toEqual(sources)
+    expect(await readCodexSessionRecord(file)).toEqual(begun)
+  },
+)
+
+test.each([
   ["a turn that codex queue started", startedBy("queue"), {}],
   ["a turn whose start names no trigger, as in Codex 0.160.0", {}, {}],
   ["a sub-agent", startedBy("user"), { agent_id: "agent-1" }],
@@ -182,16 +204,22 @@ test("a prompt whose turn never gets its start says so in one line and leaves th
   expect(await readSessionHandoff(handoff)).toBe(FORK)
 })
 
-test("a prompt changes no record that an earlier process with the same ID left", async () => {
-  const { data, file, handoff, record, source } = await onTheFork()
-  const earlier = { ...record, codex_started: "1" }
-  await writeCodexSessionRecord(file, earlier)
-  startsTurn(source, startedBy("user"))
+test.each([
+  ["another session", FORK],
+  ["the session of the prompt, and only one of the two files does", SOURCE],
+])(
+  "a prompt changes no record that an earlier process with the same ID left, where it names %s",
+  async (_, session_id) => {
+    const { data, file, handoff, record, source } = await onTheFork()
+    const earlier = { ...record, codex_started: "1", session_id }
+    await writeCodexSessionRecord(file, earlier)
+    startsTurn(source, startedBy("user"))
 
-  expect(await promptHook(data, { transcript_path: source.path })).toEqual(SILENT)
-  expect(await readCodexSessionRecord(file)).toEqual(earlier)
-  expect(await readSessionHandoff(handoff)).toBe(FORK)
-})
+    expect(await promptHook(data, { transcript_path: source.path })).toEqual(SILENT)
+    expect(await readCodexSessionRecord(file)).toEqual(earlier)
+    expect(await readSessionHandoff(handoff)).toBe(FORK)
+  },
+)
 
 test("a prompt on a shared app server, which keeps a record for each thread, writes none for the process", async () => {
   const { source } = await onTheFork()
@@ -200,4 +228,26 @@ test("a prompt on a shared app server, which keeps a record for each thread, wri
 
   expect(await promptHook(data, { transcript_path: source.path })).toEqual(SILENT)
   expect(existsSync(codexSessionRecordFile(data, process.pid))).toBe(false)
+})
+
+test("a move that ends while a hook reads which session is served is read whole", async () => {
+  const { data, file, handoff, record } = await onTheFork()
+  const read = sessionIdentity.readSessionHandoff
+  let hasMoved = false
+  const reads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (path) => {
+    if (!hasMoved) {
+      hasMoved = true
+      await writeCodexSessionRecord(file, { ...record, session_id: SOURCE, source: "resume" })
+      await writeSessionHandoff(handoff, SOURCE)
+    }
+    return await read(path)
+  })
+  try {
+    expect(await readServedCodexSession(data, process.pid)).toMatchObject({
+      record: { session_id: SOURCE },
+      isMoveOver: true,
+    })
+  } finally {
+    reads.mockRestore()
+  }
 })

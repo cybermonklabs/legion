@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises"
 import type { DeliveryReplyArgs, DispatchDelivery } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
@@ -10,6 +11,8 @@ import {
 } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import { readAttempt, WITHDRAWN_AT_DISPATCH } from "@legion/pi-shared/stop-told"
+import { SESSION_START_HOOK_TIMEOUT_MS } from "../../hooks/codex-hook-bounds"
+import { cameByMove } from "../came-by-move"
 import type { ClaudeRecordRuntime } from "../claude-record-delivery"
 import {
   acceptLanded,
@@ -23,6 +26,7 @@ import type { CodexInboxItem } from "./codex-inbox"
 
 export interface CodexUserTurnOptions {
   readonly sessionId: () => string
+  readonly runningSession: () => string
   readonly records: ClaudeRecordRuntime
   readonly dispatch: (ms: number) => Promise<DispatchClient | undefined>
   readonly reply: UserTurnRouterOptions["reply"]
@@ -43,6 +47,11 @@ export interface CodexUserTurnOptions {
 
 export const CODEX_COMMAND_REFUSAL =
   "a Codex session runs only the commands typed at its own terminal; nothing was sent"
+
+export const CODEX_BETWEEN_SESSIONS_REFUSAL =
+  "The message was not sent: this Codex is on its way from one session to another, and the move has not ended. Send it again later."
+
+const MOVE_POLL_MS = 100
 
 export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTurnRouter {
   const { warn } = options
@@ -77,9 +86,21 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           work: () =>
             work(async (admit) => {
               checked()
+              admit()
+              for (
+                let left = SESSION_START_HOOK_TIMEOUT_MS;
+                options.runningSession() !== acceptingSessionId;
+                left -= MOVE_POLL_MS
+              ) {
+                if (left <= 0) {
+                  start()
+                  return await answerOnce({ error: CODEX_BETWEEN_SESSIONS_REFUSAL })
+                }
+                await delay(MOVE_POLL_MS)
+                checked()
+              }
               start()
               const asking = options.ask(delivery.body)
-              admit()
               return await answerOnce(
                 await asking.then(
                   (body) => ({ body }),
@@ -169,6 +190,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         ...(rendered.envelope?.event_id === undefined
           ? {}
           : { eventId: rendered.envelope.event_id }),
+        ...(cameByMove(rendered, frame, identity.sessionId) ? { cameByMove: true } : {}),
       }
       return {
         kind: "plain",

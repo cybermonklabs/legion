@@ -5,6 +5,7 @@ import {
   type HandledIdentity,
   HandledIdentitySchema,
   heldAs,
+  mayRepeat,
   type PersonIdentity,
   repeats,
 } from "./identity";
@@ -202,6 +203,19 @@ describe("a second copy of a message on record", () => {
     person: { ...PERSON.person, attempt: number },
   });
 
+  const editedAt = "2026-12-30T01:00:00Z";
+  test.each([
+    { what: "the same attempt", change: {}, expected: true },
+    { what: "an earlier attempt", change: { attempt: 1 }, expected: true },
+    { what: "a Retry in another mode", change: { attempt: 3, mode: "aside" }, expected: true },
+    { what: "another message", change: { attempt: 3, id: "another" }, expected: false },
+    { what: "corrected words", change: { attempt: 3, edited_at: editedAt }, expected: false },
+  ] as const)("$what may repeat an attempt: $expected", ({ change, expected }) => {
+    const { dedupeKey: _key, ...held } = attempt(2);
+    const person = { ...PERSON.person, attempt: 2, ...change };
+    expect(mayRepeat(held, { ...held, eventId: "another-event", person })).toBe(expected);
+  });
+
   test("counts the 72 hours from the last time the agent saw an attempt of it", () => {
     const view = found(
       projectRecords(BINDING, [
@@ -296,5 +310,17 @@ describe("a second copy of a message on record", () => {
     );
     expect(decideDelivery(both, silent, undefined, T0).kind).toBe("handled");
     expect(decideDelivery(both, quiet, undefined, T0).kind).toBe("handled");
+  });
+
+  test("a copy that another session had hides no copy that this session would show", () => {
+    const post = { sessionId: BINDING.sessionId, source: "dispatch", eventId: "event-post" };
+    const passed = { kind: "passed-over", shown: false, reason: "another session had it" } as const;
+    const after = (heldElsewhere: true | undefined) =>
+      found(projectRecords(BINDING, [completion(post, { ...passed, heldElsewhere })]));
+    expect(decideDelivery(after(undefined), post, undefined, T0).kind).toBe("handled");
+    expect(decideDelivery(after(true), post, undefined, T0).kind).toBe("unseen");
+    expect(decideDelivery(after(true), { ...post, silent: true }, undefined, T0).kind).toBe(
+      "handled"
+    );
   });
 });
