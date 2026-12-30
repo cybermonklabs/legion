@@ -241,7 +241,7 @@ var settledQueueRow = `(q.kind, q.id) = (v.kind, v.id) and ` + currentQueueHash 
 	  and e.kind = q.kind and e.id = q.id and ` + vectorHoldsQueuedText("$4")
 
 var restoreSettledText = `update embeddings e set text_snapshot = q.text_snapshot, content_hash = q.content_hash,
-	covers = q.covers, project_key = q.project_key, pending_since = q.pending_since
+	project_key = q.project_key, pending_since = q.pending_since
 	from unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash), embedding_queue q
 	where (e.text_snapshot, e.content_hash, e.covers) is distinct from (q.text_snapshot, q.content_hash, q.covers)
 	  and ` + settledQueueRow
