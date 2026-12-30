@@ -42,6 +42,7 @@ type searchRecordAnswer struct {
 	RealCaller     bool                         `json:"real_caller"`
 	Results        []map[string]json.RawMessage `json:"results"`
 	OpenedHits     []map[string]json.RawMessage `json:"opened_hits"`
+	Steps          []searchStep                 `json:"steps"`
 }
 
 type searchRecordsAnswer struct {

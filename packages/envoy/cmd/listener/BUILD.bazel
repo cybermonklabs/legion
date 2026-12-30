@@ -1390,6 +1390,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
+        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",

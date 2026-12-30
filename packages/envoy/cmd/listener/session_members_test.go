@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -110,7 +111,7 @@ func TestNoMemberOfAnEventTellsAnotherSessionsIDWithoutAReason(t *testing.T) {
 		"comment.anchor_refreshed": comment, "comment.answered": comment, "comment.created": comment, "comment.deleted": comment, "comment.edited": comment,
 		"comment.reopened": comment, "comment.resolved": comment, "suggestion.accepted": comment, "suggestion.rejected": comment,
 		"comment.delivery": reflect.TypeFor[model.CommentDeliveryEventPayload](), "controller.feed": reflect.TypeFor[model.ControllerFeedEventPayload](),
-		"document.retired": reflect.TypeFor[model.DocumentRetiredEventPayload](), "github_repository.invalidated": reflect.TypeFor[model.GitHubRepositoryInvalidatedEventPayload](),
+		"document.retired": reflect.TypeFor[model.DocumentRetiredEventPayload](), "github_repository.invalidated": reflect.TypeFor[wireevents.GitHubRepositoryInvalidatedEventPayload](),
 		"handoff.recorded": reflect.TypeFor[model.HandoffRecordedEventPayload](), "issue.claimed": reflect.TypeFor[model.IssueClaimEventPayload](),
 		"issue.closed": issue, "issue.created": issue, "issue.updated": issue, "issue.eligibility_changed": reflect.TypeFor[model.IssueEligibilityChangedEventPayload](),
 		"message.accepted": reflect.TypeFor[model.MessageAcceptedEventPayload](), "message.answered": message, "message.created": message, "message.deleted": message,
