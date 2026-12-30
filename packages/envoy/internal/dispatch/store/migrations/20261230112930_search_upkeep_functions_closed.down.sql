@@ -1,7 +1,7 @@
 -- Run it only after the down file of 20261230112931_search_upkeep_function_owners: PUBLIC gets EXECUTE back here, and any
 -- role could then run code with the owner's rights through such a function. The file refuses, and changes nothing, while
--- one of these functions runs as its owner. search_upkeep_emit_issue_text alone stays closed then, because another
--- migration can give it its owner's rights.
+-- one of these functions runs as its owner. search_upkeep_emit_issue_text is the exception, because another migration can
+-- give it its owner's rights: where it has them, the file goes on and leaves that function closed.
 revoke execute on function public.embedding_windows_enqueue(text, text, jsonb) from dispatch_app;
 revoke execute on function public.search_upkeep_issue_classes(text[]) from dispatch_app;
 revoke execute on function public.search_upkeep_kept_triggers_stand() from dispatch_app;

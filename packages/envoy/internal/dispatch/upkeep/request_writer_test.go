@@ -263,6 +263,9 @@ func TestTheCoverageReportAnswersARequest(t *testing.T) {
 	requests := f.Store.RequestStore(request)
 	reader := store.WithViewer(t.Context(), store.Viewer{Person: "reader@example.com", Sees: []string{"HIDDEN", "SEEN"}})
 	exec(t, f.Pool, `update issues set title = 'New title' where key = 'HIDDEN-1'`)
+	if marks := number(t, f, `select count(*) from search_upkeep_marks where source = 'issue_text' and key = 'HIDDEN-1'`); marks == 0 {
+		t.Fatal("no mark of the new title waits, so the report reads no issue through search_upkeep_issue_classes")
+	}
 	counts := func(report model.SearchCoverage) [4]int64 {
 		return [4]int64{report.Total.Items, report.Total.Current, report.Total.Lacking, report.Total.Failed}
 	}

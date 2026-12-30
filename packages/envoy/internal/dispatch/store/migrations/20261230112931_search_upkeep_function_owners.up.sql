@@ -1,14 +1,14 @@
 -- 20261230112931_search_upkeep_function_owners.up.sql: a write leaves the same work to search's worker, whoever makes it.
 --
--- These functions read whether marks are written at all (search_upkeep_state), and then the issues, documents and stored
--- vectors that a write concerns. With the rights of the writer they miss each row that a row policy hides from the writer.
--- Where that is the state's one row, the write leaves no mark, search keeps the old text for good, and no error says so.
--- So they run as their owner. They answer nothing to the writer.
+-- The mark functions read whether marks are written at all (search_upkeep_state), and then the issues, documents and
+-- stored vectors that a write concerns. With the rights of the writer they miss each row that a row policy hides from
+-- the writer. Where that is the state's one row, the write leaves no mark, search keeps the old text for good, and no
+-- error says so. So they run as their owner. They answer nothing to the writer.
 --
 -- embedding_windows_enqueue and search_upkeep_touch_slots are no trigger functions: a request calls them itself.
 -- embedding_windows_dequeue is the delete that follows them, so that a request needs no right on embedding_queue. The
--- functions that these call keep the rights of their callers. So does search_upkeep_slot, which reads no row, because
--- PostgreSQL inlines no function that runs as its owner.
+-- other functions that these call keep the rights of their callers. So does search_upkeep_slot, which reads no row,
+-- because PostgreSQL inlines no function that runs as its owner.
 --
 -- search_path names public before pg_temp, so each table in their texts is the one in public.
 --
