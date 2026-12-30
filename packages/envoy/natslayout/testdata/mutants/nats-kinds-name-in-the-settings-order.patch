@@ -1,0 +1,15 @@
+# nats-kinds-name-in-the-settings-order: two copies with the same kinds in another order show two lists.
+# package: ./natslayout/
+# must fail: TestAConnectionsNameShowsTheSettingOfTheKinds/two_kinds
+# must fail: TestAConnectionsNameShowsTheSettingOfTheKinds/two_kinds_in_another_order
+# must fail: TestAConnectionsNameShowsTheSettingOfTheKinds/moments
+--- a/packages/envoy/natslayout/login_name.go
++++ b/packages/envoy/natslayout/login_name.go
+@@ -24,7 +24,6 @@
+ 		return kindsPrefix + kindsNone
+ 	}
+ 	words := strings.Fields(k.String())
+-	slices.Sort(words)
+ 	return kindsPrefix + strings.Join(words, kindsSeparator)
+ }
+ 

@@ -1,0 +1,16 @@
+# nats-moment-order-before-the-first-alone: the order of the kinds is judged for the time before the first moment alone.
+# package: ./internal/cipher/config/
+# must fail: TestNATSCalloutSettings/changed_kinds_with_dispatch_alone_from_a_moment_on
+# must fail: TestNATSCalloutSettings/changed_kinds_with_topology_five_seconds_before_the_readers
+# must fail: TestNATSCalloutSettings/changed_kinds_with_the_readers_back_five_seconds_before_topology
+--- a/packages/envoy/natslayout/kinds.go
++++ b/packages/envoy/natslayout/kinds.go
+@@ -152,7 +152,7 @@
+ 		k.words = append(k.words, word)
+ 	}
+ 	slices.SortFunc(times, time.Time.Compare)
+-	for i, at := range times {
++	for i, at := range times[:1] {
+ 		if err := k.At(at).ordered(); err != nil {
+ 			when := ""
+ 			switch {

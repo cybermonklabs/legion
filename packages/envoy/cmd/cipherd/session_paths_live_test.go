@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 const (
@@ -504,6 +506,36 @@ func awaitBackOn(t *testing.T, conn *nats.Conn, session, want string) {
 		got, err := pathOf(conn, session)
 		return fmt.Sprintf("%q (%v)", got, err), err == nil && got == want
 	})
+}
+
+func TestTheHubListsWhichAuthProcessOffersNative(t *testing.T) {
+	t.Parallel()
+	s := newPathStand(t)
+	oneKind := func(kind string) string { return natslayout.KindsVariable + "=" + kind }
+	s.start(t,
+		[]string{oneKind("session")},
+		[]string{oneKind("daemon"), "BROKER_NATS_SESSION_PROFILES=legacy"},
+		[]string{oneKind("jsread"), offersNative},
+		[]string{oneKind("broker-wake"), offersNative, "BROKER_NATS_NATIVE_SESSIONS=ses_a ses_b"},
+		[]string{oneKind("fanout"), restores},
+	)
+	got := map[string]bool{}
+	for _, connection := range s.server.Connections(t) {
+		if !strings.HasPrefix(connection.Name, "envoy-broker-callout ") {
+			continue
+		}
+		kinds, shown, err := natslayout.ParseKindsWord(connection.Name)
+		if err != nil || !shown {
+			t.Fatalf("the connection %q shows no setting of the kinds (%v)", connection.Name, err)
+		}
+		if got[kinds.String()], err = natslayout.ParseNativeWord(connection.Name); err != nil || !strings.Contains(connection.Name, " native=") {
+			t.Fatalf("the connection %q does not show whether it offers native (%v)", connection.Name, err)
+		}
+	}
+	want := map[string]bool{"session": false, "daemon": false, "jsread": true, "broker-wake": true, "fanout": false}
+	if !maps.Equal(got, want) {
+		t.Errorf("the hub lists as offering native, by the kind that each process has: %v, want %v", got, want)
+	}
 }
 
 func TestAMovedSessionsProgramComesBackOnItsNewPathByItself(t *testing.T) {
