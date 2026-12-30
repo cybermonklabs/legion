@@ -55,20 +55,19 @@ func TestBothVersionsOfTheEditRouteAnswerTheEditRefusalsAlike(t *testing.T) {
 			refused("a heading inserted in a requirement", typed.PrimaryArtifactID, map[string]any{
 				"ops": []map[string]any{{"op": "insert", "after": "block:" + paragraph, "markdown": "## Latency"}},
 			}, http.StatusBadRequest, "INSERT_DOES_NOT_FIT")
-			const noObject = " into Go struct field EditArtifactInput.ops.0.attributes of type map[string]interface {}"
 			for _, row := range []struct{ attributes, fault string }{
-				{`"large"`, "string" + noObject},
-				{`7`, "number" + noObject},
-				{`1e999`, "number" + noObject},
-				{`true`, "bool" + noObject},
-				{`[1]`, "array" + noObject},
-				{`[1e999]`, "array" + noObject},
-				{`{"size":1e999}`, "number 1e999 into Go struct field EditArtifactInput.ops.0.attributes.size of type float64"},
+				{`"large"`, " takes an object, not a string"},
+				{`7`, " takes an object, not a number"},
+				{`1e999`, " takes an object, not a number"},
+				{`true`, " takes an object, not true or false"},
+				{`[1]`, " takes an object, not a list"},
+				{`[1e999]`, " takes an object, not a list"},
+				{`{"size":1e999}`, ".size takes a number in its range"},
 			} {
 				got := refused("a retype with the attributes "+row.attributes, typed.PrimaryArtifactID, map[string]any{
 					"ops": []map[string]any{{"op": "retype", "block": paragraph, "type": "plan_task", "attributes": json.RawMessage(row.attributes)}},
 				}, http.StatusBadRequest, "INVALID_JSON")
-				if want := "invalid JSON body: json: cannot unmarshal " + row.fault; got != want {
+				if want := "invalid JSON body: ops.0.attributes" + row.fault; got != want {
 					t.Errorf("a retype with the attributes %s says %q, want %q", row.attributes, got, want)
 				}
 			}

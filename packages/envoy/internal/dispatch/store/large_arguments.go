@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -166,15 +167,13 @@ func knownArgumentBytes(arg any, elementBytes int) (int, bool) {
 }
 
 func markFailedStatement(conn *pgx.Conn, err error) {
-	custom := conn.PgConn().CustomData()
-	if _, serves := custom[requestAbortKey]; serves && err != nil {
-		markLeftPreparation(custom)
+	if _, serves := conn.PgConn().CustomData()[requestAbortKey]; serves && err != nil {
+		markLeftPreparation(conn.PgConn())
 	}
 }
 
 func markFullStatementCache(conn *pgx.Conn, statements int) {
-	custom := conn.PgConn().CustomData()
-	abort, serves := custom[requestAbortKey].(*requestAbort)
+	abort, serves := conn.PgConn().CustomData()[requestAbortKey].(*requestAbort)
 	if !serves {
 		return
 	}
@@ -183,11 +182,12 @@ func markFullStatementCache(conn *pgx.Conn, statements int) {
 	}
 	abort.statements += statements
 	if abort.statements > abort.cached {
-		markLeftPreparation(custom)
+		markLeftPreparation(conn.PgConn())
 	}
 }
 
-func markLeftPreparation(custom map[string]any) {
+func markLeftPreparation(conn *pgconn.PgConn) {
+	custom := conn.CustomData()
 	if _, marked := custom[leftBehindKey]; !marked {
 		custom[leftBehindKey] = false
 	}
