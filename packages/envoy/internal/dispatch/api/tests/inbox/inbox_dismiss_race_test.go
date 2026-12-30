@@ -285,7 +285,7 @@ func TestARestoreThatWaitsBehindAnotherWriteKeepsANewerDismissal(t *testing.T) {
 			}
 			through := testserver.DatabaseNow(t, database.Pool)
 			newer := through.Add(time.Minute)
-			response := pressBehindAnotherWrite(t, seed, func(held pgx.Tx) {
+			response := pressBehindAnotherWrite(t, seed, aheadAtTheIssue(t, seed), func(held pgx.Tx) {
 				for _, dismissal := range []string{
 					`update user_threads set dismissed_at = $1 where login = 'alice' and thread_id = $2`,
 					`update user_agent_thread_dismissed set dismissed_at = $1 where login = 'alice' and message_id = $2`,
@@ -313,6 +313,24 @@ func TestARestoreThatWaitsBehindAnotherWriteKeepsANewerDismissal(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestARestoreOnlyTriesTheDismissalThatAReplyTakesAway(t *testing.T) {
+	t.Parallel()
+	seed := testserver.SeedHeldInboxRead(t)
+	handler, database := seed.Handler, seed.Database
+	row := api.InboxDismissAgentPrefixForTest + seed.Agent
+	if dismissed := testserver.DismissRows(t, handler, database, "alice", row); dismissed != 1 {
+		t.Fatalf("dismissed = %d, want the agent thread", dismissed)
+	}
+	replying := holdSessionReply(t, database, seed.AgentReply)
+	restored := apitest.ServeRequest(t, handler, http.MethodPost, "/api/v1/me/inbox/dismiss",
+		map[string]any{"threads": []string{row}, "restore": true}, "alice")
+	apitest.AwaitInboxRowAttempt(t, seed.Trace, api.InboxDismissLockAgentThreadsForTest)
+	replying.Commit(t)
+	if response := apitest.AwaitResponse(t, restored); response.Code != http.StatusOK || apitest.DismissedBy(t, response) != 0 {
+		t.Errorf("the restore answered %d %s, want 200 with no thread: the reply had put the thread back", response.Code, response.Body.String())
 	}
 }
 

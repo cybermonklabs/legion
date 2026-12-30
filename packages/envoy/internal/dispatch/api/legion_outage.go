@@ -102,7 +102,10 @@ func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 	var ended, seen bool
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
 		ended, seen = false, false
-		if err := store.LockOwners(ctx, tx, store.IssueOwner(issue), store.ProjectOwner(project)); err != nil {
+		if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
+			return err
+		}
+		if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
 			return err
 		}
 		var current string

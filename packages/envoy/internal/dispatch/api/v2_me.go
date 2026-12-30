@@ -486,6 +486,7 @@ type markDismissals struct {
 	dismiss, restore inboxDismissRows
 	read             []string
 	issues, asks     []string
+	cutoffs          []*string
 }
 
 var namedRowsScope = inboxReadScope{reply: true, agent: true, priorityNone: true, projectNone: true, urgencyNone: true}
@@ -590,6 +591,9 @@ func (s *server) prepareMarksIn(
 ) (int, int, []model.Event, error) {
 	if _, err := tx.Exec(ctx, s.boundInboxStatements()); err != nil {
 		return 0, 0, nil, fmt.Errorf("bound the marks' statements: %w", err)
+	}
+	if err := capCutoffs(ctx, tx, dismissals.cutoffs...); err != nil {
+		return 0, 0, nil, err
 	}
 	login := model.CanonicalLogin(actor.ID)
 	if err := core.LockPersonMarks(ctx, tx, login, core.MarksAlone); err != nil {
@@ -765,6 +769,7 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			s.WriteHandlerError(w, r, err)
 			return nil, false
 		}
+		dismissals.cutoffs = append(dismissals.cutoffs, parsed.clearedBefore, parsed.readThrough)
 		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
 			announced, err := s.writeUserAgentStateIn(ctx, tx, actor, write.id, parsed)
 			if err != nil || !announced {
@@ -820,6 +825,7 @@ func (s *server) planThreadMark(w http.ResponseWriter, r *http.Request, actor mo
 		return nil, true
 	}
 	dismissals.read = append(dismissals.read, id)
+	dismissals.cutoffs = append(dismissals.cutoffs, input.ReadThrough)
 	return func(ctx context.Context, tx pgx.Tx, held markHeld) (int, []model.Event, error) {
 		if _, taken := held[id]; !taken {
 			return 0, nil, nil

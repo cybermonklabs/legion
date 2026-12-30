@@ -413,7 +413,7 @@ func (s *server) markInboxReadThreads(
 	login := model.CanonicalLogin(actor.ID)
 	var marked int
 	var events []model.Event
-	tx, err := s.beginInboxMarks(ctx, login, func(ctx context.Context, tx pgx.Tx) (inboxReadThreads, error) {
+	tx, err := s.beginInboxMarks(ctx, login, &readThrough, func(ctx context.Context, tx pgx.Tx) (inboxReadThreads, error) {
 		return readInboxReadThreads(ctx, tx, actor, login,
 			inboxReadReplyThreads, inboxReadAgentThreads, readThrough, scope)
 	}, func(ctx context.Context, tx pgx.Tx, read *inboxReadThreads) (_ []model.Event, err error) {
@@ -428,7 +428,7 @@ func (s *server) markInboxReadThreads(
 }
 
 func (s *server) beginInboxMarks(
-	ctx context.Context, login string,
+	ctx context.Context, login string, through *string,
 	find func(ctx context.Context, tx pgx.Tx) (inboxReadThreads, error),
 	mark func(ctx context.Context, tx pgx.Tx, read *inboxReadThreads) ([]model.Event, error),
 ) (pgx.Tx, error) {
@@ -436,6 +436,9 @@ func (s *server) beginInboxMarks(
 	return s.BeginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, s.boundInboxStatements()); err != nil {
 			return fmt.Errorf("bound the Inbox marks' statements: %w", err)
+		}
+		if err := capCutoffs(ctx, tx, through); err != nil {
+			return err
 		}
 		if err := core.LockPersonMarks(ctx, tx, login, core.MarksBesideTheInbox); err != nil {
 			return err

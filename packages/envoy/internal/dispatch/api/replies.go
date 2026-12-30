@@ -751,6 +751,9 @@ func (s *server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 	var event *model.Event
 	tx, err := s.BeginMarkInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		event = nil
+		if err := capCutoffs(ctx, tx, input.ReadThrough); err != nil {
+			return err
+		}
 		event, err = s.moveThreadReadIn(ctx, tx, actor, r.PathValue("id"), *input.ReadThrough)
 		return err
 	})

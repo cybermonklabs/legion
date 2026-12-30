@@ -112,7 +112,7 @@ const (
 )
 
 func lockInboxAgentThreads(ctx context.Context, tx pgx.Tx, login string, roots []string) error {
-	if err := store.ExecLockWait(ctx, tx, inboxDismissLockAgentThreads, login, roots); err != nil {
+	if _, err := store.LockRows(ctx, tx, inboxDismissLockAgentThreads, login, roots); err != nil {
 		return fmt.Errorf("lock the caller's agent threads: %w", err)
 	}
 	return nil
@@ -201,12 +201,7 @@ func (s *server) dismissInboxThreads(
 	var changed, dismissed int
 	var events []model.Event
 	login := model.CanonicalLogin(actor.ID)
-	tx, err := s.beginInboxMarks(ctx, login, func(ctx context.Context, tx pgx.Tx) (inboxReadThreads, error) {
-		if plan.restore && !rows.named() {
-			if err := tx.QueryRow(ctx, `select least($1::text::timestamptz, now())::text`, plan.through).Scan(&plan.through); err != nil {
-				return inboxReadThreads{}, fmt.Errorf("read the time a restore reaches to: %w", err)
-			}
-		}
+	tx, err := s.beginInboxMarks(ctx, login, plan.through, func(ctx context.Context, tx pgx.Tx) (inboxReadThreads, error) {
 		return readInboxDismissThreads(ctx, tx, actor, login, plan, rows, scope)
 	}, func(ctx context.Context, tx pgx.Tx, read *inboxReadThreads) (_ []model.Event, err error) {
 		changed, dismissed, events, err = s.dismissInboxThreadsIn(ctx, tx, actor, login, plan, read)
