@@ -100,9 +100,9 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			// holds writes none, its question being the document's to index
 			// (refs.AskIndexedText). The seed writes no ask block - each ask it makes points at a
 			// paragraph of a brief or notes document - and the server counts an ask as held only
-			// where the document's block index holds its block as an ask block
-			// (refs.AskBlockHeldSQL, refs.AskBlockType), so each of these asks is read whole, as
-			// refs.RebuildAll reads it.
+			// where the document's block index holds its block under a type that waits on a person
+			// (refs.AskBlockHeldSQL), so each of these asks is read whole, as refs.RebuildAll reads
+			// it.
 			question := refs.AskIndexedText(model.Ask{Question: row.question, BlockID: blockID}, false).Question
 			mentions.add(ask.ID, text.Refs(text.ExtractAt(question, seedOrigins)), ask.CreatedAt)
 			if index < r.sizes.AskFollowers {
