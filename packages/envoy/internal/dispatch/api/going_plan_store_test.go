@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -327,12 +328,8 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 	}
 	id := e4StartRun(t, mux, db, "bob")
 	client, req := e4Lease(t, served, id)
-	args, err := json.Marshal(map[string]any{"issue": issue, "blocked_by": []string{added}})
-	if err != nil {
-		t.Fatal(err)
-	}
 	req.Proposal = &agentwire.PlanProposal{Summary: "Add the visible blocker", Changes: []agentwire.PlanChange{
-		{Tool: "dispatch_issue_blocker_add", Arguments: args},
+		commandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"needs_add": []string{added}}),
 	}}
 	read := func() agentwire.CallAnswer {
 		t.Helper()
@@ -419,7 +416,8 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 		e4RequireBlockers(t, response.surface+" after", view.Rows[0].After, kept, added)
 	}
 	var before, after, arguments []byte
-	if err := db.Pool.QueryRow(t.Context(), `select shown->'before', shown->'after', change->'arguments'
+	if err := db.Pool.QueryRow(t.Context(), `select shown->'before', shown->'after',
+		jsonb_build_object('blocked_by', change->'arguments'->'body'->'needs_add')
 		from going_plan_rows where run_id=$1 and plan=2 and row=0`, id).Scan(&before, &after, &arguments); err != nil {
 		t.Fatal(err)
 	}
@@ -479,13 +477,8 @@ func TestE4PlanAuthorityReplaysSavedClaimOnlyWhileVisible(t *testing.T) {
 	seedMember(t, db, deps, "bob", "full", "")
 	id := e4StartRun(t, mux, db, "bob")
 	client, req := e4Lease(t, served, id)
-	args, err := json.Marshal(map[string]string{"issue": issue})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Proposal = &agentwire.PlanProposal{Summary: "Claim the visible issue", Changes: []agentwire.PlanChange{
-		{Tool: "dispatch_claim", Arguments: args},
-	}}
+	claim := commandCall(t, http.MethodPut, "/api/v2/issues/"+issue+"/claim", map[string]any{})
+	req.Proposal = &agentwire.PlanProposal{Summary: "Claim the visible issue", Changes: []agentwire.PlanChange{claim}}
 
 	packet, err := json.Marshal(req)
 	if err != nil {
@@ -529,10 +522,6 @@ func TestE4PlanAuthorityReplaysSavedClaimOnlyWhileVisible(t *testing.T) {
 		t.Fatalf("close without changing Bob's visibility: %d %s", closed.Code, closed.Body)
 	}
 	e4RequireProjectAccess(t, served, "bob", "TAKE", true)
-	fresh := req
-	fresh.Step++
-	freshReply, err := client.Call(ctx, fresh)
-	e4RequirePlanRefusal(t, freshReply, err, agentwire.CodeCallRefused, "")
 
 	replay, err := client.Call(ctx, req)
 	var answer agentwire.PlanAnswer
@@ -541,10 +530,8 @@ func TestE4PlanAuthorityReplaysSavedClaimOnlyWhileVisible(t *testing.T) {
 		t.Errorf("visible closed issue did not replay the saved claim: status=%d body=%s err=%v", replay.Status, replay.Body, err)
 	} else {
 		row := answer.Rows[0]
-		var replayArgs map[string]string
-		if row.Row != 0 || row.Tool != "dispatch_claim" || row.Item != issue || !slices.Equal(row.Fields, []string{"claim"}) ||
-			string(row.Now) != "null" || len(row.Waits) != 0 ||
-			json.Unmarshal(row.Arguments, &replayArgs) != nil || !reflect.DeepEqual(replayArgs, map[string]string{"issue": issue}) {
+		if row.Row != 0 || row.Tool != agentwire.ToolDispatch || row.Item != issue || !slices.Equal(row.Fields, []string{"claim"}) ||
+			string(row.Now) != "null" || len(row.Waits) != 0 || !goingplan.SameValue(row.Arguments, claim.Arguments) {
 			t.Errorf("retry returned a different claim from the unread proposal: %s", replay.Body)
 		}
 	}

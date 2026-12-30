@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
@@ -60,7 +59,7 @@ func Translate(ctx context.Context, lookups Lookups, row Row) ([]Call, error) {
 		}
 		return []Call{call}, nil
 	}
-	change, err := prepareFieldChange(ctx, lookups, row, tool, args, false)
+	change, err := prepareFieldChange(ctx, lookups, row, tool, args)
 	if err != nil {
 		return nil, err
 	}
@@ -68,8 +67,6 @@ func Translate(ctx context.Context, lookups Lookups, row Row) ([]Call, error) {
 	for placeholder, argument := range change.route.Path {
 		var value string
 		switch argument {
-		case "issue":
-			value = change.issue.Key
 		case "ask":
 			value = change.ask.ID
 		case goingtools.CallerSession:
@@ -83,14 +80,7 @@ func Translate(ctx context.Context, lookups Lookups, row Row) ([]Call, error) {
 	if strings.ContainsAny(path, "{}") {
 		return nil, fmt.Errorf("unbound route path %s", path)
 	}
-	var body json.RawMessage
-	if change.body != nil {
-		body, err = json.Marshal(change.body)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return []Call{{Method: change.route.Method, Path: path, Body: body}}, nil
+	return []Call{{Method: change.route.Method, Path: path}}, nil
 }
 
 // CheckVisibility confirms that a saved row still names visible records. It
@@ -113,28 +103,15 @@ func CheckVisibility(ctx context.Context, lookups Lookups, row Row) error {
 		}
 		return nil
 	}
-	var item, issue string
-	if tool.Class == goingtools.Link {
-		ask, err := readPlanItem[askTarget](ctx, lookups, "ask", args["ask"].(string))
-		if err != nil {
-			return err
-		}
-		item = ask.ID
-		if ask.IssueKey != nil {
-			issue = *ask.IssueKey
-		}
-	} else {
-		change, err := prepareFieldChange(ctx, lookups, row, tool, args, true)
-		if err != nil {
-			return err
-		}
-		if tool.Class == goingtools.CreatePlain {
-			item = change.project
-		} else {
-			item, issue = change.issue.Key, change.issue.Key
-		}
+	change, err := prepareFieldChange(ctx, lookups, row, tool, args)
+	if err != nil {
+		return err
 	}
-	if item != row.Item || issue != row.Issue {
+	issue := ""
+	if change.ask.IssueKey != nil {
+		issue = *change.ask.IssueKey
+	}
+	if change.ask.ID != row.Item || issue != row.Issue {
 		return refusal("the target does not exist or is not available to this person")
 	}
 	return nil
@@ -151,9 +128,6 @@ func fieldArguments(row Row) (goingtools.Tool, map[string]any, error) {
 	}
 	if err := checkArguments(tool, args); err != nil {
 		return tool, nil, err
-	}
-	if row.Tool == issueUpdate && statusOptionsOf(args).active() {
-		return tool, nil, refusal("expand status options into separate rows before translation")
 	}
 	return tool, args, nil
 }
@@ -185,106 +159,25 @@ func readPlanIssue(ctx context.Context, lookups Lookups, reference string) (issu
 }
 
 type fieldChange struct {
-	route   goingtools.Route
-	body    map[string]any
-	issue   issueSnapshot
-	ask     askTarget
-	project string
+	route goingtools.Route
+	ask   askTarget
 }
 
-func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goingtools.Tool, args map[string]any, preview bool) (fieldChange, error) {
+func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goingtools.Tool, args map[string]any) (fieldChange, error) {
 	var change fieldChange
-	for _, route := range tool.Routes {
-		if route.WhenArgument == "" || args[route.WhenArgument] == route.WhenValue {
-			change.route = route
-			break
-		}
-	}
-	if change.route.Method == "" {
-		return change, refusal("%q has no matching route", row.Tool)
-	}
-	var err error
-	switch tool.Class {
-	case goingtools.CreatePlain:
-		project, err := readPlanItem[struct {
-			Key string `json:"key"`
-		}](ctx, lookups, "project", args["project"].(string))
-		if err != nil {
-			return change, err
-		}
-		if project.Key == "" {
-			return change, fmt.Errorf("project lookup %q returned no key", args["project"])
-		}
-		change.project = project.Key
-		change.body = pickFields(args, "title", "parent", "blocked_by", "advances", "labels", "priority", "assignee", "components", "repo", "due_date", "force")
-		change.body["project"] = project.Key
-	case goingtools.Link:
-		if !hasText(lookups.SessionID) {
-			return change, refusal("following an ask needs the caller's bound session")
-		}
-		change.ask, err = readPlanItem[askTarget](ctx, lookups, "ask", args["ask"].(string))
-		if err == nil && change.ask.ID == "" {
-			err = fmt.Errorf("ask lookup %q returned no ID", args["ask"])
-		}
-	case goingtools.Field, goingtools.Claim:
-		change.issue, err = readPlanIssue(ctx, lookups, args["issue"].(string))
-		if err != nil {
-			return change, err
-		}
-		switch {
-		case row.Tool == issueUpdate:
-			change.body = issueUpdateBody(args, &change.issue)
-		case tool.Class == goingtools.Claim:
-			change.body = map[string]any{}
-		default:
-			change.body = make(map[string]any, len(change.route.BodyArguments))
-			for from, to := range change.route.BodyArguments {
-				change.body[to] = args[from]
-			}
-		}
-	default:
+	if tool.Class != goingtools.Link || len(tool.Routes) == 0 {
 		return change, refusal("%q has no field translation", row.Tool)
 	}
-	if err != nil {
-		return change, err
+	change.route = tool.Routes[0]
+	if !hasText(lookups.SessionID) {
+		return change, refusal("following an ask needs the caller's bound session")
 	}
-	return change, resolveIssueArguments(ctx, lookups, row, change.body, preview)
-}
-
-func issueUpdateBody(args map[string]any, issue *issueSnapshot) map[string]any {
-	body := pickFields(args, "status", "title", "labels", "labels_add", "priority", "assignee", "route", "parent",
-		"components", "advances", "advances_revision", "repo", "due_date", "expected_sequence")
-	for _, name := range []string{"parent", "repo"} {
-		if body[name] == "" {
-			body[name] = nil
-		}
+	var err error
+	change.ask, err = readPlanItem[askTarget](ctx, lookups, "ask", args["ask"].(string))
+	if err == nil && change.ask.ID == "" {
+		err = fmt.Errorf("ask lookup %q returned no ID", args["ask"])
 	}
-	if rank := pickFields(args, "before", "after"); len(rank) != 0 {
-		body["rank"] = rank
-	}
-	if addresses, ok := args["external_links"].([]any); ok {
-		links := []externalLink{}
-		if len(addresses) != 0 {
-			links = slices.Clone(issue.ExternalLinks)
-			for _, address := range addresses {
-				if !slices.ContainsFunc(links, func(link externalLink) bool { return link.URL == address }) {
-					links = append(links, externalLink{URL: address.(string)})
-				}
-			}
-			// The route replaces the full link list. Do not overwrite a change
-			// made after the read, or substitute our fence for one supplied.
-			if _, named := body["expected_sequence"]; !named {
-				body["expected_sequence"] = issue.LastSeq
-			}
-		}
-		body["external_links"] = links
-	}
-	if _, replacing := body["advances"]; replacing {
-		if _, named := body["advances_revision"]; !named {
-			body["advances_revision"] = issue.AdvancesRevision
-		}
-	}
-	return body
+	return change, err
 }
 
 func pickFields(args map[string]any, fields ...string) map[string]any {
@@ -295,53 +188,6 @@ func pickFields(args map[string]any, fields ...string) map[string]any {
 		}
 	}
 	return body
-}
-
-func resolveIssueArguments(ctx context.Context, lookups Lookups, row Row, body map[string]any, preview bool) error {
-	resolve := func(reference string, mayBeSymbolic bool) (string, error) {
-		if index, symbolic := issueRef(reference); symbolic {
-			if preview && mayBeSymbolic && index >= 0 && slices.Contains(row.Needs, index) {
-				return reference, nil
-			}
-			return "", refusal("unresolved new issue %q", reference)
-		}
-		issue, err := readPlanIssue(ctx, lookups, reference)
-		return issue.Key, err
-	}
-	resolveMember := func(object map[string]any, name string, mayBeSymbolic bool) error {
-		switch value := object[name].(type) {
-		case string:
-			key, err := resolve(value, mayBeSymbolic)
-			if err != nil {
-				return err
-			}
-			object[name] = key
-		case []any:
-			keys := make([]string, len(value))
-			for i, reference := range value {
-				key, err := resolve(reference.(string), mayBeSymbolic)
-				if err != nil {
-					return err
-				}
-				keys[i] = key
-			}
-			object[name] = keys
-		}
-		return nil
-	}
-	for _, name := range []string{"parent", "blocked_by", "needs_add", "needs_remove"} {
-		if err := resolveMember(body, name, name != "needs_remove"); err != nil {
-			return err
-		}
-	}
-	if rank, ok := body["rank"].(map[string]any); ok {
-		for _, name := range []string{"before", "after"} {
-			if err := resolveMember(rank, name, true); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 func documentTarget(ctx context.Context, lookups Lookups, args map[string]any) (issue, artifact string, err error) {

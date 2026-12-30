@@ -86,7 +86,7 @@ func checkCallInput(raw json.RawMessage, needs []int, earlier []agentwire.PlanCh
 
 func createsRecord(change agentwire.PlanChange) bool {
 	if !IsCall(change.Tool) {
-		return registeredWrites[change.Tool].Class == "create_plain"
+		return false
 	}
 	call, err := goingapi.ParseCall(change.Arguments)
 	return err == nil && call.Method == http.MethodPost

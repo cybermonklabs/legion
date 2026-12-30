@@ -204,11 +204,7 @@ func editRow(row Row, values map[string]json.RawMessage, earlier []Row) (Row, er
 	if err := checkArguments(tool, args); err != nil {
 		return Row{}, err
 	}
-	changes := make([]agentwire.PlanChange, len(earlier))
-	for i := range earlier {
-		changes[i] = earlier[i].Change()
-	}
-	if err := checkIssueRefs(tool, args, row.Needs, changes); err != nil {
+	if err := checkIssueRefs(tool, args); err != nil {
 		return Row{}, err
 	}
 	row.Arguments, err = json.Marshal(args)
@@ -232,34 +228,6 @@ func ResolveCreates(row Row, created map[int]string) (Row, error) {
 	if IsCall(row.Tool) {
 		return resolveCallCreates(row, created)
 	}
-	_, args, err := fieldArguments(row)
-	if err != nil {
-		return Row{}, err
-	}
-	resolve := func(v any) (any, error) {
-		if n, symbolic := issueRef(v); symbolic {
-			if key := created[n]; key != "" {
-				return key, nil
-			}
-			return nil, refusal("required create row %d did not create an issue", n)
-		}
-		return v, nil
-	}
-	for _, field := range issueRefArguments(row.Tool) {
-		if list, ok := args[field].([]any); ok {
-			for i, item := range list {
-				list[i], err = resolve(item)
-				if err != nil {
-					return Row{}, err
-				}
-			}
-		} else if value, exists := args[field]; exists {
-			args[field], err = resolve(value)
-			if err != nil {
-				return Row{}, err
-			}
-		}
-	}
-	row.Arguments, err = json.Marshal(args)
+	_, _, err := fieldArguments(row)
 	return row, err
 }

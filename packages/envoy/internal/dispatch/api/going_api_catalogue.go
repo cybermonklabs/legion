@@ -113,7 +113,7 @@ func goingAPILeftOut(route apiRoute) string {
 		return "its answer holds a secret"
 	case route.Kind == kindStream:
 		return "it answers a stream of frames, which has no end for the bar to read"
-	case route.Body.Kind == bodyUpload || route.Body.Kind == BodyBytes || route.shape().Multipart:
+	case route.Body.Kind == BodyBytes || route.shape().Multipart && route.shape().Request == nil:
 		return "it takes a file, which the bar does not send"
 	}
 	return ""

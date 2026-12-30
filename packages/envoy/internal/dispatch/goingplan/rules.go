@@ -10,14 +10,8 @@ import (
 	"strings"
 	"unicode/utf16"
 
-	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
-)
-
-const (
-	issueCreate = "dispatch_issue"
-	issueUpdate = "dispatch_issue_update"
 )
 
 func decodeArguments(raw json.RawMessage) (map[string]any, error) {
@@ -62,68 +56,10 @@ func checkArguments(tool goingtools.Tool, args map[string]any) error {
 			}
 		}
 	}
-	switch tool.Spec.Name {
-	case issueCreate:
-		for _, name := range []string{"spec", "external"} {
-			if _, named := args[name]; named {
-				return refusal("argument %q is not allowed when planning a plain issue create", name)
-			}
-		}
-		if !hasText(args["title"]) || !hasText(args["project"]) {
-			return refusal("a plain issue create needs a non-blank project and title")
-		}
-	case issueUpdate:
-		return issueUpdateProblem(args)
-	case "dispatch_follow", "dispatch_unfollow":
-		if _, named := args["comment"]; named {
-			return refusal("argument %q has no registered thread operation", "comment")
-		}
+	if _, named := args["comment"]; named && tool.Class == goingtools.Link {
+		return refusal("argument %q has no registered thread operation", "comment")
 	}
 	return nil
-}
-
-func issueUpdateProblem(args map[string]any) error {
-	for _, name := range []string{"remove_external_link", "reason"} {
-		if _, named := args[name]; named {
-			return refusal("argument %q is a separate CLI operation and cannot be part of this field row", name)
-		}
-	}
-	if _, labels := args["labels"]; labels {
-		if _, add := args["labels_add"]; add {
-			return refusal("labels_add cannot be combined with labels")
-		}
-	}
-	for _, name := range []string{"before", "after", "title"} {
-		if value, named := args[name]; named && !hasText(value) {
-			return refusal("argument %q must not be blank", name)
-		}
-	}
-	if options := statusOptionsOf(args); options.active() {
-		if options.IncludeChildren && options.UnlinkChildren {
-			return refusal("include_children cannot be combined with unlink_children")
-		}
-		if options.Status == "" {
-			return refusal("status is required with status options")
-		}
-		if _, fenced := args["expected_sequence"]; fenced {
-			return refusal("expected_sequence cannot fence separate rows created by status options")
-		}
-		for name := range args {
-			switch name {
-			case "issue", "status", "include_children", "unlink_children":
-			default:
-				return refusal("status options cannot be combined with other field changes")
-			}
-		}
-	}
-	for name := range args {
-		switch name {
-		case "issue", "expected_sequence", "advances_revision", "include_children", "unlink_children":
-		default:
-			return nil
-		}
-	}
-	return refusal("issue update must name a field to change")
 }
 
 // Check the generated fields in declaration order, using their actual bounds.
@@ -232,20 +168,6 @@ func hasText(value any) bool {
 	return ok && strings.TrimSpace(text) != ""
 }
 
-// Only value positions that take issue keys may refer to a create in this plan.
-func issueRefArguments(tool string) []string {
-	switch tool {
-	case issueCreate:
-		return []string{"parent", "blocked_by"}
-	case issueUpdate:
-		return []string{"parent", "before", "after"}
-	case "dispatch_issue_blocker_add":
-		return []string{"blocked_by"}
-	default:
-		return nil
-	}
-}
-
 func issueRef(value any) (int, bool) {
 	text, ok := value.(string)
 	digits, prefixed := strings.CutPrefix(text, "$")
@@ -259,38 +181,12 @@ func issueRef(value any) (int, bool) {
 	return index, true
 }
 
-func checkIssueRefs(tool goingtools.Tool, args map[string]any, needs []int, earlier []agentwire.PlanChange) error {
+func checkIssueRefs(tool goingtools.Tool, args map[string]any) error {
 	for _, route := range tool.Routes {
 		for _, name := range route.Path {
 			if _, ref := issueRef(args[name]); ref {
 				return refusal("argument %q is the target and cannot name a new issue", name)
 			}
-		}
-	}
-	for _, name := range issueRefArguments(tool.Spec.Name) {
-		check := func(value any) error {
-			index, ref := issueRef(value)
-			switch {
-			case !ref:
-				return nil
-			case index < 0 || index >= len(earlier):
-				return refusal("argument %q refers to %q, not an earlier change", name, value)
-			case registeredWrites[earlier[index].Tool].Class != goingtools.CreatePlain:
-				return refusal("argument %q refers to change %d, which does not create an issue", name, index)
-			case !slices.Contains(needs, index):
-				return refusal("argument %q refers to change %d; list that create in needs", name, index)
-			default:
-				return nil
-			}
-		}
-		if list, ok := args[name].([]any); ok {
-			for _, item := range list {
-				if err := check(item); err != nil {
-					return err
-				}
-			}
-		} else if err := check(args[name]); err != nil {
-			return err
 		}
 	}
 	return nil

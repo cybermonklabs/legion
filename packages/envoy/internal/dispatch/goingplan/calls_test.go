@@ -74,7 +74,7 @@ func TestACallRowShowsWhatItsRouteDeclaresAndRunsAsItWasShown(t *testing.T) {
 	world := newCallWorld(t)
 	ctx := context.Background()
 	row := callRow(t, 0, `{"method":"PATCH","path":"/api/v2/comments/c1","body":{"body":"New words."}}`)
-	shown, err := Observe(ctx, world.lookups(), row, nil)
+	shown, err := Observe(ctx, world.lookups(), row)
 	if err != nil {
 		t.Fatalf("observe the row: %v", err)
 	}
@@ -95,7 +95,7 @@ func TestACallRowShowsWhatItsRouteDeclaresAndRunsAsItWasShown(t *testing.T) {
 		t.Error("a record that held still reads as moved")
 	}
 	world.records["/api/v2/comments/c1"] = `{"id":"c1","body":"Someone else's words."}`
-	moved, err := Observe(ctx, world.lookups(), row, nil)
+	moved, err := Observe(ctx, world.lookups(), row)
 	if err != nil {
 		t.Fatalf("observe the moved record: %v", err)
 	}
@@ -134,7 +134,7 @@ func TestACallRowIsRefusedWhereItsRouteOrTargetSaysSo(t *testing.T) {
 		{"a target under a record the person cannot read", `{"method":"POST","path":"/api/v2/issues/HIDDEN-1/comments","body":{"body":"x"}}`, "not available to this person"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := Observe(ctx, world.lookups(), callRow(t, 0, tc.call), nil)
+			_, err := Observe(ctx, world.lookups(), callRow(t, 0, tc.call))
 			if err == nil || !strings.Contains(err.Error(), tc.refused) {
 				t.Fatalf("observed with %v, want a refusal naming %q", err, tc.refused)
 			}
@@ -144,7 +144,7 @@ func TestACallRowIsRefusedWhereItsRouteOrTargetSaysSo(t *testing.T) {
 		})
 	}
 	reads := len(world.reads)
-	if _, err := Observe(ctx, world.lookups(), callRow(t, 0, `{"method":"POST","path":"/api/v2/issues/DEMO-1/comments","body":{"body":"x"}}`), nil); err != nil {
+	if _, err := Observe(ctx, world.lookups(), callRow(t, 0, `{"method":"POST","path":"/api/v2/issues/DEMO-1/comments","body":{"body":"x"}}`)); err != nil {
 		t.Fatalf("a comment on a readable issue was refused: %v", err)
 	}
 	if len(world.reads) != reads+1 || world.reads[reads] != "/api/v2/issues/DEMO-1" {
@@ -157,7 +157,7 @@ func TestAReviewEditsOnlyWhatTheRouteDeclaresEditable(t *testing.T) {
 	world := newCallWorld(t)
 	ctx := context.Background()
 	edit := callRow(t, 0, `{"method":"PATCH","path":"/api/v2/comments/c1","body":{"body":"New words."}}`)
-	shown, err := Observe(ctx, world.lookups(), edit, nil)
+	shown, err := Observe(ctx, world.lookups(), edit)
 	if err != nil {
 		t.Fatalf("observe: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestAReviewEditsOnlyWhatTheRouteDeclaresEditable(t *testing.T) {
 		t.Fatalf("an editable member was not edited: %s (%v)", edited.Arguments, err)
 	}
 	send := callRow(t, 0, `{"method":"POST","path":"/api/v2/agents/s-1/messages","body":{"body":"Stop."}}`)
-	if send.Observation, err = Observe(ctx, world.lookups(), send, nil); err != nil {
+	if send.Observation, err = Observe(ctx, world.lookups(), send); err != nil {
 		t.Fatalf("observe the send: %v", err)
 	}
 	if _, err := editRow(send, map[string]json.RawMessage{"session_id": json.RawMessage(`"s-2"`)}, nil); err == nil {
@@ -205,7 +205,7 @@ func TestAReviewOfCallRowsReadsOnlyWhatItSawBeforeItsTransaction(t *testing.T) {
 	post := callRow(t, 1, `{"method":"POST","path":"/api/v2/issues/DEMO-1/comments","body":{"body":"x"}}`)
 	var err error
 	for _, row := range []*Row{&edit, &post} {
-		if row.Observation, err = Observe(ctx, world.lookups(), *row, nil); err != nil {
+		if row.Observation, err = Observe(ctx, world.lookups(), *row); err != nil {
 			t.Fatalf("observe %s: %v", row.Arguments, err)
 		}
 		row.Editable, row.State = row.Observation.Editable, "waiting"
@@ -230,14 +230,14 @@ func TestAReviewOfCallRowsReadsOnlyWhatItSawBeforeItsTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("edit the row: %v", err)
 	}
-	if _, err := Observe(ctx, inside, edited, nil); err != nil {
+	if _, err := Observe(ctx, inside, edited); err != nil {
 		t.Errorf("the edited row the review saw is refused inside the transaction: %v", err)
 	}
 	if len(world.reads) != reads {
 		t.Errorf("the check inside the transaction read %v, want no read of its own", world.reads[reads:])
 	}
 	unseen := callRow(t, 2, `{"method":"PATCH","path":"/api/v2/comments/c1","body":{"body":"Unseen words."}}`)
-	if _, err := Observe(ctx, inside, unseen, nil); !errors.Is(err, ErrUnseen) {
+	if _, err := Observe(ctx, inside, unseen); !errors.Is(err, ErrUnseen) {
 		t.Errorf("a row the review did not see answered %v, want ErrUnseen", err)
 	}
 	if err := CheckVisibility(ctx, inside, unseen); !errors.Is(err, ErrUnseen) {

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -75,37 +74,12 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 	var args struct {
 		Issue    string `json:"issue"`
 		Artifact string `json:"artifact"`
-		Project  string `json:"project"`
 		Ask      string `json:"ask"`
-		Release  bool   `json:"release"`
-		Priority *int   `json:"priority"`
-		Parent   string `json:"parent"`
 	}
 	if err := json.Unmarshal(change.Arguments, &args); err != nil {
 		return goingplan.Refusal{Reason: "the change's arguments do not match its operation"}
 	}
 	switch change.Tool {
-	case "dispatch_issue":
-		project, err := b.project(ctx, args.Project)
-		if err != nil {
-			return err
-		}
-		if err := refuseIssueCreateWithoutScope(b.server.deps.IssueCreateScope, b.writer, project, false, false, false); err != nil {
-			return goingPlanPermission(err)
-		}
-		if _, err := refuseP0WithoutScope(ctx, b.q, b.writer, project, args.Priority, nil); err != nil {
-			return goingPlanPermission(err)
-		}
-		if args.Priority == nil && args.Parent != "" && !b.writer.credential.Holds(model.ScopeP0) {
-			parent, err := b.priorityParent(ctx, args.Parent, earlier)
-			if err != nil {
-				return err
-			}
-			if parent != "" {
-				_, err = refuseNewChildP0WithoutScope(ctx, b.q, b.writer, project, parent)
-				return goingPlanPermission(err)
-			}
-		}
 	case "dispatch_follow", "dispatch_unfollow":
 		if b.lookups.SessionID == "" {
 			return goingplan.Refusal{Reason: "following an ask needs the caller's bound session"}
@@ -120,91 +94,10 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 		if issue.ClosedAt != nil {
 			return goingplan.Refusal{Reason: "a closed issue's document cannot be changed"}
 		}
-	case "dispatch_issue_update", "dispatch_issue_blocker_add", "dispatch_issue_blocker_remove", "dispatch_claim":
-		issue, err := b.issue(ctx, args.Issue)
-		if err != nil {
-			return err
-		}
-		if change.Tool == "dispatch_claim" {
-			return b.claimPermitted(ctx, issue, args.Release)
-		}
-		if change.Tool == "dispatch_issue_update" && !b.writer.credential.Holds(model.ScopeP0) {
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(change.Arguments, &fields); err != nil {
-				return err
-			}
-			write := p0Write{priority: args.Priority}
-			_, write.namesPriority = fields["priority"]
-			_, write.namesParent = fields["parent"]
-			if args.Parent != "" {
-				parent, err := b.priorityParent(ctx, args.Parent, earlier)
-				if err != nil {
-					return err
-				}
-				if parent != "" {
-					write.parent = &parent
-				}
-			}
-			if isPriorityZero(write.priority) || write.movesOrClears() {
-				move, err := readPriorityMove(ctx, b.q, issue.Key, write)
-				if err != nil {
-					return err
-				}
-				_, err = decidePatchP0(ctx, b.q, b.writer, issue.Project, issue.Key, write, issue.Priority, move)
-				return goingPlanPermission(err)
-			}
-		}
 	default:
 		return goingplan.Refusal{Reason: "the operation has no plan authority check"}
 	}
 	return nil
-}
-
-func (b *planBackend) priorityParent(ctx context.Context, parent string, earlier []goingplan.Row) (string, error) {
-	for _, row := range earlier {
-		if parent != fmt.Sprintf("$%d", row.Number) {
-			continue
-		}
-		var before struct {
-			Priority *int   `json:"priority"`
-			Parent   string `json:"parent"`
-		}
-		if err := json.Unmarshal(row.Arguments, &before); err != nil {
-			return "", err
-		}
-		if before.Priority != nil {
-			if isPriorityZero(before.Priority) {
-				return "", goingplan.Refusal{Reason: "moving under a new priority-zero issue needs the p0 scope"}
-			}
-			return "", nil
-		}
-		if before.Parent == "" {
-			return "", nil
-		}
-		return b.priorityParent(ctx, before.Parent, earlier[:row.Number])
-	}
-	issue, err := b.issue(ctx, parent)
-	return issue.Key, err
-}
-
-func (b *planBackend) claimPermitted(ctx context.Context, issue model.Issue, release bool) error {
-	if !release && issue.ClosedAt != nil {
-		return goingplan.Refusal{Reason: "a closed issue cannot be claimed"}
-	}
-	rule := personRule{forcible: !release, override: release && b.writer.credential.Holds(model.ScopePerson)}
-	judge := judgement{holder: issue.Claim}
-	err := claimBlockedBy(issue.Claim, b.writer.actor, rule, judge, time.Now())
-	if errors.Is(err, errHolderUnjudged) {
-		judge.live, err = b.server.fetchHolderLiveness(ctx, *issue.Claim)
-		if err == nil {
-			err = claimBlockedBy(issue.Claim, b.writer.actor, rule, judge, time.Now())
-		}
-	}
-	var conflict *claimConflict
-	if errors.As(err, &conflict) {
-		return goingplan.Refusal{Reason: "the issue's claim is held by someone else"}
-	}
-	return err
 }
 
 func goingPlanPermission(err error) error {
@@ -219,7 +112,7 @@ func (b *planBackend) Observe(ctx context.Context, change agentwire.PlanChange) 
 	if change.Tool == "dispatch_doc_edit" || change.Tool == "dispatch_suggest" {
 		return b.observeDocument(ctx, change)
 	}
-	shown, err := goingplan.Observe(ctx, b.lookups, goingplan.Row{Tool: change.Tool, Arguments: change.Arguments, Needs: change.Needs}, nil)
+	shown, err := goingplan.Observe(ctx, b.lookups, goingplan.Row{Tool: change.Tool, Arguments: change.Arguments, Needs: change.Needs})
 	if err != nil || goingplan.IsCall(change.Tool) && shown.Keeps == "" {
 		return shown, err
 	}
@@ -357,45 +250,6 @@ func (b *planBackend) releaseRow(ctx context.Context, row *goingplan.Row) error 
 		return err
 	}
 	return row.FilterRelationships(ctx, b.visibleIssues)
-}
-
-func (b *planBackend) StatusSteps(ctx context.Context, opts goingplan.StatusOptions) ([]goingplan.StatusStep, error) {
-	issue, err := b.issue(ctx, opts.Issue)
-	if err != nil {
-		return nil, err
-	}
-	change, err := parseStatusChange(statusChangeInput{Status: opts.Status, IncludeChildren: opts.IncludeChildren,
-		UnlinkChildren: opts.UnlinkChildren})
-	if err != nil {
-		return nil, goingPlanPermission(err)
-	}
-	read, err := readStatusChange(ctx, b.q, issue.Key, change)
-	if err != nil {
-		return nil, err
-	}
-	visible, err := b.visibleIssues(ctx, read.walked())
-	if err != nil {
-		return nil, err
-	}
-	if !visible[issue.Key] {
-		return nil, planTargetRefusal()
-	}
-	leftOut := read.leftOut(func(key string) bool { return !visible[key] })
-	var steps []goingplan.StatusStep
-	for _, step := range read.steps(change) {
-		if leftOut[step.key] {
-			continue
-		}
-		shown := goingplan.StatusStep{Issue: step.key}
-		if step.parentBefore != nil && visible[*step.parentBefore] {
-			shown.ParentBefore = *step.parentBefore
-		}
-		if step.statusAfter != nil {
-			shown.Status = *step.statusAfter
-		}
-		steps = append(steps, shown)
-	}
-	return steps, nil
 }
 
 func planTargetRefusal() goingplan.Refusal {

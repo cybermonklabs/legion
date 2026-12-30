@@ -49,7 +49,7 @@ func TestAKeptIssueChangeShowsTheIssuesValuesReadThroughItsTransaction(t *testin
 	lookups.Sights = Sights{}
 	ctx := context.Background()
 	row := callRow(t, 0, `{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"status":"done","labels_add":["bug"],"needs_add":["DEMO-2"],"needs_remove":["DEMO-3"]}}`)
-	shown, err := Observe(ctx, lookups, row, nil)
+	shown, err := Observe(ctx, lookups, row)
 	if err != nil {
 		t.Fatalf("observe the kept change: %v", err)
 	}
@@ -66,24 +66,58 @@ func TestAKeptIssueChangeShowsTheIssuesValuesReadThroughItsTransaction(t *testin
 	if err := CheckVisibility(ctx, lookups, Row{Tool: row.Tool, Arguments: row.Arguments, Observation: shown}); err != nil {
 		t.Errorf("the kept change's issue reads as hidden: %v", err)
 	}
-	claim, err := Observe(ctx, lookups, callRow(t, 1, `{"method":"PUT","path":"/api/v2/issues/DEMO-1/claim","body":{}}`), nil)
+	claim, err := Observe(ctx, lookups, callRow(t, 1, `{"method":"PUT","path":"/api/v2/issues/DEMO-1/claim","body":{}}`))
 	if err != nil || claim.Keeps != goingtools.Claim || !slices.Equal(claim.Fields, []string{"claim"}) || string(claim.After) != `{"kind":"user","id":"alice@d.example"}` {
 		t.Errorf("the claim shows %+v (%v), want the person claiming the issue", claim, err)
 	}
-	made, err := Observe(ctx, lookups, callRow(t, 2, `{"method":"POST","path":"/api/v2/issues","body":{"project":"demo","title":"New"}}`), nil)
+	made, err := Observe(ctx, lookups, callRow(t, 2, `{"method":"POST","path":"/api/v2/issues","body":{"project":"demo","title":"New"}}`))
 	if err != nil || made.Keeps != goingtools.CreatePlain || made.Item != "DEMO" {
 		t.Errorf("the new issue shows %+v (%v), want its project", made, err)
 	}
 	if slices.ContainsFunc(reads, func(read string) bool { return read[:6] == "router" }) {
 		t.Errorf("a kept change read through the router: %v", reads)
 	}
-	if _, err := Observe(ctx, lookups, callRow(t, 3, `{"method":"PATCH","path":"/api/v2/issues/$0","body":{"status":"done"}}`), nil); err == nil {
+	if _, err := Observe(ctx, lookups, callRow(t, 3, `{"method":"PATCH","path":"/api/v2/issues/$0","body":{"status":"done"}}`)); err == nil {
 		t.Error("a kept change of an issue an earlier change makes was shown")
 	}
 	sights := Sights{}
 	sights.See(ctx, lookups, row)
 	if len(sights) != 0 {
 		t.Errorf("the read ahead saw a kept change: %v", sights)
+	}
+}
+
+func TestAKeptIssueChangeIsRefusedWhereAnIssueItNamesIsHidden(t *testing.T) {
+	t.Parallel()
+	var reads []string
+	lookups := keptLookups(t, &reads)
+	read := lookups.Read
+	lookups.Read = func(ctx context.Context, kind, ref string) (json.RawMessage, error) {
+		if ref == "VAULT-1" {
+			return nil, refusal("the target does not exist or is not available to this person")
+		}
+		return read(ctx, kind, ref)
+	}
+	ctx := context.Background()
+	for _, body := range []string{`{"parent":"VAULT-1"}`, `{"needs_add":["DEMO-2","VAULT-1"]}`, `{"needs_remove":["VAULT-1"]}`, `{"rank":{"before":"VAULT-1"}}`} {
+		row := callRow(t, 0, `{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":`+body+`}`)
+		if _, err := Observe(ctx, lookups, row); err == nil {
+			t.Errorf("a change naming a hidden issue in %s was shown", body)
+		}
+		shown, err := Observe(ctx, keptLookups(t, &reads), row)
+		if err != nil {
+			t.Fatalf("observe %s while every issue reads: %v", body, err)
+		}
+		row.Observation = shown
+		if err := CheckVisibility(ctx, lookups, row); err == nil {
+			t.Errorf("a shown change whose issue in %s became hidden still reads as visible", body)
+		}
+	}
+	if _, err := Observe(ctx, lookups, callRow(t, 1, `{"method":"POST","path":"/api/v2/issues","body":{"project":"demo","title":"New","parent":"VAULT-1"}}`)); err == nil {
+		t.Error("a new issue under a hidden parent was shown")
+	}
+	if _, err := Observe(ctx, lookups, callRow(t, 2, `{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"parent":"$0"}}`)); err != nil {
+		t.Errorf("a change naming the issue an earlier change makes was refused: %v", err)
 	}
 }
 
