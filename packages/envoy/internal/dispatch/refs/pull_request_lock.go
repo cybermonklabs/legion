@@ -1,5 +1,23 @@
 package refs
 
+import (
+	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// PullRequestHeadLockOf is the lock of PullRequestHeadLockKeyOf as store.LockAdvisory takes it, and
+// PullRequestHeadAdvisoryKey with PullRequestHeadLockArg as store.LockAdvisories does.
+func PullRequestHeadLockOf(repo string, number int) store.AdvisoryLock {
+	return store.AdvisoryLock{Key: PullRequestHeadAdvisoryKey, Arg: PullRequestHeadLockArg(repo, number)}
+}
+
+const PullRequestHeadAdvisoryKey = `hashtextextended('pull-request-link-read:' || lower($1), 0)`
+
+func PullRequestHeadLockArg(repo string, number int) string {
+	return fmt.Sprintf("%s#%d", repo, number)
+}
+
 func PullRequestHeadLockKeyOf(repo string) string {
 	return `hashtextextended('pull-request-link-read:' || lower(` + repo + `) || '#' || number::text, 0)`
 }

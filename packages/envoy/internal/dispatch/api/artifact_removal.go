@@ -66,14 +66,14 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	bounded, cancel := boundedTransaction(r.Context())
-	defer cancel()
-	r = r.WithContext(bounded)
-	ctx := r.Context()
-	tx, artifact, open, ok := s.beginRemovalWrite(w, r)
+	marked, bound := core.WithTransactionBound(r.Context())
+	tx, artifact, open, ok := s.beginRemovalWrite(w, r.WithContext(marked))
 	if !ok {
 		return
 	}
+	ctx, cancel := bound.Within(marked)
+	defer cancel()
+	r = r.WithContext(ctx)
 	defer tx.Rollback(ctx)
 	if artifact.DeletedAt != nil {
 		w.WriteHeader(http.StatusNoContent)
