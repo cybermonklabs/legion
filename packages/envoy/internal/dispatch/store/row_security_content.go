@@ -225,7 +225,8 @@ func init() {
 		rowOf("artifacts", "p.id::text = t.recovery ->> 'artifact_id'"),
 		rowOf("definitions", uuidNamed("id", "t.recovery ->> 'definition_id'")),
 		rowOf("workflow_run_reports", uuidNamed("id", "t.recovery ->> 'receipt'")),
-		rowOf("issues", "p.key = t.recovery -> 'issue' ->> 'key' or p.key = t.recovery -> 'answer' ->> 'issue'"),
+		rowOf("issues", "p.key = t.recovery -> 'issue' ->> 'key' or p.key = t.recovery -> 'answer' ->> 'issue' or "+
+			"p.key = t.recovery -> 'answer' -> 'issue' ->> 'key' or p.key = t.recovery ->> 'admission_issue'"),
 		rowOf("projects", "p.key = t.recovery -> 'answer' ->> 'project'"),
 	})
 	identities := map[string]string{
@@ -245,7 +246,9 @@ func init() {
 	for _, relation := range slices.Sorted(maps.Keys(identities)) {
 		replay.Parents = append(replay.Parents, copiedRowOf(rowOf(relation, "t.source_relation = '"+relation+"' and "+identities[relation])))
 	}
-	replay.giveTargets("request_keys", append(copiedRowsOf(secondProjectsOf(replay.Parents)), secondProjectOf(rowOf("request_key_steps", "p.login = t.login and p.idempotency_key = t.idempotency_key"))))
+	changed := rowOf("issues", `p.key = any(array(select entry ->> 'key' from jsonb_array_elements(case when jsonb_typeof(t.recovery -> 'answer' -> 'changed') = 'array' then t.recovery -> 'answer' -> 'changed' else '[]'::jsonb end) entry))`)
+	replay.giveTargets("request_keys", append(copiedRowsOf(append(secondProjectsOf(replay.Parents), changed)),
+		secondProjectOf(rowOf("request_key_steps", "p.login = t.login and p.idempotency_key = t.idempotency_key"))))
 	RowSecurityClasses["request_keys"] = replay
 	steps := RowSecurityClasses["request_key_steps"]
 	steps.Source, steps.EachTarget = true, true

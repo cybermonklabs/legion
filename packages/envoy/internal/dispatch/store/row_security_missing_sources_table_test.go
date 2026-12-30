@@ -312,6 +312,8 @@ func unstoredSources(tables []string) []unstoredSource {
 		{"a message", "messages", columnValues{"message_id": unstoredID}}, {"a comment", "comments", columnValues{"comment_id": unstoredID}},
 		{"a broadcast", "broadcasts", columnValues{"broadcast_id": unstoredID}}, {"a document", "artifacts", columnValues{"artifact_id": unstoredID}},
 		{"a definition", "definitions", columnValues{"definition_id": unstoredID}}, {"a changed issue", "issues", columnValues{"issue": columnValues{"key": unstoredIssue}}},
+		{"a written state", "issues", columnValues{"answer": columnValues{"issue": columnValues{"key": unstoredIssue}}}}, {"an admission", "issues", columnValues{"admission_issue": unstoredIssue}},
+		{"an issue that a write of the state changed", "issues", columnValues{"answer": columnValues{"changed": []columnValues{{"key": unstoredIssue}}}}},
 		{"an answer's issue", "issues", columnValues{"answer": columnValues{"issue": unstoredIssue}}}, {"an answer's project", "projects", columnValues{"answer": columnValues{"project": "KXC"}}},
 		{"a report", "workflow_run_reports", columnValues{"receipt": unstoredID}},
 	} {
