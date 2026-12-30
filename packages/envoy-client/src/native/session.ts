@@ -25,6 +25,7 @@ import {
 } from "./session-calls";
 import { confirm } from "./session-confirmation";
 import {
+  countDropped,
   forgetMail,
   give,
   live,
@@ -299,9 +300,7 @@ function take(turn: Turn, event: SessionEvent): void {
       return;
     case "live-unreadable": {
       if (!turn.state.up || turn.state.end !== undefined) return;
-      update(turn, {
-        counters: { ...turn.state.counters, dropped: turn.state.counters.dropped + 1 },
-      });
+      countDropped(turn);
       if (!event.own || event.mailbox === undefined) return;
       const before = turn.state.mailbox.store;
       const next = isNext(
@@ -310,7 +309,6 @@ function take(turn: Turn, event: SessionEvent): void {
         {
           firstList: turn.state.follows.firstList,
           now: turn.now,
-          isOwn: true,
           isFree: false,
           isKnown: false,
           hasWaiting: true,

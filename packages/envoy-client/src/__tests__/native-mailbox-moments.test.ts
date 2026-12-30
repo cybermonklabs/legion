@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionMailGap } from "@legion/contracts/envoy-native";
-import { copy, gap, MailboxRun } from "../../test/native/mailbox-bench";
+import { copy, gap, MailboxRun, spot } from "../../test/native/mailbox-bench";
+import { isSafe } from "../native/mailbox";
 
 const both = [copy(1, "a"), copy(2, "b")];
 
@@ -329,6 +330,19 @@ describe("rule 11: a wait that a page names is never shortened", () => {
     expect(run.isReadDue()).toBe(true);
   });
 
+  test("rule 11: it stands where a live copy makes that mailbox the present one", () => {
+    const run = new MailboxRun();
+    run.names("m1");
+    const early = run.asks();
+    run.recovers();
+    run.isAnswered(early, [], 0, { mailbox_id: "m2", retry_after_ms: 20_000 });
+    expect(run.hears(copy(1, "a"), "m2")).toBe("mailbox");
+    run.now = 19_999;
+    expect(run.isReadDue()).toBe(false);
+    run.now = 20_000;
+    expect(run.isReadDue()).toBe(true);
+  });
+
   test("RD13: it ends with the first page that counts, where that one is of another mailbox", () => {
     const run = new MailboxRun();
     const early = run.asks();
@@ -415,6 +429,38 @@ describe("rule 4: a message that only a dropped copy has shown holds the place u
     run.reads([], 1);
     expect(run.sends()?.place).toBe(1n);
     expect(run.isReadDue()).toBe(false);
+  });
+
+  test("one that was given up before the host got it holds the place no more once a page has gone over it", () => {
+    const run = new MailboxRun();
+    const [first, second] = [run.asks(), run.asks()];
+    run.isAnswered(second, [copy(3, "a")], 3);
+    run.isAnswered(first, [copy(1, "a")], 1);
+    run.putsOff("a");
+    run.reads([], 3);
+    expect(run.isReadDue()).toBe(false);
+    expect(run.sends()?.place).toBe(3n);
+  });
+
+  test("the page of a read that was given up lowers no place that a receipt has confirmed", () => {
+    const run = new MailboxRun();
+    const [first, second] = [run.asks(), run.asks()];
+    run.isAnswered(second, [], 3);
+    const receipt = run.sends();
+    run.givesUp(first);
+    run.isAnswered(first, [copy(1, "a")], 1);
+    run.isConfirmed(receipt);
+    expect(run.sends()).toBeUndefined();
+    expect(run.isReadDue()).toBe(false);
+  });
+
+  test("the check of a receipt refuses a place above it", () => {
+    const run = new MailboxRun();
+    const [first, second] = [run.asks(), run.asks()];
+    run.isAnswered(second, [], 1);
+    expect(isSafe(run.state, [], new Map(), spot(1))).toBe(true);
+    run.isAnswered(first, [copy(1, "a")], 1);
+    expect(isSafe(run.state, [], new Map(), spot(1))).toBe(false);
   });
 
   test("a page whose read went out before the word does not answer it", () => {

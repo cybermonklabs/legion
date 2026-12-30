@@ -10,8 +10,8 @@ import {
   known,
   messages,
   page,
-  reconnect,
   Rig,
+  reconnect,
   session,
 } from "../../test/native/session-bench";
 import { heartbeatFence } from "../native/session";

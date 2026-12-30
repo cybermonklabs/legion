@@ -66,6 +66,9 @@ export interface ListCall extends Omit<SessionListChange, "request_id">, ListSen
   readonly notices: SavedNotices;
 }
 
+/** The most that the names of one list, or of one part of a call, can have as JSON. */
+const LIST_BYTES = 64_000;
+
 /** By topic: the notice of the service that the host has saved and the service has not heard so. */
 export type SavedNotices = ReadonlyMap<
   string,
@@ -111,6 +114,8 @@ export interface Follows extends NewsQueue {
   readonly askCount: number;
   readonly isPastGaps?: true;
   readonly split: readonly (readonly string[])[];
+  /** How many notices one list names: more of them were too long for one call. */
+  readonly mostNotices: number;
   readonly endIsOut: boolean;
   readonly wordsOut: ReadonlyMap<string, number>;
 }
@@ -147,6 +152,7 @@ export function newFollows(session: string, options: SessionMailOptions): Follow
       ...(options.listWasAsked ? { listAsk: 1 } : {}),
       askCount: 1,
       split: [],
+      mostNotices: Infinity,
       endIsOut: false,
       wordsOut: new Map(options.changes.map(({ id }) => [id, 1])),
     },
@@ -154,8 +160,27 @@ export function newFollows(session: string, options: SessionMailOptions): Follow
   );
 }
 
+const isTooLong = ({ topic }: TopicChange): boolean =>
+  new TextEncoder().encode(JSON.stringify([topic])).length > LIST_BYTES;
+
 export function change(state: Follows, words: readonly TopicChange[]): Follows {
-  return { ...state, changes: joined(state.changes, words) };
+  const next = {
+    ...state,
+    changes: joined(
+      state.changes,
+      words.filter((word) => !isTooLong(word))
+    ),
+  };
+  const none = words.filter(isTooLong);
+  const follows = none.filter(({ kind }) => kind === "follow");
+  return queueNews(
+    next,
+    {
+      answered: none.map(({ id }) => id),
+      refused: follows.map(({ topic }) => ({ topic, reason: "list_too_large" })),
+    },
+    { holds: "host" }
+  );
 }
 
 export function reconnect(state: Follows): Follows {
@@ -189,7 +214,11 @@ export const isHostAsked = (state: Follows): boolean =>
 
 /** The notices that the next list can name. It leaves out a topic of which a newer one waits for its `save`. */
 const readyNotices = (state: Follows): SavedNotices =>
-  new Map([...state.saved].filter(([topic]) => !isNoticeBeingSaved(state, topic)));
+  new Map(
+    [...state.saved]
+      .filter(([topic]) => !isNoticeBeingSaved(state, topic))
+      .slice(0, state.mostNotices)
+  );
 
 const isSignInOwed = (state: Follows): boolean =>
   state.debts.start !== undefined || state.debts.rights !== undefined;

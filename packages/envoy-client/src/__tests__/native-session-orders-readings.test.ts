@@ -1,0 +1,158 @@
+import { expect, test } from "bun:test";
+import { faultsOfOrder } from "../../test/native/session-orders/control-orders";
+
+const orders = [
+  {
+    name: "each read that asks which mailbox stands may leave reach out until its page has come",
+    start: "a late first page beside a newer try",
+    order:
+      "the mailboxes are restored → mail gets its late answer → mail is answered → the rights shrink → all is healed",
+  },
+  {
+    name: "the first read of a connection may name what a page of the one before has reached",
+    start: "a late first page beside a newer try",
+    order: "mail gets its late answer → receipt is answered → the rights grow → all is healed",
+  },
+  {
+    name: "the page of an older read counts while no page of a newer one has come",
+    start: "a late first page beside a newer try",
+    order:
+      "heartbeat is answered → the mailboxes are restored → mail is answered → mail gets its late answer → all is healed",
+  },
+  {
+    name: "the reads stand still from the end of the connection before",
+    start: "a long wait beside a later try",
+    order:
+      "another program follows a topic → list is answered → the rights shrink → time passes → a connection stands → list is answered late, and its topics have to wait → all is healed",
+  },
+  {
+    name: "the end waits for no receipt that is older than an answered one",
+    start: "a handled copy beside two open ones",
+    order: "receipt is answered late → time passes → the host ends the session → all is healed",
+  },
+  {
+    name: "the end waits for no second refusal of a message whose refusal has its answer",
+    start: "a full row",
+    order:
+      "a handled message gets a second number → the host refuses the oldest → time passes → the host ends the session → refuse is answered late → all is healed",
+  },
+  {
+    name: "the end may wait for a place that an answer showed lower",
+    start: "a late first page beside a newer try",
+    order:
+      "the host changes a topic → mail is answered → the log and the records are restored → receipt is answered with a lower place → the host ends the session → all is healed",
+  },
+  {
+    name: "what the host put off comes only by a page once the reading begins anew",
+    start: "a whole list beside all else",
+    order:
+      "list is answered → mail is answered → the host puts off the oldest → the host puts off the oldest → all is healed",
+  },
+  {
+    name: "a page that ends where the last one did names the place in its own log",
+    start: "a restored-topic save already finished",
+    order:
+      "list is answered, and its topics have to wait → mail is answered → the log and the records are restored → all is healed",
+  },
+  {
+    name: "a copy that waits in memory after a not-now needs no read",
+    start: "a read for a gap",
+    order:
+      "a copy comes live → a gap is stored → time passes → the host follows the name of its subagent → the host handles the oldest → the host puts off the oldest → receipt is answered late → a gap is stored → mail is answered with a wait → the host puts off the oldest → all is healed",
+  },
+  {
+    name: "a not-now to a copy of the mailbox before drops nothing before the first page",
+    start: "a read for a gap",
+    order:
+      "the mailboxes are restored → mail is answered → mail is answered → a new connection takes the place of the old one → the host puts off the oldest → all is healed",
+  },
+  {
+    name: "a page from before an owed sign-in may leave the number as it was",
+    start: "a late first page beside a newer try",
+    order:
+      "a copy of another project is stored → mail is answered with a wait → the log are restored → a copy is stored, and its live copy is late → time passes → mail gets its late answer → the host follows the name of its subagent → all is healed",
+  },
+  {
+    name: "no receipt goes beyond the number that a page from the start has set",
+    start: "a late first page beside a newer try",
+    order:
+      "mail is answered → a copy comes live → the host handles the oldest → mail gets its late answer → a message gets a second number → a copy comes live → mail is answered → mail is answered from behind → all is healed",
+  },
+  {
+    name: "a message on its way under one number needs no read for another",
+    start: "a late first page beside a newer try",
+    order:
+      "a copy comes live → a gap is stored → another program follows a topic → a gap is stored → a handled message gets a second number → mail is answered → heartbeat is answered → mail gets its late answer → all is healed",
+  },
+  {
+    name: "the library's move to another mailbox ends the question which one stands",
+    start: "a late first page beside a newer try",
+    order:
+      "time passes → mail gets its late answer → the mailboxes are restored → a copy is stored, and its live copy is lost → an older mail is answered → heartbeat is answered → all is healed",
+  },
+  {
+    name: "a handled message stays known while a read from before its receipt's answer is out",
+    start: "a late first page beside a newer try",
+    order:
+      "mail gets its late answer → receipt is answered → a message gets a second number → the newest list in both are restored → mail is answered with a wait → all is healed",
+  },
+  {
+    name: "a topic that waits goes again without a change of the host",
+    start: "a marked wish without a saved list",
+    order:
+      "list is answered → the log and the records are restored → the rights grow → the host no longer knows its list → the host cannot save → all is healed",
+  },
+  {
+    name: "a host whose follows are gone hears of each topic that a list brings",
+    start: "a marked wish without a saved list",
+    order:
+      "the log and the records are restored → list is answered → another program has stored a list → the host no longer knows its list → all is healed",
+  },
+  {
+    name: "a list may call a removal saved after an answer no longer names it",
+    start: "a long wait beside a later try",
+    order:
+      "the service takes a topic off → heartbeat is answered → another program follows a topic → all is healed",
+  },
+  {
+    name: "a heartbeat's removal leaves no trace while an open list adds the topic",
+    start: "a whole list beside an unsaved removal",
+    order:
+      "the log are restored → heartbeat is answered → another program follows a topic → all is healed",
+  },
+  {
+    name: "a newer wish for a topic of a list that was too long need not go alone",
+    start: "a remembered list on its way",
+    order:
+      "the host follows the name of its subagent → list is answered → the host follows the name of its subagent → list is answered as too long → the host changes another topic → the host follows the name of its subagent → all is healed",
+  },
+  {
+    name: "a topic that has to wait waits on after a changed answer",
+    start: "a remembered list beside two unsaved ones",
+    order:
+      "list is answered, and its topics have to wait → a new connection takes the place of the old one → another program has stored a list → time passes → list is answered, and its first topic is refused → the connection breaks → time passes → all is healed",
+  },
+  {
+    name: "a moment with nothing but an unsaved answer may end the row of changed answers",
+    start: "a lower list with its fan-out row",
+    order: "the log are restored → a copy comes live → all is healed",
+  },
+  {
+    name: "after a receipt has heard of a mailbox that was left the next one may wait for a page",
+    start: "a mailbox that stands again behind mail from before the connection",
+    order:
+      "a copy comes live → the host puts off the newest → mail is answered with a wait → all is healed",
+  },
+  {
+    name: "the end may wait for a page of a new connection where the last one had its page",
+    start: "a whole list beside all else",
+    order:
+      "list is answered → the host ends the session → list is answered late, and its topics have to wait → the log and the records are restored → an older mail is answered → the connection breaks → all is healed",
+  },
+];
+
+for (const { name, start, order } of orders) {
+  test(name, () => {
+    expect(faultsOfOrder(start, order)).toEqual([]);
+  });
+}

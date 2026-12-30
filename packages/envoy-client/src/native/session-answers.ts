@@ -5,7 +5,7 @@ import type {
   SessionMailPage,
   SessionPlaces,
 } from "@legion/contracts/envoy-native";
-import { isPassive, isRecoveryOpen, retryList, signIn } from "./follows";
+import { isPassive, isRecoveryOpen, signIn } from "./follows";
 import { takeAnswer } from "./list-answer";
 import { pastGaps } from "./list-save";
 import {
@@ -350,7 +350,7 @@ function pageAnswered(
     mailbox: next.state,
     attempts: turn.state.attempts.map((open) =>
       open.kind === "receipt"
-        ? { ...open, request: pageShown(open.request, read, page, name) }
+        ? { ...open, request: pageShown(turn.state.mailbox, open.request, read, page, turn.now) }
         : open
     ),
   });
