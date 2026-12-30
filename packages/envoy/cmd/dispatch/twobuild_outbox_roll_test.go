@@ -128,7 +128,28 @@ func killBeforeMark(t *testing.T, builds *twoBuilds, publisher *dispatchProcess,
 	`, blocker); err != nil {
 		t.Fatalf("end the killed publisher's waiting record: %v", err)
 	}
+	seen := map[string]int{}
+	defer func() {
+		for line, n := range seen {
+			t.Logf("WAITER %d times: %s", n, line)
+		}
+	}()
 	testwait.Until(t, "no record left waiting on the held mark", func() (int, bool) {
+		rows, err := builds.database.Pool.Query(t.Context(), `
+			select format('app=%s wait=%s/%s xact_age=%s held_xmin=%s blockers=%s query=%s', application_name, wait_event_type, wait_event,
+				(clock_timestamp() - xact_start > interval '3 seconds'), (select coalesce(h.backend_xmin::text, 'none') from pg_stat_activity h where h.pid = $1),
+				pg_blocking_pids(pid)::text, left(regexp_replace(query, '\s+', ' ', 'g'), 400))
+			from pg_stat_activity where datname = current_database() and $1 = any(pg_blocking_pids(pid))`, blocker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range lines {
+			seen[line]++
+		}
 		count := waiting()
 		return count, count == 0
 	})
