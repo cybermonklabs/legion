@@ -15,7 +15,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   Packages reached by `go list -deps ./cmd/...` are release inputs, so `core` keeps small listener rules local to avoid making the rest of the listener's implementation a release dependency.
   `core` imports Envoy's `natslayout` and its verifier so the layout ships at the infrastructure version that applies it.
   The verifier brings in NATS server subject validation for the plugin and command.
-  `core` takes the names of the login levels from Envoy's `natslevel`.
+  `core` takes the names of the login levels from Envoy's `natslevel`, `census` the level tags of a client, and `barrierread` the records.
 
 ## Component contracts
 
@@ -65,6 +65,12 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - `envoy-infra census readers` starts no Job and holds no rule of its own: it asks each server's monitoring port, and `natscensus.FindStoredReaders` judges the answers.
   It takes the servers from its caller, because only the server that holds a direct consumer reports it, and an answer does not show that a server was left out.
   A finding is a report, not a refusal, so it exits zero, while a reading that is not complete exits one and says nothing of the consumers.
+
+- The deployed-grant checks take the login level from what each declared hub server reports in the same census run.
+  The level that they need comes from the records of `natslevel`: a caller names denies and rules, and never a number.
+  A census reading names the hub that it read, and each check compares that name, so no other hub vouches for the one it judges.
+  Except in a hold that is `held`, `barrier-read` also refuses while an old client is left.
+  A render or a roll of the login service's Deployment proves no server's level, so the static rules and roll checks remain prerequisites only.
 
 - The census reads writer holds through the broker, not its database.
   The broker admits a listed Google hold reader only on the literal hold-row GET and answers a verified row with the database clock from its transaction.
