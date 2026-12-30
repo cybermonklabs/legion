@@ -727,7 +727,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.Int64Var(&cfg.baselineComments, "baseline-comments", 0, "comments created on or before 2026-12-01, read from production (268870 in that read); the floor of comments is ten times it (required with -multiple 0)")
 	fs.Int64Var(&cfg.baselineAsks, "baseline-asks", 0, "asks created on or before 2026-12-01, read from production (13293 in that read); the floor of asks is ten times it (required with -multiple 0)")
 	fs.IntVar(&cfg.maxMultiple, "max-multiple", 0, "the largest multiple the target's disk was sized for; a larger chosen multiple is refused before anything is written (0: no bound)")
-	fs.StringVar(&cfg.privateProjects, "private-projects", "", "comma-separated private project keys to scrub, or 'none' (required)")
+	fs.StringVar(&cfg.privateProjects, "private-projects", "", "comma-separated keys of the projects to scrub beside those that the database marks private, or 'none' for no other (required)")
 	fs.StringVar(&cfg.outDir, "out", "", "output directory for copy.json and census-<recovery point>.md (required)")
 	fs.StringVar(&cfg.recoveryPoint, "recovery-point", "", "snapshot time of a source no restore loaded, RFC3339 UTC (required there); a restored dump's own snapshot otherwise")
 	fs.StringVar(&cfg.buildStart, "build-start", "", "start of the copy's build on a source no restore loaded, the database's creation, RFC3339 UTC (required for -target cloudsql; a seed's snapshot by default); a restored dump's restore start otherwise")
