@@ -11,9 +11,7 @@ func init() {
 	for _, writer := range []any{
 		(*core.Server).WriteHandlerError,
 		(*core.Server).WriteAuthenticationError,
-		(*server).writeClaimError,
 		(*core.Server).WriteEnvoyError,
-		(*core.Server).WriteIDPrefixError,
 		(*core.Server).WriteUploadDocumentError,
 		(*core.Server).WriteTextRefusal,
 		(*server).writeBrokerLookupError,
