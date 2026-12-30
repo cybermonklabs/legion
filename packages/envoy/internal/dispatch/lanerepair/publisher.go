@@ -129,20 +129,11 @@ func (p *Publisher) readInStream(ctx context.Context, o Object, callerKind, stre
 	if !ok {
 		return Read{}, false, fmt.Errorf("lanerepair: no reader of %s", o.Kind)
 	}
-	owner, repo, ok := strings.Cut(o.Repo, "/")
-	if !ok {
-		return Read{}, false, fmt.Errorf("lanerepair: the repository %q is no owner/repo", o.Repo)
-	}
 	ctx = githubrate.WithCaller(ctx, callerKind)
-	token, mintErr := p.GitHub.RepositoryToken(ctx, owner, repo)
-	stream, err := p.Bus.CIStreamInfo(ctx, streamName)
+	r, token, mintErr, err := p.beginRead(ctx, o, streamName, epoch)
 	if err != nil {
-		return Read{}, false, fmt.Errorf("lanerepair: read the boundary of %s %d of %s: %w", o.Kind, o.ID, o.Repo, err)
+		return Read{}, false, err
 	}
-	if epoch != 0 && stream.Epoch != epoch {
-		return Read{}, false, fmt.Errorf("lanerepair: %s changed before the object read", streamName)
-	}
-	r := Read{Object: o, Boundary: stream.LastSeq, BoundaryEpoch: stream.Epoch, ReadAt: p.now()}
 	if mintErr != nil {
 		status, answered := mintStatus(mintErr)
 		if claim != nil || !answered {
@@ -153,23 +144,76 @@ func (p *Publisher) readInStream(ctx context.Context, o Object, callerKind, stre
 	}
 	var attempt *githubreads.Attempt
 	if claim != nil {
-		claimed, err := claim(stream.LastSeq)
+		claimed, err := claim(r.Boundary)
 		if err != nil || !claimed {
 			return Read{}, false, err
 		}
 		ctx, attempt = githubreads.Begin(ctx, githubreads.Read(callerKind))
 	}
 	answers, err := reader(ctx, p.GitHub, token, o)
-	var sent bool
-	if attempt != nil {
-		sent, _, _ = attempt.Outcome()
-		sent = sent && !attempt.LastRefused()
-	}
+	sent := reachedGitHub(attempt)
 	if err != nil {
 		return Read{}, sent, err
 	}
 	r.Answers = answers
 	return r, sent, nil
+}
+
+func (p *Publisher) beginRead(ctx context.Context, o Object, streamName string, epoch int64) (r Read, token string, mintErr, err error) {
+	owner, repo, err := o.OwnerRepo()
+	if err != nil {
+		return Read{}, "", nil, err
+	}
+	token, mintErr = p.GitHub.RepositoryToken(ctx, owner, repo)
+	stream, err := p.Bus.CIStreamInfo(ctx, streamName)
+	if err != nil {
+		return Read{}, "", nil, fmt.Errorf("lanerepair: read the boundary of %s %d of %s: %w", o.Kind, o.ID, o.Repo, err)
+	}
+	if epoch != 0 && stream.Epoch != epoch {
+		return Read{}, "", nil, fmt.Errorf("lanerepair: %s changed before the object read", streamName)
+	}
+	return Read{Object: o, Boundary: stream.LastSeq, BoundaryEpoch: stream.Epoch, ReadAt: p.now()}, token, mintErr, nil
+}
+
+func reachedGitHub(attempt *githubreads.Attempt) bool {
+	sent, _, _ := attempt.Outcome()
+	return sent && !attempt.LastRefused()
+}
+
+// ReadGroupInEpoch is ReadInEpoch for several objects of one installation that read asks GitHub for
+// together, with the first object's token and one boundary for all. claim answers the objects that it
+// claimed, and GitHub is asked for those alone, or for nothing where there are none. Each of them gets
+// a Read of its own, in claim's order, with no Answers where GitHub's answer holds nothing of it. An
+// error is a request that answered none of them.
+func (p *Publisher) ReadGroupInEpoch(ctx context.Context, objects []Object, read GroupReader, callerKind string, epoch int64,
+	claim func(uint64) ([]Object, error)) ([]Read, bool, error) {
+	ctx = githubrate.WithCaller(ctx, callerKind)
+	r, token, mintErr, err := p.beginRead(ctx, objects[0], p.CopyStream(), epoch)
+	if err != nil {
+		return nil, false, err
+	}
+	if mintErr != nil {
+		return nil, false, fmt.Errorf("lanerepair: mint the token of %s: %w", objects[0].Repo, mintErr)
+	}
+	claimed, err := claim(r.Boundary)
+	if err != nil || len(claimed) == 0 {
+		return nil, false, err
+	}
+	ctx, attempt := githubreads.Begin(ctx, githubreads.Read(callerKind))
+	answers, err := read(ctx, p.GitHub, token, claimed)
+	sent := reachedGitHub(attempt)
+	if err != nil {
+		return nil, sent, err
+	}
+	if len(answers) != len(claimed) {
+		return nil, sent, fmt.Errorf("lanerepair: a read of %d objects answers %d", len(claimed), len(answers))
+	}
+	reads := make([]Read, len(claimed))
+	for i, o := range claimed {
+		reads[i] = r
+		reads[i].Object, reads[i].Answers = o, answers[i]
+	}
+	return reads, sent, nil
 }
 
 func mintStatus(err error) (int, bool) {

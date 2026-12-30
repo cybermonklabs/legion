@@ -2,6 +2,8 @@ package cievents
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -30,6 +32,8 @@ const NeedGraphQLReadsPerPass = 10
 // that every request of any 60 minutes belongs to a pass that began in one such window.
 const CIRepairPassWindow = 65 * time.Minute
 
+var errPassNotRecorded = errors.New("ci_repair_passes holds no row of this pass")
+
 func passRoom(sent, passesBegun int) int {
 	if passesBegun >= CIRepairPassesPerHour {
 		return 0
@@ -46,6 +50,19 @@ func (p *repairPass) begunBefore() int {
 
 type passCounts struct {
 	requests, needs, queries atomic.Int64
+
+	statusQueries atomic.Int64
+	queryFailed   atomic.Bool
+	aloneOnce     sync.Once
+	alone         bool
+}
+
+func (c *passCounts) takeStatusQuery() bool {
+	if mayAskTogether(int(c.statusQueries.Add(1))-1, c.queryFailed.Load()) {
+		return true
+	}
+	c.statusQueries.Add(-1)
+	return false
 }
 
 func (p *repairPass) countsOf(installation int64) *passCounts {
@@ -59,8 +76,8 @@ func (p *repairPass) countsOf(installation int64) *passCounts {
 
 func (s *RepairStep) beginPass(p *repairPass, r *installationReads) bool {
 	p.beginOnce.Do(func() {
-		begun, err := s.recordPass(r.ctx)
-		p.passesBegun, p.sends = begun, err == nil && passRoom(0, begun) > 0
+		begun, at, err := s.recordPass(r.ctx)
+		p.passesBegun, p.recordedAt, p.sends = begun, at, err == nil && passRoom(0, begun) > 0
 		switch {
 		case err != nil && r.ctx.Err() == nil:
 			s.log().Error("dispatch ci loss recovery: record the pass before its first request; it sends none", "error", err)
@@ -75,7 +92,7 @@ func (s *RepairStep) beginPass(p *repairPass, r *installationReads) bool {
 	return p.sends
 }
 
-func (s *RepairStep) recordPass(ctx context.Context) (begun int, err error) {
+func (s *RepairStep) recordPass(ctx context.Context) (begun int, at time.Time, err error) {
 	err = duty.WriteFenced(ctx, s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `delete from ci_repair_passes
 			where started_at <= clock_timestamp() - $1::bigint * interval '1 microsecond'`, CIRepairPassWindow.Microseconds()); err != nil {
@@ -84,8 +101,40 @@ func (s *RepairStep) recordPass(ctx context.Context) (begun int, err error) {
 		if err := tx.QueryRow(ctx, `select count(*) from ci_repair_passes`).Scan(&begun); err != nil || passRoom(0, begun) == 0 {
 			return err
 		}
-		_, err := tx.Exec(ctx, `insert into ci_repair_passes (started_at) values (clock_timestamp())`)
+		return tx.QueryRow(ctx, `insert into ci_repair_passes (started_at) values (clock_timestamp()) returning started_at`).Scan(&at)
+	})
+	return begun, at, err
+}
+
+func (s *RepairStep) mayReadStatusesAlone(r *installationReads) bool {
+	r.counts.aloneOnce.Do(func() {
+		passes, err := s.recordStatusesAlone(r.ctx, r.pass.recordedAt, r.installation)
+		r.counts.alone = err == nil && mayAskAlone(passes)
+		switch {
+		case err != nil && r.ctx.Err() == nil:
+			s.log().Error("dispatch ci loss recovery: record that the pass reads statuses one by one; it reads none so",
+				"installation", r.installation, "error", err)
+		case err == nil && !r.counts.alone:
+			s.log().Warn("dispatch ci loss recovery: the pass reads no status alone, as the most passes that may have done so; the rest waits",
+				"installation", r.installation, "passes", passes, "minutes", int(CIRepairPassWindow.Minutes()))
+		}
+	})
+	return r.counts.alone
+}
+
+func (s *RepairStep) recordStatusesAlone(ctx context.Context, pass time.Time, installation int64) (passes int, err error) {
+	err = duty.WriteFenced(ctx, s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `select count(*) from ci_repair_passes where $1 = any(statuses_alone)
+			and started_at > clock_timestamp() - $2::bigint * interval '1 microsecond'`,
+			installation, CIRepairPassWindow.Microseconds()).Scan(&passes); err != nil || !mayAskAlone(passes) {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `update ci_repair_passes set statuses_alone = array_append(statuses_alone, $1) where started_at = $2`,
+			installation, pass)
+		if err == nil && tag.RowsAffected() != 1 {
+			err = errPassNotRecorded
+		}
 		return err
 	})
-	return begun, err
+	return passes, err
 }

@@ -3,83 +3,115 @@ package cievents
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const outboxAnswersPerPass = 1000
 
 const outboxAnswersPerCheck = 50
 
-func (s *RepairStep) storeAndPublish(ctx context.Context, stop *streamStop, d receiptDebt, through int64, answer lanerepair.Read,
-	fields lanerepair.Fields) error {
-	owner, repo, _ := strings.Cut(d.object.Repo, "/")
-	subject := contracts.GithubCIRepairSubject(owner, repo)
+type storedAnswer struct {
+	id, subject string
+	object      lanerepair.Object
+	input       contracts.RepairInput
+}
+
+func (s *RepairStep) prepared(answer lanerepair.Read, fields lanerepair.Fields) ([]storedAnswer, error) {
+	owner, repo, _ := strings.Cut(answer.Object.Repo, "/")
 	inputs, err := s.Publisher.Prepare(answer, fields)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	ids, err := s.storeAnswers(ctx, d, through, subject, inputs)
+	answers := make([]storedAnswer, len(inputs))
+	for i, in := range inputs {
+		answers[i] = storedAnswer{id: contracts.RepairMessageID(in), subject: contracts.GithubCIRepairSubject(owner, repo), object: answer.Object, input: in}
+	}
+	return answers, nil
+}
+
+func (s *RepairStep) storeAndPublish(ctx context.Context, stop *streamStop, epoch, through int64, answers []storedAnswer,
+	unanswered []lanerepair.Object) error {
+	err := s.storeAnswers(ctx, epoch, through, answers, unanswered)
 	if err != nil || s.stopBeforePublish != nil && s.stopBeforePublish() {
 		return err
 	}
-	if err := s.streamRoom(ctx, stop); err != nil {
-		return err
-	}
-	return s.publishStored(ctx, subject, ids, inputs)
+	return s.publishStored(ctx, stop, answers)
 }
 
-func (s *RepairStep) storeAnswers(ctx context.Context, d receiptDebt, through int64, subject string,
-	inputs []contracts.RepairInput) ([]string, error) {
-	o, stream := d.object, s.Publisher.CopyStream()
-	ids := make([]string, len(inputs))
-	answers := make([][]byte, len(inputs))
-	for i, in := range inputs {
-		answer, err := json.Marshal(in)
+func (s *RepairStep) storeAnswers(ctx context.Context, epoch, through int64, answers []storedAnswer, unanswered []lanerepair.Object) error {
+	objects := make([]lanerepair.Object, len(answers))
+	ids, subjects, bodies := make([]string, len(answers)), make([]string, len(answers)), make([][]byte, len(answers))
+	for i, answer := range answers {
+		body, err := json.Marshal(answer.input)
 		if err != nil {
-			return nil, fmt.Errorf("store the answer of %s %d of %s: %w", o.Kind, o.ID, o.Repo, err)
+			return fmt.Errorf("store the answer of %s %d of %s: %w", answer.object.Kind, answer.object.ID, answer.object.Repo, err)
 		}
-		ids[i], answers[i] = contracts.RepairMessageID(in), answer
+		objects[i], ids[i], subjects[i], bodies[i] = answer.object, answer.id, answer.subject, body
 	}
 	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), receiptReleaseTimeout)
 	defer cancel()
-	return ids, pgx.BeginFunc(write, s.Pool, func(tx pgx.Tx) error {
-		if err := lockReceiptObject(write, tx, receiptLockKey(stream, d.epoch, o)); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(write, `insert into ci_repair_outbox (message_id, subject, answer, repo, head_sha, kind,
-				object_id, context, attempt, stream_epoch, raw_stream, claimed_through)
-			select t.id, $3, t.answer, $4, $5, $6, $7, $8, $9, $10, $11, $12
-			from unnest($1::text[], $2::bytea[]) as t(id, answer)
-			on conflict (message_id) do nothing`,
-			ids, answers, subject, o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, stream, through); err != nil {
-			return err
-		}
-		return s.endLeaseIn(write, tx, o, d.epoch, through)
-	})
+	stored := func() error {
+		return pgx.BeginFunc(write, s.Pool, func(tx pgx.Tx) error {
+			if err := s.lockReceiptObjects(write, tx, epoch, slices.Concat(objects, unanswered)); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(write, `insert into ci_repair_outbox (repo, head_sha, kind, object_id, context, attempt,
+					message_id, subject, answer, stream_epoch, claimed_through, raw_stream)
+				select a.*, $10, $11, $12 from unnest($1::text[], $2::text[], $3::text[], $4::bigint[], $5::text[], $6::int[],
+					$7::text[], $8::text[], $9::bytea[]) as a
+				on conflict (message_id) do nothing`,
+				append(objectColumns(objects), ids, subjects, bodies, epoch, through, s.Publisher.CopyStream())...); err != nil {
+				return err
+			}
+			return s.leaseClaimsIn(write, tx, epoch, through, objects, unanswered)
+		})
+	}
+	err := stored()
+	if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+		err = stored()
+	}
+	return err
 }
 
-func (s *RepairStep) publishStored(ctx context.Context, subject string, ids []string, inputs []contracts.RepairInput) error {
+func (s *RepairStep) publishStored(ctx context.Context, stop *streamStop, answers []storedAnswer) error {
+	if len(answers) == 0 {
+		return nil
+	}
 	if s.publishRefused != nil {
 		if err := s.publishRefused(); err != nil {
 			return err
 		}
 	}
-	if _, _, err := s.Publisher.PublishInputs(ctx, subject, inputs); err != nil {
-		return err
+	var published []string
+	var err error
+	for i, answer := range answers {
+		if i%outboxAnswersPerCheck == 0 {
+			if err = s.streamRoom(ctx, stop); err != nil {
+				break
+			}
+		}
+		if _, _, err = s.Publisher.PublishInputs(ctx, answer.subject, []contracts.RepairInput{answer.input}); err != nil {
+			break
+		}
+		published = append(published, answer.id)
 	}
-	if s.stopAfterStore != nil && s.stopAfterStore() {
-		return nil
+	if len(published) == 0 || s.stopAfterStore != nil && s.stopAfterStore() {
+		return err
 	}
 	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), receiptReleaseTimeout)
 	defer cancel()
-	_, err := s.Pool.Exec(write, `delete from ci_repair_outbox where message_id = any($1)`, ids)
-	return err
+	_, deleteErr := s.Pool.Exec(write, `delete from ci_repair_outbox where message_id = any($1)`, published)
+	return errors.Join(err, deleteErr)
 }
 
 func (s *RepairStep) publishOutbox(ctx context.Context, stop *streamStop) error {
@@ -93,21 +125,26 @@ func (s *RepairStep) publishOutbox(ctx context.Context, stop *streamStop) error 
 	if err != nil {
 		return err
 	}
-	for i, r := range rows {
-		if i%outboxAnswersPerCheck == 0 && s.streamRoom(ctx, stop) != nil {
+	for page := range slices.Chunk(rows, outboxAnswersPerCheck) {
+		var answers []storedAnswer
+		for _, r := range page {
+			answer := storedAnswer{id: r.id, subject: r.subject}
+			if err := json.Unmarshal(r.answer, &answer.input); err != nil {
+				s.log().Error("dispatch ci loss recovery: a stored answer does not decode and stays unpublished",
+					"message_id", r.id, "error", err)
+				continue
+			}
+			answers = append(answers, answer)
+		}
+		if err := s.publishStored(ctx, stop, answers); errors.Is(err, errStreamFull) {
 			return ctx.Err()
+		} else if err != nil {
+			return fmt.Errorf("publish %d stored answers from %s on: %w", len(answers), answers[0].id, err)
 		}
-		var in contracts.RepairInput
-		if err := json.Unmarshal(r.answer, &in); err != nil {
-			s.log().Error("dispatch ci loss recovery: a stored answer does not decode and stays unpublished",
-				"message_id", r.id, "error", err)
-			continue
+		for _, answer := range answers {
+			s.log().Info("dispatch ci loss recovery: published a stored answer", "message_id", answer.id,
+				"kind", answer.input.Kind, "repo", answer.input.Repo, "object_id", answer.input.ObjectID)
 		}
-		if err := s.publishStored(ctx, r.subject, []string{r.id}, []contracts.RepairInput{in}); err != nil {
-			return fmt.Errorf("publish the stored answer %s: %w", r.id, err)
-		}
-		s.log().Info("dispatch ci loss recovery: published a stored answer", "message_id", r.id,
-			"kind", in.Kind, "repo", in.Repo, "object_id", in.ObjectID)
 	}
 	return nil
 }

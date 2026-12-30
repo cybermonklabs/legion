@@ -60,7 +60,8 @@ const CIRepairCountRetryFor = time.Minute
 // the claims older than this whose reads did not end, so their receipts are owed again. A read ends
 // when the repair releases its claim or stores GitHub's answer; an answer GitHub gave with a server
 // error is not stored. The claim of a stored answer stays, so an object GitHub answers with 404 is
-// not read again every lease.
+// not read again every lease. The claims of a query for several statuses are written one lease back, so
+// the next pass releases those of a process that stopped before the answer.
 const CIRepairClaimLease = 30 * time.Minute
 
 // Waits are the repair's waits: W between two reads of one need and before a quiet head is read, G
@@ -71,9 +72,10 @@ type Waits struct{ W, G, GJob time.Duration }
 var DefaultWaits = Waits{W: 10 * time.Minute, G: 2 * time.Minute, GJob: 2 * time.Minute}
 
 // RepairStep reads the objects that the record proves incomplete (ci_repair_needs), each by one read
-// of that object, and the objects named by unapplied receipts whose raw copies are proved lost.
-// Delivery reconciliation runs it under its existing lease; the CI intake applies the answers. Now is
-// the clock that the needs are due by, the system's where nil.
+// of that object, and the objects named by unapplied receipts whose raw copies are proved lost, of
+// which one query reads up to 20 commit statuses. Delivery reconciliation runs it under its existing
+// lease; the CI intake applies the answers. Now is the clock that the needs are due by, the system's
+// where nil.
 type RepairStep struct {
 	Pool            *store.Pool
 	Publisher       *lanerepair.Publisher
@@ -169,13 +171,18 @@ func (s *RepairStep) log() *slog.Logger {
 // the repair's requests for one installation in any hour have a bound that no restart, lease move or
 // other caller can raise.
 //
+// The statuses that a scan finds lost go to GitHub 20 to a query. A query takes one request of the pass,
+// and a pass sends an installation 13 of them at most. After a query that failed, or where a pass needs
+// a 14th, each status goes out alone, in at most 4 passes of the installation in a CIRepairPassWindow.
+// In a further pass they stay owed.
+//
 // The scan mints a repository's token, when it must, before its first read, and reserves 11 requests
-// for each read it plans (githubreads.Reserve), more than the GitHub client's redirect limit lets one
-// read send, so no later lookup or read can spend them and a read finishes however GitHub redirects
-// it; the read gives back what it leaves. When fewer than 11 are left, the scan waits for the reads
-// in flight to give back theirs and reserves all that is left for one read once none is in flight. A
-// follow-up that the budget refuses leaves the read's object unrequested, so its claim is released
-// and its receipt stays owed. The pass names an installation with the first of its receipts it would
+// for each read of one object it plans (githubreads.Reserve), more than the GitHub client's redirect
+// limit lets one read send, so no later lookup or read can spend them and a read finishes however
+// GitHub redirects it; the read gives back what it leaves. When fewer than 11 are left, the scan waits
+// for the reads in flight to give back theirs and reserves all that is left for one read once none is
+// in flight. A follow-up that the budget refuses leaves the read's object unrequested, so its claim is
+// released and its receipt stays owed. The pass names an installation with the first of its receipts it would
 // read; a repository the App is not installed on costs it one lookup and no reads. A lookup or mint
 // its budget, its deadline or a rate limit refuses holds the range's cursor at the receipt that needed
 // it, the last stopping the installation's reads for the pass; one that fails another way leaves the

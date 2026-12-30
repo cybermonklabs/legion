@@ -2,7 +2,8 @@
 title: CI repair
 ---
 
-Dispatch repairs its CI record by one GitHub read of each object that it knows to be missing or incomplete.
+Dispatch repairs its CI record by reading from GitHub each object that it knows to be missing or incomplete.
+It asks for lost commit statuses 20 to a query, and for every other object with a request of its own.
 Two things name such an object: the record itself, where a later event proves the object owed, and a retained receipt, where the broker no longer retains the object's copy.
 Dispatch publishes GitHub's answer on the CI lane for the intake to apply.
 The published answer is short: it holds only the members of GitHub's object that the CI record or the listener reads, and a check run's title and summary with at most 2,000 characters together.
@@ -118,9 +119,30 @@ The pass leaves the receipts of a full limit out, and does not count them agains
 The range's cursor stays before the first of them, so once the limit has room they are read first, and none waits for the range to start again.
 A range that holds only such receipts is not finished, however old it is.
 
+### Lost commit statuses
+
+A pass asks GitHub for the lost commit statuses of an installation 20 to a GraphQL query, over all of its repositories.
+A query leaves when it has 20 statuses, or when the pass finds no more for it: it holds the statuses of one lost range only.
+It goes out once no other read of the installation is on its way, and GitHub prices it at 1 point.
+Each status keeps its own receipt, claim and answer, as if it had been read alone.
+
+- A pass sends at most 13 such queries for an installation (`statusQueriesPerPass`).
+  Statuses past those go alone, one query for each.
+
+- Where such a query fails, each of its statuses goes alone, and so does every later status of the pass.
+  A rate limit, the ceiling or the end of the pass is no such failure: the claims go back and the statuses stay owed.
+
+- At most 4 passes in 65 minutes send a status alone for one installation (`passesWithStatusesAlone`).
+  A pass writes that to its row of `ci_repair_passes` before the first one.
+  A pass that may not do so leaves the statuses owed, goes on with the other objects and logs that.
+  So GitHub's failures cost an installation at most 621 points in those minutes, across restarts.
+
+- A status that GitHub's answer does not hold, or holds with an error, keeps its claim for 30 minutes, and is then asked for again.
+
 The scan mints a repository's token, when it must, before its first read, and reserves 11 of the pass's requests for each read it plans, more than the GitHub client's redirect limit lets one read send, so a later lookup or read cannot spend them; the read gives back what it leaves.
 The reservation holds requests, not turns: each request of the read, a redirect's follow-up included, still waits its turn and passes its own checks, so the pass's deadline, the check against the ceiling just before it goes out, or a recorded rate-limit hold can refuse a follow-up.
 When fewer than 11 are left, the scan waits for the reads in flight to give back theirs, and reserves all that is left for one read once none is in flight.
+A query for several statuses takes one of the pass's requests, from the moment that its first status is found.
 A redirect's follow-up that is refused leaves the read's object unrequested, so the read counts as not sent.
 A receipt the scan finds covered by another receipt's claim is marked checked only when the pass is not reading that object itself; one covered by a claim this pass may still release waits for the range's next round.
 The ceiling is 60% so that each installation's busiest hour stays under 70% of its limit: the 10 points between are for the requests of other callers that the repair cannot see when it checks, those of other processes and those GitHub has not answered yet.
@@ -215,7 +237,7 @@ After the reads the pass counts and reports what each installation still owes, w
 
 The repository's App authorizes the read.
 Check runs, suites and workflow jobs are read by object ID; workflow runs by ID and attempt; commit statuses by repository, commit and context.
-A commit status is read with one GraphQL query that asks for its own cost (`rateLimit` `cost`), so its receipt is priced in points from its own answer, not from the change in the installation's observed total, which another caller's queries move too.
+A query for commit statuses asks for its own cost (`rateLimit` `cost`), so it is priced in points from its own answer, not from the change in the installation's observed total, which another caller's queries move too.
 Duplicate receipts do not repeat a read that may have reached GitHub.
 Denied, rate-limited or unusable answers leave the receipt unread.
 A receipt stays for as long as nothing covers it.
@@ -309,8 +331,15 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 
 - `dispatch ci loss recovery: receipts of a repository remain unread`: the App is not installed on a repository, or its installation is suspended, so the pass reads none of its receipts and the cursor moves past them.
 
+- `dispatch ci loss recovery: a request for several objects failed, so each of them goes alone` (WARN): the query for `objects` commit statuses of `account` got no usable answer.
+  The pass sends no other query for several statuses.
+
+- `dispatch ci loss recovery: the pass reads no status alone, as the most passes that may have done so; the rest waits` (WARN): `passes` passes of the last `minutes` minutes read statuses of the `installation` one by one, so the ones that this pass has left stay owed.
+
+- `dispatch ci loss recovery: record that the pass reads statuses one by one; it reads none so` (ERROR): the write to `ci_repair_passes` failed, so the statuses stay owed.
+
 - `dispatch ci loss recovery: receipt remains unread`: a candidate could not produce a usable answer, or the lookup of its repository's installation failed.
-  An object GitHub answered is not read again for that loss, whatever the answer, except a server error or a rate-limit refusal.
+  An object GitHub answered is not read again for that loss, whatever the answer, except a server error, a rate-limit refusal or an answer without the status that a query asked for.
   So after this line, expect a new read only where the request was never sent, GitHub refused it with a rate limit, or the claim's lease lapsed with no answer stored that settles it.
 
 - `envoy_dispatch_ci_repair_owed_objects{account, installation}` and `envoy_dispatch_ci_repair_drain_seconds_estimate{account, installation}`: the owed objects and seconds of the line above, from the process's last pass.

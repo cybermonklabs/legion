@@ -524,6 +524,7 @@ type repairPass struct {
 	beginOnce   sync.Once
 	passesBegun int
 	sends       bool
+	recordedAt  time.Time
 }
 
 type passQuota struct {
@@ -761,7 +762,11 @@ type accountScan struct {
 	queue     chan *readJob
 	done      atomic.Int64
 	released  chan struct{}
+	over      atomic.Bool
 	err       error
+
+	gathered      []*readJob
+	gatheredPlace context.Context
 
 	leftOut bool
 	leftAt  lossPosition
@@ -780,12 +785,13 @@ func (sc *accountScan) leaveOut(at lossPosition) {
 }
 
 func (sc *accountScan) handled() int {
+	handled := sc.processed
 	for _, j := range sc.jobs {
 		if !j.started || j.retry {
-			return min(sc.processed, j.at)
+			handled = min(handled, j.at)
 		}
 	}
-	return sc.processed
+	return handled
 }
 
 func (sc *accountScan) settleInterior() {
@@ -808,6 +814,22 @@ func (sc *accountScan) give(j *readJob) {
 	sc.queue <- j
 }
 
+func (sc *accountScan) ended(jobs ...*readJob) {
+	sc.jobs = append(sc.jobs, jobs...)
+	sc.done.Add(int64(len(jobs)))
+}
+
+func (sc *accountScan) readsEnded(ctx context.Context) bool {
+	for int(sc.done.Load()) < len(sc.jobs) {
+		select {
+		case <-sc.released:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return ctx.Err() == nil
+}
+
 func (sc *accountScan) finish(j *readJob) {
 	githubreads.Release(j.ctx)
 	sc.done.Add(1)
@@ -817,18 +839,18 @@ func (sc *accountScan) finish(j *readJob) {
 	}
 }
 
-func (sc *accountScan) reserve() (context.Context, bool) {
+func (sc *accountScan) reserve(requests int) (context.Context, bool) {
 	least := 1
 	if int(sc.done.Load()) < len(sc.jobs) {
-		least = readRequests
+		least = requests
 	}
-	return githubreads.Reserve(sc.reads.ctx, readRequests, least)
+	return githubreads.Reserve(sc.reads.ctx, requests, least)
 }
 
-func (sc *accountScan) reserveInTurn(ctx context.Context) (context.Context, bool) {
-	reserved, ok := sc.reserve()
+func (sc *accountScan) reserveInTurn(ctx context.Context, requests int) (context.Context, bool) {
+	reserved, ok := sc.reserve(requests)
 	for !ok && sc.waitForRoom(ctx) {
-		reserved, ok = sc.reserve()
+		reserved, ok = sc.reserve(requests)
 	}
 	return reserved, ok
 }
@@ -852,44 +874,51 @@ func (s *RepairStep) startReads(ctx context.Context, sc *accountScan) (wait func
 	sc.queue = make(chan *readJob, sc.reads.allowance)
 	sc.released = make(chan struct{}, 1)
 	var wg sync.WaitGroup
-	var stopped atomic.Bool
 	for range CIRepairReadWorkers {
 		wg.Go(func() {
 			for j := range sc.queue {
-				if stopped.Load() || sc.reads.stopped.Load() || ctx.Err() != nil || sc.reads.fullFlag(limitOf(j.debt.object.Kind)).Load() {
-					sc.finish(j)
-					continue
-				}
-				j.started = true
-				sent, err := s.readExpiredReceipt(j.ctx, &sc.reads.pass.lostStop, j.debt, j.interior, func() { sc.reads.stopped.Store(true) })
-				j.sent, j.err = sent, err
-				if sent {
-					sc.reads.sent.Add(1)
-				}
-				_, limited := githubapp.AsRateLimit(err)
-				halted := limited || errors.Is(err, errPastDeadline) || errors.Is(err, errPassSpent) ||
-					errors.Is(err, errNoWindow) || errors.Is(err, errStaleCount) || errors.Is(err, errInstallationStopped) ||
-					errors.Is(err, errStreamFull)
-				full := errors.Is(err, errAtCeiling)
-				j.retry = halted || full || !j.interior && errors.Is(err, githubreads.ErrBudgetSpent) || !sent && err != nil && ctx.Err() != nil
-				sc.finish(j)
-				if halted || ctx.Err() != nil {
-					stopped.Store(true)
-					if limited {
-						sc.reads.stopped.Store(true)
+				if sc.mayRead(ctx, j) {
+					j.started = true
+					sent, err := s.readExpiredReceipt(j.ctx, &sc.reads.pass.lostStop, j.debt, j.interior, func() { sc.reads.stopped.Store(true) })
+					if sent {
+						sc.reads.sent.Add(1)
 					}
-					continue
+					s.noteRead(ctx, sc, j, sent, err)
 				}
-				if err != nil && !full {
-					o := j.debt.object
-					s.log().Warn("dispatch ci loss recovery: receipt remains unread", "kind", o.Kind,
-						"repo", o.Repo, "sha", o.HeadSHA, "object_id", o.ID,
-						"attempt", o.Attempt, "context", o.Name, "error", err)
-				}
+				sc.finish(j)
 			}
 		})
 	}
 	return wg.Wait
+}
+
+func (sc *accountScan) mayRead(ctx context.Context, j *readJob) bool {
+	return !sc.over.Load() && !sc.reads.stopped.Load() && ctx.Err() == nil && !sc.reads.fullFlag(limitOf(j.debt.object.Kind)).Load()
+}
+
+func endsThePass(err error) bool {
+	_, limited := githubapp.AsRateLimit(err)
+	return limited || errors.Is(err, errPastDeadline) || errors.Is(err, errPassSpent) || errors.Is(err, errNoWindow) ||
+		errors.Is(err, errStaleCount) || errors.Is(err, errInstallationStopped) || errors.Is(err, errStreamFull)
+}
+
+func (s *RepairStep) noteRead(ctx context.Context, sc *accountScan, j *readJob, sent bool, err error) {
+	j.sent, j.err = sent, err
+	over, full := endsThePass(err), errors.Is(err, errAtCeiling)
+	j.retry = over || full || !j.interior && errors.Is(err, githubreads.ErrBudgetSpent) || !sent && err != nil && ctx.Err() != nil
+	if over || ctx.Err() != nil {
+		sc.over.Store(true)
+		if _, limited := githubapp.AsRateLimit(err); limited {
+			sc.reads.stopped.Store(true)
+		}
+		return
+	}
+	if err != nil && !full {
+		o := j.debt.object
+		s.log().Warn("dispatch ci loss recovery: receipt remains unread", "kind", o.Kind,
+			"repo", o.Repo, "sha", o.HeadSHA, "object_id", o.ID,
+			"attempt", o.Attempt, "context", o.Name, "error", err)
+	}
 }
 
 type owedAccount struct {

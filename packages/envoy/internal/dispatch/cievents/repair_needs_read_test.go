@@ -3,6 +3,7 @@ package cievents
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -101,14 +102,16 @@ func (rig *needsRig) serve(w http.ResponseWriter, r *http.Request) {
 			needsRigLimit, rig.used, needsRigLimit-rig.used, reset, reset)
 		return
 	case r.URL.Path == "/graphql":
-		var query struct {
-			Variables struct {
-				OID     string `json:"oid"`
-				Context string `json:"context"`
-			} `json:"variables"`
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			rig.t.Errorf("read a GraphQL query: %v", err)
 		}
-		_ = json.NewDecoder(r.Body).Decode(&query)
-		key = statusRead(query.Variables.OID, query.Variables.Context)
+		asked := askedStatuses(rig.t, body)
+		if asked[0].path[0] != "repository" {
+			_, _ = w.Write(statusesAnswer(asked, rig.statusOf))
+			return
+		}
+		key = statusRead(asked[0].sha, asked[0].context)
 	case r.URL.RawQuery != "":
 		key += "?" + r.URL.RawQuery
 	}
@@ -132,6 +135,22 @@ func (rig *needsRig) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(answer.status)
 	fmt.Fprint(w, answer.body)
+}
+
+func (rig *needsRig) statusOf(of askedStatus) string {
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	key := statusRead(of.sha, of.context)
+	rig.asked = append(rig.asked, key)
+	queued := rig.answers[key]
+	if len(queued) == 0 {
+		return noStatusHeld
+	}
+	rig.answers[key] = queued[1:]
+	if queued[0].body != statusContextAnswer(of.context) {
+		return noStatusHeld
+	}
+	return ""
 }
 
 func (rig *needsRig) reads() []string {

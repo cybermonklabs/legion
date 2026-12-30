@@ -137,6 +137,7 @@ type budgetAccount struct {
 	holdFirst      int
 	held           chan struct{}
 	graphQLBurstTo int
+	placeOf        func(n int) (repo, sha string)
 }
 
 type budgetCounts struct {
@@ -169,6 +170,10 @@ type budgetGitHub struct {
 	refuse         func(http.ResponseWriter)
 	readingsToFail int
 	cutAt          func(id string) bool
+	failQuery      func(ids []string) bool
+	noStatus       map[string]bool
+	statusError    map[string]bool
+	queried        [][]string
 }
 
 func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -355,31 +360,51 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			`"html_url":"https://github.com/acme/app/runs/%s","app":{"id":%d,"slug":"app"},"check_suite":{"id":1}}`,
 			answerID, answerID, head, ended, ended, answerID, otherApp)
 	case r.Method == http.MethodPost && len(parts) == 1 && parts[0] == "graphql":
-		var query struct {
-			Variables struct {
-				Owner   string `json:"owner"`
-				Context string `json:"context"`
-			} `json:"variables"`
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			g.t.Errorf("read a GraphQL query: %v", err)
 		}
-		if err := json.NewDecoder(r.Body).Decode(&query); err != nil {
-			g.t.Errorf("decode a GraphQL query: %v", err)
-		}
+		asked := askedStatuses(g.t, body)
+		owner, _, _ := strings.Cut(asked[0].repo, "/")
+		ids := make([]string, len(asked))
 		g.mu.Lock()
-		a, ok := g.accounts[query.Variables.Owner]
+		a, ok := g.accounts[owner]
+		for i, of := range asked {
+			ids[i] = strings.TrimPrefix(of.context, "ci/")
+			g.objects[ids[i]]++
+		}
+		g.queried = append(g.queried, ids)
 		if ok {
 			g.counts[a.name].queries++
-			g.objects[strings.TrimPrefix(query.Variables.Context, "ci/")]++
 			a.graphQLUsed++
 			a.graphQLUsed = max(a.graphQLUsed, a.graphQLBurstTo)
 		}
+		failed, cut := g.failQuery != nil && g.failQuery(ids), g.cutAt != nil && g.cutAt(ids[0])
 		g.mu.Unlock()
 		if !ok {
-			g.t.Errorf("a status query of %q, whose account the App is not on", query.Variables.Owner)
+			g.t.Errorf("a status query of %q, whose account the App is not on", owner)
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		if cut {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
 			return
 		}
 		g.mu.Lock()
 		used := a.graphQLUsed
+		answer := statusesAnswer(asked, func(of askedStatus) string {
+			switch id := strings.TrimPrefix(of.context, "ci/"); {
+			case g.statusError[id]:
+				return "SERVICE_UNAVAILABLE"
+			case g.noStatus[id]:
+				return noStatusHeld
+			default:
+				return ""
+			}
+		})
 		g.mu.Unlock()
 		h := w.Header()
 		h.Set("X-RateLimit-Resource", githubrate.GraphQL)
@@ -387,7 +412,11 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		h.Set("X-RateLimit-Used", strconv.Itoa(used))
 		h.Set("X-RateLimit-Remaining", strconv.Itoa(max(gitHubGraphQLLimit-used, 0)))
 		h.Set("X-RateLimit-Reset", strconv.FormatInt(a.reset.Unix(), 10))
-		fmt.Fprint(w, statusContextAnswer(query.Variables.Context))
+		if failed {
+			http.Error(w, `{"message":"Server Error"}`, http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write(answer)
 	case r.Method == http.MethodGet && len(parts) == 1 && parts[0] == "rate_limit":
 		token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ghs_")
 		id, _ := strconv.ParseInt(token, 10, 64)
@@ -478,6 +507,8 @@ type budgetRig struct {
 	bus       *envoybustest.Client
 	githubURL string
 	limits    githubapp.Limits
+
+	appliedThrough uint64
 }
 
 func newBudgetRig(t *testing.T, setup budgetSetup, accounts ...*budgetAccount) *budgetRig {
@@ -512,7 +543,7 @@ func newBudgetRig(t *testing.T, setup budgetSetup, accounts ...*budgetAccount) *
 	if err != nil {
 		t.Fatal(err)
 	}
-	var repos, kinds, contexts []string
+	var repos, shas, kinds, contexts []string
 	var ids, seqs []int64
 	left := map[string]int{}
 	total := 0
@@ -525,7 +556,10 @@ func newBudgetRig(t *testing.T, setup budgetSetup, accounts ...*budgetAccount) *
 	}
 	add := func(a *budgetAccount) {
 		repo, kind, id := a.name+"/app", "check_run", int64(70000+len(seqs))
-		statusName := ""
+		statusName, sha := "", readerSHA
+		if a.placeOf != nil {
+			repo, sha = a.placeOf(a.removed + a.flaky + a.objects + a.late + a.statuses - left[a.name])
+		}
 		switch n := left[a.name]; {
 		case n > a.objects+a.flaky+a.late+a.statuses:
 			repo = a.name + "/" + removedRepo
@@ -539,7 +573,7 @@ func newBudgetRig(t *testing.T, setup budgetSetup, accounts ...*budgetAccount) *
 			kind, statusName = contracts.GithubStatusKind, "ci/"+strconv.FormatInt(id, 10)
 		}
 		left[a.name]--
-		repos, kinds, contexts = append(repos, repo), append(kinds, kind), append(contexts, statusName)
+		repos, shas, kinds, contexts = append(repos, repo), append(shas, sha), append(kinds, kind), append(contexts, statusName)
 		ids, seqs = append(ids, id), append(seqs, int64(len(seqs)+1))
 	}
 	if setup.order != nil {
@@ -586,9 +620,9 @@ func newBudgetRig(t *testing.T, setup budgetSetup, accounts ...*budgetAccount) *
 	}
 	if _, err := rig.pool.Exec(ctx, `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context,
 		attempt, delivery_guid, stream_epoch, raw_seq, received_at, receipt_seq, raw_stream)
-		select t.repo, 1, $1, t.kind, t.id, t.context, 0, 'budget-' || t.seq, $2, t.seq, now(), t.seq, $3
-		from unnest($4::text[], $5::text[], $6::bigint[], $7::bigint[], $8::text[]) as t(repo, kind, id, seq, context)`,
-		readerSHA, copies.Epoch, cievidence.CopiesStream, repos, kinds, ids, seqs, contexts); err != nil {
+		select t.repo, 1, t.sha, t.kind, t.id, t.context, 0, 'budget-' || t.seq, $1, t.seq, now(), t.seq, $2
+		from unnest($3::text[], $4::text[], $5::text[], $6::bigint[], $7::bigint[], $8::text[]) as t(repo, sha, kind, id, seq, context)`,
+		copies.Epoch, cievidence.CopiesStream, repos, shas, kinds, ids, seqs, contexts); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rig.pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at,consumer_created)

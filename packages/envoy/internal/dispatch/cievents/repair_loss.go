@@ -260,6 +260,7 @@ func (s *RepairStep) scanAccounts(ctx context.Context, p *repairPass, epoch, fir
 		wg.Go(func() {
 			wait := s.startReads(ctx, sc)
 			sc.err = plan(sc)
+			s.sendGathered(ctx, sc)
 			close(sc.queue)
 			wait()
 		})
@@ -417,19 +418,20 @@ func (s *RepairStep) planReads(ctx context.Context, p *repairPass, sc *accountSc
 			if spent {
 				return true, nil
 			}
+			if state == repoReadable {
+				switch s.giveOut(ctx, sc, &readJob{debt: r.receiptDebt, at: i}) {
+				case noPlaceLeft:
+					return true, nil
+				case noQueryLeft:
+					state = repoLimitFull
+				}
+			}
 			switch {
 			case state == repoLimitFull:
 				sc.leaveOut(lossPosition{raw: r.rawSeq, receipt: r.receiptSeq})
 				sc.reads.scanned--
 			case state == repoUnreadable && sc.leftOut:
 				sc.reads.scanned--
-			case state == repoReadable:
-				reserved, ok := sc.reserveInTurn(ctx)
-				if !ok {
-					return true, nil
-				}
-				sc.reads.seen[key] = true
-				sc.give(&readJob{debt: r.receiptDebt, ctx: reserved, at: i})
 			}
 		}
 		sc.processed++
@@ -677,7 +679,7 @@ func (s *RepairStep) planInterior(ctx context.Context, p *repairPass, sc *accoun
 		if share {
 			most = max(1, most/2)
 		}
-		if ctx.Err() != nil || r.halted() || len(sc.jobs) >= most {
+		if ctx.Err() != nil || r.halted() || len(sc.jobs)+len(sc.gathered) >= most {
 			return nil
 		}
 		if i == firstUnknown {
@@ -696,20 +698,27 @@ func (s *RepairStep) planInterior(ctx context.Context, p *repairPass, sc *accoun
 			if ctx.Err() != nil || r.halted() {
 				return nil
 			}
-			if state == repoLimitFull {
-				sc.leaveOut(lossPosition{raw: row.rawSeq, receipt: row.receiptSeq})
-				break
-			}
-			if !spent && state != repoReadable {
+			if state != repoLimitFull && !spent && state != repoReadable {
 				sc.retryBefore = min(sc.retryBefore, i)
 				break
 			}
-			reserved, ok := sc.reserveInTurn(ctx)
-			if !ok {
-				reserved = r.ctx
+			if state != repoLimitFull {
+				j := &readJob{debt: row.receiptDebt, ctx: r.ctx, interior: true, at: i}
+				given := noPlaceLeft
+				if !spent {
+					given = s.giveOut(ctx, sc, j)
+				}
+				switch given {
+				case noPlaceLeft:
+					r.seen[key] = true
+					sc.give(j)
+				case noQueryLeft:
+					state = repoLimitFull
+				}
 			}
-			r.seen[key] = true
-			sc.give(&readJob{debt: row.receiptDebt, ctx: reserved, interior: true, at: i})
+			if state == repoLimitFull {
+				sc.leaveOut(lossPosition{raw: row.rawSeq, receipt: row.receiptSeq})
+			}
 		}
 		sc.processed++
 	}

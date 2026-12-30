@@ -66,6 +66,11 @@ type Answer struct {
 // which publishes nothing.
 type Reader func(ctx context.Context, client *githubapp.Client, token string, o Object) ([]Answer, error)
 
+// GroupReader reads objects, which the installation of token holds, from GitHub in one request, through
+// client. It answers the answers of each object in the order of objects, none for one of which GitHub's
+// answer holds nothing. An error is a request that answered none of them.
+type GroupReader func(ctx context.Context, client *githubapp.Client, token string, objects []Object) ([][]Answer, error)
+
 // Read is one read of an object: the object, the notification stream's last sequence when the read
 // began and the stream's epoch (bus.StreamEpoch: microseconds), the read's time, and its answers.
 type Read struct {

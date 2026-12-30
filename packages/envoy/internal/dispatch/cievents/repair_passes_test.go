@@ -82,11 +82,12 @@ func (rig *budgetRig) use(a *budgetAccount, rest, graphQL int) {
 // One pass sends at most CIRepairReadsPerPass requests for each installation, REST and GraphQL
 // together, its credentials included, one read at a time, and none at 60% of the limit that it draws
 // on. Each row has its own rig. With 45% used and the reset ten minutes away the pass sends that many
-// and no more, though the window has room for 2,250. With 30 requests left under 60% of REST, or 30
-// points under 60% of GraphQL, it sends those 30. Where REST objects stand between the statuses, the
-// pass reads them once GraphQL is full, and sends as many as any other. At 60% of both it sends
-// nothing at all and records no pass. 300 statuses in a row get a query for each request of the pass.
-// Two installations that both owe send a whole pass each, side by side.
+// and no more, though the window has room for 2,250. With 30 requests left under 60% of REST it sends
+// those 30, and with 3 points under 60% of GraphQL it sends 3 queries for 20 statuses each. Where REST
+// objects stand between the statuses, the pass reads them once GraphQL is full, and sends as many as
+// any other. At 60% of both it sends nothing at all and records no pass. Of 300 statuses in a row, 260
+// go in 13 queries, and the other 40 take a request each. Two installations that both owe send a whole
+// pass each, side by side.
 func TestAPassSendsItsHundredAndStopsAtTheCeiling(t *testing.T) {
 	t.Parallel()
 	reset := time.Now().Add(10 * time.Minute).Truncate(time.Second)
@@ -95,20 +96,21 @@ func TestAPassSendsItsHundredAndStopsAtTheCeiling(t *testing.T) {
 		name     string
 		accounts []*budgetAccount
 		sends    int
+		together int
 	}{
 		{name: "at 45 percent of REST", sends: CIRepairReadsPerPass,
 			accounts: []*budgetAccount{{name: "acme", id: 101, objects: 600, used: gitHubLimit * 45 / 100}}},
 		{name: "30 under 60 percent of REST", sends: 30,
 			accounts: []*budgetAccount{{name: "acme", id: 101, objects: 150, used: ceilingUsed - 30}}},
-		{name: "30 under 60 percent of GraphQL", sends: 30,
-			accounts: []*budgetAccount{{name: "acme", id: 101, objects: 150, isStatus: status, graphQLUsed: gitHubGraphQLCeiling - 30}}},
-		{name: "30 under 60 percent of GraphQL, statuses between REST objects", sends: CIRepairReadsPerPass,
+		{name: "3 under 60 percent of GraphQL", sends: 3, together: 3,
+			accounts: []*budgetAccount{{name: "acme", id: 101, objects: 150, isStatus: status, graphQLUsed: gitHubGraphQLCeiling - 3}}},
+		{name: "3 under 60 percent of GraphQL, statuses between REST objects", sends: CIRepairReadsPerPass, together: 3,
 			accounts: []*budgetAccount{{name: "acme", id: 101, objects: 400, isStatus: func(n int) bool { return n%2 == 0 },
-				graphQLUsed: gitHubGraphQLCeiling - 30}}},
+				graphQLUsed: gitHubGraphQLCeiling - 3}}},
 		{name: "at 60 percent of both", sends: 0,
 			accounts: []*budgetAccount{{name: "acme", id: 101, objects: 150, isStatus: func(n int) bool { return n%2 == 0 },
 				used: ceilingUsed, graphQLUsed: gitHubGraphQLCeiling}}},
-		{name: "300 statuses in a row", sends: CIRepairReadsPerPass,
+		{name: "300 statuses in a row", sends: CIRepairReadsPerPass, together: statusQueriesPerPass,
 			accounts: []*budgetAccount{{name: "acme", id: 101, objects: 400, isStatus: func(n int) bool { return n < 300 }}}},
 		{name: "two installations", sends: CIRepairReadsPerPass,
 			accounts: []*budgetAccount{{name: "acme", id: 101, objects: 150}, {name: "widgets", id: 202, objects: 150}}},
@@ -133,8 +135,8 @@ func TestAPassSendsItsHundredAndStopsAtTheCeiling(t *testing.T) {
 				if got.mostInFlight > 1 {
 					t.Errorf("%s: %d reads were in flight at once, want one", a.name, got.mostInFlight)
 				}
-				if owed := rig.owed(a.name, 0); owed != a.objects-row.sends {
-					t.Errorf("%s owes %d receipts after the pass, want %d", a.name, owed, a.objects-row.sends)
+				if owed, want := rig.owed(a.name, 0), a.objects-row.sends-row.together*(statusesPerQuery-1); owed != want {
+					t.Errorf("%s owes %d receipts after the pass, want %d", a.name, owed, want)
 				}
 			}
 			if begun, want := rig.passesBegun(), min(row.sends, 1); begun != want {
@@ -333,7 +335,7 @@ func TestAFullLimitStopsOnlyItsOwnReads(t *testing.T) {
 			}
 			rig.use(acme, room, room)
 			rig.step.ReadPace = time.Millisecond
-			want = rig.oldestUnread(acme.objects, CIRepairReadsPerPass, nil)
+			want = rig.oldestUnread(acme.objects, acme.objects, nil)
 			if read := rig.pass(t.Context()); len(read) < CIRepairReadsPerPass-2 || !slices.Equal(read, want[:len(read)]) {
 				t.Errorf("once the limit had room the pass read %v, want the oldest that were not read, %v", read, want)
 			}
@@ -355,7 +357,7 @@ func TestAFullLimitStopsOnlyItsOwnReads(t *testing.T) {
 		rig.use(acme, room, room)
 		rig.step.ReadPace = time.Millisecond
 		for len(rig.github.reads()) < acme.objects {
-			want := rig.oldestUnread(acme.objects, CIRepairReadsPerPass, nil)
+			want := rig.oldestUnread(acme.objects, acme.objects, nil)
 			if read := rig.pass(t.Context()); len(read) < min(CIRepairReadsPerPass-2, len(want)) || !slices.Equal(read, want[:len(read)]) {
 				t.Fatalf("once GraphQL had room a pass read %v, want the oldest that were not read, %v", read, want)
 			}

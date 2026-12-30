@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch's recovery of lost CI events asks GitHub for commit statuses 20 to a GraphQL query, not one
+  by one, so a long outage is caught up inside the App's share of GitHub's limits. Where such a query
+  fails, the pass asks for the statuses one by one, in at most four passes in 65 minutes for each App
+  installation.
+time: 2026-12-30T21:00:00Z
+custom:
+    Issue: ci-repair-status-batches
