@@ -24,6 +24,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock"
@@ -1024,9 +1025,6 @@ func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 				t.Fatalf("decode golden: %v", err)
 			}
 			repository := ghrepo.MustParse(golden.Payload["repo"].(string))
-			if filters := githubFilters([]ghrepo.Repository{repository}); !filtersTake(filters, golden.Topic) {
-				t.Fatalf("%s's consumer filters %q, none of which takes Envoy's %s", repository, filters, golden.Topic)
-			}
 			decode := func() decodedMessage {
 				t.Helper()
 				payload, err := json.Marshal(golden.Payload)
@@ -1073,6 +1071,9 @@ func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 			}
 			if (kind == "pr" || kind == "review" || kind == "push") && decoded.Fact == nil {
 				t.Fatalf("%s's %s event decoded no fact", repository, kind)
+			}
+			if filters := githubFilters([]ghrepo.Repository{repository}); decoded.Fact != nil && !filtersTake(filters, golden.Topic) {
+				t.Fatalf("%s's consumer filters %q, none of which takes Envoy's %s, which decodes %#v", repository, filters, golden.Topic, decoded.Fact)
 			}
 			field := func(key string) string {
 				t.Helper()
@@ -1201,8 +1202,8 @@ func TestAJobEnvelopeIsNoFact(t *testing.T) {
 		`"name":"release","status":"completed","conclusion":"success","started_at":"2026-10-12T10:01:21Z",` +
 		`"completed_at":"2026-10-12T10:02:02Z","head_sha":"f15b4562bb3b9ba82cf4c25a82ff0a312fc3e80b",` +
 		`"url":"https://github.com/sjawhar/legion/actions/runs/38230245571/job/114758907253"}`
-	if filters := githubFilters(capturedRepositories); !filtersTake(filters, subject) {
-		t.Fatalf("the repository's filters %q take no job subject %s, so this proves nothing", filters, subject)
+	if filters := githubFilters(capturedRepositories); filtersTake(filters, subject) {
+		t.Fatalf("the repository's filters %q take the job subject %s, which decodes no fact", filters, subject)
 	}
 	decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, envelopeJSON(t, "job-1", "github", payload), nil)
 	if err != nil {
@@ -1312,7 +1313,7 @@ func TestConsumeTermsAGitHubEnvelopeWithNoPayloadAndAppliesTheNext(t *testing.T)
 	stop := startConsume(t, js, spec, pool, writeHandler("push", nil))
 	defer stop()
 
-	poison := publish(t, js, "notifications.github.sjawhar.legion.comment", capturedGitHubEnvelope(t, "status-no-payload.json"))
+	poison := publish(t, js, "notifications.github.sjawhar.legion.pr.42.comment", capturedGitHubEnvelope(t, "status-no-payload.json"))
 	last := publish(t, js, "notifications.github.sjawhar.legion.push.branch.main", capturedGitHubEnvelope(t, "push-base.json"))
 	assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), last)
 	if info := consumerInfo(t, stream, githubConsumerName(spec.Project)); info.Delivered.Consumer != 2 || info.NumRedelivered != 0 {
@@ -1322,7 +1323,7 @@ func TestConsumeTermsAGitHubEnvelopeWithNoPayloadAndAppliesTheNext(t *testing.T)
 		t.Fatalf("handler writes = %q, want the push after the poison applied", got)
 	}
 	requireLogLine(t, logs, "level=ERROR", "intake: a message was given up", "reason=undecodable", "Envoy envelope payload is not JSON",
-		"subject=notifications.github.sjawhar.legion.comment", "stream_seq="+strconv.FormatUint(poison.Sequence, 10))
+		"subject=notifications.github.sjawhar.legion.pr.42.comment", "stream_seq="+strconv.FormatUint(poison.Sequence, 10))
 	if got := strings.Count(logs.String(), "intake: a message was given up"); got != 1 {
 		t.Fatalf("give-up lines = %d, want 1", got)
 	}
@@ -1577,6 +1578,106 @@ func TestAnExistingConsumerKeepsItsPosition(t *testing.T) {
 	})
 	if writeCount(t, pool) == 0 {
 		t.Error("the Dispatch backlog was acknowledged without being applied")
+	}
+}
+
+func TestABootNarrowsAnEarlierReleasesGitHubFiltersInPlace(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js, stream := testJetStream(t)
+	pool := testpg.ForProject(migratedPool(t))
+	spec := consumerSpec(&lockedBuffer{})
+	spec.AckWait = 2 * time.Second
+	name, prefix := githubConsumerName(spec.Project), GitHubRepositoryPrefix(capturedRepositories[0])
+	wide := githubConsumerConfig(spec, capturedRepositories)
+	wide.FilterSubjects = append(subjectforms.GithubFiltersWithoutNamedOnly(prefix), prefix+".stream.>")
+	wide.DeliverPolicy = jetstream.DeliverNewPolicy
+	consumer, err := stream.CreateConsumer(ctx, wide)
+	if err != nil {
+		t.Fatalf("create the earlier release's GitHub consumer: %v", err)
+	}
+	send := func(kinds ...string) {
+		t.Helper()
+		for _, kind := range kinds {
+			publish(t, js, prefix+"."+kind, []byte(`{}`))
+		}
+	}
+	take := func(n int, acknowledge bool) []string {
+		t.Helper()
+		batch, err := consumer.Fetch(n, jetstream.FetchMaxWait(10*time.Second))
+		if err != nil {
+			t.Fatalf("fetch %d messages: %v", n, err)
+		}
+		var taken []string
+		for message := range batch.Messages() {
+			metadata, err := message.Metadata()
+			if err != nil {
+				t.Fatalf("read the metadata of %s: %v", message.Subject(), err)
+			}
+			taken = append(taken, fmt.Sprintf("%s delivery %d", strings.TrimPrefix(message.Subject(), prefix+"."), metadata.NumDelivered))
+			if acknowledge {
+				if err := message.DoubleAck(ctx); err != nil {
+					t.Fatalf("acknowledge %s: %v", message.Subject(), err)
+				}
+			}
+		}
+		return taken
+	}
+	keepsItsPlace := func(when string, before *jetstream.ConsumerInfo, filters []string, pending uint64) {
+		t.Helper()
+		after := consumerInfo(t, stream, name)
+		if !slices.Equal(after.Config.FilterSubjects, filters) {
+			t.Fatalf("%s: the consumer filters on %q, want %q", when, after.Config.FilterSubjects, filters)
+		}
+		if !after.Created.Equal(before.Created) || after.Delivered.Consumer != before.Delivered.Consumer || after.Delivered.Stream != before.Delivered.Stream ||
+			after.AckFloor.Stream != before.AckFloor.Stream || after.NumAckPending != before.NumAckPending {
+			t.Fatalf("%s: the consumer is at %+v, want it where it was, at %+v", when, after, before)
+		}
+		if after.NumPending != pending {
+			t.Fatalf("%s: %d messages wait, want %d of the %d before", when, after.NumPending, pending, before.NumPending)
+		}
+	}
+
+	send("pr.1", "job.1.completed", "push.branch.main", "workflow.ci_yaml.completed", "pr.2", "job.2.completed", "pr.2.checks", "push.branch.a", "job.3.completed")
+	if got, want := take(2, true), []string{"pr.1 delivery 1", "job.1.completed delivery 1"}; !slices.Equal(got, want) {
+		t.Fatalf("the earlier release took %q, want %q", got, want)
+	}
+	if got, want := take(2, false), []string{"push.branch.main delivery 1", "workflow.ci_yaml.completed delivery 1"}; !slices.Equal(got, want) {
+		t.Fatalf("the earlier release stopped with %q in its handlers, want %q", got, want)
+	}
+
+	before := consumerInfo(t, stream, name)
+	if before.NumPending != 5 {
+		t.Fatalf("%d messages wait for the earlier release, want 5", before.NumPending)
+	}
+	if _, err := OpenConsumers(ctx, js, pool, spec); err != nil {
+		t.Fatalf("OpenConsumers over the earlier release's consumer: %v", err)
+	}
+	keepsItsPlace("after the boot", before, githubFilters(capturedRepositories), 3)
+	send("job.4.completed", "pr.3")
+	got := take(6, true)
+	slices.Sort(got)
+	if want := []string{"pr.2 delivery 1", "pr.2.checks delivery 1", "pr.3 delivery 1", "push.branch.a delivery 1",
+		"push.branch.main delivery 2", "workflow.ci_yaml.completed delivery 2"}; !slices.Equal(got, want) {
+		t.Fatalf("the narrowed consumer took %q, want each waiting subject it reads once and each unacknowledged one again, %q", got, want)
+	}
+	if info := consumerInfo(t, stream, name); info.NumPending != 0 || info.NumAckPending != 0 {
+		t.Fatalf("%d messages wait and %d are unacknowledged past the backlog, want none", info.NumPending, info.NumAckPending)
+	}
+
+	send("job.5.completed", "pr.4")
+	before = consumerInfo(t, stream, name)
+	if _, err := openConsumer(ctx, js, stream, pool, spec, nil, wide, false); err != nil {
+		t.Fatalf("open the GitHub consumer as the earlier release does: %v", err)
+	}
+	keepsItsPlace("after the way back", before, wide.FilterSubjects, 2)
+	send("workflow.ci_yaml.completed", "push.branch.b")
+	if got, want := take(4, true), []string{"job.5.completed delivery 1", "pr.4 delivery 1", "workflow.ci_yaml.completed delivery 1",
+		"push.branch.b delivery 1"}; !slices.Equal(got, want) {
+		t.Fatalf("the earlier release took %q after the way back, want the messages after its place once each, %q", got, want)
+	}
+	if info := consumerInfo(t, stream, name); info.NumPending != 0 || info.NumAckPending != 0 {
+		t.Fatalf("%d messages wait and %d are unacknowledged after the way back, want none", info.NumPending, info.NumAckPending)
 	}
 }
 

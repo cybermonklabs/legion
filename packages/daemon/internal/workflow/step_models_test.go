@@ -129,8 +129,6 @@ func TestAFactOfAPullRequestNamesTheIssueItsHandlersApplyItTo(t *testing.T) {
 		for _, fact := range []intake.Fact{
 			intake.PullRequestReview{Repo: "cybermonklabs/legion", Number: 42},
 			intake.PullRequestMergeStateUnread{Repo: "cybermonklabs/legion", Number: 42, HeadSHA: headOne},
-			intake.PullRequestDraft{Repo: "cybermonklabs/legion", Number: 42, HeadSHA: headOne},
-			intake.Push{Repo: "cybermonklabs/legion", Branch: "legion/LEGION-209"},
 		} {
 			if got := issueOf(t, pool, engine, fact); got != "LEGION-209" {
 				t.Fatalf("%T naming cybermonklabs/legion names issue %q, want LEGION-209, whose pull request is recorded on sjawhar/legion", fact, got)
@@ -150,8 +148,6 @@ func TestAFactOfAPullRequestNamesTheIssueItsHandlersApplyItTo(t *testing.T) {
 		for _, fact := range []intake.Fact{
 			intake.PullRequestReview{Repo: "acme/other", Number: 42},
 			intake.PullRequestMergeStateUnread{Repo: "acme/other", Number: 42, HeadSHA: "head"},
-			intake.PullRequestDraft{Repo: "acme/other", Number: 42, HeadSHA: "head"},
-			intake.Push{Repo: "acme/other", Branch: "legion/LEGION-209"},
 		} {
 			if got := issueOf(t, pool, engine, fact); got != "" {
 				t.Fatalf("%T naming acme/other names issue %q, want none: the issue is on acme/widgets, so the fact applies to no issue", fact, got)
@@ -191,6 +187,45 @@ func TestAFactAsksOnlyItsOwnIssuesAgentsForTheirCalls(t *testing.T) {
 		engine.ReadFact(t.Context(), testpg.ForProject(pool), fact)
 		if !slices.Equal(asked, want) {
 			t.Errorf("%T of LEGION-209 asks %v for their calls, want LEGION-209's own agents alone, %v", fact, asked, want)
+		}
+	}
+}
+
+func TestAFactThatSeldomMovesAStepAsksNoAgentForItsCalls(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	openTree(t, pool)
+	seedPR(t, pool, record.PullRequest{Issue: "LEGION-208", Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head",
+		HeadUpdatedAt: time.Date(2026, 10, 16, 11, 0, 0, 0, time.UTC), Failing: []string{}, Generation: 1, State: record.PullRequestOpen})
+	implementer := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleImplementer, "")
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	asks := func(fact intake.Fact) []claim.Token {
+		var asked []claim.Token
+		engine.cfg.ReadTotals = func(_ context.Context, agents []claim.Token) (FactReads, FactPendingFinals) {
+			asked = append(asked, agents...)
+			return nil, nil
+		}
+		engine.ReadFact(t.Context(), testpg.ForProject(pool), fact)
+		return asked
+	}
+	for _, fact := range []intake.Fact{
+		intake.PullRequestReview{Repo: "acme/widgets", Number: 42},
+		intake.PullRequestMerged{Repo: "acme/widgets", Number: 42},
+	} {
+		if asked := asks(fact); !slices.Contains(asked, implementer) {
+			t.Errorf("%T of LEGION-208's pull request asks %v for their calls, want %s among them", fact, asked, implementer)
+		}
+	}
+	for _, fact := range []intake.Fact{
+		intake.PullRequestChecks{Repo: "acme/widgets", Number: 42, HeadSHA: "head"},
+		intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 42, HeadSHA: "next"},
+		intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 42, HeadSHA: "head", BaseOnly: true},
+		intake.PullRequestOpened{Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"},
+		intake.PullRequestDraft{Repo: "acme/widgets", Number: 42, HeadSHA: "head"},
+		intake.Push{Repo: "acme/widgets", Branch: "legion/LEGION-208", After: "next"},
+	} {
+		if asked := asks(fact); len(asked) != 0 {
+			t.Errorf("%T of LEGION-208's pull request asks %v for their calls, want none", fact, asked)
 		}
 	}
 }

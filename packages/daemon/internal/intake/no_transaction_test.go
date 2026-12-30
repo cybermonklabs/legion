@@ -99,7 +99,7 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 		prSubject     = "notifications.github.sjawhar.legion.pr.42"
 		reviewSubject = "notifications.github.sjawhar.legion.pr.42.review"
 		checksSubject = "notifications.github.sjawhar.legion.pr.42.checks"
-		runSubject    = "notifications.github.sjawhar.legion.workflow.ci_yaml.completed"
+		runSubject    = "notifications.github.sjawhar.legion.default_branch.workflow.ci_yaml.completed.push"
 	)
 	badCount := settlementPayload([]record.AttemptRun{{Name: "unit", ID: 2}}, []string{"unit"}, nil)
 	badCount["failed"] = map[string]any{"count": 2, "checks": []string{"unit"}}
@@ -123,7 +123,7 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 		{"a review of a pull request the daemon does not record", reviewSubject, capturedGitHubEnvelope(t, "review.json"), true},
 		{"a checks settlement of such a pull request", checksSubject, capturedGitHubEnvelope(t, "checks.json"), true},
 		{"a completed run of a workflow", runSubject, run("ci-run", ".github/workflows/ci.yaml"), false},
-		{"a completed run of a workflow that deploys", "notifications.github.sjawhar.legion.workflow.deploy_yaml.completed", run("deploy-run", ".github/workflows/deploy.yaml"), false},
+		{"a completed run of a workflow that deploys", "notifications.github.sjawhar.legion.default_branch.workflow.deploy_yaml.completed.push", run("deploy-run", ".github/workflows/deploy.yaml"), false},
 	} {
 		waitAcknowledged(t, stream, githubConsumerName(spec.Project), publishAt(t, js, event.subject, event.body))
 		if event.kept {

@@ -1320,15 +1320,17 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 
 const githubHearsNoRepository = "notifications.github.-.-"
 
+var githubKindsRead = []string{"default_branch", "pr", "push", subjectforms.GithubEventStreamsKind}
+
 func githubFilters(repositories []ghrepo.Repository) []string {
 	if len(repositories) == 0 {
 		return []string{githubHearsNoRepository}
 	}
 	var filters []string
 	for _, repo := range repositories {
-		prefix := GitHubRepositoryPrefix(repo)
-		filters = append(filters, subjectforms.GithubFiltersWithoutNamedOnly(prefix)...)
-		filters = append(filters, prefix+"."+subjectforms.GithubEventStreamsKind+".>")
+		for _, kind := range githubKindsRead {
+			filters = append(filters, GitHubRepositoryPrefix(repo)+"."+kind+".>")
+		}
 	}
 	return filters
 }

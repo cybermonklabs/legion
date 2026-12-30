@@ -68,8 +68,8 @@ func TestARedeliveredGitHubDeliveryIsAppliedOnceByItsDedupeKey(t *testing.T) {
 		t.Fatalf("%s's position = stream sequence %d, want %d: the redelivery it dropped is behind it", consumer, seq, last)
 	}
 	written := logs.String()
-	if n := strings.Count(written, droppedDuplicateLine); n != 5 {
-		t.Errorf("logged %d duplicate deliveries, want five for the six publications of one fact:\n%s", n, written)
+	if n := strings.Count(written, droppedDuplicateLine); n != 3 {
+		t.Errorf("logged %d duplicate deliveries, want three for the four publications of one fact on the subjects the consumer hears:\n%s", n, written)
 	}
 	var duplicate string
 	for _, line := range strings.Split(written, "\n") {

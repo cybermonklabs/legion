@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/subjectforms"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -53,8 +52,7 @@ func TestARenameConfiguredBeforeTheTransferIsHeardWhileTheServedSetIsUnchanged(t
 			var want []string
 			for _, repo := range tc.heard {
 				prefix := "notifications.github." + strings.ReplaceAll(repo, "/", ".")
-				want = append(want, subjectforms.GithubFiltersWithoutNamedOnly(prefix)...)
-				want = append(want, prefix+".stream.>")
+				want = append(want, prefix+".default_branch.>", prefix+".pr.>", prefix+".push.>", prefix+".stream.>")
 			}
 			slices.Sort(want)
 			got := githubFilterSubjects(t, stream)
