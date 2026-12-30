@@ -123,6 +123,24 @@ harness_test(
 
 # keep
 tool_harness_test(
+    name = "build_service_test",
+    size = "small",
+    src = ".github/scripts/build-service.test.sh",
+    data = [
+        ".github/scripts/build-service.sh",
+        ".github/scripts/ci-build-and-test.sh",
+        ".github/scripts/ci-oom-kills.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "jq",
+        "zstd",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "check_ci_workflow_steps",
     size = "small",
     src = ".github/scripts/check-ci-workflow-steps.sh",
@@ -157,6 +175,7 @@ tool_harness_test(
         "main_cache_parts_test",
     ],
     data = [
+        ".github/scripts/build-service.sh",
         ".github/scripts/ci-build-and-test.sh",
         ".github/scripts/ci-failed-targets.py",
         ".github/scripts/ci-oom-kills.sh",
@@ -219,6 +238,7 @@ tool_harness_test(
             "ci_build_and_test_test." + case,
         ],
         data = [
+            ".github/scripts/build-service.sh",
             ".github/scripts/ci-build-and-test.sh",
             ".github/scripts/ci-failed-targets.py",
             ".github/scripts/ci-oom-kills.sh",
@@ -256,6 +276,7 @@ harness_test(
     size = "small",
     src = ".github/scripts/ci-failed-targets.test.sh",
     data = [
+        ".github/scripts/build-service.sh",
         ".github/scripts/ci-build-and-test.sh",
         ".github/scripts/ci-failed-targets.py",
         ".github/scripts/ci-oom-kills.sh",

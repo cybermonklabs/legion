@@ -12,6 +12,11 @@ ci_bazel_prepare() {
   "$script_dir/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
   ci_bazel_started=$SECONDS
   ci_bazel_deadline=$((ci_bazel_started + deadline_seconds))
+  # The build service's options when this job may sign in to it, else none (build-service.sh).
+  local remote
+  remote=$(bash "$script_dir/build-service.sh" sign-in) || return
+  ci_bazel_remote=()
+  if [[ -n $remote ]]; then mapfile -t ci_bazel_remote <<< "$remote"; fi
 }
 
 ci_bazel_said() {
@@ -27,13 +32,24 @@ ci_bazel_run() {
   if (( remaining > 0 )); then
     printf '%s\n' "$command" > "$state/command" || return
     : > "$state/$command.timeout" || return
-    local -a bazel_locale=() ended=(0 0)
+    local -a bazel_locale=() ended=(0 0) argv=("$@")
     if printenv LC_ALL > /dev/null; then bazel_locale=("LC_ALL=$LC_ALL"); fi
+    # The build service's options come after every other option, before any `--`, so that the
+    # --config=remote among them sets the jobs and the strategies (.bazelrc's build:remote). Without
+    # them, the tests run with --jobs=8: tests that start together share this runner's four
+    # processors, so they get fewer jobs than a build.
+    if [[ ${1-} == build || ${1-} == test ]] && [[ -n ${ci_bazel_remote[*]-} ]]; then
+      local i
+      for ((i = 1; i < ${#argv[@]}; i++)); do
+        if [[ ${argv[i]} == -- ]]; then break; fi
+      done
+      argv=("${argv[@]:0:i}" "${ci_bazel_remote[@]}" "${argv[@]:i}")
+    fi
     # Only timeout's own messages go through the pipe, so no text that Bazel prints can pass for one. They
     # are read in the C locale, and Bazel keeps the job's.
     { LC_ALL=C timeout --verbose --kill-after="${grace}s" "${remaining}s" \
       bash -c 'exec env -u LC_ALL "$@" 2>&3 3>&-' bash \
-      "${bazel_locale[@]}" "$ci_bazel_binary" "$@" 3>&2 2>&1 >&4 4>&- | ci_bazel_said || ended=("${PIPESTATUS[@]}"); } 4>&1 || ended=(1 0)
+      "${bazel_locale[@]}" "$ci_bazel_binary" "${argv[@]}" 3>&2 2>&1 >&4 4>&- | ci_bazel_said || ended=("${PIPESTATUS[@]}"); } 4>&1 || ended=(1 0)
     status=${ended[0]}
     printf '%s\n' "$status" > "$state/$command.exit" || unwritten=1
     # 137 is also the status of a client that something else killed.
@@ -119,6 +135,11 @@ record() {
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   if [[ $# == 3 && $1 == record ]]; then
+    # CI uploads $BEP_DIR as a public artifact after this, the last step before the upload. Bazel
+    # wrote the build service's options into its event files and execution logs.
+    if ! bash "$script_dir/build-service.sh" redact "$BEP_DIR"; then
+      echo '::error::build-service.sh could not redact the event files.' >&2
+    fi
     record "$2" "$3"
   else
     echo 'usage: ci-build-and-test.sh record <producer> <run-id>' >&2
