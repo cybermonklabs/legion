@@ -6,6 +6,7 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "issues_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "a_new_issue_gets_its_default_assignee_test.go",
         "ask_roster_read_test.go",
@@ -91,6 +92,8 @@ go_test(
         "issue_list_equality_test.go",
         "issue_list_event_reset_test.go",
         "issue_list_include_steps_test.go",
+        "issue_list_native_steps_plans_test.go",
+        "issue_list_native_steps_test.go",
         "issue_list_order_index_test.go",
         "issue_list_plan_test.go",
         "issue_list_request_line_test.go",
@@ -214,6 +217,7 @@ go_test(
         "project_exclusion_roster_test.go",
         "project_gated_steps_test.go",
         "project_labels_test.go",
+        "project_list_visibility_test.go",
         "project_privacy_state_test.go",
         "project_proven_sessions_test.go",
         "project_rank_order_create_test.go",
@@ -286,9 +290,10 @@ go_test(
         "testdata/priority-list-main-ef59383e.sql",
     ],
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 3,  # keep
+    shards = 7,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -299,9 +304,8 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/going/agentwire",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/projectrepos",
         "//packages/envoy/internal/ciphertoken",
@@ -317,6 +321,8 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/asks/rows",
@@ -392,14 +398,12 @@ test_parts(
     capped_parts = [
         "alone_test",
         "cut_bounds_test",
-        "no_database_test",
     ],
     long_parts = [
         "alone_test",
         "cut_bounds_test",
         "dispatch_cli_test",
         "issue_list_stream_test",
-        "no_database_test",
         "norace_test",
     ],
 )
