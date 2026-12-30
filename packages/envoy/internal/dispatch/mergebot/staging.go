@@ -454,6 +454,11 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			jobs[i].Conclusion = string(cievidence.ConclusionTimedOut)
 		}
 	}
+	for _, name := range push.TimedOut {
+		if !slices.ContainsFunc(jobs, func(job RunJob) bool { return job.Name == name }) {
+			jobs = append(jobs, RunJob{Name: name, Status: "completed", Conclusion: string(cievidence.ConclusionTimedOut)})
+		}
+	}
 	if noResult && cievidence.Conclusion(pushRun.Conclusion) == cievidence.ConclusionCancelled && slices.ContainsFunc(jobs, func(job RunJob) bool { return cievidence.Conclusion(job.Conclusion).IsExactTimeout() }) {
 		var timedOut []string
 		for _, job := range jobs {
@@ -477,7 +482,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		}
 		failedJobs = failures.Jobs
 	}
-	if recovery := recoveryOf(jobs, failedJobs); recovery.Restart && !storedTimeout {
+	if recovery := recoveryOf(jobs, failedJobs); recovery.Restart {
 		return b.cancelStaging(ctx, s, push, recovery.Works, nil, PushOutsideCancel)
 	}
 	if completionErr != nil || pushRun.ID == 0 {
@@ -530,18 +535,11 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		if err != nil {
 			return false, err
 		}
-		timedOut := ""
-		if storedTimeout {
-			timedOut = push.TimedOut[0]
-		}
 		for _, job := range jobs {
 			if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
-				timedOut = job.Name
+				cause.Unknown, cause.UnknownNamesOnlyMembers = fmt.Sprintf("job %q exceeded its execution time limit", job.Name), false
 				break
 			}
-		}
-		if timedOut != "" {
-			cause.Unknown, cause.UnknownNamesOnlyMembers = fmt.Sprintf("job %q exceeded its execution time limit", timedOut), false
 		}
 	}
 	if state == RunGreen {

@@ -153,26 +153,33 @@ func TestStagingPushRunKeepsATimeoutWhenALaterJobsReadFails(t *testing.T) {
 	requirePushRunUnknownSplit(t, r)
 }
 
+type cancelsCounted struct {
+	mergebot.StagingStore
+	calls int
+}
+
+func (s *cancelsCounted) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
+	s.calls++
+	return s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works, named, reason)
+}
+
 // A confirmed timeout stored with a cancelled run's end is a result: a listing that no longer shows
-// the run past the start grace does not restart the staging.
+// the run past the start grace does not restart the staging, and the bot tries to store no lost run.
 func TestStagingPushRunKeepsATimeoutWhenTheListingLosesTheRun(t *testing.T) {
 	t.Parallel()
 	r, d := pushStagingRig(t)
 	d.completed, d.conclusion = true, "cancelled"
 	r.g.jobs[100] = timedOutPushJobs()
-	evidence := &failedTargetsRefusedOnce{StagingReads: r.g}
-	r.b.StagingGitHub = &timeoutReadOnce{StagingReads: evidence}
-	r.step(t)
-	if s := r.first(t); !evidence.refused || s.Verdict != "" || len(s.Pushes) != 1 || len(s.Pushes[0].TimedOut) != 1 {
-		t.Fatalf("the verdict was not deferred after the timeout was stored: refused=%t %+v", evidence.refused, s)
-	}
+	storeATimeoutAndDefer(t, r)
 	r.g.noRuns = true
 	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '11 minutes'`); err != nil {
 		t.Fatal(err)
 	}
+	counted := &cancelsCounted{StagingStore: r.s}
+	r.b.Stagings = counted
 	r.step(t)
-	if s := r.first(t); s.Verdict != "" || len(s.Pushes) != 1 || len(s.Cancels) != 0 {
-		t.Fatalf("a listing without the run restarted a staging with a stored timeout: %+v", s)
+	if s := r.first(t); counted.calls != 0 || s.Verdict != "" || len(s.Pushes) != 1 || len(s.Cancels) != 0 {
+		t.Fatalf("a listing without the run restarted a staging with a stored timeout: lost-work stores=%d %+v", counted.calls, s)
 	}
 	r.g.noRuns = false
 	r.step(t)

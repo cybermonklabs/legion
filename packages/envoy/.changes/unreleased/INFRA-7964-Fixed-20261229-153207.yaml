@@ -10,20 +10,19 @@ body: >-
   job of the run failed or GitHub cannot list its jobs. The one exception is a cancelled run with a
   job that GitHub stopped at its time limit, which stays failed work; the bot stores the jobs that
   the jobs read confirmed timed out with the run's end, so a later read that cannot confirm the
-  timeout still reads them so, and a later jobs read that fails or a listing without the run waits
-  instead of a restart; a later jobs list without the timed-out job keeps the timeout as the run's
-  cause. A push holds a stored timeout or stored lost work, never both, so a pod that read the push
-  before another stored its timeout cannot restart it. Lost work that a pod of an earlier build
-  stores after the timeout does not outrank it, and a run end that such a pod stored without the
-  timeout takes the timeout beside it. The bot acts on a no-result end in the step that sees it and
-  stores no completion for it first, so neither a later listing that fails nor a stop before the
-  recovery's write can lose it. A recovery that stopped after it stored its lost work is finished
-  from that stored work, and the next push's reason and the named pull requests stored with it, at
-  the next step, by the build-service tester too. The first lost work stored for a push is its
-  recovery, so a pod that read the push earlier stores no second one, and the store binds no run to
-  that push after it holds the work. The third push of a staging that ends with no result ends it,
-  whatever work named each end, and each member's departure names that end's cause, such as
-  `workflow (startup_failure)`.
+  timeout, or no longer lists such a job, still reads them so, and a later jobs read that fails or a
+  listing without the run waits instead of a restart. A push holds a stored timeout or stored lost
+  work, never both, so a pod that read the push before another stored its timeout cannot restart
+  it. Lost work that a pod of an earlier build stores after the timeout does not outrank it, and a
+  run end that such a pod stored without the timeout takes the timeout beside it. The bot acts on a
+  no-result end in the step that sees it and stores no completion for it first, so neither a later
+  listing that fails nor a stop before the recovery's write can lose it. A recovery that stopped
+  after it stored its lost work is finished from that stored work, and the next push's reason and
+  the named pull requests stored with it, at the next step, by the build-service tester too. The
+  first lost work stored for a push is its recovery, so a pod that read the push earlier stores no
+  second one, and the store binds no run to that push after it holds the work. The third push of a
+  staging that ends with no result ends it, whatever work named each end, and each member's
+  departure names that end's cause, such as `workflow (startup_failure)`.
 time: 2026-12-29T15:32:07Z
 custom:
   Issue: INFRA-7964

@@ -597,7 +597,7 @@ the jobs that the jobs read confirmed timed out with the run's end, and every la
 that push reads those jobs as timed out, so a later read that cannot confirm the timeout does not
 make the run a restart, even where the verdict waits for a later step. Nor does a later jobs read
 that fails or a run listing that no longer shows the run: the bot waits for the next read. Nor does
-a later jobs list that no longer shows the timed-out job: the stored timeout stays the run's cause. A
+a later jobs list that no longer shows the timed-out job: the bot reads that job as timed out. A
 push holds a stored timeout or stored lost work, never both: whichever a pod stores first, the store
 refuses the other, so a pod that read the push before another stored its timeout cannot restart
 it. During a rolling release a pod of the earlier build can still store lost work after the
