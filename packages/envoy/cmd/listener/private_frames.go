@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleframe"
@@ -21,25 +21,34 @@ const withheldFrameUnread = "frame_unread"
 
 const mailProjectCheckLifetime = 9 * time.Minute
 
+const slackSubjectPrefix = "notifications.slack."
+
+const (
+	slackOrigin = "slack"
+	otherOrigin = "other"
+)
+
 func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_private_frames_withheld_total",
-		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; project_not_held, a frame under a private subject that is no record's subject; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name, and at any time a frame under a private subject that is no valid record of its project; another_session_form, a copy on a per-session form that names another session or none; session_list, a session's list of topics and rights, the session's own included; dispatch_project_unread too, a role.undelivered of an event whose projects it does not say or that token does not name; program_topic_mismatch, a message on a program's topic whose envelope names another topic")
+		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; project_not_held, a frame under a private subject that is no record's subject; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name, and at any time a frame under a private subject that is no valid record of its project; another_session_form, a copy on a per-session form that names another session or none; session_list, a session's list of topics and rights, the session's own included; forged_topic, a frame whose topic or role mark names what the subject it is stored on does not, or cannot be read, or whose envelope holds a doubled field; dispatch_project_unread too, a role.undelivered of an event whose projects it does not say or that token does not name")
 }
 
-func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
-	origin := bus.KeepOf(msg.Subject, msg.Header).Origin
-	record := privateSubject(msg.Subject, origin) != ""
+func (m *sessionRelays) privateCheckedWithholds(sessionID, origin string, frame copyrules.StoredFrame) frameVerdict {
+	if refusal := frame.Refusal(); refusal != "" {
+		return frameDrops(refusal)
+	}
+	record := privateSubject(frame.Subject(), origin) != ""
 	if m.private == nil && !record {
 		return framePasses()
 	}
 	held := m.privateScope(sessionID)
-	scope := copyScopeOf(sessionID, msg.Subject, origin, msg.Data)
+	scope := checkedCopyScope(sessionID, origin, frame)
 	if verdict, record := privateRecordVerdict(scope, held.receives); record {
 		return m.privateRecordAccess(held, verdict, func(reader *privateReader) frameVerdict {
 			return reader.cut(sessionID, scope.readableText())
 		})
 	}
-	return privateFrameVerdict(held, m.private.current, scope)
+	return privateFrameVerdict(held, m.private.current, m.private.present, scope)
 }
 
 func (m *sessionRelays) privateScope(sessionID string) mailAccess {
@@ -80,7 +89,19 @@ func (m *sessionRelays) privateRecordAccess(held mailAccess, verdict frameVerdic
 	return privateEventVerdict(held, private, readable, checkEvent)
 }
 
-func privateFrameVerdict(held mailAccess, current func() (private []string, readable bool), scope copyScope) frameVerdict {
+func privateFrameVerdict(held mailAccess, current func() (private []string, readable bool), present func() bool, scope copyScope) frameVerdict {
+	if scope.refusal == "" {
+		if verdict := privateListVerdict(privateOriginFamily(scope.origin), present); verdict.action != framePass {
+			return verdict
+		}
+	}
+	return privateNamedVerdict(held, current, scope)
+}
+
+func privateNamedVerdict(held mailAccess, current func() (private []string, readable bool), scope copyScope) frameVerdict {
+	if scope.refusal != "" {
+		return frameDrops(scope.refusal)
+	}
 	named, text, err := privateFrameProjects(scope)
 	unread := ""
 	if err != nil {
@@ -92,6 +113,20 @@ func privateFrameVerdict(held mailAccess, current func() (private []string, read
 	return privateAccessVerdict(held, current, named, unread, func(reader *privateReader) frameVerdict {
 		return reader.cut(scope.reader, text)
 	})
+}
+
+func privateOriginFamily(origin string) string {
+	if channel, ok := strings.CutPrefix(origin, slackSubjectPrefix); ok && channel != "" {
+		return slackOrigin
+	}
+	return otherOrigin
+}
+
+func privateListVerdict(originFamily string, present func() bool) frameVerdict {
+	if originFamily != otherOrigin && !present() {
+		return frameGivesBack()
+	}
+	return framePasses()
 }
 
 func privateAccessVerdict(held mailAccess, current func() (private []string, readable bool), named []string, unread string, checkEvent func(*privateReader) frameVerdict) frameVerdict {
