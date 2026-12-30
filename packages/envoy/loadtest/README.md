@@ -230,7 +230,7 @@ Keep families in `loadtest_copy_progress` across phases; no sibling is invented.
 External (Cloud SQL) copies use `--recovery-point`/`--build-start`, or `--reuse-copy` to reuse a finished copy (`start`, `tenfold`); a copy in the pod outlives its run only as a snapshot (`--snapshot`, then `--from-snapshot`).
 Before its scrub's first write, a copy records digests of the scrub's code and rules, its seed and its `--private-projects`.
 A resumed or reused copy whose scrub left no such record, or was made with others, is refused: restore the dump afresh and copy it under a new copy id.
-Any change to the scrub's code or kept words, other than to a comment, makes earlier copies refuse; `start --reuse-copy` names no private projects, so it compares the rules and the seed alone.
+Any change to the scrub's code, paused triggers or kept words, other than to a comment, makes earlier copies refuse; `start --reuse-copy`, `snapshot`, `copy --resume` and `tenfold` also hold a finished copy to the projects that are private today, which `--private-projects` names.
 A database that holds one copy's census refuses every other copy id before it applies a migration or changes a row, since a second would move the times again and lose what the first recorded of the indexes and constraints it dropped.
 Go on with the copy id that the refusal names, or restore the dump afresh and copy it under a new one; a restore that no copy has counted takes any id.
 The copy's two probe projects, `PROBEA` and `PROBEB`, are public, since production has no private project and Dispatch answers by other paths while one exists.
