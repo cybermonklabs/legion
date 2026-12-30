@@ -2,8 +2,6 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":preview.bzl", "activity_preview_targets")
 
-# The read pool, its store lane and the service tests start worker processes and wait on their
-# restarts, so each runs as its own lane to keep every run inside a small test's 60 seconds.
 _POOL_TESTS = ["server/read-pool.test.ts"]
 
 _STORE_TESTS = ["server/read-pool-store.test.ts"]
@@ -16,8 +14,6 @@ _SERVICE_TESTS = [
     "server/warm.test.ts",
 ]
 
-# The first data set's warming state and the data age limit run as their own lane, to keep it and
-# the main lane each inside a small test's 60 seconds.
 _WARMING_TESTS = [
     "server/first-generation-service.test.ts",
     "server/first-generation-setup.test.ts",
@@ -110,7 +106,6 @@ _CONFIG = [
     "//packages/test-fixtures:srcs",
 ]
 
-# Each test lane holds only its own test files, so `bun test` runs those alone.
 _TEST_DATA = glob(
     _SOURCES,
     allow_empty = True,
