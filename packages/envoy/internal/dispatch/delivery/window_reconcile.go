@@ -732,7 +732,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	if err := r.pruneWindowFiles(ctx, repo); err != nil {
 		return whole, err
 	}
-	if !complete && codeOwnersOwed && !codeOwnersRead {
+	if readFile && !codeOwnersRead {
 		left = append(left, windowLeftCodeOwners)
 	}
 	stage = "prune checks"
@@ -766,7 +766,9 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	var readAt *time.Time
 	switch {
 	case complete:
-		readAt = &queue.started
+		if codeOwnersRead {
+			readAt = &queue.started
+		}
 	case !r.caughtUp(ctx, through):
 		left = append(left, windowLeftEvents)
 	case len(left) == 0:
@@ -829,7 +831,8 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 				when merge_window_repositories.mergeable_unknown_base is not distinct from $3 then merge_window_repositories.mergeable_unknown_reads + 1
 				else 1 end,
 			mergeable_unknown_base = case when not $15 then merge_window_repositories.mergeable_unknown_base when $17 then $3 end,
-			code_owners_owed = case when $14 and merge_window_repositories.base_sha = $6 then false else merge_window_repositories.code_owners_owed end
+			code_owners_owed = case when $14 and merge_window_repositories.base_sha = $6 then false
+				when $15 and not $14 then true else merge_window_repositories.code_owners_owed end
 		returning repo, default_branch, read_at
 		)
 		select prior.effective is distinct from `+store.RepositoryDefaultBranch+`

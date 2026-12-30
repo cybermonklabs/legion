@@ -9,8 +9,9 @@ import (
 )
 
 // GitHubReadBound limits the age of the repository's recorded GitHub observation.
-// A complete read records its start as read_at. A bounded repair pass renews read_at with its
-// start only after it settles the pending reads and catches up with the events through that start.
+// A complete read records its start as read_at after reading any CODEOWNERS file it needs.
+// A bounded repair pass renews read_at with its start only after it settles the pending reads
+// and catches up with the events through that start.
 // An older observation makes the repository unread and the window gives way.
 // Before any complete read, GiveWayUnreadSince uses persistent merge_window_passes.watched_at.
 // The first evaluator pass sets it. Pre-existing rows use the migration's time.

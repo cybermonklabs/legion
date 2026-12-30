@@ -232,7 +232,7 @@ func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) 
 				or (w.mergeable_unknown_reads between 1 and $4 and w.mergeable_unknown_base is not distinct from w.base_sha)
 				or w.repair_passes + 1 >= $2
 				or coalesce(w.complete_read_at <= clock_timestamp() - $3::interval, false)
-				or w.read_at <= clock_timestamp() - $5::interval
+				or (not w.code_owners_owed and w.read_at <= clock_timestamp() - $5::interval)
 			from merge_window_repositories w where w.repo = $1), true)`,
 		full, windowColdReadPeriods, windowColdReadAge, windowUnknownReads, windowCompleteReadByAge).Scan(&cold)
 	return cold, err
