@@ -606,14 +606,6 @@ func TestABaselineProofKeepsTheSourceRunnersAppliedTexts(t *testing.T) {
 	}
 }
 
-// stampedTable creates a table whose column at a baseline computes again: the baseline loads a
-// fixed value and its UPDATE sets now(), as the shipped baseline loads the cut's frozen literal and
-// computes graph_tuples.at again. The column is indexed, so each row the UPDATE sets is a new
-// version, not a HOT one, and leaves a dead item that only an index vacuum frees. The UPDATE sets
-// the first 100 of 20,000 rows, which lie on the first of the table's hundred or so pages, so a
-// plain VACUUM (INDEX_CLEANUP AUTO) finds dead items on fewer than 2% of its pages and skips index
-// vacuuming, as it does for graph_tuples in a grown database. The table has autovacuum off, so no
-// autovacuum frees them before the test counts them.
 func stampedTable(table string) string {
 	return "create table " + table + " (id integer primary key, at timestamptz not null) with (autovacuum_enabled = false);\n" +
 		"create index " + table + "_at on " + table + " (at);\n" +
@@ -694,7 +686,7 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 	}
 }
 
-var deadRows = regexp.MustCompile(`(\d+) (?:dead item identifiers|are dead but not yet removable)|tuples missed: (\d+) dead`)
+var deadRows = regexp.MustCompile(`(\d+) (?:dead item identifiers|are dead but not yet removable|dead from)`)
 
 func deadRowsOf(t *testing.T, store *Store, table string) int {
 	t.Helper()
@@ -720,7 +712,7 @@ func deadRowsOf(t *testing.T, store *Store, table string) int {
 		}
 		sum := 0
 		for _, count := range counts {
-			n, err := strconv.Atoi(count[1] + count[2])
+			n, err := strconv.Atoi(count[1])
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -728,6 +720,6 @@ func deadRowsOf(t *testing.T, store *Store, table string) int {
 		}
 		return sum
 	}
-	t.Fatalf("vacuum (verbose) %s reported no dead rows of its heap; notices: %q", table, notices)
+	t.Fatalf("the report of vacuum (verbose) %s does not name the figures of its dead rows; notices: %q", table, notices)
 	return 0
 }

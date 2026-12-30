@@ -1,5 +1,6 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load(":request_role_tests.bzl", "REQUEST_ROLE_TESTS", "request_role_tests")  # keep
 
 # gazelle:build_tags testhooks
 
@@ -36,6 +37,12 @@ _READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
 # keep
 _TABLE_CLASSES = ["TestEveryTableStatesItsClass"]
 
+# keep
+_FUNCTION_LIST = [
+    "TestTheFunctionListIsTheMigratedDatabases",
+    "TestTheMigrationsFunctionListIsTheMigrations",
+]
+
 go_library(
     name = "store",
     srcs = glob(
@@ -57,6 +64,7 @@ go_library(
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store/internal/sqlclass",
+        "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pgmigrate",
@@ -81,7 +89,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _DOWN_FILES + _READS_REST_ON + _TABLE_CLASSES + [
+        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _FUNCTION_LIST + [
             test
             for _, tests in RANKERS.values()
             for test in tests
@@ -133,6 +141,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/internal/functionlist",
         "//packages/envoy/internal/dispatch/store/internal/sqlclass",
         "//packages/envoy/internal/dispatch/store/internal/sqlparse",
+        "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
@@ -221,6 +230,22 @@ go_test_part(
 )
 
 # keep
+go_test_part(
+    name = "store_function_list_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_FUNCTION_LIST),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
+
+# keep
 [
     go_test_part(
         name = name,
@@ -271,7 +296,6 @@ filegroup(
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
-        "//packages/envoy/cmd/dispatch-migrate:__pkg__",
         "//packages/envoy/cmd/dispatch-seed:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/asof:__pkg__",
@@ -314,3 +338,6 @@ go_control_test(
     library = ":store",
     patch = "//scripts:e2e/testdata/issue-create-receiver-backfill.patch",
 )
+
+# keep
+request_role_tests()
