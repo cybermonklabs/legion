@@ -140,14 +140,14 @@ func endChangedPlanApprovals(ctx context.Context, tx pgx.Tx, issue string, previ
 			from workflow_task_carried_heads c
 			join workflow_run_reports r on r.id = c.receipt_id and r.issue_key = c.issue_key
 			join workflow_task_attempts a on a.id = r.run_id and a.issue_key = c.issue_key
-			where c.issue_key = $1 and c.joined_scopes is not null and not c.joined_withdrawn
+			where c.issue_key = $1 and c.joined_scopes is not null and (not c.joined_withdrawn or c.carry_kept)
 			  and c.landed_sha is null and a.task_key = any($2::text[])
 		)
 		update workflow_task_carried_heads c
-		set joined_withdrawn = true,
+		set joined_withdrawn = true, carry_kept = false,
 		    joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp(), e.observed_merge)
 		from ended e
-		where c.issue_key = $1 and c.landed_sha is null and not c.joined_withdrawn
+		where c.issue_key = $1 and c.landed_sha is null and (not c.joined_withdrawn or c.carry_kept)
 		  and (e.repository, e.pull_request, e.base_ref, e.base_sha, e.head_sha) =
 		      (c.repository, c.pull_request, c.base_ref, c.base_sha, c.head_sha)`, issue, changed, delivery.FinalizedEventType)
 	return err
@@ -288,13 +288,16 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 	return g.publishTaskCarry(ctx, tx, held, source.Task)
 }
 
+// withdrawJoinedCarry withdraws the joined approval of source's receipt at pull's head and base, and
+// the carry of every receipt there: a check failed, or a step the approval rested on no longer
+// passes. A carry that withdrawJoinedApprovalKeepingCarry kept is withdrawn too.
 func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull, base string, source *workflowstore.TaskAttempt) error {
 	changed, err := tx.Exec(ctx, `
 		update workflow_task_carried_heads c
-		set joined_withdrawn = true, joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp())
+		set joined_withdrawn = true, carry_kept = false, joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp())
 		where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3
 		  and c.base_ref = $4 and c.head_sha = $5 and c.base_sha = $6
-		  and not c.joined_withdrawn and c.landed_sha is null
+		  and (not c.joined_withdrawn or c.carry_kept) and c.landed_sha is null
 		  and exists (select from workflow_task_carried_heads source
 		      where (source.issue_key, source.repository, source.pull_request, source.base_ref, source.head_sha, source.base_sha) =
 		            (c.issue_key, c.repository, c.pull_request, c.base_ref, c.head_sha, c.base_sha)
@@ -307,4 +310,21 @@ func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *w
 		return tx.Commit(ctx)
 	}
 	return g.publishTaskCarry(ctx, tx, held, source.Task)
+}
+
+// withdrawJoinedApprovalKeepingCarry withdraws the joined approval of the receipt at head and base,
+// and keeps the carry of that receipt (carry_kept). It is for a head the producer did not report,
+// where only checks that CI does not run and that hold no result there fail (awaitsManualResults):
+// R41 asks their decider for a new result or a carry, and the merger, the decider when it made the
+// merge, needs the carry to get its task. The caller has proved the carry again in the same
+// transaction (recordTaskCarry). It answers whether a row changed.
+func withdrawJoinedApprovalKeepingCarry(ctx context.Context, tx pgx.Tx, issue, repo string, number int, baseRef, base, head, receipt string) (bool, error) {
+	changed, err := tx.Exec(ctx, `
+		update workflow_task_carried_heads c
+		set joined_withdrawn = true, carry_kept = true, joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp())
+		where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3 and c.base_ref = $4
+		  and c.base_sha = $5 and c.head_sha = $6 and c.receipt_id = $7::uuid and c.joined_scopes is not null
+		  and (not c.joined_withdrawn or not c.carry_kept) and c.landed_sha is null`,
+		issue, repo, number, baseRef, base, head, receipt)
+	return err == nil && changed.RowsAffected() != 0, err
 }
