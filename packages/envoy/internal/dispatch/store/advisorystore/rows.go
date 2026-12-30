@@ -607,10 +607,11 @@ var (
 	}
 	GoingPlanWrites = Row{
 		Name: "going-plan-writes", Key: single(extendedHash("going_plan_writes:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "One command-bar run's approved row execution and saved outcomes against duplicate calls, and each reversal's receipt against another reversal of that run.",
-		ChanceMeeting: chance64,
-		KeyCapturedAt: "cae6f56f",
-		Statements:    []Statement{{Exclusive, Transaction, goingPlanWritesSQL}, {Tried, Transaction, goingPlanWritesTry}},
+		Guards:            "One command-bar run's approved row execution and saved outcomes against duplicate calls, and each reversal's receipt against another reversal of that run.",
+		ChanceMeeting:     chance64,
+		KeyCapturedAt:     "cae6f56f",
+		Statements:        []Statement{{Exclusive, Transaction, goingPlanWritesSQL}, {Tried, Transaction, goingPlanWritesTry}},
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "8de5e50e"}},
 	}
 	ExternalLink = Row{
 		Name: "external-link", Key: single(extendedHash("external-link:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,

@@ -93,6 +93,11 @@ func TestACommentThePreviousReleaseWritesAfterTheBackfillReachesTheStore(t *test
 
 func commentAsThePreviousRelease(t *testing.T, database *store.Store, author model.Actor, replyTo, body string) (string, int64) {
 	t.Helper()
+	return commentOnAsThePreviousRelease(t, database, "CORE-1", author, replyTo, body)
+}
+
+func commentOnAsThePreviousRelease(t *testing.T, database *store.Store, issue string, author model.Actor, replyTo, body string) (string, int64) {
+	t.Helper()
 	ctx := context.Background()
 	encoded, err := json.Marshal(author)
 	if err != nil {
@@ -103,15 +108,15 @@ func commentAsThePreviousRelease(t *testing.T, database *store.Store, author mod
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	written := model.Comment{IssueKey: new("CORE-1"), Author: author, Body: body,
+	written := model.Comment{IssueKey: new(issue), Author: author, Body: body,
 		Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{}}
 	if replyTo != "" {
 		written.ReplyTo = &replyTo
 	}
 	if err := tx.QueryRow(ctx, `
-		insert into comments (issue_key, author, body, reply_to) values ('CORE-1', $1, $2, $3::uuid)
+		insert into comments (issue_key, author, body, reply_to) values ($4, $1, $2, $3::uuid)
 		returning id::text, created_at
-	`, encoded, body, written.ReplyTo).Scan(&written.ID, &written.CreatedAt); err != nil {
+	`, encoded, body, written.ReplyTo, issue).Scan(&written.ID, &written.CreatedAt); err != nil {
 		t.Fatalf("write the comment of %s: %v", author.ID, err)
 	}
 	kind := "comment.created"
@@ -122,7 +127,7 @@ func commentAsThePreviousRelease(t *testing.T, database *store.Store, author mod
 	if err != nil {
 		t.Fatalf("encode the %s event of %s: %v", kind, written.ID, err)
 	}
-	event, err := recordIssueEvent(ctx, tx, "CORE-1", kind, encoded, payload)
+	event, err := recordIssueEvent(ctx, tx, issue, kind, encoded, payload)
 	if err != nil {
 		t.Fatalf("append the %s event of %s: %v", kind, written.ID, err)
 	}
