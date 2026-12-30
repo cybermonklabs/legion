@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -11,9 +13,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
@@ -808,6 +812,67 @@ func (s *Service) RoomCapsForTest() (rooms, connections int) {
 	return s.roomCap, s.connectionCap
 }
 
+type roomSettleDue struct{ time.Time }
+
+func (d *roomSettleDue) arm(c clock.Clock, delay time.Duration) { d.Time = c.Now().Add(delay) }
+
+type settleSeams struct {
+	afterSettleLock         func(room string)
+	beforeSettleStart       func(room string)
+	afterSettleVersionWrite func(room string) error
+}
+
+func (seams *settleSeams) afterLock(room string) {
+	if seams.afterSettleLock != nil {
+		seams.afterSettleLock(room)
+	}
+}
+
+func (seams *settleSeams) beforeStart(room string) {
+	if seams.beforeSettleStart != nil {
+		seams.beforeSettleStart(room)
+	}
+}
+
+func (seams *settleSeams) afterVersionWrite(room string) error {
+	if seams.afterSettleVersionWrite != nil {
+		return seams.afterSettleVersionWrite(room)
+	}
+	return nil
+}
+
+type issueSeams struct {
+	beforeWakeRecords       func(room string)
+	afterWakeFoundNoRecord  func(room string)
+	beforeSocketIssueRecord func(room string)
+}
+
+func (seams *issueSeams) beforeWake(room string) {
+	if seams.beforeWakeRecords != nil {
+		seams.beforeWakeRecords(room)
+	}
+}
+
+func (seams *issueSeams) afterMissingRecord(room string) {
+	if seams.afterWakeFoundNoRecord != nil {
+		seams.afterWakeFoundNoRecord(room)
+	}
+}
+
+func (seams *issueSeams) beforeSocketRecord(room string) {
+	if seams.beforeSocketIssueRecord != nil {
+		seams.beforeSocketIssueRecord(room)
+	}
+}
+
+func (h *testHooks) nameSettlement(ctx context.Context, tx pgx.Tx) error {
+	if h == nil {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName)
+	return err
+}
+
 var (
 	// ErrSocketPausePoint refuses a pause at a point a document socket's token step has no seam for.
 	ErrSocketPausePoint = errors.New("unknown socket pause point")
@@ -882,6 +947,14 @@ func (s *Service) socketPause(ctx context.Context, room string, point SocketPaus
 	pause.hold(ctx)
 	s.log().Info("dispatch: test hook let a document socket's token step go on", "room", room, "point", string(point),
 		"socket_ended", ctx.Err() != nil)
+}
+
+func (s *Service) pauseBeforeToken(ctx context.Context, room string) {
+	s.socketPause(ctx, room, SocketPauseBeforeToken)
+}
+
+func (s *Service) pauseAfterTokenRead(ctx context.Context, room string) {
+	s.socketPause(ctx, room, SocketPauseAfterTokenRead)
 }
 
 // HoldFoldsForTest takes every slot in which a load folds a document, so each load waits for one inside its own read
