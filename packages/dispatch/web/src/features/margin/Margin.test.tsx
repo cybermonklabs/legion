@@ -1057,6 +1057,11 @@ test("an answered question anchored to the previous document stays out when Back
   const queryClient = marginQueryClient();
   queryClient.setQueryData(["issue", issue.key], issueWithNotes);
   seedMarginAsks(queryClient, [question, unanchoredAsk]);
+  await queryClient.invalidateQueries({
+    exact: true,
+    queryKey: issueAsksQuery(issue.key).queryKey,
+    refetchType: "none",
+  });
   queryClient.setQueryData(notesAsks, [question, unanchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
   for (const { id } of issueWithNotes.artifacts) {
@@ -1067,9 +1072,13 @@ test("an answered question anchored to the previous document stays out when Back
   const answerAsk = answerAskAnswers().mockResolvedValue(answered);
   const notesRead = Promise.withResolvers<IssueAskRow[]>();
   const issueRead = Promise.withResolvers<IssueAskRow[]>();
+  let issueReads = 0;
   const listIssueAsks = spyOn(api, "listIssueAsks").mockImplementation((_key, _state, document) => {
     if (document === notes.id) return notesRead.promise;
-    if (document === undefined) return issueRead.promise;
+    if (document === undefined) {
+      issueReads += 1;
+      return issueRead.promise;
+    }
     return Promise.resolve([askRow(unanchoredAsk)]);
   });
   const view = render(
@@ -1091,6 +1100,9 @@ test("an answered question anchored to the previous document stays out when Back
   try {
     const card = await marginAskCard(question.id, "needs-you");
     await user.click(await within(card).findByRole("radio", { name: "Ship" }));
+    expect(issueReads).toBe(0);
+    await user.click(within(view.container).getByRole("tab", { name: "Comments" }));
+    await waitFor(() => expect(issueReads).toBe(1));
     await user.click(within(card).getByRole("button", { name: /^Answer$/ }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalled());
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));

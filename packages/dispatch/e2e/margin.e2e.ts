@@ -828,7 +828,11 @@ test("on Dashboard the margin shows an answered ask from its document's read and
 });
 
 const marginQuestions = [
-  { quote: "quick", question: "Which detail leads the report?" },
+  {
+    quote: "quick",
+    question: "Which detail leads the report?",
+    options: [{ label: "Start with the finding" }, { label: "Start with the method" }],
+  },
   { quote: "brown", question: "Who confirms the result?" },
   { quote: "quick", question: "Which example belongs in the report?" },
   { quote: "brown", question: "What source supports the example?" },
@@ -844,8 +848,8 @@ async function seedMarginAskReads(overflowing = false) {
     title: "Margin ask reads",
   });
   const shown = overflowing ? marginQuestions : marginQuestions.slice(0, 2);
-  for (const { question, quote } of shown) {
-    await createAsk(issue.key, { anchor: { artifact: "spec", quote }, question }, session);
+  for (const { options, question, quote } of shown) {
+    await createAsk(issue.key, { anchor: { artifact: "spec", quote }, options, question }, session);
   }
   const other = await createAsk(issue.key, { question: answeredElsewhere }, session);
   await answerAsk(other.id, { expected_edited_at: null, selected: [], text: "The review team." });
@@ -950,6 +954,34 @@ test.describe("margin ask reads", () => {
       const form = panel.getByRole("form", { name: "Comment composer" });
       await expect(form.locator("blockquote")).toHaveText("fox");
       await expect(form.getByRole("textbox", { name: "Comment" })).toBeFocused();
+    });
+  });
+
+  // SLOW(>=2s): Open a real document mark straight into its thread and reveal the list.
+  test("returning from a phone thread reads the revealed list @phone-only", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 1024 });
+    const { issue, questions } = await seedMarginAskReads();
+    const comment = await createComment(
+      issue.key,
+      { anchor: { artifact: "spec", quote: "fox" }, body: "Review the last word." },
+      session
+    );
+    if (comment.anchor === null) throw new Error("The thread has no document mark.");
+    const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
+    const thread = page.getByRole("dialog", { name: "Thread" });
+    const panel = page.getByRole("dialog", { name: "Review panel" });
+    const comments = panel.getByRole("tab", { name: "Comments" });
+
+    await expectMark(page, comment.anchor.mark_id, "fox");
+    await markSpan(page, comment.anchor.mark_id).click();
+    await capture.expectNoWholeRead("opening one phone thread read the issue's asks", async () => {
+      await expect(thread.getByText("Review the last word.", { exact: true })).toBeVisible();
+      await expect(comments).toHaveCount(0);
+    });
+    await capture.expectWholeRead(questions, async () => {
+      await thread.getByRole("button", { name: "Back" }).click();
+      await expect(thread).toHaveCount(0);
+      await expect(comments).toBeVisible();
     });
   });
 
@@ -1075,6 +1107,39 @@ test.describe("margin ask reads", () => {
       });
     });
   }
+
+  // SLOW(>=2s): Put adjacent radio options across the fold, then let the browser move focus.
+  test("changing a radio option with an arrow key stays scoped", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 600 });
+    const { issue } = await seedMarginAskReads(true);
+    const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
+    const margin = page.getByRole("complementary", { name: "Review margin" });
+    const first = margin.getByRole("radio", { name: "Start with the finding" });
+    const next = margin.getByRole("radio", { name: "Start with the method" });
+    await first.evaluate((radio) => {
+      const list = radio.closest<HTMLElement>("[data-margin-sheet]");
+      if (list === null) throw new Error("The radio is outside the margin.");
+      list.scrollTop +=
+        radio.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom + 8;
+      radio.focus({ preventScroll: true });
+    });
+    await capture.expectNoWholeRead(
+      "positioning the radio warmed the whole-issue cache",
+      async () => {
+        await expect(first).toBeInViewport();
+        await expect(first).toBeFocused();
+        await expect(next).not.toBeInViewport();
+      }
+    );
+    const before = await margin.evaluate((list) => list.scrollTop);
+
+    await page.keyboard.press("ArrowDown");
+    await capture.expectNoWholeRead("an arrow key on one ask read the issue's asks", async () => {
+      await expect(next).toBeChecked();
+      await expect(next).toBeFocused();
+      await expect.poll(() => margin.evaluate((list) => list.scrollTop)).toBeGreaterThan(before);
+    });
+  });
 
   // SLOW(>=2s): Seed a scrollable list and check the whole-issue response after a keyboard scroll.
   test("scrolling the desktop list reads every ask", async ({ page }) => {

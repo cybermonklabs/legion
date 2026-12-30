@@ -119,7 +119,7 @@ export interface MarginSheetModel {
   };
   sheet: {
     closedByReader: (dialog: MarginDialog) => boolean;
-    closeThread: () => void;
+    closeThread: (revealList?: boolean) => void;
     expanded: boolean;
     reach: () => void;
     replySending: boolean;
@@ -258,14 +258,16 @@ export function MarginSheet({
     tab: tab.value,
     withoutCard: () => (sheet.closedByReader("thread") ? commentsTab.current : null),
   });
+  const listOpen = drawer ? drawerOpen : !compactSheet || sheet.expanded;
+  const closePhoneThread = () => sheet.closeThread(!collapsed && listOpen);
   const threadDialog = useDialog<HTMLElement>({
-    onClose: sheet.closeThread,
+    onClose: closePhoneThread,
     open: threadOpen,
     restoreFocusTo: () => (restoreThread() === null ? null : threadCard.target()),
   });
   const covered = collapsed || (isPhoneViewport && phoneThread !== undefined);
   useFootInset(dialog.containerRef, compactSheet && owner !== undefined && !sheet.expanded, "page");
-  const listVisible = !covered && (drawer ? drawerOpen : !compactSheet || sheet.expanded);
+  const listVisible = !covered && listOpen;
   const visibleIssueKey = listVisible && owner?.kind === "issue" ? owner.key : undefined;
   const listScroll = useRef<{ top: number; pageMark: number; byPress: boolean } | undefined>(
     undefined
@@ -361,9 +363,18 @@ export function MarginSheet({
         data-testid="margin-sheet"
         id="review-margin"
         onKeyDown={(event) => {
+          const { key, target } = event;
           if (
-            LIST_SCROLL_KEYS[event.key] === true &&
-            !isEditableTarget(event.target) &&
+            (key === "ArrowDown" || key === "ArrowUp") &&
+            target instanceof HTMLInputElement &&
+            target.type === "radio"
+          ) {
+            listScroll.current = undefined;
+            return;
+          }
+          if (
+            LIST_SCROLL_KEYS[key] === true &&
+            !isEditableTarget(target) &&
             movesTheReader(event.nativeEvent)
           ) {
             noteListScroll(event);
@@ -610,7 +621,7 @@ export function MarginSheet({
             ref={threadDialog.containerRef}
           >
             <header className={`flex items-center border-b px-4 py-3 ${borderDefault}`}>
-              <Button onClick={sheet.closeThread} pending={sheet.replySending} variant="ghost">
+              <Button onClick={closePhoneThread} pending={sheet.replySending} variant="ghost">
                 Back
               </Button>
             </header>
@@ -634,7 +645,7 @@ export function MarginSheet({
                 onSelect={() =>
                   onSelectCard(phoneThread.key, phoneThread.anchor?.block_id ?? undefined)
                 }
-                onToggle={sheet.closeThread}
+                onToggle={closePhoneThread}
                 owner={owner}
                 pendingAction={pendingActionIds.has(phoneThread.key)}
                 replyMutationKey={marginReplySendKey(phoneThread.key)}

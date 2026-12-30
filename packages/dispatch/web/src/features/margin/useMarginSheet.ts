@@ -173,11 +173,15 @@ export function useMarginSheet(
     sheetReplyKey,
     { untilDeadline: true }
   );
-  const closeThread = useCallback(() => {
-    if (sheetReplySendingNow()) return;
-    readerClosed.current.thread = true;
-    setSheetThreadKey(undefined);
-  }, [sheetReplySendingNow]);
+  const closeThread = useCallback(
+    (revealList = false) => {
+      if (sheetReplySendingNow()) return;
+      readerClosed.current.thread = true;
+      setSheetThreadKey(undefined);
+      if (revealList) reach();
+    },
+    [reach, sheetReplySendingNow]
+  );
   const marginRef = useRef<HTMLElement>(null);
   const issue = useQuery({
     ...issueQuery(issueKey, newPage),
@@ -406,8 +410,6 @@ export function useMarginSheet(
     (expanded?: boolean) => {
       const nextExpanded = expanded ?? !sheetExpanded;
       readerClosed.current.review = !nextExpanded;
-      // The panel can open for an individual card. The list controls and reader scroll call reach
-      // from the margin views when the reader deliberately accesses the list.
       if (nextExpanded && !sheetExpanded && visibleArtifactId !== undefined) {
         grantComposeFocus(visibleArtifactId);
       }
