@@ -327,11 +327,11 @@ func (s *server) stopSelectedTask(w http.ResponseWriter, r *http.Request, req Ta
 		if s.notOwned(w, r, recorded, owned, err) || s.notRecorded(w, r, recorded) {
 			return true
 		}
-		if _, ok := s.claimHolds(grant); !ok {
-			s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
+		if s.stopNotTaken(w, r, req.Issue) {
 			return true
 		}
-		if s.stopNotTaken(w, r, req.Issue) {
+		if _, ok := s.claimHolds(grant); !ok {
+			s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 			return true
 		}
 		closed, err := client.CloseTaskRelease(ctx, req.Issue, slot.Key, dispatch.TaskReleaseClose{

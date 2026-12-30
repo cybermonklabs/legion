@@ -525,13 +525,15 @@ each issue's pod (every role of it alike) and the image probe's.
   Remove the hash declarations and the dated shipment declaration before rolling back the daemon image.
 
 - **An arm's `plan`: how the issues drawn into it are done.**
-  `owner`'s issues take the plan their owner gives with `register_plan`, and `default`'s issues normally run the project's `default_steps`.
-  The owner of a `default` issue can edit only the text of a running task; any other `register_plan` call is answered `409 PLAN_REFUSED` with Dispatch's reason, "the recorded plan experiment allows only the default work task's text to change", and `stop_task` is answered `409 PLAN_NOT_TAKEN`.
+  `owner`'s issues take the plan their owner gives with `register_plan`, `default`'s issues normally run the project's `default_steps`, and an `owner-alone` issue is done by its owner alone, as both its implementer and its acceptance.
+  The owner of a `default` or `owner-alone` issue can change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record.
+  `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; when the plan's tasks are held in Dispatch, the reason is "the recorded plan experiment allows only the default work task's text to change".
+  `stop_task` of a task of a `default` issue is answered `409 PLAN_NOT_TAKEN`.
   The first step passes over an earlier plan without implementation work.
   If that would drop unmerged work, it keeps the plan instead.
   The `plan-not-taken` notice explains the choice.
   An experiment that names `plan` in one arm names it in every arm and is `unit: issue`, and at most one experiment of a project sets it;
-  the loader refuses an arm that names none beside one that does, such an experiment at `unit: tree`, a second experiment of the project that sets it, a word other than those two, and `owner-alone`, the owner doing the whole issue itself in one step, which this release does not carry out.
+  the loader refuses an arm that names none beside one that does, such an experiment at `unit: tree`, a second experiment of the project that sets it, and a word other than those three.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life, whatever the file says later.
 
 - **Which arm each model call ran in.**
