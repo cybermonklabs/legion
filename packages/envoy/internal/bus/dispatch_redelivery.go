@@ -38,9 +38,15 @@ type DispatchRedeliveryRequest struct {
 	Cause     string              `json:"cause,omitempty"`
 }
 
+// DispatchRedeliveryAnswer is Dispatch's answer to a DispatchRedeliveryRequest. For an admit, Held is
+// Dispatch's decision that a GitHub limit it keeps holds the hook's App calls, Wait is how long that
+// limit has left on Dispatch's database clock when it answered, and Until is when it ends on that
+// clock, for logs. A sweep that reads Held waits Wait on its own clock, so the two clocks need not agree.
 type DispatchRedeliveryAnswer struct {
-	OK    bool      `json:"ok"`
-	Until time.Time `json:"until,omitempty"`
+	OK    bool          `json:"ok"`
+	Held  bool          `json:"held,omitempty"`
+	Wait  time.Duration `json:"wait,omitempty"`
+	Until time.Time     `json:"until,omitempty"`
 }
 
 // RequestDispatchRedelivery asks Dispatch on a reply subject that is private to the cluster.
