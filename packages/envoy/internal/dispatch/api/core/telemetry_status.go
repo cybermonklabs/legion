@@ -23,7 +23,7 @@ type telemetryStatus struct {
 
 func telemetryStatusOf(reader *telemetry.Reader, private, privateCards bool, err error) telemetryStatus {
 	switch {
-	case reader == nil:
+	case reader == nil && !private:
 		note := telemetryNotConfiguredNote
 		return telemetryStatus{State: telemetryNotConfigured, Note: &note}
 	case private:
