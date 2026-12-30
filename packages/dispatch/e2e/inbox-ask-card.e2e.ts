@@ -18,6 +18,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { badgeOf, rewriteRule, rewriteText } from "./ask-card";
+import { CARD_PARTS, drawnParts, expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
 import { recordClipboard } from "./clipboard";
 import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { listTrigger, pickFromList } from "./filters";
@@ -666,6 +667,15 @@ test("the question and its first option stay where they are first drawn while th
   ).toEqual(drawn.map((box) => box.top));
 });
 
+const APPROVAL_PARTS = {
+  ...CARD_PARTS,
+  Approve: "[data-approval-request-approve]",
+  "a document's name": "[data-request-document] > :first-child",
+  "a document's tab": "[data-approval-document-tab]",
+  "a reply's words": "[data-ask-thread] [data-reply] p:not([data-quote-skip])",
+  "the document tabs": '[role="tablist"][aria-label="Document shown"]',
+} as const;
+
 for (const { covers, width } of [
   { covers: "one document", width: 1440 },
   { covers: "one document", width: 390 },
@@ -686,43 +696,42 @@ for (const { covers, width } of [
       await held;
       await route.continue();
     });
+    await watchParts(page, APPROVAL_PARTS);
     const card = await openCard(page, width, id);
     const named = card.locator("[data-request-document]");
-    const parts: Record<string, Locator> = {
-      "Alice's reply": card.getByText(ALICE_ASKS),
-      Approve: card.locator("[data-approval-request-approve]"),
-      "the first document's name": named.first().getByText("spec.md"),
-      "the question": card.locator("[data-ask-question]"),
-    };
-    if (two) {
-      parts["the document tabs"] = card.getByRole("tablist", { name: "Document shown" });
-      parts["the last document's name"] = named.last().getByText("verification.md");
-    }
-    const places = async () => {
-      const at: Record<string, number[]> = {};
-      for (const [what, part] of Object.entries(parts)) {
-        const box = await boxOf(part, what);
-        at[what] = [Math.round(box.left), Math.round(box.top)];
-      }
-      return at;
-    };
+    const document = card
+      .locator("[data-ask-documents]")
+      .getByRole("heading", { level: 1, name: firstApproved ? "Verification" : SPEC_HEADING });
     await expect(card.getByText(ALICE_ASKS)).toBeVisible();
+    await expect(named.first().getByText("spec.md")).toBeVisible();
+    await expect
+      .poll(async () => Object.keys(await drawnParts(page)), {
+        message: "the parts drawn while the documents' reads are held",
+      })
+      .toEqual(
+        expect.arrayContaining([
+          "Approve",
+          "a document's name",
+          "a reply's words",
+          "a reply's words 2",
+          "question",
+          ...(two
+            ? ["a document's name 2", "a document's tab", "a document's tab 2", "the document tabs"]
+            : []),
+        ])
+      );
+    await expect(document, "the document while its reads are held").toHaveCount(0);
     await twoFrames(page);
-    const drawn = await places();
     release();
-    await expect(
-      card
-        .locator("[data-ask-documents]")
-        .getByRole("heading", { level: 1, name: firstApproved ? "Verification" : SPEC_HEADING })
-    ).toBeVisible();
+    await expect(document).toBeVisible();
     if (two) {
       await expect(named).toHaveText([
         `spec.md v1 · ${firstApproved ? "Approved" : "Awaiting approval"}`,
         "verification.md v1 · Awaiting approval",
       ]);
     }
-    await page.waitForTimeout(1000);
-    expect(await places()).toEqual(drawn);
+    const at = `${width} px, an approval of ${covers}`;
+    expectOnePlaceEach(await settledParts(page, at), at);
   });
 }
 
