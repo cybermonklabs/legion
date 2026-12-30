@@ -43,7 +43,7 @@ export interface AskThreadFrame {
 function ThreadBodyPane({
   frame,
   ...pane
-}: ThreadBodyProps & { frame?: AskThreadFrame }): ReactNode {
+}: ThreadBodyProps & { frame?: AskThreadFrame; turnActions?: TurnActions }): ReactNode {
   return (
     <PaneFrame
       head={frame?.head ?? <ThreadPaneHead thread={pane.thread} />}

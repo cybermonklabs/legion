@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -121,8 +122,13 @@ func TestTheAskReadPlansItsBatchGenericAndLogsNoWarning(t *testing.T) {
 	}
 	heard.take()
 
-	if err := attachAskReadFields(ctx, reading.Pool, model.Actor{Kind: "user", ID: "alice"}, []*model.Ask{&ask}); err != nil {
+	var batch pgx.Batch
+	apply := queueOneAskCountsAndParts(ctx, &batch, model.Actor{Kind: "user", ID: "alice"}, ask.ID)
+	if err := reading.Pool.SendBatch(ctx, &batch).Close(); err != nil {
 		t.Fatalf("read the ask's fields: %v", err)
+	}
+	if err := apply([]*model.Ask{&ask}); err != nil {
+		t.Fatalf("apply the ask's fields: %v", err)
 	}
 	plans, others := heard.take()
 	if len(others) > 0 {
