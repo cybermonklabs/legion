@@ -13,6 +13,8 @@ export STUB_LOG=$work/commands RULE_LOG=$work/rules TMPDIR="$work/tmp #1"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 mkdir -p "$root/bazel" "$TMPDIR" "$work/trusted"
 cp "$script_dir/check-inventory.sh" "$script_dir/bazel_patterns.py" "$root/bazel/"
+# A remote executor's runfiles are read-only, and cp keeps their mode; the test rewrites these copies.
+chmod u+w "$root/bazel/check-inventory.sh" "$root/bazel/bazel_patterns.py"
 
 echo "case: apostrophes in the candidate's exclusion reasons"
 reader=$work/read-exclusions.sh

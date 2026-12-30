@@ -56,6 +56,8 @@ helperless_head=$(commit 'the proposed source')
 printf 'echo "the proposed helper ran"\n' > "$origin/bazel/check-inventory.sh"
 printf 'proposed module\n' > "$origin/bazel/size_ratchet.py"
 head=$(commit 'the proposed inventory helper')
+printf 'startup --output_base=/shared/output\n' > "$origin/bazel/ci.bazelrc"
+output_base_head=$(commit 'an rc line that names an output base')
 
 git -C "$origin" checkout -q main
 printf '2.0.0\n' > "$origin/.bazelversion"
@@ -83,6 +85,7 @@ removes_source_merge=$(git -C "$origin" commit-tree "$merge^{tree}" -p "$source_
 git -C "$origin" update-ref refs/pull/12/merge "$removes_source_merge"
 adds_source_merge=$(git -C "$origin" commit-tree "$source_merge^{tree}" -p "$new_base" -p "$head" -m merge)
 git -C "$origin" update-ref refs/pull/13/merge "$adds_source_merge"
+output_base_merge=$(merge_of "$new_base" "$output_base_head" 14)
 
 job_steps=('Find the comparison base' 'Verify CI helper paths' 'Check test inventory against the comparison base'
   'Check test inventory beside Build and test')
@@ -141,6 +144,11 @@ if missing:
     sys.exit(f"The background inventory lacks the foreground step's pull request line {missing[0]!r}")
 if commands[-6] != "(" or commands[-6:] != foreground[-6:]:
     sys.exit("The background inventory must end as the foreground step does, in the subshell that runs the inventory")
+# The inventory overlaps Build and test only between the background step and the wait right after it.
+names = [step.get("name") or step.get("wait") for step in steps]
+build = names.index("Build and test")
+if not names.index("Check test inventory beside Build and test") < build or names[build + 1] != "inventory-beside-build":
+    sys.exit("The background inventory must start before Build and test, and its wait must follow Build and test")
 PY
 
 checkout() {
@@ -241,6 +249,14 @@ for given in LEGION_BUILD_SERVICE=true LEGION_BUILD_SERVICE=false; do
   check "the job passes" "$(is "$(<"$work/package-${given#*=}/status")" 0)"
   in_foreground "package-${given#*=}"
 done
+
+echo "case: on the build service, the candidate has a Bazel rc line that names an output base"
+run_job output-base 14 "$new_base" "$output_base_merge" LEGION_PACKAGE_TESTS=required LEGION_BUILD_SERVICE=true \
+  ACTIONS_ID_TOKEN_REQUEST_URL=https://token.invalid
+check "the job passes" "$(is "$(<"$work/output-base/status")" 0)"
+check "the foreground step says why it keeps the inventory" \
+  "$(contains "$(<"$work/output-base/output")" 'The candidate may name a Bazel output base')"
+in_foreground output-base
 
 echo "case: the merge commit's first parent is outside the target branch"
 run_job outside 8 "$new_base" "$outside_merge"

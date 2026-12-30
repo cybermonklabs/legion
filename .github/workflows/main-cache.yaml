@@ -301,14 +301,22 @@ jobs:
           fi
           : "${LEGION_BASE_SHA:?Missing CI comparison base}"
           # With the build service's secret and an OIDC token, Build and test signs in (build-service.sh) and
-          # runs no action on this runner. On a pull request whose selection comes from ci-required.py, which
-          # reads no comparison server, the inventory then runs beside Build and test, in the next step, and
-          # the job fails at the wait after Build and test if it fails.
+          # sends its actions to the build service; only those that need this runner run here
+          # (bazel/remote/README.md). On a pull request whose selection comes from ci-required.py, which reads
+          # no comparison server, the inventory then runs beside Build and test, in the next step, and the job
+          # fails at the wait after Build and test if it fails. A Bazel rc line of the candidate that names an
+          # output base would give both Bazel servers one output base and its lock; then, or when Git cannot
+          # say, the inventory stays here, before Build and test.
           if [[ $GITHUB_EVENT_NAME == pull_request && -n ${LEGION_PACKAGE_TESTS:-} &&
                 ${LEGION_BUILD_SERVICE:-} == true && -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} ]]; then
-            printf 'LEGION_INVENTORY_BESIDE_BUILD=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
-            echo 'Build and test runs on the build service, so the next step checks the test inventory beside it.'
-            exit 0
+            output_base_line=0
+            git grep -q -E -e "^[[:space:]]*(startup[[:space:]].*)?[\"']?--output_base" -- || output_base_line=$?
+            if (( output_base_line == 1 )); then
+              printf 'LEGION_INVENTORY_BESIDE_BUILD=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+              echo 'Build and test runs on the build service, so the next step checks the test inventory beside it.'
+              exit 0
+            fi
+            echo 'The candidate may name a Bazel output base, which Build and test would share, so this step checks the test inventory.'
           fi
           if [[ "$GITHUB_EVENT_NAME" != pull_request && ${LEGION_MAIN_COMPARISON:-} != true ]]; then
             exec bash bazel/check-inventory.sh
