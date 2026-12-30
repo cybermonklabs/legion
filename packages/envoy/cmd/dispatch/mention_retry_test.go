@@ -130,7 +130,7 @@ func startMentionRetryRig(t *testing.T) *mentionRetryRig {
 	rig.process = startDispatchProcessWith(t, rig.database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: natsURL,
 		Env: map[string]string{
-			"ENVOY_URL": rig.listener.url, "DISPATCH_TEST_HOOKS": "1",
+			"ENVOY_URL": rig.listener.url,
 			"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": retrySweepInterval.String(),
 		},
 	})

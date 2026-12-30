@@ -39,9 +39,9 @@ func ServiceToken(t testing.TB, account string, issued time.Time) (token, file s
 	return token, file
 }
 
-// EndingLogins is a hub that lists one service and ends each of its logins two seconds after it
-// admits it, as the auth service ends one at its bound. The service's token outlives the test, so
-// only the server ends the connection and natscred's keeper never renews it.
+// EndingLogins is a hub that lists one service and gives each login a two-second lifetime on the
+// server's whole-second clock. The service's token outlives the test, so only the server ends the
+// connection and natscred's keeper never renews it.
 type EndingLogins struct {
 	*Hub
 	TokenFile string
@@ -61,7 +61,7 @@ func StartEndingLogins(t testing.TB, entry string) *EndingLogins {
 			return "", false, time.Time{}, time.Time{}, errors.New("not the token of the hub's one service")
 		}
 		ending.admitted.Add(1)
-		return endingAccount, false, issued, time.Now().Add(loginLife), nil
+		return endingAccount, false, issued, time.Now().Add(loginLife).Truncate(time.Second), nil
 	})
 	return ending
 }
