@@ -5,18 +5,15 @@ import { Link } from "react-router-dom";
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
 import { artifactQueryOptions } from "../../api/queries";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
-import { dsControlBox } from "../../components/design-controls";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
+import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
   linkHoverText,
   linkText,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { sharedDraftKey } from "../conversation/MentionField";
@@ -105,10 +102,6 @@ export function requestAwaitsDecision(documents: readonly RequestDocument[]): bo
   return documents.some(({ state }) => state !== "approved");
 }
 
-function awaitsReview(documents: readonly RequestDocument[]): boolean {
-  return documents.some(({ state }) => state === "awaiting" || state === "failed");
-}
-
 interface ApprovePress extends AskPress {
   readonly at: FormRefusalPress;
   readonly names: string;
@@ -141,12 +134,17 @@ function dropSentNote(askId: string, sent: string | undefined): void {
   }
 }
 
-function invalidateRequestReviewReads(queryClient: QueryClient, ask: Ask, lead: Artifact): void {
+function invalidateRequestReviewReads(
+  queryClient: QueryClient,
+  ask: Ask,
+  lead: Artifact | undefined
+): void {
   const keys = ownerReadKeys(ask);
+  const owner = lead ?? { issue_key: ask.issue_key, project: ask.approval_artifact?.project ?? "" };
   for (const { artifact_id: id } of approvalDocuments(ask.approval)) {
     const document =
       queryClient.getQueryData<Artifact>(["artifact", id]) ??
-      (id === lead.id ? lead : { id, issue_key: lead.issue_key, project: lead.project });
+      (id === lead?.id ? lead : { id, issue_key: owner.issue_key, project: owner.project });
     keys.push(...reviewReadKeys(document));
   }
 
@@ -223,22 +221,6 @@ export function RequestDocumentList({
   );
 }
 
-const APPROVE_LOOK = `${dsControlBox} font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`;
-
-export function HeldApprove(): ReactNode {
-  return (
-    // biome-ignore lint/plugin/native-control: the held twin of the foot's live Approve below, with its look, word and data hook; the design Button takes no className, so it cannot draw that look
-    <button
-      aria-disabled={true}
-      className={APPROVE_LOOK}
-      data-approval-request-approve=""
-      type="button"
-    >
-      {APPROVAL_REQUEST_WORDS.approve}
-    </button>
-  );
-}
-
 export function ApprovalRequestReview({
   artifact,
   ask,
@@ -250,7 +232,7 @@ export function ApprovalRequestReview({
   onRefusedPress,
   refusalShownBy,
 }: {
-  artifact: Artifact;
+  artifact: Artifact | undefined;
   ask: InboxRow;
   documents: readonly RequestDocument[];
   held?: boolean;
@@ -338,12 +320,10 @@ export function ApprovalRequestReview({
   const pending = approve.isPending || approve.keptPending;
   return (
     <>
-      {documents.some(({ state }) => state === "pending") ? (
-        <HeldApprove />
-      ) : awaitsReview(documents) ? (
+      {requestAwaitsDecision(documents) ? (
         <RefusableButton
           busy={pending ? APPROVAL_REQUEST_WORDS.approving : undefined}
-          held={held}
+          held={held || documents.some(({ state }) => state === "pending")}
           look="card"
           onPress={() =>
             submitGuard.guard(() => {

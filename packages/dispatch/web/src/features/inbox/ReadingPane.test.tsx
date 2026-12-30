@@ -2149,6 +2149,54 @@ for (const state of ["awaiting", "approved"] as const) {
   });
 }
 
+for (const [shape, ask, reads] of [
+  ["one document", () => approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS), ["artifact-1"]],
+  ["two documents", () => twoDocumentApproval(), ["artifact-1", "artifact-v"]],
+] as const) {
+  test(`Approve on a request of ${shape} keeps the focus it has while a document is read, and sends once each is read`, async () => {
+    await warmMarkdownRenderer();
+    const user = userEvent.setup();
+    const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+    const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+      async (_artifactId: string, number: number) => versionText(number, "# Spec\n")
+    );
+    const landing = {
+      "artifact-1": Promise.withResolvers<Artifact>(),
+      "artifact-v": Promise.withResolvers<Artifact>(),
+    };
+    const read = {
+      "artifact-1": phoneSpec("awaiting"),
+      "artifact-v": verificationDocument({ versions: [version(1), version(2)] }),
+    };
+    getArtifact.mockImplementation((id) => landing[id as keyof typeof landing].promise);
+    const stopFixup = emulateChromiumFocusFixup();
+    const { answered, client, view } = renderPane({ ask: ask() });
+    try {
+      const approve = within(heldFoot()).getByRole("button", { name: "Approve" });
+      act(() => approve.focus());
+      for (const id of reads) {
+        await waitFor(() => expect(getArtifact).toHaveBeenCalledWith(id));
+        expect(approve).toHaveAttribute("aria-disabled", "true");
+        await user.keyboard("{Enter}");
+        await act(async () => landing[id].resolve(read[id]));
+        await afterFrameAndTasks();
+        expect(approve).toHaveFocus();
+      }
+      await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled"));
+      expect(answerAsk).not.toHaveBeenCalled();
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(answered).toHaveLength(1));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+    } finally {
+      view.unmount();
+      stopFixup();
+      answerAsk.mockRestore();
+      getArtifactVersion.mockRestore();
+    }
+  });
+}
+
 test("Approve sends the note typed in the card's foot", async () => {
   await warmMarkdownRenderer();
   const user = userEvent.setup();

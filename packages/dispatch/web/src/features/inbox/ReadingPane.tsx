@@ -35,7 +35,6 @@ import { ApprovalDocumentFloor } from "./ApprovalDocumentFloor";
 import { DOCUMENT_READ_FAILED, DocumentTabs, VersionControl } from "./ApprovalDocumentPicks";
 import {
   ApprovalRequestReview,
-  HeldApprove,
   RequestAwaits,
   type RequestDocument,
   requestAwaitsDecision,
@@ -102,11 +101,11 @@ function ApprovalFoot({
   refusal,
   ...press
 }: ApprovalFootPress & {
-  artifact: Artifact;
+  artifact: Artifact | undefined;
   ask: InboxRow;
   onAnswered: AskAnswered;
 }): ReactNode {
-  const documents = useRequestDocuments(ask.approval, true);
+  const documents = useRequestDocuments(ask.approval, artifact !== undefined);
   return (
     <ApprovalRequestReview
       artifact={artifact}
@@ -116,21 +115,6 @@ function ApprovalFoot({
       onAnswered={onAnswered}
       {...press}
     />
-  );
-}
-
-function approvalFoot({
-  artifact,
-  ask,
-  onAnswered,
-}: {
-  artifact: Artifact | undefined;
-  ask: InboxRow;
-  onAnswered: AskAnswered;
-}): ((press: ApprovalFootPress) => ReactNode) | undefined {
-  if (artifact === undefined || ask.approval === undefined) return undefined;
-  return (press) => (
-    <ApprovalFoot artifact={artifact} ask={ask} onAnswered={onAnswered} {...press} />
   );
 }
 
@@ -493,9 +477,11 @@ function ApprovalBody({
       <AskCard
         approvalAwaits={requestAwaitsDecision(documents)}
         approvalFoot={
-          artifact === undefined && !failed
-            ? () => <HeldApprove />
-            : approvalFoot({ artifact, ask, onAnswered })
+          artifact === undefined && failed
+            ? undefined
+            : (press) => (
+                <ApprovalFoot artifact={artifact} ask={ask} onAnswered={onAnswered} {...press} />
+              )
         }
         approvalState={
           <ApprovalLines
