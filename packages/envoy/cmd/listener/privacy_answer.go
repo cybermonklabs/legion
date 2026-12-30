@@ -79,11 +79,15 @@ func (p *privacyAnswer) snapshot() *privacySnapshot {
 	if p == nil {
 		return nil
 	}
-	view := p.view.Load()
-	if !p.isCurrent(view) {
-		return nil
+	for {
+		view := p.view.Load()
+		if p.isCurrent(view) {
+			return view
+		}
+		if p.view.Load() == view {
+			return nil
+		}
 	}
-	return view
 }
 
 func (p *privacyAnswer) current() string {

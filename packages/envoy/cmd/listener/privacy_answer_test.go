@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -86,6 +87,41 @@ func losePrivacyAnswer(t *testing.T, answer *privacyAnswer) {
 	answer.refresh(t.Context())
 	if got := answer.current(); got != "" {
 		t.Fatalf("a refused read left the privacy answer %q, want it unknown", got)
+	}
+}
+
+func readAnswers(t *testing.T, values ...string) *privacyAnswer {
+	t.Helper()
+	answer := newPrivacyAnswer(nil, logging.New("test"))
+	answer.clock = clocktest.New(time.Now())
+	for _, value := range values {
+		answer.read = refusedPrivacyRead
+		if value != "" {
+			answer.read = func(context.Context, *bus.Client) (bus.LeaderEntry, error) {
+				return bus.LeaderEntry{Kind: bus.LeaderPut, Value: []byte(value)}, nil
+			}
+		}
+		answer.refresh(t.Context())
+		if got := answer.current(); got != value {
+			t.Fatalf("the privacy answer after a read of %q = %q", value, got)
+		}
+	}
+	return answer
+}
+
+func TestAnAnswerStoredWhileTheLastOneEndsIsTheAnswer(t *testing.T) {
+	t.Parallel()
+	answer, later := readAnswers(t, bus.PrivacyAnswerOpen), clocktest.New(time.Now().Add(privacyAnswerLifetime))
+	answer.clock = later
+	refresh := sync.OnceFunc(func() {
+		answer.view.Store(&privacySnapshot{value: bus.PrivacyAnswerRestricted, started: later.Now(), wall: later.Now().Round(0)})
+	})
+	answer.wallNow = func() time.Time {
+		refresh()
+		return later.Now()
+	}
+	if got := answer.current(); got != bus.PrivacyAnswerRestricted {
+		t.Fatalf("the privacy answer read while a fresh one took the place of the one that ended = %q, want %q", got, bus.PrivacyAnswerRestricted)
 	}
 }
 
