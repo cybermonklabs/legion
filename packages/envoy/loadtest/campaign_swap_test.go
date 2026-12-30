@@ -77,6 +77,42 @@ func TestCampaignRefusesTheSwapWhileARunWaitsForAPlace(t *testing.T) {
 	}
 }
 
+type swapAnswerWatch struct {
+	*fakeCampaignCluster
+	seen func(name string)
+}
+
+func (w swapAnswerWatch) SwapAnswer(ctx context.Context, name, answer string) error {
+	w.seen(name)
+	return w.fakeCampaignCluster.SwapAnswer(ctx, name, answer)
+}
+
+// In a counted campaign the second runs, planned once first runs passed, wait for the places that the
+// other first runs still hold: the swap's host among those is refused for them, and ends. The state saved
+// before the answer names the runs that wait, since the times of the ask and of a freed place can be equal.
+func TestCampaignRefusesTheSwapWhileASecondRunWaitsForAPlace(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, map[string][]string{"n4-48-inrow/first": {"swap-early"}})
+	queued := map[string][]string{}
+	watch := swapAnswerWatch{tc.cluster, func(name string) {
+		for _, j := range tc.stateNow().Jobs {
+			if j.Role == campaignRoleShape && j.State == jobQueued {
+				queued[name] = append(queued[name], j.Shape+"/"+string(j.Kind))
+			}
+		}
+	}}
+	if err := tc.runOn(watch, tc.tools, tc.start...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	host := jobOfState(tc.stateNow(), campaignSwapShape, shapeKindFirst)
+	if host == nil || host.Swap == nil || host.Swap.Answer != swapSkip || !strings.Contains(host.Swap.Why, "a run waits for a place") {
+		t.Fatalf("n4-48-inrow's first run is %+v, want its swap refused for a run that waits for a place", host)
+	}
+	if !slices.ContainsFunc(queued[host.Name], func(run string) bool { return strings.HasSuffix(run, "/"+string(shapeKindSecond)) }) {
+		t.Errorf("the runs %v waited when n4-48-inrow's swap was refused, want a second run among them; the campaign printed:\n%s", queued[host.Name], &tc.out)
+	}
+}
+
 // The swap starts only after its host's owed recall attempt and where no recall result of its copy
 // waits for INFRA-7302's fix or decision.
 func TestCampaignRefusesTheSwapWhileItsCopysCheckIsOwedOrWaitsForAFix(t *testing.T) {
@@ -322,12 +358,17 @@ func TestCampaignDryRunPostsTheSwapsFirstCommands(t *testing.T) {
 	}
 }
 
-// A dry run whose host of the swap's first commands is refused them (here a run waits for a place
-// when it asks) fails at its end, naming the host and its refusal, as it fails on a mark at item 2's
-// bound; its result still posts the refusal.
+// A dry run whose host of the swap's first commands is refused them (here, with one place, a run waits
+// for it when the host asks) fails at its end, naming the host and its refusal, as it fails on a mark
+// at item 2's bound; its result still posts the refusal.
 func TestCampaignDryRunFailsWhereNoHostRanTheSwapsFirstCommands(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"n4-48-inrow/first": {"swap-early"}})
+	table := testShapeTable()
+	table["shapes"] = []any{testTableShapeAt(table, 0), testTableShapeAt(table, 2), testTableShapeAt(table, 4)}
+	table["fleet"].(map[string]any)["places"] = 1
+	table["fleet"].(map[string]any)["larger"].(map[string]any)["places"] = 1
+	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
 	err := tc.run(testDryRunStart(tc.start)...)
 	host := jobOfState(tc.stateNow(), campaignSwapShape, shapeKindFirst)
 	if host == nil || err == nil || !strings.Contains(err.Error(), "the dry run fails") || !strings.Contains(err.Error(), host.Name) ||
@@ -348,8 +389,8 @@ func TestCampaignDryRunEndsWithNoSwapWhereItsTableHoldsNoShapeToHostIt(t *testin
 	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
 	err := tc.run(append(dropFlags(testDryRunStart(tc.start), "-aprime-sql"), "-one-recall-check", "-no-controls")...)
 	st := tc.stateNow()
-	if err != nil || st.Outcome == nil || st.Outcome.Named == "" {
-		t.Fatalf("the dry run with no %s ended with %v and %+v, want a named shape; it printed:\n%s", campaignSwapShape, err, st.Outcome, &tc.out)
+	if err != nil || st.Outcome == nil || st.Outcome.Ended == "" {
+		t.Fatalf("the dry run with no %s ended with %v and %+v, want its runs ended; it printed:\n%s", campaignSwapShape, err, st.Outcome, &tc.out)
 	}
 	if b, err := os.ReadFile(filepath.Join(tc.state, campaignResultFile)); err != nil || strings.Contains(string(b), campaignSwapShape) {
 		t.Errorf("%s names a shape its table does not hold (%v):\n%s", campaignResultFile, err, b)

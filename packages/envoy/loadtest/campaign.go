@@ -1079,6 +1079,7 @@ type campaignOutcome struct {
 	Named       string    `json:"named,omitempty"`
 	Provisional string    `json:"provisional,omitempty"`
 	Stopped     string    `json:"stopped,omitempty"`
+	Ended       string    `json:"ended,omitempty"`
 }
 
 type campaignDecision struct {
@@ -1115,7 +1116,7 @@ type campaignTools interface {
 	HarnessHelp(ctx context.Context, binary string) (string, error)
 	MergeBase(ctx context.Context, repo, commit string) (string, error)
 	ImageDigest(ctx context.Context, image, tag string) (string, error)
-	UnruledTables(ctx context.Context, dsnFile string) ([]string, error)
+	UnruledTables(ctx context.Context, dsnFile, repo, commit string) ([]string, error)
 	Catalog(ctx context.Context, clusterSh, namespace, image, out string) error
 	MeaningBounds(ctx context.Context, binary, repo, commit, out string, constants []string) (string, error)
 	ListInstances(ctx context.Context, project, prefix string) ([]json.RawMessage, error)
@@ -1318,7 +1319,7 @@ func (c *campaign) run(ctx context.Context) error {
 	if c.st.CheckFault != "" {
 		return errors.New(c.st.CheckFault)
 	}
-	if c.st.Outcome.Named != "" && c.st.Config.DryRun {
+	if (c.st.Outcome.Named != "" || c.st.Outcome.Ended != "") && c.st.Config.DryRun {
 		c.say("%s; %s, %s and %s are in %s", strings.TrimSuffix(c.dryRunOutcome(""), "."), campaignResultFile, campaignPostDatabase, campaignPostStorage, c.dir)
 		return nil
 	}
@@ -1807,7 +1808,7 @@ func (c *campaign) job(name string) *campaignJob {
 
 func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 	if d.RulesChecked == nil {
-		unruled, err := c.tools.UnruledTables(ctx, c.st.Config.RulesSeedDSNFile)
+		unruled, err := c.tools.UnruledTables(ctx, c.st.Config.RulesSeedDSNFile, c.st.Config.Repo, d.ServerCommit)
 		if err != nil {
 			return fmt.Errorf("check the migrated seed's copy rule coverage: %w", err)
 		}
@@ -6203,6 +6204,8 @@ func (c *campaign) announceStops(rep campaignReport) {
 	}
 }
 
+// nextWave saves a wave's decision in one save with its queued runs: a decision alone in the state would
+// read, on a resume, as a wave whose runs were made. No Job is made before that save.
 func (c *campaign) nextWave(ctx context.Context, d *campaignDump) error {
 	rep, err := c.latestReport()
 	if err != nil {
@@ -6220,11 +6223,12 @@ func (c *campaign) nextWave(ctx context.Context, d *campaignDump) error {
 	if len(c.st.Reports) > 0 {
 		decision.Report = c.st.Reports[len(c.st.Reports)-1]
 	}
-	c.st.Decisions = append(c.st.Decisions, decision)
 	switch {
 	case outcome != nil:
+		c.st.Decisions = append(c.st.Decisions, decision)
 		return c.end(*outcome)
 	case done != "":
+		c.st.Decisions = append(c.st.Decisions, decision)
 		d.Done = done
 		return c.save()
 	}
@@ -6302,6 +6306,7 @@ func (c *campaign) nextWave(ctx context.Context, d *campaignDump) error {
 	}
 	if (dumpStart || len(c.st.Reports) == 0) && !slices.Contains(fits, true) {
 		d.Done = fmt.Sprintf("no run of dump %d's wave %d can be cloned and patched within its 24 hours, from %s", d.Index, number, stampUTC(c.now()))
+		c.st.Decisions = append(c.st.Decisions, decision)
 		return c.save()
 	}
 	var starting []campaignPlannedRun
@@ -6336,7 +6341,7 @@ func (c *campaign) nextWave(ctx context.Context, d *campaignDump) error {
 		}
 		c.st.Jobs = append(c.st.Jobs, j)
 	}
-	c.st.Waves = append(c.st.Waves, w)
+	c.st.Waves, c.st.Decisions = append(c.st.Waves, w), append(c.st.Decisions, decision)
 	return c.save()
 }
 
@@ -6517,8 +6522,16 @@ func (c *campaign) planCopies(d *campaignDump, runs []campaignPlannedRun) []stri
 	return args
 }
 
+// decide plans no second run in a dry run, which chooses no shape: each shape is a run through every step,
+// made again only where it was void or failed. The cases judged so far cannot stop a dry run whose other
+// shapes still go on or wait for a place, since each shape's run is what the dry run is for.
 func (c *campaign) decide(rep *campaignReport, d *campaignDump, dumpStart bool) ([]campaignPlannedRun, *campaignOutcome, string) {
 	if rep != nil && rep.CampaignStopped != nil {
+		if c.st.Config.DryRun && len(rep.Cases) > 0 && slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool {
+			return j.Role == campaignRoleShape && j.Dump == d.Index && !j.Decided
+		}) {
+			return nil, nil, ""
+		}
 		return nil, &campaignOutcome{Stopped: *rep.CampaignStopped}, ""
 	}
 	if rep != nil && rep.TakeAgain != nil && c.st.Taken != "" {
@@ -6628,8 +6641,10 @@ func (c *campaign) decide(rep *campaignReport, d *campaignDump, dumpStart bool) 
 			}
 		}
 		if named == "" {
-			for _, name := range rep.SecondRuns {
-				add(name, shapeKindSecond, nil)
+			if !c.st.Config.DryRun {
+				for _, name := range rep.SecondRuns {
+					add(name, shapeKindSecond, nil)
+				}
 			}
 			for _, cs := range rep.Cases {
 				if cs.LadderNext && cs.LadderName != nil {
@@ -6712,6 +6727,11 @@ func (c *campaign) decide(rep *campaignReport, d *campaignDump, dumpStart bool) 
 		case len(none) == len(rep.Cases):
 			return nil, &campaignOutcome{Stopped: "no case names a shape (" + strings.Join(none, "; ") + "): no candidate meets the database's CPU and search limits; take the table to the parent's architect"}, ""
 		}
+	}
+	if c.st.Config.DryRun && !slices.ContainsFunc(c.table.Shapes, func(s tableShape) bool {
+		return !slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRoleShape && j.Shape == s.Name && j.Judged })
+	}) {
+		return nil, &campaignOutcome{Ended: "each shape's run is made and judged"}, ""
 	}
 	return nil, &campaignOutcome{Stopped: "no shape is named and no run is left to make"}, ""
 }
@@ -7160,6 +7180,8 @@ func (c *campaign) dryRunOutcome(at string) string {
 		text += " Its runs have not ended."
 	case o.Named != "":
 		text += " Its runs followed the campaign's rule until it ended at " + o.Named + ", which is no choice of a shape."
+	case o.Ended != "":
+		text += " Its runs ended: " + o.Ended + "."
 	default:
 		text += " Its runs stopped: " + o.Stopped + "."
 	}
@@ -7755,7 +7777,8 @@ In order:
      Its default is 12h, and prepare records its delete time in prepare.json.
      A meaning-graph build still running five minutes before that time stops preparation.
   2. On each dump, before its first restore, the copy's table and column classification
-     (copyCatalogRuleFailures) on -rules-seed-dsn-file, a seed the run's build migrated, and
+     (copyCatalogRuleFailures) on -rules-seed-dsn-file, a seed the run's build migrated (one
+     without -server-commit's newest migration is refused), and
      -harness-loadgen's meaning-bounds -repo -commit at -server-commit, whose bounds by kind (and
      record) state.json keeps for the dump. Then the
      dump's copies at once, as prepare Jobs: the prepared copy on PD_SSD at -copy-tier, the A'
@@ -8407,7 +8430,7 @@ A common defect stays held until -first-passed.`)
 				if !newDump {
 					return fmt.Errorf("-taken %s reopens the ended campaign for its second run on the next dump: give the dump's flags", *taken)
 				}
-				last.Done = cmp.Or(last.Done, "the campaign ended: "+cmp.Or(st.Outcome.Named, st.Outcome.Stopped))
+				last.Done = cmp.Or(last.Done, "the campaign ended: "+cmp.Or(st.Outcome.Named, st.Outcome.Stopped, st.Outcome.Ended))
 				st.Outcome, st.InstancesAfter = nil, ""
 			}
 		}
@@ -8456,7 +8479,7 @@ A common defect stays held until -first-passed.`)
 		}
 		if newDump {
 			if newHead && !serverFix && st.Outcome != nil {
-				last.Done = cmp.Or(last.Done, "the campaign stopped: "+st.Outcome.Stopped)
+				last.Done = cmp.Or(last.Done, "the campaign stopped: "+cmp.Or(st.Outcome.Stopped, st.Outcome.Ended))
 				st.Outcome, st.InstancesAfter = nil, ""
 			}
 			switch {
@@ -10196,8 +10219,32 @@ func parseMeaningBounds(out string) ([]string, json.RawMessage, error) {
 	return bounds, record, nil
 }
 
-func (podCampaignTools) UnruledTables(ctx context.Context, dsnFile string) ([]string, error) {
+func newestCampaignMigration(repo, commit string) (int64, error) {
+	names, err := gitOutput(repo, "ls-tree", "--name-only", commit, "--", campaignMigrations+"/")
+	if err != nil {
+		return 0, err
+	}
+	var newest int64
+	for _, name := range strings.Fields(names) {
+		number, _, _ := strings.Cut(filepath.Base(name), "_")
+		if version, err := strconv.ParseInt(number, 10, 64); err == nil && strings.HasSuffix(name, ".up.sql") {
+			newest = max(newest, version)
+		}
+	}
+	if newest == 0 {
+		return 0, fmt.Errorf("commit %s holds no migration in %s", commit, campaignMigrations)
+	}
+	return newest, nil
+}
+
+// UnruledTables answers only for a seed on the server's newest schema: an older or empty one lacks the
+// very tables that may have no rule.
+func (podCampaignTools) UnruledTables(ctx context.Context, dsnFile, repo, commit string) ([]string, error) {
 	b, err := os.ReadFile(dsnFile)
+	if err != nil {
+		return nil, err
+	}
+	newest, err := newestCampaignMigration(repo, commit)
 	if err != nil {
 		return nil, err
 	}
@@ -10206,6 +10253,18 @@ func (podCampaignTools) UnruledTables(ctx context.Context, dsnFile string) ([]st
 		return nil, fmt.Errorf("open the seed: %w", err)
 	}
 	defer database.Pool.Close()
+	var recorded bool
+	if err := database.Pool.QueryRow(ctx, `select to_regclass('public.schema_migrations') is not null`).Scan(&recorded); err != nil {
+		return nil, fmt.Errorf("read the seed's migrations: %w", err)
+	}
+	if recorded {
+		if err := database.Pool.QueryRow(ctx, `select exists (select from public.schema_migrations where version = $1)`, newest).Scan(&recorded); err != nil {
+			return nil, fmt.Errorf("read the seed's migrations: %w", err)
+		}
+	}
+	if !recorded {
+		return nil, fmt.Errorf("the database of -rules-seed-dsn-file has not run migration %d, the newest of the server commit %s, so a table that no copy rule covers could be missing from it: migrate it with the run's build", newest, commit)
+	}
 	return copyCatalogRuleFailures(ctx, database.Pool, false)
 }
 

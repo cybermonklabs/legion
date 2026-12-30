@@ -478,9 +478,9 @@ part_prewindow_copies() {
 local fake_image rates utc_rates bgbase hook got
 prewindow_setup
 run_cluster replay-mix --namespace "$ns" pn --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
-  --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-no-record "the test's day holds no delivery"
+  --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-no-record "the test's command sends none; its day may hold deliveries"
 ((RC == 0)) || fail "replay-mix --webhook-no-record exited $RC: $(tail -n 3 "$tmp/out")"
-grep -qF "replay-mix pn: no webhook sender runs, in the pre-window phase or the window, since the named day holds no delivery to production's listener: the test's day holds no delivery" "$tmp/out" ||
+grep -qF "replay-mix pn: no webhook sender runs, in the pre-window phase or the window: the test's command sends none; its day may hold deliveries" "$tmp/out" ||
   fail "replay-mix --webhook-no-record did not say why no sender runs: $(grep -F webhook "$tmp/out")"
 ! grep -qE '^webhooks(-phase)?-pn ' "$fake/runner-starts" || fail "replay-mix --webhook-no-record started a webhook sender"
 got=$(grep '^phase-pn ' "$fake/runner-starts") || fail "the phase with no webhook record ran no loadgen run"

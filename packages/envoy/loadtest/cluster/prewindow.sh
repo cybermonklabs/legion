@@ -52,7 +52,7 @@ prewindow_check_opts() {
   fi
   if [ -n "${OPT[webhook-rates]:-}" ]; then
     [ -z "${OPT[webhook-no-record]:-}" ] ||
-      die "$cmd: --webhook-rates and --webhook-no-record were both given: the words of --webhook-no-record state that the named day holds no delivery, and --webhook-rates holds its deliveries"
+      die "$cmd: --webhook-rates and --webhook-no-record were both given: the words of --webhook-no-record state why the run sends no delivery, and --webhook-rates holds the deliveries it sends"
     [ -f "${OPT[webhook-rates]}" ] || die "$cmd: --webhook-rates '${OPT[webhook-rates]}' is not a file"
     jq -e '(.source | type) == "string" and (.deliveries | type) == "array" and (.deliveries | length) > 0' "${OPT[webhook-rates]}" >/dev/null 2>&1 ||
       die "$cmd: --webhook-rates '${OPT[webhook-rates]}' is not loadgen webhook-rates' file of a day's deliveries"
@@ -73,7 +73,7 @@ webhook_rates_needed() {
     return 0
   fi
   [ "$load" = true ] && [ -z "${OPT[webhook-rates]:-}${OPT[webhook-no-record]:-}" ] || return 0
-  die "$cmd: a run with --github-fake that stands for production's load (tenfold of production's data, or the pre-window phase of --background-multiple) needs --webhook-rates FILE, the named day's deliveries to production's listener, or --webhook-no-record WHY, the words that state the day holds none: the webhook sender is the only producer of what CI verify and the intakes work on"
+  die "$cmd: a run with --github-fake that stands for production's load (tenfold of production's data, or the pre-window phase of --background-multiple) needs --webhook-rates FILE, the named day's deliveries to production's listener, or --webhook-no-record WHY, the words that state why the run sends none: the webhook sender is the only producer of what CI verify and the intakes work on"
 }
 
 background_multiple_fits() {
