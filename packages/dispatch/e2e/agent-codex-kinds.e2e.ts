@@ -54,12 +54,12 @@ const TOOL_HEADERS: Readonly<Record<string, ToolHeaders>> = {
     running: "image_generation running",
   },
   "search-call": {
-    ended: "tool_search done",
-    running: "tool_search running",
+    ended: "find the project tool done",
+    running: "find the project tool running",
   },
   "shell-call": {
-    ended: "local_shell done",
-    running: "local_shell running",
+    ended: "printf shell done",
+    running: "printf shell running",
   },
   "web-search": {
     ended: "Codex rollout format done",
@@ -233,7 +233,10 @@ function readRows(rows: Locator): Promise<ShownRow[]> {
           tools: parts("agent-tool-call").map((card) => ({
             args: card.querySelector("pre:not([data-testid])")?.textContent ?? null,
             header: collapse(card.querySelector("button")?.innerText ?? ""),
-            output: card.querySelector('[data-testid="agent-tool-result"]')?.textContent ?? null,
+            output:
+              card.querySelector(
+                '[data-testid="agent-tool-result"], [data-testid="agent-terminal-output"]'
+              )?.textContent ?? null,
           })),
           words: collapse(words.map((child) => (child as HTMLElement).innerText).join("\n")),
         };
