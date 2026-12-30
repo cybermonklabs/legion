@@ -632,7 +632,8 @@ func (r *buildRig) restart(edit func(*BuildTester)) {
 	r.stopWatch()
 	old := r.tester
 	r.tester = &BuildTester{Settings: old.Settings, Manager: old.Manager, Worker: old.Worker, Bucket: old.Bucket,
-		Journal: old.Journal, Clock: old.Clock, PublishTargetReports: old.PublishTargetReports}
+		Journal: old.Journal, Log: old.Log, Clock: old.Clock, PublishTargetReports: old.PublishTargetReports,
+		MainRunsAt: old.MainRunsAt, PredecessorRunAt: old.PredecessorRunAt}
 	if edit != nil {
 		edit(r.tester)
 	}
@@ -670,6 +671,7 @@ func newBuildLandingRig(t *testing.T, journal BuildJournal, options []string, mi
 	for _, label := range labels {
 		r.targets = append(r.targets, buildTarget{Label: label, Test: true})
 	}
+	landingRigs.Store(r.tester, r)
 	finish := func(s Staging, failed *FailedTargetsFile) {
 		t.Helper()
 		if s.Tester != TesterBuild || s.Verdict != "" || len(s.Pushes) != 1 || s.Pushes[0].SentAt.IsZero() {
@@ -699,6 +701,23 @@ func newBuildLandingRig(t *testing.T, journal BuildJournal, options []string, mi
 		}
 	}
 	return r.tester, finish
+}
+
+// landingRigs finds the rig of a tester that a landing fixture returned.
+var landingRigs sync.Map
+
+// RestartBuildTesterForTest replaces tester, which a landing fixture returned, with a new process's:
+// the old one's watches stop, and the new one's start with nothing in memory.
+func RestartBuildTesterForTest(t *testing.T, tester *BuildTester) *BuildTester {
+	t.Helper()
+	rig, ok := landingRigs.Load(tester)
+	if !ok {
+		t.Fatal("the tester is not one that a landing fixture returned")
+	}
+	r := rig.(*buildRig)
+	r.restart(nil)
+	landingRigs.Store(r.tester, r)
+	return r.tester
 }
 
 func NewBuildLandingRigWithoutTestOutputForTest(t *testing.T, journal BuildJournal, label, output string) (*BuildTester, func(Staging, *FailedTargetsFile)) {
@@ -893,7 +912,6 @@ func (r *buildRig) publish(name string, run jobRun) {
 	r.t.Helper()
 	r.publishForJob(name, r.jobName(name), run)
 }
-
 
 func (r *buildRig) publishForJob(name, jobName string, run jobRun) {
 	r.t.Helper()

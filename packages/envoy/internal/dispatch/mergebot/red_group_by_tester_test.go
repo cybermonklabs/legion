@@ -326,11 +326,7 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		}
 		tester := r.b.BuildTester
 		requireSubmittedMainPlan(t, r, main)
-		r.b.BuildTester = &mergebot.BuildTester{
-			Settings: tester.Settings, Manager: tester.Manager, Worker: tester.Worker, Bucket: tester.Bucket,
-			Journal: r.s, MainRunsAt: r.s.MainBuildRunsAt, PredecessorRunAt: r.s.PredecessorBuildRunAt,
-			PublishTargetReports: tester.PublishTargetReports,
-		}
+		r.b.BuildTester = mergebot.RestartBuildTesterForTest(t, tester)
 		failure := testerBuildFailure(testerReachedTarget, "pkg/x.go")
 		mainStaging := mergebot.Staging{Repo: stagingRepo, ID: first.ID, SHA: landed, BaseSHA: main.MainBase, Tree: main.MainTree,
 			Tester: mergebot.TesterBuild, Pushes: []mergebot.StagingPush{{N: main.Push, SentAt: main.At, Ref: "refs/heads/main"}}}

@@ -52,8 +52,8 @@ type WriterPin struct {
 // BuildSettings names everything of the build service that the tester uses. Legion names none of
 // it; the deployment gives each value (plan task t-build-deploy).
 type BuildSettings struct {
-	Namespace                  string
-	TokenLabel                 string
+	Namespace  string
+	TokenLabel string
 	// Worker is the worker cluster where the Job templates place Dispatch's Jobs. Dispatch reads
 	// no other: a Job that the manager places elsewhere is lost.
 	Worker                     string
