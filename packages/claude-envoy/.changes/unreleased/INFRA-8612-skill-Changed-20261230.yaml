@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  In Claude Code and Codex, the `envoy` skill tells an agent what to do with a message that says it may
+  be a repeat, or whose `id` the agent has had before: first check what was already done about it, then
+  do only what is not done. Before, it told the agent to drop a message with a repeated `id`, also when
+  its work was never done.
+time: 2026-12-30T04:10:00Z
+custom:
+  Issue: INFRA-8612
