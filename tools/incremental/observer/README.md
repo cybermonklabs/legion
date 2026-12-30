@@ -197,7 +197,7 @@ lacked something, it can have missed more than that one look. So then it is the 
 
 | Way | Where | What it costs |
 | --- | --- | --- |
-| seccomp user notification | Linux 5.19 and later: this pod and a native build Job | 5.5 µs a stopped call on Linux 6.6 and later, 13 µs before |
+| seccomp user notification | Linux 5.19 and later, unless a container refuses `close_range`: this pod and a native build Job | 5.5 µs a stopped call on Linux 6.6 and later, 13 µs before |
 | `ptrace` with the same filter | also an older Linux, and gVisor, where notification is refused | 13 µs, 21 µs on gVisor |
 
 Of a stopped call the recorder sees what it asks for, and not what it gets. Only where the work asks for an address
