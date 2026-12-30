@@ -1,0 +1,12 @@
+{
+  "properties": {
+    "epoch": {
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "epoch"
+  ],
+  "type": "object"
+}
