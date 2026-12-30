@@ -107,7 +107,7 @@ func init() {
 			synopsis: "[flags]",
 			description: "each route's offered and completed counts, p50, p95 and p99 of its lines' judged\n" +
 				"time (first_byte_ms where present, else elapsed_ms, with GET /api/v1/projects/{key}/artifacts\n" +
-				"and whole-read forms always using elapsed_ms), the count of 1 s or more and the 5xx\n" +
+				"always using elapsed_ms), the count of 1 s or more and the 5xx\n" +
 				"count (status 500 or more, or aborted=true) from Dispatch's\n" +
 				"access log, or under -issue-list or a mix of its forms the issue list's report;\n" +
 				"-judge holds each to the read limits and exits 1 on a route that fails",
