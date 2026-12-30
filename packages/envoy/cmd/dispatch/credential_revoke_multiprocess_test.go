@@ -143,6 +143,18 @@ func openLiveOn(t *testing.T, process *dispatchProcess, header http.Header) *rev
 	return socket
 }
 
+func specBy(t *testing.T, process *dispatchProcess, person http.Header) string {
+	t.Helper()
+	var issue struct {
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}
+	created := revokeCall(t, process, http.MethodPost, "/api/v1/issues", `{"project":"EXAMPLE","title":"Their spec","spec":"Their spec.","force":true}`, person, http.StatusCreated)
+	if err := json.Unmarshal(created, &issue); err != nil || issue.PrimaryArtifactID == "" {
+		t.Fatalf("create the person's spec: %v", err)
+	}
+	return issue.PrimaryArtifactID
+}
+
 func openDocumentOn(t *testing.T, process *dispatchProcess, artifactID string, header http.Header) *revokeSocket {
 	t.Helper()
 	dialed := header.Clone()
@@ -317,14 +329,8 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 	t.Run("a sign-out through A", func(t *testing.T) {
 		t.Parallel()
 		person := signInOn(t, a, "signed.out@d.example")
-		var spec struct {
-			PrimaryArtifactID string `json:"primary_artifact_id"`
-		}
-		if err := json.Unmarshal(revokeCall(t, a, http.MethodPost, "/api/v1/issues", `{"project":"EXAMPLE","title":"Their spec","spec":"Their spec.","force":true}`, person, http.StatusCreated), &spec); err != nil || spec.PrimaryArtifactID == "" {
-			t.Fatalf("create the person's spec: %v", err)
-		}
 		row := &revokeRow{name: "a sign-out", bound: revokeBound, sockets: map[string]*revokeSocket{}}
-		row.sockets["document socket"] = openDocumentOn(t, b, spec.PrimaryArtifactID, person)
+		row.sockets["document socket"] = openDocumentOn(t, b, specBy(t, a, person), person)
 		row.sockets["live socket"] = openLiveOn(t, b, person)
 		row.began = time.Now()
 		revokeCall(t, a, http.MethodPost, "/auth/logout", "", person, http.StatusOK)
@@ -338,6 +344,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		const login = "membership.ended@d.example"
 		person := signInOn(t, a, login)
 		row := &revokeRow{name: "a sign-in Membership ends", bound: revokeBound, sockets: map[string]*revokeSocket{}}
+		row.sockets["document socket"] = openDocumentOn(t, b, specBy(t, a, person), person)
 		row.sockets["live socket"] = openLiveOn(t, b, person)
 		people := peoplestore.NewPgPeopleStore(pair.database.Pool, auth.SingleSigningKey("credential-revoke"), nil)
 		if err := people.SignIn(context.Background(), login, "refresh-token", ""); err != nil {
