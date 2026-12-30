@@ -61,3 +61,16 @@ func admittedGroupMembersSQL(nameExpr string) string {
 	return `array(select member.person from access_group_members member
 		where member.group_name = ` + nameExpr + `)`
 }
+
+// Restricts answers whether anything is hidden from anyone: a project is private or a person is a
+// restricted member.
+func Restricts(ctx context.Context, q store.Queryer) (bool, error) {
+	var restricts bool
+	if err := q.QueryRow(ctx, `
+		select exists (select 1 from projects where visibility = 'private')
+			or exists (select 1 from people where member_kind = 'restricted')
+	`).Scan(&restricts); err != nil {
+		return false, fmt.Errorf("read whether any project or person is restricted: %w", err)
+	}
+	return restricts, nil
+}
