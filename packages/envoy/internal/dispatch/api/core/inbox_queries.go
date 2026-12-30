@@ -256,7 +256,7 @@ func (s *Server) ReadAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Ac
 	if sides.Len() != 0 {
 		err := s.SendStage(ctx, tx, &sides).Close()
 		if tx == nil && routeLookupRefused(err) {
-			return s.ReadAskThreadSides(ctx, nil, who, replies, page, reaches, err, at, trees)
+			return nil, err
 		}
 		switch {
 		case err == nil, routes.Failed() && errors.Is(err, roster.err):

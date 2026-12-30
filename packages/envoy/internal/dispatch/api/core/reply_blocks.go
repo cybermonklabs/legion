@@ -80,7 +80,7 @@ type AnsweredPost struct {
 // AnsweredComment takes the whole comment, since its author decides whether its text can name an
 // issue that the replier may not see.
 func AnsweredComment(comment model.Comment) AnsweredPost {
-	return AnsweredPost{kind: refs.ItemComment, id: comment.ID, author: comment.Author}
+	return AnsweredPost{kind: refs.ItemComment, id: comment.ID}
 }
 
 func AnsweredAsk(id string) AnsweredPost {
