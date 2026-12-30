@@ -89,6 +89,10 @@ func TestClusterShTakesTheArgumentsOfEachCampaignJob(t *testing.T) {
 	copied["ready_at"], copied["source"] = stampUTC(now.Add(-10*time.Minute)), map[string]any{"kind": "dump",
 		"snapshot_time": stampUTC(now.Add(-3 * time.Hour)), "build_started_at": stampUTC(now.Add(-2 * time.Hour))}
 	reuse := file("copy.json", 0o600, copied)
+	var public []string
+	for _, span := range copied["project_spans"].([]any) {
+		public = append(public, span.(map[string]any)["project"].(string))
+	}
 	run := func(t *testing.T, args []string) (string, bool) {
 		kubectl := filepath.Join(t.TempDir(), "kubectl")
 		if err := os.WriteFile(kubectl, []byte(testClusterKubectl), 0o755); err != nil {
@@ -128,6 +132,9 @@ func TestClusterShTakesTheArgumentsOfEachCampaignJob(t *testing.T) {
 			read.ReadAt = now
 			args[i+1] = file(strings.ReplaceAll(key, " ", "-")+"/"+productionFlagsFile, 0o600, read)
 		}
+		if i := slices.Index(args, "--public-projects"); i >= 0 {
+			args[i+1] = file(campaignPublicProjectsFile, 0o600, publicProjects{ReadAt: now, Keys: append([]string{"LATER"}, public...)})
+		}
 		t.Run(key, func(t *testing.T) {
 			t.Parallel()
 			if out, created := run(t, args); !created || !strings.Contains(out, "kubectl create of the tool's Job") {
@@ -146,11 +153,14 @@ func TestClusterShTakesTheArgumentsOfEachCampaignJob(t *testing.T) {
 			if out, created := run(t, dropFlags(args, "--dispatch-commit")); created || !strings.Contains(out, "--dispatch-commit is required") || !strings.Contains(out, "no scratch instance was made") {
 				t.Errorf("without --dispatch-commit cluster.sh created %t, want it to refuse before its first create:\n%s", created, out)
 			}
+			if out, created := run(t, dropFlags(args, "--public-projects")); created || !strings.Contains(out, "--public-projects FILE is required") {
+				t.Errorf("without --public-projects cluster.sh created %t, want it to refuse before its first create:\n%s", created, out)
+			}
 			if args[0] != campaignRoleDerive {
 				if out, created := run(t, dropFlags(args, "--production-flags")); created || !strings.Contains(out, "--production-flags FILE is required") {
 					t.Errorf("without --production-flags cluster.sh created %t, want it to refuse before its first create:\n%s", created, out)
 				}
-				if out, created := run(t, dropFlags(args, "--private-projects")); created || !strings.Contains(out, "--private-projects <keys|none> is required") {
+				if out, created := run(t, dropFlags(args, "--private-projects")); created || !strings.Contains(out, "--private-projects none is required") {
 					t.Errorf("without --private-projects cluster.sh created %t, want it to refuse before its first create:\n%s", created, out)
 				}
 			}

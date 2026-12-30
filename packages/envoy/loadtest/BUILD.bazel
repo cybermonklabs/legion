@@ -291,6 +291,7 @@ go_library(
         "campaign_neighbour_hours.go",
         "campaign_plan.go",
         "campaign_production_flags.go",
+        "campaign_public_projects.go",
         "campaign_recall_disposition.go",
         "campaign_recall_launch.go",
         "campaign_recall_prepared.go",
@@ -347,6 +348,7 @@ go_library(
         "copy_private_paths.go",
         "copy_private_text.go",
         "copy_probe.go",
+        "copy_public_projects.go",
         "copy_references.go",
         "copy_rename.go",
         "copy_review_pins.go",
@@ -2094,6 +2096,39 @@ go_test(
     ],
 )
 
+# gazelle:exclude copy_public_projects_test.go
+# keep
+go_test(
+    name = "loadtest_copy_public_projects_test",
+    size = "small",
+    srcs = [
+        "copy_dump_test.go",
+        "copy_public_projects_test.go",
+        "copy_scrub_rules_fixture_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "credential_file_test.go",
+        "testmain_test.go",
+    ],
+    data = ["public-projects.sql"],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
 # gazelle:exclude copy_lock_test.go
 # keep
 go_test(
@@ -3453,6 +3488,7 @@ go_test(
 # gazelle:exclude campaign_neighbour_hours_test.go
 # gazelle:exclude campaign_plan_test.go
 # gazelle:exclude campaign_production_flags_test.go
+# gazelle:exclude campaign_public_projects_test.go
 # gazelle:exclude campaign_cluster_args_test.go
 # gazelle:exclude campaign_job_files_test.go
 # gazelle:exclude campaign_recall_fixes_test.go
@@ -3600,6 +3636,28 @@ go_test(
         "campaign_fixture_test.go",
         "campaign_neighbour_hours_test.go",
         "campaign_production_flags_test.go",
+        "campaign_records_fixture_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_public_projects_test",
+    size = "small",
+    srcs = [
+        "campaign_fixture_test.go",
+        "campaign_public_projects_test.go",
         "campaign_records_fixture_test.go",
         "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",

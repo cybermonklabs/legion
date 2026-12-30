@@ -163,6 +163,7 @@ type campaignConfig struct {
 	VersionPass         string            `json:"version_pass"`
 	ServerCommit        string            `json:"server_commit"`
 	Repo                string            `json:"repo"`
+	PublicProjects      string            `json:"public_projects,omitempty"`
 	Floors              string            `json:"floors"`
 	RecallCommand       string            `json:"recall_command,omitempty"`
 	RecallLauncher      bool              `json:"recall_launcher,omitempty"`
@@ -765,6 +766,7 @@ type campaignCopy struct {
 	FrozenAt    *time.Time               `json:"frozen_at,omitempty"`
 	Multiple    int                      `json:"multiple,omitempty"`
 	Dead        string                   `json:"dead,omitempty"`
+	Closed      bool                     `json:"closed,omitempty"`
 	StepMemory  []campaignStepMemory     `json:"step_memory,omitempty"`
 	Recall      *campaignCopyRecall      `json:"recall,omitempty"`
 	OwnCheck    bool                     `json:"own_check,omitempty"`
@@ -1877,6 +1879,9 @@ func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 		if err != nil {
 			return err
 		}
+		if j == nil {
+			continue
+		}
 		restores = append(restores, j)
 		if cp.Key == tableCopyPrepared {
 			prepared = j
@@ -1913,6 +1918,9 @@ func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 func (c *campaign) copyJob(ctx context.Context, d *campaignDump, cp *campaignCopy) (*campaignJob, error) {
 	j := c.job(cp.Job)
 	if j == nil {
+		if let, err := c.publicProjectsLet(d, fmt.Sprintf("dump %d's copy %s", d.Index, cp.Key), c.copyChecked(cp)); err != nil || !let {
+			return nil, err
+		}
 		args, err := c.copyArgs(d, cp)
 		if err != nil {
 			return nil, err
@@ -2165,6 +2173,9 @@ func (c *campaign) makeRun(ctx context.Context, j *campaignJob, room campaignRoo
 	if err != nil {
 		return false, err
 	}
+	if let, err := c.publicProjectsLet(d, j.what(), c.lastWindowEnd(shape, *j.Planned, args)); err != nil || !let {
+		return false, err
+	}
 	j.Settings = c.runSettings(j.Kind, shape)
 	j.Args, j.PrewarmSessions, j.Store, j.Asks, j.Step4, j.CreatedAt, j.State = args, sessions, store, asks, step4, c.now(), jobCreating
 	j.RecallClaimBytes = c.prospectiveRecallBytes(j)
@@ -2242,7 +2253,7 @@ func (c *campaign) copyDied(d *campaignDump, cp *campaignCopy, why string) error
 }
 
 func (c *campaign) moveLost(cp *campaignCopy) bool {
-	return cp.Role == campaignRoleDerive && c.job(cp.Job) != nil
+	return cp.Role == campaignRoleDerive && c.job(cp.Job) != nil && !cp.Closed
 }
 
 func (c *campaign) diedCopies() []string {
@@ -2746,7 +2757,7 @@ var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", 
 	"--instance-prefix", "--tool-configmap", "--tool-key", "--scratch-sql-image", "--prod-address", "--reuse-copy",
 	"--neighbour-profile", "--drop-neighbours", "--wave", "--run-kind", "--base-build", "--dispatch-image", "--dispatch-commit",
 	"--headroom", "--headroom-duration", "--connection-memory-split", "--prewarm", "--prewarm-past-search-limit", "--prewarm-duration", "--prewarm-at", "--prewarm-past-60", "--prewarm-past-60-size",
-	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-prefix", "--seed-manifest", "--seed-issue",
+	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-prefix", "--public-projects", "--seed-manifest", "--seed-issue",
 	"--before-multiply-sql", "--shapes", "--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
 	"--start-by", "--schedule", "--schedule-start-minute", "--neighbour-start-minute", "--prepare-record", "--search-index-fix", "--swap-index", "--swap-index-bytes",
 	"--production-env", "--graph-kinds", "--production-flags", "--production-flags-no-record",
@@ -2804,6 +2815,9 @@ func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error)
 		args = append(args, c.toolArgs()...)
 		args = append(args, "--shapes", strings.Join(cp.Shapes, ","), "--dispatch-commit", cfg.ServerCommit, "--dispatch-image", cfg.DispatchImage)
 		args = append(args, c.searchIndexArgs(d, prepared)...)
+		if d.SeedManifest == "" {
+			args = append(args, "--public-projects", cfg.PublicProjects)
+		}
 		return append(args, cfg.UpArgs...), nil
 	}
 	args := []string{campaignRolePrepare, "--namespace", cfg.Namespace, "--instance-part", cp.Job, "--delete-after", c.deleteAfter(cfg.copyLife()),
@@ -2815,7 +2829,7 @@ func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error)
 	if d.SeedManifest != "" {
 		args = append(args, "--seed-manifest", d.SeedManifest, "--seed-issue", d.SeedIssue)
 	} else {
-		args = append(args, "--dump-bucket", d.Bucket, "--dump-prefix", d.Prefix)
+		args = append(args, "--dump-bucket", d.Bucket, "--dump-prefix", d.Prefix, "--public-projects", cfg.PublicProjects)
 	}
 	args = append(args, "--mark-sql", cfg.MarkSQL, "--guard-sql", cfg.GuardSQL, "--neighbour-prefix", cfg.NeighbourPrefix)
 	pass := c.versionPass()
@@ -6932,6 +6946,9 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 	args = append(args, c.toolArgs()...)
 	args = append(args, "--reuse-copy", c.path("dumps", strconv.Itoa(d.Index), "copies", prepared.Key, "copy.json"),
 		"--private-projects", argAfterFlag(cfg.PrepareArgs, "--private-projects"))
+	if d.SeedManifest == "" {
+		args = append(args, "--public-projects", cfg.PublicProjects)
+	}
 	args = append(args, c.searchIndexArgs(d, prepared)...)
 	if shape.Case == shapeShared {
 		args = append(args, "--neighbour-profile", cfg.NeighbourProfile)
@@ -7637,7 +7654,7 @@ func campaignStorageCap(v, source string) (float64, string, error) {
 	return b, source, nil
 }
 
-var campaignResumeFlags = []string{"state", "resume", "namespace", "campaign", "dump-bucket", "dump-prefix", "dump-snapshot", "second-run", "taken", "held-ruling",
+var campaignResumeFlags = []string{"state", "resume", "namespace", "campaign", "dump-bucket", "dump-prefix", "dump-snapshot", "public-projects", "second-run", "taken", "held-ruling",
 	"window-ruling", "stop-resolution", "case-none", "poll", "server-commit", "base-commit", "dispatch-image", "campaign-storage-cap",
 	"campaign-storage-cap-source", "recall-fix", "recall-decision", "depth-constant", "dry-run-stand-in", "degraded-ruling", "copy-ruling",
 	"load-ruling", "neighbour-releases", "search-index-fix", "swap-again", "room-reserve", "first-passed", "first-cutoff", "first-pause", "first-defect", "first-review"}
@@ -7799,8 +7816,8 @@ In order:
      run's 24 hours run from its copy's ready time, its copy.json's ready_at (n4-48's from the
      prepared copy's, its move taking no place): each run reuses the copy.json of the copy it clones
      (--reuse-copy, the A' copy's for an A' run, the prepared copy's for every other run, n4-48's
-     among them), whose times shape.json copies, holds that copy to -prepare-args' --private-projects none,
-     and is given --start-by, that ready time plus 24 hours. Every run whose place
+     among them), whose times shape.json copies, holds that copy to -prepare-args' --private-projects none
+     and to -public-projects, and is given --start-by, that ready time plus 24 hours. Every run whose place
      frees in time for its clone and patch within its 24 hours (clone_fits) is queued and made once
      a place and its store's room free and its copy is ready, its args then (its instance's
      --delete-after counts from its create), whatever its planned prewarm; one that cannot be
@@ -8060,6 +8077,11 @@ each shapes-report takes: it voids a run that connected any other way. A dry run
 shapes-result.md then says that it connected directly.
 Each shapes-report takes -schedule too, and voids a run whose replay was not spread over the minutes of
 the hour as that schedule is, but for a rehearsal on the replay seed, which sends no hour.
+-public-projects FILE, required with a dump, holds the projects that are public in production, as
+public-projects.sql read them at most 24 hours ago. Each prepare, derive and shape Job takes it. One that
+would check its copy past those 24 hours, as planned, is not made: the campaign exits 5, its other Jobs
+going on, and takes a newer file with -resume. Where the file lacks a project of the dump's copies, those
+copies are gone, each with the command that deletes it, and the campaign exits 4 for the next dump.
 Exits 0 with a named shape or, for a dry run, once its rule ended at one, 3 when the campaign
 stopped (the reason on stdout and in state.json's outcome), 4 when the dump's runs ended and the
 next dump owes the rest (resume with that dump's -dump-bucket, -dump-prefix and -dump-snapshot),
@@ -8147,6 +8169,7 @@ A common defect stays held until -first-passed.`)
 	runLife := fs.Duration("run-life", campaignDeleteAfter, "how long after its create a run's instance is deleted, and 20 minutes later whatever is left of the run: what a run costs at most is this time at its price; a life too short for a shape's planned steps is refused")
 	upArgsFile := fs.String("up-args", "", "a JSON array of up's flags every Job takes, such as --listener-image; none the campaign sets (required)")
 	replayArgsFile := fs.String("replay-args", "", "a JSON array of replay-mix's flags every shape Job takes, such as --mix and --rate-multiple; none the campaign sets (required)")
+	publicProjectsPath := fs.String("public-projects", "", "the projects that are public in production, as public-projects.sql reads them (required with -dump-bucket, refused with -seed-manifest); with -resume, a newer reading, which each Job made from then on takes")
 	prepareArgsFile := fs.String("prepare-args", "", "a JSON array of prepare's flags every copy takes, such as copy's --multiple, with --private-projects none; none the campaign sets (required)")
 	aprimeSQL := fs.String("aprime-sql", "", "the SQL that turns A into A' on the A' copy, before its multiply (required with an A' shape)")
 	neighbourProfile := fs.String("neighbour-profile", "", "neighbour-profile's output, which the copies' neighbour databases and the shared runs' load take, made from the catalog snapshot pair the campaign reads, or from the dry run's seed sizes where it reads none (required with a shared shape)")
@@ -8288,6 +8311,8 @@ A common defect stays held until -first-passed.`)
 		return errors.New("-seed-manifest is the dry run's seed in place of a masked dump, so -dump-bucket, -dump-prefix and -dump-snapshot are refused beside it")
 	case given["seed-manifest"] != given["seed-issue"]:
 		return errors.New("-seed-manifest and -seed-issue go together: the replay manifest whose seed the dry run restores, and the issue whose file artifacts its parts are")
+	case given["seed-manifest"] && given["public-projects"]:
+		return errors.New("-public-projects goes with a dump of production: a seed's projects are made up, so -seed-manifest takes none")
 	case given["seed-issue"] && !issueKeyShape.MatchString(*seedIssue):
 		return fmt.Errorf("-seed-issue %q is not an issue key", *seedIssue)
 	case given["seed-manifest"] && !*dryRun:
@@ -8502,6 +8527,14 @@ A common defect stays held until -first-passed.`)
 			st.DegradedRuling = *degradedRuling
 			c.say("the database owner ruled on the dry run's degraded causes outside the shape (%s): the runs may start", st.DegradedRuling)
 		}
+		if given["public-projects"] {
+			if last.SeedManifest != "" {
+				return errors.New("-public-projects goes with a dump of production, and this campaign's copies are a seed's")
+			}
+			if st.Config.PublicProjects, err = c.keepPublicProjects(*publicProjectsPath, c.path("inputs")); err != nil {
+				return err
+			}
+		}
 		if err := c.turnFirstGate(st.Dumps[len(st.Dumps)-1]); err != nil {
 			return err
 		}
@@ -8668,7 +8701,7 @@ A common defect stays held until -first-passed.`)
 				ScopeBytes: scopeBytes, ColdReadRate: coldReadRate, AfterHourBound: campaignDuration(*afterHourBound),
 				AfterHourCollection: campaignDuration(*afterHourCollection), AfterHourRestart: campaignDuration(*afterHourRestart),
 				HarnessLoadgen: *harnessLoadgen, DegradedEvidence: *degradedEvidence,
-				RulesSeedDSNFile: *rulesSeed, NamedChanges: *namedChanges, VersionPass: *versionPass, ServerCommit: *serverCommit, Repo: *repo, Floors: *floors,
+				RulesSeedDSNFile: *rulesSeed, NamedChanges: *namedChanges, VersionPass: *versionPass, ServerCommit: *serverCommit, Repo: *repo, PublicProjects: *publicProjectsPath, Floors: *floors,
 				RecallCommand: *recallCommand, RecallInputs: recallInputs, RecallSource: *recallSource, RecallCommit: *recallCommit,
 				DryRunAlone: *dryRunAlone, DryRunShared: *dryRunShared,
 				RecallLauncher: *recallLauncher, RecallEvidenceGiB: *recallEvidenceGiB, RecallRootIssue: *recallRootIssue, Issue: *issue,
@@ -8726,6 +8759,9 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		"namespace", "cluster-sh", "image", "dispatch-image", "base-commit", "up-args", "replay-args", "prepare-args", "copy-tier",
 		"copy-time", "clone", "warmup", "window", "degraded-mark-evidence", "rules-seed-dsn-file", "named-changes", "version-pass", "server-commit", "repo",
 		"neighbour-prefix", "mark-sql", "mark-source", "guard-sql", "guard-source"}
+	if in.seedManifest == "" {
+		required = append(required, "public-projects")
+	}
 	for _, name := range required {
 		if !given[name] {
 			return fmt.Errorf("-%s is required to start a campaign", name)
@@ -9134,6 +9170,11 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 			return err
 		}
 		*half.into = kept
+	}
+	if cfg.PublicProjects != "" {
+		if cfg.PublicProjects, err = c.keepPublicProjects(cfg.PublicProjects, inputs); err != nil {
+			return err
+		}
 	}
 	if cfg.MarkSQL, err = keep(cfg.MarkSQL, "mark.sql"); err != nil {
 		return err
