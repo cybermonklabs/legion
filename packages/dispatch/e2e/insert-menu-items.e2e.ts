@@ -376,3 +376,38 @@ test("insert menu: a touch beside its rows keeps it, and the review that opens c
   await expect(review).toHaveAttribute("aria-expanded", "true");
   await expect(insertMenu(page)).toHaveCount(0);
 });
+
+test("probe: a mouse press on the edge of an open menu keeps it and the caret", async ({ page }) => {
+  await openDocument(page, await spec.seed(`${before}\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n${after}\n`));
+  const edges = async (name: string) => {
+    const menu = page.getByRole("menu", { name, exact: true });
+    await expect(menu).toBeVisible();
+    const box = await menu.boundingBox();
+    if (box === null) throw new Error("no layout");
+    const seen: string[] = [];
+    for (const [x, y] of [
+      [box.x + 2, box.y + 20],
+      [box.x + box.width - 2, box.y + 20],
+      [box.x + box.width / 2, box.y + 2],
+    ]) {
+      const hit = await page.evaluate(
+        ([left, top]) => document.elementFromPoint(left, top)?.getAttribute("role") ?? "none",
+        [x, y]
+      );
+      await page.mouse.click(x, y);
+      const focus = await page.evaluate(() => document.activeElement?.tagName ?? "none");
+      seen.push(`${hit} ${await menu.count()} ${focus}`);
+    }
+    console.log(`PROBE ${name}: ${seen.join(" | ")}`);
+    return seen;
+  };
+  await emptyLineAfter(page, before);
+  await insertButton(page).click();
+  const kept = Array(3).fill("menu 1 DIV");
+  const insert = await edges("Insert");
+  await page.keyboard.press("Escape");
+  await documentEditor(page).locator("td").first().click();
+  await page.getByRole("button", { name: "Edit table", exact: true }).click();
+  const table = await edges("Edit table");
+  expect([insert, table]).toEqual([kept, kept]);
+});
