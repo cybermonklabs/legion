@@ -3,6 +3,7 @@ package main
 import (
 	"log/slog"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -44,7 +45,7 @@ func registerPoolMetrics(registry *metrics.Registry, pool *store.Pool, registrat
 func registerIdleSessionMetric(registry *metrics.Registry, logger *slog.Logger) (ended func(store.EndedSession)) {
 	counter := registry.NewCounter(
 		"dispatch_db_idle_transaction_sessions_ended_total",
-		"Postgres sessions of this process that Postgres ended because they sat idle in a transaction past their limit. The next statement on the session fails with SQLSTATE 25P03. A line in the log names each session's pool and place. Outside the task progress worker, whose limit is half a second, a count means a frozen process, a cut link, or a limit that is too short for the work.",
+		"Postgres sessions of this process that Postgres ended because they sat idle in a transaction past their limit. The next statement on the session fails with SQLSTATE "+pgerrcode.IdleInTransactionSessionTimeout+". A line in the log names each session's pool and place. Outside the task progress worker, whose limit is half a second, a count means a frozen process, a cut link, or a limit that is too short for the work.",
 	)
 	counter.Declare()
 	return func(session store.EndedSession) {

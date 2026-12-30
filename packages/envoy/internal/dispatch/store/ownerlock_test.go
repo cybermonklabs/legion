@@ -2,14 +2,13 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -58,11 +57,10 @@ func ownerRowHeld(t *testing.T, s *Store, owner Owner) bool {
 	table, column := ownerRowTable(owner)
 	_, err := s.Pool.Exec(t.Context(),
 		`select 1 from `+table+` where `+column+`::text = $1 for no key update nowait`, owner.Key)
-	var pgErr *pgconn.PgError
 	switch {
 	case err == nil:
 		return false
-	case errors.As(err, &pgErr) && pgErr.Code == "55P03":
+	case ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
 		return true
 	}
 	t.Fatalf("probe the row of %s: %v", owner.LockKey(), err)

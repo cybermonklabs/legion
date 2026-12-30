@@ -6,9 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -295,7 +298,7 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 			}
 			err = oweWindowTaskReadiness(ctx, sweep, repository, 0, "main")
 			if immediate {
-				if err == nil || !strings.Contains(err.Error(), "SQLSTATE 55P03") {
+				if err == nil || !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 					t.Fatalf("sweep against an immediate trunk wake: %v, want debt row lock timeout", err)
 				}
 				return
