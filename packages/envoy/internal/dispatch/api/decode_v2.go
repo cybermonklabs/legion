@@ -437,7 +437,7 @@ func (schema *QuerySchema) collect(typ reflect.Type, index []int) error {
 			}
 			continue
 		}
-		if !field.IsExported() {
+		if !publicWireField(field) {
 			continue
 		}
 		if !tagged {
@@ -1050,7 +1050,7 @@ func uploadFields(typ reflect.Type, values map[string][]string) ([]byte, error) 
 	for index := range typ.NumField() {
 		field := typ.Field(index)
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if !field.IsExported() || name == "-" {
+		if !publicWireField(field) || name == "-" {
 			continue
 		}
 		if name == "" {
