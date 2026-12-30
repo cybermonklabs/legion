@@ -237,7 +237,6 @@ func SampleShard(base, total, index, count uint64) (seed, samples uint64, ok boo
 	return base + index*stride, samples, true
 }
 
-// scriptedFiles refuses a test file that no scripted part would run, since each of several runs only the files of its faults.
 func (v validator) scriptedFiles(facts modelFacts, faults set, field string) error {
 	m := Model{Dir: facts.dir, Quint: Quint{Tests: texts(facts.config, "tests")}}
 	for _, f := range facts.faults {
