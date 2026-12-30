@@ -194,6 +194,7 @@ function item() {
         unpriced: 0,
         unmeasured: 0,
         top: [session],
+        top_unknown: null,
       },
     ],
     sessions: [session],

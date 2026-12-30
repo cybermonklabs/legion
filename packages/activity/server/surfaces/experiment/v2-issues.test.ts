@@ -13,9 +13,9 @@ import { comparisonReader } from "./v2";
 import {
   type IssueHour,
   type IssueSession,
-  issueModel,
   parityHours,
   paritySessions,
+  provedIssueModel,
   publishSplit,
   splitStore,
 } from "./v2-issues.fixture";
@@ -78,7 +78,7 @@ const study: Record<string, IssueContribution[]> = {
 };
 
 test("a whole window's issue contributions equal the calibration study's on the same data, exactly", async () => {
-  using model = await issueModel(paritySessions, parityHours);
+  using model = await provedIssueModel(paritySessions, parityHours);
   // A session outside the selection, whose split was kept: none of its time is the selection's.
   model.db.run("INSERT INTO experiment_issue_time_sessions VALUES ('box-2', 'sess-d', ?, ?)", [
     day.from,
@@ -203,7 +203,7 @@ async function withQualifyingFit<T>(
 
 test("through the route, the produced contributions decide real and too small to tell with a qualifying fit", async () => {
   // After the change both issues work most of their time: 12/14.4 and 13/14.4 of it.
-  using apart = await issueModel(
+  using apart = await provedIssueModel(
     routeSessions,
     routeHours(
       [...before.first, 2_800_000, 3_200_000, 3_000_000, 3_000_000],
@@ -218,7 +218,7 @@ test("through the route, the produced contributions decide real and too small to
   expect(Math.abs(real.issue_difference as number)).toBeGreaterThan(real.issue_threshold as number);
 
   // After the change, each issue works the same share as before, in other hours.
-  using alike = await issueModel(
+  using alike = await provedIssueModel(
     routeSessions,
     routeHours(
       [...before.first, 600_000, 600_000, 800_000, 400_000],
@@ -264,14 +264,14 @@ test.each([
       [...before.first, ...after.first],
       [...before.second, ...after.second]
     );
-    using at = await issueModel(routeSessions, apart);
+    using at = await provedIssueModel(routeSessions, apart);
     // The same sessions with one open 1 ms less, so that its selection holds 8 hours less 1 ms.
     // That hour's split holds its open time exactly, so the issue samples do not change.
     const cut =
       under === "baseline"
         ? { sessionId: "route-1", span: [hourAt(0) + 1, hourAt(8)] as const, hour: hourAt(0) }
         : { sessionId: "route-2", span: [hourAt(0), hourAt(8) - 1] as const, hour: hourAt(7) };
-    using lacking = await issueModel(
+    using lacking = await provedIssueModel(
       routeSessions.map((session) =>
         session.sessionId === cut.sessionId ? { ...session, span: cut.span } : session
       ),
@@ -315,7 +315,7 @@ test.each([
 test("a role or tool class that only the other selection lists has the study's zero contributions", async () => {
   // The study run on the parity data set with the roles implementer, planner and reviewer and the
   // class build, which no session of the set has: its output for the two, as it printed them.
-  using model = await issueModel(paritySessions, parityHours);
+  using model = await provedIssueModel(paritySessions, parityHours);
   const { issues } = await comparisonReader(model as never)(label, day.from, day.from + 4 * hour);
   expect(absentShareSample(issues, "role_share:planner", null)).toEqual([
     c(0, 6000000),
@@ -334,7 +334,7 @@ test("a role or tool class that only the other selection lists has the study's z
 
   // Through the route: reviewers join each issue at 04:00, so only the compared selection lists
   // the role. Its share by issue is 12/24 and 13.5/26.5 there, 0 before on the same two issues.
-  using joined = await issueModel(
+  using joined = await provedIssueModel(
     [
       ...routeSessions,
       {
@@ -374,7 +374,7 @@ test("a role or tool class that only the other selection lists has the study's z
 });
 
 test("a window whose split is not read, or does not fall on whole hours, gives each measure a reason", async () => {
-  using model = await issueModel(paritySessions, parityHours);
+  using model = await provedIssueModel(paritySessions, parityHours);
   model.db.run(
     "UPDATE experiment_issue_time_sessions SET read_to = ? WHERE session_id = 'sess-c'",
     [day.from + 3 * hour]
@@ -403,7 +403,7 @@ test("a window whose split is not read, or does not fall on whole hours, gives e
 
 test("a split row of a shape the calibration's rule does not read, and a window with only UNKNOWN time, give reasons", async () => {
   // Shared time with one public issue left: the study's builder stopped on it.
-  using odd = await issueModel(paritySessions, [
+  using odd = await provedIssueModel(paritySessions, [
     ...parityHours.filter(
       ({ sessionId, hour: at }) => !(sessionId === "sess-a" && at === day.from)
     ),
@@ -421,7 +421,7 @@ test("a split row of a shape the calibration's rule does not read, and a window 
       "The session split holds a row the calibration's rule does not read: attribution shared, no issue key.",
   });
   // No split row at all: every session hour is UNKNOWN, as in a study population the store did not map.
-  using unmapped = await issueModel(
+  using unmapped = await provedIssueModel(
     paritySessions,
     parityHours.map((entry) => ({ ...entry, rows: [] }))
   );
@@ -436,11 +436,11 @@ test("a split row of a shape the calibration's rule does not read, and a window 
  * second row of `other`'s key and attribution: an issue of another project, an issue of ACME in
  * `unlabelled` that lacks the label, or no issue at all.
  */
-const halfSplit = (
+const provedHalfSplit = (
   other: readonly [string, string, readonly string[]],
   unlabelled: readonly string[] = []
 ) =>
-  issueModel(
+  provedIssueModel(
     routeSessions,
     routeHours([...before.first, ...after.first], [...before.second, ...after.second]).map(
       (entry) =>
@@ -462,7 +462,7 @@ const text = (value: unknown) =>
   JSON.stringify(value, (_, v) => (typeof v === "bigint" ? v.toString() : v));
 
 test("time the split gives to another project's issue is no issue's time: the labelled issue's sample is pinned, and no answer names the other key", async () => {
-  using split = await halfSplit(["OTHER-7", "claim", ["OTHER-7"]]);
+  using split = await provedHalfSplit(["OTHER-7", "claim", ["OTHER-7"]]);
   const item = await comparisonReader(split as never)(label, day.from, day.from + 4 * hour);
   // ACME-1 holds half of each of route-1's hours: half its work (2.4 h) over half its open time
   // (14.4 h); ACME-2 holds route-2's whole hours.
@@ -472,7 +472,7 @@ test("time the split gives to another project's issue is no issue's time: the la
   ]);
   expect(text(item)).not.toContain("OTHER-7");
   // Through the route, that time counts as the same time on no issue does.
-  using unattributed = await halfSplit(["", "unattributed", []]);
+  using unattributed = await provedHalfSplit(["", "unattributed", []]);
   const [other, none] = await withQualifyingFit(async () => [
     await comparison(split),
     await comparison(unattributed),
@@ -486,10 +486,10 @@ test("time the split gives to another project's issue is no issue's time: the la
 });
 
 test("a split row of another project's issue in a shape the calibration's rule does not read names no key", async () => {
-  using split = await halfSplit(["OTHER-7", "guessed", ["OTHER-7"]]);
+  using split = await provedHalfSplit(["OTHER-7", "guessed", ["OTHER-7"]]);
   const answer = await withQualifyingFit(() => comparison(split));
   expect(text(answer)).not.toContain("OTHER-7");
-  using own = await halfSplit(["ACME-1", "guessed", ["ACME-1"]]);
+  using own = await provedHalfSplit(["ACME-1", "guessed", ["ACME-1"]]);
   const item = await comparisonReader(own as never)(label, day.from, day.from + 4 * hour);
   expect(item.issues?.["part_share:work"]).toEqual({
     reason:
@@ -498,7 +498,7 @@ test("a split row of another project's issue in a shape the calibration's rule d
 });
 
 test("an issue of the label's project without the label is no issue's time, no answer names it, and ties of an older data set are not read", async () => {
-  using split = await halfSplit(["ACME-9", "claim", ["ACME-9"]], ["ACME-9"]);
+  using split = await provedHalfSplit(["ACME-9", "claim", ["ACME-9"]], ["ACME-9"]);
   const item = await comparisonReader(split as never)(label, day.from, day.from + 4 * hour);
   expect(item.issues?.["part_share:work"]).toEqual([
     c(1_200_000, 7_200_000),
@@ -534,8 +534,8 @@ test("the top-level ID takes the configured project's issues while the data set 
   const id = "forest-exp-a";
   const read = (model: Model) =>
     comparisonReader(model as never)(id, day.from, day.from + 4 * hour);
-  using project = await halfSplit(["ACME-9", "claim", ["ACME-9"]], ["ACME-9"]);
-  using other = await halfSplit(["OTHER-7", "claim", ["OTHER-7"]]);
+  using project = await provedHalfSplit(["ACME-9", "claim", ["ACME-9"]], ["ACME-9"]);
+  using other = await provedHalfSplit(["OTHER-7", "claim", ["OTHER-7"]]);
   for (const model of [project, other])
     model.db.run("INSERT INTO visible_projects VALUES ('ACME', 'ACME-1')");
   // Every issue of the project counts, the label's or not; another project's is no issue's time.
@@ -572,7 +572,7 @@ test("the top-level ID takes the configured project's issues while the data set 
 
 test("a session with a public and a hidden claim keeps its public issue's time, and no answer names or counts the hidden issue", async () => {
   // The store's row of the two claims at once is shared time: no issue's time.
-  using mixed = await halfSplit(["", "shared", ["ACME-1", "HIDDEN-3"]]);
+  using mixed = await provedHalfSplit(["", "shared", ["ACME-1", "HIDDEN-3"]]);
   const item = await comparisonReader(mixed as never)(label, day.from, day.from + 4 * hour);
   expect(item.issues?.["part_share:work"]).toEqual([
     c(1_200_000, 7_200_000),
@@ -580,7 +580,7 @@ test("a session with a public and a hidden claim keeps its public issue's time, 
   ]);
   expect(text(item)).not.toContain("HIDDEN-3");
   // A row of a shape the rule does not read, whose issue list holds the hidden issue as well.
-  using odd = await halfSplit(["ACME-1", "guessed", ["ACME-1", "HIDDEN-3"]]);
+  using odd = await provedHalfSplit(["ACME-1", "guessed", ["ACME-1", "HIDDEN-3"]]);
   const answer = await withQualifyingFit(() => comparison(odd));
   const work = answer.measures.find((entry) => entry.measure === "part_share:work");
   expect([work?.verdict, work?.reason]).toEqual([
@@ -593,7 +593,7 @@ test("a session with a public and a hidden claim keeps its public issue's time, 
 
 test("the top-level ID's samples are not ready, never 0, while the list of visible projects or the project's issues is empty", async () => {
   const id = "forest-exp-a";
-  using model = await halfSplit(["OTHER-7", "claim", ["OTHER-7"]]);
+  using model = await provedHalfSplit(["OTHER-7", "claim", ["OTHER-7"]]);
   const work = async () => {
     const answer = await withProject("ACME", () =>
       withQualifyingFit(() => comparison(model, "before_after", id))
@@ -616,7 +616,7 @@ test("the top-level ID's samples are not ready, never 0, while the list of visib
 
 test("through the route, a split the store gives no coverage receipt for is not read yet, never 0", async () => {
   const hours = routeHours([...before.first, ...after.first], [...before.second, ...after.second]);
-  using model = await issueModel(routeSessions, hours);
+  using model = await provedIssueModel(routeSessions, hours);
   expect((await withQualifyingFit(() => compareShare(model))).verdict).toBe("real");
   // A first read at a cut whose receipt has neither the marker nor the first fill's proof.
   model.db.run("DELETE FROM experiment_issue_time_read");
@@ -629,7 +629,7 @@ test("through the route, a split the store gives no coverage receipt for is not 
 });
 
 test("a shared row that names an issue key is still no issue's time", async () => {
-  using keyed = await halfSplit(["ACME-1", "shared", ["ACME-1", "ACME-2"]]);
+  using keyed = await provedHalfSplit(["ACME-1", "shared", ["ACME-1", "ACME-2"]]);
   const item = await comparisonReader(keyed as never)(label, day.from, day.from + 4 * hour);
   // As with the same time on no issue: ACME-1 keeps only its claimed half of route-1's hours.
   expect(item.issues?.["part_share:work"]).toEqual([
@@ -641,7 +641,7 @@ test("a shared row that names an issue key is still no issue's time", async () =
 test("the 1 ms a session's end leaves unsplit is no issue's time, not UNKNOWN time", async () => {
   // Every hour's split is time on no issue; in each session's last hour it holds 1 ms less than
   // the hour is open.
-  using ended = await issueModel(
+  using ended = await provedIssueModel(
     routeSessions,
     routeHours([...before.first, ...after.first], [...before.second, ...after.second]).map(
       (entry) => ({
@@ -660,7 +660,7 @@ test("the 1 ms a session's end leaves unsplit is no issue's time, not UNKNOWN ti
 });
 
 test("a part the item read gives with a reason keeps that reason in the samples, word for word", async () => {
-  using model = await issueModel(paritySessions, parityHours);
+  using model = await provedIssueModel(paritySessions, parityHours);
   model.db.run("INSERT INTO uncounted_work VALUES ('box-1', 'sess-a', 'recovery_unavailable')");
   const item = await comparisonReader(model as never)(label, day.from, day.from + 4 * hour);
   const reason = { reason: "the work recovery read failed for 1 session" };
@@ -713,7 +713,7 @@ const everyPart = (
 
 /** Two sessions' eight hours with every part, each with a quarter of its time on another issue. */
 const everyPartModel = () =>
-  issueModel(
+  provedIssueModel(
     [routeSessions[0] as IssueSession, { ...(routeSessions[1] as IssueSession), role: "reviewer" }],
     [
       ...everyPart(

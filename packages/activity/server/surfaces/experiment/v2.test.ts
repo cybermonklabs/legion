@@ -23,6 +23,7 @@ import {
   mergesRead,
   prepared,
   proofMerged,
+  provedExperimentModel,
   read as readExperimentItem,
   sessionOf,
   toolHour,
@@ -217,7 +218,7 @@ test("each item route refuses the session query key with the keys it reads", asy
 });
 
 test("a session count the reader cannot give is null with its reason at status 200, never 0", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   withProject(model);
   model.db.run(
     "INSERT INTO coverage VALUES ('sessions being added', NULL, NULL, 'partial', 'New sessions wait for the next refresh.', NULL)"
@@ -241,7 +242,7 @@ test("a session count the reader cannot give is null with its reason at status 2
 });
 
 test("the collection lists each experiment of the window under its label, as the schema publishes it", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   withProject(model);
   const served = await get(model, collectionPath, { ...window, limit: "1", offset: "1" });
   expect(served).toEqual({
@@ -273,7 +274,7 @@ test("the collection lists each experiment of the window under its label, as the
 });
 
 test("the collection pages past its items at each offset of Dispatch's signed 64-bit range, and sends the offset back exactly", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   withProject(model);
   for (const offset of ["9007199254740992", "9223372036854775807"]) {
     const url = new URL(collectionPath, "http://activity.test");
@@ -431,7 +432,7 @@ test("an item answers a window wholly outside the read model at 200, every count
 });
 
 test("a window that overlaps the read model in part answers the admitted window, in the collection and the item", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   withProject(model);
   const overlap = { from: "2026-12-25T12:00:00Z", to: "2026-12-26T12:00:00.5Z" };
   const admitted = { from: "2026-12-26T00:00:00.000Z", to: "2026-12-26T12:00:00.500Z" };
@@ -520,7 +521,7 @@ test("include takes sessions and no other value", async () => {
 });
 
 test("an experiment with no membership in the data set is NOT_FOUND; one with no session in the window answers 200 with null counts", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   withProject(model);
   const missing = await get(model, itemPath, window);
   expect([missing.status, missing.body.code]).toEqual([404, "NOT_FOUND"]);
@@ -673,7 +674,7 @@ async function itemSchema(model: Model) {
 }
 
 test("the label item answers from the experiment reader, valid against the v2 document's schema", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   withProject(model);
   const served = await get(model, liveItem, window);
   expect(served.status).toBe(200);
@@ -744,7 +745,7 @@ test("the label item refuses the session query key, and answers the same request
 });
 
 test("the label item counts the hour rows that the exact window intersects, to the nanosecond", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   withProject(model);
   const served = await get(model, liveItem, {
     from: "2026-12-26T19:09:00Z",
@@ -761,7 +762,7 @@ test("the label item counts the hour rows that the exact window intersects, to t
 });
 
 test("the label item counts model calls and tool starts from the saved calls of the window", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   withProject(model);
   const { db } = model;
   db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
@@ -855,7 +856,7 @@ test("a session beyond the reader's tops has the same words for the same cause a
 });
 
 test("a session the cut could not establish sends no hour count, in the model's own words, and names the parts its hours feed", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   withProject(model);
   workHour(model, measured, day.from);
   model.db.run("INSERT INTO session_cut_notes VALUES (?, ?, 'g', 'unknown', 'rowless', NULL)", [
@@ -879,7 +880,7 @@ test("a session the cut could not establish sends no hour count, in the model's 
 });
 
 test("a cut note leaves the session's calls unknown in the model's words, and its role and the total name the parts it may hold", async () => {
-  using model = measuredDay();
+  using model = provedMeasuredDay();
   withProject(model);
   // The control: the session's calls were read, and a published zero is 0.
   const control = await get(model, liveItem, { ...window, include: "sessions" });
@@ -1045,7 +1046,7 @@ test("several cut notes in one role and in the total each keep the model's sente
 });
 
 test("work, states and tool time keep each nanosecond a window bound cuts, in the session, its role and the total", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   withProject(model);
   const { db } = model;
   db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
@@ -1090,7 +1091,7 @@ test("work, states and tool time keep each nanosecond a window bound cuts, in th
 });
 
 test("a tool time past 2^33 ms goes out as the exact decimal of its nanoseconds, which no double prints", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   withProject(model);
   const { db } = model;
   db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
@@ -1254,13 +1255,14 @@ test("the v2 reader reads the cut notes whenever the read model holds them", () 
  * Two adjacent four-hour selections of one label, with `proofs` merged inside each: the
  * comparison's own sample boundaries are the delivered proofs, and four hours is the period length
  * the shipped calibration was fitted for. Each hour holds the same work unless `varying` says
- * otherwise, which gives the four periods the same share and a spread of 0.
+ * otherwise, which gives the four periods the same share and a spread of 0. Its membership is
+ * proved, so its measures have values.
  */
-function comparisonModel(
+function provedComparisonModel(
   proofs: { baseline: number; compared: number },
   options: { callsThrough?: number; varying?: boolean; zeroCostAt?: number } = {}
 ) {
-  const model = experimentModel();
+  const model = provedExperimentModel();
   withProject(model);
   const { db } = model;
   db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
@@ -1309,7 +1311,7 @@ test.each([
   async (under, form, query) => {
     const smallest = under + 1;
     for (const proofs of [under, smallest]) {
-      using model = comparisonModel({ baseline: proofs, compared: proofs });
+      using model = provedComparisonModel({ baseline: proofs, compared: proofs });
       const served = await compareOver(model, query);
       expect([proofs, served.status]).toEqual([proofs, 200]);
       const shortfall = `The baseline selection has ${proofs} delivered proofs, fewer than ${smallest}, the smallest number for the ${form} form.`;
@@ -1333,7 +1335,7 @@ test.each([
 );
 
 test("four equal periods give a spread of 0, and a difference of 0 is still not verifiable", async () => {
-  using model = comparisonModel({ baseline: 20, compared: 20 });
+  using model = provedComparisonModel({ baseline: 20, compared: 20 });
   const served = await compareOver(model, { change_at: changeAt });
   const work = measureOf(served.body, "part_share:work");
   expect([served.status, work.difference, work.spread]).toEqual([200, 0, 0]);
@@ -1347,7 +1349,7 @@ test("four equal periods give a spread of 0, and a difference of 0 is still not 
 });
 
 test("a zero-cost period makes the spread unknown while both whole proof rates are known", async () => {
-  using model = comparisonModel({ baseline: 20, compared: 20 }, { zeroCostAt: 1 });
+  using model = provedComparisonModel({ baseline: 20, compared: 20 }, { zeroCostAt: 1 });
   const served = await compareOver(model, { change_at: changeAt });
   const costRate = measureOf(served.body, "proofs_per_dollar");
   expect(served.status).toBe(200);
@@ -1362,7 +1364,7 @@ test("a zero-cost period makes the spread unknown while both whole proof rates a
 });
 
 test("the native comparison reader carries known nanosecond counts for its window and periods", async () => {
-  using model = comparisonModel({ baseline: 20, compared: 20 });
+  using model = provedComparisonModel({ baseline: 20, compared: 20 });
   const read = comparisonReader(model as unknown as Parameters<typeof comparisonReader>[0]);
   for (const [from, to, expectedMs] of [
     [day.from, day.from + 4 * hour, 14_400_000],
@@ -1387,7 +1389,7 @@ test("the native comparison reader carries known nanosecond counts for its windo
 });
 
 test("the shipped fit for the four-hour before-and-after work share gives its measured rates, and its own reason as the verdict's", async () => {
-  using model = comparisonModel({ baseline: 20, compared: 20 }, { varying: true });
+  using model = provedComparisonModel({ baseline: 20, compared: 20 }, { varying: true });
   const served = await compareOver(model, { change_at: changeAt });
   const work = measureOf(served.body, "part_share:work");
   expect(work.spread).toBeGreaterThan(0);
@@ -1400,7 +1402,7 @@ test("the shipped fit for the four-hour before-and-after work share gives its me
 });
 
 test("the comparison gives a share for each of the 20 parts of the split", async () => {
-  using model = comparisonModel({ baseline: 20, compared: 20 });
+  using model = provedComparisonModel({ baseline: 20, compared: 20 });
   const served = await compareOver(model, { change_at: changeAt });
   const parts = [
     "work",
@@ -1438,7 +1440,7 @@ test("the comparison gives a share for each of the 20 parts of the split", async
 });
 
 test("tool use that only one selection has leaves the work share equal, and every tool share unknown", async () => {
-  using model = comparisonModel({ baseline: 20, compared: 20 });
+  using model = provedComparisonModel({ baseline: 20, compared: 20 });
   for (let index = 4; index < 8; index += 1)
     model.db.run("INSERT INTO experiment_tool_hours VALUES (?, ?, ?, 'editor', 2000, 2)", [
       ...measured,
@@ -1463,7 +1465,7 @@ test("tool use that only one selection has leaves the work share equal, and ever
 });
 
 test("a period whose calls were not read gives that period its own tool reason, and the earlier periods keep theirs", async () => {
-  using model = comparisonModel(
+  using model = provedComparisonModel(
     { baseline: 20, compared: 20 },
     { callsThrough: day.from + 3 * hour }
   );
@@ -1479,7 +1481,7 @@ test("a period whose calls were not read gives that period its own tool reason, 
 });
 
 test("the model state is known while its two parts are not, each with the design's one reason", async () => {
-  using model = comparisonModel({ baseline: 20, compared: 20 });
+  using model = provedComparisonModel({ baseline: 20, compared: 20 });
   const served = await get(model, liveItem, {
     from: adjacent.from,
     to: adjacent.to,
@@ -1553,7 +1555,7 @@ const sampled = (reader: ReadItem) =>
 
 test("a share whose issue difference passes the threshold is real, and one that does not is too small to tell", async () => {
   // Unequal periods: a spread of 0 would decide `not_verifiable` before the issues are read.
-  using model = comparisonModel({ baseline: 20, compared: 20 }, { varying: true });
+  using model = provedComparisonModel({ baseline: 20, compared: 20 }, { varying: true });
   const apart = await sampled(
     withIssues(
       model,
@@ -1777,9 +1779,12 @@ test.each([
   }
 );
 
-/** One measured session with an hour of work, tool time and cost, its calls read through the day. */
-function measuredDay() {
-  const model = experimentModel();
+/**
+ * One measured session with an hour of work, tool time and cost, its calls read through the day,
+ * and its membership proved.
+ */
+function provedMeasuredDay() {
+  const model = provedExperimentModel();
   model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
   prepared(model, experimentSurface, "g", day.to);
   model.db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
@@ -1794,7 +1799,7 @@ const cutLimit =
   "Tool time may include writes after the cut. This affects totals by class and role, session tool times, model cost coverage, and cost per delivered proof.";
 
 test("the item notes the tool-day cut limit in the page's words, and has no reason where no source is short", async () => {
-  using model = measuredDay();
+  using model = provedMeasuredDay();
   const served = await get(model, idItem, window);
   expect(served.status).toBe(200);
   expect(served.body.notes).toContain(cutLimit);
@@ -1815,7 +1820,7 @@ test.each([
 ])(
   "a dollar amount %s rounds the same in the total, the role and the session",
   async (_name, usd, sent) => {
-    using model = measuredDay();
+    using model = provedMeasuredDay();
     model.db.run("UPDATE experiment_cost_hours SET usd = ?", [usd]);
     const served = await get(model, idItem, { ...window, include: "sessions" });
     expect(served.status).toBe(200);
@@ -1836,7 +1841,7 @@ test.each([
 ])(
   "a replica notice of %p reaches %p in the collection's words, and the number stays",
   async (source, member) => {
-    using model = measuredDay();
+    using model = provedMeasuredDay();
     model.db.run(
       "INSERT INTO coverage VALUES (?, NULL, NULL, 'unknown', 'Replica status unavailable. Results may be incomplete.', NULL)",
       [source]
@@ -1871,7 +1876,7 @@ test.each([
 ])(
   "new sessions being added (%p) reach sessions_unknown beside the count",
   async (detail, words) => {
-    using model = measuredDay();
+    using model = provedMeasuredDay();
     model.db.run(
       "INSERT INTO coverage VALUES ('sessions being added', NULL, NULL, 'partial', ?, NULL)",
       [detail]
@@ -1884,7 +1889,7 @@ test.each([
 );
 
 test("a notice of a member with a reason leaves the reason in the reader's words, and stands among the notes", async () => {
-  using model = measuredDay();
+  using model = provedMeasuredDay();
   costHour(model, measured, day.from + 2 * hour, 1, 1);
   model.db.run(
     "INSERT INTO coverage VALUES ('transcripts.usage', NULL, NULL, 'unknown', 'Replica status unavailable. Results may be incomplete.', NULL)"
@@ -1926,7 +1931,7 @@ test.each([
 ] as const)(
   "a notice of %p leaves the reader's own reason in %p, and stands among the notes",
   async (source, member, setUp, reason) => {
-    using model = measuredDay();
+    using model = provedMeasuredDay();
     const path = setUp(model);
     model.db.run(
       "INSERT INTO coverage VALUES (?, NULL, NULL, 'unknown', 'Replica status unavailable. Results may be incomplete.', NULL)",
@@ -1941,13 +1946,13 @@ test.each([
   }
 );
 
-// The fixture's generation is published 5 minutes after the day it holds, and `measuredDay`
+// The fixture's generation is published 5 minutes after the day it holds, and `provedMeasuredDay`
 // reads the calls at the day's end.
 const generationPublished = "2026-12-27T00:05:00.000Z";
 const callsRead = "2026-12-27T00:00:00.000Z";
 
 test("the sessions and calls sources name the generation's publication once the read used a published hour, never the time the calls were read", async () => {
-  using model = measuredDay();
+  using model = provedMeasuredDay();
   const served = await get(model, idItem, window);
   expect(served.status).toBe(200);
   const { sessions, calls } = served.body.sources;
@@ -1965,7 +1970,7 @@ test("the sessions and calls sources name the generation's publication once the 
 });
 
 test("while the calls surface is of an older generation, the calls source names no publication and the sessions source still does", async () => {
-  using model = measuredDay();
+  using model = provedMeasuredDay();
   prepared(model, experimentSurface, "older", day.to, "the calls refresh failed");
   const served = await get(model, idItem, window);
   expect(served.status).toBe(200);
@@ -1981,7 +1986,7 @@ test("while the calls surface is of an older generation, the calls source names 
 });
 
 test("with no published session hour in the window, the sessions and calls sources name no publication, with the reason", async () => {
-  using model = measuredDay();
+  using model = provedMeasuredDay();
   withProject(model);
   // The label keeps its tie, whose session now has no span and so no published hour.
   model.db.run(`DELETE FROM ${sessionSpans(model.db, "g")} WHERE session_id = 'measured'`);
@@ -2067,7 +2072,7 @@ const rowOf = (body: { sessions: { session_id: string }[] }, session: string) =>
   body.sessions.find(({ session_id }) => session_id === session);
 
 test("a label counts a session only inside its label ties, not over the session's whole span", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   withProject(model);
   model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
   const noon = day.from + 12 * hour;
@@ -2114,7 +2119,7 @@ test("a label's session takes its role and issue from the label's own ties, neve
 });
 
 test("a label's session with two ties counts the tie hours, an overlap once, not the time between them", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   withProject(model);
   model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
   // The label's ties of the session: 01:00 to 02:00, 05:00 to 06:00, and 05:30 to 07:00, which
@@ -2133,7 +2138,7 @@ test("a label's session with two ties counts the tie hours, an overlap once, not
 const sharedTime = "time also tied to an issue not proved to be in the project is left out";
 
 test("a label's session leaves out its time also tied to an issue not proved to be in the project, and says so with a reason that names nothing of that issue", async () => {
-  using model = measuredDay();
+  using model = provedMeasuredDay();
   withProject(model);
   model.db.run("INSERT INTO issues VALUES ('ABC-1', 'ABC', 'Another project', 'todo')");
   model.db.run("INSERT OR REPLACE INTO session_work_coverage VALUES (?, ?, ?)", [
@@ -2195,7 +2200,7 @@ test("a label's session leaves out its time also tied to an issue not proved to 
 });
 
 test("a label's session whose time in the window is all also tied to an issue not proved to be in the project still counts, with no time and the reason", async () => {
-  using model = measuredDay();
+  using model = provedMeasuredDay();
   withProject(model);
   labelTies(model, measured, [{ from: day.from + hour, to: day.from + 2 * hour }]);
   model.db.run(
@@ -2231,7 +2236,7 @@ test("a label's session whose time in the window is all also tied to an issue no
 });
 
 test("an open time that is not known keeps its own reason, never the reason of time left out", async () => {
-  using model = measuredDay();
+  using model = provedMeasuredDay();
   withProject(model);
   labelTies(model, measured, [{ from: day.from + hour, to: day.from + 3 * hour }]);
   model.db.run(
@@ -2252,7 +2257,7 @@ test("an open time that is not known keeps its own reason, never the reason of t
 });
 
 test("a label's session counts no model call, cost or tool call outside its ties", async () => {
-  using model = measuredDay();
+  using model = provedMeasuredDay();
   withProject(model);
   // The label's one tie runs from 01:00 to 02:00; the session works from midnight.
   labelTies(model, measured, [{ from: day.from + hour, to: day.from + 2 * hour }]);
@@ -2316,7 +2321,7 @@ test("a label's session takes its role and issue from its tie in the window, nev
 });
 
 test("the top-level item of an ID kept only from a repository's folder answers 200 with its sessions unknown and the reason, and an ID with no row at all is NOT_FOUND", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   const path = "/api/v2/activity/experiments/exp-b";
   const kept = await get(model, path, { ...window, include: "sessions" });
   const unmapped =
@@ -2368,7 +2373,7 @@ async function collectionSchema(model: Model) {
 }
 
 test("the collection over a window the model covers only in part sends total null with window_not_covered", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   withProject(model);
   const covered = await get(model, collectionPath, {
     from: "2026-12-26T00:00:00Z",
@@ -2396,7 +2401,7 @@ test("the collection over a window the model covers only in part sends total nul
 });
 
 test("the collection over a window that runs past the model's end sends total null with window_not_covered", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   withProject(model);
   const covered = await get(model, collectionPath, {
     from: "2026-12-26T12:00:00Z",
@@ -2423,7 +2428,7 @@ test("the collection over a window that runs past the model's end sends total nu
 });
 
 test("the collection leaves out a stored label whose ID names no experiment, and lists the rest", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   withProject(model);
   const before = await get(model, collectionPath, window);
   for (const id of ["bad_ID", "9lives", "a", `a${"b".repeat(30)}`])
@@ -2462,7 +2467,7 @@ test("a listed collection item always names its experiment", async () => {
 });
 
 test("the collection lists a label with no tie in the window, with a null count and the item's reason", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   withProject(model);
   const before = await get(model, collectionPath, window);
   // The label's only tie ends an hour before the window.
@@ -2500,7 +2505,7 @@ test("the collection lists a label with no tie in the window, with a null count 
 });
 
 test("the collection counts a label's tie whose session has no span in the window, as the item counts it", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   withProject(model);
   labelTies(model, ["box-1", "spanless"], [{ from: day.from, to: null }], "ACME/experiment:exp-c");
   const item = await get(
@@ -2519,7 +2524,7 @@ test("the collection counts a label's tie whose session has no span in the windo
 });
 
 test("a project the store shows is found though no issue of it is in the model; a project with no evidence is PROJECT_NOT_FOUND", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   withProject(model);
   model.db.run("INSERT INTO visible_projects VALUES ('OTHER', 'OTHER-1')");
   const shown = await get(model, "/api/v2/projects/OTHER/activity/experiments", window);
@@ -2618,7 +2623,7 @@ function otherSession(
 const toolWork = "session hours give no tool work by class";
 
 test("others counts only the same hosts' sessions of the project's other issues, with their tool time and starts", async () => {
-  using model = measuredDay();
+  using model = provedMeasuredDay();
   withProject(model);
   model.db.run("INSERT INTO issues VALUES ('ACME-9', 'ACME', 'Helper work', 'todo')");
   model.db.run("INSERT INTO issues VALUES ('OTHER-1', 'OTHER', 'Elsewhere', 'todo')");
@@ -2641,7 +2646,7 @@ test("others counts only the same hosts' sessions of the project's other issues,
 });
 
 test("others takes the hosts of a label's ties whose hours are not published, and their sessions", async () => {
-  using model = measuredDay();
+  using model = provedMeasuredDay();
   withProject(model);
   model.db.run("INSERT INTO issues VALUES ('ACME-9', 'ACME', 'Helper work', 'todo')");
   // The label's tie on box-4 has no span, so no published hour; box-4's calls are read.
@@ -2655,7 +2660,7 @@ test("others takes the hosts of a label's ties whose hours are not published, an
 });
 
 test("others counts a session tied to two of the project's issues once", async () => {
-  using model = measuredDay();
+  using model = provedMeasuredDay();
   withProject(model);
   model.db.run(
     "INSERT INTO issues VALUES ('ACME-8', 'ACME', 'One', 'todo'), ('ACME-9', 'ACME', 'Two', 'todo')"
@@ -2671,7 +2676,7 @@ test("others counts a session tied to two of the project's issues once", async (
 });
 
 test("others counts a tie of the window as a session even when it gives no period in the window", async () => {
-  using model = measuredDay();
+  using model = provedMeasuredDay();
   withProject(model);
   model.db.run(
     "INSERT INTO issues VALUES ('ACME-9', 'ACME', 'Helper work', 'todo'), ('OTHER-1', 'OTHER', 'Elsewhere', 'todo')"
@@ -2697,7 +2702,7 @@ test("others counts a tie of the window as a session even when it gives no perio
 });
 
 test("others leave out the experiment's own session, also when it is tied to another issue of the project", async () => {
-  using model = measuredDay();
+  using model = provedMeasuredDay();
   withProject(model);
   model.db.run("INSERT INTO issues VALUES ('ACME-9', 'ACME', 'Helper work', 'todo')");
   otherSession(model, ["box-1", "helper"], [{ issue: "ACME-9" }], 2);
@@ -2713,7 +2718,7 @@ test("others leave out the experiment's own session, also when it is tied to ano
 });
 
 test("others counts a session whose time is all shared with an issue not proved to be in the project, leaves the shared time out of its cost and tools, and gives a reason that names nothing of that issue", async () => {
-  using model = measuredDay();
+  using model = provedMeasuredDay();
   withProject(model);
   model.db.run("INSERT INTO issues VALUES ('ACME-9', 'ACME', 'Helper work', 'todo')");
   model.db.run("UPDATE generation SET membership_claims_generation_id = id");
@@ -2749,7 +2754,7 @@ test("others counts a session whose time is all shared with an issue not proved 
 });
 
 test("the top-level item's others are the configured project's, and unknown with the reason while no project is set", async () => {
-  using model = measuredDay();
+  using model = provedMeasuredDay();
   model.db.run("INSERT INTO issues VALUES ('ACME-9', 'ACME', 'Helper work', 'todo')");
   otherSession(model, ["box-1", "helper"], [{ issue: "ACME-9" }], 2);
   const configured = await withSettings({ ACTIVITY_EXPERIMENT_PROJECT: "ACME" }, () =>
@@ -2778,7 +2783,7 @@ test("the top-level item's others are the configured project's, and unknown with
 const noHour = "no hour of this session in the window is published in this data set";
 
 test("a label's tie with no published hour in the window keeps its place, with null hours and calls and their reason, never 0", async () => {
-  using model = measuredDay();
+  using model = provedMeasuredDay();
   withProject(model);
   const before = await get(model, liveItem, { ...window, include: "sessions" });
   expect([before.status, before.body.total.sessions, before.body.cost.model_calls]).toEqual([
@@ -2837,7 +2842,7 @@ test("a label's tie with no published hour in the window keeps its place, with n
 });
 
 test("a label's tie with no published hour counts in its role's and the total's unmeasured sessions, and leaves its role's cost unknown with the reason", async () => {
-  using model = measuredDay();
+  using model = provedMeasuredDay();
   withProject(model);
   const before = await get(model, liveItem, window);
   // The tie's session has no span, and its work is not measured.
@@ -2863,7 +2868,7 @@ test("a label's tie with no published hour counts in its role's and the total's 
 });
 
 test("an item with no tie in the window sends its call counts null with the reason, though the calls were read", async () => {
-  using model = measuredDay();
+  using model = provedMeasuredDay();
   withProject(model);
   labelTies(model, measured, [{ from: day.from - 2 * hour, to: day.from - hour }]);
   const served = await get(model, liveItem, window);
@@ -2886,9 +2891,12 @@ test("an item with no tie in the window sends its call counts null with the reas
   ]).toEqual([200, 0, null]);
 });
 
-/** The model with one session, `measured`, open from 02:00 to 04:00 with no call row. */
-function twoQuietHours() {
-  const model = experimentModel();
+/**
+ * The model with one session, `measured`, open from 02:00 to 04:00 with no call row, and its
+ * membership proved.
+ */
+function provedTwoQuietHours() {
+  const model = provedExperimentModel();
   model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
   model.db.run(
     `UPDATE ${sessionSpans(model.db, "g")} SET from_at = ?, to_at = ? WHERE session_id = 'measured'`,
@@ -2898,7 +2906,7 @@ function twoQuietHours() {
 }
 
 test("a session with no call row in hours the calls read covers sends 0 model calls", async () => {
-  using model = twoQuietHours();
+  using model = provedTwoQuietHours();
   prepared(model, experimentSurface, "g", day.to);
   model.db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
   const served = await get(model, idItem, { ...window, include: "sessions" });
@@ -2914,7 +2922,7 @@ test("a session with no call row in hours the calls read covers sends 0 model ca
 });
 
 test("a session's hours outside what the calls read covers send null model calls with the read's reason, never 0", async () => {
-  using model = twoQuietHours();
+  using model = provedTwoQuietHours();
   // The calls are read only through 01:00, before the session opens.
   prepared(model, experimentSurface, "g", day.from + hour);
   model.db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.from + hour]);
@@ -2938,7 +2946,7 @@ test("a session's hours outside what the calls read covers send null model calls
 });
 
 test("while the records of unmeasured work are not of this data set, each session count is null with a coded reason, and the hours, roles and session rows stay", async () => {
-  using model = experimentModel();
+  using model = provedExperimentModel();
   withProject(model);
   const control = await get(model, liveItem, { ...window, include: "sessions" });
   expect([

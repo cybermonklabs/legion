@@ -11,6 +11,11 @@ import { type TimeParts, timePartOf } from "../../../shared/timeline";
 import type { ComparisonDurationsNs } from "../../compare/method";
 import { HttpError } from "../../http";
 import {
+  type MembershipCoverageRow,
+  membershipProved,
+  membershipSources,
+} from "../../membership-coverage";
+import {
   type HeldReason,
   heldSessionsDetail,
   type ReadModel,
@@ -25,6 +30,7 @@ import { type Bindings, experimentScopeSql, iso, workNotMeasuredSql } from "../.
 import type { ExactWindow } from "../../v2-query";
 import { costRowsSql, modelCallRowsSql, type Scope, toolRowsSql } from "./call-window";
 import { type Experiment, type ExperimentList, toolDaySource } from "./contract";
+import { time } from "./merges";
 import {
   type CallGap,
   labelTieInWindowSql,
@@ -47,7 +53,15 @@ import {
 } from "./time-split-store";
 import { itemGrades } from "./v2-grades";
 import { itemIssueSamples } from "./v2-issues";
-import type { CallFacts, ItemFacts, Notices, SessionFacts, SplitFacts, ToolFacts } from "./v2-item";
+import type {
+  CallFacts,
+  ItemFacts,
+  Notices,
+  RoleFacts,
+  SessionFacts,
+  SplitFacts,
+  ToolFacts,
+} from "./v2-item";
 import {
   exactMs,
   type Known,
@@ -122,14 +136,18 @@ function admittedWindow(requested: ExactWindow, read: ExperimentRead): ExactWind
 
 /**
  * The collection's own answer: the reader's page of labels, and why the total is not known. A
- * window outside the read model is the collection's own gap; the other two reasons are the
- * reader's, with its own detail.
+ * window outside the read model and membership records the store does not show complete are the
+ * collection's own gaps; the other two reasons are the reader's, with its own detail.
  */
 export interface CollectionFacts {
   items: ExperimentList["items"];
   total: number | null;
   total_unknown: {
-    reason: "unverified_candidate" | "membership_refused" | "window_not_covered";
+    reason:
+      | "unverified_candidate"
+      | "membership_refused"
+      | "window_not_covered"
+      | "membership_not_proved";
     detail: string;
   } | null;
   limit: number;
@@ -165,9 +183,11 @@ export function readCollectionFromExperimentReader(
     (read): CollectionFacts => {
       requireProject(model.db, project);
       const admitted = admittedWindow(window, read);
+      // While a label could be missing or undercounted, no count orders the list.
+      const proved = experimentMembershipProved(model.db, admitted);
       let list: ExperimentList;
       try {
-        list = readExperimentList(model.db, read, page);
+        list = readExperimentList(model.db, read, page, proved ? "sessions" : "label");
       } catch (error) {
         if (!(error instanceof HttpError && error.code === "source_unavailable")) throw error;
         return {
@@ -189,6 +209,8 @@ export function readCollectionFromExperimentReader(
         if (detail == null) throw new Error("A clipped selection names no available window.");
         totalUnknown = { reason: "window_not_covered", detail };
       }
+      if (totalUnknown === null && !proved)
+        totalUnknown = { reason: "membership_not_proved", detail: membershipUnproved };
       // The reader names each row by the value that selects it again, which for a project is the
       // label's whole key; the collection sends that key's label and its experiment ID. Every
       // other count and every reason comes through as the reader wrote it.
@@ -198,6 +220,18 @@ export function readCollectionFromExperimentReader(
           const label = experiment.slice(prefix.length);
           const id = labelExperimentId(label);
           if (id === null) throw new Error(`The list reader gave ${experiment}, no experiment.`);
+          // Each count could miss a session the store has not shown as a member. A count of none
+          // claims that no session is in the window, so the membership reason replaces it too.
+          if (!proved)
+            return {
+              label,
+              experiment: id,
+              sessions: null,
+              sessions_unknown:
+                sessions === null && sessions_unknown !== null
+                  ? sessions_unknown
+                  : membershipUnproved,
+            };
           return sessions === 0
             ? { label, experiment: id, sessions: null, sessions_unknown: noTie }
             : { label, experiment: id, sessions, sessions_unknown };
@@ -1110,6 +1144,148 @@ function unmappedItem(facts: ItemFacts, reason: string): ItemFacts {
 }
 
 /**
+ * Why a figure that sums, counts or ranks an experiment's sessions is not known: the store does not
+ * show its records of which sessions belong complete through the window's end.
+ */
+export const membershipUnproved =
+  "the store does not yet show whether its records of which sessions belong to the experiment are complete, so a sum over its sessions could leave some out";
+
+/**
+ * The window's end as the coverage keeps times, in whole milliseconds: rounded up, so a window
+ * that ends inside a millisecond needs that whole millisecond proved.
+ */
+const coveredEnd = (window: ExactWindow) => Number((window.toNs + nanosPerMs - 1n) / nanosPerMs);
+
+/**
+ * Whether the store shows each source of an experiment's membership (its issue ties and its own
+ * label records) complete through `window`'s end.
+ */
+function experimentMembershipProved(db: Database, window: ExactWindow): boolean {
+  const rows = db
+    .query<MembershipCoverageRow, [string]>(
+      "SELECT source, complete_through FROM coverage WHERE source IN (SELECT value FROM json_each(?1))"
+    )
+    .all(JSON.stringify(membershipSources.experiment));
+  return membershipProved(rows, membershipSources.experiment, coveredEnd(window));
+}
+
+/**
+ * The membership reason of an item, naming each host of its sessions whose transcripts the store
+ * has not loaded through the window's end, as a session of the experiment there could be one it
+ * does not show yet. A host none of whose sessions the read holds cannot be named.
+ */
+function unprovedReason(db: Database, hosts: readonly string[], window: ExactWindow): string {
+  const end = coveredEnd(window);
+  const lagging = db
+    .query<
+      {
+        host: string;
+        through: number | null;
+        complete: number | null;
+        rows: number;
+        held: number | null;
+      },
+      [string]
+    >(
+      `SELECT h.value AS host, max(c.through) AS through, max(c.complete_through) AS complete,
+         count(c.source) AS rows, t.held_since AS held
+       FROM (SELECT DISTINCT value FROM json_each(?1)) h
+       LEFT JOIN coverage c ON c.source = 'transcripts' AND c.host = h.value
+       LEFT JOIN transcript_holds t ON t.host = h.value
+       GROUP BY h.value ORDER BY h.value`
+    )
+    .all(JSON.stringify(hosts))
+    .filter(({ complete }) => complete === null || complete < end);
+  if (lagging.length === 0) return membershipUnproved;
+  const named = lagging.map(({ host, through, rows, held }) => {
+    const committed =
+      through === null ? "no committed load" : `last committed load ${time(through)}`;
+    if (rows === 0) return `${host} (no load record)`;
+    return held === null
+      ? `${host} (${committed})`
+      : `${host} (held since ${time(held)}; ${committed})`;
+  });
+  return `${membershipUnproved}; sessions could be missing from these hosts, whose transcripts are not loaded to the window's end: ${named.join(", ")}`;
+}
+
+/**
+ * A split of sums over the sessions while membership is not proved: each part null, a part
+ * already null with its own reason.
+ */
+function unprovedSplit(split: SplitFacts, reason: string): SplitFacts {
+  return {
+    parts: Object.fromEntries(
+      partNames.map((part) => [part, null])
+    ) as unknown as SplitFacts["parts"],
+    parts_unknown: partNames.map(
+      (part) => split.parts_unknown.find((own) => own.part === part) ?? { part, reason }
+    ),
+    parts_may_include: [],
+  };
+}
+
+/**
+ * A tool list while membership is not proved. Its times are sums over the sessions, and an empty
+ * list says that none of them called a tool, so either way it is no list. One that was no list
+ * already keeps its reason; the reason beside a listed class explains a partial list, not none.
+ */
+function unprovedTools(tools: ToolFacts, reason: string): ToolFacts {
+  return tools.tools.length === 0 && tools.tools_unknown !== null
+    ? tools
+    : { tools: [], tools_unknown: reason, tools_work_unknown: null };
+}
+
+/**
+ * `facts` while the store does not show the experiment's membership complete: each figure that
+ * sums, counts or ranks its sessions is null with `reason`, and a figure already null keeps its
+ * own reason. A session row, the hosts of the other sessions, the merges and the grades hold
+ * whatever sessions the store has not shown, so they stand.
+ */
+function unprovedItem(facts: ItemFacts, reason: string): ItemFacts {
+  const { durationsNs: _durations, ...kept } = facts;
+  const { read, cost, others } = facts;
+  const unknown = known(null, reason);
+  const role = (own: RoleFacts): RoleFacts => ({
+    ...own,
+    ...unprovedSplit(own, reason),
+    ...unprovedTools(own, reason),
+    sessions: null,
+    sessions_unknown: own.sessions_unknown ?? { reason: "membership_not_proved", detail: reason },
+    states: {},
+    calls: own.calls.reason === null ? { reason } : own.calls,
+    usd: own.usd.value === null ? own.usd : unknown,
+    unmeasured: null,
+  });
+  return {
+    ...kept,
+    notProved: reason,
+    read:
+      "reason" in read
+        ? read
+        : {
+            sessions: read.sessions,
+            roles: read.roles.map(role),
+            total: {
+              ...unprovedSplit(read.total, reason),
+              ...unprovedTools(read.total, reason),
+              open_ms: read.total.open_ms.value === null ? read.total.open_ms : unknown,
+              unmeasured: null,
+            },
+          },
+    cost: {
+      usd: cost.usd.value === null ? cost.usd : unknown,
+      calls: cost.calls.reason === null ? { reason } : cost.calls,
+    },
+    others: {
+      ...unprovedTools(others, reason),
+      hosts: others.hosts,
+      sessions: others.sessions.value === null ? others.sessions : unknown,
+      usd: others.usd.value === null ? others.usd : unknown,
+    },
+  };
+}
+
+/**
  * An experiment with no membership row at all is NOT_FOUND, whatever the window (API design, the
  * refusals: "no session has the ID"). A label's key names its rows, and an ID the rows of the
  * launcher's transcript path, as the item selects them (`experimentScopeSql`). Any other row of
@@ -1412,7 +1588,17 @@ export function readItemFromExperimentReader(
         },
         ...coverageNotices(item.receipt.coverage, item.notes),
       };
-      const answered = unmapped === null ? facts : unmappedItem(facts, unmapped);
+      const unmappedOrFacts = unmapped === null ? facts : unmappedItem(facts, unmapped);
+      const answered = experimentMembershipProved(model.db, window)
+        ? unmappedOrFacts
+        : unprovedItem(
+            unmappedOrFacts,
+            unprovedReason(
+              model.db,
+              sessions.map(({ facts }) => facts.host),
+              window
+            )
+          );
       // The label's issues are the label's ties; the top-level ID's are the project's issues, as
       // the project of its merges and grades (API design, "Membership and role, at the API
       // boundary": "the same scope bounds the hours and totals").

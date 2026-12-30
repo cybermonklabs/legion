@@ -1,4 +1,5 @@
 import { workTimeClassification } from "../../../shared/timeline";
+import { proveMembership } from "../../membership-coverage.fixture";
 import { type Model, openModel } from "../../model";
 import { sessionSpans } from "../../model/session-spans";
 import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
@@ -67,6 +68,17 @@ export function experimentModel(span: { from: number; to: number } = day) {
     "INSERT INTO uncounted_work VALUES ('box-2', 'uncounted', 'recovery_unavailable'), ('box-2', 'unmeasured', 'recovery_unavailable')"
   );
   return Object.assign(model, { [Symbol.dispose]: () => model.close() });
+}
+
+/**
+ * `experimentModel` whose membership records the store shows complete through the span's end
+ * (`proveMembership`), for a test of the sums, counts and rankings that are null while they are
+ * not. Production has no such proof yet.
+ */
+export function provedExperimentModel(span: { from: number; to: number } = day) {
+  const model = experimentModel(span);
+  proveMembership(model);
+  return model;
 }
 
 export const prepared = (

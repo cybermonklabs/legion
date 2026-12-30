@@ -6,7 +6,14 @@ import { workHours } from "../../model/work-sums";
 import type { StoreReader } from "../../sources/store";
 import { experimentIssueTimeRefresh, issueCoverageSql } from "./issue-time";
 import { mergeFactsSurface } from "./merges";
-import { day, experimentModel, hour, mergesRead, prepared, proofMerged } from "./read.fixture";
+import {
+  day,
+  hour,
+  mergesRead,
+  prepared,
+  proofMerged,
+  provedExperimentModel,
+} from "./read.fixture";
 import { experimentSurface } from "./storage";
 
 /** A member session of `forest-exp-a` and of the label `ACME/experiment:forest-exp-a`. */
@@ -255,12 +262,12 @@ export async function publishSplit(
  * the label, tied to each session whose split holds it; a session whose split holds none of them is
  * tied to ACME-1, as each member of a label is tied to one of its issues.
  */
-export async function issueModel(
+export async function provedIssueModel(
   sessions: readonly IssueSession[],
   hours: readonly IssueHour[],
   { proofs = 20, unlabelled = [] }: { proofs?: number; unlabelled?: readonly string[] } = {}
 ) {
-  const model = experimentModel();
+  const model = provedExperimentModel();
   const { db } = model;
   db.run("DELETE FROM experiment_memberships");
   const keys = new Set([

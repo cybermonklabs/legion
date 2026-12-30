@@ -1040,6 +1040,7 @@ export function createSources(
           host: row.host,
           through: row.loaded,
           ...(transcriptThrough === undefined ? {} : { completeThrough: transcriptThrough }),
+          ...(row.heldSince === null ? {} : { heldSince: row.heldSince }),
           state:
             row.loaded === null
               ? "unknown"

@@ -5,7 +5,7 @@ import type { SurfaceDependencies } from "../../surface-modules";
 import { routes } from "./index";
 import { day, hour } from "./read.fixture";
 import { comparisonReader } from "./v2";
-import { issueModel, parityHours, paritySessions } from "./v2-issues.fixture";
+import { parityHours, paritySessions, provedIssueModel } from "./v2-issues.fixture";
 
 const label = "ACME/experiment:forest-exp-a";
 const uncertified =
@@ -63,7 +63,7 @@ test("a member whose work no certification covers, and that is not listed as unm
     ],
   ];
   for (const [name, statements, expected] of cases) {
-    using model = await issueModel(paritySessions, parityHours);
+    using model = await provedIssueModel(paritySessions, parityHours);
     for (const sql of statements) model.db.run(sql);
     const body = await item(model);
     const shown = (figure: Figure) => {

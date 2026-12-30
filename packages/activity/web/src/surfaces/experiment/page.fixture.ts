@@ -222,6 +222,7 @@ export function fixture({
         unpriced: 0,
         unmeasured,
         top: [session("s-1", hour, 12.5)],
+        top_unknown: null,
       },
     ],
     cost: {

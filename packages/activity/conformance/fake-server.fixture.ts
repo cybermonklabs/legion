@@ -282,6 +282,7 @@ export function itemAnswer(): Json {
         unpriced: 0,
         unmeasured: 0,
         top: sessions,
+        top_unknown: null,
       },
     ],
     sessions,

@@ -4,6 +4,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { replicaStatusUnavailable } from "../../../shared/contract";
 import { experimentItemSchema } from "../../../shared/experiment-api";
 import { callerHeader, createHandler } from "../../http";
+import { proveMembership } from "../../membership-coverage.fixture";
 import { openModel, surfacePreparation } from "../../model";
 import { withSelection } from "../../selection";
 import { createSources } from "../../sources";
@@ -434,7 +435,7 @@ test.each([
 );
 
 test.each(["before", "after", "after, then committed"] as const)(
-  "Experiment withholds a previously read tool and cost total if a host has an open load (%s)",
+  "Experiment withholds a previously read tool and cost total if a host has an open load (%s), with membership proved",
   async (fence) => {
     let phase: "baseline" | "open" | "closed" = "baseline";
     let toolReads = 0;
@@ -483,7 +484,11 @@ test.each(["before", "after", "after, then committed"] as const)(
     const handle = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: fixtureProject }, () =>
       createHandler(experimentRoutes({ model, store, sources }))
     );
-    const read = () => readItem(handle, member.experimentId);
+    // Each refresh writes the coverage again, so each read proves membership after it.
+    const provedRead = () => {
+      proveMembership(model);
+      return readItem(handle, member.experimentId);
+    };
     const steps = refresh(store, {
       openLoadWait:
         fence === "after, then committed"
@@ -506,7 +511,7 @@ test.each(["before", "after", "after, then committed"] as const)(
     const signal = new AbortController().signal;
     try {
       const generation = await model.refresh(sources, cut, signal, steps);
-      const good = await read();
+      const good = await provedRead();
       expect(good.total).toMatchObject({
         tools: [{ class: "git", ms: 1500, work_ms: null, starts: 1 }],
         tools_unknown: null,
@@ -518,14 +523,14 @@ test.each(["before", "after", "after, then committed"] as const)(
       expect(toolReads).toBe(fence === "before" ? 1 : 2);
       expect(warm()).toEqual({ tools: [{ ms: 1500 }], costs: [{ usd: 2.75 }] });
       expect(surfacePreparation(model.db, "experiment")?.generation).toBe(generation.id);
-      const held = await read();
+      const held = await provedRead();
       const withheld =
         "Tool time and model cost are unknown because a load has not committed or a load started during the read on experiment-host.";
       expect(held.total).toMatchObject({ tools: [], tools_unknown: withheld });
       expect(held.cost).toMatchObject({ usd: null, usd_unknown: withheld });
       phase = "closed";
       await model.refresh(sources, { ...older, observedAt: older.observedAt + 1 }, signal, steps);
-      const recovered = await read();
+      const recovered = await provedRead();
       expect(recovered.total).toMatchObject({
         tools: [{ class: "git", ms: 3000 }],
         tools_unknown: null,

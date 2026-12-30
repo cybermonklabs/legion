@@ -27,12 +27,12 @@ import { mergeFactsSurface } from "./merges";
 import {
   costHour,
   day,
-  experimentModel,
   hour,
   measured,
   mergesRead,
   prepared,
   proofMerged,
+  provedExperimentModel,
 } from "./read.fixture";
 import { experimentSurface } from "./storage";
 import { experimentTimeSplitRefresh } from "./time-split-refresh";
@@ -74,8 +74,8 @@ async function get(model: Model, path: string, query: Record<string, string>) {
 }
 
 /** `forest-exp-a` with only `measured`, its work, tool time and cost read through the day. */
-function splitModel() {
-  const model = experimentModel();
+function provedSplitModel() {
+  const model = provedExperimentModel();
   model.db.run(
     "DELETE FROM experiment_memberships WHERE session_id NOT IN ('measured', 'no-coverage')"
   );
@@ -240,7 +240,7 @@ const members = (row: Row): Members => ({
 });
 
 test("T1's model work, failed requests in model and tool work by class reach the session, its role, its top row and the total", async () => {
-  using model = splitModel();
+  using model = provedSplitModel();
   hoursOf(model, measured, firstHours);
   keepSplit(model, measured, inputOf(firstHours));
   const served = await get(model, item, {
@@ -305,7 +305,7 @@ test("T1's model work, failed requests in model and tool work by class reach the
 });
 
 test("where T1's module cannot split a member, the member is null with the module's own reason", async () => {
-  using model = splitModel();
+  using model = provedSplitModel();
   hoursOf(model, measured, firstHours);
   const input = inputOf(firstHours, {
     messages: { missing: "the transcript rows were not read" },
@@ -345,7 +345,7 @@ test("where T1's module cannot split a member, the member is null with the modul
 });
 
 test("each nanosecond of tool work goes to the class at its epoch position, by name", async () => {
-  using model = splitModel();
+  using model = provedSplitModel();
   // A millisecond of tool work with three classes open: its 1,000,000 nanoseconds give each class
   // 333,333, and the one left over is at the interval's first nanosecond. That start is t ms, and
   // 10^6 is 1 modulo 3, so its epoch position is t modulo 3: 1, the rank of `edit` by name.
@@ -369,7 +369,7 @@ test("each nanosecond of tool work goes to the class at its epoch position, by n
 });
 
 test("a window bound inside a session hour cuts T1's split at the bound's nanosecond", async () => {
-  using model = splitModel();
+  using model = provedSplitModel();
   hoursOf(model, measured, firstHours);
   keepSplit(model, measured, inputOf(firstHours));
   const served = await get(model, item, {
@@ -428,7 +428,7 @@ test("where T1's split and the session hours disagree, each known member is null
     ],
   ];
   for (const [name, hours, reason, tools] of cases) {
-    using model = splitModel();
+    using model = provedSplitModel();
     hoursOf(model, measured, hours);
     keepSplit(model, measured, inputOf(firstHours));
     const served = await get(model, item, window);
@@ -568,7 +568,7 @@ test("where the store does not prove T1's reads at their cut, the split is null 
     ],
   ];
   for (const [name, cut, measuredMembers, spansSent, reads] of cases) {
-    using model = splitModel();
+    using model = provedSplitModel();
     hoursOf(model, measured, {
       intervals: [interval("model", day.from, at(40))],
       calls: [],
@@ -612,7 +612,7 @@ test("where the store does not prove T1's reads at their cut, the split is null 
 });
 
 test("a load that commits while the cut guard waits leaves the split known", async () => {
-  using model = splitModel();
+  using model = provedSplitModel();
   hoursOf(model, measured, {
     intervals: [interval("model", day.from, at(40))],
     calls: [],
@@ -656,8 +656,8 @@ test("a load that commits while the cut guard waits leaves the split known", asy
  * Two adjacent four-hour selections of `forest-exp-a`, 20 proofs in each, with each hour's 10
  * minutes of failed request, 10 of model work and 20 of tool work, `edit` open for the last 10.
  */
-function comparisonModel(lastHour: Partial<Records> = {}, callsThrough = day.to) {
-  const model = splitModel();
+function provedComparisonModel(lastHour: Partial<Records> = {}, callsThrough = day.to) {
+  const model = provedSplitModel();
   model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
   model.db.run("UPDATE experiment_call_snapshot SET through = ?", [callsThrough]);
   const records: Records = { intervals: [], calls: [], failures: [] };
@@ -718,7 +718,7 @@ const shares = (body: { measures: Measure[] }) =>
   );
 
 test("the comparison's model work, failed time and tool shares are known from T1's split, each over the open time", async () => {
-  using model = comparisonModel();
+  using model = provedComparisonModel();
   const served = await get(model, comparisonPath, comparison);
   expect(served.status).toBe(200);
   // Each hour is open for the whole hour: 10 of its 60 minutes are model work, 10 failed time, 15
@@ -735,7 +735,7 @@ test("a tool share turns unknown, with the reason, when the compared selection's
   const noCall = "tool work with no call open in the pipeline's records";
   // A second of tool work in the last hour with no call open.
   const last = day.from + 7 * hour;
-  using unallocated = comparisonModel({
+  using unallocated = provedComparisonModel({
     intervals: [interval("tool_work", at(50, last), at(50, last) + 1_000)],
   });
   const allocated = shares((await get(unallocated, comparisonPath, comparison)).body);
@@ -752,7 +752,7 @@ test("a tool share turns unknown, with the reason, when the compared selection's
   }
   expect(allocated["part_share:model_work"]).toEqual([1 / 6, 1 / 6, null, null]);
   // The calls read through the seventh hour only: the compared selection has no tool list.
-  using unlisted = comparisonModel({}, last);
+  using unlisted = provedComparisonModel({}, last);
   const listed = await get(unlisted, comparisonPath, comparison);
   const [, compared] = listed.body.selections;
   expect(compared.tools_unknown).toEqual(expect.any(String));
@@ -765,7 +765,7 @@ test("a tool share turns unknown, with the reason, when the compared selection's
 });
 
 test("the native comparison reader carries T1's model parts and tool work in nanoseconds", async () => {
-  using model = comparisonModel();
+  using model = provedComparisonModel();
   const read = comparisonReader(model as unknown as Parameters<typeof comparisonReader>[0]);
   const window = await read("forest-exp-a", day.from, day.from + 4 * hour);
   const ns = (minutes: number) => BigInt(minutes * minute) * nsPerMs;
@@ -800,7 +800,7 @@ test("until the store shows whether its records of asks and lost time are comple
   const waits = Array.from({ length: 8 }, (_, index) =>
     interval("message_wait", at(40, day.from + index * hour), at(60, day.from + index * hour))
   );
-  using model = comparisonModel({ intervals: waits });
+  using model = provedComparisonModel({ intervals: waits });
   // Control: with no ask and no lost time, T1's module splits the 80 minutes of waiting in the
   // first four hours among these causes, and gives a refused call and a person wait 0.
   const first = { fromNs: dayNs.fromNs, toNs: dayNs.fromNs + BigInt(4 * hour) * nsPerMs };
@@ -955,7 +955,7 @@ test("a state event whose claim value is cut infers no claim: from it until a re
   ]);
 
   const answer = async (rows: StateChangeRow[]) => {
-    using model = splitModel();
+    using model = provedSplitModel();
     hoursOf(model, measured, records);
     keepSplit(model, measured, inputWith(rows));
     const served = await get(model, item, {

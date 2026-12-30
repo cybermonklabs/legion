@@ -4,9 +4,9 @@ import type { StoreReader } from "../../sources/store";
 import { experimentIssueTimeSurface, issueCoverageSql } from "./issue-time";
 import { day, hour } from "./read.fixture";
 import {
-  issueModel,
   parityHours,
   paritySessions,
+  provedIssueModel,
   publishSplit,
   splitStore,
 } from "./v2-issues.fixture";
@@ -33,7 +33,7 @@ const keptRows = (model: Model) =>
     .values();
 
 test("the first read asks the window's hours in batches, and the next asks only the hours settled since", async () => {
-  using model = await issueModel(paritySessions, parityHours);
+  using model = await provedIssueModel(paritySessions, parityHours);
   const rows = keptRows(model);
   // Without its kept read, the step reads every hour again.
   model.db.run("DELETE FROM experiment_issue_time_read");
@@ -58,7 +58,7 @@ test("the first read asks the window's hours in batches, and the next asks only 
 });
 
 test("no hour before the split's first fill is proven done is read, and no hour at all without its receipt", async () => {
-  using model = await issueModel(paritySessions, parityHours);
+  using model = await provedIssueModel(paritySessions, parityHours);
   model.db.run("DELETE FROM experiment_issue_time_read");
   const asked: number[][] = [];
   const store = splitStore(parityHours, asked, {
@@ -90,7 +90,7 @@ test.each([
 ])(
   "a row of %s the read did not ask for fails the step, and the last write stays",
   async (_name, stray) => {
-    using model = await issueModel(paritySessions, parityHours);
+    using model = await provedIssueModel(paritySessions, parityHours);
     const [ranges, rows] = [readRanges(model), keptRows(model)];
     const coverage = { markerThrough: day.to + hour, completeFrom: day.from };
     const asked: number[][] = [];
@@ -147,7 +147,7 @@ test.each([
 ] as const)(
   "a kept read %s is not kept: the step reads every settled hour again",
   async (_name, change, cut, hours) => {
-    using model = await issueModel(paritySessions, parityHours);
+    using model = await provedIssueModel(paritySessions, parityHours);
     change(model);
     const asked: number[][] = [];
     await publishSplit(model, splitStore(parityHours, asked), cut);
@@ -169,14 +169,14 @@ test("two store rows that differ only by project are one row with their time sum
         }
       : entry
   );
-  using model = await issueModel(paritySessions, twice);
+  using model = await provedIssueModel(paritySessions, twice);
   expect(
     keptRows(model).filter(([, sessionId, at]) => sessionId === "sess-a" && at === day.from)
   ).toEqual([["box-1", "sess-a", day.from, "ACME-1", 3_600_000]]);
 });
 
 test("one store read names at most 512 sessions", async () => {
-  using model = await issueModel(paritySessions, parityHours);
+  using model = await provedIssueModel(paritySessions, parityHours);
   // 512 more members besides the three: 515 sessions, read 512 and 3 at a time.
   const insert = model.db.query(
     `INSERT INTO experiment_memberships
@@ -195,7 +195,7 @@ test("one store read names at most 512 sessions", async () => {
 });
 
 test("a session that is no longer a member, and hours before the window, leave the kept split", async () => {
-  using model = await issueModel(paritySessions, parityHours);
+  using model = await provedIssueModel(paritySessions, parityHours);
   model.db.run("DELETE FROM experiment_memberships WHERE session_id = 'sess-b'");
   const asked: number[][] = [];
   await publishSplit(model, splitStore(parityHours, asked), cutTo(day.to, day.from + 2 * hour));

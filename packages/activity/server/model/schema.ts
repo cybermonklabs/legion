@@ -83,6 +83,12 @@ export const tables = {
    * A writer from before this table leaves it empty, so the next refresh reads them all again.
    */
   visible_projects: `project TEXT PRIMARY KEY, issue_key TEXT NOT NULL`,
+  /**
+   * Each host whose transcript coverage the store gave with a load that has not committed, and that
+   * load's start (`CoverageRecord.heldSince`). The coverage row keeps only the words, and a reason
+   * that names the host's missing sessions needs the time.
+   */
+  transcript_holds: `host TEXT PRIMARY KEY, held_since INTEGER NOT NULL`,
 } as const;
 
 export const tableColumns: Record<keyof typeof tables, string> = {
@@ -106,6 +112,7 @@ export const tableColumns: Record<keyof typeof tables, string> = {
     "issue_key, host, session_id, started_at, ended_at, invalid_key, no_host, unreadable",
   transcript_ends: "host, session_id, transcript_to",
   visible_projects: "project, issue_key",
+  transcript_holds: "host, held_since",
 };
 
 // An earlier artifact keeps raw intervals in these tables. They stay so that a rolled-back
@@ -502,6 +509,11 @@ const issueTimelineWithdrawalScope: Migration = {
     SELECT issue_key, mark_id, project, withdrawal, 1 FROM issue_timeline_held_scope;`,
 };
 
+const transcriptHolds: Migration = {
+  id: "transcript-holds.001",
+  sql: `CREATE TABLE transcript_holds (${tables.transcript_holds}) STRICT;`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -543,6 +555,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     issueTimelineVisibility,
     issueTimelineProjectHolds,
     issueTimelineWithdrawalScope,
+    transcriptHolds,
     ...migrations,
   ];
   const ids = new Set<string>();

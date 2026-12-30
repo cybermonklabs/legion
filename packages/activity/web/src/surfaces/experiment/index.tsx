@@ -282,8 +282,9 @@ function RoleRows({ role, timelineWindow }: { role: Role; timelineWindow: Window
       </tr>
       <tr hidden={!open}>
         <td colSpan={7} className={`px-2 pt-1 text-xs ${textMutedOnSurface}`}>
-          The {role.top.length} sessions of this role with the most agent work. Open an issue in the
-          Timeline, then a session, to see its tool calls.
+          {role.top_unknown === null
+            ? `The ${role.top.length} sessions of this role with the most agent work. Open an issue in the Timeline, then a session, to see its tool calls.`
+            : `The sessions of this role with the most agent work are not known: ${role.top_unknown}.`}
         </td>
       </tr>
       {role.top.map((session) => {

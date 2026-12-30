@@ -1377,6 +1377,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     FROM markers m WHERE m.id LIKE '${dispatchMarkerId}%' AND m.at >= ?1 AND m.at < ?2
     ON CONFLICT (issue_key, id) DO NOTHING`);
   const coverage = db.query("INSERT INTO stage_coverage VALUES (?, ?, ?, ?, ?, ?)");
+  const transcriptHold = db.query(
+    "INSERT OR REPLACE INTO stage_transcript_holds (host, held_since) VALUES (?, ?)"
+  );
   // The projects the generation knows, whose stage marks the writer reads one at a time.
   const knownProjects = db.query<{ project: string }, []>(
     "SELECT DISTINCT project FROM stage_issues"
@@ -2241,6 +2244,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             const completeThrough =
               row.completeThrough ?? (row.state === "complete" ? row.through : null);
             coverage.run(row.source, row.host, row.through, row.state, row.detail, completeThrough);
+            if (row.source === "transcripts" && row.host !== null && row.heldSince !== undefined)
+              transcriptHold.run(row.host, row.heldSince);
           }
         };
         if (readProofs) await readCoverage();

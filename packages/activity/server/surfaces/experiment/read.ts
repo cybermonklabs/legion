@@ -1322,16 +1322,17 @@ export function readExperiment(
 
 /**
  * One offset page of the experiments of the selected scope, most sessions in the window first,
- * then by ID (see `ExperimentList`). A session counts by the item read's rule
- * (`experimentScopeSql`). A project lists every label the data set holds, a label with no session
- * in the window with 0; any other scope lists the experiments with a session in the window. It
- * refuses with 503 a data set that holds no experiment membership read, because its experiments
- * are not known.
+ * then by ID (see `ExperimentList`), or by ID alone with `order` "label", for a caller whose counts
+ * are not known. A session counts by the item read's rule (`experimentScopeSql`). A project lists
+ * every label the data set holds, a label with no session in the window with 0; any other scope
+ * lists the experiments with a session in the window. It refuses with 503 a data set that holds no
+ * experiment membership read, because its experiments are not known.
  */
 export function readExperimentList(
   db: Database,
   read: ExperimentRead,
-  page: { limit: number; offset: number }
+  page: { limit: number; offset: number },
+  order: "sessions" | "label" = "sessions"
 ): ExperimentList {
   const coverage = (source: string) =>
     db
@@ -1485,7 +1486,7 @@ export function readExperimentList(
       : null;
   const rows = db
     .query<{ id: string; sessions: number; missing: string }, Bindings>(
-      `${counted} SELECT id, sessions, missing FROM listed ORDER BY sessions DESC, id LIMIT $limit OFFSET $offset`
+      `${counted} SELECT id, sessions, missing FROM listed ORDER BY ${order === "label" ? "" : "sessions DESC, "}id LIMIT $limit OFFSET $offset`
     )
     .all({ ...window, ...page });
   return {

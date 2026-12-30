@@ -264,6 +264,11 @@ const roleSchema = withReasons(
     unmeasured: count.nullable(),
     /** The 8 sessions of the role with the most `parts.work`, most first, then by `session_id`. */
     top: z.array(sessionSchema).max(8),
+    /**
+     * Why the ranking is not known, with `top` empty: a session the read does not hold could rank
+     * among the 8. Null when the ranking is known.
+     */
+    top_unknown: reason,
   }),
   [
     { reason: "sessions_unknown", numbers: ["sessions"], exactly: true },
@@ -277,7 +282,16 @@ const roleSchema = withReasons(
     },
     { reason: "usd_unknown", numbers: ["usd"] },
   ]
-).superRefine(netModelHolds);
+)
+  .superRefine(netModelHolds)
+  .superRefine((role, ctx) => {
+    if (role.top_unknown !== null && role.top.length > 0)
+      ctx.addIssue({
+        code: "custom",
+        path: ["top"],
+        message: "top is empty while top_unknown says the ranking is not known",
+      });
+  });
 
 const deliveredKind = z.enum(["proof", "proof_change", "other", "unknown"]);
 /**
@@ -709,10 +723,16 @@ export const experimentCollectionSchema = withReasons(
     total_unknown: z
       .strictObject({
         /**
-         * A linked experiment candidate that is not verified, a refused membership read, or a window
-         * the server's read model does not cover, whose `detail` names the span it does cover.
+         * A linked experiment candidate that is not verified, a refused membership read, a window
+         * the server's read model does not cover, whose `detail` names the span it does cover, or
+         * membership records the store does not show complete, so a label could be missing.
          */
-        reason: z.enum(["unverified_candidate", "membership_refused", "window_not_covered"]),
+        reason: z.enum([
+          "unverified_candidate",
+          "membership_refused",
+          "window_not_covered",
+          "membership_not_proved",
+        ]),
         detail: name,
       })
       .nullable(),
@@ -720,6 +740,36 @@ export const experimentCollectionSchema = withReasons(
   }),
   [{ reason: "total_unknown", numbers: ["total"], exactly: true }]
 ).meta({ description: rulesBeyondJsonSchema });
+
+/**
+ * A selection's tool classes. Beside the item route's classes, the comparison lists each class
+ * that a published session lists while the item's totals by class are not known, so that each
+ * class keeps its share measure: such a class's `ms` and `starts` are null, with the reason in
+ * `tools_unknown`.
+ */
+const selectionToolsSchema = z.array(
+  z.strictObject({
+    class: name,
+    ms: milliseconds.nullable(),
+    work_ms: milliseconds.nullable(),
+    starts: count.nullable(),
+  })
+);
+
+/** A null `ms` or `starts` of a selection's tool class needs `tools_unknown` as its reason. */
+function toolNumbersHaveReason(
+  window: { tools: z.output<typeof selectionToolsSchema>; tools_unknown: string | null },
+  ctx: z.RefinementCtx
+) {
+  if (window.tools_unknown !== null) return;
+  const index = window.tools.findIndex((tool) => tool.ms === null || tool.starts === null);
+  if (index !== -1)
+    ctx.addIssue({
+      code: "custom",
+      path: ["tools_unknown"],
+      message: `tools_unknown must give the reason for the null numbers of tools[${index}]`,
+    });
+}
 
 /**
  * The item route's numbers for one selection or period of its window. A null number keeps its
@@ -741,7 +791,7 @@ const selectionNumbers = {
   parts_unknown: partReasonsSchema,
   parts_reason: reason,
   parts_may_include: partReasonsSchema,
-  tools: toolsSchema,
+  tools: selectionToolsSchema,
   tools_unknown: reason,
   tools_work_unknown: reason,
   tools_reason: reason,
@@ -772,7 +822,7 @@ const periodSchema = withReasons(
     sources: sourcesSchema,
   }),
   selectionReasons
-);
+).superRefine(toolNumbersHaveReason);
 
 /** A measure whose sample is the observed open session hours. */
 const timeSplitMeasure = `part_share:(${experimentParts.join("|")})|tool_share:.+|role_share:.+`;
@@ -855,7 +905,7 @@ const comparisonMembers = z.strictObject({
           sources: sourcesSchema,
         }),
         selectionReasons
-      )
+      ).superRefine(toolNumbersHaveReason)
     )
     .length(2),
   measures: z.array(

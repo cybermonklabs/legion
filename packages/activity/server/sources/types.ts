@@ -220,6 +220,11 @@ export interface CoverageRecord {
   through: number | null;
   // A certified boundary can precede the end of the refresh window.
   completeThrough?: number;
+  /**
+   * A host's transcript coverage: the start of its oldest load that has not committed. A reason
+   * that names the host's missing sessions gives this time beside the last committed load.
+   */
+  heldSince?: number;
   state: "complete" | "partial" | "unknown";
   detail: string | null;
 }

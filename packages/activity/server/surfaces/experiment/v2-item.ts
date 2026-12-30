@@ -213,6 +213,13 @@ export interface ItemFacts {
    * comparison in this process. They name issues, so the answer never sends them.
    */
   issues?: IssueSamples;
+  /**
+   * Why each figure that sums, counts or ranks the sessions is not known: the store does not show
+   * its records of which sessions belong to the experiment complete through the window's end.
+   * Absent once it does. The reader has already nulled the figures it gives; this names the ones
+   * the answer forms itself (the counts, the hours and each role's ranking).
+   */
+  notProved?: string;
   notices?: Notices;
 }
 
@@ -312,6 +319,23 @@ function totalOf(read: SessionsRead, rows: readonly SessionRow[]): Item["total"]
 }
 
 /**
+ * `total` while membership is not proved: each count over the sessions is null with `notProved`.
+ * A count already null keeps its own reason, but for `noTie`, which claims that no session is in
+ * the window, while a session the read does not hold may be.
+ */
+function unprovedTotal(total: Item["total"], notProved: string): Item["total"] {
+  const own = (reason: string | null) => (reason === null || reason === noTie ? notProved : reason);
+  return {
+    ...total,
+    sessions: null,
+    sessions_unknown: own(total.sessions_unknown),
+    hours: null,
+    hours_unknown: own(total.hours_unknown),
+    unmeasured: null,
+  };
+}
+
+/**
  * The words of a source the read could not prove complete, for the member of the total or the
  * cost that the source feeds. The member keeps its number, as the page shows it beside the same
  * words; these reasons are not bound to a null.
@@ -324,21 +348,28 @@ export interface Notices {
 
 /** The item answer of `facts`; `sessions` is present with `include=sessions` alone. */
 export function itemAnswer(facts: ItemFacts, include: readonly "sessions"[]): Item {
-  const { read, cost, others, delivered, window, notices = {} } = facts;
+  const { read, cost, others, delivered, window, notices = {}, notProved } = facts;
   const rows = "reason" in read ? [] : read.sessions.map((session) => sessionRow(session, window));
-  const total = totalOf(read, rows);
+  const counted = totalOf(read, rows);
+  const tieless = counted.sessions_unknown === noTie;
+  const total = notProved === undefined ? counted : unprovedTotal(counted, notProved);
   const roles: RoleRow[] =
-    "reason" in read || total.sessions_unknown === noTie
+    "reason" in read || tieless
       ? []
       : read.roles.map(({ calls, usd, ...role }) => {
           const own = rows.filter((row) => row.role === role.role);
+          const hours = summedHours(own);
           return {
             ...role,
-            ...summedHours(own),
+            ...(notProved === undefined || hours.hours === null
+              ? hours
+              : { hours: null, hours_unknown: notProved }),
             ...callMembers(calls),
             usd: sent(usd),
             usd_unknown: usd.reason,
-            top: own.toSorted(byWork).slice(0, topSessions),
+            ...(notProved === undefined
+              ? { top: own.toSorted(byWork).slice(0, topSessions), top_unknown: null }
+              : { top: [], top_unknown: notProved }),
           };
         });
   const usd: Known =
@@ -358,8 +389,7 @@ export function itemAnswer(facts: ItemFacts, include: readonly "sessions"[]): It
       : { value: delivered.proofs, reason: null };
   // API design: "If an authorized read returns no eligible tie, the item gives null total
   // sessions, hours and calls, with reasons."
-  const calls =
-    total.sessions_unknown === noTie && cost.calls.reason === null ? { reason: noTie } : cost.calls;
+  const calls = tieless && cost.calls.reason === null ? { reason: noTie } : cost.calls;
   // A reason passes through as its reader words it, so a notice of a member that already has a
   // reason stands among the notes instead.
   const displaced = (

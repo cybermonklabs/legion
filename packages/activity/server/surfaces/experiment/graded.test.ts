@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { experimentItemSchema } from "../../../shared/experiment-api";
 import { routeRunner } from "../../http";
+import { proveMembership } from "../../membership-coverage.fixture";
 import {
   type Model,
   migrate,
@@ -41,7 +42,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   const experiments = ["exp-a", "exp-one"] as const;
   const legacyCommits = ["legacy-before-window", "legacy-in-window"] as const;
 
-  function routeModel(end = day.to) {
+  function provedRouteModel(end = day.to) {
     const model = openModel(":memory:", migrations);
     model.db.run(
       `UPDATE generation SET id = 'g', start_at = ?1, end_at = ?2, observed_at = ?2 + 300000,
@@ -77,6 +78,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
         [key]
       );
     }
+    proveMembership(model);
     return Object.assign(model, { [Symbol.dispose]: () => model.close() });
   }
 
@@ -151,7 +153,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   test("signed grade rows never reach the answer, under any preparation the model keeps", async () => {
     const answers = [];
     for (const [state, plant] of Object.entries(states)) {
-      using model = routeModel();
+      using model = provedRouteModel();
       plant(model.db);
       const rows = model.db
         .query<{ n: number }, []>(
@@ -181,13 +183,13 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("the grades are the same for any experiment ID", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     keptPreparation(model.db);
     const answers = [];
     for (const experiment of experiments)
       answers.push({ experiment, ...(await answer(model, window, experiment, project)) });
     const unread = await (async () => {
-      using fresh = routeModel();
+      using fresh = provedRouteModel();
       return answer(fresh, window, "exp-a", project);
     })();
     expect(
@@ -324,7 +326,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   }
 
   test("lists exact push times and keeps the prior run separate for a trimmed window", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     signedGrades(model.db);
     const reads: { sql: string; params: Params }[] = [];
     await publish(
@@ -396,7 +398,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("passes each grade reason the projection sends through verbatim", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     await publish(
       model.db,
       standIn(
@@ -423,7 +425,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("passes a coverage listing's reason through verbatim", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     const paused = " paused by the collector ";
     await publish(
       model.db,
@@ -437,7 +439,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("words its own reason for a coverage listing whose reason is blank", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     await publish(
       model.db,
       standIn(() => [coverage({ state: "partial", reason: "  " })])
@@ -450,7 +452,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("returns separate grade changes for two measures of the same run and commits", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     const fixtures = [
       grade("before", day.from - hour, 8, 3),
       grade("first", day.from + hour, 11, 5),
@@ -592,7 +594,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   ])(
     "reads the current row after $name, and no count when the superseded row comes too",
     async ({ superseded, current, counts, added }) => {
-      using model = routeModel();
+      using model = provedRouteModel();
       const prior = grade("before", day.from - hour, 8, 3);
       await publish(model.db, standIn(listed([prior, current])));
       const alone = await answer(model);
@@ -872,7 +874,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
         "The prior listing gives no push for this measure. The oldest graded push in this window supplies no counts. the grade failed",
     },
   ])("reads each push's current grading attempt alone: $name", async (fixture) => {
-    using model = routeModel();
+    using model = provedRouteModel();
     const prior = fixture.prior ?? [grade("before", day.from - hour, 8, 3)];
     await publish(model.db, standIn(listed([...prior, ...fixture.rows])));
     const { status, grades } = await answer(model);
@@ -891,7 +893,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("keeps the reason for a refused baseline when the window gives a partial change", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     const refusal = "The fixture denied access to the prior listing.";
     await publish(
       model.db,
@@ -921,7 +923,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("retains both the empty-window fact and the provider's baseline refusal", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     const refusal = "The prior grade listing is restricted to its provider.";
     await publish(
       model.db,
@@ -945,7 +947,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("distinguishes an empty covered baseline from an empty covered window", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     await publish(model.db, standIn(listed([grade("before", day.from - hour, 9, 2)])));
     const withBaseline = (await answer(model)).grades?.measures?.[0];
     expect(withBaseline).toMatchObject({
@@ -968,7 +970,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("preserves a measure baseline when the window listing does not authorize its runs", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     const reason = "The current measure listing has not completed.";
     await publish(
       model.db,
@@ -988,7 +990,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     { fixture: "no window push", pushAtEnd: false },
     { fixture: "only a push at the exclusive end", pushAtEnd: true },
   ])("keeps a measure with a covered baseline and $fixture", async ({ pushAtEnd }) => {
-    using model = routeModel();
+    using model = provedRouteModel();
     const end = day.from + 2 * hour;
     const rows = listed([
       grade("primary-before", day.from - hour, 5, 3),
@@ -1031,7 +1033,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("keeps the known run's measures when the window listing has no rows", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     await publish(
       model.db,
       standIn((params) =>
@@ -1120,7 +1122,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   ])(
     "reads the run of the experiment's saved mapping with $name",
     async ({ from, to, measure }) => {
-      using model = routeModel();
+      using model = provedRouteModel();
       const split = at("2026-12-26T02:00:00Z");
       await publish(
         model.db,
@@ -1166,7 +1168,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     const split = at("2026-12-26T02:00:00Z");
     const cutoff = at("2027-01-02T02:00:00Z");
     const end = at("2027-01-03T02:00:00Z");
-    using model = routeModel(end);
+    using model = provedRouteModel(end);
     await publish(
       model.db,
       standIn((params) => {
@@ -1235,7 +1237,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   ])(
     "uses the saved prior bindings after a stopped refresh with $name",
     async ({ bindTail, expectedMeasures }) => {
-      using model = routeModel();
+      using model = provedRouteModel();
       const split = at("2026-12-26T02:00:00Z");
       const cutoff = at("2026-12-26T04:00:00Z");
       await publish(
@@ -1269,7 +1271,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   );
 
   test("keeps the repeated key and its roster within the selected project and experiment", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     const split = at("2026-12-26T02:00:00Z");
     await publish(
       model.db,
@@ -1323,7 +1325,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("keeps separate prior and current listing refusals in the single-measure answer", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     const priorReason = "The prior fixture listing was refused.";
     const currentReason = "The current fixture listing was refused.";
     await publish(
@@ -1342,7 +1344,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("takes a partial change only from the current run when the baseline belongs to another", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     await publish(
       model.db,
       standIn((params) =>
@@ -1408,7 +1410,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   ])(
     "keeps each available change when the endpoint has incomplete evidence: $providerReason",
     async ({ providerReason, evidence, change }) => {
-      using model = routeModel();
+      using model = provedRouteModel();
       await publish(
         model.db,
         standIn(
@@ -1439,7 +1441,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   );
 
   test("keeps a shared provider explanation once across missing counts at different endpoints", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     const providerReason = "The fixture omitted some endpoint evidence.";
     await publish(
       model.db,
@@ -1469,7 +1471,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("requires coverage only from the first stored point up to the exclusive point", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     await publish(
       model.db,
       standIn((params) =>
@@ -1514,7 +1516,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("reports an in-window grade under its own measure even without coverage", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     await publish(
       model.db,
       standIn(
@@ -1532,7 +1534,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("a covered sub-millisecond window at the end of a source piece has no pushes", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     await publish(
       model.db,
       standIn((params) => [
@@ -1558,7 +1560,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("exposes only the checked counts supported by each grade's evidence and state", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     await publish(
       model.db,
       standIn(
@@ -1611,7 +1613,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("reports a covered empty listing, keeps it after a timed-out refresh and drops it after a refusal", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     await publish(model.db, standIn(listed([])));
     const covered = await answer(model);
     expect(covered.grades).toMatchObject({
@@ -1668,7 +1670,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("orders runs pushed and graded at the same times by their workflow run IDs as numbers", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     const tied = (
       commit: string,
       pushedAt: number,
@@ -1703,7 +1705,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("reports an empty answer of the scoped function as unknown", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     await publish(
       model.db,
       standIn(() => [])
@@ -1716,7 +1718,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("keeps a measure with short coverage unknown while another measure remains readable", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     const short = "The fixture has not finished listing this measure.";
     const otherRuns = [
       { ...grade("before", day.from - hour, 7, 1), measure: "another-measure" },
@@ -1743,7 +1745,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("a zero-length listing keeps its provider's coverage reason", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     const reason = "The fixture's signed listing has not finished.";
     await publish(
       model.db,
@@ -1756,7 +1758,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("current pieces assigned to different runs cannot replace the prior scoped grades", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     await publish(model.db, standIn(listed([grade("kept", day.from, 7, 1)])));
     await publish(
       model.db,
@@ -1778,7 +1780,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("a grade with no repository identity keeps its provider reason", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     const reason = "The commit has no verified repository binding.";
     await publish(
       model.db,
@@ -1809,7 +1811,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("a malformed answer preserves the earlier grade and its observation time", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     await publish(model.db, standIn(listed([grade("kept", day.from, 31, 2)])));
     await publish(
       model.db,
@@ -1844,7 +1846,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   ])(
     "refuses a grade row with $name as a malformed answer, and keeps the earlier read",
     async ({ fields }) => {
-      using model = routeModel();
+      using model = provedRouteModel();
       await publish(model.db, standIn(listed([grade("kept", day.from, 31, 2)])));
       await publish(
         model.db,
@@ -1861,7 +1863,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   );
 
   test("reads a grade row whose every nullable field is null, and refuses none of them", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     const unverified = {
       ...grade("unverified", day.from + hour, 0, 0),
       state: null,
@@ -1912,7 +1914,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("reads a coverage row whose every nullable field is null, and the measure says why", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     await publish(
       model.db,
       standIn(() => [
@@ -2002,7 +2004,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   test.each(httpFailures)(
     "propagates a typed scoped failure for $name",
     async ({ status, code, reason }) => {
-      using model = routeModel();
+      using model = provedRouteModel();
       await viaHttp(
         model.db,
         () =>
@@ -2021,7 +2023,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     { name: "short answer", body: "", count: 1 },
     { name: "successful status with no body", body: null, count: 1, status: 204 },
   ])("propagates a typed scoped failure for $name", async ({ body, count, status }) => {
-    using model = routeModel();
+    using model = provedRouteModel();
     await viaHttp(
       model.db,
       () =>
@@ -2034,7 +2036,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("propagates a typed scoped failure when the preparation budget expires", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     const stalls: StoreReader = async function* (_sql, _params, _decode, signal) {
       signal.throwIfAborted();
       const { promise, resolve } = Promise.withResolvers<void>();
@@ -2050,7 +2052,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("a legacy grade failure reason remains readable without a typed failure", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     const reason = "its refresh failed: the store refused the read (HTTP 403)";
     prepared(model.db, gradesSurfaceOf(project), null, reason);
     const response = await answer(model);
@@ -2059,7 +2061,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("a corrupt saved grade failure serves no kept grade and does not expose its payload", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     await publish(model.db, standIn(listed([grade("kept", day.from, 31, 2)])));
     expect((await answer(model)).grades?.measures?.[0]?.runs).toHaveLength(1);
     // The receipt cannot show that the failure was not a refusal.
@@ -2078,7 +2080,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("grades age from the newest applicable listing through rereads and a failed observation", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     prepared(model.db, experimentSurface, "g");
     model.db.run("UPDATE surface_preparations SET observed_at = ? WHERE surface = ?", [
       day.to - hour,
@@ -2156,7 +2158,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("a kept grade listing without a listing timestamp has unknown publication age", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     await publish(
       model.db,
       standIn(() => [coverage({ listed_at: null })])
@@ -2172,7 +2174,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   });
 
   test("a short grade listing has its own publication age even when changes are unknown", async () => {
-    using model = routeModel();
+    using model = provedRouteModel();
     await publish(
       model.db,
       standIn(() => [

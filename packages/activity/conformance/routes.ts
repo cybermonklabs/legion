@@ -143,8 +143,15 @@ export function schemaCheck(document: Json, path: string, answer: Answer, what: 
  * Why a list cannot count its total, as the API design's "The collection's answer" lists them.
  * `window_not_covered` is the prototype's alone: a server that reads no model of a window has no
  * window to miss, so a list that answers it is read as not compared, not as a difference.
+ * `membership_not_proved` names membership records the store does not show complete, so a label
+ * could be missing from the list.
  */
-const listReasons = ["unverified_candidate", "membership_refused", "window_not_covered"];
+const listReasons = [
+  "unverified_candidate",
+  "membership_refused",
+  "window_not_covered",
+  "membership_not_proved",
+];
 const windowNotCovered = "window_not_covered";
 
 const sevenDays = 7 * 24 * 3_600_000;

@@ -3462,7 +3462,10 @@ describe("readComparison", () => {
       const [from0, to0] = [t0 + 4 * hour, t0 + 8 * hour];
       const sent = item(from0, to0).total.tools.find((t) => t.class === "bash");
       if (sent === undefined) throw new Error("The fixture lists the class bash.");
-      expect([typeof sent.ms === "number" && sent.ms > 0, sent.starts > 0]).toEqual([true, true]);
+      expect([typeof sent.ms === "number" && sent.ms > 0, (sent.starts ?? 0) > 0]).toEqual([
+        true,
+        true,
+      ]);
       for (const n of [Number.POSITIVE_INFINITY, Number.NaN, "12"]) {
         const answer = await readComparison(
           (_ref, from, to) => {

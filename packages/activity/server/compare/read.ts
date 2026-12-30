@@ -66,13 +66,15 @@ export interface ItemParts {
 
 /**
  * One tool class as the item route gives it: `ms` is the open time of its calls; `work_ms` is its
- * share of the tool work, null with `tools_work_unknown` when the session hours do not give it.
+ * share of the tool work, null with `tools_work_unknown` when the session hours do not give it. A
+ * null `ms` or `starts` has its reason in `tools_unknown`: the class is listed so that its share
+ * measure stays, while its numbers are not known.
  */
 export interface ToolTime {
   class: string;
-  ms: number | ExactMs;
+  ms: number | ExactMs | null;
   work_ms: number | ExactMs | null;
-  starts: number;
+  starts: number | null;
 }
 
 /**
@@ -317,8 +319,12 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
   ]);
   const tools = total.tools.map((sent) => ({
     sent,
-    ms: routeNumber(sent.ms, null, `tool ms for the class ${sent.class}`),
-    starts: routeNumber(sent.starts, null, `tool starts for the class ${sent.class}`),
+    ms: routeNumber(sent.ms, total.tools_unknown, `tool ms for the class ${sent.class}`),
+    starts: routeNumber(
+      sent.starts,
+      total.tools_unknown,
+      `tool starts for the class ${sent.class}`
+    ),
     work: routeNumber(sent.work_ms, null, `tool work for the class ${sent.class}`),
   }));
   const toolsUnknown = joined([

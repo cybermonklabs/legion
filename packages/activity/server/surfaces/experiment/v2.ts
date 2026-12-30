@@ -93,10 +93,28 @@ function windowOfMs(from: number, to: number): ExactWindow {
 export function comparisonReader(model: ReadModel): ReadItem {
   const answers = new Map<string, ItemNumbers>();
   const key = (ref: string, from: number, to: number) => `${ref} ${from} ${to}`;
-  const numbers = (facts: ItemFacts): ItemNumbers => ({
-    ...(itemAnswer(facts, []) as unknown as ItemNumbers),
-    ...(facts.durationsNs === undefined ? {} : { durationsNs: facts.durationsNs }),
-  });
+  const numbers = (facts: ItemFacts): ItemNumbers => {
+    const answer = itemAnswer(facts, []) as unknown as ItemNumbers;
+    // While membership is not proved the item lists no tool class, so the comparison takes the
+    // classes of the session rows it holds: each keeps its share measure, unknown with the reason.
+    const classes =
+      facts.notProved === undefined || "reason" in facts.read
+        ? null
+        : [...new Set(facts.read.sessions.flatMap(({ tools }) => tools.map((t) => t.class)))];
+    return {
+      ...answer,
+      ...(classes !== null && {
+        total: {
+          ...answer.total,
+          tools: classes
+            .toSorted()
+            .map((name) => ({ class: name, ms: null, work_ms: null, starts: null })),
+          tools_work_unknown: answer.total.tools_unknown,
+        },
+      }),
+      ...(facts.durationsNs === undefined ? {} : { durationsNs: facts.durationsNs }),
+    };
+  };
   return async (ref, from, to) => {
     const kept = answers.get(key(ref, from, to));
     if (kept !== undefined) return kept;
@@ -148,7 +166,7 @@ export function routes({ model }: { model: ReadModel }) {
     defineV2Route({
       path: "/api/v2/projects/{key}/activity/experiments",
       summary:
-        "List the project's confirmed experiment labels with sessions in the window [from, to), most sessions first, with each label's session count. total is null, with total_unknown, while the list may be incomplete.",
+        "List the project's confirmed experiment labels with sessions in the window [from, to), most sessions first, with each label's session count. total is null, with total_unknown, while the list may be incomplete. While the store does not show its membership records complete (membership_not_proved), each count is null and the list is ordered by label.",
       query: { window: exactWindow(), page: listPage() },
       problems: ["INVALID_PROJECT", "PROJECT_NOT_FOUND", ...modelCodes],
       schema: experimentCollectionSchema,

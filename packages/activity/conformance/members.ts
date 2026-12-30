@@ -672,6 +672,10 @@ export const itemRules: readonly Rule[] = [
     shape: "/roles/*/tools_work_unknown",
     notCompared: "the page's role rows give no tool time by class",
   },
+  {
+    shape: "/roles/*/top_unknown",
+    notCompared: "the page's role rows rank their top sessions and give no reason when they cannot",
+  },
   ...sessionRules("/roles/*/top/*", sessionOf),
   ...sessionRules("/sessions/*", sessionOf),
 
