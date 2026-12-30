@@ -1,0 +1,16 @@
+# nats-people-no-time-to-ask-refuses-a-young-answer: a sign-in with no time left to ask is refused without a look at Dispatch's young answer.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAYoungAnswerLetsAPersonInWhenNoTimeIsLeftToAsk
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -532,6 +532,10 @@
+ 	}
+ 	if deps.EachMember {
+ 		read, cancel := deps.clock().WithDeadline(ctx, memberDeadline(ctx, deps.clock().Now()))
++		if err := read.Err(); err != nil {
++			cancel()
++			return Decision{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
++		}
+ 		right := sessionpath.RightOf(read, answer, deps.Member)
+ 		cancel()
+ 		if err := right.Known(); err != nil {

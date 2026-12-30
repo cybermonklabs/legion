@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
@@ -538,11 +539,76 @@ func awayDispatches(t *testing.T) map[string]string {
 	return map[string]string{"refuses connections": refusing.URL, "never answers": projectaccesstest.NewSilent(t)}
 }
 
+// toldDeadline names a deadline and never ends at it, so a slow database gives its answer all the same.
+type toldDeadline struct {
+	context.Context
+	at time.Time
+}
+
+func (c toldDeadline) Deadline() (time.Time, bool) { return c.at, true }
+
 func (r *keptRig) atTheHub(t *testing.T, person string) (string, error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
-	return r.client.MemberKindOrKept(ctx, person)
+	return r.client.MemberKindOrKept(toldDeadline{t.Context(), time.Now().Add(300 * time.Millisecond)}, person)
+}
+
+type unansweringTransport struct{ over <-chan struct{} }
+
+func (u unansweringTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	select {
+	case <-u.over:
+		return nil, context.Canceled
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
+}
+
+type unansweringKeeper struct {
+	projectaccess.Keeper
+	asked func()
+}
+
+func (k unansweringKeeper) KeptMemberKind(ctx context.Context, _ string) (store.MemberKind, bool, error) {
+	k.asked()
+	<-ctx.Done()
+	return store.MemberKind{}, false, ctx.Err()
+}
+
+func TestTheKeptKindIsReadInTheTimeOfItsCaller(t *testing.T) {
+	t.Parallel()
+	orKept, fullAlone := (*projectaccess.Client).MemberKindOrKept, (*projectaccess.Client).MemberKind
+	for name, row := range map[string]struct {
+		ask                func(*projectaccess.Client, context.Context, string) (string, error)
+		has, keptAt, ended time.Duration
+	}{
+		"at-the-hub":                       {orKept, 200 * time.Millisecond, 100 * time.Millisecond, 200 * time.Millisecond},
+		"at-the-hub-with-hardly-any-time":  {orKept, 60 * time.Millisecond, 0, 60 * time.Millisecond},
+		"for-a-listener":                   {orKept, 45 * time.Second, 10 * time.Second, 11 * time.Second},
+		"for-a-caller-without-a-deadline":  {orKept, 0, 10 * time.Second, 11 * time.Second},
+		"where-a-kept-full-alone-is-taken": {fullAlone, 200 * time.Millisecond, 200 * time.Millisecond, 1200 * time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				var keptAt []time.Duration
+				client := projectaccess.New("http://dispatch.example", projectaccesstest.StaticAccount("token"), &http.Client{Transport: unansweringTransport{t.Context().Done()}})
+				client.Keep(unansweringKeeper{asked: func() { keptAt = append(keptAt, time.Since(start)) }}, slog.New(slog.DiscardHandler), nil)
+				ctx := t.Context()
+				if row.has > 0 {
+					timed, cancel := context.WithTimeout(ctx, row.has)
+					defer cancel()
+					ctx = timed
+				}
+				kind, err := row.ask(client, ctx, keptAda)
+				if ended := time.Since(start); len(keptAt) != 1 || keptAt[0] != row.keptAt || ended != row.ended {
+					t.Errorf("with %s to answer, the kept kind was read at %v and the answer came after %s; want %s and %s", row.has, keptAt, ended, row.keptAt, row.ended)
+				}
+				if kind != "" || !projectaccess.Unanswered(err) {
+					t.Errorf("the kind is %q, %v, want none and the failure of a read Dispatch did not answer", kind, err)
+				}
+			})
+		})
+	}
 }
 
 func TestASignInAtTheHubIsAnsweredFromTheKeptKindWhicheverItIs(t *testing.T) {
