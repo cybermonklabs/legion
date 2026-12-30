@@ -847,3 +847,39 @@ func TestStepFUnusableObjectAnswersRemainUnread(t *testing.T) {
 		})
 	}
 }
+
+func TestStepFSentFailureDoesNotReadTheSameReceiptAfterRestart(t *testing.T) {
+	for _, failure := range []string{"truncated", "502"} {
+		t.Run(failure, func(t *testing.T) {
+			t.Parallel()
+			r := newStepFRig(t, stepFExpiredTTL)
+			const id = 75001
+			path := runRead(id)
+			tail := r.receipt(r.missedRun(id, "step-f-sent-failure-"+failure))
+			r.expire(true)
+			_, stop := r.start()
+			defer stop()
+			r.awaitAckFloor(tail)
+			if _, err := r.publisher.GitHub.RepositoryToken(t.Context(), "octo-org", "octo-repo"); err != nil {
+				t.Fatal(err)
+			}
+			if failure == "truncated" {
+				r.truncatePath = path
+			} else {
+				r.set(path, http.StatusBadGateway, `{"message":"upstream unavailable"}`)
+			}
+			before := len(r.gh.Requests())
+			now := r.stream().Now
+			r.pass(now)
+			first := len(r.gh.Requests()) - before
+			r.step = r.newStep()
+			r.pass(now.Add(31 * time.Minute))
+			total := len(r.gh.Requests()) - before
+			held, answered := r.debts()
+			t.Logf("failure=%s initial wire=%d restart wire=%d object paths=%v held=%d answered=%d", failure, first, total-first, r.paths(), held, answered)
+			if first != 1 || total != 1 || !slices.Equal(r.paths(), []string{path}) || held != 1 || answered != 0 {
+				t.Fatalf("first=%d total=%d paths=%v held=%d answered=%d, want one original send, no restart send and one owed receipt", first, total, r.paths(), held, answered)
+			}
+		})
+	}
+}

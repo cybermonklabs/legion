@@ -67,6 +67,7 @@ type repairRig struct {
 	noInstall    bool
 	calls        []githubrate.Call
 	beforeAnswer func(string)
+	truncatePath string
 	statusReads  []statusRead
 }
 
@@ -157,6 +158,12 @@ func (rig *repairRig) answer(w http.ResponseWriter, r *http.Request) {
 	rig.mu.Lock()
 	a, ok := rig.answers[key]
 	rig.mu.Unlock()
+	if key == rig.truncatePath {
+		w.Header().Set("Content-Length", "500")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":`))
+		return
+	}
 	if !ok {
 		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 		return
