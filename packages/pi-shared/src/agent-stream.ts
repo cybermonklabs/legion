@@ -281,6 +281,8 @@ interface ImageRead {
   readonly transcriptSources?: TranscriptSources;
 }
 
+type SourceCoverage = (row: OrderedHistoryEntry, raw?: unknown) => boolean;
+
 interface AttachedHistory {
   readonly framesSubject: string;
   readonly sessionID: string;
@@ -288,7 +290,7 @@ interface AttachedHistory {
   readonly readImage: (place: ImagePlace, watch?: boolean) => Promise<ImageRead | undefined>;
   readonly covers: (row: OrderedHistoryEntry, raw?: unknown) => boolean;
   readonly coversAsync: (row: OrderedHistoryEntry) => boolean | Promise<boolean>;
-  readonly pageable: () => ((row: OrderedHistoryEntry) => boolean) | undefined;
+  readonly pageable: () => SourceCoverage | undefined;
   readonly hasEarlier: () => boolean;
   readonly generation: number;
   readonly secret: Uint8Array;
@@ -797,47 +799,39 @@ export class AgentStreamPublisher {
     cursorPrefix = ""
   ): void {
     this.#seq += 1;
-    const member = (
-      transcript: AgentStreamHistoryRead<M, Body> | undefined,
-      row: OrderedHistoryEntry,
-      raw?: unknown,
-      cut = false
-    ): boolean => {
-      if (transcript === undefined) return false;
+    const coverage = (
+      transcript: AgentStreamHistoryRead<M, Body>,
+      heldAt?: (key: string) => number | undefined
+    ): SourceCoverage => {
       const { positionOf } = transcript;
-      const walk = positionOf === undefined ? transcriptWalk() : undefined;
-      const heldAt = cut ? (key: string) => this.#heldAfterCut(key, row) : undefined;
-      let walkedAt: number | undefined;
-      let first: { readonly message: M } | undefined;
-      let selected: unknown;
-      for (const candidate of transcript.messages) {
-        if (walk !== undefined && walkedAt === undefined) {
-          const entry = this.#placeNext(walk, candidate, undefined, undefined, heldAt);
-          if (entry?.key === row.key) walkedAt = entry.at;
-        }
-        if (readSlot(candidate, row.at)?.key !== row.key) continue;
-        first ??= { message: candidate };
-        selected = candidate;
-      }
-      if (first === undefined || (raw !== undefined && selected !== raw)) return false;
-      return (positionOf === undefined ? walkedAt : positionOf(first.message)?.at) === row.at;
-    };
-    const placed = (
-      transcript: AgentStreamHistoryRead<M, Body>
-    ): Map<string, number | undefined> => {
-      const positions = new Map<string, number | undefined>();
       const walk = transcriptWalk();
+      const found = new Map<string, { readonly at: number | undefined; last: unknown }>();
       for (const candidate of transcript.messages) {
-        if (transcript.positionOf === undefined) {
-          const entry = this.#placeNext(walk, candidate, undefined);
-          if (entry !== undefined && !positions.has(entry.key)) positions.set(entry.key, entry.at);
-          continue;
+        let at: number | undefined;
+        let key: string | undefined;
+        if (positionOf === undefined) {
+          const entry = this.#placeNext(walk, candidate, undefined, undefined, heldAt);
+          at = entry?.at;
+          key = entry?.key;
+        } else {
+          at = positionOf(candidate)?.at;
+          key = readSlot(candidate, at)?.key;
         }
-        const at = transcript.positionOf(candidate)?.at;
-        const key = readSlot(candidate, at)?.key;
-        if (key !== undefined && !positions.has(key)) positions.set(key, at);
+        if (key === undefined) continue;
+        const seen = found.get(key);
+        if (seen === undefined) found.set(key, { at, last: candidate });
+        else seen.last = candidate;
       }
-      return positions;
+      return (row, raw) => {
+        const seen = found.get(row.key);
+        return seen !== undefined && seen.at === row.at && (raw === undefined || seen.last === raw);
+      };
+    };
+    const readNow = (): AgentStreamHistoryRead<M, Body> | undefined => {
+      const transcript = source.read();
+      if (!(transcript instanceof Promise)) return transcript;
+      void transcript.catch(() => undefined);
+      return undefined;
     };
     const history: AttachedHistory = {
       framesSubject: agentStreamFramesSubject(sessionID),
@@ -845,25 +839,24 @@ export class AgentStreamPublisher {
       generation: ++this.#historyGeneration,
       covers: (row, raw) => {
         try {
-          const transcript = source.read();
-          if (transcript instanceof Promise) {
-            void transcript.catch(() => undefined);
-            return false;
-          }
-          return member(transcript, row, raw);
+          const transcript = readNow();
+          return transcript !== undefined && coverage(transcript)(row, raw);
         } catch {
           return false;
         }
       },
       coversAsync: (row) => {
+        const kept = (key: string) => this.#heldAfterCut(key, row);
         try {
           const transcript = source.read();
-          if (!(transcript instanceof Promise)) return member(transcript, row, undefined, true);
+          if (!(transcript instanceof Promise)) {
+            return transcript !== undefined && coverage(transcript, kept)(row);
+          }
           return transcript
             .then(
               async (read) =>
                 read !== undefined &&
-                member(read, row, undefined, true) &&
+                coverage(read, kept)(row) &&
                 (await read.withMessageBodies(async () => true)) === true
             )
             .catch(() => false);
@@ -873,14 +866,8 @@ export class AgentStreamPublisher {
       },
       pageable: () => {
         try {
-          const transcript = source.read();
-          if (transcript instanceof Promise) {
-            void transcript.catch(() => undefined);
-            return undefined;
-          }
-          if (transcript === undefined) return undefined;
-          const positions = placed(transcript);
-          return (row) => positions.has(row.key) && positions.get(row.key) === row.at;
+          const transcript = readNow();
+          return transcript === undefined ? undefined : coverage(transcript);
         } catch {
           return undefined;
         }
@@ -1949,6 +1936,7 @@ export class AgentStreamPublisher {
     const rows: RingEntry[] = [];
     const pictures = new RestorePicturePlans(this.#pictures);
     let room = this.#budget - this.#liveChargeExcept("");
+    const covered = this.#passCoverage();
     for (let index = latest.length - 1; index >= 0; index -= 1) {
       const slot = latest[index];
       if (slot === undefined) continue;
@@ -1960,7 +1948,7 @@ export class AgentStreamPublisher {
         break;
       }
       const planned: PlannedPicture[] = [];
-      const row = this.#restoredRow(slot, dispatchMessageIdOf, planned);
+      const row = this.#restoredRow(slot, dispatchMessageIdOf, planned, covered);
       if (row === undefined) {
         this.#drop(slot.key);
         continue;
@@ -2028,7 +2016,12 @@ export class AgentStreamPublisher {
         } else {
           const raw = await materialize(slot.raw);
           if (!current()) return false;
-          row = this.#restoredRow({ ...slot, raw }, transcript.dispatchMessageIdOf, false, history);
+          row = this.#restoredRow(
+            { ...slot, raw },
+            transcript.dispatchMessageIdOf,
+            false,
+            () => true
+          );
         }
         if (row === undefined) {
           if (prior !== undefined) hidden.set(slot.key, prior);
@@ -2067,11 +2060,19 @@ export class AgentStreamPublisher {
     }
   }
 
+  #passCoverage(): SourceCoverage {
+    let lookup: SourceCoverage | undefined;
+    return (row, raw) => {
+      if (lookup === undefined) lookup = this.#attachedHistory()?.pageable() ?? (() => false);
+      return lookup(row, raw);
+    };
+  }
+
   #restoredRow<M>(
     { at, key, raw }: TranscriptEntry<M>,
     dispatchMessageIdOf?: (message: M) => string | undefined,
     planned: PlannedPicture[] | false = false,
-    source?: AttachedHistory
+    covered: SourceCoverage = (row, given) => this.#attachedHistory()?.covers(row, given) === true
   ): RingEntry | undefined {
     const previous = this.#history.get(key);
     if (previous?.body !== undefined && previous.body.noteSource === undefined) {
@@ -2085,9 +2086,7 @@ export class AgentStreamPublisher {
     if (body === undefined) return undefined;
     const history = this.#attachedHistory();
     const sourceIn =
-      body.pictures !== undefined &&
-      history !== undefined &&
-      (source === history || history.covers({ key, at }, raw))
+      body.pictures !== undefined && history !== undefined && covered({ key, at }, raw)
         ? history.generation
         : undefined;
     if (sourceIn !== undefined && planned !== false) planned.length = 0;
@@ -2204,6 +2203,7 @@ export class AgentStreamPublisher {
     const rows: RingEntry[] = [];
     const pictures = new RestorePicturePlans(this.#pictures);
     let room = this.#budget - this.#liveChargeExcept("");
+    const covered = this.#passCoverage();
     for (let index = latest.length - 1; index >= 0; index--) {
       const slot = latest[index];
       if (slot === undefined) continue;
@@ -2214,7 +2214,7 @@ export class AgentStreamPublisher {
       )
         break;
       const planned: PlannedPicture[] = [];
-      const row = this.#restoredRow(slot, () => slot.id, planned);
+      const row = this.#restoredRow(slot, () => slot.id, planned, covered);
       if (row !== undefined) {
         const fit = this.#fitRow(row, room);
         if (fit === undefined) {
@@ -2237,7 +2237,10 @@ export class AgentStreamPublisher {
         const pageable = witnessed ? history?.pageable() : undefined;
         for (const slot of latest.slice(0, first)) {
           if (pageable?.(slot) === true) continue;
-          const row = refused?.key === slot.key ? refused : this.#restoredRow(slot, () => slot.id);
+          const row =
+            refused?.key === slot.key
+              ? refused
+              : this.#restoredRow(slot, () => slot.id, false, pageable ?? covered);
           if (row !== undefined) this.#show(subject, { ...row, seq: ++this.#seq });
         }
       }

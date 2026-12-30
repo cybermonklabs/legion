@@ -480,3 +480,29 @@ test("T9 a batch that commits a live row does not evict another row's picture", 
   expect(holdBytes(stream)).toBe(PICTURE_HOLD_BYTES);
   expect(replayToolResult(stream, "picture-1").result.images).toHaveLength(1);
 });
+
+test.each(["restore", "batch"] as const)(
+  "T9 a %s reads each source message once for the picture evidence of all its rows",
+  (path) => {
+    let reads = 0;
+    const rows = Array.from({ length: 150 }, (_, index) => toolResult(index + 1, 48));
+    const source = new Proxy([...rows], {
+      get(target, property, receiver) {
+        if (typeof property === "string" && /^\d+$/u.test(property)) reads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const stream = new AgentStreamPublisher({
+      journalOrder: true,
+      now: () => 1_000,
+      publish: () => undefined,
+      transcriptSources: () => ({ kind: "none" }),
+    });
+    stream.attachHistory(SESSION, { read: () => materializedHistory(source) });
+    stream.noteViewer();
+    if (path === "restore") stream.restore(rows);
+    else stream.commitBatch(SUBJECT, rows, () => undefined);
+    expect({ held: holdBytes(stream), reads }).toEqual({ held: 0, reads: rows.length });
+    expect(replayToolResult(stream, "picture-150").result.images).toHaveLength(1);
+  }
+);
