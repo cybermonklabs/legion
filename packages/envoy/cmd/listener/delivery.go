@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
@@ -176,6 +178,7 @@ type deliveryMessage struct {
 	mode            deliveryMode
 	subject         string
 	msg             *nats.Msg
+	durable         string
 	ctx             context.Context
 	metadata        *nats.MsgMetadata
 	heldForConsumer bool
@@ -188,7 +191,10 @@ const (
 	durableAck durableReplyKind = iota
 	durableNak
 	durableProgress
+	durableGiveUp
 )
+
+var durableOutcomes = [...]eventline.AckOutcome{durableAck: eventline.AckAck, durableNak: eventline.AckNak, durableGiveUp: eventline.AckGiveUp}
 
 type durableReplyContextKey struct{}
 
@@ -198,19 +204,28 @@ var (
 	durableProgressBody = []byte("+WPI")
 )
 
-func answerDurable(ctx context.Context, msg *nats.Msg, kind durableReplyKind, delay time.Duration) error {
+func answerDurable(ctx context.Context, durable string, msg *nats.Msg, kind durableReplyKind, delay time.Duration) error {
 	if ctx != nil {
 		if term, ok := ctx.Value(durableReplyContextKey{}).(*receiveTerm); ok {
 			return term.answer(msg, kind, delay)
 		}
 	}
-	return publishDurableAnswer(nil, msg, kind, delay)
+	return publishDurableAnswer(nil, durable, msg, kind, delay)
 }
 
-func publishDurableAnswer(client *bus.Client, msg *nats.Msg, kind durableReplyKind, delay time.Duration) error {
+func publishDurableAnswer(client *bus.Client, durable string, msg *nats.Msg, kind durableReplyKind, delay time.Duration) error {
+	if err := sendDurableAnswer(client, msg, kind, delay); err != nil || kind == durableProgress {
+		return err
+	}
+	metadata, _ := msg.Metadata()
+	eventline.NewDurableAck(durable, msg.Subject, metadata, durableOutcomes[kind]).Write()
+	return nil
+}
+
+func sendDurableAnswer(client *bus.Client, msg *nats.Msg, kind durableReplyKind, delay time.Duration) error {
 	if client == nil {
 		switch kind {
-		case durableAck:
+		case durableAck, durableGiveUp:
 			return msg.Ack()
 		case durableProgress:
 			return msg.InProgress()
@@ -250,23 +265,23 @@ func (message deliveryMessage) finalize(retry bool) {
 		message.retryAfter(durableRetryDelay)
 		return
 	}
-	if message.mode != durableDelivery {
-		return
+	message.answer(durableAck, 0)
+}
+
+func (message deliveryMessage) answer(kind durableReplyKind, delay time.Duration) {
+	if message.mode == durableDelivery {
+		_ = answerDurable(message.ctx, message.durable, message.msg, kind, delay)
 	}
-	_ = answerDurable(message.ctx, message.msg, durableAck, 0)
 }
 
 func (message deliveryMessage) retryAfter(delay time.Duration) {
-	if message.mode != durableDelivery {
-		return
-	}
 	switch {
 	case message.cancelled():
 		delay = cancelledRetryDelay(message.ctx)
 	case message.metadata != nil && message.metadata.NumDelivered >= consumerMaxDeliver:
 		delay = durableRetryDelay
 	}
-	_ = answerDurable(message.ctx, message.msg, durableNak, delay)
+	message.answer(durableNak, delay)
 }
 
 func (cfg listenerDeliveryHandlerConfig) lastTry(message deliveryMessage) bool {
@@ -283,7 +298,7 @@ func (cfg listenerDeliveryHandlerConfig) retryFailed(message deliveryMessage, it
 	if message.metadata != nil && cfg.lastTry(message) {
 		cfg.logger.Warn(lastTryFailedLine, slog.String("topic", item.Topic), slog.String("event_id", item.EventID),
 			slog.Uint64("stream_seq", message.storedSeq()), slog.Uint64("delivered", message.metadata.NumDelivered))
-		message.finalize(false)
+		message.answer(durableGiveUp, 0)
 		return
 	}
 	cfg.messagesNAKed.Inc()
@@ -297,8 +312,9 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 		panic("listener durable handler built without its undecided-message count (undecided)")
 	}
 	handler := listenerDeliveryHandler(cfg)
+	durable := bus.ListenerDurable(cfg.machineID)
 	return func(ctx context.Context, msg *nats.Msg) {
-		message := deliveryMessage{data: msg.Data, mode: durableDelivery, subject: msg.Subject, msg: msg, ctx: ctx}
+		message := deliveryMessage{data: msg.Data, mode: durableDelivery, subject: msg.Subject, msg: msg, durable: durable, ctx: ctx}
 		if metadata, err := msg.Metadata(); err == nil {
 			message.metadata = metadata
 			cfg.undecided.arrive(metadata.Sequence.Stream, metadata.NumDelivered, cfg.now)
@@ -467,6 +483,9 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 		}
 		cfg.messagesReceived.Inc([2]string{"source", item.Source}, [2]string{"topic_prefix", metrics.TopicPrefix(item.Topic)})
 		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("payload_summary", item.PayloadSummary))
+		if message.mode == coreDelivery {
+			writeCoreLaneRoleSend(item)
+		}
 		if (message.mode == coreDelivery || strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)) && endsUnlessConcrete(cfg, message.subject, item) {
 			message.finalize(false)
 			return
@@ -488,6 +507,14 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			fanoutDelivery(cfg, message, item)
 		}
 	}
+}
+
+func writeCoreLaneRoleSend(item contracts.Envelope) {
+	lane, isRole := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix)
+	if !isRole || strings.HasPrefix(item.DedupeKey, roleForwardDedupePrefix) {
+		return
+	}
+	eventline.NewRoleSend(eventline.ViaCoreLane, cmp.Or(store.RoleClaimKeyOf(lane), lane), eventline.CallerCoreUnverified, item.SourceSession).Write()
 }
 
 func endsUnlessConcrete(cfg listenerDeliveryHandlerConfig, subject string, item contracts.Envelope) bool {
@@ -887,14 +914,19 @@ func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict fol
 
 func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	items := cfg.registry.Match(cfg.machineID, item.Topic)
-	if reportFollowedWakes(cfg, message, item, items) {
+	sendBack, wakeLost := reportFollowedWakes(cfg, message, item, items)
+	if sendBack {
 		cfg.messagesNAKed.Inc()
 		message.finalize(true)
 		return
 	}
+	end := durableAck
+	if wakeLost {
+		end = durableGiveUp
+	}
 	if len(items) == 0 {
 		cfg.logger.Info("listener no matching interests", slog.String("topic", item.Topic))
-		message.finalize(false)
+		message.answer(end, 0)
 		return
 	}
 	mode, modeErr := payloadDeliveryMode(item.Payload)
@@ -958,6 +990,6 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 	if failed {
 		cfg.retryFailed(message, item)
 	} else {
-		message.finalize(false)
+		message.answer(end, 0)
 	}
 }
