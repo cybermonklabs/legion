@@ -66,6 +66,22 @@ table() { # FILE TABLE
   awk -F'\t' '{k = $1 "\t" ($4 == "" ? "wayAReadService" : $4); a[k] = a[k] (a[k] == "" ? "" : "|") $2} END {for (k in a) print k "\t" a[k]}' "$2" | sort |
     while IFS=$'\t' read -r f mod names; do printf '%s\t%s\t%s\t%s\n' "$work/v/$f/way_a.qnt" "$mod" "$f" "$names"; done | work_off > "$work/table.got" 2>&1
   awk -F'\t' 'NR == FNR {split($0, g, " "); got[g[1], g[3]] = g[4]; next} {v = got[$1, $2]; w = v == $3; print (w ? "OK" : "WRONG"), $1, $2, "want=" $3, "got=" v; n += w; bad += !w} END {print "rows=" n + bad, "ok=" n, "wrong=" bad; exit bad > 0}' "$work/table.got" "$2"; }
+# The form of two files, and that form with three sessions. The faulty copies are of the core file.
+split_form() { mkdir -p "$1" && cp $d/split-core.qnt "$1/way_a.qnt" && cp $d/split-read.qnt "$1/way_a_read_service.qnt"; }
+splitform() { split_form "$work/split" && timeout -k 10 "$LIMIT" "$q" typecheck "$work/split/way_a.qnt" && timeout -k 10 "$LIMIT" "$q" typecheck "$work/split/way_a_read_service.qnt" &&
+  one "$work/split/way_a_read_service.qnt" wayAReadService "$new"; }
+three() {
+  local t=$work/three f n run want got bad=0
+  split_form "$t" && cp $d/way_a_chain_runs.qnt "$t/" && variant three-core 's/^  pure val SESSIONS = Set("s1", "s2")$/  pure val SESSIONS = Set("s1", "s2", "s3")/' "$t/way_a.qnt" && cp "$work/v/three-core/way_a.qnt" "$t/way_a.qnt" || return 1
+  timeout -k 10 "$LIMIT" "$q" typecheck "$t/way_a_chain_runs.qnt" || return 1
+  items "$t/way_a_chain_runs.qnt" three wayAChainRuns 'CaseTest$' | all_green three || bad=1
+  for f in $(cut -f1 $d/faults-three.tsv | sort -u); do
+    fault "$f" "$t/way_a.qnt" && cp "$t"/way_a_*.qnt "$work/v/$f/" || { bad=1; continue; }
+    printf '%s\t%s\t%s\t%s\n' "$work/v/$f/way_a_chain_runs.qnt" wayAChainRuns "$f" "$(awk -F'\t' -v f="$f" '$1 == f {print $2}' $d/faults-three.tsv | paste -sd '|')"
+  done | work_off > "$work/three-faults.got"
+  sort "$work/three-faults.got"
+  while IFS=$'\t' read -r f run want; do grep -q "^$f wayAChainRuns $run $want\$" "$work/three-faults.got" && echo "OK $f $run $want" || { echo "WRONG $f $run want=$want"; bad=1; }; done < $d/faults-three.tsv
+  return $bad; }
 search() { local main=$1 inv=$2; shift 2; timeout -k 10 "$LIMIT" "$q" run "$m" --main "$main" --invariant "$inv" --max-steps "${STEPS:-40}" --max-samples "${SAMPLES:-10000}" --seed "${SEED:-0x91}" "$@"; }
 
 step typecheck timeout -k 10 "$LIMIT" "$q" typecheck "$m" || exit 1
@@ -84,6 +100,8 @@ for want in "$@"; do
     list) step list search wayAListSim checks "${seen[@]}" || rc=1 ;;
     service) step service search wayAReadServiceSim checks "${seen[@]}" || rc=1 ;;
     joined) step joined search wayASim wayAChecks || rc=1 ;;
+    split) step split splitform || rc=1 ;;
+    three) step three three || rc=1 ;;
     help) step help "$q" test --help ;;
     *) step extra-"${want%%=*}" bash -c "${want#*=}" || rc=1 ;;
   esac
