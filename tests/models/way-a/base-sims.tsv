@@ -39,3 +39,9 @@ bid-after-list	wayATinyLostTlc	init	single-own	one	core
 page-before-bid	wayATinyLostTlc	init	single-own	one	core
 none	wayATinyTlc	init	batch	one	core
 gap-not-in-row	wayATinyTlc	init	batch	one	core
+none	wayAOpenBothSim	init	single-own	two	stranded
+word-own-only	wayAOpenBothSim	init	single-own	two	stranded
+word-copies-at-signin	wayAOpenBothSim	init	single-own	two	stranded
+none	wayAWayAllSim	init	single-own	two	stranded
+word-own-only	wayAWayAllSim	init	single-own	two	stranded
+word-copies-at-signin	wayAWayAllSim	init	single-own	two	stranded

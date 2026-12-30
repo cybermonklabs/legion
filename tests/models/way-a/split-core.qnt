@@ -477,14 +477,13 @@ module wayA {
 
 
 
-
   type Ghost = {
     due: int -> Set[str], topic: int -> str, firstSeen: (str, int) -> List[int], repeats: Set[(str, int, int)],
     leaks: Set[(str, int)], lateStores: Set[(str, int)], refused: (str, str) -> int, alerts: int, takeoverAt: int,
     gaps: Set[(str, int, int)], cut: Set[int], lookFrom: int, cutLogs: Set[int], signLog: int,
     unread: Set[(int, int)], young: Set[(str, int)], pwt: int, lost: Set[str], unanswered: Set[str],
     told: Set[(str, int, int)], asked: Set[(str, RSMaker)], timeTold: Set[(str, int, int)], noted: Set[(str, int)],
-    atBucketLoss: Set[int], looked: Set[(str, int, int)], beganNew: bool, newAgain: Set[int],
+    atBucketLoss: Set[int], looked: Set[(str, int, int)], beganNew: bool, noGapDue: Set[int],
     pageMiss: Set[str], lostUnread: Set[(int, int)], rowsHeld: str -> Set[Key], rowBackAt: int,
   }
 
@@ -649,7 +648,7 @@ module wayA {
           "recordRestore" -> 1)
 
       else if (p == "listRows")
-        Map("publish" -> 1, "follow" -> 1, "renewal" -> 2, "rowLoss" -> 1, "placeLoss" -> 1, "takeover" -> 1)
+        Map("publish" -> 2, "follow" -> 1, "renewal" -> 2, "rowLoss" -> 1, "placeLoss" -> 1, "takeover" -> 1)
       else if (p == "listStay") Map("publish" -> 1, "follow" -> 3, "move" -> 1)
       else if (p == "listLate") Map("publish" -> 1, "follow" -> 7, "adopt" -> 1)
       else if (p == "listHandover")
@@ -805,7 +804,7 @@ module wayA {
         due: Map(), topic: Map(), firstSeen: SESSIONS.map(s => (s, 1)).mapBy(k => []), repeats: Set(), leaks: Set(),
         lateStores: Set(), gaps: Set(), cut: Set(), lookFrom: -1, cutLogs: Set(), signLog: 0, unread: Set(), young: Set(),
         pwt: pw0, lost: Set(), unanswered: Set(), told: Set(), asked: Set(), timeTold: Set(), noted: Set(), pageMiss: Set(),
-        atBucketLoss: Set(), looked: Set(), beganNew: false, newAgain: Set(),
+        atBucketLoss: Set(), looked: Set(), beganNew: false, noGapDue: Set(),
         lostUnread: Set(), rowsHeld: SESSIONS.mapBy(s => Set()), rowBackAt: -1,
         refused: tuples(REPLICAS, SESSIONS).mapBy(k => 0), alerts: 0, takeoverAt: -1,
       },
@@ -1532,8 +1531,8 @@ module wayA {
         alerts: if (noPlace and lostPlace) ghost.alerts + 1 else ghost.alerts,
         pwt: if (noPlace) (if (lostPlace) -1 else env.now) else ghost.pwt,
         beganNew: if (noPlace) rowStands else ghost.beganNew,
-        newAgain: if (noPlace) ghost.newAgain.union(rsg.rowsGone
-          .filter(x => bkt.lists.get(x._1).write == 0 and rsNewByCalls(x._1)).map(x => x._2)) else ghost.newAgain,
+        noGapDue: if (noPlace) ghost.noGapDue.union(rsg.rowsGone
+          .filter(x => bkt.lists.get(x._1).write == 0 and rsNoGapDue(x._1, start)).map(x => x._2)) else ghost.noGapDue,
       },
       env' = if (bkt.owner == "") env else spend("takeover"),
       log' = log, mbox' = mbox, wire' = wire, keepRest,
@@ -1616,10 +1615,10 @@ module wayA {
       and (e.firstWrite == e.write or FAULT == "written-back-is-new")
       and (natsLast(s) == 0 or FAULT == "new-despite-mailbox")
 
-  def rsNewByCalls(s: str): bool = natsLast(s) == 0 and log.first.to(log.last).exists(q =>
-    val e = ent(q)
-    e.kind == "list" and e.sess == s and e.topic == "" and not(e.ended) and e.built == 0 and e.ro == 0 and e.fw == q
-      and e.firstWrite == e.write)
+
+
+  def rsNoGapDue(s: str, place: int): bool = listNum(s, place + 1) == 0
+    and log.first.to(log.last).exists(q => rsListAt(s, q) and ent(q).before == 0)
 
 
 
@@ -1636,7 +1635,8 @@ module wayA {
     val number = if (n == 0) 0
       else if (FAULT == "began-by-rests-on") ent(if (list) p else n).ro
       else if (FAULT == "began-by-first-seq") ent(if (list) p else n).fw else n
-    not(list and rsNewAt(s, p)) and (n > 0 or (list and ent(p).before == 0)) and (FAULT == "every-missing-row-lost"
+    val none = list and ent(p).before == 0 and (bkt.began._1 != log.id or FAULT == "none-before-counts-at-zero")
+    not(list and rsNewAt(s, p)) and (n > 0 or none) and (FAULT == "every-missing-row-lost"
       or (if (bkt.began._1 == 0) FAULT != "began-missing"
         else if (bkt.began._1 < 0) FAULT != "began-unreadable"
         else (bkt.began._1 != log.id and FAULT != "began-across-log-identities") or number >= bkt.began._2))
@@ -1737,9 +1737,13 @@ module wayA {
       backup' = backup, rs' = rs, ses' = ses, priv' = priv,
     }
 
+
+
   action rsRowAnew(r: str, s: str): bool =
     val me = nodes.get(r)
-    val n = listNum(s, rsRowPlace + 1)
+    val refused = me.krev.get(s) != bkt.krev.get(s)
+    val passed = listNum(s, rsRowPlace + 1)
+    val n = if (passed > 0 or not(refused)) passed else listNum(s, me.sc.get(s))
     val c = copyAt(natsLast(s))
     val k = me.key.get(s)
     all {
@@ -1792,7 +1796,11 @@ module wayA {
       ...bkt, lists: bkt.lists.set(s, NOROW), keys: bkt.keys.set(s, ZERO), krev: bkt.krev.set(s, bkt.krev.get(s) + 1),
     },
     rsg' = { ...rsg, rowsGone: rsg.rowsGone.union(Set((s, rsg.rowsGone.size() + 1, mbox.last, bkt.rev))) },
-    env' = spend("rowLoss"), log' = log, mbox' = mbox, nodes' = nodes, wire' = wire, ghost' = ghost,
+    env' = spend("rowLoss"), log' = log, mbox' = mbox, nodes' = nodes, wire' = wire,
+    ghost' = {
+      ...ghost, noGapDue: if (bkt.plog == 0 or not(rsNoGapDue(s, placeStart))) ghost.noGapDue
+        else ghost.noGapDue.union(Set(rsg.rowsGone.size() + 1)),
+    },
     backup' = backup, rs' = rs, ses' = ses, priv' = priv,
   }
   action handle(r: str, s: str, batch: bool): bool =
@@ -5159,7 +5167,7 @@ module wayA {
 
 
   val RSRowLossTold: bool = rsg.rowsGone.forall(x => bkt.lists.get(x._1).write == 0 or rsg.rowsKept.contains(x._2)
-    or ghost.newAgain.contains(x._2) or copiesOf(x._1).exists(c => c.at > x._3 and c.reason == "row_lost"))
+    or ghost.noGapDue.contains(x._2) or copiesOf(x._1).exists(c => c.at > x._3 and c.reason == "row_lost"))
 
 
 
@@ -5529,7 +5537,7 @@ module wayA {
   val openStartSeen: bool = rsg.openAt
 
   val beganNewSeen: bool = ghost.beganNew
-  val newAgainSeen: bool = ghost.newAgain != Set()
+  val noGapDueSeen: bool = ghost.noGapDue != Set()
 
   val noteAfterRestoreSeen: bool = rs.lists.keys().exists(k =>
     val j = rs.lists.get(k)

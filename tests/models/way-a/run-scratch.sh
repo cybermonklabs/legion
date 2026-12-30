@@ -93,7 +93,7 @@ export -f search
 conjuncts() { awk -v v="$1" '$0 ~ "^  val " v ": bool" {on = 1; sub(/.*bool = */, "")} on && /^ *(val|\/\/)|^$/ {on = 0} on' "$m" | grep -oE '\w+' | grep -vx and; }
 export m; core=$(conjuncts wayAChecks); reader="$(conjuncts rsListChecks) $(conjuncts rsReaderChecks) $(conjuncts rsChecks | grep -vE '^rs')"
 # The new steps, each counted by the samples that reached it.
-export seen="presenceSeen presenceUnheardSeen presenceBesideSeen ownEndSeen ownEndDueSeen newerCountsSeen oldAnswerSeen noteAfterRestoreSeen openStartSeen beganNewSeen newAgainSeen"
+export seen="presenceSeen presenceUnheardSeen presenceBesideSeen ownEndSeen ownEndDueSeen newerCountsSeen oldAnswerSeen noteAfterRestoreSeen openStartSeen beganNewSeen noGapDueSeen"
 # peel MAIN INVARIANTS...: finds each invariant that some trace breaks. A broken one leaves the list, and the search goes on.
 peel() { local main=$1 n bad t; shift; local left=" $* "
   for n in $(seq 1 "${PEEL:-10}"); do t=$SECONDS
@@ -141,7 +141,7 @@ basefaults() { local f mod mode names
     END {for (f in all) {t++; if (f in c) k++; else print "UNCAUGHT", f}; print "faults=" t, "caught=" k; exit k < t}' "$work/base.got" $d/base-rows.tsv; }
 sim_one() { local f main init mode sess inv x t=$SECONDS out e bad; IFS=$'\t' read -r f main init mode sess inv <<< "$1"
   x=$(copy_of "$f" "$mode" "$sess") || { echo "BAD $f $main"; return; }
-  case $inv in core) inv=$corenames;; paths) inv="AtLeastOnceP DirectMailPrivate";; marks) inv="MarkedNotFrozenWithMail MarkedWokenForMail NothingMeansHandled";; esac
+  case $inv in core) inv=$corenames;; paths) inv="AtLeastOnceP DirectMailPrivate";; marks) inv="MarkedNotFrozenWithMail MarkedWokenForMail NothingMeansHandled";; stranded) inv=NoStranded;; esac
   out="$work/sim.$f.$main.$init.$mode"
   timeout -k 10 "$LIMIT" "$q" run "$x" --main "$main" --init "$init" --invariants $inv --max-samples "${BASESAMPLES:-20000}" --max-steps 60 --seed 0x51a7 --verbosity 2 > "$out" 2>&1; e=$?
   bad=$(tac "$out" | awk '/^\[State/{exit} 1' | grep -oE '\w+' | sort -u | grep -xF "$(tr ' ' '\n' <<< "$inv" | grep .)" | tr '\n' ' ')
@@ -151,7 +151,7 @@ export -f sim_one
 basesims() { export corenames="$(echo $core)"; xargs -d '\n' -P 4 -I{} bash -c 'sim_one "$1"' _ {} < $d/base-sims.tsv | sort; }
 
 step typecheck timeout -k 10 "$LIMIT" "$q" typecheck "$m" || exit 1
-new='^rs(NewEntryAtThrough|NewEntryBelowThrough|OneLossNewEntry|AnswerBeforeStartLoss|AnswerAfterStartLoss|AnswerBeforeBucketLoss|GapNotedAfterRestore|RoomMadeBeforeRestore|NoListBesideLost|LostListBackFirst|BaseLostAfterLook|BaseLostNextCall|BeganResetEachHour|BeganResetToZero|BeganSetAnewIsCause|EndBackNotNew|EndBesidePresence|EndGoesBack|FirstListBackIsNew|FullRecordPairMakesRoom|HandoverKeepsNumberNewLog|HandoverKeepsNumberSameLog|HandoverNumberTaken|NewLogBesidePresence|NinetyPlaceLost|NoListAfterLogBack|NoneBeforeLaterBegan|NoneBeforeOtherLog|PlaceLostKeepsRows|PlaceLostNoCopyTwice|PlaceLostRunningOwner|RecordNamesNewMailbox|RenewedBackNotNew|RenewedListBack|RowAndPlaceLost|RowAndPlaceLostNew|StopAfterPresence|TakenUpBesidePresence)CaseTest$'
+new='^rs(NewEntryAtThrough|NewEntryBelowThrough|OneLossNewEntry|AnswerBeforeStartLoss|AnswerAfterStartLoss|AnswerBeforeBucketLoss|GapNotedAfterRestore|RoomMadeBeforeRestore|NoListBesideLost|LostListBackFirst|BaseLostAfterLook|BaseLostNextCall|BeganResetEachHour|BeganResetToZero|BeganSetAnewIsCause|EndBackNotNew|EndBesidePresence|EndGoesBack|FirstListBackIsNew|FullRecordPairMakesRoom|HandoverKeepsNumberNewLog|HandoverKeepsNumberSameLog|HandoverNumberTaken|NewLogBesidePresence|NinetyPlaceLost|NoListAfterLogBack|RowAndPlaceLostNextCopy|RowLostBelowList|BucketEmptiedNoGap|NoneBeforeOtherLog|PlaceLostKeepsRows|PlaceLostNoCopyTwice|PlaceLostRunningOwner|RecordNamesNewMailbox|RenewedBackNotNew|RenewedListBack|RowAndPlaceLost|RowAndPlaceLostNew|StopAfterPresence|TakenUpBesidePresence)CaseTest$'
 for want in "$@"; do
   [ $SECONDS -lt "${TOTAL:-5400}" ] || { echo "=== $want exit=not-started seconds=0"; rc=1; continue; }
   case $want in
@@ -159,7 +159,7 @@ for want in "$@"; do
     cases) step cases cases || rc=1 ;;
     rig) step rig rig "$m" rig || rc=1 ;;
     rigbase) step rigbase rig $d/base.qnt rigbase ;;
-    controls) step controls formred controls '^rs(ListBeforePresence|PresenceAtEachStart|PresenceWithdrawn|UnconfirmedPresence|OwnEndRenewed|OneLossNewEntry|TwoLossesLaterStart|OldAnswerCounts|PresentMailboxJudged|ListBesideLost|BaseJudgedAtAnswer|BeganFromNewPlace|BeganResetToPlace|EndCountsAsNew|HandoverLosesNumber|HandoverTakenNumber|ListKeepsFirst|NewDespiteMailbox|OldMailboxIdKept|RowGoesBack|WrittenBackIsNew)FaultControl$' || rc=1 ;;
+    controls) step controls formred controls '^rs(ListBeforePresence|PresenceAtEachStart|PresenceWithdrawn|UnconfirmedPresence|OwnEndRenewed|OneLossNewEntry|TwoLossesLaterStart|OldAnswerCounts|PresentMailboxJudged|ListBesideLost|BaseJudgedAtAnswer|BeganFromNewPlace|BeganResetToPlace|EndCountsAsNew|HandoverLosesNumber|HandoverTakenNumber|ListKeepsFirst|NewDespiteMailbox|CountsAtZero|OldMailboxIdKept|RowGoesBack|WrittenBackIsNew)FaultControl$' || rc=1 ;;
     broken) step broken items_green broken '^rs.*Counterexample$' || rc=1 ;;
     faults) step faults table "$m" $d/faults-new.tsv || rc=1 ;;
     basefaults) step basefaults basefaults || rc=1 ;;
