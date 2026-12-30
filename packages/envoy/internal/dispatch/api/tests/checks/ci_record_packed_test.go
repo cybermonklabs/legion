@@ -238,7 +238,7 @@ func (h *ciPackedHead) recorded() (cistore.State, core.CiRecordedHeadForTest) {
 	if err != nil || !held {
 		h.t.Fatalf("read the listener's record: held %t, %v", held, err)
 	}
-	return state, core.CiRecordedHeadOf([]core.CiRecordReadForTest{{Number: ciPackedNumber, State: state, Held: true}})
+	return state, core.CiRecordedHeadOfForTest([]core.CiRecordReadForTest{*core.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{Number: ciPackedNumber, State: state, Held: true})})
 }
 
 func (h *ciPackedHead) wantPacked() {
@@ -278,7 +278,7 @@ func ciPackedAnswer(answer cichecks.Answer) string {
 func (h *ciPackedHead) compare(step string) (held, all int) {
 	h.t.Helper()
 	state, recorded := h.recorded()
-	truth := core.CiRecordedHeadOf([]core.CiRecordReadForTest{{Number: ciPackedNumber, State: h.truth(), Held: true}})
+	truth := core.CiRecordedHeadOfForTest([]core.CiRecordReadForTest{*core.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{Number: ciPackedNumber, State: h.truth(), Held: true})})
 	if state.Overflowed || !recorded.RunsWhole || !state.HoldsEverySuite() {
 		h.t.Fatalf("%s: the record is overflowed %t, holds every run %t and the facts of every suite %t, want none overflowed and both",
 			step, state.Overflowed, recorded.RunsWhole, state.HoldsEverySuite())
@@ -301,8 +301,8 @@ func (h *ciPackedHead) compare(step string) (held, all int) {
 		{Workflows: map[string]string{"lint": ciPackedCI, contracts.CIOKJob: ciPackedCI}, Checks: map[string][]string{"verify": {"build", "test", "report"}}},
 	} {
 		for _, current := range []bool{true, false} {
-			got, _ := core.CiRecordedSelectionInput(recorded, ciMap, names, current, head)
-			want, _ := core.CiRecordedSelectionInput(truth, ciMap, names, current, head)
+			got, _ := core.CiRecordedSelectionInputForTest(recorded, ciMap, names, current, head)
+			want, _ := core.CiRecordedSelectionInputForTest(truth, ciMap, names, current, head)
 			gotAnswers, wantAnswers := cichecks.Select(got, names), cichecks.Select(want, names)
 			for _, name := range names {
 				if g, w := ciPackedAnswer(gotAnswers[name]), ciPackedAnswer(wantAnswers[name]); g != w {
@@ -363,7 +363,7 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 			"suite_facts":{"10":{"path":"`+ciPackedCI+`","event":"push","run_id":"9","attempts":[{"number":1}]}}}`), &st); err != nil {
 				t.Fatal(err)
 			}
-			recorded := core.CiRecordedHeadOf([]core.CiRecordReadForTest{{Number: ciPackedNumber, State: st, Held: true}})
+			recorded := core.CiRecordedHeadOfForTest([]core.CiRecordReadForTest{*core.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{Number: ciPackedNumber, State: st, Held: true})})
 			head := delivery.NewestHead{Repo: ciPackedOwner + "/" + ciPackedRepo, Number: ciPackedNumber, HeadSHA: ciPackedSHA}
 			answers, _ := core.CiSelectRecordedForTest(recorded, cichecks.Map{}, []string{"test"}, true, head)
 			if got := answers["test"]; recorded.RunsWhole || recorded.HeldSuites[10] || got.Case != cichecks.CaseReadFailed {

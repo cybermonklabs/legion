@@ -704,6 +704,9 @@ func (s *Summary) groupUnfinishedNames(runs, eligible []projectedRun) {
 	untold := map[string]bool{}
 	for _, run := range eligible {
 		untold[run.Name] = untold[run.Name] || run.ended
+		for _, named := range run.possible {
+			untold[named.Name] = untold[named.Name] || run.ended
+		}
 	}
 	names := slices.Concat(s.Running.Checks, s.Queued.Checks)
 	s.Running, s.Queued = group(nil), group(nil)

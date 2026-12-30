@@ -438,6 +438,23 @@ func TestAPostedRunIsKnownByItsWholeLink(t *testing.T) {
 	}
 }
 
+func TestAJobIsKnownByTheLinkThatNamesIt(t *testing.T) {
+	t.Parallel()
+	for url, want := range map[string]bool{
+		"https://github.com/acme/widgets/actions/runs/9/job/150":            true,
+		"https://github.com/acme/widgets/actions/runs/9/job/151":            false,
+		"https://github.com/acme/widgets/actions/runs/9/job/1500":           false,
+		"https://github.com/acme/widgets/actions/runs/9/attempts/2/job/150": false,
+		"https://github.com/acme/widgets/runs/150":                          false,
+		"https://example.com/acme/widgets/actions/runs/9/job/150":           false,
+		"": false,
+	} {
+		if got := GithubJobRunURL(url, 150); got != want {
+			t.Errorf("%q is the page of job 150: %t, want %t", url, got, want)
+		}
+	}
+}
+
 func TestWorkflowNamesSurviveWebhookAndReadNormalization(t *testing.T) {
 	t.Parallel()
 	run := map[string]any{

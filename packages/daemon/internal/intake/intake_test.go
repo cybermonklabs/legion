@@ -828,7 +828,7 @@ func TestAnInvalidDispatchIssueNotificationRequestsRecoveryBeforeCallingAck(t *t
 	delivery := newDelivery(t, dispatchConsumerName(spec.Project), replayIssueSubject("CAPTURE-3"), []byte(`{`), 1, spec.Clock.Now())
 	watched := &ackWatch{fakeDelivery: delivery, onAck: func() { calls = append(calls, "ack") }}
 
-	if !consumers.handoffIssue(t.Context(), watched, &delivery.metadata, &consumerProgress{}) {
+	if !consumers.handoffIssue(t.Context(), watched, &delivery.metadata, consumerRun{spec: spec, remade: &remadeFailures{}}, &consumerProgress{}) {
 		t.Fatal("the native receiver did not take the invalid owned notification")
 	}
 	if want := []string{"recover", "ack"}; !slices.Equal(calls, want) {
@@ -908,6 +908,40 @@ type withoutDeletedDetails struct{ jetstream.Stream }
 
 func (s withoutDeletedDetails) Info(ctx context.Context, _ ...jetstream.StreamInfoOpt) (*jetstream.StreamInfo, error) {
 	return s.Stream.Info(ctx)
+}
+
+func TestAnIssueEventThatTheWorkerSettledIsAcknowledgedOnceItsOpenFailureIsDeleted(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	js, stream := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
+	dispatch := dispatchConsumerName(spec.Project)
+	stop := startConsume(t, js, spec, pool, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails }))
+	sent := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	failedWith := func(text string) func() bool {
+		return func() bool {
+			failure, found := intakeRecordOf(t, pool, dispatch, sent.Sequence)
+			return found && strings.Contains(failure.LastError, text)
+		}
+	}
+	testwait.Eventually(t, "the open failure from before the worker", failedWith(errAlwaysFails.Error()))
+	stop()
+
+	accept := refuseFailureDeletes(t, pool)
+	spec.HandoffIssue = func(_ context.Context, _ IssueHint, done func(error)) bool {
+		done(nil)
+		return true
+	}
+	defer startConsume(t, js, spec, pool)()
+	testwait.Eventually(t, "the settled event put back while the store refuses the delete", failedWith("the store refuses the delete"))
+	if info := consumerInfo(t, stream, dispatch); info.AckFloor.Stream >= sent.Sequence {
+		t.Fatalf("the event was acknowledged through %d while its open failure stood", info.AckFloor.Stream)
+	}
+	accept()
+	assertAcknowledgedThrough(t, stream, dispatch, sent)
+	if failure, found := intakeRecordOf(t, pool, dispatch, sent.Sequence); found {
+		t.Errorf("the settled event was acknowledged with its open failure left, which the sweep gives up: %+v", failure)
+	}
 }
 
 func TestNoIntakeConsumerHearsAGitHubPullRequestNotification(t *testing.T) {

@@ -50,3 +50,9 @@ func GithubPostedRunURL(url string) bool {
 	id, posted := strings.CutPrefix(path, "runs/")
 	return hosted && owner != "" && repository != "" && posted && id != "" && strings.Trim(id, "0123456789") == ""
 }
+
+// GithubJobRunURL reports whether url is GitHub's page of the Actions job that the check run id is.
+func GithubJobRunURL(url string, id uint64) bool {
+	match := githubActionsJobURL.FindStringSubmatch(url)
+	return match != nil && match[2] == strconv.FormatUint(id, 10)
+}
