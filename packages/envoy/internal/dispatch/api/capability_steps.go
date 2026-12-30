@@ -166,7 +166,7 @@ func goingStep(routes []core.ApiRoute, entry core.GoingAction, call commandCall,
 		values[placeholder] = called[argument].(string)
 	}
 	mounted := routeMountedAt(routes, route.Method, route.Pattern)
-	body := core.GoingRequestBody(entry, route, called, core.ApiV2)
+	body := core.GoingRequestBody(entry, route, called)
 	for _, name := range slices.Sorted(maps.Keys(called)) {
 		member := route.Members[name]
 		if member.Unsent != "" || (member.Joins && !core.GoingJoinStarted(body, member.To)) {
