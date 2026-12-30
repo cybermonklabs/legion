@@ -92,8 +92,9 @@ describe("reading", () => {
     expect([bench.service.waiting(), bench.service.refused]).toEqual([1, []]);
   });
 
-  test("R10: each unreadable message is refused and told once without its content", async () => {
+  test("R10: each unreadable message is given once without its content, and refused after the host's word", async () => {
     const bench = await held();
+    bench.host = (what) => (what === "unreadable 1" ? "open" : "handled");
     bench.service.plan("refuse", { request: "lost" }, { request: "lost" });
     for (const name of ["secret first", "secret second"])
       bench.service.store(name, { body: `{${name}` });
@@ -101,19 +102,69 @@ describe("reading", () => {
     await bench.run(1);
     bench.service.push("reviewer");
     await bench.run(1);
-    expect(bench.hears()).toEqual(["reviewer unreadable", "reviewer unreadable", "m3"]);
-    expect(bench.notices.slice(-2)).toEqual(
-      [1n, 2n].map((id) => ({
+    expect(bench.hears()).toEqual(["unreadable 1", "unreadable 2", "m3"]);
+    expect(bench.given.slice(0, 2)).toEqual(
+      [1, 2].map((id) => ({
         role: REVIEWER,
-        notice: { kind: "unreadable", copy: id.toString(16).padStart(64, "0") },
+        kind: "unreadable",
+        copy: id.toString(16).padStart(64, "0"),
+        answer: expect.any(Function),
       }))
     );
-    expect(JSON.stringify(bench.notices)).not.toContain("secret");
-    await bench.run(10);
-    expect(bench.service.refused).toEqual(["unreadable", "unreadable"]);
+    expect(bench.asked("refuse")).toHaveLength(1);
+    bench.answer("unreadable 1", "handled");
+    await bench.run(12);
+    expect(bench.service.reasons).toEqual([{ kind: "unreadable" }, { kind: "unreadable" }]);
     expect(bench.service.waiting()).toBe(0);
     expect(bench.hears()).toEqual([]);
   });
+
+  test("R10: an unreadable message that the host puts off comes again after 5 seconds, and is not refused before its word", async () => {
+    const bench = await held();
+    bench.host = () => "not-now";
+    bench.service.store("broken", { body: "{" });
+    await bench.run(4.9);
+    expect(bench.hears()).toEqual(["unreadable 1"]);
+    await bench.run(0.2);
+    expect(bench.hears()).toEqual(["unreadable 1"]);
+    expect(bench.asked("refuse")).toEqual([]);
+    bench.host = () => "handled";
+    await bench.run(5);
+    expect(bench.hears()).toEqual(["unreadable 1"]);
+    expect(bench.service.reasons).toEqual([{ kind: "unreadable" }]);
+  });
+
+  test("R10: a host that fails at an unreadable message gets it again after 5 seconds", async () => {
+    const bench = await held();
+    bench.host = () => "throws";
+    bench.service.store("broken", { body: "{" });
+    await bench.run(1);
+    bench.host = () => "handled";
+    expect(bench.asked("refuse")).toEqual([]);
+    await bench.run(5);
+    expect(bench.hears()).toEqual(["unreadable 1", "unreadable 1"]);
+    expect(bench.service.reasons).toEqual([{ kind: "unreadable" }]);
+  });
+
+  for (const isSaved of [false, true]) {
+    test(`R10: the program ends ${isSaved ? "after the host has saved its word on an unreadable message and before the refusal is served" : "before the host has saved its word on an unreadable message"}, and it comes again at the next start`, async () => {
+      const bench = await held();
+      bench.host = () => (isSaved ? "handled" : "open");
+      bench.service.plan("refuse", { request: "lost" });
+      bench.service.store("broken", { body: "{" });
+      await bench.run(1);
+      expect(bench.hears()).toEqual(["unreadable 1"]);
+      expect(bench.asked("refuse")).toHaveLength(isSaved ? 1 : 0);
+      bench.program.crash();
+      expect(bench.record.get("unreadable 1")).toBe(isSaved ? "handled" : undefined);
+      bench.host = () => "handled";
+      bench.start({ process: "process-2" });
+      await bench.run(6 * MINUTE);
+      expect(bench.hears()).toEqual(["reviewer pending", "reviewer held", "unreadable 1"]);
+      expect(bench.service.reasons).toEqual([{ kind: "unreadable" }]);
+      expect(bench.service.waiting()).toBe(0);
+    });
+  }
 
   test("R11: agent input is refused by origin while Dispatch role mail reaches the host", async () => {
     const bench = await held();
@@ -275,21 +326,17 @@ describe("delivery capabilities", () => {
     expect(bench.service.reasons).toEqual([{ kind: "host_refused" }]);
   });
 
-  const asking = (name: string) => ({
-    body: JSON.stringify({
-      ...JSON.parse(envelopeText(name)),
-      payload: '{"delivery":{"mode":"aside"}}',
-    }),
-  });
+  const bodyWith = (name: string, payload: string) =>
+    JSON.stringify({ ...JSON.parse(envelopeText(name)), payload });
+  const asking = (name: string) => ({ body: bodyWith(name, '{"delivery":{"mode":"aside"}}') });
 
   test("rule 3: a put off copy that is refused after a reconnect frees the copy behind it", async () => {
-    const bench = newBench();
+    const bench = await held();
     bench.capabilities = ["aside"];
     bench.host = (name) => (name === "A" ? "not-now" : "handled");
     bench.service.store("A", asking("A"));
-    bench.start();
     await bench.run(1);
-    expect(bench.hears()).toEqual(["reviewer held", "A, maybe again"]);
+    expect(bench.hears()).toEqual(["A"]);
     bench.program.break();
     bench.capabilities = [];
     bench.service.store("B");
@@ -301,23 +348,43 @@ describe("delivery capabilities", () => {
     expect(bench.service.waiting()).toBe(0);
   });
 
+  for (const isKnown of [true, false]) {
+    test(`R21, 3: a repeat with a mode that the host takes no more, ${isKnown ? "and that its record has" : "and that no record has"}, goes to the host`, async () => {
+      const bench = await held();
+      bench.capabilities = ["steer"];
+      bench.host = () => (isKnown ? "handled" : "open");
+      bench.service.plan("receipt", { request: "lost" });
+      bench.service.store("A", { body: bodyWith("A", '{"delivery":{"mode":"steer"}}') });
+      await bench.run(1);
+      expect(bench.hears()).toEqual(["A"]);
+      bench.program.crash();
+      bench.capabilities = [];
+      bench.host = () => "never";
+      bench.start({ process: "process-2" });
+      await bench.run(6 * MINUTE);
+      expect(bench.hears()).toEqual(["reviewer pending", "reviewer held", "A, maybe again"]);
+      expect(bench.service.reasons).toEqual(isKnown ? [] : [{ kind: "host_refused" }]);
+      expect(bench.asked("receipt")).toHaveLength(isKnown ? 2 : 0);
+      expect(bench.service.waiting()).toBe(0);
+    });
+  }
+
   for (const waits of ["queued behind 16 open calls", "put off"] as const) {
     test(`rule 3: a copy that is ${waits} is checked against the capabilities when it is given`, async () => {
-      const bench = newBench();
+      const bench = await held();
       const isQueued = waits !== "put off";
       bench.capabilities = ["aside"];
       bench.host = () => (isQueued ? "open" : "not-now");
       if (isQueued) for (const name of names(1, 16)) bench.service.store(name);
       bench.service.store("A", asking("A"));
       bench.service.store("B");
-      bench.start();
       await bench.run(1);
-      expect(bench.hears()).toEqual(["reviewer held", ...again(isQueued ? names(1, 16) : ["A"])]);
+      expect(bench.hears()).toEqual(isQueued ? names(1, 16) : ["A"]);
       bench.capabilities = [];
       bench.host = () => "handled";
       if (isQueued) bench.answer("m1", "handled");
       await bench.run(6);
-      expect(bench.hears()).toEqual(["B, maybe again"]);
+      expect(bench.hears()).toEqual(["B"]);
       expect(bench.service.reasons).toEqual([{ kind: "host_refused" }]);
       expect(bench.asked("refuse")).toHaveLength(1);
     });
@@ -336,7 +403,7 @@ describe("delivery capabilities", () => {
     expect(bench.service.reasons).toEqual([]);
   });
 
-  test("R10: one unreadable copy under two sequences of a page is told once", async () => {
+  test("R10: one unreadable copy under two sequences of a page is given once", async () => {
     const bench = await held();
     bench.service.store("broken", { body: "{" });
     const stored = bench.service.role("reviewer").mail[0];
@@ -351,12 +418,7 @@ describe("delivery capabilities", () => {
     });
     bench.service.plan("catchup", { answer: { raw } });
     await bench.run(10);
-    expect(bench.hears()).toEqual(["reviewer unreadable"]);
-    expect(bench.notices.at(-1)).toEqual({
-      role: REVIEWER,
-      notice: { kind: "unreadable", copy: stored.copy.copy },
-    });
-    expect(JSON.stringify(bench.notices)).not.toContain("broken");
+    expect(bench.hears()).toEqual(["unreadable 1"]);
     expect(bench.service.reasons).toEqual([{ kind: "unreadable" }]);
     expect(bench.service.waiting()).toBe(0);
   });
