@@ -10,8 +10,10 @@
 
 use crate::answer::{self, Stamp};
 use crate::mem;
+use crate::notes::{Changes, Rests};
 use crate::span::{By, FILE, LINK, right};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// Who did something.
 #[derive(Clone, Copy)]
@@ -63,6 +65,8 @@ pub struct Owned {
     taken: HashMap<Vec<u8>, Doer>,
     /// The real name of each directory in which something was made. A link or a directory that comes or goes can change any.
     real_dirs: HashMap<Vec<u8>, Vec<u8>>,
+    /// Hears of each change here, since a note of a unit rests on it ([`Owned::rests`]).
+    pub changes: Arc<Changes>,
 }
 
 /// A path and each directory above it, without the root.
@@ -171,6 +175,34 @@ impl Owned {
         self.taken.get(path).is_some_and(|by| is_own(by.span)) && answer::stat(path, false).is_err()
     }
 
+    /// What it rests on that the answer to this question is the span's own, where [`Owned::owner`] has just said so. `None`
+    /// where that can end with no change here, or where a link or `..` is on the way.
+    pub fn rests(&self, path: &[u8], kind: u8, target: usize, is_own: &dyn Fn(usize) -> bool) -> Option<Rests> {
+        let is_dotted = path.windows(4).any(|part| part == b"/../") || path.ends_with(b"/..");
+        if is_dotted || !self.links.is_empty() && ups(path).any(|at| self.links.contains(at)) {
+            return None;
+        }
+        if kind == FILE && self.written.contains_key(path) {
+            return Some(Rests::Nothing);
+        }
+        if right(kind).is_some() && self.rights.contains_key(path) {
+            return None;
+        }
+        // The nearest one that was made says it, and one that was moved has to be there still.
+        if let Some((at, made)) = ups(path).find_map(|at| Some((at, self.made.get(at)?))) {
+            if made.by.span == target || at.len() == path.len() && is_own(made.by.span) {
+                return match made.moved {
+                    None => Some(Rests::Nothing),
+                    Some(moved) => made.is_there(at).then(|| Rests::Moved(at.into(), moved)),
+                };
+            }
+            if made.moved.is_some() {
+                return None;
+            }
+        }
+        self.taken.contains_key(path).then_some(Rests::Gone)
+    }
+
     /// What the work made at this very path.
     pub fn made_at(&self, path: &[u8]) -> Option<&Made> {
         self.made.get(path).filter(|made| made.is_there(path))
@@ -248,17 +280,20 @@ impl Owned {
     /// The content of the file at a path is about to be another one. Each name of the file whose first content has a question
     /// has to be given.
     pub fn write(&mut self, path: &[u8], by: Doer) {
+        self.changes.at(path);
         self.written.insert(path.to_vec(), by);
     }
 
     /// Who may do what at a path is about to be another one. `was` is what is there until then.
     pub fn sets_rights(&mut self, path: &[u8], by: usize, was: Stamp) {
+        self.changes.at(path);
         self.rights.insert(path.to_vec(), (by, was));
     }
 
     /// What is at a path is about to go. `leads` says that it is a link or a directory, so that other paths went through it.
     pub fn take(&mut self, path: &[u8], by: Doer, leads: bool) {
         for path in self.both(path) {
+            self.changes.below(&path);
             self.written.remove(&path);
             self.rights.remove(&path);
             self.links.remove(&path);
@@ -272,6 +307,7 @@ impl Owned {
     /// Something is about to be made at a path. `new` says that nothing is there now.
     pub fn make(&mut self, path: &[u8], by: Doer, new: bool, is_link: bool) {
         for path in self.both(path) {
+            self.changes.below(&path);
             if is_link {
                 self.links.insert(path.clone());
             } else {
@@ -282,6 +318,7 @@ impl Owned {
             let was_taken = self.taken.remove(&path).is_some();
             let dir = split(&path).0;
             if self.nearest(dir).is_some_and(|(made, _)| made.by.span != by.span) {
+                self.changes.at(dir);
                 self.mixed.insert(dir.to_vec());
             }
             // What a run makes, takes away and makes again was not there before it either.

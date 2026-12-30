@@ -8,6 +8,7 @@ use crate::mem;
 use libc::*;
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::Arc;
 
 /// When a process began, and where the stack of its program begins ([`mem::program`]).
 pub type Now = (u64, u64);
@@ -19,10 +20,21 @@ struct Process {
     now: Now,
 }
 
+/// Becomes ready once a process that is kept has ended, until [`Ends::ended`] is asked.
+pub struct Ready(OwnedFd);
+
+impl Ready {
+    /// Whether a process has ended that nobody heard of yet.
+    pub fn waits(&self) -> bool {
+        let mut poll = pollfd { fd: self.0.as_raw_fd(), events: POLLIN, revents: 0 };
+        unsafe { libc::poll(&raw mut poll, 1, 0) != 0 }
+    }
+}
+
 /// The processes that are kept.
 pub struct Ends {
     /// Says which of the descriptors became ready.
-    ready: Option<OwnedFd>,
+    ready: Option<Arc<Ready>>,
     all: HashMap<i32, Process>,
     /// How many are kept at most, since each has a descriptor.
     most: usize,
@@ -38,10 +50,15 @@ impl Ends {
         let mut limit = rlimit { rlim_cur: 0, rlim_max: 0 };
         unsafe { getrlimit(RLIMIT_NOFILE, &raw mut limit) };
         Self {
-            ready: owned(unsafe { epoll_create1(EPOLL_CLOEXEC) }),
+            ready: owned(unsafe { epoll_create1(EPOLL_CLOEXEC) }).map(|ready| Arc::new(Ready(ready))),
             all: HashMap::new(),
             most: usize::try_from(limit.rlim_cur / 4).unwrap_or(usize::MAX),
         }
+    }
+
+    /// Says without this table whether a process has ended.
+    pub fn ready(&self) -> Option<Arc<Ready>> {
+        self.ready.clone()
     }
 
     /// The processes that have ended since the last time. Nothing is kept of them any more, nor of those that they started.
@@ -50,7 +67,7 @@ impl Ends {
         let Some(ready) = &self.ready else { return ended };
         let mut events = [epoll_event { events: 0, u64: 0 }; 64];
         while !self.all.is_empty() {
-            let count = unsafe { epoll_wait(ready.as_raw_fd(), events.as_mut_ptr(), events.len() as c_int, 0) };
+            let count = unsafe { epoll_wait(ready.0.as_raw_fd(), events.as_mut_ptr(), events.len() as c_int, 0) };
             let said = &events[..usize::try_from(count).unwrap_or(0)];
             if said.is_empty() {
                 break;
@@ -124,7 +141,7 @@ impl Ends {
         if let (Some(ready), Some(end)) = (&self.ready, end) {
             // It is said once. A copy of the descriptor in a process that this one just makes can not say it again and again.
             let mut event = epoll_event { events: (EPOLLIN | EPOLLET) as u32, u64: pid as u64 };
-            if unsafe { epoll_ctl(ready.as_raw_fd(), EPOLL_CTL_ADD, end.as_raw_fd(), &raw mut event) } == 0 {
+            if unsafe { epoll_ctl(ready.0.as_raw_fd(), EPOLL_CTL_ADD, end.as_raw_fd(), &raw mut event) } == 0 {
                 self.all.insert(pid, Process { _end: end, parent, now });
             }
         }

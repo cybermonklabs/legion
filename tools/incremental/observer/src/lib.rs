@@ -19,6 +19,7 @@ mod filter;
 mod guard;
 mod mem;
 mod net;
+mod notes;
 mod notify;
 mod own;
 mod span;
