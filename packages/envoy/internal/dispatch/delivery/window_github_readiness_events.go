@@ -554,8 +554,9 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				continue
 			}
 			var settlement []byte
-			if err := tx.QueryRow(ctx, `select (select settlement from `+servingWindowChecks+` c
-				where repo = $1 and number = $2 and head_sha = $3)`, source.repo, h.number, h.head).Scan(&settlement); err != nil {
+			if err := tx.QueryRow(ctx, `select (select settlement from pull_request_event_window_checks
+				where repo = $1 and number = $2 and head_sha = $3 and not unread
+					and ci_window_evidence_current(repo, head_sha, settlement))`, source.repo, h.number, h.head).Scan(&settlement); err != nil {
 				return err
 			}
 			if readinessChecksNotBehind(h.o.HeadChecks, h.o.Rules, settlement) {

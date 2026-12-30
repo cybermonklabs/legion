@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"net/http"
@@ -45,6 +46,12 @@ func createEventTables(t *testing.T, pool *store.Pool) {
 	}
 }
 
+type fixedCIRecords func() (cirecord.State, bool, error)
+
+func (read fixedCIRecords) Head(context.Context, string, string, string, string) (cirecord.State, bool, error) {
+	return read()
+}
+
 func startEventRig(t *testing.T) *eventRig {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
@@ -54,7 +61,7 @@ func startEventRig(t *testing.T) *eventRig {
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{})
 	})
-	records := windowLegacyRead(func() (cirecord.State, bool, error) {
+	records := fixedCIRecords(func() (cirecord.State, bool, error) {
 		return cirecord.State{Checks: map[string]cirecord.Check{"acme-unit": {
 			Name: "acme-unit", CheckRunID: 901, Status: "completed", Conclusion: "success", AppID: "15368",
 		}}}, true, nil
@@ -67,7 +74,7 @@ func startEventRig(t *testing.T) *eventRig {
 	intake := newIntake(tuning, rig.client, traced, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(),
 		loadedSettingsCache(t, ctx, pool), NewAttributor())
 	intake.windowRepos, intake.cancels = []string{deliveryRepo}, cancelTestEntries
-	intake.pushes, intake.mergedHeadRecords, intake.windowCI = branchPushes{traced}, records, records
+	intake.pushes, intake.mergedHeadRecords = branchPushes{traced}, records
 	intake.outcomes = rig.outcomes
 	startIntake(t, intake)
 	awaitBoundDurable(t, rig.client)

@@ -31,18 +31,9 @@ func CheckStateAtDeferredForTest(v *checkStateAt) bool { return v.deferred }
 
 func CheckStateAtFailedCIRunIDsForTest(v *checkStateAt) []int64 { return v.failedCIRunIDs }
 
-type CheckStatePRRowFieldsForTest struct {
-	Number int
-	Repo   string
-}
-
-type CheckStatePRRowForTest = checkStatePRRow
-
 var CheckStatesCIAtForTest = checkStatesCIAt
 
 const CheckStatesLeasePrefixForTest = checkStatesLeasePrefix
-
-var CheckStatesListenerCIAtForTest = checkStatesListenerCIAt
 
 func CheckStatesSettlerDispatchForTest(v *checkStatesSettler) cievents.DispatchChecks {
 	return v.dispatch
@@ -53,13 +44,11 @@ func CheckStatesSettlerDocsForTest(v *checkStatesSettler) *docs.API { return &v.
 func CheckStatesSettlerEvidenceForTest(v *checkStatesSettler) *cievents.Reader { return &v.evidence }
 
 type CheckStatesSettlerFieldsForTest struct {
-	CiRecords delivery.CIRecords
-	Dispatch  cievents.DispatchChecks
-	Docs      docs.API
-	Evidence  cievents.Reader
-	Heads     *delivery.Attributor
-	Pool      *store.Pool
-	StagedCI  bool
+	Dispatch cievents.DispatchChecks
+	Docs     docs.API
+	Evidence cievents.Reader
+	Heads    *delivery.Attributor
+	Pool     *store.Pool
 }
 
 func CheckStatesSettlerHeadsForTest(v *checkStatesSettler) *delivery.Attributor { return v.heads }
@@ -79,10 +68,6 @@ func CheckStatesSettlerScheduleForTest(v *checkStatesSettler) *core.CheckStatesS
 }
 
 const CiCaseFailureForTest = ciCaseFailure
-
-func CiExpiryByPRForTest(v *ciExpiry) map[checkStatePRRow]prExpiry { return v.byPR }
-
-var CiReadSettlesForTest = ciReadSettles
 
 var CompatibilityCurrencyForTest = compatibilityCurrency
 
@@ -116,12 +101,8 @@ const MaxEvidenceLockRoundsForTest = maxEvidenceLockRounds
 
 const MaxSourceMapReadsForTest = maxSourceMapReads
 
-func NewCheckStatePRRowForTest(f CheckStatePRRowFieldsForTest) *checkStatePRRow {
-	return &checkStatePRRow{number: f.Number, repo: f.Repo}
-}
-
 func NewCheckStatesSettlerForTest2(f CheckStatesSettlerFieldsForTest) *checkStatesSettler {
-	return &checkStatesSettler{ciRecords: f.CiRecords, dispatch: f.Dispatch, docs: f.Docs, evidence: f.Evidence, heads: f.Heads, pool: f.Pool, stagedCI: f.StagedCI}
+	return &checkStatesSettler{dispatch: f.Dispatch, docs: f.Docs, evidence: f.Evidence, heads: f.Heads, pool: f.Pool}
 }
 
 var NewComparisonReaderForTest = func(apiMoveServer *server, arg0 string, arg1 bool, arg2 map[string]core.RepositoryAnswer) *core.ComparisonReader {
@@ -133,10 +114,6 @@ var NewComparisonReaderForTest = func(apiMoveServer *server, arg0 string, arg1 b
 	}(), arg0, arg1, arg2)
 }
 
-func NewPrExpiryForTest(f PrExpiryFieldsForTest) *prExpiry {
-	return &prExpiry{earliest: f.Earliest, isFormer: f.IsFormer, latest: f.Latest, multiKey: f.MultiKey}
-}
-
 func NewResolvedCheckForTest(f ResolvedCheckFieldsForTest) *resolvedCheck {
 	return &resolvedCheck{checkBlockRef: f.CheckBlockRef}
 }
@@ -146,23 +123,6 @@ var OpenAPIObjectFieldsForTest = openAPIObjectFields
 var OpenAPIOmitsEmptyForTest = openAPIOmitsEmpty
 
 var PlacedDerivedForTest = placedDerived
-
-func PrExpiryEarliestForTest(v *prExpiry) time.Time { return v.earliest }
-
-type PrExpiryFieldsForTest struct {
-	Earliest time.Time
-	IsFormer bool
-	Latest   time.Time
-	MultiKey bool
-}
-
-type PrExpiryForTest = prExpiry
-
-func PrExpiryIsFormerForTest(v *prExpiry) bool { return v.isFormer }
-
-func PrExpiryLatestForTest(v *prExpiry) time.Time { return v.latest }
-
-func PrExpiryMultiKeyForTest(v *prExpiry) bool { return v.multiKey }
 
 const ReasonNoPullRequestForTest = reasonNoPullRequest
 
@@ -192,11 +152,7 @@ func ServerCheckStatesScheduleForTest(v *server) *core.CheckStatesSchedule {
 	return &v.CheckStatesSchedule
 }
 
-var ServerCiReadBoundForTest = (*server).CiReadBound
-
 var ServerDeriveCIResultsForTest = (*server).DeriveCIResults
-
-var ServerReadCIRunsForTest = (*server).ReadCIRuns
 
 func ServerRecordSpecCheckResultFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
 	return v.recordSpecCheckResult

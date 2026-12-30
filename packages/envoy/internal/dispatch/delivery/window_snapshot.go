@@ -178,7 +178,7 @@ func (a *Attributor) loadWindowSnapshot(ctx context.Context, db windowStore, rep
 // code owner's review (windowReviewsOf).
 func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput {
 	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Queue: read.Queue, QueueReadAt: read.QueueReadAt, ApprovalCheck: read.ApprovalCheck,
-		EventCIEvidence: read.EventCIEvidence, Issues: map[string]mergewindow.IssueFacts{}}
+		Issues: map[string]mergewindow.IssueFacts{}}
 	var check mergewindow.ApprovalCheck
 	if r := read.Repository; r != nil {
 		in.ReadAt, in.DefaultBranch, in.BaseSHA, in.RequiredChecks, in.Rules = &r.ReadAt, r.DefaultBranch, r.BaseSHA, r.RequiredChecks, r.Rules

@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -111,8 +110,6 @@ const CiCaseReadFailedForTest = CiCaseReadFailed
 
 const CiCaseRecordUndecidedForTest = ciCaseRecordUndecided
 
-const CiCaseUnreadableForTest = ciCaseUnreadable
-
 func CiGateCiOKAbsentForTest(v *CiGate) map[string]bool { return v.CiOKAbsent }
 
 type CiGateForTest = CiGate
@@ -128,27 +125,11 @@ type CiHeadKeyForTest = ciHeadKey
 
 var CiHeadKeyOfForTest = ciHeadKeyOf
 
-func CiHeadReadByIDForTest(v *ciHeadRead) map[int64]*CiRun { return v.byID }
-
-func CiHeadReadErrForTest(v *ciHeadRead) error { return v.err }
-
 var CiMappedResultForTest = ciMappedResult
 
 const CiNeverSupersededForTest = CiNeverSuperseded
 
 const CiObservedOutputRunesForTest = CiObservedOutputRunes
-
-var CiPullsAtForTest = ciPullsAt
-
-func CiPullsNumbersForTest(v *ciPulls) []int { return v.numbers }
-
-func CiPullsOpenForTest(v *ciPulls) []delivery.AttributedHead { return v.open }
-
-const CiReadDeadlineForTest = CiReadDeadline
-
-type CiRecordReadForTest = ciRecordRead
-
-type CiRecordedHeadForTest = ciRecordedHead
 
 const CiResultActorKindForTest = ciResultActorKind
 
@@ -172,8 +153,6 @@ type CiRunForTest = CiRun
 func CiRunNameForTest(v *CiRun) string { return v.name }
 
 var CiSelectForTest = CiSelect
-
-var CiSelectRecordedForTest = CiSelectRecorded
 
 const CiSupersededPassForTest = ciSupersededPass
 

@@ -32,8 +32,6 @@ func CheckStatesComputedArtifactForTest(v *checkStatesComputed) *string { return
 
 func CheckStatesComputedBasisOwedForTest(v *checkStatesComputed) **string { return &v.basisOwed }
 
-func CheckStatesComputedExpiresAtForTest(v *checkStatesComputed) time.Time { return v.expiresAt }
-
 type CheckStatesComputedForTest = checkStatesComputed
 
 func CheckStatesComputedPullScopeOwedForTest(v *checkStatesComputed) *[]string {

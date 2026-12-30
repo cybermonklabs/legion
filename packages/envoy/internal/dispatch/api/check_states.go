@@ -44,22 +44,19 @@ var checkStatesProduction = core.CheckStatesSchedule{
 }
 
 type checkStatesSettler struct {
-	pool              *store.Pool
-	events            *events.Broker
-	docs              docs.API
-	evidence          cievents.Reader
-	stagedCI          bool
-	ciRecords         delivery.CIRecords
-	currentHeadExpiry bool
-	dispatch          cievents.DispatchChecks
-	heads             *delivery.Attributor
-	taskGate          *GateReader
-	leases            duty.Leases
-	schedule          core.CheckStatesSchedule
-	hooks             core.CheckStatesHooks
-	backlog           *checkStatesBacklog
-	buildCommit       string
-	refused           refusedIssues
+	pool        *store.Pool
+	events      *events.Broker
+	docs        docs.API
+	evidence    cievents.Reader
+	dispatch    cievents.DispatchChecks
+	heads       *delivery.Attributor
+	taskGate    *GateReader
+	leases      duty.Leases
+	schedule    core.CheckStatesSchedule
+	hooks       core.CheckStatesHooks
+	backlog     *checkStatesBacklog
+	buildCommit string
+	refused     refusedIssues
 }
 
 func readReviewCIEvidence(ctx context.Context, q store.Queryer, repo, head string) (workflowstore.ReviewCIEvidence, error) {
@@ -106,9 +103,7 @@ func (r *refusedIssues) list() []string {
 func newCheckStatesSettler(deps core.Deps, leases duty.Leases, schedule core.CheckStatesSchedule, hooks core.CheckStatesHooks) *checkStatesSettler {
 	settler := &checkStatesSettler{
 		events: deps.Events, docs: deps.Docs, evidence: deps.CiEvidence(), dispatch: deps.DispatchChecks, heads: deps.Attributor, leases: leases,
-		stagedCI: deps.StagedCI, ciRecords: deps.CIRecords,
-		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry,
-		schedule:          schedule, hooks: hooks, buildCommit: deps.BuildCommit,
+		schedule: schedule, hooks: hooks, buildCommit: deps.BuildCommit,
 	}
 	if deps.GitHub != nil {
 		settler.taskGate = NewGateReader(deps, deps.ConflictWorker)
@@ -462,9 +457,6 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		if c.hooks.AfterCompute != nil {
 			c.hooks.AfterCompute(issue)
 		}
-		if err := c.recordCIExpiry(ctx, &computed); err != nil {
-			return false, err
-		}
 		heads = len(computed.heads)
 		settled, err = c.publish(ctx, issue, marks, failures, computed)
 		if refusal := (*checkStateRefusal)(nil); errors.As(err, &refusal) {
@@ -569,13 +561,6 @@ type checkStatesComputed struct {
 	retry             bool
 	recheckJoined     bool
 	ciReadErr         error
-	expiries          []checkStateExpiry
-	expiresAt         time.Time
-}
-
-type checkStateExpiry struct {
-	repo, head string
-	byPR       map[checkStatePRRow]prExpiry
 }
 
 func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkStatesComputed, error) {
@@ -666,16 +651,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			mapRepos = append(mapRepos, key)
 		}
 	}
-	event := true
-	var modeErr error
-	if c.stagedCI && len(mapRepos) > 0 {
-		event, modeErr = cievents.Serving(ctx, c.pool)
-	}
-	var ciMaps map[string]cichecks.Map
-	mapFailed := modeErr
-	if modeErr == nil {
-		ciMaps, mapFailed = cichecks.ReadHeads(ctx, c.pool, mapRepos)
-	}
+	ciMaps, mapFailed := cichecks.ReadHeads(ctx, c.pool, mapRepos)
 	type ciBasis struct {
 		check, commit string
 	}
@@ -687,21 +663,13 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		}
 		head := core.CheckStateHead{Repo: subject.Repo, Sha: subject.Head, Checks: reads[index].ciChecks,
 			PullRequests: subject.PullRequests, CiMap: ciMaps[refs.RepoKey(subject.Repo)],
-			KeepExpired: !subject.Current, ResultStore: c.pool}
+			ResultStore: c.pool}
 		var cis map[string]core.CheckStateCI
 		err := mapFailed
-		switch {
-		case mapFailed != nil:
-		case event:
+		if err == nil {
 			cis, err = checkStatesCIAt(ctx, c.evidence, c.dispatch, head)
-		default:
-			var expiry ciExpiry
-			cis, expiry, err = checkStatesListenerCIAt(ctx, c.ciRecords, head)
-			if len(expiry.byPR) > 0 {
-				computed.expiries = append(computed.expiries, checkStateExpiry{repo: subject.Repo, head: subject.Head, byPR: expiry.byPR})
-			}
 		}
-		if !ciReadSettles(err) {
+		if err != nil {
 			computed.retry = true
 			if computed.ciReadErr == nil {
 				computed.ciReadErr = err
@@ -910,33 +878,6 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *co
 		placed[check.BlockID] = check
 	}
 	return placed
-}
-
-func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *checkStatesComputed) error {
-	for _, subject := range computed.expiries {
-		for row, pr := range subject.byPR {
-			givenUp := false
-			if !pr.isFormer && !pr.latest.IsZero() {
-				answers, err := duty.CollectFenced(ctx, c.pool, pgx.RowTo[bool], `
-					update pull_request_heads
-					set ci_record_expires_at = case when ci_record_expires_at <= now() then ci_record_expires_at
-						else greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3) end
-					where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
-					returning coalesce(ci_gave_up_sha = head_sha, false)`, row.repo, row.number, pr.latest, subject.head)
-				if err != nil {
-					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", row.repo, row.number, subject.head, err)
-				}
-				givenUp = slices.Contains(answers, true)
-			}
-			if pr.earliest.IsZero() || (!pr.isFormer && !pr.multiKey && !givenUp && !c.currentHeadExpiry) {
-				continue
-			}
-			if computed.expiresAt.IsZero() || pr.earliest.Before(computed.expiresAt) {
-				computed.expiresAt = pr.earliest
-			}
-		}
-	}
-	return nil
 }
 
 type checkStateKey struct {
@@ -1315,17 +1256,6 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			select pg_notify('dispatch_check_states_owed', '') from mark where due_at <= now()`,
 			issue, delay.Seconds(), failures+1); err != nil {
 			return settled, fmt.Errorf("leave a mark of %s to retry its evidence reads: %w", issue, err)
-		}
-	}
-	if !computed.expiresAt.IsZero() {
-		if _, err := tx.Exec(ctx, `
-			with due as (select greatest($2::timestamptz, now()) + interval '1 second' as at)
-			insert into check_states_owed (issue_key, due_at)
-			select $1, due.at from due
-			where not exists (
-				select 1 from check_states_owed owed
-				where owed.issue_key = $1 and owed.due_at > now() and owed.due_at <= due.at)`, issue, computed.expiresAt); err != nil {
-			return settled, fmt.Errorf("leave a mark of %s for when its CI record expires: %w", issue, err)
 		}
 	}
 	windowWakes, err := delivery.TakeWindowTaskReadinessWakes(ctx, tx, issue)

@@ -882,68 +882,6 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 	})
 }
 
-func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
-	t.Parallel()
-	ciRecordWrites := func(t *testing.T) (rig *ciSettlementRig, linked string) {
-		t.Helper()
-		rig = newCISettlementRig(t, apitest.CheckStatesWithCI)
-		linked = rig.FileIssue(t, "A change that links the pull request")
-		rig.Exec(t, `update issues set repo = 'acme/docs' where key = $1`, linked)
-		rig.Exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
-			linked, "https://github.com/"+apitest.CiJobRepository+"/pull/70")
-		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 99, eachHeadH2, "open", "")
-		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, eachHeadH3, "closed", rig.Issue)
-		rig.startIntake(t, rig.Issue)
-		return rig, linked
-	}
-	wantEachMarked := func(t *testing.T, rig *ciSettlementRig, linked string, want int, what string) {
-		t.Helper()
-		rig.awaitDueMarks(t, rig.Issue, want)
-		rig.awaitDueMarks(t, linked, want)
-		if attributed, links := dueMarksHeld(t, rig.Database, rig.Issue), dueMarksHeld(t, rig.Database, linked); attributed != want || links != want {
-			t.Fatalf("%s left %d marks of %s and %d of %s, want %d each", what, attributed, rig.Issue, links, linked, want)
-		}
-	}
-	t.Run("a settlement of a pull request's checks, of a repository outside the merge window", func(t *testing.T) {
-		t.Parallel()
-		rig, linked := ciRecordWrites(t)
-		rig.suiteRequested(t, 70, apitest.EachHeadH1, 701)
-		rig.recordSuccess(70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, func() { rig.awaitRecordProcessed(t, 70, apitest.EachHeadH1) })
-		rig.awaitSettlement(t, 70, 1)
-		rig.awaitSettled(t, 70, apitest.EachHeadH1)
-		rig.awaitRecordProcessed(t, 70, apitest.EachHeadH1)
-		wantEachMarked(t, rig, linked, 2, "the run's write of #70, its suite's completion and its settlement")
-		testserver.SettleOwed(t, rig.CheckStatesRig)
-		rig.Record(99, eachHeadH2, apitest.CheckStatesJob, 991, "completed", "success")
-		rig.Record(71, eachHeadH3, apitest.CheckStatesJob, 711, "completed", "success")
-		rig.awaitSettlement(t, 99, 1)
-		rig.awaitSettlement(t, 71, 1)
-		rig.awaitSettled(t, 99, eachHeadH2)
-		rig.awaitSettled(t, 71, eachHeadH3)
-		rig.Record(99, eachHeadH2, "barrier-job", 992, "in_progress", "")
-		rig.awaitRecordProcessed(t, 99, eachHeadH2)
-		if marks := dueMarks(t, rig.Database); marks != 0 {
-			t.Fatalf("the settlements of #99, which no issue holds, and of #71, which is closed, left %d marks, want none", marks)
-		}
-	})
-	t.Run("a write of the CI record that brings no settlement", func(t *testing.T) {
-		t.Parallel()
-		rig, linked := ciRecordWrites(t)
-		rig.Record(70, apitest.EachHeadH1, "acme-integration", 702, "in_progress", "")
-		rig.awaitRecordProcessed(t, 70, apitest.EachHeadH1)
-		testserver.SettleOwed(t, rig.CheckStatesRig)
-		if left := dueMarks(t, rig.Database); left != 0 {
-			t.Fatalf("%d marks are left once job B's start is settled, want none", left)
-		}
-		rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 701, "completed", "success")
-		testwait.Until(t, "the record watch's marks of both issues holding #70", func() ([2]int, bool) {
-			marks := [2]int{dueMarksHeld(t, rig.Database, rig.Issue), dueMarksHeld(t, rig.Database, linked)}
-			return marks, marks[0] > 0 && marks[1] > 0
-		})
-	})
-}
-
 type seedStatement struct {
 	sql  string
 	args []any

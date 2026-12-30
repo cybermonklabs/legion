@@ -27,14 +27,13 @@ So the check states settler reads that head's record again once the batch commit
 a batch that changes nothing a reader serves marks nothing.
 These events need every open head read again with no fact of a head, and each marks every issue that holds an open pull request owed (`cievents.MarkOpenHeadsOwed`), all but the last in the write's own transaction:
 a lane control that applies, since an activation or a suspension decides whether any head reads whole;
-`ci-lane serve` and `ci-lane legacy` where they change the mode, since they decide which record the readers use;
+`ci-lane serve` where it changes the flag that the release before reads;
 the first record of an activation's full backfill (`cievents.RecordFullBackfill`), which ends the lane's gap `lane_not_backfilled`;
 a gap row the intake's watch inserts or extends, or one `envoy-dispatch ci-purge` writes, since a status from before the latest gap's end reads `status_before_lane_gap`;
 and each bind of `dispatch-ci`, which covers a record write a build before made with no mark.
 The intake applies messages while that marking runs, and the marking runs again until it commits, the intake stops or the hold ends.
-After `envoy-dispatch ci-lane serve`, the results routes, the settler and the merge bot's gate read CI from this record instead of querying GitHub for check runs, suites or statuses,
-and the dashboard's GitHub proxy answers a commit's check runs and workflow runs from it where the record knows the head and reads it whole.
-Until the switch, or after `ci-lane legacy`, a suspension or a new activation, they keep their legacy readers.
+The results routes, the settler and the merge bot's gate read CI from this record instead of querying GitHub for check runs, suites or statuses, and the merge window reads its view of a head's checks from it;
+the dashboard's GitHub proxy answers a commit's check runs and workflow runs from it where the record knows the head and reads it whole.
 
 The record keeps one row per check suite (`ci_check_suites`) and one per attempt of a workflow run (`ci_workflow_runs`, the newest 100 attempts of a run).
 A suite's or an attempt's state changes only to a state with a later GitHub `updated_at` (then a later status), whatever order the deliveries and repair answers arrive in; an attempt keeps the first `run_started_at` any message gave it.
@@ -83,13 +82,12 @@ A process that loses the hold sets all three to 0, so the largest value across D
 `envoy_dispatch_ci_intake_parked_total` counts parked messages by kind and reason, and `envoy_dispatch_ci_intake_refused_total` counts subject and duplicate refusals.
 `envoy_dispatch_ci_intake_applied_total` is Dispatch's own count of applied messages.
 
-While the readers use this record, `envoy_dispatch_ci_oldest_unread_head_seconds` is the age of the oldest receipt whose message the record lacks and can still get, from the intake or from a [repair](/legion/dispatch/server/ci-repair/).
+`envoy_dispatch_ci_oldest_unread_head_seconds` is the age of the oldest receipt whose message the record lacks and can still get, from the intake or from a [repair](/legion/dispatch/server/ci-repair/).
 A healthy server often reads a little above 0, because every message waits a moment between its receipt and its application.
 `envoy_dispatch_ci_receipts_set_aside` counts the receipts that no message and no repair will cover any more; it stops at 100,000, which means that many or more.
 The age leaves them out, since one lost message would otherwise raise it for days and hide a real delay.
 A receipt whose repair request is under way is in that count until its answer is applied.
 Every process reads both in one read, apart from its other database samples, and serves neither once its last good read is more than 3 minutes old.
-While the legacy readers answer, neither has a sample.
 
 `envoy-dispatch ci-purge (--seq <n> | --all) --token-file <file>` purges `ENVOY_CI_COPIES` by stream sequence, not by subject, under a writer hold, which no command of this build of `envoy-infra` starts: a purge is a rare operator act.
 The hub refuses it, also under a hold, where the broker's `BROKER_NATS_HOLD_READ` is not `true` or the hub has a layout step.

@@ -20,7 +20,7 @@ dispatch_checkout_builds: the servers dispatch_checkout_builds_test and dispatch
 run: envoy-dispatch-observations, a stamped server as it is, with COMMIT, the commit it is stamped with;
 envoy-dispatch-newer, with a block schema manifest a version ahead, newer-blocks.json
 (older_build_test.go); and envoy-dispatch-runtime-inactive, the stamped server with a log line after each
-step of the merge bot (the merge bot runtime proof's inactive cases)."""
+step of the merge bot (the merge bot runtime proof's inactive and results-branches cases)."""
 
 load("@rules_go//go:def.bzl", "GoArchive", "GoInfo")
 load("//bazel/go:variant.bzl", "WITHOUT_GO_SETTINGS", "go_variant_rule", "link_variant", "program_attr", "variant_path")

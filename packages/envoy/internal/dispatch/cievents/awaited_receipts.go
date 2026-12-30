@@ -55,8 +55,8 @@ const uncoveredRow = `exists (
 		join ci_receipt_uncovered u using (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid)
 		where r.ctid = j.row offset 0)`
 
-// ReadCIReceipts reads whether event-fed CI serves and, where it does, when the oldest receipt that
-// the record still awaits was stored, and how many receipts nothing will cover, up to setAsideMost.
+// ReadCIReceipts reads when the oldest receipt that the record still awaits was stored, and how many
+// receipts nothing will cover, up to setAsideMost.
 //
 // One condition puts each receipt of ci_receipt_uncovered on one of the two sides. A receipt is
 // awaited while the intake can still apply its message, which includes one parked for a lock
@@ -71,11 +71,7 @@ const uncoveredRow = `exists (
 // the whole tables.
 func ReadCIReceipts(ctx context.Context, pool *store.Pool) (store.CIReceipts, error) {
 	var read store.CIReceipts
-	var err error
-	if read.Serving, err = Serving(ctx, pool); err != nil || !read.Serving {
-		return read, err
-	}
-	err = pool.QueryRow(ctx, awaitedReceiptsQuery, cievidence.CopiesStream, copyPositionKey(cievidence.CopiesStream),
+	err := pool.QueryRow(ctx, awaitedReceiptsQuery, cievidence.CopiesStream, copyPositionKey(cievidence.CopiesStream),
 		copyPositionKey(bus.Stream), copyRetention, setAsideMost).Scan(&read.ReadAt, &read.Oldest, &read.SetAside)
 	return read, err
 }

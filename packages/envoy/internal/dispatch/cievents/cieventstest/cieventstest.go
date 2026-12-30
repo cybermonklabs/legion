@@ -125,17 +125,6 @@ func ActivateLongAgo(t testing.TB, pool *store.Pool) {
 	}
 }
 
-// ServeForTest skips the operator backfill for tests of event evidence, not of cutover.
-func ServeForTest(t testing.TB, pool *store.Pool) {
-	t.Helper()
-	ActivateLongAgo(t, pool)
-	tag, err := pool.Exec(t.Context(), `update ci_lane_controls set serving = true, backfill_completed_at = clock_timestamp()
-		where generation = (select max(generation) from ci_lane_controls) and op = 'activate'`)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("cieventstest: select event serving for the active generation: %v (%d rows)", err, tag.RowsAffected())
-	}
-}
-
 func (w *Writer) createdAt(repo, sha string, id int64, start time.Time) time.Time {
 	w.mu.Lock()
 	defer w.mu.Unlock()

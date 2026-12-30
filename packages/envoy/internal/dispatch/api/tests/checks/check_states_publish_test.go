@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -523,7 +522,7 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 		rig.Owe(t, rig.Issue)
 		apitest.WantEvents(t, "the same passing run read again", testserver.SettleOwed(t, rig))
 	})
-	t.Run("a published pass while the legacy reader is absent", func(t *testing.T) {
+	t.Run("a published pass while the CI record cannot be read", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesBlock("k3", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`"`, "CI builds the server."))
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
@@ -531,23 +530,14 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 		before := testserver.SettleOwed(t, rig)
 		wantCISuccess(t, "the published pass", before, apitest.EachHeadH1)
 
-		deps := (*api.ServerDepsForTest(rig.Served))
-		deps.StagedCI = true
-		var eventServing bool
-		if err := rig.Database.Pool.QueryRow(t.Context(), `select serving from ci_lane_serving`).Scan(&eventServing); err != nil || eventServing {
-			t.Fatalf("legacy serving configuration not in effect: serving=%t, err=%v", eventServing, err)
-		}
-		rig.Settler = rig.SettlerOf(t, deps, "legacy CI without a bus", core.CheckStatesHooksForTest{})
-		if (*api.CheckStatesSettlerCiRecordsForTest(rig.Settler)) != nil {
-			t.Fatal("the fixture unexpectedly provided a legacy reader")
-		}
+		(*api.CheckStatesSettlerEvidenceForTest(rig.Settler)) = failingCIReader{err: errors.New("the CI record's tables do not answer")}
 		rig.Owe(t, rig.Issue)
-		apitest.WantEvents(t, "legacy CI read without a reader", testserver.SettleOwed(t, rig))
-		wantPublished(t, "legacy CI read without a reader", rig, "k3", apitest.CiJobRepository, apitest.EachHeadH1,
+		apitest.WantEvents(t, "a failed read of the CI record", testserver.SettleOwed(t, rig))
+		wantPublished(t, "a failed read of the CI record", rig, "k3", apitest.CiJobRepository, apitest.EachHeadH1,
 			stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}})
 		marks := apitest.MarksHeld(t, rig.Database, rig.Issue)
 		if len(marks) != 1 || marks[0].Failures != 1 {
-			t.Fatalf("the unread legacy CI record left retry marks %+v, want one first retry", marks)
+			t.Fatalf("the failed read left retry marks %+v, want one first retry", marks)
 		}
 	})
 	t.Run("CI recovery makes a head ready after its ordinary checks passed", func(t *testing.T) {
@@ -571,131 +561,6 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 		recovered := testserver.SettleOwed(t, rig)
 		wantCISuccess(t, "CI passed on recovery", recovered, apitest.EachHeadH1)
 		wantQuiet(t, "the recovered check made the head ready", recovered, false)
-	})
-}
-
-func TestEachKindOfCIChangePublishesTheNewStateInLegacyMode(t *testing.T) {
-	t.Parallel()
-	for _, ended := range []struct {
-		conclusion, state, reason string
-		roles                     []string
-	}{
-		{"success", "yes", "", []string{core.CiResultRoleForTest}},
-		{"cancelled", "no", "no_result", []string{}},
-	} {
-		t.Run("CI settled "+ended.conclusion+" through check_states_owe", func(t *testing.T) {
-			t.Parallel()
-			rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
-			owner, name, _ := strings.Cut(apitest.CiJobRepository, "/")
-			rig.Listener.Webhook(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "in_progress", "", "")
-			apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-			started := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1)
-			if len(started) != 1 || started[0].State() != "no" || started[0].Payload.CICase != core.CiCaseNotCompletedForTest {
-				t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", apitest.EventLines(started), core.CiCaseNotCompletedForTest)
-			}
-			wantQuiet(t, "k3 at H1 while its run goes on", started, true)
-			rig.Listener.Webhook(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", ended.conclusion, time.Now().UTC().Format(time.RFC3339))
-			rig.Owe(t, rig.Issue)
-			events := testserver.SettleOwed(t, rig)
-			apitest.WantEvents(t, "k3's run concluded", events, apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: ended.state, Reason: ended.reason})
-			if !slices.Equal(events[0].Payload.Roles, ended.roles) || events[0].Payload.CICase != ended.conclusion {
-				t.Fatalf("k3 at H1 once its run concluded: roles %v, ci_case %q, want %v and %s", events[0].Payload.Roles, events[0].Payload.CICase, ended.roles, ended.conclusion)
-			}
-			wantQuiet(t, "k3's run concluded", events, false)
-		})
-	}
-	t.Run("CI settled ambiguous through check_states_owe", func(t *testing.T) {
-		t.Parallel()
-		rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
-		owner, name, _ := strings.Cut(apitest.CiJobRepository, "/")
-		const suite, start = 900, "2026-11-12T09:51:00Z"
-		rig.Listener.WorkflowRun(owner, name, 70, apitest.EachHeadH1, suite, apitest.CiWorkflowPath, "pull_request", suite, 1, apitest.CiAttemptStartedAt)
-		rig.Listener.ActionsRun(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, suite, "in_progress", "", start, "")
-		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-		started := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1)
-		if len(started) != 1 || started[0].State() != "no" || started[0].Payload.CICase != core.CiCaseNotCompletedForTest {
-			t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", apitest.EventLines(started), core.CiCaseNotCompletedForTest)
-		}
-		wantQuiet(t, "k3 at H1 while its run goes on", started, true)
-		rig.Listener.ActionsRun(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, suite, "completed", "success", start, "2026-11-12T09:55:00Z")
-		rig.Listener.ActionsRun(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 902, suite, "completed", "failure", start, "2026-11-12T09:56:00Z")
-		rig.Owe(t, rig.Issue)
-		events := testserver.SettleOwed(t, rig)
-		apitest.WantEvents(t, "k3's two runs concluded apart", events, apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"})
-		if events[0].Payload.CICase != "ambiguous" {
-			t.Fatalf("k3 at H1 once its two runs concluded apart: ci_case %q, want ambiguous", events[0].Payload.CICase)
-		}
-		wantQuiet(t, "k3's two runs concluded apart", events, false)
-	})
-	for _, ended := range []struct {
-		conclusion, state, reason string
-		quiet                     bool
-	}{
-		{"success", "yes", "", true},
-		{"failure", "no", "fail", false},
-		{"cancelled", "no", "no_result", false},
-	} {
-		t.Run("an added CI check whose run already ended "+ended.conclusion, func(t *testing.T) {
-			t.Parallel()
-			rig := newCheckStatesRigWith(t, apitest.CheckStatesTwoChecks, apitest.CheckStatesRigOptions{})
-			owner, name, _ := strings.Cut(apitest.CiJobRepository, "/")
-			rig.Listener.Webhook(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", ended.conclusion, time.Now().UTC().Format(time.RFC3339))
-			apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-			testserver.SettleOwed(t, rig)
-			rig.Upload(t, rig.Issue, apitest.CheckStatesWithCI)
-			events := testserver.SettleOwed(t, rig)
-			what := "k3 added after its run ended " + ended.conclusion
-			apitest.WantEvents(t, what, events, apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: ended.state, Reason: ended.reason})
-			if events[0].Payload.CICase != ended.conclusion {
-				t.Fatalf("%s: the event names ci_case %q, want %s", what, events[0].Payload.CICase, ended.conclusion)
-			}
-			wantQuiet(t, what, events, ended.quiet)
-		})
-	}
-	t.Run("a new head whose CI run already ended success", func(t *testing.T) {
-		t.Parallel()
-		rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
-		owner, name, _ := strings.Cut(apitest.CiJobRepository, "/")
-		rig.Listener.Webhook(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", time.Now().UTC().Format(time.RFC3339))
-		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-		events := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1)
-		apitest.WantEvents(t, "k3 at the new head H1", events, apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "yes", Reason: ""})
-		wantQuiet(t, "k3 at the new head H1", events, false)
-	})
-	t.Run("the bus drops and comes back, then a rerun fails", func(t *testing.T) {
-		t.Parallel()
-		rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
-		owner, name, _ := strings.Cut(apitest.CiJobRepository, "/")
-		pass := stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}}
-		rig.Listener.Webhook(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", apitest.CiRunCompletedAt)
-		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-		wantCISuccess(t, "k3 before the drop", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1), apitest.EachHeadH1)
-
-		records := (*api.CheckStatesSettlerCiRecordsForTest(rig.Settler))
-		conn := testnats.Connect(t, rig.Listener.Uri)
-		(*api.CheckStatesSettlerCiRecordsForTest(rig.Settler)) = rig.Listener.Open(conn)
-		conn.Close()
-		rig.Owe(t, rig.Issue)
-		began := testserver.DatabaseNow(t, rig.Database.Pool)
-		apitest.WantEvents(t, "the bus is down", testserver.SettleOwed(t, rig))
-		ended := testserver.DatabaseNow(t, rig.Database.Pool)
-		wantPublished(t, "the bus is down", rig, "k3", apitest.CiJobRepository, apitest.EachHeadH1, pass)
-		apitest.WantRetryDuring(t, apitest.MarksHeld(t, rig.Database, rig.Issue), began, ended, (*core.CheckStatesScheduleRetryForTest(api.CheckStatesSettlerScheduleForTest(rig.Settler))))
-
-		(*api.CheckStatesSettlerCiRecordsForTest(rig.Settler)) = records
-		rig.Exec(t, `update check_states_owed set due_at = now() where issue_key = $1`, rig.Issue)
-		apitest.WantEvents(t, "the bus is back with the same record", testserver.SettleOwed(t, rig))
-		wantPublished(t, "the bus is back with the same record", rig, "k3", apitest.CiJobRepository, apitest.EachHeadH1, pass)
-		if left := apitest.MarksOf(t, rig.Database, rig.Issue); left != 0 {
-			t.Fatalf("the completed read left %d marks, want none", left)
-		}
-
-		rig.Listener.Webhook(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 902, "completed", "failure",
-			apitest.CiTime(t, apitest.CiRunCompletedAt).Add(5*time.Minute).Format(time.RFC3339))
-		rig.Owe(t, rig.Issue)
-		failed := testserver.SettleOwed(t, rig)
-		apitest.WantEvents(t, "the rerun failed", failed, apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "no", Reason: "fail"})
-		wantQuiet(t, "the rerun failed", failed, false)
 	})
 }
 

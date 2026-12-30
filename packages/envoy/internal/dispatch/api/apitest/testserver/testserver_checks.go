@@ -9,19 +9,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type checksTestOptions struct {
-	CiStamps                     core.CIStamps
-	ProcessLiveWindow            time.Duration
-	CiRecords                    delivery.CIRecords
-	checkStatesCurrentHeadExpiry bool
-	CiRecord                     *apitest.CiRecordRig
-	CiEvidence                   cievents.Reader
-	DispatchChecks               cievents.DispatchChecks
-	StagedCI                     bool
+	CiStamps          core.CIStamps
+	ProcessLiveWindow time.Duration
+	CiRecord          *apitest.CiRecordRig
+	CiEvidence        cievents.Reader
+	DispatchChecks    cievents.DispatchChecks
 }
 
 func checksTestCIRecord(options checksTestOptions, database *store.Store) {
@@ -32,12 +28,9 @@ func checksTestCIRecord(options checksTestOptions, database *store.Store) {
 
 func checksTestInput(options checksTestOptions) api.ChecksDepsInput {
 	return api.ChecksDepsInput{
-		CIStamps:                     options.CiStamps,
-		CIEvidence:                   options.CiEvidence,
-		StagedCI:                     options.StagedCI,
-		CIRecords:                    options.CiRecords,
-		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
-		DispatchChecks:               options.DispatchChecks,
+		CIStamps:       options.CiStamps,
+		CIEvidence:     options.CiEvidence,
+		DispatchChecks: options.DispatchChecks,
 	}
 }
 

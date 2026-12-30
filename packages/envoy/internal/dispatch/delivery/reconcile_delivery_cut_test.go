@@ -844,7 +844,7 @@ func TestAnUnlabeledMergeWhoseCIReadFailedIsHandedBackFirst(t *testing.T) {
 	intake := newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
 		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	var reads atomic.Int64
-	intake.mergedHeadRecords = windowLegacyRead(func() (cirecord.State, bool, error) {
+	intake.mergedHeadRecords = fixedCIRecords(func() (cirecord.State, bool, error) {
 		if reads.Add(1) == 1 {
 			return cirecord.State{}, false, errors.New("the CI record read failed")
 		}
@@ -1007,7 +1007,7 @@ type windowCapMerge struct {
 	clock   *clocktest.Fake
 	intake  *Intake
 	held    pgx.Tx
-	records windowLegacyRead
+	records fixedCIRecords
 	record  cirecord.State
 	payload map[string]string
 	head    string
@@ -1031,7 +1031,7 @@ func newWindowCapMerge(t *testing.T) *windowCapMerge {
 		"unit": {Name: "unit", CheckRunID: 9001, Status: "completed", Conclusion: "success",
 			URL: "https://github.com/acme/widgets/runs/9001", AppID: keptAppID, ObservedAt: deployMergedAt},
 	}}
-	m.records = windowLegacyRead(func() (cirecord.State, bool, error) {
+	m.records = fixedCIRecords(func() (cirecord.State, bool, error) {
 		if m.reads.Add(1) == 1 {
 			return cirecord.State{}, false, errors.New("the first CI record read failed")
 		}

@@ -27,8 +27,6 @@ go_library(
         "testdata/installations-repository.json",
         "testdata/installations-suspended.json",
         "testdata/issue-comment.json",
-        "testdata/link-pages-1.txt",
-        "testdata/link-pages-2.txt",
         "testdata/rate-limit-abuse-403.txt",
         "testdata/rate-limit-plain-403.txt",
         "testdata/rate-limit-primary-403.txt",

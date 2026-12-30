@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -737,64 +736,5 @@ func TestASettleOfAHolderThatLostItsLeaseStoresNothing(t *testing.T) {
 				t.Fatalf("%d marks of %s are left, want none", len(marks), rig.Issue)
 			}
 		})
-	}
-}
-
-func TestASettleThatLosesItsLeaseLeavesWhenAHeadsCIRecordExpires(t *testing.T) {
-	t.Parallel()
-	rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
-	owner, name := apitest.CiSettlementOwner, apitest.CiSettlementName
-	rig.Listener.ActionsRun(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, 501, "completed", "success", ciRunStartedAt, apitest.CiRunCompletedAt)
-	rig.Listener.WorkflowRun(owner, name, 70, apitest.EachHeadH1, 501, apitest.CiWorkflowPath, "pull_request", 7501, 1, apitest.CiAttemptStartedAt)
-	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-	held := func() string {
-		t.Helper()
-		var value string
-		if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(ci_record_expires_at::text, '') from pull_request_heads
-			where repo = $1 and number = 70`, apitest.CiJobRepository).Scan(&value); err != nil {
-			t.Fatal(err)
-		}
-		return value
-	}
-	before := held()
-	(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(string) {
-		if _, err := duty.AdvanceGeneration(t.Context(), rig.Database.Pool, api.CheckStatesLeasePrefixForTest+rig.Issue); err != nil {
-			t.Error(err)
-		}
-	}
-	if _, failed, _ := api.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue); !failed {
-		t.Fatal("the settle that lost its lease did not fail")
-	}
-	if after := held(); after != before {
-		t.Fatalf("the settle that lost its lease moved ci_record_expires_at from %q to %q", before, after)
-	}
-
-	rig.Owe(t, rig.Issue)
-	settleBy(t, rig, rig.NewSettler(t, "check states of a second process"))
-	if after := held(); after == before {
-		t.Fatalf("the next holder's settle left ci_record_expires_at at %q, want it moved", before)
-	}
-}
-
-func TestTheSettlerReadsNoCIRecordWithoutAMarkInLegacyMode(t *testing.T) {
-	t.Parallel()
-	rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
-	owner, name, _ := strings.Cut(apitest.CiJobRepository, "/")
-	rig.Listener.Webhook(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", time.Now().UTC().Format(time.RFC3339))
-	counting := &countingCIRecords{records: rig.Listener.Reader}
-	(*api.CheckStatesSettlerCiRecordsForTest(rig.Settler)) = counting
-	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-	wantEventSet(t, "#70 at H1", testserver.SettleOwed(t, rig),
-		apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "yes", Reason: ""})
-	if reads := counting.reads.Load(); reads == 0 {
-		t.Fatal("the settle of #70 read no CI record, want the record of H1")
-	}
-	counting.reads.Store(0)
-	ctx := poolguard.WithTransactionTracking(t.Context())
-	for range 10 {
-		api.CheckStatesSettlerPassForTest(rig.Settler, ctx)
-	}
-	if reads := counting.reads.Load(); reads != 0 {
-		t.Fatalf("ten passes with no mark read %d CI records, want none", reads)
 	}
 }

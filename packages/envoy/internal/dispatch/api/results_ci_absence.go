@@ -69,17 +69,6 @@ func (s *server) resultCISubject(ctx context.Context, check resolvedCheck, sha s
 }
 
 func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, tested core.CheckStateSubject) error {
-	event, err := s.Deps.EventCIServing(ctx)
-	if err != nil {
-		return err
-	}
-	if event {
-		return s.requireEventCIAbsence(ctx, check, tested)
-	}
-	return s.requireListenerCIAbsence(ctx, check, tested)
-}
-
-func (s *server) requireEventCIAbsence(ctx context.Context, check resolvedCheck, tested core.CheckStateSubject) error {
 	name, sha := check.Attributes.CICheck, tested.Head
 	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
 	recorded, err := s.Deps.CiEvidence().Read(ctx, tested.Repo, sha)
@@ -98,31 +87,6 @@ func (s *server) requireEventCIAbsence(ctx context.Context, check resolvedCheck,
 		return refused(fmt.Sprintf("Dispatch records a counted CI run at %s in %s", sha, tested.Repo))
 	}
 	if !core.EventAbsenceVerified(recorded) || !ignored && !selected.AbsenceEligible {
-		return refused(core.EventAbsenceDetail(selected))
-	}
-	return nil
-}
-
-func (s *server) requireListenerCIAbsence(ctx context.Context, check resolvedCheck, tested core.CheckStateSubject) error {
-	name := check.Attributes.CICheck
-	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
-	bucket := core.ReadHeadCIRecords(ctx, s.Deps.CIRecords, core.CheckStateHead{Repo: tested.Repo, Sha: tested.Head, PullRequests: tested.PullRequests})
-	if cichecks.IsWholeSuiteJob(name) {
-		if bucket.Problem != "" {
-			return refused(bucket.Problem)
-		}
-		return nil
-	}
-	maps, err := cichecks.ReadHeads(ctx, s.Deps.Store.Pool, []string{refs.RepoKey(tested.Repo)})
-	if err != nil {
-		return err
-	}
-	head := delivery.NewestHead{Repo: tested.Repo, HeadSHA: tested.Head, Number: tested.PullRequests[0].Number}
-	selected, _, problem := bucket.Selection(maps[refs.RepoKey(tested.Repo)], name, tested.Current, head)
-	if problem != "" {
-		return refused(problem)
-	}
-	if !selected.AbsenceEligible {
 		return refused(core.EventAbsenceDetail(selected))
 	}
 	return nil

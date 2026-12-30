@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -13,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -124,38 +122,6 @@ func EventBridgeCIAnswer(ctx context.Context, pool *store.Pool, verified bool, s
 	return CheckStateCI{}, nil
 }
 
-func BridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket HeadCIRecords, check displaymodel.CheckBlock,
-	name string, at delivery.NewestHead, ciMap cichecks.Map, keepExpired, rememberCI bool, supersessions *ciSupersessionReads, words LineWords, unreadCase string,
-) (CheckStateCI, error) {
-	if bucket.readFailed {
-		unreadCase = CiCaseReadFailed
-	}
-	if cichecks.IsWholeSuiteJob(name) {
-		if bucket.Problem != "" {
-			answer := bridgeUnreadCase(check, name, at, bucket.Problem, words, unreadCase)
-			if !bucket.readFailed {
-				answer.cannotDecide = cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: bucket.Problem}
-			}
-			return answer, nil
-		}
-		return CheckStateCI{}, nil
-	}
-	selected, runs, problem := bucket.Selection(ciMap, name, !keepExpired, at)
-	if problem != "" && (eventSelectionAbsent(selected) || selected.Case == cichecks.CaseReadFailed ||
-		selected.Case == "" && selected.Conclusion != "" && delivery.ProofOfCheckRun(selected.Conclusion).Verdict != model.CIStateFail) {
-		answer := bridgeUnreadCase(check, name, at, problem, words, unreadCase)
-		if !bucket.readFailed {
-			answer.cannotDecide = cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: problem, Missing: selected.Missing}
-		}
-		return answer, nil
-	}
-	answer, err := EventBridgeCIAnswer(ctx, pool, bucket.settled, selected, runs, check, name, at, rememberCI, supersessions, words, unreadCase)
-	if selected.Case == cichecks.CaseAmbiguous && selected.AttemptsUnrecorded {
-		answer.cannotDecide = selected
-	}
-	return answer, err
-}
-
 func (s *Server) bridgeCIHeads(ctx context.Context, issue string, reader *ComparisonReader) (map[ciHeadKey]CheckStateHead, error) {
 	attributed, err := reader.attributedHeads(ctx, issue)
 	if err != nil {
@@ -168,7 +134,7 @@ func (s *Server) bridgeCIHeads(ctx context.Context, issue string, reader *Compar
 	heads := make(map[ciHeadKey]CheckStateHead, len(subjects))
 	for _, subject := range subjects {
 		heads[ciHeadKeyOf(subject.Repo, subject.Head)] = CheckStateHead{
-			Repo: subject.Repo, Sha: subject.Head, PullRequests: subject.PullRequests, KeepExpired: !subject.Current,
+			Repo: subject.Repo, Sha: subject.Head, PullRequests: subject.PullRequests,
 		}
 	}
 	for _, head := range attributed {
@@ -178,7 +144,7 @@ func (s *Server) bridgeCIHeads(ctx context.Context, issue string, reader *Compar
 		key := ciHeadKeyOf(head.Repo, head.HeadSHA)
 		subject, held := heads[key]
 		if !held {
-			subject = CheckStateHead{Repo: head.Repo, Sha: head.HeadSHA, KeepExpired: true}
+			subject = CheckStateHead{Repo: head.Repo, Sha: head.HeadSHA}
 		}
 		rowRepo := head.RowRepo()
 		if !slices.ContainsFunc(subject.PullRequests, func(pr checkStatePullRequest) bool {
@@ -189,28 +155,6 @@ func (s *Server) bridgeCIHeads(ctx context.Context, issue string, reader *Compar
 		heads[key] = subject
 	}
 	return heads, nil
-}
-
-func (s *Server) readBridgeCIAt(ctx context.Context, cache map[ciHeadKey]HeadCIRecords, subject CheckStateHead, at ciAtHead,
-	check displaymodel.CheckBlock, name string, head delivery.NewestHead, listed bool, supersessions *ciSupersessionReads, words LineWords, unreadCase string,
-) (CheckStateCI, error) {
-	key := ciHeadKeyOf(head.Repo, head.HeadSHA)
-	bucket, held := cache[key]
-	if !held {
-		if at.bucket != nil {
-			bucket = *at.bucket
-		} else {
-			bucket = ReadHeadCIRecords(ctx, s.Deps.CIRecords, subject)
-		}
-		cache[key] = bucket
-	}
-	if listed && !cichecks.IsWholeSuiteJob(name) {
-		selected := at.answers[name]
-		if !eventSelectionAbsent(selected) || !selected.AbsenceEligible {
-			return EventBridgeCIAnswer(ctx, s.Deps.Store.Pool, false, selected, at.read.byID, check, name, head, false, supersessions, words, unreadCase)
-		}
-	}
-	return BridgeCIAnswer(ctx, s.Deps.Store.Pool, bucket, check, name, head, at.ciMap, subject.KeepExpired, false, supersessions, words, unreadCase)
 }
 
 func annotateBridgeCI(results []displaymodel.CheckResult, atHead map[ciHeadKey]*model.CheckCI) {
@@ -229,81 +173,4 @@ func annotateBridgeCI(results []displaymodel.CheckResult, atHead map[ciHeadKey]*
 			result.NotCounted = ciResultSuperseded
 		}
 	}
-}
-
-type HeadCIRecords struct {
-	reads      []ciRecordRead
-	Problem    string `json:"-" dispatch:"private"`
-	settled    bool
-	readFailed bool
-}
-
-func ReadHeadCIRecords(ctx context.Context, records delivery.CIRecords, head CheckStateHead) HeadCIRecords {
-	if records == nil {
-		return HeadCIRecords{Problem: "Dispatch runs with no CI bucket, so it holds no verified listener record."}
-	}
-	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
-	if err != nil {
-		return HeadCIRecords{Problem: err.Error()}
-	}
-	if len(head.PullRequests) == 0 {
-		return HeadCIRecords{Problem: "Dispatch knows no pull request at this head."}
-	}
-	var numbers []int
-	for _, pr := range head.PullRequests {
-		if !slices.Contains(numbers, pr.Number) {
-			numbers = append(numbers, pr.Number)
-		}
-	}
-	reads, err := ReadCIRecords(ctx, records, owner, repo, numbers, head.Sha)
-	return HeadCIRecordsOf(reads, err)
-}
-
-func HeadCIRecordsOf(reads []ciRecordRead, err error) HeadCIRecords {
-	if err != nil {
-		return HeadCIRecords{Problem: fmt.Sprintf("Dispatch could not read the listener's CI record: %v.", err), readFailed: true}
-	}
-	bucket := HeadCIRecords{reads: reads, settled: listenerAbsenceVerified(reads)}
-	var held bool
-	for _, read := range reads {
-		switch {
-		case read.Overflow != nil:
-			bucket.Problem = "The listener's CI record overflowed, so it holds no whole run list."
-			return bucket
-		case read.Held:
-			held = true
-		}
-	}
-	if !held {
-		bucket.Problem = "The listener's CI bucket holds no record of this head."
-	} else if !bucket.settled {
-		bucket.Problem = "Not every pull request's listener record has a verified settlement for this commit."
-	}
-	return bucket
-}
-
-func (b HeadCIRecords) gap(noBucket bool) string {
-	gap := ciRecordGap(CiRecordedHeadOf(b.reads), noBucket, true)
-	if gap != "" {
-		return gap
-	}
-	for _, read := range b.reads {
-		if gap := ciRecordGap(CiRecordedHeadOf([]ciRecordRead{read}), false, true); gap != "" {
-			return gap
-		}
-	}
-	if !b.settled {
-		return "settlement not verified"
-	}
-	return ""
-}
-
-func (b HeadCIRecords) Selection(ciMap cichecks.Map, name string, current bool, at delivery.NewestHead) (cichecks.Answer, map[int64]*CiRun, string) {
-	selected, runs := CiSelectRecorded(CiRecordedHeadOf(b.reads), ciMap, []string{name}, current, at)
-	answer := selected[name]
-	problem := b.Problem
-	if answer.Case == cichecks.CaseReadFailed && problem == "" {
-		problem = answer.Detail
-	}
-	return answer, runs, problem
 }

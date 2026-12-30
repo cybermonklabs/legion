@@ -1,45 +1,33 @@
 package githubapp
 
 import (
-	"bytes"
-	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-func TestCheckRunsDecodeTypedWithInt64IDs(t *testing.T) {
-	t.Parallel()
-	body := recordedPageBody(t, "link-pages-1.txt")
-	c := objectListing(t, map[string][]byte{"check-runs": body})
-	var example struct {
-		Runs []struct {
-			ID int64 `json:"id"`
-		} `json:"check_runs"`
-	}
-	if err := json.Unmarshal(body, &example); err != nil || len(example.Runs) == 0 {
-		t.Fatalf("read check runs fixture: %v", err)
-	}
-	runs, err := scannedRuns(t.Context(), c, "token", "acme", "widgets", "c0ffee")
-	if err != nil || len(runs) != len(example.Runs) || runs[0].GetID() != example.Runs[0].ID || runs[0].App.GetID() == 0 {
-		t.Fatalf("typed check runs: %d entries, %v; want the %d recorded, the first with ID %d and its App ID", len(runs), err, len(example.Runs), example.Runs[0].ID)
-	}
-}
+const oneCommitStatus = `[{"id":52000000001,"context":"ci/build","state":"failure"}]`
 
-func TestACheckRunWithARenamedFieldFailsItsDecode(t *testing.T) {
+func TestACommitStatusReadsTypedAndFailsItsDecodeWithoutAMember(t *testing.T) {
 	t.Parallel()
-	runs := recordedPageBody(t, "link-pages-1.txt")
-	start := bytes.IndexByte(runs, '[')
-	if start < 0 {
-		t.Fatal("fixture has no item array")
+	read := func(t *testing.T, body string) (int64, error) {
+		t.Helper()
+		client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprint(w, body) })
+		statuses, _, err := client.CommitStatusList(t.Context(), "installation-token", "acme", "web", "c0ffee", nil, 10, nil)
+		if err != nil || len(statuses) != 1 {
+			return 0, err
+		}
+		return statuses[0].GetID(), nil
 	}
-	for _, member := range []string{"id", "name", "status"} {
+	if id, err := read(t, oneCommitStatus); err != nil || id != 52000000001 {
+		t.Fatalf("the recorded status reads as id %d, %v; want 52000000001", id, err)
+	}
+	for _, member := range []string{"id", "context", "state"} {
 		t.Run(member, func(t *testing.T) {
-			body := append(bytes.Clone(runs[:start]), bytes.Replace(runs[start:], []byte(`"`+member+`":`), []byte(`"renamed_`+member+`":`), 1)...)
-			c := objectListing(t, map[string][]byte{"check-runs": body})
-			_, err := scannedRuns(t.Context(), c, "token", "acme", "widgets", "c0ffee")
+			t.Parallel()
+			_, err := read(t, strings.Replace(oneCommitStatus, `"`+member+`":`, `"renamed_`+member+`":`, 1))
 			if err == nil || !strings.Contains(err.Error(), "missing "+member) {
 				t.Fatalf("read with its %s renamed: %v; want an error naming the missing member", member, err)
 			}
@@ -47,22 +35,32 @@ func TestACheckRunWithARenamedFieldFailsItsDecode(t *testing.T) {
 	}
 }
 
-func recordedPageBody(t *testing.T, fixture string) []byte {
-	t.Helper()
-	_, _, body := githubtest.ReadHTTPFixture(t, fixture)
-	return body
+func TestACommitStatusListNamesAnUnreadableRepositoryAndAMissingAppKey(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
+		refusing, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
+		})
+		if _, _, err := refusing.CommitStatusList(t.Context(), "installation-token", "acme", "web", "c0ffee", nil, 10, nil); !errors.Is(err, ErrRepositoryUnreadable) {
+			t.Errorf("a listing GitHub answered %d: %v, want ErrRepositoryUnreadable", status, err)
+		}
+	}
+	var none *Client
+	if _, _, err := none.CommitStatusList(t.Context(), "installation-token", "acme", "web", "c0ffee", nil, 10, nil); !errors.Is(err, ErrNoAppKey) {
+		t.Errorf("a listing without a client: %v, want ErrNoAppKey", err)
+	}
 }
 
-func objectListing(t *testing.T, bodies map[string][]byte) *Client {
-	t.Helper()
-	const path = "/repos/acme/widgets/commits/c0ffee/"
-	base := githubtest.Server(t, githubtest.Spec{Token: "token", Handle: func(w http.ResponseWriter, r *http.Request) {
-		endpoint, ok := strings.CutPrefix(r.URL.Path, path)
-		if !ok || bodies[endpoint] == nil {
-			githubtest.Unexpected(t, w, r)
-			return
-		}
-		_, _ = w.Write(bodies[endpoint])
-	}})
-	return pageTestClient(t, base)
+func TestAFullCommitStatusPageWithoutALinkIsTheLast(t *testing.T) {
+	t.Parallel()
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, commitStatusPage(objectsPerPage, 0))
+	})
+	statuses, end, err := client.CommitStatusList(t.Context(), "installation-token", "acme", "web", "c0ffee", nil, 10, nil)
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if err != nil || !end || len(statuses) != objectsPerPage || len(fake.requests) != 1 {
+		t.Fatalf("got %d statuses over %d requests, end %t, %v; want %d in one page, which is the end", len(statuses), len(fake.requests), end, err, objectsPerPage)
+	}
 }

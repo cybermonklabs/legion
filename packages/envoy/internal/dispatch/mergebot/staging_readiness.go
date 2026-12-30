@@ -117,7 +117,7 @@ func (b *Bot) readStagedMember(ctx context.Context, repo string, seen *evaluated
 	if bases == nil && pr.Rank.HasIssue {
 		bases = mergewindow.BaseHeads(*s)
 	}
-	results, err := b.readIssue(ctx, repo, s.EventCIEvidence, pr, member.Head, bases[pr.BaseRef])
+	results, err := b.readIssue(ctx, repo, pr, member.Head, bases[pr.BaseRef])
 	if err != nil {
 		return Readiness{}, false, err
 	}
@@ -140,8 +140,8 @@ func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.
 	return false
 }
 
-func (b *Bot) readIssue(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
-	results, err := b.readIssueResults(ctx, repo, event, pr, head, base)
+func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
+	results, err := b.readIssueResults(ctx, repo, pr, head, base)
 	if err != nil {
 		return results, err
 	}
@@ -159,7 +159,7 @@ func (b *Bot) ownCIFor(ctx context.Context, repo string, pr mergewindow.PullRequ
 	return new(b.OwnCI(githubrate.WithCaller(ctx, GitHubCaller), repo, pr.Number, head, pr.BaseRef))
 }
 
-func (b *Bot) readIssueResults(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
+func (b *Bot) readIssueResults(ctx context.Context, repo string, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
 	if !pr.Rank.HasIssue {
 		return IssueResults{Read: true}, nil
 	}
@@ -176,7 +176,7 @@ func (b *Bot) readIssueResults(ctx context.Context, repo string, event bool, pr 
 	if b.Results == nil {
 		return IssueResults{}, errors.New("the bot has no issue results reader")
 	}
-	results, err := b.Results(withWindowCIServing(githubrate.WithCaller(ctx, GitHubCaller), event), pr.Rank.IssueKey, head, repo, base, pr.Number)
+	results, err := b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, head, repo, base, pr.Number)
 	if err == nil && (results.StaleHead != nil || len(results.UnreadableCIRepo) > 0) {
 		attrs := []any{"repo", repo, "number", pr.Number, "issue", pr.Rank.IssueKey, "head", head}
 		if results.StaleHead != nil {

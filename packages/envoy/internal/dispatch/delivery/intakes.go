@@ -80,7 +80,6 @@ type IntakeDeps struct {
 	Pushes       PushImports
 	Attributor   *Attributor
 	WindowRepos  []string
-	WindowCI     CIRecords
 	Cancels      []cancel.Entry
 	Projections  *ProjectionTimer
 	Outcomes     *EventOutcomes
@@ -139,7 +138,6 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 	intake := newIntake(tuning, intakeClient, deps.Pool, deps.Leases.events, deps.GitHub, deps.Broker, settings, deps.Attributor)
 	intake.pushes = deps.Pushes
 	intake.windowRepos = deps.WindowRepos
-	intake.windowCI = deps.WindowCI
 	intake.cancels = deps.Cancels
 	intake.projections = deps.Projections
 	intake.outcomes = deps.Outcomes

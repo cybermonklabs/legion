@@ -117,7 +117,7 @@ It priced that selection alone at 4 points with two suites and two runs in each,
 GitHub's review aggregate, effective rules and check rollup can lag a delivered change, so after one the readiness reader can keep the affected facts unread although its reads succeed.
 A readiness repair or sweep that writes late can clear the retry mark that a newer read set.
 This does no harm: no admission reads the mark, and the next sweep reads the pull request again.
-The window's view of a head's checks, which comes from Dispatch's CI record while the [CI lane](/legion/dispatch/server/ci-lane/) serves and from the listener's settlements while it does not, is a floor for the head check results: where that view holds a run of a required check and the observation holds neither that run, with the same conclusion once the run has concluded, nor a newer run of that check from the same App, the head check results become unread, and the sweep records no observation across a change of that view.
+The window's view of a head's checks, which comes from Dispatch's [CI record](/legion/dispatch/server/ci-lane/), is a floor for the head check results: where that view holds a run of a required check and the observation holds neither that run, with the same conclusion once the run has concluded, nor a newer run of that check from the same App, the head check results become unread, and the sweep records no observation across a change of that view.
 
 ### The `merge-window` check run
 

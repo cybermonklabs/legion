@@ -11,8 +11,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/google/go-github/v93/github"
-
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -60,22 +58,6 @@ func (f *pollGitHub) last(t *testing.T) pollRequest {
 	return f.requests[len(f.requests)-1]
 }
 
-func checkObjects(field string, objects []map[string]any) string {
-	body, err := json.Marshal(map[string]any{"total_count": len(objects), field: objects})
-	if err != nil {
-		panic(err)
-	}
-	return string(body)
-}
-
-func manyObjects(n int) []map[string]any {
-	objects := make([]map[string]any, n)
-	for i := range objects {
-		objects[i] = map[string]any{"id": float64(i + 1), "name": "check-" + strconv.Itoa(i+1), "status": "completed"}
-	}
-	return objects
-}
-
 func commitStatusPage(n, describe int) string {
 	statuses := make([]map[string]any, n)
 	for i := range statuses {
@@ -120,63 +102,6 @@ func TestReadConditionalWithinSendsTheETagAndReadsA304(t *testing.T) {
 	}
 	if sent := fake.last(t); sent.sent {
 		t.Fatalf("an empty ETag sent If-None-Match: %q", sent.ifNoneMatch)
-	}
-}
-
-func scannedRuns(ctx context.Context, c *Client, token, owner, repo, sha string) ([]github.CheckRun, error) {
-	var runs []github.CheckRun
-	err := c.ScanCommitCheckRuns(ctx, token, owner, repo, sha, 100, func(page []github.CheckRun) { runs = append(runs, page...) })
-	return runs, err
-}
-
-func TestScanCommitCheckRunsReadsEveryAttemptUnconditionally(t *testing.T) {
-	t.Parallel()
-	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprint(w, checkObjects("check_runs", []map[string]any{
-			{"id": 11, "name": "unit", "status": "completed", "conclusion": "success"},
-			{"id": 12, "name": "lint", "status": "completed", "conclusion": "failure"},
-		}))
-	})
-	runs, err := scannedRuns(t.Context(), client, "installation-token", "acme", "web", "c0ffee")
-	if err != nil {
-		t.Fatalf("ScanCommitCheckRuns: %v", err)
-	}
-	sent := fake.last(t)
-	if sent.path != "/repos/acme/web/commits/c0ffee/check-runs" || sent.query != "filter=all&page=1&per_page=100" || sent.sent {
-		t.Fatalf("ScanCommitCheckRuns request = %+v, want filter=all, 100 a page, page 1 and no ETag", sent)
-	}
-	if len(runs) != 2 || runs[1].GetName() != "lint" || runs[1].GetConclusion() != "failure" {
-		t.Fatalf("ScanCommitCheckRuns = %+v, want two typed runs including failed lint", runs)
-	}
-
-	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
-		refusing, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(status)
-			_, _ = fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
-		})
-		if _, err := scannedRuns(t.Context(), refusing, "installation-token", "acme", "web", "c0ffee"); !errors.Is(err, ErrRepositoryUnreadable) {
-			t.Fatalf("a listing GitHub answered %d: %v, want ErrRepositoryUnreadable", status, err)
-		}
-	}
-
-	if _, err := scannedRuns(t.Context(), nil, "installation-token", "acme", "web", "c0ffee"); !errors.Is(err, ErrNoAppKey) {
-		t.Fatalf("ScanCommitCheckRuns without a client: %v, want ErrNoAppKey", err)
-	}
-}
-
-func TestScanCommitCheckRunsAFullPageWithoutALinkIsLast(t *testing.T) {
-	t.Parallel()
-	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprint(w, checkObjects("check_runs", manyObjects(objectsPerPage)))
-	})
-	runs, err := scannedRuns(t.Context(), client, "installation-token", "acme", "web", "c0ffee")
-	if err != nil {
-		t.Fatalf("ScanCommitCheckRuns: %v", err)
-	}
-	fake.mu.Lock()
-	defer fake.mu.Unlock()
-	if len(runs) != objectsPerPage || len(fake.requests) != 1 {
-		t.Fatalf("got %d runs over %d requests, want %d runs in one page without Link", len(runs), len(fake.requests), objectsPerPage)
 	}
 }
 

@@ -30,7 +30,6 @@ type IssueResults struct {
 	StaleHead          *StaleHead
 	UnreadableCIRepo   []UnreadableCIRepo
 	RecordUndecided    []string
-	RecordKeys         []string
 	CI                 *OwnCI
 	// MissingEvidence is the task evidence that the merge of the pull request lacks (R24), as
 	// workflowstore's MergeEvidence decided it at EvidenceHead. Each task word in Failing is

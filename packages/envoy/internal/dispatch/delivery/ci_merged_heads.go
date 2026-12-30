@@ -33,6 +33,11 @@ var (
 	errMergedHeadRecordGone = errors.New("the listener's CI record of a settled merged head is gone")
 )
 
+// CIRecords reads a head's record from the listener's CI bucket.
+type CIRecords interface {
+	Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error)
+}
+
 func newMergedHeadRecords(natsClient *bus.Client, c clock.Clock) CIRecords {
 	if natsClient == nil {
 		return nil

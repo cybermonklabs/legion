@@ -659,7 +659,7 @@ func TestResultsAndSettlementUseApprovedVerificationSkippedByTheBlockIndex(t *te
 		check = "receipt"
 		words = "The command exits successfully."
 	)
-	rig := testserver.NewCheckStatesRigOf(t, "", apitest.CheckStatesRigOptions{DeferBlockIndexBlocks: bound}, apitest.SettlerServerOptions{}, nil)
+	rig := testserver.NewCheckStatesRigOf(t, "", apitest.CheckStatesRigOptions{DeferBlockIndexBlocks: bound})
 	apitest.PublishGatedSteps(t, rig.Handler, apitest.CiJobProject, []string{model.GatedStepSpec})
 	owner := "/api/v1/issues/" + rig.Issue
 	padding := "\n" + strings.Repeat("- item\n", bound)

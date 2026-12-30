@@ -50,19 +50,9 @@ func NewGateReader(deps core.Deps, worker *conflicts.Client) *GateReader {
 // applicable check if the requested head is not the stored open head. A missing stored pull
 // request is an error. The check answer is the results route's readIssueChecks at that exact
 // head: a retracted pass, another head's pass or a pass whose check's words moved does not stand.
-// Before the CI serving switch and after rollback, a check CI proves is answered at head from the
-// listener's CI record of each of the issue's pull requests there, through the reader the
-// check-state settler reads (readCIRecordedHead), by the one selection the results routes and the
-// settler apply (readCIRecordsAt): a run of another App than the one the CI checks map gives the
-// name proves nothing, and a name the map renames is read through its entry. A record that is
-// missing, not whole, or lacks a needed suite's facts reads no pass (record_undecided), and the
-// results stay read: a record gap is never read_failed at the gate, while a failed read of the
-// bucket stays read_failed. The read writes one line with the number of listings of the record's
-// keys and gets of a key it sent (ciRecordReadsCounted), where a check CI proves selected a head.
-// After the switch it takes CI only from Dispatch's record at the requested head. Evidence the
-// record cannot decide for the current activation fails the check without making the results
-// unread. A failed evidence read makes the results unread. Neither mode lists check runs at GitHub
-// for the gate.
+// It takes CI only from Dispatch's record at the requested head. Evidence the record cannot decide
+// for the current activation fails the check without making the results unread. A failed evidence
+// read makes the results unread. The gate lists no check runs at GitHub.
 // A pull request needs its own acceptance at head or across only merges of the base.
 // For a Legion pull request, every owner acceptance step the newest plan names must pass too.
 // A passing task-form result can record proof that the exact head carried the
@@ -95,23 +85,12 @@ func (g *GateReader) resultsAtOnce(ctx context.Context, issueKey, head, repo, ba
 		}
 		workflow = snapshot.TaskWorkflow
 	}
-	counted, reads := ciRecordReadsCounted(ctx)
 	gate := newCIGate(repo, number)
-	body, _, err := g.s.readIssueChecks(counted, issueKey, head, false, gate, nil)
+	body, _, err := g.s.readIssueChecks(ctx, issueKey, head, false, gate, nil)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	if gate.ListenerHeads > 0 {
-		listings, gets := reads()
-		g.s.Log().Info("dispatch: merge gate: read the listener's CI record at a head", "issue", issueKey, "repo", repo,
-			"number", number, "head", head, "ci_heads", gate.ListenerHeads, "listings", listings, "gets", gets)
-	}
-	results, err := g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body, gate.Heads, gate.CiOKAbsent, workflow)
-	if err != nil {
-		return mergebot.IssueResults{}, err
-	}
-	results.RecordKeys = gate.Records
-	return results, nil
+	return g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body, gate.Heads, gate.CiOKAbsent, workflow)
 }
 
 func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, body core.IssueCheckResults, claims *core.GateOpenHeads, ciOKAbsent map[string]bool, workflow *workflowstore.TaskWorkflow) (mergebot.IssueResults, error) {

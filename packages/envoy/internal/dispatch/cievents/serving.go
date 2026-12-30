@@ -16,18 +16,6 @@ import (
 // serving selection when a lane control applies.
 const ServingChannel = "dispatch_ci_serving" // kept for one release: ci-polling-loops
 
-// ServingSelect ends a statement that reads the operator's selection (Serving) as its last value:
-// `select ` + ServingSelect reads it alone, and a statement that reads other values in the same
-// round trip names them first.
-const ServingSelect = `serving from ci_lane_serving`
-
-// Serving reads the operator's selection for the current activation, not the intake's readiness.
-func Serving(ctx context.Context, q store.Queryer) (bool, error) {
-	var serving bool
-	err := q.QueryRow(ctx, `select `+ServingSelect).Scan(&serving)
-	return serving, err
-}
-
 const recordBackfill = `with prior as (select backfill_completed_at is null as unrecorded from ci_lane_controls where generation = $1)
 	update ci_lane_controls c set backfill_completed_at = clock_timestamp()
 	where generation = $1 and generation = (select max(generation) from ci_lane_controls) and op = 'activate'
@@ -85,9 +73,10 @@ func RecordFullBackfill(ctx context.Context, pool *store.Pool, generation int64,
 
 var ErrServingRefused = errors.New("CI serving mode refused")
 
-// SetServing selects event evidence after a full backfill, or returns to legacy without stopping
-// the CI intake. A concurrent activation cannot inherit a previous generation's selection.
-func SetServing(ctx context.Context, pool *store.Pool, generation int64, event bool, wakes ...string) error {
+// SetServing records on activation generation, once its full backfill is recorded, that its event
+// evidence serves. This release reads that evidence always; the release before it reads it, and
+// ends its polling loops, only while the latest control says so.
+func SetServing(ctx context.Context, pool *store.Pool, generation int64, wakes ...string) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -107,16 +96,14 @@ func SetServing(ctx context.Context, pool *store.Pool, generation int64, event b
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	if event {
-		switch {
-		case op != contracts.LaneActivate || current != generation:
-			return fmt.Errorf("%w: generation %d is not the current activation", ErrServingRefused, generation)
-		case !backed:
-			return fmt.Errorf("%w: activation %d has no completed full backfill", ErrServingRefused, generation)
-		}
+	switch {
+	case op != contracts.LaneActivate || current != generation:
+		return fmt.Errorf("%w: generation %d is not the current activation", ErrServingRefused, generation)
+	case !backed:
+		return fmt.Errorf("%w: activation %d has no completed full backfill", ErrServingRefused, generation)
 	}
-	if serving != event {
-		if _, err := tx.Exec(ctx, `update ci_lane_controls set serving = $2 where generation = $1`, current, event); err != nil {
+	if !serving {
+		if _, err := tx.Exec(ctx, `update ci_lane_controls set serving = true where generation = $1`, current); err != nil {
 			return err
 		}
 		if err := MarkOpenHeadsOwed(ctx, tx); err != nil {

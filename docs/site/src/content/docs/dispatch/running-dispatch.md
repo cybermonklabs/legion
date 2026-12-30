@@ -1444,6 +1444,22 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 
 The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-five with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
 
+### CI lane cutover
+
+This release reads each check CI proves from Dispatch's own CI record alone, and no process of it reads a head's CI from GitHub on a timer or answers a listener's verify request.
+Before you roll it out, on the release before:
+
+1. Serve from the record: `envoy-dispatch ci-lane serve` has printed `ci-lane: serving stored CI evidence from activation <N>`, after both proofs of [Before the first serve](/legion/dispatch/server/ci-lane/#before-the-first-serve).
+
+2. Set `ENVOY_CI_VERIFY` off on every listener, and wait until each listener with it on has stopped.
+   A listener with it on waits for an answer that no Dispatch process gives any more, so it announces no head's checks.
+
+3. Verify that every listener that takes GitHub's webhooks runs the suite-completeness guard, and that its `listener-ci-repairs` consumer is bound.
+   An unguarded listener can announce an incomplete head.
+
+Where the lane is not active, is suspended or lacks its full backfill, this release still starts and serves, logs one ERROR line that names [Recovery](/legion/dispatch/server/ci-lane/#recovery), and reads every check CI proves as unread.
+To go back to the release before, follow [Rolling Dispatch back or forward](/legion/dispatch/server/ci-lane/#rolling-dispatch-back-or-forward).
+
 ### Delivery-rank cutover
 
 The release that ranks the issues of every project by one board order across projects reads no

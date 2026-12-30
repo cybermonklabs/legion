@@ -67,22 +67,14 @@ func (s Store) PullRequest(ctx context.Context, repository string, number int) (
 // each check run the record holds, by id, but for a GitHub Actions suite re-run past attempt 1 only
 // the runs the record places in the suite's newest attempt (cievents.Head.Placed), and the workflow
 // file and event of each check suite the record holds a workflow run of, by suite id, so the
-// dashboard can join every run listed to its workflow. It answers only once the operator has
-// switched Dispatch's CI readers to the record (`envoy-dispatch ci-lane serve`, cievents.Serving),
-// and only for a head the record knows and reads whole. A whole head holds every run of each suite's
+// dashboard can join every run listed to its workflow. It answers only for a head the record knows
+// and reads whole. A whole head holds every run of each suite's
 // newest attempt placed (its suite reads short otherwise), so the runs left out are earlier
 // attempts', which GitHub's default listing leaves out too. A head short of whole (a suite still
 // running, a delivery the lane may have lost) is no answer, and nor is a commit named by an
 // abbreviated SHA, since the record keys a head by its full SHA.
 func (s Store) Head(ctx context.Context, repository, sha string) (githubapi.Head, bool, error) {
 	if len(sha) != 40 && len(sha) != 64 {
-		return githubapi.Head{}, false, nil
-	}
-	serving, err := cievents.Serving(ctx, s.DB)
-	if err != nil {
-		return githubapi.Head{}, false, fmt.Errorf("githubfacts: read whether the CI record serves: %w", err)
-	}
-	if !serving {
 		return githubapi.Head{}, false, nil
 	}
 	record, err := cievents.Read(ctx, s.DB, repository, strings.ToLower(sha))

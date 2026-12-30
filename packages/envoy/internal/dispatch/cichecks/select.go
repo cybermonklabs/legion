@@ -12,9 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// Run is one check run at a head, as the reader that selects took it: from GitHub's listing (the
-// legacy results read), the listener's CI record (the legacy settler and gate) or Dispatch's (the
-// event mode, cievents.SelectionInput).
+// Run is one check run at a head, as Dispatch's CI record holds it (cievents.SelectionInput).
 type Run struct {
 	ID          int64
 	Name        string
@@ -37,9 +35,6 @@ const (
 	SuiteMissing SuiteState = iota
 	// SuiteKnown is a suite whose facts the record holds.
 	SuiteKnown
-	// SuiteListed is a suite that a listing of the head's workflow runs did not give: a later
-	// delivery can fill it.
-	SuiteListed
 )
 
 // Attempt is one attempt of a suite's workflow run: its number, from 1, and its run_started_at,
@@ -65,7 +60,6 @@ type Head struct {
 	Runs        []Run
 	Suites      map[int64]Suite
 	OpenCurrent bool
-	RunsWhole   bool
 	Unread      func(name string, app int64) (reason string, touched bool)
 	Repo        string
 	Place       string
@@ -88,7 +82,6 @@ type Answer struct {
 	Conclusion         string
 	Mapped             bool
 	AttemptsUnrecorded bool
-	Missing            []int64
 	CIOKProvesNothing  bool
 	AbsenceEligible    bool
 }
@@ -192,11 +185,6 @@ type choice struct {
 }
 
 func (s *selection) answer(name string) Answer {
-	if !s.head.RunsWhole {
-		return Answer{Case: CaseReadFailed, Detail: fmt.Sprintf(
-			"The listener's CI record of %s does not hold every check run of the head, so Dispatch decides nothing from it.",
-			s.head.Place)}
-	}
 	own := s.choose(name)
 	own.answer.AbsenceEligible = s.absenceEligible(name, own)
 	if mapped := s.head.Map.Checks[name]; !own.held && len(mapped) > 0 {
@@ -240,13 +228,7 @@ func (s *selection) choose(name string) choice {
 		kept = proving
 	}
 	if unknown := s.unknownNeeded(name, kept); len(unknown) > 0 {
-		answer := Answer{Case: CaseReadFailed, Detail: s.unknownSuitesDetail(name, kept, unknown)}
-		for _, suite := range unknown {
-			if s.head.Suites[suite].State == SuiteMissing {
-				answer.Missing = append(answer.Missing, suite)
-			}
-		}
-		return choice{answer: answer, held: true, app: app, others: others}
+		return choice{answer: Answer{Case: CaseReadFailed, Detail: s.unknownSuitesDetail(name, kept, unknown)}, held: true, app: app, others: others}
 	}
 	workflow, named := s.head.Map.Workflows[name]
 	var counted, dropped, unknownWorkflow []Run
@@ -438,7 +420,6 @@ func (s *selection) throughMap(name string, own choice, mapped []string) Answer 
 		hasJob = true
 		sub := s.choose(mappedName)
 		answer.AbsenceEligible = answer.AbsenceEligible && s.absenceEligible(mappedName, sub)
-		answer.Missing = append(answer.Missing, sub.answer.Missing...)
 		states = append(states, mappedState(mappedName, sub))
 		switch sub.answer.Case {
 		case CaseAmbiguous:
@@ -476,8 +457,6 @@ func (s *selection) throughMap(name string, own choice, mapped []string) Answer 
 			}
 		}
 	}
-	slices.Sort(answer.Missing)
-	answer.Missing = slices.Compact(answer.Missing)
 	counts := ""
 	if own.dropped {
 		counts = " that counts"
@@ -585,7 +564,7 @@ func (s *selection) gapDetail(name, reason string) string {
 }
 
 func (s *selection) unknownSuitesDetail(name string, kept []Run, unknown []int64) string {
-	var missing, listed []string
+	var missing []string
 	for _, suite := range unknown {
 		var ids []string
 		for _, run := range kept {
@@ -601,21 +580,10 @@ func (s *selection) unknownSuitesDetail(name string, kept []Run, unknown []int64
 		if suite == 0 {
 			item = fmt.Sprintf("the check suite of %s, which is not known", runs)
 		}
-		if s.head.Suites[suite].State == SuiteListed {
-			listed = append(listed, item)
-		} else {
-			missing = append(missing, item)
-		}
+		missing = append(missing, item)
 	}
-	var parts []string
-	if len(missing) > 0 {
-		parts = append(parts, "the CI record holds no facts of "+joinAnd(missing))
-	}
-	if len(listed) > 0 {
-		parts = append(parts, "a listing of the head's workflow runs did not give "+joinAnd(listed))
-	}
-	return fmt.Sprintf("The workflow and the event of the runs named %s at %s, are not known, so none decides there yet: %s.",
-		name, s.head.Place, strings.Join(parts, "; "))
+	return fmt.Sprintf("The workflow and the event of the runs named %s at %s, are not known, so none decides there yet: the CI record holds no facts of %s.",
+		name, s.head.Place, joinAnd(missing))
 }
 
 func (s *selection) unknownWorkflowDetail(name, workflow string, runs []Run) string {

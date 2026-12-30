@@ -41,7 +41,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	var reconcile *delivery.Reconcile
 	if runner.allows(jobDeliveryReconcile) {
 		reconcile = delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).
-			RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords).ServesBuild(buildCommit)
+			RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(state.mergedHeadRecords).ServesBuild(buildCommit)
 		reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
 		reconcile.WithCIResults(delivery.NewCIResultsRepair(database.Pool, appCtx.GitHub()))
 		reconcile.PassDeadline = boot.DeliveryReconcilePassDeadline
@@ -89,7 +89,6 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 				Pushes:       appCtx.Architecture(),
 				Attributor:   attributor,
 				WindowRepos:  state.mergeWindow,
-				WindowCI:     state.windowRecords,
 				Cancels:      boot.MergeGroupCancels,
 				Projections:  projections,
 				Outcomes:     outcomes,

@@ -143,6 +143,21 @@ func laneOf(ctx context.Context, q store.Queryer, repo, sha string) (laneState, 
 	return l, err
 }
 
+// LaneGap says why the CI lane itself, whatever the head, keeps every head from reading whole, in
+// the words of a check's detail. It is empty where the latest control is an activation whose full
+// backfill is recorded.
+func LaneGap(ctx context.Context, q store.Queryer) (string, error) {
+	lane, err := laneOf(ctx, q, "", "")
+	if err != nil {
+		return "", err
+	}
+	gap, held := lane.gap()
+	if !held {
+		return "", nil
+	}
+	return gap.words(), nil
+}
+
 const holdOnReplace = `with target as (
 		select l.generation from (
 			select generation, recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1) l

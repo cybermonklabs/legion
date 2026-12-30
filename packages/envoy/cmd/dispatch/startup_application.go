@@ -23,14 +23,12 @@ func (startup *startupState) buildAppContext() bool {
 		slog.Error("dispatch: read the projects of the parent status rule", "error", err)
 		startup.exitBoot()
 	}
-	windowRecords, settlerRecords := ciRecordReaders(natsClient)
+	stampRecords, settlerRecords := ciRecordReaders(natsClient)
 	if natsClient != nil {
-		built.CIRecords = settlerRecords
-		built.CIStamps = ciRecordStamps{records: windowRecords}
-		built.CheckStatesCurrentHeadExpiry = true
+		built.CIStamps = ciRecordStamps{records: stampRecords}
+		startup.mergedHeadRecords = settlerRecords
 	}
 	built.ParentStatusRule = parentStatusRule
-	built.StagedCI = true
 	recipientDeps := startup.roleHolderDeps(database)
 	built.ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, recipientDeps, ids)
@@ -69,7 +67,5 @@ func (startup *startupState) buildAppContext() bool {
 		}
 	}
 	startup.appCtx = appCtx
-	startup.windowRecords = windowRecords
-	startup.windowReconcileRecords = windowRecords.BoundedHeadReads()
 	return true
 }

@@ -236,7 +236,6 @@ go_library(
         "request_keys_unkeyed.go",
         "results.go",
         "results_after_merge_rig.go",
-        "results_ci_each_head.go",
         "results_ci_record_reads.go",
         "results_each_head.go",
         "results_head_rule_rig.go",

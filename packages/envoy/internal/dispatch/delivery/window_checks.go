@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -15,43 +14,26 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type CIRecords interface {
-	Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error)
-}
-
-// readWindowCIRecord reads a head's CI record while tx, which holds the head's facts, waits. Without the record the journal
-// keeps the head's runs for good without GitHub's times, so the read has no limit but the one that ctx, the intake's
-// message, already has.
-// readErr is the read's failure, and err the transaction's.
-func readWindowCIRecord(ctx context.Context, tx pgx.Tx, log *slog.Logger, reader CIRecords, owner, repo, number, sha string) (state cistore.State, readErr, err error) {
-	err = store.AllowIdleDuring(ctx, tx, intakeMessageTimeout, func() {
-		if state, _, readErr = reader.Head(ctx, owner, repo, number, sha); readErr != nil {
-			store.ReportDeadline(ctx, log, intakeMessageTimeout, "the CI record of a head")
-		}
-	})
-	return state, readErr, err
-}
-
+// kept for one release: ci-polling-loops
 type windowRunClass int
 
+// kept for one release: ci-polling-loops
 const (
 	windowRunNeither windowRunClass = iota
 	windowRunFailed
 	windowRunCancelled
 )
 
+// kept for one release: ci-polling-loops
 type windowRun struct {
 	ref   cistore.CheckRunRef
 	class windowRunClass
 }
 
+// kept for one release: ci-polling-loops
 func windowCheckRuns(s cistore.Summary) map[string]windowRun {
 	runs := make(map[string]windowRun, len(s.CheckRuns))
 	for _, ref := range s.CheckRuns {
@@ -67,6 +49,7 @@ func windowCheckRuns(s cistore.Summary) map[string]windowRun {
 	return runs
 }
 
+// kept for one release: ci-polling-loops
 func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summary {
 	if held == nil {
 		return legacyWindowView(in.CheckRuns, mergeWindowAppRuns(nil, windowAppRuns(in), true), in.Generation, in.Snapshot, in.Failed.Checks, in.Cancelled.Checks,
@@ -99,74 +82,7 @@ func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summa
 	return view
 }
 
-func windowCheckResults(s cistore.Summary) (failed, passed, running, strict []string) {
-	type result struct {
-		produced, failed, notPassed, notStrict, running bool
-	}
-	results := make(map[string]result, len(s.CheckRuns)+len(s.Statuses)+len(s.Failed.Checks)+len(s.Cancelled.Checks))
-	for _, name := range s.Failed.Checks {
-		results[name] = result{failed: true}
-	}
-	for _, name := range s.Cancelled.Checks {
-		results[name] = result{failed: true}
-	}
-	newest := make(map[string]uint64, len(s.CheckRuns))
-	for _, run := range s.CheckRuns {
-		newest[run.Name] = run.ID
-	}
-	for _, run := range windowAppRuns(s) {
-		class := cievidence.Conclusion(run.Conclusion).Class()
-		r := results[run.Name]
-		r.produced = true
-		if id, found := newest[run.Name]; !found || id != run.ID {
-			r.failed = r.failed || class == cievidence.ClassFail || class == cievidence.ClassCancelled
-		}
-		r.notPassed = r.notPassed || !(class == cievidence.ClassPass || class == cievidence.ClassNoResult)
-		r.notStrict = r.notStrict || class != cievidence.ClassPass
-		r.running = r.running || class == cievidence.ClassNotCompleted
-		results[run.Name] = r
-	}
-	for _, status := range s.Statuses {
-		r := results[status.Context]
-		r.produced = true
-		r.failed = r.failed || status.State == "failure" || status.State == "error"
-		r.notPassed = r.notPassed || status.State != "success"
-		r.notStrict = r.notStrict || status.State != "success"
-		r.running = r.running || status.State == "pending"
-		results[status.Context] = r
-	}
-	failed = []string{}
-	for _, name := range slices.Sorted(maps.Keys(results)) {
-		r := results[name]
-		switch {
-		case r.failed:
-			failed = append(failed, name)
-		case r.running:
-			running = append(running, name)
-		case !r.notPassed:
-			passed = append(passed, name)
-		}
-		if r.produced && !r.notStrict {
-			strict = append(strict, name)
-		}
-	}
-	return failed, passed, running, strict
-}
-
-func legacyWindowCheckRuns(s cistore.Summary) []mergewindow.CheckRun {
-	refs := windowAppRuns(s)
-	if len(refs) == 0 {
-		return nil
-	}
-	runs := make([]mergewindow.CheckRun, len(refs))
-	for k, ref := range refs {
-		class := cievidence.Conclusion(ref.Conclusion).Class()
-		runs[k] = mergewindow.CheckRun{Name: ref.Name, Conclusion: ref.Conclusion, App: int64(ref.AppID),
-			Failed: class == cievidence.ClassFail || class == cievidence.ClassCancelled}
-	}
-	return runs
-}
-
+// kept for one release: ci-polling-loops
 func windowAppRuns(s cistore.Summary) []cistore.CheckRunRef {
 	if len(s.CheckRunsByApp) > 0 {
 		return s.CheckRunsByApp
@@ -174,6 +90,7 @@ func windowAppRuns(s cistore.Summary) []cistore.CheckRunRef {
 	return s.CheckRuns
 }
 
+// kept for one release: ci-polling-loops
 func mergeWindowAppRuns(held, incoming []cistore.CheckRunRef, incomingNewer bool) []cistore.CheckRunRef {
 	type run struct {
 		name string
@@ -218,6 +135,7 @@ func mergeWindowAppRuns(held, incoming []cistore.CheckRunRef, incomingNewer bool
 	return merged
 }
 
+// kept for one release: ci-polling-loops
 func windowViewAppRuns(runs, appRuns []cistore.CheckRunRef) []cistore.CheckRunRef {
 	appRuns = slices.DeleteFunc(slices.Clone(appRuns), func(ref cistore.CheckRunRef) bool {
 		return ref.AppID == 0 && !slices.Contains(runs, ref)
@@ -228,6 +146,7 @@ func windowViewAppRuns(runs, appRuns []cistore.CheckRunRef) []cistore.CheckRunRe
 	return appRuns
 }
 
+// kept for one release: ci-polling-loops
 func applyWindowChecks(held cistore.Summary, known map[string]windowRun, in cistore.Summary) cistore.Summary {
 	fence := known
 	for name, run := range windowCheckRuns(in) {
@@ -275,6 +194,7 @@ func applyWindowChecks(held cistore.Summary, known map[string]windowRun, in cist
 		mergeWindowStatuses(held.Statuses, in.Statuses, false))
 }
 
+// kept for one release: ci-polling-loops
 func legacyWindowView(runs, appRuns []cistore.CheckRunRef, generation uint64, snapshot string, failed, cancelled []string, statuses []cistore.StatusRef) cistore.Summary {
 	runs = slices.Clone(runs)
 	slices.SortFunc(runs, func(a, b cistore.CheckRunRef) int {
@@ -297,6 +217,7 @@ func legacyWindowView(runs, appRuns []cistore.CheckRunRef, generation uint64, sn
 		Failed: set(failed), Cancelled: set(cancelled), Statuses: statuses}
 }
 
+// kept for one release: ci-polling-loops
 func windowStatusCreated(status cistore.StatusRef) time.Time {
 	at, err := time.Parse(time.RFC3339Nano, status.CreatedAt)
 	if err != nil {
@@ -305,6 +226,7 @@ func windowStatusCreated(status cistore.StatusRef) time.Time {
 	return at
 }
 
+// kept for one release: ci-polling-loops
 func windowStatusNews(held, incoming []cistore.StatusRef) bool {
 	for _, status := range incoming {
 		i := slices.IndexFunc(held, func(h cistore.StatusRef) bool { return h.Context == status.Context })
@@ -315,6 +237,7 @@ func windowStatusNews(held, incoming []cistore.StatusRef) bool {
 	return false
 }
 
+// kept for one release: ci-polling-loops
 func mergeWindowStatuses(held, incoming []cistore.StatusRef, statusesOnly bool) []cistore.StatusRef {
 	byContext := make(map[string]cistore.StatusRef, len(held)+len(incoming))
 	for _, status := range held {
@@ -348,7 +271,8 @@ func mergeWindowStatuses(held, incoming []cistore.StatusRef, statusesOnly bool) 
 	return statuses
 }
 
-func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string, number int, head string, in cistore.Summary, then func(pgx.Tx) error) (bool, error) {
+// kept for one release: ci-polling-loops
+func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string, number int, head string, in cistore.Summary) (bool, error) {
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
 	}
@@ -369,7 +293,7 @@ func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string
 		return false, err
 	}
 	if tag.RowsAffected() == 1 {
-		return true, commitWindowObservation(ctx, tx, then, nil)
+		return true, tx.Commit(ctx)
 	}
 	var raw []byte
 	var unread bool
@@ -384,7 +308,7 @@ func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string
 	}
 	view := reduceWindowChecks(&held, in)
 	if !unread && windowViewsEqual(held, view) {
-		return false, commitWindowObservation(ctx, tx, then, nil)
+		return false, tx.Commit(ctx)
 	}
 	if encoded, err = json.Marshal(view); err != nil {
 		return false, err
@@ -394,10 +318,11 @@ func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string
 		where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, view.FailedChecks()); err != nil {
 		return false, err
 	}
-	return true, commitWindowObservation(ctx, tx, then, nil)
+	return true, tx.Commit(ctx)
 }
 
-func recordLegacyWindowChecks(ctx context.Context, db windowDB, e windowEnvelope, check mergewindow.ApprovalCheck) (bool, error) {
+// kept for one release: ci-polling-loops
+func recordLegacyWindowChecks(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {
 	number, err := e.number()
 	if err != nil {
 		return false, err
@@ -406,26 +331,10 @@ func recordLegacyWindowChecks(ctx context.Context, db windowDB, e windowEnvelope
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", errWindowMalformed, err)
 	}
-	var asked bool
-	var ask func(pgx.Tx) error
-	if check.Name != "" {
-		if i := slices.IndexFunc(settlement.CheckRuns, func(run cistore.CheckRunRef) bool { return run.Name == check.Name }); i >= 0 {
-			ref := settlement.CheckRuns[i]
-			ask = func(tx pgx.Tx) (err error) {
-				event, err := cievents.Serving(ctx, tx)
-				if err != nil || event {
-					return err
-				}
-				asked, err = askWindowApprovalCheckRead(ctx, tx, e.repo, number, e.p["sha"], check.Name,
-					cievents.RunRef{ID: int64(ref.ID), Name: ref.Name, Conclusion: ref.Conclusion})
-				return err
-			}
-		}
-	}
-	wrote, err := recordLegacyWindowObservation(ctx, db, e.repo, number, e.p["sha"], settlement, ask)
-	return wrote || asked && err == nil, err
+	return recordLegacyWindowObservation(ctx, db, e.repo, number, e.p["sha"], settlement)
 }
 
+// kept for one release: ci-polling-loops
 func decodeLegacyWindowSettlement(fields map[string]json.RawMessage) (cistore.Summary, error) {
 	var settlement cistore.Summary
 	for name, into := range map[string]any{
@@ -460,16 +369,25 @@ func commitWindowObservation(ctx context.Context, tx pgx.Tx, then func(pgx.Tx) e
 	if written != nil {
 		// A sweep that is committing an observation of this head holds its facts row, which the
 		// invalidation's own statement misses while the row still names another head or is new.
-		if _, err := lockChecksFacts(ctx, tx, windowEnvelope{repo: written.repo, p: written.p}); err != nil {
+		created, err := lockChecksFacts(ctx, tx, windowEnvelope{repo: written.repo, p: written.p})
+		if err != nil {
 			return errors.Join(thenErr, err)
 		}
-		if err := invalidateWindowReadiness(ctx, tx, *written); err != nil {
+		if created {
+			// The new row makes a sweep's first write wait for the commit. Kept, its unread state would owe
+			// a read of the pull request, with its check suites, from GitHub.
+			_, err = tx.Exec(ctx, `delete from pull_request_window_facts where repo = $1 and number = $2::text::integer`, written.repo, written.p["number"])
+		} else {
+			err = invalidateWindowReadiness(ctx, tx, *written)
+		}
+		if err != nil {
 			return errors.Join(thenErr, err)
 		}
 	}
 	return errors.Join(thenErr, tx.Commit(ctx))
 }
 
+// kept for one release: ci-polling-loops
 func windowViewsEqual(a, b cistore.Summary) bool {
 	left, errA := json.Marshal(a)
 	right, errB := json.Marshal(b)

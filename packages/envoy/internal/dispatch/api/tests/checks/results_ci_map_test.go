@@ -136,40 +136,6 @@ func TestARenamedJobResolvesThroughTheMapAtANewHead(t *testing.T) {
 		ciMappedRun{53, ciMapUnit, "success"})
 }
 
-// TestARenamedJobResolvesThroughTheMapAtANewHeadInLegacyMode: rule 2 where the results read lists
-// each head's check runs from GitHub and reads the facts of their suites from the listener's
-// record. The check reads absent at the new head while the repository's CI checks map names no new
-// name for its old one, and once the map gives the old name the new one, the new job's run decides
-// it through the one result made of that run, at the head of acme/widgets and at the head whose
-// pull request row spells the repository Acme/Widgets alike.
-func TestARenamedJobResolvesThroughTheMapAtANewHeadInLegacyMode(t *testing.T) {
-	t.Parallel()
-	github := newLegacyEachHeadGitHub()
-	handler, database, _ := resultsLegacyOfHeads(t, map[string]bool{"acme/widgets": true, "Acme/Widgets": true}, github)
-	issue := testserver.IssueInRepository(t, handler, "RESMR", "acme/widgets", "A renamed job")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciMapCheck)
-	apitest.WriteHead(t, database, "acme/widgets", 8, apitest.NewHeadCommit, "open", issue.Key)
-	github.Set("acme/widgets", apitest.NewHeadCommit, apitest.CompletedRun(51, ciMapUnit, "success"), apitest.CompletedRun(52, "lint", "success"))
-	github.Deliver(t, "acme/widgets", 8, apitest.NewHeadCommit)
-	spelled := apitest.IssueOfProject(t, handler, "RESMR", "A renamed job at a row spelled in capitals", ciMapCheck)
-	spelledHead := fmt.Sprintf("%040x", 9)
-	apitest.WriteHead(t, database, "Acme/Widgets", 9, spelledHead, "open", spelled)
-	github.Set("Acme/Widgets", spelledHead, apitest.CompletedRun(53, ciMapUnit, "success"))
-	github.Deliver(t, "Acme/Widgets", 9, spelledHead)
-
-	assertNoMappedResult(t, apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1"), core.CiCaseAbsentForTest,
-		fmt.Sprintf("No CI run named %s is on %s", ciMapOldJob, apitest.NewHeadCommit))
-
-	storeCIJobMap(t, database, ciMapUnit)
-	check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1")
-	assertMappedDerived(t, check, model.CIStatePass, "success", apitest.NewHeadCommit, ciMappedRun{51, ciMapUnit, "success"})
-	if check.PassStands.Answer != model.PassStandsYes {
-		t.Fatalf("c1 pass_stands = %+v, want yes through the renamed job's pass", check.PassStands)
-	}
-	assertMappedDerived(t, apitest.CheckOf(t, apitest.ReadResults(t, handler, spelled), "c1"), model.CIStatePass, "success", spelledHead,
-		ciMappedRun{53, ciMapUnit, "success"})
-}
-
 // TestAnInFlightCheckResolvesTheSameAtAnOldHeadBeforeAndAfterTheMap: a head made before CI split
 // the check's job holds the old job's run, and reads the same answer before and after the CI
 // checks map that gives the old name its new ones is stored: its ci and its one derived result are
@@ -410,98 +376,6 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 	apitest.RequireNoCIReadOfGitHub(t, github, "the results reads of the three issues")
 }
 
-// TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsReadInLegacyMode: where the results
-// read lists each head's check runs from GitHub, a read of c1 at two heads, of two repositories,
-// reads the CI checks maps of both in one statement, and lists one page of each head's check runs
-// with the maps stored as with none, though the map then gives the check's name two others, whose
-// runs decide it. A run GitHub lists of a suite the record never got, at one head or at both, adds
-// no statement that reads the maps and no GitHub request. An issue whose check is no check CI
-// proves, and one whose check CI proves has no head, send no statement that reads the maps, and the
-// head of the first is never listed. Each count is of the statements the read's request sent
-// (requestStatements).
-func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsReadInLegacyMode(t *testing.T) {
-	t.Parallel()
-	github := newLegacyEachHeadGitHub()
-	github.record = apitest.NewListenerCIRig(t)
-	options, requests := testserver.ResultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, checkRunsRoute(github.Serve))
-	options.StagedCI, options.CiRecords = true, github.record.Reader
-	statements := &requestStatements{}
-	options.Tracer = statements
-	handler, database, _, _ := testserver.NewRegisteredTestServer(t, options)
-	issue := testserver.IssueInRepository(t, handler, "RESMS", "acme/widgets", "The cost of the rules")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
-	apitest.WriteHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
-	apitest.WriteHead(t, database, "acme/infra", 9, ciEachHeadH3, "open", issue.Key)
-	widgetsRuns := []map[string]any{apitest.CompletedRun(91, ciMapUnit, "success"), apitest.CompletedRun(92, ciMapRace, "success")}
-	github.Set("acme/widgets", ciEachHeadH1, widgetsRuns...)
-	github.Deliver(t, "acme/widgets", 70, ciEachHeadH1)
-	github.Set("acme/infra", ciEachHeadH3, apitest.CompletedRun(93, "go-checks", "success"))
-	github.Deliver(t, "acme/infra", 9, ciEachHeadH3)
-	plain := apitest.IssueOfProject(t, handler, "RESMS", "No check CI proves", apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
-	apitest.WriteHead(t, database, "acme/widgets", 71, ciEachHeadH2, "open", plain)
-	github.Set("acme/widgets", ciEachHeadH2, apitest.CompletedRun(94, "go-checks", "success"))
-	headless := apitest.IssueOfProject(t, handler, "RESMS", "A check CI proves with no head", ciEachHeadVerification)
-	apitest.ReadResults(t, handler, issue.Key)
-
-	type readCost struct{ mapReads, requests, widgetsPages, infraPages int }
-	read := func(key string) (apitest.IssueResults, readCost) {
-		t.Helper()
-		sent := &statements.StatementCounter
-		since, before := sent.Mark(), len(requests.Requests())
-		widgets, infra := github.Requests("acme/widgets", ciEachHeadH1), github.Requests("acme/infra", ciEachHeadH3)
-		answer := apitest.ReadResults(t, handler, key)
-		return answer, readCost{
-			mapReads: ciMapReads(sent, since), requests: len(requests.Requests()) - before,
-			widgetsPages: github.Requests("acme/widgets", ciEachHeadH1) - widgets, infraPages: github.Requests("acme/infra", ciEachHeadH3) - infra,
-		}
-	}
-	unmapped, unmappedCost := read(issue.Key)
-	if unmappedCost.mapReads != 1 {
-		t.Errorf("the read with no map stored sent %d statements that read the CI checks maps, want 1 for both repositories", unmappedCost.mapReads)
-	}
-	if ci := apitest.CheckOf(t, unmapped, "c1").CI; ci.Case != core.CiCaseAbsentForTest {
-		t.Errorf("with no map stored, c1 reads %+v at #70, want absent: no run there is named go-checks", *ci)
-	}
-
-	apitest.StoreCIChecksMap(t, database, "acme/widgets", ciMapCommit, nil, nil, map[string][]string{"go-checks": {ciMapUnit, ciMapRace}})
-	apitest.StoreCIChecksMap(t, database, "acme/infra", ciMapCommit, new(int64(15368)), nil, nil)
-	mapped, mappedCost := read(issue.Key)
-	if mappedCost.mapReads != 1 {
-		t.Errorf("the read with both maps stored sent %d statements that read the CI checks maps, want 1 for both repositories", mappedCost.mapReads)
-	}
-	if mappedCost.requests != unmappedCost.requests || mappedCost.requests != 2 {
-		t.Errorf("the read with both maps stored sent GitHub %d requests and the same read with none %d, want 2 for both: one page of each head's check runs",
-			mappedCost.requests, unmappedCost.requests)
-	}
-	if mappedCost.widgetsPages != 1 || mappedCost.infraPages != 1 {
-		t.Errorf("the read with both maps stored asked for %d pages of #70's check runs and %d of #9's, want 1 of each", mappedCost.widgetsPages, mappedCost.infraPages)
-	}
-	if ci := apitest.CheckOf(t, mapped, "c1").CI; ci.State != model.CIStatePass || ci.Result != "ci-run:91+92" {
-		t.Errorf("with the maps stored, c1 reads %+v at #70, want the pass of the result ci-run:91+92 the map's runs derive", *ci)
-	}
-
-	github.Set("acme/widgets", ciEachHeadH1, append(widgetsRuns, apitest.CompletedRun(95, ciMapRace, "success"))...)
-	if _, cost := read(issue.Key); cost.mapReads != 1 || cost.requests != 2 {
-		t.Errorf("the read of a head whose record never got a listed run's suite sent %d statements that read the CI checks maps and %d GitHub requests, want 1 and 2",
-			cost.mapReads, cost.requests)
-	}
-	github.Set("acme/infra", ciEachHeadH3, apitest.CompletedRun(93, "go-checks", "success"), apitest.CompletedRun(96, "go-checks", "success"))
-	if _, cost := read(issue.Key); cost.mapReads != 1 || cost.requests != 2 {
-		t.Errorf("the read of two heads whose records never got a listed run's suite sent %d statements that read the CI checks maps and %d GitHub requests, want 1 and 2",
-			cost.mapReads, cost.requests)
-	}
-
-	for _, key := range []string{plain, headless} {
-		if _, cost := read(key); cost.mapReads != 0 {
-			t.Errorf("the read of %s sent %d statements that read the CI checks maps, want none", key, cost.mapReads)
-		}
-	}
-	if pages := github.Requests("acme/widgets", ciEachHeadH2); pages != 0 {
-		t.Errorf("the reads asked for %d pages of the check runs of %s, whose issue holds no check CI proves, want none", pages, ciEachHeadH2)
-	}
-}
-
 // TestAResultThroughTheMapCarriesTheOutputBoundOfOneRun: a result derived through the map from
 // several runs carries at most ciObservedOutputRunes of their output together, each run's output
 // cut to its equal share, as a result derived from one run carries at most that of its run
@@ -586,42 +460,5 @@ func storeUndecodableCIChecksMap(t *testing.T, database *store.Store) {
 		select 'acme/widgets', id, $1, nextval('ci_check_map_read_seq') from version
 	`, ciMapCommit); err != nil {
 		t.Fatalf("store a CI checks map of acme/widgets whose apps names an App id that is no number: %v", err)
-	}
-}
-
-// TestAStoredMapThatDoesNotDecodeIsAFailedReadOfEveryHeadsChecksInLegacyMode: c1 is read at #70
-// of acme/widgets and #9 of acme/infra, where GitHub lists a pass of go-checks at each and the
-// listener's record holds the facts of its suite. Where the version of acme/widgets's map its head
-// row names does not decode, c1 is unread for read_failed at each head, naming the map's error,
-// GitHub is asked for neither head's check runs, and the read answers.
-func TestAStoredMapThatDoesNotDecodeIsAFailedReadOfEveryHeadsChecksInLegacyMode(t *testing.T) {
-	t.Parallel()
-	github := newLegacyEachHeadGitHub()
-	handler, database, _ := resultsLegacyOfHeads(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, github)
-	issue := testserver.IssueInRepository(t, handler, "RESMD", "acme/widgets", "A map that does not decode")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
-	apitest.WriteHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
-	apitest.WriteHead(t, database, "acme/infra", 9, ciEachHeadH3, "open", issue.Key)
-	github.Set("acme/widgets", ciEachHeadH1, apitest.CompletedRun(95, "go-checks", "success"))
-	github.Deliver(t, "acme/widgets", 70, ciEachHeadH1)
-	github.Set("acme/infra", ciEachHeadH3, apitest.CompletedRun(96, "go-checks", "success"))
-	github.Deliver(t, "acme/infra", 9, ciEachHeadH3)
-	storeUndecodableCIChecksMap(t, database)
-
-	check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1")
-	apitest.AssertCI(t, check, "go-checks", model.CIStateUnread, core.CiCaseReadFailedForTest, apitest.CiUnconcludedLineOf("c1", "go-checks", core.CiCaseReadFailedForTest))
-	if want := "CI checks map of acme/widgets"; !strings.Contains(check.CI.Detail, want) {
-		t.Errorf("c1's detail %q does not name the %s", check.CI.Detail, want)
-	}
-	if check.CI.Commit != ciEachHeadH1 {
-		t.Errorf("c1's ci names %s, want #70's head %s", check.CI.Commit, ciEachHeadH1)
-	}
-	subjects := ciEachHeadRead(t, handler, issue.Key)
-	ciEachHeadWants(t, "the head whose map does not decode", subjects, ciEachHeadH1, "unknown", "read_failed")
-	ciEachHeadWants(t, "the head of another repository", subjects, ciEachHeadH3, "unknown", "read_failed")
-	for _, head := range []struct{ repo, sha string }{{"acme/widgets", ciEachHeadH1}, {"acme/infra", ciEachHeadH3}} {
-		if asked := github.Requests(head.repo, head.sha); asked != 0 {
-			t.Errorf("GitHub was asked %d times for the check runs of %s at %s, want never: no map was read", asked, head.repo, head.sha)
-		}
 	}
 }

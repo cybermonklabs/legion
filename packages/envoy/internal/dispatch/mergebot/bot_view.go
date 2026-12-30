@@ -16,37 +16,23 @@ import (
 
 // View is the bot's view of the window (mergewindow.BotView): Bot's modes and readiness rule over
 // Store's records. The evaluator reads it where startup_github_loops.go builds both. Takes, where
-// set, keeps WouldTake's answers between passes (TakeCache), and Records, where set, answers the
-// version of the CI records those answers' reads folded.
+// set, keeps WouldTake's answers between passes (TakeCache).
 type View struct {
-	Bot     *Bot
-	Store   ViewStore
-	Takes   *TakeCache
-	Records RecordRevisions
-}
-
-// RecordRevisions samples the version of the CI records of keys and a local watch generation
-// together. The version comes from the records alone, so every process that watches them answers
-// the same one, and it moves only with a write or an expiry of one of them: unrelated writes do not
-// invalidate a quiet kept answer. A generation change fences an in-flight read. watched is false
-// while the watch has not read every record.
-type RecordRevisions interface {
-	Revisions(keys []string) (version string, generation uint64, watched bool)
+	Bot   *Bot
+	Store ViewStore
+	Takes *TakeCache
 }
 
 // TakeCache keeps, by repository and number, each pull request's last WouldTake answer that read
-// every fact, with the digest of what it was decided from (takeDigest) and the version of the CI
-// records its read folded, so a pass that finds the same digest and the same version asks none of
-// the readers again: a judging pass asks WouldTake of every pull request that may hold by rank, and
-// the issue results read takes several queries, the listener's records and the conflict worker. It
-// also keeps the CI records each pull request's last read at its head folded, kept answer or not,
-// whose version Facts gives the window. In the event serving mode an answer that rests on CI has no
-// version, so of such an answer it keeps only the fact on the pull request's own ci
-// (IssueResults.CI). Its zero value is ready to use.
+// every fact, with the digest of what it was decided from (takeDigest), so a pass that finds the
+// same digest asks none of the readers again: a judging pass asks WouldTake of every pull request
+// that may hold by rank, and the issue results read takes several queries and the conflict worker.
+// No input of the digest moves when a head's CI record does, so of an answer that rests on CI it
+// keeps only the fact on the pull request's own ci (IssueResults.CI). Its zero value is ready to
+// use.
 type TakeCache struct {
 	mu      sync.Mutex
 	answers map[takeKey]takeAnswer
-	reads   map[takeKey]takeRead
 }
 
 type takeKey struct {
@@ -55,57 +41,42 @@ type takeKey struct {
 }
 
 type takeAnswer struct {
-	digest  [sha256.Size]byte
-	take    bool
-	records []string
-	version string
-	reread  bool
-	ownCI   *OwnCI
-}
-
-type takeRead struct {
-	head    string
-	records []string
+	digest [sha256.Size]byte
+	take   bool
+	reread bool
+	ownCI  *OwnCI
 }
 
 // takeDigest is the digest of every input of WouldTake's answer of pr in s, apart from the
 // exclusion it checks first: the repository's bot mode, which decides whether the design gate is
-// read, the CI serving mode of the read (Snapshot.EventCIEvidence), the pull request's facts as the
-// snapshot holds them, the head of its base branch, the repository's required checks, default
-// branch and approval check, and its issue's revision (BotFacts.Revisions), which moves with every
-// write of what the results read. ok is false where s carries no bot facts.
+// read, the pull request's facts as the snapshot holds them, the head of its base branch, the
+// repository's required checks, default branch and approval check, and its issue's revision
+// (BotFacts.Revisions), which moves with every write of what the results read. ok is false where s
+// carries no bot facts.
 func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest) (digest [sha256.Size]byte, ok bool) {
 	if s.Bot == nil {
 		return digest, false
 	}
 	encoded, err := json.Marshal(struct {
 		Mode          string
-		EventCI       bool
 		PullRequest   mergewindow.PullRequest
 		Base          string
 		Required      []string
 		DefaultBranch string
 		ApprovalCheck mergewindow.ApprovalCheck
 		Revision      string
-	}{v.Bot.Modes.Of(s.Repo), s.EventCIEvidence, pr, mergewindow.BaseHeads(s)[pr.BaseRef], s.RequiredChecks, s.DefaultBranch, s.ApprovalCheck, s.Bot.Revisions[pr.Number]})
+	}{v.Bot.Modes.Of(s.Repo), pr, mergewindow.BaseHeads(s)[pr.BaseRef], s.RequiredChecks, s.DefaultBranch, s.ApprovalCheck, s.Bot.Revisions[pr.Number]})
 	if err != nil {
 		return digest, false
 	}
 	return sha256.Sum256(encoded), true
 }
 
-func (c *TakeCache) answer(key takeKey, digest [sha256.Size]byte, records RecordRevisions) (take bool, keys []string, held bool) {
+func (c *TakeCache) answer(key takeKey, digest [sha256.Size]byte) (take, held bool) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	kept, found := c.answers[key]
-	c.mu.Unlock()
-	if !found || kept.digest != digest || kept.reread {
-		return false, nil, false
-	}
-	if records == nil {
-		return kept.take, kept.records, true
-	}
-	version, _, watched := records.Revisions(kept.records)
-	return kept.take, kept.records, watched && version == kept.version
+	return kept.take, found && kept.digest == digest && !kept.reread
 }
 
 func (c *TakeCache) ownCI(key takeKey, digest [sha256.Size]byte) *OwnCI {
@@ -124,24 +95,6 @@ func (c *TakeCache) keep(key takeKey, answer takeAnswer) {
 		c.answers = map[takeKey]takeAnswer{}
 	}
 	c.answers[key] = answer
-}
-
-func (c *TakeCache) noteRead(key takeKey, head string, records []string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.reads == nil {
-		c.reads = map[takeKey]takeRead{}
-	}
-	c.reads[key] = takeRead{head: head, records: records}
-}
-
-func (c *TakeCache) readAt(key takeKey, head string) []string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if read := c.reads[key]; read.head == head {
-		return read.records
-	}
-	return nil
 }
 
 // ViewStore is what the bot's view of the window reads (mergebotstore.Store).
@@ -163,13 +116,7 @@ type ViewStore interface {
 
 // Facts is the bot's facts of s's repository (mergewindow.BotView), nil where its mode is off:
 // the members of its groups in flight, the open pull requests it excluded at their current heads,
-// each open pull request's revision of its issue's results and design gate, and the version of
-// the CI records that its last read at its current head folded, from Records' watch, so a write of
-// one makes the repository due with no read of the bucket. While that watch has not read every
-// record the facts are unread (BotFacts.Unread), even with no read of a pull request's results kept
-// yet: a first read can fold a record the watch has not seen. A snapshot read in the event serving
-// mode (Snapshot.EventCIEvidence) reads no version, whatever pull requests it holds: its reads fold
-// none of those records.
+// and each open pull request's revision of its issue's results and design gate.
 func (v View) Facts(ctx context.Context, s mergewindow.Snapshot) (*mergewindow.BotFacts, error) {
 	if v.Bot.Modes.Of(s.Repo) == ModeOff {
 		return nil, nil
@@ -215,59 +162,31 @@ func (v View) Facts(ctx context.Context, s mergewindow.Snapshot) (*mergewindow.B
 	}
 	if v.Takes != nil {
 		v.Takes.forgetClosed(s)
-		if v.Records != nil && !s.EventCIEvidence && !v.readRecordVersions(s, facts) {
-			facts.Unread = recordRevisionsUnread
-		}
 	}
 	return facts, nil
 }
 
-func (v View) readRecordVersions(s mergewindow.Snapshot, facts *mergewindow.BotFacts) bool {
-	if _, _, watched := v.Records.Revisions(nil); !watched {
-		return false
-	}
-	facts.Records = map[int]string{}
-	for _, pr := range s.PullRequests {
-		if records := v.Takes.readAt(takeKey{repo: s.Repo, number: pr.Number}, pr.Head); len(records) > 0 {
-			version, _, watched := v.Records.Revisions(records)
-			if !watched {
-				return false
-			}
-			facts.Records[pr.Number] = version
-		}
-	}
-	return true
-}
-
-const recordRevisionsUnread = "the listener's CI record revisions"
-
 func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	closed := func(key takeKey) bool {
+	maps.DeleteFunc(c.answers, func(key takeKey, _ takeAnswer) bool {
 		return key.repo == s.Repo && !slices.ContainsFunc(s.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == key.number })
-	}
-	maps.DeleteFunc(c.answers, func(key takeKey, _ takeAnswer) bool { return closed(key) })
-	maps.DeleteFunc(c.reads, func(key takeKey, _ takeRead) bool { return closed(key) })
+	})
 }
 
 // WouldTake is whether the bot would take pr at its head (mergewindow.BotView): Ready holds there,
 // with the window's own verdict of pr taken as free, and the bot did not exclude that head
 // (BotFacts.Excluded). A fact Ready could not read answers unread, naming it, and so does a head
 // GitHub has not answered mergeable or conflicting: it may be ready a moment later. An answer that
-// read every fact is kept in Takes, and given again while its digest stands (takeDigest) and the CI
-// records its read folded keep their version (Records), unless a check the listener's CI record
-// could not decide decided it (IssueResults.RecordUndecided). A read in the event serving mode
-// (Snapshot.EventCIEvidence) folds none of those records, so Records neither keeps nor fences its
-// answer, and an answer that rests on CI (IssueResults.DependsOnCI) is read again each time: no
-// input of the digest moves when a read of its evidence starts to fail. That read takes the fact on
-// the pull request's own ci from the answer before it while the digest stands, since GitHub answers
-// that fact and the digest holds the checks at the head. Neither an answer nor that fact is kept
-// where the pull request's own ci stopped at its limit (OwnCIStoppedAtLimit, R16): the digest holds
-// ci's name and conclusion, not its run or attempt, so that stop and a later attempt's failure at
-// the same head give the same digest, and the fact is read again at each pass. A kept answer given
-// again notes its records as the head's read, since a read between them in the other serving mode may
-// have noted none, and BotFacts.Records versions only the records the last noted read folded.
+// read every fact is kept in Takes, and given again while its digest stands (takeDigest), unless a
+// check the CI record could not decide decided it (IssueResults.RecordUndecided). An answer that
+// rests on CI (IssueResults.DependsOnCI) is read again each time: no input of the digest moves when
+// a read of its evidence starts to fail. That read takes the fact on the pull request's own ci from
+// the answer before it while the digest stands, since GitHub answers that fact and the digest holds
+// the checks at the head. Neither an answer nor that fact is kept where the pull request's own ci
+// stopped at its limit (OwnCIStoppedAtLimit, R16): the digest holds ci's name and conclusion, not
+// its run or attempt, so that stop and a later attempt's failure at the same head give the same
+// digest, and the fact is read again at each pass.
 func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest) mergewindow.BotTake {
 	if s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: pr.Number, Head: pr.Head}) {
 		return mergewindow.BotTake{}
@@ -279,35 +198,26 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	key := takeKey{repo: s.Repo, number: pr.Number}
 	digest, cached := v.takeDigest(s, pr)
 	cached = cached && v.Takes != nil
-	records := v.Records
-	if s.EventCIEvidence {
-		records = nil
-	}
-	var settled func(keys []string) (string, bool)
 	var ownCI *OwnCI
 	if cached {
-		if take, keys, held := v.Takes.answer(key, digest, records); held {
-			v.Takes.noteRead(key, pr.Head, keys)
+		if take, held := v.Takes.answer(key, digest); held {
 			return mergewindow.BotTake{Take: take}
 		}
-		settled, ownCI = fence(records), v.Takes.ownCI(key, digest)
+		ownCI = v.Takes.ownCI(key, digest)
 	}
-	results, err := v.Bot.readIssueResults(ctx, s.Repo, s.EventCIEvidence, pr, pr.Head, mergewindow.BaseHeads(s)[pr.BaseRef])
+	results, err := v.Bot.readIssueResults(ctx, s.Repo, pr, pr.Head, mergewindow.BaseHeads(s)[pr.BaseRef])
 	if err != nil {
 		v.Bot.log().Warn("dispatch: merge bot: read the issue's results for the merge window", "repo", s.Repo, "number", pr.Number,
 			"issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 		return mergewindow.BotTake{Unread: fmt.Sprintf("the Dispatch results of #%d's issue", pr.Number), ResultsUnread: true}
 	}
 	results.CI = v.Bot.ownCIFor(ctx, s.Repo, pr, pr.Head, results, ownCI)
-	if v.Takes != nil {
-		v.Takes.noteRead(key, pr.Head, results.RecordKeys)
-	}
 	take := takeOf(readyAtSnapshot(pr, nil, results, s), pr)
 	if cached && take.Unread == "" && len(results.RecordUndecided) == 0 && !restsOnCIStoppedAtLimit(results) {
-		if records == nil && results.DependsOnCI {
+		if results.DependsOnCI {
 			v.Takes.keep(key, takeAnswer{digest: digest, reread: true, ownCI: cmp.Or(results.CI, ownCI)})
-		} else if version, unchanged := settled(results.RecordKeys); unchanged {
-			v.Takes.keep(key, takeAnswer{digest: digest, take: take.Take, records: results.RecordKeys, version: version})
+		} else {
+			v.Takes.keep(key, takeAnswer{digest: digest, take: take.Take})
 		}
 	}
 	return take
@@ -317,17 +227,6 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 // its limit, which no input of the take digest tells from a later failure of ci at the same head.
 func restsOnCIStoppedAtLimit(results IssueResults) bool {
 	return results.CI != nil && results.CI.State == OwnCIStoppedAtLimit
-}
-
-func fence(records RecordRevisions) func(keys []string) (version string, unchanged bool) {
-	if records == nil {
-		return func([]string) (string, bool) { return "", true }
-	}
-	_, before, watched := records.Revisions(nil)
-	return func(keys []string) (string, bool) {
-		version, after, still := records.Revisions(keys)
-		return version, watched && still && after == before
-	}
 }
 
 // takeOf is WouldTake's answer of r, Ready's answer of pr.

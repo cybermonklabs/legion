@@ -125,12 +125,11 @@ type startupState struct {
 	privateProjectsCompared <-chan error
 	registered              atomic.Pointer[processes.Registration]
 
-	recordGitHubRead       githubreads.Recorder
-	gitHubReadCopy         *githubreads.Copy
-	sweeper                *redeliver.Sweeper
-	windowRecords          delivery.CIRecords
-	windowReconcileRecords delivery.CIRecords
-	reconcile              *delivery.Reconcile
+	recordGitHubRead  githubreads.Recorder
+	gitHubReadCopy    *githubreads.Copy
+	sweeper           *redeliver.Sweeper
+	mergedHeadRecords delivery.CIRecords
+	reconcile         *delivery.Reconcile
 
 	waitIntakes      func()
 	waitFill         func()

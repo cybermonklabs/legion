@@ -131,7 +131,7 @@ func TestAHeadAndACheckStatesWriteAreTimed(t *testing.T) {
 	if _, err := pool.Exec(ctx, "update pull_request_heads set state = 'merged' where repo = 'acme/widgets' and number = 7"); err != nil {
 		t.Fatalf("merge the pull request: %v", err)
 	}
-	held := windowLegacyRead(func() (cirecord.State, bool, error) { return cirecord.State{}, true, nil })
+	held := fixedCIRecords(func() (cirecord.State, bool, error) { return cirecord.State{}, true, nil })
 	intake.mergedHeadRecords = &failingFirstRecords{first: noHeadRecord{errors.New("the test refuses the first read")}, then: held, atFirst: func() {}}
 	settled := encodedEnvelope(t, map[string]string{"kind": "checks", "repo": "acme/widgets", "number": "7", "sha": "d8"})
 	marked := projectionSample{"checks", projectionCheckStatesOwed}

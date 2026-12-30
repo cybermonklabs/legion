@@ -17,7 +17,6 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,14 +43,6 @@ import (
 
 const ciParityBase = "0cb51caa9c835e36e984a9a15346735c097a3951"
 
-const ciParityURLBase = "6ca8f1c4c98f4547a9dddac43fe78d7b6ea19865"
-
-// This refresh adds only ci.url to the existing golden. Run
-// DISPATCH_RECORD_GOLDENS=1 DISPATCH_RECORD_BASE=6ca8f1c4c98f4547a9dddac43fe78d7b6ea19865
-// go test -count=1 -v -run '^TestRecordTheResultsCIParityURLs$' ./internal/dispatch/api/
-// from packages/envoy on that base with this recorder. Copy only the recorded
-// ci.url of each case and route; the other fields come from ciParityBase.
-
 const ciParityGoldenPath = "../../testdata/results_ci_parity.json"
 
 const ciParityRecorder = "TestRecordTheResultsCIParityGolden"
@@ -76,61 +67,6 @@ var ciParityChecks = map[string][]string{"test / test": {"go / unit", "go / race
 const ciParityStartedAt = "2026-12-18T09:55:00Z"
 
 const ciParityCompletedAt = "2026-12-18T10:00:00Z"
-
-func TestRecordTheResultsCIParityURLs(t *testing.T) {
-	if os.Getenv("DISPATCH_RECORD_GOLDENS") != "1" {
-		t.Skip("record the legacy GitHub results fixture only on request")
-	}
-	if base := os.Getenv("DISPATCH_RECORD_BASE"); base != ciParityURLBase {
-		t.Fatalf("URL recording base = %q, want %s", base, ciParityURLBase)
-	}
-	// The legacy reader this records is the one at ciParityURLBase; main's reader takes each
-	// GitHub Actions suite's facts from the listener's CI record, which this scene does not build
-	// (#6932), so every case would read unread for read_failed there.
-	head, err := exec.CommandContext(t.Context(), "git", "rev-parse", "HEAD").Output()
-	if got := strings.TrimSpace(string(head)); err != nil || got != ciParityURLBase {
-		t.Fatalf("this checkout is at %q (git: %v), and the recorder records only at %s: copy it into a checkout of that commit and run it there, as the comment above it says", got, err, ciParityURLBase)
-	}
-	ctx := t.Context()
-	runsByHead := map[string][]map[string]any{}
-	for _, c := range ciParityCases() {
-		runsByHead[apitest.CiRecordSHA(c.number)] = c.runs
-	}
-	options := testserver.ResultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" },
-		apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", Handler: func(w http.ResponseWriter, r *http.Request) {
-			runs := runsByHead[r.PathValue("sha")]
-			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs), "check_runs": runs})
-		}})
-	options.StagedCI = true
-	handler, database, _, _ := testserver.NewRegisteredTestServer(t, options)
-	testserver.IssueInRepository(t, handler, ciParityProject, "acme/widgets", "Today's CI answers")
-	apitest.StoreCIChecksMap(t, database, "acme/widgets", ciParityMapCommit, nil, ciParityApps, ciParityChecks)
-	var served bool
-	if err := database.Pool.QueryRow(ctx, "select exists (select from ci_lane_controls where serving)").Scan(&served); err != nil || served {
-		t.Fatalf("the recorder must use legacy GitHub results: serving=%t, err=%v", served, err)
-	}
-	bodiesByCase := map[string]map[string]string{}
-	for _, c := range ciParityCases() {
-		// Only a single deciding run has a URL. The old golden still covers
-		// mapped results, which the current legacy reader cannot derive.
-		if c.result == "" || len(c.runs) != 1 {
-			continue
-		}
-		key := apitest.IssueOfProject(t, handler, ciParityProject, c.name, ciParityVerification(c.ciCheck))
-		apitest.WriteHead(t, database, "acme/widgets", c.number, apitest.CiRecordSHA(c.number), "open", key)
-		bodies := ciParityBodies(t, handler, key)
-		for route, body := range bodies {
-			c.requireMeaning(t, route, body)
-		}
-		bodiesByCase[c.name] = bodies
-	}
-	raw, err := json.MarshalIndent(bodiesByCase, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	fmt.Printf("BEGIN-RESULTS-CI-PARITY\n%s\nEND-RESULTS-CI-PARITY\n", raw)
-}
 
 type ciParityCase struct {
 	name    string
@@ -344,8 +280,8 @@ func ciParityReadGolden(t *testing.T, golden *ciParityGolden) {
 }
 
 // TestAResultDerivedFromTheRecordEqualsTodaysAnswer: for each case of ciParityCases, both results
-// routes answer c1 byte for byte as the base answered it (ciParityGoldenPath),
-// with single-job URLs refreshed from the legacy reader at ciParityURLBase.
+// routes answer c1 byte for byte as the golden holds it (ciParityGoldenPath), the base's answer
+// with the single-job URL of each case that has one.
 // The same runs reach Dispatch's CI record as GitHub deliveries (deliverCIRuns)
 // in place of GitHub's listing: a pass, a fail with its output, an
 // output past the 2,000 runes a result shows, neutral, skipped, cancelled, a run in progress, a name

@@ -49,7 +49,6 @@ type Intake struct {
 	github            *githubapp.Client
 	events            *events.Broker
 	windowRepos       []string
-	windowCI          CIRecords
 	cancels           []cancel.Entry
 	pushes            PushImports
 	settings          *SettingsCache

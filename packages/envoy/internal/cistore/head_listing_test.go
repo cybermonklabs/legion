@@ -3,6 +3,7 @@ package cistore
 import (
 	"errors"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -157,4 +158,9 @@ func TestAnUnreadListingOfAHeadsKeysIsAnErrorOfItsRead(t *testing.T) {
 		}
 		requireLost(t, "Reader.Head over a listed key whose read the drop cut", r.lose(t, ciLeaderRead, headRead(t, r.conn, h)))
 	})
+}
+
+func ciBucketOn(t *testing.T, conn *natsgo.Conn) natsgo.KeyValue {
+	t.Helper()
+	return testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: time.Hour})
 }

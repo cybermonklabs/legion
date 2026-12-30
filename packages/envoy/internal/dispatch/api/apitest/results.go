@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -548,104 +550,65 @@ func RespellVerification(t *testing.T, database *store.Store, artifactID string,
 	}
 }
 
-type CheckRunsFake struct {
-	mu        sync.Mutex
-	runs      map[string][]map[string]any
-	fault     int
-	faultBody string
-	hold      *CiHeldRead
-	asked     map[string]int
-	Record    *ListenerCIRig
+// CIFake is Dispatch's CI record of a test server, whose reads a test counts, fails or holds.
+type CIFake struct {
+	Record  *CiRecordRig
+	Inner   cievents.Reader
+	Hold    func(context.Context)
+	mu      sync.Mutex
+	failAll bool
+	failing map[string]bool
+	asked   map[string]int
 }
 
-func NewCheckRunsFake() *CheckRunsFake {
-	return &CheckRunsFake{runs: map[string][]map[string]any{}, asked: map[string]int{}}
+func NewCIFake(t *testing.T) *CIFake {
+	return &CIFake{Record: NewCIRecordRig(t), failing: map[string]bool{}, asked: map[string]int{}}
 }
 
-func (f *CheckRunsFake) Set(sha string, runs ...map[string]any) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.runs[sha] = runs
+// Fail makes each later read of the heads shas fail, or of every head where shas is empty.
+func (c *CIFake) Fail(shas ...string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.failAll = c.failAll || len(shas) == 0
+	for _, sha := range shas {
+		c.failing[sha] = true
+	}
 }
 
-func (f *CheckRunsFake) Deliver(t *testing.T, number int, sha string) {
-	t.Helper()
-	f.mu.Lock()
-	runs := f.runs[sha]
-	f.mu.Unlock()
-	DeliverListenerCIRuns(t, f.Record, "acme/widgets", number, sha, runs)
+func (c *CIFake) Heal() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.failAll, c.failing = false, map[string]bool{}
 }
 
-func (f *CheckRunsFake) FailWith(status int) {
-	f.FailWithBody(status, "")
+func (c *CIFake) Reads(sha string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.asked[sha]
 }
 
-func (f *CheckRunsFake) FailWithBody(status int, body string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.fault, f.faultBody = status, body
-}
-
-func (f *CheckRunsFake) HoldEveryRead(t *testing.T) *CiHeldRead {
-	t.Helper()
-	held := NewCIHeldRead(t)
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.hold = held
-	return held
-}
-
-func (f *CheckRunsFake) Reads(sha string) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.asked[sha]
-}
-
-func (f *CheckRunsFake) AllReads() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (c *CIFake) AllReads() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	total := 0
-	for _, asked := range f.asked {
+	for _, asked := range c.asked {
 		total += asked
 	}
 	return total
 }
 
-func (f *CheckRunsFake) Serve(w http.ResponseWriter, r *http.Request) {
-	sha := r.PathValue("sha")
-	page, err := strconv.Atoi(r.URL.Query().Get("page"))
-	if err != nil || page < 1 || r.URL.Query().Get("filter") != "all" {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		_, _ = fmt.Fprintf(w, `{"message":"want filter=all and a page, got %s"}`, r.URL.RawQuery)
-		return
+func (c *CIFake) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
+	c.mu.Lock()
+	c.asked[sha]++
+	failed := c.failAll || c.failing[sha]
+	c.mu.Unlock()
+	if c.Hold != nil {
+		c.Hold(ctx)
 	}
-	f.mu.Lock()
-	f.asked[sha]++
-	fault, faultBody, hold, runs := f.fault, f.faultBody, f.hold, f.runs[sha]
-	f.mu.Unlock()
-	if hold != nil {
-		hold.Wait(r)
-		return
+	if failed {
+		return cievents.Head{}, errors.New("the database did not answer")
 	}
-	if fault != 0 {
-		w.WriteHeader(fault)
-		if faultBody != "" {
-			_, _ = fmt.Fprint(w, faultBody)
-			return
-		}
-		_, _ = fmt.Fprintf(w, `{"message":"Server Error at the check runs of %s"}`, sha)
-		return
-	}
-	from, to := min((page-1)*100, len(runs)), min(page*100, len(runs))
-	if to < len(runs) {
-		githubtest.LinkNextPage(w, r, page+1)
-	}
-	body, err := json.Marshal(map[string]any{"total_count": len(runs), "check_runs": runs[from:to]})
-	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	_, _ = w.Write(body)
+	return c.Inner.Read(ctx, repo, sha)
 }
 
 const CiRunCompletedAt = "2026-11-12T10:00:00Z"

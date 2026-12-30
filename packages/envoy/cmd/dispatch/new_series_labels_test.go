@@ -99,7 +99,7 @@ var schemaSeries = map[string]bool{
 func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bool {
 	t.Helper()
 	database := storetest.Open(t)
-	cieventstest.ServeForTest(t, database.Pool)
+	cieventstest.ActivateLongAgo(t, database.Pool)
 	ctx := testwait.Context(t)
 	for i := range scale.people {
 		if _, err := database.Pool.Exec(ctx, `insert into people (email) values ($1) on conflict do nothing`, labelsPerson(i)); err != nil {

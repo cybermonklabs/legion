@@ -207,8 +207,8 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !read.Serving || read.Oldest == nil {
-				t.Fatalf("the read is serving %t with the oldest receipt %v, want the newer one at least", read.Serving, read.Oldest)
+			if read.Oldest == nil {
+				t.Fatal("the read names no oldest receipt, want the newer one at least")
 			}
 			setAside := int64(1)
 			if row.awaited {
@@ -253,11 +253,11 @@ func TestAReceiptIsAwaitedForAsLongAsTheStreamKeepsItsMessage(t *testing.T) {
 	t.Fatalf("the topology declares no stream %s", cievidence.CopiesStream)
 }
 
-// While event-fed CI serves, with no reconcile pass, the oldest unread head on /metrics is the age of
+// The oldest unread head on /metrics is the age of
 // the oldest awaited receipt, and it falls as each is covered: by its message applied, by the
 // repair's answer or by the lane's activation. An older receipt that nothing will cover is in the
 // count beside it throughout.
-func TestTheOldestUnreadHeadFollowsTheReceiptsWhileEventFedCIServes(t *testing.T) {
+func TestTheOldestUnreadHeadFollowsTheReceipts(t *testing.T) {
 	t.Parallel()
 	rig := newAwaitedRig(t)
 	registry := metrics.New()

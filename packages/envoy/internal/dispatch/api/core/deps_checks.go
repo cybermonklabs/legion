@@ -2,7 +2,6 @@ package core
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 type ChecksDeps struct {
@@ -12,12 +11,6 @@ type ChecksDeps struct {
 	// It writes nothing. Nil reads the record in Store (ciEvidence), as every deployment does; a test
 	// sets it to see or fail the reads.
 	CIEvidence cievents.Reader
-	StagedCI   bool
-	// CIRecords reads the listener's CI bucket for verified absence decisions, the check states
-	// settler, the results routes and the merge bot gate before cutover or after rollback.
-	// It is nil where the process has no NATS, and none of these readers writes it.
-	CIRecords                    delivery.CIRecords
-	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself (cievents.DispatchChecks, which the
 	// server builds from DISPATCH_VERDICT_APP_ID and the merge window's approval check), which the
 	// results routes, the settler and the merge bot gate never count as CI evidence (ciSelect). The

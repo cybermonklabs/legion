@@ -25,15 +25,9 @@ var CheckStatesTestSchedule = *core.NewCheckStatesScheduleForTest(core.CheckStat
 
 func NewSettlerServer(t *testing.T, database *store.Store) (*api.ServerForTest, *apitest.GitHubTrap) {
 	t.Helper()
-	return NewSettlerServerWith(t, database, apitest.SettlerServerOptions{})
-}
-
-func NewSettlerServerWith(t *testing.T, database *store.Store, options apitest.SettlerServerOptions) (*api.ServerForTest, *apitest.GitHubTrap) {
-	t.Helper()
 	trap, base := apitest.NewGitHubTrap(t)
 	_, _, _, served := NewRegisteredTestServer(t, TestServerOptions{
 		Store: database, App: &auth.AppConfig{ClientID: "Iv1.check-states", PEM: apitest.FixtureAppPEM(t)}, GithubAPIBase: base,
-		StagedCI: options.CiRecords != nil, CiRecords: options.CiRecords, checkStatesCurrentHeadExpiry: options.CurrentHeadExpiry,
 	})
 	return served, trap
 }
@@ -44,7 +38,6 @@ type CheckStatesRig struct {
 	Served       *api.ServerForTest
 	Github       *apitest.GitHubTrap
 	Ci           *apitest.CiRecordRig
-	Listener     *apitest.ListenerCIRig
 	Issue        string
 	Verification string
 	Callers      *store.LeaseCallers
@@ -53,14 +46,14 @@ type CheckStatesRig struct {
 
 func NewCheckStatesRig(t *testing.T, verification string) *CheckStatesRig {
 	t.Helper()
-	return NewCheckStatesRigOf(t, verification, apitest.CheckStatesRigOptions{}, apitest.SettlerServerOptions{}, nil)
+	return NewCheckStatesRigOf(t, verification, apitest.CheckStatesRigOptions{})
 }
 
-func NewCheckStatesRigOf(t *testing.T, verification string, options apitest.CheckStatesRigOptions, settler apitest.SettlerServerOptions, listener *apitest.ListenerCIRig) *CheckStatesRig {
+func NewCheckStatesRigOf(t *testing.T, verification string, options apitest.CheckStatesRigOptions) *CheckStatesRig {
 	t.Helper()
 	ci := apitest.NewCIRecordRig(t)
 	handler, database, _ := NewTestServer(t, TestServerOptions{CiRecord: ci, DeferBlockIndexBlocks: options.DeferBlockIndexBlocks})
-	served, trap := NewSettlerServerWith(t, database, settler)
+	served, trap := NewSettlerServer(t, database)
 	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": apitest.CiJobProject, "name": "ACME project"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", apitest.CiJobProject, response.Code, response.Body.String())
@@ -70,7 +63,7 @@ func NewCheckStatesRigOf(t *testing.T, verification string, options apitest.Chec
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
 	}
-	r := &CheckStatesRig{Handler: handler, Database: database, Served: served, Github: trap, Ci: ci, Listener: listener, Callers: callers}
+	r := &CheckStatesRig{Handler: handler, Database: database, Served: served, Github: trap, Ci: ci, Callers: callers}
 	r.Issue = r.FileIssue(t, "A change in several pull requests")
 	if verification != "" {
 		r.Verification = r.Upload(t, r.Issue, verification)
@@ -96,11 +89,7 @@ func (r *CheckStatesRig) SettlerOf(t *testing.T, deps core.Deps, caller string, 
 func (r *CheckStatesRig) CountedSettler(t *testing.T, caller string) (*api.CheckStatesSettlerForTest, *apitest.StatementCounter) {
 	t.Helper()
 	counter := &apitest.StatementCounter{}
-	var options apitest.SettlerServerOptions
-	if r.Listener != nil {
-		options.CiRecords = r.Listener.Reader
-	}
-	served, _ := NewSettlerServerWith(t, storetest.TracedStore(t, r.Database, counter), options)
+	served, _ := NewSettlerServer(t, storetest.TracedStore(t, r.Database, counter))
 	return r.SettlerOf(t, (*api.ServerDepsForTest(served)), caller, core.CheckStatesHooksForTest{}), counter
 }
 

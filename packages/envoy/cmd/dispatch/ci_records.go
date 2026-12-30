@@ -5,20 +5,13 @@ package main
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func ciRecordReaders(client *bus.Client, settlerOpts ...cistore.ReaderOption) (window, settler *cistore.ClientReader) {
+func ciRecordReaders(client *bus.Client, settlerOpts ...cistore.ReaderOption) (stamps, settler *cistore.ClientReader) {
 	return cistore.NewClientReader(client), cistore.NewClientReader(client, append([]cistore.ReaderOption{cistore.WithSettlerLookup()}, settlerOpts...)...)
-}
-
-func startCIRecordRevisions(ctx context.Context, client *bus.Client) *cistore.RecordRevisions {
-	revisions := cistore.NewRecordRevisions(client, clock.Real())
-	go revisions.Run(ctx)
-	return revisions
 }
 
 type ciRecordStamps struct{ records *cistore.ClientReader }

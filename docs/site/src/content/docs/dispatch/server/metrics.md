@@ -58,7 +58,7 @@ All four samples are absent before the first successful read and once the last s
 An absent sample means unknown, not zero usage.
 
 `envoy_dispatch_ci_oldest_unread_head_seconds` and `envoy_dispatch_ci_receipts_set_aside` come from one read of the CI receipts, apart from the database sampler's.
-Both are absent before that read's first success, once its last success is more than 3 minutes old, and while the [legacy readers](/legion/dispatch/server/ci-intake/) answer; that does not mean the backlog is empty.
+Both are absent before that read's first success and once its last success is more than 3 minutes old; that does not mean the backlog is empty.
 
 `envoy_dispatch_outbox_oldest_unsent_seconds` is the age of the oldest event, delivery or expired role copy the outbox still owes, one in back-off included, and `0` when it owes none.
 A delivery and an expired copy can outlast their event and count from their own record, so a Retry starts at 0.

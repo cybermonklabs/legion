@@ -145,10 +145,6 @@ func CheckStatesSettledEventsForTest(v *checkStatesSettled) int { return v.event
 
 func CheckStatesSettledPartsForTest(v *checkStatesSettled) int { return v.parts }
 
-func CheckStatesSettlerCiRecordsForTest(v *checkStatesSettler) *delivery.CIRecords {
-	return &v.ciRecords
-}
-
 var CheckStatesSettlerComputeForTest = (*checkStatesSettler).compute
 
 type CheckStatesSettlerForTest = checkStatesSettler
@@ -681,10 +677,6 @@ func ServerBrokerTokenStillLiveFuncForTest(v *server) func(r *http.Request) erro
 }
 
 var ServerCallerStillResolvesForTest = (*server).callerStillResolves
-
-func ServerCiReadHoldForTest(v *server) *func(ctx context.Context) (context.Context, context.CancelFunc) {
-	return &v.CiReadHold
-}
 
 func ServerClaimWalkBoundForTest(v *server) *time.Duration { return &v.ClaimWalkBound }
 

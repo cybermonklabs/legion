@@ -204,12 +204,11 @@ func TestAChangedApprovalCheckRunAsksOneDirectReadFromTheIntake(t *testing.T) {
 	t.Run("configured", func(t *testing.T) {
 		t.Parallel()
 		r := newCIRig(t, cievents.Default(), ciRigOptions{})
-		cieventstest.ServeForTest(t, r.pool)
+		cieventstest.ActivateLongAgo(t, r.pool)
 		ctx := context.Background()
 		window := []string{"octo-org/octo-repo"}
 		head := strings.Repeat("d", 40)
 		seedWindowLanePull(t, ctx, r.pool, window, "octo-org/octo-repo", 7, head, "ci-ok", check.Name)
-		cieventstest.ServeForTest(t, r.pool)
 		startWindowIntake(r, CIWindow{Repos: window, ApprovalCheck: check})
 		deliver := func(delivery string, runs ...windowLaneRun) {
 			t.Helper()
@@ -248,12 +247,11 @@ func TestAChangedApprovalCheckRunAsksOneDirectReadFromTheIntake(t *testing.T) {
 	t.Run("not configured", func(t *testing.T) {
 		t.Parallel()
 		r := newCIRig(t, cievents.Default(), ciRigOptions{})
-		cieventstest.ServeForTest(t, r.pool)
+		cieventstest.ActivateLongAgo(t, r.pool)
 		ctx := context.Background()
 		window := []string{"octo-org/octo-repo"}
 		head := strings.Repeat("e", 40)
 		seedWindowLanePull(t, ctx, r.pool, window, "octo-org/octo-repo", 7, head, "ci-ok", check.Name)
-		cieventstest.ServeForTest(t, r.pool)
 		startWindowIntake(r, CIWindow{Repos: window})
 		r.publish(windowLaneEnvelope(t, windowLaneRun{repo: "octo-org/octo-repo", sha: head, name: check.Name, id: 711, app: check.AppID,
 			status: "completed", conclusion: "success"}, "delivery-711"))

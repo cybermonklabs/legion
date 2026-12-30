@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const siblingChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n" +
@@ -2564,179 +2563,6 @@ func TestResultAgainstACICheckHoldingAResultIsRecorded(t *testing.T) {
 	}
 }
 
-func checkRunsRoute(serve http.HandlerFunc) apitest.GitHubRoute {
-	return apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", Handler: serve}
-}
-
-func resultsGitHubCheckRuns(t *testing.T) (http.Handler, *store.Store, *apitest.CheckRunsFake) {
-	t.Helper()
-	handler, database, fake, _ := resultsGitHubCheckRunsServed(t)
-	return handler, database, fake
-}
-
-func resultsGitHubCheckRunsServed(t *testing.T) (http.Handler, *store.Store, *apitest.CheckRunsFake, *api.ServerForTest) {
-	t.Helper()
-	fake := apitest.NewCheckRunsFake()
-	fake.Record = apitest.NewListenerCIRig(t)
-	options := testserver.ResultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, checkRunsRoute(fake.Serve))
-	options.StagedCI, options.CiRecords = true, fake.Record.Reader
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
-	return handler, database, fake, served
-}
-
-func assertUnread(t *testing.T, check displaymodel.CheckBlock, words ...string) {
-	t.Helper()
-	apitest.AssertCI(t, check, apitest.CiCheckRun, model.CIStateUnread, "github_unreadable",
-		apitest.CiUnconcludedLineOf(check.BlockID, apitest.CiCheckRun, "github_unreadable"))
-	for _, word := range words {
-		if !strings.Contains(check.CI.Detail, word) {
-			t.Fatalf("c1's detail %q does not carry %q", check.CI.Detail, word)
-		}
-	}
-	if strings.Contains(check.CI.Detail, "ghs_") {
-		t.Fatalf("c1's detail %q carries a token", check.CI.Detail)
-	}
-	if len(check.Results) != 0 || check.PassStands.Answer != model.PassStandsUnknown {
-		t.Fatalf("c1 holds %+v and pass_stands %+v, want no result and pass_stands unknown", check.Results, check.PassStands)
-	}
-}
-
-// A read Dispatch could not make is no verdict: GitHub's 500, a read held past the deadline and
-// a deployment holding no App key each leave the check with no result and a detail saying what
-// GitHub answered, never a pass and never a fail. The held read is cut at the deadline: the fake
-// answers a held read nothing until its caller gives up, and once the read has reached GitHub the
-// test ends the bound its context carries (holdCIReadBounds), as ciReadDeadline would, so that
-// bound is what ends it, and the detail names that deadline. The GitHub client's own bound on a
-// call (githubapp.RequestTimeout) is left as production sets it.
-func TestCIResultIsUnreadWhenGitHubCannotBeRead(t *testing.T) {
-	t.Parallel()
-	handler, database, fake, served := resultsGitHubCheckRunsServed(t)
-	issue := testserver.IssueInRepository(t, handler, "RESCU", "acme/widgets", "Unread")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
-	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
-	fake.Set(apitest.HeadCommit, apitest.CompletedRun(21, apitest.CiCheckRun, "success"))
-
-	fake.FailWith(http.StatusInternalServerError)
-	assertUnread(t, apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1"),
-		"status 500", "Server Error at the check runs of "+apitest.HeadCommit)
-
-	fake.FailWith(0)
-	bounds := testserver.HoldCIReadBounds(t, served)
-	held := fake.HoldEveryRead(t)
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/results", nil, "alice")
-	}()
-	testwait.Receive(t, "the read to reach GitHub", held.Entered)
-	bounds.Expire(t)
-	testwait.Receive(t, "the held read to see its context end", held.Cancelled)
-	response := testwait.Receive(t, "the results read to answer", answered)
-	if response.Code != http.StatusOK {
-		t.Fatalf("read the results of %s: status=%d body=%s", issue.Key, response.Code, response.Body.String())
-	}
-	assertUnread(t, apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, response), "c1"), "no answer within "+core.CiReadDeadlineForTest.String())
-
-	keyless, keylessDatabase, deps := testserver.NewTestServer(t, testserver.TestServerOptions{StagedCI: true})
-	if deps.GitHub != nil {
-		t.Fatalf("the fixture holds a GitHub client, want the deployment that holds no App key")
-	}
-	other := testserver.IssueInRepository(t, keyless, "RESCK", "acme/widgets", "No App key")
-	apitest.UploadDocument(t, keyless, "/api/v1/issues/"+other.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
-	apitest.WriteHead(t, keylessDatabase, "acme/widgets", 7, apitest.HeadCommit, "open", other.Key)
-	assertUnread(t, apitest.CheckOf(t, apitest.ReadResults(t, keyless, other.Key), "c1"), "no private key")
-}
-
-// GitHub's refusal of a read carries its body in the error as githubapp.ShownBody shows it, the
-// start of a page of check runs that may take 16 MiB and its size, and none of it reaches the
-// detail: the detail names the status and the `message` of a JSON body, read from the whole body,
-// names the status alone for a body that is not JSON, and is cut to 2,000 runes where the message
-// itself is longer.
-func TestCIResultDetailNamesTheStatusAndMessageOfALargeRefusal(t *testing.T) {
-	t.Parallel()
-	handler, database, fake := resultsGitHubCheckRuns(t)
-	issue := testserver.IssueInRepository(t, handler, "RESCB", "acme/widgets", "Large refusal")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
-	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
-	padding := strings.Repeat("x", 1<<20)
-	for _, test := range []struct {
-		name    string
-		status  int
-		body    string
-		words   []string
-		cut     bool
-		leftOut string
-	}{
-		{
-			name:   "a JSON body padded past a megabyte",
-			status: http.StatusBadGateway,
-			body:   `{"message":"Bad gateway at the check runs","documentation_url":"https://docs.github.com/rest","padding":"` + padding + `"}`,
-			words:  []string{"status 502: Bad gateway at the check runs."}, leftOut: "xxxxxxxx",
-		},
-		{
-			name:   "a megabyte that is not JSON",
-			status: http.StatusServiceUnavailable,
-			body:   "<html>" + padding + "</html>",
-			words:  []string{"status 503."}, leftOut: "<html>",
-		},
-		{
-			name:   "a message longer than the bound",
-			status: http.StatusInternalServerError,
-			body:   `{"message":"` + padding + `"}`,
-			words:  []string{"status 500: xxxxxxxx"}, cut: true,
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			fake.FailWithBody(test.status, test.body)
-			check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1")
-			assertUnread(t, check, test.words...)
-			runes := len([]rune(check.CI.Detail))
-			if runes > 2000 || (test.cut && runes != 2000) {
-				t.Fatalf("c1's detail is %d runes, want at most 2000 (exactly 2000 when cut)", runes)
-			}
-			if test.leftOut != "" && strings.Contains(check.CI.Detail, test.leftOut) {
-				t.Fatalf("c1's detail %q carries GitHub's body", check.CI.Detail)
-			}
-		})
-	}
-}
-
-// A rate limit carries GitHub's whole body in its error too, and none of it reaches the detail:
-// GitHub's 429, which needs no header to be a limit, is named by its status and the `message`
-// of its JSON body alone. The error's text ends with the body as githubapp.ShownBody shows it, and
-// that is what gives way to the message (githubapp.ErrorText), so a body padded far past ShownBody's
-// 512 characters is named by its message alone too, with none of its padding. Each case has a
-// server and a database of its own, so no limit one case's 429 leaves recorded holds a read of
-// the other.
-func TestCIResultDetailNamesTheStatusAndMessageOfARateLimit(t *testing.T) {
-	t.Parallel()
-	const fields = `{"message":"API rate limit exceeded for installation ID 1.","documentation_url":"https://docs.github.com/rest/rate-limit"`
-	padding := strings.Repeat("x", 1<<16)
-	for _, test := range []struct {
-		name string
-		body string
-	}{
-		{name: "a JSON body", body: fields + `}`},
-		{name: "a JSON body padded past the bound", body: fields + `,"padding":"` + padding + `"}`},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			handler, database, fake := resultsGitHubCheckRuns(t)
-			issue := testserver.IssueInRepository(t, handler, "RESCR", "acme/widgets", "Rate limit")
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
-			apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
-			fake.FailWithBody(http.StatusTooManyRequests, test.body)
-
-			check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1")
-			assertUnread(t, check, "(status 429)", "(status 429), next request in 1m0s: API rate limit exceeded for installation ID 1.")
-			if strings.Contains(check.CI.Detail, "documentation_url") || strings.Contains(check.CI.Detail, "{") ||
-				strings.Contains(check.CI.Detail, "xxxxxxxx") {
-				t.Fatalf("c1's detail %q carries GitHub's body", check.CI.Detail)
-			}
-		})
-	}
-}
-
 func assertDerived(t *testing.T, check displaymodel.CheckBlock, id int64, run, conclusion, verdict, sha string) displaymodel.CheckResult {
 	t.Helper()
 	if len(check.Results) != 1 {
@@ -3760,7 +3586,6 @@ func TestACIReadOfAStoredHeadRowSendsGitHubNoNameItDoesNotAllow(t *testing.T) {
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		App:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		GithubAPIBase: upstream,
-		StagedCI:      true,
 	})
 	issue := testserver.IssueInRepository(t, handler, "RESCB", "acme/widgets", "A stored head row GitHub does not allow")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))

@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -335,16 +333,13 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 	}
 }
 
-func TestDurableCIAtAMergedHeadSurvivesListenerExpiry(t *testing.T) {
+func TestDurableCIDecidesACheckAtAMergedHead(t *testing.T) {
 	t.Parallel()
 	const repo, block, job = "acme/widgets", "fixture", "runme"
-	listener := &listenerBridgeFixture{}
-	listener.Set(settledBridgeFixture(""), true, nil)
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: listener, StagedCI: true})
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	rig := apitest.NewCIRecordRig(t)
 	rig.Attach(database.Pool)
-	cieventstest.ServeForTest(t, database.Pool)
-	issue := testserver.IssueInRepository(t, handler, "CIDURABLE", repo, "Keep complete event evidence after the listener expires")
+	issue := testserver.IssueInRepository(t, handler, "CIDURABLE", repo, "Keep complete event evidence at a merged head")
 	apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		apitest.CiCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
@@ -354,7 +349,6 @@ func TestDurableCIAtAMergedHeadSurvivesListenerExpiry(t *testing.T) {
 		t.Fatalf("record against proved absence: %d %s", response.Code, response.Body.String())
 	}
 	id := apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
-	listener.Set(cistore.State{}, false, nil)
 	rig.Webhook(repo, apitest.HeadCommit, job, 22, "completed", "failure", apitest.CiRunCompletedAt)
 	settler := *api.NewCheckStatesSettlerForTest2(api.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, Evidence: core.DepsCiEvidenceForTest(deps), Dispatch: deps.DispatchChecks})
 	if _, err := api.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
@@ -396,7 +390,12 @@ func TestDurableCIAtAMergedHeadSurvivesListenerExpiry(t *testing.T) {
 		t.Fatalf("the later pass did not replace the failure marker: marker=%d run=%d err=%v", marked, supersedingRun, err)
 	}
 	apitest.WriteHead(t, database, repo, 71, apitest.HeadCommit, "closed", issue.Key)
-	if err := delivery.RecordMergedHeadCI(t.Context(), database.Pool, repo, 70, apitest.HeadCommit, settledBridgeFixture("success"), "settlement"); err != nil {
+	settled := cistore.State{Owner: "acme", Repo: "widgets", Number: "70", SHA: apitest.HeadCommit, RunsWhole: true,
+		Checks: map[string]cistore.Check{job: {
+			Name: job, AppID: contracts.GithubActionsAppID, SuiteID: "100", CheckRunID: 23, Status: "completed", Conclusion: "success",
+			StartedAt: ciRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt,
+		}}}
+	if err := delivery.RecordMergedHeadCI(t.Context(), database.Pool, repo, 70, apitest.HeadCommit, settled, "settlement"); err != nil {
 		t.Fatal(err)
 	}
 	rig.ActionsRun(repo, apitest.HeadCommit, job, 24, 24, "in_progress", "", later.Add(time.Hour).Format(time.RFC3339), "")
@@ -409,248 +408,134 @@ func TestDurableCIAtAMergedHeadSurvivesListenerExpiry(t *testing.T) {
 func TestGateFallbackKeepsGapsDistinctFromReadErrors(t *testing.T) {
 	t.Parallel()
 	const repo, block, job = "acme/widgets", "fixture", "runme"
-	t.Run("event", func(t *testing.T) {
-		t.Parallel()
-		r := newGateRig(t, apitest.CiCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
-		testserver.HoldRole(t, r.handler, r.issue, "tester", "ses-tester")
-		r.github.record.Webhook(repo, apitest.HeadCommit, "lint", 21, "completed", "success", apitest.CiRunCompletedAt)
-		if response := testserver.RecordResult(t, r.handler, r.issue, apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester"})); response.Code != http.StatusCreated {
-			t.Fatalf("record fallback: %d %s", response.Code, response.Body.String())
-		}
-		got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70)
-		if err != nil || !got.Read || len(got.Failing) != 0 || len(got.RecordUndecided) != 0 || !got.DependsOnCI {
-			t.Fatalf("verified absence at the gate: %+v (%v); want read and passing, resting on CI", got, err)
-		}
-		failed, _, _ := r.counted(errors.New("the database did not answer"))
-		if got, err := failed.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70); err != nil || got.Read ||
-			!slices.Equal(got.Failing, []string{block}) || len(got.RecordUndecided) != 0 {
-			t.Errorf("hard read error with fallback: %+v (%v); want Read=false, failing [%s], not record_undecided", got, err, block)
-		}
-		later := apitest.CiTime(t, apitest.CiRunCompletedAt).Add(time.Hour)
-		r.github.record.ActionsRun(repo, apitest.HeadCommit, job, 22, 202, "completed", "success", later.Format(time.RFC3339), later.Add(time.Minute).Format(time.RFC3339))
-		r.github.record.WorkflowRun(repo, apitest.HeadCommit, 202, apitest.CiWorkflowPath, "pull_request", 2202, 1, apitest.CiAttemptStartedAt)
-		r.github.record.ActionsRun(repo, apitest.HeadCommit, job, 23, 203, "completed", "failure", later.Format(time.RFC3339), later.Add(time.Minute).Format(time.RFC3339))
-		r.github.record.WorkflowRun(repo, apitest.HeadCommit, 203, ".github/workflows/nightly.yaml", "pull_request", 2203, 1, apitest.CiAttemptStartedAt)
-		if got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70); err != nil || !got.Read ||
-			!slices.Equal(got.Failing, []string{block}) || len(got.RecordUndecided) != 0 {
-			t.Errorf("ambiguous runs with fallback: %+v (%v); want Read=true, failing [%s], no record_undecided", got, err, block)
-		}
-		if check := r.gateCheckAt(t, apitest.HeadCommit, block); check.CI == nil || check.CI.Case != cichecks.CaseAmbiguous {
-			t.Errorf("ambiguous runs with fallback lost their CI case: %+v", check.CI)
-		}
-		r.github.record.ActionsRun(repo, apitest.HeadCommit, job, 24, 204, "in_progress", "", later.Add(time.Hour).Format(time.RFC3339), "")
-		if got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70); err != nil || !got.Read ||
-			!slices.Equal(got.Failing, []string{block}) || !slices.Equal(got.RecordUndecided, []string{block}) {
-			t.Errorf("record gap with fallback: %+v (%v); want Read=true and record_undecided [%s]", got, err, block)
-		}
-	})
-	t.Run("legacy", func(t *testing.T) {
-		t.Parallel()
-		f := &listenerBridgeFixture{}
-		f.Set(settledBridgeFixture(""), true, nil)
-		handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
-		issue := testserver.IssueInRepository(t, handler, "CIGATE", repo, "Gate keeps record gaps distinct from read errors")
-		apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
-		apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-			apitest.CiCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
-		testserver.HoldRole(t, handler, issue.Key, "tester", "ses-tester")
-		if response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester"})); response.Code != http.StatusCreated {
-			t.Fatalf("record fallback: %d %s", response.Code, response.Body.String())
-		}
-		gate := api.NewGateReader((*api.ServerDepsForTest(served)), nil)
-		if got, err := gate.ResultsAt(t.Context(), issue.Key, apitest.HeadCommit, repo, "main", 70); err != nil || !got.Read || len(got.Failing) != 0 {
-			t.Fatalf("verified absence at the legacy gate: %+v (%v); want read and passing", got, err)
-		}
-		f.Set(cistore.State{}, false, nil)
-		if got, err := gate.ResultsAt(t.Context(), issue.Key, apitest.HeadCommit, repo, "main", 70); err != nil || !got.Read ||
-			!slices.Equal(got.Failing, []string{block}) || !slices.Equal(got.RecordUndecided, []string{block}) {
-			t.Errorf("missing listener record with fallback: %+v (%v); want Read=true and record_undecided [%s]", got, err, block)
-		}
-		f.Set(cistore.State{}, false, &cistore.OverflowError{})
-		if got, err := gate.ResultsAt(t.Context(), issue.Key, apitest.HeadCommit, repo, "main", 70); err != nil || !got.Read ||
-			!slices.Equal(got.Failing, []string{block}) || !slices.Equal(got.RecordUndecided, []string{block}) {
-			t.Errorf("overflowed listener record with fallback: %+v (%v); want Read=true and record_undecided [%s]", got, err, block)
-		}
-		f.Set(cistore.State{}, false, errors.New("listener read interrupted"))
-		if got, err := gate.ResultsAt(t.Context(), issue.Key, apitest.HeadCommit, repo, "main", 70); err != nil || got.Read ||
-			!slices.Equal(got.Failing, []string{block}) || len(got.RecordUndecided) != 0 {
-			t.Errorf("hard listener read error with fallback: %+v (%v); want Read=false, failing [%s], not record_undecided", got, err, block)
-		}
-		pending := settledBridgeFixture("")
-		pending.Checks = map[string]cistore.Check{job: {
-			Name: job, AppID: contracts.GithubActionsAppID, SuiteID: "100", CheckRunID: 25,
-			Status: "in_progress", StartedAt: ciRunStartedAt, ObservedAt: apitest.CiRunCompletedAt,
-		}}
-		pending.SuiteFacts = bridgeSuiteFacts()
-		pending.SettledHash = ""
-		f.Set(pending, true, nil)
-		if got, err := gate.ResultsAt(t.Context(), issue.Key, apitest.HeadCommit, repo, "main", 70); err != nil || !got.Read ||
-			!slices.Equal(got.Failing, []string{block}) || len(got.RecordUndecided) != 0 {
-			t.Errorf("pending run with fallback: %+v (%v); want Read=true, failing [%s], no record_undecided", got, err, block)
-		}
-		body, _, err := api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, false, api.NewCIGateForTest(repo, 70), nil)
-		if err != nil || len(body.Checks) != 1 || body.Checks[0].CI == nil || body.Checks[0].CI.Case != core.CiCaseNotCompletedForTest {
-			t.Errorf("pending run with fallback lost its CI case: %+v (%v)", body.Checks, err)
-		}
-	})
+	r := newGateRig(t, apitest.CiCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
+	testserver.HoldRole(t, r.handler, r.issue, "tester", "ses-tester")
+	r.github.record.Webhook(repo, apitest.HeadCommit, "lint", 21, "completed", "success", apitest.CiRunCompletedAt)
+	if response := testserver.RecordResult(t, r.handler, r.issue, apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester"})); response.Code != http.StatusCreated {
+		t.Fatalf("record fallback: %d %s", response.Code, response.Body.String())
+	}
+	got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70)
+	if err != nil || !got.Read || len(got.Failing) != 0 || len(got.RecordUndecided) != 0 || !got.DependsOnCI {
+		t.Fatalf("verified absence at the gate: %+v (%v); want read and passing, resting on CI", got, err)
+	}
+	failed, _, _ := r.counted(errors.New("the database did not answer"))
+	if got, err := failed.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70); err != nil || got.Read ||
+		!slices.Equal(got.Failing, []string{block}) || len(got.RecordUndecided) != 0 {
+		t.Errorf("hard read error with fallback: %+v (%v); want Read=false, failing [%s], not record_undecided", got, err, block)
+	}
+	later := apitest.CiTime(t, apitest.CiRunCompletedAt).Add(time.Hour)
+	r.github.record.ActionsRun(repo, apitest.HeadCommit, job, 22, 202, "completed", "success", later.Format(time.RFC3339), later.Add(time.Minute).Format(time.RFC3339))
+	r.github.record.WorkflowRun(repo, apitest.HeadCommit, 202, apitest.CiWorkflowPath, "pull_request", 2202, 1, apitest.CiAttemptStartedAt)
+	r.github.record.ActionsRun(repo, apitest.HeadCommit, job, 23, 203, "completed", "failure", later.Format(time.RFC3339), later.Add(time.Minute).Format(time.RFC3339))
+	r.github.record.WorkflowRun(repo, apitest.HeadCommit, 203, ".github/workflows/nightly.yaml", "pull_request", 2203, 1, apitest.CiAttemptStartedAt)
+	if got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70); err != nil || !got.Read ||
+		!slices.Equal(got.Failing, []string{block}) || len(got.RecordUndecided) != 0 {
+		t.Errorf("ambiguous runs with fallback: %+v (%v); want Read=true, failing [%s], no record_undecided", got, err, block)
+	}
+	if check := r.gateCheckAt(t, apitest.HeadCommit, block); check.CI == nil || check.CI.Case != cichecks.CaseAmbiguous {
+		t.Errorf("ambiguous runs with fallback lost their CI case: %+v", check.CI)
+	}
+	r.github.record.ActionsRun(repo, apitest.HeadCommit, job, 24, 204, "in_progress", "", later.Add(time.Hour).Format(time.RFC3339), "")
+	if got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70); err != nil || !got.Read ||
+		!slices.Equal(got.Failing, []string{block}) || !slices.Equal(got.RecordUndecided, []string{block}) {
+		t.Errorf("record gap with fallback: %+v (%v); want Read=true and record_undecided [%s]", got, err, block)
+	}
 }
 
 func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
-	for _, eventMode := range []bool{false, true} {
-		name := "legacy"
-		if eventMode {
-			name = "event"
+	eventView := &savedHeadReader{}
+	statements := &requestStatements{}
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiEvidence: eventView, Tracer: statements})
+	eventView.inner = cievents.StoreReader{Queryer: database.Pool}
+	rig := apitest.NewCIRecordRig(t)
+	rig.Attach(database.Pool)
+	apitest.StoreCIChecksMap(t, database, repo, "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", nil,
+		map[string]int64{"CodeQL": ciCodeQLAppID}, map[string][]string{"old-codeql": {"CodeQL"}})
+	issue := testserver.IssueInRepository(t, handler, "CIAPP", repo, "Configured App skipped job accepts agent fallback")
+	apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		apitest.CiCheckBlock("direct", `negative_control="Make CodeQL fail." ci_check="CodeQL"`)+
+			apitest.CiCheckBlock("aliased", `negative_control="Make CodeQL fail." ci_check="old-codeql"`))
+	testserver.HoldRole(t, handler, issue.Key, "tester", "ses-tester")
+	rig.Webhook(repo, apitest.HeadCommit, "lint", 21, "completed", "success", apitest.CiRunCompletedAt)
+	rig.W().Runs(cieventstest.Run{Repo: repo, SHA: apitest.HeadCommit, Name: "CodeQL", ID: 31, SuiteID: 301,
+		AppID: ciCodeQLAppID, AppSlug: ciCodeQLAppSlug, Conclusion: "skipped",
+		StartedAt: apitest.CiTime(t, ciRunStartedAt), CompletedAt: apitest.CiTime(t, apitest.CiRunCompletedAt)})
+	rig.W().Suite(cieventstest.Suite{Repo: repo, SHA: apitest.HeadCommit, ID: 301, AppID: ciCodeQLAppID,
+		AppSlug: ciCodeQLAppSlug, Count: 1, StartedAt: apitest.CiTime(t, apitest.CiSuiteStartedAt)})
+	for _, block := range []string{"direct", "aliased"} {
+		preview := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results/dry-run",
+			apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester"}), "alice")
+		if preview.Code != http.StatusOK {
+			t.Fatalf("%s preview refused configured-App skip: %d %s", block, preview.Code, preview.Body.String())
 		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			var eventView *savedHeadReader
-			if eventMode {
-				eventView = &savedHeadReader{}
-			}
-			statements := &requestStatements{}
-			f := &listenerBridgeFixture{}
-			options := testserver.TestServerOptions{CiRecords: f, StagedCI: true, Tracer: statements}
-			if eventMode {
-				options.CiEvidence = eventView
-			}
-			handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
-			if eventMode {
-				eventView.inner = cievents.StoreReader{Queryer: database.Pool}
-			}
-			var rig *apitest.CiRecordRig
-			if eventMode {
-				rig = apitest.NewCIRecordRig(t)
-				rig.Attach(database.Pool)
-				cieventstest.ServeForTest(t, database.Pool)
-			}
-			apitest.StoreCIChecksMap(t, database, repo, "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", nil,
-				map[string]int64{"CodeQL": ciCodeQLAppID}, map[string][]string{"old-codeql": {"CodeQL"}})
-			issue := testserver.IssueInRepository(t, handler, "CIAPP", repo, "Configured App skipped job accepts agent fallback")
-			apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-				apitest.CiCheckBlock("direct", `negative_control="Make CodeQL fail." ci_check="CodeQL"`)+
-					apitest.CiCheckBlock("aliased", `negative_control="Make CodeQL fail." ci_check="old-codeql"`))
-			testserver.HoldRole(t, handler, issue.Key, "tester", "ses-tester")
-			if eventMode {
-				rig.Webhook(repo, apitest.HeadCommit, "lint", 21, "completed", "success", apitest.CiRunCompletedAt)
-				rig.W().Runs(cieventstest.Run{Repo: repo, SHA: apitest.HeadCommit, Name: "CodeQL", ID: 31, SuiteID: 301,
-					AppID: ciCodeQLAppID, AppSlug: ciCodeQLAppSlug, Conclusion: "skipped",
-					StartedAt: apitest.CiTime(t, ciRunStartedAt), CompletedAt: apitest.CiTime(t, apitest.CiRunCompletedAt)})
-				rig.W().Suite(cieventstest.Suite{Repo: repo, SHA: apitest.HeadCommit, ID: 301, AppID: ciCodeQLAppID,
-					AppSlug: ciCodeQLAppSlug, Count: 1, StartedAt: apitest.CiTime(t, apitest.CiSuiteStartedAt)})
-			} else {
-				state := settledBridgeFixture("")
-				state.Checks = map[string]cistore.Check{"CodeQL": {
-					Name: "CodeQL", AppID: "57789", SuiteID: "301", CheckRunID: 31,
-					Status: "completed", Conclusion: "skipped", StartedAt: ciRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt,
-				}}
-				state.SettledHash = state.Hash()
-				f.Set(state, true, nil)
-			}
-			for _, block := range []string{"direct", "aliased"} {
-				preview := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results/dry-run",
-					apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester"}), "alice")
-				if preview.Code != http.StatusOK {
-					t.Fatalf("%s preview refused configured-App skip: %d %s", block, preview.Code, preview.Body.String())
-				}
-				response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
-				if response.Code != http.StatusCreated {
-					t.Fatalf("%s write refused configured-App skip: %d %s", block, response.Code, response.Body.String())
-				}
-			}
-			apitest.ReadResults(t, handler, issue.Key)
-			unmarkedSince := statements.Mark()
-			read := apitest.ReadResults(t, handler, issue.Key)
-			for _, block := range []string{"direct", "aliased"} {
-				if check := apitest.CheckOf(t, read, block); check.PassStands.Answer != model.PassStandsYes {
-					t.Errorf("%s results read did not count fallback on configured-App skip: %+v", block, check.PassStands)
-				}
-			}
-			statements.Mu.Lock()
-			unmarkedQueries := 0
-			for _, stmt := range statements.Sent[unmarkedSince:] {
-				if strings.Contains(stmt.Sql, "result.ci_superseded") ||
-					strings.Contains(stmt.Sql, "select ci_superseded from check_results where") ||
-					strings.Contains(stmt.Sql, "select distinct check_version, check_sha256 from check_results") {
-					unmarkedQueries++
-				}
-			}
-			statements.Mu.Unlock()
-			if unmarkedQueries != 1 {
-				t.Errorf("two unmarked configured-App skipped fallbacks sent %d authority queries, want one shared query", unmarkedQueries)
-			}
-			gate := api.NewGateReader((*api.ServerDepsForTest(served)), nil)
-			if got, err := gate.ResultsAt(t.Context(), issue.Key, apitest.HeadCommit, repo, "main", 70); err != nil || !got.Read || len(got.Failing) != 0 {
-				t.Errorf("gate did not pass configured-App skip fallbacks: %+v (%v)", got, err)
-			}
-			if eventMode {
-				saved, err := eventView.inner.Read(t.Context(), repo, apitest.HeadCommit)
-				if err != nil {
-					t.Fatal(err)
-				}
-				rig.W().Runs(cieventstest.Run{Repo: repo, SHA: apitest.HeadCommit, Name: "CodeQL", ID: 32, SuiteID: 302,
-					AppID: ciCodeQLAppID, AppSlug: ciCodeQLAppSlug, Conclusion: "failure",
-					StartedAt: apitest.CiTime(t, apitest.CiRunCompletedAt).Add(time.Minute), CompletedAt: apitest.CiTime(t, apitest.CiRunCompletedAt).Add(2 * time.Minute)})
-				rig.W().Suite(cieventstest.Suite{Repo: repo, SHA: apitest.HeadCommit, ID: 302, AppID: ciCodeQLAppID,
-					AppSlug: ciCodeQLAppSlug, Count: 1, StartedAt: apitest.CiTime(t, apitest.CiRunCompletedAt)})
-				settler := *api.NewCheckStatesSettlerForTest2(api.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, Evidence: core.DepsCiEvidenceForTest(deps), Dispatch: deps.DispatchChecks})
-				if _, err := api.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
-					t.Fatal(err)
-				}
-				eventView.repo, eventView.sha, eventView.saved = repo, apitest.HeadCommit, &saved
-			} else {
-				failed := settledBridgeFixture("")
-				failed.Checks = map[string]cistore.Check{"CodeQL": {
-					Name: "CodeQL", AppID: "57789", SuiteID: "302", CheckRunID: 32,
-					Status: "completed", Conclusion: "failure", StartedAt: ciRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt,
-				}}
-				failed.SettledHash = failed.Hash()
-				f.Set(failed, true, nil)
-				settler := *api.NewCheckStatesSettlerForTest2(api.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, CiRecords: f, StagedCI: true})
-				if _, err := api.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
-					t.Fatal(err)
-				}
-				skipped := settledBridgeFixture("")
-				skipped.Checks = map[string]cistore.Check{"CodeQL": {
-					Name: "CodeQL", AppID: "57789", SuiteID: "301", CheckRunID: 31,
-					Status: "completed", Conclusion: "skipped", StartedAt: ciRunStartedAt, CompletedAt: apitest.CiRunCompletedAt, ObservedAt: apitest.CiRunCompletedAt,
-				}}
-				skipped.SettledHash = skipped.Hash()
-				f.Set(skipped, true, nil)
-			}
-			since := statements.Mark()
-			after := apitest.ReadResults(t, handler, issue.Key)
-			for _, block := range []string{"direct", "aliased"} {
-				if check := apitest.CheckOf(t, after, block); check.CI == nil || check.CI.State != model.CIStateUnread || check.PassStands.Answer != model.PassStandsUnknown {
-					t.Errorf("%s loaded supersession marker must veto without inventing a verdict: CI=%+v standing=%+v", block, check.CI, check.PassStands)
-				}
-			}
-			statements.Mu.Lock()
-			extra := 0
-			for _, stmt := range statements.Sent[since:] {
-				if strings.Contains(stmt.Sql, "result.ci_superseded") || strings.Contains(stmt.Sql, "select ci_superseded from check_results where") || strings.Contains(stmt.Sql, "select distinct check_version, check_sha256 from check_results") {
-					extra++
-				}
-			}
-			statements.Mu.Unlock()
-			if extra != 0 {
-				t.Errorf("already-loaded matching supersession markers sent %d extra supersession SQL queries, want 0", extra)
-			}
-			logs := &logtest.Buffer{}
-			gateDeps := (*api.ServerDepsForTest(served))
-			gateDeps.Logger = slog.New(slog.NewJSONHandler(logs, nil))
-			if got, err := api.NewGateReader(gateDeps, nil).ResultsAt(t.Context(), issue.Key, apitest.HeadCommit, repo, "main", 70); err != nil || !got.Read ||
-				!slices.Equal(got.Failing, []string{"direct", "aliased"}) {
-				t.Errorf("loaded marker gate must refuse both fallbacks: %+v (%v)", got, err)
-			}
-			if !eventMode {
-				if afterGapLog := logs.Lines("dispatch: merge gate: the listener's CI record cannot decide a check"); afterGapLog != "" {
-					t.Errorf("a complete record with a marker veto logged a missing-record fact: %s", afterGapLog)
-				}
-			}
-		})
+		response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
+		if response.Code != http.StatusCreated {
+			t.Fatalf("%s write refused configured-App skip: %d %s", block, response.Code, response.Body.String())
+		}
+	}
+	apitest.ReadResults(t, handler, issue.Key)
+	unmarkedSince := statements.Mark()
+	read := apitest.ReadResults(t, handler, issue.Key)
+	for _, block := range []string{"direct", "aliased"} {
+		if check := apitest.CheckOf(t, read, block); check.PassStands.Answer != model.PassStandsYes {
+			t.Errorf("%s results read did not count fallback on configured-App skip: %+v", block, check.PassStands)
+		}
+	}
+	statements.Mu.Lock()
+	unmarkedQueries := 0
+	for _, stmt := range statements.Sent[unmarkedSince:] {
+		if strings.Contains(stmt.Sql, "result.ci_superseded") ||
+			strings.Contains(stmt.Sql, "select ci_superseded from check_results where") ||
+			strings.Contains(stmt.Sql, "select distinct check_version, check_sha256 from check_results") {
+			unmarkedQueries++
+		}
+	}
+	statements.Mu.Unlock()
+	if unmarkedQueries != 1 {
+		t.Errorf("two unmarked configured-App skipped fallbacks sent %d authority queries, want one shared query", unmarkedQueries)
+	}
+	gate := api.NewGateReader((*api.ServerDepsForTest(served)), nil)
+	if got, err := gate.ResultsAt(t.Context(), issue.Key, apitest.HeadCommit, repo, "main", 70); err != nil || !got.Read || len(got.Failing) != 0 {
+		t.Errorf("gate did not pass configured-App skip fallbacks: %+v (%v)", got, err)
+	}
+	saved, err := eventView.inner.Read(t.Context(), repo, apitest.HeadCommit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.W().Runs(cieventstest.Run{Repo: repo, SHA: apitest.HeadCommit, Name: "CodeQL", ID: 32, SuiteID: 302,
+		AppID: ciCodeQLAppID, AppSlug: ciCodeQLAppSlug, Conclusion: "failure",
+		StartedAt: apitest.CiTime(t, apitest.CiRunCompletedAt).Add(time.Minute), CompletedAt: apitest.CiTime(t, apitest.CiRunCompletedAt).Add(2 * time.Minute)})
+	rig.W().Suite(cieventstest.Suite{Repo: repo, SHA: apitest.HeadCommit, ID: 302, AppID: ciCodeQLAppID,
+		AppSlug: ciCodeQLAppSlug, Count: 1, StartedAt: apitest.CiTime(t, apitest.CiRunCompletedAt)})
+	settler := *api.NewCheckStatesSettlerForTest2(api.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, Evidence: core.DepsCiEvidenceForTest(deps), Dispatch: deps.DispatchChecks})
+	if _, err := api.CheckStatesSettlerComputeForTest(&settler, t.Context(), issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	eventView.repo, eventView.sha, eventView.saved = repo, apitest.HeadCommit, &saved
+	since := statements.Mark()
+	after := apitest.ReadResults(t, handler, issue.Key)
+	for _, block := range []string{"direct", "aliased"} {
+		if check := apitest.CheckOf(t, after, block); check.CI == nil || check.CI.State != model.CIStateUnread || check.PassStands.Answer != model.PassStandsUnknown {
+			t.Errorf("%s loaded supersession marker must veto without inventing a verdict: CI=%+v standing=%+v", block, check.CI, check.PassStands)
+		}
+	}
+	statements.Mu.Lock()
+	extra := 0
+	for _, stmt := range statements.Sent[since:] {
+		if strings.Contains(stmt.Sql, "result.ci_superseded") || strings.Contains(stmt.Sql, "select ci_superseded from check_results where") || strings.Contains(stmt.Sql, "select distinct check_version, check_sha256 from check_results") {
+			extra++
+		}
+	}
+	statements.Mu.Unlock()
+	if extra != 0 {
+		t.Errorf("already-loaded matching supersession markers sent %d extra supersession SQL queries, want 0", extra)
+	}
+	if got, err := gate.ResultsAt(t.Context(), issue.Key, apitest.HeadCommit, repo, "main", 70); err != nil || !got.Read ||
+		!slices.Equal(got.Failing, []string{"direct", "aliased"}) {
+		t.Errorf("loaded marker gate must refuse both fallbacks: %+v (%v)", got, err)
 	}
 }
 

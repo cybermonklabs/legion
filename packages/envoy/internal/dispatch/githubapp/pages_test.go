@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/go-github/v93/github"
-
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -124,13 +122,6 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 		{"ReadInstallationRepositoriesByID", "/installation/repositories", `{"repositories":[{"full_name":"acme/one"}]}`, `{"repositories":[{"full_name":"acme/two"}]}`, func(c *Client) (int, error) {
 			items, err := c.ReadInstallationRepositoriesByID(ctx, 7)
 			return len(items), err
-		}},
-		{"ScanCommitCheckRuns", commitPath + "/check-runs", string(recordedPageBody(t, "link-pages-1.txt")), string(recordedPageBody(t, "link-pages-2.txt")), func(c *Client) (int, error) {
-			var items int
-			err := c.ScanCommitCheckRuns(ctx, "token", "acme", "widgets", "c0ffee", 100, func(page []github.CheckRun) {
-				items += len(page)
-			})
-			return items, err
 		}},
 		{"CommitStatusList", commitPath + "/statuses", `[{"id":1,"context":"one","state":"success"}]`, `[{"id":2,"context":"two","state":"pending"}]`, func(c *Client) (int, error) {
 			items, _, err := c.CommitStatusList(ctx, "token", "acme", "widgets", "c0ffee", nil, 10, nil)
@@ -335,8 +326,6 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			items, err := row.list(client)
 			wantItems, wantCalls := 2, int32(2)
 			switch row.name {
-			case "ScanCommitCheckRuns":
-				wantItems = 4
 			case "NewestIssueCloseEventSince":
 				wantItems, wantCalls = 1, 3
 			}
