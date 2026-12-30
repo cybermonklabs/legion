@@ -39,24 +39,24 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/5b00c56f-7be6-4575-8a18-94a847bb4f39/blocks",
+    request: "GET //stub/api/v1/artifacts/7a96c815-c13b-4eb3-8f3f-a511d2983daa/blocks",
     row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/5b00c56f-7be6-4575-8a18-94a847bb4f39/text",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1/asks?document=5b00c56f-7be6-4575-8a18-94a847bb4f39&include_issue_open=1&state=all",
+    request: "GET //stub/api/v1/artifacts/7a96c815-c13b-4eb3-8f3f-a511d2983daa/text",
     row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
   },
   {
     project: "stub",
     request:
-      "GET //stub/api/v1/issues/CORE-1/comments?artifact=5b00c56f-7be6-4575-8a18-94a847bb4f39&limit=100&order=activity",
+      "GET //stub/api/v1/issues/CORE-1/asks?document=7a96c815-c13b-4eb3-8f3f-a511d2983daa&include_issue_open=1&state=all",
+    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
+  },
+  {
+    project: "stub",
+    request:
+      "GET //stub/api/v1/issues/CORE-1/comments?artifact=7a96c815-c13b-4eb3-8f3f-a511d2983daa&limit=100&order=activity",
     row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
   },
   {
@@ -76,7 +76,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/me/documents/5b00c56f-7be6-4575-8a18-94a847bb4f39/read",
+    request: "GET //stub/api/v1/me/documents/7a96c815-c13b-4eb3-8f3f-a511d2983daa/read",
     row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
   },
   {
