@@ -23,10 +23,10 @@ type WorkingCopyStart struct {
 	Clock                          Clock
 	Log                            func(line string)
 	Deadline                       time.Time
-	// RunDirect runs a command as Prepare's run does, without the pod's git includes, as a push
-	// reads git's configuration (GitPushEnvironment), so git reads GitHub without the git cache's
-	// route. A command that cannot reach the cache's front runs again through it at once
-	// (directPastGitCache). Nil leaves each command to run alone.
+	// RunDirect runs a command as Prepare's run does, without the pod's git includes
+	// (WithoutPodGitIncludes), so git reads GitHub without the git cache's route. A git transfer
+	// that cannot reach the cache's front runs again through it at once (runPastGitCache). Nil, as
+	// when the environment includes nothing of the pod's, leaves each command to run once.
 	RunDirect func(args ...string) (string, error)
 }
 
@@ -323,24 +323,25 @@ func needOriginCommit(ctx context.Context, git func(args ...string) (string, err
 	return nil
 }
 
-// runPastGitCache is run, except that a command that could not reach the git cache's front, or
-// resolve its name, runs again at once and once through direct (directPastGitCache). A command
-// that reads no remote never fails so, so it runs once as before.
+// runPastGitCache is run, except that a git transfer that could not reach the git cache's front, or
+// resolve its name, runs again at once and once through direct (pastGitCache), as a pod runner runs
+// it (execRunner.Run). `legion working-copy` runs its commands through RunCommand, not a Runner, so
+// this applies the same rule to its closures; direct shares run's budget and deadline.
 func runPastGitCache(log func(string), run, direct func(args ...string) (string, error)) func(args ...string) (string, error) {
 	if direct == nil {
 		return run
 	}
 	return func(args ...string) (string, error) {
-		var out string
-		through := func(runner func(args ...string) (string, error)) func() (Result, error) {
-			return func() (Result, error) {
-				var err error
-				out, err = runner(args...)
-				return exitOf(err), err
-			}
+		out, err := run(args...)
+		if err == nil {
+			return out, nil
 		}
-		_, err := directPastGitCache(log, filepath.Base(args[0])+" "+strings.Join(args[1:], " "), through(run), through(direct))
-		return out, err
+		transfer, past := pastGitCache(args, exitOf(err))
+		if !past {
+			return out, err
+		}
+		log(pastGitCacheLine(transfer))
+		return direct(args...)
 	}
 }
 

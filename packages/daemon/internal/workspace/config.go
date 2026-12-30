@@ -163,6 +163,9 @@ type execRunner struct {
 	podGitConfig bool
 	enter        func(*syscall.SysProcAttr)
 	graceNow     func() time.Time
+	// log takes the line a pod runner writes when it runs a git transfer again past the git cache
+	// (pastGitCache); nil writes it to the process's standard error.
+	log func(line string)
 }
 
 func NewRunner(start procgroup.Starter, timeout time.Duration, tools map[string]string) Runner {
@@ -185,7 +188,36 @@ func (r execRunner) Timeout() time.Duration {
 	return r.timeout
 }
 
+// Run runs command. A pod runner runs a git transfer once more, at once and within what is left of
+// the command's own time limit, without the pod's git includes, when git could not reach the git
+// cache's front (pastGitCache) and the command's git configuration includes such an include; the
+// caller gets the second run's result.
 func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
+	began := time.Now()
+	result, err := r.runOnce(ctx, command)
+	if err != nil || !r.podGitConfig || command.withoutPodIncludes || ctx.Err() != nil {
+		return result, err
+	}
+	transfer, past := pastGitCache(command.Argv, result)
+	left := command.Timeout - time.Since(began)
+	if !past || left <= 0 {
+		return result, err
+	}
+	if routed, envErr := r.env(command); envErr != nil {
+		return result, err
+	} else if _, leftOut, envErr := WithoutPodGitIncludes(routed); envErr != nil || !leftOut {
+		return result, err
+	}
+	log := r.log
+	if log == nil {
+		log = func(line string) { fmt.Fprintln(os.Stderr, "workspace: "+line) }
+	}
+	log(pastGitCacheLine(transfer))
+	command.withoutPodIncludes, command.Timeout = true, left
+	return r.runOnce(ctx, command)
+}
+
+func (r execRunner) runOnce(ctx context.Context, command Command) (Result, error) {
 	if command.Timeout <= 0 {
 		return Result{}, fmt.Errorf("workspace command has no timeout: %s", strings.Join(command.Argv, " "))
 	}
@@ -259,26 +291,9 @@ func (r execRunner) child(ctx context.Context, command Command) (*exec.Cmd, func
 	}
 	child := exec.CommandContext(ctx, executable, args...)
 	child.Dir = command.Dir
-	environ := r.environ
-	if environ == nil {
-		environ = os.Environ()
-	}
-	base := merge(runtime.WithoutNATSSeeds(environ), transportEnvironment)
-	if !r.podGitConfig {
-		base = slices.DeleteFunc(base, isGitConfigPair)
-	}
-	env, err := mergeGitConfigEnvironment(base, command.Env)
+	env, err := r.env(command)
 	if err != nil {
 		return nil, nil, err
-	}
-	env, err = pinGitConfig(without(env, "GIT_CONFIG_PARAMETERS"))
-	if err != nil {
-		return nil, nil, err
-	}
-	if command.withoutPodIncludes {
-		if env, err = GitPushEnvironment(env); err != nil {
-			return nil, nil, err
-		}
 	}
 	child.Env = env
 	graceNow := r.graceNow
@@ -290,6 +305,30 @@ func (r execRunner) child(ctx context.Context, command Command) (*exec.Cmd, func
 		r.enter(child.SysProcAttr)
 	}
 	return child, killed, nil
+}
+
+// env is the environment command runs in.
+func (r execRunner) env(command Command) ([]string, error) {
+	environ := r.environ
+	if environ == nil {
+		environ = os.Environ()
+	}
+	base := merge(runtime.WithoutNATSSeeds(environ), transportEnvironment)
+	if !r.podGitConfig {
+		base = slices.DeleteFunc(base, isGitConfigPair)
+	}
+	env, err := mergeGitConfigEnvironment(base, command.Env)
+	if err != nil {
+		return nil, err
+	}
+	env, err = pinGitConfig(without(env, "GIT_CONFIG_PARAMETERS"))
+	if err != nil {
+		return nil, err
+	}
+	if command.withoutPodIncludes {
+		env, _, err = WithoutPodGitIncludes(env)
+	}
+	return env, err
 }
 
 type guardedWorkspace struct {
@@ -540,6 +579,13 @@ func RoleGitEnvironment(container, launch []string) ([]string, error) {
 // itself goes: a further `-c include.path=/dev/null` adds an include and leaves the route's
 // (TestOnlyLeavingThePairOutTakesTheRouteAway). env itself is not changed.
 func GitPushEnvironment(env []string) ([]string, error) {
+	direct, _, err := WithoutPodGitIncludes(env)
+	return direct, err
+}
+
+// WithoutPodGitIncludes is GitPushEnvironment(env), and whether that left out an include env's git
+// configuration held: whether git reads it without a route of the pod's.
+func WithoutPodGitIncludes(env []string) (direct []string, leftOut bool, err error) {
 	var marker string
 	for _, entry := range env {
 		if value, ok := strings.CutPrefix(entry, PodGitIncludesEnv+"="); ok {
@@ -547,53 +593,112 @@ func GitPushEnvironment(env []string) ([]string, error) {
 		}
 	}
 	if marker == "" {
-		return env, nil
+		return env, false, nil
 	}
 	var includes []string
 	if err := json.Unmarshal([]byte(marker), &includes); err != nil {
-		return nil, errors.New("invalid pod Git include list")
+		return nil, false, errors.New("invalid pod Git include list")
 	}
 	count, err := gitConfigCount(env)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	pairs, err := readGitConfigPairs(env, count)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	pairs = slices.DeleteFunc(pairs, func(pair [2]string) bool {
+	kept := slices.DeleteFunc(slices.Clone(pairs), func(pair [2]string) bool {
 		return strings.EqualFold(pair[0], "include.path") && slices.Contains(includes, pair[1])
 	})
 	base := slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
 		return isGitConfigPair(entry) || strings.HasPrefix(entry, PodGitIncludesEnv+"=")
 	})
-	return appendGitConfig(base, 0, pairs), nil
+	return appendGitConfig(base, 0, kept), len(kept) < len(pairs), nil
 }
 
 // gitCacheFrontHost is the host of the git cache's front, where the route a routed pod includes
 // sends every https://github.com/ URL (lattice gitcache/client/routes.on.gitconfig).
 const gitCacheFrontHost = "git-cache.git-cache.svc.cluster.local"
 
-// gitCacheFrontUnreached matches git's report that it could not connect to the cache's front, or
-// could not resolve its name. curl prints the first for a refused connection and for a connect that
-// timed out alike. jj passes git's report on after a line of its own and exits 1, where git exits 128.
-var gitCacheFrontUnreached = regexp.MustCompile(`unable to access '[^']*': (?:Failed to connect to ` +
-	regexp.QuoteMeta(gitCacheFrontHost) + ` port |Could not resolve host: ` + regexp.QuoteMeta(gitCacheFrontHost) + `(?:\s|$))`)
+// frontUnreached matches libcurl's report that it could not connect to the cache's front, or could
+// not resolve its name. libcurl prints the first for a refused connection and for a connect that
+// timed out alike, and translates neither.
+var frontUnreached = regexp.MustCompile(`(?:Failed to connect to ` + regexp.QuoteMeta(gitCacheFrontHost) +
+	` port |Could not resolve host: ` + regexp.QuoteMeta(gitCacheFrontHost) + `(?:\s|$))`)
 
-// directPastGitCache runs one attempt through the pod's git configuration, the git cache's route
-// among it. When git could not connect to the cache's front, or could not resolve its name, it runs
-// direct, the same attempt without the pod's includes (GitPushEnvironment), at once and once, and
-// returns what that gives. So a caller's transientRetries backs off only on a failure of the
-// direct attempt, or on a failure of the route other than an unreached front: a timeout, a cut
-// stream or a 5xx. A nil direct leaves the routed attempt's result.
-func directPastGitCache(log func(string), verb string, routed, direct func() (Result, error)) (Result, error) {
-	result, err := routed()
-	if err == nil || direct == nil || result.TimedOut || result.ExitCode == 0 || !gitCacheFrontUnreached.MatchString(result.Stderr) {
-		return result, err
+// gitCacheFrontUnreached says whether a line of stderr reports that git could not reach the cache's
+// front (frontUnreached). A line the remote sent (remote: …) does not count. jj passes git's report
+// on after a line of its own and exits 1, where git exits 128.
+func gitCacheFrontUnreached(stderr string) bool {
+	for _, line := range strings.FieldsFunc(stderr, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		if !strings.HasPrefix(line, "remote:") && frontUnreached.MatchString(line) {
+			return true
+		}
 	}
-	log(fmt.Sprintf("%s could not reach the git cache's front at %s; running it again at once without the pod's git includes: %s",
-		verb, gitCacheFrontHost, strings.ReplaceAll(strings.TrimSpace(result.Stderr), "\n", " | ")))
-	return direct()
+	return false
+}
+
+// pastGitCache says whether argv, which finished as result, runs again at once without the pod's
+// git includes (WithoutPodGitIncludes): it is a git transfer (gitTransfer), and git could not
+// connect to the git cache's front or resolve its name. The second run reads GitHub directly, and
+// a caller's retries back off only on its failure, or on a failure of the route other than an
+// unreached front: a timeout, a cut stream or a 5xx. It names the transfer for the log line.
+func pastGitCache(argv []string, result Result) (string, bool) {
+	transfer, ok := gitTransfer(argv)
+	return transfer, ok && !result.TimedOut && result.ExitCode != 0 && gitCacheFrontUnreached(result.Stderr)
+}
+
+// pastGitCacheLine is the line logged when transfer runs again past the git cache. It holds no
+// output of git's: the caller scrubs the second run's output of credentials, and this line goes
+// out before that.
+func pastGitCacheLine(transfer string) string {
+	return transfer + " could not reach the git cache's front at " + gitCacheFrontHost + "; running it again at once without the pod's git includes"
+}
+
+// gitTransfer names the transfer argv runs when it reads a remote through git's HTTP transport: git
+// fetch, clone or ls-remote, or jj git fetch or clone. A push is none of them: the image's git
+// already pushes without the pod's includes (docker/git).
+func gitTransfer(argv []string) (string, bool) {
+	if len(argv) == 0 {
+		return "", false
+	}
+	switch filepath.Base(argv[0]) {
+	case "git":
+		sub := subcommands(argv[1:], gitValueOptions, 1)
+		if len(sub) == 1 && (sub[0] == "fetch" || sub[0] == "clone" || sub[0] == "ls-remote") {
+			return "git " + sub[0], true
+		}
+	case "jj":
+		sub := subcommands(argv[1:], jjValueOptions, 2)
+		if len(sub) == 2 && sub[0] == "git" && (sub[1] == "fetch" || sub[1] == "clone") {
+			return "jj git " + sub[1], true
+		}
+	}
+	return "", false
+}
+
+// gitValueOptions are git's global options that take their value as the next argument (docker/git).
+var gitValueOptions = []string{"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source", "--shallow-file"}
+
+// jjValueOptions are jj's options that take their value as the next argument and may come before
+// its subcommand.
+var jjValueOptions = []string{"-R", "--repository", "--at-op", "--at-operation", "--color", "--config", "--config-toml", "--config-file"}
+
+// subcommands is the first n arguments of args that are not options or the values of options.
+func subcommands(args, valueOptions []string, n int) []string {
+	var found []string
+	for i := 0; i < len(args) && len(found) < n; i++ {
+		switch arg := args[i]; {
+		case slices.Contains(valueOptions, arg):
+			i++
+		case arg == "--":
+			return found
+		case strings.HasPrefix(arg, "-"):
+		default:
+			found = append(found, arg)
+		}
+	}
+	return found
 }
 
 func mergeGitConfigEnvironment(base, command []string) ([]string, error) {

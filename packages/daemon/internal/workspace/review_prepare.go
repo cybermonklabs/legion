@@ -463,7 +463,7 @@ func (store *reviewObjectStore) fetchAbsentCommits(ctx context.Context, origin R
 	for _, id := range fetch.ids {
 		result, checkErr := store.gitRun(ctx, store.objects, "", "cat-file", "-e", id)
 		if checkErr != nil || result.ExitCode != 0 {
-			if fetch.have == "" {
+			if fetch.have == "" || rejected.network {
 				return err
 			}
 			fetch.have = ""
@@ -481,7 +481,13 @@ type reviewFetch struct {
 	deadline time.Time
 }
 
-type reviewNegotiatedFetchError struct{ err error }
+// reviewNegotiatedFetchError is a failed fetch that offered a negotiation tip. When the commits are
+// still absent, fetchAbsentCommits fetches again without the tip, unless the fetch failed on the
+// network (network, transientCloneFailure): its retries already ran, and a tip does not cause that.
+type reviewNegotiatedFetchError struct {
+	err     error
+	network bool
+}
 
 func (e *reviewNegotiatedFetchError) Error() string { return e.err.Error() }
 func (e *reviewNegotiatedFetchError) Unwrap() error { return e.err }
@@ -497,16 +503,10 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 		return fmt.Errorf("review origin is not HTTPS or a local repository")
 	}
 	retries := transientRetries{verb: "review fetch", clock: store.clock, log: store.log, deadline: fetch.deadline}
-	return retries.run(ctx, func() (Result, error) {
-		return directPastGitCache(store.log, retries.verb,
-			func() (Result, error) { return store.fetchCommitsOnce(ctx, origin, protocol, fetch, false) },
-			func() (Result, error) { return store.fetchCommitsOnce(ctx, origin, protocol, fetch, true) })
-	})
+	return retries.run(ctx, func() (Result, error) { return store.fetchCommitsOnce(ctx, origin, protocol, fetch) })
 }
 
-// fetchCommitsOnce runs one fetch of the review commits; direct leaves the pod's git includes, the
-// git cache's route among them, out of its configuration (directPastGitCache).
-func (store *reviewObjectStore) fetchCommitsOnce(ctx context.Context, origin ReviewOrigin, protocol string, fetch reviewFetch, direct bool) (Result, error) {
+func (store *reviewObjectStore) fetchCommitsOnce(ctx context.Context, origin ReviewOrigin, protocol string, fetch reviewFetch) (Result, error) {
 	cred, err := origin.credential()
 	if err != nil {
 		return Result{}, fmt.Errorf("prepare the read credential for the pinned review commits: %w", err)
@@ -535,7 +535,7 @@ func (store *reviewObjectStore) fetchCommitsOnce(ctx context.Context, origin Rev
 	if run == nil {
 		run = store.run
 	}
-	result, runErr := run.Run(ctx, Command{Argv: args, Env: env, Dir: store.metadata, Timeout: CloneTimeout, withoutPodIncludes: direct})
+	result, runErr := runCommandTimeout(ctx, run, args, env, store.metadata, CloneTimeout)
 	if err := os.Remove(store.shallow); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Result{}, fmt.Errorf("clear the review fetch boundary: %w", err)
 	}
@@ -545,8 +545,8 @@ func (store *reviewObjectStore) fetchCommitsOnce(ctx context.Context, origin Rev
 		if runErr != nil {
 			return Result{}, fetchErr
 		}
-		if fetch.have != "" && !result.TimedOut && result.ExitCode != 0 && !transientCloneFailure(result) {
-			return result, &reviewNegotiatedFetchError{fetchErr}
+		if fetch.have != "" && !result.TimedOut && result.ExitCode != 0 {
+			return result, &reviewNegotiatedFetchError{err: fetchErr, network: transientCloneFailure(result)}
 		}
 		return result, fetchErr
 	}
