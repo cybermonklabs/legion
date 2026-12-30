@@ -34,13 +34,7 @@ import {
 } from "../shell/keymap-catalogue";
 import { changedActionKeys } from "../shell/keymap-keys";
 import { refusalOf } from "../shell/keymap-refusal";
-import {
-  KeyHints,
-  kbdClass,
-  SCOPE_LABELS,
-  SCOPE_ORDER,
-  SHORTCUTS_SECTION_ID,
-} from "../shell/ShortcutHelp";
+import { kbdClass, SCOPE_LABELS, SCOPE_ORDER, SHORTCUTS_SECTION_ID } from "../shell/ShortcutHelp";
 
 /** One action as the section lists it. */
 interface ListedAction {
@@ -477,7 +471,9 @@ export function KeyboardShortcutsSection(): ReactNode {
                             </span>
                           );
                         })}
-                        {fixed.length === 0 ? null : <KeyHints keys={fixed} />}
+                        {fixed.map((key) => (
+                          <KeyText key={key} keys={key} />
+                        ))}
                         {keys.length === 0 && fixed.length === 0 ? (
                           <span className={`italic ${textMutedOnCanvas}`}>No key</span>
                         ) : null}
