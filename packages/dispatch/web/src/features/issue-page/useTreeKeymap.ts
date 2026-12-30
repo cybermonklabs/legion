@@ -61,6 +61,8 @@ const KEYED_CONTROLS = [
   '[data-row-act="answer"]',
 ].join(", ");
 
+const HELD = '[aria-disabled="true"], :disabled';
+
 function pressedByAKey(control: HTMLElement): boolean {
   if (control.matches(KEYED_CONTROLS)) return true;
   const words = control.textContent;
@@ -170,7 +172,10 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     const chips = [...row.querySelectorAll<HTMLElement>("[data-node-chip] a[href]")];
     const rest = [...row.querySelectorAll<HTMLElement>("a[href]")];
     const controls = [...row.querySelectorAll<HTMLElement>("button, summary")].filter(
-      (control) => control.tabIndex < 0 && !control.matches(":disabled") && !pressedByAKey(control)
+      (control) =>
+        control.tabIndex < 0 &&
+        (control === document.activeElement || !control.matches(HELD)) &&
+        !pressedByAKey(control)
     );
     return [...chips, ...rest.filter((link) => !chips.includes(link)), ...controls];
   };
