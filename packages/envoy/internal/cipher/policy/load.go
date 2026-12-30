@@ -896,9 +896,8 @@ func (l Loader) secret(ctx context.Context, slug string, ls secretstore.Listing,
 // kinds (the profiles file's, Loader.Profiles), after every other tag, so the type and max-grant
 // they weigh are read, and before the value, which only a fault no tag can fix is checked after:
 // proxy-narrowed, whose one value is "true" (ReasonProxyNarrowedMalformed); and proxy, which names
-// a kind the file declares (Profiles.Kinds, ReasonProxyKindUnknown), never a kind a file of no
-// kinds serves a proxy block behind (readsBlocks), whose ways hold the way the secret's type
-// takes (WayOf, ReasonProxyWay) and whose max_grant the secret's max-grant is within
+// a kind the file declares (Profiles.Kinds, ReasonProxyKindUnknown), whose ways hold the way the
+// secret's type takes (WayOf, ReasonProxyWay) and whose max_grant the secret's max-grant is within
 // (kindMaxGrant, ReasonProxyMaxGrant). A secret behind a kind takes that kind, its way, and the
 // fingerprint of its proxy tags, its kind's allow and its scopes tag (proxyDigest), which ends the
 // grants of its name when either tag, that allow or its scopes change, and is then held to the
