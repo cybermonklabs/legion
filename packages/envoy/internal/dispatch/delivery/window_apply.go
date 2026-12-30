@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -139,11 +140,13 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		if body.Event == "push" {
 			ref := "refs/heads/" + strings.TrimPrefix(marker.ObjectName, "refs/heads/")
 			p := map[string]string{"kind": "push", "repo": repo, "ref": ref, "before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}
-			if payload["kind"] == "push" && payload["ref"] == ref && payload["before"] == marker.Before {
-				for _, key := range []string{contracts.GithubPushForcedField, "pushed_at"} {
-					if value := payload[key]; value != "" {
-						p[key] = value
-					}
+			if windowPushMarkerFields(repos, repo, ref, marker, payload) {
+				p["after"] = payload["after"]
+				if forced := payload[contracts.GithubPushForcedField]; forced == "true" || forced == "false" {
+					p[contracts.GithubPushForcedField] = forced
+				}
+				if pushedAt := payload["pushed_at"]; pushedAt != "" {
+					p["pushed_at"] = pushedAt
 				}
 			}
 			return windowSource{repo: repo, p: p}, nil
@@ -199,6 +202,16 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		return windowSource{}, nil
 	}
 	return windowSource{repo: repo, p: p, readinessPolicy: policy}, nil
+}
+
+// windowPushMarkerFields reports whether payload holds the listener's fields of the push that marker
+// stands for: the same repository, branch, and old and new tips. The marker keeps no zero new tip,
+// so a branch deletion matches fields whose new tip is the zero commit ID.
+func windowPushMarkerFields(repos []string, repo, ref string, marker *contracts.EnvelopeGithubBodyOmitted, payload map[string]string) bool {
+	fieldsRepo, ok := windowRepoOf(repos, payload["repo"])
+	after := payload["after"]
+	return ok && fieldsRepo == repo && payload["kind"] == "push" && payload["ref"] == ref && payload["before"] == marker.Before &&
+		(after == marker.HeadSha || marker.HeadSha == "" && commitid.Zero(after))
 }
 
 func windowPayloadSource(repos []string, payload map[string]string, fields map[string]json.RawMessage) windowSource {
