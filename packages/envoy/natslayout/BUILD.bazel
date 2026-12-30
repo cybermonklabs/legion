@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "catchup.go",
         "declared.go",
+        "file_entry.go",
         "graph_digest.go",
         "hub_link.go",
         "layout.go",
@@ -35,6 +36,7 @@ go_test(
     name = "natslayout_test",
     size = "small",
     srcs = [
+        "file_entry_test.go",
         "graph_digest_test.go",
         "hub_link_test.go",
         "launcher_conforacle_linux_test.go",
@@ -49,6 +51,7 @@ go_test(
         "//packages/envoy/infra/core:testdata/authorization-callout-private.golden",  # keep
         "//packages/envoy/infra/core:testdata/authorization-callout-private-before-timeout.golden",  # keep
         "//packages/envoy/infra/core:testdata/authorization-containment.golden",  # keep
+        "//packages/envoy/infra/core:testdata/authorization-login-level-1.golden",  # keep
         "//packages/envoy/infra/core:testdata/authorization-no-callout-before-timeout.golden",  # keep
     ],
     embed = [":natslayout"],
@@ -88,6 +91,7 @@ go_tagged_test(
         "//packages/envoy/infra/core:testdata/authorization-callout-private.golden",
         "//packages/envoy/infra/core:testdata/authorization-callout-private-before-timeout.golden",
         "//packages/envoy/infra/core:testdata/authorization-containment.golden",
+        "//packages/envoy/infra/core:testdata/authorization-login-level-1.golden",
         "//packages/envoy/infra/core:testdata/authorization-no-callout-before-timeout.golden",
         "//packages/envoy/natslayout/conforacletest",
         "@bubblewrap//:bwrap",

@@ -3,7 +3,7 @@
 # must fail: TestAHubThatLetsAClientInHoldsNoLink/an_auth_service_that_hears_more
 --- a/packages/envoy/natslayout/hub_link.go
 +++ b/packages/envoy/natslayout/hub_link.go
-@@ -355,7 +355,7 @@
+@@ -395,7 +395,7 @@
  
  func allowsOnly(rules any, judged func(entry string) bool) bool {
  	entries, _ := lowerFields(rules)["allow"].([]any)

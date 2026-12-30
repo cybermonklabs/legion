@@ -1,11 +1,12 @@
-// Package natscensus reads what each declared server of a NATS cluster holds, for the writer
+// Package natscensus reads what each declared server of a NATS cluster holds. Read is for the writer
 // hold's census: every connection, with the account the server holds it in, the user it
 // authenticated as and the name its CONNECT chose, and the graph of every account the server lists,
 // its imports, exports and mappings. It reads them through the system account's two PING requests,
 // CONNZ and ACCOUNTZ (natsgrant.HoldCensusConnz, natsgrant.HoldCensusAccountz), on a connection the
 // auth service admitted under natsgrant.HoldCensus, and returns them as the servers report them: it
 // judges no connection, and refuses a census it cannot complete (ErrPartial) rather than return a
-// part of one.
+// part of one. ReadAccounts is for a comparison of the accounts that each server runs with those of
+// the cluster's file, and reads ACCOUNTZ alone.
 package natscensus
 
 import (
@@ -191,12 +192,13 @@ func (o Options) withDefaults() (Options, error) {
 }
 
 type reader struct {
-	nc *nats.Conn
-	o  Options
+	nc         *nats.Conn
+	o          Options
+	anyAccount bool
 }
 
 type pass struct {
-	id       string
+	identity ServerIdentity
 	accounts []string
 }
 
@@ -227,7 +229,7 @@ func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
 		if err != nil {
 			return nil, err
 		}
-		passes[name] = pass{id: a.Server.ID, accounts: accounts}
+		passes[name] = pass{identity: a.identity(), accounts: accounts}
 	}
 	loud := len(problems) > 0
 	for _, server := range r.o.Servers {
@@ -255,7 +257,7 @@ func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
 
 func (r reader) server(ctx context.Context, server string, p pass) ([]Connection, []AccountGraph, error) {
 	for restarts := 0; ; {
-		connections, err := r.connections(ctx, server, p.id, p.accounts)
+		connections, err := r.connections(ctx, server, p.identity.ID, p.accounts)
 		var graphs []AccountGraph
 		if err == nil {
 			graphs, err = r.accounts(ctx, server, p)
@@ -289,7 +291,7 @@ func (r reader) accountList(ctx context.Context, server string) (pass, error) {
 	if err != nil {
 		return pass{}, err
 	}
-	return pass{id: a.Server.ID, accounts: accounts}, nil
+	return pass{identity: a.identity(), accounts: accounts}, nil
 }
 
 func (r reader) connections(ctx context.Context, server, id string, accounts []string) ([]Connection, error) {
@@ -338,7 +340,7 @@ func (r reader) connections(ctx context.Context, server, id string, accounts []s
 
 func (r reader) undeclared(server string, accounts []string) error {
 	for _, account := range accounts {
-		if account != systemAccount && account != globalAccount && !slices.Contains(r.o.Accounts, account) {
+		if !r.anyAccount && account != systemAccount && account != globalAccount && !slices.Contains(r.o.Accounts, account) {
 			return fmt.Errorf("%w: %q lists the account %q, which is not declared", ErrPartial, server, account)
 		}
 	}
@@ -347,7 +349,29 @@ func (r reader) undeclared(server string, accounts []string) error {
 
 func (r reader) accounts(ctx context.Context, server string, p pass) ([]AccountGraph, error) {
 	r.o.seam.beforeAccounts(server)
-	accounts := slices.Sorted(slices.Values(p.accounts))
+	graphs := make([]AccountGraph, 0, len(p.accounts))
+	err := r.eachAccount(ctx, server, p.accounts, func(account string, a answer) error {
+		if a.Server.ID != p.identity.ID {
+			return restartedAs(server, a.Server.ID, p.identity.ID)
+		}
+		graph, err := decodeAccountGraph(server, a)
+		if err != nil {
+			return err
+		}
+		if graph.Account != account {
+			return anotherAccount(server, account, graph.Account)
+		}
+		graphs = append(graphs, graph)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return graphs, nil
+}
+
+func (r reader) eachAccount(ctx context.Context, server string, accounts []string, take func(account string, a answer) error) error {
+	accounts = slices.Sorted(slices.Values(accounts))
 	answers, errs := make([]answer, len(accounts)), make([]error, len(accounts))
 	var asks sync.WaitGroup
 	for i, account := range accounts {
@@ -356,33 +380,24 @@ func (r reader) accounts(ctx context.Context, server string, p pass) ([]AccountG
 		})
 	}
 	asks.Wait()
-	graphs := make([]AccountGraph, 0, len(accounts))
 	var quiet error
 	for i, account := range accounts {
-		a, err := answers[i], errs[i]
-		if errors.Is(err, ErrServerSilent) {
-			quiet = cmp.Or(quiet, err)
+		if errors.Is(errs[i], ErrServerSilent) {
+			quiet = cmp.Or(quiet, errs[i])
 			continue
 		}
-		if err != nil {
-			return nil, err
+		if errs[i] != nil {
+			return errs[i]
 		}
-		if a.Server.ID != p.id {
-			return nil, restartedAs(server, a.Server.ID, p.id)
+		if err := take(account, answers[i]); err != nil {
+			return err
 		}
-		graph, err := decodeAccountGraph(server, a)
-		if err != nil {
-			return nil, err
-		}
-		if graph.Account != account {
-			return nil, fmt.Errorf("%w: %q answered the ACCOUNTZ of %q with %q's", ErrPartial, server, account, graph.Account)
-		}
-		graphs = append(graphs, graph)
 	}
-	if quiet != nil {
-		return nil, quiet
-	}
-	return graphs, nil
+	return quiet
+}
+
+func anotherAccount(server, asked, answered string) error {
+	return fmt.Errorf("%w: %q answered the ACCOUNTZ of %q with %q's", ErrPartial, server, asked, answered)
 }
 
 func restartedAs(server, id, began string) error {
@@ -472,8 +487,10 @@ type accountzRequest struct {
 
 type answer struct {
 	Server struct {
-		Name string `json:"name"`
-		ID   string `json:"id"`
+		Name     string            `json:"name"`
+		ID       string            `json:"id"`
+		Version  string            `json:"ver"`
+		Metadata map[string]string `json:"metadata"`
 	} `json:"server"`
 	Data  json.RawMessage `json:"data"`
 	Error *struct {
@@ -545,25 +562,36 @@ func decodeAccountList(a answer) ([]string, error) {
 	return accountz.Accounts, nil
 }
 
-func decodeAccountGraph(server string, a answer) (AccountGraph, error) {
+func decodeAccountDetail(server string, a answer) (json.RawMessage, error) {
 	data, err := a.data("ACCOUNTZ")
+	if err != nil {
+		return nil, err
+	}
+	var accountz struct {
+		Detail json.RawMessage `json:"account_detail"`
+	}
+	if err := json.Unmarshal(data, &accountz); err != nil {
+		return nil, fmt.Errorf("natscensus: %q's ACCOUNTZ: %w", server, err)
+	}
+	if len(accountz.Detail) == 0 || bytes.Equal(accountz.Detail, []byte("null")) {
+		return nil, fmt.Errorf("natscensus: %q's ACCOUNTZ holds no account", server)
+	}
+	return accountz.Detail, nil
+}
+
+func decodeAccountGraph(server string, a answer) (AccountGraph, error) {
+	raw, err := decodeAccountDetail(server, a)
 	if err != nil {
 		return AccountGraph{}, err
 	}
-	var accountz struct {
-		Account *struct {
-			Name     string            `json:"account_name"`
-			Imports  []json.RawMessage `json:"imports"`
-			Exports  []json.RawMessage `json:"exports"`
-			Mappings json.RawMessage   `json:"mappings"`
-		} `json:"account_detail"`
+	var detail struct {
+		Name     string            `json:"account_name"`
+		Imports  []json.RawMessage `json:"imports"`
+		Exports  []json.RawMessage `json:"exports"`
+		Mappings json.RawMessage   `json:"mappings"`
 	}
-	if err := json.Unmarshal(data, &accountz); err != nil {
+	if err := json.Unmarshal(raw, &detail); err != nil {
 		return AccountGraph{}, fmt.Errorf("natscensus: %q's ACCOUNTZ: %w", server, err)
-	}
-	detail := accountz.Account
-	if detail == nil {
-		return AccountGraph{}, fmt.Errorf("natscensus: %q's ACCOUNTZ holds no account", server)
 	}
 	mappings, err := decodeMappings(detail.Mappings)
 	if err != nil {
@@ -598,10 +626,12 @@ func quoted(names []string) string {
 }
 
 type seam struct {
-	Owed           func(server, subject string, answers int) bool
-	BeforePage     func(server string, page int, previous []Connection)
-	BeforeAccounts func(server string)
-	Restarted      func(server string)
+	Owed               func(server, subject string, answers int) bool
+	BeforePage         func(server string, page int, previous []Connection)
+	BeforeAccounts     func(server string)
+	Restarted          func(server string)
+	BeforeEveryAccount func()
+	BeforeLastList     func()
 }
 
 func (s seam) owed(server, subject string, answers int) bool {
@@ -623,5 +653,17 @@ func (s seam) beforeAccounts(server string) {
 func (s seam) restarted(server string) {
 	if s.Restarted != nil {
 		s.Restarted(server)
+	}
+}
+
+func (s seam) beforeEveryAccount() {
+	if s.BeforeEveryAccount != nil {
+		s.BeforeEveryAccount()
+	}
+}
+
+func (s seam) beforeLastList() {
+	if s.BeforeLastList != nil {
+		s.BeforeLastList()
 	}
 }
