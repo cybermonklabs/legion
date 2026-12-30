@@ -72,7 +72,6 @@ type listenerDeliveryHandlerConfig struct {
 	sessions                   *session.SessionRegistry
 	sessionAccess              *bus.DispatchSessionAccess
 	privacy                    *privacyAnswer
-	private                    *privateProjects
 	followedWakes              *followedWakeMemo
 	reports                    *reportKeeper
 	undecided                  *undecidedMessages
