@@ -219,6 +219,10 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 	if conversation {
 		err = conversationnodes.StoreRefusal(err)
 	}
+	var changed []model.Event
+	if err == nil && conversation {
+		changed, err = s.queueNodeStateChanged(ctx, tx, writer, key, target.end.Kind, target.end.Id, previous)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -227,6 +231,7 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	s.Publish(ctx, changed...)
 	core.WriteJSON(w, http.StatusOK, stateWritten(target, node, previous))
 }
 
@@ -444,7 +449,7 @@ func (s *server) proposedFootnotes(ctx context.Context, targets []refs.Target, r
 		if !found || node.Excerpt == nil || !strings.Contains(node.Excerpt.Text, "[^") {
 			continue
 		}
-		cutFrom, ofDocument := core.GraphDocumentBlock(node.Node, node.Excerpt.BlockID)
+		cutFrom, ofDocument := refs.GraphDocumentBlock(node.Node, node.Excerpt.BlockID)
 		if !ofDocument {
 			continue
 		}
