@@ -185,7 +185,8 @@ type End struct {
 // Retry is what the launcher knows of its new tries after a model error. Failures is how many turns
 // failed since one completed or was stopped. Due is when the next try is due, and is zero when the
 // launcher does not try again. A turn that the program started itself and that completed counts only
-// while the launcher owes nothing.
+// while the launcher owes nothing. So does a compaction that completed, and any other compaction
+// counts for nothing.
 type Retry struct {
 	Failures int       `json:"failures"`
 	Due      time.Time `json:"due,omitzero"`
@@ -491,8 +492,9 @@ func (j *Journal) Stop(turn string) error {
 // A turn that the program started itself settles nothing otherwise: the debt outlasts its end, and
 // when it fails too, only the time of the new try changes.
 //
-// A compaction has no work of the agent in it. It is never owed. One that did not complete leaves the
-// debt, the count and the time of the new try as they were, also when it was stopped.
+// None of this holds for a compaction, which has no work of the agent in it. It is never owed, and it
+// settles a debt only with the key of a report or a wait. It clears the count when it completed and
+// nothing is owed, and otherwise leaves the count and the time of the new try as they were.
 //
 // Only an end that failed carries the error and the new try: EndTurn drops both from each other end,
 // because the line to the daemon refuses them there.
