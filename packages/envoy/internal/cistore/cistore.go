@@ -1098,6 +1098,12 @@ func (r HeadRecord) HoldsEverySuite() bool {
 	return r.state.HoldsEverySuite()
 }
 
+// RunsWhole is State.RunsWhole of the record: whether it holds the head's whole run list, false for
+// a head with no record.
+func (r HeadRecord) RunsWhole() bool {
+	return r.state.RunsWhole
+}
+
 // HoldsSuite is State.HoldsSuite of the record: false for a head with no record.
 func (r HeadRecord) HoldsSuite(suiteID string) bool {
 	return r.state.HoldsSuite(suiteID)

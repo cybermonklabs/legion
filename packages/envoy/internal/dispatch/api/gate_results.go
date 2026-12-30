@@ -128,7 +128,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		if !known {
 			stale = &mergebot.StaleHead{Stored: row.HeadSHA, Asked: head}
 		}
-		applicable = checkapply.ChecksForPR(checkapply.DocOf(core.CheckapplyChecks(atHead)), row.Repo, row.ApplicabilityBranch())
+		applicable = checkapply.ChecksForPR(checkapply.DocOf(core.CheckapplyChecks(atHead)), row.Repo, row.HeadRepo, row.ApplicabilityBranch(), row.HeadRef)
 	}
 	var taskResult taskGateResult
 	if workflow != nil {
@@ -302,7 +302,7 @@ func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, 
 	}
 	for i := range heads {
 		row := &heads[i]
-		if row.Number == number && strings.EqualFold(row.RowRepo(), repo) {
+		if row.Number == number && strings.EqualFold(row.Repo, repo) {
 			return *row, nil
 		}
 	}

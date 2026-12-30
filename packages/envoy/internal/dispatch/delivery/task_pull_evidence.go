@@ -124,7 +124,7 @@ const taskPullAttributionReason = "the selected plan binds this pull request to 
 
 // RecordTaskPullAttribution records the binding's source while the selecting transaction holds the pull and issue locks.
 func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string) error {
-	left, found, err := headIssueBefore(ctx, tx, repo, number)
+	left, _, found, err := headIssueBefore(ctx, tx, repo, number)
 	if err != nil {
 		return err
 	}

@@ -2,9 +2,11 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,14 +16,24 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
+
+func combineCIAnswers(into, answers map[string]core.CheckStateCI) {
+	for check, answer := range answers {
+		if prior, held := into[check]; held {
+			answer = core.CombineCIAnswer(prior, answer)
+		}
+		into[check] = answer
+	}
+}
 
 type ciExpiry struct {
 	byPR map[checkStatePRRow]prExpiry
@@ -37,9 +49,12 @@ type prExpiry struct {
 	multiKey, isFormer bool
 }
 
+// ciWholeReads is what a read says of each pull request row's whole-read request: ask a new one,
+// clear the one that stands, or keep it (keep), where the request that stands is still the repair
+// of a record this read found incomplete.
 type ciWholeReads struct {
-	ask   []checkStatePRRow
-	clear []checkStateAnsweredRead
+	ask, keep []checkStatePRRow
+	clear     []checkStateAnsweredRead
 }
 
 type checkStateAnsweredRead struct {
@@ -109,48 +124,290 @@ func (r checkStatesRead) names() []string {
 	return slices.Compact(names)
 }
 
-func (r checkStatesRead) answers(ctx context.Context, head core.CheckStateHead, verified bool, bucket *core.HeadCIRecords, selected map[string]cichecks.Answer, byID map[int64]*core.CiRun, failures map[string]cichecks.FailedRuns) (map[string]core.CheckStateCI, error) {
+// answers is the CI answer of each check of r at head from the selection of its job in record's CI
+// record. Its verified fallback can use a result stored under that record or the commit repository.
+func (r checkStatesRead) answers(ctx context.Context, head core.CheckStateHead, record string, verified bool, bucket *core.HeadCIRecords, selected map[string]cichecks.Answer, byID map[int64]*core.CiRun, failures map[string]cichecks.FailedRuns) (map[string]core.CheckStateCI, error) {
 	answers := make(map[string]core.CheckStateCI, len(r.proved))
 	var failed []error
 	for _, p := range r.proved {
+		check := p.check
 		selection := selected[p.name]
-		hasFallback := core.HasCIAbsenceAt(&p.check, head.Repo, head.Sha)
+		hasFallback := core.HasCIAbsenceAt(&check, head.Repo, head.Sha, record)
 		var answer core.CheckStateCI
 		if hasFallback || cichecks.IsWholeSuiteJob(p.name) {
 			var err error
 			if bucket != nil {
-				answer, err = core.BridgeCIAnswer(ctx, head.ResultStore, *bucket, p.check, p.name, r.at, head.CiMap, head.KeepExpired, true, nil, core.LineWords{}, core.CiCaseReadFailed)
+				recordHead := r.at
+				recordHead.Repo = record
+				answer, err = core.BridgeCIAnswer(ctx, head.ResultStore, *bucket, check, p.name, r.at, recordHead, head.CiMap, head.KeepExpired, true, nil, core.LineWords{}, core.CiCaseReadFailed)
 			} else {
-				answer, err = core.EventBridgeCIAnswer(ctx, head.ResultStore, verified, selection, byID, p.check, p.name, r.at, true, nil, core.LineWords{}, core.CiCaseReadFailed)
+				answer, err = core.EventBridgeCIAnswer(ctx, head.ResultStore, verified, selection, byID, check, p.name, r.at, record, true, nil, core.LineWords{}, core.CiCaseReadFailed)
 			}
 			if err != nil {
 				failed = append(failed, fmt.Errorf("read the authority of job %s at %s %s: %w", p.name, r.subject, head.Sha, err))
 				continue
 			}
-			answer = checkStatesBridgeAnswer(answer, hasFallback, p.check, p.name, r.at, core.LineWords{})
+			answer = checkStatesBridgeAnswer(answer, hasFallback, check, p.name, r.at, core.LineWords{})
 		} else {
-			ci, result := core.CiAnswerOfSelection(p.check, p.name, r.at, selection, byID, core.LineWords{}, core.CiCaseReadFailed)
+			ci, result := core.CiAnswerOfSelection(check, p.name, r.at, selection, byID, core.LineWords{}, core.CiCaseReadFailed)
 			if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
 				ci.Case = ciCaseFailure
 			}
-			answer = core.CheckStateCI{Ci: ci, Result: result}
+			answer = core.CheckStateCI{Ci: ci, Result: result, Failure: core.CountedCIFailure(selection)}
 		}
 		answer.FailedJobs = failures[p.name]
-		answers[p.check.BlockID] = answer
+		answer.Missing = bucket != nil && bucket.Missing
+		answer.RecordRepos = core.CiAbsenceRepos(head.Repo, record)
+		answers[check.BlockID] = answer
 	}
-	if len(failed) > 0 {
-		return nil, errors.Join(failed...)
-	}
-	return answers, nil
+	return answers, errors.Join(failed...)
 }
 
+func (r checkStatesRead) persistFailures(ctx context.Context, head core.CheckStateHead, answers map[string]core.CheckStateCI) error {
+	var failed []error
+	for _, p := range r.proved {
+		answer := answers[p.check.BlockID]
+		if err := answer.PersistFailure(ctx, head.ResultStore, &p.check, head.Sha); err != nil {
+			failed = append(failed, fmt.Errorf("store supersession for check %s at %s %s: %w", p.check.BlockID, head.Repo, head.Sha, err))
+		}
+	}
+	return errors.Join(failed...)
+}
+
+// checkStatesListenerCIAt reads the listener's record selected for each check. Where the record
+// is partial, it asks the CI reconcile to read the selected pull request's own key.
 func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, head core.CheckStateHead) (map[string]core.CheckStateCI, ciExpiry, ciWholeReads, error) {
+	read := checkStatesReadOf(head)
+	if len(read.proved) == 0 {
+		return nil, ciExpiry{}, ciWholeReads{}, nil
+	}
+	candidates, current := core.CiRecordCandidates(head)
+	listenerFact := core.ListenerCIFacts(ctx, head.ResultStore, candidates)
+	recordPulls := head.RecordPulls
+	if recordPulls == nil {
+		recordPulls = make(core.CiRecordPullRequests)
+		recordPulls.Add(head.Repo, head.Sha, head.PullRequests)
+	}
+	type recordGroup struct {
+		record       delivery.NewestHead
+		head         core.CheckStateHead
+		siblings     []core.CiListenerSibling
+		supplemental []core.CheckStatePullRequest
+		primary      bool
+	}
+	var groups []recordGroup
+	recordRepos := make(map[checkStatePRRow][]string, len(head.PullRequests))
+	answers := make(map[string]core.CheckStateCI, len(head.Checks))
+	for _, p := range read.proved {
+		match := func(repo string, number int) bool { return checkStateCheckApplies(head, p.check.BlockID, repo, number) }
+		eligible := slices.DeleteFunc(slices.Clone(candidates), func(pr delivery.NewestHead) bool {
+			return !match(pr.Repo, pr.Number)
+		})
+		scope := core.CiRepoScopeOf(p.check.CIRepo)
+		choices := core.SelectCIRecords(read.at, scope, eligible, nil, current, core.ListenerCIFacts(ctx, head.ResultStore, eligible))
+		choices = checkStateRecordChoices(choices, current)
+		if len(choices) == 0 {
+			ci := core.CiUnconcluded(p.check, p.name, &read.at, model.CIStateUnread, core.CiCaseReadFailed, core.CiScopedRecordMissing, core.LineWords{})
+			answers[p.check.BlockID] = core.CheckStateCI{Ci: ci}
+			continue
+		}
+		for i, record := range choices {
+			pulls := recordPulls.ForChoice(record, head.PullRequests)
+			primary := i == 0
+			index := slices.IndexFunc(groups, func(group recordGroup) bool {
+				return group.primary == primary && group.record == record.NewestHead &&
+					slices.Equal(group.head.PullRequests, pulls) && slices.Equal(group.siblings, record.Siblings)
+			})
+			if index < 0 {
+				at := head
+				at.PullRequests, at.Checks = pulls, nil
+				at.KeepExpired = head.KeepExpired || !slices.ContainsFunc(pulls, func(pr core.CheckStatePullRequest) bool { return !pr.IsFormer })
+				if !strings.EqualFold(record.Repo, head.Repo) {
+					at.CiMap = head.CiMaps[refs.RepoKey(record.Repo)]
+				}
+				supplemental := record.SupplementalPullRequests(head.PullRequests)
+				repoKey := refs.RepoKey(record.Repo)
+				for _, rows := range [][]core.CheckStatePullRequest{pulls, supplemental} {
+					for _, pr := range rows {
+						row := checkStatePRRow{repo: pr.RowRepo, number: pr.Number}
+						if !slices.Contains(recordRepos[row], repoKey) {
+							recordRepos[row] = append(recordRepos[row], repoKey)
+						}
+					}
+				}
+				index = len(groups)
+				groups = append(groups, recordGroup{
+					record: record.NewestHead, head: at, siblings: record.Siblings,
+					supplemental: supplemental, primary: primary,
+				})
+			}
+			groups[index].head.Checks = append(groups[index].head.Checks, p.check)
+		}
+	}
+	var expiry ciExpiry
+	var whole ciWholeReads
+	var overflowed error
+	var failed []error
+	for _, group := range groups {
+		answersAtRecord, groupExpiry, groupWhole, err := checkStatesListenerRecordAt(ctx, records, group.head, group.record.Repo, group.supplemental)
+		expiry = expiry.with(groupExpiry.withSharedRecordRows(head, group.record.Repo, recordRepos, listenerFact))
+		if !ciReadSettles(err) {
+			combineCIAnswers(answers, answersAtRecord)
+			failed = append(failed, err)
+			continue
+		}
+		if err != nil && overflowed == nil {
+			overflowed = err
+		}
+		if len(group.siblings) > 0 {
+			at := checkStatesReadOf(group.head)
+			failures, reads, err := core.ReadListenerSiblingFailures(ctx, records, group.record, group.siblings, group.head.CiMap, at.names())
+			aliasExpiry := ciExpiryOf(reads, group.supplemental)
+			expiry = expiry.with(aliasExpiry.withSharedRecordRows(head, group.record.Repo, recordRepos, listenerFact))
+			if err != nil {
+				failed = append(failed, err)
+			}
+			for _, p := range at.proved {
+				if failure, found := failures[p.name]; found {
+					answer := failure.Answer(p.check, p.name, at.at, core.LineWords{})
+					answer = checkStatesBridgeAnswer(answer, false, p.check, p.name, at.at, core.LineWords{})
+					answersAtRecord[p.check.BlockID] = core.CombineCIAnswer(answersAtRecord[p.check.BlockID], answer)
+				}
+			}
+		}
+		combineCIAnswers(answers, answersAtRecord)
+		if group.primary {
+			whole = whole.with(groupWhole)
+		}
+	}
+	whole.clear = slices.DeleteFunc(whole.clear, func(row checkStateAnsweredRead) bool {
+		return slices.Contains(whole.ask, row.checkStatePRRow) || slices.Contains(whole.keep, row.checkStatePRRow)
+	})
+	if err := read.persistFailures(ctx, head, answers); err != nil {
+		failed = append(failed, err)
+	}
+	if err := errors.Join(failed...); err != nil {
+		return nil, expiry, ciWholeReads{}, err
+	}
+	return answers, expiry, whole, overflowed
+}
+
+// with is w and other together: every row either asks a whole read of its pull request or clears
+// one, from the record of whichever repository the row's checks read. A row that any record asks
+// a read for asks one: the request repairs a record that holds no whole run list, and the record
+// repaired is the row's own where the row's key holds one (cireconcile ownRecordPartial), else the
+// head's commit repository's.
+func (w ciWholeReads) with(other ciWholeReads) ciWholeReads {
+	for _, row := range other.ask {
+		if !slices.Contains(w.ask, row) {
+			w.ask = append(w.ask, row)
+		}
+	}
+	for _, row := range other.clear {
+		if !slices.Contains(w.clear, row) {
+			w.clear = append(w.clear, row)
+		}
+	}
+	for _, row := range other.keep {
+		if !slices.Contains(w.keep, row) {
+			w.keep = append(w.keep, row)
+		}
+	}
+	return w
+}
+
+// with is e and other together: of a pull request both hold, the earlier of their earliest expiries
+// that are set, the later of their latest, and multiKey where either holds it.
+func (e ciExpiry) with(other ciExpiry) ciExpiry {
+	for row, deadline := range other.byPR {
+		if e.byPR == nil {
+			e.byPR = make(map[checkStatePRRow]prExpiry, len(other.byPR))
+		}
+		held, found := e.byPR[row]
+		if !found {
+			e.byPR[row] = deadline
+			continue
+		}
+		if held.earliest.IsZero() || !deadline.earliest.IsZero() && deadline.earliest.Before(held.earliest) {
+			held.earliest = deadline.earliest
+		}
+		if deadline.latest.After(held.latest) {
+			held.latest = deadline.latest
+		}
+		held.multiKey = held.multiKey || deadline.multiKey
+		e.byPR[row] = held
+	}
+	return e
+}
+
+// withSharedRecordRows applies observed expiry to rows using the same listener key.
+// Rows outside the selected groups use their default listener repository.
+func (e ciExpiry) withSharedRecordRows(head core.CheckStateHead, record string, recordRepos map[checkStatePRRow][]string, hasFact func(string) (bool, error)) ciExpiry {
+	if len(e.byPR) == 0 {
+		return e
+	}
+	byNumber := make(map[int]prExpiry, len(e.byPR))
+	for row, deadline := range e.byPR {
+		byNumber[row.number] = deadline
+	}
+	recordKey := refs.RepoKey(record)
+	for _, pr := range head.PullRequests {
+		row := checkStatePRRow{repo: pr.RowRepo, number: pr.Number}
+		deadline, sharesNumber := byNumber[pr.Number]
+		if _, held := e.byPR[row]; held || !sharesNumber {
+			continue
+		}
+		repos := recordRepos[row]
+		if len(repos) == 0 {
+			candidate := delivery.NewestHead{Repo: cmp.Or(pr.RowRepo, head.Repo), HeadRepo: head.Repo, HeadSHA: head.Sha, Number: pr.Number}
+			repos = []string{refs.RepoKey(candidate.CIRecordRepo(hasFact))}
+		}
+		if slices.Contains(repos, recordKey) {
+			deadline.isFormer = pr.IsFormer
+			e.byPR[row] = deadline
+		}
+	}
+	return e
+}
+
+func ciExpiryOf(reads []core.CiRecordRead, pulls []core.CheckStatePullRequest) ciExpiry {
+	deadlines := make(map[int]prExpiry, len(reads))
+	for _, read := range reads {
+		switch {
+		case read.Overflow != nil:
+			deadlines[read.Number] = prExpiry{earliest: read.Overflow.ExpiresAt, latest: read.Overflow.LastExpiresAt, multiKey: read.Overflow.MultiKey}
+		case read.Held:
+			deadlines[read.Number] = prExpiry{earliest: read.State.ExpiresAt, latest: read.State.LastExpiresAt, multiKey: read.State.MultiKey}
+		}
+	}
+	var expiry ciExpiry
+	for _, pr := range pulls {
+		deadline, found := deadlines[pr.Number]
+		if !found {
+			continue
+		}
+		if expiry.byPR == nil {
+			expiry.byPR = make(map[checkStatePRRow]prExpiry, len(pulls))
+		}
+		deadline.isFormer = pr.IsFormer
+		expiry.byPR[checkStatePRRow{repo: pr.RowRepo, number: pr.Number}] = deadline
+	}
+	return expiry
+}
+
+// checkStatesListenerRecordAt is the CI answer of each check of head from the listener's CI record
+// of record, the repository whose record the checks read (checkStatesListenerCIAt), at head's pull
+// requests.
+func checkStatesListenerRecordAt(ctx context.Context, records delivery.CIRecords, head core.CheckStateHead, record string, supplemental []core.CheckStatePullRequest) (map[string]core.CheckStateCI, ciExpiry, ciWholeReads, error) {
 	read := checkStatesReadOf(head)
 	var expiry ciExpiry
 	if len(read.proved) == 0 {
 		return nil, expiry, ciWholeReads{}, nil
 	}
-	owner, name, named := strings.Cut(head.Repo, "/")
+	if !strings.EqualFold(record, head.Repo) {
+		read.subject = record + strings.TrimPrefix(read.subject, head.Repo)
+	}
+	owner, name, named := strings.Cut(record, "/")
 	if !named {
 		return nil, expiry, ciWholeReads{}, fmt.Errorf("read the listener's CI record of %s at %s: the repository names no owner", read.subject, head.Sha)
 	}
@@ -158,31 +415,18 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 		return nil, expiry, ciWholeReads{}, fmt.Errorf("read the listener's CI record of %s at %s: Dispatch runs with no CI bucket", read.subject, head.Sha)
 	}
 	reads, failed := core.ReadCIRecords(ctx, records, owner, name, read.numbers, head.Sha)
+	expiry = ciExpiryOf(reads, slices.Concat(head.PullRequests, supplemental))
 	var overflowed error
 	held := make(map[int]cistore.State, len(reads))
-	deadlines := make(map[int]prExpiry, len(reads))
 	for _, recordRead := range reads {
 		switch {
 		case recordRead.Overflow != nil:
-			deadlines[recordRead.Number] = prExpiry{earliest: recordRead.Overflow.ExpiresAt, latest: recordRead.Overflow.LastExpiresAt, multiKey: recordRead.Overflow.MultiKey}
 			if overflowed == nil {
 				overflowed = recordRead.Overflow
 			}
 		case recordRead.Held:
-			deadlines[recordRead.Number] = prExpiry{earliest: recordRead.State.ExpiresAt, latest: recordRead.State.LastExpiresAt, multiKey: recordRead.State.MultiKey}
 			held[recordRead.Number] = recordRead.State
 		}
-	}
-	for _, pr := range head.PullRequests {
-		deadline, found := deadlines[pr.Number]
-		if !found {
-			continue
-		}
-		if expiry.byPR == nil {
-			expiry.byPR = make(map[checkStatePRRow]prExpiry, len(head.PullRequests))
-		}
-		deadline.isFormer = pr.IsFormer
-		expiry.byPR[checkStatePRRow{repo: pr.RowRepo, number: pr.Number}] = deadline
 	}
 	switch {
 	case failed != nil:
@@ -194,12 +438,14 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 	names := read.names()
 	selected, byID := core.CiSelectRecorded(recorded, head.CiMap, names, read.current, read.at)
 	if len(held) == 0 {
-		detail := core.CiRecordNote(read.at, read.numbers, false, recorded, nil)
+		place := read.at
+		place.Repo = record
+		detail := core.CiRecordNote(place, read.numbers, false, recorded, nil)
 		for _, name := range names {
 			selected[name] = cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: detail}
 		}
 		bucket := core.HeadCIRecordsOf(reads, nil)
-		answers, err := read.answers(ctx, head, false, &bucket, selected, byID, nil)
+		answers, err := read.answers(ctx, head, record, false, &bucket, selected, byID, nil)
 		return answers, expiry, ciWholeReads{}, err
 	}
 	needsRead := !recorded.RunsWhole || slices.ContainsFunc(names, func(name string) bool { return len(selected[name].Missing) > 0 })
@@ -217,6 +463,10 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 			whole.clear = append(whole.clear, checkStateAnsweredRead{checkStatePRRow: row, asks: pr.WholeAsks})
 		case !settled && needsRead && pr.WholeRead != head.Sha:
 			whole.ask = append(whole.ask, row)
+		case !settled && needsRead:
+			// The request this group needs already stands at the head: another group's record is
+			// complete, and its clear would delete the request before the reconcile reads this one.
+			whole.keep = append(whole.keep, row)
 		}
 	}
 	bucket := core.HeadCIRecordsOf(reads, nil)
@@ -225,21 +475,119 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 		input, _ := core.CiRecordedSelectionInput(recorded, head.CiMap, names, read.current, read.at)
 		failures = cichecks.SelectFailures(input, names)
 	}
-	answers, err := read.answers(ctx, head, false, &bucket, selected, byID, failures)
+	answers, err := read.answers(ctx, head, record, false, &bucket, selected, byID, failures)
 	return answers, expiry, whole, err
 }
 
+// checkStatesCIAt is the CI answer of each check at head from Dispatch's CI record. A check reads
+// the record checkStatesRecordRepos names. A parent's record needs check evidence for the commit.
+// Each check's answer stays at the head's commit repository.
 func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cievents.DispatchChecks, head core.CheckStateHead) (map[string]core.CheckStateCI, error) {
 	read := checkStatesReadOf(head)
 	if len(read.proved) == 0 {
 		return nil, nil
 	}
-	recorded, err := evidence.Read(ctx, head.Repo, head.Sha)
+	known := map[string]bool{}
+	hasFact := func(repo string) (bool, error) {
+		if fact, held := known[refs.RepoKey(repo)]; held {
+			return fact, nil
+		}
+		fact, err := core.ParentCheckEvidence(ctx, evidence, repo, head.Sha)
+		if err != nil {
+			return true, err
+		}
+		known[refs.RepoKey(repo)] = fact
+		return fact, nil
+	}
+	repos, byRepo := checkStatesRecordRepos(head, read, hasFact)
+	answers := make(map[string]core.CheckStateCI, len(read.proved))
+	var failed []error
+	for _, repo := range repos {
+		at := head
+		at.Checks = byRepo[repo]
+		if repo == "" {
+			maps.Copy(answers, checkStatesReadOf(at).unread(core.CiScopedRecordMissing))
+			continue
+		}
+		ciMap := head.CiMap
+		if !strings.EqualFold(repo, head.Repo) {
+			ciMap = head.CiMaps[refs.RepoKey(repo)]
+		}
+		group, err := checkStatesCIRecordAt(ctx, evidence, dispatch, at, checkStatesReadOf(at), repo, ciMap)
+		combineCIAnswers(answers, group)
+		if err != nil {
+			failed = append(failed, err)
+		}
+	}
+	// Store the failures each check proved even when a different check could not finish.
+	if err := read.persistFailures(ctx, head, answers); err != nil {
+		failed = append(failed, err)
+	}
+	if err := errors.Join(failed...); err != nil {
+		return nil, err
+	}
+	return answers, nil
+}
+
+func checkStatesRecordRepos(head core.CheckStateHead, read checkStatesRead, hasFact func(string) (bool, error)) (repos []string, byRepo map[string][]displaymodel.CheckBlock) {
+	candidates, current := core.CiRecordCandidates(head)
+	byRepo = map[string][]displaymodel.CheckBlock{}
+	for _, p := range read.proved {
+		applies := func(pr delivery.NewestHead) bool {
+			return checkStateCheckApplies(head, p.check.BlockID, pr.Repo, pr.Number)
+		}
+		records := core.SelectCIRecords(read.at, core.CiRepoScopeOf(p.check.CIRepo), candidates, applies, current, hasFact)
+		records = checkStateRecordChoices(records, current)
+		if len(records) == 0 {
+			if _, held := byRepo[""]; !held {
+				repos = append(repos, "")
+			}
+			byRepo[""] = append(byRepo[""], p.check)
+			continue
+		}
+		for _, record := range records {
+			if _, held := byRepo[record.Repo]; !held {
+				repos = append(repos, record.Repo)
+			}
+			byRepo[record.Repo] = append(byRepo[record.Repo], p.check)
+		}
+	}
+	return repos, byRepo
+}
+
+func checkStateRecordChoices(choices []core.CiRecordChoice, current func(delivery.NewestHead) bool) []core.CiRecordChoice {
+	if len(choices) < 2 {
+		return choices
+	}
+	firstFormer := slices.IndexFunc(choices, func(record core.CiRecordChoice) bool {
+		return !current(record.Rows[0])
+	})
+	if firstFormer > 0 {
+		return choices[:firstFormer]
+	}
+	return choices
+}
+
+func checkStateCheckApplies(head core.CheckStateHead, check, repo string, number int) bool {
+	return head.PullChecks == nil || slices.ContainsFunc(head.PullChecks, func(pull workflowstore.PullCheckScope) bool {
+		return pull.Number == number && strings.EqualFold(cmp.Or(pull.Repository, head.Repo), repo) &&
+			slices.Contains(pull.Checks, check)
+	})
+}
+
+// checkStatesCIRecordAt is the CI answer of each check of read at head from the CI record of
+// record, read with ciMap, that repository's CI map.
+func checkStatesCIRecordAt(ctx context.Context, evidence cievents.Reader, dispatch cievents.DispatchChecks, head core.CheckStateHead, read checkStatesRead, record string, ciMap cichecks.Map) (map[string]core.CheckStateCI, error) {
+	recorded, err := evidence.Read(ctx, record, head.Sha)
 	if err != nil {
-		return nil, fmt.Errorf("read the CI record of %s at %s: %w", read.subject, head.Sha, err)
+		subject := read.subject
+		if !strings.EqualFold(record, head.Repo) {
+			subject = record
+		}
+		return nil, fmt.Errorf("read the CI record of %s at %s: %w", subject, head.Sha, err)
 	}
 	names := read.names()
-	selected, byID := core.CiSelect(recorded, dispatch, head.CiMap, names, read.current, read.at)
+	selected, byID := core.CiSelect(recorded, dispatch, ciMap, names, read.current, read.at)
 	var failures map[string]cichecks.FailedRuns
 	if read.current && slices.ContainsFunc(recorded.Runs, func(run cievidence.CheckRun) bool {
 		return string(run.Status) == core.CiRunCompleted && run.Conclusion.Class() == cievidence.ClassFail
@@ -248,10 +596,17 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 		if slices.ContainsFunc(observed.Missing, incompleteCISuite) {
 			observed.Missing = slices.DeleteFunc(slices.Clone(observed.Missing), incompleteCISuite)
 		}
-		input, _ := core.CiSelectionInput(observed, dispatch, head.CiMap, read.current, read.at)
+		input, _ := core.CiSelectionInput(observed, dispatch, ciMap, read.current, read.at)
 		failures = cichecks.SelectFailures(input, names)
 	}
-	return read.answers(ctx, head, core.EventAbsenceVerified(recorded), nil, selected, byID, failures)
+	answers, err := read.answers(ctx, head, record, core.EventAbsenceVerified(recorded), nil, selected, byID, failures)
+	if !recorded.Known {
+		for key, answer := range answers {
+			answer.Missing = true
+			answers[key] = answer
+		}
+	}
+	return answers, err
 }
 
 func incompleteCISuite(gap cievents.Gap) bool {

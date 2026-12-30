@@ -86,6 +86,17 @@ var CiReadSettlesForTest = ciReadSettles
 
 type CiWholeReadsForTest = ciWholeReads
 
+func CiWholeReadsAskForTest(v *CiWholeReadsForTest) []CheckStatePRRowForTest { return v.ask }
+
+func CiWholeReadsClearsForTest(v *CiWholeReadsForTest, row CheckStatePRRowForTest) bool {
+	for _, answer := range v.clear {
+		if answer.checkStatePRRow == row {
+			return true
+		}
+	}
+	return false
+}
+
 var CompatibilityCurrencyForTest = compatibilityCurrency
 
 const DeployFingerprintMaxForTest = deployFingerprintMax

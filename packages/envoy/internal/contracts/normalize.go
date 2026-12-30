@@ -1389,6 +1389,7 @@ func githubPayload(event string, body map[string]any) string {
 			"sender":           nestedString(body, "sender", "login"),
 			"head_ref":         nestedString(body, "pull_request", "head", "ref"),
 			"head_repo":        nestedString(body, "pull_request", "head", "repo", "full_name"),
+			"head_repo_id":     nestedNumberString(body, "pull_request", "head", "repo", "id"),
 			"base_ref":         nestedString(body, "pull_request", "base", "ref"),
 			"base_sha":         nestedString(body, "pull_request", "base", "sha"),
 			"state":            nestedString(body, "pull_request", "state"),

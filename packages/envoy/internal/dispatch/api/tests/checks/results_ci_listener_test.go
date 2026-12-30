@@ -329,6 +329,39 @@ func TestVerifiedCIAbsenceRecordsWithoutARolloutSetting(t *testing.T) {
 	}
 }
 
+func TestOwnRepositoryCIAbsenceStandsAtAReplacedHead(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	state := cistore.State{Owner: "acme", Repo: "widgets", Number: "70", SHA: apitest.HeadCommit, RunsWhole: true}
+	state.SettledHash = state.Hash()
+	record := &apitest.ListenerBridgeFixture{}
+	record.Set(state, true, nil)
+	var options testserver.TestServerOptions
+	options.CiRecords, options.StagedCI = record, true
+	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, options)
+	issue := testserver.IssueInRepository(t, handler, "CIREADY", repo, "Keep a verified result at the replaced head")
+	apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme" ci_repo="`+repo+`"`))
+	testserver.HoldRole(t, handler, issue.Key, "tester", "ses-tester")
+	response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("record the verified absent job: %d %s, want 201", response.Code, response.Body.String())
+	}
+	id := apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
+	apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PushOf(apitest.HeadCommit, apitest.NewHeadCommit, 1))
+	standing := apitest.CheckOf(t, readResultsAt(t, handler, issue.Key, apitest.HeadCommit), "fixture").PassStands
+	if standing.Answer != model.PassStandsYes || !slices.Contains(standing.Results, id) {
+		t.Errorf("standing at the replaced head: %+v, want yes on result %s", standing, id)
+	}
+	gate, err := api.NewGateReader(deps, nil).ResultsAt(t.Context(), issue.Key, apitest.HeadCommit, repo, "main", 70)
+	wantKeys := []string{cistore.RevisionKey("acme", "widgets", "70", apitest.HeadCommit)}
+	if err != nil || gate.StaleHead == nil || gate.StaleHead.Stored != apitest.NewHeadCommit ||
+		gate.StaleHead.Asked != apitest.HeadCommit || !slices.Equal(gate.RecordKeys, wantKeys) {
+		t.Fatalf("gate at the replaced head: %+v, %v, want stale %s and record %v", gate, err, apitest.NewHeadCommit, wantKeys)
+	}
+}
+
 func TestOrdinaryResultRetryDoesNotKeepTheAbandonedCICommitRepository(t *testing.T) {
 	t.Parallel()
 	const repo, block = "acme/widgets", "retry"

@@ -458,9 +458,10 @@ The three share one module, which pins their dependency versions, and one image;
   A deadline passing and a process dying write nothing that a change source carries, so the maintenance sweep (`api.RunMaintenanceSweep`) finds on a timer the request keys and DPoP proofs past their windows and the answer runs past their deadline, and the delivery sweep (`api.RunDeliveryResume`) the owed mentions that can no longer be sent.
 
 - A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`): their verdict depends on approved heads, so waiting for either as approval evidence would create a cycle.
-  Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.
+  Dispatch accepts an agent result only at a commit where the CI record selected for the check verifies that the job had no runs or only skipped runs.
+  A check at the head of a fork's pull request into its parent can use the parent's CI record.
   The whole-suite job named `ci` provides repository CI evidence, not evidence for an individual check; a map entry cannot give it authority over that check.
-  A counted run takes precedence at that repository and commit, even if it arrives after the agent's result.
+  A counted run in that record takes precedence even if it arrives after the agent's result.
   Expiry of the listener record does not restore a superseded result.
   A ci-ok run that started at or after 2026-12-19T02:00:00Z proves no check, since ci-ok is a roll-up of every job and a check names the job or target that proves it, and the ci-ok runs from before then still decide a check whatever later ci-ok runs its head holds (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`):
   the one selection of a check's runs holds the rule for the results read, the check states settler and the merge gate alike (`internal/dispatch/cichecks`).
@@ -492,8 +493,8 @@ The three share one module, which pins their dependency versions, and one image;
   A generated merger, tester judgment and repair use that scope, not the union of checks at a shared commit.
   Missing or stale scope holds a merge.
   An explicitly empty scope adds no check gate.
-  Each of these writes leaves a database mark until a publisher records the new scope:
-  a pull request's head, former heads, fork claim and window fact, a merge-window repository, an issue's link to a pull request, an issue's repository, parent or project, a project's default repository or approval requirement, a new Verification version, and an approval decision on a Verification document.
+  Changes to a pull request's head, head repository, `read_via`, former heads, fork claim or window fact leave a database mark until a publisher records the new scope.
+  The same mark covers changes to a merge-window repository, an issue's link to a pull request, an issue's repository, parent or project, a project's default repository or approval requirement, a new Verification version, or an approval decision on a Verification document.
   A writer that only updates verdicts cannot clear that mark, and an older publisher that does not record scope cannot clear it either.
 
 - A check state is published from an answer, never from a failure to get one.

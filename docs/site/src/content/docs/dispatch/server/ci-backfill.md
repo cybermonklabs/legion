@@ -3,8 +3,9 @@ title: CI backfill
 ---
 
 `envoy-dispatch ci-backfill` reads from GitHub the CI of each head whose CI record holds no row or is not whole, and publishes what it reads for the [CI intake](/legion/dispatch/server/ci-intake/) to apply.
-It reads the head and the former heads of each open pull request, and the head of each pull request merged in the last 30 days.
+The full run reads the head and former heads of each open pull request, and the head of each pull request merged in the last 30 days.
 It lists those heads once, when it starts, and skips a head that has become whole by the time it reaches it (`ci-backfill: head whole before read`).
+Both modes skip repositories where GitHub reports that the App has no installation.
 It writes no table of the record.
 The server never runs it: run it as a Kubernetes Job, as [Starting a run](#starting-a-run) says.
 
@@ -122,8 +123,10 @@ a fact with no such time counts as before.
   A list cut at 10 pages, a failed page or a failed read publishes no cover, and the head stays held; `--statuses-only` covers none.
   `<v>` counts the heads covered.
 
-- `<h>` counts the open pull requests' current heads still held after the run, those the run did not list among them, such as a head whose pull request reached Dispatch after the run listed its heads.
+- `<h>` counts the open pull requests' current heads still held after the run, including heads that arrived after it listed them.
+  The count excludes a repository whose installation lookup confirmed the App was absent. Its stored CI record keeps the hold.
   An exit code of 0 does not mean that the record is complete.
   Run the backfill again while `<h>` is not 0, until a run that was neither refused nor stopped early no longer lowers it, and fails only heads that the run before failed too: a head whose status list is cut stays held on every run.
   Of each context the run publishes its newest status alone, the first status of it the list names, without the creator the list gives: the record keeps none.
   An installation that was refused or stopped is marked so after its allowance, with the number of its heads the run did not read, and the command then exits 1.
+  If a repository's installation lookup fails, the run reports the error, reads the repositories whose lookups succeeded, and exits 1 without recording completion.

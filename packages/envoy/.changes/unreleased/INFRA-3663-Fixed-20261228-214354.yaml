@@ -1,0 +1,47 @@
+kind: Fixed
+body: |-
+  A pull request of a fork's parent is now one row under the parent, whether or not the App is
+  installed there, and `pull_request_heads` stores its head's repository and GitHub's id of it
+  (`head_repo`, `head_repo_id`). Its credit is held to the head's repository, known by that id, by
+  every writer: an installed parent's own events now credit the fork's issue by its branch and by
+  the commits Dispatch holds, never by the parent's title or body, and the reconcile reads the
+  commits of a fork's head an event could not decide. A renamed fork keeps its issue when the ID
+  matches, and an open pull request can keep that credit after GitHub confirms the fork was
+  deleted if its stored ID still verifies the issue's repository. A fork no issue can resolve to
+  costs no commit read. The results route, check states settler and merge gate name such a head by
+  its commit's repository, the fork. A check can scope itself to either repository with `ci_repo`.
+  To match the fork's branch, a branch rule must name the fork's repository as well as the branch.
+  The fork issue's own merge history excludes a merge into the parent. Its `after_merge` checks
+  report `not_merged` when there is no qualifying merge. An ordinary result recorded under
+  an issue's link to a parent's pull request stands at its head and after the pull request
+  advances. A check with no `ci_repo` reads the parent's CI record where Dispatch has check evidence
+  there for the commit. In listener mode, it selects the parent's record when the App is installed
+  on the parent, even if that record is missing. Otherwise the check reads the fork's record.
+  Where one commit heads several applicable pull requests, the results route and the settler
+  prefer a current head, then the lowest pull request number. Once a check selects a repository's
+  listener record, Dispatch checks its own current and former pull requests at the commit.
+  When the selected record is the parent's legacy key in the fork, Dispatch reads only that
+  pull request under that key because the fork's other pull request numbers belong to the fork.
+  A manual fallback backed by verified CI absence at an installed parent's head
+  counts again. Dispatch checks absence and supersession in the CI record the check reads. A fallback stored under
+  the parent before this release keeps its standing there, also at the read of a former head, for
+  a check scoped to the parent and for one with no `ci_repo`, and where another repository's own
+  pull request is open at that same commit. A parent's CI record that is not whole, or that lists
+  a run of a suite whose facts it does not hold, asks a whole read of its own pull request until
+  it holds them, which the CI reconcile answers under that key; a settle that follows keeps a
+  request that already stands. One commit holds one answer for each repository: where it is both
+  the former head of a parent's pull request whose record verified a fallback and the head of
+  another repository's current pull request, that verified answer is the one read there, where
+  before this release the two answered apart. Where Dispatch runs with no listener bucket, an
+  ordinary read of a check at an installed parent's head holds no CI answer, as the settler, the
+  merge gate and the CI-absence writer already hold none there.
+  The attribution rule is 21. Reconciliation stamps a row whose stored inputs settle it without
+  a GitHub call. An older open row whose stored inputs cannot verify its head repository still
+  needs a GitHub read. Reconciliation budgets 60 GitHub requests per pass to revisit open or
+  merged rows and record their head repository and ID. While clients keep polling results for an
+  installed parent's head that remains uncredited, Dispatch can repeat the GitHub commit lookup
+  every five minutes. The listener's `pull_request` envelope carries `head_repo_id`. Dispatch
+  works with older listeners that omit it.
+time: 2026-12-28T21:43:54Z
+custom:
+  Issue: INFRA-3663

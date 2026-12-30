@@ -65,12 +65,12 @@ func (r *bindingIdentityRig) bind(repo string, number int, issue string) {
 
 // record writes an opened envelope of repo#number whose title, branch and commits name no
 // issue, with GitHub's repository and pull request ids, and answers the head row it left.
-func (r *bindingIdentityRig) record(repo string, number int, repositoryID, pullID int64) storedHead {
+func (r *bindingIdentityRig) record(repo string, number int, repositoryID, pullID int64) readHeadRow {
 	r.t.Helper()
 	return r.recordTitled(repo, number, repositoryID, pullID, "The work")
 }
 
-func (r *bindingIdentityRig) recordTitled(repo string, number int, repositoryID, pullID int64, title string) storedHead {
+func (r *bindingIdentityRig) recordTitled(repo string, number int, repositoryID, pullID int64, title string) readHeadRow {
 	r.t.Helper()
 	r.at++
 	head := fmt.Sprintf("%040d", r.at)
@@ -96,7 +96,7 @@ const bindingOld, bindingRenamed, bindingOther = "acme/widgets", "acme/widgets-r
 type bindingIdentityCase struct {
 	name     string
 	number   int
-	observe  func(r *bindingIdentityRig, number int, pullID int64) storedHead
+	observe  func(r *bindingIdentityRig, number int, pullID int64) readHeadRow
 	credited bool
 	// unidentified records the bound head before its binding with no GitHub ids.
 	unidentified bool
@@ -110,16 +110,16 @@ type bindingIdentityCase struct {
 func TestATaskBindingFollowsItsPullRequestByGitHubsIDs(t *testing.T) {
 	t.Parallel()
 	runBindingIdentityCases(t, []bindingIdentityCase{
-		{"a rename keeps the binding through both ids", 3581, func(r *bindingIdentityRig, n int, id int64) storedHead {
+		{"a rename keeps the binding through both ids", 3581, func(r *bindingIdentityRig, n int, id int64) readHeadRow {
 			return r.record(bindingRenamed, n, 31, id)
 		}, true, false, nil},
-		{"another repository under the bound name and number gets no credit", 3582, func(r *bindingIdentityRig, n int, id int64) storedHead {
+		{"another repository under the bound name and number gets no credit", 3582, func(r *bindingIdentityRig, n int, id int64) readHeadRow {
 			return r.record(bindingOld, n, 41, id)
 		}, false, false, nil},
-		{"another pull request under the bound repository and name gets no credit", 3586, func(r *bindingIdentityRig, n int, id int64) storedHead {
+		{"another pull request under the bound repository and name gets no credit", 3586, func(r *bindingIdentityRig, n int, id int64) readHeadRow {
 			return r.record(bindingOld, n, 31, id+1)
 		}, false, false, nil},
-		{"a bound head holding no ids gives no credit by the name", 3587, func(r *bindingIdentityRig, n int, id int64) storedHead {
+		{"a bound head holding no ids gives no credit by the name", 3587, func(r *bindingIdentityRig, n int, id int64) readHeadRow {
 			return r.record(bindingOld, n, 31, id)
 		}, false, true, nil},
 	})
@@ -130,18 +130,18 @@ func TestATaskBindingFollowsItsPullRequestByGitHubsIDs(t *testing.T) {
 func TestATaskBindingNamesNoPullRequestItsIDsDoNotSingleOut(t *testing.T) {
 	t.Parallel()
 	runBindingIdentityCases(t, []bindingIdentityCase{
-		{"control: the pull request id under another repository id is no match", 3583, func(r *bindingIdentityRig, n int, id int64) storedHead {
+		{"control: the pull request id under another repository id is no match", 3583, func(r *bindingIdentityRig, n int, id int64) readHeadRow {
 			return r.record(bindingRenamed, n, 99, id)
 		}, false, false, nil},
 		// The second binding is made before the first: once the first binds the ids, GitHub's ids
 		// credit the other name's head to it, and a plan binds no head another issue holds.
-		{"control: an id that reaches two bindings names neither", 3584, func(r *bindingIdentityRig, n int, id int64) storedHead {
+		{"control: an id that reaches two bindings names neither", 3584, func(r *bindingIdentityRig, n int, id int64) readHeadRow {
 			return r.record(bindingRenamed, n, 31, id)
 		}, false, false, func(r *bindingIdentityRig, n int, id int64) {
 			r.record(bindingOther, n, 31, id)
 			r.bind(bindingOther, n, seedHeadIssue(r.t, r.ctx, r.pool, n+100))
 		}},
-		{"control: the bound name keeps its binding", 3585, func(r *bindingIdentityRig, n int, id int64) storedHead {
+		{"control: the bound name keeps its binding", 3585, func(r *bindingIdentityRig, n int, id int64) readHeadRow {
 			return r.record(bindingOld, n, 31, id)
 		}, true, false, nil},
 	})

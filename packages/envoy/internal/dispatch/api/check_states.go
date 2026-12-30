@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -628,9 +629,9 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	if err != nil {
 		return computed, err
 	}
-	placement := checkStatesPlacement{ownRepo: ownRepo, heads: heads}
+	placement := checkStatesPlacement{ownRepo: ownRepo, heads: heads, subjects: subjects}
 	for _, head := range heads {
-		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA})
+		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.CommitRepo()), head: head.HeadSHA})
 	}
 
 	var words core.CheckWordsMemo
@@ -649,7 +650,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	for index, subject := range subjects {
 		applicable := make(map[string]bool, len(checks))
 		for _, pr := range subject.PullRequests {
-			ids := checkapply.ChecksForPR(doc, subject.Repo, pr.Branch)
+			ids := checkapply.ChecksForPR(doc, cmp.Or(pr.RowRepo, subject.Repo), subject.Repo, pr.Branch, pr.HeadRef)
 			reads[index].pullChecks = append(reads[index].pullChecks, workflowstore.PullCheckScope{
 				Repository: pr.RowRepo, Number: pr.Number, Branch: pr.Branch, Checks: nonNilStrings(ids),
 			})
@@ -675,14 +676,25 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 				reads[index].ciChecks = append(reads[index].ciChecks, check)
 			}
 		}
-		if key := refs.RepoKey(subject.Repo); len(reads[index].ciChecks) > 0 && !slices.Contains(mapRepos, key) {
-			mapRepos = append(mapRepos, key)
+		if len(reads[index].ciChecks) > 0 {
+			for _, repo := range checkStateMapRepos(subject) {
+				if key := refs.RepoKey(repo); !slices.Contains(mapRepos, key) {
+					mapRepos = append(mapRepos, key)
+				}
+			}
 		}
 	}
 	event := true
 	var modeErr error
 	if c.stagedCI && len(mapRepos) > 0 {
 		event, modeErr = cievents.Serving(ctx, c.pool)
+	}
+	var recordPulls core.CiRecordPullRequests
+	if !event && modeErr == nil {
+		recordPulls = make(core.CiRecordPullRequests)
+		for _, subject := range subjects {
+			recordPulls.Add(subject.Repo, subject.Head, subject.PullRequests)
+		}
 	}
 	var ciMaps map[string]cichecks.Map
 	mapFailed := modeErr
@@ -699,8 +711,9 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			continue
 		}
 		head := core.CheckStateHead{Repo: subject.Repo, Sha: subject.Head, Checks: reads[index].ciChecks,
-			PullRequests: subject.PullRequests, CiMap: ciMaps[refs.RepoKey(subject.Repo)],
+			PullRequests: subject.PullRequests, PullChecks: reads[index].pullChecks, CiMap: ciMaps[refs.RepoKey(subject.Repo)], CiMaps: ciMaps,
 			KeepExpired: !subject.Current, ResultStore: c.pool}
+		head.RecordPulls = recordPulls
 		var cis map[string]core.CheckStateCI
 		err := mapFailed
 		switch {
@@ -714,7 +727,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			if len(expiry.byPR) > 0 {
 				computed.expiries = append(computed.expiries, checkStateExpiry{repo: subject.Repo, head: subject.Head, byPR: expiry.byPR})
 			}
-			if len(whole.ask) > 0 || len(whole.clear) > 0 {
+			if len(whole.ask) > 0 || len(whole.keep) > 0 || len(whole.clear) > 0 {
 				computed.wholeReads = append(computed.wholeReads, checkStateWholeReads{repo: subject.Repo, head: subject.Head, reads: whole})
 			}
 		}
@@ -786,7 +799,16 @@ func stateAtSubject(check displaymodel.CheckBlock, subject core.CheckStateSubjec
 	}
 	number := subject.PullRequests[0].Number
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: subject.Repo, Commit: subject.Head, PullRequest: &number}
-	state := core.SubjectState(own, basis, subject.Repo, read.Fallback, conflicted, ci)
+	if read.Fallback {
+		own.Results = slices.Clone(own.Results)
+		for i := range own.Results {
+			result := &own.Results[i]
+			if core.FallbackAt(result, subject.Repo, subject.Head, read.FallbackRepos...) {
+				result.CommitStands = &model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: &basis}
+			}
+		}
+	}
+	state := core.SubjectState(own, basis, subject.Repo, read.Fallback, conflicted, ci, read.FallbackRepos...)
 	at := checkStateAt{
 		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
 		roles: nonNilStrings(state.Roles), results: nonNilStrings(state.Results),
@@ -868,14 +890,28 @@ func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) (s
 	return strings.ToLower(*repo), nil
 }
 
+// checkStateMapRepos is the repositories whose CI maps a read of subject's CI may take: its commit
+// repository, and each repository a pull request at it is keyed under (a parent's, whose CI record
+// a check may read there: checkStatesCIAt).
+func checkStateMapRepos(subject core.CheckStateSubject) []string {
+	repos := []string{subject.Repo}
+	for _, pr := range subject.PullRequests {
+		if pr.RowRepo != "" && !slices.ContainsFunc(repos, func(repo string) bool { return strings.EqualFold(repo, pr.RowRepo) }) {
+			repos = append(repos, pr.RowRepo)
+		}
+	}
+	return repos
+}
+
 type checkStateBasis struct {
 	repo, head string
 }
 
 type checkStatesPlacement struct {
-	ownRepo string
-	bases   []checkStateBasis
-	heads   []delivery.AttributedHead
+	ownRepo  string
+	bases    []checkStateBasis
+	heads    []delivery.AttributedHead
+	subjects []core.CheckStateSubject
 }
 
 func (p checkStatesPlacement) resultRepo(result displaymodel.CheckResult) string {
@@ -892,6 +928,35 @@ func (p checkStatesPlacement) at(result displaymodel.CheckResult, repo, head str
 	return result.CommitSHA == head && (p.ownRepo == "" || p.resultRepo(result) == repo)
 }
 
+// linkedParentRecorded is whether result is recorded, under the issue's link, at the head of a
+// parent's pull request the issue links whose head is another repository's commit
+// (core.LinkedParentHeadRecorded): main named that head by the parent and published the result there, so
+// the head's state takes it under a ci_repo that names the link, or under none. Where another
+// repository's current pull request holds that pull request's former head, the subject of the
+// commit is current and carries both rows (core.CheckStateSubjects), so the open placement answers for
+// the former row too.
+func (p checkStatesPlacement) linkedParentRecorded(result displaymodel.CheckResult) bool {
+	if slices.ContainsFunc(p.heads, func(head delivery.AttributedHead) bool { return core.LinkedParentHeadRecorded(head, result) }) {
+		return true
+	}
+	return slices.ContainsFunc(p.subjects, func(subject core.CheckStateSubject) bool {
+		return subject.Current && p.linkedParentFormerRecorded(result, &subject)
+	})
+}
+
+// linkedParentFormerRecorded is whether result is recorded, under the issue's link, at former, a
+// former head of a parent's pull request the issue links whose head is another repository's commit
+// (core.LinkedParentRecordedAt). The lifetime lookup (core.CheckStateSubjects) keeps that pull request's row
+// repository and number on former; main named the former head by the parent and published the
+// result there.
+func (p checkStatesPlacement) linkedParentFormerRecorded(result displaymodel.CheckResult, former *core.CheckStateSubject) bool {
+	return slices.ContainsFunc(former.PullRequests, func(pr core.CheckStatePullRequest) bool {
+		return pr.IsFormer && slices.ContainsFunc(p.heads, func(head delivery.AttributedHead) bool {
+			return head.Number == pr.Number && strings.EqualFold(head.Repo, pr.RowRepo) && core.LinkedParentRecordedAt(head, former.Head, result)
+		})
+	})
+}
+
 func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *core.CheckStateSubject) map[string]displaymodel.CheckBlock {
 	placed := make(map[string]displaymodel.CheckBlock, len(checks))
 	for _, check := range checks {
@@ -905,20 +970,22 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *co
 		for index := range results {
 			result := &results[index]
 			stands := model.CommitOtherCommit
-			inScope := true
+			inScope, fallback := true, false
 			if scope != "" {
 				resultRepo, _ := checkapply.RepoScope(p.resultRepo(*result))
-				inScope = scope == resultRepo
+				fallback = result.CIAbsent && p.fallbackInScope(*result, scope, resultRepo, former)
+				inScope = scope == resultRepo || fallback
 			}
 			switch {
 			case !inScope:
 			case former != nil:
-				if (scope == "" || scope == former.Repo) && p.at(*result, former.Repo, former.Head) {
+				if (scope == "" || scope == former.Repo || fallback) && p.at(*result, former.Repo, former.Head) ||
+					p.linkedParentFormerRecorded(*result, former) {
 					stands = model.CommitAtBasis
 				}
 			case slices.ContainsFunc(p.bases, func(basis checkStateBasis) bool {
-				return (scope == "" || scope == basis.repo) && p.at(*result, basis.repo, basis.head)
-			}):
+				return (scope == "" || scope == basis.repo || fallback) && p.at(*result, basis.repo, basis.head)
+			}), p.linkedParentRecorded(*result):
 				stands = model.CommitAtBasis
 			}
 			result.CommitStands = &model.ResultCommitStands{Answer: stands}
@@ -927,6 +994,24 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *co
 		placed[check.BlockID] = check
 	}
 	return placed
+}
+
+// fallbackInScope is whether result, a CI-absent result whose repository is resultRepo, stands under
+// scope, a ci_repo that names another repository: where resultRepo is the commit repository of a
+// head, at the result's commit, of a pull request keyed under scope, a parent's, whose CI record the
+// check reads there and in which Dispatch verified the job's absence (resultCIRecords). Placed at
+// former, a former subject, it is whether former is that head.
+func (p checkStatesPlacement) fallbackInScope(result displaymodel.CheckResult, scope, resultRepo string, former *core.CheckStateSubject) bool {
+	if resultRepo == scope {
+		return false
+	}
+	if former != nil {
+		return former.Head == result.CommitSHA && strings.EqualFold(former.Repo, resultRepo) && ciScopedRowRepo(*former, scope) != ""
+	}
+	return slices.ContainsFunc(p.heads, func(head delivery.AttributedHead) bool {
+		return head.HeadSHA == result.CommitSHA && strings.EqualFold(head.Repo, scope) &&
+			strings.EqualFold(head.CommitRepo(), resultRepo) && !strings.EqualFold(head.CommitRepo(), scope)
+	})
 }
 
 func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *checkStatesComputed) error {
@@ -958,9 +1043,15 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 
 func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []checkStateWholeReads) error {
 	var asks []delivery.CIWholeRead
+	pending := make(map[delivery.CIWholeRead]bool)
 	for _, subject := range wholeReads {
 		for _, row := range subject.reads.ask {
-			asks = append(asks, delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head})
+			read := delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head}
+			asks = append(asks, read)
+			pending[read] = true
+		}
+		for _, row := range subject.reads.keep {
+			pending[delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head}] = true
 		}
 	}
 	if len(asks) > 0 {
@@ -972,6 +1063,9 @@ func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []che
 	}
 	for _, subject := range wholeReads {
 		for _, row := range subject.reads.clear {
+			if pending[delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head}] {
+				continue
+			}
 			if err := duty.WriteFenced(ctx, c.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 				return delivery.ClearCIWholeRead(ctx, tx, row.repo, row.number, subject.head, row.asks)
 			}); err != nil {

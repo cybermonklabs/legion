@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -216,6 +218,171 @@ func TestAHeadWrittenAtACommitEndsItsHolds(t *testing.T) {
 	requireHolds(t, ctx, pool, "after a write of #8 at x that rolled back", [2]string{"acme/gadgets", x})
 }
 
+func TestAHeadWriteLocksCommitPullRowsInRepositoryOrder(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const (
+		fork   = "acme/gadgets"
+		parent = "acme/widgets"
+		number = 7
+		sha    = "1111111111111111111111111111111111111111"
+	)
+	now := time.Now()
+	for _, repo := range []string{fork, parent} {
+		if err := RecordCommitPullAnswered(ctx, pool, repo, sha, now.Add(CommitPullHeldMost), now, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := identityIn{rowKey: parent, pullRepo: parent, headName: fork, headID: testRepositoryID(fork), source: identityGitHubRead}
+	head := withTestHeadIDs(PullRequestHead{
+		Repo: parent, Number: number, HeadSHA: sha, HeadRef: "topic", BaseRef: "main", State: "open",
+		HeldRepositoryID: in.headID, VerifiedHeadRepository: fork, AttributionSource: string(sourceNone), AttributionComplete: true,
+		Title: "the fork's work", URL: fmt.Sprintf("https://github.com/%s/pull/%d", parent, number), EventAt: &now,
+	}).identifiedBy(in, headIdentity(in))
+
+	writer, pid := oneConnectionPool(t, pool)
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() { rollbackOnItsOwnContext(ctx, holder) })
+	defer release()
+	const lockRow = `select repo from commit_pull_reads where repo = $1 and sha = $2 for update`
+	if err := holder.QueryRow(ctx, lockRow, parent, sha).Scan(nil); err != nil {
+		t.Fatalf("lock the %s commit pull read row: %v", parent, err)
+	}
+	probeFork := func() error {
+		return pool.QueryRow(ctx, lockRow+` nowait`, fork, sha).Scan(nil)
+	}
+	if err := probeFork(); err != nil {
+		t.Fatalf("the %s commit pull read row must be free before the writer starts: %v", fork, err)
+	}
+
+	writeCtx := testwait.Context(t)
+	written := make(chan error, 1)
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		written <- UpsertPullRequestHead(writeCtx, writer, nil, head)
+	}()
+	defer func() {
+		release()
+		testwait.ReceiveInCleanup(t, "the head writer to exit after the parent row was released", exited)
+	}()
+	if err, early := storetest.WaitForQueuedBehind(t, holder, pid, written); early {
+		t.Fatalf("the head write answered %v before it waited on the %s commit pull read row", err, parent)
+	}
+
+	probeErr := probeFork()
+	release()
+	if err := testwait.Receive(t, "the head write after the parent row was released", written); err != nil {
+		t.Fatalf("write the head after unlocking the %s commit pull read row: %v", parent, err)
+	}
+	requireHolds(t, ctx, pool, "after the fork head was written")
+	if probeErr == nil {
+		t.Fatalf("the %s commit pull read row was free while the head writer waited on %s", fork, parent)
+	}
+	if !store.ReadSQLState(probeErr).Is(pgerrcode.LockNotAvailable) {
+		t.Fatalf("probe the %s commit pull read row while the head writer waits on %s: got %v, want lock_not_available", fork, parent, probeErr)
+	}
+}
+
+func TestAHeadWriteEndsItsCommitHoldBeforeLockingARekeyOwner(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number = 543
+	issue := seedGadgetsIssue(t, ctx, pool, number)
+	now := time.Now()
+	surviving, dropped := collidingSpellings(t, ctx, pool, number, now.Add(-time.Minute))
+	sha := fmt.Sprintf("%040x", number)
+	url := fmt.Sprintf("https://github.com/%s/pull/%d", surviving, number)
+	if _, err := pool.Exec(ctx, `
+		update pull_request_heads set url = $5,
+			issue_key = case when repo = $1 then $4::text end,
+			attribution_source = case when repo = $1 then 'branch' else 'none' end
+		where repo in ($1, $2) and number = $3
+	`, dropped, surviving, number, issue, url); err != nil {
+		t.Fatalf("credit only the head row that the rekey drops: %v", err)
+	}
+	if err := RecordCommitPullAnswered(ctx, pool, gadgetsRepo, sha, now.Add(CommitPullHeldMost), now, false); err != nil {
+		t.Fatal(err)
+	}
+	head := PullRequestHead{
+		Repo: dropped, Number: number, HeadSHA: sha, HeadRef: "legion/work", BaseRef: "main", State: "open",
+		AttributionSource: string(sourceNone), AttributionComplete: true, Title: "the work", URL: url, EventAt: &now,
+	}
+
+	owner := store.IssueOwner(issue)
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if err := store.LockOwner(ctx, tx, owner); err != nil {
+			return err
+		}
+		taken, err := store.TryLockOwners(ctx, pool, owner)
+		if err == nil && len(taken) != 0 {
+			return fmt.Errorf("the probe took %s while another transaction held its owner lock", issue)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("control for the issue-owner lock probe: %v", err)
+	}
+
+	writer, pid := oneConnectionPool(t, pool)
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() { rollbackOnItsOwnContext(ctx, holder) })
+	defer release()
+	if err := holder.QueryRow(ctx, `
+		select repo from commit_pull_reads where repo = $1 and sha = $2 for update
+	`, gadgetsRepo, sha).Scan(nil); err != nil {
+		t.Fatalf("lock the %s commit pull read row: %v", gadgetsRepo, err)
+	}
+
+	writeCtx := testwait.Context(t)
+	written := make(chan error, 1)
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		written <- UpsertPullRequestHead(writeCtx, writer, events.NewBroker(), head)
+	}()
+	defer func() {
+		release()
+		testwait.ReceiveInCleanup(t, "the rekey writer to exit after the commit row was released", exited)
+	}()
+	if err, early := storetest.WaitForQueuedBehind(t, holder, pid, written); early {
+		t.Fatalf("the rekey write answered %v before waiting on the commit pull read row", err)
+	}
+
+	taken, probeErr := store.TryLockOwners(ctx, holder, owner)
+	release()
+	if err := testwait.Receive(t, "the rekey write after the commit row was released", written); err != nil {
+		t.Fatalf("write the head after releasing the commit pull read row: %v", err)
+	}
+	requireHolds(t, ctx, pool, "after the rekey")
+	if _, held := readParentRow(t, ctx, pool, dropped, number); held {
+		t.Fatalf("the rekey kept the duplicate %s#%d", dropped, number)
+	}
+	if row, held := readParentRow(t, ctx, pool, surviving, number); !held || row.headSHA != sha || row.issueKey != nil {
+		t.Fatalf("the surviving %s#%d row is present %t at %s, credited to %q, want it present at %s and uncredited",
+			surviving, number, held, row.headSHA, creditedTo(row.issueKey), sha)
+	}
+	history := attributionEvents(t, ctx, pool, issue)
+	if len(history) != 1 {
+		t.Fatalf("%s's timeline has %d attribution events, want one loss of credit from the rekey", issue, len(history))
+	}
+	move := history[0].Payload
+	if move.Repo != surviving || move.Number != number || move.URL != url || creditedTo(move.From) != issue || move.To != nil {
+		t.Fatalf("%s's timeline has move %+v, want %s#%d at %s from %s to nobody", issue, move, surviving, number, url, issue)
+	}
+	if probeErr != nil {
+		t.Fatalf("probe the owner lock for %s while the rekey writer waits on the commit pull read row: %v", issue, probeErr)
+	}
+	if !slices.Equal(taken, []store.Owner{owner}) {
+		t.Fatalf("the owner lock for %s was held while the rekey writer waited on the commit pull read row", issue)
+	}
+}
+
 func requireHolds(t *testing.T, ctx context.Context, pool *store.Pool, when string, want ...[2]string) {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select repo, sha from commit_pull_reads`)
@@ -336,4 +503,112 @@ func TestPullRequestEventsArriveReadsTheIntakesDeliveries(t *testing.T) {
 			t.Fatalf("PullRequestEventsArrive with %s = %v, want %v", row.name, arrive, row.arrive)
 		}
 	}
+}
+
+func TestAHeadWriteWithoutACommitHoldNeedsNoCacheWriteLock(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, number = "acme/widgets", 641
+	const sha = "1111111111111111111111111111111111111111"
+	requireHolds(t, ctx, pool, "before the head write")
+	blocker, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, blocker)
+	if _, err := blocker.Exec(ctx, `lock table commit_pull_reads in share mode`); err != nil {
+		t.Fatalf("hold a share lock on the commit pull reads table: %v", err)
+	}
+	withLockTimeout := func(write func(pgx.Tx) error) error {
+		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local lock_timeout = '250ms'`); err != nil {
+				return err
+			}
+			return write(tx)
+		})
+	}
+	if err := withLockTimeout(func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `delete from commit_pull_reads where false`)
+		return err
+	}); !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		t.Fatalf("control: an empty delete under a share lock returned %v, want lock_not_available", err)
+	}
+
+	now := time.Now()
+	head := PullRequestHead{
+		Repo: repo, Number: number, HeadSHA: sha, HeadRef: "topic", BaseRef: "main", State: "open",
+		AttributionSource: string(sourceNone), AttributionComplete: true,
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), EventAt: &now,
+	}
+	if err := withLockTimeout(func(tx pgx.Tx) error {
+		_, err := upsertPullRequestHeadInTx(ctx, tx, nil, head)
+		return err
+	}); err != nil {
+		t.Fatalf("write the head without a cached hold while the table has a share lock: %v", err)
+	}
+	var storedSHA string
+	if err := pool.QueryRow(ctx, `select head_sha from pull_request_heads where repo = $1 and number = $2`,
+		repo, number).Scan(&storedSHA); err != nil || storedSHA != sha {
+		t.Fatalf("stored head of %s#%d = %q, error %v, want %q", repo, number, storedSHA, err, sha)
+	}
+	requireHolds(t, ctx, pool, "after the head write")
+}
+
+func TestAHeadWriteEndsAHoldRecordedWhileItWaitsForTheHeadRow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, number = "acme/widgets", 642
+	const sha = "2222222222222222222222222222222222222222"
+	now := time.Now()
+	earlier := now.Add(-time.Minute)
+	head := PullRequestHead{
+		Repo: repo, Number: number, HeadSHA: "1111111111111111111111111111111111111111",
+		HeadRef: "topic", BaseRef: "main", State: "open",
+		AttributionSource: string(sourceNone), AttributionComplete: true,
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), EventAt: &earlier,
+	}
+	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		t.Fatal(err)
+	}
+	requireHolds(t, ctx, pool, "before the writers start")
+
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() { rollbackOnItsOwnContext(ctx, holder) })
+	defer release()
+	if err := holder.QueryRow(ctx, `select repo from pull_request_heads where repo = $1 and number = $2 for no key update`,
+		repo, number).Scan(nil); err != nil {
+		t.Fatalf("hold the row of %s#%d: %v", repo, number, err)
+	}
+	writer, pid := oneConnectionPool(t, pool)
+	head.HeadSHA, head.EventAt = sha, &now
+	written := make(chan error, 1)
+	exited := make(chan struct{})
+	writeCtx := testwait.Context(t)
+	go func() {
+		defer close(exited)
+		written <- UpsertPullRequestHead(writeCtx, writer, nil, head)
+	}()
+	defer func() {
+		release()
+		testwait.ReceiveInCleanup(t, "the head writer to exit", exited)
+	}()
+	if early, answered := storetest.WaitForQueuedBehind(t, holder, pid, written); answered {
+		t.Fatalf("the head write answered %v before waiting on its row", early)
+	}
+	if err := RecordCommitPullAnswered(ctx, pool, repo, sha, now.Add(CommitPullHeldMost), now, false); err != nil {
+		t.Fatalf("record an answer while the head writer waits: %v", err)
+	}
+	requireHolds(t, ctx, pool, "while the head writer waits", [2]string{repo, sha})
+
+	release()
+	if err := testwait.Receive(t, "the head write after its row was released", written); err != nil {
+		t.Fatal(err)
+	}
+	if row, found := readParentRow(t, ctx, pool, repo, number); !found || row.headSHA != sha {
+		t.Fatalf("head of %s#%d is %s (found %t), want %s", repo, number, row.headSHA, found, sha)
+	}
+	requireHolds(t, ctx, pool, "after the head write")
 }

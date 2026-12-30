@@ -89,7 +89,7 @@ func TestSupersessionChecksTheForkWithoutRecheckingAnotherRepositoryAtTheSameCom
 	apitest.LinkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/9")
 	apitest.WriteHeadOnBase(t, database, own, 31, apitest.HeadCommit, "merged", issue, branch)
 	apitest.WriteHeadOnBase(t, database, linked, 9, apitest.NewHeadCommit, "merged", "", branch)
-	storeParityParentHead(t, database, 22415, apitest.HeadCommit, issue, testserver.DatabaseNow(t, database.Pool))
+	storeParityParentHead(t, database, 22415, apitest.HeadCommit, issue, testserver.DatabaseNow(t, database.Pool), own, 4242)
 
 	record := func(verdict string) displaymodel.CheckResult {
 		t.Helper()

@@ -28,6 +28,8 @@ type ServerResultsState struct {
 	CheckStatesHooks       CheckStatesHooks                                                `json:"-" dispatch:"private"`
 	ResultsReads           chan struct{}                                                   `json:"-" dispatch:"private"`
 	ResultsReadsOnce       sync.Once                                                       `json:"-" dispatch:"private"`
+	// namedBasisHeadsFault injects an error after reading issue heads for a named basis.
+	namedBasisHeadsFault func() error
 }
 
 const resultsReadConcurrency = ciHeadReadConcurrency

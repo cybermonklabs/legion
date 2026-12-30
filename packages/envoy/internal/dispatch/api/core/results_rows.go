@@ -186,18 +186,25 @@ type ciSupersessionAsk struct {
 	check *displaymodel.CheckBlock
 }
 
+// asked is each key a CI-absent result of a check of r at one of its heads is stored under: the
+// head's commit repository, and the parent's whose CI record the check reads there where main
+// stored it under the parent (CiAbsenceRepos).
 func (r *ciSupersessionReads) asked() []ciSupersessionAsk {
 	var asks []ciSupersessionAsk
 	seen := make(map[ciSupersessionKey]bool)
 	for _, p := range r.proved {
-		for _, head := range p.heads {
-			if !HasCIAbsenceAt(p.check, head.Repo, head.HeadSHA) {
+		for index, head := range p.heads {
+			if !p.fallbackHeads[ciHeadKeyOf(head.CommitRepo(), head.HeadSHA)] {
 				continue
 			}
-			key := ciSupersessionKey{p.check.ArtifactID, p.check.BlockID, strings.ToLower(head.Repo), head.HeadSHA}
-			if !seen[key] {
-				seen[key] = true
-				asks = append(asks, ciSupersessionAsk{key: key, check: p.check})
+			for _, record := range p.records[index] {
+				for _, repo := range CiAbsenceRepos(head.CommitRepo(), record.CommitRepo()) {
+					key := ciSupersessionKey{p.check.ArtifactID, p.check.BlockID, repo, head.HeadSHA}
+					if !seen[key] {
+						seen[key] = true
+						asks = append(asks, ciSupersessionAsk{key: key, check: p.check})
+					}
+				}
 			}
 		}
 	}
@@ -269,7 +276,7 @@ func (r *ciSupersessionReads) load(ctx context.Context, q Queryer) error {
 		}
 		ask := asks[index-1]
 		if version == ask.check.Version || digest == ask.check.SHA256 || slices.ContainsFunc(ask.check.Results, func(result displaymodel.CheckResult) bool {
-			return result.CheckVersion == version && fallbackAt(&result, ask.key.repo, ask.key.sha) && sameFallbackWords(&result)
+			return result.CheckVersion == version && FallbackAt(&result, ask.key.repo, ask.key.sha) && sameFallbackWords(&result)
 		}) {
 			r.marked[ask.key] = true
 			continue

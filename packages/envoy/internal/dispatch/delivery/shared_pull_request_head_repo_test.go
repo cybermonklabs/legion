@@ -83,8 +83,9 @@ func TestSharedPullRequestHeadRepoUsesStoredHistory(t *testing.T) {
 			},
 		},
 		{
-			name: "a linked parent learned through another repository proves no membership", issue: foldLinkingIssue,
+			name: "a linked parent learned through another repository is read at its commit's repository", issue: foldLinkingIssue,
 			histories: []history{{linkedParent, []string{sha("1"), sha("2")}}},
+			want:      "Fork/Widgets",
 		},
 		{
 			name: "repository order wins over pull request number and recency", issue: foldIssue,

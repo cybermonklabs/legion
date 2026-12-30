@@ -673,12 +673,13 @@ func TestAnUnchangedCIFixKeepsTheAuthoredTestPass(t *testing.T) {
 
 func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.T) {
 	for _, example := range []struct {
-		name                      string
-		passes, fork, leavesScope bool
+		name                                 string
+		passes, fork, installed, leavesScope bool
 	}{
 		{name: "still failing"},
 		{name: "passed before the fix reported", passes: true},
 		{name: "still failing through a fork", fork: true},
+		{name: "still failing through a fork with the App on the parent", fork: true, installed: true},
 		{name: "only the sibling still owes the failure", fork: true, leavesScope: true},
 	} {
 		t.Run(example.name, func(t *testing.T) {
@@ -688,16 +689,17 @@ func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.
 			var document string
 			if example.fork {
 				apitest.WriteHead(t, f.Database, forkRepo, sibling, apitest.TaskWorkflowHead, "open", f.Issue.Key)
-				apitest.SeedExec(t, f.Database, "record the original pull as read through the fork", `
-					update pull_request_heads set read_via = $3, head_ref = 'checked'
-					where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull, forkRepo)
+				apitest.SeedExec(t, f.Database, "record the original pull's fork head", `
+					update pull_request_heads set head_repo = $3, head_repo_id = 4242, head_ref = 'checked',
+						read_via = case when $4::boolean then null else $3 end
+					where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull, forkRepo, example.installed)
 				apitest.SeedExec(t, f.Database, "give the fork sibling the same required check", `
 					update pull_request_heads set head_ref = 'checked'
 					where repo = $1 and number = $2`, forkRepo, sibling)
 				apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
 				apitest.VerifyFixturePullRepository(t, f.Database, forkRepo, sibling)
 				document = testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md",
-					apitest.CheckStatesBlock("build", apitest.CiCheckOrdinary+` ci_check="unit" branches="checked"`, "Run the unit tests.")).ID
+					apitest.CheckStatesBlock("build", apitest.CiCheckOrdinary+` ci_check="unit" branches="`+forkRepo+`:checked"`, "Run the unit tests.")).ID
 			}
 			const architect = "session-unresolved-job-architect"
 			apitest.WantStatus(t, "record the issue's assigned architect", f.Call(t, http.MethodPut,
@@ -720,9 +722,9 @@ func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.
 					f.PublishAt(t, apitest.TaskWorkflowHead, nil, state)
 					return
 				}
-				original := workflowstore.PullCheckScope{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, Branch: "checked", Checks: []string{"build"}}
+				original := workflowstore.PullCheckScope{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, Checks: []string{"build"}}
 				if !originalApplies {
-					original.Branch, original.Checks = "plain", []string{}
+					original.Checks = []string{}
 				}
 				set := *api.NewHeadStatesForTest(api.HeadStatesFieldsForTest{Repo: forkRepo, Head: apitest.TaskWorkflowHead, VerificationVersion: 1,
 					PullRequests: []int{apitest.SettlementPull, sibling}, Checks: []string{"build"}, States: []api.CheckStateAtForTest{state},

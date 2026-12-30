@@ -109,6 +109,7 @@ const mergeOfIssueQuery = `
 	select ` + mergedColumns + ` from pull_request_heads h
 	` + store.PullRequestMergeTargetJoin + `
 	where h.issue_key = $1 and h.state = 'merged' and h.read_via is null
+		and lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) = lower(h.repo)
 	order by ` + NewestMergeFirst
 
 const mergeOfIssueWriterRead = storedHeadsWith + mergeOfIssueQuery
@@ -144,6 +145,7 @@ const landingQuery = `
 	select ` + mergedColumns + ` from pull_request_heads h
 	` + store.PullRequestMergeTargetJoin + `
 	where lower(h.repo) = lower($1) and h.head_ref = $2 and h.state = 'merged'
+		and lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) = lower(h.repo)
 	order by ` + NewestMergeFirst
 
 const landingWriterRead = storedHeadsWith + landingQuery

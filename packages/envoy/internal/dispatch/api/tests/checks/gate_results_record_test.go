@@ -606,6 +606,13 @@ func TestTheGateReadsTheRecordByTheOneSelectionInLegacyMode(t *testing.T) {
 				r.legacy.Set("acme/infra", apitest.HeadCommit, apitest.CompletedRun(82, "go-checks", "success"))
 				apitest.DeliverListenerCIRuns(t, r.legacy.record, "acme/infra", 9, apitest.HeadCommit, []map[string]any{apitest.CompletedRun(82, "go-checks", "failure")})
 			}},
+		{name: "an open pull request in another repository lacks suite facts", read: true, failing: []string{"c1"}, infraHit: true,
+			reason: core.PassStandsReasonRecordUndecidedForTest, fact: "suite facts missing",
+			arrange: func(t *testing.T, r gateRig) {
+				apitest.DeliverListenerCIRuns(t, r.legacy.record, r.repo, 70, apitest.HeadCommit, []map[string]any{apitest.CompletedRun(81, "go-checks", "success")})
+				apitest.WriteHead(t, api.ServerDepsForTest(r.served).Store, "acme/infra", 9, apitest.HeadCommit, "open", r.issue)
+				apitest.RecordListenerCIRuns(t, r.legacy.record, "acme/infra", 9, apitest.HeadCommit, []map[string]any{apitest.CompletedRun(82, "go-checks", "success")})
+			}},
 		{name: "a record that lacks the run's suite's facts", read: true, failing: []string{"c1"}, ciCase: core.CiCaseRecordUndecidedForTest, reason: core.PassStandsReasonRecordUndecidedForTest,
 			fact: "suite facts missing",
 			arrange: func(t *testing.T, r gateRig) {

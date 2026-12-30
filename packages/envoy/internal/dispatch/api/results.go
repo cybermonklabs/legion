@@ -52,6 +52,7 @@ type checkResolution struct {
 	pinnedDocumentVersion int
 	commitRepo            *string
 	ciAbsent              bool
+	ciResultRepos         []string
 }
 
 type resolvedCheck struct {
@@ -751,7 +752,7 @@ func isCIResultCheck(ctx context.Context, q core.Queryer, check resolvedCheck) (
 
 func refuseCheckProvedByCI(ctx context.Context, q core.Queryer, check resolvedCheck, sha string) error {
 	if check.ciAbsent {
-		return refuseSupersededCIResult(ctx, q, check, *check.commitRepo, sha)
+		return refuseSupersededCIResult(ctx, q, check, check.ciResultRepos, sha)
 	}
 	if ci, err := isCIResultCheck(ctx, q, check); err != nil || !ci {
 		return err

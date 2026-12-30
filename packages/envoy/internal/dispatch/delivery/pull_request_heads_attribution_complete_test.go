@@ -181,14 +181,16 @@ func TestACutEnvelopeOfAForksPullRequestIsComplete(t *testing.T) {
 		mustEncode(t, w, []any{})
 	})
 	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, NewAttributor())
+	const stranger = "stranger/widgets"
 	for _, row := range []struct {
-		name     string
-		number   int
-		headRepo string
-		complete bool
+		name              string
+		number            int
+		headRepo, headID  string
+		complete, checked bool
 	}{
-		{"a fork's pull request", 185, "stranger/widgets", true},
-		{"control: a pull request from a branch of the repository itself", 186, "acme/widgets", false},
+		{"a fork's pull request", 185, stranger, "", true, false},
+		{"control: a fork's pull request with its repository ID", 187, stranger, strconv.FormatInt(testRepositoryID(stranger), 10), true, true},
+		{"control: a pull request from a branch of the repository itself", 186, "acme/widgets", "", false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			// Not parallel: the rows share the test's one database and its one issue.
@@ -196,7 +198,7 @@ func TestACutEnvelopeOfAForksPullRequestIsComplete(t *testing.T) {
 				"kind": "pr", "action": "opened", "merged": "false", "repo": "acme/widgets",
 				"number": strconv.Itoa(row.number), "title": issue + " the work",
 				"body": "The work, described at length.", "body_truncated": "true",
-				"head_ref": "legion/" + issue, "head_repo": row.headRepo,
+				"head_ref": "legion/" + issue, "head_repo": row.headRepo, "head_repo_id": row.headID,
 				"head_sha": "8484848484848484848484848484848484848484", "base_ref": "main",
 				"url":        fmt.Sprintf("https://github.com/acme/widgets/pull/%d", row.number),
 				"updated_at": "2026-03-01T00:00:00Z",
@@ -212,9 +214,9 @@ func TestACutEnvelopeOfAForksPullRequestIsComplete(t *testing.T) {
 			`, row.number).Scan(&complete, &checked, &credited, &source); err != nil {
 				t.Fatalf("read #%d: %v", row.number, err)
 			}
-			if complete != row.complete || checked != row.complete || credited != nil || source != string(sourceNone) {
-				t.Errorf("#%d, headed in %s, stores complete %v, read %v, issue %v, source %q; want complete and read %v, credited to nobody from %q",
-					row.number, row.headRepo, complete, checked, creditedTo(credited), source, row.complete, sourceNone)
+			if complete != row.complete || checked != row.checked || credited != nil || source != string(sourceNone) {
+				t.Errorf("#%d, headed in %s, stores complete %v, read %v, issue %v, source %q; want complete %v, read %v, credited to nobody from %q",
+					row.number, row.headRepo, complete, checked, creditedTo(credited), source, row.complete, row.checked, sourceNone)
 			}
 		})
 	}

@@ -5,6 +5,8 @@ package legion_test
 import (
 	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -25,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTaskPlanReadsNamedOriginalPullThroughGitHubApp(t *testing.T) {
@@ -770,4 +774,262 @@ func TestAPlanThatBindsAPullRequestHoldsNoIssueWhileItWaitsForTheRepository(t *t
 		t.Fatal(err)
 	}
 	apitest.WantStatus(t, "save the plan once the default branch is written", apitest.AwaitResponse(t, answers), http.StatusOK)
+}
+
+func TestAPlanReservesTheCommitReadBeforeLockingItsIssue(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	ctx := t.Context()
+	const repo = "acme/widgets"
+	rig.ServeRepositoryRead(repo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+	originalReads := testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+
+	commitWriter, err := rig.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = commitWriter.Rollback(context.Background()) }()
+	if _, err := commitWriter.Exec(ctx, `
+		select pg_advisory_xact_lock(hashtextextended('dispatch.commit-pull-read:' || lower($1) || ':' || lower($2), 0))
+	`, repo, apitest.TaskWorkflowHead); err != nil {
+		t.Fatalf("reserve the commit pull read: %v", err)
+	}
+	request := rig.RequestFor(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+		"source": "default", "generation": 1,
+		"tasks": []map[string]any{{"id": "check", "role": "reviewer", "pull_request": 73}},
+	})
+	handler, pid := testserver.OneConnectionHandler(t, *api.ServerDepsForTest(rig.Served))
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	done := make(chan struct{})
+	t.Cleanup(func() { testwait.ReceiveInCleanup(t, "the plan handler to exit", done) })
+	go func() {
+		defer close(done)
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, request.WithContext(ctx))
+		answers <- answer
+	}()
+	if early, answered := storetest.WaitForQueuedBehind(t, commitWriter, pid, answers); answered {
+		t.Fatalf("the plan did not wait for the commit pull read: %d %s", early.Code, early.Body)
+	}
+	if originalReads.Load() == 0 {
+		t.Fatal("the plan did not read the unknown original pull from GitHub")
+	}
+	if acquired, err := store.TryLockOwners(ctx, commitWriter, store.IssueOwner(rig.Issue.Key)); err != nil || len(acquired) != 1 {
+		t.Fatalf("the plan's issue must remain free while it waits for the commit read: acquired %v, error %v", acquired, err)
+	}
+	if err := commitWriter.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	apitest.WantStatus(t, "save the plan once the commit read is released", apitest.AwaitResponse(t, answers), http.StatusOK)
+}
+
+func TestPlanBindingAndParentPullRekeyAtTheSameHeadBothCommit(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	ctx := t.Context()
+	const (
+		fork         = "acme/widgets"
+		parent       = "acme/parent"
+		parentCase   = "Acme/Parent"
+		originalPull = 73
+		parentPull   = 84
+		planBlock    = ":::plan_task{#check}\nReview the dependency update.\n:::\n"
+	)
+	rig.ServeRepositoryRead(fork)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), fork)
+	originalReads := testserver.ServeOriginalPull(t, rig, http.StatusOK, fork)
+
+	plan := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", planBlock)
+	planID := uuid.NewString()
+	planPath := "/plans/" + planID
+	planInput := func(version int, task map[string]any) map[string]any {
+		return map[string]any{
+			"source": "owner", "generation": 1, "artifact_id": plan.ID, "version": version,
+			"tasks": []map[string]any{task},
+		}
+	}
+	testserver.AwaitSettled(t, rig.Database, plan.ID)
+	apitest.WantStatus(t, "select the original task graph", rig.Call(t, http.MethodPut, planPath, rig.Daemon,
+		planInput(1, map[string]any{"id": "check", "role": "reviewer"})), http.StatusOK)
+	draft := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "plan.md", planBlock+"\nReview notes go here.\n")
+	if draft.Artifact.ID != plan.ID || draft.Version.Number != 2 {
+		t.Fatalf("upload returned %+v, want version 2 of plan document %s", draft, plan.ID)
+	}
+	testserver.AwaitSettled(t, rig.Database, plan.ID)
+
+	apitest.SeedExec(t, rig.Database, "seed the original pull head without GitHub IDs", `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at,
+			verified_head_repository, verified_repository_head_sha, verified_repository_event_at)
+		values ($1, $2, $3, 'deps/x', 'main', 'open', to_timestamp(1), $1, $3, to_timestamp(1))`,
+		fork, originalPull, apitest.TaskWorkflowHead)
+	apitest.SeedExec(t, rig.Database, "seed the answered read both writers invalidate", `
+		insert into commit_pull_reads (repo, sha, not_before, answered)
+		values ($1, $2, now() + interval '1 hour', true)`, fork, apitest.TaskWorkflowHead)
+
+	parentURL := fmt.Sprintf("https://github.com/%s/pull/%d", parent, parentPull)
+	spellings := []string{parent, parentCase}
+	apitest.SeedExec(t, rig.Database, "seed both spellings of the separate parent pull", `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, url)
+		select spelling, $2, $3, 'deps/rekey', 'main', 'open', to_timestamp(1), $4
+		from unnest($1::text[]) spelling`, spellings, parentPull, apitest.TaskWorkflowHead, parentURL)
+	var dropped string
+	if err := rig.Database.Pool.QueryRow(ctx, `
+		select repo from pull_request_heads where lower(repo) = $1 and number = $2 order by repo desc limit 1`,
+		parent, parentPull).Scan(&dropped); err != nil {
+		t.Fatalf("read the spelling the rekey drops: %v", err)
+	}
+	apitest.SeedExec(t, rig.Database, "credit the dropped spelling to the plan's issue", `
+		update pull_request_heads set issue_key = $3, attribution_source = 'branch'
+		where repo = $1 and number = $2`, dropped, parentPull, rig.Issue.Key)
+	parentID, parentPullID := apitest.TestPullIDs(parent, parentPull)
+	forkID, originalPullID := apitest.TestPullIDs(fork, originalPull)
+	for _, spelling := range spellings {
+		rig.ServeRepositoryRead(spelling)
+		path := fmt.Sprintf("/repos/%s/pulls/%d", spelling, parentPull)
+		rig.Github.Answer(http.MethodGet, path, func(w http.ResponseWriter, _ *http.Request) {
+			core.WriteJSON(w, http.StatusOK, map[string]any{
+				"id": parentPullID, "number": parentPull, "title": "Parent pull", "html_url": parentURL,
+				"state": "open", "updated_at": time.Now().UTC(),
+				"head": map[string]any{"ref": "deps/rekey", "sha": apitest.TaskWorkflowHead,
+					"repo": map[string]any{"id": forkID, "full_name": fork}},
+				"base": map[string]any{"ref": "main", "repo": map[string]any{"id": parentID, "full_name": parent}},
+			})
+		})
+		rig.Github.Answer(http.MethodGet, path+"/commits", func(w http.ResponseWriter, _ *http.Request) {
+			core.WriteJSON(w, http.StatusOK, []any{})
+		})
+	}
+
+	planConfig := rig.Database.Pool.Config()
+	planConfig.ConnConfig.RuntimeParams["lock_timeout"] = "10s"
+	planConfig.ConnConfig.RuntimeParams["statement_timeout"] = "0"
+	rekeyConfig := rig.Database.Pool.Config()
+	rekeyConfig.ConnConfig.RuntimeParams["lock_timeout"] = "5s"
+	rekeyConfig.ConnConfig.RuntimeParams["statement_timeout"] = "0"
+	var planSQLState atomic.Value
+	planDeps := *api.ServerDepsForTest(rig.Served)
+	planDeps.Logger = slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{
+		ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
+			if attr.Key == "sqlstate" {
+				planSQLState.Store(attr.Value.String())
+			}
+			return attr
+		},
+	}))
+	_, planHandler, planPID := testserver.OneConnectionServerOn(t, planDeps, planConfig)
+	rekeyStore, rekeyPID := apitest.OneConnectionStoreOn(t, rekeyConfig)
+	request := rig.RequestFor(t, http.MethodPut, planPath, rig.Daemon,
+		planInput(2, map[string]any{"id": "check", "role": "reviewer", "pull_request": originalPull}))
+
+	blocker, err := rig.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = blocker.Rollback(context.Background()) }()
+	if err := blocker.QueryRow(ctx, `select repo from pull_request_heads where repo = $1 and number = $2 for update`,
+		fork, originalPull).Scan(nil); err != nil {
+		t.Fatalf("hold the plan's original head row: %v", err)
+	}
+	planAnswer := make(chan *httptest.ResponseRecorder, 1)
+	planDone := make(chan struct{})
+	t.Cleanup(func() { testwait.ReceiveInCleanup(t, "the plan handler to exit", planDone) })
+	go func() {
+		defer close(planDone)
+		answer := httptest.NewRecorder()
+		planHandler.ServeHTTP(answer, request.WithContext(ctx))
+		planAnswer <- answer
+	}()
+	if early, answered := storetest.WaitForQueuedBehind(t, blocker, planPID, planAnswer); answered {
+		t.Fatalf("plan backend %d answered before waiting for its head row: %d %s", planPID, early.Code, early.Body)
+	}
+	if originalReads.Load() == 0 {
+		t.Fatal("plan selection did not read the unidentified original pull from GitHub")
+	}
+	if taken, err := store.TryLockOwners(ctx, blocker, store.IssueOwner(rig.Issue.Key)); err != nil || len(taken) != 0 {
+		t.Fatalf("plan backend %d must already hold issue %s while waiting for its head row, probe acquired %v with error %v",
+			planPID, rig.Issue.Key, taken, err)
+	}
+	var sharedEvidence bool
+	if err := blocker.QueryRow(ctx, `
+		select exists (select from pg_locks where pid = $1 and locktype = 'advisory' and objsubid = 2
+			and classid = hashtext('dispatch-delivery-evidence-deployment')::oid and objid = 0
+			and mode = 'ShareLock' and granted)`, planPID).Scan(&sharedEvidence); err != nil || !sharedEvidence {
+		t.Fatalf("plan backend %d must hold shared delivery evidence for an unchanged graph, held=%t error=%v",
+			planPID, sharedEvidence, err)
+	}
+
+	rekeyAnswer := make(chan error, 1)
+	rekeyDone := make(chan struct{})
+	t.Cleanup(func() { testwait.ReceiveInCleanup(t, "the parent rekey to exit", rekeyDone) })
+	go func() {
+		defer close(rekeyDone)
+		deps := *api.ServerDepsForTest(rig.Served)
+		rekeyAnswer <- deps.Attributor.RefreshPullRequestHead(ctx, rekeyStore.Pool, deps.GitHub, deps.Events,
+			nil, dropped, parentPull, time.Now())
+	}()
+	if early, answered := storetest.WaitForQueuedBehindBackend(t, rig.Database, planPID, rekeyPID, rekeyAnswer); answered {
+		t.Fatalf("parent rekey backend %d answered before waiting behind plan backend %d: %v", rekeyPID, planPID, early)
+	}
+	var rekeyWaitsForAdvisory bool
+	if err := blocker.QueryRow(ctx, `
+		with expected as (
+			select hashtextextended('dispatch.commit-pull-read:' || lower($2) || ':' || lower($3), 0) as key
+		)
+		select exists (
+			select from pg_locks, expected where pid = $1 and locktype = 'advisory' and not granted
+			and objsubid = 1 and classid = ((key >> 32) & 4294967295)::oid and objid = (key & 4294967295)::oid
+		)`, rekeyPID, fork, apitest.TaskWorkflowHead).Scan(&rekeyWaitsForAdvisory); err != nil {
+		t.Fatalf("read the rekey backend's waiting lock: %v", err)
+	}
+	if err := blocker.Rollback(ctx); err != nil {
+		t.Fatalf("release the plan's original head row: %v", err)
+	}
+	answer := apitest.AwaitResponse(t, planAnswer)
+	rekeyErr := testwait.Receive(t, "the parent rekey after releasing the plan's head row", rekeyAnswer)
+	planCode, _ := planSQLState.Load().(string)
+	rekeyCode := ""
+	if databaseErr := store.ReadSQLState(rekeyErr).PgError(); databaseErr != nil {
+		rekeyCode = databaseErr.Code
+	}
+	for _, code := range []string{planCode, rekeyCode} {
+		if code == pgerrcode.DeadlockDetected || code == pgerrcode.LockNotAvailable {
+			t.Fatalf("plan binding and parent rekey could not both commit at the shared head: plan HTTP %d SQLSTATE %q, parent rekey SQLSTATE %q (%v)",
+				answer.Code, planCode, rekeyCode, rekeyErr)
+		}
+	}
+	selected := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "save the plan binding after releasing its head row", answer, http.StatusOK))
+	if selected.ID != planID || selected.Version == nil || *selected.Version != 2 {
+		t.Fatalf("plan write answered %+v, want version 2 of %s", selected, planID)
+	}
+	if rekeyErr != nil {
+		t.Fatalf("refresh the parent pull after releasing the plan's head row: %v", rekeyErr)
+	}
+	if !rekeyWaitsForAdvisory {
+		t.Fatalf("parent rekey backend %d did not wait for the commit's advisory lock", rekeyPID)
+	}
+	var boundIssue, boundTask string
+	var boundRepoID, boundPullID int64
+	if err := rig.Database.Pool.QueryRow(ctx, `
+		select p.issue_key, s.task_id, p.original_repository_id, p.original_pull_request_id
+		from workflow_task_pull_requests p
+		join workflow_task_slots s on s.issue_key = p.issue_key and s.task_key = p.task_key
+		where p.repo = $1 and p.number = $2`, fork, originalPull).
+		Scan(&boundIssue, &boundTask, &boundRepoID, &boundPullID); err != nil {
+		t.Fatalf("read the selected plan's binding of %s#%d: %v", fork, originalPull, err)
+	}
+	if boundIssue != rig.Issue.Key || boundTask != "check" || boundRepoID != forkID || boundPullID != originalPullID {
+		t.Fatalf("binding = %s/%s with IDs %d/%d, want %s/check with IDs %d/%d",
+			boundIssue, boundTask, boundRepoID, boundPullID, rig.Issue.Key, forkID, originalPullID)
+	}
+	var parentRows int
+	var surviving, parentHeadRepo string
+	if err := rig.Database.Pool.QueryRow(ctx, `
+		select count(*), coalesce(min(repo), ''), coalesce(min(head_repo), '')
+		from pull_request_heads where lower(repo) = $1 and number = $2`, parent, parentPull).
+		Scan(&parentRows, &surviving, &parentHeadRepo); err != nil || parentRows != 1 ||
+		surviving == dropped || parentHeadRepo != fork {
+		t.Fatalf("parent rekey left %d rows, repo %q, head repo %q, error %v, want only the surviving spelling with head repo %q",
+			parentRows, surviving, parentHeadRepo, err, fork)
+	}
 }

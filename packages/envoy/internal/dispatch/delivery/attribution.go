@@ -53,6 +53,16 @@ import (
 // another repository: a branch's or a mention's key of such an issue is no candidate, so the walk
 // goes on past it, and a trailer's key that names no issue is one, so the walk stops there and
 // credits nobody. It is 16, not 15, because cybermonklabs/legion#4230 numbers its own rules odd.
+// 21 is the rule of 20 with a pull request whose head is another repository's held to that
+// repository, known by its GitHub id: its title and body are no source, its issue must resolve to
+// the head's repository, and no commit is read where no issue can; a parent's pull request is
+// keyed under the parent whether or not the App is installed on it. Raising it offers each open or
+// merged row once, and that refresh stores its head repository and id (pull_request_heads.head_repo,
+// head_repo_id). It changes no verdict of a pull request whose head is in its own repository, so
+// the reconcile first settles each rule-20 row whose stored inputs show its head in its own
+// repository (settleSameRepositoryHeads: no GitHub call), and reads the rest under a budget of
+// RuleRaiseCallsPerPass calls a pass (reconcilePullRequestHeads), so the raise costs a bounded
+// number of GitHub calls an hour, not one read of every row at once.
 //
 // Raising this is how a later change to the attribution, or to what a merged row stores, reaches
 // the rows already stored. Nothing else revisits every one — the reconcile reads an open or merged
@@ -78,10 +88,10 @@ import (
 // Rule 20 also refreshes stored pull requests to collect the repository and pull request IDs, and
 // holds an issue only for the GitHub repository id its project recorded (attributionHeld).
 //
-// A pull request already credited to an issue keeps it while an id that would hold it is unknown:
-// the pull request's own, or the one the issue's project records. Dispatch learns each id from a
-// read of its own, so a verdict reached before both are known says nothing about the stored issue,
-// and applying it would take the issue from a merged pull request that no later event restores.
+// A pull request with its head in its own repository keeps its existing issue while either
+// repository id is unknown: the pull request's or the one recorded by the issue's project.
+// Dispatch learns each id from a read of its own, so applying a verdict reached before both are
+// known would take the issue from a merged pull request that no later event restores.
 // The issue is only kept, never given: a pull request credited to nobody stays so until its ids
 // hold an issue. The rule a head write stores follows from the issue the row ends with
 // (PullRequestHead.attributionRules), since a write that did not read every source keeps the row's.
@@ -101,7 +111,7 @@ import (
 // compares the id that it names, also where the row stores none, as for a merge without its commit.
 // The issue is read before the ids that judge it (headAttribution), so an id recorded between the two
 // leaves it kept and the row due, where the other order would miss it.
-const AttributionRuleVersion = 20
+const AttributionRuleVersion = 21
 
 const (
 	attributionRuleUnidentified = 0
@@ -160,9 +170,8 @@ type AttributionInputs struct {
 // gave none. They outlive a rename of the repository, so a task binding follows the pull request
 // by them to a name it was not bound under (attributionBindings).
 //
-// heldToHead marks a pull request held to its head repository rather than its own, a parent's pull
-// request read through the fork its head is in (heldIdentity), and headRepositoryID is then GitHub's
-// id of that head repository, 0 where the read named none.
+// heldToHead marks a pull request whose credit is held to its head repository. headRepositoryID
+// then holds GitHub's ID of that repository, or 0 when GitHub supplied none.
 type pullIdentity struct {
 	repositoryID, pullID int64
 	heldToHead           bool
@@ -188,6 +197,14 @@ func (p pullIdentity) storedHeldID() int64 {
 		return p.headRepositoryID
 	}
 	return 0
+}
+
+// HeldTo is in with TitleKeys, TitleOnlyKeys, CitedIssues and BodyTrailerKeys empty: a fork's
+// pull request's inputs, whose title and body are no source (F2), as headIdentity's fork answer
+// says.
+func (in AttributionInputs) HeldTo() AttributionInputs {
+	in.TitleKeys, in.TitleOnlyKeys, in.CitedIssues, in.BodyTrailerKeys = []string{}, []string{}, []string{}, []string{}
+	return in
 }
 
 func commitTrailerKeys(messages []string) []string {
@@ -395,7 +412,7 @@ var issuesAwaitingRepositoryID = `subjects as (
 	)`
 
 var headAwaitsRepositoryID = `(attribution_rule = ` + strconv.Itoa(attributionRuleUnidentified) + ` and issue_key is not null and issue_key in (select key from awaiting)
-	or attribution_rule = ` + strconv.Itoa(attributionRuleUncredited) + ` and issue_key is null and pull_repository_id is not null and not exists (
+	or attribution_rule = ` + strconv.Itoa(attributionRuleUncredited) + ` and issue_key is null and coalesce(held_repository_id, pull_repository_id) is not null and not exists (
 		select from project_repository_ids b
 		where b.repository_id = coalesce(held_repository_id, pull_repository_id)
 			and coalesce(b.recorded_at > facts_at - interval '1 minute', true)))`
@@ -476,16 +493,26 @@ var attributionRowColumns = attributionColumns{
 	TitleOnlyKeys: "src.attribution_title_only_keys",
 	Repo:          "src.repo", Number: "src.number", From: "batch src cross join lateral",
 	CitedKeys: "h.keys", CitedNs: "h.ns", HeldKeys: "k.keys",
-	PullID:           attributionStoredIdentity("h.pull_request_id"),
-	RepositoryID:     attributionStoredIdentity("h.pull_repository_id"),
-	HeldRepositoryID: attributionStoredIdentity("coalesce(h.held_repository_id, h.pull_repository_id)"),
+	PullID:       attributionStoredIdentity("h.pull_request_id"),
+	RepositoryID: attributionStoredIdentity("h.pull_repository_id"),
+	HeldRepositoryID: `coalesce((select ` + storedHeldRepositoryID("h", "src.attribution_head_repo") + `
+		from pull_request_heads h where lower(h.repo) = lower(src.repo) and h.number = src.number
+		order by ` + spellingOrder("h.repo", "src.repo") + ` limit 1), 0)`,
+}
+
+func heldRepositoryIDSQL(head, attributionHead string) string {
+	return `pull_request_held_repository_id(` + head + `.repo,
+		nullif(pull_request_head_repository('', ` + head + `.head_repo, ` + head + `.read_via), ''),
+		` + attributionHead + `, ` + head + `.held_repository_id, ` + head + `.head_repo_id, ` + head + `.pull_repository_id)`
+}
+
+func storedHeldRepositoryID(head, attributionHead string) string {
+	return `coalesce(case when ` + head + `.head_repository_refused_id is null then ` + heldRepositoryIDSQL(head, attributionHead) + ` end, 0)`
 }
 
 // attributionStoredIdentity is the id a stored row's own head holds, of the expression column over
 // its head row h: a pass over stored rows has no incoming pull request, so it names again only the
-// binding credit a write gave the head by its ids, and holds a key by the repository id the head's
-// write held the pull request by (held_repository_id, a parent's pull request's head repository's)
-// or, where it stored none, by the pull request's own (pull_repository_id).
+// binding credit a write gave the head by its ids.
 func attributionStoredIdentity(column string) string {
 	return `coalesce((select max(` + column + `) from pull_request_heads h
 		where lower(h.repo) = lower(src.repo) and h.number = src.number), 0)`
@@ -502,16 +529,41 @@ func attributionRowTerms(subjects string) string {
 		), ` + subjects + `, ` + refs.IssueRepoTerms
 }
 
-func attributionBatchQuery() string {
+func attributionBatchInputsQuery() string {
 	return `
-		with recursive batch as (
-			select repo, number, url, issue_key, updated_at, attribution_title_keys, attribution_cited_issues,
-				attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys,
-				attribution_commit_trailer_keys, attribution_head_repo, attribution_title_only_keys, ` + attributionInputsUnread + ` as unread
-			from delivery_pull_requests
+		select pr.repo, pr.number, pr.attribution_head_repo, h.repo is not null,
+			coalesce(nullif(h.head_repo, ''), nullif(h.read_via, ''), ''), coalesce(h.read_via, ''), coalesce(h.head_repo_id, 0),
+			coalesce(h.issue_key, ''), coalesce(h.head_repository_refused_id, 0)
+		from (
+			select repo, number, attribution_head_repo, attribution_checked_at from delivery_pull_requests
 			where attribution_title_keys is not null
 			order by attribution_checked_at nulls first, repo, number
 			limit $1
+		) pr
+		left join lateral (
+			select h.repo, h.head_repo, h.read_via, ` + storedHeadIdentityID("h") + ` as head_repo_id,
+				h.issue_key, h.head_repository_refused_id from pull_request_heads h
+			where lower(h.repo) = lower(pr.repo) and h.number = pr.number
+			order by ` + spellingOrder("h.repo", "pr.repo") + ` limit 1
+		) h on true
+		order by pr.attribution_checked_at nulls first, pr.repo, pr.number`
+}
+
+func attributionBatchQuery() string {
+	return `
+		with recursive given as (
+			select * from unnest($1::text[], $2::int[], $3::boolean[]) as g(repo, number, fork)
+		), batch as (
+			select pr.repo, pr.number, pr.url, pr.issue_key, pr.updated_at,
+				case when g.fork then '{}'::text[] else pr.attribution_title_keys end as attribution_title_keys,
+				case when g.fork then '{}'::text[] else pr.attribution_cited_issues end as attribution_cited_issues,
+				pr.attribution_branch_keys, pr.attribution_commit_keys,
+				case when g.fork then '{}'::text[] else pr.attribution_body_trailer_keys end as attribution_body_trailer_keys,
+				pr.attribution_commit_trailer_keys, pr.attribution_head_repo,
+				case when g.fork then '{}'::text[] else pr.attribution_title_only_keys end as attribution_title_only_keys,
+				` + attributionInputsUnread + ` as unread
+			from given g join delivery_pull_requests pr on pr.repo = g.repo and pr.number = g.number
+			where pr.attribution_title_keys is not null
 		), stored as (
 			select src.repo, src.number, case when h.repo is null then src.issue_key else h.issue_key end as key
 			from batch src ` + followedHeadJoin("src") + `
@@ -538,7 +590,7 @@ func attributionBatchQuery() string {
 		select src.repo, src.number, src.url, src.issue_key, src.updated_at, src.unread, src.attribution_head_repo, src.attribution_cited_issues,
 			p.key, p.source, p.rank, p.n, f.key, f.rank, f.n,
 			h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete, ` + headRowIDs + `, r.repo, r.issue_key,
-			u.repo is not null
+			` + attributionRowColumns.HeldRepositoryID + `, u.repo is not null
 		from batch src
 			left join unidentified u on u.repo = src.repo and u.number = src.number
 			left join picked p on p.pr_repo = src.repo and p.pr_number = src.number
@@ -594,7 +646,8 @@ func resolvedCandidatesQuery() string {
 		with recursive batch as (
 			select pr.repo, pr.number, pr.url, pr.attribution_title_keys, pr.attribution_cited_issues,
 				pr.attribution_branch_keys, pr.attribution_commit_keys, pr.attribution_body_trailer_keys,
-				pr.attribution_commit_trailer_keys, pr.attribution_title_only_keys
+				pr.attribution_commit_trailer_keys, pr.attribution_title_only_keys, pr.attribution_head_repo,
+				pr.repo as held_name, null::text as kept_issue
 			from unnest($1::text[], $2::int[]) as given(repo, number)
 			join delivery_pull_requests pr on pr.repo = given.repo and pr.number = given.number
 			where pr.attribution_title_keys is not null
@@ -623,6 +676,7 @@ type Attributor struct {
 	mergeBotClaims     []string
 	approvalCheck      mergewindow.ApprovalCheck
 	mergeableReadSince time.Time
+	batchInputsQuery   string
 	batchQuery         string
 	resolvedQuery      string
 	headQuery          string
@@ -634,6 +688,7 @@ type Attributor struct {
 // NewAttributor is an Attributor with its statements built, whose own reads wait on the real clock.
 func NewAttributor() *Attributor {
 	return &Attributor{
+		batchInputsQuery:  attributionBatchInputsQuery(),
 		batchQuery:        attributionBatchQuery(),
 		resolvedQuery:     resolvedCandidatesQuery(),
 		headQuery:         headAttributedQuery(),

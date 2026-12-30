@@ -103,6 +103,7 @@ type storedJudgement struct {
 	headRepo       *string
 	cited          []string
 	readAt         time.Time
+	heldID         int64
 	picked, passed *attributionCandidate
 	head           *followedHead
 	owner          ownerRow
@@ -110,21 +111,26 @@ type storedJudgement struct {
 	write          storedWrite
 	followed       *string
 	mover          int
+	identified     bool
+	in             identityIn
+	out            identityOut
 	unidentified   bool
 	outdated       bool
 }
 
-// keepsIssue answers whether the row keeps the issue it stores because a GitHub repository id was
-// unknown (AttributionRuleVersion). The batch query reads that with the verdict, so that an id
-// recorded after it cannot give an old verdict the standing of one that knew both ids.
 func (j storedJudgement) keepsIssue() bool {
-	return j.unidentified && headInOwnRepository(j.repo, j.headRepository())
+	heldID := j.heldID
+	if j.out.fork && heldID != j.out.writeID {
+		heldID = 0
+	}
+	return j.unidentified && canKeepUnidentifiedCredit(j.identified && j.out.answer == identitySame, j.out.fork, heldID)
 }
 
 type followedHead struct {
 	repo, state, ref string
 	issue            *string
 	complete         bool
+	stored           storedHead
 	source           attributionSource
 	ids              string
 }
@@ -135,7 +141,17 @@ type ownerRow struct {
 }
 
 func (j storedJudgement) verdict() (*string, attributionSource) {
-	return attributedTo(j.repo, j.headRepository(), j.picked)
+	if !j.identified || j.out.answer != identitySame {
+		return nil, sourceNone
+	}
+	return attributedTo(j.out.heldName, j.out.heldName, j.picked)
+}
+
+func (j storedJudgement) reasonRepositories() (string, string) {
+	if j.identified && j.out.answer == identitySame {
+		return j.out.heldName, j.out.heldName
+	}
+	return j.repo, j.headRepository()
 }
 
 func (j storedJudgement) headRepository() string {
@@ -156,8 +172,54 @@ func (j storedJudgement) followedRepo() *string {
 	return &j.head.repo
 }
 
+type storedIdentity struct {
+	identified bool
+	in         identityIn
+	out        identityOut
+}
+
+func (a *Attributor) readStoredIdentities(ctx context.Context, tx pgx.Tx, limit int) ([]pullRequestKey, map[pullRequestKey]storedIdentity, error) {
+	rows, err := tx.Query(ctx, a.batchInputsQuery, limit)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the stored pull requests' head repositories: %w", err)
+	}
+	defer rows.Close()
+	var keys []pullRequestKey
+	identities := map[pullRequestKey]storedIdentity{}
+	for rows.Next() {
+		var k pullRequestKey
+		var attributionHeadRepo *string
+		var headed bool
+		var head storedHead
+		if err := rows.Scan(&k.repo, &k.number, &attributionHeadRepo, &headed, &head.name, &head.readVia, &head.id, &head.issueKey, &head.refusedID); err != nil {
+			return nil, nil, fmt.Errorf("read the stored pull requests' head repositories: %w", err)
+		}
+		in, identified := storedPassIdentity(k.repo, attributionHeadRepo, head)
+		identity := storedIdentity{identified: identified, in: in}
+		if identified {
+			identity.out = headIdentity(in)
+		}
+		keys, identities[k] = append(keys, k), identity
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("read the stored pull requests' head repositories: %w", err)
+	}
+	return keys, identities, nil
+}
+
 func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, limit int) ([]storedJudgement, error) {
-	rows, err := tx.Query(ctx, a.batchQuery, limit)
+	keys, identities, err := a.readStoredIdentities(ctx, tx, limit)
+	if err != nil || len(keys) == 0 {
+		return nil, err
+	}
+	repos, numbers := make([]string, len(keys)), make([]int, len(keys))
+	fork := make([]bool, len(keys))
+	for index, k := range keys {
+		identity := identities[k]
+		repos[index], numbers[index] = k.repo, k.number
+		fork[index] = identity.identified && identity.out.fork
+	}
+	rows, err := tx.Query(ctx, a.batchQuery, repos, numbers, fork)
 	if err != nil {
 		return nil, fmt.Errorf("judge stored pull requests: %w", err)
 	}
@@ -172,7 +234,8 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 		var headIDs string
 		if err := rows.Scan(&j.repo, &j.number, &j.url, &j.issue, &j.readAt, &j.unread, &j.headRepo, &j.cited,
 			&pickedKey, &pickedSource, &pickedRank, &pickedN, &passedKey, &passedRank, &passedN,
-			&headRepo, &headIssue, &headState, &headRef, &headComplete, &headIDs, &j.owner.repo, &j.owner.issue, &j.unidentified); err != nil {
+			&headRepo, &headIssue, &headState, &headRef, &headComplete, &headIDs, &j.owner.repo, &j.owner.issue,
+			&j.heldID, &j.unidentified); err != nil {
 			return nil, fmt.Errorf("judge stored pull requests: %w", err)
 		}
 		if pickedKey != nil {
@@ -184,6 +247,8 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 		if headRepo != nil {
 			j.head = &followedHead{repo: *headRepo, state: *headState, ref: *headRef, issue: headIssue, complete: *headComplete, ids: headIDs}
 		}
+		identity := identities[pullRequestKey{j.repo, j.number}]
+		j.identified, j.in, j.out = identity.identified, identity.in, identity.out
 		j.write, j.followed = j.wants()
 		judged = append(judged, j)
 	}
@@ -225,7 +290,10 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	heads := map[pullRequestKey]followedHead{}
 	if len(headRepos) > 0 {
 		rows, err := tx.Query(ctx, `
-			select h.repo, h.number, h.issue_key, h.state, h.attribution_complete, h.attribution_source, `+headRowIDs+` from pull_request_heads h
+			select h.repo, h.number, h.issue_key, h.state, h.attribution_complete, h.attribution_source, `+headRowIDs+`,
+				coalesce(nullif(h.head_repo, ''), nullif(h.read_via, ''), ''), coalesce(h.read_via, ''), `+storedHeadIdentityID("h")+`,
+				coalesce(h.head_repository_refused_id, 0)
+			from pull_request_heads h
 			join unnest($1::text[], $2::int[]) as locked(repo, number) on h.repo = locked.repo and h.number = locked.number
 			order by h.repo collate "C", h.number
 			for no key update of h`, headRepos, headNumbers)
@@ -235,7 +303,8 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 		for rows.Next() {
 			var k pullRequestKey
 			var head followedHead
-			if err := rows.Scan(&k.repo, &k.number, &head.issue, &head.state, &head.complete, &head.source, &head.ids); err != nil {
+			if err := rows.Scan(&k.repo, &k.number, &head.issue, &head.state, &head.complete, &head.source, &head.ids,
+				&head.stored.name, &head.stored.readVia, &head.stored.id, &head.stored.refusedID); err != nil {
 				rows.Close()
 				return fmt.Errorf("lock the head rows stored pull requests follow: %w", err)
 			}
@@ -248,6 +317,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	}
 	type stored struct {
 		issue, headRepo *string
+		heldID          int64
 		unread          bool
 		followed        *string
 		readAt          time.Time
@@ -256,11 +326,12 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	again := map[pullRequestKey]stored{}
 	rows, err := tx.Query(ctx, `
 		select pr.repo, pr.number, pr.issue_key, pr.attribution_head_repo, `+attributionInputsUnread+`, pr.updated_at,
-			h.repo, r.repo, r.issue_key
+			h.repo, r.repo, r.issue_key, `+storedHeldRepositoryID("s", "pr.attribution_head_repo")+`
 		from delivery_pull_requests pr
 			join unnest($1::text[], $2::int[]) as judged(repo, number) on pr.repo = judged.repo and pr.number = judged.number
 			`+followedHeadJoin("pr")+`
-			`+ownerRowJoin("pr"), repos, numbers)
+			`+ownerRowJoin("pr")+`
+			left join pull_request_heads s on s.repo = h.repo and s.number = pr.number`, repos, numbers)
 	if err != nil {
 		return fmt.Errorf("read the stored pull requests the pass writes again: %w", err)
 	}
@@ -268,7 +339,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 		var k pullRequestKey
 		var row stored
 		if err := rows.Scan(&k.repo, &k.number, &row.issue, &row.headRepo, &row.unread, &row.readAt,
-			&row.followed, &row.owner.repo, &row.owner.issue); err != nil {
+			&row.followed, &row.owner.repo, &row.owner.issue, &row.heldID); err != nil {
 			rows.Close()
 			return fmt.Errorf("read the stored pull requests the pass writes again: %w", err)
 		}
@@ -284,7 +355,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 			continue
 		}
 		row, found := again[pullRequestKey{j.repo, j.number}]
-		if !found || !row.readAt.Equal(j.readAt) || !sameText(row.followed, j.followedRepo()) {
+		if !found || !row.readAt.Equal(j.readAt) || !sameText(row.followed, j.followedRepo()) || row.heldID != j.heldID {
 			j.locked = false
 			continue
 		}
@@ -297,8 +368,23 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 			}
 			j.outdated = !sameText(j.head.issue, head.issue) || j.head.ids != head.ids
 			j.head.issue, j.head.state, j.head.complete = head.issue, head.state, head.complete
-			if head.source == sourceTaskBinding && head.issue != nil {
-				j.picked = &attributionCandidate{key: *head.issue, source: sourceTaskBinding, rank: rankTaskBinding, held: true}
+			lockedHead := head.stored
+			if head.issue != nil {
+				lockedHead.issueKey = *head.issue
+			}
+			in, identified := storedPassIdentity(j.repo, row.headRepo, lockedHead)
+			if identified != j.identified || identified && (!strings.EqualFold(in.headName, j.in.headName) || headIdentity(in) != j.out) {
+				j.locked = false
+				continue
+			}
+			if identified && j.out.answer == identitySame && head.source == sourceTaskBinding && head.issue != nil && row.heldID > 0 {
+				held, _, err := RepositoryIDHeld(ctx, tx, *head.issue, row.heldID)
+				if err != nil {
+					return err
+				}
+				if held {
+					j.picked = &attributionCandidate{key: *head.issue, source: sourceTaskBinding, rank: rankTaskBinding, held: true}
+				}
 			}
 		}
 	}
@@ -403,7 +489,7 @@ func (j storedJudgement) wants() (storedWrite, *string) {
 		if !sameText(j.issue, to) && !j.keepsIssue() {
 			return writeMoveUnheaded, nil
 		}
-	case j.isOwner() && j.head.state == "merged" && !j.outdated && !sameText(j.head.issue, to) && !j.keepsIssue():
+	case j.isOwner() && j.head.state == "merged" && !j.outdated && j.out.answer != identityUnknown && !sameText(j.head.issue, to) && !j.keepsIssue():
 		return writeMoveHead, nil
 	case (j.head.complete || j.head.state == "merged") && !sameText(j.issue, j.head.issue):
 		return writeFollow, j.head.issue
@@ -427,9 +513,13 @@ func (j storedJudgement) moveEvents() []model.Event {
 	if j.head != nil {
 		ref = j.head.ref
 	}
-	reason := attributionReasonOf(j.repo, j.headRepository(), j.picked, j.passed, func(candidate attributionCandidate) string {
+	reasonRepo, reasonHead := j.reasonRepositories()
+	reason := attributionReasonOf(reasonRepo, reasonHead, j.picked, j.passed, func(candidate attributionCandidate) string {
 		return candidate.decidingInput(j.url, ref, j.cited, nil)
 	})
+	if reason == noAttributionReason && j.identified && j.out.fork {
+		reason = "no source names an issue of " + j.out.heldName + ", the repository of the pull request's head"
+	}
 	return attributionMoveEvents(repo, j.number, j.url, from, to, string(source), reason)
 }
 
@@ -474,12 +564,18 @@ const writeStoredRows = `
 	from unnest($1::text[], $2::int[], $3::text[], $4::boolean[], $5::timestamptz[]) as given(repo, number, issue, write, read_at)
 	where pr.repo = given.repo and pr.number = given.number and pr.updated_at = given.read_at`
 
-func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest, mergeEventAt *time.Time) (bool, error) {
+func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest, mergeEventAt *time.Time, brokers ...*events.Broker) (bool, error) {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return false, fmt.Errorf("complete %s#%d: %w", pr.Repo, pr.Number, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
+		return false, err
+	}
+	if err := LockRepositoryHeadWrites(ctx, tx, []string{pr.Repo}); err != nil {
+		return false, err
+	}
 	if err := lockHeadLinkReadOf(ctx, tx, pr.Repo, pr.Number); err != nil {
 		return false, fmt.Errorf("lock %s#%d: %w", pr.Repo, pr.Number, err)
 	}
@@ -490,64 +586,188 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 	if orderedAt == nil {
 		orderedAt = pr.MergedAt
 	}
-	var headed, reopened bool
-	var headIssue, ownerIssue, headSource *string
+	var headRepo, headIssue, ownerIssue, headSource *string
+	var head storedHead
+	var headEventAt *time.Time
+	var heldID int64
+	var attributionHeadRepo *string
+	if pr.Attribution != nil {
+		attributionHeadRepo = pr.Attribution.HeadRepo
+	}
+	var reopened bool
 	if err := tx.QueryRow(ctx, `
-		select h.repo is not null, h.issue_key, r.issue_key,
-			coalesce(h.reopen_event_at > $3::timestamptz, false), h.attribution_source
+		select h.repo, s.issue_key, r.issue_key,
+			coalesce(s.reopen_event_at > $3::timestamptz, false), s.attribution_source, s.event_at,
+			pull_request_head_repository('', s.head_repo, s.read_via), `+storedHeadIdentityID("s")+`,
+			coalesce(`+heldRepositoryIDSQL("s", "$4::text")+`, 0), coalesce(s.head_repository_refused_id, 0)
 		from (select $1::text as repo, $2::int as number) pr
 		`+followedHeadJoin("pr")+`
-		`+ownerRowJoin("pr"), pr.Repo, pr.Number, orderedAt).Scan(&headed, &headIssue, &ownerIssue, &reopened, &headSource); err != nil {
+		`+ownerRowJoin("pr")+`
+		left join lateral (
+			select s.* from pull_request_heads s where s.repo = h.repo and s.number = pr.number
+			for no key update
+		) s on true`, pr.Repo, pr.Number, orderedAt, attributionHeadRepo).Scan(&headRepo, &headIssue, &ownerIssue, &reopened,
+		&headSource, &headEventAt, &head.name, &head.id, &heldID, &head.refusedID); err != nil {
 		return false, fmt.Errorf("read the head row of %s#%d: %w", pr.Repo, pr.Number, err)
 	}
 	if reopened {
 		return false, nil
 	}
-	stale := false
+	var moved []model.Event
+	var broker *events.Broker
+	if len(brokers) > 0 {
+		broker = brokers[0]
+	}
+	stale, refused := false, false
 	pr.IssueKey = ownerIssue
-	if headed {
+	if headRepo != nil {
 		pr.IssueKey = headIssue
-		inputs := *pr.Attribution
-		inputs.pull = PullRequestKey{Repo: pr.Repo, Number: pr.Number}
-		candidates, err := a.resolveAttributionCandidates(ctx, tx, pr.Repo, pr.URL, inputs)
-		if err != nil {
-			return false, err
+		observed := pr.completionHead
+		overtaken := (observed.before != nil && !observed.before.sameRow(head)) ||
+			(observed.eventAt != nil && headEventAt != nil && observed.eventAt.Before(*headEventAt))
+		if attributionHeadRepo == nil {
+			attributionHeadRepo = &pr.Repo
 		}
-		var picked *attributionCandidate
-		if i := firstHeldCandidate(candidates); i >= 0 {
-			picked = &candidates[i]
+		in, _ := storedPassIdentity(pr.Repo, attributionHeadRepo, head)
+		refusedID := head.refusedID
+		if observed.repositoryID > 0 && !overtaken {
+			in.headID = observed.repositoryID
 		}
-		headRepo := pr.Repo
-		if pr.Attribution.HeadRepo != nil {
-			headRepo = *pr.Attribution.HeadRepo
+		out := observedHeadIdentity(in)
+		if in.headID > 0 {
+			refusedID = out.refusedID
 		}
-		verdict, _ := attributedTo(pr.Repo, headRepo, picked)
-		// The row carries no pull request ids of its own, so a binding's credit, which a write gave
-		// the head by its ids, stands as the pass over stored rows keeps it (lockStoredPullRequests).
-		if headSource != nil && *headSource == string(sourceTaskBinding) && headIssue != nil {
-			verdict = headIssue
+		refused = refusedID > 0
+		if refusedID != head.refusedID || refused && headIssue != nil {
+			moved, err = writeHeadRepositoryRefusal(ctx, tx, broker, *headRepo,
+				PullRequestKey{Repo: *headRepo, Number: pr.Number}, pr.URL, refusedID, headIssue)
+			if err != nil {
+				return false, err
+			}
 		}
-		stale = !sameText(verdict, headIssue)
+		if refused {
+			pr.IssueKey = nil
+		}
+		stale = overtaken || refused
+		if !stale && pr.Attribution != nil {
+			verdict, err := a.completedAttribution(ctx, tx, pr, out, heldID, headSource, headIssue)
+			if err != nil {
+				return false, err
+			}
+			stale = !sameText(verdict, headIssue)
+		}
 	}
 	if err := upsertPullRequestRow(ctx, tx, pr, stale, mergeEventAt); err != nil {
 		return false, err
 	}
+	if refused {
+		if _, err := tx.Exec(ctx, followHeadIssue, *headRepo, pr.Number, nil); err != nil {
+			return false, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
+	}
+	for _, event := range moved {
+		broker.Publish(event)
 	}
 	return true, nil
 }
 
+func (a *Attributor) completedAttribution(ctx context.Context, tx pgx.Tx, pr DeliveryPullRequest, out identityOut, heldID int64, headSource, headIssue *string) (*string, error) {
+	if out.answer != identitySame {
+		return nil, nil
+	}
+	inputs := *pr.Attribution
+	inputs.pull = PullRequestKey{Repo: pr.Repo, Number: pr.Number}
+	if out.fork {
+		inputs = inputs.HeldTo()
+	}
+	inputs.ids.heldToHead, inputs.ids.headRepositoryID = true, heldID
+	candidates, err := a.resolveAttributionCandidates(ctx, tx, pr.Repo, pr.URL, inputs)
+	if err != nil {
+		return nil, err
+	}
+	if headSource != nil && *headSource == string(sourceTaskBinding) && headIssue != nil && heldID > 0 {
+		held, _, err := RepositoryIDHeld(ctx, tx, *headIssue, heldID)
+		if err != nil {
+			return nil, err
+		}
+		if held {
+			return headIssue, nil
+		}
+	}
+	if i := firstHeldCandidate(candidates); i >= 0 {
+		issue, _ := attributedTo(out.heldName, out.heldName, &candidates[i])
+		return issue, nil
+	}
+	return nil, nil
+}
+
+func observedHeadIdentity(in identityIn) identityOut {
+	// Compare the IDs even if the observed name is now the pull request's repository.
+	if !differentPullRequestIDs(in.pullID, in.stored.pullID) &&
+		in.headID > 0 && in.stored.id > 0 && in.headID != in.stored.id {
+		return identityOut{answer: identityOther, fork: true, writeName: in.stored.name, writeID: in.stored.id, refusedID: in.headID}
+	}
+	return headIdentity(in)
+}
+
+func writeHeadRepositoryRefusal(ctx context.Context, tx pgx.Tx, broker *events.Broker, storedRepo string, pull PullRequestKey, url string, refusedID int64, issues ...*string) ([]model.Event, error) {
+	var moved []model.Event
+	if broker != nil && refusedID > 0 {
+		seen := make(map[string]bool, len(issues))
+		for _, issue := range issues {
+			if issue == nil || seen[*issue] {
+				continue
+			}
+			seen[*issue] = true
+			moved = append(moved, attributionMoveEvents(pull.Repo, pull.Number, url, issue, nil, string(sourceNone),
+				"GitHub reported a different ID for the pull request's head repository")...)
+		}
+		if len(moved) > 0 {
+			if err := broker.LockOwners(ctx, tx, moved...); err != nil {
+				return nil, err
+			}
+		}
+	}
+	err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		for i, event := range moved {
+			if err := broker.QueueAppend(batch, event, func(written model.Event) { moved[i] = written }); err != nil {
+				return err
+			}
+		}
+		batch.Queue("write the head repository refusal", `
+			update pull_request_heads set head_repository_refused_id = nullif($3::bigint, 0),
+				issue_key = case when $3 > 0 then null else issue_key end,
+				attribution_source = case when $3 > 0 then $4::text else attribution_source end,
+				attribution_complete = $3 > 0 or attribution_complete
+			where repo = $1 and number = $2`, storedRepo, pull.Number, refusedID, string(sourceNone))
+		return nil
+	})
+	return moved, err
+}
+
+// goneHeadRepository is the head repository the delivery row of repo#number stores where GitHub
+// answered the pull request gone: an empty name where its head row credits nobody, so the walk of the
+// stored rows credits nobody until a later read; else the head repository the head row records
+// (head_repo, else read_via), so a fork's pull request is judged by its fork; else repo.
 func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, number int) (string, error) {
 	var creditsNobody bool
+	var recorded string
 	if err := pool.QueryRow(ctx, `
-		select coalesce(h.repo is not null and h.issue_key is null, false)
+		select coalesce(h.repo is not null and h.issue_key is null, false),
+			coalesce((select coalesce(nullif(s.head_repo, ''), nullif(s.read_via, ''), '') from pull_request_heads s
+				where s.repo = h.repo and s.number = $2), '')
 		from (select $1::text as repo, $2::int as number) pr
-		`+followedHeadJoin("pr"), repo, number).Scan(&creditsNobody); err != nil {
+		`+followedHeadJoin("pr"), repo, number).Scan(&creditsNobody, &recorded); err != nil {
 		return "", fmt.Errorf("read the head row of %s#%d: %w", repo, number, err)
 	}
 	if creditsNobody {
 		return "", nil
+	}
+	if recorded != "" {
+		return recorded, nil
 	}
 	return repo, nil
 }

@@ -2,13 +2,16 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func (r *backfillRig) touched(sha, name string) (cievents.Gap, bool) {
@@ -449,5 +452,148 @@ func TestTheBackfillStep(t *testing.T) {
 	}
 	if got, want := countsOf(third.line), (stepCounts{listed: 11, read: 11, covered: 10, held: 1, published: 37, notWhole: 1, capped: 1}); got != want {
 		t.Errorf("the third run's last line counts %+v, want %+v", got, want)
+	}
+}
+
+func TestTheFullBackfillCompletesWithAnUninstalledFork(t *testing.T) {
+	const (
+		forkRepo    = "contributor/fork"
+		siblingRepo = "contributor/tools"
+		ciContext   = "ci/build"
+	)
+	for _, tc := range []struct {
+		name             string
+		forkLookupStatus int
+		installedSibling bool
+		heldFork         bool
+		statusesOnly     bool
+		lateHeld         bool
+		wantExit         int
+	}{
+		{name: "no fork owner reading", forkLookupStatus: http.StatusNotFound},
+		{name: "installed repository under the same owner", forkLookupStatus: http.StatusNotFound, installedSibling: true},
+		{name: "uninstalled fork still has a held record", forkLookupStatus: http.StatusNotFound, heldFork: true},
+		{name: "statuses only skips a held uninstalled fork", forkLookupStatus: http.StatusNotFound, heldFork: true, statusesOnly: true},
+		{name: "an installed head still held prevents completion", forkLookupStatus: http.StatusNotFound, heldFork: true, lateHeld: true},
+		{name: "installation lookup fails", forkLookupStatus: http.StatusBadGateway, wantExit: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newBackfillRig(t, time.Now().UTC().Truncate(time.Second))
+			rig.forgetActivation()
+			rig.startIntake()
+			rig.activate(1, "fork-backfill-activation")
+			activation := rig.moveLaneControl(1, time.Hour)
+
+			rig.github.installation("acme", 7, 15000)
+			forkPath := "/repos/" + forkRepo + "/"
+			rig.env["DISPATCH_GITHUB_API_BASE"] = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Path == forkPath+"installation" {
+					rig.github.rateHeaders(w.Header(), nil, backfillRequest{at: rig.clock.Now()})
+					w.WriteHeader(tc.forkLookupStatus)
+					fmt.Fprintf(w, `{"message":%q}`, http.StatusText(tc.forkLookupStatus))
+					return
+				}
+				if strings.HasPrefix(r.URL.Path, forkPath) {
+					githubtest.Unexpected(t, w, r)
+					return
+				}
+				rig.github.serve(w, r)
+			}})
+
+			parentSHA, siblingSHA := backfillSHA(1), backfillSHA(2)
+			rig.exec(`insert into pull_request_heads (repo, number, head_sha, state, event_at, head_repo)
+				values ($1, 1, $2, 'open', now(), $3)`, backfillRepo, parentSHA, forkRepo)
+			if tc.heldFork {
+				rig.exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, status_id,
+					state, created_at, first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
+					values ($1, 2, $2, $3, 99, 'success', $4, now(), now(), now(), 1, 1, 'seeded-fork-status')`,
+					forkRepo, parentSHA, ciContext, activation.Add(-time.Minute))
+			}
+			statusAt := activation.Add(6 * time.Minute)
+			rig.github.head(parentSHA, &fakeHead{statuses: []map[string]any{
+				fakeStatusAt(101, ciContext, "success", statusAt, "ci-bot[bot]", 77),
+			}})
+
+			args := []string{"--steady-hour", "acme=5400"}
+			if tc.installedSibling {
+				rig.github.installation("contributor", 8, 15000)
+				rig.openPRIn(siblingRepo, 1, siblingSHA)
+				rig.github.head(siblingSHA, &fakeHead{statuses: []map[string]any{
+					fakeStatusAt(201, ciContext, "success", statusAt, "ci-bot[bot]", 77),
+				}})
+			}
+			if tc.installedSibling || tc.wantExit != 0 {
+				args = append(args, "--steady-hour", "contributor=5400")
+			}
+			if tc.statusesOnly {
+				args = append(args, "--statuses-only")
+				rig.storeStatusAt(parentSHA, ciContext, "pending", 100, statusAt.Add(-time.Second))
+				rig.recordLaneGap()
+			}
+			if tc.lateHeld {
+				var addHead sync.Once
+				rig.github.onRequest = func(request backfillRequest) {
+					if strings.HasSuffix(request.path, "/commits/"+parentSHA+"/statuses") {
+						addHead.Do(func() {
+							lateSHA := backfillSHA(3)
+							rig.openPR(3, lateSHA)
+							rig.storeStatusAt(lateSHA, ciContext, "success", 301, activation.Add(-time.Minute))
+						})
+					}
+				}
+			}
+
+			code, out := rig.run(args...)
+			var completed bool
+			if err := rig.db.Pool.QueryRow(t.Context(), `select backfill_completed_at is not null
+				from ci_lane_controls where generation = 1`).Scan(&completed); err != nil {
+				t.Fatalf("read the activation's full backfill marker: %v", err)
+			}
+			wantCompleted := tc.wantExit == 0 && !tc.statusesOnly && !tc.lateHeld
+			if code != tc.wantExit || completed != wantCompleted {
+				t.Fatalf("backfill exited %d with completion marker %t, want exit %d with marker %t:\n%s",
+					code, completed, tc.wantExit, wantCompleted, out)
+			}
+			if tc.wantExit != 0 {
+				if !strings.Contains(out, forkRepo) || !strings.Contains(out, "status 502") {
+					t.Errorf("full backfill did not report the failed installation lookup for %s:\n%s", forkRepo, out)
+				}
+			}
+			if tc.wantExit == 0 {
+				wantHeld := 0
+				if tc.lateHeld {
+					wantHeld = 1
+				}
+				if got := lastLine(t, out).held; got != wantHeld {
+					t.Errorf("backfill reported %d open heads still held, want %d:\n%s", got, wantHeld, out)
+				}
+			}
+
+			wantStatus := func(repo, sha string, id int64) {
+				t.Helper()
+				head, err := cievents.Read(t.Context(), rig.db.Pool, repo, sha)
+				if err != nil {
+					t.Fatalf("read CI evidence for %s@%s: %v", repo, sha, err)
+				}
+				if len(head.Statuses) != 1 || head.Statuses[0].ID != id || head.Statuses[0].Context != ciContext || head.Statuses[0].State != "success" {
+					t.Errorf("full backfill stored statuses %+v for %s@%s, want successful %s status %d",
+						head.Statuses, repo, sha, ciContext, id)
+				}
+			}
+			wantStatus(backfillRepo, parentSHA, 101)
+			if tc.installedSibling {
+				wantStatus(siblingRepo, siblingSHA, 201)
+			}
+			if tc.heldFork {
+				wantStatus(forkRepo, parentSHA, 99)
+				head, err := cievents.Read(t.Context(), rig.db.Pool, forkRepo, parentSHA)
+				if err != nil || !slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool {
+					return gap.Reason == cievents.GapHeadBeforeActivation
+				}) {
+					t.Errorf("skipped fork %s@%s gaps = %+v, err = %v, want the original activation hold",
+						forkRepo, parentSHA, head.Missing, err)
+				}
+			}
+		})
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -48,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -1336,12 +1338,20 @@ func TestEventFedCIQueuesAndSupersedesAnOpenHeadWithoutAResultsRead(t *testing.T
 	requireCheckStatesCIFailure(t, rig, id)
 }
 
-// TestOneAuthorityThatFailsLeavesTheOtherChecksSuperseded: agents answered k3 and k4 while neither
-// job had run, and then both jobs fail. While the write that marks k3's agent result superseded is
-// refused, the settle still marks k4's, publishes nothing, and keeps both states. Once the write
-// works, both failures are published.
+// While the write that marks k3's agent result superseded is refused, the settle still marks k4's
+// failure and publishes nothing. A counted pass and a counted failure take different write paths.
 func TestOneAuthorityThatFailsLeavesTheOtherChecksSuperseded(t *testing.T) {
 	t.Parallel()
+	for _, conclusion := range []string{"failure", "success"} {
+		t.Run(conclusion, func(t *testing.T) {
+			t.Parallel()
+			checkIndependentSupersession(t, conclusion)
+		})
+	}
+}
+
+func checkIndependentSupersession(t *testing.T, conclusion string) {
+	t.Helper()
 	rig := testserver.NewCheckStatesRig(t, checkStatesWithTwoJobs)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, "lint", 901, "completed", "success", apitest.CiRunCompletedAt)
@@ -1354,15 +1364,15 @@ func TestOneAuthorityThatFailsLeavesTheOtherChecksSuperseded(t *testing.T) {
 		fallback[check] = apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
 	}
 	testserver.SettleOwed(t, rig)
-	wantState := func(what, state string) {
+	wantState := func(what, k3, k4 string) {
 		t.Helper()
-		for _, check := range []string{"k3", "k4"} {
+		for check, state := range map[string]string{"k3": k3, "k4": k4} {
 			if row, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, check); !held || row.State != state {
 				t.Fatalf("%s: %s is published as %+v (held=%t), want %s", what, check, row, held, state)
 			}
 		}
 	}
-	wantState("while neither job ran", "yes")
+	wantState("while neither job ran", "yes", "yes")
 
 	rig.Exec(t, `create function refuse_k3() returns trigger language plpgsql as $$
 		begin
@@ -1370,22 +1380,27 @@ func TestOneAuthorityThatFailsLeavesTheOtherChecksSuperseded(t *testing.T) {
 		end $$`)
 	rig.Exec(t, `create trigger refuse_k3_superseded before update of ci_superseded on check_results for each row
 		when (new.check_block_id = 'k3') execute function refuse_k3()`)
-	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 902, "completed", "failure", apitest.CiRunCompletedAt)
+	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 902, "completed", conclusion, apitest.CiRunCompletedAt)
 	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, checkStatesJobB, 903, "completed", "failure", apitest.CiRunCompletedAt)
 	if events := testserver.SettleOwed(t, rig); len(events) != 0 {
 		t.Fatalf("the settle with one failed authority published %v, want nothing", events)
 	}
-	wantState("while k3's authority fails", "yes")
+	wantState("while k3's authority fails", "yes", "yes")
 	wantCheckStatesSupersession(t, rig, fallback["k3"], core.CiNeverSupersededForTest)
 	wantCheckStatesSupersession(t, rig, fallback["k4"], core.CiSupersededFailureForTest)
 
 	rig.Exec(t, `drop trigger refuse_k3_superseded on check_results`)
 	rig.Exec(t, `update check_states_owed set due_at = now() where issue_key = $1`, rig.Issue)
 	events := testserver.SettleOwed(t, rig)
+	if conclusion == "success" {
+		wantState("once both authorities are read", "yes", "no")
+		wantCheckStatesSupersession(t, rig, fallback["k3"], core.CiSupersededPassForTest)
+		return
+	}
 	if len(events) != 2 || len(apitest.EventsOfCheck(events, "k3", apitest.EachHeadH1)) != 1 || len(apitest.EventsOfCheck(events, "k4", apitest.EachHeadH1)) != 1 {
 		t.Fatalf("the settle once both authorities are read published %v, want one event of k3 and one of k4", events)
 	}
-	wantState("once both authorities are read", "no")
+	wantState("once both authorities are read", "no", "no")
 }
 
 func TestACISupersessionOfAHolderThatLostItsLeaseIsNotStored(t *testing.T) {
@@ -1545,16 +1560,17 @@ func TestTheSettlerReadsEveryCheckUnreadAtAHeadWithNoRow(t *testing.T) {
 }
 
 // A parent's pull request Dispatch keeps under the parent's own repository (acme-upstream/widgets)
-// and reads as the commit of the fork it was learned through (read_via, the rig's repository) is
-// settled by the row's own key, while its CI record is the fork's, under the commit's repository:
+// whose head is the fork's commit (head_repo and read_via the rig's repository) is settled by the
+// row's own key, while its CI record, where Dispatch holds none of the head under the parent, is the
+// fork's, under the commit's repository:
 //
 //   - a: a batch of the CI lane at the fork's commit marks the issue the parent's row is attributed
-//     to, through the row's read_via (check_states_owe_commit), and the settle publishes k3 yes at
-//     the subject, the fork's commit, naming the parent's pull request;
+//     to, through the row's head repository (check_states_owe_commit), and the settle publishes k3
+//     yes at the subject, the fork's commit, naming the parent's pull request;
 //   - b: the former heads of an open parent pull request are read by the row's own key, and their
 //     subject is the commit of the fork, carrying the row's key beside its number.
 //
-// Mutants: the batch's mark reads no read_via (no mark, k3 stays unknown); the former heads'
+// Mutants: the batch's mark reads no head repository (no mark, k3 stays unknown); the former heads'
 // statement reads the subject's repository (no subject at the former head); a former head's
 // subject counts as current (b, its current flag); a subject's pull request carries no row key (b).
 func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
@@ -1562,13 +1578,13 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 	const parent = "acme-upstream/widgets"
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesWithCI)
 	apitest.WriteHead(t, rig.Database, parent, 70, eachHeadH3, "open", rig.Issue)
-	rig.Exec(t, `update pull_request_heads set read_via = $2 where repo = $1 and number = 70`, parent, apitest.CiJobRepository)
+	rig.Exec(t, `update pull_request_heads set read_via = $2, head_repo = $2, head_repo_id = 4242 where repo = $1 and number = 70`, parent, apitest.CiJobRepository)
 	apitest.WantEvents(t, "the fork's commit with no row", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", eachHeadH3), apitest.StateWant{Check: "k3", Head: eachHeadH3, State: "unknown", Reason: "read_failed"})
 
 	t.Run("a a batch at the fork's commit", func(t *testing.T) {
 		rig.Ci.Webhook(apitest.CiJobRepository, eachHeadH3, apitest.CheckStatesJob, 961, "completed", "success", apitest.CiRunCompletedAt)
 		if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks == 0 {
-			t.Fatalf("the batch at %s's commit left no mark of %s, whose %s#70 reads it through read_via", apitest.CiJobRepository, rig.Issue, parent)
+			t.Fatalf("the batch at %s's commit left no mark of %s, whose %s#70 has its head there", apitest.CiJobRepository, rig.Issue, parent)
 		}
 		events := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", eachHeadH3)
 		wantCISuccess(t, "the fork's success", events, eachHeadH3)
@@ -1582,7 +1598,7 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 		rig.Exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 70, $2, now())`, parent, formerH5)
 
 		subjects, err := core.CheckStateSubjectsForTest(t.Context(), api.CheckStatesSettlerPoolForTest(rig.Settler), []delivery.AttributedHead{{
-			Repo: apitest.CiJobRepository, PullRepo: parent, Number: 70, HeadSHA: eachHeadH3, Open: true,
+			Repo: parent, HeadRepo: apitest.CiJobRepository, Number: 70, HeadSHA: eachHeadH3, Open: true,
 		}})
 		if err != nil {
 			t.Fatalf("read the subjects of %s#70: %v", parent, err)
@@ -1611,30 +1627,76 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 }
 
 // TestTheSettlerReadsSharedCIOnce: #70 of the rig's repository and #70 of its parent,
-// acme-upstream/widgets, which Dispatch reads through the fork (read_via), are open at one commit
-// H1 and attributed to ACME-1, so one subject holds two pull request rows of one number. The settle
-// reads Dispatch's CI record of H1 once and publishes k3 at H1 yes, naming #70 once. Mutants: a
-// read for each pull request row (two reads); a head's pull requests not folded by number ([70 70]).
+// acme-upstream/widgets, whose head is the fork's, are open at one commit H1 and attributed to
+// ACME-1, so one subject, the fork's commit, holds two pull request rows of one number. The settle
+// asks the parent's CI record for a fact of H1 once, finds none, reads the fork's once
+// (NewestHead.CIRecordRepo), and publishes k3 at H1 yes, naming #70 once. Mutants: a read for each
+// pull request row (a record read twice); a head's pull requests not folded by number ([70 70]).
 func TestTheSettlerReadsSharedCIOnce(t *testing.T) {
 	t.Parallel()
 	const parent = "acme-upstream/widgets"
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesWithCI)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	apitest.WriteHead(t, rig.Database, parent, 70, apitest.EachHeadH1, "open", rig.Issue)
-	rig.Exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 70`, apitest.CiJobRepository, parent)
+	rig.Exec(t, `update pull_request_heads set read_via = $1, head_repo = $1, head_repo_id = 4242 where repo = $2 and number = 70`, apitest.CiJobRepository, parent)
 
 	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", apitest.CiRunCompletedAt)
-	counting := &apitest.CountingCIReader{Reader: cievents.StoreReader{Queryer: rig.Database.Pool}}
+	counting := &readsByRepository{reader: cievents.StoreReader{Queryer: rig.Database.Pool}, reads: map[string]int{}}
 	(*api.CheckStatesSettlerEvidenceForTest(rig.Settler)) = counting
 	events := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1)
 
-	if reads := counting.Reads.Load(); reads != 1 {
-		t.Errorf("settling the shared head read %d CI records, want 1", reads)
+	if want := map[string]int{parent: 1, apitest.CiJobRepository: 1}; !maps.Equal(counting.held(), want) {
+		t.Errorf("settling the shared head read the CI records %v, want %v", counting.held(), want)
 	}
 	wantCISuccess(t, "k3 at the shared head", events, apitest.EachHeadH1)
 	if !slices.Equal(events[0].Payload.PullRequests, []int{70}) {
 		t.Errorf("k3's event at the shared head names the pull requests %v, want [70]", events[0].Payload.PullRequests)
 	}
+}
+
+func TestTheSettlerReadsTheCIOfPullRequestsTheCheckAppliesTo(t *testing.T) {
+	t.Parallel()
+	const parent = "acme-upstream/widgets"
+	for _, scope := range []struct {
+		name, attrs string
+		want        stateAt
+	}{
+		{"unqualified branch", ` branches="legion/work"`, stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}}},
+		{"no branch restriction", "", stateAt{state: "no", reason: "fail", ciCase: api.CiCaseFailureForTest}},
+	} {
+		t.Run(scope.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesBlock("k3", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`"`+scope.attrs, "The unit tests pass."))
+			apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
+			apitest.WriteHead(t, rig.Database, parent, 70, apitest.EachHeadH1, "open", rig.Issue)
+			rig.Exec(t, `update pull_request_heads set head_ref = 'legion/work' where number = 70 and repo in ($1, $2)`, apitest.CiJobRepository, parent)
+			rig.Exec(t, `update pull_request_heads set read_via = $1, head_repo = $1, head_repo_id = 4242 where repo = $2 and number = 70`, apitest.CiJobRepository, parent)
+			rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", apitest.CiRunCompletedAt)
+			rig.Ci.Webhook(parent, apitest.EachHeadH1, apitest.CheckStatesJob, 902, "completed", "failure", apitest.CiRunCompletedAt)
+
+			testserver.SettleOwed(t, rig)
+			wantPublished(t, scope.name, rig, "k3", apitest.CiJobRepository, apitest.EachHeadH1, scope.want)
+		})
+	}
+}
+
+type readsByRepository struct {
+	reader cievents.Reader
+	mu     sync.Mutex
+	reads  map[string]int
+}
+
+func (r *readsByRepository) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
+	r.mu.Lock()
+	r.reads[repo]++
+	r.mu.Unlock()
+	return r.reader.Read(ctx, repo, sha)
+}
+
+func (r *readsByRepository) held() map[string]int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.reads)
 }
 
 func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
@@ -1793,18 +1855,35 @@ func TestEachCIRecordCaseGivesItsStateInLegacyMode(t *testing.T) {
 	type expiryWant func(sha string) map[api.CheckStatePRRowForTest]api.PrExpiryForTest
 	none := func(string) map[api.CheckStatePRRowForTest]api.PrExpiryForTest { return nil }
 	type row struct {
-		name    string
-		sha     string
-		prs     []core.CheckStatePullRequestForTest
-		checks  []displaymodel.CheckBlock
-		write   func(sha string)
-		reader  *cistore.Reader
-		want    map[string]ciStateWant
-		failed  bool
-		settles bool
-		expiry  expiryWant
-		detail  string
+		name       string
+		sha        string
+		prs        []core.CheckStatePullRequestForTest
+		pullChecks []workflowstore.PullCheckScope
+		checks     []displaymodel.CheckBlock
+		write      func(sha string)
+		reader     *cistore.Reader
+		want       map[string]ciStateWant
+		failed     bool
+		settles    bool
+		expiry     expiryWant
+		detail     string
 	}
+	sharedOverflow := row{
+		name:  "an overflowed record shared by a current and former head",
+		prs:   []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 5}), *core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 5, RowRepo: "upstream/widgets", IsFormer: true})},
+		write: func(sha string) { r.Overflow(owner, repo, 5, sha) },
+		want:  map[string]ciStateWant{"k3": readFailed}, failed: true, settles: true, expiry: func(sha string) map[api.CheckStatePRRowForTest]api.PrExpiryForTest {
+			expires := r.ExpiresAt(owner, repo, 5, sha)
+			return map[api.CheckStatePRRowForTest]api.PrExpiryForTest{
+				*api.NewCheckStatePRRowForTest(api.CheckStatePRRowFieldsForTest{Number: 5}):                           *api.NewPrExpiryForTest(api.PrExpiryFieldsForTest{Earliest: expires, Latest: expires}),
+				*api.NewCheckStatePRRowForTest(api.CheckStatePRRowFieldsForTest{Repo: "upstream/widgets", Number: 5}): *api.NewPrExpiryForTest(api.PrExpiryFieldsForTest{Earliest: expires, Latest: expires, IsFormer: true}),
+			}
+		},
+	}
+	branchScopedOverflow := sharedOverflow
+	branchScopedOverflow.name = "an overflowed record shared with a former head outside the check's branch scope"
+	branchScopedOverflow.sha = apitest.CiRecordSHA(405)
+	branchScopedOverflow.pullChecks = []workflowstore.PullCheckScope{{Number: 5, Checks: []string{"k3"}}}
 	down := testnats.Connect(t, r.Uri)
 	closed := r.Open(down)
 	rows := []row{
@@ -1815,16 +1894,8 @@ func TestEachCIRecordCaseGivesItsStateInLegacyMode(t *testing.T) {
 		{name: "a record that names another head", prs: current(3), write: func(sha string) {
 			r.Put(owner, repo, 3, sha, `{"owner":"acme","repo":"widgets","number":"4","sha":"`+sha+`","checks":{},"suites":{}}`)
 		}, failed: true, expiry: none},
-		{name: "an overflowed record shared by a current and former head",
-			prs:   []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 5}), *core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 5, RowRepo: "upstream/widgets", IsFormer: true})},
-			write: func(sha string) { r.Overflow(owner, repo, 5, sha) },
-			want:  map[string]ciStateWant{"k3": readFailed}, failed: true, settles: true, expiry: func(sha string) map[api.CheckStatePRRowForTest]api.PrExpiryForTest {
-				expires := r.ExpiresAt(owner, repo, 5, sha)
-				return map[api.CheckStatePRRowForTest]api.PrExpiryForTest{
-					*api.NewCheckStatePRRowForTest(api.CheckStatePRRowFieldsForTest{Number: 5}):                           *api.NewPrExpiryForTest(api.PrExpiryFieldsForTest{Earliest: expires, Latest: expires}),
-					*api.NewCheckStatePRRowForTest(api.CheckStatePRRowFieldsForTest{Repo: "upstream/widgets", Number: 5}): *api.NewPrExpiryForTest(api.PrExpiryFieldsForTest{Earliest: expires, Latest: expires, IsFormer: true}),
-				}
-			}},
+		sharedOverflow,
+		branchScopedOverflow,
 		{name: "an overflowed record beside a later success under another spelling", prs: current(6), write: func(sha string) {
 			r.Overflow("Acme", "Widgets", 6, sha)
 			r.Webhook(owner, repo, 6, sha, "acme-unit", 60, "completed", "success", at)
@@ -1972,6 +2043,7 @@ func TestEachCIRecordCaseGivesItsStateInLegacyMode(t *testing.T) {
 			reader = r.Reader
 		}
 		head := *core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{Repo: owner + "/" + repo, Sha: sha, Checks: checks, PullRequests: row.prs})
+		head.PullChecks = row.pullChecks
 		answers, expiry, _, err := api.CheckStatesListenerCIAtForTest(t.Context(), reader, head)
 		if failed := err != nil; failed != row.failed || api.CiReadSettlesForTest(err) != row.settles {
 			t.Fatalf("%s: the read answered %v, want failed %t and settled %t", row.name, err, row.failed, row.settles)
@@ -4340,7 +4412,7 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKeyInLegacyMode(t *testing.T) {
 		rig.Exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 70, $2, now())`, parent, formerH5)
 
 		subjects, err := core.CheckStateSubjectsForTest(t.Context(), rig.Database.Pool, []delivery.AttributedHead{{
-			Repo: apitest.CiJobRepository, PullRepo: parent, Number: 70, HeadSHA: settledH6, Open: true,
+			Repo: parent, HeadRepo: apitest.CiJobRepository, Number: 70, HeadSHA: settledH6, Open: true,
 		}})
 		if err != nil {
 			t.Fatalf("read the subjects of %s#70: %v", parent, err)
@@ -4383,6 +4455,9 @@ func TestTheSettlerReadsSharedCIOnceAndStoresExpiryOnBothPullRequestRows(t *test
 	(*api.CheckStatesSettlerCiRecordsForTest(rig.Settler)) = counting
 	testserver.SettleOwed(t, rig)
 
+	// k3 names no ci_repo, and the parent's row is read through the fork (read_via), so k3 reads the
+	// fork's record of #70, which both rows share, once, as main read it; the settle asks the
+	// listener nothing of the parent.
 	if reads := counting.reads.Load(); reads != 1 {
 		t.Errorf("settling the shared head read %d CI records, want 1", reads)
 	}
@@ -4395,5 +4470,89 @@ func TestTheSettlerReadsSharedCIOnceAndStoresExpiryOnBothPullRequestRows(t *test
 		if stored == nil || !stored.Equal(want) {
 			t.Errorf("%s#70's ci_record_expires_at = %v, want the shared record's expiry %s", repo, stored, want)
 		}
+	}
+}
+
+func TestScopedCIRecordsKeepTheirOwnPullRequestExpiries(t *testing.T) {
+	t.Parallel()
+	r := apitest.NewListenerCIRig(t)
+	const fork, parent = "acme/widgets", "upstream/widgets"
+	const number = 5
+	sha := apitest.CiRecordSHA(406)
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC).Format(time.RFC3339)
+	r.Webhook("acme", "widgets", number, sha, "acme-unit", 4060, "completed", "success", at)
+	r.Webhook("upstream", "widgets", number, sha, "upstream-unit", 4061, "completed", "success", at)
+	forkExpiry := r.ExpiresAt("acme", "widgets", number, sha)
+	parentExpiry := r.ExpiresAt("upstream", "widgets", number, sha)
+	if !forkExpiry.Before(parentExpiry) {
+		t.Fatalf("the fixture needs the fork record to expire before the upstream record: fork %s, upstream %s", forkExpiry, parentExpiry)
+	}
+	forkCheck := apitest.StateCheckBlock("k-fork", "acme-unit")
+	forkCheck.CIRepo = fork
+	parentCheck := apitest.StateCheckBlock("k-upstream", "upstream-unit")
+	parentCheck.CIRepo = parent
+	head := *core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{
+		Repo: fork, Sha: sha, Checks: []displaymodel.CheckBlock{forkCheck, parentCheck},
+		PullRequests: []core.CheckStatePullRequestForTest{
+			*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: number}),
+			*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: number, RowRepo: parent, IsFormer: true}),
+		},
+	})
+	head.PullChecks = []workflowstore.PullCheckScope{
+		{Number: number, Checks: []string{forkCheck.BlockID}},
+		{Repository: parent, Number: number, Checks: []string{parentCheck.BlockID}},
+	}
+	answers, expiry, _, err := api.CheckStatesListenerCIAtForTest(t.Context(), r.Reader, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range head.Checks {
+		answer, proved := answers[check.BlockID]
+		if got := stateOfCheck(check, head, answer, proved); got.state != model.PassStandsYes || !got.proved {
+			t.Errorf("%s is %+v, want a proved CI pass", check.BlockID, got)
+		}
+	}
+	want := map[api.CheckStatePRRowForTest]api.PrExpiryForTest{
+		*api.NewCheckStatePRRowForTest(api.CheckStatePRRowFieldsForTest{Number: number}):               *api.NewPrExpiryForTest(api.PrExpiryFieldsForTest{Earliest: forkExpiry, Latest: forkExpiry}),
+		*api.NewCheckStatePRRowForTest(api.CheckStatePRRowFieldsForTest{Repo: parent, Number: number}): *api.NewPrExpiryForTest(api.PrExpiryFieldsForTest{Earliest: parentExpiry, Latest: parentExpiry, IsFormer: true}),
+	}
+	if got := api.CiExpiryByPRForTest(&expiry); !sameExpiry(got, want) {
+		t.Errorf("explicitly scoped rows have expiry %+v, want each row's own record expiry %+v", got, want)
+	}
+}
+
+func TestAReadErrorKeepsExpiryForEveryRowOfTheSameListenerKey(t *testing.T) {
+	t.Parallel()
+	r := apitest.NewListenerCIRig(t)
+	const fork = "acme/widgets"
+	sha := apitest.CiRecordSHA(407)
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC).Format(time.RFC3339)
+	r.Put("acme", "widgets", 3, sha, "not a record")
+	r.Webhook("acme", "widgets", 5, sha, "acme-unit", 4070, "completed", "success", at)
+	expires := r.ExpiresAt("acme", "widgets", 5, sha)
+	checks := []displaymodel.CheckBlock{apitest.StateCheckBlock("k3", "acme-unit"), apitest.StateCheckBlock("k4", "acme-unit")}
+	head := *core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{
+		Repo: fork, Sha: sha, Checks: checks,
+		PullRequests: []core.CheckStatePullRequestForTest{
+			*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 3, RowRepo: "parent-a/widgets"}),
+			*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 5, RowRepo: "parent-b/widgets", IsFormer: true}),
+			*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 5, RowRepo: "parent-c/widgets"}),
+		},
+	})
+	head.PullChecks = []workflowstore.PullCheckScope{
+		{Repository: "parent-a/widgets", Number: 3, Checks: []string{"k3"}},
+		{Repository: "parent-b/widgets", Number: 5, Checks: []string{"k3"}},
+		{Repository: "parent-c/widgets", Number: 5, Checks: []string{"k4"}},
+	}
+	_, expiry, _, err := api.CheckStatesListenerCIAtForTest(t.Context(), r.Reader, head)
+	if err == nil || api.CiReadSettlesForTest(err) {
+		t.Fatalf("the read of #3 returned %v, want a hard read error", err)
+	}
+	want := map[api.CheckStatePRRowForTest]api.PrExpiryForTest{
+		*api.NewCheckStatePRRowForTest(api.CheckStatePRRowFieldsForTest{Repo: "parent-b/widgets", Number: 5}): *api.NewPrExpiryForTest(api.PrExpiryFieldsForTest{Earliest: expires, Latest: expires, IsFormer: true}),
+		*api.NewCheckStatePRRowForTest(api.CheckStatePRRowFieldsForTest{Repo: "parent-c/widgets", Number: 5}): *api.NewPrExpiryForTest(api.PrExpiryFieldsForTest{Earliest: expires, Latest: expires}),
+	}
+	if got := api.CiExpiryByPRForTest(&expiry); !sameExpiry(got, want) {
+		t.Errorf("the read's expiry is %+v, want the shared #5 record's expiry for both rows %+v", got, want)
 	}
 }

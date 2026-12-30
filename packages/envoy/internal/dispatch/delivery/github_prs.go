@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ErrPullRequestNotFound is a 404 or 410 from GitHub fetching a specific pull request: the pull
@@ -30,6 +31,7 @@ type FetchedPullRequest struct {
 	Author         string
 	Labels         []string
 	CreatedAt      time.Time
+	UpdatedAt      *time.Time
 	MergedAt       *time.Time
 	MergeCommitSHA *string
 	Additions      *int
@@ -37,7 +39,9 @@ type FetchedPullRequest struct {
 	Body           string
 	HeadRef        string
 	HeadRepo       string
+	HeadRepoID     int64
 	FirstCommitAt  *time.Time
+	headBefore     *storedHead
 }
 
 type githubLabel struct {
@@ -136,6 +140,10 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 
 	additions := payload.Additions
 	deletions := payload.Deletions
+	var headRepoID int64
+	if payload.Head.Repo != nil {
+		headRepoID = payload.Head.Repo.ID
+	}
 	return FetchedPullRequest{
 		Number:         payload.Number,
 		Title:          payload.Title,
@@ -143,6 +151,7 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 		Author:         payload.User.Login,
 		Labels:         labelNames(payload.Labels),
 		CreatedAt:      payload.CreatedAt,
+		UpdatedAt:      payload.UpdatedAt,
 		MergedAt:       payload.MergedAt,
 		MergeCommitSHA: payload.MergeCommitSHA,
 		Additions:      &additions,
@@ -150,8 +159,25 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 		Body:           payload.Body,
 		HeadRef:        payload.Head.Ref,
 		HeadRepo:       headRepositoryOf(payload, owner+"/"+repo),
+		HeadRepoID:     headRepoID,
 		FirstCommitAt:  &firstCommitAt,
 	}, nil
+}
+
+func fetchCompletingPullRequest(ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, owner, repo, key string, number int) (FetchedPullRequest, error) {
+	var head storedHead
+	if err := pool.QueryRow(ctx, `
+		select pull_request_head_repository('', s.head_repo, s.read_via), `+storedHeadIdentityID("s")+`,
+			coalesce(s.head_repository_refused_id, 0)
+		from (select $1::text as repo, $2::int as number) pr
+		`+followedHeadJoin("pr")+`
+		left join pull_request_heads s on s.repo = h.repo and s.number = pr.number`, key, number).
+		Scan(&head.name, &head.id, &head.refusedID); err != nil {
+		return FetchedPullRequest{}, fmt.Errorf("read the head of %s#%d before completion: %w", key, number, err)
+	}
+	fetched, err := FetchPullRequest(ctx, waits, client, owner, repo, number)
+	fetched.headBefore = &head
+	return fetched, err
 }
 
 // ReadPullIdentity reads the IDs from GitHub without attributing the pull or recording a head.
@@ -251,23 +277,23 @@ func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githu
 	return payloads, nil
 }
 
-func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int) (attributionFacts, string, int, error) {
+func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int) (attributionFacts, pullRequestPayload, int, error) {
 	tokenSource := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
 	token, err := tokenSource()
 	if err != nil {
-		return attributionFacts{}, "", 0, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)
+		return attributionFacts{}, pullRequestPayload{}, 0, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)
 	}
 	payload, err := fetchPullRequestPayload(ctx, waits, client, token, owner, repo, number)
 	if err != nil {
-		return attributionFacts{}, "", 1, err
+		return attributionFacts{}, pullRequestPayload{}, 1, err
 	}
 	list, err := fetchCommitList(ctx, waits, client, tokenSource, owner, repo, number)
 	if err != nil {
-		return attributionFacts{}, "", 1 + list.Pages, err
+		return attributionFacts{}, pullRequestPayload{}, 1 + list.Pages, err
 	}
 	facts := payloadFacts(repoFull, payload)
 	facts.CommitMessages = list.Messages
-	return facts, headRepositoryOf(payload, repoFull), 1 + list.Pages, nil
+	return facts, payload, 1 + list.Pages, nil
 }
 
 func commitDate(c commitPayload) (time.Time, error) {

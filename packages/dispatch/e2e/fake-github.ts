@@ -49,6 +49,7 @@ interface FakePull {
   readonly body?: string;
   readonly head_ref?: string;
   readonly head_repo?: string;
+  readonly head_repo_id?: number | null;
   readonly base_repo?: string;
   readonly base_ref?: string;
   readonly base_sha?: string;
@@ -144,7 +145,10 @@ function pullResponse(fullName: string, number: number, pull: FakePull) {
     created_at: pull.created_at ?? "2026-01-01T00:00:00Z",
     head: {
       ref: pull.head_ref ?? `branch-${number}`,
-      repo: { full_name: headName, id: repositoryIdOf(headName) },
+      repo: {
+        full_name: headName,
+        ...(pull.head_repo_id === null ? {} : { id: pull.head_repo_id ?? repositoryIdOf(headName) }),
+      },
       sha: pull.head_sha,
     },
     html_url: `https://github.com/${fullName}/pull/${number}`,

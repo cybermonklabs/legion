@@ -11,7 +11,9 @@ const headStatuses = `select ` + statusColumns + ` from ci_commit_statuses
 	where lower(repo) = lower($1) and head_sha = $2 order by context`
 
 const laneGapRule = `select (select max(gap_to) from ci_event_gaps),
-	exists (select 1 from pull_request_heads where lower(repo) = lower($1) and head_sha = $2 and state = 'open'),
+	exists (select 1 from pull_request_heads where (lower(repo) = lower($1)
+		or (head_repo is not null and lower(head_repo) <> lower(repo) and lower(head_repo) = lower($1))
+		or (read_via is not null and lower(read_via) = lower($1))) and head_sha = $2 and state = 'open'),
 	exists (select 1 from ci_workflow_runs where lower(repo) = lower($1) and head_sha = $2 and event = 'merge_group'
 		and first_stored_at > now() - interval '30 days')`
 

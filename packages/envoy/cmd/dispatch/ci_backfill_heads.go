@@ -25,13 +25,23 @@ func (h backfillHead) owner() string {
 
 const backfillAllHeads = `select repo, head_sha from pull_request_heads where state = 'open'
 	union
+	select pull_request_head_repository(repo, head_repo, read_via), head_sha from pull_request_heads where state = 'open'
+	union
 	select f.repo, f.head_sha from pull_request_former_heads f
 		join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
 	union
+	select pull_request_head_repository(h.repo, h.head_repo, h.read_via), f.head_sha from pull_request_former_heads f
+		join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
+	union
 	select repo, head_sha from pull_request_heads where state = 'merged' and coalesce(merged_at, event_at) >= $1
+	union
+	select pull_request_head_repository(repo, head_repo, read_via), head_sha from pull_request_heads where state = 'merged' and coalesce(merged_at, event_at) >= $1
 	order by 1, 2`
 
-const backfillOpenHeads = `select repo, head_sha from pull_request_heads where state = 'open' order by 1, 2`
+const backfillOpenHeads = `select repo, head_sha from pull_request_heads where state = 'open'
+	union
+	select pull_request_head_repository(repo, head_repo, read_via), head_sha from pull_request_heads where state = 'open'
+	order by 1, 2`
 
 func listBackfillHeads(ctx context.Context, pool *store.Pool, statusesOnly bool, now time.Time) ([]backfillHead, int, error) {
 	query, args := backfillAllHeads, []any{now.Add(-backfillMergedWithin)}

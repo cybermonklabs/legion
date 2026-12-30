@@ -28,7 +28,7 @@ func (b VerificationBasis) On(branch string) bool {
 // ChecksFor is RequiredWordsFor of the checks ChecksForPR applies to a pull request on the
 // basis's branch in repo.
 func (b VerificationBasis) ChecksFor(repo string, checks []Check) map[string]string {
-	return RequiredWordsFor(checks, ChecksForPR(DocOf(checks), repo, b.Branch))
+	return RequiredWordsFor(checks, ChecksForPR(DocOf(checks), repo, repo, b.Branch, b.Branch))
 }
 
 // Matches reports whether checks apply in repo the same checks with the same words as the basis.

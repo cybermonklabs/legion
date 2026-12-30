@@ -155,7 +155,7 @@ type CiRecordReadFieldsForTest struct {
 	State  cistore.State
 }
 
-type CiRecordReadForTest = ciRecordRead
+type CiRecordReadForTest = CiRecordRead
 
 type CiRecordedHeadForTest = ciRecordedHead
 
@@ -209,6 +209,20 @@ var ComparisonReaderAfterMergeInForTest = (*ComparisonReader).afterMergeIn
 var ComparisonReaderLearnForTest = (*ComparisonReader).learn
 
 var ComparisonReaderMergeOnForTest = (*ComparisonReader).mergeOn
+
+func ComparisonReaderHeadCIForTest(reader *ComparisonReader, check, repo, sha string) *model.CheckCI {
+	return reader.headCI[check][ciHeadKeyOf(repo, sha)]
+}
+
+func ServerNamedBasisHeadsFaultForTest(s *Server) *func() error {
+	return &s.namedBasisHeadsFault
+}
+
+func CiRecordHeadsOfForTest(ctx context.Context, head delivery.NewestHead, scope string, check displaymodel.CheckBlock) (delivery.NewestHead, error) {
+	heads := ciRecordHeads{reader: &ComparisonReader{}, rowsRead: true}
+	selected, err := heads.of(ctx, head, scope, check)
+	return selected.NewestHead, err
+}
 
 var EqualCheckWordsForTest = EqualCheckWords
 
@@ -267,8 +281,8 @@ func NewCiHeadKeyForTest(f CiHeadKeyFieldsForTest) *ciHeadKey {
 	return &ciHeadKey{commit: f.Commit, repo: f.Repo}
 }
 
-func NewCiRecordReadForTest(f CiRecordReadFieldsForTest) *ciRecordRead {
-	return &ciRecordRead{Held: f.Held, Number: f.Number, State: f.State}
+func NewCiRecordReadForTest(f CiRecordReadFieldsForTest) *CiRecordRead {
+	return &CiRecordRead{Held: f.Held, Number: f.Number, State: f.State}
 }
 
 func NewCiRunForTest(f CiRunFieldsForTest) *CiRun {

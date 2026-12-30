@@ -28,6 +28,11 @@ const storedIssueLinkURLs = `select url from issue_external_links where issue_ke
 
 const pullRequestLinksQuery = pullRequestLinksBegin + storedIssueLinkURLs + pullRequestLinksEnd
 
+// allIssueLinkPullRequests is every pull request any issue's external links name, as repo and
+// number: the test of whether a link names a repository's own pull request of a number. It binds
+// no parameter, so a reader embeds it beside its own.
+const allIssueLinkPullRequests = pullRequestLinksBegin + `select url from issue_external_links` + pullRequestLinksEnd
+
 const pullRequestLinksBegin = `
 	select parsed.url, lower(parsed.part[1] || '/' || parsed.part[2]) as repo, parsed.part[3]::int as number
 	from (
@@ -86,7 +91,7 @@ func (a *Attributor) SharedPullRequestHeadRepo(ctx context.Context, q store.Quer
 	if len(heads) == 0 {
 		return "", nil
 	}
-	return heads[0].Repo, nil
+	return heads[0].CommitRepo(), nil
 }
 
 func headAttributedQuery() string {
