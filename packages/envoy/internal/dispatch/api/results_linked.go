@@ -49,7 +49,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 		return lookup.linked, nil
 	}
 	heads := lookup.heads
-	held, err := delivery.RepositoryHoldsCommit(ctx, s.Deps.ResultsGitHubForAPI(), *repo, sha)
+	held, err := s.repositoryHoldsCommit(ctx, *repo, sha)
 	if err == nil && held {
 		return nil, nil
 	}
@@ -65,7 +65,7 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 	asked := []string{*repo}
 	for _, other := range otherHeadRepositories(heads, *repo) {
 		asked = append(asked, other)
-		held, err := delivery.RepositoryHoldsCommit(ctx, s.Deps.ResultsGitHubForAPI(), other, sha)
+		held, err := s.repositoryHoldsCommit(ctx, other, sha)
 		switch {
 		case err != nil:
 			slog.Info("dispatch: GitHub could not say whether the repository of a pull request of the issue holds a recorded result's commit",
@@ -111,6 +111,23 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 	return nil, core.Errorf(apicode.ResultCommitUnknown,
 		"%s no commit %s: record the result once the commit is pushed, or link the issue to an open or merged pull request of the repository that holds it%s%s%s",
 		repositoriesHold(checked), sha, reads.couldNotRead(), reads.setAside(), reads.leftUnread())
+}
+
+func (s *server) repositoryHoldsCommit(ctx context.Context, repo, sha string) (bool, error) {
+	type heldCommit struct{ repo, sha string }
+	return core.FirstAnswer(ctx, heldCommit{repo, sha}, func() (bool, error) {
+		return delivery.RepositoryHoldsCommit(ctx, s.Deps.ResultsGitHubForAPI(), repo, sha)
+	})
+}
+
+func (s *server) pullRequestOpenOrMerged(ctx context.Context, repo string, number int) (bool, error) {
+	type openPull struct {
+		repo   string
+		number int
+	}
+	return core.FirstAnswer(ctx, openPull{repo, number}, func() (bool, error) {
+		return delivery.PullRequestOpenOrMerged(ctx, s.Deps.ResultsGitHubForAPI(), repo, number)
+	})
 }
 
 func headRepositoryOther(head delivery.AttributedHead, repo string) *string {
@@ -247,7 +264,7 @@ func (s *server) linkedRepositoryHolds(ctx context.Context, link core.LinkedRepo
 			return false, false, err
 		}
 		reads.left--
-		open, readErr := delivery.PullRequestOpenOrMerged(ctx, s.Deps.ResultsGitHubForAPI(), link.Repo, number)
+		open, readErr := s.pullRequestOpenOrMerged(ctx, link.Repo, number)
 		switch {
 		case errors.Is(readErr, refs.ErrNotGitHubRepo):
 			reads.misnamedRepository(link)
@@ -261,7 +278,7 @@ func (s *server) linkedRepositoryHolds(ctx context.Context, link core.LinkedRepo
 				err = readErr
 			}
 		case open:
-			held, err = delivery.RepositoryHoldsCommit(ctx, s.Deps.ResultsGitHubForAPI(), link.Repo, sha)
+			held, err = s.repositoryHoldsCommit(ctx, link.Repo, sha)
 			if delivery.RepositoryUnreadable(err) {
 				reads.cannotReadCommit(link, number)
 				return false, false, nil

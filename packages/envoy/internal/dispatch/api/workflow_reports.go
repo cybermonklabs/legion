@@ -69,21 +69,18 @@ var (
 )
 
 type runReportWrite struct {
-	core.RunReportTarget      `dispatch:"private"`
-	request                   *http.Request
-	tx                        pgx.Tx
-	writer                    core.IssueWriter
-	project                   string
-	teamProject               string
-	teamIssue                 string
-	open                      bool
-	events                    []model.Event
-	defaultHead               taskLaunchHead
-	pullRead                  *runReportPullRead
-	reviewPullProof           *report.Placement
-	reviewComparison          *report.ReviewComparison
-	reviewComparisonPullID    int64
-	reviewComparisonSupported bool
+	core.RunReportTarget `dispatch:"private"`
+	request              *http.Request
+	tx                   pgx.Tx
+	writer               core.IssueWriter
+	project              string
+	teamProject          string
+	teamIssue            string
+	open                 bool
+	events               []model.Event
+	defaultHead          taskLaunchHead
+	pullRead             *runReportPullRead
+	review               reviewLaunchProof
 }
 
 func (s *server) mutateRunReport(w http.ResponseWriter, r *http.Request, daemonOnly bool, run func(*runReportWrite) (any, error)) {
@@ -122,7 +119,12 @@ func (s *server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 	var missing *runReportPullRead
 	if errors.As(err, &missing) {
 		// The provider call must run after the first transaction releases the issue lock.
-		s.readRunReportPull(r.Context(), missing)
+		asked := *missing
+		*missing, _ = core.FirstAnswer(ctx, asked, func() (runReportPullRead, error) {
+			read := asked
+			s.readRunReportPull(ctx, &read)
+			return read, nil
+		})
 		prepared.pullRead = missing
 		answer, events, err = s.commitRunReport(prepared, daemonOnly, run)
 	}
