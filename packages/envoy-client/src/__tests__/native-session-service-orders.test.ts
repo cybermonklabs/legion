@@ -93,7 +93,12 @@ const ORDERS = [
       service.restore({ log, records }, { log: "log-2", records: "records-2" });
       const taken_off = new Map([["no_right", [A]]]);
       const changed = await program.list({ base });
-      expect(changed).toMatchObject({ status: "changed", list: { topics: [B], taken_off } });
+      expect(changed).toEqual(
+        expect.objectContaining({
+          status: "changed",
+          list: expect.objectContaining({ topics: [B], taken_off }),
+        })
+      );
       if (!("list" in changed)) throw new Error("no retained list");
       const { list } = await program.stored({ base: changed.list, add: [B] });
       expect(list.topics).toEqual([B]);
