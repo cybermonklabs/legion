@@ -1504,8 +1504,13 @@ export async function codexResumeSharedTopic(
     };
     const since = relay.deliveries.length;
     for (const each of topics) {
+      const floor = relay.deliveries.length;
       await relay.publish(host.id, words, same, each);
-      await relay.done(await relay.delivery(host.id, words, since));
+      await waitFor(
+        `the later session to settle the copy on ${each}`,
+        () => relay.answered(left, words, floor) !== undefined,
+        TAKEN_MS
+      );
       await scenarios.shown(host, words);
       await host.idle();
     }
