@@ -131,7 +131,9 @@ type stRealized struct {
 	base, stale, edge bool
 }
 
-func stBuild(c stCase) (mergewindow.Snapshot, mergewindow.Answers, [2]stRealized) {
+// stSnapshot is combination c's snapshot, the edges whose landing adds a conflict to a peer, and
+// the roles of its two members, before the worker answers anything.
+func stSnapshot(c stCase) (mergewindow.Snapshot, []edge, [2]stRole) {
 	sibPlace := 40
 	if c.tie {
 		sibPlace = 20
@@ -216,16 +218,26 @@ func stBuild(c stCase) (mergewindow.Snapshot, mergewindow.Answers, [2]stRealized
 			}
 		}
 	}
+	return s, edges, roles
+}
+
+func stBuild(c stCase) (mergewindow.Snapshot, mergewindow.Answers, [2]stRealized) {
+	s, edges, roles := stSnapshot(c)
 	a := answer(s, edges...)
+	var lowers, peers [2]string
+	for k, r := range roles {
+		if r.lower != 0 {
+			lowers[k] = headOf(r.lower)
+		}
+		peers[k] = headOf(r.peer)
+	}
+	base := headOf(9)
 	var realized [2]stRealized
 	for key, given := range a {
 		for k, r := range roles {
-			below, lower := "", ""
-			if r.lower != 0 {
-				below, lower = headOf(r.lower), headOf(r.lower)
-			}
+			below, lower := lowers[k], lowers[k]
 			atUpper := key.Below == below && key.Head == "hU"
-			if r.member.holder != holdNone && key.Protected == headOf(r.peer) {
+			if r.member.holder != holdNone && key.Protected == peers[k] {
 				switch {
 				case r.lower != 0 && key.Head == lower:
 					realized[k].edge = true
@@ -240,7 +252,7 @@ func stBuild(c stCase) (mergewindow.Snapshot, mergewindow.Answers, [2]stRealized
 				given.Verdict, given.Files, given.Error = conflicts.VerdictError, []string{}, conflicts.StackNotUpToDatePrefix+" below is not an ancestor of head"
 				realized[k].stale = true
 			}
-			if key.Protected != headOf(9) {
+			if key.Protected != base {
 				continue
 			}
 			if r.member.landing == landUpper && atUpper || r.member.landing == landLower && r.lower != 0 && key.Below == "" && key.Head == lower {
@@ -251,6 +263,16 @@ func stBuild(c stCase) (mergewindow.Snapshot, mergewindow.Answers, [2]stRealized
 		a[key] = given
 	}
 	return s, a, realized
+}
+
+// stCopy is a copy of answers a that shares nothing a write through either can reach.
+func stCopy(a mergewindow.Answers) mergewindow.Answers {
+	b := make(mergewindow.Answers, len(a))
+	for key, given := range a {
+		given.Files = slices.Clone(given.Files)
+		b[key] = given
+	}
+	return b
 }
 
 var stKindNames = map[mergewindow.VerdictKind]string{
@@ -314,12 +336,21 @@ type stOutcome struct {
 	published, unsettled, strictGreen int
 }
 
+// stCheck evaluates combination c published and judged, each on inputs of its own, so nothing one
+// evaluation does to its snapshot or answers reaches the other. The judged inputs are the snapshot
+// built again and a copy of the answers taken before either evaluation, not answers asked of
+// Needed a second time; the snapshot built again must be the one Needed was asked of.
 func stCheck(c stCase) stOutcome {
 	s, a, realized := stBuild(c)
-	published := mergewindow.Evaluate(s, a)
-	s, a, _ = stBuild(c)
-	judged := mergewindow.EvaluateJudged(s, a)
+	js, _, _ := stSnapshot(c)
+	ja := stCopy(a)
 	o := stOutcome{key: c.key(), realized: realized, v1: "absent", v4: "absent"}
+	if !reflect.DeepEqual(s, js) {
+		o.violations = append(o.violations, "the snapshot built again for the judged evaluation is not the one the window asked its questions of")
+		return o
+	}
+	published := mergewindow.Evaluate(s, a)
+	judged := mergewindow.EvaluateJudged(js, ja)
 	if !reflect.DeepEqual(published.Admissions, judged.Admissions) {
 		o.admissions = fmt.Sprintf("published %s, judged %s", stAdmissions(published.Admissions), stAdmissions(judged.Admissions))
 		for _, p := range published.Admissions {

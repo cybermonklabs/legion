@@ -409,15 +409,20 @@ func (c sharedHeadCase) build(apart bool) (mergewindow.Snapshot, mergewindow.Ans
 		}
 	}
 	a := answer(s, edges...)
+	var lowers, peers [2]string
+	for k, r := range roles {
+		if r.lower != 0 {
+			lowers[k] = headOf(r.lower)
+		}
+		peers[k] = headOf(r.peer)
+	}
+	base := headOf(9)
 	var realized [2]sharedRealized
 	for key, given := range a {
 		for k, r := range roles {
-			below, lower := "", ""
-			if r.lower != 0 {
-				below, lower = headOf(r.lower), headOf(r.lower)
-			}
+			below, lower := lowers[k], lowers[k]
 			atUpper := key.Below == below && key.Head == heads[k]
-			if r.member.holder != holdNone && key.Protected == headOf(r.peer) {
+			if r.member.holder != holdNone && key.Protected == peers[k] {
 				switch {
 				case r.lower != 0 && key.Head == lower:
 					realized[k].edge = true
@@ -432,7 +437,7 @@ func (c sharedHeadCase) build(apart bool) (mergewindow.Snapshot, mergewindow.Ans
 				given.Verdict, given.Files, given.Error = conflicts.VerdictError, []string{}, conflicts.StackNotUpToDatePrefix+" below is not an ancestor of head"
 				realized[k].stale = true
 			}
-			if key.Protected != headOf(9) {
+			if key.Protected != base {
 				continue
 			}
 			if r.member.landing == landUpper && atUpper || r.member.landing == landLower && r.lower != 0 && key.Below == "" && key.Head == lower {

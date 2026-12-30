@@ -25,9 +25,10 @@ func headOf(n int) string { return fmt.Sprintf("h%d", n) }
 // approved at its head, its facts and its checks read there with ci-ok, the check window's
 // snapshots require, passed and nothing failed; change edits it.
 func pull(n int, r mergewindow.DeliveryRank, change ...func(*mergewindow.PullRequest)) mergewindow.PullRequest {
+	head := headOf(n)
 	p := mergewindow.PullRequest{
-		Number: n, Head: headOf(n), FactsHead: headOf(n), HeadRef: fmt.Sprintf("b%d", n), BaseRef: "main",
-		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: headOf(n)}}, ChecksHead: headOf(n),
+		Number: n, Head: head, FactsHead: head, HeadRef: fmt.Sprintf("b%d", n), BaseRef: "main",
+		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, ChecksHead: head,
 		PassedChecks: []string{"ci-ok"}, StackKnown: true, Rank: r,
 	}
 	for _, c := range change {
