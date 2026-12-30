@@ -28,7 +28,7 @@ import (
 )
 
 func TestTheMigrationStartsWithTheGateOffWhereAnOlderProcessIsRegistered(t *testing.T) {
-	const beforeUpkeepMigrations = 20261201075933
+	const beforeUpkeepMigrations = 20261224025203
 	db, err := store.Open(t.Context(), storetest.Empty(t))
 	must(t, err)
 	t.Cleanup(db.Pool.Close)
