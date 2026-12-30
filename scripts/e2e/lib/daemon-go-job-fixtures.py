@@ -24,8 +24,7 @@ STAGED_DOWNLOADER_CONFIG = TOOLS / ".github/actions/setup-bazel/downloader.cfg"
 ZIG_LINK_CACHE = ["--repo_env=HERMETIC_CC_TOOLCHAIN_CACHE_PREFIX=.zig-cache",
                   "--strategy=GoLink=processwrapper-sandbox"]
 
-CHANGE_BASES = {"DISPATCH_MIGRATION_BASE_STATE": "dispatch_migrations_base",
-                "DAEMON_MIGRATION_BASE_STATE": "daemon_migrations_base"}
+CHANGE_BASES = {"DAEMON_MIGRATION_BASE_STATE": "daemon_migrations_base"}
 RELATIVE = {"LEGION_TEST_POSTGRES16", "LEGION_TEST_POSTGRES18", "LEGION_TEST_PGBOUNCER"} | set(CHANGE_BASES)
 NON_EXECUTABLE = set(CHANGE_BASES)
 STANDALONE_NAMES = {"GH_PILOT_TEST_RUNFILES": "GH_PILOT_TEST_BIN", "QUALITY_TEST_BINARY_RUNFILE": "QUALITY_TEST_BINARY"}

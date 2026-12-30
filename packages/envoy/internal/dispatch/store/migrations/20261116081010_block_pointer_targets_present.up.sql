@@ -1,23 +1,5 @@
 -- replaces: 20261116081010_block_pointer_targets_present.up.sql sha256:6f1d70d1323cd21c0def737bf0f06865200b072bc2a6cef7925a99c9f390108d
--- 20261116081010_block_pointer_targets_present.up.sql
---
--- A node is present at every state but `gone`. The node `state` takes `proposed`,
--- `settled` and `overtaken` beside `live` and `gone` now, and no read of the store takes
--- `state = 'live'` to mean present (spec requirement r-census-states).
--- `block_pointer_targets` (20261109215947) read a pointer's attribute node only while its state
--- was `live`; this replaces it with the same function, reading that node while its state is not
--- `gone`, and nothing else. It still reads the schema as `pmdoc/schemanodes.Read` installs it,
--- which takes the same test.
---
--- An attribute node is only ever `live` or `gone` today: the type migrations write it `live`, and
--- no route moves it to another state. So the function answers every row exactly as it did, and a
--- build of the release before, whose `graph_edges` and `refs.BacklinkCounts` call it, reads the
--- same rows over the new body.
---
--- `create or replace function` with the same signature keeps every dependent of the function -
--- the tuple arm of `graph_edges` - as it is, and locks the function's own catalogue row and no
--- table.
-
+-- replaces: 20261116081010_block_pointer_targets_present.up.sql sha256:345170489f734e0206dcfc4056c4b6f42200bd21061217a5ba7b30fe12406adb
 create or replace function block_pointer_targets(from_node text, attribute_name text) returns text[] language sql stable as $$
   select case when attribute.attributes ? 'targets'
               then array(select jsonb_array_elements_text(attribute.attributes->'targets')) end

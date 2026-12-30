@@ -64,8 +64,8 @@ func TestAReadThatFailsWithNoAnswerIsServedFromTheKeptAnswer(t *testing.T) {
 			}
 			if warnings := failed.Lines("level=WARN"); strings.Count(warnings, "\n") != 1 ||
 				!strings.Contains(warnings, `msg="dispatch: GitHub proxy read failed"`) ||
-				!strings.Contains(warnings, "path=/repos/acme/web/pulls/8") || !strings.Contains(warnings, "error=") {
-				t.Errorf("WARN lines %q with no kept answer, want one read-failed line with the path and the read's error", warnings)
+				!strings.Contains(warnings, "path=/repos/acme/web/pulls/8") || !strings.Contains(warnings, "error_types=") {
+				t.Errorf("WARN lines %q with no kept answer, want one read-failed line with the path and the read's error types", warnings)
 			}
 
 			failing.Store(false)
@@ -76,8 +76,8 @@ func TestAReadThatFailsWithNoAnswerIsServedFromTheKeptAnswer(t *testing.T) {
 			wantKeptPull(t, read(upstreamPull), "30")
 			warnings := logged.Lines("level=WARN")
 			if strings.Count(warnings, "\n") != 1 || !strings.Contains(warnings, `msg="dispatch: GitHub proxy served a kept answer"`) ||
-				!strings.Contains(warnings, "age_seconds=30") || !strings.Contains(warnings, "error=") {
-				t.Errorf("WARN lines %q, want one kept-answer line with age_seconds=30 that names the read's error", warnings)
+				!strings.Contains(warnings, "age_seconds=30") || !strings.Contains(warnings, "error_types=") {
+				t.Errorf("WARN lines %q, want one kept-answer line with age_seconds=30 that names the read's error types", warnings)
 			}
 
 			failing.Store(false)
