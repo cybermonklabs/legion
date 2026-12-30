@@ -87,6 +87,9 @@ function nodeLines(issue: string, node: IssueTreeNode, depth: number): string[] 
   if (node.serves !== undefined && node.serves.length > 0) {
     lines.push(`${pad}  serves ${node.serves.map(inline).join(", ")}`);
   }
+  if (node.informed_by !== undefined && node.informed_by.length > 0) {
+    lines.push(`${pad}  informed by ${node.informed_by.map(inline).join(", ")}`);
+  }
   if (node.kind === "requirement" || node.kind === "check") {
     for (const [name, value] of Object.entries(node.attributes).sort(([a], [b]) =>
       a.localeCompare(b)
@@ -159,6 +162,7 @@ export async function conversationViewRead(
     "An ask is open only while nobody has answered it and nobody has closed it: an answered one carries its answer, and a closed one the kind of close, its writer and the reason, so count your open questions from the open ones alone.",
     `A line whose first sign after its indentation is \`${QUOTE}\` quotes what a writer wrote: the words of a node or an answer, or the value of a check's field. This command starts no line of its own with \`${QUOTE}\`, so such a line is never a state, a writer or a node of the tree. Chosen options and quotes from a document stand in double quotes.`,
     "`under` is the address a post was placed under, and `responds to` the earlier ask or comment beside it that the post responds to.",
+    "`informed by` lists what informed a requirement beside its source; an edit of that list replaces it, so name again each address to keep, and give the node's revision from this read.",
     ...(pages[0]?.may_write === false
       ? [
           "You may not write here: the issue is closed, or your credential may not write in its project.",

@@ -13,6 +13,7 @@ const COMMENT = "01234567-0000-4000-8000-000000000005";
 const OPEN = "01234567-0000-4000-8000-000000000006";
 const WITHDRAWN = "01234567-0000-4000-8000-000000000007";
 const CLOSED = "01234567-0000-4000-8000-000000000009";
+const CONSTRAINT = "01234567-0000-4000-8000-000000000010";
 const PERSON = { kind: "user", id: "u-person" };
 const SESSION = { kind: "user", id: "u-person", act: { session: "s-architect" } };
 
@@ -54,6 +55,7 @@ const FIRST_PAGE = [
     state: "proposed",
     revision: "41",
     text: "A reload keeps every saved row.",
+    informed_by: [`dispatch://DSP-1/comment/${COMMENT}`, `dispatch://constraint/${CONSTRAINT}`],
   }),
   node("check", CHECK, ["requirement", KEPT], {
     state: "settled",
@@ -111,6 +113,7 @@ const OUTLINE = [
   "      | Even after a crash.",
   `    - [requirement, proposed] dispatch://requirement/${KEPT} by session s-architect · revision 41`,
   "      | A reload keeps every saved row.",
+  `      informed by dispatch://DSP-1/comment/${COMMENT}, dispatch://constraint/${CONSTRAINT}`,
   `      - [check, accepted] dispatch://check/${CHECK} by session s-architect · revision 42`,
   "        | Reload the page and count the rows.",
   `        serves dispatch://requirement/${KEPT}`,

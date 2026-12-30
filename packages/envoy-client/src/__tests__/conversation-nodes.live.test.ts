@@ -150,6 +150,58 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(written?.serves).toEqual([requirement]);
     }, 120_000);
 
+    test("names what else informed a requirement, and empties that list at the revision it read", async () => {
+      const issue = await createIssue(PROJECT, "Name what informed a requirement");
+      const said = async (body: string) =>
+        `dispatch://${issue.key}/comment/${
+          (await asPerson<{ id: string }>("POST", `/api/v1/issues/${issue.key}/comments`, { body }))
+            .id
+        }`;
+      const source = await said("The rows keep the order they were saved in.");
+      const further = await said("A reload must not sort the rows.");
+      const outline = async () => {
+        const read = await runAs(SESSION, "read", ["--issue", issue.key, "--view", "conversation"]);
+        expect(read.code, read.stderr + read.stdout).toBe(0);
+        return read.stdout;
+      };
+
+      const proposed = await runAs(SESSION, "requirement", [
+        "--issue",
+        issue.key,
+        "--under",
+        source,
+        "--informed-by",
+        further,
+        "--text",
+        "A reload keeps the order of the rows.",
+      ]);
+      expect(proposed.code, proposed.stderr + proposed.stdout).toBe(0);
+      const made = written(proposed.stdout);
+      expect(await outline()).toContain(`informed by ${further}`);
+
+      const blind = await runAs(SESSION, "requirement", [
+        "--issue",
+        issue.key,
+        "--node",
+        made.address,
+        "--clear-informed-by",
+      ]);
+      expect(blind.code, blind.stdout).toBe(2);
+      expect(blind.stdout).toContain("it needs --revision");
+
+      const cleared = await runAs(SESSION, "requirement", [
+        "--issue",
+        issue.key,
+        "--node",
+        made.address,
+        "--revision",
+        made.revision,
+        "--clear-informed-by",
+      ]);
+      expect(cleared.code, cleared.stderr + cleared.stdout).toBe(0);
+      expect(await outline()).not.toContain("informed by dispatch://");
+    }, 120_000);
+
     test("after puts an ask or a comment where it names among the nodes under the issue", async () => {
       const issue = await createIssue(PROJECT, "Order the top of the tree");
       const top = `dispatch://${issue.key}`;
