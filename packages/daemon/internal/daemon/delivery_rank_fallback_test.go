@@ -53,7 +53,7 @@ func rankLineAtBoot(t *testing.T, log *slog.Logger) *workflowRuntime {
 				return err
 			}
 		}
-		_, err := a.Reconcile(ctx, tx, nil, 0, intake.DispatchConsumerPosition{})
+		_, err := a.Reconcile(ctx, tx, nil, intake.NoBarrier(), intake.DispatchConsumerPosition{})
 		return err
 	}); err != nil {
 		t.Fatal(err)
