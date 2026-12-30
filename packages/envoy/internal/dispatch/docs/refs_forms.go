@@ -32,7 +32,7 @@ type RefsFormsTick struct {
 
 func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration) {
 	duties := newFormsDuty()
-	runReconcileAfterEachPass(ctx, s.logger, leases, RefsFormsLease, s.formsDutyIdleWait(), interval, func(ctx context.Context) time.Duration {
+	runReconcileAfterEachPass(ctx, s.logger, leases, RefsFormsLease, s.formsDutyIdleWait(), interval, duty.BetweenTicks{}, func(ctx context.Context) time.Duration {
 		return s.refsFormsTick(ctx, duties)
 	})
 }

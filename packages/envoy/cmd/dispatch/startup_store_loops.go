@@ -113,7 +113,7 @@ func (startup *startupState) startStoreLoops() {
 	})
 	runner.startJob(jobBlockIndexReconciliation, func() {
 		if !wakes.blockIndexTest.run(ctx, documentService, leases.jobs[jobBlockIndexReconciliation]) {
-			documentService.RunBlockIndexReconciliation(ctx, leases.jobs[jobBlockIndexReconciliation], boot.LeaseInterval)
+			documentService.RunBlockIndexReconciliation(ctx, leases.jobs[jobBlockIndexReconciliation], wakes.leftBlockIndexes, boot.LeaseInterval)
 		}
 	})
 	runner.startJob(jobRefsFormsReconciliation, func() {

@@ -39,6 +39,11 @@ func (state *startupState) configureWakes() {
 	}
 	excerptsWake := wakeFor(jobReferenceExcerptReconciliation, docs.ExcerptsOwedChannel)
 	editNoticesWake := wakeFor(jobEditNotices, docs.EditNoticesChannel)
+	var leftBlockIndexes *docs.LeftBlockIndexes
+	if runner.allows(jobBlockIndexReconciliation) {
+		leftBlockIndexes = docs.NewLeftBlockIndexes()
+		listenerHub.Handle(docs.BlockIndexOwedChannel, leftBlockIndexes.Notify)
+	}
 	eventsWake := wakeFor(jobSuggestionOutcomeSweep, core.EventsChannel)
 	checkStatesWake := wakeFor(jobCheckStates, api.CheckStatesOwedChannel)
 	factsEventsWake := wakeFor(jobLegionFacts, core.EventsChannel)
@@ -110,6 +115,7 @@ func (state *startupState) configureWakes() {
 		gitHubAuthority:        gitHubAuthorityWake,
 		excerpts:               excerptsWake,
 		editNotices:            editNoticesWake,
+		leftBlockIndexes:       leftBlockIndexes,
 		blockIndexTest:         blockIndexTestWakeOf(boot, wakeFor),
 		events:                 eventsWake,
 		checkStates:            checkStatesWake,

@@ -165,6 +165,7 @@ type startupWakes struct {
 	ciServing                                         <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}
 	excerpts, editNotices, events, checkStates        <-chan struct{}
+	leftBlockIndexes                                  *docs.LeftBlockIndexes
 	blockIndexTest                                    blockIndexTestWake
 	factsEvents, factsState, factsChanges             <-chan struct{}
 	factsWorkflow                                     *legionfacts.WorkflowSignals

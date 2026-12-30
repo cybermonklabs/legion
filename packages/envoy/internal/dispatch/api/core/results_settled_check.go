@@ -189,10 +189,7 @@ func preparedCheckBlocks(
 	if err := stampChecksFromStoredVersion(tree, checks, projection.Version); err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, `
-		select block_id, changed_version, text_sha256
-		from document_blocks where artifact_id = $1 and type = 'check'
-	`, artifact.ID)
+	rows, err := q.Query(ctx, indexedChecksSQL, artifact.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -263,25 +260,49 @@ func LiveCheckBlocks(ctx context.Context, q Queryer, documents docs.API, artifac
 	if err != nil {
 		return nil, err
 	}
-	checks, err := checkBlocksOfRendering(artifactID, markdown, texts, trees)
+	tree, err := parseTypedBlocks(artifactID, "check", markdown)
 	if err != nil {
 		return nil, err
 	}
+	checks := checkBlocksOfTree(artifactID, tree, texts, trees)
 	if len(checks) == 0 {
 		return []displaymodel.CheckBlock{}, nil
 	}
-	rows, err := q.Query(ctx, `
-		select block_id, changed_version, text_sha256
-		from document_blocks where artifact_id = $1 and type = 'check'
-	`, artifactID)
-	if err != nil {
-		return nil, fmt.Errorf("read the indexed checks of %s: %w", artifactID, err)
-	}
-	if err := completeCheckIndex(rows, checks, false); err != nil {
+	version, indexed := 0, true
+	batch := &pgx.Batch{}
+	batch.Queue(newestVersionIndexedSQL, artifactID).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(&version, &indexed); !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
+	batch.Queue(indexedChecksSQL, artifactID).Query(func(rows pgx.Rows) error {
+		if !indexed {
+			// The rows can still be of the words before the newest version, and a result recorded for
+			// those words must not count for these.
+			if err := stampChecksFromStoredVersion(tree, checks, version); err != nil {
+				return err
+			}
+		}
+		return completeCheckIndex(rows, checks, false)
+	})
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, fmt.Errorf("read the indexed checks of %s: %w", artifactID, err)
 	}
 	return checks, nil
 }
+
+const indexedChecksSQL = `
+	select block_id, changed_version, text_sha256
+	from document_blocks where artifact_id = $1 and type = 'check'`
+
+var newestVersionIndexedSQL = `
+	select v.number, exists (
+		select 1 from document_indexed_versions i where i.artifact_id = v.artifact_id and i.version = v.number
+	)
+	from artifact_versions v
+	where v.artifact_id = $1 and ` + versions.IsDocument("v") + `
+	order by v.number desc limit 1`
 
 func completeCheckIndex(rows pgx.Rows, checks []displaymodel.CheckBlock, approved bool) error {
 	byID := make(map[string]int, len(checks))

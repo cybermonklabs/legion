@@ -38,14 +38,6 @@ func (s *Server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 	return checks, nil
 }
 
-func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
-	tree, err := parseTypedBlocks(artifactID, "check", markdown)
-	if err != nil {
-		return nil, err
-	}
-	return checkBlocksOfTree(artifactID, tree, texts, trees), nil
-}
-
 func checkBlocksOfTree(artifactID string, tree *pmdoc.Node, texts map[string]string, trees *texttrees.Reader) []displaymodel.CheckBlock {
 	var checks []displaymodel.CheckBlock
 	var typedTrees []TypedBlockTree

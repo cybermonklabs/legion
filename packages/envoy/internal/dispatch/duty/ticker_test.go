@@ -2,7 +2,9 @@ package duty_test
 
 import (
 	"context"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -118,7 +120,7 @@ func TestRunLeasedAfterEachPassTicksAtStartAndThenAtTheWaitEachPassAsksFor(t *te
 	fake := clocktest.New(tickDue)
 	go func() {
 		defer close(done)
-		duty.RunLeasedAfterEachPassOn(ctx, fake, nil, leases, "block-index", interval, func(ctx context.Context, period time.Duration) time.Duration {
+		duty.RunLeasedAfterEachPassOn(ctx, fake, nil, leases, "block-index", interval, duty.BetweenTicks{}, func(ctx context.Context, period time.Duration) time.Duration {
 			select {
 			case <-tickSet:
 			case <-ctx.Done():
@@ -156,6 +158,108 @@ func TestRunLeasedAfterEachPassTicksAtStartAndThenAtTheWaitEachPassAsksFor(t *te
 			tickSet <- struct{}{}
 		}
 	}
+}
+
+func startWokenTicks(t *testing.T, fake *clocktest.Fake, leases duty.Leases, wake <-chan struct{}, left *atomic.Bool) (ticks, woken <-chan time.Time) {
+	t.Helper()
+	ticked, passed := make(chan time.Time), make(chan time.Time)
+	report := func(ctx context.Context, ran chan<- time.Time) {
+		select {
+		case ran <- fake.Now():
+		case <-ctx.Done():
+		}
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		between := duty.BetweenTicks{Wake: wake, Retry: wokenRetry, Pass: func(ctx context.Context) bool {
+			report(ctx, passed)
+			return left.Load()
+		}}
+		duty.RunLeasedAfterEachPassOn(ctx, fake, nil, leases, "block-index", wokenInterval, between, func(ctx context.Context, _ time.Duration) time.Duration {
+			report(ctx, ticked)
+			return wokenInterval
+		})
+	}()
+	t.Cleanup(func() {
+		stop()
+		testwait.Receive(t, "the woken loop to return after cancellation", done)
+	})
+	return ticked, passed
+}
+
+const wokenInterval, wokenRetry = time.Hour, 2 * time.Second
+
+func requireRetryArmed(t *testing.T, fake *clocktest.Fake) time.Time {
+	t.Helper()
+	armed := fake.AwaitArmedWhere(t, "the next attempt beside the next tick", func(armed []time.Time) bool { return len(armed) == 2 })
+	again := slices.MinFunc(armed, time.Time.Compare)
+	if wait := again.Sub(fake.Now()); wait < wokenRetry || wait > wokenRetry+wokenRetry/10 {
+		t.Fatalf("the next attempt is due after %v, want %v and up to a tenth more", wait, wokenRetry)
+	}
+	return again
+}
+
+func TestAWakeBetweenTicksRunsItsPassAtOnceAndMovesNoTick(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(tickDue)
+	wake := make(chan struct{}, 1)
+	var left atomic.Bool
+	ticks, woken := startWokenTicks(t, fake, leasesOf(t, storetest.Open(t)), wake, &left)
+	nextTick := tickDue.Add(wokenInterval)
+
+	wake <- struct{}{}
+	testwait.Receive(t, "the first tick, during which the wake came", ticks)
+	if at := testwait.Receive(t, "the pass of a wake that came during a tick", woken); !at.Equal(tickDue) {
+		t.Fatalf("the pass ran at %s, want it right after the tick at %s", at, tickDue)
+	}
+	if armed := fake.AwaitArmedAt(t, "the tick after the first", nextTick); len(armed) != 1 {
+		t.Fatalf("after a pass that left nothing the timers stand at %v, want the next tick alone", armed)
+	}
+
+	left.Store(true)
+	wake <- struct{}{}
+	testwait.Receive(t, "the pass that leaves work", woken)
+	again := requireRetryArmed(t, fake)
+	left.Store(false)
+	fake.Set(again)
+	if at := testwait.Receive(t, "the pass after one that left work", woken); !at.Equal(again) {
+		t.Fatalf("the pass ran at %s, want %s", at, again)
+	}
+	fake.AwaitArmedWhere(t, "the next tick alone", func(armed []time.Time) bool { return len(armed) == 1 && armed[0].Equal(nextTick) })
+	fake.Set(nextTick)
+	if at := testwait.Receive(t, "the second tick", ticks); !at.Equal(nextTick) {
+		t.Fatalf("the second tick ran at %s, want %s", at, nextTick)
+	}
+}
+
+func TestAWakeWhoseLeaseAnotherProcessHoldsRunsItsPassOnceTheLeaseIsFree(t *testing.T) {
+	t.Parallel()
+	leases := leasesOf(t, storetest.Open(t))
+	held, release, freed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(freed)
+		duty.Exclusive(context.Background(), nil, leases, "block-index", time.Time{}, 0, func(context.Context) {
+			close(held)
+			<-release
+		})
+	}()
+	free := sync.OnceFunc(func() {
+		close(release)
+		<-freed
+	})
+	t.Cleanup(free)
+	testwait.Receive(t, "another process to take the lease", held)
+
+	fake := clocktest.New(tickDue)
+	wake := make(chan struct{}, 1)
+	_, woken := startWokenTicks(t, fake, leases, wake, &atomic.Bool{})
+	wake <- struct{}{}
+	again := requireRetryArmed(t, fake)
+	free()
+	fake.Set(again)
+	testwait.Receive(t, "the pass of the wake", woken)
 }
 
 func TestRunLeasedWaitsAnIntervalBeforeTheFirstTickWhenAsked(t *testing.T) {

@@ -46,8 +46,8 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 	return index.changes, index.stated, err
 }
 
-func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources) (model.ReferenceChanges, graphstore.Uncaused, error) {
-	if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
+func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources, left leftIndex) (model.ReferenceChanges, graphstore.Uncaused, error) {
+	if err := leaveDocumentIndex(ctx, tx, artifactID, s.markingRule); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	end, err := boundWholeVersionIndex(ctx, tx)
@@ -58,6 +58,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
+	left.countAtCommit(ctx, record.Writer)
 	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, rendered.offsets, rendered.tree, blockPointers(rendered.offsets, rendered.tree),
 		typedSources(ctx, tx, artifactID, rendered.tree, settled))
 	if err != nil {
@@ -94,6 +95,9 @@ const (
 	indexUnlessLarge
 	// indexUnlessMuchChanged is for an edit, so that a block it adds to a large document can be named at once.
 	indexUnlessMuchChanged
+	// indexNone is for an edit of a large document whose index is owed: it would write what the versions
+	// before it left.
+	indexNone
 )
 
 // mostIndexWrites is how many rows and links of the block index a write makes before it leaves them all.
@@ -121,38 +125,40 @@ type documentIndex struct {
 }
 
 func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources, part indexPart) (documentIndex, error) {
+	write := part.write(settled != nil)
 	if rendered.tree == nil {
-		if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
+		if err := leaveDocumentIndex(ctx, tx, artifactID, s.markingRule); err != nil {
 			return documentIndex{}, err
 		}
-		changes, err := s.indexUnrenderedVersion(ctx, tx, artifactID, version, versionAt, markdown)
+		changes, err := s.indexUnrenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, leftIndex{write, leftUnrendered})
 		if err != nil {
 			return documentIndex{}, err
 		}
 		removals, err := queueRemovals(ctx, tx, artifactID)
 		return documentIndex{changes: changes, stated: removals, left: true}, err
 	}
-	leave := func(why string) (documentIndex, error) {
+	leave := func(reason, why string) (documentIndex, error) {
 		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: "+why,
 			"artifact", artifactID, "version", version, "blocks", len(rendered.offsets), "bound", s.blockIndexBound)
-		changes, stated, err := s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered, settled)
+		changes, stated, err := s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered, settled, leftIndex{write, reason})
 		return documentIndex{changes: changes, stated: stated, left: true}, err
 	}
-	if part == indexUnlessLarge && len(rendered.offsets) > s.blockIndexBound {
-		return leave("it holds more blocks than a write indexes in its own request")
+	switch {
+	case part == indexNone:
+		return leave(leftOwed, "it is an edit of a large document whose index was already owed")
+	case part == indexUnlessLarge && len(rendered.offsets) > s.blockIndexBound:
+		return leave(leftLarge, "it holds more blocks than a write indexes in its own request")
 	}
 	index, err := s.indexRenderedVersion(ctx, tx, renderedVersion{
 		artifactID: artifactID, number: version, at: versionAt,
 		markdown: markdown, blocks: rendered.offsets, tree: rendered.tree, settled: settled, mostWrites: s.mostIndexWrites(part),
 	})
 	if errors.Is(err, refs.ErrTooManyBlockWrites) {
-		return leave("it changes more blocks and links than a write indexes in its own request")
+		return leave(leftMuchChanged, "it changes more blocks and links than a write indexes in its own request")
 	}
 	return documentIndex{changes: index.changes, stated: index.stated}, err
 }
 
-// indexPartOfEdit leaves the index of a large document that is owed: the edit would write what the
-// versions before it left.
 func (s *Service) indexPartOfEdit(ctx context.Context, tx pgx.Tx, artifactID string, blocks []pmdoc.BlockOffset) (indexPart, error) {
 	if len(blocks) <= s.blockIndexBound {
 		return indexUnlessMuchChanged, nil
@@ -161,7 +167,7 @@ func (s *Service) indexPartOfEdit(ctx context.Context, tx pgx.Tx, artifactID str
 	if err != nil || !owed {
 		return indexUnlessMuchChanged, err
 	}
-	return indexUnlessLarge, nil
+	return indexNone, nil
 }
 
 func (s *Service) owesBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (bool, error) {
@@ -339,7 +345,7 @@ func blockPointers(blocks []pmdoc.BlockOffset, tree *pmdoc.Node) []refs.Pointer 
 	return pointers
 }
 
-func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string) (model.ReferenceChanges, error) {
+func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, left leftIndex) (model.ReferenceChanges, error) {
 	end, err := boundWholeVersionIndex(ctx, tx)
 	if err != nil {
 		return model.ReferenceChanges{}, err
@@ -348,6 +354,7 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
+	left.countAtCommit(ctx, writer)
 	reader := refs.NewReader(ctx, tx, writer, "artifact", artifactID, s.origins)
 	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), nil, nil, false)
 	if err != nil {

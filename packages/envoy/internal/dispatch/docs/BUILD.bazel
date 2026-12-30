@@ -36,6 +36,8 @@ go_library(
         "awareness_limit.go",
         "awareness_relay.go",
         "block_index.go",
+        "block_index_left.go",
+        "block_index_metrics.go",
         "block_index_pass.go",
         "block_index_roll.go",
         "block_index_testhooks.go",

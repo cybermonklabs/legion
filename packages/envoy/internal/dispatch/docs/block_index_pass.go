@@ -103,8 +103,10 @@ type batchResult struct {
 	overtaken bool
 	writes    int
 	event     model.Event // to publish after the commit; its ID is 0 where the batch needs none
-	// owedSince is since when the index was owed, for the last batch of a large document.
+	// owedSince is since when the index was owed, for the last batch of a document that a version left
+	// unindexed, or of a large one.
 	owedSince time.Time
+	large     bool
 }
 
 func (r batchResult) wrote() bool { return r.outcome == batchWritten || r.outcome == batchLast }
@@ -306,6 +308,9 @@ func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, write
 	}
 	last := result.outcome == batchLast
 	if !result.owedSince.IsZero() {
+		s.blockIndexMetered.observeOwed(result.owedSince)
+	}
+	if result.large {
 		s.log().Info("dispatch: block index ended the pass of a large document", "artifact", artifactID,
 			"batches", s.blockPasses.of(artifactID).batches+1, "writes", result.writes,
 			"owed_since", result.owedSince, "owed_seconds", time.Since(result.owedSince).Seconds())
@@ -331,11 +336,13 @@ func (s *Service) writeBlockBatch(ctx context.Context, tx pgx.Tx, pass *prepared
 		return batchResult{}, err
 	}
 	var newest int
-	var owed bool
+	var unindexed, owed bool
 	var markedAt *time.Time
+	var since time.Time
 	err := tx.QueryRow(ctx, `
-		select v.number, `+owedBlockIndexCondition+`,
-		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id)
+		select v.number, b.version is null, `+owedBlockIndexCondition+`,
+		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id),
+		       `+blockIndexOwedSince+`
 		from document_block_versions b
 		join lateral (
 			select latest.number from artifact_versions latest
@@ -343,7 +350,7 @@ func (s *Service) writeBlockBatch(ctx context.Context, tx pgx.Tx, pass *prepared
 			order by latest.number desc limit 1
 		) v on true
 		where b.artifact_id = $1
-	`, artifactID, s.markingRule).Scan(&newest, &owed, &markedAt)
+	`, artifactID, s.markingRule).Scan(&newest, &unindexed, &owed, &markedAt, &since)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return batchResult{outcome: batchGone}, nil
@@ -367,21 +374,15 @@ func (s *Service) writeBlockBatch(ctx context.Context, tx pgx.Tx, pass *prepared
 		return result, nil
 	case result.overtaken:
 	case markedAt != nil && (pass.text == textRespelled || pass.text == textAhead):
-		since, err := indexOwedSince(ctx, tx, artifactID)
-		if err == nil {
-			s.log().Info("dispatch: block index waits for the first pause in the document's edits",
-				"artifact", artifactID, "version", pass.version, "owed_since", since)
-		}
+		s.log().Info("dispatch: block index waits for the first pause in the document's edits",
+			"artifact", artifactID, "version", pass.version, "owed_since", since)
 		result.outcome = batchLiveAhead
-		return result, err
+		return result, nil
 	case pass.text == textAhead:
-		since, err := indexOwedSince(ctx, tx, artifactID)
-		if err == nil {
-			s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
-				"artifact", artifactID, "version", pass.version, "owed_since", since)
-		}
+		s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
+			"artifact", artifactID, "version", pass.version, "owed_since", since)
 		result.outcome = batchStaysOwed
-		return result, err
+		return result, nil
 	}
 	if settle != nil {
 		if owes, err := refs.StillOwed(ctx, tx, *settle); err != nil || !owes {
@@ -410,10 +411,9 @@ func (s *Service) writeBlockBatch(ctx context.Context, tx pgx.Tx, pass *prepared
 		result.outcome = batchOvertaken
 		return result, nil
 	}
-	if len(pass.blocks) > defaultBlockBatchSize {
-		if result.owedSince, err = indexOwedSince(ctx, tx, artifactID); err != nil {
-			return batchResult{}, err
-		}
+	result.large = len(pass.blocks) > defaultBlockBatchSize
+	if unindexed || result.large {
+		result.owedSince = since
 	}
 	rendered.planned = &planned
 	result.outcome = batchLast
@@ -474,21 +474,13 @@ func (p *preparedPass) rendered(publicationSeq *int64) renderedVersion {
 	}
 }
 
-// indexOwedSince is since when the document's block index is owed: the time of the first version that
-// no pass indexed, or of the mark where a pass indexed them all.
-func indexOwedSince(ctx context.Context, q store.Queryer, artifactID string) (since time.Time, err error) {
-	if err := q.QueryRow(ctx, `
-		select coalesce(
-			(select min(v.created_at) from artifact_versions v
-			 where v.artifact_id = b.artifact_id and `+versions.IsDocument("v")+`
-			   and v.number > coalesce((select max(i.version) from document_indexed_versions i where i.artifact_id = b.artifact_id), 0)),
-			b.store_owed_at, now())
-		from document_block_versions b where b.artifact_id = $1
-	`, artifactID).Scan(&since); err != nil {
-		return time.Time{}, fmt.Errorf("read since when %s is owed its block index: %w", artifactID, err)
-	}
-	return since, nil
-}
+// blockIndexOwedSince is since when the index of the document that b names is owed: the time of the
+// first version that no pass indexed, or of the mark where a pass indexed them all.
+var blockIndexOwedSince = `coalesce(
+			(select min(waiting.created_at) from artifact_versions waiting
+			 where waiting.artifact_id = b.artifact_id and ` + versions.IsDocument("waiting") + `
+			   and waiting.number > coalesce((select max(i.version) from document_indexed_versions i where i.artifact_id = b.artifact_id), 0)),
+			b.store_owed_at, now())`
 
 var indexedVersionRead = `
 	select v.number, ` + versions.TextOf("v") + `, v.renderer_version, coalesce(` + versions.SchemaVersionOf("v") + `, 0),

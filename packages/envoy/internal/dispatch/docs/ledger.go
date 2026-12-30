@@ -44,6 +44,7 @@ type Ledger struct {
 	owedSettlements []string
 	announced       []ledgerAnnouncement
 	signals         []roombus.Signal
+	leftIndexes     []leftIndexSeries
 	flushes         []*RoomFlush
 	inFlight        []inFlightRun
 	removals        map[string]map[string]heldRemoval
@@ -686,6 +687,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	}
 	l.noteAppended()
 	l.publishSignals()
+	l.countLeftIndexes()
 	l.flushes = nil
 	l.creditRooms()
 	for _, prepared := range l.closing {

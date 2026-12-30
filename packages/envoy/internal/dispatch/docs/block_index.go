@@ -134,28 +134,23 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // One tick per lease, at start and then on interval, until ctx ends. A zero interval uses
 // blockIndexStep while a batch is full and BlockIndexReconcileInterval once none is.
 //
-// The ticks are duty.RunLeasedAfterEachPass's, each one the wait the pass before it asked for after
+// The ticks are duty.RunLeasedAfterEachPassTo's, each one the wait the pass before it asked for after
 // that pass returned, and so is the period each runs under: a tick inside it is one some process
 // already made. With a zero interval, a tick that could not run waits BlockIndexReconcileInterval.
 // With a nonzero interval, it waits that interval instead.
-func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration) {
-	runReconcileAfterEachPass(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, interval, s.blockIndexPass())
+//
+// Between the ticks, left wakes the loop for the documents whose index a write has just left to it.
+func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases, left *LeftBlockIndexes, interval time.Duration) {
+	loop := s.newBlockIndexLoop()
+	runReconcileAfterEachPass(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, interval, duty.BetweenTicks{
+		Wake: left.wakes(), Retry: blockIndexStep,
+		Pass: func(ctx context.Context) bool { return loop.passOverLeft(ctx, left) },
+	}, loop.tick)
 }
 
-func (s *Service) blockIndexPass() func(context.Context) time.Duration {
-	var cursors BlockIndexCursors
-	var logged BlockIndexTick
-	liveAhead := liveAheadDocuments{}
-	return func(ctx context.Context) time.Duration {
-		var wait time.Duration
-		wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &logged)
-		return wait
-	}
-}
-
-func runReconcileAfterEachPass(ctx context.Context, logger *slog.Logger, leases duty.Leases, leaseName string, defaultRetry, interval time.Duration, tick func(context.Context) time.Duration) {
+func runReconcileAfterEachPass(ctx context.Context, logger *slog.Logger, leases duty.Leases, leaseName string, defaultRetry, interval time.Duration, between duty.BetweenTicks, tick func(context.Context) time.Duration) {
 	ctx = poolguard.WithTransactionTracking(ctx)
-	duty.RunLeasedAfterEachPassTo(ctx, logger, leases, leaseName, cmp.Or(interval, defaultRetry), func(ctx context.Context, _ time.Duration) time.Duration {
+	duty.RunLeasedAfterEachPassTo(ctx, logger, leases, leaseName, cmp.Or(interval, defaultRetry), between, func(ctx context.Context, _ time.Duration) time.Duration {
 		return cmp.Or(interval, tick(ctx))
 	})
 }
@@ -858,10 +853,6 @@ func oweDocumentIndex(ctx context.Context, exec refs.Execer, artifactID string, 
 		return fmt.Errorf("owe document %s a block index: %w", artifactID, err)
 	}
 	return nil
-}
-
-func queueDocumentIndexOwed(ctx context.Context, tx pgx.Tx, artifactID string, rule int) error {
-	return writeExec(ctx, tx, fmt.Sprintf("owe document %s a block index", artifactID), oweDocumentIndexStatement, artifactID, rule)
 }
 
 var oweDocumentIndexStatement = `

@@ -281,6 +281,7 @@ type Service struct {
 	schemaSwitches              atomic.Uint64
 	residentBytes               atomic.Int64
 	metered                     roomMetrics
+	blockIndexMetered           blockIndexMetrics
 	appendFigures               roomAppendFigures
 	holdTimings                 holdTimings
 	settlementWakeups           atomic.Uint64
@@ -691,6 +692,7 @@ func New(deps Deps) *Service {
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
 	service.metered.register(deps.Metrics, service)
+	service.blockIndexMetered.register(deps.Metrics)
 	transport := deps.Rooms
 	if transport == nil {
 		transport = roombus.Unreachable()
@@ -1487,6 +1489,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	resolveInFlightRuns(inFlight, true)
 	inFlight = nil
 	ledger.publishSignals()
+	ledger.countLeftIndexes()
 	if advanced {
 		s.noteStoredUpdates(room, int64(appended[len(appended)-1]))
 	}
