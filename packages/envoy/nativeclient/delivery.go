@@ -48,6 +48,7 @@ type row struct {
 	putOff  time.Duration
 	changed func()
 	refused func(time.Time)
+	takes   func(*Copy) bool
 	kick    chan struct{}
 
 	mu         sync.Mutex
@@ -71,8 +72,8 @@ type row struct {
 	anew       bool
 }
 
-func newRow(host Host, c clock.Clock, putOff time.Duration, changed func(), refused func(time.Time)) *row {
-	return &row{host: host, clock: c, putOff: putOff, changed: changed, refused: refused, kick: make(chan struct{}, 1), asked: map[string]time.Time{}}
+func newRow(host Host, c clock.Clock, putOff time.Duration, changed func(), refused func(time.Time), takes func(*Copy) bool) *row {
+	return &row{host: host, clock: c, putOff: putOff, changed: changed, refused: refused, takes: takes, kick: make(chan struct{}, 1), asked: map[string]time.Time{}}
 }
 
 func (r *row) wake() {
@@ -144,11 +145,13 @@ func (r *row) next() (word *Word, started *entry, given uint64, rest time.Durati
 			calls++
 		}
 	}
-	at := slices.IndexFunc(r.entries, func(e *entry) bool { return e.state == waiting })
-	if calls >= mostOpen || at < 0 || r.entries[at].place.seq > r.reached {
+	if calls >= mostOpen {
 		return nil, nil, 0, 0
 	}
-	e := r.entries[at]
+	e := r.nextLocked()
+	if e == nil {
+		return nil, nil, 0, 0
+	}
 	e.state = open
 	e.given++
 	r.giving, r.givingIn = e, r.run
@@ -158,6 +161,23 @@ func (r *row) next() (word *Word, started *entry, given uint64, rest time.Durati
 	e.item.PutOffs = r.putOffs
 	r.calls()
 	return nil, e, e.given, 0
+}
+
+func (r *row) nextLocked() *entry {
+	for {
+		at := slices.IndexFunc(r.entries, func(e *entry) bool { return e.state == waiting })
+		if at < 0 || r.entries[at].place.seq > r.reached {
+			return nil
+		}
+		e := r.entries[at]
+		if e.item.Copy == nil || r.takes(e.item.Copy) {
+			return e
+		}
+		r.entries = slices.Delete(r.entries, at, at+1)
+		delete(r.asked, e.id)
+		r.answers = append(r.answers, answered{e, Never})
+		r.changed()
+	}
 }
 
 func (r *row) answer(e *entry, given uint64, a Answer) uint64 {

@@ -86,6 +86,14 @@ func newHolder(s *Session, role Role) *holder {
 		h.post(func() {
 			h.log().Error("the host refuses a gap, which comes again and holds back the mail behind it until the host has saved it", "gap", gap)
 		})
+	}, func(c *Copy) bool {
+		if c.Repeat || mailModeAllowed(c.Envelope.Payload, s.capabilities()) {
+			return true
+		}
+		h.post(func() {
+			h.log().Warn("a message asks for a delivery mode that the session does not show, and is refused", "copy", c.ID)
+		})
+		return false
 	})
 	h.offline = h.now()
 	h.status = RoleStatus{Role: role, Reason: ReasonNotHeld, Since: h.offline}

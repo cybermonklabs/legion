@@ -19,8 +19,15 @@ func newRequestID() string {
 	return hex.EncodeToString(id[:])
 }
 
-func (s *Session) heartbeat(end bool) (id string, body []byte, err error) {
-	request := native.HeartbeatRequest{RequestID: newRequestID()}
+func (s *Session) capabilities() []string {
+	if shown := s.modes.Load(); shown != nil {
+		return *shown
+	}
+	return nil
+}
+
+func (s *Session) heartbeat(end bool) (request native.HeartbeatRequest, body []byte, err error) {
+	request.RequestID = newRequestID()
 	if end {
 		request.End = s.cfg.ClientInstanceID
 	} else {
@@ -28,7 +35,7 @@ func (s *Session) heartbeat(end bool) (id string, body []byte, err error) {
 		request.Presence = &presence
 	}
 	body, err = native.EncodeHeartbeatRequest(request)
-	return request.RequestID, body, err
+	return request, body, err
 }
 
 func (s *Session) presence() native.Presence {
@@ -84,7 +91,8 @@ func descriptions(p native.Presence) []description {
 	}
 }
 
-func (l *link) heartbeat(id string, body []byte, end bool) (Pending, error) {
+func (l *link) heartbeat(request native.HeartbeatRequest, body []byte) (Pending, error) {
+	end := request.Presence == nil
 	subject, err := native.SessionServiceSubject(native.HeartbeatVerb, l.s.cfg.Session, l.rights.Context)
 	if err != nil {
 		return nil, err
@@ -103,8 +111,11 @@ func (l *link) heartbeat(id string, body []byte, end bool) (Pending, error) {
 	if over {
 		return nil, errOver
 	}
-	pending, err := l.conn.Send(subject, nil, body, id)
+	pending, err := l.conn.Send(subject, nil, body, request.RequestID)
 	if err == nil {
+		if !end {
+			l.s.modes.Store(&request.Presence.Capabilities)
+		}
 		l.s.mu.Lock()
 		l.s.shown = true
 		if !end {
@@ -132,9 +143,9 @@ func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
 	for ctx.Err() == nil {
 		at := s.clock.Now()
 		var pending Pending
-		id, body, err := s.heartbeat(false)
+		request, body, err := s.heartbeat(false)
 		if err == nil {
-			pending, err = l.heartbeat(id, body, false)
+			pending, err = l.heartbeat(request, body)
 		}
 		if errors.Is(err, errOver) {
 			break
@@ -150,7 +161,7 @@ func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
 		var answer native.HeartbeatAnswer
 		if err == nil {
 			try, cancel := s.clock.WithTimeout(ctx, s.times.HeartbeatAnswer)
-			answer, again = beaten(try, pending, id)
+			answer, again = beaten(try, pending, request.RequestID)
 			cancel()
 			s.mu.Lock()
 			close(s.openBeat)
@@ -317,11 +328,11 @@ func hearsGoodbye(bound context.Context, answers <-chan goodbye, again <-chan ti
 }
 
 func (l *link) sayGoodbye(ctx context.Context, tries *sync.WaitGroup, answers chan<- goodbye) {
-	id, body, err := l.s.heartbeat(true)
+	request, body, err := l.s.heartbeat(true)
 	if err != nil {
 		return
 	}
-	pending, err := l.heartbeat(id, body, true)
+	pending, err := l.heartbeat(request, body)
 	if err != nil {
 		return
 	}
@@ -329,7 +340,7 @@ func (l *link) sayGoodbye(ctx context.Context, tries *sync.WaitGroup, answers ch
 	said := goodbye{open: l.s.openAtEnd}
 	l.s.mu.Unlock()
 	tries.Go(func() {
-		answer, again := beaten(ctx, pending, id)
+		answer, again := beaten(ctx, pending, request.RequestID)
 		if again || answer.Refusal == nil && answer.Presence != native.HeartbeatPresenceEnded {
 			return
 		}

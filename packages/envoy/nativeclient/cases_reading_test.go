@@ -2,6 +2,7 @@ package nativeclient_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -2746,4 +2747,148 @@ func TestAClaimWithTheSameEpochKeepsTheRestOfThePages(t *testing.T) {
 		wantTexts(t, r, reviewer, "one", "two", "three")
 		readingUnread(t, r, reviewer, 0)
 	})
+}
+
+func bodyWithPayload(text, payload string) string {
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(body(text)), &fields); err != nil {
+		panic(err)
+	}
+	fields["payload"] = payload
+	return string(must(json.Marshal(fields)))
+}
+
+func TestCase_R21(t *testing.T) {
+	t.Parallel()
+	const origin = "envoy.roles.v1.send.session." + otherSession + ".c1"
+	for _, run := range []struct {
+		payload string
+		goes    bool
+	}{
+		{"", true}, {"{}", true}, {"not json", true}, {`{"delivery":{"mode":"steer"}}`, true},
+		{`{"delivery":{"mode":"btw"}}`, false}, {`{"delivery":{"mode":5}}`, false}, {`{"delivery":"steer"}`, false},
+		{`{"delivery":{"mode":"steer","Mode":"btw"}}`, false},
+	} {
+		t.Run(run.payload, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				presence := r.config.Presence
+				r.config.Presence = func() native.Presence {
+					p := presence()
+					p.Capabilities = []string{"steer"}
+					return p
+				}
+				r.start(t)
+				after(time.Second)
+				r.svc.storeCopy(reviewer, bodyWithPayload("one", run.payload), origin, false)
+				r.svc.store(reviewer, "two")
+				after(time.Second)
+				want, refusals := []string{"one", "two"}, 0
+				if !run.goes {
+					want, refusals = want[1:], 1
+				}
+				wantTexts(t, r, reviewer, want...)
+				sent := r.svc.sent(native.RoleCallVerbRefuse, reviewer)
+				if len(sent) != refusals || refusals == 1 && sent[0].refuse.Reason.Kind != "host_refused" {
+					t.Errorf("the refusals are %+v, want %d as host_refused", sent, refusals)
+				}
+				if n := r.svc.unread(reviewer); n != 0 {
+					t.Errorf("%d messages are unread", n)
+				}
+			})
+		})
+	}
+}
+
+func TestCase_R21_TheHostTakesTheModeNoMore(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		shows, presence := []string{"steer", "btw"}, r.config.Presence
+		r.config.Presence = func() native.Presence {
+			p := presence()
+			p.Capabilities = shows
+			return p
+		}
+		r.host.answers = func(g *given) *nativeclient.Answer {
+			if g.Text == "one" {
+				return &nativeclient.NotNow
+			}
+			return &nativeclient.Handled
+		}
+		r.start(t)
+		after(time.Second)
+		r.svc.storeCopy(reviewer, bodyWithPayload("one", `{"delivery":{"mode":"btw"}}`), "envoy.roles.v1.send.session."+otherSession+".c1", false)
+		r.svc.store(reviewer, "two")
+		after(80 * time.Second)
+		shows = []string{"steer"}
+		before := len(r.host.of(reviewer))
+		if before < 5 || len(r.svc.sent(native.RoleCallVerbRefuse, reviewer)) != 0 {
+			t.Fatalf("while the session shows the mode the host gets %d calls, want each try of the first message", before)
+		}
+		beat := r.svc.await(native.HeartbeatVerb, nativeclient.Role{}, 2, time.Millisecond)
+		after(10 * time.Second)
+		refused := r.svc.sent(native.RoleCallVerbRefuse, reviewer)
+		if len(refused) != 1 || refused[0].At.Before(beat.At) || refused[0].refuse.Reason.Kind != "host_refused" {
+			t.Fatalf("once the session no longer shows the mode the refusals are %+v, want one as host_refused", refused)
+		}
+		for _, g := range r.host.of(reviewer) {
+			if g.Text == "one" && g.At.After(beat.At) {
+				t.Errorf("the host gets the message %s after the session has stopped to show its mode", g.At.Sub(beat.At))
+			}
+		}
+		if n := r.svc.unread(reviewer); n != 0 {
+			t.Errorf("%d messages are unread, want the next one to go on", n)
+		}
+	})
+}
+
+func TestCase_R21_AMessageThatMayHaveBeenHandled(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		answer            nativeclient.Answer
+		receipts, refuses int
+	}{
+		"the host has its record": {nativeclient.Handled, 1, 0},
+		"it has none":             {nativeclient.Never, 0, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				isFirst, presence := true, r.config.Presence
+				r.config.Presence = func() native.Presence {
+					p := presence()
+					if isFirst {
+						p.Capabilities = []string{"steer"}
+					}
+					return p
+				}
+				r.svc.treat = func(q request, _ int) *treatment {
+					return &treatment{loseRequest: isFirst && q.Verb == native.RoleCallVerbReceipt}
+				}
+				r.start(t)
+				after(time.Second)
+				r.svc.storeCopy(reviewer, bodyWithPayload("one", `{"delivery":{"mode":"steer"}}`), "envoy.roles.v1.send.session."+otherSession+".c1", true)
+				after(time.Second)
+				wantTexts(t, r, reviewer, "one")
+				r.Close()
+
+				r.svc.with(func() { isFirst = false; delete(r.svc.leases, reviewer) })
+				hostAnswers(r, func(*given) *nativeclient.Answer { return &run.answer })
+				before := len(r.svc.sent(native.RoleCallVerbReceipt, reviewer))
+				r.start(t)
+				after(time.Second)
+				wantTexts(t, r, reviewer, "one", "one")
+				if again := r.host.nth(reviewer, 2).Item.Copy; !again.Repeat {
+					t.Error("the message comes again without its mark")
+				}
+				receipts, refuses := len(r.svc.sent(native.RoleCallVerbReceipt, reviewer))-before, len(r.svc.sent(native.RoleCallVerbRefuse, reviewer))
+				if receipts != run.receipts || refuses != run.refuses {
+					t.Errorf("%d receipts and %d refusals go out, want %d and %d", receipts, refuses, run.receipts, run.refuses)
+				}
+			})
+		})
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -54,6 +55,7 @@ type Session struct {
 	words  []Word
 
 	sending sync.Mutex
+	modes   atomic.Pointer[[]string]
 
 	mu          sync.Mutex
 	roles       map[Role]*holder
