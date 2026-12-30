@@ -384,7 +384,6 @@ go_library(
         "spec_form_carry_people.go",
         "spec_parent_history.go",
         "spec_terms.go",
-        "standin_shared_pieces.go",
         "state.go",
         "status_change.go",
         "status_change_recovery.go",

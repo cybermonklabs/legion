@@ -28,7 +28,6 @@ go_library(
         "settle.go",
         "shown.go",
         "snoozes.go",
-        "standin_follow_entries.go",
         "stored.go",
         "suggestions.go",
         "thread_page.go",
