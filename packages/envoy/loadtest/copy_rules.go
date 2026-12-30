@@ -100,6 +100,110 @@ var copyTaskKeptFields = map[string]copyKeptField{
 }
 
 var copyRules = map[string]copyTableRule{
+	"session_titles_backfill": {
+		Table:  copyRuleGlobal,
+		IDCols: []string{"session_id"},
+		Why: "the session_titles fill's progress row (migration 20261117100016), there while the fill is " +
+			"owed and deleted by its last batch; kept as the clone holds it, because an emptied row tells " +
+			"the boot's fill (store.FillSessionTitles) that nothing is owed",
+	},
+	"document_search_backfill": {
+		Table: copyRuleGlobal,
+		Why: "the document_search fill's one progress row (migration 20261101182501), which only that " +
+			"migration inserts; kept as the clone holds it, because the server's boot reads it before it " +
+			"serves (store.FillDocumentSearch) and exits where it is gone",
+	},
+	"issue_sessions_fill": {
+		Table:       copyRuleGlobal,
+		IssueKeyCol: "issue_key",
+		Why: "the issue-sessions fill's single progress row (migration 20261204124952), there while the " +
+			"fill is owed and deleted by its last batch; kept as the clone holds it, because an emptied " +
+			"row tells the server's fill (store.FillIssueSessions) at its first read that nothing is owed, " +
+			"so the fill would never run over the clone's events stored before the triggers. On a clone " +
+			"whose production already ran the fill, the row is gone, the server's fill returns at its " +
+			"first read, and every replica's pairs came from events_issue_sessions_inserted as the copy " +
+			"wrote each replica's events. On a clone that the copy's own migrations brought to this " +
+			"release, the migration seeded the row with a null cursor because the clone's events held " +
+			"rows, so the server's boot fill walks every event in (issue_key, seq) order from the first, " +
+			"replicas included, upserting each pair's earliest created_at under the insert trigger's " +
+			"guard, and deletes the row once done",
+	},
+	"embeddings_project_key_backfill": {
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"kind"},
+		IDCols:       []string{"id"},
+		Why: "the embeddings project_key fill's one progress row (migration 20261109120100), which only " +
+			"that migration inserts; kept as the clone holds it, because the fill reads it " +
+			"(store.FillEmbeddingProjectKeys) and stops for good where it is gone, and a project-scoped " +
+			"meaning search reads its done",
+	},
+	"search_coverage_filled": {
+		Table: copyRuleGlobal,
+		Why:   "marker that the coverage base counts are filled, kept with them",
+	},
+	"issue_resolved_fill": {
+		Table:   copyRuleGlobal,
+		KeyCols: []string{"cursor"},
+		Why: "the issue_resolved fill's single progress row (migration 20261205103102); kept as the clone " +
+			"holds it, because truncating it removes the singleton row and leaves the server's fill with " +
+			"store.ErrIssueResolvedProgressGone, which stops the fill for good and keeps every resolved " +
+			"listing on the walk. On a clone whose production already ran the fill, done stays true and " +
+			"every replica's row came from issues_issue_resolved_insert and issue_components_issue_resolved " +
+			"during replication. On a clone that the copy's own migrations brought to this release, done " +
+			"stays false and the server's boot fill (store.FillIssueResolved) recomputes every issue in key " +
+			"order, replicas included, until done is true; the listings read the walk until then",
+	},
+	"search_items_fill": {
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"kind"},
+		IDCols:       []string{"id"},
+		Why: "the search-items fill's single cursor row (migration 20261201082431); kept, not emptied, " +
+			"because a build that still runs the fill reads store.ErrSearchItemsFillGone without it. The copy's " +
+			"search-items step records it done, since it has written every item's row by then (copy_search_items.go)",
+	},
+	"priority_members_fill": {
+		Table:   copyRuleGlobal,
+		KeyCols: []string{"cursor"},
+		Why: "the priority-members fill's single progress row (migration 20261203101734); kept as the " +
+			"clone holds it, because truncating it removes the singleton row and leaves the server's " +
+			"fill with store.ErrPriorityMembersProgressGone. On a clone whose production already ran " +
+			"the fill, done stays true and every replica's rows came from the three triggers during " +
+			"replication. On a clone that the copy's own migrations brought to this release, done " +
+			"stays false and the server's boot fill (store.FillPriorityMembers) walks every issue, " +
+			"replicas included, until done is true",
+	},
+	"priority_members_fields_fill": {
+		Table:   copyRuleGlobal,
+		KeyCols: []string{"cursor"},
+		Why: "the progress row of the fill of the issue values priority_members stores (migration " +
+			"20261206010102); kept as the clone holds it, because truncating it removes the singleton row " +
+			"and leaves the server's fill with store.ErrPriorityMembersFieldsProgressGone, which stops the " +
+			"fill for good and keeps the priorities read on the values of issues. On a clone whose " +
+			"production already ran the fill, done stays true and every replica's row came with its " +
+			"replica issue's values from priority_members_recompute, which the three triggers of " +
+			"priority_members call during replication. On a clone that the copy's own migrations brought " +
+			"to this release, done stays false and the server's boot fill " +
+			"(store.FillPriorityMembersFields) writes each issue's values onto its rows in place, replicas " +
+			"included, and deletes the rows of issues that are gone, until done is true; the priorities " +
+			"read takes the values from issues until then",
+	},
+	"priority_members_order_fill": {
+		Table:   copyRuleGlobal,
+		KeyCols: []string{"cursor"},
+		Why:     "the priority members' order fill's one cursor row, kept so the copy's server finds the fill as the clone left it",
+	},
+	"parent_status_fix": {
+		Table: copyRuleOmit,
+		Why:   "one-time backfill marker of a parent-status migration",
+	},
+	"broker_revocations": {
+		Table: copyRuleOmit,
+		Why:   "credentials: the secrets broker's revocation queue",
+	},
+	"access_events_scrubbed": {
+		Table: copyRuleOmit,
+		Why:   "one-time backfill marker of a historical access-event scrub",
+	},
 	"schema_migrations": {
 		Table:        copyRuleGlobal,
 		MetaTextCols: []string{"name"},
