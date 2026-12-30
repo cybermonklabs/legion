@@ -51,6 +51,9 @@ var copySettingExceptions = map[string]string{
 	"DISPATCH_API_V1_END":                   "production's stack sets no apiV1End, so production renders none",
 	"DISPATCH_PARENT_STATUS_RULE_PROJECTS":  "production's stack has no parentStatusRuleProjects, so production renders none",
 	"DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS": "production's stack has no issueCreateOutageProjects, so production renders none",
+	"DISPATCH_WEB_SEARCH_KIND":              whyNoWebSearch,
+	"DISPATCH_WEB_SEARCH_ENDPOINT":          whyNoWebSearch,
+	"DISPATCH_WEB_SEARCH_KEY_FILE":          whyNoWebSearch,
 	"DISPATCH_SESSION_MOVE_CONSUMERS":       "a stated difference: it names the one service account that production admits to consume and assign session moves (" + agentInfraNow + "dispatch/Pulumi.prod.yaml:34), which calls no copy, and the replay sends none of its requests",
 	"DISPATCH_CONNECTION_BUDGET":            whyNoBudget,
 	"DISPATCH_CONNECTION_PROCESSES":         whyNoBudget,
@@ -82,6 +85,8 @@ const setAtRunTime = ", and no manifest of the copy renders it: each shape run a
 	"cluster.sh's --production-env and production_env_place); the base's control sets none"
 
 const setAgainByPrewarm = "; a --prewarm step may set it again for its restart (cluster.sh dispatch_env_set)"
+
+const whyNoWebSearch = "production's stack sets no webSearchKind (theorem-labs/agent-infra@9b77201e dispatch/Pulumi.prod.yaml), so production renders none"
 
 const whyNoBudget = "a stated difference: production sets a budget of 648 connections for 8 processes on its api,rooms entry and 725 for 5 on its worker entry (" + agentInfraNow + "dispatch/roles.go:14-16,47-64), " +
 	"which the server checks once at its start against its own demand and logs (cmd/dispatch/connection_budget.go); it sizes no pool, so the load is the same without it, and the copy's servers are not the processes that production's budget counts"
@@ -769,6 +774,8 @@ var copyUnrenderedSettings = map[string]unrendered{
 
 	"DISPATCH_OUTBOX_LANE_WINDOW":                   {"", whyNamedNowhere},
 	"DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE": {"", whyNamedNowhere + "; the server refuses it without the broker-backed GitHub reader, which neither runs"},
+	"DISPATCH_INVOCATIONS":                          {"", whyNamedNowhere + "; off, its default, the served OpenAPI document of /api/v2 declares no invocations, and the server handles a request that names one as it does when on"},
+	"DISPATCH_TEXT_FILL_PAUSE_BACKENDS":             {"", whyNamedNowhere + "; its default, 2, pauses the keyword fill before a batch while two or more other clients of the database are in a transaction, so on the copy the load itself holds the fill back, as production's requests do there"},
 	"DISPATCH_NATIVE_REMOVAL_STEP":                  {"", "production's infra/gcp render gives it no more, and the server takes any value and reads none of it (cmd/dispatch/settings_storage.go)"},
 
 	"DISPATCH_ADMINS":                            {"", whyNewer},

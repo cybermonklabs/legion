@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package core
 
 import (
@@ -25,7 +27,7 @@ import (
 //     the load test's access probe must count as a leak (DISPATCH_TEST_PLANT_ITEM).
 //
 // A route is "<METHOD> <pattern>", as the table mounts it (ParseTestRouteHook); empty is none.
-// They reach the server as Deps.TestRouteHooks, so register refuses a hook on a route its table
+// They reach the server as Deps.TestHooks.Routes, so register refuses a hook on a route its table
 // does not mount (UnmountedTestRouteHooks), wraps the hooked routes alone, and mounts every other
 // route's handler as it is.
 type TestRouteHooks struct {
@@ -62,7 +64,7 @@ func UnmountedTestRouteHooks(hooks TestRouteHooks, routes []ApiRoute) []string {
 }
 
 func (s *Server) TestRouteHooked(route ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	hooks, name := s.Deps.TestRouteHooks, route.Method+" "+route.Pattern
+	hooks, name := s.Deps.TestHooks.Routes, route.Method+" "+route.Pattern
 	if hooks.DelayRoute == name && hooks.Delay > 0 {
 		delayed := handler
 		handler = func(w http.ResponseWriter, r *http.Request) {
