@@ -1,5 +1,7 @@
+import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -17,6 +19,68 @@ def load_tests(loader, tests, pattern):
     if not separate:
         return tests
     return unittest.TestSuite(case for suite in tests for case in suite if case.id().rpartition('.')[0] not in separate)
+
+
+def github_expression(expression, context):
+    tokens = re.findall(r"==|!=|&&|\|\||[()]|'[^']*'|[\w.-]+", expression)
+    if ''.join(tokens) != ''.join(expression.split()):
+        raise ValueError(f'unsupported expression: {expression}')
+    position = 0
+
+    def peek():
+        return tokens[position] if position < len(tokens) else None
+
+    def take():
+        nonlocal position
+        position += 1
+        return tokens[position - 1]
+
+    def operand():
+        token = take()
+        if token == '(':
+            value = either()
+            if take() != ')':
+                raise ValueError(f'unbalanced expression: {expression}')
+            return value
+        if token.startswith("'"):
+            return token[1:-1]
+        if token in ('true', 'false'):
+            return token == 'true'
+        value = context
+        for part in token.split('.'):
+            value = value.get(part) if isinstance(value, dict) else None
+        return value
+
+    def comparison():
+        left = operand()
+        while peek() in ('==', '!='):
+            negate = take() == '!='
+            right = operand()
+            same = left.lower() == right.lower() if isinstance(left, str) and isinstance(right, str) else left == right
+            left = same != negate
+        return left
+
+    def both():
+        value = comparison()
+        while peek() == '&&':
+            take()
+            right = comparison()
+            value = bool(value) and bool(right)
+        return value
+
+    def either():
+        value = both()
+        while peek() == '||':
+            take()
+            right = both()
+            value = bool(value) or bool(right)
+        return value
+
+    result = either()
+    if position != len(tokens):
+        raise ValueError(f'trailing tokens in expression: {expression}')
+    return bool(result)
+
 
 
 class RequiredFixture(unittest.TestCase):
@@ -779,13 +843,15 @@ sh_test rule //pkg/new:moved
         required = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())
         full = yaml.safe_load((WORKFLOWS / 'ci-full.yaml').read_text())
         self.assertEqual(['pull_request'], list(full[True]))
-        self.assertEqual({'types': ['opened', 'reopened', 'ready_for_review']}, full[True]['pull_request'])
-        self.assertNotIn('synchronize', full[True]['pull_request']['types'])
+        self.assertEqual({'types': ['opened', 'ready_for_review', 'labeled']}, full[True]['pull_request'])
         self.assertIn('synchronize', required[True]['pull_request']['types'])
-        self.assertEqual(['larger'], list(full['jobs']))
+        self.assertEqual(['earlier-run', 'larger'], list(full['jobs']))
+        finder = full['jobs']['earlier-run']
+        self.assertEqual(['python3 .github/scripts/full-ci-earlier-run.py'],
+                         [step['run'] for step in finder['steps'] if 'run' in step])
         larger = full['jobs']['larger']
         self.assertEqual('Larger package tests', larger['name'])
-        self.assertEqual('github.event.pull_request.draft == false', larger['if'])
+        self.assertEqual('earlier-run', larger['needs'])
         self.assertEqual('./.github/workflows/ci.yaml', larger['uses'])
         self.assertEqual({'selection': 'larger'}, larger['with'])
         self.assertIn("format('{0}-', inputs.selection)", required['concurrency']['group'])
@@ -804,6 +870,34 @@ sh_test rule //pkg/new:moved
                                     env=dict(self.env, LEGION_PACKAGE_TESTS=mode))
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertIn('Main cache checks the test inventory on pushes to main.', result.stdout)
+
+    def test_full_ci_starts_on_a_ready_head_or_the_full_ci_label_alone(self):
+        full = yaml.safe_load((WORKFLOWS / 'ci-full.yaml').read_text())
+        finder, larger = full['jobs']['earlier-run'], full['jobs']['larger']
+        ready, draft = {'draft': False}, {'draft': True}
+        for event, starts in [
+            ({'action': 'opened', 'pull_request': ready}, True),
+            ({'action': 'ready_for_review', 'pull_request': ready}, True),
+            ({'action': 'labeled', 'label': {'name': 'full-ci'}, 'pull_request': ready}, True),
+            ({'action': 'labeled', 'label': {'name': 'documentation'}, 'pull_request': ready}, False),
+            ({'action': 'labeled', 'label': {'name': 'merge-window:held'}, 'pull_request': ready}, False),
+            ({'action': 'labeled', 'label': {'name': 'full-ci'}, 'pull_request': draft}, False),
+            ({'action': 'opened', 'pull_request': draft}, False),
+        ]:
+            with self.subTest(event=event):
+                self.assertEqual(starts, github_expression(finder['if'], {'github': {'event': event}}))
+        for output, starts in [('false', False), ('true', True), ('', True)]:
+            with self.subTest(output=output):
+                needs = {'needs': {'earlier-run': {'outputs': {'run': output}}}}
+                self.assertEqual(starts, github_expression(larger['if'], needs))
+        self.assertNotRegex(larger['if'], r'always\(\)|cancelled\(\)|failure\(\)')
+        spec = importlib.util.spec_from_file_location('full_ci_earlier_run', SCRIPT.with_name('full-ci-earlier-run.py'))
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        self.assertEqual('ci-full.yaml', script.WORKFLOW)
+        self.assertEqual(finder['name'], script.FINDER)
+        self.assertEqual(larger['name'] + ' / ', script.LARGER)
+        self.assertIn(f"github.event.label.name == '{script.LABEL}'", finder['if'])
 
     def test_migration_only_change_requires_both_migration_checks(self):
         self.check_migration_selection(change_envoy=False)

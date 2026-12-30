@@ -1,0 +1,169 @@
+import importlib.util
+import io
+from contextlib import redirect_stdout
+from pathlib import Path
+import tempfile
+import unittest
+import urllib.error
+import urllib.parse
+
+SCRIPT = Path(__file__).with_name("full-ci-earlier-run.py")
+SPEC = importlib.util.spec_from_file_location("full_ci_earlier_run", SCRIPT)
+earlier = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(earlier)
+
+HEAD = "a" * 40
+OTHER = "b" * 40
+REPOSITORY = "owner/repo"
+
+
+def job(name, status="completed", conclusion=None):
+    return {"name": name, "status": status, "conclusion": conclusion}
+
+
+def run(identifier, status="completed", head=HEAD):
+    return {"id": identifier, "status": status, "head_sha": head,
+            "html_url": f"https://github.com/{REPOSITORY}/actions/runs/{identifier}"}
+
+
+def tests(conclusion, status="completed"):
+    return job(earlier.TESTS, status, conclusion)
+
+
+def finder(status="completed", conclusion="success"):
+    return job(earlier.FINDER, status, conclusion)
+
+
+SKIPPED_RUN = [finder(), job("Larger package tests", conclusion="skipped")]
+
+
+class FakeGitHub:
+    def __init__(self, runs, jobs, fail=None, label=None):
+        self.runs = runs
+        self.jobs = jobs
+        self.fail = fail
+        self.label = label
+        self.calls = []
+
+    def __call__(self, method, path):
+        self.calls.append((method, path))
+        parsed = urllib.parse.urlsplit(path)
+        query = urllib.parse.parse_qs(parsed.query)
+        if method == "DELETE":
+            if self.label:
+                raise self.label
+            return None
+        if self.fail:
+            raise self.fail
+        page, size = int(query["page"][0]), int(query["per_page"][0])
+        if parsed.path.endswith(f"/actions/workflows/{earlier.WORKFLOW}/runs"):
+            self.assertQuery(query)
+            rows = [row for row in self.runs if row["head_sha"] == query["head_sha"][0]]
+            return {"total_count": len(rows), "workflow_runs": rows[(page - 1) * size:page * size]}
+        identifier = int(parsed.path.split("/")[-2])
+        rows = self.jobs.get(identifier, [])
+        return {"total_count": len(rows), "jobs": rows[(page - 1) * size:page * size]}
+
+    def assertQuery(self, query):
+        if query["event"] != ["pull_request"]:
+            raise AssertionError(query)
+
+
+class CoversTest(unittest.TestCase):
+    def test_a_completed_run_with_a_verdict_covers_the_head(self):
+        for conclusion in ("success", "failure", "timed_out"):
+            with self.subTest(conclusion=conclusion):
+                self.assertTrue(earlier.covers(run(1), [finder(), tests(conclusion)]))
+
+    def test_a_completed_run_without_a_verdict_does_not_cover_the_head(self):
+        for jobs in ([finder(), tests("cancelled")], SKIPPED_RUN, [], [finder(conclusion="failure")]):
+            with self.subTest(jobs=jobs):
+                self.assertFalse(earlier.covers(run(1), jobs))
+
+    def test_a_live_run_that_will_test_the_head_covers_it(self):
+        live = [
+            [finder("in_progress", None)],
+            [finder("queued", None)],
+            [finder(), job(earlier.LARGER + "prepare-packages", "in_progress")],
+            [finder(), tests(None, "queued")],
+        ]
+        for jobs in live:
+            with self.subTest(jobs=jobs):
+                self.assertTrue(earlier.covers(run(1, "in_progress"), jobs))
+
+    def test_a_live_run_with_nothing_left_to_test_does_not_cover_the_head(self):
+        for jobs in ([], SKIPPED_RUN, [finder(), tests("cancelled")]):
+            with self.subTest(jobs=jobs):
+                self.assertFalse(earlier.covers(run(1, "in_progress"), jobs))
+
+
+class EarlierRunTest(unittest.TestCase):
+    def test_only_earlier_runs_of_the_same_head_count(self):
+        github = FakeGitHub(
+            [run(5), run(9), run(3, head=OTHER)],
+            {5: SKIPPED_RUN, 9: [tests("success")], 3: [tests("success")]},
+        )
+        self.assertIsNone(earlier.earlier_run(github, REPOSITORY, HEAD, 9))
+        self.assertEqual(9, earlier.earlier_run(github, REPOSITORY, HEAD, 10)["id"])
+
+    def test_a_cancelled_run_does_not_hide_an_older_verdict(self):
+        github = FakeGitHub([run(4), run(7)], {4: [tests("failure")], 7: [tests("cancelled")]})
+        self.assertEqual(4, earlier.earlier_run(github, REPOSITORY, HEAD, 8)["id"])
+
+    def test_every_page_of_runs_is_read(self):
+        runs = [run(identifier) for identifier in range(1, 151)]
+        github = FakeGitHub(runs, {1: [tests("success")]})
+        self.assertEqual(1, earlier.earlier_run(github, REPOSITORY, HEAD, 200)["id"])
+        pages = [path for method, path in github.calls if "/workflows/" in path]
+        self.assertEqual(2, len(pages))
+
+
+class MainTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.output = Path(self.directory, "output")
+        self.env = {"GITHUB_REPOSITORY": REPOSITORY, "HEAD_SHA": HEAD, "GITHUB_RUN_ID": "10",
+                    "PR_NUMBER": "42", "GITHUB_OUTPUT": str(self.output)}
+
+    def main(self, github):
+        printed = io.StringIO()
+        with redirect_stdout(printed):
+            self.assertEqual(0, earlier.main(self.env, github))
+        return self.output.read_text(), printed.getvalue()
+
+    def test_a_covered_head_starts_no_tests_and_names_the_run(self):
+        output, printed = self.main(FakeGitHub([run(6)], {6: [tests("success")]}))
+        self.assertEqual("run=false\n", output)
+        self.assertIn(f"https://github.com/{REPOSITORY}/actions/runs/6", printed)
+
+    def test_a_head_without_a_covering_run_is_tested(self):
+        output, printed = self.main(FakeGitHub([run(6)], {6: [tests("cancelled")]}))
+        self.assertEqual("run=true\n", output)
+        self.assertNotIn("::warning::", printed)
+
+    def test_a_failed_read_tests_the_head(self):
+        error = urllib.error.HTTPError("https://api.github.com", 502, "Bad Gateway", {}, None)
+        output, printed = self.main(FakeGitHub([run(6)], {6: [tests("success")]}, fail=error))
+        self.assertEqual("run=true\n", output)
+        self.assertIn("::warning::Could not read the earlier Full CI runs", printed)
+
+    def test_the_label_is_removed_so_the_next_add_starts_a_run(self):
+        github = FakeGitHub([], {})
+        self.main(github)
+        self.assertIn(("DELETE", f"/repos/{REPOSITORY}/issues/42/labels/{earlier.LABEL}"), github.calls)
+
+    def test_a_missing_label_is_not_reported(self):
+        missing = urllib.error.HTTPError("https://api.github.com", 404, "Not Found", {}, None)
+        output, printed = self.main(FakeGitHub([], {}, label=missing))
+        self.assertEqual("run=true\n", output)
+        self.assertNotIn("::warning::", printed)
+
+    def test_a_refused_label_removal_still_decides(self):
+        refused = urllib.error.HTTPError("https://api.github.com", 403, "Forbidden", {}, None)
+        output, printed = self.main(FakeGitHub([run(6)], {6: [tests("success")]}, label=refused))
+        self.assertEqual("run=false\n", output)
+        self.assertIn(f"::warning::Could not remove the {earlier.LABEL} label", printed)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -17,13 +17,14 @@ Keep a small test at that label and add larger coverage under a new label, or fi
 The check reports removed or renamed tests without blocking the change.
 For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
 They reject `FLAKY` and retries even when the final attempt passed.
-The separate `Full CI` workflow has one job, not required for merging.
-`Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
-It runs when a pull request is opened, reopened or marked ready for review; a later push alone starts no run, so to test a later head, reopen the pull request or mark it ready for review again.
+The separate `Full CI` workflow is not required for merging.
+Its `Larger package tests` job runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
+It runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added; a later push alone starts no run, so to test a later head, add the `full-ci` label.
+Its first job, `Find an earlier Full CI run`, removes that label and skips `Larger package tests` when an earlier run on the same head is still running or has a result; its log names that run.
 After merging, `Main cache` checks the test inventory and selects the affected targets, including small tests omitted from the required check.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
-On a pull request, download `bazel-bep` from `CI`, and `bazel-bep-larger` from `Full CI` if `Full CI` ran for that head.
+On a pull request, download `bazel-bep` from `CI`, and `bazel-bep-larger` from the `Full CI` run whose `Larger package tests` tested that head.
 On a staging push or a push to `main`, after a build that let no test start, `bep.json` holds the build's records.
 Each `testSummary` event names the target and its overall status.
 Each `testResult` event names the target, run, shard and attempt.

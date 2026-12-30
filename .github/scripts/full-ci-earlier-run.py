@@ -1,0 +1,92 @@
+import json
+import os
+import sys
+import urllib.parse
+import urllib.request
+
+WORKFLOW = "ci-full.yaml"
+LABEL = "full-ci"
+FINDER = "Find an earlier Full CI run"
+LARGER = "Larger package tests / "
+TESTS = LARGER + "ci"
+VERDICTS = {"success", "failure", "timed_out"}
+PAGE = 100
+
+
+def client(env):
+    api = env.get("GITHUB_API_URL", "https://api.github.com")
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {env['GH_TOKEN']}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+    def call(method, path):
+        request = urllib.request.Request(api + path, method=method, headers=headers)
+        with urllib.request.urlopen(request, timeout=30) as response:
+            body = response.read()
+        return json.loads(body) if body else None
+
+    return call
+
+
+def listed(call, path, key):
+    items = []
+    page = 1
+    while True:
+        body = call("GET", f"{path}{'&' if '?' in path else '?'}per_page={PAGE}&page={page}")
+        items += body[key]
+        if len(body[key]) < PAGE or len(items) >= body["total_count"]:
+            return items
+        page += 1
+
+
+def covers(run, jobs):
+    if any(job["name"] == TESTS and job["conclusion"] in VERDICTS for job in jobs):
+        return True
+    if run["status"] == "completed":
+        return False
+    return any(job["status"] != "completed" and (job["name"] == FINDER or job["name"].startswith(LARGER))
+               for job in jobs)
+
+
+def earlier_run(call, repository, head, own):
+    query = urllib.parse.urlencode({"head_sha": head, "event": "pull_request"})
+    runs = listed(call, f"/repos/{repository}/actions/workflows/{WORKFLOW}/runs?{query}", "workflow_runs")
+    for run in sorted(runs, key=lambda run: run["id"], reverse=True):
+        if run["id"] >= own or run["head_sha"] != head:
+            continue
+        if covers(run, listed(call, f"/repos/{repository}/actions/runs/{run['id']}/jobs", "jobs")):
+            return run
+    return None
+
+
+def remove_label(call, repository, number):
+    try:
+        call("DELETE", f"/repos/{repository}/issues/{number}/labels/{LABEL}")
+    except Exception as error:
+        if getattr(error, "code", None) != 404:
+            print(f"::warning::Could not remove the {LABEL} label, so remove it before you add it again: {error}")
+
+
+def main(env=os.environ, call=None):
+    call = call or client(env)
+    repository = env["GITHUB_REPOSITORY"]
+    remove_label(call, repository, env["PR_NUMBER"])
+    try:
+        found = earlier_run(call, repository, env["HEAD_SHA"], int(env["GITHUB_RUN_ID"]))
+    except Exception as error:
+        print(f"::warning::Could not read the earlier Full CI runs of this head, so this run tests it: {error}")
+        found = None
+    if found:
+        print(f"::notice::Full CI already ran on this head in {found['html_url']}, so this run starts no tests. "
+              f"To test a later head, push it and add the {LABEL} label.")
+    else:
+        print("No earlier Full CI run on this head is running or has a verdict, so this run tests it.")
+    with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        output.write(f"run={'false' if found else 'true'}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
