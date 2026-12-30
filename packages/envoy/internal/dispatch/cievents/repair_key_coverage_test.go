@@ -1684,3 +1684,35 @@ func TestACommittedRepairAnswerIsRetriedWithoutGitHub(t *testing.T) {
 		t.Fatalf("receipt-1 is uncovered %d times after applying the replay, want zero", uncovered)
 	}
 }
+
+func TestASentRepairIsNotReadAgainAfterItsLease(t *testing.T) {
+	for _, failure := range []string{"truncated", "502"} {
+		t.Run(failure, func(t *testing.T) {
+			t.Parallel()
+			rig := newKeyRig(t, 1)
+			before := rig.wireRequests()
+			if failure == "truncated" {
+				rig.drop("70000", true)
+			} else {
+				rig.answerWith("70000", http.StatusBadGateway)
+			}
+			rig.pass(nil)
+			first := rig.wireRequests() - before
+			if first != 1 || rig.uncovered("receipt-1") != 1 {
+				t.Fatalf("first pass sent %d requests and left %d uncovered receipt rows, want one each", first, rig.uncovered("receipt-1"))
+			}
+			rig.drop("70000", false)
+			rig.answerWith("70000", 0)
+			rig.ageClaims(CIRepairClaimLease + time.Minute)
+			resumed := NewRepairStep(rig.pool, rig.step.Publisher, nil)
+			rig.pass(resumed)
+			total := rig.wireRequests() - before
+			rig.intake()
+			uncovered := rig.uncovered("receipt-1")
+			t.Logf("failure=%s initial wire=%d restart wire=%d uncovered=%d", failure, first, total-first, uncovered)
+			if total != 1 || uncovered != 1 {
+				t.Fatalf("sent %d GitHub requests and left %d uncovered receipts, want one original request and one uncovered receipt after restart", total, uncovered)
+			}
+		})
+	}
+}
