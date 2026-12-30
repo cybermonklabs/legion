@@ -11,8 +11,9 @@ engine. It knows nothing of the host.
 
 What a stage looks at after it changed that itself, it takes for its own, and its lists leave it out.
 Another stage that runs at the same time can have changed the same place in between. So the record
-says where that was (`own_changed`, `own_seen`, `own_listed`), and from when to when the stage ran,
-for whoever has the records of all stages of a run.
+says where that was (`own_changed`, `own_seen`, `own_listed`, and `own_lists` for a name that is
+there no more), and from when to when the stage ran, for whoever has the records of all stages of a
+run.
 
 Its limits, each with the smallest example. What a stage takes in one of these ways can change, and
 the stage is kept. `missed` or `unheard` in its record, or `explain`, names each of the first kind:
@@ -42,6 +43,11 @@ the stage is kept. `missed` or `unheard` in its record, or `explain`, names each
 
 Nothing names these:
 
+- what an earlier stage of the same process read and found to be what a module has already:
+  `if tables.level != level: tables.level = level`, and then `tables.level` in a later one. An
+  assignment counts whatever came out, but not one that did not run;
+- the same where one line assigns it to more than ten things, for those after the tenth:
+  `for row in tables.rows: row.level = level`;
 - a file of the system or of what is installed: `open("/etc/hosts")`. What a link in there leads to
   is that too, also where it lies in the project;
 - what is no file, directory, variable or program: `time.time()`, `os.cpu_count()`;
