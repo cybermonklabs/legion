@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"regexp"
 	"slices"
@@ -213,6 +214,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	})
 	t.Run("the keyword fill reads the seeded log to its newest event", func(t *testing.T) {
 		assertKeywordFillReadsTheLog(t, first)
+	})
+	t.Run("each seeded row carries its keys, so a reader under the row policies reads none of a project hidden from them and the key fill finds nothing to fill", func(t *testing.T) {
+		assertSeededRowsCarryTheirKeys(t, first)
 	})
 	if !decisionsOK {
 		t.Fatal("the decisions step's first tick failed on the second database, and its restore may have written there, so the checks that read that database after it do not run")
@@ -1306,6 +1310,231 @@ func assertKeywordFillReadsTheLog(t *testing.T, database *store.Store) {
 			versions, orphans, twice)
 	}
 	t.Logf("the keyword fill read all %d events and wrote %d versions", newest, versions)
+}
+
+const seededReader = "reader@example.com"
+
+const missingItemID = "00000000-0000-4000-8000-000000000000"
+
+var placedTables = []struct{ name, projects string }{
+	{"comments", `
+		select t.id::text, coalesce(i.project_key, a.project_key, ai.project_key)
+		  from comments t
+		  left join issues i on i.key = t.issue_key
+		  left join artifacts a on a.id = t.artifact_id
+		  left join issues ai on ai.key = a.issue_key
+		 where coalesce(i.project_key, a.project_key, ai.project_key) is not null`},
+	{"asks", `
+		select t.id::text, coalesce(i.project_key, a.project_key, ai.project_key)
+		  from asks t
+		  left join issues i on i.key = t.issue_key
+		  left join artifacts a on a.id = t.artifact_id
+		  left join issues ai on ai.key = a.issue_key
+		 where coalesce(i.project_key, a.project_key, ai.project_key) is not null`},
+	{"messages", `select t.id::text, i.project_key from messages t join issues i on i.key = t.issue_key`},
+}
+
+type placedRows struct {
+	ids       []string
+	projectOf map[string]string
+}
+
+func (rows placedRows) outside(project string) []string {
+	var kept []string
+	for _, id := range rows.ids {
+		if rows.projectOf[id] != project {
+			kept = append(kept, id)
+		}
+	}
+	return kept
+}
+
+func readPlacedRows(t *testing.T, database *store.Store, table, query string) placedRows {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), query)
+	if err != nil {
+		t.Fatalf("read the %s and the project of each: %v", table, err)
+	}
+	placed := placedRows{projectOf: map[string]string{}}
+	for rows.Next() {
+		var id, project string
+		if err := rows.Scan(&id, &project); err != nil {
+			t.Fatalf("read the %s and the project of each: %v", table, err)
+		}
+		placed.ids = append(placed.ids, id)
+		placed.projectOf[id] = project
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the %s and the project of each: %v", table, err)
+	}
+	slices.Sort(placed.ids)
+	return placed
+}
+
+func shownIDs(t *testing.T, ctx context.Context, requests *store.Store, table string, ids []string) []string {
+	t.Helper()
+	var shown []string
+	if err := requests.Pool.QueryRow(ctx, `select coalesce(array_agg(t.id::text), '{}') from `+pgx.Identifier{"public", table}.Sanitize()+
+		` t where t.id = any($1::text[]::uuid[])`, ids).Scan(&shown); err != nil {
+		t.Fatalf("read the %s under the row policies: %v", table, err)
+	}
+	slices.Sort(shown)
+	return shown
+}
+
+func countByID(t *testing.T, ctx context.Context, pool *store.Pool, table, id string) int {
+	t.Helper()
+	var found int
+	if err := pool.QueryRow(ctx, `select count(*) from `+pgx.Identifier{"public", table}.Sanitize()+` t where t.id = $1::uuid`, id).Scan(&found); err != nil {
+		t.Fatalf("read the %s %s: %v", table, id, err)
+	}
+	return found
+}
+
+func storedKeys(t *testing.T, database *store.Store, table string) []string {
+	t.Helper()
+	columns := store.RowSecurityClasses.KeyColumns(table)
+	if len(columns) == 0 {
+		t.Fatalf("the row security names no key column of %s", table)
+	}
+	read := make([]string, len(columns))
+	for index, column := range columns {
+		read[index] = "t." + pgx.Identifier{column}.Sanitize()
+	}
+	var keys []string
+	if err := database.Pool.QueryRow(context.Background(), `select coalesce(array_agg(row(t.id, `+strings.Join(read, ", ")+`)::text order by t.id), '{}') from `+
+		pgx.Identifier{"public", table}.Sanitize()+` t`).Scan(&keys); err != nil {
+		t.Fatalf("read the keys of the %s: %v", table, err)
+	}
+	return keys
+}
+
+func fillKeys(t *testing.T, database *store.Store) map[string]int64 {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `update public.key_fill_control set paused = false`); err != nil {
+		t.Fatalf("let the key fill run: %v", err)
+	}
+	if err := database.FillKeys(ctx, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatalf("run the key fill over the seeded database: %v", err)
+	}
+	if done, err := database.KeyFillsDone(ctx); err != nil || !done {
+		t.Fatalf("the key fill has not ended after its run: done %t (%v)", done, err)
+	}
+	rows, err := database.Pool.Query(ctx, `select table_name, filled from public.key_fills`)
+	if err != nil {
+		t.Fatalf("read what the key fill filled: %v", err)
+	}
+	filled := map[string]int64{}
+	for rows.Next() {
+		var step string
+		var count int64
+		if err := rows.Scan(&step, &count); err != nil {
+			t.Fatalf("read what the key fill filled: %v", err)
+		}
+		filled[step] = count
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read what the key fill filled: %v", err)
+	}
+	if len(filled) == 0 {
+		t.Fatal("the key fill recorded no step, so it read no table")
+	}
+	return filled
+}
+
+func assertSeededRowsCarryTheirKeys(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	var projects []string
+	if err := database.Pool.QueryRow(ctx, `select array_agg(key order by key) from projects`).Scan(&projects); err != nil {
+		t.Fatalf("list the seeded projects: %v", err)
+	}
+	placed := map[string]placedRows{}
+	counted := map[string]map[string]int{}
+	for _, table := range placedTables {
+		placed[table.name] = readPlacedRows(t, database, table.name, table.projects)
+		for _, project := range placed[table.name].projectOf {
+			if counted[project] == nil {
+				counted[project] = map[string]int{}
+			}
+			counted[project][table.name]++
+		}
+	}
+	hidden, least := "", 0
+	for _, project := range projects {
+		fewest := -1
+		for _, table := range placedTables {
+			if count := counted[project][table.name]; fewest < 0 || count < fewest {
+				fewest = count
+			}
+		}
+		if fewest > least {
+			hidden, least = project, fewest
+		}
+	}
+	if hidden == "" {
+		t.Fatalf("no seeded project holds a comment, an ask and a message of its own, so a hidden project would prove nothing: %v", counted)
+	}
+	shownProjects := slices.DeleteFunc(slices.Clone(projects), func(project string) bool { return project == hidden })
+	requests := storetest.Request(t, database)
+	storetest.RequireRoleOf(t, requests, "before the seeded rows are read under the row policies", store.RequestRole)
+	everyProject := store.WithViewer(ctx, store.Viewer{Person: seededReader, Open: true, Sees: projects})
+	notHidden := store.WithViewer(ctx, store.Viewer{Person: seededReader, Open: true, Sees: shownProjects})
+	stamped := map[string][]string{}
+	for _, table := range placedTables {
+		rows := placed[table.name]
+		want := rows.outside(hidden)
+		if got := shownIDs(t, everyProject, requests, table.name, rows.ids); !slices.Equal(got, rows.ids) {
+			t.Errorf("a full member who sees every project reads %d of the %d seeded %s, want each, as the tables' owner reads them", len(got), len(rows.ids), table.name)
+		}
+		if got := shownIDs(t, notHidden, requests, table.name, rows.ids); !slices.Equal(got, want) {
+			t.Errorf("a full member from whom %s is hidden reads %d of the %d seeded %s, want the %d of the other projects", hidden, len(got), len(rows.ids), table.name, len(want))
+		}
+		hiddenID := ""
+		for _, id := range rows.ids {
+			if rows.projectOf[id] == hidden {
+				hiddenID = id
+				break
+			}
+		}
+		owner, asHidden, asMissing := countByID(t, ctx, database.Pool, table.name, hiddenID), countByID(t, notHidden, requests.Pool, table.name, hiddenID),
+			countByID(t, notHidden, requests.Pool, table.name, missingItemID)
+		if owner != 1 || asHidden != asMissing || asMissing != 0 {
+			t.Errorf("the seeded %s %s of %s reads %d times as the owner and %d times for a reader from whom it is hidden, and an id that no row has %d times; want 1, 0 and 0",
+				table.name, hiddenID, hidden, owner, asHidden, asMissing)
+		}
+		stamped[table.name] = storedKeys(t, database, table.name)
+		t.Logf("%d seeded %s, %d of %s: a full member from whom it is hidden reads the other %d", len(rows.ids), table.name, len(rows.ids)-len(want), hidden, len(want))
+	}
+	for step, rows := range fillKeys(t, database) {
+		if rows != 0 {
+			t.Errorf("the key fill filled %d rows of %s that the seed left without their keys", rows, step)
+		}
+	}
+	storetest.TakeKeysAway(t, database)
+	for _, table := range placedTables {
+		if got := shownIDs(t, notHidden, requests, table.name, placed[table.name].ids); !slices.Equal(got, placed[table.name].ids) {
+			t.Errorf("with the keys taken away, a full member from whom %s is hidden reads %d of the %d %s, want each, since a row without keys is every full member's; so the check above cannot fail",
+				hidden, len(got), len(placed[table.name].ids), table.name)
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, `delete from public.key_fills`); err != nil {
+		t.Fatalf("start the key fill again: %v", err)
+	}
+	refilled := fillKeys(t, database)
+	for _, table := range placedTables {
+		if refilled[table.name] == 0 {
+			t.Errorf("the key fill filled no row of the %s after their keys were taken away, so its count above cannot fail", table.name)
+		}
+		if got := storedKeys(t, database, table.name); !slices.Equal(got, stamped[table.name]) {
+			t.Errorf("the key fill gave the %s other keys than the seed's inserts were stamped with", table.name)
+		}
+		if got := shownIDs(t, notHidden, requests, table.name, placed[table.name].ids); !slices.Equal(got, placed[table.name].outside(hidden)) {
+			t.Errorf("after the key fill, a full member from whom %s is hidden reads %d of the %d %s, want the %d of the other projects",
+				hidden, len(got), len(placed[table.name].ids), table.name, len(placed[table.name].outside(hidden)))
+		}
+	}
 }
 
 func assertEventCountersMatch(t *testing.T, database *store.Store) {
