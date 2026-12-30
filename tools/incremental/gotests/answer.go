@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -100,6 +101,7 @@ func (p *plugin) answer(ctx context.Context, questions []question, asker *string
 	}
 	// A value that the engine hands over can be of the state before an edit, and a look at the same binary of the one after it.
 	// So the looks that this request needs come before its first answer, and every answer goes by them.
+	var names []string
 	for _, q := range questions {
 		of := ""
 		switch {
@@ -108,12 +110,12 @@ func (p *plugin) answer(ctx context.Context, questions []question, asker *string
 		case q.kind == "own" && (q.of == kindCode || q.of == kindPlace):
 			of = a.asker
 		}
-		if of == "" {
-			continue
+		if of != "" && !slices.Contains(names, of) {
+			names = append(names, of)
 		}
-		if _, err := a.get(of); err != nil {
-			return err
-		}
+	}
+	if err := a.getAll(names); err != nil {
+		return err
 	}
 	answers := make([]any, len(questions))
 	for i, q := range questions {
@@ -234,6 +236,36 @@ func (a *answering) get(name string) (*analysed, error) {
 		a.got[name] = b
 	}
 	return b, err
+}
+
+// getAll looks at these binaries beside each other: most of a look is go commands of its own. The first goes alone, since it reads
+// what the others have in common.
+func (a *answering) getAll(names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	if _, err := a.get(names[0]); err != nil {
+		return err
+	}
+	names = names[1:]
+	found, failed := make([]*analysed, len(names)), make([]error, len(names))
+	places := make(chan struct{}, max(1, runtime.GOMAXPROCS(0)/2))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Go(func() {
+			places <- struct{}{}
+			defer func() { <-places }()
+			found[i], failed[i] = a.binary(a.ctx, name)
+		})
+	}
+	wg.Wait()
+	for i, name := range names {
+		if failed[i] != nil {
+			return failed[i]
+		}
+		a.got[name] = found[i]
+	}
+	return nil
 }
 
 func summaryOf(b *analysed) *summary {

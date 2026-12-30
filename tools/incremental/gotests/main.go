@@ -69,11 +69,14 @@ type plugin struct {
 	// packages is how many packages run at the same time, and building holds a place for each that is built.
 	packages int
 	building chan struct{}
+	// filled is over once a build has ended, so that the build cache holds what the packages have in common.
+	filled sync.Once
 
 	mu sync.Mutex
-	// last is the newest analysis of each test binary, for as long as it holds.
-	last map[string]*analysed
-	runs int
+	// last is the newest analysis of each test binary, for as long as it holds, and looking is held while one of them is made.
+	last    map[string]*analysed
+	looking map[string]*sync.Mutex
+	runs    int
 	// turns are of each test binary.
 	turns map[string]*turn
 	// built are the directories in which each test binary was built.
@@ -86,9 +89,12 @@ type plugin struct {
 	taken  int
 }
 
-// builders is how many packages are built at the same time, whatever -p says. Each build is a go command of its own, which starts as
-// many compilers as there are processors. Where the build cache is empty, all of them compile the same packages.
+// builders is how many packages are built at the same time until the first of them is built, whatever -p says. Each build is a go
+// command of its own, which starts as many compilers as there are processors. Where the build cache is empty, all of them compile the
+// same packages. After that a build is mostly one link, and mostBuilders of them run beside each other.
 const builders = 4
+
+func mostBuilders() int { return max(builders, runtime.GOMAXPROCS(0)/3) }
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "marked" {
@@ -119,7 +125,7 @@ func main() {
 }
 
 func run() error {
-	p := &plugin{last: map[string]*analysed{}, say: &speaker{to: bufio.NewWriter(os.Stdout)}, facts: facts{at: map[fact]int{}}}
+	p := &plugin{last: map[string]*analysed{}, looking: map[string]*sync.Mutex{}, say: &speaker{to: bufio.NewWriter(os.Stdout)}, facts: facts{at: map[fact]int{}}}
 	flag.StringVar(&p.rewriter, "rewrite", "", "the program of tools/reusego/rewrite")
 	flag.StringVar(&p.flags.tags, "tags", "", "comma-separated build tags")
 	flag.BoolVar(&p.flags.race, "race", false, "build with the race detector")
@@ -139,7 +145,10 @@ func run() error {
 	if p.packages < 1 {
 		return errors.New("-p takes a number from 1 on")
 	}
-	p.building = make(chan struct{}, min(p.packages, builders))
+	p.building = make(chan struct{}, min(p.packages, mostBuilders()))
+	for range cap(p.building) - builders {
+		p.building <- struct{}{}
+	}
 	made, err := p.open(*binary, *file, *dir, flag.Args())
 	if err != nil {
 		return err
@@ -255,15 +264,26 @@ func (p *plugin) binary(ctx context.Context, name string) (*analysed, error) {
 		return p.ready.analysed, nil
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if b := p.last[name]; b != nil && b.holds(ctx, p.root) {
+	if p.looking[name] == nil {
+		p.looking[name] = &sync.Mutex{}
+	}
+	looking := p.looking[name]
+	p.mu.Unlock()
+	looking.Lock()
+	defer looking.Unlock()
+	p.mu.Lock()
+	b := p.last[name]
+	p.mu.Unlock()
+	if b != nil && b.holds(ctx, p.root) {
 		return b, nil
 	}
 	b, err := analyse(ctx, p.root, name, p.keep, p.flags)
 	if err != nil {
 		return nil, err
 	}
+	p.mu.Lock()
 	p.last[name] = b
+	p.mu.Unlock()
 	return b, nil
 }
 
@@ -297,6 +317,11 @@ func (p *plugin) run(ctx context.Context, units []string, taken int) (*built, er
 		p.building <- struct{}{}
 		err := at.build(ctx, b, p.rewriter, p.root, p.flags)
 		<-p.building
+		p.filled.Do(func() {
+			for range cap(p.building) - builders {
+				<-p.building
+			}
+		})
 		if err != nil {
 			return nil, err
 		}
