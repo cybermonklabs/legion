@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import pathlib
 import struct
 import types
@@ -53,6 +54,43 @@ def test_the_reader_steps_over_a_line_whose_writer_was_killed(tmp_path: pathlib.
     path = tmp_path / "notes"
     path.write_bytes(notes(["r/a", None, "s/b"], lost=2))
     assert _library.read(str(path)) == ([("r", "/a"), ("s", "/b")], 3)
+
+
+def whole_file(lines: Iterable[str | None], *, lost: int = 0) -> bytes:
+    """As `notes`, with the place where the library has the count of the stages that are over."""
+    return notes(lines, lost=lost).ljust(_library._TURN + 8, b"\0")
+
+
+def test_the_next_read_has_what_came_since_and_a_half_note_once_it_is_whole(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "notes"
+    monkeypatch.setattr(_library, "_is_shared", lambda notes: True)
+    kept = _library.Notes(str(path))
+    path.write_bytes(whole_file(["r/a", None, "s/b"]))
+    assert kept.read() == ([("r", "/a"), ("s", "/b")], 1)
+    path.write_bytes(whole_file(["r/a", "r/half", "s/b", "r/c"]))
+    assert kept.read() == ([("r", "/half"), ("s", "/b"), ("r", "/c")], 0)
+    path.write_bytes(whole_file(["r/a", "r/half", "s/b", "r/c", None], lost=2))
+    assert kept.read() == ([], 3)
+    assert kept.read() == ([], 1), "its writer can still be at it"
+    assert kept.read() == ([], 0)
+    assert path.exists()
+
+
+@pytest.mark.parametrize(("line", "stays"), [("r/a", False), ("P7 8", True), ("X7 /bin/cat", True)])
+def test_where_the_kernel_does_not_say_who_has_the_notes_they_stay_for_a_stage_with_programs(
+    line: str, stays: bool, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuses(*given: object) -> None:
+        raise OSError(errno.EINVAL, "no leases here")
+
+    monkeypatch.setattr(_library.fcntl, "fcntl", refuses)
+    path = tmp_path / "notes"
+    path.write_bytes(whole_file([line]))
+    kept = _library.Notes(str(path))
+    kept.read()
+    assert (kept.goes_on, path.exists()) == (stays, stays)
 
 
 def test_a_note_whose_writer_was_killed_before_it_counted_is_lost(tmp_path: pathlib.Path) -> None:
