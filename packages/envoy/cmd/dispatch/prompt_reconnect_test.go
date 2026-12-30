@@ -17,7 +17,8 @@ func TestDispatchIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 		"client": func(environment func(string) (string, bool)) []bus.ConnectOption {
 			return serverClient(bus.WithEnvironment(environment), bus.WithName("dispatch"))
 		},
-		"ci-backfill": ciBackfillClient,
+		"ci-backfill":        ciBackfillClient,
+		"redeliver-webhooks": redeliveryClient,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

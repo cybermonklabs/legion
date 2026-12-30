@@ -2442,12 +2442,13 @@ test("a message that is let go as its session moves goes out under the statement
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, "")
   let sources: TranscriptSources = UNKNOWN_TRANSCRIPT_SOURCES
+  let heldSources: TranscriptSources = UNKNOWN_TRANSCRIPT_SOURCES
   const live = running(undefined, SESSION, {
     followsSessionId: false,
     now: () => 90_000,
     transcript: { configDir, sessionId: SESSION },
     transcriptSources: (_session: string, runtime?: string) =>
-      runtime === SESSION ? UNKNOWN_TRANSCRIPT_SOURCES : sources,
+      runtime === SESSION ? heldSources : sources,
   })
   const at = () =>
     live
@@ -2459,14 +2460,15 @@ test("a message that is let go as its session moves goes out under the statement
     await settle()
     expect(at()).toBe(-1)
     sources = { kind: "none" }
+    heldSources = { kind: "incomplete", sessions: ["late-held-source"] }
     live.mod.moveSession(CLEARED)
     await waitFor(async () => at() >= 0, "the message that the move lets go")
-    expect(
-      live
-        .frames(SESSION)
-        .slice(0, at())
-        .flatMap((frame) => ("transcriptSources" in frame ? [frame.transcriptSources] : [])),
-    ).not.toContainEqual({ kind: "none" })
+    const stated = live
+      .frames(SESSION)
+      .slice(0, at())
+      .flatMap((frame) => ("transcriptSources" in frame ? [frame.transcriptSources] : []))
+    expect(stated.at(-1)).toEqual(heldSources)
+    expect(stated).not.toContainEqual({ kind: "none" })
   } finally {
     live.runner.stop()
     live.mod.close()
