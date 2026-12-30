@@ -2215,6 +2215,16 @@ async function bKnowsMute(context: BrowserContext): Promise<boolean> {
   return typeof (await response.json()).mute_held === "boolean";
 }
 
+// An earlier page reads Done from the list this tree removed only when its own server still has that
+// list; a build from after the removal reads the replies list as this tree's page does.
+async function bHasTheRemovedDismissedList(context: BrowserContext): Promise<boolean> {
+  const response = await context.request.get(new URL("/api/v2/me/inbox/dismissed", baseUrl).href, {
+    headers: pinnedTo("b"),
+  });
+  expect(answeredBy(response)).toMatchObject({ process: "b" });
+  return response.status() !== 404;
+}
+
 // SLOW(>=2s): the Inbox on both builds' pages, real replies, an earlier page that waits out four
 // refused reads of a route this tree no longer has, and a reload.
 test("an earlier web client that knows Mute labels and restores a muted thread, and on this tree's server says it cannot show mute status", async ({
@@ -2235,6 +2245,10 @@ test("an earlier web client that knows Mute labels and restores a muted thread, 
   const earlierOnThisServer = await splitContext(browser, "b", "a");
   try {
     test.skip(!(await bKnowsMute(earlier)), "Process B predates Mute");
+    test.skip(
+      !(await bHasTheRemovedDismissedList(earlier)),
+      "Process B's page reads Done from the replies list, as this tree's page does"
+    );
     const page = await current.newPage();
     await holdReadMarks(page);
     await page.goto("/");
