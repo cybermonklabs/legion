@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 func setRoomFaults(t *testing.T, service *Service, settings roombus.FaultSettings) {
@@ -331,7 +332,7 @@ func TestARetiredDocumentSettlesInTheRoomItsSettlementLoads(t *testing.T) {
 		t.Fatalf("close the room: %v", err)
 	}
 	rig.taskA.afterSettleWarm = func(string) { awaitRereadWork("the work that the load gave it") }
-	if err := rig.taskA.settleOwedNow(testwait.Context(t), rig.artifactID, rig.clock.Now().Add(issueSettleBudget)); err != nil {
+	if err := rig.taskA.settleOwedNow(testwait.Context(t), rig.artifactID, &settlementWait{left: issueSettleBudget}); err != nil {
 		t.Fatalf("settle the retired document: %v", err)
 	}
 	requireNoPendingSettlement(t, rig.taskA, rig.artifactID, "after the settlement of the retired document")
@@ -675,4 +676,97 @@ func TestAWakeWhoseReadFailedIsReread(t *testing.T) {
 	setRoomFaults(t, service, roombus.FaultSettings{})
 	passBoundUntil(t, fake, committed, "alice's writing socket to end", socketReading(alice))
 	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
+}
+
+func TestAnUnlockedRoomClosesBesideThirtyRoomsThatWaitForTheirLocks(t *testing.T) {
+	t.Parallel()
+	const closes, reads, places = 15, 15, 8
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	database := storetest.Open(t)
+	ids := createDocuments(t, database, closes+reads+1)
+	removed, reread, closing := ids[:closes], ids[closes:closes+reads], ids[closes+reads]
+	issueOf := func(number int) string { return fmt.Sprintf("DOC-%d", number+2) }
+	for number, room := range append(slices.Clone(removed), closing) {
+		createIssueDocument(t, database, number+2, "")
+		if _, err := database.Pool.Exec(ctx, `update artifacts set issue_key = $1 where id = $2`, issueOf(number), room); err != nil {
+			t.Fatalf("give document %s an issue of its own: %v", room, err)
+		}
+	}
+	service, server := newTestServiceInstance(t, database)
+	holdRoomsResident(t, service)
+	alice := connectWithScope(t, server.URL, closing, "alice", "read-write", "Room cap probe.\n")
+	for _, room := range ids[:closes+reads] {
+		if err := service.warmLiveDocument(ctx, room); err != nil {
+			t.Fatalf("load the room of document %s: %v", room, err)
+		}
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the locks: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+	if err := storetest.LetSitIdle(ctx, holder); err != nil {
+		t.Fatal(err)
+	}
+	for number, room := range removed {
+		markDocumentDeleted(t, database, issueOf(number), room)
+		if err := store.LockOwner(ctx, holder, store.IssueOwner(issueOf(number))); err != nil {
+			t.Fatalf("hold the issue of document %s: %v", room, err)
+		}
+	}
+	for _, room := range reread {
+		if err := lockDocumentRoom(ctx, holder, room); err != nil {
+			t.Fatalf("hold the room lock of document %s: %v", room, err)
+		}
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		service.roomReread.work.Run(poolguard.WithTransactionTracking(ctx))
+	}()
+	testcleanup.Add(t, func() {
+		cancel()
+		testwait.Receive(t, "the room work to stop after cancellation", done)
+	})
+	for _, room := range removed {
+		service.roomReread.put(roomWorkKey{room: room}, roomWork{removed: true})
+	}
+	readEnded := make(chan error, reads)
+	for _, room := range reread {
+		go func() {
+			_, err := service.historyReplacedUnderLock(poolguard.WithTransactionTracking(ctx), room, service.srv.GetDoc(room))
+			readEnded <- err
+		}()
+	}
+	testwait.Until(t, "eight rooms to wait in Postgres's line and each other one in memory", func() (string, bool) {
+		connections, err := storetest.CountLockWaits(ctx, database, "%")
+		if err != nil || connections > places {
+			t.Fatalf("%d connections wait for a lock (%v), want at most %d", connections, err, places)
+		}
+		inLine, inMemory := database.Pool.WritersWaitingForTest()
+		return fmt.Sprintf("%d connections wait for a lock, %d rooms are in line and %d in memory", connections, inLine, inMemory),
+			connections == places && inLine == places && inMemory == closes+reads-places
+	})
+
+	markDocumentDeleted(t, database, issueOf(closes), closing)
+	service.roomReread.put(roomWorkKey{room: closing}, roomWork{removed: true})
+	testwait.Receive(t, "the browser socket of the room whose issue is free to end", alice.Ended)
+	for _, room := range removed {
+		if service.srv.GetDoc(room) == nil {
+			t.Errorf("the room of %s closed before the lock of its issue was free", room)
+		}
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the locks: %v", err)
+	}
+	testwait.Eventually(t, "every removed document's room to close once its issue is free", func() bool {
+		return !slices.ContainsFunc(removed, func(room string) bool { return service.srv.GetDoc(room) != nil })
+	})
+	for range reread {
+		if err := testwait.Receive(t, "each read under a room's lock to end once the lock is free", readEnded); err != nil {
+			t.Errorf("read a room's history under its lock: %v", err)
+		}
+	}
 }
