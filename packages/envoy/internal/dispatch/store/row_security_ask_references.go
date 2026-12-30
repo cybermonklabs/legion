@@ -17,7 +17,7 @@ func RowSecurityAskQuestionRefsSQL() (string, error) {
 		table.stampedLater = true
 		classes[name] = table
 	}
-	classes["ask_question_refs"] = RowSecurityClasses["ask_question_refs"]
+	classes = withAskReferences(classes)
 	stamp, err := classes.stampSQL("ask_question_refs")
 	if err != nil {
 		return "", fmt.Errorf("ask question references: %w", err)
@@ -27,4 +27,11 @@ func RowSecurityAskQuestionRefsSQL() (string, error) {
 		return "", fmt.Errorf("ask question references: %w", err)
 	}
 	return triggersAtOnce(stamp + installedTrigger.ReplaceAllString(propagate, "")), nil
+}
+
+// withAskReferences is classes, a registry of the content stages, with ask_question_refs keyed as
+// 20261230082337_ask_question_refs installs it, so that asks pass their keys to it.
+func withAskReferences(classes RowSecurityList) RowSecurityList {
+	classes["ask_question_refs"] = RowSecurityClasses["ask_question_refs"]
+	return classes
 }

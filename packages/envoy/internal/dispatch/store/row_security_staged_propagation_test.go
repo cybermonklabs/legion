@@ -82,7 +82,8 @@ func TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte(t *testing.T
 		name    string
 		classes RowSecurityList
 	}{
-		{"final_content", contentFinalRegistry()},
+		// 20261230082337_ask_question_refs replaced asks_row_security_propagate after the content stages.
+		{"final_content_and_ask_references", withAskReferences(contentFinalRegistry())},
 	} {
 		t.Run(stage.name, func(t *testing.T) {
 			want := renderInRolledBackTx(t, stage.classes)
@@ -104,7 +105,7 @@ func TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte(t *testing.T
 	}
 
 	t.Run("control_a_table_that_is_gone_changes_its_parents_function", func(t *testing.T) {
-		classes := contentFinalRegistry()
+		classes := withAskReferences(contentFinalRegistry())
 		delete(classes, "comment_mentions")
 		var changed []string
 		for name, definition := range renderInRolledBackTx(t, classes) {
@@ -114,6 +115,18 @@ func TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte(t *testing.T
 		}
 		if !slices.Equal(changed, []string{"comments"}) {
 			t.Errorf("without comment_mentions the functions of %v differ, want comments alone", changed)
+		}
+	})
+
+	t.Run("control_the_content_stages_alone_miss_the_ask_references", func(t *testing.T) {
+		var changed []string
+		for name, definition := range renderInRolledBackTx(t, contentFinalRegistry()) {
+			if definition != installed[name] {
+				changed = append(changed, name)
+			}
+		}
+		if !slices.Equal(changed, []string{"asks"}) {
+			t.Errorf("without ask_question_refs the functions of %v differ, want asks alone", changed)
 		}
 	})
 }
