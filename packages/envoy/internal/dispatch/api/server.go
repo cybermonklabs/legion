@@ -439,6 +439,7 @@ func (s *server) background() Background {
 		QueueUndelivered:          s.queueUndelivered,
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
+		LimitRun:                  s.limitRequest,
 		RunGitHubSnippetEvictions: (&github.Server{Server: s.Server}).RunGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
 		WarmCommentLists: func() {
@@ -514,6 +515,7 @@ type Background struct {
 	// returns, on the server's envoy_dispatch_auth_duration_seconds histogram (timeAuth). A
 	// request whose handler resolves no credential (TimeSignIn) records nothing.
 	TimeAuth func(http.HandlerFunc) http.HandlerFunc
+	LimitRun func(http.HandlerFunc) http.HandlerFunc
 	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
 	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
 	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on
@@ -722,7 +724,7 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 	handler = s.addInvocationStepsToRefusals(route, handler)
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
-	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
+	handler = s.limitRun(route, s.decideServiceToken(s.decideBrokerToken(routeContext(handler))))
 	if route.StatusChangeForm {
 		handler = addChangedToRefusals(handler)
 	}

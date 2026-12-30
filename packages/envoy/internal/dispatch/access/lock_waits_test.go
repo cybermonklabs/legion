@@ -22,7 +22,7 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 	owner := func(ctx context.Context, tx pgx.Tx) error { return roomForAGroup(ctx, tx, "owner@example.test") }
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a group's name (LockGroupName)", Hold: group, Wait: group},
-		{Name: "the Slack channels (lockSlackChannels)", Hold: lockSlackChannels, Wait: lockSlackChannels},
+		{Name: "the Slack channels (LockSlackChannels)", Hold: LockSlackChannels, Wait: LockSlackChannels},
 		{Name: "an owner's groups (roomForAGroup)", Hold: owner, Wait: owner},
 	})
 }

@@ -337,6 +337,10 @@ func ReplayRecoveredForTest[T core.RecoveryPoint](
 	return core.ReplayRecovered[T](s.Server, replay)
 }
 
+const RestrictionLockForTest = restrictionLock
+
+const RestrictionLockWaitForTest = restrictionLockWait
+
 var RunParentStatusRepairAtBootForTest = runParentStatusRepairAtBoot
 
 var ServerConversationWriteAdmittedForTest = (*server).conversationWriteAdmitted

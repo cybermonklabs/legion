@@ -15,6 +15,7 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 var (
@@ -240,7 +241,11 @@ func (k *Keys) spacedLocked() bool {
 
 func (k *Keys) startReadLocked(ctx context.Context) *keysFetch {
 	k.inflight = &keysFetch{done: make(chan struct{})}
-	go k.complete(context.WithoutCancel(ctx), k.inflight)
+	go func(inflight *keysFetch) {
+		work, end := runlimit.Outliving(ctx)
+		defer end()
+		k.complete(work, inflight)
+	}(k.inflight)
 	return k.inflight
 }
 

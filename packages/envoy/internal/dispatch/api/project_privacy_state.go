@@ -36,7 +36,7 @@ var (
 )
 
 const latestPrivacyPreparation = `
-	select revision, state from project_privacy_preparations
+	select revision, state, asked_at from project_privacy_preparations
 	where project_key = $1 order by revision desc limit 1`
 
 func (s *server) getProjectPrivacyState(w http.ResponseWriter, r *http.Request) {
@@ -48,8 +48,8 @@ func (s *server) getProjectPrivacyState(w http.ResponseWriter, r *http.Request) 
 	answer := projectPrivacyState{Project: r.PathValue("key")}
 	err = pool.QueryRow(r.Context(), `
 		select case
-			when p.visibility = 'private' or prep.state = 'committed' then 'private'
 			when prep.state = 'preparing' then 'preparing'
+			when p.visibility = 'private' or prep.state = 'committed' then 'private'
 			else 'public'
 		end, coalesce(prep.revision, 0)
 		from projects p left join (`+latestPrivacyPreparation+`) prep on true
@@ -90,7 +90,7 @@ func (s *server) putProjectPrivacyAck(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var recorded bool
+	var exists, recorded bool
 	err = tx.QueryRow(ctx, `
 		with current_preparation as (`+latestPrivacyPreparation+`),
 		       written as (
@@ -102,11 +102,16 @@ func (s *server) putProjectPrivacyAck(w http.ResponseWriter, r *http.Request) {
 		             where project_privacy_acks.held <> excluded.held
 		           returning 1
 		       )
-		select exists (select 1 from written)
+		select exists (select 1 from projects where key = $1),
+		    exists (select 1 from written)
 		    or exists (select 1 from current_preparation where revision = $2 and state = 'preparing')`,
-		key, input.Revision, storeName, input.Held).Scan(&recorded)
+		key, input.Revision, storeName, input.Held).Scan(&exists, &recorded)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if !exists {
+		core.WriteError(w, r, apicode.ProjectNotFound, "project not found")
 		return
 	}
 	if !recorded {

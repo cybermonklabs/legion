@@ -45,7 +45,9 @@ var (
 )
 
 var (
-	PrivateSwitchUnavailable = both("PRIVATE_SWITCH_UNAVAILABLE", http.StatusConflict, "A switch of a project to private is not available in this release.")
+	PrivateSwitchUnavailable  = both("PRIVATE_SWITCH_UNAVAILABLE", http.StatusConflict, "The switch of a project to private is not turned on in this Dispatch.")
+	PrivateSwitchRowRules     = both("PRIVATE_SWITCH_ROW_RULES", http.StatusConflict, "The database's row rules are off or cannot judge each table, so no project can become private.")
+	PrivateSwitchSlackChannel = both("PRIVATE_SWITCH_SLACK_CHANNEL", http.StatusConflict, "Another private project lists one of the project's Slack channels.")
 
 	RestrictedMemberUnavailable = both("RESTRICTED_MEMBER_UNAVAILABLE", http.StatusConflict, "Making a person a restricted member is not available in this release.")
 )

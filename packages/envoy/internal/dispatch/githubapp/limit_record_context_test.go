@@ -7,8 +7,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 func TestLimitRecordContextEndsABlockedWriteOnItsOwnDeadline(t *testing.T) {
@@ -67,4 +69,29 @@ func TestLimitRecordContextEndsABlockedWriteOnItsOwnDeadline(t *testing.T) {
 			t.Fatalf("the ledger context's cause is %v, want DeadlineExceeded", cause)
 		}
 	})
+}
+
+func TestLimitRecordContextEndsAtItsRequestsLimit(t *testing.T) {
+	t.Parallel()
+	_, pemText := githubtest.Key(t)
+	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, "")
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	start := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	runs := clocktest.New(start)
+	caller, leave := context.WithCancel(t.Context())
+	defer leave()
+	request, end := (runlimit.Limit{Clock: runs, Until: start.Add(10 * time.Minute)}).End(caller)
+	defer end()
+	record, endRecord := client.limitRecordContext(request)
+	defer endRecord()
+	leave()
+	if err := record.Err(); err != nil {
+		t.Fatalf("the ledger write ended as its client left: %v", err)
+	}
+	runs.Advance(10 * time.Minute)
+	if err := record.Err(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the ledger write at its request's limit: %v, want its deadline passed", err)
+	}
 }

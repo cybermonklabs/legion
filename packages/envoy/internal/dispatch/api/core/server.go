@@ -247,6 +247,7 @@ type Deps struct {
 	// the test judges the deadline from. It is not Clock, so a test whose server's clock stands at
 	// a fixed date still has each drain bounded bodyDrainLimit past the wall clock's now.
 	BodyDrainClock clock.Clock
+	RunLimitClock  clock.Clock
 	// PollClock is what the server's polls and the retries of its background reads wait on: the
 	// event feed head's waits and the bound they run to (eventFeedHead), and the delivery hub's
 	// waits before it reads its change cursor or takes its feed again (intake, seedEvents). The
@@ -426,17 +427,6 @@ type Queryer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
-}
-
-// detachedFrom is ctx for work a request hands to the server's background work (detached.Go),
-// which runs on past the request: the request's values without its cancellation
-// (context.WithoutCancel), and without its access-log line (accesslog.Detached), so the work's
-// statements and waits for a connection add nothing to the request's db_ms, db_calls and
-// db_wait_ms, whether they run before its line is written or after. None of that work notes a
-// caller or a search on the line (accesslog.Note, accesslog.NoteSearch), so the mask takes
-// nothing else from it.
-func DetachedFrom(ctx context.Context) context.Context {
-	return accesslog.Detached(context.WithoutCancel(ctx))
 }
 
 // goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil

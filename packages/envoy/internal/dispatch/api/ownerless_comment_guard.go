@@ -87,7 +87,7 @@ func (s *server) answerMessageIDAsMissing(route core.ApiRoute, handler http.Hand
 			handler(w, r)
 			return
 		}
-		ctx, cancel := s.Clock().WithTimeout(context.WithoutCancel(r.Context()), core.KeyedBookkeeping)
+		ctx, cancel := s.OutlivingFor(r.Context(), core.KeyedBookkeeping)
 		defer cancel()
 		var ownerless *bool
 		var message bool

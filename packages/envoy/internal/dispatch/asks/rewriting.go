@@ -112,15 +112,16 @@ func (r Rewriting) QueueRefined(b *store.WriteBatch, at time.Time) {
 	b.Queue("", `update ask_rewrites set refined_at = $3 where ask_id = $1 and run = $2`, r.AskID, r.Run, at)
 }
 
+const failRewriting = `
+	update ask_rewrites set state = 'failed', reason = $3, finished_at = now(), draft = null
+	where ask_id = $1 and run = $2 and state = 'rewriting'`
+
 // Fail ends the run with a reason and returns the wording that it started from. It returns
 // pgx.ErrNoRows for a run that ended before or that a newer one replaced.
 func (r Rewriting) Fail(ctx context.Context, tx pgx.Tx, reason string) (model.TextWording, time.Time, error) {
 	var stored []byte
 	var finishedAt time.Time
-	if err := tx.QueryRow(ctx, `
-		update ask_rewrites set state = 'failed', reason = $3, finished_at = now(), draft = null
-		where ask_id = $1 and run = $2 and state = 'rewriting'
-		returning original, finished_at`, r.AskID, r.Run, reason).Scan(&stored, &finishedAt); err != nil {
+	if err := tx.QueryRow(ctx, failRewriting+` returning original, finished_at`, r.AskID, r.Run, reason).Scan(&stored, &finishedAt); err != nil {
 		return model.TextWording{}, time.Time{}, err
 	}
 	var original model.TextWording
@@ -128,6 +129,13 @@ func (r Rewriting) Fail(ctx context.Context, tx pgx.Tx, reason string) (model.Te
 		return model.TextWording{}, time.Time{}, fmt.Errorf("read the original of ask %s's rewrite: %w", r.AskID, err)
 	}
 	return original, finishedAt, nil
+}
+
+// Stop ends a run whose time is over, with the reason that a read gives for a run that stopped. It
+// writes the run's row alone, and changes nothing where the run ended before or a newer one replaced it.
+func (r Rewriting) Stop(ctx context.Context, pool *store.Pool) error {
+	_, err := pool.Exec(ctx, failRewriting, r.AskID, r.Run, rewordingStopped)
+	return err
 }
 
 // RunningUnchecked is the run of the ask that goes on, as the page shows it.

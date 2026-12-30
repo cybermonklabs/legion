@@ -1,13 +1,16 @@
 package conflicts
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 // ReviewSubject is the exact authorized repository and graph inputs to a review.
@@ -19,11 +22,16 @@ type ReviewSubject struct {
 	Previous     string `json:"previous,omitempty"`
 }
 
-// ReviewRequest is sent by Dispatch with its existing repository-scoped contents access.
+// ReviewRequest is sent by Dispatch with its existing repository-scoped contents access. Deadline,
+// absent when zero, is the end of the run limit of the request that asks: the worker ends the
+// comparison then where that is sooner than reviewComparisonBound. The client sets it.
 type ReviewRequest struct {
 	ReviewSubject
-	FetchToken string `json:"fetch_token"`
+	FetchToken string    `json:"fetch_token"`
+	Deadline   time.Time `json:"deadline,omitzero"`
 }
+
+const reviewComparisonBound = 2 * time.Minute
 
 func (r ReviewRequest) secrets() []string { return []string{r.FetchToken} }
 
@@ -39,6 +47,9 @@ type ReviewAnswer struct {
 var ErrReviewComparisonUnsupported = errors.New("the conflict worker does not support review comparison")
 
 func (c *Client) ReviewComparison(ctx context.Context, req ReviewRequest) (ReviewAnswer, error) {
+	if limit, limited := runlimit.Of(ctx); limited {
+		req.Deadline = limit.Until
+	}
 	var answer ReviewAnswer
 	if err := c.post(ctx, "/v1/review-comparison", req, &answer); err != nil {
 		return ReviewAnswer{}, err
@@ -75,7 +86,12 @@ func (h *handler) reviewComparison(w http.ResponseWriter, r *http.Request) {
 	h.deadlineWork.Go(func() {
 		defer func() { <-h.reviewSlots }()
 		// Finish a cold fetch even if launch confirmation stops waiting for it.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Minute)
+		timing := cmp.Or[deadlineClock](h.clock, clock.Real())
+		end := timing.Now().Add(reviewComparisonBound)
+		if !req.Deadline.IsZero() && req.Deadline.Before(end) {
+			end = req.Deadline
+		}
+		ctx, cancel := timing.WithDeadline(context.WithoutCancel(r.Context()), end)
 		defer cancel()
 		done <- h.compareReview(ctx, req)
 	})

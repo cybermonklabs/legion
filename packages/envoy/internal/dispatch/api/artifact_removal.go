@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
@@ -194,7 +195,9 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Publish(ctx, event)
 	s.Deps.Docs.CountRoomSyncSends(sent)
-	if err := s.Deps.Docs.Evict(context.WithoutCancel(ctx), artifact.ID); err != nil {
+	evicting, endEvicting := runlimit.Outliving(ctx)
+	defer endEvicting()
+	if err := s.Deps.Docs.Evict(evicting, artifact.ID); err != nil {
 		slog.Error("dispatch: close the editor room of a removed document", "artifact", artifact.ID, "error", err)
 	}
 	w.WriteHeader(http.StatusNoContent)

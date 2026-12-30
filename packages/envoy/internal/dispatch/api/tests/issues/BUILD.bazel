@@ -203,6 +203,7 @@ go_test(
         "priority_speed_test.go",
         "priority_speed_timing_test.go",
         "priority_test.go",
+        "private_switch_test.go",
         "project_access_test.go",
         "project_artifacts_test.go",
         "project_controller_recheck_test.go",

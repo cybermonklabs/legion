@@ -54,9 +54,11 @@ type pressTime struct {
 func (s *server) readPressTime(ctx context.Context, deadline time.Time) *pressTime {
 	press := &pressTime{done: make(chan struct{})}
 	clock := s.Clock()
-	read, cancel := clock.WithDeadline(poolguard.ForConcurrentWorker(core.DetachedFrom(ctx)), deadline)
+	detached, endDetached := core.DetachedFrom(ctx)
+	read, cancel := clock.WithDeadline(poolguard.ForConcurrentWorker(detached), deadline)
 	s.GoReadWorker(func() {
 		defer close(press.done)
+		defer endDetached()
 		defer cancel()
 		press.err = s.Deps.Store.Pool.QueryRow(read, stopPressTimeQuery).Scan(&press.at)
 	})
@@ -82,7 +84,8 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx := core.OutlivingTheClient(r)
+	ctx, endOutliving := core.OutlivingTheClient(r)
+	defer endOutliving()
 	sessionID, problem := agentStreamSessionID(r.PathValue("session_id"))
 	if problem == "" && len(sessionID) != 36 {
 		problem = "session_id must be a session uuid"
@@ -111,8 +114,9 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	var counts withdrawalCounts
 	var recordError bool
 	defer func() {
-		logCtx := core.DetachedFrom(ctx)
+		logCtx, endLog := core.DetachedFrom(ctx)
 		s.Detached.Go(func() {
+			defer endLog()
 			s.logAgentStop(logCtx, "dispatch: agent stop", actor, sessionID, input.TurnID, outcome, cause, elapsed, counts, recordError)
 		})
 	}()
@@ -164,7 +168,7 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 	wait, cancelWait := clock.WithDeadline(ctx, deadline)
 	defer cancelWait()
 
-	detachedCtx := core.DetachedFrom(ctx)
+	detachedCtx, endDetached := core.DetachedFrom(ctx)
 	cutoff := deadline.Add(lateStopAnswerWindow)
 	reply, cancelReply := clock.WithDeadline(detachedCtx, cutoff)
 	type result struct {
@@ -174,6 +178,7 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 	transport := make(chan result, 1)
 	answers := make(chan result)
 	s.Detached.Go(func() {
+		defer endDetached()
 		defer cancelReply()
 		var answer result
 		select {

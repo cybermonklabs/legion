@@ -1,5 +1,8 @@
 {
   "properties": {
+    "closing": {
+      "$ref": "#/components/schemas/ProjectClosing"
+    },
     "groups": {
       "items": {
         "type": "string"

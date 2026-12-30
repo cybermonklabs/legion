@@ -399,7 +399,8 @@ func (s *Server) UnsubscribeSession(
 		s.WriteEnvoyError(w, r, err)
 		return
 	}
-	ctx := OutlivingTheClient(r)
+	ctx, endOutliving := OutlivingTheClient(r)
+	defer endOutliving()
 	s.Publish(ctx, request)
 	if refusal != nil && !namesNoTopicToRemove(refusal) {
 		s.Log().WarnContext(ctx, "dispatch: the Envoy listener's record of an unsubscribed session could not be read; the request stands",

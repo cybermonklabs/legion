@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -1053,8 +1054,8 @@ type relatedCheckRecord struct {
 	record      relatedRecord
 }
 
-func (s *Server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRecord) {
-	ctx, cancel := s.Clock().WithTimeout(context.WithoutCancel(ctx), relatedRecordTimeout)
+func (s *Server) recordRelatedChecks(request context.Context, rows ...relatedCheckRecord) {
+	ctx, cancel := s.OutlivingFor(request, relatedRecordTimeout)
 	defer cancel()
 	var checks []asks.RelatedCheck
 	for _, row := range rows {
@@ -1085,11 +1086,11 @@ func (s *Server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 	if err == nil {
 		return
 	}
-	s.retryRecord(err, func(ctx context.Context) error { return s.insertRelatedChecks(ctx, checks) },
+	s.retryRecord(request, err, func(ctx context.Context) error { return s.insertRelatedChecks(ctx, checks) },
 		"dispatch: related-item check not recorded", "rows", len(checks))
 }
 
-func (s *Server) retryRecord(err error, write func(context.Context) error, message string, attrs ...any) {
+func (s *Server) retryRecord(request context.Context, err error, write func(context.Context) error, message string, attrs ...any) {
 	logged := func(err error) []any { return append(slices.Clip(attrs), "error", err) }
 	if !relatedRecordRetryable(err) {
 		s.Log().Warn(message, logged(err)...)
@@ -1102,7 +1103,9 @@ func (s *Server) retryRecord(err error, write func(context.Context) error, messa
 	}
 	s.Detached.Go(func() {
 		defer s.RelatedRecordRetrying.Add(-1)
-		ctx, cancel := s.Clock().WithTimeout(s.Lifetime, RelatedRecordRetryTimeout)
+		retrying, endRetrying := runlimit.Within(request, s.Lifetime)
+		defer endRetrying()
+		ctx, cancel := s.Clock().WithTimeout(retrying, RelatedRecordRetryTimeout)
 		defer cancel()
 		if err := write(ctx); err != nil {
 			s.Log().Warn(message, logged(err)...)

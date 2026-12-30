@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 type RouteRoster struct {
@@ -93,7 +94,11 @@ func (s *Server) finishRouteRoster(ctx context.Context, roster RouteRoster, fres
 		}
 		fetch = &rosterFetch{done: make(chan struct{})}
 		cache.fetch = fetch
-		s.GoReadWorker(func() { s.fetchRouteRoster(s.Lifetime, fetch, now) })
+		s.GoReadWorker(func() {
+			fetching, endFetching := runlimit.Within(ctx, s.Lifetime)
+			defer endFetching()
+			s.fetchRouteRoster(fetching, fetch, now)
+		})
 	}
 	cache.waiting.Add(1)
 	cache.mu.Unlock()

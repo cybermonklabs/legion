@@ -69,9 +69,12 @@ Where [the upgrade guide](../../../docs/site/src/content/docs/dispatch/running-d
 2. Set `ENVOY_IMAGE_TAG=51.1.1` in `compose/.env`, and unset it in the shell, which overrides the file.
    A release's image has the version alone as its tag, not `legion-envoy-v51.1.1`.
 
-3. On an old backup, now restore the database and raise its event ids, as the upgrade guide says.
+3. On an old backup, [stop every Dispatch process before restoring the database](../../../docs/site/src/content/docs/dispatch/running-dispatch.md#restoring-the-database-while-a-project-is-private), then restore it and raise its event ids as the upgrade guide says.
 
-4. Start `legion-envoy-v51.1.1` with `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml pull dispatch` and then `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml up -d --no-deps dispatch`.
+4. Before starting `legion-envoy-v51.1.1`, give it a NATS login that cannot write `envoy_private_projects`, or keep that list elsewhere until the current build runs.
+   Preserve the original bucket's records through the restore and return them to the current build.
+   No older build may delete a private project's entry.
+   Then pull and start the older release with `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml pull dispatch` and `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml up -d --no-deps dispatch`.
 
 5. Once the guide's query answers `0`, start the deployer's service again, and let it start with the host.
    `compose/.env` names another image than the newest one, so the deployer takes a dump, replaces `legion-envoy-v51.1.1` and records the new image.

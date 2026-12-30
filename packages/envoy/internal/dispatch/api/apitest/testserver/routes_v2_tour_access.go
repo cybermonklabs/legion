@@ -97,7 +97,7 @@ func accessTourSteps() []TourStep {
 				}
 			},
 			Missing: []TourMissing{
-				{Param: "key", Value: "NOPE", Code: apicode.PrivacyRevisionStale},
+				{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound},
 				{Param: "store", Value: "unlisted", Code: apicode.PrivacyStoreRequired},
 			},
 		},

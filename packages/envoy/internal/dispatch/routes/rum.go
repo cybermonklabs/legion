@@ -2,7 +2,6 @@ package routes
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/runlimit"
 )
 
 const (
@@ -74,7 +74,8 @@ func (r *router) forwardRUM(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	ctx := context.WithoutCancel(req.Context())
+	ctx, end := runlimit.Outliving(req.Context())
+	defer end()
 
 	out, err := http.NewRequestWithContext(ctx, http.MethodPost, intake.String(), bytes.NewReader(body))
 	if err == nil {

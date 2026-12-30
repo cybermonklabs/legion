@@ -9,7 +9,10 @@ type ProjectsDepsInput struct {
 	Admins         []string
 	AccessAccounts []core.ServiceSubject
 	// PrivacyStores is the configured service-account-to-store list. See Deps.
-	PrivacyStores core.PrivacyStores
+	PrivacyStores   core.PrivacyStores
+	PrivateSwitch   bool
+	PrivateSwitches core.PrivateSwitches
+	RowRules        core.RowRules
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// Deps.ProjectRepositoryReaders.
 	ProjectRepositoryReaders []core.ServiceSubject

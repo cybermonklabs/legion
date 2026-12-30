@@ -1661,6 +1661,7 @@ A database that `legion-envoy-v51.5.9` or a later release created has no older r
 Before you upgrade any other database that still has those tables, stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)): its next pass replaces an older release with the newest image, which drops the tables even while the fills are unfinished.
 Then take a backup of the database and run the query on it.
 If it does not answer `0`, run `legion-envoy-v51.1.1` on the database until it does: that release still runs the fills, and it starts with or without `pg_textsearch`.
+Where a project is private, first read [Restoring the database while a project is private](#restoring-the-database-while-a-project-is-private), since that release can delete the only record of it.
 After that, upgrade, or start the auto-deployer's service again, which does it for you.
 Give `legion-envoy-v51.1.1` only settings that it knows: its `migrate` stops at an unknown `DISPATCH_` setting, such as `DISPATCH_ROLES`, before it opens the database.
 A database running an older release must first upgrade to `legion-envoy-v51.1.1` and wait for `0` before upgrading further.
@@ -2024,6 +2025,34 @@ PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
 ```
 
 The next announcer pass then makes the cutover.
+
+### Restoring the database while a project is private
+
+Dispatch keeps its private projects in the database and in the NATS bucket `envoy_private_projects`, and each has a backup of its own.
+For a project that was made private after the database's backup, the bucket is the only record.
+
+1. Stop every Dispatch process.
+2. Restore the database, and leave the bucket as it is.
+3. If the bucket was restored too, from before a project was made private, add that project's key to it by hand with the value `private`.
+   Nothing else knows of that project.
+4. Start this release or a later one.
+   `legion-envoy-v51.1.1` deletes the bucket's entry of each project that the restored database calls public.
+   If you must run it first, give it a NATS login that cannot write the bucket.
+5. Look for the last line of the table below in Dispatch's log.
+   Without that line, Dispatch made each project of the bucket private again before it served a request.
+   With it, Dispatch serves although a private project can be public: stop it, repair the `reason` that the line gives, and start it again.
+
+Then read these warnings in Dispatch's log:
+
+| Line | What it means |
+| --- | --- |
+| `dispatch: restored a private project in the database` | The project in `project` is private again. Its owner or an administrator checks its list, since somebody removed after the backup can be on it again. With `found="no project"`, the database did not have the project at all: it was made again empty, and an administrator owns it. |
+| `dispatch: a private project's entry was lost from the private-projects bucket` | The project is going private again. If somebody made it public after the backup, its owner or an administrator makes it public once more. |
+| `dispatch: a private project is missing from the database, and no administrator who has signed in can own it` | An administrator has to sign in. Until then any full member can create a project with that key. |
+| `dispatch: serving without having compared the list of private projects with the database` | Until the next comparison, this process shows each project as the restored database has it. |
+
+SQL alone cannot make a project public, since the next comparison makes it private again.
+Use the project's Access page.
 
 ## The HTTP API
 

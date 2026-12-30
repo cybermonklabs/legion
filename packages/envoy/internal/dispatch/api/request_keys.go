@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/runlimit"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -212,7 +213,7 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		}
 		s.Detached.Begin(1)
 		defer s.Detached.Done()
-		detached, stop := s.Clock().WithTimeout(context.WithoutCancel(r.Context()), s.keyedRunLimit())
+		detached, stop := s.OutlivingFor(r.Context(), s.keyedRunLimit())
 		defer stop()
 		stopRenewing := s.renewRequestKeyLease(detached, claim)
 		answer := &core.KeyedAnswer{W: w, Request: r}
@@ -538,7 +539,7 @@ func (s *server) discardKeyedRequest(
 	target, flush := bodyDigest(digest, r.Header.Get("Content-Type"))
 	read := &keyedDigestReader{Reader: io.TeeReader(io.LimitReader(r.Body, mounted.BodyLimit.Bytes+1), target)}
 	r.Body = io.NopCloser(read)
-	lift := s.readFor(w)
+	lift := s.readFor(w, r)
 	established = true
 	if inspect != nil {
 		established, refusal = inspect(r, true)
@@ -695,7 +696,7 @@ func (s *server) lookUpRequestKeyAnswers(ctx context.Context, w http.ResponseWri
 func (s *server) claimRequestKey(
 	w http.ResponseWriter, r *http.Request, login, key, digest string, route core.KeyedRoute,
 ) (claim core.RequestKeyClaim, answered bool) {
-	ctx, cancel := s.Clock().WithTimeout(context.WithoutCancel(r.Context()), core.KeyedBookkeeping)
+	ctx, cancel := s.OutlivingFor(r.Context(), core.KeyedBookkeeping)
 	defer cancel()
 	pool := s.Deps.Store.Pool
 	invocation := invocationOf(r)
@@ -944,7 +945,7 @@ func (s *server) answerFromKeyAlone(
 		return
 	}
 	key.Echo(w)
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), core.KeyedBookkeeping)
+	ctx, cancel := runlimit.OutlivingFor(r.Context(), clock.Real(), core.KeyedBookkeeping)
 	defer cancel()
 	held, found, err := s.readHeldRequestKey(ctx, prepared.login, prepared.storageKey)
 	if err != nil {
@@ -983,7 +984,7 @@ func (s *server) writeKeyInFlight(w http.ResponseWriter, r *http.Request, route 
 func (s *server) writeUnjudgedKeyInFlight(w http.ResponseWriter, r *http.Request, route core.KeyedRoute, login, storageKey, key string) {
 	var recovery json.RawMessage
 	if route.Refuse != nil {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), core.KeyedBookkeeping)
+		ctx, cancel := runlimit.OutlivingFor(r.Context(), clock.Real(), core.KeyedBookkeeping)
 		defer cancel()
 		err := s.Deps.Store.Pool.QueryRow(ctx, `
 			select `+recoveryPointRead+` from request_keys where login = $1 and idempotency_key = $2

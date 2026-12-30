@@ -54,9 +54,11 @@ func (s *Server) OutageEnd(w http.ResponseWriter, r *http.Request, project strin
 		return
 	}
 	status := "done"
+	outlived, endOutliving := OutlivingTheClient(r)
+	defer endOutliving()
 	_, err = s.WriteIssue(ctx, IssueWriteCall{
 		Writer: writer, Key: issue, Fields: UpdateIssueInput{Status: &status},
-		Outliving: OutlivingTheClient(r), AdviceRoute: RouteName(ctx),
+		Outliving: outlived, AdviceRoute: RouteName(ctx),
 		outageEnd: &outageEndWrite{project: project, issue: issue, input: input},
 	})
 	if err != nil {

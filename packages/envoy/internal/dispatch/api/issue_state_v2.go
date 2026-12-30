@@ -48,10 +48,12 @@ func (s *server) putIssueStateV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	outlived, endOutliving := core.OutlivingTheClient(r)
+	defer endOutliving()
 	run := &issueStateRun{
 		server: s, key: r.PathValue("key"), change: change, reason: reason, writer: writer,
 		callerName:  statusChangeCallerName(writer.Actor),
-		outliving:   core.OutlivingTheClient(r),
+		outliving:   outlived,
 		adviceRoute: core.RouteName(r.Context()),
 	}
 	answer, err := run.write(r.Context())

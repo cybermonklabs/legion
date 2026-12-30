@@ -62,6 +62,8 @@ var CallerRuleRefusalsForTest = callerRuleRefusals
 
 var ComposedRoutesForTest = composedRoutes
 
+const DefinitionStoppedForTest = definitionStopped
+
 const DocumentOwnerNoneForTest = documentOwnerNone
 
 type DocumentSocketForTest = documentSocket
@@ -193,6 +195,8 @@ var ServerJudgeCallerRuleLateForTest = (*server).judgeCallerRuleLate
 var ServerJudgeCallerScopesForTest = (*server).judgeCallerScopes
 
 var ServerJudgeRulesForTest = (*server).judgeRules
+
+var ServerLimitRunForTest = (*server).limitRun
 
 var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
 
