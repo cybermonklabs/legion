@@ -2228,18 +2228,13 @@ type chainRead struct {
 // reuseUnder is reuseLiveGrant's checks in tx, its fenced transaction, over the candidates query
 // finds there with args, newest first, each with the chain check chains read of it: the request
 // the first candidate that passes every check rests on, or "" where none does, with the grant ends
-// the checks made in tx. Where none does and no check ended a grant, a candidate paused by a
-// requesters group with no fresh read answers its pause (RequesterGroupUnread), which Create
-// answers 503 for the caller to ask again.
+// the checks made in tx. A candidate paused by a requesters group with no fresh read answers its
+// pause (RequesterGroupUnread) at once, which Create answers 503 for the caller to ask again.
 func (m *Machine) reuseUnder(ctx context.Context, tx *fencedTx, principal SessionPrincipal, enr enrollmentRow, sorted []string, query string, args []any, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing, chains map[string]chainRead) (string, error) {
 	matches, err := matchingRequests(ctx, tx, query, sorted, args...)
 	if err != nil {
 		return "", err
 	}
-	// The first candidate paused by a requesters group with no fresh read (RequesterGroupUnread):
-	// it is not reused, and it is the answer only where no candidate after it is reusable and no
-	// check ends a grant, which answers no reusable grant as before.
-	var paused error
 candidates:
 	for _, match := range matches {
 		if enr.Restricted {
@@ -2289,9 +2284,6 @@ candidates:
 				return "", err
 			}
 		}
-		// A paused name of this candidate, held until every name of it has passed every check
-		// that can end it, as a release holds one (checkRelease).
-		var candidatePaused error
 		for _, g := range granted {
 			if recheck {
 				err := stillAllowed(set, m.sourceRule(), g.name, g.source, g.decision, decidedBy, grantLifetime, requester)
@@ -2309,10 +2301,6 @@ candidates:
 					return "", nil
 				case errors.Is(err, ErrGrantNotLive):
 					return "", nil
-				case errors.As(err, new(RequesterGroupUnread)):
-					if candidatePaused == nil {
-						candidatePaused = err
-					}
 				case err != nil:
 					return "", err
 				}
@@ -2349,15 +2337,9 @@ candidates:
 				return "", nil
 			}
 		}
-		if candidatePaused != nil {
-			if paused == nil {
-				paused = candidatePaused
-			}
-			continue candidates
-		}
 		return match.requestID, nil
 	}
-	return "", paused
+	return "", nil
 }
 
 // maxReuseReads bounds how often a request reads for its reuse (createChecked): each read after

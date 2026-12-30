@@ -1696,18 +1696,14 @@ releasing (`GRANT_NOT_LIVE`) once the group no longer admits the session's perso
 included, and is not revoked. A grant of a secret whose `requesters` names the group ends for good
 once a read of the group, two hours old or newer, no longer lists the session's person, as it does
 once the list drops a person. While the group is stale or was never read, the list cannot say who
-is on it: a new request it decides is denied `requester-group-unread`; a live grant is paused, not
-revoked: its release, a request that would reuse it and the airlock where it checks the group (at
-each connection for a secret with a requester role, at its next read of the grant's values
-otherwise) are answered `503 ROSTER_UNAVAILABLE` in words that name the secret and the group,
-which the session sends again, the airlock ends none of its open calls, and it releases again once
-a read lists the person; and an approval of a pending request is refused and leaves it pending.
-The pause is the answer only where nothing ends the grant: a fresh read that no longer lists the
-person for another secret of the same grant ends it for good, and the airlock ends the grant's
-open calls at its next read of the grant's values, which it makes for a paused grant as for a live
-one. A call through another grant's
-connection that carries the paused grant's placeholder is answered the same `503`, and the
-session's other grants go on. A grant a member approved rests on that
+is on it: a new request it decides is denied `requester-group-unread`, and an approval of a pending
+request is refused and leaves it pending. A live grant is paused, not revoked: its release, a
+request that would reuse it, and the airlock (at each connection for a secret with a requester
+role, at its next read of the grant's values otherwise) answer `503 ROSTER_UNAVAILABLE`, naming the
+secret and the group; the airlock ends none of the grant's open calls, and the grant releases again
+once a read lists the person. A fresh read that drops the person for another secret of the same
+grant still ends it, and the airlock then ends its open calls at its next read of the grant's
+values. A grant a member approved rests on that
 member, and releases only while the group admits the member who decided it, whoever owns the
 secret now. Where the group is stale or was never read, its release is refused as a lapsed grant
 (`GRANT_NOT_LIVE`); where the group was read in the last 2 hours and does not list that member, its

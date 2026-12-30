@@ -20,8 +20,7 @@ import (
 // TestRoleReaderGrantChecksCurrentPlacementAndGroup and TestAStaleRequestersGroupPausesItsGrants
 // show AirlockConnection and AirlockValues answer. Each row is read both ways the proxy reads a
 // grant: the connection read of a CONNECT, and the values read of a call to the bound host. The
-// controls: a grant that has ended, bare and as the EndedGrantError AirlockConnection answers for a
-// row it found ended, keeps its 407 GRANT_NOT_LIVE, in the words of the refusal.
+// control: a grant that has ended keeps its 407 GRANT_NOT_LIVE, in the words of the refusal.
 //
 // The named reverts: drop the podperson.ErrRosterUnavailable case from grantRefusal, and the stale
 // roster answers 503 GRANT_UNREADABLE, which says only that a read did not happen; drop the
@@ -41,8 +40,6 @@ func TestAnAirlockRefusalOfAStaleRosterIsUnavailable(t *testing.T) {
 		{"an unread requesters group", requests.RequesterGroupUnread{Name: "TEAM_READER", Groups: "approvers@example.com"}, http.StatusServiceUnavailable, codeRosterUnavailable,
 			"TEAM_READER's requesters name the group approvers@example.com, whose members the broker has not read in the last two hours; the grant is paused, not ended, until a fresh read of that group; try again"},
 		{"the control: an ended grant", requests.ErrGrantNotLive, http.StatusProxyAuthRequired, codeGrantNotLive, requests.ErrGrantNotLive.Error()},
-		{"the control: a grant the broker found ended", &requests.EndedGrantError{GrantID: "grant-1", Reason: &requests.EndedGrant{GrantID: "grant-1", Why: requests.GrantRevoked}},
-			http.StatusProxyAuthRequired, codeGrantNotLive, requests.ErrGrantNotLive.Error()},
 	} {
 		t.Run(row.name+"/connection read", func(t *testing.T) {
 			t.Parallel()

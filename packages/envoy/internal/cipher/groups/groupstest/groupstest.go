@@ -13,13 +13,10 @@ type Directory struct {
 	groups map[string]map[string]struct{}
 	stale  map[string]bool
 	wants  [][]string
-	// readAfterLook is the groups whose read lands just after the next look at them
-	// (ReadAfterNextLook).
-	readAfterLook map[string]bool
 }
 
 func New() *Directory {
-	return &Directory{groups: map[string]map[string]struct{}{}, stale: map[string]bool{}, readAfterLook: map[string]bool{}}
+	return &Directory{groups: map[string]map[string]struct{}{}, stale: map[string]bool{}}
 }
 
 func canonical(login string) string { return fold.ASCII(strings.TrimSpace(login)) }
@@ -47,15 +44,6 @@ func (d *Directory) MarkStale(group string) {
 	d.stale[group] = true
 }
 
-// ReadAfterNextLook makes a read of group land just after the next look at it: that Membership
-// answers group as it stands now, and every later one finds group read afresh with the members it
-// holds. A check that looks at group twice sees two different answers.
-func (d *Directory) ReadAfterNextLook(group string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.readAfterLook[group] = true
-}
-
 func (d *Directory) Wants() [][]string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -75,12 +63,7 @@ func (d *Directory) Membership(group, login string) (listed, fresh bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	_, listed = d.groups[group][canonical(login)]
-	fresh = d.fresh(group)
-	if d.readAfterLook[group] {
-		delete(d.readAfterLook, group)
-		delete(d.stale, group)
-	}
-	return listed, fresh
+	return listed, d.fresh(group)
 }
 
 func (d *Directory) GroupsOf(login string) []string { return d.groupsListing(login, true) }

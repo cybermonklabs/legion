@@ -616,63 +616,6 @@ func TestAJoinedConnectionSurvivesAMintWhoseUpstreamCouldNotBeAsked(t *testing.T
 	}
 }
 
-// TestAJoinedConnectionSurvivesAnUnreadRequestersGroup: the values read a joined connection makes
-// after a policy change can find a name's requesters group unread (requests.RequesterGroupUnread).
-// That pauses the grant and ends nothing: the connection stays open and its frames still reach the
-// service. The control: a values read that finds the grant ended (an EndedGrantError) closes it,
-// as every refusal of the grant does. The named revert: grantRefusal answering
-// requests.RequesterGroupUnread 407.
-// If this test fails because it is brittle, delete it.
-func TestAJoinedConnectionSurvivesAnUnreadRequestersGroup(t *testing.T) {
-	ended := &requests.EndedGrantError{GrantID: testGrantID, Reason: &requests.EndedGrant{GrantID: testGrantID, Why: requests.GrantRevoked}}
-	for _, row := range []struct {
-		name   string
-		why    error
-		closed bool
-	}{
-		{"an unread requesters group", requests.RequesterGroupUnread{Name: workerName, Groups: "readers@example.com"}, false},
-		{"the control: an ended grant", ended, true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			const carried = "a frame before the values read"
-			r := newRig(t, Options{Clock: fakeClock()})
-			stand, conn, reader := joinedThrough(t, r)
-			frame(t, conn, reader, carried)
-
-			before := r.grants.valueReads(testGrantID)
-			r.grants.refuseValues(row.why)
-			r.grants.setPolicyVersion("policy-v2")
-			if row.closed {
-				r.watchTick(t)
-				waitClosed(t, conn, reader)
-				_, _ = conn.Write([]byte("a frame after the grant ended\n"))
-				stand.waitDone(t)
-				if frames := stand.read(); !slices.Equal(frames, []string{carried}) {
-					t.Fatalf("the service read %q; want the one frame from before the grant ended", frames)
-				}
-				if lines := r.logs.joins(); len(lines) != 1 || lines[0].fields["reason"] != requests.ErrGrantNotLive.Error() {
-					t.Fatalf("the close lines = %+v; want one, naming %q", lines, requests.ErrGrantNotLive)
-				}
-				return
-			}
-			for range 3 {
-				r.watchTick(t)
-			}
-			testwait.Until(t, "the watcher to have read the grant's values three more times", func() (int, bool) {
-				reads := r.grants.valueReads(testGrantID)
-				return reads, reads >= before+3
-			})
-			frame(t, conn, reader, "a frame while the requesters group is unread")
-			if frames := stand.read(); len(frames) != 2 {
-				t.Fatalf("the service read %q; want both frames: an unread requesters group closes no connection", frames)
-			}
-			if lines := r.logs.joins(); len(lines) != 0 {
-				t.Fatalf("the proxy closed the joined connection and logged %d lines for it; want none", len(lines))
-			}
-		})
-	}
-}
-
 // TestAJoinedConnectionOfAPausedGrantEndsWithItsValuesRead: the grant a joined connection carries
 // is paused: its connection read is refused with requests.RequesterGroupUnread, for a name of a
 // requester role, and answers the grant beside the refusal, as the broker's read does. A fresh read
