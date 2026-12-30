@@ -900,3 +900,80 @@ func TestANameThePlannerOnlyAskedWithIsNoNameItRead(t *testing.T) {
 		})
 	}
 }
+
+func afterRead(t *testing.T, w testserver.CommandWitness, path string, then func()) {
+	t.Helper()
+	reads := api.ServerAgentReadsForTest(w.Server)
+	served := *reads
+	t.Cleanup(func() { *reads = served })
+	var done atomic.Bool
+	*reads = http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+		served.ServeHTTP(out, r)
+		if r.URL.Path == path && done.CompareAndSwap(false, true) {
+			then()
+		}
+	})
+}
+
+func TestANameItsReaderSawBeforeOrAfterThePlannersReadIsANameItRead(t *testing.T) {
+	t.Parallel()
+	const secret = "Unannounced moon launch"
+	for _, row := range []struct {
+		name                  string
+		seenBefore, seenAfter bool
+	}{
+		{"lost between the read and the record", true, false},
+		{"gained between the read and the record", false, true},
+		{"seen at neither moment", false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, w := t.Context(), testserver.NewCommandWitness(t)
+			private := w.VaultIssue(t)
+			apitest.SeedExec(t, w.Db, "title the vault work", `update issues set title = $2 where key = $1`, private, secret)
+			if !row.seenBefore {
+				w.LeaveVault(t, private)
+			}
+			naming := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work after "+private)
+			planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+			path, run, work := claimPlanned(t, w, planner, "what comes before the ferry work", "planner-race")
+			afterRead(t, w, "/api/v2/issues", func() {
+				switch {
+				case row.seenBefore && !row.seenAfter:
+					w.LeaveVault(t, private)
+				case !row.seenBefore && row.seenAfter:
+					testserver.SeedMember(t, w.Db, *api.ServerDepsForTest(w.Server), apitest.CommandWitnessAlice, "full", "VAULT")
+				}
+			})
+			issues, _, err := work.Issues(ctx, changeplan.Filter{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			listed := map[string]string{}
+			for _, issue := range issues {
+				listed[issue.Key] = issue.Title
+			}
+			if _, read := listed[naming]; !read || (listed[private] == secret) != row.seenBefore {
+				t.Fatalf("control: the planner lists %v; want %s and %s with its title %t", listed, naming, private, row.seenBefore)
+			}
+			words := "The ferry work comes after " + private
+			if row.seenBefore {
+				words = "Read " + secret
+			}
+			if err := core.ChangeWorkReplyForTest(work, ctx, words); err != nil {
+				t.Fatal(err)
+			}
+			endPlanned(t, planner, run, agentwire.StateDone)
+			shown := row.seenAfter || !row.seenBefore
+			if _, said := runTells(t, w, path, true); strings.Contains(said, words) != shown {
+				t.Errorf("seen before the read %t, after it %t: the run tells alice %s; want %q shown %t", row.seenBefore, row.seenAfter, said, words, shown)
+			}
+			if row.seenAfter {
+				w.LeaveVault(t, private)
+				if _, said := runTells(t, w, path, true); strings.Contains(said, words) {
+					t.Errorf("once alice loses VAULT the run that read %s while she gained it tells her %s; want %q withheld", private, said, words)
+				}
+			}
+		})
+	}
+}

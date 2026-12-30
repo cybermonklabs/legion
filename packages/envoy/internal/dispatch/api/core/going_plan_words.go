@@ -106,29 +106,34 @@ func goingNamesSplit(names []string) (issues, projects []string) {
 	return issues, projects
 }
 
-func (s *Server) namesSeen(ctx context.Context, reader model.Actor, names []string) (seen, mentioned []string, err error) {
+func (s *Server) namesSeen(ctx context.Context, reader model.Actor, names []string, before ...model.Viewer) (seen, mentioned []string, err error) {
 	if len(names) == 0 {
 		return nil, nil, nil
 	}
 	issues, projects := goingNamesSplit(names)
-	viewer, err := s.ViewerOf(ctx, reader)
+	after, err := s.ViewerOf(ctx, reader)
 	if err != nil {
 		return nil, nil, err
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, `select i.key, not `+access.IssueKeyHiddenClause("i.key", "$3")+` from issues i where i.key = any($1::text[])
+	visible := make(map[string]bool, len(names))
+	for _, viewer := range append(slices.Clone(before), after) {
+		rows, err := s.Deps.Store.Pool.Query(ctx, `select i.key, not `+access.IssueKeyHiddenClause("i.key", "$3")+` from issues i where i.key = any($1::text[])
 		union all select p.key, `+access.ProjectClause("p.key", "$3")+` from projects p where p.key = any($2::text[])`,
-		issues, projects, access.VisibilityArgument(viewer))
-	if err != nil {
-		return nil, nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var name string
-		var visible bool
-		if err := rows.Scan(&name, &visible); err != nil {
+			issues, projects, access.VisibilityArgument(viewer))
+		if err != nil {
 			return nil, nil, err
 		}
-		if visible {
+		var name string
+		var sees bool
+		if _, err := pgx.ForEachRow(rows, []any{&name, &sees}, func() error {
+			visible[name] = visible[name] || sees
+			return nil
+		}); err != nil {
+			return nil, nil, err
+		}
+	}
+	for name, sees := range visible {
+		if sees {
 			seen = append(seen, name)
 		} else {
 			mentioned = append(mentioned, name)
@@ -136,7 +141,7 @@ func (s *Server) namesSeen(ctx context.Context, reader model.Actor, names []stri
 	}
 	slices.Sort(seen)
 	slices.Sort(mentioned)
-	return seen, mentioned, rows.Err()
+	return seen, mentioned, nil
 }
 
 func (b *PlanBackend) InputsHidden(ctx context.Context, run string) (bool, error) {
