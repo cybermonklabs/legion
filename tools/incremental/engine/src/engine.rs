@@ -899,10 +899,7 @@ impl<'a> Engine<'a> {
             crate::aside::tell(&format!("{unit}: {path} {what}"));
         }
         // Of a run whose record may miss something nobody says what of the list it used, so that is all that it saw.
-        let of_list = || {
-            let view = self.held.get(unit)?.sight.view??;
-            Some(Sees { view: self.lists.views.digest(view), keys: None, list: true })
-        };
+        let of_list = || Some(self.lists.all_of(self.held.get(unit)?.sight.view??));
         let sees = record.sees.clone().or_else(of_list);
         // Who vouches for it is not told: the unit is one that ran.
         let observed_by = record.observed_by.or(Some(Observer::PlugIn));

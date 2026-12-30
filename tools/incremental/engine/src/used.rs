@@ -127,6 +127,11 @@ impl Lists {
         &self.answers
     }
 
+    /// What a run saw of this list of which nobody says what it used: all of it.
+    pub fn all_of(&self, view: ViewNo) -> Sees {
+        Sees { view: self.views.digest(view), keys: None, list: true }
+    }
+
     /// Says that a unit made something else than it had made before in this engine.
     pub fn made_another(&mut self) {
         self.epoch += 1;
