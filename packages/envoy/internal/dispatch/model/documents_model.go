@@ -5,7 +5,6 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
-	"reflect"
 )
 
 // ArtifactRoleVerification and ArtifactRolePlan are the parts Artifact.Role names that this build
@@ -355,9 +354,6 @@ func (attributes *EditAttributes) UnmarshalJSONFrom(decoder *jsontext.Decoder) e
 		if err := jsonv2.Unmarshal(raw, into, options); err != nil {
 			if fault, ok := errors.AsType[*jsonv2.SemanticError](err); ok {
 				fault.JSONPointer = at + fault.JSONPointer
-				if fault.GoType == reflect.TypeFor[map[string]json.RawMessage]() {
-					fault.GoType = reflect.MapOf(reflect.TypeFor[string](), reflect.TypeFor[any]())
-				}
 			}
 			return err
 		}
