@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -501,7 +502,7 @@ func requireKeys(t *testing.T, requests []rolesend.Request, post listenerwire.Di
 			t.Errorf("try %d went under the key %q and the id %q, want %q for both", index+1, envelope.DedupeKey, request.PublicationID, key)
 		}
 		if envelope.Source != "dispatch" || envelope.Role != "" || envelope.MentionDedupeKeys != nil ||
-			envelope.SourceEventID != "dispatch-post:"+post.Kind+":"+post.ID || envelope.Topic != "notifications.role."+servedRole ||
+			envelope.SourceEventID != "dispatch-post:"+post.Kind+":"+post.ID || envelope.Topic != subjectnamestest.RoleTopic(servedRole) ||
 			request.Role != servedRole || request.ConnectedOnly || !slices.Equal(request.Projects, []string{"TEST"}) {
 			t.Errorf("try %d was %+v, want the post %+v to the role %s alone", index+1, request, post, servedRole)
 		}

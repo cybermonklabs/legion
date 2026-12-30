@@ -214,7 +214,7 @@ func TestACommentEditThatRemovesAPartyReferenceNamesNobodyAndDropsTheRecordEdge(
 		t.Fatalf("sends after the create = %#v, want one", sends())
 	}
 	before := readMentionLedger(t, database, created.ID)
-	message := createSessionIssueMessage(t, handler, issue.Key, "Please read "+designRef+".")
+	message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "Please read "+designRef+".")
 	messageRef := "dispatch://" + issue.Key + "/comment/" + message.ID
 	for _, post := range []struct{ kind, id, ref string }{{"comment", created.ID, commentRef}, {"comment", message.ID, messageRef}} {
 		if cited := citedDocuments(t, handler, post.ref); !slices.Equal(cited, []string{designRef}) ||
@@ -258,7 +258,7 @@ func TestADeletedPostLeavesTheGraphAndTheReferencedByRead(t *testing.T) {
 	design := testserver.CreateProjectDocument(t, handler, "TEST", "Design notes", "# Design\n")
 	designRef := projectDocumentRef(design)
 	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "Please read "+designRef+".")
-	message := createSessionIssueMessage(t, handler, issue.Key, "Please read "+designRef+".")
+	message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "Please read "+designRef+".")
 	posts := []struct{ kind, id, ref string }{
 		{"comment", comment.ID, "dispatch://" + issue.Key + "/comment/" + comment.ID},
 		{"comment", message.ID, "dispatch://" + issue.Key + "/comment/" + message.ID},

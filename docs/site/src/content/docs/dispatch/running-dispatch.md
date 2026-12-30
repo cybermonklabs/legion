@@ -774,7 +774,8 @@ database refused each mark, as while it is out of reach for the whole redelivery
 from its start, before it reaches NATS, so while NATS is out of reach a source whose latest sync
 succeeded is read once its hour has passed. Where no server runs the intake, as without NATS, each pass reads every enabled
 source. A pass that the server's shutdown cut short records nothing either. The same reads made
-by a route or a command record nothing.
+by a route or a command record nothing, except those of `redeliver-webhooks --continuous`, which
+makes the background passes.
 
 An attempt is `failed` when it meets a failure of one of two kinds. The first kind is an answer
 that the GitHub client counts on every request a pass sends, except the [CI repair](/legion/dispatch/server/ci-repair/)'s:
@@ -2003,6 +2004,10 @@ waits for its release prerequisites too, and then each hour, and logs
 Migration `20261224031500_role_statement_timeout` gives the server's database role a default `statement_timeout` of 30 seconds.
 To undo it, run its `.down.sql` by hand, as the same role in the same database.
 The next migration run sets the timeout again.
+
+Migration `20261230125920_one_process_maintenance` gives Dispatch's database the default `max_parallel_maintenance_workers = 0` for every login, so an index build, a REINDEX, a CLUSTER or a VACUUM FULL there runs in one process unless its session sets another value.
+To undo it, first roll back to a release without this migration, then run its `.down.sql` by hand, as the same role in the same database.
+A release that carries it sets the default again.
 
 Every server whose roles include `worker` starts three background repairs, and a step-on one a fourth; none of them holds up serving. With the step on, the
 server registers before it starts background work, and the decisions loop and the leased repairs

@@ -311,18 +311,23 @@ func indexAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, at time.Time) 
 		return fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
 	}
 	held, _ := partIndex.HeldRefs()
-	_, err = writeAskParts(ctx, tx, ask, partIndex, held, at)
-	return err
+	if err := writeAskParts(ctx, tx, ask, partIndex, held, at); err != nil {
+		return err
+	}
+	if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemAsk, ask.ID); err != nil {
+		return fmt.Errorf("write the windows of ask %s: %w", ask.ID, err)
+	}
+	return nil
 }
 
-func writeAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, from refs.ItemIndex, held []refs.Target, at time.Time) (bool, error) {
+func writeAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, from refs.ItemIndex, held []refs.Target, at time.Time) error {
 	reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, seedOrigins)
 	// The seed writes no ask block, so no document block holds any ask of its own
 	// (writeAsks, refs.AskBlockHeldSQL): each is read whole.
 	indexed := refs.AskIndexedText(ask, false)
 	parts, err := refs.PlanAskParts(from, reader, ask, indexed, at)
 	if err != nil {
-		return false, err
+		return err
 	}
 	// The ask's own references are what refs.AskIndexedText reads of its text: its question, and
 	// nothing for an ask a document block holds, whose question the document indexes.
@@ -333,13 +338,9 @@ func writeAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, from refs.Item
 		questionRefs.Queue(b)
 		return nil
 	}); err != nil {
-		return false, fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
+		return fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
 	}
-	windowed, err := refs.WriteItemWindows(ctx, tx, refs.ItemAsk, ask.ID)
-	if err != nil {
-		return false, fmt.Errorf("write the windows of ask %s: %w", ask.ID, err)
-	}
-	return windowed, nil
+	return nil
 }
 
 func seedAskAnswer(options []model.AskOption, given string, at time.Time) model.AskAnswer {

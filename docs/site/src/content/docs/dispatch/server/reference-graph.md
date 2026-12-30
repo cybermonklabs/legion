@@ -24,5 +24,7 @@ A link that names a message's block, `message/<uuid>#<id>` under the kind `messa
 An edge that starts at a message or at one of its blocks is its comment's edge again, which a read answers from the comment, and an edge that ends at either is the comment's or its block's (`releaseOneEdge` and `movedPostEnds`, `refs/graph.go`).
 Every stored message is a comment with the same id, so `rebuild-refs` reads it as that comment, whose references come from its own text.
 
+Leave `default_query_exec_mode` out of the server's `DATABASE_URL`, or set it to `cache_statement`, pgx's default: under any other mode, the Referenced by count (`GET /api/v2/reference-row-count` and its `/api/v1` form) is planned again on every request, not once for each connection.
+
 Before applying migration `0032_refs_provenance`, repair each `anchor.artifact_id` in asks or comments that is not a bare UUID with its four hyphens: the migration refuses it.
 

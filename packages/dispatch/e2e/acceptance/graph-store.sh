@@ -586,9 +586,12 @@ query G10 "read the message's event" \
 readonly message_event="$answer"
 [[ "$message_event" != 0 ]] || fail G10 "read the message's event" "no comment.created event names $message"
 pass G10 "posted message $message (event $message_event) on $message_key, routed by event $route_event"
+role_reached() {
+  printf '%s' "($1 && array['notifications.role.' || $2, 'notifications.role._.' || $2])"
+}
 settles G10 "the outbox delivered the message to the role" "true" \
   "select coalesce((select (published_at is not null
-                            and 'notifications.role.$message_role' = any(published_destinations))::text
+                            and $(role_reached published_destinations "'$message_role'"))::text
                      from events where id = $message_event), 'none')"
 want_value G10 "the role and its page are nodes, made by the write that routed the issue" 2 \
   "select count(*) from graph_nodes
@@ -745,17 +748,17 @@ readonly run_nodes="((t.from_kind = 'comment'
 
 first_naming() {
   printf '%s' "(select min(n.id) from events n
-     where 'notifications.role.' || $1 = any(n.published_destinations)
+     where $(role_reached n.published_destinations "$1")
         or (n.type in ('issue.created', 'issue.updated', 'issue.closed')
             and n.payload->>'route' = 'role:' || $1)
         or (n.type = 'comment.created'
             and n.payload->'mentions' @> jsonb_build_array(jsonb_build_object('target', 'role:' || $1))))"
 }
 first_routed() {
-  printf '%s' "('notifications.role.' || $2 = any($1.published_destinations)
+  printf '%s' "($(role_reached "$1.published_destinations" "$2")
      and not exists (select 1 from events n
                      where n.id < $1.id and n.published_at = $1.published_at
-                       and 'notifications.role.' || $2 = any(n.published_destinations)))"
+                       and $(role_reached n.published_destinations "$2")))"
 }
 taken_receipt() {
   printf '%s' "($1.type = 'comment.delivery' and btrim($1.payload->>'session_id') = $2
@@ -789,8 +792,8 @@ tuples_carry G14 "every delivered_to tuple of this run carries the outbox's writ
    left join events e on e.id = t.source_event
    cross join lateral (select
      (e.type like 'comment.%' and e.payload->>'id' = t.from_id
-      and case t.to_kind when 'session' then 'notifications.agent.' when 'role' then 'notifications.role.' end
-          || t.to_id = any(e.published_destinations))
+      and case t.to_kind when 'session' then 'notifications.agent.' || t.to_id = any(e.published_destinations)
+          when 'role' then $(role_reached e.published_destinations t.to_id) end)
      or (t.to_kind = 'session' and e.payload->>'comment_id' = t.from_id and $(taken_receipt e t.to_id))
        as outbox,
      e.type = 'comment.answered' and t.to_kind = 'session' and e.actor->>'kind' = 'session'

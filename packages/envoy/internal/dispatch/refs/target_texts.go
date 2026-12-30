@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,6 +16,23 @@ import (
 
 type DocumentBlock struct {
 	ArtifactID, BlockID string
+}
+
+func GraphDocumentBlock(node model.GraphNode, blockID string) (DocumentBlock, bool) {
+	switch {
+	case node.Kind == BlockNodeKind && node.Parent != nil && node.Parent.Kind == "artifact":
+		return DocumentBlock{ArtifactID: node.Parent.ID, BlockID: node.BlockID}, true
+	case node.Kind == "artifact" && blockID != "":
+		return DocumentBlock{ArtifactID: node.ID, BlockID: blockID}, true
+	}
+	return DocumentBlock{}, false
+}
+
+func FootnotedDocumentBlock(edge model.GraphEdge) (DocumentBlock, bool) {
+	if edge.Excerpt == nil || !strings.Contains(edge.Excerpt.Text, "[^") {
+		return DocumentBlock{}, false
+	}
+	return GraphDocumentBlock(edge.Node, edge.Excerpt.BlockID)
 }
 
 func BlockTexts(ctx context.Context, q store.Queryer, who model.Actor, targets []Target) (map[Target]string, map[Target]DocumentBlock, error) {

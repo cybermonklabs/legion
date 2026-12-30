@@ -2744,6 +2744,21 @@ func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAReadRolePermissionDeni
 	}
 }
 
+func TestExplainMigrateErrorNamesTheOwnersRightsOnADatabaseOwnerDenial(t *testing.T) {
+	t.Parallel()
+	pgErr := &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: "must be owner of database dispatch"}
+	original := fmt.Errorf("apply migration 20261230125920: execute migration: migration 20261230125920_one_process_maintenance.up.sql: %w", pgErr)
+	explained := explainMigrateError(original)
+	if !errors.Is(explained, original) {
+		t.Fatalf("explainMigrateError does not wrap the original error (errors.Is fails)")
+	}
+	for _, want := range []string{"ALTER DATABASE", "owner's role with INHERIT", "not something retrying the migration fixes"} {
+		if !strings.Contains(explained.Error(), want) {
+			t.Errorf("explainMigrateError(%v) = %v, want it to name %s", original, explained, want)
+		}
+	}
+}
+
 func TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure(t *testing.T) {
 	t.Parallel()
 	cases := map[string]error{
@@ -2754,6 +2769,10 @@ func TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure(t *testing.
 		"insufficient privilege but not about the vector extension": fmt.Errorf(
 			"apply migration 43: execute migration: migration 0043_other.up.sql: %w",
 			&pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: `permission denied for table widgets`},
+		),
+		"must be owner of another kind of object": fmt.Errorf(
+			"apply migration 46: execute migration: migration 0046_other.up.sql: %w",
+			&pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: `must be owner of table widgets`},
 		),
 		pgerrcode.FeatureNotSupported + " about another extension": fmt.Errorf(
 			"apply migration 44: execute migration: migration 0044_other.up.sql: %w",

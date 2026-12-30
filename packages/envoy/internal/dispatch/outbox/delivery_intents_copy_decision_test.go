@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/roleresolution"
 )
@@ -160,7 +161,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			}
 			var route *destination
 			for index := range to.list {
-				if to.list[index].subject == contracts.RoleTopicPrefix+role {
+				if to.list[index].subject == subjectnamestest.RoleTopic(role) {
 					route = &to.list[index]
 				}
 			}
@@ -283,7 +284,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			}
 			decide := func() (sendState, *chainSend) {
 				t.Helper()
-				send := &chainSend{event: &batchEvent{pendingEvent: pendingEvent{event: event}}, dest: destination{subject: contracts.RoleTopicPrefix + role, role: role,
+				send := &chainSend{event: &batchEvent{pendingEvent: pendingEvent{event: event}}, dest: destination{subject: subjectnamestest.RoleTopic(role), role: role,
 					postIntentComment: comment, postIntentTargets: targets,
 					forward: eventRoleForward(deps, &batchEvent{pendingEvent: pendingEvent{event: event}}, role, roleResolution{resolution: resolution, at: time.Now()})}}
 				state, err := decideIntentCopy(t.Context(), deps, send)

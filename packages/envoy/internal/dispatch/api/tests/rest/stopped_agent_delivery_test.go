@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 )
 
 const (
@@ -222,7 +223,7 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 			}
 			for i, id := range wantPublished {
 				post, ok := published[i]["dispatch_post"].(map[string]any)
-				if published[i]["topic"] != contracts.RoleTopicPrefix+tc.role || !ok || post["kind"] != "comment" || post["id"] != id {
+				if published[i]["topic"] != subjectnamestest.RoleTopic(tc.role) || !ok || post["kind"] != "comment" || post["id"] != id {
 					t.Fatalf("the role publish = %#v, want the comment %s for %s's first holder", published[i], id, tc.role)
 				}
 			}
