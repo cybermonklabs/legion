@@ -641,7 +641,7 @@ func TestPGDiskAResetMovesNothingAProcessStillHolds(t *testing.T) {
 	r.assertReset(t)
 }
 
-func TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace(t *testing.T) {
+func TestPGDiskAResetWaitsForNoForeignHolderOfADifferentInode(t *testing.T) {
 	t.Parallel()
 	requireUserNamespaces(t)
 	r := newPGDiskRig(t)
@@ -650,12 +650,12 @@ func TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace(t *testing.T) {
 	defer release()
 	r.check(pgDiskUnder)
 	if log := r.log.String(); strings.Contains(log, "still runs in") {
-		t.Errorf("the reset waited for a process of another mount namespace:\n%s", log)
+		t.Errorf("the reset waited for a foreign process on a different directory inode:\n%s", log)
 	}
 	r.assertReset(t)
 }
 
-func TestPGDiskAResetSendsNoStopToAProcessOfAnotherMountNamespace(t *testing.T) {
+func TestPGDiskAResetSendsNoStopToAForeignHolderOfADifferentInode(t *testing.T) {
 	t.Parallel()
 	requireUserNamespaces(t)
 	r := newPGDiskRig(t)
@@ -687,10 +687,10 @@ func TestPGDiskAResetSendsNoStopToAProcessOfAnotherMountNamespace(t *testing.T) 
 	}
 	r.check(pgDiskUnder)
 	if state, err := pgDiskProcessState(pid); err != nil || state == "Z" {
-		t.Errorf("the process of another mount namespace that %s named is no longer running after the reset (state %q, %v): the reset stopped it\n%s", pidFile, state, err, r.log)
+		t.Errorf("the foreign process on a different directory inode that %s named is no longer running after the reset (state %q, %v): the reset stopped it\n%s", pidFile, state, err, r.log)
 	}
 	if log := r.log.String(); strings.Contains(log, "neither a fast nor an immediate stop") || strings.Contains(log, "still runs in") {
-		t.Errorf("the reset sent its stop to, or waited for, the process of another mount namespace %s named:\n%s", pidFile, log)
+		t.Errorf("the reset sent its stop to, or waited for, the foreign process on a different directory inode that %s named:\n%s", pidFile, log)
 	}
 	if line := r.assertReset(t); !strings.Contains(line, "read no databases") {
 		t.Errorf("the reset line %q, of a server that was killed, does not say it read no databases", line)
@@ -740,6 +740,21 @@ func (r *pgDiskRig) foreignHolder(t *testing.T) (pid int, release func()) {
 		release()
 		t.Fatalf("the process in a mount namespace of its own never read as working in %s from a namespace other than the test's %s: it read %s; its output: %s", data, own, read, holderLog)
 	}
+	cluster, err := os.Stat(data)
+	if err != nil {
+		release()
+		t.Fatal(err)
+	}
+	cwd, err := os.Stat(proc + "/cwd")
+	if err != nil {
+		release()
+		t.Fatal(err)
+	}
+	if os.SameFile(cluster, cwd) {
+		release()
+		t.Fatalf("the tmpfs mounted over %s has the same inode as the cluster", data)
+	}
+	t.Logf("foreign holder pid=%d has a different directory inode at %q", holder.Process.Pid, data)
 	return holder.Process.Pid, release
 }
 
@@ -1187,5 +1202,27 @@ func TestLegionTestPGRefusesNonLoopbackAndForeignSocketHost(t *testing.T) {
 		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 			t.Errorf("after refusing %s the script left %v in the cluster's directory (%v), want nothing", dsn, entries, err)
 		}
+	}
+}
+
+func TestPGDiskUnixSocketStartsInAPathWithSpaces(t *testing.T) {
+	t.Parallel()
+	r := newStoppedPGDiskRig(t)
+	r.cfg.RolesDir = filepath.Join(r.cfg.RolesDir, "with space")
+	r.dir = testPGDir(r.cfg.RolesDir)
+	if err := makeTestPGLog(r.cfg.RolesDir); err != nil {
+		t.Fatal(err)
+	}
+	r.unpackCluster(t, r.dir)
+	r.port = 5432
+	// libpq uses URI percent encoding for spaces in the socket path.
+	r.dsn = strings.ReplaceAll(r.databaseDSN("legion_test"), "+", "%20")
+	r.cfg.testPG.dsn = r.dsn
+	if err := runTestPG(context.Background(), r.cfg, r.roleLog(), &pidGuard{}, ensureRun(r.cfg)); err != nil {
+		server, readErr := os.ReadFile(testPGLog(r.cfg.RolesDir))
+		t.Fatalf("ensure did not start PostgreSQL in %s: %v\n%s\nserver log (%v):\n%s", r.dir, err, r.log, readErr, server)
+	}
+	if got, err := r.psql("select current_database()", r.dsn); err != nil || got != "legion_test" {
+		t.Errorf("the socket in %s served database %q (%v), want legion_test", r.dir, got, err)
 	}
 }

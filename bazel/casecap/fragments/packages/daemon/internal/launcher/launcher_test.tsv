@@ -360,8 +360,8 @@
 ["TestPGDiskAResetCutByItsBoundLeavesNoProcessAndTheNextCheckServesAnEmptyCluster"]	300
 ["TestPGDiskAResetCutDuringItsInitdbLeavesNoClusterAndTheNextCheckServesAnEmptyOne"]	300
 ["TestPGDiskAResetMovesNothingAProcessStillHolds"]	300
-["TestPGDiskAResetSendsNoStopToAProcessOfAnotherMountNamespace"]	300
-["TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace"]	300
+["TestPGDiskAResetSendsNoStopToAForeignHolderOfADifferentInode"]	300
+["TestPGDiskAResetWaitsForNoForeignHolderOfADifferentInode"]	300
 ["TestPGDiskAResetWaitsForTheStartLock"]	300
 ["TestPGDiskAResetWhoseListIsCutByItsTimeLimitStillResetsAndSaysTheListFailed"]	300
 ["TestPGDiskAtOrOverTheFloorChangesNothing"]	300
