@@ -732,10 +732,15 @@ fn what_stands_for_the_bytes_of_a_program_counts_for_a_unit_that_used_them_after
     let ran = ran_in(&mut project, "four");
     assert!(ran.keys().eq(&whole), "{ran:#?}");
     let has = |unit: &str| {
-        let record = project.records(unit)[0].to_string();
-        (record.contains(r#"{"own":["bytes","prog"]}"#), record.contains(r#"/prog""#))
+        // Its output can name the program too, so only what it asked counts.
+        let record = project.records(unit).swap_remove(0);
+        let asked = record["asked"].to_string();
+        (asked.contains(r#"{"own":["bytes","prog"]}"#), asked.contains(r#"/prog""#), record)
     };
-    assert_eq!((has("read"), has("nothing"), has("swaps")), ((true, false), (false, false), (false, true)));
+    for (unit, by_bytes, by_file) in [("read", true, false), ("nothing", false, false), ("swaps", false, true)] {
+        let (bytes, file, record) = has(unit);
+        assert_eq!((bytes, file), (by_bytes, by_file), "{unit}: {record:#}");
+    }
 }
 
 /// The memory of a program goes out only where the record has the bytes of that program. What stands for them is not enough: it says
