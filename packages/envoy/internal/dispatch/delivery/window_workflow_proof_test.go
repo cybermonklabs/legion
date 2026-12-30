@@ -68,7 +68,12 @@ type windowProof struct {
 
 func newWindowProof(t *testing.T, bodies bool) *windowProof {
 	t.Helper()
-	r, g := codeOwnersRepairRig(t)
+	g := &codeOwnersGitHub{
+		rules:      []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @alice\n"},
+		files:      map[int][]any{7: {file("skills/x/SKILL.md", "")}, 8: {file("README.md", "")}},
+	}
+	r := newCodeOwnersReconcile(t, g)
 	redeliverHeadWritesSoon(t)
 	ackWaitPastTheRun(t)
 	capHeadWriteDeliveriesAt(t, 2)
@@ -78,6 +83,10 @@ func newWindowProof(t *testing.T, bodies bool) *windowProof {
 	in.windowRepos = []string{windowProofRepo}
 	startIntake(t, in)
 	awaitBoundDurable(t, client)
+	r.WithEventFeed(NewWindowEventFeed(client))
+	if err := r.Repair(t.Context()); err != nil {
+		t.Fatalf("cold start with the real JetStream feed: %v", err)
+	}
 	budget := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
 	mux := http.NewServeMux()
 	mux.Handle("/webhook/github", webhook.GitHubHandler("test-webhook", "@legion", "", client, nil, budget, webhook.WithBodies(bodies)))
@@ -244,7 +253,7 @@ func (p *windowProof) marker(forced string) {
 	p.spend()
 	p.push("main", "base", windowProofTip, forced, true)
 	after := p.state("after_marker")
-	p.githubBase(windowProofTip, "ahead")
+	p.githubBase(windowProofTip, "behind")
 	repaired := p.repair()
 	if forced == "false" {
 		if after.base != windowProofTip || len(after.marks) != 0 || !slices.Equal(after.current, []int{7, 8}) || repaired.fileReads != [2]int{1, 1} {
@@ -297,9 +306,10 @@ func (p *windowProof) parked() {
 		p.t.Fatalf("the blocked intake did not park the push: %+v", s)
 	}
 	p.exec(`alter table merge_window_base_force_pushes drop constraint proof_blocked`)
-	p.githubBase(windowProofTip, "ahead")
+	p.githubBase(windowProofTip, "behind")
 	s = p.repair()
 	if s.base != windowProofTip || s.owed != 0 || !slices.Equal(s.marks, []string{"main:uncertain=false"}) || s.budget != 360 ||
+		!slices.Equal(s.comparisons, []string{windowProofTip + "...base"}) ||
 		s.fileReads != [2]int{2, 2} || !slices.Equal(s.current, []int{7, 8}) {
 		p.t.Error("the repair of a parked force push must confirm it and refresh both lists with the catch-up allowance spent")
 	}
@@ -313,7 +323,7 @@ func (p *windowProof) uncertain() {
 	if !slices.Equal(s.marks, []string{"main:uncertain=false"}) || len(s.current) != 0 {
 		p.t.Fatalf("confirmed rewrite did not invalidate the cold-start lists: %+v", s)
 	}
-	p.githubBase(windowProofTip, "ahead")
+	p.githubBase(windowProofTip, "behind")
 	repo, err := settingRepo(windowProofRepo)
 	if err != nil {
 		p.t.Fatal(err)
@@ -327,7 +337,7 @@ func (p *windowProof) uncertain() {
 		p.t.Fatalf("targeted approval refresh did not create a post-rewrite list for #8 alone: %+v", s)
 	}
 	p.push("main", windowProofTip, windowProofNextTip, "", false)
-	p.githubBase(windowProofNextTip, "ahead")
+	p.githubBase(windowProofNextTip, "behind")
 	s = p.state("after_missing_force_flag")
 	if s.base != windowProofNextTip || !slices.Equal(s.marks, []string{"main:uncertain=true"}) || len(s.current) != 0 {
 		p.t.Error("push without a force flag must record an uncertain move and leave both lists stale before repair")
