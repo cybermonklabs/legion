@@ -333,7 +333,7 @@ func TestInvalidatedCodeOwnerFileListRevokesItsOwnAndItsPeersSettlements(t *test
 	lastRead := readAt()
 	h.Clock.Set(lastRead.Add(time.Second))
 	h.Pass()
-	const owners = "the code owners of #2"
+	const owners = "changed files or CODEOWNERS data for #2"
 	inherited := requireUnreadPublication(t, h, x.p, owners)
 	own := requireUnreadPublication(t, h, x.q, owners)
 	if inherited.ID <= held.ID || own.ID <= cleared.ID {

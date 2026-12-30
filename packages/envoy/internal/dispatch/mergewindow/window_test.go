@@ -1875,9 +1875,9 @@ const gaveWayPrefix = "Could not judge: "
 
 func requireGiveWayVerdict(t *testing.T, verdicts []mergewindow.HeadVerdict, n int, fact string) {
 	t.Helper()
-	requireHeadKind(t, verdicts, n, "action_required", mergewindow.GivesWay, "")
+	requireHeadKind(t, verdicts, n, "action_required", mergewindow.GivesWay, gaveWayPrefix+fact)
 	head, v := verdictOf(t, verdicts, n)
-	if !slices.Contains(v.Unread, fact) || !strings.Contains(v.Line, fact) || !strings.Contains(head.Title, fact) ||
+	if !slices.Contains(v.Unread, fact) || !strings.Contains(v.Line, fact) ||
 		!strings.Contains(head.Summary, "check_name=merge-window") || !strings.Contains(head.Summary, "filter=all") {
 		t.Fatalf("#%d = %+v, title %q, summary %q, want the missing fact %q and the check-list parameters", n, v, head.Title, head.Summary, fact)
 	}

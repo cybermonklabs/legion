@@ -362,7 +362,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					t.Errorf("want a recorded refusal decision without a peer deadline: deadline=%v err=%v", deadline, err)
 				}
 				if before.Name != "merge-window" || after.Name != "merge-window" ||
-					after.ID == before.ID || after.Conclusion != "failure" || !strings.HasPrefix(after.Title, "Not judged:") {
+					after.ID == before.ID || after.Conclusion != "action_required" || !strings.HasPrefix(after.Title, "Not judged:") {
 					t.Fatalf("a confirmed subject refusal did not replace success: before %+v; after %+v", before, after)
 				}
 			default:
