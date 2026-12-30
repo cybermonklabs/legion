@@ -641,7 +641,7 @@ test("Inbox short thread rows draw the priority tag and one relative native time
 });
 
 // SLOW(>=2s): seeds two claimed issues with asks and threads, then opens the Inbox drawer.
-test("Inbox drawer ask cards draw the priority control, the urgency badge and accent, and the ask header's age @phone", async ({
+test("Inbox drawer ask cards draw the priority control, the urgency word in the head, and the ask header's age @phone", async ({
   browser,
 }) => {
   const seeded = await seedMatrix();
