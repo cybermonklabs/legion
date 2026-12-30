@@ -848,6 +848,47 @@ fn a_unit_that_ended_between_two_listings_is_in_the_second() {
     assert_eq!(listed(&mut engine), BTreeMap::from(want));
 }
 
+/// While an engine is open, a collection takes all records of units that nobody used for long, and another run of `m` writes its
+/// result to another path. So `m` has one record as before, and it names a path that this engine did not know: `r`, which asks
+/// about that one, reads from it.
+#[test]
+fn a_record_that_came_for_one_that_was_collected_says_what_its_unit_makes() {
+    let scratch = Scratch::new();
+    scratch.write("in", "old");
+    let run = |name: &str| {
+        let (asked, out) = match name {
+            "m" => (file("in"), format!("out/{}", scratch.read("in"))),
+            _ => (file("out/new"), "r.out".to_owned()),
+        };
+        scratch.write(&out, name);
+        with_path(done(name, vec![Asked::Alone(asked)]), "text", &out)
+    };
+    let units = [unit("m"), unit("r")];
+    let plugin = || Closures::new(units.to_vec(), |_: Option<&str>, asked: &Question| yes(asked), run);
+    let run_both = || {
+        for name in ["m", "r"] {
+            drive(&mut scratch.engine(&mut plugin()), &[name.to_owned()], 1).unwrap();
+        }
+    };
+    run_both();
+    let mut open_plugin = plugin();
+    let mut open = scratch.engine(&mut open_plugin);
+    let mut listed = || {
+        assert!(open.look_again(&["m", "r"]).unwrap());
+        open.reads(&units, ["m", "r"].into_iter()).unwrap()
+    };
+    assert_eq!(listed(), BTreeMap::new(), "`m` makes `out/old`");
+    let count = || ["m", "r"].map(|name| scratch.store().records(name).len());
+    assert_eq!(count(), [1, 1]);
+    scratch.store().collect(Duration::ZERO, 1).unwrap();
+    assert_eq!(count(), [0, 0]);
+    scratch.write("in", "new");
+    run_both();
+    assert_eq!(count(), [1, 1]);
+    let want = BTreeMap::from([("r".to_owned(), BTreeMap::from([("m".to_owned(), false)]))]);
+    assert_eq!(listed(), want, "`m` makes `out/new`");
+}
+
 /// Two units ask the same question, and its answer rests on the output of `a` for the asker of the one, and on that of `b` for
 /// the asker of the other. Each reads from the maker of what its own answer rests on, whichever of the two is listed first.
 #[test]

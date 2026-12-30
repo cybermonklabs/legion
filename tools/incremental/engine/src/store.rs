@@ -19,12 +19,12 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileExt as _, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// A name of this process that no other has, also none on another machine that uses the same store.
 fn engine() -> String {
@@ -35,6 +35,9 @@ fn engine() -> String {
 }
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// So long a writer of records waits for another one, which needs less than a millisecond.
+const WRITES_WITHIN: Duration = Duration::from_secs(1);
 
 /// How many records of one unit are looked at, the newest first. A collection takes its own count
 /// ([`Store::collect`]), because a host can promise its users the results of more runs than that.
@@ -225,11 +228,18 @@ pub struct Store {
     records: HashMap<String, Vec<Rc<Record>>>,
     takes: Takes,
     waiting: Vec<Waiting>,
+    /// The time of the last record in all files that this has read, or read the time of.
     newest: u64,
+    /// The files of which it read the time alone ([`Store::last_time`]).
+    timed: HashSet<String>,
+    /// Whether another writer stood still when this one wrote last ([`Store::writes_alone`]).
+    is_passed: bool,
     withdrawn: RefCell<Rc<Withdrawn>>,
     files: HashSet<String>,
     /// For each file, the records in it that count by what a later file says of them, by [`Record::first`].
     stated_again: HashMap<String, HashSet<String>>,
+    /// How often records were taken away while this store was open ([`Store::times_forgotten`]).
+    forgotten: u64,
     /// Those that the version before wrote, here or in another store.
     of_before: HashSet<String>,
     checked: RefCell<HashSet<String>>,
@@ -293,9 +303,12 @@ impl Store {
             takes,
             waiting: Vec::new(),
             newest: 0,
+            timed: HashSet::new(),
+            is_passed: false,
             withdrawn: RefCell::default(),
             files: HashSet::new(),
             stated_again: HashMap::new(),
+            forgotten: 0,
             of_before: HashSet::new(),
             checked: RefCell::default(),
             written_to: RefCell::default(),
@@ -461,6 +474,7 @@ impl Store {
     /// be in a file beside them that was passed over, because it was known. The directory that is read now, of another store or
     /// not, is left to who reads it.
     fn forget(&mut self, gone: &HashSet<String>, dir: &Path, is_other: bool) -> Result<()> {
+        self.forgotten += 1;
         self.records.values_mut().for_each(|all| all.retain(|record| !gone.contains(file_of(record))));
         self.records.retain(|_, all| !all.is_empty());
         self.waiting.clear();
@@ -485,6 +499,7 @@ impl Store {
         };
         match file {
             Ok(file) => {
+                self.newest = self.newest.max(file.at_ms);
                 if file.is_of_before() {
                     self.of_before.insert(name.to_owned());
                 }
@@ -572,6 +587,12 @@ impl Store {
         self.all(&record.unit).iter().filter(is_same).cloned().collect()
     }
 
+    /// How often records were taken away while this store was open. As long as that stays the same, a unit with as many
+    /// records as before has the same ones.
+    pub(crate) fn times_forgotten(&self) -> u64 {
+        self.forgotten
+    }
+
     /// The records of a unit that are older than those.
     pub fn older(&self, unit: &str) -> &[Rc<Record>] {
         self.all(unit).get(LOOKED_AT..).unwrap_or_default()
@@ -582,20 +603,74 @@ impl Store {
         self.records.get(unit).map_or(&[], Vec::as_slice)
     }
 
-    /// Writes these records as one file, newer than all that this store has. Their outputs must be in the store.
+    /// Writes these records as one file, newer than all in this directory. Their outputs must be in the store.
+    ///
+    /// Another process can have written one since this store was read, and the clock can have been set back since then. Which run
+    /// of a unit was the last goes by these times alone. So one at a time writes, and goes by the time that the one before
+    /// left. Two that write at once can still get this wrong where one stands still for long, or where they are on two
+    /// machines with different clocks and the lock of one does not keep out the other.
     pub fn write(&mut self, maker: &Rc<Maker>, records: Vec<Record>) -> Result<()> {
         let _span = Span::new(Class::Write);
         if records.is_empty() {
             return Ok(());
         }
-        let at_ms = millis(SystemTime::now()).max(self.newest + 1);
+        let last = self.writes_alone();
+        let at_ms = millis(SystemTime::now()).max(self.last_time(last.as_ref())? + 1);
+        if let Some(last) = &last {
+            // It comes before the records, so a process that is stopped here leaves a time that is too late and never too early.
+            last.write_all_at(&at_ms.to_le_bytes(), 0).on(self.dir.join(LAST_TIME).display())?;
+        }
         let (name, bytes) = file::write_records(&self.facts, maker, at_ms, &records);
         self.replace(&self.dir.join("records").join(&name), &bytes)?;
         self.files.insert(name.clone());
         for (place, record) in records.into_iter().enumerate() {
-            self.add(Record { id: format!("{name}:{place}"), maker: maker.clone(), at_ms, ..record });
+            self.add(Record { id: format!("{name}:{place}"), at_ms, maker: maker.clone(), ..record });
         }
         Ok(())
+    }
+
+    /// The file [`LAST_TIME`]. It keeps other processes from writing records until it is closed. It is not the lock of a
+    /// collection, for which a run would wait. Where the file system has no locks, nobody waits.
+    ///
+    /// One that was stopped while it wrote, or that hangs on its disk, does not hold up the others: after a second they go on
+    /// without the lock, by the time that is there, and wait no more until one of them finds it free again.
+    fn writes_alone(&mut self) -> Option<fs::File> {
+        let mut options = fs::File::options();
+        let file = options.read(true).write(true).create(true).truncate(false).open(self.dir.join(LAST_TIME)).ok()?;
+        let began = Instant::now();
+        while matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)) {
+            self.is_passed = self.is_passed || began.elapsed() >= WRITES_WITHIN;
+            if self.is_passed {
+                return Some(file);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.is_passed = false;
+        Some(file)
+    }
+
+    /// The time of the last record there is, also of one that another process wrote and that this store did not take in. It takes
+    /// in none: a run decides by what it read when it began, or looked at again.
+    ///
+    /// The file says it. Where it says nothing yet, this looks at each file of records that it does not know, and one that
+    /// cannot be read says no time. An older engine leaves no time in that file, so once there is one, a record that such an
+    /// engine writes counts only where this store has read it.
+    fn last_time(&mut self, last: Option<&fs::File>) -> Result<u64> {
+        let mut said = [0; 8];
+        if last.is_some_and(|last| last.read_exact_at(&mut said, 0).is_ok()) {
+            return Ok(self.newest.max(u64::from_le_bytes(said)));
+        }
+        let dir = self.dir.join("records");
+        for entry in fs::read_dir(&dir).on(dir.display())? {
+            let name = entry.on(dir.display())?.file_name().to_string_lossy().into_owned();
+            if self.files.contains(&name) || !self.timed.insert(name.clone()) {
+                continue;
+            }
+            if let Some(file) = fs::read(dir.join(&name)).ok().and_then(|bytes| Unread::new(name, bytes).ok()) {
+                self.newest = self.newest.max(file.at_ms);
+            }
+        }
+        Ok(self.newest)
     }
 
     fn replace(&self, path: &Path, bytes: &[u8]) -> Result<()> {
@@ -1387,6 +1462,7 @@ impl Store {
     /// from the start ([`Store::give_up`]). A record that two files have counts once ([`Store::add`]), and goes from both. A file
     /// that another engine wrote since this store was read stays.
     fn take_out(&mut self, goes: &HashSet<String>) -> Result<usize> {
+        self.forgotten += 1;
         // What this writes itself on the way is none of the files that went.
         let there = self.files.clone();
         let goes = &self.give_up(goes)?;
@@ -1762,6 +1838,9 @@ fn layers_of(maker: &Maker) -> String {
 fn for_version(kind: &str, maker: &Maker) -> String {
     format!("{kind}-{}", world::digest(format!("{}\0{}", maker.plugin, maker.version).as_bytes()))
 }
+
+/// The file of a store with the time of its last record. Who writes records has it locked meanwhile.
+const LAST_TIME: &str = "last-time";
 
 /// What older engines kept in the store and this one never reads: `sets`, the fact sets for a run without the plug-in, and
 /// `loads`, what the load program of a plug-in read, which spared the next run its load. A run leaves them alone, so none

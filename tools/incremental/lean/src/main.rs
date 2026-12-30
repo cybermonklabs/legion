@@ -97,6 +97,8 @@ fn beside(name: &str, variable: &str) -> Result<PathBuf> {
 /// The project as Lake loads it, and the modules that its targets need.
 fn load(lakeside: &Path, root: &Path, cache: &Path) -> Result<(Project, Graph)> {
     let project = Project::load(lakeside, root, cache)?;
+    // What the C compiler and the linker are is found beside the making of the graph and of the units.
+    leanplug::native::begin_finding_tools(&project);
     let graph = Graph::find(&project, cache)?;
     project.end_lakeside();
     profile::event_at("the project is loaded");

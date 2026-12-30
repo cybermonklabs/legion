@@ -297,8 +297,9 @@ impl Known {
 #[derive(Default)]
 pub struct Reads {
     makers: Numbers<String>,
-    /// How many records of each maker are in `made`. A store only gets more of them while it is open.
-    taken: Map<MakerNo, usize>,
+    /// How many records of each maker are in `made`, and how often the store had forgotten some by then: after that, as many
+    /// can be other ones.
+    taken: Map<MakerNo, (usize, u64)>,
     made: Made,
     /// What was worked out of each question about a path. The others fall on none of their own.
     of: Map<QuestionNo, Compared>,
@@ -474,7 +475,8 @@ impl Reads {
     fn take<'s>(&mut self, store: &'s Store, dirs: &mut Dirs<'s, '_>, unit: &str, is_first: bool) {
         let records = store.all(unit);
         let maker = self.makers.number(unit.to_owned());
-        if self.taken.insert(maker, records.len()) == Some(records.len()) {
+        let taken = (records.len(), store.times_forgotten());
+        if self.taken.insert(maker, taken) == Some(taken) {
             return;
         }
         let done = records.iter().filter(|record| record.ended == Ended::Done);

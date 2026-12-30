@@ -591,6 +591,8 @@ pub struct Unread {
     pub name: String,
     /// Who made its records.
     pub maker: Maker,
+    /// When they were written, as [`Record::at_ms`] says of each.
+    pub at_ms: u64,
     form: Form,
     bytes: Vec<u8>,
     /// Where in the bytes it says who made it.
@@ -611,7 +613,7 @@ impl Unread {
     /// Checks a file of records with this name.
     pub fn new(name: String, bytes: Vec<u8>) -> std::result::Result<Self, Refused> {
         match made_by(&name, &bytes) {
-            Ok((maker, form, at)) => Ok(Self { name, maker, form, bytes, at, made: OnceCell::new() }),
+            Ok((maker, at_ms, form, at)) => Ok(Self { name, maker, at_ms, form, bytes, at, made: OnceCell::new() }),
             Err(why) => Err(Refused { why, is_damaged: !is_whole(&name, &bytes) }),
         }
     }
@@ -708,9 +710,9 @@ fn is_whole(name: &str, bytes: &[u8]) -> bool {
     end.is_some_and(|end| digest(&bytes[end + 1..]) == name)
 }
 
-/// Who made the records of a file with this name, once the file was found to be whole and of a version that this one reads. Also
-/// which of these it is, and where in the bytes it says who.
-fn made_by(name: &str, bytes: &[u8]) -> Result<(Maker, Form, usize)> {
+/// Who made the records of a file with this name and when, once the file was found to be whole and of a version that this one
+/// reads. Also which of these it is, and where in the bytes it says who.
+fn made_by(name: &str, bytes: &[u8]) -> Result<(Maker, u64, Form, usize)> {
     let form = if is_of_before(bytes) { Form::Before } else { Form::This };
     let mut from = Reader::open(if form == Form::Before { BEFORE } else { RECORDS }, Some(name), bytes)?;
     // The version before says nothing of the rules. They were the same: `SHARED` did not go up since.
@@ -720,8 +722,9 @@ fn made_by(name: &str, bytes: &[u8]) -> Result<(Maker, Form, usize)> {
         return Err(Error::new(format!("version {shared} of the engine's rules made it, and this is {SHARED}")));
     }
     let at = bytes.len() - from.0.len();
-    let maker = from.maker().ok_or_else(|| Error::new("it is not written as this version says"))?;
-    Ok((maker, form, at))
+    let made = from.maker().and_then(|maker| Some((maker, from.number()?)));
+    let (maker, at_ms) = made.ok_or_else(|| Error::new("it is not written as this version says"))?;
+    Ok((maker, at_ms, form, at))
 }
 
 fn records(from: &mut Reader, facts: &mut Facts, name: &str, form: Form) -> Option<Vec<Record>> {
