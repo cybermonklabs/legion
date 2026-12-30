@@ -69,7 +69,7 @@ func TestProjectEventsCarryTheRankRevision(t *testing.T) {
 	}{
 		{"setting", `insert into project_rank_orders (project_key, rank_order) values ('PP', 'one_board_order')`, model.Event{
 			ProjectKey: new("PP"), Type: "project.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Project{Key: "PP"},
+			Payload: model.ProjectUpdatedEventPayload{Project: model.Project{Key: "PP"}},
 		}},
 		{"visibility", `update projects set visibility = 'private' where key = 'PP'`, model.Event{
 			ProjectKey: new("PP"), Type: "project.access_changed", Actor: model.Actor{Kind: "user", ID: "alice"},
@@ -95,7 +95,7 @@ func TestProjectEventsCarryTheRankRevision(t *testing.T) {
 			}
 			var returned *int64
 			switch payload := event.Payload.(type) {
-			case model.Project:
+			case model.ProjectUpdatedEventPayload:
 				returned = payload.RankRevision
 			case model.ProjectAccessEventPayload:
 				returned = payload.RankRevision

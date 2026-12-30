@@ -1,0 +1,21 @@
+# proxy-reread-counts-entry-again: the value cache counts an entry at each read it keeps, so an entry
+# whose values are read again after a reread of their name counts twice.
+# must fail: TestARereadLeavesTheCountOfEntriesAsItIs
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/value_cache.go
++++ b/packages/envoy/internal/cipher/proxy/value_cache.go
+@@ -171,10 +171,9 @@
+ 	if g.gone || g.drops != drops {
+ 		return
+ 	}
+-	if g.values == nil {
+-		c.count++
+-		c.entries.Set(c.count)
+-	}
++	// MUTANT: counted at each read kept.
++	c.count++
++	c.entries.Set(c.count)
+ 	g.values, g.version, g.keptAt, g.readAt, g.minted = values, version, drops, readAt, minted
+ 	g.acquired = true
+ }
