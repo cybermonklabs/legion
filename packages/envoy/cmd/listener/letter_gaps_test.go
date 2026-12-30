@@ -6,7 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolenotice"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestADirectLetterWhoseOriginNamesNoSessionHidesItsReplacement(t *testing.T) {
@@ -33,5 +36,33 @@ func TestALetterNamesALongSessionAlikeInBothSentences(t *testing.T) {
 		origin: item.Topic, addressed: item.Topic, item: item, refusal: errors.New("too large")}).deadLetter(time.Now())
 	if !strings.Contains(letter.Payload, "a message to session "+shown+" that") || !strings.Contains(letter.Payload, "Session "+shown+", or a session") {
 		t.Fatalf("the letter's two sentences do not name the same session: %s", letter.Payload)
+	}
+}
+
+func TestADeadLetterThatReaches16KiBIsRefusedAndTheLongestSessionsIsNot(t *testing.T) {
+	t.Parallel()
+	const role = "letter-limit"
+	for _, row := range []struct {
+		name, sender string
+		refused      bool
+	}{
+		{"the longest session id", strings.Repeat("s", native.NativeSessionIDMaxBytes), false},
+		{"a sender that JSON writes in 18,000 bytes", strings.Repeat("&", 3000), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			now := time.Now()
+			item := listenerCopy(role, row.sender, "a message")
+			item.DedupeKey = bus.PublishDedupePrefix + strings.Repeat("k", 3000)
+			kept, _ := keptRoleDeadLetter(role, bus.StoredMessage{Sequence: 9, Time: now}, item, now, rolenotice.Drop{Reason: rolenotice.Expired})
+			item.Topic = contracts.LegacyAgentSubject(strings.Repeat("s", 3000))
+			direct, _ := (endedOriginCopy{path: originCopyHandover, replaced: "ses_letter_successor",
+				origin: item.Topic, addressed: item.Topic, item: item, refusal: errors.New("too large")}).deadLetter(now)
+			for path, letter := range map[string]contracts.Envelope{"a kept message": kept, "a hand-over": direct} {
+				if refusal := deadLetterRefusal(row.sender, letter); (refusal != nil) != row.refused {
+					t.Errorf("the letter of %s: refused %v, want refused %t", path, refusal, row.refused)
+				}
+			}
+		})
 	}
 }
