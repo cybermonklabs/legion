@@ -34,7 +34,7 @@ type Credential struct {
 	seedFile string
 }
 
-func FromEnvironment(lookup func(string) (string, bool)) (nats.Option, Keeper, error) {
+func FromEnvironment(lookup func(string) (string, bool)) (nats.Option, error) {
 	return EnvironmentCredential(lookup).Option()
 }
 
@@ -53,43 +53,39 @@ func EnvironmentCredential(lookup func(string) (string, bool)) Credential {
 	return c
 }
 
-// Option is the nats.Option a connection presents c with, nil for no credential, and the Keeper a
-// service credential runs beside each connection, which its caller starts. A service token
+// Option is the nats.Option a connection presents c with, nil for no credential. A service token
 // (ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar) is presented through Service; a seed as an
 // nkey user (nkey). A process connects as one identity, so a service variable set beside any other
 // credential variable is an error naming both, never a choice between them. The service token's
 // path is read as it is set, as the environment has always given it, so only an empty one is
 // refused as set but empty; the audience and the seed are trimmed, and white space alone is
 // refused as set but empty. Neither set is no credential, as every connection was before servers
-// required one. It reads credential files but never connects, starts a keeper or asks an issuer
-// for a token. No error carries a seed or a token.
-func (c Credential) Option() (nats.Option, Keeper, error) {
+// required one. It reads credential files but never connects or asks an issuer for a token. No
+// error carries a seed or a token.
+func (c Credential) Option() (nats.Option, error) {
 	if named := c.variables(); len(named) > 1 {
-		return nil, nil, fmt.Errorf("%s and %s are both set; a process connects to NATS as one identity, so set one", named[0], named[1])
+		return nil, fmt.Errorf("%s and %s are both set; a process connects to NATS as one identity, so set one", named[0], named[1])
 	}
 	switch {
 	case c.ServiceTokenFileSet:
 		if c.ServiceTokenFile == "" {
-			return nil, nil, fmt.Errorf("%s is set but empty", ServiceTokenFileEnvVar)
+			return nil, fmt.Errorf("%s is set but empty", ServiceTokenFileEnvVar)
 		}
 		reader := ServiceFile(c.ServiceTokenFile, ServiceTokenFileEnvVar)
 		if _, err := reader.Read(); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		option, keeper := Service(reader)
-		return option, keeper, nil
+		return Service(reader), nil
 	case c.ServiceGoogleAudienceSet:
 		audience := strings.TrimSpace(c.ServiceGoogleAudience)
 		if audience == "" {
-			return nil, nil, fmt.Errorf("%s is set but empty", ServiceGoogleAudienceEnvVar)
+			return nil, fmt.Errorf("%s is set but empty", ServiceGoogleAudienceEnvVar)
 		}
-		option, keeper := Service(ServiceGoogle(audience, ServiceGoogleAudienceEnvVar))
-		return option, keeper, nil
+		return Service(ServiceGoogle(audience, ServiceGoogleAudienceEnvVar)), nil
 	case c.SeedSet:
-		option, err := c.nkey()
-		return option, nil, err
+		return c.nkey()
 	}
-	return nil, nil, nil
+	return nil, nil
 }
 
 func (c Credential) StaticUser() bool {
@@ -183,7 +179,7 @@ func nkeyOption(seed, source string) (nats.Option, error) {
 
 func CredentialName(environment func(string) (string, bool)) string {
 	c := EnvironmentCredential(environment)
-	option, _, err := c.Option()
+	option, err := c.Option()
 	switch {
 	case err != nil:
 		return "an unusable credential (" + err.Error() + ")"
