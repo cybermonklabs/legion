@@ -1883,7 +1883,6 @@ func (st *State) trimmedRun(suiteID string, id checkRunID) bool {
 }
 
 func (s *Store) foldCheckRun(st *State, observation contracts.CIObservation) (changed bool, decision Decision) {
-	id := checkRunID(observation.CheckRunID)
 	if st.Checks == nil {
 		st.Checks = map[string]Check{}
 	}
