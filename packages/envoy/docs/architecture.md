@@ -3900,6 +3900,7 @@ check the hold themselves.
 
 Dispatch's stand-in: a message past its size bound goes out once more with its payload left out
 (`model.StandInFrame`), under the same message id, dedupe key and project, and one WARN line names it.
+Only the stand-in of an event's copy that the role service refused takes a new message id ("The role service repeats a refusal", below).
 Each copy that Dispatch addresses to one session or keeps for a role leaves 8 KiB of the max payload
 free (`native.OriginHeaderRoomBytes`), so that a later copy of it has room for the subject it was first
 published on (`Envoy-Origin-Subject`). The outbox's bus client holds each send to that by the subject it
@@ -3928,7 +3929,7 @@ A send that the batch never made is none, such as one that the hold's deadline o
 A reason of `maybe_stored` stays whatever a later try hears, since a session that has gone may have the copy.
 At `listener` only a forward leaves that doubt, a kept copy's handover among them: no session reads the outbox's own keep.
 The first expiry notice takes the first try and the doubt over into `outbox_role_copy_expiries`, and each keep-again leaves its reason on its own row there.
-The deletion pass keeps a role's row until a day after the event was published, so that the first notice finds it (`store.DeleteUnlistedRecipients`).
+The deletion pass keeps a role's row until 96 hours after the event was published, and after it was last kept again for the role (`store.RoleRecipientRetention`): the role service's last word on a copy can come 72 hours after the publication, and the row also holds the newest id that a copy took.
 The comment gives the first try, or the first keep where no try failed before it, and says that the time is not known where an older build may have tried the copy (`first_try_unknown`).
 The commit's recipient writer sets `first_try_unknown` to false.
 With recipient recording at commit off, the outbox sets it when it inserts the role's row, from the event as its batch read it: a counted attempt or any reached or refused destination means an older build may have tried.
@@ -3980,18 +3981,69 @@ It keeps the listener's send route; after its turn comes, the relay checks that 
 `internal/dispatch/rolesend` holds the rules that both sides follow.
 Each try of one attempt has the
 same key, so the stream drops a repeat: `publish.<dedupe id>` for a post, by the id that the attempt's
-intent holds, and the event's own dedupe key for an event's copy. A copy that is kept again has a
-publication id of its own (`bus.KeptAttemptMsgID`).
+intent holds, and the event's own dedupe key for an event's copy.
+
+The role service repeats a refusal or an end for 72 hours to every send under the same id.
+So what goes again after one goes under a new id of one form, `envoybus.KeptAttemptMsgID` with a number from 2 up, and keeps its dedupe key:
+
+- **An event's copy** takes its number from one counter for the event and the role, `publication_number` on the role's row of `event_recipients`.
+  A refusal that lets the copy go again raises it, and so does each keep-again, whichever way Dispatch sends to roles.
+  The number is recorded before the copy goes out under it, so a crash in between sends the same id again.
+  An expiry notice raises it to its own number, since a crash after a keep was stored leaves that number in the notice alone.
+- **At most one new id a minute** goes out for one event and role (`newIDEvery`).
+  A copy that has to wait for it holds back the later copies for its role, and a claim of the controller role does not shorten the wait.
+- **An event that is too large** goes again without its payload, and the row notes that (`payload_left_out`): every later copy then leaves the payload out too, since two copies under one id must be the same.
+  Where a keep-again is refused as too large, its smaller copy goes a minute later.
+- **A person's Retry of a message** goes under a new id only where an earlier attempt in the same mode was refused or ended (`role_send_ended`).
+  Its number is that of the first attempt after the newest such end, and the Retry fixes it as it opens the attempt.
+  A Retry beside a send that is still open, or after one without an answer, keeps the old id and so stays a repeat.
+- **A person's Retry of a mention** always has a key of its own (`model.CommentMentionIdempotencyKey`), so it needs no number.
+
+After `unavailable`, or no answer, the first send may be stored, so the same id goes again.
+After `ended`, only a person's Retry goes out.
+
 An event's copy uses the publisher hold's deadline.
 The answer decides:
 
 | Answer | What Dispatch does |
 | --- | --- |
 | `delivered`, `stored` | The send is settled. |
-| `refused` | The send ends with a comment. `forbidden_caller` and `topic_not_in_project` are faults of the deployment, so they end nothing, and the send is tried again. |
+| `refused` | The send ends with a comment. `forbidden_caller` and `topic_not_in_project` are faults of the deployment, so they end nothing, and the send is tried again. An event that is `too_large` goes again without its payload, and one of the controller feed after `session_stopped`, each under a new id. |
 | `ended` | An earlier try was stored and has ended since. The send ends with a comment, and nothing of it is sent again. |
 | `unavailable` | The send is tried again: a post on the relay's back-off, and an event's copy on the outbox's, counted under `role_service`, each until its limit. |
 | A post's send limit passes before its request starts | Nothing is sent. The post's window is decided again, counted under `send_window`, with the INFO line `dispatch outbox: event waits for its post's send window`, not as a wait for the role service. |
+
+The end of a message that the role service held itself comes as a notice with `final_reason`: `expired`, `recipient_refused`, or a word that this release does not know.
+It names a copy in the role service's own store, so Dispatch checks it against its own record and not against the kept lane: the event has the role among its published destinations and the notice has its dedupe key, or an attempt of the post for the role has the notice's event id.
+Such a notice ends the message in the transaction that records it, with the undelivered comment and no keep-again.
+It also ends an attempt that Dispatch shows as `sent` and that has no reply, since the role service hands a message to a live holder and ends it only by the holder's receipt or by this notice; the comment then says which session was sent it, and that no read was recorded.
+The notice and the answer `ended` tell of one end: they have the same words, and whichever comes second finds nothing to end.
+A notice that comes before the relay has recorded the answer waits for it in `kept_delivery_expiries`.
+A notice without `final_reason` is the listener's, and the keep-again follows.
+
+There the role service alone says who holds a role, too (`RoleReader`, `internal/dispatch/envoy`).
+The API and the outbox ask it before each decision about one role, and state Dispatch's scope with each question (`Envoy-Role-Authority`), since it answers none without it.
+A read that it cannot answer is an error that is tried again, and never says that nobody holds the role.
+The lists of agents and the route status of issues read every held role at once and join them to the listener's list: such a role belongs to its session there and to no other, and every other role keeps the holder that the listener's list gives it.
+A holder that the listener's list does not have is no holder there.
+Where one page of that read fails, the lists answer as they do when the listener's list cannot be read.
+
+Each new holder of a role gets a higher epoch, and so does each new process of one holder.
+Dispatch stores the epoch beside the session of each attempt for a role (`holder_epoch`), and for each role the highest epoch that has acted (`role_epochs`).
+A reply to a message for the role, a send that ends `delivered` and the record of an event's copy each raise it in their own transaction (`internal/dispatch/rolefence`), whose lock on the role's row puts two of them in order.
+An effect with a lower epoch is a former holder's, and does not count as the role's:
+
+- Its reply, or its report that it cannot do the work, is refused with `409 ROLE_HOLDER_SUPERSEDED`, and nothing is written.
+- Its copy has still arrived, so the send ends. The attempt names no session, and the graph no holder.
+
+A holder that has started again has an old epoch on its older messages.
+So before the reply route refuses an epoch that Dispatch stored, it asks the role service: the session that still holds the role answers under its present epoch, and where the role service gives no answer the reply gets `503 ENVOY_UNAVAILABLE`.
+An attempt that a build without epochs wrote has none, and is judged without one.
+
+`POST /api/v2/me/capability-checks` never asks the role service: it judges all its steps in one transaction, and a silent service would hold that transaction's connection.
+For a session's own attempt it compares the stored epoch with the role's and raises nothing (`rolefence.Check`).
+Where a later holder has acted, the step is `at-call` with `ROLE_HOLDER_SUPERSEDED` and not denied, since the session can hold the role again at a higher epoch.
+An attempt that names another session, or none, is `at-call`, as it is at `listener`.
 
 An event's role-recipient row records its first failed try and the reason of each later one.
 Once `last_try_reason` is `maybe_stored`, no later try clears it, so a comment after a lost answer says that Dispatch does not know whether the copy arrived.
@@ -4000,7 +4052,7 @@ An `ended` answer keeps Envoy's own account of how the copy ended.
 
 Envoy keeps a copy for a silent holder too, so only a holder that could not be read holds an event back.
 Dispatch measures no send that it hands to the role sender: the answer `too_large` alone says that one is too large.
-An event's copy then goes once more with its payload left out, under the same id, and only a refusal of that copy ends it.
+An event's copy then goes once more with its payload left out, under a new id, and only a refusal of that copy ends it.
 A comment or a message that is too large for the role service ends undelivered.
 An event of the controller feed goes to a running session alone (`connected_only`): while none holds the role it waits, with no attempt counted.
 

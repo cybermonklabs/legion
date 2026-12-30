@@ -34,7 +34,9 @@ func TestTheRoleServiceNeedsAMachineID(t *testing.T) {
 		{"service with an empty id", "service", " ", "ENVOY_MACHINE_ID is required"},
 		{"service with a dot in the id", "service", "example.dispatch", "ENVOY_MACHINE_ID is no id"},
 		{"service with an id", "service", "dispatch", ""},
-		{"service with a slash in the id", "service", "a/b", ""},
+		{"service with a slash in the id", "service", "a/b", "ENVOY_MACHINE_ID is no id"},
+		{"service with a backslash in the id", "service", `a\b`, "ENVOY_MACHINE_ID is no id"},
+		{"listener with an id", "listener", "dispatch", ""},
 		{"listener without an id", "listener", "", ""},
 		{"listener with a dot in the id", "listener", "example.dispatch", ""},
 		{"no setting", "", "", ""},
@@ -52,9 +54,12 @@ func TestTheRoleServiceNeedsAMachineID(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the start was refused: %v", err)
 			}
-			want, id := roleDeliveryListener, ""
+			want, id := roleDeliveryListener, row.machineID
 			if row.delivery == roleDeliveryService {
-				want, id = roleDeliveryService, row.machineID
+				want = roleDeliveryService
+			}
+			if row.delivery == roleDeliveryListener {
+				id = bus.ListenerSpelling(id)
 			}
 			if boot.RoleDelivery != want || boot.RoleCaller.MachineID != id {
 				t.Errorf("the server delivers by %q as %q, want %q as %q", boot.RoleDelivery, boot.RoleCaller.MachineID, want, id)
@@ -104,86 +109,82 @@ func grantedBy(public string, permissions ...natsgrant.Permissions) testnats.Gra
 
 func TestARoleSendGetsItsAnswerUnderItsReplyPrefix(t *testing.T) {
 	t.Parallel()
-	for _, id := range []string{"dispatch", "a/b"} {
-		t.Run(id, func(t *testing.T) {
-			t.Parallel()
-			ctx := testwait.Context(t)
-			boot := resolveWith(t, map[string]string{roleDeliverySetting: roleDeliveryService, machineIDSetting: id})
-			sends, err := natsgrant.RoleDispatch(id)
-			if err != nil {
-				t.Fatal(err)
-			}
-			seed, public := testnats.User(t)
-			serviceSeed, servicePublic := testnats.User(t)
-			hub := testnats.StartGranted(t, grantedBy(public, natsgrant.Dispatch(id), sends), grantedBy(servicePublic, natsgrant.RoleService()))
+	const id = "dispatch"
+	ctx := testwait.Context(t)
+	boot := resolveWith(t, map[string]string{roleDeliverySetting: roleDeliveryService, machineIDSetting: id})
+	sends, err := natsgrant.RoleDispatch(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, public := testnats.User(t)
+	serviceSeed, servicePublic := testnats.User(t)
+	hub := testnats.StartGranted(t, grantedBy(public, natsgrant.Dispatch(id), sends), grantedBy(servicePublic, natsgrant.RoleService()))
 
-			serving, err := bus.Dial("envoy-role-service", []string{hub.URL()}, testnats.SeedOnly(serviceSeed), bus.WithInboxPrefix(natsgrant.RoleServiceInbox))
-			if err != nil {
-				t.Fatalf("connect the role service: %v", err)
-			}
-			t.Cleanup(serving.Close)
-			var served logtest.Buffer
-			endpoint, err := roleserver.Serve(serving, storingRoleSender{}, nil, roleserver.NewSends(metrics.New()), slog.New(slog.NewJSONHandler(&served, nil)))
-			if err != nil {
-				t.Fatalf("serve the role service: %v", err)
-			}
-			t.Cleanup(func() { _ = endpoint.Stop(ctx) })
-			if err := serving.FlushWithContext(ctx); err != nil {
-				t.Fatal(err)
-			}
-			admin := testnats.Connect(t, hub.AdminURL)
-			requests, err := admin.SubscribeSync(boot.RoleCaller.Subject)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := admin.FlushWithContext(ctx); err != nil {
-				t.Fatal(err)
-			}
+	serving, err := bus.Dial("envoy-role-service", []string{hub.URL()}, testnats.SeedOnly(serviceSeed), bus.WithInboxPrefix(natsgrant.RoleServiceInbox))
+	if err != nil {
+		t.Fatalf("connect the role service: %v", err)
+	}
+	t.Cleanup(serving.Close)
+	var served logtest.Buffer
+	endpoint, err := roleserver.Serve(serving, storingRoleSender{}, nil, roleserver.NewSends(metrics.New()), slog.New(slog.NewJSONHandler(&served, nil)))
+	if err != nil {
+		t.Fatalf("serve the role service: %v", err)
+	}
+	t.Cleanup(func() { _ = endpoint.Stop(ctx) })
+	if err := serving.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	admin := testnats.Connect(t, hub.AdminURL)
+	requests, err := admin.SubscribeSync(boot.RoleCaller.Subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
 
-			client, err := connectRoleService(boot.RoleCaller, []string{hub.URL()}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)))
-			if err != nil {
-				t.Fatalf("connect Dispatch to the role service: %v", err)
-			}
-			t.Cleanup(client.Close)
-			sender := dispatchenvoy.NewRoleSender(boot.RoleCaller, client, clock.Real(), slog.New(slog.DiscardHandler))
-			const role, key = "INFRA.reviewer", "publish.a-post"
-			message := contracts.Message{Source: "dispatch", Text: "look at this"}
-			answer := sender.Send(ctx, rolesend.Request{
-				Role: role, PublicationID: key, Projects: []string{"INFRA"},
-				Envelope: contracts.MessageEnvelope(message, contracts.RoleTopicPrefix+role, key),
-			})
-			if want := (rolesend.Answer{Outcome: rolesend.Stored, EventID: "evt-stored"}); answer != want {
-				state, words := client.ReplyState()
-				t.Fatalf("the send answered %+v, want %+v; the replies are %s %s; the role service logged %s", answer, want, state, words, served.String())
-			}
-			request, err := requests.NextMsgWithContext(ctx)
-			if err != nil {
-				t.Fatalf("read Dispatch's request: %v", err)
-			}
-			if prefix := "_INBOX_envoy.dispatch." + id + ".roles."; !strings.HasPrefix(request.Reply, prefix) {
-				t.Errorf("Dispatch takes its answer on %s, want it under %s", request.Reply, prefix)
-			}
+	client, err := connectRoleService(boot.RoleCaller, []string{hub.URL()}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)))
+	if err != nil {
+		t.Fatalf("connect Dispatch to the role service: %v", err)
+	}
+	t.Cleanup(client.Close)
+	sender := dispatchenvoy.NewRoleSender(boot.RoleCaller, client, clock.Real(), slog.New(slog.DiscardHandler))
+	const role, key = "INFRA.reviewer", "publish.a-post"
+	message := contracts.Message{Source: "dispatch", Text: "look at this"}
+	answer := sender.Send(ctx, rolesend.Request{
+		Role: role, PublicationID: key, Projects: []string{"INFRA"},
+		Envelope: contracts.MessageEnvelope(message, contracts.RoleTopicPrefix+role, key),
+	})
+	if want := (rolesend.Answer{Outcome: rolesend.Stored, EventID: "evt-stored"}); answer != want {
+		state, words := client.ReplyState()
+		t.Fatalf("the send answered %+v, want %+v; the replies are %s %s; the role service logged %s", answer, want, state, words, served.String())
+	}
+	request, err := requests.NextMsgWithContext(ctx)
+	if err != nil {
+		t.Fatalf("read Dispatch's request: %v", err)
+	}
+	if prefix := "_INBOX_envoy.dispatch." + id + ".roles."; !strings.HasPrefix(request.Reply, prefix) {
+		t.Errorf("Dispatch takes its answer on %s, want it under %s", request.Reply, prefix)
+	}
 
-			for _, foreign := range []string{"_INBOX.example", "_INBOX_envoy.dispatch." + id + ".outbox.example"} {
-				answers, err := admin.SubscribeSync(foreign)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := admin.PublishMsg(&natsgo.Msg{Subject: request.Subject, Reply: foreign, Data: request.Data}); err != nil {
-					t.Fatal(err)
-				}
-				testwait.Eventually(t, "the role service to drop the same request with its reply on "+foreign, func() bool {
-					return strings.Contains(served.String(), `"reply":"`+foreign+`"`)
-				})
-				for _, conn := range []*natsgo.Conn{serving, admin} {
-					if err := conn.FlushWithContext(ctx); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if pending, _, err := answers.Pending(); err != nil || pending != 0 {
-					t.Errorf("%d answers came on %s (%v), want none", pending, foreign, err)
-				}
-			}
+	for _, foreign := range []string{"_INBOX.example", "_INBOX_envoy.dispatch." + id + ".outbox.example"} {
+		answers, err := admin.SubscribeSync(foreign)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := admin.PublishMsg(&natsgo.Msg{Subject: request.Subject, Reply: foreign, Data: request.Data}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Eventually(t, "the role service to drop the same request with its reply on "+foreign, func() bool {
+			return strings.Contains(served.String(), `"reply":"`+foreign+`"`)
 		})
+		for _, conn := range []*natsgo.Conn{serving, admin} {
+			if err := conn.FlushWithContext(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if pending, _, err := answers.Pending(); err != nil || pending != 0 {
+			t.Errorf("%d answers came on %s (%v), want none", pending, foreign, err)
+		}
 	}
 }

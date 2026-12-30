@@ -192,7 +192,7 @@ var jobs = [...]struct {
 	jobDeferredIndexMigrations:        {"deferred index migrations", workerRole, nil, nil},
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
-	jobNATSAccess:                     {"NATS access", workerRole, nil, nil},
+	jobNATSAccess:                     {"NATS access", apiRole | workerRole, nil, nil},
 }
 
 func leaseCallersOf(set roles.Set) []string {

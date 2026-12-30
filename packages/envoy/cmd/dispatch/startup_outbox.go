@@ -79,7 +79,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.Windows = outboxWindows
 		deps.EventsPublished = outboxEventsPublished
 		deps.Metrics = met
-		deps.RoleSender = startup.roleSender
+		deps.RoleSender, deps.RoleHolders = startup.roleSender, startup.roleHolders
 	}
 	running := outbox.New(deps)
 	if replyPath != nil {
@@ -111,7 +111,7 @@ func logCopiesOwedBeforeIntents(ctx context.Context, database *store.Store) {
 }
 
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
-	deps := outbox.Deps{Store: database}
+	deps := outbox.Deps{Store: database, RoleHolders: startup.roleHolders}
 	if startup.natsClient != nil {
 		holders := roles.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
 		deps.RoleClaims, deps.Sessions = holders, holders

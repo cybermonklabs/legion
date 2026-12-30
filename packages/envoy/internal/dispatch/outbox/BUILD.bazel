@@ -58,6 +58,7 @@ go_library(
         "role.go",
         "role_expiry.go",
         "role_expiry_notices.go",
+        "role_send_number.go",
         "role_service.go",
         "role_tries.go",
         "role_undelivered_comment.go",
@@ -79,12 +80,14 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
         "//packages/envoy/internal/dispatch/recipients",
         "//packages/envoy/internal/dispatch/retry",
+        "//packages/envoy/internal/dispatch/rolefence",
         "//packages/envoy/internal/dispatch/rolesend",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/subjectnames",
@@ -144,6 +147,7 @@ go_test(
         "event_ids_restore_test.go",
         "event_share_nats_test.go",
         "expects_reply_never_false_test.go",
+        "final_notice_test.go",
         "issue_subject_test.go",
         "kept_role_mention_order_test.go",
         "lane_batch_state_test.go",
@@ -189,6 +193,7 @@ go_test(
         "release1_seed_test.go",
         "release1_senders_test.go",
         "role_address_bound_test.go",
+        "role_epoch_test.go",
         "role_expiry_bounds_test.go",
         "role_expiry_copy_test.go",
         "role_expiry_delivery_test.go",
@@ -196,6 +201,8 @@ go_test(
         "role_expiry_terminal_test.go",
         "role_expiry_test.go",
         "role_forward_late_test.go",
+        "role_full_service_test.go",
+        "role_holders_test.go",
         "role_keep_next_test.go",
         "role_keep_test.go",
         "role_kept_again_test.go",
@@ -205,6 +212,7 @@ go_test(
         "role_once_test.go",
         "role_retry_copy_test.go",
         "role_send_lines_test.go",
+        "role_send_number_test.go",
         "role_service_ends_test.go",
         "role_test.go",
         "role_undelivered_comment_test.go",
@@ -241,6 +249,7 @@ go_test(
         # step_recorded_test.go captures these under -update and holds them otherwise.
         "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/step-recorded.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/role-lease-read.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/task-dependency-wake.json",  # keep
     ],
     deadline = 300,  # keep
@@ -286,7 +295,9 @@ go_test(
         "//packages/envoy/internal/dispatch/recipients",
         "//packages/envoy/internal/dispatch/recipients/recipientstest",
         "//packages/envoy/internal/dispatch/retry",
+        "//packages/envoy/internal/dispatch/rolefence",
         "//packages/envoy/internal/dispatch/rolesend",
+        "//packages/envoy/internal/dispatch/roleservicetest",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
@@ -303,6 +314,7 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/roles",  # keep
+        "//packages/envoy/internal/roleservice/server",
         "//packages/envoy/internal/rolestore/rolestoretest",
         "//packages/envoy/internal/session",  # keep
         "//packages/envoy/internal/store",  # keep

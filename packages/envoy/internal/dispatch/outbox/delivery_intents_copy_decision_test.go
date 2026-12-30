@@ -352,6 +352,9 @@ func (s *toldRoles) answer(request rolesend.Request) rolesend.Answer {
 	if len(s.next) > 0 {
 		answer, s.next = s.next[0], s.next[1:]
 	}
+	if answer.Holder != "" && answer.HolderEpoch == 0 {
+		answer.HolderEpoch = 1
+	}
 	if answer.EventID == "" && (answer.Outcome == rolesend.Delivered || answer.Outcome == rolesend.Stored) {
 		answer.EventID = request.Envelope.EventID
 	}

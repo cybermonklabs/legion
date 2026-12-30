@@ -39,6 +39,7 @@ var (
 var (
 	deleteRacedSendRefusal    = apicode.Refusal{Condition: apicode.DeleteRacedSend, Code: apicode.DeleteContended}
 	replyNotRecipientRefusal  = apicode.Refusal{Condition: apicode.ReplyNotTheRecipient, Code: apicode.ReplyForbidden}
+	roleHolderFollowedRefusal = apicode.Refusal{Condition: apicode.RoleHolderFollowed, Code: apicode.RoleHolderSuperseded}
 	correctionOfDirectRefusal = apicode.Refusal{Condition: apicode.CorrectionOfDirectMessage, Code: apicode.NotAnIssueMessage}
 )
 

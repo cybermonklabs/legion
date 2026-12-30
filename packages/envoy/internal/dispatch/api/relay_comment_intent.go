@@ -27,6 +27,7 @@ type commentRelay struct {
 	target     ResolvedMention
 	recorded   model.CommentDelivery
 	renewed    attemptClaim
+	epoch      uint64
 }
 
 var commentAttemptLeftToLaterRelease = `
@@ -195,7 +196,7 @@ func (c *commentRelay) answer(_ context.Context, outcome sendOutcome, _ relayAtt
 		}
 	}
 	if outcome.reached != "" {
-		answered.sessionID = &outcome.reached
+		answered.sessionID, c.epoch = &outcome.reached, outcome.reachedEpoch()
 	}
 	return relayAnswer{outcome: outcome, claim: c.renewed, answered: answered, handOn: true}, nil
 }
@@ -231,10 +232,25 @@ func (c *commentRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle)
 	if answered {
 		sessionID, resolveError = in.answered.sessionID, in.answered.resolveError
 	}
+	epoch := c.epoch
+	if answered && epoch != 0 {
+		if err := lockCommentAttemptTx(ctx, tx, intent.PostID, intent.Target, in.claim.attempt); err != nil {
+			return settledAttempt{}, err
+		}
+		superseded, err := c.s.raiseRole(ctx, tx, intent.Target, epoch)
+		if err != nil {
+			return settledAttempt{}, err
+		}
+		if superseded != "" {
+			sessionID, epoch = nil, 0
+		}
+	}
 	row, err := core.ScanCommentDelivery(tx.QueryRow(ctx, `
 		update comment_deliveries d
 		set envelope_id = $5, state = $6, error = $7, duplicate = $8,
 		    session_id = case when $10::boolean then $11::text else d.session_id end,
+		    holder_epoch = case when not $10::boolean then d.holder_epoch when $13::bigint > 0 then $13::bigint
+		                        when d.session_id = $11::text then d.holder_epoch end,
 		    resolve_error = case when $10::boolean then $12::text else d.resolve_error end
 		from delivery_intents i
 		where i.id = $9 and i.state = 'pending'
@@ -244,7 +260,7 @@ func (c *commentRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle)
 		returning d.comment_id::text, d.target, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.resolve_error, d.reply_id::text, d.created_at`,
 		intent.PostID, intent.Target, in.claim.attempt, in.claim.claimedAt,
 		in.envelopeID, in.attemptState, in.failure, in.duplicate, intent.ID,
-		answered, sessionID, resolveError,
+		answered, sessionID, resolveError, epoch,
 	))
 	return c.settled(row, true), err
 }
@@ -318,10 +334,11 @@ func (s *server) recordCommentIntentResolution(
 		`,
 			    delivery = $4,
 			    session_id = coalesce(session_id, $5),
+			    holder_epoch = case when session_id is null and $5::text is not null then nullif($8::bigint, 0) else holder_epoch end,
 			    resolve_error = $6`,
 		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and `+intentClaimHeldHere("$7"),
 		inboxsql.CommentDeliveryColumns+", claimed_at", "$7"),
-		comment.ID, target.Target, claim.attempt, target.Delivery, target.SessionID, resolveError, intent.ID),
+		comment.ID, target.Target, claim.attempt, target.Delivery, target.SessionID, resolveError, intent.ID, target.holderEpoch),
 		&renewed.claimedAt, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.CommentDelivery{
@@ -360,7 +377,8 @@ func (s *server) undoStoppedMentionResolution(
 		}
 		if _, err := tx.Exec(ctx, `
 			update comment_deliveries
-			set delivery = $4, session_id = $5, resolve_error = $6
+			set delivery = $4, session_id = $5, resolve_error = $6,
+			    holder_epoch = case when $5::text is not null then holder_epoch end
 			where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
 			  and delivery = $7 and session_id is not distinct from $8 and resolve_error is not distinct from $9
 			  and `+intentClaimHeldHere("$10"),

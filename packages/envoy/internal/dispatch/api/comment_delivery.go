@@ -43,6 +43,7 @@ type ResolvedMention struct {
 	attemptSessionID string
 	redirect         *handoffRedirect[ResolvedMention]
 	unheldRole       string
+	holderEpoch      uint64
 }
 
 func (s *server) resolveMentionTarget(ctx context.Context, target, delivery string) ResolvedMention {
@@ -57,6 +58,7 @@ func resolvedMention(target, delivery string, found deliveryTarget) ResolvedMent
 	item := ResolvedMention{
 		Target: target, Delivery: delivery, ResolveError: found.resolveError,
 		title: found.title, attemptSessionID: found.sessionID, unheldRole: found.unheldRole,
+		holderEpoch: found.holderEpoch,
 	}
 	if found.redirect != nil {
 		item.redirect = &handoffRedirect[ResolvedMention]{
@@ -110,6 +112,8 @@ type resolvedDelivery struct {
 	directSend     *listenerwire.DirectSend
 	deadline       func() time.Time
 	checked        bool
+
+	publicationNumber *int
 }
 
 type preparedDelivery struct {
@@ -289,7 +293,10 @@ func keptRoleAttempt(target, sessionID, state string) bool {
 	return sessionID == "" && state == model.DeliveryStateQueued && strings.HasPrefix(target, "role:")
 }
 
-type keptRoleReplier struct{ target, holder string }
+type keptRoleReplier struct {
+	target, holder string
+	epoch          uint64
+}
 
 func (k keptRoleReplier) takes(target, sessionID, state, session string) bool {
 	return k.holder != "" && k.holder == session && k.target == target && keptRoleAttempt(target, sessionID, state)
@@ -313,7 +320,7 @@ func (s *server) keptRoleHolder(ctx context.Context, target string) (keptRoleRep
 	if holder.State != dispatchenvoy.StateLive {
 		return keptRoleReplier{}, nil
 	}
-	return keptRoleReplier{target: target, holder: holder.SessionID}, nil
+	return keptRoleReplier{target: target, holder: holder.SessionID, epoch: holder.HolderEpoch}, nil
 }
 
 func (s *server) keptMentionReplier(ctx context.Context, commentID string, attempt int, target *string) (keptRoleReplier, error) {
@@ -872,10 +879,22 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var roleReply roleHolderReply
-	var err error
-	if core.FitsIntegerColumn(input.Attempt) {
-		roleReply, err = s.roleHolderReplyOf(r, actor, r.PathValue("id"), `
+	by, err := s.commentReplier(r, actor, input)
+	if err == nil {
+		err = s.answerForRole(r.Context(), actor, by, func(by roleReplier) string {
+			return s.answerCommentAttempt(w, r, input, actor, by)
+		})
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+	}
+}
+
+func (s *server) commentReplier(r *http.Request, actor model.Actor, input commentReplyInput) (roleReplier, error) {
+	if !core.FitsIntegerColumn(input.Attempt) {
+		return roleReplier{}, nil
+	}
+	reply, err := s.roleHolderReplyOf(r, actor, r.PathValue("id"), `
 		select m.target, d.session_id
 		from comment_mentions m
 		left join comment_deliveries d on d.comment_id = m.comment_id and d.target = m.target and d.attempt = $3
@@ -883,17 +902,16 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		order by m.target
 		limit 1
 	`, input.Target, input.Attempt)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
-
-	kept, err := s.keptMentionReplier(r.Context(), r.PathValue("id"), input.Attempt, input.Target)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return roleReplier{}, err
 	}
+	kept, err := s.keptMentionReplier(r.Context(), r.PathValue("id"), input.Attempt, input.Target)
+	return roleReplier{reply: reply, kept: kept}, err
+}
+
+func (s *server) answerCommentAttempt(
+	w http.ResponseWriter, r *http.Request, input commentReplyInput, actor model.Actor, by roleReplier,
+) (superseded string) {
 	tx, err := s.Begin(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -970,10 +988,11 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	var requestedBy *model.Actor
+	var storedEpoch uint64
 	attempt, err := core.ScanCommentDelivery(tx.QueryRow(r.Context(), `
-		select `+inboxsql.CommentDeliveryColumns+`, requested_by
+		select `+inboxsql.CommentDeliveryColumns+`, requested_by, coalesce(holder_epoch, 0)
 		from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update
-	`, comment.ID, target, input.Attempt), &requestedBy)
+	`, comment.ID, target, input.Attempt), &requestedBy, &storedEpoch)
 	if err != nil {
 		if core.Unaddressed(err) {
 			core.WriteError(w, r, apicode.CommentNotFound, "comment delivery not found")
@@ -982,13 +1001,21 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	epoch, takesKept := by.epochFor(attempt.Target, core.Deref(attempt.SessionID), attempt.State, actor.ID, storedEpoch)
+	if superseded, err = s.raiseRole(r.Context(), tx, attempt.Target, epoch); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if superseded != "" {
+		return
+	}
 	pinnedKept := false
-	if kept.takes(attempt.Target, core.Deref(attempt.SessionID), attempt.State, actor.ID) {
+	if takesKept {
 		pinned, err := core.ScanCommentDelivery(tx.QueryRow(r.Context(), `
-			update comment_deliveries set session_id = $4
+			update comment_deliveries set session_id = $4, holder_epoch = nullif($5::bigint, 0)
 			where comment_id = $1 and target = $2 and attempt = $3 and session_id is null and state = 'queued'
 			returning `+inboxsql.CommentDeliveryColumns,
-			comment.ID, attempt.Target, input.Attempt, actor.ID,
+			comment.ID, attempt.Target, input.Attempt, actor.ID, epoch,
 		))
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			s.WriteHandlerError(w, r, err)
@@ -1013,7 +1040,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			}
 		}
 	}
-	if !attemptIsFor(core.Deref(attempt.SessionID), actor.ID) && !intentNamesActor && !roleReply.allows(attempt.Target) {
+	if !attemptIsFor(core.Deref(attempt.SessionID), actor.ID) && !intentNamesActor && !by.reply.allows(attempt.Target) {
 		core.WriteError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
 	}
@@ -1211,6 +1238,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	s.PublishUnnamed(r.Context(), receipts...)
 	s.StoreBodyDisplayTrees(r.Context(), reply.ID, reply.Body)
 	core.WriteJSON(w, http.StatusCreated, core.CommentWriteResponse{ShapedComment: texttrees.NewShapedComment(reply, texttrees.Wanted(r)), AskWaitingOn: waitingOn})
+	return ""
 }
 
 func replyReceiptActor(requestedBy *model.Actor, author model.Actor) model.Actor {

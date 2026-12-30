@@ -269,6 +269,9 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		if input.Clock != nil {
 			options = append(options, envoy.WithClock(input.Clock))
 		}
+		if input.RoleHolders != nil {
+			options = append(options, envoy.WithRoleHolders(input.RoleHolders))
+		}
 		directory = envoy.New(envoyURL, options...)
 	}
 	gitHub, err := newGitHubDeps(input.GitHubDepsInput, input.Store)

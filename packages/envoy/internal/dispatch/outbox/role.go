@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -87,9 +88,10 @@ type roleForward struct {
 	// roles.ForwardFenceAge (forward), and the batch's record dates the role's claim by it
 	// (deliveredGraph).
 	resolvedAt time.Time
-	// keepAttempt is the attempt a keep stores its copy for (bus.KeptAttemptMsgID): 0 or 1 for a
-	// batch's own keep, and the attempt after the one whose copy expired for a keep the expiry pass
-	// makes again (keepExpiredCopiesAgain). Every other forward ignores it.
+	// keepAttempt is the number of the copy's id (bus.KeptAttemptMsgID): 0 or 1 for the first, and the
+	// number after the newest that a copy took for a keep the expiry pass makes again
+	// (keepExpiredCopiesAgain) and for a copy that Envoy's role service refused (takeNewID). A forward
+	// that the listener makes to a holder ignores it.
 	keepAttempt int
 	service     *serviceSend
 }
@@ -138,18 +140,15 @@ func eventRoleForward(deps Deps, event *batchEvent, role string, result roleReso
 	return forward
 }
 
-// resolveRole resolves role's holder as the outbox reads it, within ctx: the role and session
-// buckets directly (Deps.RoleClaims, Deps.Sessions), and the holder judged by the state its own
-// last registration puts it in, with a holder that is not answering logged and its claim left
-// exactly as it is. A resolution a store missing beside ENVOY_STREAMS_OPERATOR_MADE=1 stops is
-// logged too, since its error names the store and the step that makes it. It is the one resolution
-// a batch's open (resolveRoleHolders) and the handover behind a keep (handOverKept) share, so the
-// liveness rule and those lines are written once.
+// resolveRole resolves role's holder as the outbox reads it, within ctx: from Deps.RoleHolders where
+// that is set, else from the role and session buckets directly (Deps.RoleClaims, Deps.Sessions), with
+// the holder judged by the state its own last registration puts it in. A holder that is not answering
+// is logged and its claim left exactly as it is. A resolution a store missing beside
+// ENVOY_STREAMS_OPERATOR_MADE=1 stops is logged too, since its error names the store and the step that
+// makes it. It is the one resolution a batch's open (resolveRoleHolders) and the handover behind a keep
+// (handOverKept) share, so the liveness rule and those lines are written once.
 func resolveRole(ctx context.Context, deps Deps, role string) (roles.Resolution, error) {
-	if deps.RoleClaims == nil || deps.Sessions == nil {
-		return roles.Resolution{}, errNoRoleReaders
-	}
-	resolution, err := roles.ResolveHolder(ctx, deps.RoleClaims, deps.Sessions, role)
+	resolution, err := readRoleHolder(ctx, deps, role)
 	switch {
 	case errors.Is(err, bus.ErrStreamNotMade), errors.Is(err, bus.ErrBucketMissing):
 		slog.Error("dispatch outbox: a role's holder cannot be read while a store it needs is missing", "role", role, "error", err)
@@ -159,6 +158,34 @@ func resolveRole(ctx context.Context, deps Deps, role string) (roles.Resolution,
 			"last_seen", resolution.LastSeen, "claim_released", false)
 	}
 	return resolution, err
+}
+
+func readRoleHolder(ctx context.Context, deps Deps, role string) (roles.Resolution, error) {
+	if deps.RoleHolders != nil {
+		return leasedRoleHolder(ctx, deps.RoleHolders, role)
+	}
+	if deps.RoleClaims == nil || deps.Sessions == nil {
+		return roles.Resolution{}, errNoRoleReaders
+	}
+	return roles.ResolveHolder(ctx, deps.RoleClaims, deps.Sessions, role)
+}
+
+func leasedRoleHolder(ctx context.Context, holders dispatchenvoy.RoleHolders, role string) (roles.Resolution, error) {
+	holder, err := holders.Holder(ctx, role)
+	if errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
+		return roles.Resolution{State: roles.Unclaimed}, nil
+	}
+	if err != nil {
+		return roles.Resolution{}, err
+	}
+	resolution := roles.Resolution{
+		State: roles.Lapsed, Holder: holder.SessionID, HolderState: session.State(holder.State),
+		LastSeen: holder.LastSeen, HolderEpoch: holder.Epoch,
+	}
+	if holder.State == dispatchenvoy.StateLive {
+		resolution.State = roles.Live
+	}
+	return resolution, nil
 }
 
 // resolveRoleHolders resolves the holder of every role a batch's events route to and have not

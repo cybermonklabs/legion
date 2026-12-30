@@ -240,6 +240,7 @@ type chainSend struct {
 	handedOff     bool
 	published     string
 	triedAt       time.Time
+	newIDWait     time.Duration
 }
 
 func busHandedOff(err error) bool {
@@ -491,6 +492,18 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			inflight = append(inflight, c)
 			return
 		}
+		if forward := send.dest.forward; forward != nil && forward.service != nil {
+			if send.newIDWait = send.event.newIDWait(send.dest.role, deps.now()); send.newIDWait > 0 {
+				send.answer = failedAnswer(errNewIDWaits)
+				inflight = append(inflight, c)
+				return
+			}
+			sends := send.event.roleSends[send.dest.role]
+			if forward.keepAttempt = sends.Number; sends.PayloadLeftOut && send.standIn == nil {
+				standIn := standInEnvelope(send.envelope())
+				send.standIn = &standIn
+			}
+		}
 		// D4: for a copy of an event whose comment has delivery intents, evaluate the comment's
 		// mention attempts right now, after any mention intent ahead of it on this chain settled.
 		// The decision is made once and kept (chainSend.intentDecided), so the stand-in of a copy
@@ -658,6 +671,12 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				break
 			}
 			deps.replaceRefused(send, err)
+			if refused, tooLarge := send.dest.forward.refusedUnderID(err); refused {
+				if err := deps.takeNewID(ctx, send, tooLarge); err != nil {
+					send.state, send.err = failed, err
+					break
+				}
+			}
 			if stopped || ctx.Err() != nil {
 				send.state = lost
 				break
@@ -671,8 +690,17 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			send.state = lost
 			send.connection = errors.Is(err, bus.ErrUnavailable)
 			stopped = true
+		case errors.Is(err, errNewIDWaits):
+			send.state = waiting
 		case errors.Is(err, errNoRunningController):
 			send.state = waiting
+			if refused, tooLarge := send.dest.forward.refusedUnderID(err); refused {
+				if err := deps.takeNewID(ctx, send, tooLarge); err != nil {
+					send.state, send.err = failed, err
+					break
+				}
+				send.newIDWait = send.event.newIDWait(send.dest.role, deps.now())
+			}
 		default:
 			// Counted under the reason the send came to (countPublishFailure): a send the server
 			// refused under this connection's own publish permissions is a denial; a forward NATS

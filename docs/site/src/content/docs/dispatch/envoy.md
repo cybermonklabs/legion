@@ -915,6 +915,10 @@ of the role has run. Each field is left out when it is false, and the send and p
 `404`s never carry it. An edge listener, which hands nothing off, sets neither, and Dispatch reads
 a field that a listener of an earlier release leaves out as false.
 
+With `DISPATCH_ROLE_DELIVERY=service`, Dispatch asks Envoy's role service who holds a role, and not the listener.
+The lists of agents and an issue's route status then show each role that the role service serves with the session that holds it there, and every other role as the listener's list has it.
+Once a later holder of the role has acted for it, a former holder's answer to a message for the role is refused with `409 ROLE_HOLDER_SUPERSEDED`, and nothing is written.
+
 After a session's `404` with `handoff`, Dispatch sends to that session through the listener,
 whatever the delivery mode, and the attempt records the listener's answer: `sent` to that session
 when the listener hands the message off, and the reply the daemon posts as that session answers
@@ -942,6 +946,8 @@ When that hour ends with no session taking it, Dispatch keeps the event for the 
 A session that holds the role by then is sent it instead.
 If the third keep also ends with no session taking it, Dispatch stops and writes one comment.
 When the role service itself serves the role, its mailbox keeps the event for up to 72 hours while no holder confirms it.
+Dispatch does not keep such an event again: once the role service says that it has ended, Dispatch writes the comment.
+An event that is too large for Envoy goes out again without its payload, at once the first time, and a minute later where that happens to a copy that is kept again.
 Dispatch also stops retrying a role's copy 72 hours after its first try, before it sends again, whichever side serves the role.
 That end writes the same comment.
 An event of the controller feed has no retry limit.
@@ -956,6 +962,9 @@ the server's log has the rest.
 
 A comment or a message to a role gets such a comment too when it ends undelivered.
 It can end when a kept copy expires, the role service gives a final refusal, or Dispatch gets no final answer before its retry deadline.
+A post that Dispatch shows as sent can end too, when the role service says that no session confirmed it in 72 hours or that the session refused it.
+The comment then names the session that was sent it.
+A post with a reply gets no such comment.
 Dispatch stops retrying a post to a role at most 72 hours after its first try.
 A comment or a message to another target keeps its existing bound: at most 24 hours after its write when first tried in that day, and otherwise at most 72 hours from the earlier of its write and its attempt's creation.
 A post to a role that Dispatch never tried follows that same rule until its first try.
@@ -964,6 +973,8 @@ The comment is on the issue or the project document that the post is on.
 It names the post and the role, says when Dispatch first tried to send the post, when it stopped and why, and what to do.
 Where one of the tries may have arrived, the comment says that Dispatch does not know whether the post reached the role.
 Dispatch writes none for a post that was deleted, for a mention that an edit took out, and for a post whose later attempt is on its way or arrived.
+After such an end a person's Retry goes out as a new message.
+A Retry of a message to a role whose earlier send is still open, or got no answer, adds no second copy; a Retry of a mention always sends the comment again.
 A role of another project is not named in this comment either.
 
 ### What a restored session gets

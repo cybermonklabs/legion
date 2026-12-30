@@ -5,6 +5,7 @@ package testserver
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
@@ -14,6 +15,7 @@ type postsTestOptions struct {
 	NoAgentPublisher bool
 	SessionCopyForm  subjectnames.SessionCopyForm
 	RoleSender       rolesend.Sender
+	RoleHolders      dispatchenvoy.RoleHolders
 }
 
 func postsTestInput(options postsTestOptions) api.PostsDepsInput {
@@ -24,5 +26,5 @@ func postsTestInput(options postsTestOptions) api.PostsDepsInput {
 	case agentPublisher == nil:
 		agentPublisher = api.NewAgentPublishRecorder()
 	}
-	return api.PostsDepsInput{AgentPublisher: agentPublisher, SessionCopyForm: options.SessionCopyForm, RoleSender: options.RoleSender}
+	return api.PostsDepsInput{AgentPublisher: agentPublisher, SessionCopyForm: options.SessionCopyForm, RoleSender: options.RoleSender, RoleHolders: options.RoleHolders}
 }

@@ -272,6 +272,7 @@ type KeptCopyExpiry struct {
 	DroppedAt          int64  `json:"dropped_at"`
 	ForwardUnconfirmed bool   `json:"forward_unconfirmed,omitempty"`
 	KeepFor            string `json:"keep_for,omitempty"`
+	FinalReason        string `json:"final_reason,omitempty"`
 }
 
 func (n KeptCopyExpiry) CopyKind() KeptCopyKind {

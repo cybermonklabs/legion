@@ -417,6 +417,9 @@ func collectRoleDelivery(env settingValues, boot *bootConfig, problems *settingP
 	boot.RoleDelivery = cmp.Or(env.get(roleDeliverySetting), roleDeliveryListener)
 	switch boot.RoleDelivery {
 	case roleDeliveryListener:
+		if caller, err := dispatchenvoy.NewRoleCaller(bus.ListenerSpelling(boot.MachineID)); err == nil {
+			boot.RoleCaller = caller
+		}
 		return
 	case roleDeliveryService:
 	default:
@@ -432,8 +435,11 @@ func collectRoleDelivery(env settingValues, boot *bootConfig, problems *settingP
 		return
 	}
 	caller, err := dispatchenvoy.NewRoleCaller(boot.MachineID)
+	if err == nil && bus.ListenerSpelling(boot.MachineID) != boot.MachineID {
+		err = errors.New("the NATS auth service lets an id with a slash or a backslash send to roles, but not read who holds one")
+	}
 	if err != nil {
-		problems.invalid(machineIDSetting, fmt.Errorf("%s is no id for %s=%s: the role service takes one word with no dot: %w", machineIDSetting, roleDeliverySetting, roleDeliveryService, err))
+		problems.invalid(machineIDSetting, fmt.Errorf("%s is no id that the role service takes: %w", machineIDSetting, err))
 		return
 	}
 	boot.RoleCaller = caller

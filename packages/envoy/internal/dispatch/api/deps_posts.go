@@ -2,6 +2,7 @@ package api
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
@@ -12,5 +13,6 @@ type PostsDepsInput struct {
 	AgentPublisher  core.AgentPublisher
 	SessionCopyForm subjectnames.SessionCopyForm
 	// RoleSender sends what is for a role; nil leaves it to the listener. See Deps.RoleSender.
-	RoleSender rolesend.Sender
+	RoleSender  rolesend.Sender
+	RoleHolders dispatchenvoy.RoleHolders
 }

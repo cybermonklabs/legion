@@ -36,6 +36,7 @@ go_library(
         "read_role.go",
         "request.go",
         "restore.go",
+        "role_epochs.go",
         "rollback.go",
         "runs.go",
         "second.go",

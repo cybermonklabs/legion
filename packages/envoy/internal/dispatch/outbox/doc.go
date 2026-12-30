@@ -18,10 +18,18 @@
 // copy for a silent holder as it does for a role that nobody holds, so only a holder that could not be
 // read holds a copy back. The controller feed alone waits for a running controller.
 //
+// A copy that the service delivered raises the epoch of its role in the transaction of its record
+// (raiseEpochs). Where a later holder of the role has already acted, the event has still reached the
+// role, and the graph is not told that the former holder holds it.
+//
 // A copy that the service did not take is a wait of its own event (roleServiceWait), and never an
 // error of the bus: bus.ErrUnavailable says that the bus is away, and stops the batch. A copy that is
 // kept again waits for the answer of the one before it for the same role (keepAgainInTurn), so that
 // the role reads its events in order.
+//
+// The service repeats a refusal for 72 hours to every send under the same id. So a copy that may go again
+// after one takes the next number of its event and role before it goes out (takeNewID), at most once a
+// minute, and a copy that is kept again takes the number after the newest (expiryClaimQuery).
 //
 // A copy that the service gave up ends before its batch is recorded (endUntakenSends): the refused
 // destination and the comment about it commit together. That transaction locks the event's issue or
