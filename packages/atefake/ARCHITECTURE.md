@@ -58,9 +58,11 @@ The fake matches the pinned fork in three areas:
    The fork resolves and validates the tag before attempting to insert the actor.
    A missing actor template or egress policy parent is a failed precondition.
    `UpdateActor` refuses an actor that is being deleted.
-   The handlers turn these outcomes into codes and messages with the fork's own error mappers,
-   copied and compared in the same way from `cmd/ateapi/internal/controlapi` and `cmd/ateapi/internal/store`,
-   and an `apierror` from any layer reaches the caller with its own code and message, as the fork's server interceptor returns it.
+   The handlers turn most of these outcomes into codes and messages with the fork's own error mappers,
+   copied and compared in the same way from `cmd/ateapi/internal/controlapi` and `cmd/ateapi/internal/store`.
+   The messages that the fork's handlers write inline, such as `Actor %s already exists`, `Actor %s is being deleted`
+   and `EgressPolicy for actor %s not found`, are typed by hand with the fork's text, and `TestCopiesMatchTheFork` does not compare them.
+   An `apierror` from any layer reaches the caller with its own code and message, as the fork's server interceptor returns it.
 
 3. Calls and states.
    The RPCs that Legion's actor runtime, session owners and recovery tests use:
@@ -70,13 +72,15 @@ The fake matches the pinned fork in three areas:
    with the actor states of `ateapi.proto` and the paging, placement and revert rules above.
 
 Outside these three areas the fake claims no parity: other RPCs return `Unimplemented`, and it checks no caller's identity.
-Inside them, three differences remain:
+Inside them, four differences remain:
 
 - Lifecycle, local-process, worker and injected-fault errors carry the fake's own messages, and no reply carries the fork's `x-server-elapsed-us` trailer.
 
 - The fork caps each call at 10 minutes (`cmd/ateapi/internal/server/server.go`), and the fake has no cap, so a call that a `Hold` gate stops waits until the gate is released, the caller gives up or the fake stops.
 
 - Lists sort names by byte order, while the fork's SQL `ORDER BY name` uses its database's collation, which can put a name that contains `-` in another place.
+
+- A tagged `CreateActor` for a new name answers `Unimplemented`, where the fork creates the actor from the tag.
 
 ## Build and dependencies
 
