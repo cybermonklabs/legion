@@ -592,6 +592,9 @@ jobs:
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 100
+    permissions:
+      contents: read
+      id-token: write
     env:
       BAZEL_REPOSITORY_CACHE: /tmp/legion-bazel/repository-cache
       LEGION_REPORT_SUFFIX: -${{ matrix.part }}

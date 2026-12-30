@@ -146,6 +146,74 @@ check "the event file keeps its size and is JSON" "$(is "$(wc -c < "$bep/bep.jso
 check "the execution log keeps its size" "$(is "$(zstd -dqc "$bep/test-exec.binpb.zst" | wc -c)" "$plain_size")"
 check "the event file keeps the instance" "$(contains "$(< "$bep/bep.json")" 'rocq/legion-ci')"
 check "a file without them is unchanged" "$(cmp -s "$work/test.xml" "$bep/test-reports/test.xml" && echo true || echo false)"
+check "it leaves no raw or partial copy" "$(is "$(ls -d "$bep".* 2> /dev/null)" '')"
+
+echo "Only finished, redacted files reach the upload directory that ci-build-and-test.sh record leaves:"
+real_python=$(command -v python3)
+real_zstd=$(command -v zstd)
+mkdir "$work/shim" "$work/kill" "$work/broken"
+# The redactor stopped before it starts, as a step timeout or a missing interpreter would stop it.
+printf '%s\n' '#!/usr/bin/env bash' 'if [[ ${1-} == -I && ${2-} == - ]]; then cat > /dev/null; exit 124; fi' \
+  "exec '$real_python' \"\$@\"" > "$work/shim/python3"
+# The redactor killed while it decompresses an execution log.
+printf '%s\n' '#!/usr/bin/env bash' 'if [[ $* == *-d* ]]; then kill -KILL "$PPID"; sleep 1; fi' \
+  "exec '$real_zstd' \"\$@\"" > "$work/kill/zstd"
+# An execution log that zstd cannot read.
+printf '%s\n' '#!/usr/bin/env bash' 'if [[ $* == *-d* ]]; then exit 1; fi' "exec '$real_zstd' \"\$@\"" > "$work/broken/zstd"
+chmod +x "$work/shim/python3" "$work/kill/zstd" "$work/broken/zstd"
+fixture() {
+  mkdir -p "$1/build-service" "$1/bazel-bep"
+  printf 'builds.private.test\n' > "$1/build-service/redact"
+  printf '{"optionsParsed":{"cmdLine":["--remote_executor=grpcs://builds.private.test:443"]}}\n' > "$1/bazel-bep/bep.json"
+  printf 'spawn on builds.private.test\n' | "$real_zstd" -q -o "$1/bazel-bep/test-exec.binpb.zst"
+}
+# How many files of the upload directory, compressed or not, name the value.
+named() {
+  local file count=0
+  while IFS= read -r -d '' file; do
+    if { "$real_zstd" -dqc -- "$file" 2> /dev/null || cat -- "$file"; } | grep -q builds.private.test; then count=$((count + 1)); fi
+  done < <(find "$1/bazel-bep" -type f -print0)
+  echo "$count"
+}
+# How many of the two upload inputs the upload directory holds.
+inputs() {
+  local count=0 file
+  for file in bep.json test-exec.binpb.zst; do
+    if [[ -e $1/bazel-bep/$file ]]; then count=$((count + 1)); fi
+  done
+  echo "$count"
+}
+record() {
+  local status=0
+  env PATH="$2:$PATH" RUNNER_TEMP="$1" TESTED_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+    bash "$script_dir/ci-build-and-test.sh" record github-actions example/fixture/1/1/ci > "$1/record.out" 2>&1 || status=$?
+  echo "$status"
+}
+fixture "$work/record-plain"
+check "control: both upload inputs name the value before the record step" "$(is "$(named "$work/record-plain")" 2)"
+record "$work/record-plain" "$work/bin" > /dev/null
+check "control: an unstopped redaction keeps both upload inputs, and neither names the value" \
+  "$(is "$(named "$work/record-plain"):$(inputs "$work/record-plain")" 0:2)"
+fixture "$work/record-stopped"
+record "$work/record-stopped" "$work/shim" > /dev/null
+check "a redaction stopped before it starts uploads no file that names the value" "$(is "$(named "$work/record-stopped")" 0)"
+check "it uploads the interrupted-redaction marker" "$(is "$(test -s "$work/record-stopped/bazel-bep/REDACTION-INCOMPLETE.txt" && echo yes)" yes)"
+check "it uploads neither raw input" "$(is "$(inputs "$work/record-stopped")" 0)"
+check "it reports the stopped redaction" "$(contains "$(< "$work/record-stopped/record.out")" '::error::build-service.sh: the redaction ended with status 124')"
+fixture "$work/killed"
+killed_status=0
+env PATH="$work/kill:$PATH" RUNNER_TEMP="$work/killed" bash "$script" redact > /dev/null 2>&1 || killed_status=$?
+check "a redaction killed midway exits non-zero" "$(is "$((killed_status != 0))" 1)"
+check "it leaves only the marker to upload" "$(is "$(ls "$work/killed/bazel-bep")" REDACTION-INCOMPLETE.txt)"
+check "a second call finishes it from the raw copy" \
+  "$(RUNNER_TEMP="$work/killed" bash "$script" redact > /dev/null 2>&1 && is "$(named "$work/killed"):$(ls "$work/killed/bazel-bep" | wc -l)" 0:2)"
+fixture "$work/unreadable"
+unreadable_status=0
+env PATH="$work/broken:$PATH" RUNNER_TEMP="$work/unreadable" bash "$script" redact > /dev/null 2> "$work/unreadable.err" || unreadable_status=$?
+check "a file it cannot redact makes it exit 3" "$(is "$unreadable_status" 3)"
+check "it leaves that file out and keeps the others, redacted" \
+  "$(is "$(named "$work/unreadable"):$(LC_ALL=C ls "$work/unreadable/bazel-bep" | tr '\n' ' ')" '0:REDACTION-FAILED.txt bep.json ')"
+check "it names the first failure" "$(contains "$(< "$work/unreadable/bazel-bep/REDACTION-FAILED.txt")" '^test-exec.binpb.zst: zstd exited 1 decompressing')"
 
 echo "redact changes nothing after no sign-in:"
 mkdir -p "$work/runner-unsigned/bazel-bep"

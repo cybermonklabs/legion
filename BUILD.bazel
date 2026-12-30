@@ -130,6 +130,7 @@ tool_harness_test(
         ".github/scripts/build-service.sh",
         ".github/scripts/ci-build-and-test.sh",
         ".github/scripts/ci-oom-kills.sh",
+        ".github/scripts/ci-failed-targets.py",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],

@@ -35,8 +35,8 @@ Keep the file outside this checkout: every file of the checkout is an input of t
 The GitHub Actions workflow builds affected targets and runs their small tests.
 With the repository secret `BUILD_SERVICE`, `.github/scripts/build-service.sh` signs in to the operator's build service with the job's GitHub OIDC token, and each build and test of the "Build and test" step runs its actions there, on instance `rocq/legion-ci`.
 The secret holds the identity provider, the service account, the project of the build service's caller values and the workers' image: names that no file of this public repository may hold. The instance name is not private, and the script holds it.
-Without the secret (a fork's pull request), or in a job without `id-token: write` (main-cache), the step says so and the actions run on GitHub's runner, using the repository owner's Cloudflare cache. Once both are there, a sign-in that fails fails the step.
-Bazel writes its options into the event files and execution logs that CI uploads as a public artifact, so the script replaces each private value in them with x's first.
+The `ci`, `package-part` and `main-cache` jobs and the larger tests grant `id-token: write`. Without the secret (a fork's pull request), or in a job without that permission, the step says so and the actions run on GitHub's runner, with no remote cache. Once both are there, a sign-in that fails fails the step.
+Bazel writes its options into the event files and execution logs that CI uploads as a public artifact, so the script replaces each private value in them with x's first. Until that copy is complete, the upload directory holds only `REDACTION-INCOMPLETE.txt`.
 The merge bot runs the full suite on the deployment's runners. Configure that suite's build service in the deployment.
 
 ## The platforms and the property sets
