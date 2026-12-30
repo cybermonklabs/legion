@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
 )
 
 // TestRouteHooks are the two hooks a load test sets on a route of the table, each under
