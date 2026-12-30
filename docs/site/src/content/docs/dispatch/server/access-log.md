@@ -39,7 +39,7 @@ Join the token line's `grant_id` to `grant` on the broker's `broker: released a 
 
 A log pipe that stops reading holds no request on its access line: the lines wait in a bounded queue, and a goroutine of their own writes them.
 A full queue drops new lines, so an access line is no guarantee, and `envoy_dispatch_access_lines_total` counts each line under `written`, `dropped`, `failed` or `abandoned`.
-No scrape reads `abandoned`: it counts the lines still queued at the end of a shutdown, after the HTTP server has stopped, and one WARN line names their count.
+No scrape reads `abandoned`: it counts the lines still queued at the end of a shutdown, after the HTTP server has stopped, and one WARNING line names their count.
 A SIGKILL or an out-of-memory kill loses the queued lines and counts none.
 Dispatch writes its other log lines synchronously, so a pipe that stops reading still stalls whatever writes one, the shutdown included, until Kubernetes ends the pod at its grace period.
 

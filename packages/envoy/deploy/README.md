@@ -466,7 +466,7 @@ A Dispatch that starts on the restored database makes it before it serves a requ
 One that ran through the restore makes it within 10 seconds while NATS answers, or, where another write holds the project locked for longer, as soon as that write has ended.
 Keep the bucket as it is during a restore of the database: it is the only record of those projects.
 
-Alert on these three WARN lines, and after a restore read each one:
+Alert on these three WARNING lines, and after a restore read each one:
 
 - `dispatch: restored a private project in the database` names a project that is private again, with `found`, what the restored database said of it: `public`, `no project`, or `private, without its switch`.
   Its owner or an administrator decides whether it stays private.
@@ -785,7 +785,7 @@ subjects, on `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events`. Gran
 subject before Dispatch runs that release, to get the narrowed filter: move the hub's
 `envoy-infra` pin (the static `dispatch` user) and the NATS auth service's image to a release that
 holds the grant, and apply both, before Dispatch's image moves. Under an older grant, the create
-is refused: Dispatch logs one WARN per refused try, naming the refused subject, and the NATS
+is refused: Dispatch logs one WARNING per refused try, naming the refused subject, and the NATS
 client's error handler logs one ERROR line naming the denied subject too. Dispatch then creates
 `delivery-events` with generation 2's config (one filter, `notifications.github.>`) at the start
 it read, so it misses no event, and tries generation 3's config again every 15 minutes and at

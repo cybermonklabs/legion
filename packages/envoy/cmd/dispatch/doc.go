@@ -455,11 +455,11 @@
 // connections open now, because the worst case is what reaches the database's max_connections
 // while a release rolls.
 //
-// At or below the budget it starts and logs one INFO line, msg="dispatch: connection budget", with
+// At or below the budget it starts and logs one INFO line, "dispatch: connection budget", with
 // budget, processes, connections_per_process and connections (the product). The two settings are
 // set together: either one alone, or a value that is not a positive integer, refuses startup and
 // names the setting. With neither set, nothing is checked and the server logs
-// msg="dispatch: no connection budget is set" once.
+// "dispatch: no connection budget is set" once.
 //
 // Under envoy-infra's gcp:Dispatch, the component's connectionBudget input sets both settings for
 // each Deployment, counting the processes from that Deployment's replica count and update rule
@@ -780,7 +780,7 @@
 // At each UTC minute boundary the server logs, at INFO, one line for each caller whose time in the
 // minute that ended is more than a tenth of the time charged in that minute, largest first:
 //
-//	time=2026-10-25T05:56:00.003Z level=INFO msg="dispatch: caller share" minute=2026-10-25T05:55:00Z caller_kind=person caller=alice@example.com db_ms=4210 share=0.412 process_db_ms=10218
+//	{"time":"2026-10-25T05:56:00.003Z","severity":"INFO","message":"dispatch: caller share","minute":"2026-10-25T05:55:00Z","caller_kind":"person","caller":"alice@example.com","db_ms":4210,"share":"0.412","process_db_ms":10218}
 //
 // minute is the minute's start. caller_kind and caller are the caller as charged. db_ms is the
 // caller's time in that minute. share is that time over process_db_ms, the process's time, to three

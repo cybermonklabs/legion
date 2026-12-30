@@ -10,9 +10,6 @@ body: |-
   The boot-repair takeover check reads a complete parent-status repair record with both counts
   zero in all three forms before starting the processes.
 
-  Readers that `main` added after 21 December may still take slog's text alone, until the server's
-  log format changes.
-
   To go back, revert the merge of #10477.
 time: 2026-12-20T00:10:00Z
 custom:
