@@ -951,7 +951,7 @@ export function useRenderedMarkdown(
             <Card host={host} key={`ask-${preserving ? portalKey(host.header) : host.key}`} />
           ))),
       ...paragraphHosts.map(({ element, ordinal, paragraph }) =>
-        createPortal(paragraph.render(ordinal), element, `paragraph-${portalKey(element)}`)
+        createPortal(paragraph.children(ordinal), element, `paragraph-${portalKey(element)}`)
       ),
     ],
   };

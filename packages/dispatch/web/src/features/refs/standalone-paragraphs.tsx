@@ -4,7 +4,7 @@ import { createContext, type ReactNode } from "react";
 export interface StandaloneParagraph {
   readonly kind: string;
   readonly placement: "after" | "replace";
-  readonly render: (ordinal: number) => ReactNode;
+  readonly children: (ordinal: number) => ReactNode;
 }
 
 export type ClassifyStandaloneParagraph = (

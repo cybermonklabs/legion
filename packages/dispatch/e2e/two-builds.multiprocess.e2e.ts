@@ -270,7 +270,7 @@ async function seedEveryRoute(): Promise<Seeded> {
     name: "rollout.txt",
   });
   const document = await createProjectDocument("CORE", {
-    content: `# Handbook\n\n${shown.document}\n`,
+    content: `# Handbook\n\n${shown.document}\n\ndispatch://issues?project=CORE\n`,
     name: "handbook.md",
   });
   const priority = await createPriority({
@@ -424,6 +424,8 @@ const conversationTreeChunk = /^\/assets\/ConversationTreeTab-[A-Za-z0-9_-]+\.js
 
 const treeViewChunk = /^\/assets\/TreeViewTab-[A-Za-z0-9_-]+\.js$/;
 
+const issueQueryTableChunk = /^\/assets\/IssueQueryTable-[A-Za-z0-9_-]+\.js$/;
+
 function treeRow(page: Page, row: string): Locator {
   return page.locator(`[data-conversation-tree] [data-tree-row="${row}"]`);
 }
@@ -444,6 +446,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const threadsTab = [...dist.files.keys()].some((file) => threadsTabChunk.test(file));
   const drawsTree = [...dist.files.keys()].some((file) => conversationTreeChunk.test(file));
   const drawsTreeViews = [...dist.files.keys()].some((file) => treeViewChunk.test(file));
+  const drawsIssueQueries = [...dist.files.keys()].some((file) => issueQueryTableChunk.test(file));
   return [
     {
       after: async (page) => {
@@ -790,9 +793,18 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/pipeline",
     },
     {
-      loads: ["editor"],
+      loads: ["editor", "issue-query-table"],
       route: "/projects/:key/documents/:slug",
-      shows: (page) => openDocument(page, shown.document),
+      shows: (page) => {
+        const content = openDocument(page, shown.document);
+        if (!drawsIssueQueries) return content;
+        return [
+          ...content,
+          page
+            .getByRole("table", { name: "Issues: Project CORE table" })
+            .getByText(shown.issue, { exact: true }),
+        ];
+      },
       url: `/projects/CORE/documents/${seed.document}`,
     },
     {

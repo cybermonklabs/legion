@@ -36,7 +36,7 @@ export const classifyIssueQueryParagraph: ClassifyStandaloneParagraph = (source)
   return {
     kind: "issue-query",
     placement: "replace",
-    render: (ordinal) => (
+    children: (ordinal) => (
       <Suspense fallback={<LoadingSkeleton label="Loading issues" />}>
         <IssueQueryTable query={query} stateKey={`list${ordinal}`} />
       </Suspense>
@@ -96,7 +96,7 @@ export function DocumentParagraphs({
   return classifyParagraphHosts(lines, classify).map(({ element, ordinal, paragraph }) =>
     createPortal(
       <PopupContainer.Provider value={popupContainer}>
-        <Activity mode={active ? "visible" : "hidden"}>{paragraph.render(ordinal)}</Activity>
+        <Activity mode={active ? "visible" : "hidden"}>{paragraph.children(ordinal)}</Activity>
       </PopupContainer.Provider>,
       element,
       `${paragraph.kind}-${ordinal}`

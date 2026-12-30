@@ -63,7 +63,7 @@ test("the preserving document paint keeps a standalone paragraph outlet through 
     return {
       kind: "issue-query",
       placement: "replace",
-      render: (ordinal) => <span data-testid={`query-${ordinal}`}>Query {ordinal}</span>,
+      children: (ordinal) => <span data-testid={`query-${ordinal}`}>Query {ordinal}</span>,
     };
   };
   const paint = (intro: string, enabled = true) => (
