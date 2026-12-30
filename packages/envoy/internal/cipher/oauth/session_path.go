@@ -3,6 +3,7 @@ package oauth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/url"
 	"slices"
@@ -42,7 +43,8 @@ type PathSettings struct {
 	// ListDiffers answers the parts in which a token's list of projects differs from the one that the
 	// session's connections on sessionpath.Native hold now (sessionlist.Store.Differs).
 	ListDiffers func(ctx context.Context, session string, list sessionlist.List) ([]string, error)
-	// Install is one line with the versions of the programs that can run sessionpath.Native.
+	// Install is one line with the versions of the programs that can run sessionpath.Native. A stack has it
+	// from its first offer of that path on and never drops it, so while it is empty no session is on that path.
 	Install string
 }
 
@@ -136,7 +138,8 @@ func replacedSessions(form url.Values) []string {
 
 // IntrospectStoredPathAs is IntrospectAs with the path of the token's session as it is stored now,
 // whatever the token was told, and why the hub gives the session's program no mail with this token
-// now (oauthwire.Introspection.StoredPath, StoredPathPlace, PathProblem, PathInstall and ListDiffers).
+// now (oauthwire.Introspection.StoredPath, StoredPathPlace, OnlyPath, PathProblem, PathInstall and
+// ListDiffers).
 func (p *Provider) IntrospectStoredPathAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
 	return p.introspectAs(ctx, token, reader, func(error) {}, storedPath)
 }
@@ -165,13 +168,17 @@ func (p *Provider) withStoredPath(ctx context.Context, answer oauthwire.Introspe
 		return answer
 	}
 	_, notASession := ciphertoken.SessionCaller(answer)
+	now := p.validityNow()
+	refused := notASession != nil || ciphertoken.HubRefusal(withValidity(answer, now), now.Sub(asked)) != nil
 	read, login := p.paths.Stored, sessionpath.LoginOf(answer)
 	if asks == servedPath && notASession == nil {
-		now := p.validityNow()
-		read, login.Refused = p.paths.Serves, ciphertoken.HubRefusal(withValidity(answer, now), now.Sub(asked)) != nil
+		read, login.Refused = p.paths.Serves, refused
 	}
-	stored, differs := p.storedPath(ctx, answer, login, read)
+	stored, differs, unread := p.storedPath(ctx, answer, login, read)
 	answer.StoredPath, answer.StoredPathPlace = stored.Path, stored.Place
+	if unread && p.paths.Install == "" && !refused && answer.Path.Path != string(sessionpath.Native) {
+		answer.OnlyPath = string(sessionpath.Legacy)
+	}
 	if notASession != nil {
 		if stored.Path == sessionpath.StoredUnknown || asks == servedPath && stored.Path == sessionpath.StoredNone {
 			answer.PathProblem = string(sessionpath.TryAgain)
@@ -185,10 +192,12 @@ func (p *Provider) withStoredPath(ctx context.Context, answer oauthwire.Introspe
 	return answer
 }
 
-func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspection, login sessionpath.Login, ask func(context.Context, sessionpath.Login) (sessionpath.Standing, error)) (stored sessionpath.Standing, differs []string) {
+// storedPath asks for the path. unread says that nothing about it is known: the question failed, or a restore is
+// not finished. It is false for a stored word that this release does not know.
+func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspection, login sessionpath.Login, ask func(context.Context, sessionpath.Login) (sessionpath.Standing, error)) (stored sessionpath.Standing, differs []string, unread bool) {
 	unknown := sessionpath.Standing{Path: sessionpath.StoredUnknown, Problem: sessionpath.TryAgain}
 	if ask == nil {
-		return unknown, nil
+		return unknown, nil, false
 	}
 	read, cancel := projectaccess.ReadContext(ctx, pathReadLimit, exchangeReadReserve)
 	defer cancel()
@@ -197,16 +206,16 @@ func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspectio
 		if ctx.Err() == nil {
 			slog.Error("broker: an introspection could not read its session's mail path", "session", answer.Session, "error", err)
 		}
-		return unknown, nil
+		return unknown, nil, !errors.Is(err, sessionpath.ErrUnknownPath)
 	}
 	if stored.Path != string(sessionpath.Native) || stored.Problem != "" || stored.Refused {
-		return stored, nil
+		return stored, nil, stored.Path == sessionpath.StoredUnknown
 	}
 	stored.Problem, differs, err = p.listProblem(read, answer.Session, sessionlist.Of(answer))
 	if err != nil && ctx.Err() == nil {
 		slog.Error("broker: an introspection could not read the list of projects that its session holds", "session", answer.Session, "error", err)
 	}
-	return stored, differs
+	return stored, differs, false
 }
 
 func (p *Provider) listProblem(ctx context.Context, session string, list sessionlist.List) (sessionpath.Problem, []string, error) {

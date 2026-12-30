@@ -1,0 +1,14 @@
+# nats-session-only-path-only-where-the-connection-fails: a read of the path that runs out of its time gives no field.
+# package: ./internal/cipher/api/
+# must fail: TestTheOnlyPathIsNamedWhereThePathsCannotBeRead/never_offered/slow/told_legacy
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -206,7 +206,7 @@
+ 		if ctx.Err() == nil {
+ 			slog.Error("broker: an introspection could not read its session's mail path", "session", answer.Session, "error", err)
+ 		}
+-		return unknown, nil, !errors.Is(err, sessionpath.ErrUnknownPath)
++		return unknown, nil, !errors.Is(err, sessionpath.ErrUnknownPath) && !errors.Is(err, context.DeadlineExceeded)
+ 	}
+ 	if stored.Path != string(sessionpath.Native) || stored.Problem != "" || stored.Refused {
+ 		return stored, nil, stored.Path == sessionpath.StoredUnknown

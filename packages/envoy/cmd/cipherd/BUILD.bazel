@@ -222,6 +222,7 @@ _LONG_WAIT_TESTS = [
     "TestAfterARestoreNoSessionIsInBeforeTheOperatorSetItsPath",
     "TestTheBinaryVersionsJudgesTheRecordedMigrationsAndWritesNothing",
     "TestTheBrokerBinaryRelaysAnEdgeListenersRepositories",
+    "TestTheOnlyPathIsNamedWhileThePathsDatabaseIsAway",
 ]
 
 _MULTIPROCESS_LOGIN = "TestLoginLevelHealthOfAnOlderBrokerBesideARefusedGeneration"
@@ -462,6 +463,7 @@ go_test(
         "session_paths_held_live_test.go",
         "session_paths_hub_live_test.go",
         "session_paths_live_test.go",
+        "session_paths_only_live_test.go",
         "session_paths_outage_live_test.go",
         "session_paths_successor_live_test.go",
         "session_paths_typescript_live_test.go",

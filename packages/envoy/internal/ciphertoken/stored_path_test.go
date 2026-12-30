@@ -16,10 +16,10 @@ import (
 func TestAVerifierAsksForTheStoredPathOnlyWhereItIsMadeToAsk(t *testing.T) {
 	const token = "a-token-of-a-session-on-native"
 	type path struct {
-		stored, problem, install, differs string
-		place                             *int64
+		stored, only, problem, install, differs string
+		place                                   *int64
 	}
-	told := path{"native", "another_list", "example-program 1.2.3 or later", "projects access", new(int64(0))}
+	told := path{"native", "legacy", "another_list", "example-program 1.2.3 or later", "projects access", new(int64(0))}
 	for _, row := range []struct {
 		name         string
 		asks         bool
@@ -45,7 +45,7 @@ func TestAVerifierAsksForTheStoredPathOnlyWhereItIsMadeToAsk(t *testing.T) {
 				mu.Unlock()
 				answer := liveToken(caller.jkt, time.Hour)
 				if r.PostForm.Get("envoy_path") == "stored" && !row.brokerBefore {
-					answer.StoredPath, answer.PathProblem, answer.PathInstall, answer.ListDiffers = told.stored, told.problem, told.install, told.differs
+					answer.StoredPath, answer.OnlyPath, answer.PathProblem, answer.PathInstall, answer.ListDiffers = told.stored, told.only, told.problem, told.install, told.differs
 					answer.StoredPathPlace = told.place
 				}
 				_ = json.NewEncoder(w).Encode(answer)
@@ -57,7 +57,7 @@ func TestAVerifierAsksForTheStoredPathOnlyWhereItIsMadeToAsk(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Verify %d: %v", request, err)
 				}
-				if got := (path{decided.StoredPath, decided.PathProblem, decided.PathInstall, decided.ListDiffers, decided.StoredPathPlace}); !reflect.DeepEqual(got, row.want) {
+				if got := (path{decided.StoredPath, decided.OnlyPath, decided.PathProblem, decided.PathInstall, decided.ListDiffers, decided.StoredPathPlace}); !reflect.DeepEqual(got, row.want) {
 					t.Errorf("Verify %d answers the path %+v, want %+v", request, got, row.want)
 				}
 			}
