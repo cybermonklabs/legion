@@ -103,6 +103,31 @@
       "name": "a publish key of another shape",
       "envelope": { "source": "agent", "dedupe_key": "publish.abc" },
       "names": false
+    },
+    {
+      "name": "a program's key in the form of a publish key the listener mints",
+      "envelope": {
+        "source": "program",
+        "dedupe_key": "publish.3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b"
+      },
+      "names": false
+    },
+    {
+      "name": "a program's key in the form of a send key the listener mints",
+      "envelope": {
+        "source": "program",
+        "dedupe_key": "agent.ses_a.3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b"
+      },
+      "names": false
+    },
+    {
+      "name": "a program's key in the form of a GitHub webhook key of its own source event",
+      "envelope": {
+        "source": "program",
+        "source_event_id": "delivery-7",
+        "dedupe_key": "github.delivery-7"
+      },
+      "names": false
     }
   ],
   "outbox_keys": [

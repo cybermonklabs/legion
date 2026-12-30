@@ -1,0 +1,782 @@
+import { expect, test } from "bun:test"
+import { appendFile, readFile, rm } from "node:fs/promises"
+import {
+  AGENT_STREAM_INTERRUPT_ANSWER_MS,
+  AGENT_STREAM_PROTOCOL,
+  agentStreamFramesSubject,
+  legacyAgentSubject,
+  uncapturedTopicWarning,
+} from "@legion/contracts"
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { CaseService } from "@legion/envoy-client/test/role-service"
+import { Timeline } from "@legion/envoy-client/test/timeline"
+import { CLAUDE_STOP_NOT_KNOWN, STOP_NOT_SAVED } from "@legion/pi-shared/stop-told"
+import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
+import { until } from "@legion/test-fixtures/wait"
+import { claudeHostRecordsFile } from "../src/claude-session"
+import { controlSubscription } from "../src/control-subscription"
+import { NO_CONNECTION } from "../src/native-stream"
+import { noInterest, recordingClient, settled } from "./channel-session-harness"
+import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
+import {
+  agentMail,
+  type NativeRun,
+  startNative,
+  startSession,
+  tool,
+  wordsOf,
+} from "./native-session"
+import { isolatePaneEnvironment } from "./pane-environment"
+import { type RoleDesk, StandInEnvoy } from "./stand-in-envoy"
+import {
+  ELSEWHERE,
+  Machine,
+  MESSAGE,
+  personMail,
+  SESSION,
+  sideAnswer,
+  WORDS,
+} from "./stopped-session"
+
+isolatePaneEnvironment()
+
+const TEAM_TOPIC = "notifications.team.platform.all"
+const OTHER_INBOX = legacyAgentSubject("ses_other")
+const QUESTION = "99999999-9999-4999-8999-999999999999"
+const LATER_QUESTIONS = 10
+
+type Replies = RecordedDispatch["replies"]
+
+function serviceDesk(): RoleDesk {
+  const clock = new Timeline(Date.now(), 12)
+  return { clock, service: new CaseService(clock) }
+}
+
+async function relayOpens({ relays }: StandInEnvoy): Promise<void> {
+  await until("the relay to open", () =>
+    relays.some(({ subscriptions }) => subscriptions.has(deliverSubject(SESSION))),
+  )
+}
+
+async function ended(machine: Machine, message: string): Promise<void> {
+  await until("the records to have the message's end", async () =>
+    (await machine.completions()).some(({ identity }) => identity.person?.id === message),
+  )
+}
+
+const answersOf = ({ dispatch }: Machine): readonly unknown[] =>
+  dispatch.replies.map(({ body }) => body["body"])
+
+async function toldBy({ envoy, machine, process }: NativeRun): Promise<Replies> {
+  const { dispatch } = process
+  const told = (): Replies => dispatch.replies.filter(({ path }) => path.includes(MESSAGE))
+  for (let later = 0; later < LATER_QUESTIONS && told().length === 0; later += 1) {
+    const id = crypto.randomUUID()
+    const question = personMail({ id, mode: "btw" })
+    dispatch.stores(question)
+    expect(await envoy.library.give(id, question)).toBe("handled")
+    await ended(machine, id)
+  }
+  return told()
+}
+
+async function during<T>(clock: Timeline, what: string, work: Promise<T>): Promise<T> {
+  let isOver = false
+  const over = (): void => {
+    isOver = true
+  }
+  void work.then(over, over)
+  await until(what, async () => {
+    await clock.runUntil(clock.now() + 100)
+    return isOver
+  })
+  return await work
+}
+
+async function appendRow(
+  machine: Machine,
+  row: Readonly<Record<string, unknown>> & { readonly type: string },
+): Promise<void> {
+  const message = { role: row.type, content: "a row of the conversation" }
+  const line = JSON.stringify({ ...row, sessionId: SESSION, message })
+  await appendFile(machine.transcript(SESSION), `${line}\n`)
+}
+
+async function unlistedMachine(): Promise<Machine> {
+  const machine = await new Machine().create()
+  await appendRow(machine, { type: "user", uuid: "earlier", parentUuid: null })
+  return machine
+}
+
+async function startUnlisted(
+  options: { readonly client?: ReturnType<typeof recordingClient> } = {},
+): Promise<NativeRun> {
+  const native = await startNative({ ...options, machine: await unlistedMachine() })
+  expect(await native.envoy.library.options.host.wholeList()).toBe("not-known")
+  return native
+}
+
+const wishesOf = ({ options, changes }: StandInEnvoy["library"]) => [
+  ...options.start.changes,
+  ...changes,
+]
+
+async function servesOnRelay(
+  { envoy, machine }: NativeRun,
+  card: { readonly name: string; readonly seq: number },
+): Promise<void> {
+  await until("the relay to open", () =>
+    envoy.relays.some(({ subscriptions }) => subscriptions.has(deliverSubject(SESSION))),
+  )
+  envoy.relay.emitRelay(SESSION, {
+    subject: legacyAgentSubject(SESSION),
+    seq: card.seq,
+    raw: agentMail(card.name),
+    reply: "_INBOX.1",
+  })
+  expect(await envoy.relay.settled("_INBOX.1")).toBe("done")
+  expect(await machine.shown(wordsOf(card.name))).toBe(1)
+}
+
+test("a card of the native path shows once, and its repeat shows nothing", async () => {
+  const { envoy, machine } = await startNative()
+  const raw = agentMail("card-1")
+  expect(await envoy.library.give("m-1", raw)).toBe("handled")
+  expect(await machine.shown(wordsOf("card-1"))).toBe(1)
+  expect(await envoy.library.give("m-1", raw)).toBe("handled-before")
+  expect(await machine.shown(wordsOf("card-1"))).toBe(1)
+})
+
+test("a person's message runs as their turn, is accepted once, and does not run again after a kill", async () => {
+  const machine = await new Machine().create()
+  const raw = personMail()
+  machine.dispatch.stores(raw)
+  const { envoy, process } = await startNative({ machine })
+  expect(await envoy.library.give("m-1", raw)).toBe("handled")
+  expect(await machine.shown()).toBe(1)
+  expect(machine.dispatch.accepts).toEqual([`${MESSAGE}#1`])
+  await process.kill()
+
+  machine.dispatch = new RecordedDispatch(machine.dispatch)
+  const next = await startNative({ machine })
+  expect(await next.envoy.library.give("m-1", raw)).toBe("handled-before")
+  expect(await machine.shown()).toBe(1)
+})
+
+test.each([
+  { what: "a side question", mail: { mode: "btw" }, answer: sideAnswer(WORDS), runs: 0 },
+  { what: "a command", mail: { body: "/cost" }, answer: "it ran", runs: 1 },
+] as const)("$what is answered once, also when Envoy repeats it", async (row) => {
+  const { envoy, machine, process } = await startNative()
+  const raw = personMail(row.mail)
+  machine.dispatch.stores(raw)
+  expect(await envoy.library.give("m-1", raw)).toBe("handled")
+  expect(await envoy.library.give("m-1", raw)).toBe("handled-before")
+  await ended(machine, MESSAGE)
+  expect(process.ran).toHaveLength(row.runs)
+  expect(answersOf(machine)).toEqual([expect.stringContaining(row.answer)])
+})
+
+test("a Stop takes back a message that Claude Code has not written, and names it to the person", async () => {
+  const machine = await new Machine().create()
+  const raw = personMail()
+  machine.dispatch.stores(raw)
+  const { envoy, process } = await startNative({ machine })
+  process.harness("has not written it")
+  const word = envoy.library.give("m-1", raw)
+  await until("Claude Code to hold the message", process.holds)
+  expect(await process.stop()).toEqual([MESSAGE])
+  expect(await word).toBe("handled")
+  expect(await machine.shown()).toBe(0)
+  expect(await machine.outcome()).toBe("withdrawn")
+  expect(await envoy.library.give("m-1", raw)).toBe("handled-before")
+  expect(await machine.shown()).toBe(0)
+})
+
+test("a session without a path keeps a follow, and the native path gets it once it opens", async () => {
+  const envoy = new StandInEnvoy()
+  envoy.modes = { kind: "pending" }
+  const started = await startSession({ envoy })
+  const { process } = started
+  const { added, registrationError } = await process.session.follow([ISSUE_MESSAGE_TOPIC])
+  expect(added).toEqual([ISSUE_MESSAGE_TOPIC])
+  expect(registrationError).toBeDefined()
+  const other = await startNative()
+  expect([other.envoy.libraries.length, envoy.libraries.length]).toEqual([1, 0])
+
+  envoy.modes = { kind: "known", takes: ["aside", "steer"] }
+  process.session.capabilitiesChanged()
+  await until("the live view to go over the native path", () => envoy.stream !== NO_CONNECTION)
+  await tool(started, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  const { changes, options } = envoy.library
+  const asked = (): readonly string[] =>
+    [...options.start.changes, ...changes].map(({ topic, kind }) => `${kind} ${topic}`)
+  await until("Envoy to be asked for the later topic", () =>
+    asked().includes(`follow ${TEAM_TOPIC}`),
+  )
+  expect(asked()).toContain(`follow ${ISSUE_MESSAGE_TOPIC}`)
+  expect(await tool(started, "envoy_list", {})).toMatchObject({
+    topics: expect.arrayContaining([ISSUE_MESSAGE_TOPIC]),
+  })
+})
+
+test.each([
+  { how: "in one program", isStopped: false },
+  { how: "with a stop at both moves", isStopped: true },
+])("one list of topics goes from the native path to the relay and back, $how", async (row) => {
+  const machine = await new Machine().create()
+  const registered: (readonly string[])[] = []
+  const client = recordingClient([], {
+    async subscribe({ sessionID, topics }) {
+      registered.push(topics)
+      return { ...noInterest(sessionID), topics: [...topics] }
+    },
+  })
+  const move = async (from: NativeRun, path: "native" | "legacy"): Promise<NativeRun> => {
+    if (row.isStopped) {
+      await from.process.kill()
+      return await startSession({ envoy: new StandInEnvoy(path), machine, client })
+    }
+    await (path === "native" ? from.envoy.moveToNative() : from.envoy.moveToRelay())
+    return from
+  }
+  const native = await startNative({ machine, client })
+  await tool(native, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] }, client)
+  expect(native.envoy.library.changes.map(({ topic, kind }) => [topic, kind])).toEqual([
+    [ISSUE_MESSAGE_TOPIC, "follow"],
+  ])
+  expect(registered).toEqual([])
+
+  const onRelay = await move(native, "legacy")
+  await until("the listener to hold the topic", () =>
+    registered.some((topics) => topics.includes(ISSUE_MESSAGE_TOPIC)),
+  )
+  await servesOnRelay(onRelay, { name: "card-relay", seq: 1 })
+  await tool(onRelay, "envoy_unsubscribe", { topics: [ISSUE_MESSAGE_TOPIC] }, client)
+  await tool(onRelay, "envoy_subscribe", { topics: [TEAM_TOPIC] }, client)
+
+  const before = onRelay.envoy.libraries.length
+  const back = await move(onRelay, "native")
+  await until(
+    "the native path to open again",
+    () => back.envoy.libraries.length > (back === onRelay ? before : 0),
+  )
+  const { options } = back.envoy.library
+  expect(options.start.changes).toEqual([])
+  expect(await options.host.wholeList()).toMatchObject([{ topic: TEAM_TOPIC, kind: "follow" }])
+  expect(await tool(back, "envoy_list", {}, client)).toMatchObject({
+    topics: expect.not.arrayContaining([ISSUE_MESSAGE_TOPIC]),
+  })
+  expect(await back.envoy.library.give("m-1", agentMail("card-relay"))).toBe("handled-before")
+  expect(await machine.shown(wordsOf("card-relay"))).toBe(1)
+})
+
+test.each([
+  { how: "in one program", isStopped: false },
+  { how: "with a stop", isStopped: true },
+])("a follow made before the list came goes to the relay, a taken back one not, $how", async (row) => {
+  const registered: (readonly string[])[] = []
+  const client = recordingClient([], {
+    async subscribe({ sessionID, topics }) {
+      registered.push(topics)
+      return { ...noInterest(sessionID), topics: [...topics] }
+    },
+    getInterest: async (sessionID) => ({ ...noInterest(sessionID), topics: [TEAM_TOPIC] }),
+  })
+  const native = await startUnlisted({ client })
+  await tool(native, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC, TEAM_TOPIC] }, client)
+  await tool(native, "envoy_unsubscribe", { topics: [TEAM_TOPIC] }, client)
+  if (row.isStopped) {
+    await native.process.kill()
+    await startSession({ envoy: new StandInEnvoy("legacy"), machine: native.machine, client })
+  } else await native.envoy.moveToRelay()
+  await until("the listener to hold the topic", () =>
+    registered.some((topics) => topics.includes(ISSUE_MESSAGE_TOPIC)),
+  )
+  expect(registered.flat()).not.toContain(TEAM_TOPIC)
+})
+
+test.each([
+  { when: "in one program", isRestarted: false },
+  { when: "after a restart", isRestarted: true },
+])("Envoy hears of a follow that was taken back before the list came, $when", async (row) => {
+  const first = await startUnlisted()
+  await tool(first, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
+  const [asked] = first.envoy.library.changes
+  if (row.isRestarted) await first.process.kill()
+  const run = row.isRestarted ? await startNative({ machine: first.machine }) : first
+  expect(await tool(run, "envoy_unsubscribe", { topics: [ISSUE_MESSAGE_TOPIC] })).toMatchObject({
+    removed: [ISSUE_MESSAGE_TOPIC],
+  })
+  expect(wishesOf(run.envoy.library)).toMatchObject([
+    { id: asked?.id, topic: ISSUE_MESSAGE_TOPIC, kind: "follow" },
+    { topic: ISSUE_MESSAGE_TOPIC, kind: "unfollow" },
+  ])
+})
+
+test("a follow keeps its id when the session registers again before its list comes", async () => {
+  const run = await startUnlisted()
+  await tool(run, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
+  const [asked] = run.envoy.library.changes
+  await tool(run, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  expect(wishesOf(run.envoy.library)).toMatchObject([
+    { id: asked?.id, topic: ISSUE_MESSAGE_TOPIC },
+    { topic: TEAM_TOPIC },
+  ])
+})
+
+test.each([
+  { what: "that no stream carries", topic: TEAM_TOPIC, isEarly: false, isRegistered: true },
+  { what: "of another inbox", topic: OTHER_INBOX, isEarly: true, isRegistered: false },
+])("a follow without a list, of a topic $what, is told once on the relay", async (row) => {
+  const registered: (readonly string[])[] = []
+  const client = recordingClient([], {
+    async subscribe({ sessionID, topics }) {
+      registered.push(topics)
+      const warnings = topics
+        .filter((topic) => topic === TEAM_TOPIC)
+        .map((topic) => uncapturedTopicWarning(topic, sessionID))
+      return { ...noInterest(sessionID), topics: [...topics], warnings }
+    },
+  })
+  const machine = await unlistedMachine()
+  const envoy = new StandInEnvoy()
+  envoy.modes = { kind: "pending" }
+  const native = await startSession({ envoy, machine, client })
+  if (row.isEarly) await native.process.session.follow([row.topic])
+  envoy.modes = { kind: "known", takes: ["aside", "steer"] }
+  native.process.session.capabilitiesChanged()
+  await until("the native path to open", () => envoy.libraries.length > 0)
+  if (!row.isEarly) await tool(native, "envoy_subscribe", { topics: [row.topic] }, client)
+  await until("Envoy to be asked for the topic", () =>
+    wishesOf(envoy.library).some(({ topic }) => topic === row.topic),
+  )
+  expect(await envoy.library.options.host.wholeList()).toBe("not-known")
+  await native.process.kill()
+
+  const onRelay = await startSession({ envoy: new StandInEnvoy("legacy"), machine, client })
+  await until("the agent to be told", async () => (await machine.shown(row.topic)) > 0)
+  await servesOnRelay(onRelay, { name: "card-1", seq: 1 })
+  await onRelay.process.kill()
+  const before = registered.length
+  const again = await startSession({ envoy: new StandInEnvoy("legacy"), machine, client })
+  await until("the session to register again", () => registered.length > before)
+  await servesOnRelay(again, { name: "card-2", seq: 2 })
+  expect(await machine.shown(row.topic)).toBe(1)
+  expect(registered.flat().includes(row.topic)).toBe(row.isRegistered)
+})
+
+test("the live view's orders come over the native path, and a stop is carried out without a reply", async () => {
+  const { envoy } = await startNative()
+  const warnings: string[] = []
+  const stops: string[] = []
+  const control = controlSubscription({
+    connection: envoy.stream,
+    session: () => SESSION,
+    warn: (text) => warnings.push(text),
+    answer: ({ type }) => JSON.stringify({ answers: type }),
+    async interrupt({ turnId }) {
+      stops.push(turnId)
+      return { v: AGENT_STREAM_PROTOCOL, outcome: "stopped", withdrawn: [] }
+    },
+  })
+  control.start()
+  const answers: string[] = []
+  envoy.order(JSON.stringify({ v: AGENT_STREAM_PROTOCOL, type: "replay" }), answers)
+  await until("the order to be answered", () => answers.length > 0)
+  expect(answers).toEqual([JSON.stringify({ answers: "replay" })])
+  envoy.order(JSON.stringify({ v: AGENT_STREAM_PROTOCOL, type: "interrupt", turnId: "turn-1" }))
+  envoy.order(JSON.stringify({ v: AGENT_STREAM_PROTOCOL, type: "replay" }), answers)
+  await until("the later order to be answered", () => answers.length > 1)
+  expect(stops).toEqual(["turn-1"])
+  control.publish(agentStreamFramesSubject(SESSION), "frame")
+  expect(envoy.library.frames).toContain("frame")
+  expect(warnings).toEqual([])
+  control.stop()
+})
+
+test("a /clear gives the held role and the place of the old session to the new one", async () => {
+  const started = await startNative()
+  const { envoy, machine, process } = started
+  await tool(started, "envoy_role_set", { role: "releaser" })
+  expect(envoy.library.taken).toEqual(["releaser"])
+  const old = envoy.library
+
+  await process.change(ELSEWHERE, "clear")
+  await until("the new session's path to open", () => envoy.library !== old)
+  await until("the role to be asked for", () => envoy.library.wanted.length > 0)
+  expect(envoy.library.wanted[0]).toEqual({ role: "releaser", previous: SESSION })
+  await until("the old session's way to close", () => old.isClosed)
+  expect(old.hasEnded).toBe(true)
+  expect(envoy.requests.at(-1)?.replaces).toEqual([SESSION])
+  await until("the new session to hold the role", () => process.session.role() === "held")
+  expect(await envoy.library.give("m-9", agentMail("card-new", { topic: legacyAgentSubject(ELSEWHERE) }))).toBe("handled")
+  expect(await machine.shown(wordsOf("card-new"), ELSEWHERE)).toBe(1)
+})
+
+test("a session that a resume leaves stays at Envoy, and the next one takes its role and replaces none", async () => {
+  const run = await startNative()
+  const { envoy, process } = run
+  await tool(run, "envoy_role_set", { role: "releaser" })
+  const old = envoy.library
+  await process.change(ELSEWHERE, "resume")
+  await until("the next session's path to open", () => envoy.library !== old)
+  await until("the role to be asked for", () => envoy.library.wanted.length > 0)
+  expect(envoy.library.wanted[0]).toEqual({ role: "releaser", previous: SESSION })
+  expect(envoy.requests.at(-1)?.replaces).toBeUndefined()
+  expect([old.isClosed, old.hasEnded]).toEqual([true, false])
+})
+
+test("a message that the relay has open when the path moves goes back, and runs on the native path", async () => {
+  const machine = await new Machine().create()
+  const raw = personMail()
+  machine.dispatch.stores(raw)
+  machine.dispatch.refusesTakes = { status: 503, code: "UNAVAILABLE" }
+  const { envoy } = await startSession({ envoy: new StandInEnvoy("legacy"), machine })
+  await relayOpens(envoy)
+  const { relay } = envoy
+  const subject = legacyAgentSubject(SESSION)
+  relay.emitRelay(SESSION, { subject, seq: 1, raw, reply: "_INBOX.1" })
+  await until("Dispatch to be asked", () => machine.dispatch.accepts.length > 0)
+  await envoy.moveToNative()
+  expect(await relay.settled("_INBOX.1")).toBe("nak")
+
+  machine.dispatch.refusesTakes = undefined
+  await until("the native path to open", () => envoy.libraries.length > 0)
+  expect(await envoy.library.give("m-1", raw)).toBe("handled")
+  expect(await machine.shown()).toBe(1)
+  expect(machine.dispatch.replies).toEqual([])
+})
+
+test("a side question that waits on the relay when the path moves is refused to no person, and is answered on the native path", async () => {
+  const machine = await new Machine().create()
+  const [taken, question] = [personMail(), personMail({ id: QUESTION, mode: "btw" })]
+  await machine.begun(taken)
+  machine.dispatch.storesAccepted(taken)
+  machine.dispatch.stores(question)
+  const asking = Promise.withResolvers<void>()
+  machine.dispatch.readsWaitFor = asking.promise
+  const { envoy } = await startSession({ envoy: new StandInEnvoy("legacy"), machine })
+  await relayOpens(envoy)
+  const { relay } = envoy
+  const subject = legacyAgentSubject(SESSION)
+  relay.emitRelay(SESSION, { subject, seq: 1, raw: taken, reply: "_INBOX.1" })
+  await until("Dispatch to be asked", () => machine.dispatch.reads.length > 0)
+  relay.emitRelay(SESSION, { subject, seq: 2, raw: question, reply: "_INBOX.2" })
+  await settled()
+  await envoy.moveToNative()
+  expect(await relay.settled("_INBOX.2")).toBe("nak")
+  expect(machine.dispatch.replies).toEqual([])
+
+  const sending = Promise.withResolvers<void>()
+  machine.dispatch.repliesWaitFor = sending.promise
+  asking.resolve()
+  await until("the native path to open", () => envoy.libraries.length > 0)
+  expect(await envoy.library.give("m-2", question)).toBe("handled")
+  expect(answersOf(machine)).toEqual([])
+  sending.resolve()
+  await ended(machine, QUESTION)
+  expect(answersOf(machine)).toEqual([expect.stringContaining(sideAnswer(WORDS))])
+})
+
+async function askedOnTheRelay(raw: string) {
+  const machine = await new Machine().create()
+  machine.dispatch.stores(raw)
+  const answering = Promise.withResolvers<void>()
+  machine.answersWaitFor = answering.promise
+  const run = await startSession({ envoy: new StandInEnvoy("legacy"), machine })
+  await relayOpens(run.envoy)
+  const subject = legacyAgentSubject(SESSION)
+  run.envoy.relay.emitRelay(SESSION, { subject, seq: 1, raw, reply: "_INBOX.1" })
+  const begun = (): readonly string[] => [...machine.asked, ...run.process.ran]
+  await until("the relay to begin", () => begun().length > 0)
+  machine.answersWaitFor = undefined
+  return { ...run, answer: answering.resolve, begun }
+}
+
+test.each([
+  { what: "a side question", body: WORDS, mode: "btw", answer: sideAnswer(WORDS) },
+  { what: "a command", body: "/cost", mode: "steer", answer: "it ran" },
+] as const)("$what that the relay has begun when the path moves is answered once", async (row) => {
+  const { answer, body, mode } = row
+  const raw = personMail({ body, mode })
+  const run = await askedOnTheRelay(raw)
+  const { envoy, machine } = run
+  await envoy.moveToNative()
+  await until("the native path to open", () => envoy.libraries.length > 0)
+  const word = envoy.library.give("m-1", raw)
+  expect(await envoy.library.give("m-2", agentMail("card-behind"))).toBe("handled")
+  run.answer()
+  expect(await word).toBe("handled")
+  await ended(machine, MESSAGE)
+  expect({
+    begun: run.begun(),
+    answers: answersOf(machine),
+    shown: await machine.shown(body),
+  }).toEqual({ begun: [body], answers: [expect.stringContaining(answer)], shown: 0 })
+})
+
+test("a side question that a killed program's relay had asked is one card on the native path, and is not asked again", async () => {
+  const question = personMail({ mode: "btw" })
+  const { machine, process } = await askedOnTheRelay(question)
+  await process.kill()
+
+  machine.dispatch = new RecordedDispatch(machine.dispatch)
+  const { envoy } = await startNative({ machine })
+  expect(await envoy.library.give("m-1", question)).toBe("handled")
+  expect({
+    asked: machine.asked,
+    answers: answersOf(machine),
+    shown: await machine.shown(),
+  }).toEqual({ asked: [WORDS], answers: [], shown: 1 })
+})
+
+test("an answer that a killed program's relay had saved is sent by the native path, and nothing is asked again", async () => {
+  const run = await askedOnTheRelay(personMail({ mode: "btw" }))
+  const { machine, process } = run
+  machine.dispatch.repliesWaitFor = new Promise(() => undefined)
+  run.answer()
+  await until("the answer to be saved", async () => (await machine.owed()).length > 0)
+  await process.kill()
+  expect(answersOf(machine)).toEqual([])
+
+  machine.dispatch = new RecordedDispatch(machine.dispatch)
+  const next = await startNative({ machine })
+  expect(machine.asked).toEqual([WORDS])
+  expect((await toldBy(next)).map(({ body }) => body["body"])).toEqual([
+    expect.stringContaining(sideAnswer(WORDS)),
+  ])
+})
+
+test("the cards that the relay saved as a debt show first at a start on the native path", async () => {
+  const machine = await new Machine().create()
+  const cards = Array.from({ length: 10 }, (_, index) => `card-${index}`)
+  const { envoy, process } = await startSession({ envoy: new StandInEnvoy("legacy"), machine })
+  await relayOpens(envoy)
+  process.harness("took it and lost its row")
+  for (const [index, card] of cards.entries()) {
+    envoy.relay.emitRelay(SESSION, {
+      subject: legacyAgentSubject(SESSION),
+      seq: index + 1,
+      raw: agentMail(card),
+      reply: `_INBOX.${card}`,
+    })
+  }
+  const owed = cards.slice(0, 2)
+  for (const card of owed) expect(await envoy.relay.settled(`_INBOX.${card}`)).toBe("done")
+  await process.kill()
+  const shown = async (): Promise<readonly string[]> => {
+    const texts = await machine.texts()
+    return texts.flatMap((text) =>
+      [...cards, "card-new"].filter((card) => text.includes(wordsOf(card))),
+    )
+  }
+  expect(await shown()).toEqual([])
+
+  const next = await startNative({ machine })
+  expect(await next.envoy.library.give("m-9", agentMail("card-new"))).toBe("handled")
+  expect(await shown()).toEqual([...owed, "card-new"])
+  expect(await next.envoy.library.give("m-1", agentMail("card-0"))).toBe("handled-before")
+  expect(await shown()).toEqual([...owed, "card-new"])
+})
+
+test("two events that come together are two cards, and Envoy hears of each", async () => {
+  const { envoy, machine } = await startNative()
+  const event = (name: string): string =>
+    agentMail(name, { source: "envoy", source_session: undefined, topic: TEAM_TOPIC })
+  const ciWithoutText = {
+    reason: "too_large",
+    kind: "check_run",
+    action: "completed",
+    id: 4711,
+    repository: "acme/widgets",
+    commit: "abc1234",
+  } as const
+  const words = [
+    envoy.library.give("m-1", event("the-build")),
+    envoy.library.give("m-2", event("the-reference"), { ciWithoutText }),
+  ]
+  expect(await Promise.all(words)).toEqual(["handled", "handled"])
+  expect(await machine.shown(wordsOf("the-build"))).toBe(1)
+  expect(await machine.shown(wordsOf("the-reference"))).toBe(0)
+  expect(await machine.shown("acme/widgets at commit abc1234")).toBe(1)
+})
+
+test.each([
+  { state: "that a request carried counts as handled", isAnswered: true, word: "handled-before" },
+  { state: "that no request carried shows again", isAnswered: false, word: "handled" },
+])("after the record is lost, a card $state", async ({ isAnswered, word }) => {
+  const { envoy, machine, process } = await startNative()
+  const raw = agentMail("card-1")
+  expect(await envoy.library.give("m-1", raw)).toBe("handled")
+  await process.kill()
+  await rm(claudeHostRecordsFile(machine.configDir, SESSION))
+  const rows = (await readFile(machine.transcript(SESSION), "utf8")).trimEnd().split("\n")
+  const { uuid: card } = JSON.parse(rows.at(-1) ?? "") as { readonly uuid: string }
+  if (isAnswered) await appendRow(machine, { type: "assistant", uuid: "answer", parentUuid: card })
+  await appendRow(machine, { type: "user", uuid: "another-branch", parentUuid: null })
+
+  const next = await startNative({ machine })
+  expect(await next.envoy.library.give("m-1", raw)).toBe(word)
+  expect(await machine.shown(wordsOf("card-1"))).toBe(isAnswered ? 1 : 2)
+})
+
+test("a repeat in a mode that this session does not take is refused and not shown", async () => {
+  const envoy = new StandInEnvoy()
+  envoy.modes = { kind: "known", takes: ["aside", "steer"] }
+  const { machine } = await startNative({ envoy })
+  const raw = personMail({ mode: "btw" })
+  machine.dispatch.stores(raw)
+  expect(await envoy.library.give("m-1", raw, { handledElsewhere: "maybe" })).toBe("never")
+  expect(await machine.shown()).toBe(0)
+  expect(machine.dispatch.accepts).toEqual([])
+})
+
+test.each([
+  { when: "at once", isSilent: false },
+  { when: "at the next start where Dispatch gave no answer", isSilent: true },
+])("a person hears of a Stop whose end is not known, $when, and the message stays away", async (row) => {
+  const machine = await new Machine().create()
+  const raw = personMail()
+  machine.dispatch.stores(raw)
+  const first = await startNative({ machine })
+  const { envoy, process } = first
+  process.harness("took it and lost its row")
+  const word = envoy.library.give("m-1", raw)
+  await until("Claude Code to hold the message", process.holds)
+  if (row.isSilent) {
+    machine.dispatch.silent = true
+    machine.dispatch.refusesReplies = { status: 503, code: "UNAVAILABLE" }
+  }
+  expect(await process.stop()).toEqual([])
+  expect(await word).toBe("handled")
+  expect(await machine.outcome()).toBe("stop-not-known")
+  const heard = [row.isSilent ? [] : await toldBy(first)]
+  await process.kill()
+
+  machine.dispatch = new RecordedDispatch(machine.dispatch)
+  const next = await startNative({ machine })
+  heard.push(await toldBy(next))
+  const told = [{ body: { attempt: 1, error: CLAUDE_STOP_NOT_KNOWN } }]
+  expect(heard).toMatchObject(row.isSilent ? [[], told] : [told, []])
+  expect(await next.envoy.library.give("m-1", raw)).toBe("handled-before")
+  expect(await machine.shown()).toBe(0)
+})
+
+test("what a Stop did to a message for the session before a /clear is told to its sender in the new session's name", async () => {
+  const machine = await new Machine().create()
+  const raw = personMail()
+  machine.dispatch.stores(raw)
+  const { envoy, process } = await startNative({ machine })
+  const old = envoy.library
+  await process.change(ELSEWHERE, "clear")
+  await until("the old session to end", () => old.hasEnded)
+  await until("the new session's path to open", () => envoy.library !== old)
+  process.harness("took it and lost its row")
+  const word = envoy.library.give("m-1", raw, { from: SESSION })
+  await until("Claude Code to hold the message", process.holds)
+  expect(await process.stop()).toEqual([])
+  expect(await word).toBe("handled")
+  await until("the sender to be told", () => machine.dispatch.replies.length > 0)
+  expect(machine.dispatch.replies).toEqual([
+    {
+      path: expect.stringContaining(MESSAGE),
+      body: expect.objectContaining({
+        actor: { kind: "session", id: ELSEWHERE },
+        attempt: 1,
+        error: CLAUDE_STOP_NOT_KNOWN,
+      }),
+    },
+  ])
+  expect(await machine.shown(WORDS, ELSEWHERE)).toBe(0)
+})
+
+test("a person hears at a later heartbeat of a withdrawal that is saved after the Stop's answer", async () => {
+  const machine = await new Machine().create()
+  const raw = personMail()
+  machine.dispatch.stores(raw)
+  const desk = serviceDesk()
+  const { clock } = desk
+  const envoy = new StandInEnvoy("native", desk)
+  const { process } = await startNative({ machine, envoy, heartbeatMs: 25 })
+  await clock.runUntil(clock.now() + 10_000)
+  process.harness("has not written it")
+  const word = envoy.library.give("m-1", raw)
+  await until("Claude Code to hold the message", process.holds)
+  process.refuses("saves")
+  expect(await during(clock, "the Stop's answer", process.stop())).toEqual([])
+  await clock.runUntil(clock.now() + AGENT_STREAM_INTERRUPT_ANSWER_MS)
+  await settled()
+  expect(machine.dispatch.replies).toEqual([])
+
+  process.refuses("nothing")
+  expect(await during(clock, "the withdrawal to be saved", word)).toBe("handled")
+
+  const later = personMail({ id: QUESTION })
+  machine.dispatch.stores(later)
+  process.startTurn()
+  process.harness("took it and lost its row")
+  const laterWord = envoy.library.give("m-2", later)
+  await until("Claude Code to hold the later message", process.holds)
+  expect(await during(clock, "the later Stop's answer", process.stop())).toEqual([])
+  expect(await during(clock, "the later message's end", laterWord)).toBe("handled")
+  const repliesTo = (id: string): Replies =>
+    machine.dispatch.replies.filter(({ path }) => path.includes(id))
+  await until("the person to hear of the later message", () => repliesTo(QUESTION).length > 0)
+  expect(machine.dispatch.replies).toEqual([...repliesTo(MESSAGE), ...repliesTo(QUESTION)])
+  expect([repliesTo(MESSAGE), repliesTo(QUESTION)]).toMatchObject([
+    [{ body: { attempt: 1, error: STOP_NOT_SAVED } }],
+    [{ body: { attempt: 1, error: CLAUDE_STOP_NOT_KNOWN } }],
+  ])
+  expect(await machine.shown()).toBe(0)
+})
+
+test.each([
+  { when: "after", isSaved: true },
+  { when: "before", isSaved: false },
+])("a silence has its end once, with a kill $when that end is saved", async ({ isSaved }) => {
+  const machine = await new Machine().create()
+  const desk = serviceDesk()
+  const { clock } = desk
+  const start = () => startNative({ machine, envoy: new StandInEnvoy("native", desk) })
+  const lines = async (): Promise<number> => (await machine.texts()).length
+  const reaches = (what: string, count: number): Promise<unknown> =>
+    until(what, async () => {
+      await clock.runUntil(clock.now() + 5_000)
+      return (await lines()) === count
+    })
+
+  const first = await start()
+  first.envoy.library.options.host.tellSession({ kind: "mail-silent", since: clock.now() })
+  await reaches("the agent to hear of the silence", 1)
+  await first.process.kill()
+
+  const endsSaved = async (): Promise<number> =>
+    (await machine.notices()).filter((id) => id.startsWith("outage:over:")).length
+  const saves = (ends: number): Promise<unknown> =>
+    until("the end to be saved", async () => {
+      await clock.runUntil(clock.now() + 5_000)
+      return (await endsSaved()) === ends
+    })
+  const second = await start()
+  if (!isSaved) second.process.refuses("saves")
+  second.envoy.library.options.host.tellSession({ kind: "mail-answers" })
+  await reaches("the agent to hear of its end", 2)
+  if (isSaved) await saves(1)
+  await second.process.kill()
+  expect(await endsSaved()).toBe(isSaved ? 1 : 0)
+
+  const third = await start()
+  third.envoy.library.options.host.tellSession({ kind: "mail-answers" })
+  expect(await third.envoy.library.give("m-1", agentMail("card-1"))).toBe("handled")
+  await saves(1)
+  expect(await lines()).toBe(3)
+
+  third.envoy.library.options.host.tellSession({ kind: "mail-silent", since: clock.now() })
+  await reaches("the agent to hear of the next silence", 4)
+  await third.process.kill()
+  const fourth = await start()
+  fourth.envoy.library.options.host.tellSession({ kind: "mail-answers" })
+  await saves(2)
+  expect(await lines()).toBe(5)
+})
