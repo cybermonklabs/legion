@@ -40,8 +40,6 @@ var BoundedTransactionForTest = core.BoundedTransaction
 
 type CallerWriterForTest = callerWriter
 
-type CheckResultRecordedForTest = checkResultRecorded
-
 var CliBindingStepsForTest = cliBindingSteps
 
 var CommandCallOfForTest = commandCallOf

@@ -669,7 +669,7 @@ func (s *Server) queueReopenAboveEvents(
 					return err
 				}
 				joined.explain(&payload)
-				updated, err := s.queueIssueChangeEvent(ledger, "issue.updated", ParentStatusRuleActor, payload, events.IssueLoginsOf(askrows.RowOpenAsksUnchecked, key))
+				updated, err := s.queueIssueChangeEvent(ledger, model.IssueUpdated, ParentStatusRuleActor, payload, events.IssueLoginsOf(askrows.RowOpenAsksUnchecked, key))
 				if err != nil {
 					return err
 				}

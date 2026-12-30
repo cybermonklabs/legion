@@ -311,8 +311,6 @@ type SuccessorValuesKeyForTest = SuccessorValuesKey
 
 func SuccessorValuesValuesForTest(v *SuccessorValues) map[string][]string { return v.Values }
 
-type UserIssueStateForTest = UserIssueState
-
 var V2AsOfForTest = v2AsOf
 
 var V2IssueListTextKeyNameForTest = v2IssueListTextKey.Name

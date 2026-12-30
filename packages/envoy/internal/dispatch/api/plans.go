@@ -376,8 +376,8 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	// A plan's plan.recorded is a record about its issue that no issue owns, so it moves no issue's sequence.
-	s.commitRecordWrite(w, r, tx, nil, actor, set, model.PlanRecordedEventType, func(changed []string) any {
-		return model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed}
+	s.commitRecordWrite(w, r, tx, set, func(changed []string) model.Event {
+		return model.PlanRecorded.New(model.Event{}, actor, model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed})
 	}, record, eligibility...)
 }
 
@@ -424,8 +424,8 @@ func (s *server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 ) {
 	ctx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	event, err := s.AppendEvent(ctx, tx, model.Event{Type: model.PlanRecordedEventType, Actor: actor,
-		Payload: model.PlanRecordedEventPayload{PlanRecord: record, Changed: workflowstore.RecordFields(set)}})
+	event, err := s.AppendEvent(ctx, tx, model.PlanRecorded.New(model.Event{}, actor,
+		model.PlanRecordedEventPayload{PlanRecord: record, Changed: workflowstore.RecordFields(set)}))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -568,8 +568,8 @@ func (s *server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, t
 	ctx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	record := core.PlanRecord(written)
-	planEvent, err := s.QueueEvent(ledger, model.Event{Type: model.PlanRecordedEventType, Actor: actor,
-		Payload: model.PlanRecordedEventPayload{PlanRecord: record, Changed: workflowstore.RecordFields(set)}})
+	planEvent, err := s.QueueEvent(ledger, model.PlanRecorded.New(model.Event{}, actor,
+		model.PlanRecordedEventPayload{PlanRecord: record, Changed: workflowstore.RecordFields(set)}))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -796,8 +796,8 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.commitRecordWrite(w, r, tx, nil, actor, set, model.PlanRecordedEventType, func(fields []string) any {
-		return model.PlanRecordedEventPayload{PlanRecord: record, Changed: fields}
+	s.commitRecordWrite(w, r, tx, set, func(fields []string) model.Event {
+		return model.PlanRecorded.New(model.Event{}, actor, model.PlanRecordedEventPayload{PlanRecord: record, Changed: fields})
 	}, reply)
 }
 
