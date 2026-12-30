@@ -1186,16 +1186,23 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 		r.update(session, `{"sessionUpdate":"current_mode_update","currentModeId":"auto"}`)
 		conn := r.dial().conn
 		lines := bufio.NewReader(conn)
-		offered := call[struct {
-			Can struct {
-				Meta map[string]legionacp.ExtensionSet `json:"_meta"`
-			} `json:"agentCapabilities"`
-		}](r.connect(), acp.AgentMethodInitialize, map[string]any{"protocolVersion": 1}).Can.Meta[legionacp.KeyExtensions]
 		var used strings.Builder
-		asks := func(request string) {
+		var called []string
+		asks := func(text string) {
 			t.Helper()
-			used.WriteString(strings.ReplaceAll(request, "L/", "dev.theorem.legion/"))
-			if _, err := conn.Write([]byte(strings.ReplaceAll(request, "L/", "dev.theorem.legion/") + "\n")); err != nil {
+			text = strings.ReplaceAll(text, "L/", "dev.theorem.legion/")
+			used.WriteString(text)
+			var asked struct {
+				ID     any
+				Method string
+			}
+			if err := json.Unmarshal([]byte(text), &asked); err != nil {
+				t.Fatal(err)
+			}
+			if asked.ID != nil {
+				called = append(called, asked.Method)
+			}
+			if _, err := conn.Write([]byte(text + "\n")); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -1223,13 +1230,15 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 			used.WriteString(texts[0])
 		}
 
-		asks(`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1}}`)
-		gets(`{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentInfo":{"name":"program","version":"7"},"authMethods":[],"agentCapabilities":{
-			"auth":{},"mcpCapabilities":{},"promptCapabilities":{},"sessionCapabilities":{},"_meta":{"dev.theorem.legion":{"version":1,
-				"methods":["session/attach","_session/history"],"requests":["L/actingFor","L/access"],"update":["L/line","L/turn"],
-				"prompt":[],"notifications":[],"newSession":[],"loadSession":[]}}}}}`)
-		used.Reset()
-		asks(`{"jsonrpc":"2.0","id":"j","method":"session/attach","params":{"clientInfo":{"name":"envoy","version":"1"},"historyPolicy":"pending_only","_meta":{"L/actingFor":"person:ana@example.com","L/access":"write"}}}`)
+		hello := call[acp.InitializeResponse](r.connect(), acp.AgentMethodInitialize, map[string]any{"protocolVersion": 1})
+		if hello.ProtocolVersion != 1 || hello.AgentInfo == nil || hello.AgentInfo.Name != "program" || hello.AgentInfo.Version != "7" {
+			t.Fatalf("initialize names version %d and the program %+v, want version 1 and program 7", hello.ProtocolVersion, hello.AgentInfo)
+		}
+		var offered legionacp.ExtensionSet
+		if err := hello.AgentCapabilities.Meta.Get(legionacp.KeyExtensions, &offered); err != nil {
+			t.Fatal(err)
+		}
+		asks(`{"jsonrpc":"2.0","id":"j","method":"session/attach","params":{"clientInfo":{"name":"envoy","version":"1"},"historyPolicy":"pending_only","_meta":{"L/access":"write"}}}`)
 		gets(`{"jsonrpc":"2.0","id":"j","result":{"sessionId":"ses-1","historyPolicy":"pending_only","_meta":{"L/log":"b2e0","L/logStart":946684800000,"L/first":1,"L/last":3,"L/turn":"9c41","L/state":[
 			{"sessionId":"ses-1","update":{"sessionUpdate":"current_mode_update","currentModeId":"auto"},"_meta":{"L/line":3,"L/at":946684800000}}]}}}`)
 		asks(`{"jsonrpc":"2.0","id":2,"method":"_session/history","params":{"sessionId":"ses-1","from":1,"to":2}}`)
@@ -1251,9 +1260,14 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 		r.hub.Close("stopped")
 		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_session_ended","reason":"stopped"},"_meta":{"L/line":6,"L/at":946684800000}}}`)
 
-		for _, word := range slices.Concat(offered.Methods, offered.Requests, offered.Update) {
+		for _, word := range slices.Concat(offered.Methods, offered.Requests, offered.Prompt, offered.NewSession, offered.LoadSession, offered.Update, offered.Notifications) {
 			if !strings.Contains(used.String(), `"`+word+`"`) {
 				t.Errorf("the hub offers %s, and nothing here shows it", word)
+			}
+		}
+		for _, method := range called {
+			if !slices.Contains(offered.Methods, method) {
+				t.Errorf("the hub answers %s and does not offer it", method)
 			}
 		}
 	})

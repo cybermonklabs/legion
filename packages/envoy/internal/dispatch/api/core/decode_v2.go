@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -247,7 +248,7 @@ func (schema *QuerySchema) collect(typ reflect.Type, index []int) error {
 			}
 			continue
 		}
-		if !PublicWireField(field) {
+		if !apiform.OnWire(field) {
 			continue
 		}
 		if !tagged {
@@ -517,7 +518,7 @@ func (schema QuerySchema) HoldIncludedPage(query reflect.Value, values map[strin
 		return queryRefusalf(apicode.InvalidLimit, "limit must be one integer from 1 to %d with %s%s",
 			IncludedPageMax, includeMembersText(named, "and"), RendersEachRowText(named))
 	case !given:
-		limit.SetInt(int64(includedPageDefault(bounds)))
+		limit.SetInt(int64(IncludedPageDefault(bounds)))
 	}
 	return nil
 }

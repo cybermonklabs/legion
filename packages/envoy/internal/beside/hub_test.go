@@ -46,7 +46,7 @@ type hub struct {
 	sources      string
 	refuses      map[string]bool
 	fates        map[string]string
-	late         func()
+	late         func(legionacp.SteeringResult)
 	clients      map[*hubClient]bool
 	joins        []legionacp.AttachParams
 	asked        int
@@ -133,6 +133,13 @@ func (h *hub) serve(c *hubClient) {
 	}
 }
 
+// What the launcher answers to a message that comes for the running turn.
+var (
+	wentIn   = legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}
+	mayStart = legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonNoRunningTurn}
+	stopped  = legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: "stopped"}
+)
+
 func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 	var idle func()
 	h.mu.Lock()
@@ -172,10 +179,12 @@ func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 		switch {
 		case known:
 		case h.turn == "":
+			answer := mayStart
 			if h.held[message] {
 				h.dropLocked(message)
+				answer = stopped
 			}
-			c.reply(id, legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired}, nil)
+			c.reply(id, answer, nil)
 			idle, h.idle = h.idle, nil
 		default:
 			delete(h.held, message)
@@ -285,7 +294,7 @@ func (h *hub) message(c *hubClient, id, params json.RawMessage) (string, bool) {
 			h.waiting = append(h.waiting, message)
 		}
 		if fate == "silent" || fate == "slow" {
-			h.late = func() { c.reply(id, legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil) }
+			h.late = func(answer legionacp.SteeringResult) { c.reply(id, answer, nil) }
 			return message, true
 		}
 		delete(h.clients, c)
@@ -346,7 +355,7 @@ func (h *hub) sayOfLocked(session string, update map[string]any) {
 }
 
 func (h *hub) dropLocked(message string) {
-	h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": message, "state": messageDropped})
+	h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": message, "state": "dropped"})
 }
 
 func (h *hub) beginLocked(message string) {

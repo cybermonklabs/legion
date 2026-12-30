@@ -112,7 +112,7 @@ func pathGrant(deps Deps, session string, admission sessionpath.Admission, today
 	if err != nil {
 		return unknown(err)
 	}
-	return grant, nil
+	return deps.answered(grant), nil
 }
 
 func pathRefusal(session, code string) *Refusal {

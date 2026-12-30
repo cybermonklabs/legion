@@ -153,7 +153,7 @@ func TestADropThatIsSaidDuringTheNextTurn(t *testing.T) {
 	h.mu.Unlock()
 	r.wantSettled("m2")
 	h.mu.Lock()
-	h.late()
+	h.late(wentIn)
 	h.mu.Unlock()
 	h.waitFor("m1")
 	require.Equal(t, 2, h.turns)
@@ -196,7 +196,7 @@ func TestAStopWithoutAStateForTheMessage(t *testing.T) {
 			h.end(acp.StopReasonCancelled)
 			h.mu.Lock()
 			defer h.mu.Unlock()
-			h.late()
+			h.late(wentIn)
 		}},
 		{"and the launcher restarts", "", func(h *hub) {
 			h.end(acp.StopReasonCancelled)
@@ -330,35 +330,47 @@ func TestTheConnectionEndsWhileAMessageIsSent(t *testing.T) {
 	}
 }
 
-// The launcher's lines can be read before its answer to the message.
-func TestALateAnswerDoesNotHideThatAMessageWasDropped(t *testing.T) {
+// The launcher's answer can come after lines that say more: a stop, and the next turn.
+func TestAnAnswerOfBeforeTheNextTurn(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]legionacp.SteeringResult{"went in": wentIn, "stopped": stopped} {
+		t.Run(name, func(t *testing.T) {
+			h := startHub(t)
+			h.begin()
+			h.fates["m1"] = "silent"
+			r := join(t, h)
+			r.put("m1")
+			h.awaitAsked(1)
+			h.end(acp.StopReasonCancelled)
+			h.begin()
+			h.mu.Lock()
+			h.late(answer)
+			h.mu.Unlock()
+			h.waitFor("m1")
+			h.save()
+			r.wantSettled("m1")
+			require.Equal(t, 2, h.turns)
+		})
+	}
+}
+
+// The launcher can say only now that an earlier stop dropped the message, which it has offered anew
+// since. Its answer counts and not that line.
+func TestALateDropHoldsNothing(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
-	h.begin()
 	h.fates["m1"] = "silent"
 	r := join(t, h)
 	r.put("m1")
 	h.awaitAsked(1)
-	reads := func(what string, want entryState) {
-		testwait.Eventually(t, what, func() bool {
-			r.mu.Lock()
-			defer r.mu.Unlock()
-			return r.entry("m1").state == want
-		})
-	}
 	h.mu.Lock()
-	h.sayLocked(map[string]any{"sessionUpdate": updateMessageState, "messageId": "m1", "state": messageDropped})
-	h.mu.Unlock()
-	reads("the program to read that the message was dropped", held)
-	h.end(acp.StopReasonCancelled)
-	h.begin()
-	reads("the program to read that the next turn began", toSend)
-	h.mu.Lock()
-	h.late()
+	h.dropLocked("m1")
+	h.late(mayStart)
 	h.mu.Unlock()
 	h.waitFor("m1")
 	h.save()
 	r.wantSettled("m1")
+	require.Equal(t, 1, h.turns)
 }
 
 func TestTheRunEndsWhileAMessageHasNoAnswer(t *testing.T) {

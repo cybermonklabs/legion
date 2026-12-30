@@ -1,21 +1,19 @@
 import ast
 import json
 from pathlib import Path
-import subprocess
-import tempfile
 import unittest
 
 
 class OutputWriterTest(unittest.TestCase):
     def test_refuses_raw_text_in_lines_and_nested_records(self):
-        from quality_output import OutputRefused, PublicOutput, field_map, fields, message
+        from quality_output import OutputRefused, PublicOutput, fields, message
 
         emitted = []
         output = PublicOutput(emitted.append)
         caller = "synthetic private fixture value"
         for write in (lambda: output.line(caller), lambda: message("Value {}", caller),
                       lambda: output.record(fields(nested=[fields(value=caller)])),
-                      lambda: output.record({caller: 1}), lambda: field_map({caller: 1}, ("known",))):
+                      lambda: output.record({caller: 1})):
             with self.subTest(write=write), self.assertRaises(OutputRefused) as refused:
                 write()
             self.assertNotIn(caller, str(refused.exception))
@@ -28,15 +26,15 @@ class OutputWriterTest(unittest.TestCase):
         emitted = []
         output = PublicOutput(emitted.append)
         sha = "a" * 40
-        label = position("build", 2)
+        label = position("run", 2)
         output.line(message("{}: HTTP {}", label, 403))
         bad = "synthetic private fixture"
-        record = output.record(fields(build=label, commit=commit(sha), judge=model("claude-opus-5-5"),
+        record = output.record(fields(run=label, commit=commit(sha), judge=model("claude-opus-5-5"),
                                       prompt=prompt_hash("0123456789ab"), http_status=403,
                                       query=diagnostic_id(bad, blind_gate=True, query_ids={bad})))
-        self.assertEqual(emitted, ["build 2: HTTP 403"])
+        self.assertEqual(emitted, ["run 2: HTTP 403"])
         self.assertEqual(json.loads(json.dumps(record)), {
-            "build": "build 2", "commit": sha, "judge": "claude-opus-5-5", "prompt": "0123456789ab",
+            "run": "run 2", "commit": sha, "judge": "claude-opus-5-5", "prompt": "0123456789ab",
             "http_status": 403, "query": "<invalid query ID>",
         })
 
@@ -60,28 +58,10 @@ class OutputWriterTest(unittest.TestCase):
             error = with_diagnostics(ValueError(caller), detail)
             self.assertEqual(format_diagnostic(error, blind=True, source="gate"), "gate: operation failed")
 
-    def test_bootstrap_error_frame_omits_child_output_from_protected_jobs(self):
-        from copy_frames import read_frames
-
-        with tempfile.TemporaryDirectory() as directory:
-            log = Path(directory, "bootstrap.log")
-            log.write_text("synthetic private bootstrap output\n", encoding="utf-8")
-            entry = Path(__file__).with_name("copy_run_entry.sh")
-            result = subprocess.run(
-                ["bash", "-c", 'source "$1"; bootstrap_log=$2; protected=1; bootstrap_error image 17',
-                 "copy-run-test", str(entry), str(log)],
-                capture_output=True, text=True, check=True, timeout=10,
-            )
-        self.assertEqual(result.stderr, "")
-        self.assertEqual(read_frames(result.stdout.splitlines()), [
-            {"kind": "error", "message": "Bootstrap failed", "step": "image", "exit_status": 17},
-        ])
-
     def test_report_templates_and_fixed_field_names_are_source_literals(self):
         folder = Path(__file__).parent
-        files = ("copy_frames.py", "copy_rates.py", "copy_run.py", "copy_run_job.py", "quality_dispatch.py",
-                 "quality_gate.py", "quality_judge.py", "quality_outcome.py", "quality_run.py", "quality_score.py",
-                 "quality_set.py", "score_set.py")
+        files = ("quality_dispatch.py", "quality_gate.py", "quality_judge.py", "quality_outcome.py", "quality_run.py",
+                 "quality_score.py", "quality_set.py", "score_set.py")
         calls = 0
         for name in files:
             tree = ast.parse((folder / name).read_text(encoding="utf-8"))
