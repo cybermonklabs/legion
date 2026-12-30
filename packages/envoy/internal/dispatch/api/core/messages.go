@@ -41,7 +41,7 @@ type CreateMessageInput struct {
 	Occurrence     *int                                        `json:"occurrence"`
 	Target         *string                                     `json:"target"`
 	Delivery       *string                                     `json:"delivery"`
-	Urgency        *string                                     `json:"urgency"`
+	Urgency        *string                                     `json:"urgency" closedset:"urgency"`
 	Actor          *model.Actor                                `json:"actor"`
 	SendRequestKey *string                                     `json:"-" dispatch:"private"`
 	LiveView       bool                                        `json:"-" dispatch:"private"`
@@ -421,7 +421,7 @@ func validateMessageRouting(input *CreateMessageInput) (string, error) {
 }
 
 func validMessageUrgency(value string) bool {
-	return value == "low" || value == "med" || value == "high" || value == "blocking"
+	return slices.Contains(pmdoc.AskUrgencyChoices, value)
 }
 
 func ValidDelivery(value string) bool {
