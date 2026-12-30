@@ -73,6 +73,72 @@ func TestABusyAgentIsHandedOffOnlyThroughTheCoresAwaitAgent(t *testing.T) {
 	}
 }
 
+func TestTaskWorkflowImportLeavesReadyAgentWaitToTheTaskWorkflow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		staged bool
+		starts int
+	}{
+		{name: "positional workflow starts", starts: 1},
+		{name: "staged workflow keeps the wait", staged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, phase.Implementing)
+			r.busyAgentWaitRow(0)
+			c := r.adapter()
+			events := workflowcore.NewEvents(r.runner(), c)
+			place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+			r.scoped("open the real start wait", func(ctx context.Context, tx pgx.Tx) error {
+				answer, err := events.Start(ctx, tx, issueKey, "start-a", "a", place, false,
+					"the agent is busy", record.WaitedStart{StepWaitFrom: phase.Implementing})
+				if err == nil && answer != record.StartWaits {
+					t.Fatalf("start answered %v, want it to wait for the busy agent", answer)
+				}
+				return err
+			})
+			if n := r.waitsOpen(busyAgentWait); n != 1 || len(r.starts()) != 0 {
+				t.Fatalf("before release there are %d live waits and %d outbox entries, want one wait and no starts", n, len(r.starts()))
+			}
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				task, err := recordtest.TaskOf(ctx, tx, records, issueKey, 7, "default")
+				if err != nil {
+					return err
+				}
+				if err := records.MoveTask(ctx, tx, task, place, record.TaskDone); err != nil {
+					return err
+				}
+				if !tc.staged {
+					return nil
+				}
+				_, err = tx.Exec(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
+					values ($1, 'LEGION', gen_random_uuid(), 7,
+						'[{"id":"a","legacy_task":"a","legacy_place":1,"generation":7,"role":"implementer","type":"implementation"}]', '{}')`, issueKey)
+				return err
+			})
+			r.scoped("deliver agent availability", func(ctx context.Context, tx pgx.Tx) error {
+				fact := c.OpenFact(ctx)
+				if err := events.Settle(fact, tx, issueKey, "settle-a"); err != nil {
+					return err
+				}
+				return events.AgentAvailable(fact, tx, issueKey, "free-agent")
+			})
+			var starts int
+			for _, start := range r.starts() {
+				if start.Op == "start" {
+					starts++
+				}
+			}
+			if starts != tc.starts || r.waitsOpen(busyAgentWait) != 1-tc.starts {
+				t.Fatalf("agent availability queued %d positional starts and left %d live waits, want %d starts and %d waits",
+					starts, r.waitsOpen(busyAgentWait), tc.starts, 1-tc.starts)
+			}
+		})
+	}
+}
+
 func (r *rig) busyAgentWaitRow(mark int64) {
 	r.t.Helper()
 	token, err := claim.AgentToken("legion", issueKey, "worker-shared")

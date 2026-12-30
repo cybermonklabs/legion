@@ -2,6 +2,7 @@ package workflowcore_test
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"testing"
 	"time"
@@ -91,5 +92,68 @@ func TestTaskWorkflowImportKeepsPositionalRunCleanup(t *testing.T) {
 	settle("settle-imported-workflow")
 	if n := r.count(oldRun+` and run = 'ended'`, issueKey); n != 1 {
 		t.Fatalf("after settlement for the staged task workflow, the previous generation has %d ended planner runs, want 1", n)
+	}
+}
+
+func TestTaskWorkflowImportKeepsEarlierRunsWithCustody(t *testing.T) {
+	t.Parallel()
+	for _, custody := range []string{"serving", "queued"} {
+		t.Run(custody, func(t *testing.T) {
+			t.Parallel()
+			r, _ := planned(t)
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `update step_starts set generation = 6
+					where issue = $1 and role = 'planner' and run = 'open'`, issueKey); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
+					select $1, 'LEGION', gen_random_uuid(), 7,
+						'[{"id":"plan","block_id":"plan-block","legacy_task":"default","legacy_place":1,"generation":7,"role":"planner","type":"planning"}]',
+						jsonb_build_object(
+							'tasks', '[{"task":"default","block_id":"plan-block","generation":6,"state":"running"}]'::jsonb,
+							'runs', jsonb_build_array(to_jsonb(r)),
+							'claims', case when $2 = 'serving' then jsonb_build_array(jsonb_build_object(
+								'token', r.claim, 'role', r.role, 'session', 'serving-planner', 'generation', 1,
+								'serving_generation', r.generation, 'served_entry', r.entry)) else '[]'::jsonb end,
+							'deliveries', case when $2 = 'queued' then jsonb_build_array(jsonb_build_object(
+								'claim_token', r.claim, 'role', r.role, 'delivery_id', 'queued-plan', 'plan_task', r.task,
+								'generation', r.generation, 'entry', r.entry, 'queued_at', $3::timestamptz)) else '[]'::jsonb end)
+					from retained_runs r where issue = $1 and generation = 6 and run = 'open'`, issueKey, custody, epoch)
+				return err
+			})
+			stage, err := store.ReadTaskWorkflowImport(t.Context(), r.facts, issueKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var source store.LegacyTaskSource
+			if err := json.Unmarshal(stage.Legacy, &source); err != nil || len(source.Runs) != 1 {
+				t.Fatalf("staged runs = %+v, want the one earlier planner: %v", source.Runs, err)
+			}
+			run := source.Runs[0]
+			task, stopped, err := source.SelectedTaskForRun(issueKey, stage.Tasks, stage.Generation, run)
+			if err != nil || task != "plan" || stopped {
+				t.Fatalf("selected task = %q, stopped = %t, want the live task plan: %v", task, stopped, err)
+			}
+			live, err := source.LiveTaskLaunches(issueKey, stage.Generation, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			queued, err := source.QueuedTaskRuns(issueKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if live[run.ID(issueKey)].Session == "" && queued[run.ID(issueKey)].ID == "" {
+				t.Fatalf("the import holds no %s custody of the earlier planner", custody)
+			}
+
+			c := r.adapter()
+			events := workflowcore.NewEvents(r.runner(), c)
+			r.scoped("settle an imported issue with retained custody", func(ctx context.Context, tx pgx.Tx) error {
+				return events.Settle(c.OpenFact(ctx), tx, issueKey, "settle-with-retained-custody")
+			})
+			if n := r.count(`select count(*) from step_starts where issue = $1 and role = 'planner' and generation = 6 and run = 'open'`, issueKey); n != 1 {
+				t.Fatalf("settlement left %d earlier planner runs open, want one with %s custody", n, custody)
+			}
+		})
 	}
 }
