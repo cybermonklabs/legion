@@ -5488,7 +5488,7 @@ Without the URL, the broker keeps the record and sends nothing.
 ### How long the migration takes
 
 The time depends on the number of stored tokens and of different uses among them.
-On a test machine it took MIGRATION_TIMES.
+On a test machine it took half a second for 1,000 stored tokens, 5 seconds for 10,000 and 51 seconds for 100,000, each token with a session of its own, and with as many kept facts of ended tokens beside them.
 This counts both:
 
 ```sql
