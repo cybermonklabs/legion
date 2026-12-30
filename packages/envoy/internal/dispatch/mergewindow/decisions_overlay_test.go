@@ -422,6 +422,45 @@ func TestANotJudgedCheckNamesNoPullRequestAReadCannotMakeReady(t *testing.T) {
 	})
 }
 
+// TestANotJudgedCheckNamesNoPullRequestTheMergeBotRefusedBesideAnUnreadStack: #2 is the upper
+// layer of a stack whose run its stack does not show, since its lower layer #3 is of another
+// stack, and the worker answers that #1 adds a conflict to #2. #1 is Not judged on the stack of
+// #2 in each row. Where the merge bot takes #2, a read of the stack can make #2 a holder, so the
+// title names #2 as a pull request that may hold #1. Where the bot refused #2 on every fact it
+// reads (Take false, nothing unread), no read makes #2 a holder, and the title must not name it.
+// The second row fails where ruledOut drops the clause that rules out a settled refusal of the
+// merge bot.
+func TestANotJudgedCheckNamesNoPullRequestTheMergeBotRefusedBesideAnUnreadStack(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		take bool
+	}{
+		{"the merge bot takes #2", true},
+		{"the merge bot refuses #2", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := window(
+				pull(1, issueAt("ACME", 30)),
+				pull(2, issueAt("ACME", 20), layerOf(22, "b3")),
+				pull(3, issueAt("ACME", 40), layerOf(33, "main")),
+			)
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 2: {Take: row.take}, 3: {}}}
+			if !asks(s, headOf(1), headOf(2)) {
+				t.Fatal("the window does not ask about the conflict of #1 with #2, whose stack run is unread")
+			}
+			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{headOf(1), headOf(2)})).Heads, 1)
+			if v.Kind != mergewindow.NotJudged || !strings.Contains(h.Title, "the stack of #2") {
+				t.Fatalf("#1 = kind %v, title %q; want Not judged on the stack of #2", v.Kind, h.Title)
+			}
+			if named := strings.Contains(h.Title, "whether #2 holds it"); named != row.take {
+				t.Fatalf("#1 title = %q, names #2 as a possible holder: %t, want %t", h.Title, named, row.take)
+			}
+		})
+	}
+}
+
 // TestANotJudgedLineNamesAPossibleHolderBesideAConfirmedOne: #1 is held by #2, which the worker
 // answered, and the window has no answer about #3, whose required checks GitHub reported only at
 // an older head. The head is Held by #2 and the line names #2 as the holder, as main's verdict
