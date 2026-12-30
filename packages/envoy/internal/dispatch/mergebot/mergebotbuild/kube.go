@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -57,7 +58,12 @@ func newKube(endpoint Endpoint, namespace string, tokens oauth2.TokenSource, lim
 	if !strings.HasPrefix(endpoint.Server, "https://") {
 		return nil, fmt.Errorf("mergebotbuild: the API server %q is not https", endpoint.Server)
 	}
-	transport := &oauth2.Transport{Source: tokens, Base: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
+	transport := &oauth2.Transport{Source: tokens, Base: &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: limit}).DialContext,
+		TLSClientConfig:       &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+		TLSHandshakeTimeout:   limit,
+		ResponseHeaderTimeout: limit,
+	}}
 	return &Kube{endpoint: endpoint, namespace: namespace,
 		client: &http.Client{Timeout: limit, Transport: transport},
 		stream: &http.Client{Transport: transport},
