@@ -148,7 +148,7 @@ go_test(
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/report",
-        "//packages/envoy/internal/bus",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/ciphertoken",
@@ -208,6 +208,7 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/poolguard",
+        "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",

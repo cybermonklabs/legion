@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -118,16 +117,6 @@ func callerGoingPlanWrite(reversal bool) callerRequest {
 func refusalReversalWithBody(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 	request.Body = map[string]any{}
 	request.Key = "tour-reversal-with-body"
-	return request
-}
-
-func refusalSessionOfAnotherPerson(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
-	t.Helper()
-	session := "session-tour-of-another-person-" + uuid.NewString()
-	if err := access.TieSession(t.Context(), tour.Database.Pool, session, "another-person-of-the-tour@d.example"); err != nil {
-		t.Fatalf("tie %s to another person: %v", session, err)
-	}
-	request.Query = apitest.WithQueryValue(request.Query, "session", session)
 	return request
 }
 

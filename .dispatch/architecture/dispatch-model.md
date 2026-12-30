@@ -2,6 +2,7 @@
 title: Shared domain model
 parent: dispatch-server
 depends_on:
+  clock: build
   contracts: build
   dispatch-github: build
   dispatch-lib: build

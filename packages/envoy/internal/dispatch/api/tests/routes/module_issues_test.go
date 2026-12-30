@@ -50,6 +50,9 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]tourRefusal{
 		{Name: "a keyed status change with no credential", Change: refusalKeyedStatusChange, Code: apicode.NoIdentity},
 		{Name: "a due_date that is no calendar day", Change: refusalBody("due_date", "2026-13-01"), Code: apicode.DueDateInput},
 	},
+	"POST /api/v2/issues/{key}/close": {
+		{Name: "a personal token naming a session a broker token proved for another person", Change: refusalTokenNamingSessionOfAnotherPerson, Code: apicode.ActorSessionMismatch},
+	},
 	"GET /api/v2/issues": {
 		{Name: "a page_token that does not decode", Change: refusalQuery("page_token", "not-a-valid-page-token"), Code: apicode.PageTokenInvalid},
 		{Name: "offset=0 beside continuation=true", Change: refusalContinuationOffset, Code: apicode.PageTokenOffset},
@@ -101,6 +104,12 @@ var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]
 var _ = callerWriteRows.Add("callerWriteRows",
 	callerPlainHook("POST /api/v1/settings/new-issue/_test", map[string]any{"label": "", "session": ""}),
 )
+
+func refusalTokenNamingSessionOfAnotherPerson(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	t.Helper()
+	request.As = testserver.TourBearer(tour.PersonToken)
+	return refusalSessionOfAnotherPerson(t, tour, request)
+}
 
 func refusalCreateInAPrivateProject(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 	t.Helper()

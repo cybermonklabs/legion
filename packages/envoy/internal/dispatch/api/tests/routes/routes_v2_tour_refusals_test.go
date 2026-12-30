@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -119,6 +120,16 @@ func refusalQueryReplaced(name, value string) func(*testing.T, *testserver.Route
 
 func refusalAsBob(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 	request.As = testserver.TourPerson("bob")
+	return request
+}
+
+func refusalSessionOfAnotherPerson(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	t.Helper()
+	session := "session-tour-of-another-person-" + uuid.NewString()
+	if err := access.TieSession(t.Context(), tour.Database.Pool, session, "another-person-of-the-tour@d.example"); err != nil {
+		t.Fatalf("tie %s to another person: %v", session, err)
+	}
+	request.Query = apitest.WithQueryValue(request.Query, "session", session)
 	return request
 }
 
