@@ -1,0 +1,5 @@
+kind: Fixed
+body: The daemon refuses to start a virtual-workspace deployment if its worker image lacks a runnable vwsd at /opt/lattice/bin/vwsd.
+time: 2026-12-30T06:55:15Z
+custom:
+    Issue: INFRA-759

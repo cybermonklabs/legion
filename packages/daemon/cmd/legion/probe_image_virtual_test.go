@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -125,5 +127,62 @@ func TestTheImageProbeHoldsAVirtualPodsOhMyPiToSessionID(t *testing.T) {
 		if err := virtualSessionRefusal(mark); (err != nil) != refused || refused && !strings.Contains(err.Error(), "omp-session-id="+mark) {
 			t.Errorf("virtualSessionRefusal(%q) = %v, want refused %t, naming the mark", mark, err, refused)
 		}
+	}
+}
+
+func TestProbeImageRequiresVwsdForVirtualWorkspaces(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		virtual bool
+		mode    os.FileMode
+		script  string
+		want    string
+	}{
+		{name: "absent", virtual: true, want: "no such file or directory"},
+		{name: "directory", virtual: true, mode: os.ModeDir | 0o755, want: "is not a regular file"},
+		{name: "non-executable", virtual: true, mode: 0o644, script: "exit 0", want: "is not executable"},
+		{name: "fails to run", virtual: true, mode: 0o755, script: "exit 23", want: "exit status 23"},
+		{name: "times out", virtual: true, mode: 0o755, script: "exec sleep 7", want: "context deadline exceeded"},
+		{name: "runs", virtual: true, mode: 0o755, script: "[ \"$*\" = 'git-credential --token-file=unused erase' ]"},
+		{name: "absent without flag"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(bootprobe.ImageProbeRunVariable, bootprobe.ImageProbeRunBoot)
+			img := inImage(t, thisBinarysContract, imageOmp(t))
+			img.install(t, "jj", "#!/bin/sh\nprintf '%s\\n' '--working-copy <WORKING_COPY>'\n")
+			img.install(t, "git", "#!/bin/sh\nexit 97\n")
+
+			path := filepath.Join(t.TempDir(), "vwsd")
+			switch {
+			case tc.mode.IsDir():
+				if err := os.Mkdir(path, tc.mode.Perm()); err != nil {
+					t.Fatal(err)
+				}
+			case tc.mode != 0:
+				if err := os.WriteFile(path, []byte("#!/bin/sh\n"+tc.script+"\n"), tc.mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			args := img.flags()
+			if tc.virtual {
+				args = append(args, "--virtual-workspace")
+			}
+			var stdout, stderr bytes.Buffer
+			cmd := newProbeImageCommand(&stdout, &stderr, path)
+			cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			code := clicmd.Execute(t.Context(), cmd, args)
+			if tc.want == "" {
+				if code != 0 || !strings.Contains(stdout.String(), "probe-image: OK") {
+					t.Fatalf("probe-image = %d, stdout %q, stderr %q, want success", code, stdout.String(), stderr.String())
+				}
+				return
+			}
+			if code != 1 || strings.Contains(stdout.String(), "probe-image: OK") ||
+				!strings.Contains(stderr.String(), "--virtual-workspace:") ||
+				!strings.Contains(stderr.String(), path) || !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("probe-image = %d, stdout %q, stderr %q, want refusal naming %s and %q", code, stdout.String(), stderr.String(), path, tc.want)
+			}
+		})
 	}
 }

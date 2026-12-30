@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -53,6 +54,31 @@ func checkVirtualWorkingCopy(ctx context.Context, run workspace.Runner, dir stri
 	return nil
 }
 
+func checkVwsd(ctx context.Context, path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("--virtual-workspace: cannot inspect vwsd: %w", err)
+	}
+	mode := info.Mode()
+	if !mode.IsRegular() {
+		return fmt.Errorf("--virtual-workspace: %s is not a regular file", path)
+	}
+	if mode.Perm()&0o111 == 0 {
+		return fmt.Errorf("--virtual-workspace: %s is not executable", path)
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "git-credential", "--token-file=unused", "erase")
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		return fmt.Errorf("--virtual-workspace: cannot run %s git-credential: %w", path, err)
+	}
+	return nil
+}
+
 func virtualSessionRefusal(mark bootprobe.OmpFlagState) error {
 	if mark == "" || mark == bootprobe.OmpFlagTaken {
 		return nil
@@ -60,14 +86,14 @@ func virtualSessionRefusal(mark bootprobe.OmpFlagState) error {
 	return fmt.Errorf("--virtual-workspace: this image's Oh My Pi takes no --session-id (omp-session-id=%s), with which the worker shim names each fresh session of a virtual-mode pod", mark)
 }
 
-func newProbeImageCommand(stdout, stderr io.Writer) *cobra.Command {
+func newProbeImageCommand(stdout, stderr io.Writer, vwsdPath string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:    "probe-image --plugin-root <dir> --envoy-plugin-root <dir>",
 		Short:  "run the worker image's checks: the image build's launch probes, or the daemon's boot run (LEGION_IMAGE_PROBE_RUN=boot)",
 		Hidden: true,
 	}
 	flags := cmd.Flags()
-	f := &probeImageFlags{}
+	f := &probeImageFlags{vwsdPath: vwsdPath}
 	flags.StringVar(&f.omp, "omp", "", "the OMP executable to probe (default: $LEGION_OMP_PATH)")
 	flags.StringVar(&f.contract, "daemon-api-version", strconv.Itoa(api.DaemonAPIVersion()),
 		"the daemon API contract the image's pi-legion must declare (the daemon's probe Sandbox passes its own)")
@@ -83,7 +109,7 @@ func newProbeImageCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&f.roleReferences, "role-references", "", "the task agents and skills the daemon's own role prompts name, resolved in place of the role prompts this binary embeds")
 	flags.StringVar(&f.roleNamespaces, "role-namespaces", "", "run one role generation's namespaces (legion launcher role-init) over a layout of its own in this directory, on a volume of its own, and refuse when it fails; its home is an empty directory there, not the image's (the probe Sandbox passes it)")
 	flags.StringVar(&f.testPostgres, "test-postgres", "", "prove the pod's own test database in this directory — the image's legion-testpg checked and started, a database made and dropped through LEGION_TEST_PG_DSN, and the server stopped — and refuse when it fails (the probe Sandbox passes it for a deployment that sets runtime.kubernetes.test_postgres; the image build does not)")
-	flags.BoolVar(&f.virtualWorkspace, "virtual-workspace", false, "refuse an image whose jj takes no --working-copy on jj workspace add, the option every virtual workspace is registered with (the probe Sandbox passes it for a deployment that sets runtime.kubernetes.sandbox.virtual; the image build does not)")
+	flags.BoolVar(&f.virtualWorkspace, "virtual-workspace", false, "require the virtual sidecar executable, jj's --working-copy option, and Oh My Pi's --session-id (the probe Sandbox passes this flag for deployments that set runtime.kubernetes.sandbox.virtual)")
 	flags.Var(&f.roleOverlays, strings.TrimPrefix(bootprobe.RoleConfigFilesFlag, "--"), "<role>=<file>[:<file>…]: one whole PI_CONFIG_FILES tail of a role (role_config_files, and the overlays of one arm of one declared experiment), read after the environment's PI_CONFIG_FILES as that role's Oh My Pi starts on it; repeatable, once per role per arm, and each occurrence is read on its own (the probe Sandbox passes it)")
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int { return runProbeImage(ctx, f, args, stdout, stderr) })
 	return cmd
@@ -92,6 +118,7 @@ func newProbeImageCommand(stdout, stderr io.Writer) *cobra.Command {
 type probeImageFlags struct {
 	omp, contract, pluginRoot, envoyPluginRoot, claudeRoot, claudeCodePin, providerEnvDir string
 	roleReferences, roleNamespaces, testPostgres                                          string
+	vwsdPath                                                                              string
 	podSafety, skipAgentModels, skipBrowser, virtualWorkspace                             bool
 	probeBudget                                                                           time.Duration
 	roleOverlays                                                                          roleConfigFilesFlag
@@ -229,6 +256,9 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 			err = fmt.Errorf("--virtual-workspace: %w", err)
 		} else {
 			err = checkVirtualWorkingCopy(ctx, jj.runner(workspace.CommandTimeout, tools), workDir)
+		}
+		if err == nil {
+			err = checkVwsd(ctx, f.vwsdPath)
 		}
 		switch {
 		case err != nil && ctx.Err() != nil:
