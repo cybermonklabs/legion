@@ -138,3 +138,6 @@
 20261229080510_projects_not_public.up.sql
 20261229080512_historical_session_restrictions.up.sql
 20261229080524_other_policies.up.sql
+20261230140100_workflow_step_columns.up.sql
+20261230140200_workflow_step_security.up.sql
+20261230140300_workflow_step_policies.up.sql

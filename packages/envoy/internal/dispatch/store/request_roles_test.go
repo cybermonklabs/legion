@@ -166,6 +166,7 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 	if _, err := system.Pool.Exec(ctx, `create table later_probe (id bigserial primary key)`); err != nil {
 		t.Fatal(err)
 	}
+	readOnly := []string{"workflow_step_counts", "workflow_step_groups", "workflow_step_order"}
 	mismatches := func() []string {
 		t.Helper()
 		var mismatched []string
@@ -177,7 +178,7 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 				where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v')
 					and not exists (select from pg_catalog.pg_depend d
 						where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
-					and has_table_privilege($1, c.oid, p.privilege) = `+closedToRequests+`
+					and has_table_privilege($1, c.oid, p.privilege) = (`+closedToRequests+` or c.relname = any($2) and p.privilege <> 'SELECT')
 				union all
 				select c.relname::text || '/USAGE'
 				from pg_catalog.pg_class c
@@ -185,7 +186,7 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 					and not exists (select from pg_catalog.pg_depend d
 						where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
 					and case when c.relkind = 'S' then not has_sequence_privilege($1, c.oid, 'USAGE') else false end
-			) grants`, RequestRole).Scan(&mismatched); err != nil {
+			) grants`, RequestRole, readOnly).Scan(&mismatched); err != nil {
 			t.Fatal(err)
 		}
 		return mismatched
@@ -197,10 +198,11 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 		grant select on key_fill_control to dispatch_app;
 		grant insert on question_document_removals to dispatch_app;
 		grant select on session_history_complete to dispatch_app;
-		grant select on session_tuple_marks to dispatch_app`); err != nil {
+		grant select on session_tuple_marks to dispatch_app;
+		grant update on workflow_step_order to dispatch_app`); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := mismatches(), []string{"key_fill_control/SELECT", "later_probe/INSERT", "question_document_removals/INSERT", "session_history_complete/SELECT", "session_tuple_marks/SELECT"}; !slices.Equal(got, want) {
+	if got, want := mismatches(), []string{"key_fill_control/SELECT", "later_probe/INSERT", "question_document_removals/INSERT", "session_history_complete/SELECT", "session_tuple_marks/SELECT", "workflow_step_order/UPDATE"}; !slices.Equal(got, want) {
 		t.Errorf("missing and excessive privilege controls = %q, want %q", got, want)
 	}
 	var creates bool

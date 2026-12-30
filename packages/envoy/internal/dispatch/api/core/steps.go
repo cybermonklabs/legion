@@ -3,16 +3,21 @@ package core
 import (
 	"cmp"
 	"context"
+	"slices"
 
 	"fmt"
 
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 func IssueDaemonText(record, key string) string {
@@ -64,6 +69,96 @@ func StepRecordsOf(tasks []model.StepTask) []model.StepRecord {
 		records = append(records, task.Steps...)
 	}
 	return records
+}
+
+const (
+	stepReport        = "report"
+	stepDocument      = "document"
+	stepHiddenProject = "hidden project"
+)
+
+const stepIdentitiesStatement = `
+	select '` + stepReport + `', h.id::text from public.handoffs h join public.issues i on i.key = h.issue_key where h.id = any($1::uuid[])
+	union all
+	select '` + stepDocument + `', a.id::text from public.artifacts a where a.id = any($2::uuid[])
+	union all
+	select '` + stepHiddenProject + `', key from public.dispatch_hidden_projects($3::text[])`
+
+// HideStepIdentities clears each session, report, plan document and agent's name that the steps of tasks give and that
+// the reader may not see. The steps stay, and so do their order and number.
+func HideStepIdentities(ctx context.Context, q store.Queryer, tasks []model.StepTask) error {
+	if !ViewerHidesRows(ctx) {
+		return nil
+	}
+	ctx = asof.WithoutCut(ctx)
+	var sessions, reports, documents, projects []string
+	for _, task := range tasks {
+		if task.Document != nil {
+			documents = append(documents, task.Document.ArtifactID)
+		}
+		for _, step := range task.Steps {
+			if step.Session != "" {
+				sessions = append(sessions, step.Session)
+			}
+			if step.Report != nil {
+				reports = append(reports, *step.Report)
+			}
+			if step.PlanDocument != nil {
+				documents = append(documents, step.PlanDocument.ArtifactID)
+			}
+			projects = append(projects, legionclaim.RoleProjects(step.Agent)...)
+		}
+	}
+	for _, named := range []*[]string{&sessions, &reports, &documents, &projects} {
+		slices.Sort(*named)
+		*named = slices.Compact(*named)
+	}
+	shown, err := ShownSessionsTo(ctx, q, ViewerFrom(ctx), sessions)
+	if err != nil {
+		return fmt.Errorf("read which sessions of the steps the reader sees: %w", err)
+	}
+	type identity struct{ kind, id string }
+	found := map[identity]bool{}
+	if len(reports)+len(documents)+len(projects) > 0 {
+		rows, err := q.Query(ctx, stepIdentitiesStatement, reports, documents, projects)
+		if err != nil {
+			return fmt.Errorf("read what the steps name: %w", err)
+		}
+		var of identity
+		if _, err := pgx.ForEachRow(rows, []any{&of.kind, &of.id}, func() error {
+			found[of] = true
+			return nil
+		}); err != nil {
+			return fmt.Errorf("read what the steps name: %w", err)
+		}
+	}
+	hidden := func(document *model.StepPlanDocument) bool {
+		return document != nil && !found[identity{stepDocument, document.ArtifactID}]
+	}
+	for index := range tasks {
+		task := &tasks[index]
+		if hidden(task.Document) {
+			task.Document = nil
+		}
+		for at := range task.Steps {
+			step := &task.Steps[at]
+			if !shown(step.Session) {
+				step.Session = ""
+			}
+			if step.Report != nil && !found[identity{stepReport, *step.Report}] {
+				step.Report = nil
+			}
+			if hidden(step.PlanDocument) {
+				step.PlanDocument = nil
+			}
+			if slices.ContainsFunc(legionclaim.RoleProjects(step.Agent), func(project string) bool {
+				return found[identity{stepHiddenProject, project}]
+			}) {
+				step.Agent = ""
+			}
+		}
+	}
+	return nil
 }
 
 func IssueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workflowstore.StepRead) model.IssueSteps {
