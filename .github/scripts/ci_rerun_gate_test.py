@@ -132,9 +132,10 @@ def iso(seconds, digits=0):
     return f"{when:%Y-%m-%dT%H:%M:%S}{fraction}Z"
 
 
-def step_log(code, *lines, closing=None, budget=3590):
+def step_log(code, *lines, closing=None, budget=3590, script=()):
     """A step's own log as GitHub serves it: its header with the step's script, its output, then the closing line."""
     body = ["##[group]Run set -euo pipefail", "\x1b[36;1mset -euo pipefail\x1b[0m",
+            *(f"\x1b[36;1m{line}\x1b[0m" for line in script),
             f'\x1b[36;1m  PATH="${{BAZEL:+${{BAZEL%/*}}:}}$PATH" ci_bazel_prepare {budget}\x1b[0m', "##[endgroup]", *lines]
     body += [f"##[error]Process completed with exit code {code}."] if closing is None else closing
     return "\ufeff" + "\n".join(f"{iso(index, 7)} {line}" for index, line in enumerate(body))
@@ -775,6 +776,22 @@ class DecisionTest(unittest.TestCase):
         given = gate.decide(timeless, 2, RUNNER, read_from({1: STEP_TIMED_OUT}))
         self.assertFalse(given.stop, given.message)
 
+    def test_github_s_timeout_counts_from_one_second_before_the_budget_ended(self):
+        # Review of #17148, round 1: with the second of allowance removed, every test passed. GitHub gives the step's
+        # times in whole seconds, so a step that its time limit stopped can read one second short of the budget.
+        for seconds, stop in ((3589, True), (3588, False)):
+            with self.subTest(seconds):
+                given = gate.decide([job(1, 1, "failure", seconds), this_job(2)], 2, RUNNER, read_from({1: STEP_TIMED_OUT}))
+                self.assertEqual(given.stop, stop, given.message)
+
+    def test_a_comment_that_names_the_budget_s_call_does_not_set_the_budget(self):
+        # Review of #17148, round 1: the budget came from the first text that named its call, and the runner echoes the
+        # script's comments too. With a 1 s budget in a comment, GitHub's timeout at 60 s read as an expiry.
+        log = step_log(None, "[91,043 / 105,543] checking cached actions", script=["  # ci_bazel_prepare 1 starts it, below"],
+                       closing=["##[error]The action 'Build and test' has timed out after 60 minutes.", CANCELED])
+        self.assertFalse(gate.ending(log, 60).expired)
+        self.assertTrue(gate.ending(log, 3600).expired)
+
     def test_a_build_that_did_not_finish_is_the_newest_build_and_is_not_read(self):
         for name, state in (("a build that a runner shutdown cancelled, after an expiry", "cancelled"),
                             ("a build that a cancel left unfinished, after an expiry", "in_progress")):
@@ -1320,8 +1337,7 @@ class ActionTest(unittest.TestCase):
         with contextlib.redirect_stdout(printed):
             code = gate.main(env, lambda path: self.fail(f"read {path}"), deadline=60)
         self.assertEqual(code, 0)
-        self.assertTrue(printed.getvalue().startswith("::warning::UNKNOWN: this step failed (KeyError('GITHUB_REPOSITORY'))."),
-                        printed.getvalue())
+        self.assertTrue(printed.getvalue().startswith("::warning::UNKNOWN: this step failed (KeyError)."), printed.getvalue())
 
 
 class ReaderTest(unittest.TestCase):
@@ -1335,6 +1351,20 @@ class ReaderTest(unittest.TestCase):
         # GitHub serves a step's log with a byte order mark before its first timestamp.
         log = f"\ufeff{iso(0, 7)} first\n{iso(1, 7)} second"
         self.assertEqual(gate.numbered(log), [(1, "first"), (2, "second")])
+
+    def test_a_read_error_prints_only_its_class(self):
+        """Review of #17148, round 1: a read error's text can hold the job's settings, such as a proxy that the workflow
+        sets, and the runner reads "::" at the start of a line and "##[" anywhere in it as a command."""
+        def fails(*_):
+            raise OSError("proxy\n::error::marker ##[error]marker")
+        jobs, attempt, *_ = CASES["exit 124 when the tests ran out of time"]
+        given = gate.decide(jobs, attempt, RUNNER, fails)
+        self.assertEqual(given.message, '::warning::UNKNOWN: the log of "Build and test" in Attempt 1 of this job could '
+                                        "not be read (OSError). This step cannot tell whether the last build ran out of "
+                                        "time, so this re-run builds as usual.")
+        given = gate.judged(dict(GITHUB_REPOSITORY="o/r", GITHUB_RUN_ID="1"), fails, 2)
+        self.assertEqual(given.message, "::warning::UNKNOWN: the jobs of run 1 could not be read (OSError). This step "
+                                        "cannot tell whether the last build ran out of time, so this re-run builds as usual.")
 
 
 if __name__ == "__main__":

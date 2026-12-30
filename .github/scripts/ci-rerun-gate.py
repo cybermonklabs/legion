@@ -62,7 +62,9 @@ CLOSED = re.compile(r"##\[error\]Process completed with exit code (\d+)\.")
 TIMED_OUT = re.compile(r"##\[error\]The action '(.*)' has timed out after \d+ minutes\.")
 CANCELED = "##[error]The operation was canceled."
 HEADER_END = "##[endgroup]"
-PREPARE = re.compile(r"\bci_bazel_prepare (\d+)\b")
+# The step's call that starts the budget, as the runner echoes the script's lines before the header ends (in cyan). A
+# comment or other text that names the call is not the call.
+PREPARE = re.compile(r"(?:\x1b\[36;1m)?\s*(?:\w+=\S*\s+)*ci_bazel_prepare (\d+)\s*(?:\x1b\[0m)?")
 # Lines that report a failure outside the build: of the remote services (whose token can also run out), of a download
 # (Bazel warns on each URL that a download failed on, and its forms are many), of Bazel's own server, or of the
 # runner's disk, in Bazel's words or the lowercase ones of Go and the kernel. Bazel 8.9.0 prints its retry after a remote
@@ -148,7 +150,7 @@ def ending(log, seconds=None):
     if not closing:
         raise Unreadable("its log has no closing line from the runner")
     header = lines.index(HEADER_END) + 1 if HEADER_END in lines else 0
-    budget = next((int(match.group(1)) for match in map(PREPARE.search, lines[:header]) if match), None)
+    budget = next((int(match.group(1)) for match in map(PREPARE.fullmatch, lines[:header]) if match), None)
     how = expiry(closing, seconds, budget)
     if not how:
         return Ending(False)
@@ -266,8 +268,9 @@ def decide(jobs, attempt, runner, read_log, judge=ending, event="pull_request", 
         took = "" if seconds is None else f" at {seconds} s"
         try:
             log = read_log(job["id"], step["number"])
-        except Exception as error:  # noqa: BLE001 - a failed read must not block a re-run
-            return unknown(f'the log of "{BUILD}" in {before} could not be read ({error})')
+        except Exception as error:  # noqa: BLE001 - a failed read must not block a re-run; its text can hold the job's
+            # settings, such as a proxy, so only its class is printed.
+            return unknown(f'the log of "{BUILD}" in {before} could not be read ({type(error).__name__})')
         try:
             ended = judge(log, seconds)
         except Unreadable as error:
@@ -323,8 +326,8 @@ def judged(env, get, attempt):
     repository, run = env["GITHUB_REPOSITORY"], env["GITHUB_RUN_ID"]
     try:
         jobs = run_jobs(get, repository, run)
-    except Exception as error:  # noqa: BLE001 - a failed read must not block a re-run
-        return unknown(f"the jobs of run {run} could not be read ({error})")
+    except Exception as error:  # noqa: BLE001 - a failed read must not block a re-run; only its class is printed
+        return unknown(f"the jobs of run {run} could not be read ({type(error).__name__})")
     return decide(jobs, attempt, env.get("RUNNER_NAME", ""),
                   lambda job, step: get(f"/repos/{repository}/actions/jobs/{job}/steps/{step}/logs")[0]
                   .decode(errors="replace"), event=env.get("GITHUB_EVENT_NAME", ""),
@@ -341,8 +344,8 @@ def main(env, get, deadline=DEADLINE):
     def judge_run():
         try:
             found.append(judged(env, get, int(attempt)))
-        except Exception as error:  # noqa: BLE001 - a fault here must not block a re-run
-            found.append(unknown(f"this step failed ({error!r})"))
+        except Exception as error:  # noqa: BLE001 - a fault here must not block a re-run; only its class is printed
+            found.append(unknown(f"this step failed ({type(error).__name__})"))
     # The reads run in a thread that this one waits for until the deadline. Review round 20 found that a signal at the
     # deadline could arrive after the last handler and fail the step; no signal or exception reaches this thread now.
     worker = threading.Thread(target=judge_run, daemon=True)
