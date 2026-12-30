@@ -159,11 +159,11 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 		}
 		if titles && searchBM25Named(kind) {
 			named = append(named, kind)
-			scans = append(scans, searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked))
+			scans = append(scans, searchBM25RankedTitleScan(kind, label, filters, nameQuery, ranked))
 		}
 	}
 	if len(named) > 0 {
-		scans = append(scans, searchBM25FewTitlesScan(named, anyWord, unkinded, nameQuery, few))
+		scans = append(scans, searchBM25FewTitlesScan(named, label, unkinded, nameQuery, few))
 	}
 	var lists []string
 	if len(scans) > 0 {
@@ -470,18 +470,18 @@ func searchBM25TermWeight(tf, dl, avgdl string) string {
 	return `(` + tf + ` * 2.2 / (` + tf + ` + 1.2 * (0.25 + 0.75 * (` + dl + `) / ` + avgdl + `)))`
 }
 
-func searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked string) string {
+func searchBM25RankedTitleScan(kind, label, filters, nameQuery, ranked string) string {
 	return fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.ctid as item, s.name, false as body, null::float8 as score
    from search_items s
   where s.kind = %[1]s and %[2]s and s.name <> ''
     and %[3]s
     and to_tsvector('english', s.name) @@ plainto_tsquery('english', %[5]s)%[4]s
   order by s.name <@> to_bm25query(%[5]s, %[6]s)
-  limit %[7]d)`, store.QuoteLiteral(kind), anyWord, ranked, filters, nameQuery,
+  limit %[7]d)`, store.QuoteLiteral(kind), label, ranked, filters, nameQuery,
 		store.QuoteLiteral(searchBM25KindNameIndex(kind)), contracts.SearchKindDepth)
 }
 
-func searchBM25FewTitlesScan(named []string, anyWord, filters, nameQuery, few string) string {
+func searchBM25FewTitlesScan(named []string, label, filters, nameQuery, few string) string {
 	kinds := ""
 	if len(named) < searchBM25NamedKinds {
 		quoted := make([]string, len(named))
@@ -496,7 +496,7 @@ func searchBM25FewTitlesScan(named []string, anyWord, filters, nameQuery, few st
     and %[2]s
     and %[3]s%[4]s and s.name <> ''
     and to_tsvector('english', s.name) @@ plainto_tsquery('english', %[5]s)%[6]s)`,
-		searchBM25EveryWordNames(nameQuery, "n.ctid"), few, kinds, anyWord, nameQuery, filters)
+		searchBM25EveryWordNames(nameQuery, "n.ctid"), few, kinds, label, nameQuery, filters)
 }
 
 var searchBM25NamedKinds = func() int {
