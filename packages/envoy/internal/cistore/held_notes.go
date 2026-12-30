@@ -39,8 +39,8 @@ func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.
 // (contracts.ErrCIRecordBound); the note still goes onto the commit's other records.
 // A pending entry or a record that the leader lists and does not read stops no other record
 // from taking the note: the first unread error is answered before those bound refusals once
-// the others hold it, so the delivery comes again (UnreadBesideRefusal). The recordsOnLeader scan returns healthy
-// heads with an unread error; any other scan error returns no heads and ends the note.
+// the others hold it, so the delivery comes again (UnreadBesideRefusal). The recordsOnLeader scan returns an
+// unread error beside the healthy heads; its own error comes with no heads and ends the note.
 // It returns the strongest completed head decision, excluding pending-only staging and
 // refusing records: a changed note, an applicable repeat, or no contribution.
 func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (Decision, error) {
@@ -69,20 +69,20 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (D
 		st.JobAttempts[id] = job.Attempt
 		return true
 	}
-	heads, unread := s.headsOfCommit(ctx, job.Owner, job.Repo, job.SHA)
-	if unread != nil && !errors.Is(unread, bus.ErrUnreadableSubject) {
-		return "", unread
+	heads, unread, err := s.headsOfCommit(ctx, job.Owner, job.Repo, job.SHA)
+	if err != nil {
+		return "", err
 	}
 	if len(heads) == 0 {
 		pendingErr := s.notePending(ctx, job)
 		if pendingErr != nil && !errors.Is(pendingErr, bus.ErrUnreadableSubject) {
 			return "", pendingErr
 		}
-		listed, err := s.recordsOnLeader(ctx, job.Owner, job.Repo, job.SHA)
-		if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) {
+		heads, unread, err = s.recordsOnLeader(ctx, job.Owner, job.Repo, job.SHA)
+		if err != nil {
 			return "", err
 		}
-		heads, unread = listed, cmp.Or(pendingErr, err)
+		unread = cmp.Or(pendingErr, unread)
 	}
 	return s.noteOnto(ctx, heads, unread, note, contracts.RepositoryIDs{}, mutate)
 }
@@ -128,9 +128,9 @@ func (s *Store) NoteDroppedRun(ctx context.Context, observation contracts.CIObse
 }
 
 func (s *Store) noteHeld(ctx context.Context, owner, repo, sha, note string, repository contracts.RepositoryIDs, mutate func(*State) bool) (Decision, error) {
-	heads, unread := s.headsOfCommit(ctx, owner, repo, sha)
-	if unread != nil && !errors.Is(unread, bus.ErrUnreadableSubject) {
-		return "", unread
+	heads, unread, err := s.headsOfCommit(ctx, owner, repo, sha)
+	if err != nil {
+		return "", err
 	}
 	return s.noteOnto(ctx, heads, unread, note, repository, mutate)
 }

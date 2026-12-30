@@ -174,11 +174,11 @@ func TestAQuestionThatEndsWithItsSecondIsNoAnswer(t *testing.T) {
 	t.Parallel()
 	var later atomic.Int64
 	now := func() time.Time { return time.Now().Add(time.Duration(later.Load())) }
-	kv := KeyValue{owner: &Client{clock: clocktest.WithNow(clock.Real(), now)}}
+	owner := &Client{clock: clocktest.WithNow(clock.Real(), now)}
 	unavailable := &jetstream.APIError{Code: 503, ErrorCode: clusterNotAvailable, Description: "JetStream system temporarily unavailable"}
 	asks := new(LeaderAsks)
 	asked := 0
-	got, err := askLeader(asks.Share(testwait.Context(t)), kv, func(_ string, err error) bool { return !notTheLeaders(err) },
+	got, err := askLeader(asks.Share(testwait.Context(t)), owner, func(_ string, err error) bool { return !notTheLeaders(err) },
 		func(ctx context.Context) (string, error) {
 			if asked++; asked == 1 {
 				return "first", unavailable

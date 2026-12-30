@@ -163,14 +163,14 @@ func (s *Store) readPending(ctx context.Context, owner, repo, sha string) (pendi
 	return pendingJobs{}, err
 }
 
-func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([]contracts.CIHead, error) {
+func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) (heads []contracts.CIHead, unread, err error) {
 	ctx = bus.ShareLeaderAsks(ctx)
 	pattern := "*.*.*." + cievidence.Segment(sha)
 	var keys []string
 	for attempt := range pendingJobsAttempts {
 		if attempt > 0 {
 			if err := s.clock.Sleep(ctx, casBackoff(attempt-1)); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		kv := s.kv()
@@ -187,11 +187,9 @@ func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([
 			break
 		}
 		if !errors.Is(err, bus.ErrKeyListBehind) || attempt == pendingJobsAttempts-1 {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	var heads []contracts.CIHead
-	var unread error
 	for _, key := range keys {
 		tokens := strings.Split(key, ".")
 		if len(tokens) != 4 || !strings.HasPrefix(tokens[2], "pr") ||
@@ -208,11 +206,11 @@ func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		st, kept, err := DecodeState(kvwatch.Entry{Key: key, Value: entry.Value()})
 		if err != nil {
-			s.logger.Warn("ci record of a job's commit does not decode, so the job's attempt is not noted on it", slog.String("key", key), slog.String("error", err.Error()))
+			s.logger.Warn("ci record of the event's commit does not decode, so this event is not written onto it", slog.String("key", key), slog.String("error", err.Error()))
 			continue
 		}
 		if !kept || !strings.EqualFold(st.Owner, owner) || !strings.EqualFold(st.Repo, repo) || st.SHA != sha {
@@ -220,5 +218,5 @@ func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([
 		}
 		heads = append(heads, contracts.CIHead{Owner: st.Owner, Repo: st.Repo, Number: st.Number, SHA: st.SHA})
 	}
-	return heads, unread
+	return heads, unread, nil
 }

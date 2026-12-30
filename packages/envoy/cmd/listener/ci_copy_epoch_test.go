@@ -229,9 +229,18 @@ func TestCICopyEpochStartWaitsForTheLeadersAnswer(t *testing.T) {
 				armed := fake.Armed()
 				return armed, len(armed) == 1 && armed[0].Equal(next)
 			})
+			flush := func() {
+				t.Helper()
+				if err := client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+					t.Fatalf("flush the start's requests through the relay: %v", err)
+				}
+			}
+			flush()
+			asked := relay.Sent()
 			fake.Set(next.Add(-time.Nanosecond))
-			if epoch, reads := identity.Load(), relay.Sent(); epoch != 0 || reads != 1 || len(done) != 0 {
-				t.Fatalf("before its next read the start holds epoch %d after %d reads, ended %t; want no epoch, one read and a start that waits", epoch, reads, len(done) != 0)
+			flush()
+			if epoch, sent := identity.Load(), relay.Sent(); epoch != 0 || asked == 0 || sent != asked || len(done) != 0 {
+				t.Fatalf("before its next read the start holds epoch %d after %d requests, %d of them in its first read, ended %t; want no epoch, no request since its first read and a start that waits", epoch, sent, asked, len(done) != 0)
 			}
 			waits := linesIn(logs.String(), "CI copies stream read failed; retrying", nil)
 			if len(waits) != 1 || waits[0]["level"] != "WARN" || waits[0]["stream"] != "ENVOY_CI_COPIES" || waits[0]["retry_in"] != "2s" {

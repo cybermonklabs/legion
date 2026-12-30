@@ -33,20 +33,24 @@ func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
 // StreamEpochFromLeader asks the leader of stream for its epoch, StreamEpoch of its creation
 // time, or 0 where the stream does not exist. A replica that is behind can still hold a stream
 // that was deleted and created again, and nats-server lets it answer STREAM.INFO while its group
-// has no leader, with the old creation time. So only the leader's answer gives an epoch.
+// has no leader, with the old creation time. So only the leader's answer gives an epoch. Where
+// another server answers first, the leader is asked again for up to a second (LeaderAsks).
 func StreamEpochFromLeader(ctx context.Context, conn *nats.Conn, stream string) (int64, error) {
 	subject := jsAPI("STREAM.INFO", stream)
 	reads := refusalReads{owner: clientOwning(conn), conn: conn}
-	reply, err := refusalCall(reads, ctx, func(reads refusalReads) (*nats.Msg, error) {
-		return refusedByContext(reads.owner, ctx, func() []string { return []string{subject} }, func(ctx context.Context) (*nats.Msg, error) {
-			return conn.RequestWithContext(ctx, subject, nil)
+	epoch, err := askLeader(ctx, reads.owner, leadersAnswer[int64], func(ctx context.Context) (int64, error) {
+		reply, err := refusalCall(reads, ctx, func(reads refusalReads) (*nats.Msg, error) {
+			return refusedByContext(reads.owner, ctx, func() []string { return []string{subject} }, func(ctx context.Context) (*nats.Msg, error) {
+				return conn.RequestWithContext(ctx, subject, nil)
+			})
 		})
+		if err != nil {
+			return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
+		}
+		epoch, err := streamEpochAnswer(stream, reply.Data)
+		eventline.APIError("StreamEpochFromLeader", "STREAM.INFO", err)
+		return epoch, err
 	})
-	if err != nil {
-		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
-	}
-	epoch, err := streamEpochAnswer(stream, reply.Data)
-	eventline.APIError("StreamEpochFromLeader", "STREAM.INFO", err)
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
 		return 0, nil
 	}
