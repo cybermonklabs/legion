@@ -679,18 +679,18 @@ The public image contains no Chrome browser.
 The first real `chromium` launch downloads the pinned archive from Google, verifies its SHA-256,
 removes Widevine and installs it atomically in the pod's reusable cache; later calls reuse it.
 `chromium --version` and the image's browser capability probe download nothing.
-`legion.yaml` accepts the image only by digest (`ghcr.io/cybermonklabs/legion-worker@sha256:…`). A digest
-is published in the summary of each run that pushes the worker image and in the body of each `legion-v<version>`
-GitHub release; for a `sha-` or release-version worker-image tag,
-`docker buildx imagetools inspect ghcr.io/cybermonklabs/legion-worker:<tag>` prints its digest.
+`legion.yaml` accepts the image only by digest (`ghcr.io/cybermonklabs/legion-worker@sha256:…`).
+The body of each `legion-v<version>` GitHub release gives the digest of its worker image.
+The run that publishes a test image gives the digest in its summary, and a production run's summary links to the attestation it makes.
+For any worker-image tag, `docker buildx imagetools inspect ghcr.io/cybermonklabs/legion-worker:<tag>` prints its digest.
 A Release Packages run for a push to `main` that publishes the worker image tags it `sha-<the commit's first 12 hex digits>`, and a release also tags it `<legion version>`.
-A test build is a Release Packages run that someone starts by hand from `main` for any commit, a branch's commit too.
+A test build is a Release Packages run that someone starts by hand from `main`.
+Use `source_commit` to select the full commit, including a commit on a branch.
 When that run passes, a second workflow tags its worker image `test-<the full commit SHA>`.
-The package also currently holds `sha256-<image digest hex>` OCI referrer indexes from
-earlier proof runs; they hold attestations, not worker images, so inspecting one does not print a
-worker-image digest.
+The package also currently holds `sha256-<image digest hex>` OCI referrer indexes from earlier proof runs; they hold attestations, not worker images, so inspecting one does not print a worker-image digest.
 A tag does not say which build published it.
-Each `sha-` and `<legion version>` tag names an image with a GitHub artifact attestation, and a `test-` tag names one without.
+The production workflow needs a GitHub artifact attestation of the digest before it adds a `sha-` or `<legion version>` tag.
+Publishing a `test-` tag makes no attestation.
 `docs/kubernetes/pin-by-digest-never-by-tag.md` in the repository ("Pin by digest, never by tag") gives the `gh attestation
 verify` command that accepts an image only when `main` built it from the commit its tag names.
 
