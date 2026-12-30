@@ -16,7 +16,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,8 +43,6 @@ const stubLegionIssueKey = "ABCDEFGHIJ-100000"
 
 var stubLegionPhases = []string{legion.PhaseAdmitted, legion.PhasePlanning, legion.PhaseImplementing,
 	legion.PhaseTesting, legion.PhaseReviewing, legion.PhaseMerging, legion.PhaseDone}
-
-var stubLegionProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 type stubLegionAnswer struct {
 	took   time.Duration

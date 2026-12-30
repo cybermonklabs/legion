@@ -60,20 +60,28 @@ postgres_down() {
   kube scale statefulset postgres --replicas 0 >/dev/null || die "kubectl could not scale the StatefulSet postgres to 0"
   deadline=$((EPOCHSECONDS + 300))
   while [ -n "$(kube get pod postgres-0 --ignore-not-found -o name)" ]; do
-    ((EPOCHSECONDS < deadline)) || die "snapshot: the pod postgres-0 is still there 300 s after its StatefulSet went to 0"
+    ((EPOCHSECONDS < deadline)) || die "$CMD: the pod postgres-0 is still there 300 s after its StatefulSet went to 0"
     sleep 2
   done
   wait "$follow" 2>/dev/null || true
   grep -qF 'database system is shut down' "$log" ||
-    die "snapshot: Postgres's log does not say that it shut down cleanly (${log#"$RUN_DIR"/}), so no snapshot was taken of its disk"
+    die "$CMD: the pod postgres-0 did not say that Postgres shut down cleanly (${log#"$RUN_DIR"/}), so its disk was left as it is"
 }
+
+# shellcheck disable=SC2016 # expanded by the runner's sh
+SNAPSHOT_RECORDS_SCRIPT='cd /work || exit 1
+set --
+for f in copy/copy.json copy/copy-steps.json copy/census-*.md copy/rank-*.json copy/rank-clone.done stage-logs/postgres-*.json stage-logs/run-records.json; do
+  [ ! -f "$f" ] || set -- "$@" "$f"
+done
+exec tar -cf run-records.tar "$@"'
 
 snapshot_records_put() {
   local file=$RUN_DIR/tmp/run-records.tar json=$RUN_DIR/tmp/run-records.json sum
-  state '{restore, copy, copy_stages, dispatch_commit, run}' >"$json" || die "snapshot: reading the run's records from state.json failed"
+  state '{restore, copy, copy_stages, dispatch_commit, run} | del(.copy.migrate_jobs[]?.error)' >"$json" || die "snapshot: reading the run's records from state.json failed"
   runner_exec mkdir -p "$STAGE_LOG_DIR" || die "snapshot: mkdir $STAGE_LOG_DIR in the runner failed"
   runner_put "$json" "$STAGE_LOG_DIR/run-records.json"
-  runner_exec tar -C /work -cf /work/run-records.tar "${COPY_DIR#/work/}" "${STAGE_LOG_DIR#/work/}" || die "snapshot: packing the copy's records in the runner failed"
+  runner_exec sh -c "$SNAPSHOT_RECORDS_SCRIPT" snapshot-records || die "snapshot: packing the copy's records in the runner failed"
   sum=$(kube_read exec "$RUNNER_POD" -c runner -- sha256sum /work/run-records.tar | cut -d' ' -f1)
   kube_read exec "$RUNNER_POD" -c runner -- cat /work/run-records.tar >"$file" && [ "$(sha256_of "$file")" = "$sum" ] ||
     die "snapshot: the copy's records came back from the runner incomplete"
@@ -93,7 +101,7 @@ snapshot_take() {
       die "snapshot: reading the finished copy's id from $COPY_DIR/copy.json in the runner failed"
     reuse_check_complete "$copy_id" snapshot
     snapshot_records_put
-    note "snapshot: stopping the copy's Dispatch, listener and Postgres"
+    note "snapshot: stopping the copy's Dispatch, listeners and Postgres"
     stop_copy
     psql_maintenance dispatch checkpoint >/dev/null || die "snapshot: the checkpoint before the snapshot failed"
     postgres_down
@@ -145,7 +153,7 @@ snapshot_wait_ready() {
 }
 
 snapshot_adopt() {
-  local file=$RUN_DIR/tmp/run-records.tar json sum log
+  local file=$RUN_DIR/tmp/run-records.tar json sum
   note "up: the copy's disk comes from the VolumeSnapshot $(state .from_snapshot); giving its database this run's password and reading the copy's records"
   printf "alter role dispatch password '%s';\n" "$(state .secrets.pg_password)" |
     postgres_exec -i "${PG_POD_PSQL[@]}" -d dispatch -v ON_ERROR_STOP=1 -q -f - >/dev/null || die "up: setting this run's password on the snapshot's database failed"
@@ -155,10 +163,6 @@ snapshot_adopt() {
   runner_put "$file" /work/run-records.tar
   runner_exec tar -C /work -xf /work/run-records.tar || die "up: unpacking the copy's records in the runner failed"
   json=$(tar -xOf "$file" "${STAGE_LOG_DIR#/work/}/run-records.json") || die "up: the copy's records hold no run-records.json"
-  mkdir -p -- "$RUN_DIR/stage-logs"
-  for log in $(jq -r '(.copy.migrate_jobs // {})[] | .log' <<<"$json"); do
-    tar -xOf "$file" "${STAGE_LOG_DIR#/work/}/$log" >"$RUN_DIR/stage-logs/$log" || die "up: the copy's records hold no $log"
-  done
   # shellcheck disable=SC2016 # $r and $t are jq's variables
   state_set '.restore = $r.restore | .copy = $r.copy | .copy_stages = $r.copy_stages
       | .snapshot = {name: .from_snapshot, ready: true}
@@ -354,7 +358,7 @@ held_command() {
 }
 
 held_window_options() {
-  local words=() i flag word
+  local words=() i flag word mix_changed=""
   while IFS= read -r word; do words+=("$(base64 -d <<<"$word")"); done < <(jq -r '.[] | @base64' <<<"$LOADTEST_TENFOLD_WINDOW")
   OPT[name]=${words[0]}
   for ((i = 1; i < ${#words[@]}; i += 2)); do
@@ -364,6 +368,10 @@ held_window_options() {
     ((i + 1 < ${#words[@]})) || die "tenfold: window ${words[0]}: ${words[i]} needs a value"
     case $flag in
       report-note) REPORT_NOTES+=("${words[i + 1]}") ;;
+      mix-change)
+        [ -n "$mix_changed" ] || MIX_CHANGES=()
+        MIX_CHANGES+=("${words[i + 1]}") mix_changed=1
+        ;;
       api-replicas | worker-replicas)
         [[ ${words[i + 1]} =~ ^[1-9][0-9]?$ ]] || die "tenfold: window ${words[0]}: ${words[i]} '${words[i + 1]}' is not a whole number from 1 to 99"
         [ "${OPT[layout]:-all}" = split ] || die "tenfold: window ${words[0]}: ${words[i]} is only for a run of --layout split"
@@ -378,7 +386,7 @@ held_step_run() {
   local tries
   use_run
   require_own_issuer
-  trap 'outbox_watch_end; replay_deleted_watch_cancel; pg_log_follow_cancel' EXIT
+  trap 'replay_pod_clocks_cancel; outbox_watch_end; replay_deleted_watch_cancel; dispatch_rank_cancel' EXIT
   exit_on_signal
   tries=$(state ".steps[\"$LOADTEST_TENFOLD_STEP\"].tries // 1")
   case $LOADTEST_TENFOLD_STEP in
@@ -394,9 +402,10 @@ held_step_run() {
       state_set '.copy_up = true'
       ;;
     snapshot) snapshot_take "${OPT[snapshot-class]}" "copy-$RUN" ;;
+    bus) held_bus_up ;;
     start)
       held_copy_up
-      [ -z "$(state '.from_snapshot // empty')" ] || check_dispatch_identity
+      [ -z "$(state '.from_snapshot // empty')$(held_step_at bus)" ] || check_dispatch_identity
       ;;
     window)
       held_replicas
@@ -405,11 +414,64 @@ held_step_run() {
       while [ -e "$RUN_DIR/steps/$name" ]; do name+=-again; done
       # shellcheck disable=SC2016 # $n is jq's variable
       state_set '.window_open = $n' --arg n "$name"
+      tenfold_visibility "$probe"
       replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
       state_set 'del(.window_open)'
       ;;
     *) die "tenfold: '$LOADTEST_TENFOLD_STEP' is no step of a run on a dump" ;;
   esac
+}
+
+held_bus_wants() {
+  BUS_IMAGE=${OPT[nats-image]:-$(state .images.nats)}
+  BUS_GI=${OPT[nats-volume]:-$(state ".hub_claim_gi // $HUB_CLAIM_DEFAULT_GI")}
+  BUS_GI=${BUS_GI%Gi} BUS_LISTENER=$(state .images.listener) BUS_NEW=false
+  [ -z "${OPT[listener-image]:-}" ] || BUS_LISTENER=$(resolve_image "${OPT[listener-image]}") ||
+    die "tenfold: the listener image does not resolve"
+  [ "$BUS_IMAGE $BUS_GI false" = "$(state "\"\(.images.nats) \(.hub_claim_gi // $HUB_CLAIM_DEFAULT_GI) \(.bus_open // false)\"")" ] || BUS_NEW=true
+}
+
+held_bus_differs() {
+  held_bus_wants
+  [ "$BUS_NEW $BUS_LISTENER $LISTENERS_JSON" != "false $(state .images.listener) $(state '.listeners | tojson')" ]
+}
+
+held_bus_up() {
+  local claims=() pod held words="the run's NATS stays"
+  held_bus_wants
+  if "$BUS_NEW"; then
+    HUB_CLAIM_GI=$BUS_GI
+    for pod in "${HUB_PODS[@]}"; do claims+=("nats-js-$pod $BUS_GI"); done
+    held=$(kube_read get pvc -o json) &&
+      held=$(jq '[.items[] | select(.metadata.name | IN($ARGS.positional[])) | .spec.resources.requests.storage
+        | capture("^(?<n>[0-9]+)Gi$").n | tonumber] | add // 0' --args "${claims[@]% *}" <<<"$held") ||
+      die "tenfold: reading the size of the hub's claims in $NS failed; nothing was removed"
+    CLAIMS_REPLACED_GI=$held claims_fit tenfold "$(state .storage_class)" "" "${claims[@]}"
+  fi
+  state_set 'del(.copy_up)'
+  stop_copy
+  held_window_clear
+  if "$BUS_NEW"; then
+    held_window_gone
+    state_set '.bus_open = true'
+    run_state_keep
+    bus_remove
+    words="the run's NATS is $BUS_IMAGE with ${#HUB_PODS[@]} claims of ${BUS_GI}Gi"
+  fi
+  # shellcheck disable=SC2016 # $n, $g, $i, $r and $l are jq's variables
+  state_set '.images.nats = $n | .hub_claim_gi = $g | .images.listener = $i | .listeners = $l | if $r == "" then . else .image_sources.listener = $r end' \
+    --arg n "$BUS_IMAGE" --argjson g "$BUS_GI" --arg i "$BUS_LISTENER" --argjson l "$LISTENERS_JSON" --arg r "${OPT[listener-image]:-}"
+  if "$BUS_NEW"; then
+    bus_apply
+    held=$(state .postgres.volume)
+    hub_claims_wait "${held%Gi}" tenfold
+    bus_ready
+  else
+    listeners_apply
+  fi
+  apply_dispatch
+  state_set 'del(.bus_open)'
+  note "tenfold: $words, and Dispatch calls dispatch-listener"
 }
 
 held_replicas() {
@@ -456,21 +518,45 @@ for f in *-"$1".pid; do [ -f "$f" ] && [ ! -e "${f%.pid}.rc" ] && read -r pid <"
 exit 0' sh "$open" || die "tenfold: stopping the runner jobs of window $open failed"
 }
 
+held_window_gone() {
+  local open left due=$((EPOCHSECONDS + RUNNER_STOP_GRACE_SECONDS))
+  open=$(state '.window_open // empty')
+  [ -n "$open" ] || return 0
+  while :; do
+    # shellcheck disable=SC2016 # expanded by the runner's sh
+    left=$(runner_exec sh -c 'cd /work/logs || exit 0
+for f in *-"$1".pid; do [ -f "$f" ] && [ ! -e "${f%.pid}.rc" ] && read -r pid <"$f" && kill -0 "$pid" 2>/dev/null && echo "${f%.pid}"; done
+exit 0' sh "$open") || die "tenfold: reading the runner jobs of window $open failed, so the run's NATS stays"
+    [ -n "$left" ] || return 0
+    ((EPOCHSECONDS < due)) ||
+      die "tenfold: $RUNNER_STOP_GRACE_SECONDS s after their SIGTERM the runner jobs $(tr '\n' ' ' <<<"$left")of window $open still run, so the run's NATS stays"
+    sleep 2
+  done
+}
+
 held_run() {
   local step steps=(load finish copy)
-  [ -z "${OPT[snapshot-class]:-}" ] || steps+=(snapshot)
-  steps+=(start)
   HELD_ARGS=("$@") HELD_KEEP="" RUN_TAKEN=""
   trap held_exit EXIT
   exit_on_signal
   if [ -n "${OPT[take-over]:-}" ]; then
+    nats_image_check tenfold
     held_take_over "${OPT[take-over]}"
+    if held_bus_differs; then
+      state_set 'del(.steps.bus, .steps.start)'
+      steps+=(bus)
+    elif [ "$(state '.steps.bus != null and .steps.bus.ended_at == null')" = true ]; then
+      state_set 'del(.steps.start)'
+      steps+=(bus)
+    fi
   else
     [ -z "${OPT[snapshot-class]:-}" ] || snapshot_right_check
     up_run
     replay_mix_hooks_check
     run_state_keep
   fi
+  [ -z "${OPT[snapshot-class]:-}" ] || steps+=(snapshot)
+  steps+=(start)
   for step in "${steps[@]}"; do held_step "$step"; done
   if [ -n "${OPT[hold-before-window]:-}" ] && [ -z "$(held_step_at hold)" ]; then
     held_wait "the copy is ready, and --hold-before-window holds it before its window"
@@ -501,6 +587,38 @@ held_exit() {
     ((ISOLATED_RC == 0)) || note "tenfold: down failed; run: cluster.sh down --namespace $NS --run $RUN"
   fi
   exit "$rc"
+}
+
+# The proof of the clean stop is kept before the new Postgres is applied, so a take-over that ends in
+# between is gone on with by the next one.
+held_postgres_private() {
+  # shellcheck disable=SC2034 # cluster.sh's source_private reads it
+  local sessions SOURCE_DATA=1
+  if [ -z "$(state '.postgres_log.stopped_at // empty')" ]; then
+    postgres_up
+    ! pg_logs_privately || return 0
+    if [ "$(state '.steps.load.ended_at != null and .steps.finish.ended_at != null and .steps.copy.ended_at == null and (.copy_stages // {}) == {}')" != true ]; then
+      note "tenfold: the run's Postgres writes its log to its container's output, and it stays, since the restore has not ended or the copy has begun to write"
+      return 0
+    fi
+    stop_copy
+    sessions=$(psql_at postgres "select count(*) from pg_stat_activity where backend_type = 'client backend' and pid <> pg_backend_pid()") ||
+      die "tenfold: reading the sessions of the copy's Postgres failed, so it was not stopped"
+    [ "$sessions" = 0 ] || die "tenfold: $sessions other sessions are connected to the copy's Postgres, so it was not stopped"
+    psql_maintenance postgres checkpoint >/dev/null || die "tenfold: the checkpoint before Postgres's stop failed, so it was not stopped"
+    postgres_down
+    # shellcheck disable=SC2016 # $t is jq's variable
+    state_set '.postgres_log = {stopped_at: $t}' --arg t "$(utc_now)"
+    run_state_keep
+  fi
+  [ -z "$(state '.postgres_log.started_at // empty')" ] || return 0
+  apply_manifest postgres.yaml
+  postgres_up
+  pg_logs_privately || die "tenfold: the copy's Postgres does not write its log to $PG_LOG_FILE after its new start"
+  # shellcheck disable=SC2016 # $t is jq's variable
+  state_set '.postgres_log.started_at = $t' --arg t "$(utc_now)"
+  run_state_keep
+  note "tenfold: the copy's Postgres shut down cleanly by $(state .postgres_log.stopped_at) and runs on the same claim since $(state .postgres_log.started_at), its log on its pod's private volume"
 }
 
 held_take_over() {
@@ -555,8 +673,10 @@ held_take_over() {
   [ -z "${OPT[github-fake-graphql-costs]:-}" ] || install -m 600 -- "${OPT[github-fake-graphql-costs]}" "$RUN_DIR/tmp/github-fake-graphql-costs.json" ||
     die "tenfold: --take-over $run: copying --github-fake-graphql-costs into $RUN_DIR/tmp failed"
   ensure_daemons
+  held_postgres_private
   put_loadgen
-  for log in $(state '(.copy.migrate_jobs // {})[] | .log'); do
+  [ "$(state '.listeners == null')" != true ] || apply_manifest dispatch-listener.yaml
+  for log in $(state 'select(.from_snapshot == null) | (.copy.migrate_jobs // {})[] | .log'); do
     kube_read exec "$RUNNER_POD" -c runner -- cat "$STAGE_LOG_DIR/$log" >"$RUN_DIR/stage-logs/$log" ||
       die "tenfold: --take-over $run: reading the copy's migrate Job log $log from the runner failed"
   done

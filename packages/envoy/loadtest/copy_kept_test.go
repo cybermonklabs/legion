@@ -93,7 +93,9 @@ func TestEachServerWrittenKeptFieldIsKeptByItsOwnRuleAlone(t *testing.T) {
 		"going_events.kind":          "comment",
 		"going_events.state":         "done",
 		"going_events.code":          "NO_MODEL_CONFIGURED",
+		"events.answer.user":         "alice",
 		"asks.kind":                  "declined",
+		"asks.user":                  "alice",
 		"spec_check_results.verdict": "could_not_run",
 		"legion_current.kind":        "ask",
 		"legion_current.state":       "working",
@@ -117,6 +119,18 @@ func TestEachServerWrittenKeptFieldIsKeptByItsOwnRuleAlone(t *testing.T) {
 				t.Errorf("%s is kept and no test names a value of it the copy keeps and one it replaces", name)
 			}
 		}
+	}
+}
+
+func TestAnEventKeepsThePersonOfItsAnswerAlone(t *testing.T) {
+	t.Parallel()
+	raw := []byte(`{"answer": {"user": "alice", "text": "Ship the harbor."}, "note": {"user": "harbor master"}}`)
+	out, err := scrubColumnValue(raw, colTypeInfo{dataType: "jsonb", udtName: "jsonb"}, 5, nil, copyKept{fields: copyRules["events"].KeptJSONFields, seed: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held := out.(string); !strings.Contains(held, `"user":"alice"`) || strings.Contains(held, "harbor") {
+		t.Errorf("the scrub leaves %s, want the answer's person as written and every other word replaced", held)
 	}
 }
 
