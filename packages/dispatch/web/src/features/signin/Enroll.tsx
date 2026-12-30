@@ -50,6 +50,7 @@ export function Enroll(): ReactNode {
       { replace: true, state: LINK_READ }
     );
   }, [location.hash, location.pathname, location.search, navigate]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` is the trigger: a Retry asks for the link's options again
   useEffect(() => {
     if (!supported || token === "") return;
     let here = true;
