@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -149,9 +150,22 @@ func (r *storedRead) stored() Stored {
 	return stored
 }
 
-// OpenOfIssue reads the open asks of an issue in the order of their ids, for a close.
+// OpenOfIssue reads the open asks of an issue, as the queue leaves them, in the order of their
+// ids, for a close.
 func OpenOfIssue(ctx context.Context, u *Unsent, lock store.OwnerLock, issue string) ([]Stored, error) {
-	return u.readOfIssue(ctx, lock, `a.issue_key = $1 and `+rows.RowOpenOf(`a`)+` order by a.id`, issue)
+	open, err := u.readOfIssue(ctx, lock, `a.issue_key = $1 and `+rows.RowOpenOf(`a`), issue)
+	if err != nil {
+		return nil, err
+	}
+	open = slices.DeleteFunc(open, func(read Stored) bool { return read.Ask.State != StateOpen })
+	for id, kept := range u.known {
+		if kept.changed && kept.ask.State == StateOpen && kept.ask.IssueKey != nil && *kept.ask.IssueKey == issue &&
+			!slices.ContainsFunc(open, func(read Stored) bool { return read.Ask.ID == id }) {
+			open = append(open, kept.stored())
+		}
+	}
+	slices.SortFunc(open, func(a, b Stored) int { return cmp.Compare(a.Ask.ID, b.Ask.ID) })
+	return open, nil
 }
 
 // WithdrawnOfIssue reads the asks that a reopen of the issue opens again, in the order of their

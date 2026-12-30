@@ -922,7 +922,7 @@ func TestIncludeParentPatchResumesAfterTheNamedStep(t *testing.T) {
 	if answer.Code != http.StatusOK {
 		t.Fatalf("retry after the lease lapsed: status=%d body=%s", answer.Code, answer.Body.String())
 	}
-	if got := changedOf(t, answer); !slices.Equal(got, []string{named + " todo under " + parent}) {
+	if got := testserver.ChangedOf(t, answer); !slices.Equal(got, []string{named + " todo under " + parent}) {
 		t.Fatalf("retry changed entries: %v, want only %s in todo under %s", got, named, parent)
 	}
 	if recovered := rig.keyRow(t, key); recovered.attempt != 2 || recovered.point == nil || !recovered.point.Finished {
@@ -948,16 +948,6 @@ var statusChangeCases = []statusChangeCase{
 		child := rig.File(t, label+" child", "todo", named)
 		return named, map[string]any{"status": "done", "unlink_children": true}, []string{named, child}
 	}},
-}
-
-func changedOf(t *testing.T, response *httptest.ResponseRecorder) []string {
-	t.Helper()
-	answer := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, response)
-	listed := make([]string, 0, len(answer.Changed))
-	for _, entry := range answer.Changed {
-		listed = append(listed, entry.Key+" "+entry.Status+" under "+core.DerefForTest(entry.Parent))
-	}
-	return listed
 }
 
 // TestADryRunWritesNothing: a dry run of each option answers each issue the call would change,
@@ -1017,7 +1007,7 @@ func TestADryRunWritesNothing(t *testing.T) {
 			if taken.Code != http.StatusOK {
 				t.Fatalf("%s: status=%d body=%s, want 200", real, taken.Code, taken.Body.String())
 			}
-			if planned, made := changedOf(t, response), changedOf(t, taken); !slices.Equal(planned, made) {
+			if planned, made := testserver.ChangedOf(t, response), testserver.ChangedOf(t, taken); !slices.Equal(planned, made) {
 				t.Errorf("the dry run answered %q, and the call changed %q", planned, made)
 			}
 		})
@@ -1038,10 +1028,10 @@ func TestADryRunWritesNothing(t *testing.T) {
 			t.Fatalf("%s: status=%d body=%s, want 200", real, taken.Code, taken.Body.String())
 		}
 		want := []string{named + " in_progress under ", child + " in_progress under " + named}
-		if got := changedOf(t, planned); !slices.Equal(got, want) {
+		if got := testserver.ChangedOf(t, planned); !slices.Equal(got, want) {
 			t.Errorf("the dry run answered %q, want %q: the step of %s writes in_progress again", got, want, named)
 		}
-		if got := changedOf(t, taken); !slices.Equal(got, want) {
+		if got := testserver.ChangedOf(t, taken); !slices.Equal(got, want) {
 			t.Errorf("the call changed %q, want %q: the step of %s writes in_progress again", got, want, named)
 		}
 	})
@@ -1112,7 +1102,7 @@ func TestAStatusChangeRefusedMidwayNamesWhatItChanged(t *testing.T) {
 		if step != 0 {
 			return
 		}
-		created := rig.Send(t, createUnder(second, "Filed between two steps"))
+		created := rig.Send(t, apitest.CreateUnder(second, "Filed between two steps"))
 		if created.Code != http.StatusCreated {
 			t.Fatalf("file an issue under %s between two steps: status=%d body=%s", second, created.Code, created.Body.String())
 		}
@@ -2402,7 +2392,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 				return
 			}
 			once.Do(func() {
-				created := rig.Send(t, createUnder(third, "Filed during the resumed run"))
+				created := rig.Send(t, apitest.CreateUnder(third, "Filed during the resumed run"))
 				if created.Code != http.StatusCreated {
 					t.Fatalf("file an issue under %s: status=%d body=%s", third, created.Code, created.Body.String())
 				}
@@ -2464,7 +2454,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		rig.afterStep(t, func(_ context.Context, step int) {
 			if step == 0 {
 				once.Do(func() {
-					if created := rig.Send(t, createUnder(second, "Filed midway")); created.Code != http.StatusCreated {
+					if created := rig.Send(t, apitest.CreateUnder(second, "Filed midway")); created.Code != http.StatusCreated {
 						t.Fatalf("file an issue under %s: status=%d body=%s", second, created.Code, created.Body.String())
 					}
 				})
@@ -2580,7 +2570,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			var once sync.Once
 			rig.afterStep(t, func(_ context.Context, step int) {
 				once.Do(func() {
-					if created := rig.Send(t, createUnder(second, "Filed while a repeat arrives")); created.Code != http.StatusCreated {
+					if created := rig.Send(t, apitest.CreateUnder(second, "Filed while a repeat arrives")); created.Code != http.StatusCreated {
 						t.Errorf("file an issue under %s: status=%d body=%s", second, created.Code, created.Body.String())
 					}
 					close(reached)
@@ -2686,7 +2676,7 @@ func TestStatusChangeAnswersMatchTheirFixtures(t *testing.T) {
 	var once sync.Once
 	rig.afterStep(t, func(_ context.Context, step int) {
 		once.Do(func() {
-			if created := rig.Send(t, createUnder(second, "Filed between two steps")); created.Code != http.StatusCreated {
+			if created := rig.Send(t, apitest.CreateUnder(second, "Filed between two steps")); created.Code != http.StatusCreated {
 				t.Fatalf("file an issue under %s: status=%d body=%s", second, created.Code, created.Body.String())
 			}
 		})

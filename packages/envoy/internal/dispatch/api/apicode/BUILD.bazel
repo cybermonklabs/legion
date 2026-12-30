@@ -17,11 +17,6 @@ go_library(
         ["*.go"],
         exclude = ["*_test.go"],
     ),  # keep
-    embedsrcs = glob([
-        "codes.go",
-        "*_codes.go",
-        "*_code.go",
-    ]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apicode",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [

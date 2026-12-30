@@ -35,7 +35,7 @@ import {
   pinnedEventIds,
 } from "../issue/pins";
 import { useIssuePageChoice } from "../issue-page/choice";
-import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
+import { marginlessThreads, parseIssuePath, parseProjectPath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { commentQuery, useNewIssuePageFreshness } from "../refs/reference-target";
@@ -57,7 +57,7 @@ export function composerOwner(owner: MarginOwner): ComposerOwner {
 export function useMarginOwner(): MarginOwner | undefined {
   const { pathname, search } = useLocation();
   const newPage = useIssuePageChoice()[0] === "outline";
-  const issueRoute = unknownToShell(pathname, newPage)
+  const issueRoute = marginlessThreads(pathname, newPage)
     ? undefined
     : parseIssuePath(pathname, search);
   const projectRoute = parseProjectPath(pathname, search);

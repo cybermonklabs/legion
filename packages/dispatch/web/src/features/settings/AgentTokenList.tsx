@@ -193,8 +193,8 @@ function TokenRow({
           </div>
         </TableCell>
       )}
-      <TableCell mono tone={live ? "secondary" : "muted"} wrap="nowrap">
-        <span className="text-xs">{tokenPrefix(token)}</span>
+      <TableCell tone={live ? "secondary" : "muted"} wrap="nowrap">
+        <code className="font-mono text-xs">{tokenPrefix(token)}</code>
       </TableCell>
       <TableCell wrap="nowrap">
         <ScopeLabels held={heldScopes(token.scopes)} subject={token.name} />
@@ -248,9 +248,9 @@ function TokenCard({
         className={`flex min-w-0 gap-2 text-xs xl:mt-2 ${tight ? "items-baseline tracking-tighter" : "items-center"}`}
         ref={line}
       >
-        <span className={`shrink-0 font-mono text-xs ${textSecondaryOnSurface}`}>
+        <code className={`shrink-0 font-mono text-xs ${textSecondaryOnSurface}`}>
           {tokenPrefix(token)}
-        </span>
+        </code>
         <ScopeLabels held={held} subject={token.name} tight={tight} />
       </div>
       <CardFacts live={live} now={now} token={token} />

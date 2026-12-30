@@ -434,6 +434,72 @@ func sessionWithAHeldFrameOn(t *testing.T, rig *relayRig, prefix string) (string
 	return sessionID, standIn, held, floor
 }
 
+func TestADeregistrationDuringARelaysRestartLeavesNoConsumer(t *testing.T) {
+	t.Parallel()
+	rig, _, sessionID, _, _, _ := sessionWithAHeldFrame(t, "ses_relay_deregistered_")
+	reached, release := make(chan struct{}), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	reach := sync.OnceFunc(func() { close(reached) })
+	rig.deps.consumers.consumers.SetRequeueHold(func(context.Context) error {
+		reach()
+		<-release
+		return nil
+	})
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	testwait.Receive(t, "the relay's restart to stand between its two updates of the consumer", reached)
+	rig.deregisterWithoutWaiting(t, sessionID, "")
+	deleted, ctx := make(chan bool, 1), testwait.Context(t)
+	go func() { deleted <- rig.deps.consumers.deletes.wait(ctx) }()
+	locks := &rig.deps.consumers.locks
+	testwait.Until(t, "the deregistration's delete to wait for the restart, or to end beside it", func() (int, bool) {
+		users := lockUsers(locks, sessionID)
+		return users, users == 2 || len(deleted) > 0
+	})
+	free()
+	if !testwait.Receive(t, "the deregistration's delete to end", deleted) {
+		t.Fatal("the deregistration's delete was still running at the shared give-up")
+	}
+	testwait.Returns(t, "the relay's restart to end", func() { rig.relays.stop(testwait.Context(t)) })
+	rig.requireNoConsumer(t, sessionID)
+}
+
+func TestAListenersStopDuringARelaysRestartSkipsNoMessage(t *testing.T) {
+	t.Parallel()
+	ending := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	sessionID := "ses_relay_stopped_" + id.New()
+	topic := "notifications.github.o." + id.New() + ".push"
+	standIn := startSessionStandIn(t, ending.url, sessionID, answerDone)
+	ending.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
+	unseen, unseenSeq := ending.storeEvent(t, topic)
+	pullAsAnEndedListener(t, ending, sessionID, unseenSeq)
+	awaitSessionConsumerStored(t, ending.harness.client.Conn, sessionID)
+	leavePullRequest(t, ending, sessionID)
+
+	stopped, ctx := make(chan struct{}), testwait.Context(t)
+	stop := sync.OnceFunc(func() {
+		go func() {
+			defer close(stopped)
+			ending.relays.stop(ctx)
+		}()
+		<-ending.relays.ctx.Done()
+	})
+	ending.deps.consumers.consumers.SetDeleteAnswerFault(func(string) error {
+		stop()
+		return nil
+	})
+	ending.relays.setOwned(true)
+	testwait.Receive(t, "the listener's stop to end its relays", stopped)
+	requireNoConsumer(t, ending.consumers, sessionID)
+
+	next := newRelayRigUnownedOn(t, relayRigClient(t, ending.url), ending.url, relayPauseFirst, relayPauseMax)
+	next.relays.setOwned(true)
+	next.subscribe(t, consumerRegistration(sessionID, "epoch-2", topic))
+	later, _ := next.storeEvent(t, topic)
+	requireFrames(t, standIn.receive(t, 1), unseen)
+	requireFrames(t, standIn.receive(t, 1), later)
+}
+
 func TestSessionConsumerRestartWhoseCreateFailsRecreatesTheConsumerAtTheFloor(t *testing.T) {
 	t.Parallel()
 	rig, fake, sessionID, standIn, held, floor := sessionWithAHeldFrame(t, "ses_create_failed_")

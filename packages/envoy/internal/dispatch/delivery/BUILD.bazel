@@ -103,6 +103,7 @@ go_library(
     deps = [
         "//packages/envoy/attributiontext",
         "//packages/envoy/cievidence",
+        "//packages/envoy/cipheroauth",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
@@ -113,7 +114,6 @@ go_library(
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api/apicode",
@@ -227,6 +227,7 @@ go_test(
         "deploy_attribution_unreadable_test.go",
         "deploy_fan_out_test.go",
         "deploy_lock_test.go",
+        "deploy_payload_test.go",
         "deployed_owner_lock_test.go",
         "deployed_route_test.go",
         "deployed_test.go",
@@ -257,6 +258,7 @@ go_test(
         "intake_handback_settle_test.go",
         "intake_handback_unconfirmed_test.go",
         "intake_head_write_test.go",
+        "intake_headers_test.go",
         "intake_hold_test.go",
         "intake_keyed_test.go",
         "intake_lapse_timer_test.go",
@@ -425,6 +427,7 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bodybudget",  # keep
         "//packages/envoy/internal/bus",  # keep
+        "//packages/envoy/internal/bus/addressedtest",
         "//packages/envoy/internal/bus/bustest",  # keep
         "//packages/envoy/internal/cistore",  # keep
         "//packages/envoy/internal/contracts",
@@ -454,6 +457,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/commitfaulttest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dispatch/xidwindowtest",

@@ -368,7 +368,8 @@ type recoverableSubscription struct {
 	subject                   string
 	queue                     string
 	handler                   nats.MsgHandler
-	opts                      []nats.SubOpt
+	consumer                  PushConsumer
+	own                       *natsconn.OwnDeliveries
 	active                    *nats.Subscription
 	subscribed                *nats.Subscription
 	binding                   chan struct{}
@@ -1304,20 +1305,19 @@ func (c *Client) markHooksDueLocked() {
 	}
 }
 
-// Subscribe binds the durable consumer durable of stream, which it never creates, and delivers
-// its messages on subject to handler: it passes nats.Bind(stream, durable) to nats.go's Subscribe
-// before opts, so nats.go's one JetStream API request there is its read of the consumer, which
-// SkipConsumerLookup among opts leaves out. The client binds it again on each connection that
-// replaces its own.
-func (c *Client) Subscribe(subject, stream, durable string, handler nats.MsgHandler, opts ...nats.SubOpt) (*nats.Subscription, error) {
+// Subscribe hands handler every message that consumer delivered, whatever headers it has: only a
+// message that the consumer did not deliver can be a request of the server's. It never creates the
+// consumer, and the client subscribes again on each connection that replaces its own.
+func (c *Client) Subscribe(consumer PushConsumer, handler nats.MsgHandler) (*nats.Subscription, error) {
 	c.mu.Lock()
 	conn, js := c.Conn, c.js
 	c.mu.Unlock()
 	return c.registerSubscription(recoverableSubscription{
 		transport: jetStreamSubscription,
-		subject:   subject,
+		subject:   consumer.FilterSubject,
 		handler:   handler,
-		opts:      append([]nats.SubOpt{nats.Bind(stream, durable)}, opts...),
+		consumer:  consumer,
+		own:       c.ownDeliveries(consumer.Stream, consumer.Name),
 	}, conn, js)
 }
 
@@ -1471,9 +1471,11 @@ func describeSubscription(subject, queue string) string {
 
 func bind(registration recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext) (*nats.Subscription, error) {
 	if registration.transport == jetStreamSubscription {
-		sub, err := js.Subscribe(registration.subject, registration.handler, registration.opts...)
-		eventline.APIError("bind", "CONSUMER.INFO", err)
-		return sub, err
+		address, err := deliveryAddress(registration.consumer, js)
+		if err != nil {
+			return nil, err
+		}
+		return conn.Subscribe(address, ownMessages(registration.own, conn, registration.handler))
 	}
 	var sub *nats.Subscription
 	var err error
