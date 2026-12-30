@@ -42,6 +42,7 @@ export function EpicNameDialog({
         <Button onClick={onCancel}>Cancel</Button>
         <Button
           refused={trimmed === "" ? NO_NAME : undefined}
+          tabIndex={trimmed === "" ? -1 : undefined}
           title={trimmed === "" ? NO_NAME : undefined}
           type="submit"
           variant="primary"

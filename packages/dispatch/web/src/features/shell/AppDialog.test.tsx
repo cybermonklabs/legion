@@ -1,14 +1,15 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import * as loader from "../../components/panel-parts-loader";
 import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-store";
 import { AppDialog } from "./AppDialog";
+import { KeptPanel } from "./KeptPanel";
 import { KeymapProvider } from "./KeymapProvider";
-import { useDialog } from "./useDialog";
+import { dialogOpen, useDialog } from "./useDialog";
 
 let code = Promise.withResolvers<loader.PanelParts>();
 let parts: loader.PanelParts;
@@ -238,4 +239,88 @@ test("code that cannot load says so in a dialog, whose Close gives the focus bac
   await user.click(opener);
   await arrives();
   expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
+});
+
+function RenameInAPanel() {
+  const [shown, setShown] = useState(true);
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const move = () => setShown((was) => !was);
+    window.addEventListener("popstate", move);
+    return () => window.removeEventListener("popstate", move);
+  }, []);
+  return (
+    <KeymapProvider>
+      <KeptPanel shown={shown}>
+        <button onClick={() => setOpen(true)} type="button">
+          Rename…
+        </button>
+        {open ? (
+          <AppDialog initialFocusRef={field} label="Rename" onClose={() => setOpen(false)}>
+            <input
+              aria-label="Name"
+              onChange={(event) => setName(event.target.value)}
+              ref={field}
+              value={name}
+            />
+          </AppDialog>
+        ) : null}
+      </KeptPanel>
+      <button type="button">Elsewhere</button>
+    </KeymapProvider>
+  );
+}
+
+const reactGlobals = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+
+function moveInHistory(): void {
+  const acting = reactGlobals.IS_REACT_ACT_ENVIRONMENT;
+  reactGlobals.IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  } finally {
+    reactGlobals.IS_REACT_ACT_ENVIRONMENT = acting;
+  }
+}
+
+test("a dialog of a panel that is hidden is gone with its hold on the page, and is there again with its words as the panel is shown", async () => {
+  const user = userEvent.setup();
+  render(<RenameInAPanel />);
+  const opener = screen.getByRole("button", { name: "Rename…" });
+  await user.click(opener);
+  await arrives();
+  await user.type(screen.getByRole("textbox", { name: "Name" }), "Half typed");
+
+  moveInHistory();
+  await waitFor(() => expect(dialog()).toBeNull());
+  expect(document.body).toHaveFocus();
+  expect(dialogOpen()).toBe(false);
+  await user.keyboard("{Escape}");
+  const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+  await user.click(elsewhere);
+  expect(elsewhere).toHaveFocus();
+
+  moveInHistory();
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus());
+  expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Half typed");
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(dialog()).toBeNull());
+  expect(opener).toHaveFocus();
+});
+
+test("a dialog whose code comes while its panel is hidden waits for the panel", async () => {
+  const user = userEvent.setup();
+  render(<RenameInAPanel />);
+  await user.click(screen.getByRole("button", { name: "Rename…" }));
+  expect(waiting()).toBeInTheDocument();
+
+  moveInHistory();
+  await waitFor(() => expect(waiting()).toBeNull());
+  await arrives();
+  expect(dialog()).toBeNull();
+
+  moveInHistory();
+  await waitFor(() => expect(dialog()).toBeVisible());
 });

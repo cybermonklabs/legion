@@ -1,6 +1,7 @@
 import { type DialogProps, holdModal, innermostModal, moveAcrossModal } from "@legion/design/ui";
 import {
   type RefObject,
+  useContext,
   useEffect,
   useInsertionEffect,
   useLayoutEffect,
@@ -20,6 +21,7 @@ import {
 } from "../../components/focus-place";
 import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
 import { selectionBarKeys } from "../threads/quote-reply";
+import { PanelShown } from "./KeptPanel";
 import { DIALOG_SCOPE, type KeyBinding, takesText, useKeymap, useKeymapScope } from "./keymap";
 import { focusOnDocument } from "./roving";
 
@@ -427,21 +429,21 @@ export function useDialog<T extends HTMLElement>({
         return;
       }
       const elements = focusableIn(container);
+      const further = event.shiftKey
+        ? Node.DOCUMENT_POSITION_PRECEDING
+        : Node.DOCUMENT_POSITION_FOLLOWING;
       const first = elements[0];
       const last = elements[elements.length - 1];
       if (first === undefined || last === undefined) {
         event.preventDefault();
         return;
       }
-      if (document.activeElement === container) {
+      if (
+        active === container ||
+        !elements.some((stop) => ((active?.compareDocumentPosition(stop) ?? 0) & further) !== 0)
+      ) {
         event.preventDefault();
         (event.shiftKey ? last : first).focus();
-      } else if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
       }
     };
     container?.addEventListener("keydown", handleTab);
@@ -512,11 +514,15 @@ export function usePackageDialog({
   initialFocusRef,
   onClose,
 }: PackageDialogOptions): PackageDialogHandle {
-  const [container, setContainer] = useState<HTMLElement | null>(null);
+  const away = !useContext(PanelShown);
+  const [popup, setPopup] = useState<HTMLElement | null>(null);
+  const container = away ? null : popup;
   const containerRef = useRef(container);
   containerRef.current = container;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const awayRef = useRef(away);
+  awayRef.current = away;
   const openerRef = useOpener(true);
   useKeymap(DIALOG_SCOPE, [closeKey(containerRef, onCloseRef)]);
   useFocusBackFromOutsidePress(container);
@@ -527,7 +533,10 @@ export function usePackageDialog({
     if (container === null) {
       return;
     }
-    focusRecord.current = recordOpening(container, openerRef.current, initialFocusRef, false);
+    const before = focusRecord.current;
+    const record = recordOpening(container, openerRef.current, initialFocusRef, false);
+    if (before !== null) record.giveBackTo = before.giveBackTo;
+    focusRecord.current = record;
     return () => {
       focusRecords.delete(container);
     };
@@ -545,12 +554,12 @@ export function usePackageDialog({
     });
     return () => {
       window.cancelAnimationFrame(firstFrame);
-      giveFocusBack(container, record, undefined);
+      if (!awayRef.current) giveFocusBack(container, record, undefined);
     };
   }, [container]);
 
   return {
-    popup: { initialFocus: initialFocusRef, ref: setContainer },
+    popup: { initialFocus: initialFocusRef, ref: setPopup },
     root: {
       onOpenChange: (next, details) => {
         if (next) return;
@@ -561,7 +570,7 @@ export function usePackageDialog({
         }
         onCloseRef.current();
       },
-      open: true,
+      open: !away,
       restoreFocusTo: keepFocusWhereThePageLeftIt,
     },
   };

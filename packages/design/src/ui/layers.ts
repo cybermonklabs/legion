@@ -167,6 +167,12 @@ function stopsAbove(modal: HTMLElement, backwards: boolean): HTMLElement[] {
     .flatMap((part) => tabStopsIn(part, backwards));
 }
 
+function stopsBefore(control: HTMLElement, stops: readonly HTMLElement[]): number {
+  return stops.filter(
+    (stop) => (control.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_PRECEDING) !== 0
+  ).length;
+}
+
 export function moveAcrossModal(
   modal: HTMLElement,
   active: HTMLElement,
@@ -174,10 +180,12 @@ export function moveAcrossModal(
 ): boolean {
   const above = stopsAbove(modal, backwards);
   if (above.length === 0) return false;
-  const stops = [...tabStopsIn(modal, backwards), ...above];
+  const inside = tabStopsIn(modal, backwards);
+  const stops = [...inside, ...above];
   const at = stops.indexOf(active);
-  if (at === -1) return false;
-  const ahead = [...stops.slice(at + 1), ...stops.slice(0, at)];
+  if (at === -1 && (active === modal || !modal.contains(active))) return false;
+  const next = at === -1 ? stopsBefore(active, inside) : at + 1;
+  const ahead = [...stops.slice(next), ...stops.slice(0, at === -1 ? next : at)];
   if (backwards) ahead.reverse();
   if (modal.contains(active) && ahead[0] !== undefined && modal.contains(ahead[0])) return false;
   for (const stop of ahead) {
