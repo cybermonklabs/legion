@@ -292,6 +292,42 @@ func TestTheCompareReadNeverAsksForPageOne(t *testing.T) {
 	}
 }
 
+// BranchComparison answers GitHub's own status of the compare, and "diverged" for the two failures that
+// CommitOnBranch reads as a branch that does not hold the commit: a merge window tells a base that
+// GitHub has not moved yet, "ahead", from one rewritten under it.
+func TestBranchComparisonNamesGitHubsStatus(t *testing.T) {
+	notAvailable := githubtest.ReadFixture(t, "compare-not-available.json")
+	for _, tc := range []struct {
+		name, body, want string
+		status           int
+	}{
+		{name: "Behind", status: http.StatusOK, body: `{"status":"behind"}`, want: "behind"},
+		{name: "Identical", status: http.StatusOK, body: `{"status":"identical"}`, want: "identical"},
+		{name: "Ahead", status: http.StatusOK, body: `{"status":"ahead"}`, want: "ahead"},
+		{name: "Diverged", status: http.StatusOK, body: `{"status":"diverged"}`, want: "diverged"},
+		{name: "NotAvailable", status: http.StatusUnprocessableEntity, body: string(notAvailable), want: "diverged"},
+		{name: "UnrelatedHistories", status: http.StatusNotFound, body: `{"message":"No common ancestor between main and ` + mainCommit + `."}`, want: "diverged"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = fmt.Fprint(w, tc.body)
+			})
+			got, err := client.BranchComparison(t.Context(), "ghs_installation", "legion", "arch", "main", mainCommit)
+			if err != nil || got != tc.want {
+				t.Errorf("BranchComparison over a %d answer %s = %q, %v; want %q", tc.status, tc.body, got, err, tc.want)
+			}
+		})
+	}
+	client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = fmt.Fprint(w, `{"message":"Not Found"}`)
+	})
+	if got, err := client.BranchComparison(t.Context(), "ghs_installation", "legion", "arch", "main", mainCommit); got != "" || !errors.Is(err, ErrCompareNotFound) {
+		t.Errorf("BranchComparison over a 404 = %q, %v; want no status and ErrCompareNotFound", got, err)
+	}
+}
+
 func TestJoinedComponentPreserved(t *testing.T) {
 	const (
 		mergeBase = 1 + iota

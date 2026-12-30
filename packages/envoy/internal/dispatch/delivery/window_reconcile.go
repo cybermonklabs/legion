@@ -224,6 +224,7 @@ const (
 	windowWakeGap           = 2 * time.Second
 	windowHeadReads         = 20
 	windowLinkRetryAfter    = time.Minute
+	windowBaseLag           = time.Minute
 )
 
 // Run runs the reconcile until ctx ends. The ordinary repair passes and refreshes share one
@@ -643,14 +644,15 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		return whole, err
 	}
 	ctx = cost.requests.Observe(ctx, repo.full)
-	var prior string
+	var prior, storedBranch string
 	var unknownBase *string
 	var unknownReads int64
+	var priorMovedAt *time.Time
 	codeOwnersOwed, baseMoved := true, false
 	if err := r.pool.QueryRow(ctx, `
-		select base_sha, code_owners_owed, coalesce(base_moved_at >= complete_read_at, complete_read_at is null),
+		select base_sha, default_branch, base_moved_at, code_owners_owed, coalesce(base_moved_at >= complete_read_at, complete_read_at is null),
 			mergeable_unknown_base, mergeable_unknown_reads
-		from merge_window_repositories where repo = $1`, full).Scan(&prior, &codeOwnersOwed, &baseMoved, &unknownBase, &unknownReads); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		from merge_window_repositories where repo = $1`, full).Scan(&prior, &storedBranch, &priorMovedAt, &codeOwnersOwed, &baseMoved, &unknownBase, &unknownReads); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return whole, err
 	}
 	stage = "queue"
@@ -662,9 +664,11 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		return whole, err
 	}
 	stage = "base moves"
+	lagging := false
 	if prior != "" && queue.base != prior {
+		movedBefore := baseMoved
 		whole, baseMoved = true, true
-		contained, err := askGitHubCommitOnBranch(ctx, r.github, full, queue.base, prior)
+		comparison, err := askGitHubBranchComparison(ctx, r.github, full, queue.base, prior)
 		if errors.Is(err, githubapp.ErrCompareNotFound) {
 			if held, heldErr := RepositoryHoldsCommit(ctx, r.github, full, prior); held || heldErr != nil {
 				return whole, errors.Join(err, heldErr)
@@ -672,7 +676,11 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		} else if err != nil {
 			return whole, err
 		}
-		if !contained {
+		lagging = comparison == "ahead" && storedBranch == queue.branch && priorMovedAt != nil && priorMovedAt.After(queue.started.Add(-windowBaseLag))
+		switch {
+		case lagging:
+			whole, baseMoved = wantWhole, movedBefore
+		case comparison != "behind" && comparison != "identical":
 			if _, err := markWindowLostBaseMove(ctx, r.pool, full, queue.branch, prior); err != nil {
 				return whole, err
 			}
@@ -702,9 +710,9 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			return whole, err
 		}
 	}
-	complete := whole
+	complete := whole && !lagging
 	stage = "code owners"
-	readFile := complete || codeOwnersOwed
+	readFile := (complete || codeOwnersOwed) && !lagging
 	codeOwnersRead, err := r.readCodeOwners(ctx, repo, queue.base, rules, readFile, cost)
 	if err != nil {
 		return whole, err
@@ -791,7 +799,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			required_reviewers, reviews_read, private, complete_read_at, code_owners_owed)
 		values ($1, $2, $3, $4, coalesce($5, $16::timestamptz), $7::jsonb, $8, $9, $10, $11, $12, $13, true, $18, case when $15 then $16::timestamptz end, not $14)
 		on conflict (repo) do update set default_branch = excluded.default_branch,
-			base_sha = case when merge_window_repositories.base_sha = $6 or merge_window_repositories.default_branch <> excluded.default_branch
+			base_sha = case when not $20 and (merge_window_repositories.base_sha = $6 or merge_window_repositories.default_branch <> excluded.default_branch)
 				then excluded.base_sha else merge_window_repositories.base_sha end,
 			required_checks = excluded.required_checks, read_at = coalesce($5::timestamptz, merge_window_repositories.read_at),
 			required_check_apps = excluded.required_check_apps, merge_queue = excluded.merge_queue,
@@ -814,7 +822,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		from prior cross join written r left join repository_default_branches b using (repo)`,
 			full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
 			reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, codeOwnersRead,
-			complete, queue.started, unknown, queue.private, forced).Scan(&changed)
+			complete, queue.started, unknown, queue.private, forced, lagging).Scan(&changed)
 		return changed, err
 	})
 	return whole, err

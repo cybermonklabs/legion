@@ -985,7 +985,7 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_group_cancel_events":            {Class: RowSecurityServer, Holds: "a repository, a branch and a commit"},
 	"merge_group_cancel_runs":              {Class: RowSecurityServer, Holds: "a repository, a branch and a CI run"},
 	"merge_window_base_force_pushes":       {Class: RowSecurityServer, Holds: "a repository and a branch", Requests: true},
-	"merge_window_base_moves_owed":         {Class: RowSecurityServer, Holds: "a repository and a branch"},
+	"merge_window_base_moves_owed":         {Class: RowSecurityServer, Holds: "a repository and a branch", Requests: true},
 	"merge_window_decision_inputs":         {Class: RowSecurityServer, Holds: "a repository"},
 	"merge_window_decisions":               {Class: RowSecurityServer, Holds: "a repository and a pull request"},
 	"merge_window_dispatch_changes":        {Class: RowSecurityServer, Holds: "an issue, a repository and a pull request", Requests: true},

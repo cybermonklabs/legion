@@ -442,3 +442,11 @@ func askGitHubCommitOnBranch(ctx context.Context, client *githubapp.Client, repo
 	}
 	return client.CommitOnBranch(ctx, token, owner, repo, branch, sha)
 }
+
+func askGitHubBranchComparison(ctx context.Context, client *githubapp.Client, repoFull, branch, sha string) (string, error) {
+	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
+	if err != nil {
+		return "", err
+	}
+	return client.BranchComparison(ctx, token, owner, repo, branch, sha)
+}

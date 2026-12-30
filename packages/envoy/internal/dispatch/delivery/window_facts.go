@@ -529,8 +529,8 @@ func recordWindowPush(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, e
 	ref, before, after := e.p["ref"], e.p["before"], e.p["after"]
 	var invalidated bool
 	var invalidationErr error
-	if branch, moved := windowPushMovesBase(e.p); moved {
-		invalidated, invalidationErr = markWindowBaseForcePush(ctx, tx, e.repo, branch, envelopeTime(e.p["pushed_at"]), windowPushMoveUncertain(e.p))
+	if branch, moved, uncertain := windowPushMovesBase(e.p); moved {
+		invalidated, invalidationErr = markWindowBaseForcePush(ctx, tx, e.repo, branch, windowPushTime(e.p["pushed_at"], receivedAt(ctx)), uncertain)
 		if invalidationErr != nil {
 			invalidationErr = fmt.Errorf("%w: %s %s: %w", errWindowBasePushNotRecorded, e.repo, ref, invalidationErr)
 		}
@@ -549,16 +549,28 @@ func recordWindowPush(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, e
 	return invalidated || tag.RowsAffected() > 0, errors.Join(invalidationErr, err)
 }
 
-func windowPushMovesBase(p map[string]string) (string, bool) {
+func windowPushMovesBase(p map[string]string) (branch string, moved, uncertain bool) {
 	before, after, forced := p["before"], p["after"], p[contracts.GithubPushForcedField]
-	moved := forced == "true" || commitid.Zero(before) || commitid.Zero(after) ||
-		(forced == "" && before != "" && after != "" && before != after)
+	created, deleted := commitid.Zero(before), commitid.Zero(after)
+	uncertain = forced == "" && !created && !deleted && before != "" && after != "" && before != after
 	branch, isBranch := strings.CutPrefix(p["ref"], "refs/heads/")
-	return branch, isBranch && branch != "" && moved
+	moved = isBranch && branch != "" && (forced == "true" || created || deleted || uncertain)
+	return branch, moved, moved && uncertain
 }
 
-func windowPushMoveUncertain(p map[string]string) bool {
-	return p[contracts.GithubPushForcedField] == "" && !commitid.Zero(p["before"]) && !commitid.Zero(p["after"])
+func windowPushTime(value string, received time.Time) *time.Time {
+	at := envelopeTime(value)
+	if at == nil || at.Unix() <= 0 || at.After(received.Add(envelopeClockLead)) {
+		return nil
+	}
+	return at
+}
+
+const windowLastRewriteOf = `case when not p.uncertain and p.invalidated_at > coalesce(p.bootstrap_at, '-infinity')
+	then p.invalidated_at else p.rewritten_at end`
+
+func windowLastRewrite(row string) string {
+	return strings.ReplaceAll(windowLastRewriteOf, "p.", row+".")
 }
 
 func windowBaseLockKey(repo string) string {
@@ -584,11 +596,10 @@ func markWindowBaseForcePush(ctx context.Context, tx pgx.Tx, repo, branch string
 			set pushed_at = greatest(kept.pushed_at, excluded.pushed_at),
 				invalidated_at = case when `+fresh+` then greatest(kept.invalidated_at, excluded.invalidated_at) else kept.invalidated_at end,
 				uncertain = case when `+fresh+` then excluded.uncertain else kept.uncertain end,
-				rewritten_at = case when not `+fresh+` then greatest(kept.rewritten_at, least(kept.invalidated_at, excluded.pushed_at))
+				rewritten_at = case when not `+fresh+` then greatest(`+windowLastRewrite("kept")+`, least(kept.invalidated_at, excluded.pushed_at))
 					when not excluded.uncertain then greatest(kept.invalidated_at, excluded.invalidated_at)
-					when kept.uncertain or kept.invalidated_at <= kept.bootstrap_at then kept.rewritten_at
-					else kept.invalidated_at end
-			where `+fresh+` or not excluded.uncertain
+					else `+windowLastRewrite("kept")+` end
+			where `+fresh+` or (kept.uncertain and not excluded.uncertain)
 			returning repo, base_ref
 		)
 		select true, case when exists (

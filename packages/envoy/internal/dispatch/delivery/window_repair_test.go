@@ -477,7 +477,8 @@ func TestAPromotedCompleteReadReadsTheFiles(t *testing.T) {
 // the file lists of the base's pull requests only where GitHub answers that the new base does not
 // contain the old one. An ordinary merge leaves every list good, and dropping them all left the
 // code owners of a busy repository unread for an hour. A comparison GitHub fails decides nothing:
-// the pass fails, the stored base stays, and the next pass asks again.
+// the pass fails, the stored base stays, and the next pass asks again. The stored base moved two
+// minutes before the pass, longer ago than GitHub's lag after a push, so an older tip is a reset.
 //
 // Fails where every move the window has no event of counts as a force push: the merge drops both
 // lists.
@@ -506,6 +507,10 @@ func TestARepairDropsFileListsOnlyWhereTheBaseWasRewritten(t *testing.T) {
 			g.mu.Lock()
 			g.base, g.comparison, g.lostCommits = "base-2", row.comparison, row.lost
 			g.mu.Unlock()
+			if _, err := r.pool.Exec(ctx, `update merge_window_repositories set base_moved_at = clock_timestamp() - interval '2 minutes'
+				where repo = 'acme/widgets'`); err != nil {
+				t.Fatal(err)
+			}
 			if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); (err != nil) != row.fails {
 				t.Fatalf("the pass that finds the base moved: %v, want a failure %t", err, row.fails)
 			}
@@ -644,71 +649,6 @@ func TestAPushTimeFarAheadOfTheClockCountsAsNoTime(t *testing.T) {
 		})
 	}
 }
-
-// A push marker takes the force flag, the push time and a deleted branch's zero tip from its
-// envelope's fields only where those fields are the same push's: the same repository, branch, and
-// old and new tips. The listener's marker keeps no zero tip, so a deletion matches the zero tip of
-// its fields, and its force flag counts only as true or false.
-//
-// Fails where the window takes the flag from the fields of another push, or drops a deletion's zero
-// tip and so leaves the deleted branch's file lists current.
-func TestAPushMarkerTakesOnlyItsOwnPushsFields(t *testing.T) {
-	t.Parallel()
-	zero := strings.Repeat("0", 40)
-	zero256 := strings.Repeat("0", 64)
-	for _, row := range []struct {
-		name, before, after, forced, wantAfter, wantForced, wantPushedAt string
-		edit                                                             func(map[string]string)
-		wantMoved                                                        bool
-	}{
-		{name: "an ordinary push", before: "base", after: "base-2", forced: "false", wantAfter: "base-2", wantForced: "false", wantPushedAt: windowTestPushedAt},
-		{name: "a branch deletion", before: "base", after: zero, forced: "false", wantAfter: zero, wantForced: "false", wantPushedAt: windowTestPushedAt, wantMoved: true},
-		{name: "a deletion whose marker retains the 64-digit zero tip", before: strings.Repeat("a", 64), after: zero256, forced: "false",
-			wantAfter: zero256, wantForced: "false", wantPushedAt: windowTestPushedAt, wantMoved: true},
-		{name: "neither marker nor payload names the old tip", after: "base-2", forced: "true", wantAfter: "base-2"},
-		{name: "neither marker nor payload names the new tip", before: "base", forced: "true"},
-		{name: "the marker omits the new tip and the payload names a 64-digit zero tip", before: "base", forced: "true",
-			edit: func(p map[string]string) { p["after"] = zero256 }},
-		{name: "the fields of a push to another tip", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
-			edit: func(p map[string]string) { p["after"] = "base-3" }},
-		{name: "the fields of another repository", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
-			edit: func(p map[string]string) { p["repo"] = "acme/gadgets" }},
-		{name: "the fields of a push to another branch", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
-			edit: func(p map[string]string) { p["ref"] = "refs/heads/main" }},
-		{name: "the fields of a push from another tip", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
-			edit: func(p map[string]string) { p["before"] = "base-1" }},
-		{name: "the fields of another event", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
-			edit: func(p map[string]string) { p["kind"] = "pr" }},
-		{name: "a zero timestamp", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantForced: "true", wantMoved: true,
-			edit: func(p map[string]string) { p["pushed_at"] = "1970-01-01T00:00:00Z" }},
-		{name: "a force flag that is neither true nor false", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantPushedAt: windowTestPushedAt, wantMoved: true,
-			edit: func(p map[string]string) { p[contracts.GithubPushForcedField] = "yes" }},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			marker := windowTestPushMarker(t, "refs/heads/release", windowTestPush(row.before, row.after, row.forced, windowTestPushTime))
-			var payload map[string]string
-			if err := json.Unmarshal([]byte(marker.Payload), &payload); err != nil {
-				t.Fatal(err)
-			}
-			if row.edit != nil {
-				row.edit(payload)
-			}
-			source, err := windowSourceOf([]string{"acme/widgets", "acme/gadgets"}, &marker, payload, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, moved := windowPushMovesBase(source.p)
-			if source.p["after"] != row.wantAfter || source.p[contracts.GithubPushForcedField] != row.wantForced ||
-				source.p["pushed_at"] != row.wantPushedAt || moved != row.wantMoved {
-				t.Errorf("the marker's push has new tip %q, force flag %q and push time %q, and moves the base %t; want %q, %q, %q, and %t",
-					source.p["after"], source.p[contracts.GithubPushForcedField], source.p["pushed_at"], moved, row.wantAfter, row.wantForced, row.wantPushedAt, row.wantMoved)
-			}
-		})
-	}
-}
-
-const windowTestPushedAt = "2026-12-30T12:00:00Z"
 
 var windowTestPushTime = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 

@@ -23,6 +23,7 @@ const (
 	windowFileReadTimeout       = 30 * time.Second
 	windowAgedFileReads         = 10
 	windowFileMaxAge            = 6 * time.Hour
+	windowFileFailedReads       = 5
 )
 
 var errWindowFileBootstrapBudgetSpent = errors.New("merge window file-list catch-up request allowance spent")
@@ -241,12 +242,11 @@ func (r *WindowReconcile) readAgedPassFiles(ctx context.Context, repos []string,
 	}
 }
 
-const windowCatchUpFileLists = `
+var windowCatchUpFileLists = `
 	select f.number, f.head_sha, f.base_ref from pull_request_window_files f
 	join merge_window_base_force_pushes p on p.repo = f.repo and p.base_ref = f.base_ref
 	where f.repo = $1 and (f.read_at <= p.bootstrap_at or (p.uncertain and f.read_at <= p.invalidated_at))
-		and not coalesce(f.read_at <= case when not p.uncertain and p.invalidated_at > coalesce(p.bootstrap_at, '-infinity')
-			then p.invalidated_at else p.rewritten_at end, false)`
+		and not coalesce(f.read_at <= ` + windowLastRewrite("p") + `, false)`
 
 func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windowRepo, []PullRequestHead, int, error) {
 	repo, err := settingRepo(full)
@@ -261,29 +261,28 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 		return repo, nil, 0, err
 	}
 	rows, err := r.pool.Query(ctx, `
-		select number, head_sha, base_ref, failed_at, 'failed' from merge_window_file_failures where repo = $1
+		select number, head_sha, base_ref, failed_at, null::timestamptz, false from merge_window_file_failures where repo = $1
 		union all
-		select number, head_sha, base_ref, null, 'catch_up' from (`+windowCatchUpFileLists+`) catch_up
+		select number, head_sha, base_ref, null, null, true from (`+windowCatchUpFileLists+`) catch_up
 		union all
-		select number, head_sha, base_ref, read_at, 'read' from pull_request_window_files where repo = $1`, full)
+		select number, head_sha, base_ref, null, read_at, false from pull_request_window_files where repo = $1`, full)
 	if err != nil {
 		return repo, nil, 0, err
 	}
-	failed := map[windowFileKey]time.Time{}
-	lastRead := map[windowFileKey]time.Time{}
-	catchingUp := map[windowFileKey]bool{}
+	reads := map[windowFileKey]windowFileRead{}
 	var key windowFileKey
-	var when *time.Time
-	var kind string
-	if _, err := pgx.ForEachRow(rows, []any{&key.number, &key.head, &key.base, &when, &kind}, func() error {
-		switch kind {
-		case "catch_up":
-			catchingUp[key] = true
-		case "failed":
-			failed[key] = *when
-		case "read":
-			lastRead[key] = *when
+	var failedAt, readAt *time.Time
+	var catchUp bool
+	if _, err := pgx.ForEachRow(rows, []any{&key.number, &key.head, &key.base, &failedAt, &readAt, &catchUp}, func() error {
+		entry := reads[key]
+		if failedAt != nil {
+			entry.failedAt = *failedAt
 		}
+		if readAt != nil {
+			entry.readAt = *readAt
+		}
+		entry.catchUp = entry.catchUp || catchUp
+		reads[key] = entry
 		return nil
 	}); err != nil {
 		return repo, nil, 0, err
@@ -308,16 +307,33 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 		if mergewindow.Ready(reviews(windowPullRequest(p), p), required, read.ApprovalCheck).Fact != mergewindow.UnreadCodeOwners {
 			group = ordinaryRest
 		}
-		if catchingUp[windowFileKeyOf(p.Head)] {
+		if reads[windowFileKeyOf(p.Head)].catchUp {
 			group += catchUpWaiting
 		}
 		groups[group] = append(groups[group], p.Head)
 	}
-	left := windowFileReads
+	reserved := map[windowFileKey]bool{}
+	for _, group := range groups {
+		slices.SortStableFunc(group, windowFileReadOrder(reads))
+		for _, h := range group {
+			if len(reserved) < windowFileFailedReads && !reads[windowFileKeyOf(h)].outstandingFailure().IsZero() {
+				reserved[windowFileKeyOf(h)] = true
+			}
+		}
+	}
+	left := windowFileReads - len(reserved)
 	for i, group := range groups {
-		slices.SortStableFunc(group, windowFileReadOrder(failed, lastRead))
-		groups[i] = group[:min(left, len(group))]
-		left -= len(groups[i])
+		kept := group[:0]
+		for _, h := range group {
+			switch {
+			case reserved[windowFileKeyOf(h)]:
+				kept = append(kept, h)
+			case left > 0:
+				kept = append(kept, h)
+				left--
+			}
+		}
+		groups[i] = kept
 	}
 	waiting := len(groups[ordinaryWaiting]) + len(groups[catchUpWaiting])
 	heads := make([]PullRequestHead, 0, windowFileReads-left)
@@ -336,20 +352,25 @@ func windowFileKeyOf(h PullRequestHead) windowFileKey {
 	return windowFileKey{h.Number, h.HeadSHA, h.BaseRef}
 }
 
-func windowFileReadOrder(failed, read map[windowFileKey]time.Time) func(a, b PullRequestHead) int {
-	outstandingFailure := func(key windowFileKey) time.Time {
-		at := failed[key]
-		if read[key].After(at) {
-			return time.Time{}
-		}
-		return at
+type windowFileRead struct {
+	failedAt, readAt time.Time
+	catchUp          bool
+}
+
+func (f windowFileRead) outstandingFailure() time.Time {
+	if f.readAt.After(f.failedAt) {
+		return time.Time{}
 	}
+	return f.failedAt
+}
+
+func windowFileReadOrder(reads map[windowFileKey]windowFileRead) func(a, b PullRequestHead) int {
 	return func(a, b PullRequestHead) int {
-		aKey, bKey := windowFileKeyOf(a), windowFileKeyOf(b)
-		if order := outstandingFailure(aKey).Compare(outstandingFailure(bKey)); order != 0 {
+		aRead, bRead := reads[windowFileKeyOf(a)], reads[windowFileKeyOf(b)]
+		if order := aRead.outstandingFailure().Compare(bRead.outstandingFailure()); order != 0 {
 			return order
 		}
-		return read[aKey].Compare(read[bKey])
+		return aRead.readAt.Compare(bRead.readAt)
 	}
 }
 

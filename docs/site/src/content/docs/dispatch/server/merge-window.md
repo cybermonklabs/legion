@@ -50,21 +50,25 @@ In the pass line's `requests` field, an empty `installation` means that the clie
 The Envoy App's manifest (`scripts/github-apps/envoy.json`) subscribes to no `repository_ruleset` event, so each repair pass must read the default branch's rules, or the window judges a newly required check by the old ones.
 
 GitHub's push time has whole seconds, so a force push, or a push that creates or deletes the branch, still invalidates the branch's saved file lists when it has the same time as the last recorded push: it can be a return to an earlier tip.
+A push time more than `envelopeClockLead` after Dispatch received the push, or none, counts as no push time, and the push then counts as the branch's newest.
 A read that finds the default branch at a tip whose push event Dispatch has not applied asks GitHub whether that tip contains the stored one, since a merge a few seconds old looks the same there as a force push whose event was lost.
 The branch's saved file lists stay where it does, and are dropped where it does not or where GitHub proves that it no longer holds the stored commit.
 Where GitHub cannot say, as for a new tip its comparison does not know yet, the read fails and keeps the stored tip, so the next pass asks again.
-A push whose body was too large for one message arrives as a marker.
-Where the envelope's own fields, which the listener writes from that same body, name the same repository, branch, and old and new tips, the window takes their `forced` flag, their push time and a deleted branch's zero tip, so the marker moves the branch as the whole push would.
-Where its fields name no `forced` flag, or another push, a changed tip is a move the window cannot judge: it drops the branch's saved file lists, which then wait for the catch-up allowance of `windowFileBootstrapRequests` requests an hour.
+A read that begins less than `windowBaseLag` after Dispatch applied a push to the branch, and finds an older tip that the stored tip descends from, takes it for GitHub's lag: it keeps the stored tip and the saved file lists, reads no CODEOWNERS at that tip, and does not count as a complete read.
+A later read that still finds that tip takes it for a reset to an older commit, and drops the lists.
+A push whose body was too large for one message arrives as a marker, and the window reads that push from the envelope's own fields, which the listener writes from the same body.
 A marker to the default branch always marks its CODEOWNERS as owed a read, since the marker holds no commit paths that rule out a change to that file; the read itself follows the rules of the code-owner step.
 A complete changed-file list can be read again once it is `windowFileMaxAge` old, even at an unchanged head and base branch name, because an ordinary base merge can change GitHub's list.
 Keep `windowFileReadTimeout` below `windowFileReadsLeast`, so the first listing ends at its own bound and leaves time for the next pull request.
 The regular file step reads the dropped lists of a confirmed rewrite again, at up to `windowFileReads` pull requests of a repository a pass: of a push whose event says it was forced or that creates or deletes the branch, also when its event was parked and a repair pass records the move, and of a move that GitHub proves a rewrite.
 Within each of its groups, it reads the heads whose last read did not fail before the others, and among those a head with no list first and then the list read longest ago, so a branch rewritten before every pass does not keep another branch's lists unread.
+It keeps `windowFileFailedReads` of its places a pass for heads whose last read failed, oldest failure first within each group, so the lists that a rewrite before every pass drops again do not keep a failed head unread.
 A move that the window cannot judge, from a push that names no `forced` flag, drops only the lists read since the branch's last confirmed rewrite to the catch-up allowance of `windowFileBootstrapRequests` requests an hour, which every replica shares, so a busy repository's lists can take hours to read again.
 A forced push that is applied after a later push with no `forced` flag still confirms the rewrite of the lists read before its push time, by GitHub's clock; the lists read between the two pushes still wait for the allowance.
 A confirmed rewrite also sends the lists that the upgrade to saved file lists left to the allowance to the regular file step, where they were read before the rewrite.
 Parked moves of one branch that a repair pass records together count as one confirmed rewrite if any of them is one.
+Until the repair pass records a parked move, none of the branch's saved file lists counts as current, so a list read before a parked force push judges no code owners.
+The repair records a parked push at its own push time, so it does not drop the lists read after a later push of the branch that the window recorded first.
 During a roll, a replica of an earlier release still records every parked move as uncertain.
 Keep `windowPushCommitsWhole` at or below GitHub's [push-payload commit limit](https://docs.github.com/en/webhooks/webhook-events-and-payloads#push): a payload at that limit can omit the commit that changed CODEOWNERS.
 

@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"errors"
 	"slices"
 	"strconv"
@@ -395,16 +396,13 @@ func TestTheFileStepReadsTheListReadLongestAgoFirst(t *testing.T) {
 		return PullRequestHead{Repo: "acme/widgets", Number: number, HeadSHA: "head-" + strconv.Itoa(number), BaseRef: base}
 	}
 	heads := []PullRequestHead{head(1, "main"), head(2, "main"), head(3, "release"), head(4, "release"), head(5, "main")}
-	failed := map[windowFileKey]time.Time{
-		windowFileKeyOf(heads[0]): at,
-		windowFileKeyOf(heads[2]): at.Add(-2 * time.Hour),
+	reads := map[windowFileKey]windowFileRead{
+		windowFileKeyOf(heads[0]): {failedAt: at},
+		windowFileKeyOf(heads[1]): {readAt: at.Add(time.Hour)},
+		windowFileKeyOf(heads[2]): {failedAt: at.Add(-2 * time.Hour), readAt: at.Add(-time.Hour)},
+		windowFileKeyOf(heads[4]): {readAt: at.Add(2 * time.Hour)},
 	}
-	read := map[windowFileKey]time.Time{
-		windowFileKeyOf(heads[1]): at.Add(time.Hour),
-		windowFileKeyOf(heads[2]): at.Add(-time.Hour),
-		windowFileKeyOf(heads[4]): at.Add(2 * time.Hour),
-	}
-	slices.SortStableFunc(heads, windowFileReadOrder(failed, read))
+	slices.SortStableFunc(heads, windowFileReadOrder(reads))
 	var got []int
 	for _, h := range heads {
 		got = append(got, h.Number)
@@ -416,7 +414,8 @@ func TestTheFileStepReadsTheListReadLongestAgoFirst(t *testing.T) {
 
 // A push moves the base as a confirmed rewrite where its event says it was forced, or where it
 // creates or deletes the branch. Only a changed tip whose push names no force flag is a move the
-// window cannot judge, and an ordinary push that names its flag moves no base.
+// window cannot judge, and an ordinary push that names its flag moves no base. A push of a tag moves
+// no branch.
 //
 // Fails where a push that creates or deletes the branch with no force flag counts as uncertain, so
 // its lists wait for the catch-up allowance.
@@ -424,8 +423,8 @@ func TestABaseMoveIsUncertainOnlyWhereItsPushNamesNoForceFlag(t *testing.T) {
 	t.Parallel()
 	zero := strings.Repeat("0", 40)
 	for _, row := range []struct {
-		name, before, after, forced string
-		moved, uncertain            bool
+		name, ref, before, after, forced string
+		moved, uncertain                 bool
 	}{
 		{name: "a force push", before: "base", after: "base-2", forced: "true", moved: true},
 		{name: "an ordinary push", before: "base", after: "base-2", forced: "false"},
@@ -433,17 +432,18 @@ func TestABaseMoveIsUncertainOnlyWhereItsPushNamesNoForceFlag(t *testing.T) {
 		{name: "a branch created with no force flag", before: zero, after: "base-2", moved: true},
 		{name: "a branch deleted with no force flag", before: "base", after: zero, moved: true},
 		{name: "a branch created by a push that says it was not forced", before: zero, after: "base-2", forced: "false", moved: true},
+		{name: "a tag moved with no force flag", ref: "refs/tags/v1", before: "tag-1", after: "tag-2"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			p := map[string]string{"ref": "refs/heads/main", "before": row.before, "after": row.after}
+			ref := cmp.Or(row.ref, "refs/heads/main")
+			p := map[string]string{"ref": ref, "before": row.before, "after": row.after}
 			if row.forced != "" {
 				p[contracts.GithubPushForcedField] = row.forced
 			}
-			_, moved := windowPushMovesBase(p)
-			if uncertain := moved && windowPushMoveUncertain(p); moved != row.moved || uncertain != row.uncertain {
-				t.Errorf("a push from %s to %s with force flag %q moves the base %t (uncertain %t); want %t (uncertain %t)",
-					row.before, row.after, row.forced, moved, uncertain, row.moved, row.uncertain)
+			if _, moved, uncertain := windowPushMovesBase(p); moved != row.moved || uncertain != row.uncertain {
+				t.Errorf("a push of %s from %s to %s with force flag %q moves the base %t (uncertain %t); want %t (uncertain %t)",
+					ref, row.before, row.after, row.forced, moved, uncertain, row.moved, row.uncertain)
 			}
 		})
 	}

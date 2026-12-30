@@ -115,3 +115,5 @@
 20261230064514_asks_turn.up.sql
 20261230194435_merge_window_base_rewritten_at.up.sql
 20261230194436_merge_window_owed_moves_uncertain.up.sql
+20261230233510_merge_window_owed_moves_pushed_at.up.sql
+20261230233511_merge_window_current_lists_owed_moves.up.sql

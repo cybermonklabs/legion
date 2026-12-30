@@ -422,24 +422,27 @@ func markWindowOwedBaseMoves(ctx context.Context, pool *store.Pool, repo string)
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	rows, err := tx.Query(ctx, `select base_ref, uncertain from merge_window_base_moves_owed where repo = $1 order by base_ref for update`, repo)
+	rows, err := tx.Query(ctx, `
+		select base_ref, uncertain, case when pushed_owed_at = owed_at then pushed_at end
+		from merge_window_base_moves_owed where repo = $1 order by base_ref for update`, repo)
 	if err != nil {
 		return err
 	}
 	type owedMove struct {
 		ref       string
 		uncertain bool
+		pushedAt  *time.Time
 	}
 	moves, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (owedMove, error) {
 		var move owedMove
-		return move, row.Scan(&move.ref, &move.uncertain)
+		return move, row.Scan(&move.ref, &move.uncertain, &move.pushedAt)
 	})
 	if err != nil || len(moves) == 0 {
 		return err
 	}
 	refs := make([]string, len(moves))
 	for i, move := range moves {
-		if _, err := markWindowBaseForcePush(ctx, tx, repo, move.ref, nil, move.uncertain); err != nil {
+		if _, err := markWindowBaseForcePush(ctx, tx, repo, move.ref, move.pushedAt, move.uncertain); err != nil {
 			return err
 		}
 		refs[i] = move.ref

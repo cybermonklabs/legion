@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -134,22 +133,16 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		if !ok {
 			return windowSource{}, nil
 		}
-		if body.Event == "repository_ruleset" && payload["kind"] == "policy" {
+		if (body.Event == "repository_ruleset" && payload["kind"] == "policy") || (body.Event == "push" && payload["kind"] == "push") {
 			return windowPayloadSource(repos, payload, fields), nil
 		}
 		if body.Event == "push" {
-			ref := "refs/heads/" + strings.TrimPrefix(marker.ObjectName, "refs/heads/")
-			p := map[string]string{"kind": "push", "repo": repo, "ref": ref, "before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}
-			if windowPushMarkerFields(repos, repo, ref, marker, payload) {
-				p["after"] = payload["after"]
-				if forced := payload[contracts.GithubPushForcedField]; forced == "true" || forced == "false" {
-					p[contracts.GithubPushForcedField] = forced
-				}
-				if pushedAt := envelopeTime(payload["pushed_at"]); pushedAt != nil && pushedAt.Unix() > 0 {
-					p["pushed_at"] = payload["pushed_at"]
-				}
+			ref := marker.ObjectName
+			if !strings.HasPrefix(ref, "refs/") {
+				ref = "refs/heads/" + ref
 			}
-			return windowSource{repo: repo, p: p}, nil
+			return windowSource{repo: repo, p: map[string]string{"kind": "push", "repo": repo, "ref": ref,
+				"before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}}, nil
 		}
 		number, _ := strconv.Atoi(marker.Number)
 		if number <= 0 {
@@ -202,18 +195,6 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		return windowSource{}, nil
 	}
 	return windowSource{repo: repo, p: p, readinessPolicy: policy}, nil
-}
-
-func windowPushMarkerFields(repos []string, repo, ref string, marker *contracts.EnvelopeGithubBodyOmitted, payload map[string]string) bool {
-	fieldsRepo, ok := windowRepoOf(repos, payload["repo"])
-	if !ok || fieldsRepo != repo || payload["kind"] != "push" || payload["ref"] != ref || marker.Before == "" || payload["before"] != marker.Before {
-		return false
-	}
-	after := payload["after"]
-	if marker.HeadSha == "" {
-		return len(after) == 40 && commitid.Zero(after)
-	}
-	return after == marker.HeadSha
 }
 
 func windowPayloadSource(repos []string, payload map[string]string, fields map[string]json.RawMessage) windowSource {
@@ -410,8 +391,8 @@ func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, chec
 	default:
 		err = applyWindowSourceTx(ctx, pool, runs, check, source, queueAt)
 	}
-	if branch, moved := windowPushMovesBase(source.p); moved && source.p["kind"] == "push" && errors.Is(err, errWindowNotRecorded) {
-		return &windowBaseMoveOwed{ref: branch, uncertain: windowPushMoveUncertain(source.p), err: err}
+	if branch, moved, uncertain := windowPushMovesBase(source.p); moved && source.p["kind"] == "push" && errors.Is(err, errWindowNotRecorded) {
+		return &windowBaseMoveOwed{ref: branch, uncertain: uncertain, pushedAt: windowPushTime(source.p["pushed_at"], receivedAt(ctx)), err: err}
 	}
 	return err
 }
@@ -419,6 +400,7 @@ func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, chec
 type windowBaseMoveOwed struct {
 	ref       string
 	uncertain bool
+	pushedAt  *time.Time
 	err       error
 }
 
@@ -618,9 +600,13 @@ func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number 
 	}
 	if move != nil {
 		if _, err := tx.Exec(ctx, `
-			insert into merge_window_base_moves_owed as owed (repo, base_ref, owed_at, uncertain) values ($1, $2, clock_timestamp(), $3)
-			on conflict (repo, base_ref) do update set owed_at = excluded.owed_at, uncertain = owed.uncertain and excluded.uncertain`,
-			repo, move.ref, move.uncertain); err != nil {
+			insert into merge_window_base_moves_owed as owed (repo, base_ref, owed_at, uncertain, pushed_at, pushed_owed_at)
+			select $1, $2, parked_at, $3::boolean, $4::timestamptz, parked_at from (select clock_timestamp() as parked_at) clock
+			on conflict (repo, base_ref) do update set owed_at = excluded.owed_at, uncertain = owed.uncertain and excluded.uncertain,
+				pushed_at = case when owed.pushed_owed_at = owed.owed_at and owed.pushed_at is not null and excluded.pushed_at is not null
+					then greatest(owed.pushed_at, excluded.pushed_at) end,
+				pushed_owed_at = excluded.owed_at`,
+			repo, move.ref, move.uncertain, move.pushedAt); err != nil {
 			return false, err
 		}
 	}
