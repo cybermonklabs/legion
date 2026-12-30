@@ -533,7 +533,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			}
 			return ok
 		}
-		if operationRefused() || !readAgain() {
+		// MUTANT: the operation row is checked after the binding.
+		if !readAgain() {
 			return
 		}
 		app := boundGitHubApp{name: chosen.name, slots: info.grant.Names[chosen.name].Slots, value: *secret}
@@ -546,6 +547,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		picked, refusal := s.bindGitHubAccount(r, info.host, graphqlCall, app, owners)
 		if refusal != nil {
 			refuse(refusal.status, refusal.code, refusal.why)
+			return
+		}
+		if operationRefused() {
 			return
 		}
 		chosen.slot, bound = requests.GitHubSlot(picked.Account), true
