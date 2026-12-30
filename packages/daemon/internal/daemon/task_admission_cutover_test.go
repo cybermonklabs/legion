@@ -90,11 +90,16 @@ func TestTaskAdmissionGrantWakesCurrentIssueAfterCommit(t *testing.T) {
 			default:
 			}
 		}
+		r.board.mu.Lock()
+		status, revision := r.board.issues[issue].status, max(2, r.board.lastSeq(issue))
+		r.board.mu.Unlock()
+		if status == "" {
+			status = "todo"
+		}
 		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(map[string]any{
-			"issue": issue, "project": r.cfg.Project, "revision": 2, "repository": liveRepo,
-			"open": true, "status": "todo", "labeled": true,
-			"admission": map[string]any{"eligible": true, "blocked_by": []string{}},
+		if err := json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{
+			Issue: issue, Project: r.cfg.Project, Revision: revision, Repository: new(liveRepo),
+			Open: true, Status: status, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true, BlockedBy: []string{}},
 		}); err != nil {
 			t.Errorf("write workflow snapshot for %s: %v", issue, err)
 		}
