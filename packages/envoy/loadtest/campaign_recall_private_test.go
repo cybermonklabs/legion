@@ -22,6 +22,7 @@ import (
 )
 
 func TestRecallPreparedFilesBindBothIdentities(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	var inputs []string
 	for _, name := range campaignPreparedFiles {
@@ -201,8 +202,10 @@ printf '{"schema":"fake-confirmation"}\n' >"`+filepath.Join(private, "outcome", 
 }
 
 func TestRecallPreparedPodLifecycle(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"success", "miss", "invalid", "no_proof", "early-refusal", "readiness-stop", "cancel", "deadline", "pod-loss", "prestart-cancel"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
 			pod := startTestRecallPod(t, scenario, "")
 			cmd, output, private := pod.cmd, pod.output, pod.private
 			if scenario == "cancel" || scenario == "deadline" || scenario == "pod-loss" || scenario == "prestart-cancel" {
@@ -546,6 +549,7 @@ func TestRecallPreparedCheckLimit(t *testing.T) {
 }
 
 func TestRecallPreparedTagsTheCheckSessionsAndConfirmsThemAfterItEnds(t *testing.T) {
+	t.Parallel()
 	pod := startTestRecallPod(t, "sessions", "")
 	if err := pod.cmd.Wait(); err != nil {
 		t.Fatalf("the writer of a passing check failed: %v: %s", err, pod.output)

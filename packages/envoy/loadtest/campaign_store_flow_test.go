@@ -15,6 +15,7 @@ import (
 )
 
 func TestCampaignClonesAndMovesAtThePollThatReadsThePreparedCopyReady(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{tableCopyAPrime: {"slow"}, "derive-1": {"slow"}})
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -47,6 +48,7 @@ func TestCampaignClonesAndMovesAtThePollThatReadsThePreparedCopyReady(t *testing
 }
 
 func TestCampaignStartsTheSharedCasesSecondRunAndControlsWhileAWaveRunIsInStepFour(t *testing.T) {
+	t.Parallel()
 	long := []string{"last-ends-after-measured"}
 	tc := newTestCampaign(t, map[string][]string{"large-48/first": long, "shared-64/first": long})
 	during := map[shapeRunKind]bool{}
@@ -131,6 +133,7 @@ func TestCampaignGivesEachJobADeadlineThatOutlastsItsInstance(t *testing.T) {
 
 // A cap on what a copy or a run costs is kept by the life of its instance.
 func TestCampaignGivesCopiesAndRunsTheLivesItIsGiven(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	tc.cluster.crashWhen = func(st *campaignState) bool {
 		return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRoleShape && j.State == jobCreating })
@@ -169,6 +172,7 @@ func TestCampaignGivesCopiesAndRunsTheLivesItIsGiven(t *testing.T) {
 }
 
 func TestCampaignKeepsAndPricesTheOneTimesClonesOwnLife(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	tc.cluster.crashWhen = func(st *campaignState) bool {
 		return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRoleShape && j.State == jobCreating })
@@ -218,6 +222,7 @@ func TestCampaignKeepsAndPricesTheOneTimesClonesOwnLife(t *testing.T) {
 
 // One dry run holds Dispatch alone at one rate beside the shared instance at another.
 func TestADryRunsShapeTakesItsOwnRateAndLifeFromTheTable(t *testing.T) {
+	t.Parallel()
 	table := func(tc *testCampaign) map[string]any {
 		b, err := os.ReadFile(tc.start[slices.Index(tc.start, "-table")+1])
 		if err != nil {
@@ -265,6 +270,7 @@ func TestADryRunsShapeTakesItsOwnRateAndLifeFromTheTable(t *testing.T) {
 }
 
 func TestCampaignDryRunPostsEachStepOfTheMoveAndOfEachCloneWithItsStartAndEnd(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	tc.start = testDryRunStart(tc.start)
 	steps := map[string][]campaignStep{}
@@ -324,6 +330,7 @@ func TestCampaignDryRunPostsEachStepOfTheMoveAndOfEachCloneWithItsStartAndEnd(t 
 }
 
 func TestCampaignPostsEachSharedRunsNeighbourComparison(t *testing.T) {
+	t.Parallel()
 	tc := newTestCampaign(t, nil)
 	if err := tc.runOn(tc.cluster, neighbourPostTools{tc.tools}, tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
@@ -348,6 +355,7 @@ func TestCampaignPostsEachSharedRunsNeighbourComparison(t *testing.T) {
 }
 
 func TestCampaignRefusesATenTimesRecordThatTimesNoStepNamingTheFormItNeeds(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "copy.json")
 	b, err := json.Marshal(copyRecord{Schema: 1, CopyID: "example-copy", StartedAt: testCampaignSnapshot.Add(2 * time.Hour),
 		FinishedAt: testCampaignSnapshot.Add(14 * time.Hour), Multiple: 10})
