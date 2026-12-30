@@ -560,6 +560,24 @@ for (const scheme of SCHEMES) {
       await expect(button).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     }
   });
+
+  test(`a link and a link-danger button draw words in their colour, with no line and no fill, in ${scheme}`, async ({
+    page,
+  }) => {
+    await open(page, 1440, scheme);
+    const roles = await expectedRoles(page, scheme);
+    for (const [name, role] of [
+      ["Undo", "link"],
+      ["Erase", "danger"],
+    ] as const) {
+      const link = button(page, name);
+      await expect(link).toHaveCSS("color", roles[role] ?? "no such role");
+      await expect(link).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      for (const side of ["top", "right", "bottom", "left"]) {
+        await expect(link).toHaveCSS(`border-${side}-width`, "0px");
+      }
+    }
+  });
 }
 
 test("a refused button keeps its label and focus", async ({ page }) => {
