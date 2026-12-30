@@ -426,7 +426,7 @@ type sightRow struct {
 func SightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
 	row, held := SightStatements[of]
 	if !held {
-		return apicode.NotFound, "row not found"
+		return apicode.NotFound, "not found"
 	}
 	code, message := row.code, row.noun+" not found"
 	if ids != nil && row.kind != "" && ids.Kind == row.kind && !ids.NotFound.IsZero() {

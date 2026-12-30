@@ -12,7 +12,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerMaintainsRankOrders, store.OwnerPlacesIssueRanks, store.OwnerReadsIssueEligibility, store.OwnerRecordsIssueWrites, store.OwnerRepairsIssueTree, store.OwnerStatesDerivedGraph, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+		OwnerRules: []store.OwnerRule{store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerMaintainsRankOrders, store.OwnerPlacesIssueRanks, store.OwnerReadsIssueEligibility, store.OwnerRecordsIssueWrites, store.OwnerRepairsIssueTree, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 		Method:     http.MethodPost, Pattern: "/issues/{key}/status-writes", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
 		Sight: core.SightPathForAPI,
 		Description: "Write an issue's status as PATCH /api/v2/issues/{key} writes it, marked with a UUID of the " +

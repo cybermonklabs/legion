@@ -56,7 +56,7 @@ var storedAgainstInherited = `
 // TestAnIssueListsStoredValuesAreThoseALimitedCallerInherits holds what GET /api/v1/issues reads from
 // issue_resolved, priority_members and priority_tuples to what dispatch_issue_inherited_values gives a
 // caller who may not see an issue above. A stored source that the caller may not see counts as none,
-// since projectIssueSummaries takes it out of the answer. It holds the stored repository and component
+// since issueKeySight.hide takes it out of the answer. It holds the stored repository and component
 // owner to the caller's own climb, which ends below a hidden issue. The writes run as requests, one of them by the
 // limited caller above a hidden issue, so the triggers that fill the tables pass issues their writer
 // may not see.

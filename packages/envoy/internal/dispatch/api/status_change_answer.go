@@ -33,27 +33,23 @@ func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue
 	if (issue == nil && len(changed) == 0) || !core.ViewerHidesRows(ctx) {
 		return changed
 	}
-	if len(changed) > 0 {
-		keys := make([]string, len(changed))
-		for i := range changed {
-			keys[i] = changed[i].Key
-		}
-		withheld := core.WithheldIssueKeys(ctx, s.Deps.Store.Pool, keys)
-		changed = slices.DeleteFunc(slices.Clone(changed), func(entry core.StatusChangeEntry) bool { return withheld(entry.Key) })
-	}
-	fields := make([]**string, 0, len(changed))
+	changed = slices.Clone(changed)
+	var projection core.IssueKeyProjection
 	if issue != nil {
-		core.ProjectWrittenIssue(ctx, s.Deps.Store.Pool, issue)
+		projection.Issue(issue)
 	}
+	keys := make([]string, 0, len(changed))
 	for i := range changed {
 		entry := &changed[i]
-		fields = append(fields, &entry.Parent)
+		keys = append(keys, entry.Key)
+		projection.Fields = append(projection.Fields, &entry.Parent)
 		if entry.Issue != nil {
-			core.ProjectWrittenIssue(ctx, s.Deps.Store.Pool, entry.Issue)
+			projection.Issue(entry.Issue)
 		}
 	}
-	core.ProjectIssueKeyFields(ctx, s.Deps.Store.Pool, fields...)
-	return changed
+	withheld := core.WithheldIssueKeys(ctx, s.Deps.Store.Pool, append(keys, projection.Keys()...))
+	projection.Withhold(withheld)
+	return slices.DeleteFunc(changed, func(entry core.StatusChangeEntry) bool { return withheld(entry.Key) })
 }
 
 func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []core.StatusChangeEntry) {

@@ -98,10 +98,14 @@ func (s *Server) queueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *d
 				if err != nil {
 					return err
 				}
-				if err := s.Deps.Events.QueueAppend(batch, event, func(written model.Event) {
-					*appended = append(*appended, &written)
-				}); err != nil {
-					return err
+				var queued error
+				store.QueueAsOwner(batch, store.OwnerMaintainsRankOrders, func(batch *store.WriteBatch) {
+					queued = s.Deps.Events.QueueAppend(batch, event, func(written model.Event) {
+						*appended = append(*appended, &written)
+					})
+				})
+				if queued != nil {
+					return queued
 				}
 			}
 			return nil

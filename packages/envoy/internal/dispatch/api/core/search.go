@@ -822,7 +822,11 @@ func (r searchReads) queueBound(batch *pgx.Batch) error {
 	if left < time.Millisecond {
 		return ErrSearchDeadlinePassed
 	}
-	batch.Queue(`select set_config('statement_timeout', $1, true)`, strconv.FormatInt(store.StatementTimeout(left).Milliseconds(), 10))
+	bound := `select set_config('statement_timeout', $1, true)`
+	if r.tx == nil {
+		bound = `select set_config('transaction_read_only', 'on', true), set_config('statement_timeout', $1, true)`
+	}
+	batch.Queue(bound, strconv.FormatInt(store.StatementTimeout(left).Milliseconds(), 10))
 	return nil
 }
 

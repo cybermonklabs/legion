@@ -20,10 +20,7 @@ func (p *IssueKeyProjection) Issue(issue *model.Issue) {
 	p.Lists = append(p.Lists, &issue.BlockedBy, &issue.Needs, &issue.UnmetBlockers)
 }
 
-func (p IssueKeyProjection) Apply(ctx context.Context, q store.Queryer, committed bool) error {
-	if !ViewerHidesRows(ctx) {
-		return nil
-	}
+func (p IssueKeyProjection) Keys() []string {
 	var keys []string
 	for _, field := range p.Fields {
 		if *field != nil {
@@ -42,6 +39,14 @@ func (p IssueKeyProjection) Apply(ctx context.Context, q store.Queryer, committe
 			}
 		}
 	}
+	return keys
+}
+
+func (p IssueKeyProjection) Apply(ctx context.Context, q store.Queryer, committed bool) error {
+	if !ViewerHidesRows(ctx) {
+		return nil
+	}
+	keys := p.Keys()
 	if len(keys) == 0 {
 		return nil
 	}
@@ -86,8 +91,4 @@ func ProjectWrittenIssue(ctx context.Context, q store.Queryer, issue *model.Issu
 	var projection IssueKeyProjection
 	projection.Issue(issue)
 	projection.Apply(ctx, q, true)
-}
-
-func ProjectIssueKeyFields(ctx context.Context, q store.Queryer, fields ...**string) {
-	IssueKeyProjection{Fields: fields}.Apply(ctx, q, true)
 }

@@ -29,20 +29,10 @@ type issueKeySight map[string]bool
 
 func (sight issueKeySight) queue(batch *pgx.Batch, projection core.IssueKeyProjection) {
 	var asked []string
-	ask := func(key string) {
+	for _, key := range projection.Keys() {
 		if _, known := sight[key]; !known {
 			sight[key] = false
 			asked = append(asked, key)
-		}
-	}
-	for _, field := range projection.Fields {
-		if *field != nil {
-			ask(**field)
-		}
-	}
-	for _, list := range projection.Lists {
-		for _, key := range *list {
-			ask(key)
 		}
 	}
 	if len(asked) == 0 {

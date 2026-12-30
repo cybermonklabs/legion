@@ -383,6 +383,8 @@ var ServerOwnerIssueReadForTest = (*server).OwnerIssueRead
 
 func ServerPriorityPageOffForTest(v *server) *bool { return &v.PriorityPageOff }
 
+var ServerProjectStatusChangeKeysForTest = (*server).projectStatusChangeKeys
+
 func ServerPutNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
 	return v.putNewIssueSettings
 }
