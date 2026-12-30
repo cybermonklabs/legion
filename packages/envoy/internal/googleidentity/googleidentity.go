@@ -169,12 +169,16 @@ func (s metadataTokenSource) Token() (*oauth2.Token, error) {
 	if resp.StatusCode/100 != 2 {
 		return nil, &StatusError{Status: resp.StatusCode, Text: fmt.Sprintf("%s answered HTTP %d", at, resp.StatusCode)}
 	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read the answer of %s: %w", at, redact.Class(err))
+	}
 	var answer struct {
 		AccessToken string `json:"access_token"`
 		ExpiresIn   int64  `json:"expires_in"`
 		TokenType   string `json:"token_type"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&answer); err != nil {
+	if json.Unmarshal(body, &answer) != nil {
 		return nil, fmt.Errorf("%s answered something other than an access token", at)
 	}
 	if answer.AccessToken == "" || answer.ExpiresIn <= 0 {

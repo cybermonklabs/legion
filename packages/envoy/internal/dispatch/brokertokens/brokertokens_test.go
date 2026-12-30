@@ -217,6 +217,15 @@ func TestBrokerTokensUnansweredTellsAnOutageFromARefusal(t *testing.T) {
 			rig.Upstream("api.github.test", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
 		}
 	}
+	tradeAnswers := func(status int, body string) func(*testing.T, *ciphertest.AccountSessionRig) {
+		return func(_ *testing.T, rig *ciphertest.AccountSessionRig) {
+			rig.StopTrades(func(w http.ResponseWriter) {
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, body)
+			})
+		}
+	}
+	var httpClient *http.Client
 	answering := func(t *testing.T, status int) *httptest.Server {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Metadata-Flavor", "Google")
@@ -251,6 +260,32 @@ func TestBrokerTokensUnansweredTellsAnOutageFromARefusal(t *testing.T) {
 		"the broker refuses the profile": {func(_ *testing.T, rig *ciphertest.AccountSessionRig) {
 			rig.Refuse(profile, "requester-not-listed")
 		}, false},
+		"the token endpoint answers 503":                    {tradeAnswers(http.StatusServiceUnavailable, ""), true},
+		"the token endpoint answers 429":                    {tradeAnswers(http.StatusTooManyRequests, ""), true},
+		"the token endpoint answers 400 invalid_dpop_proof": {tradeAnswers(http.StatusBadRequest, `{"error":"invalid_dpop_proof"}`), false},
+		"the token endpoint answers 400 with no code":       {tradeAnswers(http.StatusBadRequest, ""), false},
+		"the proxy answers the tunnel 503": {func(_ *testing.T, rig *ciphertest.AccountSessionRig) {
+			rig.StopTunnels(func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })
+		}, true},
+		"the proxy answers the tunnel 403": {func(_ *testing.T, rig *ciphertest.AccountSessionRig) {
+			rig.StopTunnels(func(w http.ResponseWriter) { w.WriteHeader(http.StatusForbidden) })
+		}, false},
+		"the metadata server's answer breaks off": {func(t *testing.T, _ *ciphertest.AccountSessionRig) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Metadata-Flavor", "Google")
+				w.Header().Set("Content-Length", "100")
+				_, _ = io.WriteString(w, `{"access_token":`)
+			}))
+			t.Cleanup(server.Close)
+			t.Setenv("GCE_METADATA_HOST", server.Listener.Addr().String())
+		}, true},
+		"the identity service drops the request over HTTP/2": {func(t *testing.T, rig *ciphertest.AccountSessionRig) {
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+			server.EnableHTTP2 = true
+			server.StartTLS()
+			t.Cleanup(server.Close)
+			rig.IAMURL, httpClient = server.URL, server.Client()
+		}, true},
 		"GitHub answers 502": {gitHubAnswers(http.StatusBadGateway), true},
 		"GitHub answers 404": {gitHubAnswers(http.StatusNotFound), false},
 		"the proxy's authority is not known": {func(_ *testing.T, rig *ciphertest.AccountSessionRig) {
@@ -260,8 +295,13 @@ func TestBrokerTokensUnansweredTellsAnOutageFromARefusal(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			rig := ciphertest.NewAccountSessionRig(t, brokertokens.Account)
 			rig.GitHub("api.github.test")
+			httpClient = nil
 			tc.arrange(t, rig)
-			err := newClient(t, rig).Probe(t.Context(), "https://api.github.test", []string{"acme/widgets"}, []string{profile})[profile]
+			client, err := brokertokens.New(brokertokens.Config{
+				BrokerURL: rig.BrokerURL, ProxyURL: rig.ProxyURL, CAFile: rig.CAFile, IAMCredentialsURL: rig.IAMURL, HTTP: httpClient,
+			})
+			require.NoError(t, err)
+			err = client.Probe(t.Context(), "https://api.github.test", []string{"acme/widgets"}, []string{profile})[profile]
 			require.Error(t, err)
 			require.Equal(t, tc.want, brokertokens.Unanswered(err), "%v", err)
 		})

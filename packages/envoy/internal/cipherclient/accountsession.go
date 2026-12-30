@@ -466,6 +466,7 @@ func (r *SessionRefusal) PolicyStaleRetryAfter() (time.Duration, bool) {
 // of an outage. A refusal is none, and neither is a certificate that the caller does not trust.
 func Unanswered(err error) bool {
 	var refused *RefusedError
+	var quoting *quotingError
 	var session *SessionRefusal
 	var unavailable *UnavailableError
 	var identity *googleidentity.StatusError
@@ -473,7 +474,9 @@ func Unanswered(err error) bool {
 	var network net.Error
 	switch {
 	case errors.As(err, &refused):
-		return !refused.Permanent()
+		return httpoutage.Is(refused.Status)
+	case errors.As(err, &quoting):
+		return httpoutage.Is(quoting.status)
 	case errors.As(err, &session):
 		return httpoutage.Is(session.Status)
 	case errors.As(err, &identity):
@@ -483,7 +486,6 @@ func Unanswered(err error) bool {
 	case errors.Is(err, context.Canceled), errors.As(err, &certificate):
 		return false
 	}
-	// Every *url.Error is a net.Error, also one around a refused redirect.
 	var request *url.Error
 	if errors.As(err, &request) {
 		err = request.Err

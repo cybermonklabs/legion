@@ -28,7 +28,11 @@ func newMergeWindowLabels(ctx context.Context, broker *brokertokens.Client, app 
 		return nil, nil
 	}
 	if len(gated) > 0 {
-		if err := neededProfile(ctx, broker, apiBase, gated, brokertokens.GITHUB_MERGE_WINDOW_LABEL, slog.Default()); err != nil {
+		err := askProfile(ctx, broker, apiBase, gated, brokertokens.GITHUB_MERGE_WINDOW_LABEL, true, slog.Default())
+		if errors.Is(err, errStartStopped) {
+			return nil, err
+		}
+		if err != nil {
 			return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_CI_GATE: the broker's %s profile does not serve the gated repositories: %w",
 				brokertokens.GITHUB_MERGE_WINDOW_LABEL, err)
 		}

@@ -610,6 +610,20 @@ func TestMergeBotStartWaitsForABrokerThatDoesNotAnswer(t *testing.T) {
 	}
 }
 
+func TestMergeBotStartEndsOnARefusalDuringAnOutage(t *testing.T) {
+	// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
+	rig := ciphertest.NewAccountSessionRig(t, brokertokens.Account)
+	rig.Upstream(brokerGitHubHost, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
+	rig.Refuse(brokertokens.GITHUB_MERGE_BOT_STAGE, "requester-not-listed")
+	boot, app := brokerBoot(rig, mergebot.ModeStage), brokerApp(t)
+	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	_, err := openMergeBotWriter(ctx, boot, app, []string{brokerBotRepo}, brokerOf(t, boot), slog.New(slog.DiscardHandler))
+	if err == nil || !strings.Contains(err.Error(), "requester-not-listed") {
+		t.Fatalf("a start whose first needed profile is refused while GitHub answers 502 = %v; want the refusal", err)
+	}
+}
+
 func TestMergeBotStartStopsWaitingForTheBrokerWithItsProcess(t *testing.T) {
 	// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
 	rig := ciphertest.NewAccountSessionRig(t, brokertokens.Account)
