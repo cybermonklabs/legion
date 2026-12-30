@@ -4,18 +4,19 @@
 # must fail: TestALoginJudgedByThePathBeforeAChangeEndsInTime/a_request_that_names_no_time
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -484,9 +484,9 @@
- func loginEnd(issued, now, expires time.Time) (time.Time, bool) {
+@@ -491,9 +491,9 @@
+ func loginEnd(issued, now, expires, until time.Time) (time.Time, bool) {
  	left := min(userLife, expires.Sub(now))
  	if issued.IsZero() {
 -		issued, left = now.Truncate(time.Second), left-unnamedTimeReserve
+-	}
+-	end := issued.Add(wholeSeconds(left))
 +		issued = now.Truncate(time.Second)
- 	}
--	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
-+	return now.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
- }
- 
- func issued(protected *natsgrant.ProtectedConsumers, decision Decision) natsgrant.Permissions {
++	}
++	end := now.Add(wholeSeconds(left))
+ 	if !until.IsZero() {
+ 		if !until.After(issued) {
+ 			until = issued.Add(max(time.Second, wholeSeconds(until.Sub(now))))
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
 @@ -21,6 +21,7 @@
@@ -23,6 +24,6 @@
  			return Decision{}, err
  		}
 +		decision.Expires = deps.now().Add(sessionLife)
- 		if decision.Grant, err = pathGrant(deps, valid.answer.Session, admission, decision.Account, decision.Grant); err != nil {
+ 		if decision.Grant, err = pathGrant(deps, valid.answer.Session, admission, decision.Account, nativeReady, decision.Grant); err != nil {
  			return Decision{}, err
  		}

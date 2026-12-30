@@ -1,0 +1,19 @@
+# nats-moment-back-taken-as-there: kind@until:moment is read as kind@moment, so the kind leaves its own account at once and comes back to it at the moment.
+# package: ./internal/cipher/config/
+# must fail: TestNATSCalloutSettings/changed_kinds_with_dispatch_alone_until_a_moment
+# must fail: TestNATSCalloutSettings/changed_kinds_with_the_readers_back_and_topology_not
+# package: ./internal/cipher/natscallout/
+# must fail: TestAWordsMomentMovesItsKindAndEndsItsLogins/dispatch@until:
+# package: ./infra/core/
+# must fail: TestAKindChangesOverAtItsMomentWithinSeconds/back
+--- a/packages/envoy/natslayout/kinds.go
++++ b/packages/envoy/natslayout/kinds.go
+@@ -120,7 +120,7 @@
+ 			if kind == KindSession {
+ 				return Kinds{}, fmt.Errorf("natslayout: %s names %q, and %s takes no moment", KindsVariable, text, KindSession)
+ 			}
+-			moment, word.until = strings.CutPrefix(moment, untilPrefix)
++			moment = strings.TrimPrefix(moment, untilPrefix)
+ 			var err error
+ 			if word.moment, err = time.Parse(momentForm, moment); err != nil || word.moment.Format(momentForm) != moment {
+ 				return Kinds{}, fmt.Errorf("natslayout: %s names %q, whose moment is not one in UTC and whole seconds, such as %s%s2027-01-20T12:00:00Z or %s%s%s2027-01-20T12:00:00Z", KindsVariable, text, kind, momentMark, kind, momentMark, untilPrefix)
