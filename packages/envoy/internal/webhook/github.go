@@ -534,13 +534,12 @@ func publishResult(duplicate, resent bool) string {
 }
 
 func (l *webhookLine) recorded(decision cistore.Decision, checkRun bool) {
-	switch decision {
-	case "":
+	if decision == "" {
 		return
-	case cistore.DecisionRepeat:
+	}
+	if decision == cistore.DecisionRepeat {
 		l.duplicate = true
-	case cistore.DecisionDropped:
-	default:
+	} else {
 		l.stored = true
 	}
 	if !checkRun || l.observation == eventline.ObservationNew {
@@ -552,12 +551,8 @@ func (l *webhookLine) recorded(decision cistore.Decision, checkRun bool) {
 	case cistore.DecisionTransition:
 		l.observation = eventline.ObservationChange
 	case cistore.DecisionRepeat:
-		if l.observation == "" || l.observation == eventline.ObservationDropped {
-			l.observation = eventline.ObservationRedelivery
-		}
-	case cistore.DecisionDropped:
 		if l.observation == "" {
-			l.observation = eventline.ObservationDropped
+			l.observation = eventline.ObservationRedelivery
 		}
 	}
 }
@@ -568,8 +563,7 @@ func heldDecision(records []cistore.HeldRecord) (cistore.Decision, bool) {
 		switch {
 		case record.Decision == cistore.DecisionNew:
 			return cistore.DecisionNew, true
-		case record.Decision == cistore.DecisionTransition, decision == "",
-			record.Decision == cistore.DecisionRepeat && decision == cistore.DecisionDropped:
+		case record.Decision == cistore.DecisionTransition, decision == "":
 			decision = record.Decision
 		}
 	}
