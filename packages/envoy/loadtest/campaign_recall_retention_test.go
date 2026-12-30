@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -49,6 +50,10 @@ type recallRetentionFixture struct {
 	record   map[string]any
 }
 
+const recallRetentionClaim = "c-retain-rc1-evidence"
+
+var recallRetentionNamespaces atomic.Int64
+
 func newRecallRetentionFixture(t *testing.T) *recallRetentionFixture {
 	t.Helper()
 	root := t.TempDir()
@@ -67,12 +72,12 @@ func newRecallRetentionFixture(t *testing.T) *recallRetentionFixture {
 	c.st.InstanceLoad = &campaignInstanceLoad{ReadAt: &at}
 	c.st.Config.RecallLauncher, c.st.Config.RecallEvidenceGiB = true, 1
 	c.st.Config.Repo = filepath.Join(root, "repository")
-	c.st.Config.Namespace = "example"
+	c.st.Config.Namespace = fmt.Sprintf("example-%d", recallRetentionNamespaces.Add(1))
 	c.st.Config.Image = "example.invalid/loadtest@sha256:" + strings.Repeat("0", 64)
 	c.st.Config.ServerCommit, c.st.Config.BaseCommit = testFullServerCommit, testBaseCommit
 	c.st.Config.InstancePrefix, c.st.Config.ProdAddress = "example-scratch-", "192.0.2.9"
 	c.st.Config.Project, c.st.Config.ProdInstance = "example-project", "example-production"
-	f := &recallRetentionFixture{campaign: c, clock: clock, log: log, root: root, claim: "c-retain-rc1-evidence", files: testPreparedRecallFiles("")}
+	f := &recallRetentionFixture{campaign: c, clock: clock, log: log, root: root, claim: recallRetentionClaim, files: testPreparedRecallFiles("")}
 	version := &campaignRecallVersion{Files: map[string]string{}, Commit: testRecallCommit, Time: campaignDuration(time.Minute)}
 	var content bytes.Buffer
 	for _, name := range campaignPreparedFiles {
@@ -145,13 +150,25 @@ func (f *recallRetentionFixture) writeClaim(t *testing.T) {
 	}
 }
 
-func (f *recallRetentionFixture) installKubectl(t *testing.T, scenario string) {
+// recallRetentionKubectl is the directory of a fake kubectl on PATH that answers each namespace from the
+// root of the fixture served under it, so a test's fixtures run in parallel.
+type recallRetentionKubectl string
+
+func (k recallRetentionKubectl) serve(t *testing.T, f *recallRetentionFixture, scenario string) {
 	t.Helper()
 	writeRecallRetention(t, filepath.Join(f.root, "scenario"), []byte(scenario), 0o600)
+	if err := os.Symlink(f.root, filepath.Join(string(k), f.campaign.st.Config.Namespace)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func installRecallKubectl(t *testing.T) recallRetentionKubectl {
+	t.Helper()
+	namespaces := t.TempDir()
 	script := fmt.Sprintf(`#!/bin/bash
-root=%q
+root=%q/$2
+[ "$1" = -n ] && [ -L "$root" ] || exit 90
 printf '%%s\n' "$*" >>"$root/calls"
-[ "$1" = -n ] && [ "$2" = example ] || exit 90
 shift 2
 case "$1" in
   create)
@@ -193,10 +210,11 @@ case "$1" in
     ;;
   *) exit 99 ;;
 esac
-`, f.root, f.claim, f.claim, f.claim, f.claim)
-	bin := filepath.Join(f.root, "bin")
+`, namespaces, recallRetentionClaim, recallRetentionClaim, recallRetentionClaim, recallRetentionClaim)
+	bin := t.TempDir()
 	writeRecallRetention(t, filepath.Join(bin, "kubectl"), []byte(script), 0o700)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return recallRetentionKubectl(namespaces)
 }
 
 func finishRecallRetention(t *testing.T, c *campaign) error {
@@ -269,12 +287,14 @@ func assertRecallRetentionPrivate(t *testing.T, f *recallRetentionFixture) {
 }
 
 func TestCampaignRecallRequiresCompletePrivateEvidence(t *testing.T) {
+	kubectl := installRecallKubectl(t)
 	cases := []string{"success", "absent", "truncated", "full", "over-allowance"}
 	for _, kind := range []string{"identity", "snapshot", "queries", "counted", "exact", "form"} {
 		cases = append(cases, "missing-"+kind)
 	}
 	for _, name := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newRecallRetentionFixture(t)
 			scenario := "success"
 			switch name {
@@ -294,7 +314,7 @@ func TestCampaignRecallRequiresCompletePrivateEvidence(t *testing.T) {
 				}
 			}
 			f.writeClaim(t)
-			f.installKubectl(t, scenario)
+			kubectl.serve(t, f, scenario)
 			if err := finishRecallRetention(t, f.campaign); err != nil {
 				t.Fatal(err)
 			}
@@ -352,6 +372,7 @@ func TestCampaignRecallRequiresCompletePrivateEvidence(t *testing.T) {
 }
 
 func TestCampaignRecallBindsRetainedAttemptIdentityAndOutcome(t *testing.T) {
+	kubectl := installRecallKubectl(t)
 	cases := []string{"source-bytes", "executable-bytes", "identity-head", "identity-main", "identity-version", "identity-binary",
 		"receipt-head", "receipt-main", "receipt-version", "receipt-binary", "invalid-started", "reversed-times", "private-exit",
 		"public-exit", "public-verdict", "private-verdict", "missing-completion", "duplicate-verdict", "completion-version", "completion-wall-time"}
@@ -362,6 +383,7 @@ func TestCampaignRecallBindsRetainedAttemptIdentityAndOutcome(t *testing.T) {
 	}
 	for _, name := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newRecallRetentionFixture(t)
 			identity := f.identity
 			switch name {
@@ -413,7 +435,7 @@ func TestCampaignRecallBindsRetainedAttemptIdentityAndOutcome(t *testing.T) {
 				f.files["output/evidence.jsonl"] = recallRetentionEvidence(t, identity, "")
 			}
 			f.writeClaim(t)
-			f.installKubectl(t, "success")
+			kubectl.serve(t, f, "success")
 			if err := finishRecallRetention(t, f.campaign); err != nil {
 				t.Fatal(err)
 			}
@@ -426,11 +448,13 @@ func TestCampaignRecallBindsRetainedAttemptIdentityAndOutcome(t *testing.T) {
 }
 
 func TestCampaignRecallCollectionResumesWithoutAnotherExecution(t *testing.T) {
+	kubectl := installRecallKubectl(t)
 	for _, scenario := range []string{"collector-failure", "stream-interruption", "hash-mismatch"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
 			f := newRecallRetentionFixture(t)
 			f.writeClaim(t)
-			f.installKubectl(t, scenario)
+			kubectl.serve(t, f, scenario)
 			if err := finishRecallRetention(t, f.campaign); !errors.Is(err, errCampaignWaits) {
 				t.Fatalf("interrupted collection returned %v, want a resumable collection wait", err)
 			}
@@ -496,6 +520,7 @@ func TestCampaignRecallAdmissionReservesBytesAndClaimBeforeHostStart(t *testing.
 		{name: "exact-fit", bytes: 30 << 30, claims: 4, start: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := recallRetentionAdmission(t)
 			room := campaignRoom{Storage: &tc.bytes, Claims: &tc.claims, From: "synthetic namespace quota", Bound: map[string]campaignClaims{}}
 			f.cluster.room = &room
@@ -635,6 +660,7 @@ func recallLimitStage(t *testing.T, f *recallRetentionFixture) {
 }
 
 func TestCampaignGivesEachPreparedAttemptItsCheckLimitAndStop(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		dryRun bool
@@ -643,6 +669,7 @@ func TestCampaignGivesEachPreparedAttemptItsCheckLimitAndStop(t *testing.T) {
 		{name: "counted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newRecallRetentionFixture(t)
 			c := f.campaign
 			c.st.Config.DryRun = tc.dryRun
@@ -672,6 +699,7 @@ func (r *recallPlanTools) Loadgen(_ context.Context, args []string) (int, error)
 }
 
 func TestCampaignReservesEachLauncherAttemptsStopAndCollectionInItsScheduleAndFit(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		dryRun bool
@@ -680,6 +708,7 @@ func TestCampaignReservesEachLauncherAttemptsStopAndCollectionInItsScheduleAndFi
 		{name: "counted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newRecallRetentionFixture(t)
 			c := f.campaign
 			c.st.Config.DryRun, c.st.Config.RecallTime = tc.dryRun, campaignDuration(time.Hour)
@@ -724,18 +753,22 @@ func recallStoppedAtItsLimit(f *recallRetentionFixture, below bool) {
 }
 
 func TestCampaignRecordsADryRunCheckIncompleteAtItsLimitWithoutARerun(t *testing.T) {
+	kubectl := installRecallKubectl(t)
 	for _, below := range []bool{false, true} {
-		t.Run(fmt.Sprintf("a form below its floor %t", below), func(t *testing.T) { testDryRunCheckStoppedAtItsLimit(t, below) })
+		t.Run(fmt.Sprintf("a form below its floor %t", below), func(t *testing.T) {
+			t.Parallel()
+			testDryRunCheckStoppedAtItsLimit(t, kubectl, below)
+		})
 	}
 }
 
-func testDryRunCheckStoppedAtItsLimit(t *testing.T, below bool) {
+func testDryRunCheckStoppedAtItsLimit(t *testing.T, kubectl recallRetentionKubectl, below bool) {
 	f := newRecallRetentionFixture(t)
 	c := f.campaign
 	c.st.Config.DryRun = true
 	recallStoppedAtItsLimit(f, below)
 	f.writeClaim(t)
-	f.installKubectl(t, "success")
+	kubectl.serve(t, f, "success")
 	for pass := range 2 {
 		if err := finishRecallRetention(t, c); err != nil || !strings.Contains(c.st.CheckFault, "limit") {
 			t.Fatalf("pass %d: the dry run whose check was cancelled at its limit gave %v and the fault %q, want it to go on and keep the limit for its end; it printed:\n%s", pass, err, c.st.CheckFault, f.log)
@@ -796,6 +829,7 @@ func testDryRunCheckStoppedAtItsLimit(t *testing.T, below bool) {
 }
 
 func TestCampaignTakesACountedCheckStoppedAtItsLimitAsTheCopysResult(t *testing.T) {
+	kubectl := installRecallKubectl(t)
 	for _, tc := range []struct {
 		name, outcome string
 		below         bool
@@ -804,11 +838,12 @@ func TestCampaignTakesACountedCheckStoppedAtItsLimitAsTheCopysResult(t *testing.
 		{name: "a form below its floor", outcome: "miss", below: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newRecallRetentionFixture(t)
 			c := f.campaign
 			recallStoppedAtItsLimit(f, tc.below)
 			f.writeClaim(t)
-			f.installKubectl(t, "success")
+			kubectl.serve(t, f, "success")
 			for range 2 {
 				if err := finishRecallRetention(t, c); err != nil {
 					t.Fatalf("the counted check stopped at its limit ended the campaign's step with %v; it printed:\n%s", err, f.log)
@@ -834,6 +869,7 @@ func TestCampaignTakesACountedCheckStoppedAtItsLimitAsTheCopysResult(t *testing.
 }
 
 func TestCampaignRecordsEachUnitStateOfARecallCheckThatEndedWithoutAVerdict(t *testing.T) {
+	kubectl := installRecallKubectl(t)
 	unitLine := func(id, phase, state string) string {
 		return fmt.Sprintf("O|unit|%s|%s|rank|0|state|%s|seconds|1.000000|reason|\n", id, phase, state)
 	}
@@ -867,6 +903,7 @@ func TestCampaignRecordsEachUnitStateOfARecallCheckThatEndedWithoutAVerdict(t *t
 		{name: "killed", exit: "137", states: map[string]string{}, counts: map[string]int{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newRecallRetentionFixture(t)
 			c := f.campaign
 			version := c.version().ContentVersion
@@ -877,7 +914,7 @@ func TestCampaignRecordsEachUnitStateOfARecallCheckThatEndedWithoutAVerdict(t *t
 			exit, _ := strconv.Atoi(tc.exit)
 			f.record["exit_status"], f.record["verdict"], f.record["outcome"], f.record["reason"] = exit, nil, "no_result", "the check exited "+tc.exit
 			f.writeClaim(t)
-			f.installKubectl(t, "success")
+			kubectl.serve(t, f, "success")
 			_ = finishRecallRetention(t, c)
 			record, _, err := readStepFile[map[string]json.RawMessage](filepath.Join(f.attempt.Dir, "recall-record.json"), "recall check", "a recall record", false)
 			if err != nil {
@@ -907,6 +944,7 @@ func TestCampaignRecordsEachUnitStateOfARecallCheckThatEndedWithoutAVerdict(t *t
 }
 
 func TestCampaignHoldsARecallChecksHostAndCopyUntilItsSessionsAreConfirmedEnded(t *testing.T) {
+	kubectl := installRecallKubectl(t)
 	request := []byte(`{"schema":"recall-sessions-request-v1","attempt":"c-retain-rc1","application":"` + recallRetentionApplication + `","seconds":300,` +
 		`"target":{"instance":"example-scratch-host","address":"192.0.2.10","production_address":"192.0.2.9","instance_prefix":"example-scratch-","neighbour_prefix":"nbr_"}}` + "\n")
 	for _, tc := range []struct {
@@ -921,11 +959,12 @@ func TestCampaignHoldsARecallChecksHostAndCopyUntilItsSessionsAreConfirmedEnded(
 		{name: "other-tag", monitor: recallRetentionSessions("a56-run:4e65d3fbe8ad6535", "terminal", 0), held: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newRecallRetentionFixture(t)
 			c := f.campaign
 			f.files["outcome/monitor.json"] = tc.monitor
 			f.writeClaim(t)
-			f.installKubectl(t, "success")
+			kubectl.serve(t, f, "success")
 			for pass := range 2 {
 				err := finishRecallRetention(t, c)
 				if tc.held != (err != nil) || (err != nil && !strings.Contains(err.Error(), "session")) {

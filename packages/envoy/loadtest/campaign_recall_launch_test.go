@@ -71,8 +71,22 @@ echo '{"outcome":"no_result"}' >"$dir/recall.json"
 `), 0o700)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv("LAUNCH_ROOT", f.root)
-	t.Cleanup(func() { f.mark("finish") })
+	t.Cleanup(f.end)
 	return f
+}
+
+// end lets the launcher that the test left running finish, and returns once it has written its last file under the root.
+func (f *recallLaunchFixture) end() {
+	f.t.Helper()
+	f.mark("finish")
+	k := kubeCampaignCluster{dir: filepath.Join(f.root, "state")}
+	testwait.UntilPolling(f.t, testwait.Poll, "the launcher that the test left running to end", func() (bool, bool) {
+		runs, err := k.recallLauncherRuns(testLaunchAttempt)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		return runs, !runs
+	})
 }
 
 func (f *recallLaunchFixture) mark(name string) {
@@ -317,6 +331,7 @@ func TestCampaignRecallContractNamesItsLoadgenAndItsFailure(t *testing.T) {
 }
 
 func TestCampaignStartsNoRecallThatItsHostsInstanceCannotOutlive(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 	attempt := &campaignJob{Name: "example-rc1", Role: campaignRoleRecall, Host: "example-c1", Args: []string{campaignRoleRecall, "--deadline", "7200s"}}
 	for _, tc := range []struct {
