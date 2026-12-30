@@ -1502,7 +1502,7 @@ test("beside the list, an answered question's own row whose Change answer Save D
     expect(screen.getByTestId("inbox-pane")).toBe(pane);
     expect(within(pane).getByLabelText("Your answer")).toBe(box);
     expect(box).toHaveValue("Ship it. Hold the rest.");
-    expect(within(pane).getByRole("alert").textContent).toContain("Could not save your answer.");
+    expect(within(pane).getByRole("alert").textContent).toContain("Dispatch refused this answer.");
     expect(screen.getByText(LEFT_LINE).getAttribute("role")).toBe("status");
   } finally {
     unmount();

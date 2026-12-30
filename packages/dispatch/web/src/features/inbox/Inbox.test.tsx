@@ -1843,7 +1843,7 @@ test.each(["Answer", "Reply"] as const)(
         await refusal.promise.catch(() => undefined);
       });
       expect(await within(form).findByRole("alert")).toHaveTextContent(
-        action === "Answer" ? "Could not save your answer." : "Could not post your reply."
+        action === "Answer" ? "Dispatch refused this send." : "Could not post your reply."
       );
       await afterFrameAndTasks();
       expect(rowIds()).toEqual([id, next.id]);
@@ -8416,7 +8416,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
     const refused = await waitFor(() =>
       within(screen.getByTestId("inbox-pane")).getByRole("alert")
     );
-    expect(refused).toHaveTextContent("Could not save your answer.");
+    expect(refused).toHaveTextContent("expected_edited_at is required");
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
     expect(selectedIds()).toEqual(["ask-a"]);
     expect(address()).toBe("/?item=ask-a");
@@ -11672,7 +11672,7 @@ test("an answer from the column's card keeps its row while it is out after the s
     });
     await waitFor(() =>
       expect(within(shortRow("ask-a")).getByRole("alert")).toHaveTextContent(
-        "Could not save your answer."
+        "Dispatch refused this answer."
       )
     );
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
@@ -11681,7 +11681,7 @@ test("an answer from the column's card keeps its row while it is out after the s
     await user.click(shortRow("ask-a"));
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
     const refused = await within(screen.getByTestId("inbox-pane")).findByRole("alert");
-    expect(refused).toHaveTextContent("Could not save your answer.");
+    expect(refused).toHaveTextContent("Dispatch refused this answer.");
     await user.click(within(refused).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
 
@@ -12211,7 +12211,7 @@ test("a question back from the column's card keeps its row while it is out after
     });
     await waitFor(() =>
       expect(within(shortRow("ask-a")).getByRole("alert")).toHaveTextContent(
-        "Could not send your clarification."
+        "Dispatch refused this comment."
       )
     );
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
@@ -12220,7 +12220,7 @@ test("a question back from the column's card keeps its row while it is out after
     await user.click(shortRow("ask-a"));
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
     const refused = await within(screen.getByTestId("inbox-pane")).findByRole("alert");
-    expect(refused).toHaveTextContent("Could not send your clarification.");
+    expect(refused).toHaveTextContent("Dispatch refused this comment.");
     await user.click(within(refused).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
 

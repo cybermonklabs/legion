@@ -3277,7 +3277,7 @@ test("the next ask's card shows no answer refused on the ask before it, and its 
     await user.paste("JSON");
     await user.click(within(card).getByRole("button", { name: "Answer" }));
     expect((await within(card).findByRole("alert")).textContent).toContain(
-      "Could not save your answer."
+      "Dispatch refused this answer."
     );
 
     rerender(

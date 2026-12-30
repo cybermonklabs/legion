@@ -477,7 +477,7 @@ test("an options-only answer the server refuses keeps its question in the column
     await card.getByRole("radio", { exact: true, name: "Ledger first" }).click();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
 
-    await expect(card.getByRole("alert")).toContainText("Could not save your answer.");
+    await expect(card.getByRole("alert")).toContainText("expected_edited_at is required");
     await expect(card.getByRole("alert").getByRole("button", { name: "Retry" })).toBeVisible();
     await expect(block).toContainText(DECISION_QUESTION);
     await expect(page).toHaveURL(inboxAt(seed.decisionAskId));
