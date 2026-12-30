@@ -210,7 +210,7 @@ func requireNoDeadlock(t *testing.T, rig *dependencyRig, logged *apitest.LogBuff
 	testwait.Eventually(t, "the server's connections to end", func() bool {
 		if err := conn.QueryRow(t.Context(), `select coalesce(string_agg(application_name || ' ' || query, E'\n'), '') from pg_stat_activity
 			where datname = current_database() and backend_type = 'client backend' and pid <> pg_backend_pid()
-				and application_name <> 'dispatch-registry' and query <> '-- ping'`).Scan(&left); err != nil {
+				and application_name not in ('dispatch-registry', 'dispatch-test-hooks') and query <> '-- ping'`).Scan(&left); err != nil {
 			t.Fatal(err)
 		}
 		return left == ""
