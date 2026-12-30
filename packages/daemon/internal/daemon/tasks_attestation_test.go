@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -347,6 +348,10 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 			}
 			select {
 			case p := <-c.prompts:
+				if strings.HasPrefix(p.DeliveryID, relaunchDeliveryPrefix) {
+					finishAttestationNotice(c, p)
+					continue
+				}
 				text, body, ok := strings.Cut(p.Message, "\n\nTask report identity: ")
 				if !ok || !strings.HasPrefix(text, "Work on task ") {
 					continue
@@ -401,6 +406,15 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 		task.worker.startTurn(received)
 	}
 	return task
+}
+
+func finishAttestationNotice(c *stepClaimant, notice shimwire.Prompt) {
+	c.r.t.Helper()
+	if _, begun := c.begunAt(notice); !begun {
+		c.send(shimwire.AgentStart{DeliveryID: notice.DeliveryID})
+	}
+	c.waitState(supervise.StateWorking)
+	c.endTurn()
 }
 
 func (a attestationTask) send(t *testing.T, client *dispatch.HTTPClient, facts report.Facts) (report.Receipt, error) {
