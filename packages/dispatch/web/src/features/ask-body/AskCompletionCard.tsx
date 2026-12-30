@@ -592,7 +592,7 @@ function ResolvedAsk({
   );
 }
 
-export type AskFrame = "card" | "block" | "inset";
+export type AskFrame = "card" | "block" | "inset" | "outline";
 
 interface AskCompletionCardProps {
   agentNames?: AgentNames;

@@ -127,7 +127,8 @@ export const AskCard = memo(function AskCard({
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
   const [referencesOpen, setReferencesOpen] = useState(false);
   const referencesPanelId = useId();
-  const inBlock = frame === "block";
+  const outline = frame === "outline";
+  const inBlock = frame === "block" || outline;
   const inset = frame === "inset";
   const askOwner = ask.document ?? owner;
   const reference = itemRoute("ask", displayedAsk, askOwner);
@@ -284,7 +285,9 @@ export const AskCard = memo(function AskCard({
       renderText={markdownText}
       rewrite={rewriteAsk}
       showHighUrgency={showHighUrgency}
-      thread={threadInBody ? threadNode : undefined}
+      /** In the outline the rows under the question are the thread, so the card draws none of it:
+          open or answered, the words of a reply stand once, in their own row. */
+      thread={threadInBody && !outline ? threadNode : undefined}
     />
   );
   const readNotice =
@@ -294,7 +297,13 @@ export const AskCard = memo(function AskCard({
 
   if (head === undefined) {
     if (completed !== null) {
-      return (
+      return outline ? (
+        <>
+          {body}
+          {readNotice}
+          {children}
+        </>
+      ) : (
         <>
           {questionReads}
           {body}
@@ -311,10 +320,12 @@ export const AskCard = memo(function AskCard({
         <article
           aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
           className={
-            inBlock
-              ? "relative mt-3"
-              : // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-                `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${urgencyAccent(urgency, "main")}` : `${pageHairBorder} ${pagePaperBg} ${urgencyAccent(urgency, "page")}`}`
+            outline
+              ? "relative"
+              : inBlock
+                ? "relative mt-3"
+                : // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+                  `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${urgencyAccent(urgency, "main")}` : `${pageHairBorder} ${pagePaperBg} ${urgencyAccent(urgency, "page")}`}`
           }
           data-ask-card={displayedAsk.id}
           data-testid={`ask-${displayedAsk.id}`}
@@ -327,10 +338,10 @@ export const AskCard = memo(function AskCard({
           {questionReads}
           {body}
           {readNotice}
-          {displayedAsk.rewrite?.state === "rewritten" ? null : (
+          {outline || displayedAsk.rewrite?.state === "rewritten" ? null : (
             <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
           )}
-          {referencedByNode}
+          {outline ? null : referencedByNode}
           {children}
         </article>
         {keepsAnswer ? <div aria-hidden="true" ref={setRoomBelow} /> : null}
