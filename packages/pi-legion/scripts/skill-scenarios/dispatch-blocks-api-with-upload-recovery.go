@@ -1,7 +1,11 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
 
-func skillScenariosUploadArtifact(answer http.ResponseWriter, request *http.Request) {
-	(&server{}).uploadArtifactFor(answer, request, artifactTarget{}, recoveryHandle[uploadRecovery]{})
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+func skillScenariosUploadArtifactFor(w http.ResponseWriter, r *http.Request) {
+	skillScenariosServer().UploadArtifactFor(w, r, core.ArtifactTarget{}, core.RecoveryHandle[core.UploadRecovery]{})
 }

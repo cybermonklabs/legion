@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/reports", Caller: callerRule{Kind: callerReportSession}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/reports", Caller: core.CallerRule{Kind: core.CallerReportSessionForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Submit a report for a launch bound for durable reports and its binding_id under a required Idempotency-Key. " +
 			"The worker's credential must prove the bound session. " +
 			"Only the issue's own proven daemon supplies session, when forwarding that worker's report. " +
@@ -24,17 +25,17 @@ var _ = declareRow(func(s *server) routeRow {
 			"A closed task or retired task launch can submit authenticated historical evidence. A retired step launch cannot submit a fresh report. " +
 			"An identical submission returns its original accepted or historical reply, including after the Idempotency-Key expires. " +
 			"Read the named receipt for its current disposition. A step correction names the latest returned receipt for the same launch in after_receipt.",
-		Recovery: recoverableWrite[runReportRecovery]{write: s.putRunReport, replay: s.replayRunReport, beforeClaim: s.replayRunReportDecision}.on(s),
-		Resource: "report", Kind: kindCollection, Key: "{run}",
-		Body: requestBody{Kind: bodyJSON, Type: report.Submission{}}, Shape: routeShape{Status: http.StatusOK, Response: report.Receipt{}},
-		BodyLimit: handoffBodyLimit, Scope: scopeProject, ProjectOf: projectPathIssue, NoCommand: "program-only:run-report",
+		Recovery: core.RecoverableWrite[core.RunReportRecovery]{Write: (&server{Server: s}).putRunReport, Replay: (&server{Server: s}).replayRunReport, BeforeClaim: (&server{Server: s}).replayRunReportDecision}.On(s),
+		Resource: "report", Kind: core.KindCollectionForAPI, Key: "{run}",
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: report.Submission{}}, Shape: core.RouteShape{Status: http.StatusOK, Response: report.Receipt{}},
+		BodyLimit: handoffBodyLimit, Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, NoCommand: "program-only:run-report",
 		AnswerHoldsSecret:   true,
 		RequiresRequestKey:  true,
 		NoWriteRecipients:   true,
-		AuthorizeRequestKey: s.authorizeRunReportKey,
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal,
+		AuthorizeRequestKey: (&server{Server: s}).authorizeRunReportKey,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal,
 			runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal, runReportConflictRefusal,
 			{Condition: apicode.RunReportPullUnproved, Code: apicode.RunReportPullIdentityUnavailable},
-			valuePastBoundRefusal, bodyDecisionBlockRefusal},
+			core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal},
 	}
 })

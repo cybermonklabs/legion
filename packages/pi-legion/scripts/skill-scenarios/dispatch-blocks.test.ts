@@ -29,6 +29,7 @@ import {
   preparedUploadGlue,
   READ_BACK_GLUE,
   readBackGlue,
+  selectParserBuild,
   UPLOAD_PRECONDITION_GLUE_SOURCES,
   UPLOAD_RECOVERY_GLUE,
   uploadPreconditionGlue,
@@ -133,7 +134,7 @@ const WITH_REQUEST =
 test(
   "a module the program does not build against is a rig error naming the build's error",
   ...rowWithLimit(() => {
-    const module = apiModule(WITH_REQUEST, UPLOAD_RECOVERY_DECLARATIONS.withRecovery);
+    const module = apiModule(WITH_REQUEST);
     const docs = path.join(module, "internal/dispatch/docs");
     mkdirSync(docs, { recursive: true });
     writeFileSync(
@@ -952,7 +953,7 @@ function admittedCallerModule(declaration?: keyof typeof ADMITTED_CALLER_DECLARA
 test("the admitted-caller glue selects buildable forms that carry a caller on each key the api package declares, and refuses another declaration", () => {
   const commit = "4".repeat(40);
   const { declared, undeclared } = ADMITTED_CALLER_GLUE.forms;
-  expect(admittedCallerGlue(ENVOY_MODULE, commit)).toBe(declared.source);
+  expect(selectParserBuild(ENVOY_MODULE, commit).forms.admittedCallerGlue).toBeNull();
   const declaring = admittedCallerModule("declared");
   const none = admittedCallerModule();
   expect([declaring, none].map((module) => admittedCallerGlue(module, commit))).toEqual([
@@ -992,7 +993,7 @@ test("the prepared-upload glue takes the form whose upload readers the api packa
   const { prepare, read, other } = PREPARED_UPLOAD_DECLARATIONS;
   const module = (...declarations: string[]) =>
     plantedModule({ "internal/dispatch/api/artifacts.go": ["package api", "", ...declarations] });
-  expect(preparedUploadGlue(ENVOY_MODULE, commit)).toBe(declared.source);
+  expect(selectParserBuild(ENVOY_MODULE, commit).forms.preparedUploadGlue).toBeNull();
   expect(preparedUploadGlue(module(prepare, read), commit)).toBe(declared.source);
   expect(preparedUploadGlue(module(), commit)).toBe(undeclared.source);
   for (const declarations of [[other, read], [prepare]]) {
@@ -1004,48 +1005,54 @@ test("the prepared-upload glue takes the form whose upload readers the api packa
 
 const UPLOAD_RECOVERY_DECLARATIONS = {
   withRecovery:
-    'func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, target artifactTarget, recovery recoveryHandle[uploadRecovery]) { _, _ = w.Write([]byte("with recovery")) }',
+    'func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, target ArtifactTarget, recovery RecoveryHandle[UploadRecovery]) { _, _ = w.Write([]byte("with recovery")) }',
   withoutRecovery:
-    'func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, target artifactTarget) { _, _ = w.Write([]byte("without recovery")) }',
+    'func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, target ArtifactTarget) { _, _ = w.Write([]byte("without recovery")) }',
   other:
-    'func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("other")) }',
+    'func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("other")) }',
 } as const;
 
 function uploadRecoveryModule(declaration: keyof typeof UPLOAD_RECOVERY_DECLARATIONS): string {
   return plantedModule({
-    "internal/dispatch/api/artifacts.go": [
-      "package api",
+    "internal/dispatch/api/core/artifacts.go": [
+      "package core",
       "",
       'import "net/http"',
       "",
-      "type server struct{}",
-      "type artifactTarget struct{}",
-      "type uploadRecovery struct{}",
-      "type recoveryHandle[T any] struct{}",
+      "type Server struct{}",
+      "type ArtifactTarget struct{}",
+      "type UploadRecovery struct{}",
+      "type RecoveryHandle[T any] struct{}",
       "",
       UPLOAD_RECOVERY_DECLARATIONS[declaration],
     ],
     "internal/dispatch/api/probe.go": [
       "package api",
       "",
-      `import (\n\t"net/http"\n\t"net/http/httptest"\n)`,
+      `import (\n\t"net/http"\n\t"net/http/httptest"\n\n\t"${DISPATCH}/api/core"\n)`,
+      "",
+      "type server struct{ *core.Server }",
+      "",
+      "func skillScenariosServer() *server { return &server{Server: &core.Server{}} }",
       "",
       "func Probe() string {",
       "\tanswer := httptest.NewRecorder()",
-      '\tskillScenariosUploadArtifact(answer, httptest.NewRequest(http.MethodPost, "/api/v1", nil))',
+      '\tskillScenariosUploadArtifactFor(answer, httptest.NewRequest(http.MethodPost, "/api/v1", nil))',
       "\treturn answer.Body.String()",
       "}",
     ],
   });
 }
 
-test("the upload-recovery glue selects a buildable form for each signature of the upload handler, and refuses another", () => {
+test("the upload-recovery glue selects a buildable form for each signature of the split API's upload handler, and refuses another", () => {
   const commit = "6".repeat(40);
   const { withRecovery, withoutRecovery } = UPLOAD_RECOVERY_GLUE.forms;
-  expect(uploadRecoveryGlue(ENVOY_MODULE, commit)).toBe(withRecovery.source);
+  expect(selectParserBuild(ENVOY_MODULE, commit).forms.uploadRecoveryGlue).toBe(
+    withRecovery.source
+  );
   const other = uploadRecoveryModule("other");
   expect(() => uploadRecoveryGlue(other, commit)).toThrow(
-    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its upload-recovery glue matches what ${path.join(other, "internal", "dispatch", "api")} declares of uploadArtifactFor: ${UPLOAD_RECOVERY_DECLARATIONS.other}`
+    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its upload-recovery glue matches what ${path.join(other, "internal/dispatch/api/core")} declares of UploadArtifactFor: ${UPLOAD_RECOVERY_DECLARATIONS.other}`
   );
   const probe = (module: string, source: string) =>
     runProbe(probedModule(module, [[UPLOAD_RECOVERY_GLUE.placed, source]], "api"));
@@ -1062,6 +1069,21 @@ test("the upload-recovery glue selects a buildable form for each signature of th
   const mismatched = probe(uploadRecoveryModule("withRecovery"), withoutRecovery.source);
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("not enough arguments in call");
+});
+
+test("the split parser decodes typed request bodies in both API packages", () => {
+  expect(built.glue).toBe("WriteHandlerError(w, r, err)");
+  const parser = built.under(caseBlockSchema(JSON.parse(built.embeddedSchema())).staged);
+  for (const [route, body, invalid] of [
+    ["POST /api/v1/issues", '{"project":"example"}', '{"project":42}'],
+    ["POST /api/v1/issues/{key}/claim", '{"force":true}', '{"force":42}'],
+  ] as const) {
+    expect(parser.readBody(route, body)).toEqual({ refusal: undefined, untyped: false });
+    expect(parser.readBody(route, invalid)).toMatchObject({
+      refusal: { status: 400, body: { code: "INVALID_JSON" } },
+      untyped: false,
+    });
+  }
 });
 
 test("an upload's read answers the file's bytes, and a refusal with its status and code", () => {

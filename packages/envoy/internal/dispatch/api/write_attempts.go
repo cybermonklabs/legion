@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -21,15 +22,15 @@ const (
 	maxWriteAttemptWait = 10 * time.Millisecond
 )
 
-func registerWriteAttempts(s *server, deps Deps) {
+func registerWriteAttempts(s *server, deps core.Deps) {
 	if deps.Metrics != nil {
-		s.writeAttemptsRetried = deps.Metrics.NewCounter("envoy_dispatch_write_attempts_retried_total",
+		s.WriteAttemptsRetried = deps.Metrics.NewCounter("envoy_dispatch_write_attempts_retried_total",
 			"Writes run again because Postgres ended them with a serialization failure or a deadlock before they stored anything.")
-		s.writeConflicts = deps.Metrics.NewCounter("envoy_dispatch_write_conflicts_total",
+		s.WriteConflicts = deps.Metrics.NewCounter("envoy_dispatch_write_conflicts_total",
 			"Writes answered 503 WRITE_CONFLICT because no further attempt could run.")
 	}
 	if deps.TestHooksEnabled {
-		s.conflictHook = &writeConflictHook{}
+		s.ConflictHook = &core.WriteConflictHook{}
 	}
 }
 
@@ -47,42 +48,12 @@ func requestClientOf(ctx context.Context) context.Context {
 	return ctx
 }
 
-type answeredConflictKey struct{}
-
-type answeredConflict struct {
-	attempt *store.Attempt
-	err     error
-}
-
-// AnswersConflict says that the handler of r's attempt answers r with err, and is whether err is a
-// conflict that the attempt itself met in Postgres. Such an answer may be no request's: the attempts of a
-// write (writeAttempts) log it, and run the handler again or answer 503 WRITE_CONFLICT.
-func AnswersConflict(r *http.Request, err error) bool {
-	answered := answeredConflictOf(r)
-	if answered == nil {
-		return false
-	}
-	answered.err = nil
-	if answered.attempt.RefusedWith(err) {
-		answered.err = err
-	}
-	return answered.err != nil
-}
-
-func answeredConflictOf(r *http.Request) *answeredConflict {
-	if r == nil {
-		return nil
-	}
-	answered, _ := r.Context().Value(answeredConflictKey{}).(*answeredConflict)
-	return answered
-}
-
 // SendAgain is what a person does after a WRITE_CONFLICT that left the request as good as before.
 const SendAgain = "send it again"
 
-func writeConflictRefusal(remedy string) *apiError {
-	refusal := errorf(apicode.WriteConflict, "another write met this one in the database, and this one stored nothing: %s", remedy)
-	refusal.retryAfter = 1
+func writeConflictRefusal(remedy string) *core.ApiError {
+	refusal := core.Errorf(apicode.WriteConflict, "another write met this one in the database, and this one stored nothing: %s", remedy)
+	refusal.RetryAfter = 1
 	return refusal
 }
 
@@ -92,88 +63,88 @@ func (s *server) wrapWriteMount(method, pattern, remedy string, handler http.Han
 
 func (s *server) writeAttempts(method, pattern, remedy string, decoder *v2Decoder, handler http.HandlerFunc) http.HandlerFunc {
 	route := [2]string{"route", method + " " + pattern}
-	s.writeAttemptsRetried.Declare(route)
-	s.writeConflicts.Declare(route)
+	s.WriteAttemptsRetried.Declare(route)
+	s.WriteConflicts.Declare(route)
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		client := requestClientOf(ctx)
-		until := s.clock().Now().Add(s.keyedRunLimit())
+		until := s.Clock().Now().Add(s.keyedRunLimit())
 		var keyed *keyedAttempts
 		prepared := preparedKeyedRequestOf(r)
 		if prepared != nil {
 			keyed = prepared.attempts
 		}
-		answer, held := w.(*keyedAnswer)
+		answer, held := w.(*core.KeyedAnswer)
 		if !held {
-			answer = &keyedAnswer{w: w, request: r, unkeyed: true}
+			answer = &core.KeyedAnswer{W: w, Request: r, Unkeyed: true}
 		}
-		links, _ := ctx.Value(successorValuesKey{}).(*successorValues)
+		links, _ := ctx.Value(core.SuccessorValuesKey{}).(*core.SuccessorValues)
 		body := newAttemptBody(r, prepared)
 		defer body.close()
-		traces := s.conflictHook.request(r, s.clock().Now)
+		traces := s.ConflictHook.Request(r, s.Clock().Now)
 		for number := 1; ; number++ {
-			answer.reset()
+			answer.Reset()
 			if links != nil {
-				links.values = nil
+				links.Values = nil
 			}
 			if keyed != nil {
 				keyed.begin()
 			}
 			attemptCtx, attempt := store.WithAttempt(ctx)
-			answered := &answeredConflict{attempt: attempt}
-			run := r.WithContext(context.WithValue(attemptCtx, answeredConflictKey{}, answered))
+			answered := &core.AnsweredConflict{Attempt: attempt}
+			run := r.WithContext(context.WithValue(attemptCtx, core.AnsweredConflictKey{}, answered))
 			run.Form, run.PostForm, run.MultipartForm = nil, nil, nil
-			traces.start(number, attempt)
+			traces.Start(number, attempt)
 			s.runWriteAttempt(answer, run, number, body, decoder, handler)
-			status := answer.finalStatus()
-			traces.end(status, attempt)
+			status := answer.FinalStatus()
+			traces.End(status, attempt)
 
-			conflicted := answered.err != nil && status >= http.StatusInternalServerError
-			if !conflicted || answer.passed || len(attempt.Durable()) != 0 {
+			conflicted := answered.Err != nil && status >= http.StatusInternalServerError
+			if !conflicted || answer.Passed || len(attempt.Durable()) != 0 {
 				if conflicted {
-					s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", answered.err, "status", status, "attempt", number)
+					s.LogHandlerError(r, slog.LevelError, "dispatch: API handler failed", answered.Err, "status", status, "attempt", number)
 				}
 				break
 			}
-			s.log().Warn("dispatch: a write met another in the database", "route", route[1], "attempt", number, "error", docs.LoggedFault(answered.err))
-			if s.writeConflicted != nil && !attempt.ConflictFired() {
-				s.writeConflicted(route[1], answered.err)
+			s.Log().Warn("dispatch: a write met another in the database", "route", route[1], "attempt", number, "error", docs.LoggedFault(answered.Err))
+			if s.WriteConflicted != nil && !attempt.ConflictFired() {
+				s.WriteConflicted(route[1], answered.Err)
 			}
 			lost := body.lost()
 			if lost != nil {
-				s.log().Error("dispatch: a write cannot run again, because its body was not kept", "route", route[1], "attempt", number, "error", lost)
+				s.Log().Error("dispatch: a write cannot run again, because its body was not kept", "route", route[1], "attempt", number, "error", lost)
 			}
 			again := number < maxWriteAttempts && lost == nil && s.awaitNextWriteAttempt(ctx, client, until, attempt)
-			traces.recovered(attempt)
+			traces.Recovered(attempt)
 			if again {
-				s.writeAttemptsRetried.Inc(route)
+				s.WriteAttemptsRetried.Inc(route)
 				continue
 			}
-			s.writeConflicts.Inc(route)
+			s.WriteConflicts.Inc(route)
 			if client.Err() != nil {
-				accesslog.MarkClosedByClient(answer.w)
+				accesslog.MarkClosedByClient(answer.W)
 			} else {
-				s.logHandlerError(r, slog.LevelError, "dispatch: a write's attempts ended in a conflict", answered.err,
+				s.LogHandlerError(r, slog.LevelError, "dispatch: a write's attempts ended in a conflict", answered.Err,
 					"code", apicode.WriteConflict.Name(), "attempt", number)
 			}
-			answer.reset()
+			answer.Reset()
 			answer.Header().Set("Cache-Control", "no-store")
 			if keyed != nil {
 				keyed.refuse(answer, r, writeConflictRefusal(remedy))
 			} else {
-				s.writeHandlerError(answer, r, writeConflictRefusal(remedy))
+				s.WriteHandlerError(answer, r, writeConflictRefusal(remedy))
 			}
 			break
 		}
 		if !held {
-			answer.deliver()
+			answer.Deliver()
 		}
 	}
 }
 
 func (s *server) runWriteAttempt(w http.ResponseWriter, r *http.Request, number int, body *attemptBody, decoder *v2Decoder, handler http.HandlerFunc) {
 	if err := body.restore(r); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if number > 1 && decoder != nil {
@@ -188,17 +159,17 @@ func (s *server) runWriteAttempt(w http.ResponseWriter, r *http.Request, number 
 }
 
 func (s *server) awaitNextWriteAttempt(ctx, client context.Context, until time.Time, attempt *store.Attempt) bool {
-	ctx, cancel := s.clock().WithDeadline(ctx, until)
+	ctx, cancel := s.Clock().WithDeadline(ctx, until)
 	defer cancel()
 	defer context.AfterFunc(client, cancel)()
 	if err := attempt.RoomsRecovered(ctx); err != nil {
 		return false
 	}
 	wait := rand.N(maxWriteAttemptWait + 1)
-	if s.writeAttemptWait != nil {
-		wait = s.writeAttemptWait()
+	if s.WriteAttemptWait != nil {
+		wait = s.WriteAttemptWait()
 	}
-	return s.clock().Sleep(ctx, wait) == nil && ctx.Err() == nil && client.Err() == nil
+	return s.Clock().Sleep(ctx, wait) == nil && ctx.Err() == nil && client.Err() == nil
 }
 
 type attemptBody struct {
@@ -211,8 +182,8 @@ func newAttemptBody(r *http.Request, prepared *preparedKeyedRequest) *attemptBod
 	if prepared != nil && prepared.body != nil {
 		return &attemptBody{prepared: prepared}
 	}
-	if decoded, ok := decodedV2(r); ok && decoded.bodyRead && decoded.raw != nil {
-		return &attemptBody{decoded: decoded.raw}
+	if decoded, ok := core.DecodedV2(r); ok && decoded.BodyRead && decoded.Raw != nil {
+		return &attemptBody{decoded: decoded.Raw}
 	}
 	if r.Body == nil || r.Body == http.NoBody {
 		return &attemptBody{}
@@ -227,7 +198,7 @@ func (b *attemptBody) restore(r *http.Request) error {
 	case b.decoded != nil:
 		r.Body = io.NopCloser(bytes.NewReader(b.decoded))
 	case b.arriving != nil:
-		kept, err := b.arriving.kept.reader()
+		kept, err := b.arriving.kept.Reader()
 		if err != nil {
 			return err
 		}
@@ -245,13 +216,13 @@ func (b *attemptBody) lost() error {
 
 func (b *attemptBody) close() {
 	if b.arriving != nil {
-		b.arriving.kept.close()
+		b.arriving.kept.Close()
 	}
 }
 
 type arrivingBody struct {
 	source  io.Reader
-	kept    keyedBody
+	kept    core.KeyedBody
 	keepErr error
 	err     error
 }
@@ -269,27 +240,18 @@ func (b *arrivingBody) Read(p []byte) (int, error) {
 }
 
 func (b *arrivingBody) keep(p []byte) error {
-	inMemory := min(len(p), keyedBodyInMemory-len(b.kept.head))
-	b.kept.head = append(b.kept.head, p[:inMemory]...)
+	inMemory := min(len(p), keyedBodyInMemory-len(b.kept.Head))
+	b.kept.Head = append(b.kept.Head, p[:inMemory]...)
 	if p = p[inMemory:]; len(p) == 0 {
 		return nil
 	}
-	if b.kept.spill == nil {
+	if b.kept.Spill == nil {
 		spill, err := os.CreateTemp("", "dispatch-keyed-body-*")
 		if err != nil {
 			return err
 		}
-		b.kept.spill = spill
+		b.kept.Spill = spill
 	}
-	_, err := b.kept.spill.Write(p)
+	_, err := b.kept.Spill.Write(p)
 	return err
 }
-
-func (a *keyedAnswer) reset() {
-	a.header, a.status, a.recipients = nil, 0, nil
-	a.body.Reset()
-}
-
-// ClientWriter is the writer of the request whose answer a holds, and whether the handler's failures are
-// that request's client leaving: a keyed write runs on past its client, so its handler's are not.
-func (a *keyedAnswer) ClientWriter() (http.ResponseWriter, bool) { return a.w, a.unkeyed }

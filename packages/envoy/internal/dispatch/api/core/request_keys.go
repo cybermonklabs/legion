@@ -1,0 +1,479 @@
+package core
+
+import (
+	"bytes"
+	"context"
+
+	"encoding/json"
+
+	"fmt"
+
+	"io"
+	"log/slog"
+	"maps"
+
+	"net/http"
+
+	"os"
+	"regexp"
+
+	"strings"
+
+	"sync/atomic"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+const (
+	keyedAnswerKept = 1 << 20
+
+	keyedBodyMax     = maxArtifactBlobSize + 1<<20
+	KeyedBookkeeping = 10 * time.Second
+)
+
+var RequestKeyPattern = regexp.MustCompile(contracts.IdempotencyKeyPattern)
+
+var ErrRequestKeyTakenOver = Errorf(apicode.KeyInFlight,
+	"another attempt under this %s took the request over; this attempt was not run: ask again under the same key",
+	contracts.IdempotencyKeyHeader)
+
+type keyedReplay func(w http.ResponseWriter, r *http.Request, held HeldRequestKey, stored []byte)
+
+type KeyedRoute struct {
+	Replay  keyedReplay `json:"-" dispatch:"private"`
+	Resumes bool        `json:"-" dispatch:"private"`
+	// A mode with its own replay must reach its handler to check current authority.
+	Unkeyed                bool                                                             `json:"-" dispatch:"private"`
+	Refuse                 func(http.ResponseWriter, *http.Request, error, json.RawMessage) `json:"-" dispatch:"private"`
+	Reread                 keyedReread                                                      `json:"-" dispatch:"private"`
+	ReadsRow               func(w http.ResponseWriter, r *http.Request) bool                `json:"-" dispatch:"private"`
+	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	ReplayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool `json:"-" dispatch:"private"`
+}
+
+func (row RouteRow) Keyed() KeyedRoute {
+	keyed := row.Recovery.Keyed
+	keyed.Resumes = keyed.Resumes || row.Resumes
+	keyed.Reread, keyed.authorizeStoredSuccess = row.Reread, row.AuthorizeStoredSuccess
+	return keyed
+}
+
+// refuseKeyed answers err, a refusal the keyed layer decides itself, as route answers one
+func (s *Server) RefuseKeyed(w http.ResponseWriter, r *http.Request, route KeyedRoute, err error, recovery json.RawMessage) {
+	if route.Refuse != nil {
+		route.Refuse(w, r, err, recovery)
+		return
+	}
+	s.WriteHandlerError(w, r, err)
+}
+
+type keyedReread func(s *Server, w http.ResponseWriter, r *http.Request, id string, status int, stored []byte)
+
+var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate", "people"}
+
+func (s *Server) WriteRefreshed(w http.ResponseWriter, r *http.Request, status int, stored []byte, fresh any) {
+	encoded, err := json.Marshal(fresh)
+	if err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("encode a replayed resource: %w", err))
+		return
+	}
+	var current map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &current); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("read a replayed resource: %w", err))
+		return
+	}
+	var answer map[string]json.RawMessage
+	if len(stored) > 0 && json.Unmarshal(stored, &answer) == nil {
+		for _, name := range replayKeptMembers {
+			if value, kept := answer[name]; kept {
+				if _, fresher := current[name]; !fresher {
+					current[name] = value
+				}
+			}
+		}
+	}
+	if r != nil && s.Deps.Store != nil {
+		var previous struct {
+			Recipients *model.WriteRecipients `json:"write_recipients"`
+		}
+		var recipients *model.WriteRecipients
+		if json.Unmarshal(stored, &previous) == nil && previous.Recipients != nil {
+			recipients = s.replayedWriteRecipients(r.Context(), previous.Recipients)
+		} else {
+			recipients = s.recoveredPostRecipients(r.Context(), fresh, current)
+		}
+		if recipients != nil {
+			current["write_recipients"], _ = json.Marshal(recipients)
+		}
+	}
+	WriteJSON(w, status, current)
+}
+
+func KeyedMethod(route ApiRoute) bool {
+	if route.NoRequestKey {
+		return false
+	}
+	switch route.Method {
+	case http.MethodPost, http.MethodPatch:
+		return true
+	case http.MethodPut, http.MethodDelete:
+		return route.v2Bound()
+	}
+	return false
+}
+
+type RequestKeyClaim struct {
+	Login     string    `json:"-" dispatch:"private"`
+	Key       string    `json:"-" dispatch:"private"`
+	Attempt   int       `json:"-" dispatch:"private"`
+	CreatedAt time.Time `json:"-" dispatch:"private"`
+}
+
+type RequestKeyClaimKey struct{}
+
+type ReadCheckPassedKey struct{}
+
+func markReadCheckPassed(ctx context.Context) {
+	if passed, ok := ctx.Value(ReadCheckPassedKey{}).(*atomic.Bool); ok {
+		passed.Store(true)
+	}
+}
+
+type ReplayedRefusal struct {
+	http.ResponseWriter
+	hidden bool
+}
+
+func (w *ReplayedRefusal) WriteHeader(status int) {
+	if w.hidden {
+		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+		mergeWriteVary(w.Header(), nil)
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *ReplayedRefusal) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+type ResolvedCallerKey struct{}
+
+type ResolvedCaller struct {
+	Actor model.Actor `json:"-" dispatch:"private"`
+	Human bool        `json:"-" dispatch:"private"`
+	Err   error       `json:"-" dispatch:"private"`
+}
+
+func resolvedActor(ctx context.Context) (model.Actor, bool) {
+	caller, found := ctx.Value(ResolvedCallerKey{}).(ResolvedCaller)
+	return caller.Actor, found && caller.Err == nil
+}
+
+func ResolvedCredential(ctx context.Context) *model.Credential {
+	actor, ok := resolvedActor(ctx)
+	if !ok {
+		return nil
+	}
+	return actor.Credential
+}
+
+func readOnlyCredential(ctx context.Context) *model.Credential {
+	if credential := ResolvedCredential(ctx); credential != nil && credential.ReadOnly {
+		return credential
+	}
+	return nil
+}
+
+func RequestKeyHeader(r *http.Request) (key string, present bool, err error) {
+	values := r.Header.Values(contracts.IdempotencyKeyHeader)
+	if len(values) == 0 {
+		return "", false, nil
+	}
+	invalid := Errorf(apicode.KeyInvalid,
+		"%s must be sent once, as 1 to %d letters, digits, '.', '_', ':' or '-', bare or in double quotes",
+		contracts.IdempotencyKeyHeader, contracts.IdempotencyKeyMax)
+	if len(values) != 1 {
+		return "", true, invalid
+	}
+	key = strings.TrimSpace(values[0])
+	if len(key) >= 2 && key[0] == '"' && key[len(key)-1] == '"' {
+		key = key[1 : len(key)-1]
+	}
+	if !RequestKeyPattern.MatchString(key) {
+		return "", true, invalid
+	}
+	return key, true, nil
+}
+
+const ServiceLoginPrefix = "service:"
+
+func PatternWildcards(pattern string) []string {
+	var names []string
+	for segment := range strings.SplitSeq(pattern, "/") {
+		if len(segment) < 3 || segment[0] != '{' || segment[len(segment)-1] != '}' {
+			continue
+		}
+		if name := strings.TrimSuffix(segment[1:len(segment)-1], "..."); name != "$" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+type KeyedBody struct {
+	Head  []byte   `json:"-" dispatch:"private"`
+	Spill *os.File `json:"-" dispatch:"private"`
+	Size  int64    `json:"-" dispatch:"private"`
+}
+
+func (b *KeyedBody) Reader() (io.Reader, error) {
+	if b.Spill == nil {
+		return bytes.NewReader(b.Head), nil
+	}
+	if _, err := b.Spill.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return io.MultiReader(bytes.NewReader(b.Head), b.Spill), nil
+}
+
+func (b *KeyedBody) Close() {
+	if b == nil || b.Spill == nil {
+		return
+	}
+	name := b.Spill.Name()
+	_ = b.Spill.Close()
+	_ = os.Remove(name)
+}
+
+type FilePickerUpload struct {
+	ArtifactID string `json:"-" dispatch:"private"`
+	Version    int    `json:"-" dispatch:"private"`
+}
+
+type HeldRequestKey struct {
+	Digest           string                 `json:"-" dispatch:"private"`
+	Method           string                 `json:"-" dispatch:"private"`
+	Path             string                 `json:"-" dispatch:"private"`
+	Attempt          int                    `json:"-" dispatch:"private"`
+	CreatedAt        time.Time              `json:"-" dispatch:"private"`
+	Status           *int                   `json:"-" dispatch:"private"`
+	Headers          http.Header            `json:"-" dispatch:"private"`
+	LinkValues       map[string][]string    `json:"-" dispatch:"private"`
+	FilePickerUpload FilePickerUpload       `json:"-" dispatch:"private"`
+	Recipients       *model.WriteRecipients `json:"-" dispatch:"private"`
+	Response         []byte                 `json:"-" dispatch:"private"`
+	Kept             bool                   `json:"-" dispatch:"private"`
+	Recovery         json.RawMessage        `json:"-" dispatch:"private"`
+	Finished         bool                   `json:"-" dispatch:"private"`
+	Committed        bool                   `json:"-" dispatch:"private"`
+	Lapsed           bool                   `json:"-" dispatch:"private"`
+	Expired          bool                   `json:"-" dispatch:"private"`
+
+	AnsweredBeforeReadCheck bool `json:"-" dispatch:"private"`
+}
+
+type KeyState int
+
+const (
+	KeyExpired KeyState = iota
+	KeyReused
+	KeyRecovered
+	KeyAnswered
+	KeyInFlight
+	KeyCommitted
+	KeyAbandoned
+)
+
+func (held HeldRequestKey) State(digest string, route KeyedRoute) KeyState {
+	switch {
+	case held.Expired:
+		return KeyExpired
+	case held.Digest != digest:
+		return KeyReused
+	case route.Resumes:
+		return held.resumedState()
+	case held.Recovery != nil && route.Replay != nil && (held.Status != nil || held.Lapsed):
+		return KeyRecovered
+	case held.Status != nil:
+		return KeyAnswered
+	case !held.Lapsed:
+		return KeyInFlight
+	case held.Committed || held.Recovery != nil:
+		return KeyCommitted
+	default:
+		return KeyAbandoned
+	}
+}
+
+func (held HeldRequestKey) resumedState() KeyState {
+	switch {
+	case held.Status != nil && held.Recovery != nil && *held.Status >= 200 && *held.Status <= 299:
+		return KeyRecovered
+	case held.Status != nil:
+		return KeyAnswered
+	case !held.Lapsed:
+		return KeyInFlight
+	case held.Finished:
+		return KeyRecovered
+	default:
+		return KeyAbandoned
+	}
+}
+
+func (held HeldRequestKey) StoredSuccess() []byte {
+	if held.Status == nil || *held.Status < 200 || *held.Status > 299 || !held.Kept {
+		return nil
+	}
+	return held.Response
+}
+
+func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, ended bool) {
+	if held.Kept && !ended {
+		if route.authorizeStoredSuccess != nil && *held.Status >= 200 && *held.Status < 300 &&
+			!route.authorizeStoredSuccess(w, r, held.Response) {
+			return
+		}
+		body, projected, err := ProjectKeptIssueAnswer(r.Context(), s.Deps.Store.Pool, *held.Status, held.Response)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		headers := held.Headers
+		if projected && headers.Get("Content-Length") != "" {
+			headers = headers.Clone()
+			headers.Del("Content-Length")
+		}
+		body = s.refreshWriteRecipients(r.Context(), body)
+		recipients := held.Recipients
+		if recipients != nil && wantsWriteRecipients(r) {
+			recipients = s.replayedWriteRecipients(r.Context(), recipients)
+		}
+		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+		RecordStoredSuccessorValues(r, held.LinkValues)
+		if err := deliverWriteAnswer(w, r, *held.Status, headers, body, recipients); err == nil && held.FilePickerUpload.ArtifactID != "" {
+			accesslog.NoteFilePickerUpload(r.Context(), held.FilePickerUpload.ArtifactID, held.FilePickerUpload.Version)
+		}
+		return
+	}
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	cause := fmt.Sprintf("it was larger than the %d bytes a key keeps", keyedAnswerKept)
+	if ended {
+		cause = "it holds a comment or a message that was deleted, or a document version name a delete replaced"
+	}
+	if held.Committed {
+		message := fmt.Sprintf("Dispatch ran this request and answered %d, but that answer is not replayed, since %s: read what the request wrote to see it", *held.Status, cause)
+		s.refuseAnswerNotKept(w, r, route, held, message)
+		return
+	}
+	message := fmt.Sprintf("Dispatch answered %d to this request, but that answer is not kept, since %s: the request wrote nothing, so it may be sent again under a new %s", *held.Status, cause, contracts.IdempotencyKeyHeader)
+	s.refuseAnswerNotKept(w, r, route, held, message)
+}
+
+func (s *Server) refuseAnswerNotKept(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, message string) {
+	if route.Refuse == nil {
+		writeErrorAt(w, r, apicode.AnswerNotKept, *held.Status, message)
+		return
+	}
+	err := Errorf(apicode.AnswerNotKept, "%s", message)
+	err.statusOverride = *held.Status
+	s.RefuseKeyed(w, r, route, err, held.Recovery)
+}
+
+func OutlivingTheClient(r *http.Request) context.Context {
+	if _, keyed := r.Context().Value(RequestKeyClaimKey{}).(RequestKeyClaim); keyed {
+		return r.Context()
+	}
+	return context.WithoutCancel(r.Context())
+}
+
+type KeyedAnswer struct {
+	W          http.ResponseWriter `json:"-" dispatch:"private"`
+	Request    *http.Request       `json:"-" dispatch:"private"`
+	header     http.Header
+	status     int
+	Body       bytes.Buffer           `json:"-" dispatch:"private"`
+	Passed     bool                   `json:"-" dispatch:"private"`
+	Recipients *model.WriteRecipients `json:"-" dispatch:"private"`
+	Unkeyed    bool                   `json:"-" dispatch:"private"`
+}
+
+func (a *KeyedAnswer) Header() http.Header {
+	if a.header == nil {
+		a.header = a.W.Header().Clone()
+	}
+	return a.header
+}
+
+func (a *KeyedAnswer) WriteHeader(status int) {
+	if a.status == 0 {
+		a.status = status
+	}
+}
+
+func (a *KeyedAnswer) Write(p []byte) (int, error) {
+	if a.status == 0 {
+		a.status = http.StatusOK
+	}
+	if a.Passed {
+		return a.W.Write(p)
+	}
+	if a.Body.Len()+len(p) <= keyedAnswerKept {
+		return a.Body.Write(p)
+	}
+	a.Passed = true
+	if a.Recipients != nil {
+		body := append(a.Body.Bytes(), p...)
+		err := deliverWriteAnswer(a.W, a.Request, a.FinalStatus(), a.Header(), body, a.Recipients)
+		a.Body = bytes.Buffer{}
+		return len(p), err
+	}
+	a.writeHeader()
+	if _, err := a.W.Write(a.Body.Bytes()); err != nil {
+		return 0, err
+	}
+	a.Body = bytes.Buffer{}
+	return a.W.Write(p)
+}
+
+func (a *KeyedAnswer) writeHeader() {
+	if a.Unkeyed {
+		header := a.Header()
+		clear(a.W.Header())
+		maps.Copy(a.W.Header(), header)
+		a.W.WriteHeader(a.FinalStatus())
+		return
+	}
+	for key, values := range a.header {
+		if strings.EqualFold(key, "Vary") {
+			mergeWriteVary(a.W.Header(), values)
+		} else {
+			a.W.Header()[key] = values
+		}
+	}
+	a.W.WriteHeader(a.FinalStatus())
+}
+
+func (a *KeyedAnswer) FinalStatus() int {
+	if a.status == 0 {
+		return http.StatusOK
+	}
+	return a.status
+}
+
+func (a *KeyedAnswer) Deliver() {
+	if a.Passed {
+		return
+	}
+	if a.Unkeyed {
+		a.writeHeader()
+		if a.Body.Len() > 0 {
+			if _, err := a.W.Write(a.Body.Bytes()); err != nil {
+				slog.Warn("dispatch: write json failed", "error", err)
+			}
+		}
+		return
+	}
+	_ = deliverWriteAnswer(a.W, a.Request, a.FinalStatus(), a.Header(), a.Body.Bytes(), a.Recipients)
+}

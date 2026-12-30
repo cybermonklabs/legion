@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/broadcasts", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
-		Sight: sightUntilPrivate,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/broadcasts", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightUntilPrivateForAPI,
 		Description: "Send one message to many sessions, which needs the person scope: one " +
 			"targeted message per recipient under a shared broadcast, answered 201 once it is committed while each " +
 			"recipient's delivery runs behind the answer. A selected session the Envoy listener knows and that is not " +
@@ -20,14 +21,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"broadcast the key made, every recipient's attempts as they stand and the first answer's exclusions. 400 " +
 			"BROADCAST_INPUT, INVALID_MESSAGE, CAP_EXCEEDED or DECISION_BLOCK_IN_BODY for a send it refuses, 503 " +
 			"ENVOY_UNAVAILABLE without a listener.",
-		Recovery: recoverableWrite[broadcastRecovery]{write: s.createBroadcastV2, replay: s.replayBroadcast}.on(s),
-		Resource: "broadcasts", Kind: kindCollection, Key: "{id}",
-		Body:  requestBody{Kind: bodyJSON, Type: createBroadcastV2Input{}},
-		Shape: routeShape{Status: http.StatusCreated, Response: broadcastCreated{}},
-		Scope: scopeDeployment,
+		Recovery: core.RecoverableWrite[core.BroadcastRecovery]{Write: (&server{Server: s}).createBroadcastV2, Replay: (&server{Server: s}).replayBroadcast}.On(s),
+		Resource: "broadcasts", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createBroadcastV2Input{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: broadcastCreated{}},
+		Scope: core.ScopeDeploymentForAPI,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, messageInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal,
-			envoyUnreachableRefusal, recoveryUnreadableRefusal,
+			core.UndeclaredKeyRefusal, core.MessageInvalidRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal,
+			core.EnvoyUnreachableRefusal, core.RecoveryUnreadableRefusal,
 			{Condition: apicode.BroadcastInputInvalid, Code: apicode.BroadcastInput},
 			{Condition: apicode.BroadcastReachesNobody, Code: apicode.BroadcastEmpty},
 		},

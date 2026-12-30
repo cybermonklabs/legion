@@ -2,26 +2,28 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/projects/{key}/artifacts", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/projects/{key}/artifacts", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Upload a project document or file, which no issue holds; its events are its own. " +
-			artifactUploadText + " " + artifactUploadPreconditionText + " " + artifactUploadAnswerText + " " +
-			artifactUploadRefusals("") + " 404 PROJECT_NOT_FOUND for a project that does " +
+			core.ArtifactUploadText + " " + core.ArtifactUploadPreconditionText + " " + core.ArtifactUploadAnswerText + " " +
+			core.ArtifactUploadRefusals("") + " 404 PROJECT_NOT_FOUND for a project that does " +
 			"not exist.",
-		Recovery: recoverableWrite[uploadRecovery]{write: s.uploadProjectArtifactV2, replay: s.replayUpload(s.replayedUploadV2), keepsAnswer: true}.on(s),
-		Resource: "artifacts", Kind: kindCollection, Key: "{id}",
-		Body: requestBody{Kind: bodyUpload, Type: jsonArtifactUpload{}},
-		Shape: routeShape{
-			Status: http.StatusCreated, Response: artifactUploadV2{}, Advice: documentWriteAdvice{},
-			Refusals: uploadPreconditionRefusalAnswers(),
+		Recovery: core.RecoverableWrite[core.UploadRecovery]{Write: (&server{Server: s}).uploadProjectArtifactV2, Replay: s.ReplayUpload(s.ReplayedUploadV2), KeepsAnswer: true}.On(s),
+		Resource: "artifacts", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Body: core.RequestBodyForAPI{Kind: core.BodyUploadForAPI, Type: core.JsonArtifactUpload{}},
+		Shape: core.RouteShape{
+			Status: http.StatusCreated, Response: core.ArtifactUploadV2{}, Advice: core.DocumentWriteAdvice{},
+			Refusals: core.UploadPreconditionRefusalAnswers(),
 		},
-		Scope: scopeProject, ProjectOf: projectPathProject,
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI,
 		WritesContent: true,
-		Refusals: documentContentRefusals(uploadBodyRefusals(projectMissingRefusal, documentPreconditionRefusal, documentDeletedRefusal,
-			earlierPageRefusedRefusal, deletedSinceReadRefusal)...),
+		Refusals: core.DocumentContentRefusals(core.UploadBodyRefusals(core.ProjectMissingRefusal, core.DocumentPreconditionRefusal, core.DocumentDeletedRefusal,
+			core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal)...),
 	}
 })
