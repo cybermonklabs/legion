@@ -1,0 +1,21 @@
+name: Cancel the replaced head's Full CI
+
+# The Full CI counterpart of ci-replaced-head.yaml: it joins the group that ci.yaml gives the
+# replaced head's larger selection. A job-level group would not do: a skipped job joins no group.
+on:
+  pull_request_target:
+    types: [synchronize]
+
+concurrency:
+  group: larger-ci-pr-${{ github.event.pull_request.number }}-${{ github.event.before }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  cancel:
+    name: cancel the replaced head's Full CI
+    if: false
+    runs-on: ubuntu-24.04
+    steps:
+      - run: 'true'

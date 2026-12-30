@@ -25,6 +25,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   To repeat a split run, rerun all jobs.
   Results from an earlier attempt cannot complete a later one.
 
+- A push to a pull request cancels the first attempts of `ci` and `Full CI` on the head it replaced, also when the new head conflicts with the base and GitHub starts no run for it.
+  A reopen or a ready for review of the same head starts a new first attempt and cancels the older one.
+  A rerun and a merge bot staging run are never cancelled this way.
+
 - The separate `Full CI` workflow runs the changed packages' larger tests without the omissions of the required `ci` job.
   It does not block merging.
   After merging, `Main cache` checks the test inventory, builds the affected targets and runs their small tests without these omissions.
