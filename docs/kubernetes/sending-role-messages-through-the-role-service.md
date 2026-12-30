@@ -42,6 +42,10 @@ Such a message ends undelivered, as one above the listener's own limit does.
 5. Run every listener of the stack on a release that, before it refuses a daemon's message for a role that nobody holds, looks for the copy of it that a listener already kept.
    Without that, a prompt can come twice at the change of the setting.
 
+   Run the daemon on an image whose label `org.cybermonklabs.envoy.role-rules` says 2 or more.
+   The label says that the daemon of that image was tested against the role service itself.
+   Where an image has no such label, or a lower number, leave `role_service` out.
+
    Send the `LEGION FLEET ALERT` lines of the cases below to a person, since the daemon only writes them to its log.
    Then set `role_service: true`, before the group of roles that holds the Legion roles moves to the role service.
 

@@ -377,7 +377,7 @@ func TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject(t *testing.T) {
 			seedWaiting(t, pool, inventoryRoot, "A")
 			seedNoRankRoute(t, pool)
 			if tc.hold {
-				admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-9": heldListing()}, 100)
+				admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-9": heldListing()}, intake.BarrierAt(heldSource, 100))
 			}
 
 			applyUnsettled(t, pool, "dispatch", "the-event", tc.fact, blockers.NewMirror(record.NewStore(), testProject), engineStub{}, admission)
