@@ -388,6 +388,10 @@ class Seen:
         self.links[path] = None
         _find_askers(path)
 
+    def opens_directory(self, path: str) -> None:
+        self.ask(path)
+        self.found(path, _hooks.DIRECTORY)
+
     def looks_in(self, folder: str) -> bool:
         return not _places.is_installed(folder + "/")
 
@@ -643,6 +647,9 @@ class _Forked:
 
     def ask(self, path: str) -> None:
         self._tell(b"q", path)
+
+    def opens_directory(self, path: str) -> None:
+        self._tell(b"y", path)
 
     def looks_in(self, folder: str) -> bool:  # the process of the stage judges what it reads
         return True

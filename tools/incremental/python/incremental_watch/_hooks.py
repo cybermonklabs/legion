@@ -115,6 +115,9 @@ class Listener(Protocol):
         lists, or where somebody took the function before it was heard."""
 
     def ask(self, path: str) -> None: ...
+    def opens_directory(self, path: str) -> None:
+        """Which reads nothing in it: who lists it then is told too."""
+
     def looks_in(self, folder: str) -> bool:
         """Whether a look for a module in this directory can count."""
 
@@ -438,7 +441,7 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
         return
     try:
         if event == "open":
-            path, _, flags = given
+            path, mode, flags = given
             if path is None or type(path) is int or (flags & os.O_NONBLOCK and _is_removal()):
                 return
             path = _whole_from(_here.folder, path)
@@ -452,7 +455,12 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
                 if _asker().startswith(own):
                     return
             if not flags & _WRITES:
-                told.read(path)
+                # `os.open` alone can open a directory, and says no mode.
+                at = there(path) if mode is None else None
+                if at is not None and stat.S_ISDIR(at.st_mode):
+                    told.opens_directory(path)
+                else:
+                    told.read(path)
                 return
             at = there(path, follow=False)
             if at is None and flags & _MAKES == _MAKES and told.makes_inside(path):

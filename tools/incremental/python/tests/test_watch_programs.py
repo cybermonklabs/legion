@@ -312,6 +312,48 @@ def test_what_c_code_of_the_stage_reads_is_heard(reader: str, stages: Stages) ->
     assert one["unheard"] == two["unheard"] == three["unheard"] == []
 
 
+# Who opens `{0}` to read, and does `{1}` while it is open.
+OPENS = {
+    "the stage": "at = os.open('{0}', os.O_RDONLY); {1}; os.close(at)",
+    "its C code": "at = ctypes.CDLL(None).open(b'{0}', os.O_RDONLY); {1}; os.close(at)",
+    "a forked process": """
+if not (child := os.fork()):
+    at = os.open('{0}', os.O_RDONLY); {1}; os._exit(0)
+os.waitpid(child, 0)
+""",
+    "a program": "subprocess.run([sys.executable, '-c', \"import os; at = os.open('{0}', os.O_RDONLY); {1}\"])",
+    "a program in C": "subprocess.run(['flock', '{0}', sys.executable, '-c', 'import os; at = \".\"; {1}'])",
+}
+IMPORTS = "import ctypes, os, subprocess, sys\n"
+
+
+@pytest.mark.parametrize("who", OPENS)
+def test_who_opens_a_directory_looks_at_it(who: str, stages: Stages) -> None:
+    """As for a lock on it. What changes in there meanwhile says nothing of what the stage saw."""
+    changes = "os.mkdir('notes/held'); os.rmdir('notes/held')".replace("'", '"')
+    (record,) = stages(IMPORTS + OPENS[who].format("notes", changes.replace('"', '\\"') if who == "a program" else changes))
+    assert record["got"].get("notes") == "directory"
+    assert "notes" not in record["files"]
+
+
+@pytest.mark.parametrize("who", [who for who in OPENS if who != "a program in C"])
+def test_who_lists_a_directory_that_is_open_lists_it(who: str, stages: Stages) -> None:
+    (record,) = stages(IMPORTS + OPENS[who].format("notes", "os.listdir(at)"))
+    assert "notes" in record["dirs"]
+
+
+@pytest.mark.parametrize("who", OPENS)
+def test_a_file_that_was_read_and_is_a_directory_now_was_read(who: str, stages: Stages) -> None:
+    replaces = """
+from incremental_watch import _hooks
+with _hooks.quiet():
+    os.remove("words.txt"); os.mkdir("words.txt")
+"""
+    (record,) = stages(IMPORTS + OPENS[who].format("words.txt", "1") + replaces)
+    assert "words.txt" in record["files"]
+    assert "words.txt" not in record["got"]
+
+
 def test_what_c_code_reads_that_was_there_before_the_library_is_heard(
     reader: str, root: pathlib.Path, library: str
 ) -> None:
