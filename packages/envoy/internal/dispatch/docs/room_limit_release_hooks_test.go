@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMoreUnstoredTextAloneKeepsADocumentOpen(t *testing.T) {
+func TestUnstoredTextAloneKeepsADocumentOpen(t *testing.T) {
 	t.Parallel()
 	deps := testServiceDeps(storetest.Open(t))
 	deps.Settle, deps.TestHooks = time.Hour, true

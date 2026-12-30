@@ -15,6 +15,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -162,30 +163,41 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 		})
 	}
 
-	t.Run("6,000 characters typed one at a time and folded", func(t *testing.T) {
-		const typed = 6_000
-		database := storetest.Open(t)
-		service, server := newTestServiceInstance(t, database)
-		service.srv.RoomIdleTimeout = time.Hour
-		id := createDocuments(t, database, 1)[0]
-		storeRows(t, database, id, markdownRows(t, ""))
-		before := heldHeap()
-		openQuietPage(t, server.URL, id)
-		typeCharacters(t, service, server.URL, id, typed)
-		unfolded := covers(t, service, id, "typed", before)
+	const typed = 6_000
+	for _, written := range []struct {
+		name  string
+		write func(t *testing.T, page *docstest.Peer)
+		left  int64
+	}{
+		{"6,000 characters typed one at a time and folded", func(t *testing.T, page *docstest.Peer) { typeCharacters(t, page, typed) }, 2 * typed},
+		{"one paste of 1 MB, 60 characters kept", func(t *testing.T, page *docstest.Peer) { pasteAndTrim(t, page, 1, 1_000_000) }, 1_000},
+		{"20 pastes of 400 KB, 60 characters kept of each", func(t *testing.T, page *docstest.Peer) { pasteAndTrim(t, page, 20, 400_000) }, 10_000},
+		{"100 pastes just past a size class, 60 characters kept of each", func(t *testing.T, page *docstest.Peer) { pasteAndTrim(t, page, 100, 32<<10+1) }, 50_000},
+	} {
+		t.Run(written.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			service, server := newTestServiceInstance(t, database)
+			service.srv.RoomIdleTimeout = time.Hour
+			id := createDocuments(t, database, 1)[0]
+			storeRows(t, database, id, markdownRows(t, ""))
+			before := heldHeap()
+			openQuietPage(t, server.URL, id)
+			writeAsPage(t, service, server.URL, id, written.write)
+			unfolded := covers(t, service, id, "written", before)
 
-		foldAgedRows(t, service, id)
-		rereadRooms(t, service)
-		if stored := storedBytes(t, service, id); stored > 2*typed {
-			t.Fatalf("the fold left %d bytes of rows, so it joined no run and its charge tests nothing", stored)
-		}
-		if folded := covers(t, service, id, "folded", before); folded >= unfolded {
-			t.Errorf("the fold left the charge at %d of %d, want it lower", folded, unfolded)
-		}
-		if service.srv.GetDoc(id) == nil {
-			t.Error("the document closed, want it open throughout")
-		}
-	})
+			foldAgedRows(t, service, id)
+			rereadRooms(t, service)
+			if stored := storedBytes(t, service, id); stored > written.left {
+				t.Fatalf("the fold left %d bytes of rows, want at most %d, so its charge tests nothing", stored, written.left)
+			}
+			if folded := covers(t, service, id, "folded", before); folded >= unfolded {
+				t.Errorf("the fold left the charge at %d of %d, want it lower", folded, unfolded)
+			}
+			if service.srv.GetDoc(id) == nil {
+				t.Error("the document closed, want it open throughout")
+			}
+		})
+	}
 }
 
 func editOnServer(t *testing.T, service *Service, id string) {
@@ -197,9 +209,8 @@ func editOnServer(t *testing.T, service *Service, id string) {
 	}
 }
 
-func typeCharacters(t *testing.T, service *Service, serverURL, id string, n int) {
+func typeCharacters(t *testing.T, page *docstest.Peer, n int) {
 	t.Helper()
-	page := connectWriter(t, serverURL, id, "alice")
 	run := crdt.NewYXmlText()
 	if _, err := page.Send(func(txn *crdt.Transaction) {
 		paragraph := crdt.NewYXmlElement("paragraph")
@@ -213,9 +224,34 @@ func typeCharacters(t *testing.T, service *Service, serverURL, id string, n int)
 			t.Fatalf("type character %d: %v", index, err)
 		}
 	}
+}
+
+func pasteAndTrim(t *testing.T, page *docstest.Peer, pastes, size int) {
+	t.Helper()
+	const kept = 60
+	for index := range pastes {
+		run := crdt.NewYXmlText()
+		if _, err := page.Send(func(txn *crdt.Transaction) {
+			paragraph := crdt.NewYXmlElement("paragraph")
+			txn.GetXmlFragment(fragmentName).InsertElement(txn, 0, paragraph)
+			paragraph.InsertText(txn, 0, run)
+			run.Insert(txn, 0, strings.Repeat("a", size), nil)
+		}); err != nil {
+			t.Fatalf("paste %d: %v", index, err)
+		}
+		if _, err := page.Send(func(txn *crdt.Transaction) { run.Delete(txn, kept, size-kept) }); err != nil {
+			t.Fatalf("trim paste %d: %v", index, err)
+		}
+	}
+}
+
+func writeAsPage(t *testing.T, service *Service, serverURL, id string, write func(t *testing.T, page *docstest.Peer)) {
+	t.Helper()
+	page := connectWriter(t, serverURL, id, "alice")
+	write(t, page)
 	client := page.Doc.ClientID()
 	want := page.Doc.StateVector()[client]
-	testwait.Until(t, "the room to hold what the page typed", func() (uint64, bool) {
+	testwait.Until(t, "the room to hold what the page wrote", func() (uint64, bool) {
 		held := service.srv.GetDoc(id).StateVector()[client]
 		return held, held == want
 	})

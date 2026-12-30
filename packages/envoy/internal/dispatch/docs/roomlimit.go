@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	roomHeapPerStoredByte = 96
-	roomHeapFixed         = 512 << 10
-	roomHeapPerStruct     = 512
+	roomHeapPerStoredByte   = 96
+	roomHeapFixed           = 512 << 10
+	roomHeapPerStruct       = 512
+	roomHeapPerReceivedByte = 2
 )
 
 // OpenDocumentsShare is the part of the process's memory limit that open documents may take, as a
@@ -40,8 +41,8 @@ func roomCharge(stored int64) int64 {
 	return roomHeapFixed + stored*roomHeapPerStoredByte
 }
 
-func foldedRoomCharge(stored int64, structs int) int64 {
-	return max(roomCharge(stored), roomHeapFixed+int64(structs)*roomHeapPerStruct)
+func foldedRoomCharge(stored int64, structs int, received int64) int64 {
+	return max(roomCharge(stored), roomHeapFixed+int64(structs)*roomHeapPerStruct+received*roomHeapPerReceivedByte)
 }
 
 func (s *Service) reserveRoom(ctx context.Context, room string) (charge int64, fits bool, err error) {
@@ -170,7 +171,7 @@ func (s *Service) reviseRoomCharge(ctx context.Context, room string) {
 	if instance == nil || instance.resident == nil {
 		return
 	}
-	taken, unstored := s.takenByRoom(room, instance.resident)
+	received, unstored := s.receivedByRoom(room, instance.resident)
 	stored, err := readStoredLog(ctx, s.store.Pool, room)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -178,7 +179,7 @@ func (s *Service) reviseRoomCharge(ctx context.Context, room string) {
 		}
 		return
 	}
-	charge := foldedRoomCharge(stored.bytes+unstored, live.StructCount())
+	charge := foldedRoomCharge(stored.bytes+unstored, live.StructCount(), received)
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
 	load := instance.resident
@@ -186,20 +187,23 @@ func (s *Service) reviseRoomCharge(ctx context.Context, room string) {
 		return
 	}
 	load.oldest = stored.oldest
-	s.roomSlots.chargeLoadLocked(load, min(load.uncapped, charge+load.taken-taken))
+	s.roomSlots.chargeLoadLocked(load, min(load.uncapped, charge+(load.bytes-received)*roomHeapPerStoredByte))
 }
 
-func (s *Service) takenByRoom(room string, load *residentLoad) (taken, unstored int64) {
+func (s *Service) receivedByRoom(room string, load *residentLoad) (received, unstored int64) {
 	if state := s.lockExistingState(room); state != nil {
 		defer s.unlockState(room, state)
 		unstored = int64(state.queuedBytes + state.parkedUnstored)
 	}
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
-	return load.taken, unstored
+	return load.bytes, unstored
 }
 
-const refusalsQuiet = time.Minute
+const (
+	refusalsQuiet       = time.Minute
+	unreadCharge  int64 = 0
+)
 
 type busyRefusals struct {
 	mu        sync.Mutex
@@ -231,7 +235,7 @@ func (s *Service) recordRefusal(room string, charge int64) {
 		busy.quiet = s.clock.AfterFunc(refusalsQuiet, s.refusalsEnded)
 		state := []any{"room", room, "charged_bytes", charged, "limit_bytes", limit,
 			"connections", s.connections.Load(), "max_doc_connections", s.connectionCap}
-		if charge > 0 {
+		if charge != unreadCharge {
 			state = append(state, "document_bytes", charge)
 		}
 		s.log().Warn("dispatch: pages are refused as busy; each connects by itself once there is space", state...)
