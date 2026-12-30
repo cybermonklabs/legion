@@ -1352,6 +1352,9 @@ linters:
             - "!**/internal/dispatch/textversions/textversionstest/*.go"
             - "!**/internal/dispatch/workflowstore/*.go"
             - "!**/internal/dispatch/xidwindowtest/*.go"
+          # store/sqlstate stands in store's folder and imports nothing of Dispatch.
+          allow:
+            - "github.com/sjawhar/envoy/internal/dispatch/store/sqlstate$"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/events$", desc: "a package of no subject stands below platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/events/", desc: "a package of no subject stands below platform"}
