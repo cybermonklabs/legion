@@ -1,11 +1,19 @@
 import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  type MouseEvent,
+  type ReactNode,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 
 import { issueQuery, myRepliesKey, userStateQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
+import { armHeldClick } from "../../components/held-press";
 import { textPrimaryOnSurface } from "../../theme/classes";
-import { dangerText } from "../../theme/shell-classes";
+import { dangerText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { TurnPin } from "../conversation/ConversationCards";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { PaneFrame } from "../inbox/PaneDocument";
@@ -85,7 +93,10 @@ export function useThreadActions(
       if (pinId === undefined || turn.id !== thread?.thread_id) return null;
       const pin = <TurnPin onPin={togglePin} pinned={pinned} />;
       if (root === undefined || closed || turn.id !== root.id) return pin;
-      const act = (kind: CommentAction) => latest.current.mutateItem({ id: root.id, kind });
+      const act = (kind: CommentAction) => (event: MouseEvent<HTMLElement>) => {
+        armHeldClick(event);
+        latest.current.mutateItem({ id: root.id, kind });
+      };
       const suggestion = root.suggestion;
       const decided = suggestion !== null && suggestion.accepted !== null;
       const actionable =
@@ -95,13 +106,18 @@ export function useThreadActions(
         root.anchor?.orphaned !== true;
       return (
         <>
+          {pending ? (
+            <span className={`text-xs ${textMutedOnSurfaceMuted}`} role="status">
+              Saving…
+            </span>
+          ) : null}
           {pin}
           {actionable ? (
             <>
               {root.anchor === null ? null : (
                 <Button
                   aria-label="Accept suggestion"
-                  onClick={() => act("accept")}
+                  onClick={act("accept")}
                   pending={pending}
                   variant="link"
                 >
@@ -110,7 +126,7 @@ export function useThreadActions(
               )}
               <Button
                 aria-label="Reject suggestion"
-                onClick={() => act("reject")}
+                onClick={act("reject")}
                 pending={pending}
                 variant="link"
               >
@@ -119,12 +135,12 @@ export function useThreadActions(
             </>
           ) : root.resolved ? (
             decided ? null : (
-              <Button key="reopen" onClick={() => act("reopen")} pending={pending} variant="link">
+              <Button key="reopen" onClick={act("reopen")} pending={pending} variant="link">
                 Reopen
               </Button>
             )
           ) : (
-            <Button key="resolve" onClick={() => act("resolve")} pending={pending} variant="link">
+            <Button key="resolve" onClick={act("resolve")} pending={pending} variant="link">
               Resolve
             </Button>
           )}
@@ -134,7 +150,13 @@ export function useThreadActions(
             </span>
           )}
           {failure?.retryable === true ? (
-            <Button onClick={() => latest.current.retryItem()} variant="link">
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                latest.current.retryItem();
+              }}
+              variant="link"
+            >
               Retry
             </Button>
           ) : null}

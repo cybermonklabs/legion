@@ -132,6 +132,10 @@ function focusFell(): boolean {
   return active === null || active === document.body || !active.isConnected;
 }
 
+function focusRestsAround(box: HTMLElement): boolean {
+  return focusFell() || document.activeElement?.contains(box) === true;
+}
+
 function useFocusKeptInList(box: HTMLElement | null, ids: readonly string[]): string | undefined {
   const [inFocus, setInFocus] = useState<string | undefined>(undefined);
   const focused = useRef<string | undefined>(undefined);
@@ -243,7 +247,7 @@ function useSingleView(
       const scroller = box.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
       if (scroller === null) return false;
       landing.current = undefined;
-      if (focusFell()) scroller.focus({ preventScroll: true });
+      if (focusRestsAround(box)) scroller.focus({ preventScroll: true });
       return true;
     };
     if (land()) return;
@@ -824,7 +828,9 @@ export default function ThreadsTab({
       issueKey={issueKey}
       onClose={() => setComposing(false)}
       onSent={(threadId) => {
-        if (threadId !== undefined) open(threadId, true);
+        if (threadId === undefined) return;
+        single.land(threadId);
+        open(threadId, true);
       }}
     />
   ) : record === undefined ? null : openedHandoff !== undefined ? (
