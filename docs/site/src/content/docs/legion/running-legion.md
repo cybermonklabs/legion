@@ -2023,7 +2023,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   Otherwise it reads `No issue waits for a slot.` when no issue of the line waits for a slot alone.
   When an issue starts or stops waiting for a slot alone, the decision is no longer current, and the daemon reads it again.
   `--json` carries the same reading as `admission.slots`, with the number of P0 holders as `p0`, and each holder's state and the moment it entered it on its slot (`state`, `since`).
-  The controller's tick notice carries the reading as `slots`, and the `legion` tool's `read_state` summary prints the line.
+  Each controller tick logs the reading as `slots` on an `admission: slots reading` line, or logs `admission: slots reading failed` when the read fails.
+  The tick queues no `tick` notice for the controller.
+  The `legion` tool's `read_state` summary prints the line.
 
   An admission pass that gives out or takes back a slot writes one structured `admission: a pass moved slots` log line after its transaction commits.
   The line records `slots`, the slots in use after the pass, `cap`, the configured cap, and three lists:

@@ -6,13 +6,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // validKeyFilters spells each form as a literal, since a list built from contracts.TopicForms would
 // repeat a fault of the expansion it is compared with.
-func validKeyFilters(sessionID string) []string {
-	filters := []string{
+func validKeyFilters(sessionID string) (follows, filters []string) {
+	filters = []string{
 		"notifications.agent." + sessionID,
 		"notifications.agent.*." + sessionID,
 		"notifications.dispatch.agent.*." + sessionID,
@@ -26,6 +27,7 @@ func validKeyFilters(sessionID string) []string {
 			project = "INFRA"
 		}
 		key := fmt.Sprintf("%s-%d", project, issue)
+		follows = append(follows, "notifications.dispatch.issue."+project+"."+key+".>")
 		filters = append(filters,
 			"notifications.dispatch.issue."+key+".>",
 			"notifications.dispatch.issue."+project+"."+key+".>",
@@ -33,7 +35,7 @@ func validKeyFilters(sessionID string) []string {
 		)
 	}
 	slices.Sort(filters)
-	return filters
+	return follows, filters
 }
 
 //nolint:paralleltest // it requires the server to answer one consumer create within 4 s.
@@ -42,13 +44,16 @@ func TestTheServerCreatesAConsumerOfTheLargestValidKeyFilterListInTime(t *testin
 	setupPublishTestClient(t)
 	consumers := setupSessionConsumers(t, nil).consumers
 	ctx := testwait.Context(t)
-	want := validKeyFilters(sessionID)
-	if len(want) != 4806 {
-		t.Fatalf("the case built %d filters, want 4806", len(want))
+	follows, want := validKeyFilters(sessionID)
+	if len(follows) != 1600 || len(want) != 4806 {
+		t.Fatalf("the case built %d follows and %d filters, want 1600 and 4806", len(follows), len(want))
+	}
+	if made := slices.Sorted(slices.Values(bus.SessionConsumerFilters(bus.SessionOwnSubjects(sessionID), follows))); !slices.Equal(made, want) {
+		t.Fatalf("%d public follows make %d filters, want the %d of their public and private forms", len(follows), len(made), len(want))
 	}
 
 	started := time.Now()
-	_, create, err := consumers.Prepare(ctx, sessionID, want, 0, 0, false)
+	_, create, err := consumers.Prepare(ctx, sessionID, follows, 0, 0, false)
 	prepared := time.Since(started)
 	if err != nil {
 		t.Fatalf("prepare the consumer: %v", err)

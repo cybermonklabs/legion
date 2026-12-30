@@ -35,7 +35,7 @@ func requireNothingInPublic(t *testing.T, harness listenerDeliveryHarness, handl
 	}
 }
 
-func storeAs(t *testing.T, harness listenerDeliveryHarness, subject string, item contracts.Envelope) uint64 {
+func storeOnSubject(t *testing.T, harness listenerDeliveryHarness, subject string, item contracts.Envelope) uint64 {
 	t.Helper()
 	ack, err := harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item))
 	if err != nil {
@@ -64,7 +64,7 @@ func TestAPrivateEventWakesItsFollowersOnItsProjectsSubjectAlone(t *testing.T) {
 		return item
 	}
 
-	stored := storeAs(t, harness, privateLaneEvent, event(privateLaneEvent, "private-1"))
+	stored := storeOnSubject(t, harness, privateLaneEvent, event(privateLaneEvent, "private-1"))
 	requireNothingInPublic(t, harness, func() { handFollowedMessage(t, harness.client, handler, stored) })
 	run := startEnvelopeDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), stopped, event(privateLaneEvent, "private-2"))
 	awaitDurableState(t, harness.client, run.consumer, 0, run.seq)
@@ -77,7 +77,7 @@ func TestAPrivateEventWakesItsFollowersOnItsProjectsSubjectAlone(t *testing.T) {
 	requireUnsentWakes(t, harness, nil)
 
 	reports := subscribeWakes(t, harness.client.Conn)
-	handFollowedMessage(t, harness.client, handler, storeAs(t, harness, privEvent, event(privEvent, "public-1")))
+	handFollowedMessage(t, harness.client, handler, storeOnSubject(t, harness, privEvent, event(privEvent, "public-1")))
 	heard := heardFollowedWakes(t, harness.client.Conn, reports)
 	for _, follower := range []string{stopped, gone} {
 		if !slices.ContainsFunc(heard, func(wake followedWakeOnWire) bool { return wake.Session == follower && wake.Topic == privEvent }) {
@@ -102,7 +102,7 @@ func TestAFailedDeliveryOfAPrivateEventIsNotReportedInPublic(t *testing.T) {
 			handler := durableTestHandler(t, wireTestRoleForwarder(t, harness.config))
 			item := listenerTestEnvelope(row.topic, "private-refused")
 			item.Payload = `{"delivery":{"mode":"bogus"}}`
-			stored := storeAs(t, harness, row.subject, item)
+			stored := storeOnSubject(t, harness, row.subject, item)
 			requireNothingInPublic(t, harness, func() { handFollowedMessage(t, harness.client, handler, stored) })
 
 			if row.topic == privEvent {

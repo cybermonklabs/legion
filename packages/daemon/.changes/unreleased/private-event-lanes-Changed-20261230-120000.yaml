@@ -5,6 +5,10 @@ body: |-
   settles that issue's earlier given-up events on either subject. No program publishes on
   these subjects yet.
 
+  The daemon reads no message from the stream for the age of a consumer's oldest waiting
+  message, so it receives no private message of another project. After a restart the age is not
+  known until the waiting messages come again.
+
   The consumer that a daemon with scoped intake opens for its own project's private events
   filters on `project.*`. Roll out the Secrets Broker of this release first: an earlier one
   refuses that filter, and the daemon's intake then does not open.

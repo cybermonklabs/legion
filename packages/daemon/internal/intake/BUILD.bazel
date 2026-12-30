@@ -254,6 +254,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/listenerwire",
@@ -344,6 +345,13 @@ exports_files(
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/internal/dispatch/startup:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "workflow_event_fixtures",
+    srcs = glob(["testdata/dispatch/*.json"]),
+    visibility = ["//packages/daemon/internal/workflow:__pkg__"],
 )
 
 # keep

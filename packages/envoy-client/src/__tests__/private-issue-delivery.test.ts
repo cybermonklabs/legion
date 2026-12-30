@@ -260,6 +260,73 @@ test.each([
   expect(renderInbound(JSON.stringify(frame), "reader", topic, undefined, shown).skip).toBe(true);
 });
 
+const noticeID = "670403851897b35ab10cd46ca9457196";
+const tooLargeFrame = (topic: string, changed: object = {}, said: object = {}) => ({
+  source: "envoy",
+  event_id: noticeID,
+  source_event_id: "dispatch-71",
+  trace_id: "trace-71",
+  topic,
+  dedupe_key: `envoy.too_large.${noticeID}`,
+  issued_at: 1,
+  payload_summary: `a message too large to deliver: dispatch-71 on ${topic}, 1049079 bytes`,
+  payload: JSON.stringify({
+    reason: "too_large",
+    event_id: "dispatch-71",
+    original_topic: topic,
+    stream_seq: 4242,
+    size: 1049079,
+    frame_size: 1049406,
+    max_payload: 1048576,
+    source: "dispatch",
+    ...said,
+  }),
+  ...changed,
+});
+
+test.each([issueTopic, projectTopic, documentTopic, recordTopic])(
+  "the listener's notice of a message too large on %s is shown",
+  (topic) => {
+    for (const named of [topic, topic.slice("private.BB.".length)]) {
+      const raw = JSON.stringify(tooLargeFrame(named));
+      const { skip, content } = renderInbound(raw, "reader", topic);
+      expect(skip, named).toBe(false);
+      expect(content, named).toContain("a message too large to deliver:");
+    }
+  }
+);
+
+const otherItem = issueTopic.replaceAll("BB-1", "BB-2");
+const otherProject = issueTopic.replaceAll("BB", "AA");
+test.each([
+  [
+    "another item's topic",
+    issueTopic,
+    tooLargeFrame(issueTopic, {}, { original_topic: otherItem }),
+  ],
+  [
+    "another project's topic",
+    issueTopic,
+    tooLargeFrame(issueTopic, {}, { original_topic: otherProject }),
+  ],
+  ["an envelope of another item", issueTopic, tooLargeFrame(otherItem)],
+  ["an envelope of another project", issueTopic, tooLargeFrame(otherProject)],
+  ["no topic", issueTopic, tooLargeFrame(issueTopic, {}, { original_topic: undefined })],
+  ["another reason", issueTopic, tooLargeFrame(issueTopic, {}, { reason: "expired" })],
+  ["another key", issueTopic, tooLargeFrame(issueTopic, { dedupe_key: "envoy.too_large.71" })],
+  ["another source", issueTopic, tooLargeFrame(issueTopic, { source: "agent" })],
+  ["an event as its payload", issueTopic, { ...frameOf(issueTopic, issueEvent), source: "envoy" }],
+  [
+    "a subject whose wrapper names another project",
+    "private.AA.notifications.dispatch.issue.BB.BB-1.issue.updated",
+    tooLargeFrame("private.AA.notifications.dispatch.issue.BB.BB-1.issue.updated"),
+  ],
+])("a notice that names %s is refused on a private subject", (_case, topic, frame) => {
+  expect(privateDispatchMatches(topic, frame)).toBe(false);
+  const shown = { skipNothing: true };
+  expect(renderInbound(JSON.stringify(frame), "reader", topic, undefined, shown).skip).toBe(true);
+});
+
 test.each([
   "private.AA.notifications.dispatch.project.BB.project.updated",
   "private.BB.notifications.dispatch.document.BB.artifact",

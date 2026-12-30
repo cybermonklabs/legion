@@ -265,7 +265,7 @@ func TestAScopedDaemonReadsEachSubjectOfItsWakesThroughItsOwnReader(t *testing.T
 	stream, err := adminJS.Stream(t.Context(), bus.Stream)
 	require.NoError(t, err)
 	captured := stream.CachedInfo().Config
-	captured.Subjects = append(captured.Subjects, "private.*.notifications.>")
+	captured.Subjects = append(captured.Subjects, "private.*.notifications.legion.*.wake")
 	_, err = adminJS.UpdateStream(t.Context(), captured)
 	require.NoError(t, err)
 	settings := serviceSettings(t, url, keys)
