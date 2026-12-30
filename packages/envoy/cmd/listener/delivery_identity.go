@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"slices"
 	"time"
 
@@ -198,6 +199,7 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 		}
 		done.dropThrough(start.AckFloor)
 	}
+	m.dropSettledLocked(record.sessionID, start.AckFloor)
 	captured := relayStartRecord{sessionID: record.sessionID, relayID: record.id, runID: run.id, cause: record.cause, lastSeq: start.LastSeq, move: record.move}
 	boundary := position.boundary
 	m.framesMu.Unlock()
@@ -239,7 +241,7 @@ func (m *sessionRelays) floorOffered(run *relayRun, floor relayConsumerFloor) {
 	record.pending = floor
 }
 
-func (record *relayRecord) floorPassedLocked(key relayIdentityKey) {
+func (m *sessionRelays) floorPassedLocked(record *relayRecord, key relayIdentityKey) {
 	floor := record.pending
 	if floor.created.IsZero() || key.streamID != floor.streamID || key.seq <= max(floor.delivered, floor.ackFloor) {
 		return
@@ -247,11 +249,12 @@ func (record *relayRecord) floorPassedLocked(key relayIdentityKey) {
 	if done := record.done[key.streamID]; done != nil {
 		done.dropThrough(floor.ackFloor)
 	}
+	m.dropSettledLocked(record.sessionID, floor.ackFloor)
 	record.pending = relayConsumerFloor{}
 }
 
-func (record *relayRecord) identityLocked(key relayIdentityKey) *relayIdentity {
-	record.floorPassedLocked(key)
+func (m *sessionRelays) identityLocked(record *relayRecord, key relayIdentityKey) *relayIdentity {
+	m.floorPassedLocked(record, key)
 	if identity, ok := record.identities[key]; ok {
 		return identity
 	}
@@ -271,7 +274,7 @@ func (m *sessionRelays) frameRecordedLocked(frame *relayFrame, msg bus.SessionMe
 	if record == nil || record.ended {
 		return
 	}
-	identity := record.identityLocked(relayIdentityKey{streamID: frame.streamID, seq: frame.streamSeq})
+	identity := m.identityLocked(record, relayIdentityKey{streamID: frame.streamID, seq: frame.streamSeq})
 	if identity == nil {
 		frame.again = true
 		return
@@ -464,7 +467,7 @@ func (m *sessionRelays) refuse(run *relayRun, streamID string, msg bus.SessionMe
 	if record == nil || record.ended {
 		return
 	}
-	identity := record.identityLocked(relayIdentityKey{streamID: streamID, seq: msg.StreamSeq})
+	identity := m.identityLocked(record, relayIdentityKey{streamID: streamID, seq: msg.StreamSeq})
 	if identity == nil {
 		return
 	}
@@ -553,6 +556,13 @@ func (m *sessionRelays) finishLocked(record *relayRecord) int {
 	}
 	delete(m.records, record)
 	record.identities, record.done, record.open, record.awaiting = nil, nil, 0, 0
+	for other := range m.records {
+		if other.sessionID == record.sessionID {
+			return open
+		}
+	}
+	m.forgetUnshownLocked(record.sessionID)
+	m.dropSettledLocked(record.sessionID, math.MaxUint64)
 	return open
 }
 

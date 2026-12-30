@@ -292,8 +292,11 @@ type sessionRelays struct {
 	forgotten                      map[string]relayReceipt
 	openReceipts, awaitingReceipts int
 	refusals                       map[string]map[relayRefusal]relayRefused
+	settledMail                    map[string]*settledMail
 	heldAnswers                    map[string]map[session.ExpiryKey]*heldRelayAnswer
+	waitingAnswers                 map[string]*answerBatch
 	judgingAnswers                 map[string]bool
+	answerWrites                   sessionLocks
 	lines                          inflight
 	runStarts                      uint64
 
@@ -1432,6 +1435,9 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 		} else {
 			outcome = m.relayNATS(ctx, run)
 		}
+		if outcome != relayRewind {
+			m.forgetUnshown(run.sessionID)
+		}
 		probeNext, probeWoken = false, false
 		if !run.heardAt.IsZero() && run.heardAt.Sub(run.lockedAt) >= relayRetryMax {
 			retry = relayRetryFirst
@@ -2361,6 +2367,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	if pull == nil {
 		return outcome
 	}
+	m.expiryPulls(run, pull)
 	recordCtx, cancelRecord := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	m.recordLastFloor(recordCtx, sessionID, start)
 	cancelRecord()
@@ -3090,7 +3097,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		completed = session.ExpiryKey{StreamID: receipt.identity.key.streamID, Sequence: receipt.identity.key.seq}
 	}
 	if reply == bus.RelayReplyDone {
-		receipt.relay.expiryAnsweredLocked(completed)
+		m.expiryAnsweredLocked(receipt.relay, completed, withheld)
 	}
 	var write *answerWrite
 	if reply == bus.RelayReplyDone && m.expiryAnswerCounts(sessionID, completed) {

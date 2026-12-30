@@ -45,14 +45,14 @@ const expiryPositionReadsAtOnce = 4
 func (m *sessionRelays) answeredExpiry(sessionID, streamID string) func(sequence uint64) bool {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	var answered []seqRanges
-	for record := range m.records {
-		if done := record.done[streamID]; record.sessionID == sessionID && done != nil {
-			answered = append(answered, slices.Clone(*done))
-		}
+	held := m.settledMail[sessionID]
+	if held == nil || held.streamID != streamID {
+		return func(uint64) bool { return false }
 	}
+	answered, unshown := slices.Clone(held.answered), maps.Clone(held.unshown)
 	return func(sequence uint64) bool {
-		return slices.ContainsFunc(answered, func(done seqRanges) bool { return done.contains(sequence) })
+		_, withheld := unshown[sequence]
+		return withheld || answered.contains(sequence)
 	}
 }
 
@@ -191,7 +191,8 @@ type expiryCycle struct {
 }
 
 func (c *expiryCycle) due() bool {
-	return c.next.Sequence != 0 && !c.next.Time.After(c.now.Add(-c.stream.MaxAge/3*2))
+	old := c.next.Time.Add(c.stream.MaxAge / 3 * 2)
+	return c.next.Sequence != 0 && !old.After(c.now) && !old.After(c.stream.At)
 }
 
 // behind reports whether a message that is due, or a number that nobody has read, is next.
@@ -260,7 +261,7 @@ func (m *sessionRelays) moveExpiryPlace(ctx context.Context, c *expiryCycle) (pl
 	if c.stream.StreamID != "" {
 		m.noteExpiryDeletions(c.stream)
 		m.noteExpiryLast(c.stream, c.now)
-		m.noteExpiryFront(c.stream, c.now)
+		m.noteExpiryFront(c.stream)
 	}
 	return c.walk, err
 }
@@ -282,7 +283,7 @@ func (m *sessionRelays) leadExpiryWalk(ctx context.Context, c *expiryCycle) (boo
 			c.savedFrom = held.KnownFrom
 		}
 		owned := found && revision == m.expiry.revision
-		c.walks = c.term.current(m) && (!placed || owned || c.now.Sub(time.UnixMilli(held.StoredAt)).Abs() >= expiryWalkLease)
+		c.walks = c.term.current(m) && (!placed || owned || c.stream.At.Sub(time.UnixMilli(held.StoredAt)).Abs() >= expiryWalkLease)
 		if err := m.readBehindExpiry(ctx, c); err != nil || !c.walks {
 			return false, err
 		}
@@ -301,7 +302,7 @@ func (m *sessionRelays) leadExpiryWalk(ctx context.Context, c *expiryCycle) (boo
 }
 
 func (m *sessionRelays) saveExpiryWalk(ctx context.Context, c *expiryCycle, revision uint64) (bool, error) {
-	c.walk.StoredAt = c.now.UnixMilli()
+	c.walk.StoredAt = c.stream.At.UnixMilli()
 	written, stored, err := m.cfg.known.WriteExpiryWalk(ctx, c.walk, revision)
 	if !stored {
 		return false, err
@@ -432,11 +433,11 @@ func (m *sessionRelays) reportUnloadableExpiry(message session.ExpiryKey) {
 		slog.String("stream_id", message.StreamID), slog.Uint64("stream_seq", message.Sequence))
 }
 
-func (m *sessionRelays) noteExpiryFront(stream bus.ExpiryStreamState, now time.Time) {
+func (m *sessionRelays) noteExpiryFront(stream bus.ExpiryStreamState) {
 	m.expiry.unloadable = slices.DeleteFunc(m.expiry.unloadable, func(message session.ExpiryKey) bool {
 		return message.StreamID != stream.StreamID || message.Sequence < stream.First
 	})
-	if stream.Messages == 0 || stream.MaxAge <= 0 || now.Sub(stream.FirstTime) <= stream.MaxAge {
+	if stream.Messages == 0 || stream.MaxAge <= 0 || stream.At.Sub(stream.FirstTime) <= stream.MaxAge {
 		m.expiry.front = session.ExpiryKey{}
 		m.expiry.overdue.Store(0)
 		return

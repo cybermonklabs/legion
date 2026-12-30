@@ -46,7 +46,7 @@ type slowReturn struct {
 
 func newSlowCreateRig(t *testing.T, options ...session.KnownSessionsOption) *slowCreateRig {
 	t.Helper()
-	url := testnats.URL(t)
+	url := expiryURL(t)
 	rig := &slowCreateRig{
 		fake: clocktest.New(time.Now()), tap: testnats.Connect(t, url),
 		reads: testnats.StartProxy(t, url), calls: testnats.StartProxy(t, url),
@@ -87,7 +87,7 @@ func (r *slowCreateRig) recordReads(t *testing.T) int {
 	return reads
 }
 
-func (r *slowCreateRig) removeConsumer(t *testing.T) {
+func (r *expiryRig) removeConsumer(t *testing.T) {
 	t.Helper()
 	if err := r.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, r.sessionID)); err != nil {
 		t.Fatalf("remove the consumer of %s with no word to the listener: %v", r.sessionID, err)
