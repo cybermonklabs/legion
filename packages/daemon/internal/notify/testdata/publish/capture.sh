@@ -235,7 +235,7 @@ build_nats_server "$work/listener/packages/envoy" "$nats_server_version" "$bin/n
 (cd "$repo/packages/daemon" && go test -c -o "$bin/notify.test" ./internal/notify)
 listener_test=
 if wants 403-reserved-key; then
-	(cd "$repo/packages/envoy" && go test -c -o "$bin/listener.test" ./cmd/listener)
+	(cd "$repo/packages/envoy" && go test -tags testhooks -c -o "$bin/listener.test" ./cmd/listener)
 	listener_test=", the listener test binary"
 fi
 echo "capture.sh: built the listener${fixturebuckets:+ and its fixturebuckets}, nats-server $nats_server_version, the capture program, the notify test binary$listener_test, and fetched natscli v0.5.2"

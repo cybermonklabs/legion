@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -261,6 +262,11 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	var fileBase *fileBaseMismatch
 	if errors.As(err, &fileBase) {
 		writeEditPrecondition(w, r, fileUploadPreconditionBody(fileBase.kind, fileBase.name, fileBase.named, fileBase.standing))
+		return
+	}
+	var nodeRefusal *conversationnodes.Refusal
+	if errors.As(err, &nodeRefusal) {
+		writeNodeRefusal(w, r, nodeRefusal)
 		return
 	}
 	var deleted *ArtifactDeletedRefusal
@@ -521,6 +527,7 @@ func init() {
 		WriteError,
 		writeErrorAt,
 		WriteBody,
+		writeNodeRefusal,
 	)
 }
 

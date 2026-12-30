@@ -314,7 +314,7 @@ func ServerSignInRequiredFuncForTest(v *server) func(r *http.Request) (string, b
 
 var ServerStatusChangeKeyedRouteForTest = (*server).statusChangeKeyedRoute
 
-func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.TestHooks }
+func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }
 
 var ServerWithDocumentWriterForTest = (*server).WithDocumentWriter
 

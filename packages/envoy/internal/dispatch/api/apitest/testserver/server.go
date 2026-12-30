@@ -77,7 +77,6 @@ import (
 // its status and its code (takeHeldV2Refusals).
 // listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
 func RunTests(m *testing.M) int {
-	api.PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apitest.ApiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
@@ -349,11 +348,10 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Events:                 broker,
 		DeliveryDepsInput:      deliveryTestInput(options.DeliveryTestOptions),
 		GitHubDepsInput:        githubTestInput(options.GithubTestOptions),
-		TestHooksEnabled:       options.TestHooks,
+		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks},
 		CredentialCheck:        options.CredentialCheck,
 		EnvoyURL:               options.EnvoyURL,
 		EnvoyTimeout:           options.EnvoyTimeout,
-		SafeDeleteHooks:        safeDeleteHooks,
 		EnvoyAccountTokenFile:  apitest.TestEnvoyAccountTokenFile(t, options.EnvoyURL),
 		ListenerTakeoverWindow: cmp.Or(options.TakeoverWindow, apitest.TestTakeoverWindow),
 		DefineBound:            options.defineBound,
@@ -368,7 +366,6 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		LargeFileStorage:       options.LargeFileStorage,
 		DashboardEntry:         options.DashboardEntry,
 		RewriteDefine:          options.RewriteDefine,
-		TestModels:             options.TestModels,
 		BuildCommit:            options.BuildCommit,
 		GraphDepsInput:         graphInput,
 		DashboardAssets:        options.DashboardAssets,

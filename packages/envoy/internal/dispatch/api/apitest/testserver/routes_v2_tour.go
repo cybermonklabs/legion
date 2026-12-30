@@ -230,11 +230,11 @@ func loadTourContract() (*TourContract, error) {
 	if err != nil {
 		return nil, err
 	}
-	documents, err := committedOpenAPIEntries()
+	document, err := committedOpenAPI[api.OpenAPIV2DocumentPath]()
 	if err != nil {
 		return nil, fmt.Errorf("read the committed /api/v2 document: %w", err)
 	}
-	return TourContractOf(location, documents[core.ApiV2ForTest])
+	return TourContractOf(location, document)
 }
 
 func TourContractOf(location string, encoded []byte) (*TourContract, error) {
