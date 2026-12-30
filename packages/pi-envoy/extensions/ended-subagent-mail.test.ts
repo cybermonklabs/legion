@@ -643,6 +643,13 @@ describe("subagent repeat notes name the message, not its stream place", () => {
         back ??= await parent.startChild({ session: [] });
       };
       await child.end("parked");
+      await clock.steppingUntil(
+        "the parked child's wake",
+        () => parent.wakes.length === 1,
+        5_000,
+        100
+      );
+      await clock.wait("the restarted child's message", () => back?.got.length === 1);
       await clock.steps(35_000, 500);
       if (back?.got.length !== 1) {
         throw new Error(
