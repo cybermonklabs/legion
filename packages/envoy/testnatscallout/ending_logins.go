@@ -40,8 +40,7 @@ func ServiceToken(t testing.TB, account string, issued time.Time) (token, file s
 }
 
 // EndingLogins is a hub that lists one service and ends each of its logins two seconds after it
-// admits it, as the auth service ends one at its bound. The service's token outlives the test, so
-// only the server ends the connection and natscred's keeper never renews it.
+// admits it, as the auth service ends one at its bound. The service's token outlives the test.
 type EndingLogins struct {
 	*Hub
 	TokenFile string
