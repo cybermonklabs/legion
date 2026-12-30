@@ -263,7 +263,7 @@ func preparedRecallStageIdentity(stage, head, main, version string) (string, err
 		return "", errors.New("prepared recall binary receipt differs from its bytes or recorded absolute stage path")
 	}
 	for _, name := range []string{"meaning_recall_check_test.go", "meaning_recall_contract_test.go"} {
-		if _, err := os.Stat(filepath.Join(stage, "packages/envoy/internal/dispatch/api", name)); err != nil {
+		if _, err := os.Stat(filepath.Join(stage, "packages/envoy/internal/dispatch/api/core", name)); err != nil {
 			return "", err
 		}
 	}

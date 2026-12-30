@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,6 +66,10 @@ func TestRecallPreparedFilesBindBothIdentities(t *testing.T) {
 	if err := checkProof(proof, v); err == nil {
 		t.Fatal("accepted the campaign map hash as the ordered content version")
 	}
+	proof.SetupStop = "graphs"
+	if err := checkProof(proof, v); err == nil || !strings.Contains(err.Error(), "not ready (graphs)") || strings.Contains(err.Error(), "pass indexes") {
+		t.Fatalf("the proof of a dry run stopped on its graphs was answered with %v, want it refused by what was not ready alone", err)
+	}
 	moved := append([]string{}, inputs...)
 	moved[0] = filepath.Join(t.TempDir(), filepath.Base(inputs[0]))
 	testRecallWrite(t, moved[0], []byte("different sibling content\n"), 0o600)
@@ -86,6 +91,7 @@ func testRecallWrite(t *testing.T, path string, data []byte, mode os.FileMode) {
 const testPrivateRecallLauncher = `#!/usr/bin/env bash
 set -u
 if [ "$SCENARIO" = early-refusal ]; then echo 'REFUSED|input|CB_RECALL_FROZEN_AT'; exit 3; fi
+if [ "$SCENARIO" = graphs-stop ]; then printf 'STOPPED|not_ready|graphs\nE|wall_seconds|1|exit|4|version|%s\n' "$VERSION"; exit 4; fi
 mkdir -m 700 "$CB_RECALL_OUT" || exit 2
 printf '{"kind":"identity","value":{"head":"%s","main":"%s","version":"%s","hashes":%s,"binary_sha256":"%s"}}\n' "$CB_RECALL_HEAD_SHA" "$CB_RECALL_MAIN_SHA" "$VERSION" "$HASHES" "$CB_RECALL_BINARY_SHA256" >"$CB_RECALL_OUT/evidence.jsonl"
 printf 'PRIVATE_CANARY_STDOUT\n'
@@ -203,7 +209,7 @@ printf '{"schema":"fake-confirmation"}\n' >"`+filepath.Join(private, "outcome", 
 
 func TestRecallPreparedPodLifecycle(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"success", "miss", "invalid", "no_proof", "early-refusal", "readiness-stop", "cancel", "deadline", "pod-loss", "prestart-cancel"} {
+	for _, scenario := range []string{"success", "miss", "invalid", "no_proof", "early-refusal", "graphs-stop", "readiness-stop", "cancel", "deadline", "pod-loss", "prestart-cancel"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			pod := startTestRecallPod(t, scenario, "")
@@ -243,12 +249,20 @@ func TestRecallPreparedPodLifecycle(t *testing.T) {
 			}
 			evidence := filepath.Join(private, "output", "evidence.jsonl")
 			_, statErr := os.Stat(evidence)
-			if scenario == "early-refusal" || scenario == "pod-loss" || scenario == "prestart-cancel" {
+			if scenario == "early-refusal" || scenario == "graphs-stop" || scenario == "pod-loss" || scenario == "prestart-cancel" {
 				if !os.IsNotExist(statErr) {
 					t.Fatal("fabricated early evidence")
 				}
 			} else if statErr != nil {
 				t.Fatal("lost produced private evidence")
+			}
+			if scenario == "graphs-stop" {
+				for dry, want := range map[string]string{"": shapeRecallNoResult, "yes": shapeRecallSetupStop} {
+					rec := testRecallOutcome(t, output.String(), cmd.ProcessState.ExitCode(), dry, pod.env, pod.version)
+					if rec.Outcome != want || rec.NotReady != "graphs" || rec.Verdict != nil || len(rec.Unparsed) != 0 {
+						t.Errorf("dry %q: the check stopped on its graphs was recorded %+v, want %s, not ready graphs and no verdict", dry, rec, want)
+					}
+				}
 			}
 			if scenario == "prestart-cancel" {
 				code, err := os.ReadFile(filepath.Join(private, "outcome", "exit"))
@@ -302,26 +316,22 @@ type testRecallLimit struct {
 	Units       int  `json:"units"`
 }
 
-type testRecallReadForm struct {
-	Kind       string  `json:"kind"`
-	Case       string  `json:"case"`
-	Form       string  `json:"form"`
-	Queries    int     `json:"queries"`
-	Mean       float64 `json:"mean"`
-	Lowest     float64 `json:"lowest"`
-	BelowFloor bool    `json:"below_floor"`
+func testRecallReadForm(kind, kase, form string, queries float64, mean, lowest, below any) map[string]any {
+	return map[string]any{"kind": kind, "case": kase, "form": form, "queries": queries, "mean": mean, "lowest": lowest, "below_floor": below}
 }
 
 type testRecallOutcomeRecord struct {
-	Outcome   string               `json:"outcome"`
-	Reason    string               `json:"reason"`
-	Verdict   *string              `json:"verdict"`
-	Limit     *testRecallLimit     `json:"limit"`
-	ReadForms []testRecallReadForm `json:"read_forms"`
-	Unparsed  []string             `json:"unparsed"`
+	Outcome   string           `json:"outcome"`
+	Reason    string           `json:"reason"`
+	NotReady  string           `json:"not_ready"`
+	Verdict   *string          `json:"verdict"`
+	Limit     *testRecallLimit `json:"limit"`
+	Readings  []map[string]any `json:"readings"`
+	ReadForms []map[string]any `json:"read_forms"`
+	Unparsed  []string         `json:"unparsed"`
 }
 
-func testRecallOutcome(t *testing.T, log string, code int, dry, env, version string) testRecallOutcomeRecord {
+func testRecallRead(t *testing.T, log string, code int, dry, env, version string) []byte {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "recall.log")
 	testRecallWrite(t, path, []byte(log), 0o600)
@@ -329,6 +339,12 @@ func testRecallOutcome(t *testing.T, log string, code int, dry, env, version str
 	if err != nil {
 		t.Fatalf("recall_outcome: %v", err)
 	}
+	return out
+}
+
+func testRecallOutcome(t *testing.T, log string, code int, dry, env, version string) testRecallOutcomeRecord {
+	t.Helper()
+	out := testRecallRead(t, log, code, dry, env, version)
 	var rec testRecallOutcomeRecord
 	if err := json.Unmarshal(out, &rec); err != nil {
 		t.Fatalf("recall_outcome wrote %s: %v", out, err)
@@ -348,33 +364,47 @@ func TestRecallOutcomeOfACountedCheckStoppedAtItsLimit(t *testing.T) {
 	identity := "M|head|" + head + "|main|" + main + "|multiple|10|version|" + version
 	otherHead := "M|head|" + strings.Repeat("f", 40) + "|main|" + main + "|multiple|10|version|" + version
 	end := "E|wall_seconds|7212|exit|5|version|" + version
-	aboveForm := testRecallReadForm{Kind: "issue", Case: "none", Form: "every", Queries: 40, Mean: 0.995, Lowest: 0.97}
-	belowForm := testRecallReadForm{Kind: "ask", Case: "project", Form: "one", Queries: 40, Mean: 0.9612, Lowest: 0.88, BelowFloor: true}
+	aboveForm := testRecallReadForm("issue", "none", "every", 40, 0.995, 0.97, false)
+	belowForm := testRecallReadForm("ask", "project", "one", 40, 0.9612, 0.88, true)
+	marked := func(below any) map[string]any {
+		return testRecallReadForm("document", "author_t", "one", 0, nil, nil, below)
+	}
 	for _, tc := range []struct {
-		name    string
-		lines   []string
-		exit    int
-		counted string
-		dry     string
-		forms   []testRecallReadForm
-		bad     []string
+		name      string
+		lines     []string
+		exit      int
+		counted   string
+		dry       string
+		forms     []map[string]any
+		bad       []string
+		undecided string
 	}{
-		{name: "none below", lines: []string{identity, above, end, limit}, exit: 5, counted: "incomplete_at_limit", dry: "incomplete_at_limit", forms: []testRecallReadForm{aboveForm}},
+		{name: "none below", lines: []string{identity, above, end, limit}, exit: 5, counted: "incomplete_at_limit", dry: "incomplete_at_limit", forms: []map[string]any{aboveForm}},
 		{name: "nothing read to the end", lines: []string{identity, end, limit}, exit: 5, counted: "incomplete_at_limit", dry: "incomplete_at_limit"},
-		{name: "one below", lines: []string{identity, above, below, end, limit}, exit: 5, counted: "miss", dry: "miss", forms: []testRecallReadForm{aboveForm, belowForm}},
-		{name: "one below, then killed", lines: []string{identity, below, limit}, exit: 137, counted: "miss", dry: "miss", forms: []testRecallReadForm{belowForm}},
-		{name: "killed before its stop ended", lines: []string{identity, above, limit}, exit: 137, counted: "no_result", dry: "incomplete_at_limit", forms: []testRecallReadForm{aboveForm}},
-		{name: "no completion line", lines: []string{identity, above, limit}, exit: 5, counted: "no_result", dry: "incomplete_at_limit", forms: []testRecallReadForm{aboveForm}},
-		{name: "another head", lines: []string{otherHead, below, end, limit}, exit: 5, counted: "no_result", dry: "miss", forms: []testRecallReadForm{belowForm}},
+		{name: "one below", lines: []string{identity, above, below, end, limit}, exit: 5, counted: "miss", dry: "miss", forms: []map[string]any{aboveForm, belowForm}},
+		{name: "one below, then killed", lines: []string{identity, below, limit}, exit: 137, counted: "miss", dry: "miss", forms: []map[string]any{belowForm}},
+		{name: "killed before its stop ended", lines: []string{identity, above, limit}, exit: 137, counted: "no_result", dry: "incomplete_at_limit", forms: []map[string]any{aboveForm}},
+		{name: "no completion line", lines: []string{identity, above, limit}, exit: 5, counted: "no_result", dry: "incomplete_at_limit", forms: []map[string]any{aboveForm}},
+		{name: "another head", lines: []string{otherHead, below, end, limit}, exit: 5, counted: "no_result", dry: "miss", forms: []map[string]any{belowForm}},
 		{name: "a verdict of its own", lines: []string{identity, "V|pass", "E|wall_seconds|7200|exit|0|version|" + version, limit}, exit: 0, counted: "no_result", dry: "incomplete_at_limit"},
-		{name: "stopped by no limit", lines: []string{identity, below, end}, exit: 5, counted: "no_result", dry: "no_result", forms: []testRecallReadForm{belowForm}},
+		{name: "stopped by no limit", lines: []string{identity, below, end}, exit: 5, counted: "no_result", dry: "no_result", forms: []map[string]any{belowForm}},
 		{name: "too few fields", lines: []string{identity, "P|issue|none|every|40|0.9950|0", end, limit}, exit: 5, counted: "no_result", dry: "incomplete_at_limit", bad: []string{"P|issue|none|every|40|0.9950|0"}},
 		{name: "too many fields", lines: []string{identity, above + "|1", end, limit}, exit: 5, counted: "no_result", dry: "incomplete_at_limit", bad: []string{above + "|1"}},
 		{name: "no kind", lines: []string{identity, "P||none|every|40|0.9950|0.9700|1", end, limit}, exit: 5, counted: "no_result", dry: "incomplete_at_limit", bad: []string{"P||none|every|40|0.9950|0.9700|1"}},
 		{name: "a mean that is no number", lines: []string{identity, "P|issue|none|every|40|NaN|0.9700|0", end, limit}, exit: 5, counted: "no_result", dry: "incomplete_at_limit", bad: []string{"P|issue|none|every|40|NaN|0.9700|0"}},
 		{name: "a part of a query", lines: []string{identity, "P|issue|none|every|4.5|0.9950|0.9700|0", end, limit}, exit: 5, counted: "no_result", dry: "incomplete_at_limit", bad: []string{"P|issue|none|every|4.5|0.9950|0.9700|0"}},
 		{name: "a floor flag of 2", lines: []string{identity, "P|issue|none|every|40|0.9950|0.9700|2", end, limit}, exit: 5, counted: "no_result", dry: "incomplete_at_limit", bad: []string{"P|issue|none|every|40|0.9950|0.9700|2"}},
-		{name: "malformed beside one below", lines: []string{identity, "P|issue|none|every|40|0.9950|0.9700|2", below, end, limit}, exit: 5, counted: "miss", dry: "miss", forms: []testRecallReadForm{belowForm}, bad: []string{"P|issue|none|every|40|0.9950|0.9700|2"}},
+		{name: "malformed beside one below", lines: []string{identity, "P|issue|none|every|40|0.9950|0.9700|2", below, end, limit}, exit: 5, counted: "miss", dry: "miss", forms: []map[string]any{belowForm}, bad: []string{"P|issue|none|every|40|0.9950|0.9700|2"}},
+		{name: "every answer marked, undecided", lines: []string{identity, above, "P|document|author_t|one|0|||", end, limit}, exit: 5, counted: "incomplete_at_limit", dry: "incomplete_at_limit",
+			forms: []map[string]any{aboveForm, marked(nil)}, undecided: "document author_t one (every answer marked)"},
+		{name: "every answer marked, not below", lines: []string{identity, "P|document|author_t|one|0|||0", end, limit}, exit: 5, counted: "incomplete_at_limit", dry: "incomplete_at_limit", forms: []map[string]any{marked(false)}},
+		{name: "every answer marked, called below", lines: []string{identity, "P|document|author_t|one|0|||1", end, limit}, exit: 5, counted: "no_result", dry: "incomplete_at_limit", bad: []string{"P|document|author_t|one|0|||1"}},
+		{name: "undecided on its other answers", lines: []string{identity, "P|document|author_t|one|18|0.9100|0.9000|", end, limit}, exit: 5, counted: "incomplete_at_limit", dry: "incomplete_at_limit",
+			forms: []map[string]any{testRecallReadForm("document", "author_t", "one", 18, 0.91, 0.9, nil)}, undecided: "document author_t one (mean 0.91"},
+		{name: "undecided beside one below", lines: []string{identity, "P|document|author_t|one|0|||", below, end, limit}, exit: 5, counted: "miss", dry: "miss",
+			forms: []map[string]any{marked(nil), belowForm}, undecided: "document author_t one (every answer marked)"},
+		{name: "no lowest", lines: []string{identity, "P|document|author_t|one|18|0.9950||0", end, limit}, exit: 5, counted: "no_result", dry: "incomplete_at_limit", bad: []string{"P|document|author_t|one|18|0.9950||0"}},
+		{name: "no mean", lines: []string{identity, "P|document|author_t|one|18||0.9600|", end, limit}, exit: 5, counted: "no_result", dry: "incomplete_at_limit", bad: []string{"P|document|author_t|one|18||0.9600|"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for dry, want := range map[string]string{"": tc.counted, "yes": tc.dry} {
@@ -382,14 +412,100 @@ func TestRecallOutcomeOfACountedCheckStoppedAtItsLimit(t *testing.T) {
 				if rec.Outcome != want || rec.Verdict != nil && *rec.Verdict != "pass" {
 					t.Errorf("dry %q: recall_outcome recorded %s (%s), want %s", dry, rec.Outcome, rec.Reason, want)
 				}
-				if !slices.Equal(rec.ReadForms, tc.forms) || !slices.Equal(rec.Unparsed, tc.bad) {
-					t.Errorf("dry %q: recall_outcome recorded the forms read to the end %+v and unparsed %q, want %+v and %q", dry, rec.ReadForms, rec.Unparsed, tc.forms, tc.bad)
+				if !slices.EqualFunc(rec.ReadForms, tc.forms, maps.Equal[map[string]any, map[string]any]) || !slices.Equal(rec.Unparsed, tc.bad) {
+					t.Errorf("dry %q: recall_outcome recorded the forms read to the end %v and unparsed %q, want %v and %q", dry, rec.ReadForms, rec.Unparsed, tc.forms, tc.bad)
 				}
 				if want == "miss" && (!strings.Contains(rec.Reason, "ask project one") || strings.Contains(rec.Reason, "issue none every") || !strings.Contains(rec.Reason, "limit of 7200 s")) {
 					t.Errorf("dry %q: the miss's reason %q does not name the limit and the form below its floor alone", dry, rec.Reason)
 				}
+				if _, named, _ := strings.Cut(rec.Reason, "undecided"); strings.Contains(rec.Reason, "undecided") != (tc.undecided != "") || !strings.Contains(named, tc.undecided) || strings.Contains(named, "ask project one") {
+					t.Errorf("dry %q: the reason %q does not name as undecided the forms that the check left so (%q), and them alone", dry, rec.Reason, tc.undecided)
+				}
 			}
 		})
+	}
+}
+
+// TestRecallOutcomeNamesEachFieldOfAReading takes each length that a version of the check gave its K line, since a reading of an unknown length makes a complete check a check with no result.
+func TestRecallOutcomeNamesEachFieldOfAReading(t *testing.T) {
+	t.Parallel()
+	head, main, version := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 64)
+	env := "CB_RECALL_HEAD_SHA=" + head + "\nCB_RECALL_MAIN_SHA=" + main + "\nCB_RECALL_COPY_MULTIPLE=10\nCB_RECALL_FILES=/synthetic/source\n"
+	names := strings.Fields(`kind case form l d ef_search crossover slices_walked slices_exact walked_without_graph graphs_not_as_specified slices_reading_graph default_rows
+		queries queries_walked mean lowest control ctl_l ctl_d ctl_ef_search ctl_mean ctl_lowest verdict t cap t_class reason mean_walked queries_marked`)
+	const (
+		judged = "document|author_t|one|1700|1700|1000|5000|12|3|0|0|12|0|18|17|0.995|0.96|halving_2|850|850|850|0.9612|0.88|pass|9617|6488|at_or_below_t||0.9931|2"
+		marked = "document|author_t|one|1700|1700|1000|5000|12|3|0|0|12|0|0|20|||||||||invalid|9617|6488|pass_reached_r|diagnostic_inconclusive||20"
+	)
+	for _, tc := range []struct {
+		name   string
+		values string
+		fields int
+		read   bool
+	}{
+		{"the first form", judged, 24, true},
+		{"with the filter's bounds and causes", judged, 28, true},
+		{"with the marked answers", judged, 30, true},
+		{"with every answer marked", marked, 30, true},
+		{"a field short", judged, 29, false},
+		{"a field over", judged + "|1", 31, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := strings.Split(tc.values, "|")[:tc.fields]
+			line := "K|" + strings.Join(values, "|")
+			rec := testRecallOutcome(t, strings.Join([]string{"M|head|" + head + "|main|" + main + "|multiple|10|version|" + version, line, "V|pass", "E|wall_seconds|2700|exit|0|version|" + version}, "\n")+"\n", 0, "", env, version)
+			if !tc.read {
+				if rec.Outcome != "no_result" || len(rec.Readings) != 0 || !slices.Equal(rec.Unparsed, []string{line}) {
+					t.Errorf("recall_outcome recorded %s (%s) with the readings %v and unparsed %q, want no result for the line it cannot read", rec.Outcome, rec.Reason, rec.Readings, rec.Unparsed)
+				}
+				return
+			}
+			want := map[string]any{}
+			for i, value := range values {
+				want[names[i]] = value
+				if n, err := strconv.ParseFloat(value, 64); err == nil {
+					want[names[i]] = n
+				} else if value == "" {
+					want[names[i]] = nil
+				}
+			}
+			if rec.Outcome != "pass" || len(rec.Unparsed) != 0 || len(rec.Readings) != 1 || !maps.Equal(rec.Readings[0], want) {
+				t.Errorf("recall_outcome recorded %s (%s) with the readings %v and unparsed %q, want the check's pass with %v", rec.Outcome, rec.Reason, rec.Readings, rec.Unparsed, want)
+			}
+		})
+	}
+}
+
+// TestCampaignRunsNoCompleteCheckThatCountsItsMarkedAnswersTwice reads the check's lines with the harness's own reader: a check takes hours, and one with no result runs once more on its host.
+func TestCampaignRunsNoCompleteCheckThatCountsItsMarkedAnswersTwice(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	tc.cluster.readCheck = func(rec map[string]any, args []string) {
+		lines := slices.Clone(rec["post"].([]string))
+		for i, line := range lines {
+			if strings.HasPrefix(line, "K|") {
+				lines[i] = line + "|||||0.995|2"
+			}
+		}
+		read := testRecallRead(t, strings.Join(lines, "\n")+"\n", 0, "", strings.Join(checkArgs(args, "--check-env"), "\n")+"\n", argAfter(args, "--check-version"))
+		if err := json.Unmarshal(read, &rec); err != nil {
+			t.Fatalf("recall_outcome wrote %s: %v", read, err)
+		}
+		rec["post"] = lines
+	}
+	if err := tc.run(tc.start...); err != nil {
+		t.Errorf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	for _, key := range []string{tableCopyPrepared, tableCopyAPrime} {
+		rc := copyOfState(tc.stateNow(), 1, key).Recall
+		if len(rc.Attempts) != 1 || rc.Passed == nil || !*rc.Passed {
+			t.Errorf("the copy %s's complete check has %d attempts and the pass %v, want its verdict taken from its one run; it printed:\n%s", key, len(rc.Attempts), rc.Passed, &tc.out)
+			continue
+		}
+		var readings []map[string]any
+		if err := json.Unmarshal(testRecallRecord(t, rc.File)["readings"], &readings); err != nil || len(readings) == 0 || readings[0]["queries_marked"] != 2.0 {
+			t.Errorf("the copy %s's record holds the readings %v (%v), want each with its 2 marked answers", key, readings, err)
+		}
 	}
 }
 
