@@ -279,7 +279,6 @@ go_test(
         "testdata/listing-v2-574fc92a-plain-pinned-paged.sql",
         "testdata/listing-v2-574fc92a-plain-pinned-unpaged.sql",
         "testdata/listing-v2-574fc92a-plain-unpaged.sql",
-        "testdata/listing-v2-main-20f7ea15-paged.sql",
         "testdata/priorities-read-corpus.sql",
         "testdata/priority-list-main-ef59383e.sql",
     ],
