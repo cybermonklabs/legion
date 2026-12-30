@@ -2382,11 +2382,11 @@ test("an admission event names no issue, and drops a member it does not name", (
   expect(later.error?.issues ?? []).toEqual([]);
   expect<unknown>(later.data).toEqual(accepted);
 
-  for (const issue of ["INFRA", "INFRA-12"]) {
+  for (const issue of ["INFRA", "INFRA-12", "", null]) {
     const refused = legionStateMessage.safeParse(admissionMessage({ ...event, issue }));
     expect(
       refused.error?.issues.map(({ code, path }) => ({ code, path })),
-      issue
+      JSON.stringify(issue)
     ).toEqual([{ code: "invalid_type", path: ["events", 0, "issue"] }]);
   }
 });
