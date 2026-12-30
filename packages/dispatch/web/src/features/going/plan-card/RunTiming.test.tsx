@@ -56,7 +56,7 @@ test("a run that ended done with a final reply not yet painted waits for that pa
   const ended = {
     ...WORKING,
     answer: undefined,
-    endRead: true,
+    endReadAt: 1_500,
     phase: "question",
     reply: "Two are open.",
   } as unknown as RunModel;
@@ -77,3 +77,46 @@ test("a run that ended done with a final reply not yet painted waits for that pa
     now.mockRestore();
   }
 });
+
+for (const line of ["ask", "do"]) {
+  test(`a ${line} run that ended done with earlier words not yet painted waits for their paint`, () => {
+    const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+    const clock = { now: 2_000 };
+    const now = spyOn(performance, "now").mockImplementation(() => clock.now);
+    const marks = () =>
+      mark.mock.calls
+        .filter(([name]) => name === TIMING_MARK.modelAid)
+        .map(([, context]) => context);
+    let paint: ((words: string, final: boolean) => void) | undefined;
+    function Answer(): ReactNode {
+      paint = usePaintedWords();
+      return null;
+    }
+    const ended = {
+      ...WORKING,
+      answer: "Two are open.",
+      endReadAt: 1_500,
+      phase: "question",
+      reply: undefined,
+    } as unknown as RunModel;
+    try {
+      const view = render(
+        <RunTiming model={ended} press={pressTiming(line, 1_000)}>
+          <Answer />
+        </RunTiming>
+      );
+      expect(marks()).toEqual([]);
+      clock.now = 2_500;
+      act(() => paint?.("Two are open.", false));
+      expect(marks()).toEqual([
+        line === "do"
+          ? { aid: "bar-plan", outcome: "answered" }
+          : { aid: "bar-run", first_word_ms: 1_500, outcome: "shown", whole_ms: 1_500 },
+      ]);
+      view.unmount();
+    } finally {
+      mark.mockRestore();
+      now.mockRestore();
+    }
+  });
+}

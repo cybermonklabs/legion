@@ -39,6 +39,66 @@ export async function delayWordReads(page: Page, stream: RegExp, ms: number): Pr
   });
 }
 
+/** What stageStreamEvents holds: the stream's URL pattern and each event name's stage in ms. */
+export interface StreamStages {
+  readonly flags: string;
+  readonly held: Readonly<Record<string, number>>;
+  readonly source: string;
+}
+
+/**
+ * Wraps `target.fetch` so that each event of a stream the pattern names passes no sooner than its
+ * stage after the stream opened, and never before an earlier event. Events end at a blank line,
+ * after LF or CRLF line ends. It runs in the page, so it uses nothing from outside its own body.
+ */
+export function stageFetch(stages: StreamStages, target: { fetch: typeof fetch } = window): void {
+  const pattern = new RegExp(stages.source, stages.flags);
+  const pageFetch = target.fetch.bind(target);
+  const until = (at: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, at - performance.now())));
+  const staged = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const response = await pageFetch(input, init);
+    const url = input instanceof Request ? input.url : String(input);
+    if (!pattern.test(url) || response.body === null) return response;
+    const opened = performance.now();
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const encoder = new TextEncoder();
+    const ready: string[] = [];
+    let rest = "";
+    const body = new ReadableStream<Uint8Array>({
+      cancel: (reason) => reader.cancel(reason),
+      async pull(controller) {
+        while (ready.length === 0) {
+          const read = await reader.read();
+          if (read.done) {
+            if (rest !== "") controller.enqueue(encoder.encode(rest));
+            controller.close();
+            return;
+          }
+          rest += decoder.decode(read.value, { stream: true });
+          for (let end = /\r?\n\r?\n/u.exec(rest); end !== null; end = /\r?\n\r?\n/u.exec(rest)) {
+            const cut = end.index + end[0].length;
+            ready.push(rest.slice(0, cut));
+            rest = rest.slice(cut);
+          }
+        }
+        // The stream pulls one event at a time, so no event passes before an earlier one.
+        const event = ready.shift() ?? "";
+        const name = /^event: ?(.*)$/mu.exec(event)?.[1] ?? "";
+        await until(opened + (stages.held[name] ?? 0));
+        controller.enqueue(encoder.encode(event));
+      },
+    });
+    return new Response(body, {
+      headers: response.headers,
+      status: response.status,
+      statusText: response.statusText,
+    });
+  };
+  target.fetch = staged as typeof fetch;
+}
+
 /**
  * Holds each event of a stream the URL pattern names inside the page, until its stage: an event
  * named in `stages` passes no sooner than that many ms after its stream opened, and never before
@@ -51,56 +111,11 @@ export async function stageStreamEvents(
   stream: RegExp,
   stages: Readonly<Record<string, number>>
 ): Promise<void> {
-  await page.addInitScript(
-    ({ flags, held, source }) => {
-      const pattern = new RegExp(source, flags);
-      const pageFetch = window.fetch.bind(window);
-      const until = (at: number) =>
-        new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, at - performance.now())));
-      const staged = async (input: RequestInfo | URL, init?: RequestInit) => {
-        const response = await pageFetch(input, init);
-        const url = input instanceof Request ? input.url : String(input);
-        if (!pattern.test(url) || response.body === null) return response;
-        const opened = performance.now();
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        const encoder = new TextEncoder();
-        const ready: string[] = [];
-        let rest = "";
-        let passed = opened;
-        const body = new ReadableStream<Uint8Array>({
-          cancel: (reason) => reader.cancel(reason),
-          async pull(controller) {
-            while (ready.length === 0) {
-              const read = await reader.read();
-              if (read.done) {
-                if (rest !== "") controller.enqueue(encoder.encode(rest));
-                controller.close();
-                return;
-              }
-              rest += decoder.decode(read.value, { stream: true });
-              for (let end = rest.indexOf("\n\n"); end !== -1; end = rest.indexOf("\n\n")) {
-                ready.push(rest.slice(0, end + 2));
-                rest = rest.slice(end + 2);
-              }
-            }
-            const event = ready.shift() ?? "";
-            const name = /^event: ?(.*)$/mu.exec(event)?.[1]?.trim() ?? "";
-            passed = Math.max(passed, opened + (held[name] ?? 0));
-            await until(passed);
-            controller.enqueue(encoder.encode(event));
-          },
-        });
-        return new Response(body, {
-          headers: response.headers,
-          status: response.status,
-          statusText: response.statusText,
-        });
-      };
-      window.fetch = staged as typeof window.fetch;
-    },
-    { flags: stream.flags, held: stages, source: stream.source }
-  );
+  await page.addInitScript(stageFetch, {
+    flags: stream.flags,
+    held: stages,
+    source: stream.source,
+  });
 }
 
 /** The selectors of what a command-bar run paints, each matched inside the page. */

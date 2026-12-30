@@ -246,6 +246,51 @@ test("a change request kept at the side while the panel shows another run ends a
   }
 });
 
+test("a pending run kept at the side, opened in the bar and kept at the side again, keeps its timing", async () => {
+  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const marks = () =>
+    mark.mock.calls
+      .filter(([name]) => name === TIMING_MARK.modelAid)
+      .map(([, context]) => context)
+      .filter(
+        (context) =>
+          context !== undefined &&
+          "aid" in context &&
+          (context.aid === "bar-plan" || context.aid === "bar-run")
+      );
+  const shell = openShell();
+  try {
+    await startInTheBar(shell, "set DEMO-15 to P1");
+    await shell.user.click(screen.getByRole("button", { name: "Keep at the side" }));
+    await flush();
+    await shell.user.click(screen.getByRole("button", { name: "Open the bar" }));
+    await flush();
+    await startInTheBar(shell, "set DEMO-16 to P2");
+    await shell.user.click(screen.getByRole("button", { name: "Keep at the side" }));
+    await flush();
+    await shell.user.click(screen.getByRole("button", { name: "Open the bar" }));
+    await flush();
+    const kept = within(bar() ?? document.body)
+      .getAllByTestId("kept-run")
+      .find((line) => line.textContent?.includes("set DEMO-16 to P2"));
+    if (kept === undefined) throw new Error("the bar lists no kept line for the second run");
+    await shell.user.click(within(kept).getByRole("button", { name: "Open" }));
+    await flush();
+    await shell.user.click(screen.getByRole("button", { name: "Keep at the side" }));
+    await flush();
+    expect(marks()).toEqual([]);
+    await shell.user.click(within(panel()).getByRole("button", { name: "Close the panel" }));
+    await flush();
+    expect(marks()).toEqual([
+      { aid: "bar-plan", outcome: "abandoned" },
+      { aid: "bar-plan", outcome: "abandoned" },
+    ]);
+  } finally {
+    shell.restore();
+    mark.mockRestore();
+  }
+});
+
 test("Ctrl-Shift-K keeps the bar's open conversation at the side", async () => {
   const shell = openShell();
   try {

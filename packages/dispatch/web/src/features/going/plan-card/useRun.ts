@@ -39,8 +39,8 @@ export interface RunLocal {
   readonly answer: string | undefined;
   readonly approved: ChangePlan | undefined;
   readonly busy: RunBusy | undefined;
-  /** The run's end event is read, so no more words come. */
-  readonly endRead: boolean;
+  /** When the page read the run's end event, after which no more words come. */
+  readonly endReadAt: number | undefined;
   readonly id: string | undefined;
   readonly note: string | undefined;
   readonly painted: boolean;
@@ -57,7 +57,7 @@ function freshLocal(id: string | undefined): RunLocal {
     answer: undefined,
     approved: undefined,
     busy: undefined,
-    endRead: false,
+    endReadAt: undefined,
     id,
     note: undefined,
     painted: false,
@@ -320,7 +320,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
             update(() => (event.beforePlan ? { answer: event.text } : { reply: event.text }));
             return;
           case "end":
-            update(() => ({ endRead: true }));
+            update(() => ({ endReadAt: performance.now() }));
             reread();
             return;
           default:

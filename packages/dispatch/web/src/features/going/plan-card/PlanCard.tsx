@@ -89,8 +89,8 @@ export interface RunModel {
   readonly corrections: readonly string[];
   readonly edits: RowEdits;
   readonly ended: boolean;
-  /** The run's end event is read, so no more words come. */
-  readonly endRead?: boolean;
+  /** When the page read the run's end event, after which no more words come. */
+  readonly endReadAt?: number;
   readonly failure:
     | { readonly action: RunAction | undefined; readonly own: boolean; readonly text: string }
     | undefined;

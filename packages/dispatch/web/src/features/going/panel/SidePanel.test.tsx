@@ -231,6 +231,34 @@ for (const together of [false, true]) {
   });
 }
 
+test("an Ask whose end is read before its run reads done is whole when its end was read", async () => {
+  const watch = watchTiming();
+  const shell = openShell();
+  const held = Promise.withResolvers<void>();
+  try {
+    await askedAt(1_000);
+    watch.clock.now = 2_000;
+    // biome-ignore lint/suspicious/noThenProperty: the reply frame's field that says a plan follows, never a thenable
+    await give(shell, "run-1", "reply", { text: "Two are open.", then: "plan" });
+    watch.clock.now = 3_000;
+    shell.readHold.current = held.promise;
+    ended(shell, "run-1", { state: "done" });
+    await give(shell, "run-1", "end", { reason: "", state: "done" });
+    expect(watch.marks()).toEqual([]);
+    watch.clock.now = 5_000;
+    shell.readHold.current = undefined;
+    await act(async () => held.resolve());
+    await flush();
+    expect(watch.marks()).toEqual([
+      { aid: "bar-run", first_word_ms: 1_000, outcome: "shown", whole_ms: 2_000 },
+    ]);
+  } finally {
+    held.resolve();
+    shell.restore();
+    watch.restore();
+  }
+});
+
 test("an Ask's first word is timed when the panel shows it, not when it arrives", async () => {
   const watch = watchTiming();
   const shell = openShell();

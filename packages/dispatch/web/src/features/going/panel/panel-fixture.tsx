@@ -40,6 +40,8 @@ export interface Shell {
   readonly sent: Sent[];
   /** While set, a start of a run answers only once this settles, and fails if it rejects. */
   readonly startHold: { current: Promise<void> | undefined };
+  /** While set, a read of a run answers only once this settles, with the run as it is then. */
+  readonly readHold: { current: Promise<void> | undefined };
   readonly streams: readonly HeldStream[];
   readonly user: UserEvent;
 }
@@ -97,6 +99,7 @@ export function openShell({
   const runs = new Map<string, ChangeRun>();
   const sent: Sent[] = [];
   const startHold: { current: Promise<void> | undefined } = { current: undefined };
+  const readHold: { current: Promise<void> | undefined } = { current: undefined };
   const answer = (method: string, path: string, body: unknown): unknown => {
     if (method === "POST" && path === "/api/v2/going-runs") {
       const make = () => {
@@ -153,10 +156,13 @@ export function openShell({
       ...rest: unknown[]
     ) => {
       if (pattern !== RUN_ROUTE) return realGet(pattern, params, ...rest);
-      const run = runs.get(params.id ?? "");
-      return run === undefined
-        ? Promise.reject(new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" }))
-        : Promise.resolve(structuredClone(run));
+      const read = () => {
+        const run = runs.get(params.id ?? "");
+        return run === undefined
+          ? Promise.reject(new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" }))
+          : Promise.resolve(structuredClone(run));
+      };
+      return readHold.current === undefined ? read() : readHold.current.then(read);
     }) as typeof api.get),
   ];
   const held = holdStreams();
@@ -188,6 +194,7 @@ export function openShell({
       resetPanel();
       resetKeptRun();
     },
+    readHold,
     runs,
     sent,
     startHold,

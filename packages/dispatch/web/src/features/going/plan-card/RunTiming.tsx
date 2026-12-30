@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, useContext, useLayoutEffect } from "react";
+import { createContext, type ReactNode, useContext, useLayoutEffect, useRef } from "react";
 
 import { rumMark } from "../../../lib/rum";
 import { TIMING_MARK } from "../../../lib/timing-contract";
@@ -43,30 +43,46 @@ export function pressTiming(line: string, pressedAt: number): PressTiming {
   return timing;
 }
 
-const passed = new Map<string, Timing>();
+/** One hand-over of a press's timing to the view that opens its run next. */
+export interface TimingPass {
+  readonly timing: PressTiming;
+}
+
+const passed = new Map<string, TimingPass>();
 
 /**
  * Keeps a press's timing for the view that opens its run next, as the side panel does with a run
  * it started or one the bar moved to it. The view that has it now ends nothing when it closes.
  */
-export function passTiming(id: string, press: PressTiming): void {
+export function passTiming(id: string, press: PressTiming): TimingPass {
   const timing = press as Timing;
   timing.moving = true;
-  passed.set(id, timing);
+  const pass = { timing };
+  passed.set(id, pass);
+  return pass;
+}
+
+/** The hand-over of a run's timing that waits for a view now, if any. */
+export function passOf(id: string): TimingPass | undefined {
+  return passed.get(id);
 }
 
 /** Gives the view that opens a run the timing passed to it, once. */
 export function takeTiming(id: string): PressTiming | undefined {
-  const timing = passed.get(id);
+  const pass = passed.get(id);
   passed.delete(id);
-  return timing;
+  return pass?.timing;
 }
 
-/** Ends a passed timing that no view took, as when the panel closed before it opened the run. */
-export function dropTiming(id: string): void {
-  const timing = passed.get(id);
+/**
+ * Ends a passed timing that no view took, as when the panel closed before it opened the run. It
+ * drops only that hand-over: when a view took it and the run's timing was passed again, the new
+ * hand-over stays.
+ */
+export function dropTiming(id: string, pass: TimingPass): void {
+  if (passed.get(id) !== pass) return;
   passed.delete(id);
-  timing?.end("abandoned");
+  pass.timing.end("abandoned");
 }
 
 type Painted = (words: string, final: boolean) => void;
@@ -90,11 +106,12 @@ function finish(timing: Timing, at: number): void {
 const blank = (words: string | undefined) => (words ?? "").trim() === "";
 
 /**
- * A run that ended done, with its every event read and no final reply, ends on the words it showed
- * before a plan that never came. They are its whole answer from the moment its end is read.
+ * When a run that ended done, with its every event read and no final reply, ends on the words it
+ * showed before a plan that never came: they are its whole answer from when its end was read, or
+ * from their paint if that came later.
  */
-function endsOnAnswer(model: RunModel): boolean {
-  return model.phase === "question" && model.endRead === true && blank(model.reply);
+function answerEndsAt(model: RunModel): number | undefined {
+  return model.phase === "question" && blank(model.reply) ? model.endReadAt : undefined;
 }
 
 function shown(timing: Timing, at: number): void {
@@ -130,6 +147,11 @@ export function RunTiming({
   readonly press: PressTiming | undefined;
 }): ReactNode {
   const timing = press as Timing | undefined;
+  // The newest model, for words that paint in a child's effect or after this render, and when each
+  // words first painted, so a done run ends on its earlier words only once they show.
+  const latest = useRef(model);
+  latest.current = model;
+  const paintedAt = useRef(new Map<string, number>());
   useLayoutEffect(() => {
     if (timing === undefined) return;
     timing.moving = false;
@@ -150,17 +172,25 @@ export function RunTiming({
     if (model.phase === "review" && (model.plan?.rows?.length ?? 0) > 0) shown(timing, now);
     else if (model.phase === "failure")
       timing.end(model.failure?.own === true ? "stopped" : "failed");
-    else if (endsOnAnswer(model)) {
+    else {
+      const endsAt = answerEndsAt(model);
+      if (endsAt === undefined) return;
+      const shownAt = paintedAt.current.get(model.answer ?? "");
       if (blank(model.answer)) timing.end("failed");
-      else finish(timing, now);
+      else if (shownAt !== undefined) finish(timing, Math.max(shownAt, endsAt));
     }
   });
   const painted: Painted = (words, final) => {
     if (timing === undefined || timing.done || words.trim() === "") return;
     const now = performance.now();
-    if (model.steps.length > 0) timing.stepAt ??= now;
+    const current = latest.current;
+    if (current.steps.length > 0) timing.stepAt ??= now;
     timing.wordAt ??= now;
+    if (!paintedAt.current.has(words)) paintedAt.current.set(words, now);
+    const endsAt = answerEndsAt(current);
     if (final) finish(timing, now);
+    else if (endsAt !== undefined && words === current.answer)
+      finish(timing, Math.max(now, endsAt));
   };
   return <PaintedWords.Provider value={painted}>{children}</PaintedWords.Provider>;
 }

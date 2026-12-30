@@ -24,7 +24,14 @@ import {
   textMutedOnSurface,
 } from "../../../theme/shell-classes";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
-import { dropTiming, type PressTiming, passTiming, pressTiming } from "../plan-card/RunTiming";
+import {
+  dropTiming,
+  type PressTiming,
+  passOf,
+  passTiming,
+  pressTiming,
+  type TimingPass,
+} from "../plan-card/RunTiming";
 import { startChangeRun } from "../plan-card/run-api";
 import { type KeptRun, keepRun } from "../plan-card/run-store";
 import { usePlanBar } from "../plan-card/usePlanBar";
@@ -119,12 +126,13 @@ function PanelBody({
     const wanted = () => panelState().taking?.key === taking.key;
     if (taking.kind === "run") {
       const { id } = taking.run;
+      const pass = passOf(id);
       // Closing the panel, or another request in it, ends the press passed with a run it has not
-      // opened. A run it opened took its press already, so that drop does nothing.
+      // opened. A run it opened took that hand-over already, so the drop does nothing then.
       const stop = subscribePanel(() => {
         if (wanted()) return;
         stop();
-        dropTiming(id);
+        if (pass !== undefined) dropTiming(id, pass);
       });
       keepRun(taking.run);
       setWanted(id);
@@ -132,13 +140,13 @@ function PanelBody({
     }
     if (login === undefined) return;
     const ask = (key: string, press: PressTiming) => {
-      let passed: string | undefined;
+      let passed: { readonly id: string; readonly pass: TimingPass } | undefined;
       // Closing the panel, or another request in it, ends the press of a run it has not opened.
       const stop = subscribePanel(() => {
         if (wanted()) return;
         stop();
         if (passed === undefined) press.end("abandoned");
-        else dropTiming(passed);
+        else dropTiming(passed.id, passed.pass);
       });
       startChangeRun(
         {
@@ -151,10 +159,7 @@ function PanelBody({
         login
       ).then(
         (made) => {
-          if (wanted()) {
-            passTiming(made.id, press);
-            passed = made.id;
-          }
+          if (wanted()) passed = { id: made.id, pass: passTiming(made.id, press) };
           const kept: KeptRun = {
             context: taking.context,
             draft: "",
