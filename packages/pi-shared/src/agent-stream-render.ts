@@ -909,10 +909,10 @@ function renderConversation(
   const kept = candidates.map(({ part }) => part);
   const positions = new Map(candidates.map(({ sourcePart }, index) => [sourcePart, index]));
   const retained = retainedPictures(scanned, (part) => positions.has(part));
-  const listed = retained.images?.map((picture) => ({
-    ...picture,
-    framePart: positions.get(picture.part),
-  }));
+  const listed = retained.images?.flatMap((picture) => {
+    const framePart = positions.get(picture.part);
+    return framePart === undefined ? [] : [{ ...picture, framePart }];
+  });
   const pictures = { ...retained, ...(listed !== undefined && { images: listed }) };
   if (options.picked !== undefined) {
     const digests = new Set(pictures.images?.map(({ digest }) => digest));
