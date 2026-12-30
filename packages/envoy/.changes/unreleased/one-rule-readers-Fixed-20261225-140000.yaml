@@ -36,15 +36,12 @@ body: |-
   `text_tree`, the reads of a run's report give `field_trees`, and `GET /api/v2/going-runs/{id}`
   gives `words_tree`. An event also gives the tree of a review's reason, of an issue's components
   reason, of the message or the block a reply answers, and of each label an answer chose.
-  A generated status comment no longer shows its reader an issue of a project that the reader may
-  not see: in the name and the tree of a reference target that is the comment or a block of it, in
-  the references of an issue, in the titles of the search records, in the subject and first line of
-  a thread of their replies and Inbox, among the matches of a short id, and on a person's page.
-  A check appears under one reachable parent, permanently unprojectable block addresses do not
-  cause endless index retries, and generated status comments conceal private-child details.
-  Search SQL and Go conceal those generated lines by the same project-extraction grammar,
-  including zero and leading-zero suffixes; telemetry refuses those noncanonical issue keys
-  before sending a query.
+  The `name_tree` of a reference target that is a generated status comment, or a block of one, hides
+  the key and the status of an issue in a project that its reader may not see, as the target's name
+  already does.
+  A check appears under one reachable parent, and permanently unprojectable block addresses do not
+  cause endless index retries.
+  Telemetry refuses an issue key whose number is zero or starts with a zero before sending a query.
   Every serialized tree occurrence and continuation cursor counts inside each page's byte limit.
   Pages prepare candidates only as they reach admission, stop after the first nonfit and refuse
   oversized display output before constructing its full expanded JSON.
