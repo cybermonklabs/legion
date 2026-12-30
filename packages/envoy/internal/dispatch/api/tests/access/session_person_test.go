@@ -163,9 +163,6 @@ func TestAPersonsTokenActsForNoSessionOfAnotherPerson(t *testing.T) {
 		model.ScopePerson, model.ScopeApprove)
 }
 
-// TestAPersonsTokenWritesNoAskAsASessionOfAnotherPerson: each write of an ask names, in its body's
-// actor, the session that acted. bob's token may not name alice's session there, in /api/v1 or
-// /api/v2, and the refused write leaves every ask as it was. alice's own token may.
 func TestAPersonsTokenWritesNoAskAsASessionOfAnotherPerson(t *testing.T) {
 	t.Parallel()
 	p := newSessionPersonRig(t)

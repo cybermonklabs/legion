@@ -97,9 +97,7 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 func (s *Service) settleRoomWithin(parent context.Context, room string, generation uint64, mayLoad bool) settleOutcome {
 	parent = store.WithRun(parent, "")
 	settle := &settlement{settledRoom: settledRoom{service: s, room: room, generation: generation, started: time.Now(), parent: parent}}
-	if s.beforeSettleStart != nil {
-		s.beforeSettleStart(room)
-	}
+	s.settleSeams.beforeStart(room)
 	state := s.lockState(room)
 	for retiring := state.retiring; retiring != nil; retiring = state.retiring {
 		s.unlockState(room, state)
@@ -161,10 +159,8 @@ func (st *settlement) run() (settleStep, settleOutcome) {
 		return settleDone, st.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
 	defer tx.Rollback(ctx)
-	if s.hooks != nil {
-		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName); err != nil {
-			return settleDone, st.stoppedShort(fmt.Errorf("name the settlement transaction: %w", err))
-		}
+	if err := s.hooks.nameSettlement(ctx, tx); err != nil {
+		return settleDone, st.stoppedShort(fmt.Errorf("name the settlement transaction: %w", err))
 	}
 	ledger.openQueue(tx)
 	st.ledger, st.tx = ledger, tx
