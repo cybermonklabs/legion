@@ -485,11 +485,11 @@ _ROUTE_BUDGET_DATA = [
 # scripts, plus e2e/tsconfig.json, which the package tsconfig.json references. Tailwind scans the
 # build's root for the classes and the `--color-*` tokens it writes, so a web source no JavaScript
 # import reaches is here. The web unit tests are not: with them, an edit of one rebuilt :web_dist
-# and so selected 348 tests of this package, about 340 of them browser rows (INFRA-9347). The
-# built sheet keeps all 265 `--color-*` roles, six of them through the `@source inline` line of
-# web/src/styles.css; it falls from 237,759 to 226,143 bytes, and what goes is what only a unit
-# test's class or colour fixture asked for: utility rules no other file of the build names,
-# `--container-4xl`, and the nine `@property --tw-gradient-*` registrations with their fallbacks.
+# and so selected every browser test of this package (INFRA-9347). Without them the built sheet
+# keeps every `--color-*` role it held, six of them through the `@source inline` line of
+# web/src/styles.css; what goes is what only a unit test's class or colour fixture asked for:
+# utility rules no other file of the build names, and the variables and `@property` registrations
+# that only those rules use.
 _LOCAL_BUILD_DATA = [path for path in _LOCAL_LANE_DATA if not path.startswith("e2e/") and path not in _ROUTE_BUDGET_DATA] + [
     "e2e/tsconfig.json",
 ]
