@@ -11,8 +11,7 @@ import {
   mintAgentToken,
   patchIssue,
 } from "./api";
-import { marginCard } from "./editor";
-import { clickWithRendererDiagnosis } from "./settled";
+import { marginCard, openMarginCard } from "./editor";
 
 export const runId = "e2e-run-agent";
 export const stopId = "e2e-stop-agent";
@@ -158,9 +157,6 @@ export function messageTurn(page: Page, id: string): Locator {
 
 export async function openMarginThread(page: Page, commentId: string): Promise<Locator> {
   const card = marginCard(page, commentId);
-  await clickWithRendererDiagnosis(
-    "the margin thread",
-    card.locator('button[aria-expanded="false"]').first()
-  );
-  return card;
+  await expect(card.locator('button[aria-expanded="false"]').first()).toBeVisible();
+  return openMarginCard(page, commentId);
 }

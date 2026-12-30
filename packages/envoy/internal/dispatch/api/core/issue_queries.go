@@ -17,16 +17,19 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func IssueStatusOrderSQL(column string, placeOutside bool) string {
@@ -47,7 +50,7 @@ var IssueStatusOutsidePlace = len(model.IssueStatuses) + 1
 var IssueStatusCase = IssueStatusOrderSQL("i.status", false)
 
 type ListingValues struct {
-	Parent, PriorityColumns, RepoColumns, Joins string `json:"-" dispatch:"private"`
+	Parent, PriorityColumns, RepoColumns, RankRevision, Joins string `json:"-" dispatch:"private"`
 }
 
 func IssuePinnedJoin(login string) string {
@@ -244,7 +247,7 @@ func IssueSummaryColumns(advances string, values ListingValues) string {
 	       ` + advances + `,
 	       ` + IssueMovedColumns + `,
 	       ` + values.PriorityColumns + `,
-	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq, ` + values.RankRevision + `, i.created_by, i.created_at,
 	       coalesce(spec.id, ''),
 	       ` + IssueClaimColumns + `,
 	       case when i.closed_at is null then coalesce(open_asks.total, 0) else 0 end,
@@ -472,7 +475,7 @@ func NormalizeLabels(values []string, limit labelLimit) ([]string, error) {
 		}
 	}
 	if counted > contracts.MaxIssueLabels {
-		return nil, CountExceededError(apicode.LabelsInput, "labels", counted, contracts.MaxIssueLabels)
+		return nil, apiform.CountExceeded(apicode.LabelsInput, "labels", counted, contracts.MaxIssueLabels)
 	}
 	labels := make([]string, 0, len(values))
 	seen := make(map[string]struct{}, len(values))
@@ -492,7 +495,7 @@ func NormalizeLabels(values []string, limit labelLimit) ([]string, error) {
 	return labels, nil
 }
 
-func ComponentsReasonOf(reader *DisplayTreeReader, issue *displaymodel.IssueSummary) {
+func ComponentsReasonOf(reader *texttrees.Reader, issue *displaymodel.IssueSummary) {
 	if issue.Components.Mode == "none" {
 		reader.TextOf(&issue.ComponentsReasonTree, issue.Components.Reason)
 	}
@@ -679,7 +682,7 @@ type IssuePullRequest struct {
 }
 
 type IssueOpenAsk struct {
-	ShapedAsk `dispatch:"private"`
+	displaymodel.ShapedAsk
 	LastReply *model.AskLastReply `json:"last_reply"`
 }
 

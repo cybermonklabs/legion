@@ -12,6 +12,7 @@ import { closestMatching } from "../../features/shell/roving";
 import { listFocusRing, surfaceMutedBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { CompactAge, Timestamp } from "./age";
 import { WindowSlotContext } from "./ListFrame";
+import { usePaintMark } from "./paint-mark";
 import { PriorityTag } from "./priority";
 import { compactAgeWords } from "./relative-time";
 import { UrgencyBadge } from "./urgency";
@@ -137,6 +138,7 @@ export function ShortRowFrame({
 }): ReactNode {
   const text = children("text");
   const Shell = useContext(HostedRowContext) ? HostedShell : InboxRowShell;
+  const mark = usePaintMark("inbox-content");
   return (
     <Shell
       group={groupKey}
@@ -153,14 +155,9 @@ export function ShortRowFrame({
           {children("kind")}
           {children("title")}
           {age === "compact" ? (
-            <CompactAge
-              at={at}
-              className={AGE_CLASS}
-              elementTiming="inbox-content"
-              words={ageWords}
-            />
+            <CompactAge at={at} className={AGE_CLASS} elementTiming={mark} words={ageWords} />
           ) : (
-            <Timestamp at={at} className={AGE_CLASS} elementTiming="inbox-content" />
+            <Timestamp at={at} className={AGE_CLASS} elementTiming={mark} />
           )}
           {children("end")}
         </div>

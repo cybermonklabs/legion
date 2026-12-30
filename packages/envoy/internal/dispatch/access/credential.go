@@ -9,10 +9,10 @@ import "slices"
 // request's viewer reads it: api's listedCredential, which every other check builds its credential
 // with; readIssueCreate; createGoingRequestFrom; and withinProjectScope, which also sets it for a
 // results token. Listed is the credential's list of projects, Person whether it acts for a person,
-// Browser whether it is the person's own cookie, and Restricted whether its list narrows every
-// project it reaches or only the private ones (CredentialCovers): a restricted member's list
-// narrows every one, and so does a results token's one project, the project of the CI run it was
-// minted for (api's withinProjectScope).
+// Browser whether it is the person at their own sign-in, a run of the command bar started there
+// included, and Restricted whether its list narrows every project it reaches or only the private
+// ones (CredentialCovers): a restricted member's list narrows every one, and so does a results
+// token's one project, the project of the CI run it was minted for (api's withinProjectScope).
 type Credential struct {
 	Listed, PersonSees          []string
 	Person, Browser, Restricted bool

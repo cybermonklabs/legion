@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // Every route class the dashboard reads stored text from carries that text's display tree beside
@@ -415,8 +416,8 @@ func TestEveryAnswerVariesOnTheTreesHeaderAndTheEncoding(t *testing.T) {
 	for _, target := range []string{"/api/v1/issues/" + issue.Key, "/api/v1/issues/" + issue.Key + "/comments", "/api/v1/projects"} {
 		response := apitest.TreesRequest(t, handler, target, false)
 		got := slices.Sorted(slices.Values(response.Header().Values("Vary")))
-		if !slices.Equal(got, []string{"Accept-Encoding", "Dispatch-Trees"}) {
-			t.Errorf("GET %s: Vary = %v, want Dispatch-Trees and Accept-Encoding", target, got)
+		if !slices.Equal(got, []string{"Accept-Encoding", "Authorization", "Cookie", "Dispatch-Trees", "X-Dispatch-User", "X-Goog-IAP-JWT-Assertion"}) {
+			t.Errorf("GET %s: Vary = %v, want Dispatch-Trees, Accept-Encoding and credential headers", target, got)
 		}
 	}
 }
@@ -472,15 +473,15 @@ func commentsToFill() []model.Comment {
 	return comments
 }
 
-func builtShapedComments(comments []model.Comment, trees bool) []core.ShapedCommentForTest {
-	reader := core.BuiltDisplayTreesForTest(trees)
-	reads := core.ShapedCommentsForTest(comments, reader)
-	core.DisplayTreeReaderResolveForTest(reader)
+func builtShapedComments(comments []model.Comment, trees bool) []displaymodel.ShapedComment {
+	reader := texttrees.Built(trees)
+	reads := texttrees.ShapedComments(comments, reader)
+	reader.Resolve()
 	return reads
 }
 
 // The parallel reading answers exactly what reading each text where it stands answered: the same
-// trees, each against its own row, in the order the rows came in (buildDisplayTrees).
+// trees, each against its own row, in the order the rows came in.
 func TestTheParallelFillAnswersTheTreeOfEveryRowInOrder(t *testing.T) {
 	t.Parallel()
 	comments := commentsToFill()
@@ -501,12 +502,12 @@ func TestTheParallelFillAnswersTheTreeOfEveryRowInOrder(t *testing.T) {
 
 // Several readers of one list at once are answered the same trees: each reader's goroutines
 // write only their own text's slot, and one text is built once however many readers want it
-// (displayTreeBuilds). Run under -race, this is the check that the reading is safe.
+// (texttrees.latestBuilds). Run under -race, this is the check that the reading is safe.
 func TestReadersOfOneListAtOnceAreAnsweredTheSameTrees(t *testing.T) {
 	t.Parallel()
 	comments := commentsToFill()
 	want := builtShapedComments(comments, true)
-	answers := make([][]core.ShapedCommentForTest, 8)
+	answers := make([][]displaymodel.ShapedComment, 8)
 	var readers sync.WaitGroup
 	for reader := range answers {
 		readers.Add(1)

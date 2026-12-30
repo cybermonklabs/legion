@@ -118,6 +118,7 @@ type legionBoardPopulation struct {
 	project   string
 	read      *legionBoardDaemonRead
 	admission *legion.Admission
+	withheld  map[string]bool
 	settings  map[string]json.RawMessage
 	issues    map[string]*legionBoardIssue
 	reported  map[string]string
@@ -391,7 +392,7 @@ func (p *legionBoardPopulation) holdToSight(ctx context.Context, q store.Queryer
 	if err != nil {
 		return err
 	}
-	FilterLegionAdmission(p.admission, seen, p0)
+	p.withheld = FilterLegionAdmission(p.admission, seen, p0)
 	return nil
 }
 
@@ -440,12 +441,12 @@ func P0SlotHolders(ctx context.Context, q store.Queryer, admissions ...*legion.A
 
 const withheldRankReason = "The daemon has no current delivery rank."
 
-func FilterLegionAdmission(admission *legion.Admission, seen, p0 map[string]bool) {
+func FilterLegionAdmission(admission *legion.Admission, seen, p0 map[string]bool) map[string]bool {
 	if admission == nil {
-		return
+		return nil
 	}
 	hidden := func(key string) bool { return !seen[key] }
-	admission.Active = slices.DeleteFunc(admission.Active, hidden)
+	admission.Active = without(admission.Active, hidden)
 	switch {
 	case admission.P0Holders == nil:
 	case p0 == nil:
@@ -459,17 +460,18 @@ func FilterLegionAdmission(admission *legion.Admission, seen, p0 map[string]bool
 		}
 		admission.P0Holders = &held
 	}
-	admission.Waiting = slices.DeleteFunc(admission.Waiting, hidden)
-	admission.Trees = slices.DeleteFunc(admission.Trees, hidden)
-	admission.Blocked = slices.DeleteFunc(admission.Blocked, func(blocked legion.BlockedIssue) bool {
+	admission.Waiting = without(admission.Waiting, hidden)
+	admission.Trees = without(admission.Trees, hidden)
+	admission.Blocked = without(admission.Blocked, func(blocked legion.BlockedIssue) bool {
 		return hidden(blocked.Issue)
 	})
+	withheld := make(map[string]bool, len(admission.Blocked))
 	for index := range admission.Blocked {
 		blocked := &admission.Blocked[index]
-		blocked.Withheld = slices.ContainsFunc(blocked.BlockedBy, hidden)
-		blocked.BlockedBy = slices.DeleteFunc(blocked.BlockedBy, hidden)
+		withheld[blocked.Issue] = slices.ContainsFunc(blocked.BlockedBy, hidden)
+		blocked.BlockedBy = without(blocked.BlockedBy, hidden)
 	}
-	admission.Held = slices.DeleteFunc(admission.Held, func(held legion.HeldIssue) bool {
+	admission.Held = without(admission.Held, func(held legion.HeldIssue) bool {
 		return hidden(held.Issue)
 	})
 	if admission.Rank != nil {
@@ -478,6 +480,15 @@ func FilterLegionAdmission(admission *legion.Admission, seen, p0 map[string]bool
 			admission.Rank.Unread.Reason = withheldRankReason
 		}
 	}
+	return withheld
+}
+
+func without[T any](items []T, hidden func(T) bool) []T {
+	kept := slices.DeleteFunc(items, hidden)
+	if len(kept) == 0 {
+		return nil
+	}
+	return kept
 }
 
 func (p *legionBoardPopulation) readIssues(ctx context.Context, pool *store.Pool) error {
@@ -628,7 +639,7 @@ func (p *legionBoardPopulation) placeCards() map[string][]legionBoardCard {
 	cards := map[string][]legionBoardCard{}
 	placed := map[string]bool{}
 	line := legion.NewWaitingLine(legion.WaitingLineInput{
-		Admission: p.admission, Issue: p.lineIssue, Tree: p.treeNode,
+		Admission: p.admission, Withheld: p.withheld, Issue: p.lineIssue, Tree: p.treeNode,
 	})
 	keys := p.sortedKeys()
 	queued := line.Queue(keys)
@@ -725,7 +736,7 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 		Tree: p.treeRoot(issue.key), Children: children,
 	}
 	if wait, read := legion.ParseWait(issue.state.WaitingOn); read {
-		card.WaitingOn = (*legionBoardWait)(wait)
+		card.WaitingOn = boardWaitOf(wait)
 	}
 	model.NormalizeIssueDependencies(&card.BlockedBy, &card.Needs)
 	if !issue.state.PhaseSince.IsZero() {
@@ -735,11 +746,22 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 	return card
 }
 
+func boardWaitOf(wait *legion.Wait) *legionBoardWait {
+	return &legionBoardWait{Kind: wait.Kind, Since: wait.Since, AnsweredAt: wait.AnsweredAt}
+}
+
+func (w *legionBoardWait) wait() *legion.Wait {
+	if w == nil {
+		return nil
+	}
+	return &legion.Wait{Kind: w.Kind, Since: w.Since, AnsweredAt: w.AnsweredAt}
+}
+
 func cardWaiting(card *legionBoardCard, column string, blockerWithheld bool) *legionBoardWaiting {
 	waiting := legion.CardWaiting(legion.WaitingInput{
 		Phase: card.Phase, Column: column, WaitingPlace: card.WaitingPlace,
 		BlockedBy: card.BlockedBy, BlockerWithheld: blockerWithheld,
-		PhaseSince: card.PhaseSince, WaitingOn: (*legion.Wait)(card.WaitingOn),
+		PhaseSince: card.PhaseSince, WaitingOn: card.WaitingOn.wait(),
 	})
 	if waiting == nil {
 		return nil

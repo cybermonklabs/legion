@@ -689,12 +689,14 @@ go_library(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/bootwork",
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/checkapply",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
@@ -717,6 +719,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/mentions",
         "//packages/envoy/internal/dispatch/texttreefill",
+        "//packages/envoy/internal/dispatch/usecases/asking",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dpopproof",
@@ -1144,6 +1147,7 @@ go_test(
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy:go_tree",  # keep
         "//packages/envoy/cmd/dispatch",  # keep
+        "//packages/envoy/cmd/dispatch-seed",  # keep
         "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
         "//packages/envoy/infra/core:go_files",  # keep
@@ -1174,6 +1178,13 @@ go_test(
                 "binaries": [{
                     "flags": [],
                     "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+                }],
+            },
+            {
+                "command": "dispatch-seed",
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
                 }],
             },
         ]),
@@ -1218,6 +1229,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/listseed",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/usecases/asking",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/gosource",

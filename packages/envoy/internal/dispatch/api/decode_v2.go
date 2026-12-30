@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 const uploadFilePart = "file"
@@ -57,7 +58,7 @@ type v2Decoder struct {
 	v2DecoderKey
 	arms     map[string]reflect.Type
 	query    core.QuerySchema
-	tooLarge *core.ApiError
+	tooLarge *apicode.Refused
 }
 
 var (
@@ -363,9 +364,8 @@ func (d *v2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Reque
 		}
 		return nil, err
 	}
-	var members map[string]json.RawMessage
-	if json.Unmarshal(data, &members) == nil {
-		decoded.Members = members
+	if err := json.Unmarshal(data, &decoded.Members); err != nil {
+		return nil, core.InvalidJSONBody(err)
 	}
 	decoded.Raw = data
 	decoded.Body = value.Elem().Interface()
@@ -378,6 +378,7 @@ type bodyInputRefusal struct {
 }
 
 func (e *bodyInputRefusal) Error() string { return e.refusal.Error() }
+
 func (e *bodyInputRefusal) Unwrap() error { return e.refusal }
 
 func (d *v2Decoder) armOf(path core.PathValues, data []byte) (reflect.Type, error) {
@@ -492,9 +493,12 @@ func decodeUploadForm(typ reflect.Type, values map[string][]string) (any, error)
 	if err != nil {
 		return nil, err
 	}
+	if refusal := core.UnstorableJSON("", fields); refusal != nil {
+		return nil, refusal
+	}
 	value := reflect.New(typ)
 	if err := json.Unmarshal(fields, value.Interface()); err != nil {
-		return nil, core.Errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %v", err)
+		return nil, core.Errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %s", core.JSONFaultText(err))
 	}
 	return value.Elem().Interface(), nil
 }
@@ -504,7 +508,7 @@ func uploadFields(typ reflect.Type, values map[string][]string) ([]byte, error) 
 	for index := range typ.NumField() {
 		field := typ.Field(index)
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if !core.PublicWireField(field) || name == "-" {
+		if !apiform.OnWire(field) || name == "-" {
 			continue
 		}
 		if name == "" {

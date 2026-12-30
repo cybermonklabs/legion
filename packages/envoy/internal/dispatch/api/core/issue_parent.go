@@ -15,13 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func parseIssueParent(raw json.RawMessage) (parent *string, provided bool, err error) {
-	return DecodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+	return apiform.TriState(raw, nil, func(raw json.RawMessage) (*string, error) {
 		var key string
 		if err := json.Unmarshal(raw, &key); err != nil {
 			return nil, Errorf(apicode.ParentInput, "parent must be an issue key or null")
@@ -106,7 +107,7 @@ func needsAddWaits(adds []string) IssueWaitsInput {
 	return IssueWaitsInput{targets: adds, Provided: true, field: blockedByMember}
 }
 
-func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string) error {
+func LockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string) error {
 	if err := store.ExecLockWait(ctx, tx, `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
 	`, project); err != nil {
@@ -139,7 +140,7 @@ func LockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller st
 		return err
 	}
 	for _, p := range ordered {
-		if err := lockProjectIssueDependencies(ctx, tx, p); err != nil {
+		if err := LockProjectIssueDependencies(ctx, tx, p); err != nil {
 			return err
 		}
 	}
@@ -212,6 +213,20 @@ func readDependencyKeys(ctx context.Context, q Queryer, keys []string) ([]depend
 		return nil, fmt.Errorf("read the projects of the parent and the targets: %w", err)
 	}
 	return named, nil
+}
+
+func IssuesVisibleTo(ctx context.Context, q Queryer, caller string, keys []string) (map[string]bool, error) {
+	named, err := readDependencyKeys(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	seen, credential := ReferenceSeen(ctx), ListedCredential(ctx, caller)
+	visible := make(map[string]bool, len(named))
+	for _, issue := range named {
+		visible[issue.key] = issue.project != "" && seen(issue.project) &&
+			(caller == "" || access.CredentialCovers(credential, issue.project, issue.private))
+	}
+	return visible, nil
 }
 
 func parentNotFound(parent string) error {
@@ -507,7 +522,6 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 	return err
 }
 
-// refuseBlockedByTargets refuses waits' targets, keys a write links issue to, where one is issue
 func refuseBlockedByTargets(ctx context.Context, q Queryer, issue, project, caller string, waits IssueWaitsInput) error {
 	targets := waits.targets
 	if slices.Contains(targets, issue) {
@@ -518,7 +532,7 @@ func refuseBlockedByTargets(ctx context.Context, q Queryer, issue, project, call
 		if err != nil {
 			return err
 		}
-		if targetProject == "" {
+		if targetProject == "" || waits.absent[target] {
 			return waits.notFound(target)
 		}
 		if targetProject != project && caller != "" &&
@@ -559,14 +573,13 @@ func mergeNeeds(held, adds, removes []string) (issueNeedsChange, error) {
 		}
 	}
 	if count := len(held) + len(change.Added) - len(change.Removed); count > contracts.MaxIssueBlockers {
-		return issueNeedsChange{}, CountExceededError(apicode.BlockedByInput, "blocked_by", count, contracts.MaxIssueBlockers)
+		return issueNeedsChange{}, apiform.CountExceeded(apicode.BlockedByInput, "blocked_by", count, contracts.MaxIssueBlockers)
 	}
 	return change, nil
 }
 
-// the keys adds names alone (refuseBlockedByTargets), not the links the issue already holds: such
-func writeNeedsChange(ctx context.Context, tx pgx.Tx, issue, project, caller string, adds []string, change issueNeedsChange) error {
-	if err := refuseBlockedByTargets(ctx, tx, issue, project, caller, needsAddWaits(adds)); err != nil {
+func writeNeedsChange(ctx context.Context, tx pgx.Tx, issue, project, caller string, adds IssueWaitsInput, change issueNeedsChange) error {
+	if err := refuseBlockedByTargets(ctx, tx, issue, project, caller, adds); err != nil {
 		return err
 	}
 	if err := assertBlockersLeaveNoWaitPath(ctx, tx, issue, change.Added); err != nil {

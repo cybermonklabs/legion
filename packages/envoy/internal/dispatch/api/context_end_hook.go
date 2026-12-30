@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -11,7 +13,7 @@ const contextEndLine = "dispatch: test hook: a request's context ended while its
 
 func (s *server) routeOwnHandler(route core.ApiRoute) http.HandlerFunc {
 	handler := s.TestRouteHooked(route, route.Handler)
-	if s.Deps.TestHooksEnabled {
+	if s.Deps.TestHooks.Enabled {
 		return s.reportsContextEnd(handler)
 	}
 	return handler

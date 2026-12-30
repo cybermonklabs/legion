@@ -46,7 +46,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
 			strconv.Itoa(core.SearchBM25RescoreDepth) + " of each kind in its order again from their text, narrow, " +
 			"read from each kind's own index and scored from their text, or by that scan while the index over every " +
-			"kind is missing, or builtin, matched in the text index over every kind and ordered by how many of the " +
+			"kind is missing, author, read from the items of the author the search names for each kind of which at most " +
+			strconv.Itoa(contracts.SearchKindDepth) + " match, and as narrow for any other, or builtin, matched in the text index over " +
+			"every kind and ordered by how many of the " +
 			"query's words each holds, then Postgres's own rank, then the newest, where the database does not hold " +
 			"pg_textsearch; absent where the read failed before it chose one, and in a record an older build " +
 			"stored); the embed step holds calls besides (each HTTP call its query embedding sent to the " +
@@ -64,7 +66,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"statement_round_1 (its remaining wait for the reach read, walks and exact reads until the merge), " +
 			"statement_slowest_walk and statement_slowest_exact (the slowest single read of each, exact reads after a short walk " +
 			"and by counted codes included), then statement_round_2 (from the merge through the candidate statements until it leaves the queue). " +
-			"These times use us, microseconds. Both slowest steps always appear for a joined queue, zero where none ran, " +
+			"These times use us, microseconds. A search by an author counts before its keyword read, so its count's time is in bm25_read " +
+			"and it holds no statement_count; where an index that this needs is missing, it counts after the read, as any other search does. " +
+			"Both slowest steps always appear for a joined queue, zero where none ran, " +
 			"with no kind, project or item count. They hold full item wall times, including settings and any rollback, not sums over connections, " +
 			"and can overlap the other steps. The two round times start no earlier than conn 0's join after its count and embedding wait; " +
 			"where helpers already merged, round 1 is zero. Count, rounds and page do not overlap; their sum is at most statement, " +
