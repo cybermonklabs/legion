@@ -150,6 +150,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		laterDelete  bool
 		refused      bool
 		admission    string
+		worker       bool
 	}{
 		{name: "first_import", delivery: true},
 		{name: "continuation", continuation: true, delivery: true},
@@ -159,6 +160,11 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		{name: "refused_restart_after_a_release_left_the_sandbox", refused: true, unproved: "left"},
 		{name: "live_continuation_after_same_session_advances", continuation: true, live: "advanced"},
 		{name: "live_continuation_after_another_session_takes_the_claim", continuation: true, live: "replaced"},
+		// A run's claim may be any role's: the import ends the captured launch of whichever claim moved on.
+		{name: "worker_live_first_import_after_same_session_advances", worker: true, live: "advanced"},
+		{name: "worker_live_first_import_after_another_session_takes_the_claim", worker: true, live: "replaced"},
+		{name: "worker_live_continuation_after_same_session_advances", worker: true, continuation: true, live: "advanced"},
+		{name: "worker_live_continuation_after_another_session_takes_the_claim", worker: true, continuation: true, live: "replaced"},
 		{name: "released_continuation_after_a_refused_restart_advanced_the_generation", continuation: true, refused: true},
 		{name: "left_sandbox_deleted_by_a_later_release", delivery: true, laterDelete: true},
 		{name: "deleted_sandbox_with_forecast_absent", delivery: true, release: "no_forecast"},
@@ -183,8 +189,12 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			r.sup.deps.PendingTaskImport = func(ctx context.Context, c supervise.Claim) (bool, error) {
 				return pendingArchitectTaskImport(ctx, st, c)
 			}
-			owner := stoppedByRelease(t, claim.RoleArchitect)
-			owner.Token, owner.Issue, owner.Tree = mustClaimToken(t, custodyTestIssue, claim.RoleArchitect), custodyTestIssue, custodyTestIssue
+			role := claim.RoleArchitect
+			if tc.worker {
+				role = claim.RoleImplementer
+			}
+			owner := stoppedByRelease(t, role)
+			owner.Token, owner.Issue, owner.Tree = mustClaimToken(t, custodyTestIssue, role), custodyTestIssue, custodyTestIssue
 			if tc.unproved == "earlier" {
 				owner.Generation++
 			}
@@ -253,10 +263,10 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				t.Fatal(err)
 			}
 			legacy := fmt.Sprintf(`{
-				"claims":[{"token":%q,"role":"architect","state":"queued","session":%q,"generation":%d}],
+				"claims":[{"token":%q,"role":%q,"state":"queued","session":%q,"generation":%d}],
 				"runs":[{"task":"build","kind":"step","run":"open","generation":1,"entry":7,
 					"role":"implementer","claim":%q,"record":{"id":%q}}]%s
-			}`, owner.Token, owner.Session, owner.Generation, owner.Token, custodyTestAttempt, deliveries)
+			}`, owner.Token, owner.Role, owner.Session, owner.Generation, owner.Token, custodyTestAttempt, deliveries)
 			attempt := fmt.Sprintf(`{"id":%q,"task":"build","team_run":%q,"current":true,
 				"launches":[{"number":%d,"session":%q,"agent_key":%q,"binding_id":%q,"retired":%t}]}`,
 				custodyTestAttempt, team, owner.Generation, owner.Session, owner.Token, binding, tc.retired)
