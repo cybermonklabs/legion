@@ -167,9 +167,7 @@ var (
 	ReviewVersionMoved = both("REVIEW_VERSION_MOVED", http.StatusConflict)
 )
 
-var (
-	SpecForm = both("SPEC_FORM", http.StatusConflict)
-)
+var SpecForm = both("SPEC_FORM", http.StatusConflict)
 
 var (
 	SummaryInput = both("SUMMARY_INPUT", http.StatusBadRequest)
