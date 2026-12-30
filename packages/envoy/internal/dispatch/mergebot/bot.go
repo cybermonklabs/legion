@@ -276,6 +276,7 @@ func (b *Bot) Run(ctx context.Context) {
 // Step records pending judged passes in order, retaining a pass on any failed record.
 // It rechecks the latest evaluation's issue results after a lease-held window
 // pass, which can see a retracted result without issuing a new judgement.
+// It also retries a group whose recorded decision contains unread results.
 // Stage and land also advance staging work; only land advances tested-tree checks.
 func (b *Bot) Step(ctx context.Context) {
 	b.init()
@@ -300,7 +301,7 @@ func (b *Bot) Step(ctx context.Context) {
 			b.latest[repo] = seen
 		}
 	}
-	blocked := map[string]bool{}
+	attempted := map[string]bool{}
 	for _, repo := range repos {
 		for {
 			b.mu.Lock()
@@ -315,10 +316,12 @@ func (b *Bot) Step(ctx context.Context) {
 			if seen.at.After(b.lastSeen[repo]) {
 				b.lastSeen[repo] = seen.at
 			}
-			if !b.recordGroup(ctx, repo, seen) {
-				blocked[repo] = true
+			attempted[repo] = true
+			retry, err := b.recordGroup(ctx, repo, seen)
+			if err != nil {
 				break
 			}
+			seen.refresh = retry
 			b.latest[repo] = seen
 			b.mu.Lock()
 			queue = b.pending[repo]
@@ -334,9 +337,9 @@ func (b *Bot) Step(ctx context.Context) {
 		if mode == ModeOff || now.Sub(b.lastSeen[repo]) > ActiveFor {
 			continue
 		}
-		if !blocked[repo] {
-			if seen, held := b.latest[repo]; held && seen.refresh && b.recordGroup(ctx, repo, seen) {
-				seen.refresh = false
+		if seen, held := b.latest[repo]; held && seen.refresh && !attempted[repo] {
+			if retry, err := b.recordGroup(ctx, repo, seen); err == nil {
+				seen.refresh = retry
 				b.latest[repo] = seen
 			}
 		}
@@ -359,24 +362,24 @@ func (b *Bot) Step(ctx context.Context) {
 	}
 }
 
-func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool {
+func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unreadResults bool, err error) {
 	if b.Modes.Of(repo) == ModeDrain || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() {
-		return true
+		return false, nil
 	}
 	log := b.log().With("repo", repo)
 	latest, err := b.Store.LatestJudgement(ctx, repo)
 	if err != nil {
 		log.Error("dispatch: merge bot: read the latest judgement", "error", err)
-		return false
+		return false, err
 	}
 	if latest > seen.evaluation.Judgement {
-		return true
+		return false, nil
 	}
 	seen.evaluation.Admissions = approvalSubjects(seen.snapshot, seen.evaluation.Admissions)
 	id, err := uuid.NewV7()
 	if err != nil {
 		log.Error("dispatch: merge bot: make a group id", "error", err)
-		return false
+		return false, err
 	}
 	var excluded map[int][]string
 	var evidenceFor []int
@@ -389,12 +392,12 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 		excluded, err = b.Stagings.ExcludedHeads(ctx, repo, candidates)
 		if err != nil {
 			log.Error("dispatch: merge bot: read excluded heads", "error", err)
-			return false
+			return false, err
 		}
 		evidenceFor, err = b.Stagings.StagingEvidenceNumbers(ctx, repo)
 		if err != nil {
 			log.Error("dispatch: merge bot: read the in-flight and pending staging members", "error", err)
-			return false
+			return false, err
 		}
 	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
@@ -403,10 +406,13 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)
-		return false
+		return false, err
 	}
+	unreadResults = slices.ContainsFunc(group.LeftOut, func(left LeftOut) bool {
+		return left.Fact == LeftOutFactIssueResults || left.Fact == LeftOutFactOwnCI
+	})
 	if !inserted {
-		return true
+		return unreadResults, nil
 	}
 	members := make([]int, len(group.Members))
 	for k, m := range group.Members {
@@ -414,7 +420,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	}
 	log.Info("dispatch: merge bot: recorded the group it would build", "group", group.ID, "mode", group.Mode, "base", group.BaseSHA,
 		"members", members, "size", group.Size, "left_out", len(group.LeftOut), "waits", group.Waits)
-	return true
+	return unreadResults, nil
 }
 
 func approvalSubjects(s mergewindow.Snapshot, admissions []mergewindow.Admission) []mergewindow.Admission {
