@@ -1480,6 +1480,47 @@ def test_what_a_start_that_was_refused_depended_on(way: str, root: pathlib.Path,
     assert unasked == {}
 
 
+@pytest.mark.parametrize("shell", ["dash", "bash"])
+@pytest.mark.parametrize("line", ["of-path", "command -v of-path"])
+def test_where_a_shell_looks_for_a_program(shell: str, line: str, root: pathlib.Path, stages: Stages) -> None:
+    """In a PATH that it sets itself, which no variable of its own tells."""
+    for name, mode in {"one": 0o644, "two": 0o755}.items():
+        (root / name).mkdir()
+        (root / name / "of-path").write_text(SCRIPT)
+        (root / name / "of-path").chmod(mode)
+    (one,) = stages(f"import subprocess; subprocess.run([{shell!r}, '-c', 'PATH=$PWD/one:$PWD/two; {line}'])")
+    assert [one["may"].get(f"{name}/of-path", {}).get("run") for name in ("one", "two")] == [False, True]
+
+
+# As a program looks for another one by itself: the first place in PATH with a file that has the mode to run.
+LOOKS_ALONG_PATH = """
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+int main(int count, char **words) {
+    char path[4096], *places = strdup(getenv("PATH"));
+    struct stat s;
+    for (char *place = strtok(places, ":"); place; place = strtok(NULL, ":")) {
+        snprintf(path, sizeof path, "%s/%s", place, words[1]);
+        if (!stat(path, &s) && s.st_mode & 0111) return puts(path), 0;
+    }
+    return 1;
+}
+"""
+
+
+def test_where_a_program_looks_for_another_one(root: pathlib.Path, stages: Stages) -> None:
+    for name, mode in {"one": 0o644, "two": 0o755}.items():
+        (root / name).mkdir()
+        (root / name / "of-path").write_text(SCRIPT)
+        (root / name / "of-path").chmod(mode)
+    looks = compiled(root.parent, LOOKS_ALONG_PATH)
+    path = f"{root}/one:{root}/two:{os.environ['PATH']}"
+    (one,) = stages(f"import subprocess; subprocess.run([{looks!r}, 'of-path'])", PATH=path)
+    assert [one["may"].get(f"{name}/of-path", {}).get("run") for name in ("one", "two")] == [False, True]
+
+
 @pytest.mark.parametrize("way", ["subprocess.run([{!r}])", "os.system({!r})", "subprocess.run(['env', {!r}])"])
 def test_a_program_that_ran_may_be_run(way: str, root: pathlib.Path, stages: Stages) -> None:
     """Without that right the stage would do something else, or start another program of that name."""

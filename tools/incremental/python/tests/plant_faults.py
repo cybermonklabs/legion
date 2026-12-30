@@ -222,18 +222,18 @@ FAULTS = {
         "failed_for_the_new_name or asks_for_a_directory",
     ),
     "a failed call notes nothing": (
-        "else failed_at(errno, kind == 'g', what, dir, path, from);",
+        "else not_changed(errno, kind == 'g', what, dir, path, from);",
         "else left_out(what, dir, from);",
         "cell_of_the_table and mkdir and no",
     ),
     "a failed rename notes only its new name": (
-        "} else failed_at(error, 0, 0, od, old, from), failed_at(error, 1, 0, nd, new, from);",
-        "} else failed_at(error, 1, 0, nd, new, from);",
+        "} else not_changed(error, 0, 0, od, old, from), not_changed(error, 1, 0, nd, new, from);",
+        "} else not_changed(error, 1, 0, nd, new, from);",
         "cell_of_the_table and rename and no",
     ),
     "a failed link notes only its new name": (
-        "failed_at(error, 0, 0, od, old, from), failed_at(error, 0, 0, nd, new, from);",
-        "(void)old, failed_at(error, 0, 0, nd, new, from);",
+        "else failed_at(error, 0, 0, od, old, from), not_changed(error, 0, 0, nd, new, from);",
+        "else (void)old, not_changed(error, 0, 0, nd, new, from);",
         "cell_of_the_table and link and no",
     ),
     "a directory that was not empty is no listing": (
@@ -307,8 +307,8 @@ FAULTS = {
         "look_of_python_in_the_process",
     ),
     "a look that found something notes nothing": (
-        "    if (answer >= 0) note_at('l', LOOKS, dir, path, from);\n    else if",
-        "    if (0) note_at('l', LOOKS, dir, path, from);\n    else if",
+        "        note_at('l', LOOKS, dir, path, from);\n        struct stat s;",
+        "        struct stat s;",
         "cell_of_the_table and yes and (stat or access)",
     ),
     "a readlink that found what is no link notes nothing": (
@@ -322,20 +322,19 @@ FAULTS = {
         "cell_of_the_table and tmpfile and yes",
     ),
     "a place along PATH where no program was notes nothing": (
-        "if (got == -ENOENT || got == -ENOTDIR) failed_at((int)-got, 0, 0, AT_FDCWD, into, NULL);\n"
-        "            else note_at('l', 0, AT_FDCWD, into, NULL);",
-        "(void)got;",
-        "cell_of_the_table and path and yes",
+        "if (can_start(AT_FDCWD, into, 0)) return 1;",
+        "if (!K4(SYS_faccessat, AT_FDCWD, into, X_OK, 0)) return 1;",
+        "(cell_of_the_table and path and yes) or refused_depended",
     ),
     "a failed exec notes nothing": (
-        "    if (me) failed_at(before, 0, 0, AT_FDCWD, path, NULL);\n    errno = before;",
+        "    if (me) not_started(before, AT_FDCWD, path);\n    errno = before;",
         "    errno = before;",
-        "cell_of_the_table and (execve or execv or execl) and no",
+        "(cell_of_the_table and (execve or execv or execl) and no) or refused_depended",
     ),
     "a failed spawn notes nothing": (
-        "if (answer && path && listening()) failed_at(answer, 0, 0, AT_FDCWD, path, NULL);",
+        "if (answer && path && listening()) not_started(answer, AT_FDCWD, path);",
         "(void)0;",
-        "cell_of_the_table and posix_spawn and no",
+        "(cell_of_the_table and posix_spawn and no) or (refused_depended and posix_spawn)",
     ),
     "a walk from a path that is not there notes nothing": (
         "if (answer == -1) failed_at(errno, 0, 0, AT_FDCWD, path_, NULL);",
@@ -542,19 +541,64 @@ FAULTS = {
         "somebody_else_took",
     ),
     "an open for writing that was refused notes nothing": (
-        "if (refused(error) && path) note_rights(",
+        "if (refused(error) && path && !closed_above(error, dir, path, from))\n        note_rights(",
         "if (0) note_rights(",
         "which_rights",
     ),
     "a change of names that was refused notes nothing": (
-        "if (refused(error) && !(what & (LOOKS | OPENS | CUTS))) note_rights(",
-        "if (0) note_rights(",
+        "if (refused(error)) note_rights(W_OK, 0, 1,",
+        "if (0) note_rights(W_OK, 0, 1,",
         "which_rights",
     ),
     "a change of names that was refused is for the name": (
         "if (size > 0 && names) size = without_last_name(room, size);",
         "",
         "which_rights",
+    ),
+    "a directory that may not be searched is not noted": (
+        "if (error != EACCES || !path || K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW) != -EACCES) return 0;",
+        "(void)s, (void)error;\n    if (path) return 0;",
+        "refused_depended",
+    ),
+    "a program that may not be run is only looked at": (
+        "if (K4(SYS_faccessat, dir, path, X_OK, 0)) return note_rights(X_OK, 0, 0, dir, path, NULL), 0;",
+        "if (K4(SYS_faccessat, dir, path, X_OK, 0)) return note_at('l', 0, dir, path, NULL), 0;",
+        "refused_depended",
+    ),
+    "nobody looks for the program that a program names to run it": (
+        "int can = !next || !*next || can_start(AT_FDCWD, next, depth + 1);",
+        "int can = 1;\n    (void)next;",
+        "refused_depended",
+    ),
+    "a program that names one which can't start is not noted": (
+        "if (!can) note_at('r', 0, dir, path, NULL);",
+        "",
+        "refused_depended",
+    ),
+    "a program in a format that nobody knows is not noted": (
+        "    note_at('r', 0, dir, path, NULL);\n    if (error != ENOEXEC)",
+        "    if (error != ENOEXEC)",
+        "refused_depended",
+    ),
+    "a start that failed for a cause that nobody knows is silent": (
+        "if (error != ENOEXEC) say_whole(",
+        "if (0) say_whole(",
+        "nobody_knows_why",
+    ),
+    "the interpreter of a program that ran could be run by anybody": (
+        "if (!installed(at) && K4(SYS_faccessat, AT_FDCWD, at, X_OK, 0) == 0) note_rights(",
+        "if (0) note_rights(",
+        "that_ran_may",
+    ),
+    "a file that a shell found as it looked for a program could be run by anybody": (
+        "(is_plain_shell() || in_a_place_for_programs(path))",
+        "in_a_place_for_programs(path)",
+        "a_shell_looks",
+    ),
+    "a program looks along PATH, and nobody says whether what it found may be run": (
+        "(is_plain_shell() || in_a_place_for_programs(path))",
+        "is_plain_shell()",
+        "a_program_looks",
     ),
     "rights that a program set are not noted": (
         "case SETS: if (answer >= 0) note_at('t', LOOKS, dir, path, from); ",

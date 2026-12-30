@@ -56,7 +56,7 @@
 //                          or a truncate, for what is there, and for the directory where nothing is there or a call was to
 //                          change its names. 10 where a program that was to start may not be run, and for the first
 //                          directory on the way to a path that may not be searched; 1 for a program's interpreter, and
-//                          for what dash can run of what it finds in PATH. Not where nothing was found. The l of the
+//                          for each file that a shell or a program which looks along PATH found. Not where nothing was found. The l of the
 //                          same look stays beside it. A forked process says so of what Python asked there (watch_note)
 //   t <path>               a name whose rights were set (chmod), after the call, where it worked
 //   v                      a variable asked for
@@ -706,13 +706,21 @@ static int in_a_place_for_programs(const char *path) {
     return 0;
 }
 
-// After a look: s where it found nothing, l where it found something. Of a name in a place for programs, a program that looks
-// takes the mode too, and goes on to the next place where the file may not be run, as dash does.
+// Whether this program is a shell that looks for programs by their mode, in a PATH of its own that no variable tells: dash.
+static int is_plain_shell(void) {
+    const char *name = program_invocation_short_name;
+    return name && (!strcmp(name, "sh") || !strcmp(name, "dash"));
+}
+
+// After a look: s where it found nothing, l where it found something. A program that looks for another one by its name takes
+// the mode of a file too, and goes on to the next place where it may not be run: so that is noted beside.
 static long looked(long answer, int dir, const char *path, const void *from) {
     int error = errno;
     if (answer >= 0) {
         note_at('l', LOOKS, dir, path, from);
-        if (!in_stage && in_a_place_for_programs(path))
+        struct stat s;
+        if (!in_stage && listening() && path && (is_plain_shell() || in_a_place_for_programs(path))
+            && !K4(SYS_newfstatat, dir, path, &s, 0) && S_ISREG(s.st_mode))
             note_rights(X_OK, K4(SYS_faccessat, dir, path, X_OK, 0) == 0, 0, dir, path, from);
     } else if (error == ENOENT || error == ENOTDIR) note_at('s', LOOKS, dir, path, from);
     else closed_above(error, dir, path, from);
