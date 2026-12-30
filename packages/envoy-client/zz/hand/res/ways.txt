@@ -1,0 +1,120 @@
+1|2|Both callers leave out what stands in the row and is not gone, so an entry of the same key is always a gone one.
+6|3|An absent `at` and an `at` of undefined mean the same to each caller.
+9|2|A row that is not paused never has an open call behind a held place: only a "not now" makes such a place, and that pauses the row until nothing behind it is open.
+15|3|The entry at `index` itself is the one just put off, and `which` names gaps only, so equality is never asked of an entry that could move past itself.
+18|2|`queue` holds back only the keys that it has just put, and those wait.
+26|3|The type of a waiting, put-off or gone place has no `old`, and nothing reads it there.
+32|3|The type checker needs it: only an open place has a `call`.
+34|3|The type checker needs it: a map's `get` can give undefined. A refusal that is no longer pending takes no pace.
+37|3|The call itself is out of `attempts` before the line, so equality never comes.
+45|3|The call itself is dropped before the line, so equality never comes.
+47|3|The type checker needs it: only a refusal has a `messageId`. Two entries of one kind are both refusals.
+49|2|`callList` clears `follows.open` before each list, so nothing reads what this clears.
+50|2|As line 49.
+51|2|As line 49.
+52|2|The early return only saved the copy of a set.
+53|2|The codec lets `mailbox_id` stand only beside `other_mailbox`.
+56|3|The type checker needs it: `mailbox_id` is optional in the type of a refusal.
+57|2|Before the first mailbox there is no refusal, copy, number at the host or pause of a mailbox to forget.
+59|2|The codec lets `retry_after_ms` stand only beside `unavailable`.
+60|3|The type checker needs it: `retry_after_ms` is optional in the type of a refusal.
+65|2|As line 59.
+66|3|As line 60.
+70|3|The type checker needs it: the answers of the other calls have no `status`.
+72|3|As line 69.
+74|2|An answer without `status` has the status undefined, and that is none of the three names.
+81|2|The first `stored` that counts always answers a sign-in, since no other list goes before one is stored.
+83|2|As line 57.
+88|3|The type checker needs it: a read from the start has no number, and undefined is less than nothing.
+89|3|The type checker needs it: a page can leave the own mailbox out, and undefined is more than nothing.
+92|3|The type checker needs it: without a demand both sides leave none.
+94|2|A page without the own mailbox comes during the pause only from a read for a mailbox that was left or for a recovery, and both go whatever the pause says until a page names the own mailbox.
+97|2|Nobody reads the mailbox of a gap that waits.
+98|3|The type checker needs it: only copies are ever gone.
+100|2|A gone copy waits for a read from the start, and the first page that reaches it brings it again or forgets it, so none lies at or below the number that a later read names.
+101|2|As line 100.
+102|2|As line 100.
+103|2|A page without `more` and without a wait reaches the end of the own mailbox, so each gone copy lies within its `through` anyway.
+104|2|As line 103.
+105|3|The type checker needs it: `through` can leave the own mailbox out.
+106|2|As line 103.
+111|3|The type checker needs it: after an acknowledgement a place stands, or the receipt was of a mailbox that is gone.
+114|3|The type checker needs it: a number below nothing sent is no lower answer.
+115|3|Both sides give the same: without it a lane that can go at once is marked as a repair, and that mark changes nothing for a lane without a wait.
+117|2|A refusal that is out is dropped with the mailbox that was left and with the first answer to it, so each that is still out has its entry.
+118|3|The type checker needs it: only a refusal has a `messageId`.
+119|2|`step` calls it only before the end is sent.
+120|2|`callEnds` runs first and sends the end from `sendAt` on, so the time is always before it here.
+123|2|As line 120.
+124|2|`retryList` gives the same where nothing is open.
+125|2|`readWanted` gets `listDue`, and there is a first list wherever no sign-in is owed.
+126|2|As line 125.
+127|2|As line 125.
+129|2|As line 120.
+131|2|As line 120.
+138|2|`newestHandled` takes null itself.
+139|3|The type checker needs it: no log has the empty name.
+144|2|A fault in the library: it made a stop wait for the newest try of a receipt that an older try had confirmed (EN1). What is not confirmed is owed by `hasReceipt` already.
+145|2|A fault in the library: with a sign-in owed, the lane of the reads kept an old silence although nothing was left to read (rule 12). How long the sign-in lasts, the lane of the list says.
+146|2|`step` and `callEnds` call it only before the end is sent.
+147|3|The type checker needs it: a mailbox that is read has its name.
+150|2|As line 146.
+151|2|`step` asks `hasEnded` first, and that is true from `last` on.
+152|2|As line 151.
+153|2|While the connection is down the mailbox is not read, and both calls ask that themselves.
+154|2|Before `sendAt` both calls go a few lines later in the same step.
+158|2|`answered` is set at once where the end is not for good.
+159|3|The type checker needs it: an end that is not answered has its list.
+162|3|The type checker needs it: the mailbox has moved, so it has a name.
+163|2|As line 57.
+164|3|The type checker needs it: the mailbox has a name once a copy of it was given.
+165|3|As line 164.
+166|2|`queue` gets copies alone, and its type now says so.
+167|2|As line 166.
+168|3|The type checker needs it: a gap has no `seq`.
+170|3|Two copies of one mailbox have two numbers.
+172|3|The type checker needs it: a map's `get` can give undefined.
+176|3|The type checker needs it: such a word is never in the row, since `ingest` ends it at once.
+178|3|The type checker needs it: only a copy has a reading.
+186|3|The type checker needs it: a copy without a `message_id` gives undefined either way.
+187|3|The type checker needs it: no entry has the key undefined.
+190|2|`isNext` asks `isComplete` itself.
+192|2|A live copy is taken only where no more is to be read, and by then a page has brought or forgotten each gone copy.
+194|2|As line 57.
+195|3|The type checker needs it: `isNext` gives and knows no gap.
+197|3|As line 195.
+199|3|Both sides give the same: at the very time the entry is kept or not, and `queue` asks the same question again.
+202|2|While the connection is down the mailbox is not read.
+205|2|Only copies of the present mailbox wait in the row: one of a mailbox that was left is open or gone.
+206|3|With both numbers equal the same number is written.
+207|3|The type checker needs it: `unreadable` has no `format`.
+209|3|The type checker needs `at !== undefined`, and undefined is later than nothing. `Number.isFinite` is out, by line 211.
+210|3|As line 209.
+211|2|Each time comes from the clock and a finite pause, and the clock takes a time without an end.
+212|3|The type checker needs it, now that `receiptOf` gives null to it (line 138).
+214|3|An absent `blockedAt` and one of undefined mean the same.
+215|3|With both times equal the waits end together.
+216|3|The type checker needs it: a try that is out has set the wait.
+217|3|The type checker needs it: no time is later than undefined, and the pace that comes from a later try has a wait.
+219|3|The type checker needs it: a call that rests has gone out before, so it has a wait.
+226|3|The type checker needs it: a receipt that is answered has a wait.
+227|2|The lane is not closed there and no repair is marked while a receipt is out, so the wait is all it has.
+228|3|The type checker needs it: a try that is out has set the wait.
+236|3|The type checker needs it: only a topic that waits can stand still.
+239|3|The type checker needs it: nothing is at the host before there is a mailbox.
+241|2|`presence` is set only once the end is sent.
+248|3|The type checker needs it: undefined is more than nothing, as 0 is.
+250|3|The type checker needs it: no mailbox has the empty name.
+253|2|The state holds no number without an end.
+254|2|As line 253.
+255|2|As line 253.
+256|2|As line 253.
+267|3|The type checker needs it: no number is more than undefined.
+284|3|The type checker needs it: no time is at or after undefined.
+287|3|As line 284.
+290|2|A fault in the library: a lane rests without a wait only where nothing was owed, and that is no standstill (rule 12).
+291|2|As line 290.
+294|3|The type checker needs it: undefined is not finite either.
+295|3|As line 294.
+296|3|As line 294.
+297|3|The type checker needs it: `stampChanges` gives each topic that waits its time.

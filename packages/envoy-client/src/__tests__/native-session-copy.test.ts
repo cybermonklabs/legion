@@ -229,6 +229,10 @@ for (const source of ["page", "live"] as const) {
     expect(rig.calls("refuse")).toHaveLength(2);
     for (const act of rig.calls("refuse"))
       expect(act).toMatchObject({ request: { request: { reason: { kind: "host_refused" } } } });
+    expect(rig.acts.flatMap((act) => (act.kind === "line" ? [act.what] : []))).toEqual([
+      "host_refused",
+      "host_refused",
+    ]);
     const first = rig.calls("refuse")[0];
     const second = rig.calls("refuse")[1];
     if (first === undefined || second === undefined) throw new Error("no refusals");
@@ -283,7 +287,7 @@ for (const source of ["page", "live"] as const) {
         },
       });
       const lines = rig.acts.filter((act) => act.kind === "line" && act.messageId === "m2");
-      expect(lines).toHaveLength(1);
+      expect(lines).toMatchObject([{ what: `agent_input_refused:${reason}` }]);
       expect(JSON.stringify(lines)).not.toContain("body");
       rig.word("m1", "handled").word("m3", "handled");
       expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);

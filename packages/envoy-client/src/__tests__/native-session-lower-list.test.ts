@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { SessionList } from "@legion/contracts/envoy-native";
 import {
   copy,
   known,
@@ -192,7 +193,10 @@ test("LO11, last run: a topic whose save is slow outlives a restart after any st
       ),
       ...host.options.changes,
     ];
-    let rig = host.start().answer("list", { ...STORED, list: before }).answer("mail", page());
+    let rig = host
+      .start()
+      .answer("list", { ...STORED, list: before })
+      .answer("mail", page());
     host.saveAll(rig);
     host.change(rig, [follow]);
     rig.answer("list", {
@@ -205,16 +209,14 @@ test("LO11, last run: a topic whose save is slow outlives a restart after any st
       left -= 1;
       step();
     };
-    goOn(() =>
-      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run()
-    );
+    goOn(() => rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run());
     goOn(() => rig.answer("list", { status: "changed", context_id: "c", list: lower }));
     while (left > 0 && rig.state.saving !== undefined) goOn(() => host.save(rig));
     goOn(() => host.whole(rig, topics()));
     while (left > 0 && rig.state.saving !== undefined) goOn(() => host.save(rig));
     if (left > 0) steps = stop - left;
     rig = host.start();
-    let standing = lower;
+    let standing: SessionList = lower;
     for (let calls = 0; calls < 8; calls += 1) {
       standing = serve(rig, standing);
       if (rig.state.whole !== undefined) host.whole(rig, topics());

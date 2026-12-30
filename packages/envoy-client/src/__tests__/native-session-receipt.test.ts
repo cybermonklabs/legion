@@ -62,21 +62,25 @@ for (const order of orders([1, 2, 3, 4, 5])) {
 test("RC1: a receipt cannot pass an open copy and handled can lie beyond the place", () => {
   const rig = new Rig().start().answer("mail", page([copy(1), copy(2), copy(3)]));
   rig.word("m3", "handled");
-  expect(rig.last("receipt").request).toMatchObject({
-    verb: "receipt",
-    request: expect.objectContaining({
-      places: new Map(),
-      handled: expect.objectContaining({ message_id: "m3", log_seq: 30n, log_id: "l1" }),
-    }),
-  });
+  expect(rig.last("receipt").request).toEqual(
+    expect.objectContaining({
+      verb: "receipt",
+      request: expect.objectContaining({
+        places: new Map(),
+        handled: expect.objectContaining({ message_id: "m3", log_seq: 30n, log_id: "l1" }),
+      }),
+    })
+  );
   rig.answer("receipt", { mailbox_id: "m1", log_id: "l1", places: new Map() });
   rig.word("m1", "handled");
-  expect(rig.last("receipt").request).toMatchObject({
-    verb: "receipt",
-    request: expect.objectContaining({
-      places: new Map([[session, { seq: 1n, log_seq: 10n, log_id: "l1" }]]),
-    }),
-  });
+  expect(rig.last("receipt").request).toEqual(
+    expect.objectContaining({
+      verb: "receipt",
+      request: expect.objectContaining({
+        places: new Map([[session, { seq: 1n, log_seq: 10n, log_id: "l1" }]]),
+      }),
+    })
+  );
 });
 
 test("RC2: forty copies behind a never-ending first call are given once with sixteen slots", () => {
@@ -263,7 +267,11 @@ test("RC7: a refused message that a page shows once more under a higher number i
   const rig = new Rig().start().answer("mail", page([copy(1)]));
   rig.word("m1", "never").answer("refuse", { status: "refused" });
   rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(5n) }).run();
-  expect(rig.last("mail").request).toMatchObject({ request: { after: new Map([[session, 1n]]) } });
+  expect(rig.last("mail").request).toEqual(
+    expect.objectContaining({
+      request: expect.objectContaining({ after: new Map([[session, 1n]]) }),
+    })
+  );
   const places = new Map([[session, { seq: 5n, log_seq: 50n, log_id: "l1" }]]);
   rig.answer("receipt", { mailbox_id: "m1", log_id: "l1", places });
   rig.answer("mail", page([copy(5, { message_id: "m1" })], 5n));
@@ -325,13 +333,15 @@ test("RC12: project_removed is automatic, not handled by the host", () => {
   const rig = new Rig().start().answer("mail", page([copy(1, { kind: "project_removed" })]));
   expect(rig.given()).toEqual([]);
   expect(rig.acts).toContainEqual({ kind: "project-removed", messageId: "m1", project: "ACME" });
-  expect(rig.last("receipt").request).toMatchObject({
-    verb: "receipt",
-    request: expect.objectContaining({
-      handled: null,
-      places: new Map([[session, { seq: 1n, log_seq: 10n, log_id: "l1" }]]),
-    }),
-  });
+  expect(rig.last("receipt").request).toEqual(
+    expect.objectContaining({
+      verb: "receipt",
+      request: expect.objectContaining({
+        handled: null,
+        places: new Map([[session, { seq: 1n, log_seq: 10n, log_id: "l1" }]]),
+      }),
+    })
+  );
 });
 
 test("RC12: a refused unreadable copy never replaces the host's actual handled id", () => {
@@ -400,13 +410,15 @@ for (const hiddenTail of [false, true]) {
 test("RC14: an empty visible page is receipted immediately with its own through", () => {
   const rig = new Rig().start().answer("mail", page([], 43n));
   expect(rig.calls("receipt")).toHaveLength(1);
-  expect(rig.last("receipt").request).toMatchObject({
-    verb: "receipt",
-    request: expect.objectContaining({
-      handled: null,
-      places: new Map([[session, { seq: 43n, log_seq: 430n, log_id: "l1" }]]),
-    }),
-  });
+  expect(rig.last("receipt").request).toEqual(
+    expect.objectContaining({
+      verb: "receipt",
+      request: expect.objectContaining({
+        handled: null,
+        places: new Map([[session, { seq: 43n, log_seq: 430n, log_id: "l1" }]]),
+      }),
+    })
+  );
   ack(rig);
   for (let hour = 1; hour <= 73; hour++)
     rig

@@ -215,6 +215,19 @@ describe("rule 10: a heartbeat's removal counts for nothing while an open list a
     expect(words(next)).toEqual([OFF, BACK]);
   });
 
+  test("one that went out after the save and names the topic no more ends the word saved", () => {
+    const asked = answer(newFollows({ changes: [], isNew: false }), { status: "no_list" });
+    const { state } = send(tell(wholeListAfterMark(asked, [marked()])));
+    for (const [isSavedFirst, topics] of [
+      [true, []],
+      [false, ["T"]],
+    ] as const) {
+      const sent = isSavedFirst ? saved(state) : state;
+      const heard = beat(saved(state), 11, {}, sent);
+      expect(nextList(retryList(heard), 0)?.saved).toEqual([...topics]);
+    }
+  });
+
   test("a list that is stored with the topic ends the word saved too, though that notice was saved after the call went out", () => {
     const asked = answer(newFollows({ changes: [], isNew: false }), { status: "no_list" });
     const { state, call } = send(tell(wholeListAfterMark(asked, [marked()])));

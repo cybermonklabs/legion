@@ -1,5 +1,19 @@
 import { expect, test } from "bun:test";
-import { blocked, canGo, named, opened, reconnect, regular, sent } from "../native/session-waits";
+import {
+  answered,
+  blocked,
+  canGo,
+  idle,
+  isClosed,
+  named,
+  opened,
+  reconnect,
+  regular,
+  sent,
+  unmoved,
+} from "../native/session-waits";
+
+const none = () => 0;
 
 test("HB4: answer and reconnect restart shared waits without losing the original standstill", () => {
   let pace = sent({}, 1, 0, () => 0);
@@ -62,4 +76,58 @@ test("FO24 v34: the shared growing retry preserves its quarter jitter", () => {
     expect(canGo(pace, now + pause * 1.25)).toBe(true);
     now += pause * 1.25;
   }
+});
+
+test("rule 11: a shorter wait that is named later shortens no longer one, and the silence begins behind both", () => {
+  expect(named(named({}, 60_000, 0, none), 1_000, 10_000, none)).toEqual({
+    wait: { since: 0, missingSince: 60_000, tries: 0, until: 60_000 },
+    closedUntil: 60_000,
+  });
+});
+
+test("rule 11: a wait that is named is over at its very end", () => {
+  const { closedUntil, ...rest } = named({}, 60_000, 0, none);
+  expect(isClosed({ ...rest, closedUntil }, 59_999)).toBe(true);
+  expect(isClosed({ ...rest, closedUntil }, 60_000)).toBe(false);
+  expect(opened({ ...rest, closedUntil }, 60_000)).toEqual({});
+});
+
+test("rule 11: the regular beat hurries no call that does not rest", () => {
+  const pace = sent({}, 1, 0, none);
+  expect(regular(pace, 1_000)).toEqual(pace);
+});
+
+test("RD8: a call that rested goes with the regular beat, keeps its standstill and a named wait, and pauses five seconds again", () => {
+  const twice = sent(sent({}, 1, 0, none), 2, 5_000, none);
+  const open = regular(blocked({ ...twice, closedUntil: 60_000 }, 6_000), 30_000);
+  expect(open).toEqual({
+    wait: { call: 2, since: 0, missingSince: 0, tries: 0, until: 60_000 },
+    closedUntil: 60_000,
+  });
+  expect(sent(open, 3, 60_000, none).wait?.until).toBe(65_000);
+});
+
+test("rule 13: an answer to an older try leaves the newer one its pause, and the next one is five seconds again", () => {
+  const twice = sent(sent({}, 1, 0, none), 2, 5_000, none);
+  const pace = answered(twice, 6_000);
+  expect(pace).toEqual({
+    wait: { call: 2, since: 6_000, missingSince: 6_000, tries: 0, until: 15_000 },
+  });
+  expect(sent(pace, 3, 15_000, none).wait?.until).toBe(20_000);
+});
+
+test("rule 12: an answer that brings nothing keeps the standstill and the wait that is named", () => {
+  const before = named({}, 60_000, 0, none);
+  expect(unmoved(before, opened(before, 10_000), 10_000)).toEqual(before);
+});
+
+test("rule 12: a call that nothing asks for has no silence before its wait ends, and rests on after bad_request", () => {
+  const twice = { ...sent(sent({}, 1, 0, none), 2, 5_000, none), closedUntil: 7_000 };
+  expect(idle(twice, 6_000)).toEqual({
+    wait: { call: 2, since: 15_000, missingSince: 15_000, tries: 0, until: 15_000 },
+    closedUntil: 7_000,
+  });
+  const resting = blocked(twice, 6_000);
+  expect(idle(resting, 6_000)).toEqual(resting);
+  expect(idle(resting, 20_000)).toEqual(resting);
 });
