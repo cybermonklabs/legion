@@ -2386,6 +2386,8 @@ case $verb in
       *"select version()"*) echo 'PostgreSQL 18.6 (fake)' ;;
       *"show all"*) echo 'max_connections|800|Sets the maximum number of concurrent connections.' ;;
       *"select coalesce(json_agg(version order by version)"*) echo '[121,20261101182501]' ;;
+      *"select to_regclass('public.search_upkeep_state') is not null"*) echo t ;;
+      *"from public.search_upkeep_state"*) echo t ;;
       *"max(version)"*) echo 20261101182501 ;;
       # The seed's counts: every key of common.sh's SEED_COUNTS_SQL (FAKE_DIR/seed-counts.sql) is
       # answered only for exactly that query, so a cluster.sh that counts less than stack.sh does
@@ -2594,7 +2596,9 @@ case $verb in
       # lines stamped as loadgen's logger stamps them, a second apart from the read on.
       "cat /work/logs/copy-seed-finish.log")
         i=0
-        for line in "waiting for Dispatch's search_items_fill: the rebuild of search_items" 'search_items_fill settled' \
+        for line in "waiting for a server with the job search upkeep to end Dispatch's search_upkeep: its first count" \
+          'search_upkeep count: {"first_read":"2026-12-30T10:00:00Z","active_at_first_read":false,"starts":["2026-12-30T10:00:02Z"],"counts_started":1,"activated_at":"2026-12-30T10:47:00Z"}' \
+          "waiting for Dispatch's search_items_fill: the rebuild of search_items" 'search_items_fill settled' \
           "waiting for Dispatch's meaning_vectors: each partition's graph at the multiple" 'meaning_vectors settled' \
           "waiting for Dispatch's term statistics refresh to write every project's totals (search_term_totals)" 'the seed is finished'; do
           printf '%s loadgen seed-finish: %s\n' "$(date -u -d "@$((EPOCHSECONDS + ++i))" '+%Y/%m/%d %H:%M:%S.250000')" "$line"
@@ -3858,6 +3862,7 @@ case $sql in
     table=${table%%\'*}
     if [[ " ${FAKE_READY_ABSENT:-} " == *" $table "* ]]; then echo f; else echo t; fi
     ;;
+  "select marking and activated_at is not null from public.search_upkeep_state") echo "${FAKE_UPKEEP_COUNTED:-t}" ;;
   "with parts as ("*)
     echo "${FAKE_READY_GRAPHS:-ready}"
     ;;
@@ -4811,6 +4816,10 @@ mark=$(wc -l <"$fake/kubectl.log")
 FAKE_QUIET=1 run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
 ((RC == 0)) || fail "replay-prepare exited $RC"
 logged_after "$mark" pg_restore || fail "replay-prepare made its template without restoring the seed"
+in_order "serves=$(kline_after "$mark" 'scale deployment dispatch --replicas 1')" "count=$(kline_after "$mark" 'replay-first-count')" \
+  "template=$(kline_after "$mark" 'rename to dispatch_replay')"
+grep -q '^replay-first-count /work/loadgen seed-finish .*-only search_upkeep' "$fake/runner-starts" ||
+  fail "replay-prepare made its template with no wait for the search upkeep's first count: $(cat "$fake/runner-starts")"
 prepared=$(<"$run_dir/replay-prepared.json")
 mark=$(wc -l <"$fake/kubectl.log")
 run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
@@ -5330,6 +5339,30 @@ pass "a paused seed fill is refused without starting a server"
 
 (
   source "$cluster"
+  RUN_DIR=$tmp/seed-finish-bound STATE=$tmp/seed-finish-bound/state.json
+  mkdir -p "$RUN_DIR"
+  printf '{}\n' >"$STATE"
+  copy_load_state() { :; }
+  copy_image_migrated() { return 1; }
+  runner_start() { :; }
+  runner_wait() { echo "$ended"; }
+  for ended in 1 timeout; do
+    for wait in prepare_seed_vectors copy_seed_finish; do
+      PREPARE_GRAPH_BUILD_TIMEOUT=2h
+      ! ("$wait") >"$RUN_DIR/$wait.log" 2>&1 || fail "$wait took a seed-finish that ended with $ended"
+      grep -F "ended with $ended; see " "$RUN_DIR/$wait.log" | grep -qF -- '--graph-build-timeout 2h' ||
+        fail "$wait of a prepare does not name the flag that bounds its waits: $(cat "$RUN_DIR/$wait.log")"
+    done
+    PREPARE_GRAPH_BUILD_TIMEOUT=""
+    ! (copy_seed_finish) >"$RUN_DIR/copy.log" 2>&1 || fail "a copy took a seed-finish that ended with $ended"
+    grep -qF "ended with $ended; see " "$RUN_DIR/copy.log" && ! grep -qF -- '--graph-build-timeout' "$RUN_DIR/copy.log" ||
+      fail "a plain copy names a flag that it does not take: $(cat "$RUN_DIR/copy.log")"
+  done
+) || exit 1
+pass "a prepare that stops in a seed-finish names --graph-build-timeout, and a plain copy does not"
+
+(
+  source "$cluster"
   RUN=writer-control RUN_DIR=$tmp/prepare-writer STATE=$tmp/prepare-writer/state.json COPY_DIR=/work/copy
   mkdir -p "$RUN_DIR"
   printf '%s\n' '{"restore":{"snapshot":"snapshot","build_started_at":"started"},"dispatch_env":{"DISPATCH_EXAMPLE":"on"},"fill_resumes":{"source":{"backup_ref":"gs://example/dump/"}}}' >"$STATE"
@@ -5342,7 +5375,7 @@ pass "a paused seed fill is refused without starting a server"
   PREPARE_GUARD_BEFORE=refused PREPARE_GUARD_AFTER=passed PREPARE_SEARCH_NEXT=f PREPARE_SEARCH_OLD=f
   jq -cn '{payload:("x" * 150000)}' >"$RUN_DIR/payload.json"
   PREPARE_GRAPH_DROP=$(cat "$RUN_DIR/payload.json")
-  PREPARE_SEARCH_BUILD=$PREPARE_GRAPH_DROP PREPARE_BEFORE_WRITES="[$PREPARE_GRAPH_DROP]"
+  PREPARE_SEARCH_BUILD=$PREPARE_GRAPH_DROP PREPARE_BEFORE_WRITES="[$PREPARE_GRAPH_DROP]" PREPARE_FIRST_COUNT=null
   PREPARE_DATABASES='["dispatch","postgres"]' PREPARE_SEARCH_ITEMS='{"rows":{"issue":3},"eligible":{"issue":3},"queued":{"issue":0}}'
   copy_image_migrated() { return 1; }
   runner_put() { :; }
@@ -5390,6 +5423,7 @@ pass "prepare's writer preserves oversized JSON and refuses malformed or unreada
   creator_gap='[114,20261206095644,20261225111033]'
   seed_ledger=$current_ledger
   databases='dispatch_seed dispatch_replay'
+  upkeep_table=f upkeep_counted=f
   existence_answers=()
 
   deploy() { printf '{"dispatch_commit":"%s"}\n' "$1" >"$STATE"; }
@@ -5428,6 +5462,8 @@ pass "prepare's writer preserves oversized JSON and refuses malformed or unreada
     case $sql in
       "select coalesce(json_agg(version order by version), '[]'::json) from public.schema_migrations") printf '%s\n' "$seed_ledger" ;;
       'select max(version) from schema_migrations') jq max <<<"$seed_ledger" ;;
+      "select to_regclass('public.search_upkeep_state') is not null") printf '%s\n' "$upkeep_table" ;;
+      'select marking and activated_at is not null from public.search_upkeep_state') printf '%s\n' "$upkeep_counted" ;;
       *) unexpected_sql "$db: $sql" ;;
     esac
   }
@@ -5491,6 +5527,14 @@ pass "prepare's writer preserves oversized JSON and refuses malformed or unreada
   deploy "$deployed"
   build_holds "$deployed" 114 20261101182501 20261206095644 20261225111033
   accepts 'a compatible reset' "$(reset_actions dispatch_seed)" reset_copy "$RUN_DIR/reset.json"
+  upkeep_table=t
+  refuses 'a reset to a seed that owes the first count of the search upkeep' 'owes the first count of the search upkeep' reset_copy "$RUN_DIR/uncounted.json"
+  upkeep_counted=t
+  accepts 'a reset to a seed with that count' "$(reset_actions dispatch_seed)" reset_copy "$RUN_DIR/counted.json"
+  upkeep_table=f
+  build_holds "$deployed" 114 20261101182501 20261206095644 20261224030000 20261225111033
+  refuses 'a reset by a build with the search upkeep to a seed made before it' 'before migration 20261224030000' reset_copy "$RUN_DIR/before.json"
+  build_holds "$deployed" 114 20261101182501 20261206095644 20261225111033
   seed_ledger=$creator_gap
   refuses 'a reset with a creator gap below the highest migration' 20261101182501 reset_copy "$RUN_DIR/refused.json"
   seed_ledger=error
@@ -5566,6 +5610,10 @@ pass "prepare's writer preserves oversized JSON and refuses malformed or unreada
   refuses 'a replay-prepare whose template lookup fails' 'holds database dispatch_replay' cached_prepare
   existence_answers=()
 
+  upkeep_table=t upkeep_counted=f
+  refuses 'a replay template that owes the first count of the search upkeep' 'owes the first count of the search upkeep' cached_prepare
+  refuses 'a replay of a template that owes that count' 'owes the first count of the search upkeep' replay_step uncounted
+  upkeep_table=f
   accepts 'a current build on a cached replay template' '' cached_prepare
   accepts 'a replay of a current build' "$replay_actions" replay_step current
   databases=dispatch
@@ -5601,7 +5649,7 @@ pass "prepare's writer preserves oversized JSON and refuses malformed or unreada
   printf '%s\n' packages/envoy/go.mod packages/envoy/internal/dispatch/store/migrations/README.md >"$fake/git-trees/$deployed"
   refuses 'a replay-prepare for a build with no migrations' 'migration set' cached_prepare
   refuses 'a replay of a build with no migrations' 'migration set' replay_step no-migrations
-  for name in old-unreadable unread no-migrations; do
+  for name in uncounted old-unreadable unread no-migrations; do
     [ ! -e "$RUN_DIR/steps/$name" ] || fail "the refused replay $name left a step directory"
   done
   [ ! -s "$RUN_DIR/unexpected-sql" ] || fail "a guard read something else: $(<"$RUN_DIR/unexpected-sql")"
@@ -8428,14 +8476,16 @@ run_cluster down --namespace "$ns"
 pass "start --reuse-copy guards the target, checks the copy.json's copy-id is a complete copy on the run's database, and only then starts the listener, reads ENVOY_NOTIFICATIONS and scales Dispatch up; once Dispatch serves it runs loadgen seed-finish and waits for it before it says the copy is ready; it runs no loadgen copy that writes copy.json"
 
 reuse_up "$tmp/root-reuse-image"
-jq '.image_migrated = true' "$reuse_file" >"$reuse_file.tmp" && mv "$reuse_file.tmp" "$reuse_file"
+jq '.image_migrated = true | .ready_at = "2026-12-01T06:00:00Z"' "$reuse_file" >"$reuse_file.tmp" && mv "$reuse_file.tmp" "$reuse_file"
 run_cluster start --namespace "$ns" --reuse-copy "$reuse_file" --private-projects none --public-projects "$public_projects"
 ((RC == 0)) && grep -qF -- ' -image-migrated -timeout ' "$fake/runner-starts" ||
   fail "a reused image-migrated copy lost its schema-aware seed finish: $(cat "$tmp/out")"
 jq -e '.copy_image_migrated == true' "$run_dir/state.json" >/dev/null ||
   fail "start did not keep the reused copy's image-migrated mode"
+grep -qE -- '-check-complete .* -upkeep-counted -private-projects ' "$fake/reuse-checks" ||
+  fail "start took a copy that was made ready without a check of the search upkeep's first count: $(cat "$fake/reuse-checks")"
 run_cluster down --namespace "$ns"
-pass "start reads image-migrated mode from the reused copy record"
+pass "start reads image-migrated mode from the reused copy record, and refuses a copy made ready without the search upkeep's first count"
 }
 
 part_reuse_foreign() {
@@ -11214,7 +11264,7 @@ cmp -s "$fake/runner/work/copy/instance.json" "$LOADTEST_CLUSTER_ROOT/instances/
   fail "the runner's instance.json is not the tool's instance line: $(cat "$fake/runner/work/copy/instance.json" 2>/dev/null)"
 prep_json=$fake/runner/work/copy/prepare.json
 steps=$(jq -r '[.steps[].step] | join(" ")' "$prep_json" 2>/dev/null)
-[ "$steps" = "create up restore mark migrate before-multiply-1 before-multiply-2 before-multiply-3 settings fill drop-meaning-graphs clone-m1 copy ranking multiply search-items-rebuild probe fills-after-multiply graph-build-sized word-counts graph-build-1x hnsw-m1 delete-m1 hnsw-m10 databases neighbour-seed vacuum checkpoint" ] ||
+[ "$steps" = "create up restore mark migrate before-multiply-1 before-multiply-2 before-multiply-3 settings fill drop-meaning-graphs clone-m1 copy ranking multiply search-items-rebuild probe fills-after-multiply graph-build-sized word-counts search-upkeep graph-build-1x hnsw-m1 delete-m1 hnsw-m10 databases neighbour-seed vacuum checkpoint" ] ||
   fail "prepare.json's steps are not each step in order: '$steps'"
 grep -q "^psql dispatch .*/work/before-multiply-1.sql$" "$fake/pod-calls" && grep -q "^psql dispatch .*/work/before-multiply-2.sql$" "$fake/pod-calls" ||
   fail "each SQL before the multiply did not run on dispatch: $(cat "$fake/pod-calls")"
@@ -11232,9 +11282,10 @@ jq -e --arg i "$inst" --arg s "$restore_snapshot" '.instance.name == $i and .sna
   and .build_started_at == "2026-12-19T10:00:00Z" and ((has("graph_wait_estimate") or has("graph_wait_measured") or has("first_wave_replay_start")) | not)
   and .frozen_at >= ([.steps[] | select(.step == "checkpoint")][0].ended_at) and (.frozen_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"))
   and .search_items_before_multiply == {rows: {issue: 11, ask: 0}, eligible: {issue: 12, ask: 4}, queued: {issue: 0, ask: 0}}
-  and .graph_build_timeout == "18h"' \
+  and .graph_build_timeout == "18h"
+  and (.search_upkeep_count | .counts_started == 1 and .starts == ["2026-12-30T10:00:02Z"] and .activated_at == "2026-12-30T10:47:00Z")' \
   "$prep_json" >/dev/null ||
-  fail "prepare.json lacks the instance, the dump's snapshot, the size, search_items' counts, a step's times, the fills and the copy's steps inside the copy, the dropped graphs, the --dispatch-env, the restore's start or frozen_at, or records a graph wait: $(cat "$prep_json")"
+  fail "prepare.json lacks the instance, the dump's snapshot, the size, search_items' counts, the search upkeep's first count, a step's times, the fills and the copy's steps inside the copy, the dropped graphs, the --dispatch-env, the restore's start or frozen_at, or records a graph wait: $(cat "$prep_json")"
 jq -e --slurpfile p "$prep_json" '.ready_at == $p[0].frozen_at' "$fake/runner/work/copy/copy.json" >/dev/null &&
   [ "$(grep -c -- '-mark-ready ' "$fake/mark-ready-runs")" = 1 ] ||
   fail "copy.json's ready_at is not prepare.json's frozen_at, written once: $(cat "$fake/runner/work/copy/copy.json" 2>/dev/null) frozen_at $(jq -r .frozen_at "$prep_json") $(cat "$fake/mark-ready-runs" 2>/dev/null)"
@@ -11265,7 +11316,7 @@ jq -e --arg f1 "time=2026-12-22T09:01:41Z level=ERROR msg=\"dispatch: the backgr
   grep -qF "prepare: database dispatch before the freeze: search_items_search_next none, search_items_search_old none" "$tmp/out" &&
   grep -qF "prepare: dispatch-fill's search index build failed, failure 1 of 3 (line 5 of " "$tmp/out" && grep -qF "prepare: dispatch-fill's search index build failed, failure 2 of 3 (line 6 of " "$tmp/out" ||
   fail "prepare.json and prepare's output do not give, before the freeze, whether search_items_search_next and search_items_search_old are left, and the background build as ended by its end line after two failures, each failure posted: $(jq -c '{search_items_search_next, search_items_search_old, search_index_build}' "$prep_json") $(grep -F 'search index build failed' "$tmp/out")"
-for settle in "graph-build-sized|waiting for Dispatch's meaning_vectors:" \
+for settle in "graph-build-sized|waiting for Dispatch's meaning_vectors:" "search-upkeep|waiting for a server with the job search upkeep" \
   "word-counts|waiting for Dispatch's term statistics refresh"; do
   at=$(awk -v l="${settle#*|}" 'found { print $1 " " $2; exit } index($0, l) { found = 1 }' "$run_dir/logs/copy-seed-finish.log" | sed -E 's#^([0-9]{4})/([0-9]{2})/([0-9]{2}) ([0-9:]{8}\.[0-9]{3}).*#\1-\2-\3T\4Z#')
   jq -e --arg s "${settle%%|*}" --arg at "$at" '([.steps[] | {(.step): .}] | add) as $t | $t[$s].ended_at == $at and $t[$s].started_at >= $t.multiply.ended_at
@@ -13460,6 +13511,12 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-derive-flags
 FAKE_SCRATCH_FLAGS='{"max_wal_size": "4096"}' FAKE_MAX_WAL_SIZE=4096 run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-kept.json"
 ((RC == 1)) && grep -qE "$inst.*max_wal_size[^;]*16384[^;]*4096" "$tmp/out" && ! grep -q 'VACUUM\|CHECKPOINT' "$fake/pod-calls" ||
   fail "derive froze a clone that has a wrong flag from its source, or did not name the flag: exit $RC: $(cat "$tmp/out")"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-derive-uncounted
+FAKE_UPKEEP_COUNTED=f run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-kept.json"
+((RC == 1)) && grep -qF 'owes the first count of the search upkeep' "$tmp/out" && ! grep -q 'VACUUM\|CHECKPOINT' "$fake/pod-calls" ||
+  fail "derive froze a clone on which the search upkeep's first count has not ended, or did not say so: exit $RC: $(cat "$tmp/out")"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-derive-closed

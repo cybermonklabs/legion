@@ -785,6 +785,26 @@ seed_template_check() {
   seed_reuse_check "$build" "$seed" "database $db"
 }
 
+UPKEEP_MIGRATION=20261224030000
+
+# A server embeds nothing before the search upkeep has counted every window and issue once, which
+# can take hours on a large copy. So that count is part of a saved database, never of a run on it.
+upkeep_counted_check() {
+  local query=$1 db=$2 build=$3 present counted
+  local save="save it again: loadgen seed-finish waits for that count before a database is saved"
+  present=$("$query" "$db" "select to_regclass('public.search_upkeep_state') is not null") ||
+    die "cannot read whether database $db holds search_upkeep_state; refusing its reuse"
+  if [ "$present" != t ]; then
+    [[ $'\n'$build$'\n' != *$'\n'"$UPKEEP_MIGRATION"$'\n'* ]] ||
+      die "database $db was made before migration $UPKEEP_MIGRATION, which the build under test holds, so the first count of its search upkeep would run inside the measured time; seed again with this build, and $save"
+    return 0
+  fi
+  counted=$("$query" "$db" "select marking and activated_at is not null from public.search_upkeep_state") ||
+    die "cannot read database $db's search_upkeep_state; refusing its reuse"
+  [ "$counted" = t ] ||
+    die "database $db owes the first count of the search upkeep (search_upkeep_state answers '$counted'), so that count would run inside the measured time; $save"
+}
+
 stack_seed_sql() { sql_dispatch -d "$1" -Atc "$2"; }
 
 seed_migration_check() {
