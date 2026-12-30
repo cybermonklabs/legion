@@ -25,8 +25,9 @@ import (
 
 // IssueHint names an issue to read again and what asked for the read. Revision is the least revision
 // that the read must show, and 0 where none is known: the seq of a task dependency wake is no
-// revision of Issue. VerifyEvent marks a notification delivered taskEventVerifyDelivery times or
-// more: where the issue's workflow still does not reach its revision, its event is read by id.
+// revision of Issue. VerifyEvent marks a notification that has waited taskEventVerifyAfter of
+// redelivery delay: where the issue's workflow still does not reach its revision, its event is read
+// by id.
 type IssueHint struct {
 	Issue         string
 	Revision      int64
@@ -40,9 +41,41 @@ type IssueHint struct {
 	VerifyEvent   bool
 }
 
-// taskEventVerifyDelivery is the delivery of a notification from which the issue worker reads its
-// event by id when the workflow is behind it. Earlier deliveries wait for Dispatch to catch up.
-const taskEventVerifyDelivery = 3
+// taskEventVerifyAfter is the redelivery delay a notification waits for the issue's workflow to reach
+// its revision before the issue worker reads its event by id: two returns at the daemon's 1 s delay.
+// Until then a workflow behind the notification only returns it, and nothing is read.
+const taskEventVerifyAfter = 2 * time.Second
+
+// eventNotStoredAlone returns the EventNotStoredError of hint's own issue and event when it is err's
+// only failure. An error that joins it with any other failure is no reason to drop the notification.
+func eventNotStoredAlone(err error, hint IssueHint) (*EventNotStoredError, bool) {
+	var found *EventNotStoredError
+	var alone func(error) bool
+	alone = func(err error) bool {
+		switch e := err.(type) {
+		case nil:
+			return true
+		case *EventNotStoredError:
+			found = e
+			return e.Issue == hint.Issue && e.Event == hint.Event
+		case interface{ Unwrap() []error }:
+			for _, joined := range e.Unwrap() {
+				if !alone(joined) {
+					return false
+				}
+			}
+			return true
+		case interface{ Unwrap() error }:
+			return alone(e.Unwrap())
+		default:
+			return false
+		}
+	}
+	if !alone(err) || found == nil {
+		return nil, false
+	}
+	return found, true
+}
 
 type taskRootReopen struct {
 	issue    string
@@ -1074,13 +1107,12 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		}
 		return true
 	}
-	hint.VerifyEvent = metadata.NumDelivered >= taskEventVerifyDelivery
+	hint.VerifyEvent = metadata.NumDelivered > 1 && time.Duration(metadata.NumDelivered-1)*c.spec.NakDelay >= taskEventVerifyAfter
 	complete := func(err error) {
 		if ctx.Err() != nil {
 			return
 		}
-		var notStored *EventNotStoredError
-		if errors.As(err, &notStored) && notStored.Issue == hint.Issue && notStored.Event == hint.Event {
+		if notStored, ok := eventNotStoredAlone(err, hint); ok {
 			logMessage(c.spec.Logger, slog.LevelWarn, DispatchEventNotStoredLine, message,
 				"event_id", DispatchEventID(hint.Event), "issue", hint.Issue, "seq", hint.Revision, "dispatch_answer", notStored.Answer)
 		} else if err != nil {
