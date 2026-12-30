@@ -1,0 +1,15 @@
+# service-end-restored-takes-a-pod-by-its-name: an end is stored for a pod by its name, which no token carries.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsRefusesWhatItCannotRead/a_pod_by_its_name
+# must fail: TestEndRestoredRightsRefusesWhatItCannotRead/a_pod_without_its_uid
+--- a/packages/envoy/cmd/cipherd/end_restored_rights.go
++++ b/packages/envoy/cmd/cipherd/end_restored_rights.go
+@@ -209,7 +209,7 @@
+ 		return nil
+ 	case api.ActPodEnded:
+ 		record, _ = fields[api.ActPodField].(string)
+-		if !api.IsPodUID(record) {
++		if false {
+ 			return fmt.Errorf("has the %s %q, want a pod's uid", api.ActPodField, record)
+ 		}
+ 		end.Kind = serviceends.KindPod

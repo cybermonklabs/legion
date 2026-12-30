@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -196,6 +197,47 @@ func StoreEnd(ctx context.Context, tx pgx.Tx, end End) (at time.Time, err error)
 		return time.Time{}, fmt.Errorf("serviceends: store the end of a %s: %w", end.Kind, err)
 	}
 	return at, nil
+}
+
+// Merge answers one end for each pod and each account of sides: a pod's earliest and an account's latest, with
+// the reason and the operator of that one.
+func Merge(sides ...[]End) []End {
+	var merged []End
+	for _, end := range slices.Concat(sides...) {
+		i := slices.IndexFunc(merged, end.Names)
+		switch {
+		case i < 0:
+			merged = append(merged, end)
+		case end.Kind == KindPod && end.At.Before(merged[i].At), end.Kind == KindAccount && end.At.After(merged[i].At):
+			merged[i] = end
+		}
+	}
+	return merged
+}
+
+// Names says whether other is an end of the same pod or account.
+func (e End) Names(other End) bool { return e.Kind == other.Kind && e.Record == other.Record }
+
+// StoreEnds stores ends in tx as StoreEnd does, each with its own time and in the order in which Admit takes
+// their locks, and answers those that changed the database: one of a pod or an account that had none there, or
+// had one that Merge would not take.
+func StoreEnds(ctx context.Context, tx pgx.Tx, ends []End) (changed []End, err error) {
+	merged := Merge(ends)
+	slices.SortFunc(merged, func(a, b End) int { return strings.Compare(lockKey(a.Kind, a.Record), lockKey(b.Kind, b.Record)) })
+	for _, end := range merged {
+		var before *time.Time
+		err := tx.QueryRow(ctx, `select max(ended_at) from service_ends where kind = $1 and record = $2`, end.Kind, end.Record).Scan(&before)
+		if err != nil {
+			return nil, fmt.Errorf("serviceends: read the end of a %s: %w", end.Kind, err)
+		}
+		if end.At, err = StoreEnd(ctx, tx, end); err != nil {
+			return nil, err
+		}
+		if before == nil || !before.Equal(end.At) {
+			changed = append(changed, end)
+		}
+	}
+	return changed, nil
 }
 
 // AddEnrollments adds the enrollments that tx ended with end, once StoreEnd stored it in tx, and answers how

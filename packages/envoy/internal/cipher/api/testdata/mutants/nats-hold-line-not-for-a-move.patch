@@ -8,7 +8,7 @@
  		writeInternal(w, "move the hold row", err)
  		return
  	}
--	logHoldChange(asked, &row)
+-	s.logHoldChange(asked, &row)
  	if err := s.acceptWritten(row); err != nil {
  		writeHoldRefusal(w, http.StatusConflict, "below_floor", "the move's row reads as unknown: "+err.Error(), nil)
  		return

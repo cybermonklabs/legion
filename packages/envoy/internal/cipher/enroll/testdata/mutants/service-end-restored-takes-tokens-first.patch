@@ -4,14 +4,14 @@
 # must fail: TestTheEndOfARestoredBackupMeetsNoOtherEndHeadOn/the_command_first_and_both_wait_at_oauth_refresh_tokens_with_the_revoke_of_a_login
 --- a/packages/envoy/internal/cipher/enroll/restored_rights.go
 +++ b/packages/envoy/internal/cipher/enroll/restored_rights.go
-@@ -59,8 +59,8 @@
- 
- // rightTables are the tables of the rights, in the order in which EndRestoredRights locks them.
- var rightTables = []string{
--	"browser_sessions", "person_signins", "launcher_credentials", "oauth_device_codes",
--	"oauth_actor_bindings", "oauth_refresh_tokens", "oauth_access_tokens", "oauth_narrowed_access_tokens",
-+	"browser_sessions", "person_signins", "oauth_refresh_tokens", "oauth_access_tokens", "launcher_credentials", "oauth_device_codes",
-+	"oauth_actor_bindings", "oauth_narrowed_access_tokens",
- 	"enrollments", "grants", "requests", "oauth_pod_sessions", "oauth_pane_sessions", "result_grants",
+@@ -60,8 +60,8 @@
+ 	return "enroll: brokers count as serving on the database: " + strings.Join(copies, ", ")
  }
  
+-const lockRestoredRights = `lock table browser_sessions, person_signins, launcher_credentials, oauth_device_codes,
+-	oauth_actor_bindings, oauth_refresh_tokens, oauth_access_tokens, oauth_narrowed_access_tokens,
++const lockRestoredRights = `lock table browser_sessions, person_signins, oauth_refresh_tokens, oauth_access_tokens, launcher_credentials, oauth_device_codes,
++	oauth_actor_bindings, oauth_narrowed_access_tokens,
+ 	enrollments, grants, requests, oauth_pod_sessions, oauth_pane_sessions, result_grants in exclusive mode`
+ 
+ // EndRestoredRights ends every right that the database holds, for a database that was restored from a backup: a
