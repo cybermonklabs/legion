@@ -184,6 +184,7 @@ _NATIVE_ROLES = glob(
 _DISPATCH_SUBCOMMANDS = [
     "src/__tests__/artifact-delete-command.test.ts",
     "src/__tests__/artifact-held-file-name.test.ts",
+    "src/__tests__/artifact-upload-cap.test.ts",
     "src/__tests__/as-of-acknowledged.test.ts",
     "src/__tests__/as-of-refusals.test.ts",
     "src/__tests__/comment-mention-person.test.ts",
