@@ -376,6 +376,11 @@ impl World {
             }
             Owner::Own | Owner::Outside => {}
         }
+        if std::str::from_utf8(path).is_err() {
+            // A question is a text, so the engine could not ask for this path again. What is the span's own needs none.
+            state.spans.gap(target, "name", path, "a path that is not UTF-8".to_owned());
+            return false;
+        }
         // What another span was told before can be another answer now.
         if let Some(place) = known
             && state.answers[place].by != target
@@ -1198,11 +1203,6 @@ impl World {
                 }
                 if path == crate::child::CANARY.to_bytes() {
                     self.state().canary = true;
-                    return None;
-                }
-                if std::str::from_utf8(&path).is_err() {
-                    // A question is a text, so the engine could not ask for this path again.
-                    self.gap(tid, "name", format!("{}: a path that is not UTF-8", answer::text(&path)));
                     return None;
                 }
                 let path = self.own_view(tid, &path)?;

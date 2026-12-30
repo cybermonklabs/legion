@@ -969,6 +969,28 @@ pub fn main() {
             prctl(PR_SET_DUMPABLE, 0);
             show(s(1));
         },
+        // It makes a directory, and in it files whose names are not UTF-8.
+        "own-ff" => {
+            let named = |last: &[u8]| std::ffi::OsString::from_vec([s(1).as_bytes(), last].concat());
+            std::fs::create_dir(s(1)).unwrap();
+            std::fs::write(named(b"/\xff"), "mine").unwrap();
+            std::fs::rename(named(b"/\xff"), named(b"/\xfe")).unwrap();
+            println!(
+                "{} {}",
+                std::fs::read_to_string(named(b"/\xfe")).unwrap(),
+                std::fs::read_dir(s(1)).unwrap().count()
+            );
+            std::fs::remove_dir_all(s(1)).unwrap();
+        }
+        // The same directory with a link in it that leads to such a name elsewhere.
+        "own-link-ff" => {
+            std::fs::create_dir(s(1)).unwrap();
+            let link = format!("{}/link", s(1));
+            let to = std::ffi::OsString::from_vec([s(2).as_bytes(), b"/\xff"].concat());
+            std::os::unix::fs::symlink(to, &link).unwrap();
+            println!("{}", std::fs::read_to_string(link).is_ok());
+            std::fs::remove_dir_all(s(1)).unwrap();
+        }
         "own-temp" => {
             std::fs::write(s(1), "mine").unwrap();
             show(s(1));
