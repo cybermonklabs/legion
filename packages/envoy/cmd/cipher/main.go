@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/procgroup"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/tlstimeout"
 )
@@ -1216,10 +1217,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		if err := runChild(child); err != nil {
 			var exited *exec.ExitError
 			if errors.As(err, &exited) {
-				if status, ok := exited.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-					return 128 + int(status.Signal())
-				}
-				return exited.ExitCode()
+				return procgroup.ExitCode(exited.ProcessState)
 			}
 			fmt.Fprintf(stderr, "agent-secrets: exec %s: %v\n", command[0], err)
 			return 1
