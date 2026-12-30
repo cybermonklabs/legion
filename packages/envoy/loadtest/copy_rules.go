@@ -3038,8 +3038,7 @@ var copyRules = map[string]copyTableRule{
 		PrivateScrubWhere: `exists (select from workflow_tuples owner join issues i on i.key = owner.to_id
 			where owner.from_kind = t.plan_kind and owner.from_id = t.plan_id
 			  and owner.kind = 'part_of' and owner.to_kind = 'issue' and owner.asserted
-			  and (i.project_key = any($1::text[]) or exists (select from graph_nodes n
-			      where n.kind = 'issue' and n.id = i.key and n.visibility = 'author')))`,
+			  and (i.project_key = any($1::text[])))`,
 		Why: "each plan's durable cancellation answer and the events committed with it, beside the replica's plan",
 	},
 	"workflow_run_report_acceptances": {
