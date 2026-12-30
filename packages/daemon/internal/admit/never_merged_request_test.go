@@ -28,7 +28,9 @@ import (
 // and closed_at change), read as the issue worker reads it (intake.ReadTaskIssueLifecycle). Where
 // that read finds a reopen of a root, the row attaches the reopen the worker attaches
 // (daemon/task_reconcile.go). The two roots differ only in the verified close; the root whose work
-// merged is the control that shows the test sees a next change.
+// merged is the control that shows the test sees a next change. Admission has no free slot, so the
+// pass that settles the fact admits nothing and each row shows the fact's own decision (a root
+// given a slot would move on to in_progress).
 func TestARequestOnAClosedIssueStartsANextChangeOnlyWhereItsWorkMerged(t *testing.T) {
 	t.Parallel()
 	const parent = "LEGION-7301"
@@ -45,8 +47,6 @@ func TestARequestOnAClosedIssueStartsANextChangeOnlyWhereItsWorkMerged(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			// No slot: the pass that settles the fact admits nothing, so the row shows the fact's own
-			// decision (a root given a slot would move on to in_progress).
 			admission := quiet(t, 0)
 			closed := record.Issue{
 				Key: tc.key, Tree: tc.key, Project: testProject, Title: tc.key, Rank: "B", HandedOver: true,
@@ -112,9 +112,9 @@ func TestARequestOnAClosedIssueStartsANextChangeOnlyWhereItsWorkMerged(t *testin
 			if tc.child {
 				wantTree, wantParent = parent, parent
 			}
-			if got.Generation != 4 || got.ReadmittedGeneration != 4 || got.Status != "todo" || got.Tree != wantTree || gotParent != wantParent {
-				t.Fatalf("%s, whose work never merged, after a person's todo = %s at generation %d, re-admitted at generation %d, tree %s, parent %q; want today's path: re-admitted at todo at generation 4, tree %s, parent %q",
-					tc.key, got.Status, got.Generation, got.ReadmittedGeneration, got.Tree, gotParent, wantTree, wantParent)
+			if got.Phase != phase.Admitted || got.Generation != 4 || got.ReadmittedGeneration != 4 || got.Status != "todo" || got.Tree != wantTree || gotParent != wantParent {
+				t.Fatalf("%s, whose work never merged, after a person's todo = %s/%s at generation %d, re-admitted at generation %d, tree %s, parent %q; want today's path: re-admitted at admitted/todo at generation 4, tree %s, parent %q",
+					tc.key, got.Phase, got.Status, got.Generation, got.ReadmittedGeneration, got.Tree, gotParent, wantTree, wantParent)
 			}
 		})
 	}
