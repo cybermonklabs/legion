@@ -61,6 +61,12 @@ func TestAHostReachesNoAddressOfARecordOfAMove(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, host.Flush())
 
+	const key = "$KV." + native.TransfersBucket + "."
+	reads := []struct{ what, subject, body string }{
+		{"one record", "$JS.API.STREAM.MSG.GET." + stream, `{"last_by_subj":"` + key + `ses_a"}`},
+		{"the keys of a scan", "$JS.API.STREAM.INFO." + stream, `{"subjects_filter":"` + key + `>"}`},
+		{"the next record of a scan", "$JS.API.STREAM.MSG.GET." + stream, `{"seq":1,"next_by_subj":"` + key + `>"}`},
+	}
 	for _, asker := range []struct {
 		login, reply string
 		hears        int
@@ -68,19 +74,31 @@ func TestAHostReachesNoAddressOfARecordOfAMove(t *testing.T) {
 		{"listener", known, 0},
 		{"dispatch", known, 0},
 		{"edge", natsgrant.EdgeInboxPrefix(machine) + ".known", 0},
-		{"listener", "_INBOX.known", 1},
+		{"listener", "_INBOX.known", len(reads)},
 	} {
 		conn, _ := streamNamesConnection(t, server.URL(), seeds[asker.login], asker.login)
 		answers, err := conn.SubscribeSync(asker.reply)
 		require.NoError(t, err)
-		require.NoError(t, conn.PublishRequest("$JS.API.STREAM.MSG.GET."+stream, asker.reply, []byte(`{"last_by_subj":"$KV.`+native.TransfersBucket+`.ses_a"}`)))
-		answer, err := answers.NextMsgWithContext(testnats.Context(t))
-		require.NoError(t, err, "%s asks on %s", asker.login, asker.reply)
-		var got struct {
-			Message struct{ Data []byte } `json:"message"`
+		for _, read := range reads {
+			require.NoError(t, conn.PublishRequest(read.subject, asker.reply, []byte(read.body)))
+			answer, err := answers.NextMsgWithContext(testnats.Context(t))
+			require.NoError(t, err, "%s asks for %s on %s", asker.login, read.what, asker.reply)
+			var got struct {
+				Message struct {
+					Subject string `json:"subject"`
+					Data    []byte `json:"data"`
+				} `json:"message"`
+				State struct {
+					Subjects map[string]uint64 `json:"subjects"`
+				} `json:"state"`
+			}
+			require.NoError(t, json.Unmarshal(answer.Data, &got))
+			if got.Message.Subject == "" {
+				require.Equal(t, map[string]uint64{key + "ses_a": 1}, got.State.Subjects, "%s asks for %s: %s", asker.login, read.what, answer.Data)
+				continue
+			}
+			require.Equal(t, record, string(got.Message.Data), "%s asks for %s", asker.login, read.what)
 		}
-		require.NoError(t, json.Unmarshal(answer.Data, &got))
-		require.Equal(t, record, string(got.Message.Data), "%s asks on %s", asker.login, asker.reply)
 		require.NoError(t, conn.Flush())
 		require.NoError(t, host.Flush())
 		count, _, err := seen.Pending()
