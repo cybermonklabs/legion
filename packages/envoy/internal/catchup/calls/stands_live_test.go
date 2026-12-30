@@ -259,7 +259,10 @@ func TestAReplacedSessionWithoutACopyHasNoListOnlyOnceItWasLookedFor(t *testing.
 	require.Equal(t, map[string]uint64{session: 0, replaced: 5}, r.stands(session).Newest)
 	without(func(duty *stores.Duty) { duty.UncopiedFor = r.presentStores() })
 	require.Equal(t, map[string]uint64{session: 0}, r.stands(session).Newest, "the mark says that the log and fan-out were asked for it")
-	require.Empty(t, r.record(session).Unfinished)
+	r.namesStand(session, []int{0}, replaced)
+	r.advance(time.Minute)
+	r.stands(session)
+	r.namesStand(session, nil)
 
 	replaces()
 	r.changeCopy(replaced, func(copied *stores.ListCopy) {

@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// MailStands answers the mail part of a heartbeat. It takes finished names out of the record, but its answer is right
-// without that write, and the next heartbeat repeats it.
+// MailStands answers the mail part of a heartbeat. It notes which names it has found finished, and takes out those that
+// an earlier look had found so too. Its answer is right without that write, and the next heartbeat repeats it.
 func (c *Calls) MailStands(ctx context.Context, conn *nats.Conn, session string) (native.HeartbeatMail, error) {
 	store, err := stores.New(conn, c.settings.Places, stores.HeartbeatMail)
 	if err != nil {
@@ -34,9 +34,9 @@ func (c *Calls) MailStands(ctx context.Context, conn *nats.Conn, session string)
 		c.settings.Found(ReplacedUnread, session)
 		return native.HeartbeatMail{}, &lists.TryAgain{Why: "a replaced session is unread", Err: err}
 	}
-	if len(behind.unfinished) != len(at.Record.Unfinished) {
+	if next := at.Record; forms.LeaveUnfinished(&next, behind.look, c.settings.Clock.Now().UnixMilli()) {
 		_, _ = c.settings.Keeper.Note(ctx, store, at, func(record *stores.Session) error {
-			record.Unfinished = behind.unfinished
+			record.Unfinished, record.Leaving = next.Unfinished, next.Leaving
 			return nil
 		})
 	}

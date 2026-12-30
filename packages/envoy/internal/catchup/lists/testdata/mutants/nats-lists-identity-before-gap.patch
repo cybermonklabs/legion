@@ -5,16 +5,16 @@
 # must fail: TestEachLossIsToldOnce
 --- a/packages/envoy/internal/catchup/lists/record.go
 +++ b/packages/envoy/internal/catchup/lists/record.go
-@@ -139,8 +139,12 @@
+@@ -145,8 +145,12 @@
  	if err != nil {
  		return false, err
  	}
--	if err := k.record(ctx, c, r, next); err != nil {
+-	if err := k.record(ctx, c, r, next, false); err != nil {
 -		return false, err
 +	bare := next
 +	bare.Gaps = r.Record.Gaps
 +	for _, step := range []stores.Session{bare, next} {
-+		if err := k.record(ctx, c, r, step); err != nil {
++		if err := k.record(ctx, c, r, step, false); err != nil {
 +			return false, err
 +		}
  	}

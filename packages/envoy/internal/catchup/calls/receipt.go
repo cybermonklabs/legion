@@ -106,15 +106,20 @@ func (c *receiptCall) try(ctx context.Context) (native.SessionPlaces, error) {
 		}
 		behind[i].At.State, places[mailbox.Session] = at, place
 	}
+	look, err := looked(behind)
+	if err != nil {
+		return native.SessionPlaces{}, err
+	}
+	now := c.settings.Clock.Now().UnixMilli()
 	at, place, err := c.write(ctx, own.State, facts.Mailboxes[0], own.Record.ContextID, func(record *stores.Session) {
-		record.Unfinished = finished(record.Unfinished, behind)
+		forms.LeaveUnfinished(record, look, now)
 	})
 	if err != nil {
 		return native.SessionPlaces{}, err
 	}
-	for _, each := range behind {
-		if !slices.Contains(at.Record.Unfinished, each.Session) {
-			delete(places, each.Session)
+	for session, finished := range look {
+		if finished {
+			delete(places, session)
 		}
 	}
 	if facts.Mailboxes[0].Read {

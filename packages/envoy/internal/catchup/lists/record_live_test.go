@@ -206,7 +206,7 @@ func TestAListThatGoesBackReopensTheMailboxesBehindIt(t *testing.T) {
 	at, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
 	require.NoError(t, err)
 	_, err = r.Note(r.ctx(), r.store, at, func(record *stores.Session) error {
-		record.Unfinished = []string{"ses_y"}
+		record.Unfinished, record.Leaving = []string{"ses_y", "ses_z"}, &stores.Leaving{Since: 5, At: []int{0, 1}}
 		return nil
 	})
 	require.NoError(t, err)
@@ -218,7 +218,8 @@ func TestAListThatGoesBackReopensTheMailboxesBehindIt(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, renewed)
 	_, record, gaps := r.recordOf("ses_a")
-	require.Equal(t, []string{"ses_y"}, record.Unfinished)
+	require.Equal(t, []string{"ses_y", "ses_z"}, record.Unfinished)
+	require.Equal(t, []int{0, 1}, record.Leaving.At)
 	require.Empty(t, gaps)
 
 	_, copied := r.copyOf("ses_a")
@@ -233,7 +234,87 @@ func TestAListThatGoesBackReopensTheMailboxesBehindIt(t *testing.T) {
 	require.Empty(t, r.entries("ses_a"))
 	_, record, gaps = r.recordOf("ses_a")
 	require.Len(t, gaps, 1)
-	require.Equal(t, []string{"ses_y", "ses_x"}, record.Unfinished)
+	require.Equal(t, []string{"ses_y", "ses_z", "ses_x"}, record.Unfinished)
+	require.Equal(t, []int{1}, record.Leaving.At)
+}
+
+func TestAListThatGoesBackWritesItsNamesAlsoWhereTheyStand(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.others(1)
+	at := r.stores("ses_a", "one")
+	_, err := r.Note(r.ctx(), r.store, at, func(record *stores.Session) error {
+		record.Unfinished = []string{"ses_x"}
+		return nil
+	})
+	require.NoError(t, err)
+	r.put(recordsSubject+"replaced.ses_a", []byte(`{"v":1,"sessions":[{"session":"ses_x","since":1}],"left_out":0}`))
+	r.reads("ses_a")
+	r.loses(1, "log-b", hex32("a2"))
+	r.compared()
+	r.places(1)
+
+	stopped := r.losing(recordsSubject+"session.ses_a", 1)
+	_, err = stopped.Settle(r.short(), stopped.store, "ses_a", Ask{AllSlices: true})
+	requireAgain(t, err)
+	require.Empty(t, r.entries("ses_a"))
+	_, record, gaps := r.recordOf("ses_a")
+	require.Equal(t, r.logID(), record.LogID)
+	require.Len(t, gaps, 1)
+
+	r.clock.Advance(writerHas)
+	_, err = r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+	require.NoError(t, err)
+	require.Len(t, r.entries("ses_a"), 1)
+	_, record, _ = r.recordOf("ses_a")
+	require.Equal(t, []string{"ses_x"}, record.Unfinished)
+}
+
+func TestANewIdentityOfTheRecordsDropsTheFirstLook(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.stores("ses_a", "one")
+	r.reads("ses_a")
+	looked := func(change func(*stores.Session)) {
+		t.Helper()
+		at, record, _ := r.recordOf("ses_a")
+		record.Unfinished, record.Leaving = []string{"ses_x", "ses_y"}, &stores.Leaving{Since: 5, At: []int{0, 1}}
+		change(&record)
+		got, err := r.store.WriteSession(r.ctx(), time.Second, at, record, false)
+		require.NoError(t, err)
+		require.Equal(t, stores.Stored, got.Operation)
+	}
+	stands := func() stores.Session {
+		t.Helper()
+		_, record, _ := r.recordOf("ses_a")
+		require.Equal(t, []string{"ses_x", "ses_y"}, record.Unfinished)
+		return record
+	}
+
+	looked(func(record *stores.Session) { record.FanoutID = "fanout-old" })
+	_, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+	require.NoError(t, err)
+	record := stands()
+	require.Equal(t, "fanout-a", record.FanoutID)
+	require.Equal(t, []int{0, 1}, record.Leaving.At)
+
+	older := func(record *stores.Session) { record.RecordsID = "records-old" }
+	looked(older)
+	_, err = r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+	require.NoError(t, err)
+	record = stands()
+	require.Equal(t, "records-a", record.RecordsID)
+	require.Nil(t, record.Leaving)
+
+	looked(older)
+	at, err := r.Finished(r.ctx(), r.store, "ses_a", nil)
+	require.NoError(t, err)
+	_, err = r.Cut(r.ctx(), r.store, at.State, nil, func(record *stores.Session) error {
+		require.Nil(t, record.Leaving)
+		return nil
+	})
+	require.NoError(t, err)
+	require.Nil(t, stands().Leaving)
 }
 
 func TestALossJoinsAnOpenOneAndAnotherGapNeedsRoom(t *testing.T) {

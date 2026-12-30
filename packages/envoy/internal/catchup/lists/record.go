@@ -14,19 +14,25 @@ import (
 
 // Note changes the record in one conditional write.
 func (k *Keeper) Note(ctx context.Context, store *stores.Store, at State, edit func(*stores.Session) error) (State, error) {
-	return k.note(ctx, store, at, nil, edit)
+	return k.note(ctx, store, at, nil, edit, false)
+}
+
+// NoteAnew is Note that always writes, also where edit changes nothing: whoever has decided on an older version of the
+// record is refused then.
+func (k *Keeper) NoteAnew(ctx context.Context, store *stores.Store, at State, edit func(*stores.Session) error) (State, error) {
+	return k.note(ctx, store, at, nil, edit, true)
 }
 
 // NoteGap is Note with a gap in the same write. It joins a loss with an open one of the same mailbox, and draws the
 // gap's id.
 func (k *Keeper) NoteGap(ctx context.Context, store *stores.Store, at State, gap mailrules.Gap, edit func(*stores.Session) error) (State, error) {
-	return k.note(ctx, store, at, &gap, edit)
+	return k.note(ctx, store, at, &gap, edit, false)
 }
 
-func (k *Keeper) note(ctx context.Context, store *stores.Store, at State, gap *mailrules.Gap, edit func(*stores.Session) error) (State, error) {
+func (k *Keeper) note(ctx context.Context, store *stores.Store, at State, gap *mailrules.Gap, edit func(*stores.Session) error, anew bool) (State, error) {
 	c := &call{store: store, ask: at.ask, now: k.settings.Clock.Now().UnixMilli(), gap: at.Gap}
 	r := &reading{State: at}
-	if err := k.tell(ctx, c, r, gap, edit); err != nil {
+	if err := k.tell(ctx, c, r, gap, edit, anew); err != nil {
 		return State{}, err
 	}
 	r.Gap = c.gap
@@ -45,13 +51,17 @@ func (r *reading) openLoss() (bool, error) {
 }
 
 func (r *reading) begun() stores.Session {
-	if stands(r.RecordAt) {
-		return r.Record
+	if !stands(r.RecordAt) {
+		return stores.Session{MailboxID: r.Mailboxes.Name, LogID: r.Log.Name, RecordsID: r.RecordAt.StoreID, FanoutID: r.FanoutID}
 	}
-	return stores.Session{MailboxID: r.Mailboxes.Name, LogID: r.Log.Name, RecordsID: r.RecordAt.StoreID, FanoutID: r.FanoutID}
+	record := r.Record
+	if record.RecordsID != r.RecordAt.StoreID {
+		record.Leaving = nil
+	}
+	return record
 }
 
-func (k *Keeper) tell(ctx context.Context, c *call, r *reading, gap *mailrules.Gap, edit func(*stores.Session) error) error {
+func (k *Keeper) tell(ctx context.Context, c *call, r *reading, gap *mailrules.Gap, edit func(*stores.Session) error, anew bool) error {
 	record := r.begun()
 	if edit != nil {
 		if err := edit(&record); err != nil {
@@ -80,7 +90,7 @@ func (k *Keeper) tell(ctx context.Context, c *call, r *reading, gap *mailrules.G
 		}
 		noted = named(added.Gaps, next.ID, joined)
 	}
-	if err := k.record(ctx, c, r, record); err != nil {
+	if err := k.record(ctx, c, r, record, anew); err != nil {
 		return err
 	}
 	c.gap = noted
@@ -96,12 +106,12 @@ func named(gaps []mailrules.Gap, id, joined string) *mailrules.Gap {
 	return nil
 }
 
-func (k *Keeper) record(ctx context.Context, c *call, r *reading, next stores.Session) error {
+func (k *Keeper) record(ctx context.Context, c *call, r *reading, next stores.Session, anew bool) error {
 	body, err := stores.EncodeSession(next)
 	if err != nil {
 		return k.failed(r.Session, "the session's record was not written", err)
 	}
-	if stands(r.RecordAt) && bytes.Equal(body, r.RecordAt.Value.Data) {
+	if !anew && stands(r.RecordAt) && bytes.Equal(body, r.RecordAt.Value.Data) {
 		return nil
 	}
 	at, err := k.put(ctx, c, r.Session, r.RecordAt, body)
@@ -131,11 +141,11 @@ func (k *Keeper) identities(ctx context.Context, c *call, r *reading) (bool, err
 	if !stands(r.RecordAt) || stated == [4]string{r.Mailboxes.Name, r.RecordAt.StoreID, r.Log.Name, r.FanoutID} {
 		return false, nil
 	}
-	next, gap, err := k.present(c, r, r.Record)
+	next, gap, err := k.present(c, r, r.begun())
 	if err != nil {
 		return false, err
 	}
-	if err := k.record(ctx, c, r, next); err != nil {
+	if err := k.record(ctx, c, r, next, false); err != nil {
 		return false, err
 	}
 	c.gap = gap
@@ -220,14 +230,4 @@ func behind(ctx context.Context, store *stores.Store, session string) ([]string,
 		names[i] = name.Session
 	}
 	return names, nil
-}
-
-func reopen(record *stores.Session, names []string) {
-	unfinished := slices.Clone(record.Unfinished)
-	for _, name := range names {
-		if !slices.Contains(unfinished, name) {
-			unfinished = append(unfinished, name)
-		}
-	}
-	record.Unfinished = unfinished
 }

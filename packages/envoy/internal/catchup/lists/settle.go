@@ -233,7 +233,7 @@ func (k *Keeper) take(ctx context.Context, c *call, r *reading, d mailrules.Reco
 		return true, nil
 	}
 	if r.owes != nil {
-		if err := k.tell(ctx, c, r, r.owes, nil); err != nil {
+		if err := k.tell(ctx, c, r, r.owes, nil, false); err != nil {
 			return false, err
 		}
 	}
@@ -275,7 +275,7 @@ func (k *Keeper) adopt(ctx context.Context, c *call, r *reading, entry mailrules
 	if r.finished != nil && r.counts && r.finished.WriteID == entry.WriteID {
 		rights = nil
 	}
-	if err := k.tell(ctx, c, r, gap, rights); err != nil {
+	if err := k.tell(ctx, c, r, gap, rights, false); err != nil {
 		return err
 	}
 	kept, err := forms.Kept(entry, list)

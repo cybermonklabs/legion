@@ -1,6 +1,8 @@
 # nats-mailrules-name-put-in-again-stays-in-the-group: a look from before the name was put in counts as the first of its two looks.
 # package: ./internal/catchup/mailrules/
 # must fail: TestALookFromBeforeTheNameWasPutInTakesNothingOut
+# package: ./internal/catchup/lists/
+# must fail: TestAListThatGoesBackReopensTheMailboxesBehindIt
 --- a/packages/envoy/internal/catchup/mailrules/leaving.go
 +++ b/packages/envoy/internal/catchup/mailrules/leaving.go
 @@ -83,7 +83,7 @@

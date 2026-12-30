@@ -1,6 +1,9 @@
 # nats-mailrules-name-leaves-at-the-first-look: one look at an old value takes the name of a replaced session out, and nobody reads its mail.
 # package: ./internal/catchup/mailrules/
 # must fail: TestANameLeavesOnlyAtTheSecondLook/the_first_look
+# package: ./internal/catchup/calls/
+# must fail: TestOneLookAtAnOldRowTakesNoNameOut
+# must fail: TestAFinishedMailboxThatGetsMailInItsMinuteIsReadAgain
 --- a/packages/envoy/internal/catchup/mailrules/leaving.go
 +++ b/packages/envoy/internal/catchup/mailrules/leaving.go
 @@ -37,7 +37,7 @@

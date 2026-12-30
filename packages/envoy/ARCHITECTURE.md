@@ -57,6 +57,9 @@ The three share one module, which pins their dependency versions, and one image;
   What a page has found stands in the session's record before the page goes out, so a stop between the two can tell a loss twice and never hides one.
   A page and a receipt that touch the mail of replaced sessions write the records of those first, and the session's own last.
   Whoever goes by the list of a replaced session reads that session's record before the copy of its list, since its sign-in writes the record first and the list last: so a write that rests on an older list fails at the record.
+  The name of a replaced session leaves the record only once two looks, 60 seconds apart, have found its mailbox finished or read by another session, since a server that led the stores before can still answer with older values.
+  Each write that puts the name in ends the first look, and it writes also where the name stands there already: so a look that began before that write is refused.
+  What a heartbeat, a page and a receipt say of such a mailbox does not wait for the second look.
   The rights are judged after all reads, and a page goes out only on the connection on which it was judged, and only while the service knows when that connection ends.
   A refusal stands in the session's record first, then in the log with the notice to the sender, and only then is the number marked as told: until that mark the copy comes again, and a repeat writes the same two messages.
 

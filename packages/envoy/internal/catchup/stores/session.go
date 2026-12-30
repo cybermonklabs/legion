@@ -34,6 +34,28 @@ func (p CopyPosition) MarshalJSON() ([]byte, error) {
 	return jsonobject.EncodeFrom(p.fields, plain(p))
 }
 
+// Leaving names the replaced sessions that a first look has found finished, by their places in Session.Unfinished.
+// Whoever changes those names otherwise than by the rules of forms sets it to nil.
+type Leaving struct {
+	Since int64 `json:"since"`
+	At    []int `json:"at"`
+
+	fields Fields
+}
+
+// UnmarshalJSON keeps the fields that this build does not know for the next write.
+func (l *Leaving) UnmarshalJSON(body []byte) (err error) {
+	type plain Leaving
+	l.fields, err = jsonobject.DecodeInto(body, (*plain)(l))
+	return err
+}
+
+// MarshalJSON writes the unknown fields back beside the known ones.
+func (l Leaving) MarshalJSON() ([]byte, error) {
+	type plain Leaving
+	return jsonobject.EncodeFrom(l.fields, plain(l))
+}
+
 // Session retains fields whose detailed policy belongs to the mail rules as their original JSON.
 type Session struct {
 	MailboxID          string          `json:"mailbox_id"`
@@ -53,6 +75,7 @@ type Session struct {
 	GivenAgain         json.RawMessage `json:"given_again,omitempty"`
 	LastGivenAgain     json.RawMessage `json:"last_given_again,omitempty"`
 	Unfinished         []string        `json:"unfinished,omitempty"`
+	Leaving            *Leaving        `json:"leaving,omitempty"`
 	StatedRecordsID    string          `json:"stated_records_id,omitempty"`
 	OthersPlace        json.RawMessage `json:"others_place,omitempty"`
 	OthersPassedUnseen json.RawMessage `json:"others_passed_unseen,omitempty"`
@@ -79,6 +102,9 @@ func DecodeSession(body []byte) (Session, error) {
 	if err := checkNotedLost(fields["noted_lost"]); err != nil {
 		return Session{}, err
 	}
+	if err := checkLeaving(value.Leaving, len(value.Unfinished)); err != nil {
+		return Session{}, err
+	}
 	value.Fields = fields
 	return value, nil
 }
@@ -97,6 +123,23 @@ func checkNotedLost(raw json.RawMessage) error {
 		return len(lost) != 2 || !inRange(lost[0]) || !inRange(lost[1]) || lost[1] < lost[0]
 	}) {
 		return errors.New("stores: noted losses are malformed or exceed the stored bounds")
+	}
+	return nil
+}
+
+func checkLeaving(group *Leaving, names int) error {
+	if group == nil {
+		return nil
+	}
+	next := 0
+	for _, place := range group.At {
+		if place < next || place >= names {
+			return errors.New("stores: the names that leave are malformed")
+		}
+		next = place + 1
+	}
+	if group.Since <= 0 {
+		return errors.New("stores: the names that leave have no first look")
 	}
 	return nil
 }

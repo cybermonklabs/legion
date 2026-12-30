@@ -160,7 +160,11 @@ func (m *mailCall) replacedMailboxes(ctx context.Context, at lists.State) (boxes
 			break
 		}
 		for _, each := range read {
-			if each.finished() {
+			finished, err := each.finished()
+			if err != nil {
+				return nil, 0, nil, err
+			}
+			if finished {
 				continue
 			}
 			if each.full {

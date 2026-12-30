@@ -214,11 +214,21 @@ func TestAHeartbeatTakesAFinishedNameOut(t *testing.T) {
 	s.changeRecord(session, func(record *stores.Session) { record.Unfinished = append(record.Unfinished, elsewhere) })
 	left := s.holds(waiting, nil).Seq
 	written := s.last(recordsStream)
-	require.Equal(t, map[string]uint64{session: 0, waiting: left}, s.stands(session).Newest)
-	require.Equal(t, []string{waiting}, s.record(session).Unfinished)
-	require.Equal(t, written+1, s.last(recordsStream))
-	s.stands(session)
-	require.Equal(t, written+1, s.last(recordsStream))
+	looks := func(writes uint64) {
+		t.Helper()
+		require.Equal(t, map[string]uint64{session: 0, waiting: left}, s.stands(session).Newest)
+		require.Equal(t, written+writes, s.last(recordsStream))
+	}
+	looks(1)
+	s.namesStand(session, []int{0, 2}, finished, waiting, elsewhere)
+	looks(1)
+	s.advance(time.Minute / 2)
+	looks(1)
+	s.namesStand(session, []int{0, 2}, finished, waiting, elsewhere)
+	s.advance(time.Minute / 2)
+	looks(2)
+	s.namesStand(session, nil, waiting)
+	looks(2)
 }
 
 func TestAHeartbeatNamesACopyThatStillStands(t *testing.T) {
@@ -317,6 +327,9 @@ func TestMailReceiptAndRefuseWaitForAListThatNobodyHasLookedFor(t *testing.T) {
 	without(replaced, marked)
 	page := s.mail(session, nil)
 	require.Equal(t, map[string]uint64{session: own.Seq}, reached(page), "the mark says that the log and fan-out were asked for it")
+	s.confirms(session, native.SessionReceiptRequest{Places: only(session, own)}, only(session, own))
+	s.namesStand(session, []int{0}, replaced)
+	s.advance(time.Minute)
 	s.confirms(session, native.SessionReceiptRequest{Places: only(session, own)}, only(session, own))
 	require.Empty(t, s.record(session).Unfinished)
 	without(session, marked)
