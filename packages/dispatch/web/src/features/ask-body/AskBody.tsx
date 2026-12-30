@@ -15,7 +15,7 @@ import { createPortal } from "react-dom";
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { AskRewriteAnswer } from "../../api/types";
-import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { UrgencyWord } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
@@ -51,7 +51,7 @@ import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
-import { focusAnswerField } from "../inbox/answer-place";
+import { focusAnswerField, focusChangeForm } from "../inbox/answer-place";
 import { clarificationFailure } from "../inbox/answer-failure";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { originalOption } from "../inbox/ask-rewrite";
@@ -249,7 +249,6 @@ export function AskBody({
     }
     focusReasonOnShow.current = false;
   }, [reasonRequired, reasonFieldShownBefore]);
-  const optionsRef = useRef<HTMLFieldSetElement>(null);
   const formId = useId();
   const [formRef, trackForm] = useAnswerFormFocus({
     closedByReader,
@@ -260,11 +259,7 @@ export function AskBody({
   });
   useLayoutEffect(() => {
     const node = formRef.current;
-    if (changing && node !== null && takeChangeFocus()) {
-      const options = optionsRef.current;
-      const firstChoice = options === null ? null : firstFocusableIn(options, () => true);
-      (firstChoice ?? firstFocusableIn(node, () => true))?.focus();
-    }
+    if (changing && node !== null && takeChangeFocus()) focusChangeForm(node);
   }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
   const focusedChoice = useRef<HTMLButtonElement | null>(null);
@@ -609,7 +604,6 @@ export function AskBody({
     <fieldset
       aria-disabled={refusing || undefined}
       className="min-w-0 space-y-2"
-      ref={optionsRef}
       {...(inInbox ? ARM_ON_PRESS : undefined)}
       {...marks?.authorText}
     >

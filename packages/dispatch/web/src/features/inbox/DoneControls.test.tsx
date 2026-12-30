@@ -12,6 +12,7 @@ import { myAgreementsQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { MyAgreementRow, MyAnswerRow } from "../../api/types";
 import { namesValues } from "../refs/agent-registry";
+import { writesOf } from "../writes/write-store";
 import {
   DoneActLine,
   DoneActWords,
@@ -244,6 +245,49 @@ test("an Agree still being saved for one answer draws no mark on the answer that
       answer_event_id: 101,
       ask_id: "ask-1",
     });
+    rendered.unmount();
+    queryClient.clear();
+  }
+});
+
+test("an Agree still being saved for one question leaves the next question's Agree free, and its refusal is still told", async () => {
+  const user = userEvent.setup();
+  const held = Promise.withResolvers<Result<"/api/v1/asks/{id}/agreement", "put">>();
+  const agreements = answerAgreements().mockReturnValueOnce(held.promise);
+  const queryClient = client();
+  const done = view().done;
+  const line = (answered: AnsweredAsk) => (
+    <QueryClientProvider client={queryClient}>
+      <DoneViewContext value={done}>
+        <DoneActLine answered={answered} />
+      </DoneViewContext>
+    </QueryClientProvider>
+  );
+  const rendered = render(line(answeredAsk([answerEntry({ event_id: 101 })])));
+  try {
+    await user.click(screen.getByRole("button", { name: "Agree" }));
+    await waitFor(() => expect(agreements).toHaveBeenCalledTimes(1));
+
+    rendered.rerender(line(answeredAsk([answerEntry({ ask_id: "ask-2", event_id: 201 })])));
+    const next = screen.getByRole("button", { name: "Agree" });
+    expect(next).toHaveAttribute("data-done-agree", "201");
+    expect(next).not.toHaveAttribute("aria-disabled");
+    expect(next).not.toHaveAccessibleDescription();
+
+    await act(async () => {
+      held.reject(new ApiError(403, { code: "FORBIDDEN", error: "not your question" }));
+      await held.promise.catch(() => undefined);
+    });
+    await waitFor(() =>
+      expect(
+        writesOf(queryClient)
+          .rows()
+          .map(({ label, status }) => ({ label, status }))
+      ).toEqual([{ label: "Answer agreed", status: "refused" }])
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    held.reject(new Error("the test ended"));
     rendered.unmount();
     queryClient.clear();
   }

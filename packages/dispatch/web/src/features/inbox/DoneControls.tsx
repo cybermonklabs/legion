@@ -113,8 +113,15 @@ interface AgreePress {
 function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }): ReactNode {
   const view = useContext(DoneViewContext);
   const queryClient = useQueryClient();
+  const drawn = useRef(false);
+  useLayoutEffect(() => {
+    drawn.current = true;
+    return () => {
+      drawn.current = false;
+    };
+  }, []);
   const write = useKeyedWrite<Result<"/api/v1/asks/{id}/agreement", "put">, AgreePress>({
-    inline: true,
+    inline: () => drawn.current,
     label: (press) => (press.agreed ? "Answer agreed" : "Agree taken off"),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: myAgreementsKey }),
     request: (press) =>
@@ -200,7 +207,7 @@ export function DoneActLine({
       data-done-act-line=""
     >
       {answer.current && eventId !== undefined ? (
-        <AgreeControl answer={{ ...answer, event_id: eventId }} />
+        <AgreeControl answer={{ ...answer, event_id: eventId }} key={answer.ask_id} />
       ) : null}
       {changeSlot}
     </div>

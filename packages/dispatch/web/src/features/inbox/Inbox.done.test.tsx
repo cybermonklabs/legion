@@ -563,7 +563,7 @@ test("after leaving Done and coming back, the first Change answer opens its form
   }
 });
 
-test("a second Change answer on an open form keeps the words typed into it", async () => {
+test("Change answer pressed again, by the row's button or by r, takes the reader into the open form and keeps its words", async () => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
   changeReads();
@@ -578,9 +578,35 @@ test("a second Change answer on an open form keeps the words typed into it", asy
     await user.type(box, "Second thoughts");
 
     await user.click(change());
-    await waitFor(() =>
-      expect(within(pane).getByLabelText("Your answer")).toHaveValue("Second thoughts")
-    );
+    expect(within(pane).getByRole("radio", { name: "Ship" })).toHaveFocus();
+    expect(within(pane).getByLabelText("Your answer")).toHaveValue("Second thoughts");
+
+    act(() => row("ask-1").focus());
+    await user.keyboard("r");
+    expect(within(pane).getByRole("radio", { name: "Ship" })).toHaveFocus();
+    expect(within(pane).getByLabelText("Your answer")).toHaveValue("Second thoughts");
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
+test("the row's Change answer takes the reader into a form opened in the card and keeps its words", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  changeReads();
+  const { unmount } = renderInbox("/?show=done&item=ask-1");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-newer", "ask-1"]));
+    const pane = await screen.findByTestId("inbox-pane");
+    await user.click(await within(pane).findByRole("button", { name: "Change answer" }));
+    const box = await within(pane).findByLabelText("Your answer");
+    await user.clear(box);
+    await user.type(box, "Second thoughts");
+
+    await user.click(within(row("ask-1")).getByRole("button", { name: "Change answer" }));
+    expect(within(pane).getByLabelText("Your answer")).toHaveValue("Second thoughts");
+    expect(within(pane).getByRole("radio", { name: "Ship" })).toHaveFocus();
   } finally {
     unmount();
     widthWas();
