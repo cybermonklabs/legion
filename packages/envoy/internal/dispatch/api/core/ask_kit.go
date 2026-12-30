@@ -56,6 +56,10 @@ func (k AskKit) Writer(r *http.Request, supplied *model.Actor) (model.Actor, err
 	return k.RecordedActor(r, caller, human, supplied)
 }
 
+func (k AskKit) ActingSession(r *http.Request, person model.Actor, supplied *model.Actor) (model.Actor, error) {
+	return k.actingSession(r, person, supplied)
+}
+
 func (k AskKit) MayNameSession(ctx context.Context, person model.Actor, session string) error {
 	return k.mayNameSession(ctx, person, session)
 }

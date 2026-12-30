@@ -276,6 +276,8 @@ func (trace *namedSessionOrderTrace) TraceQueryStart(ctx context.Context, _ *pgx
 		event = "state"
 	case strings.Contains(data.SQL, "insert into comments"):
 		event = "comment"
+	case strings.Contains(strings.Join(strings.Fields(data.SQL), " "), apitest.SettledRowStatement):
+		event = "answer"
 	}
 	if event != "" {
 		trace.mu.Lock()
@@ -300,7 +302,7 @@ func (*namedSessionOrderTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.Tra
 
 func TestANamedSessionsUseIsRecordedBeforeItsContent(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"body writer", "query writer", "person-scope body writer"} {
+	for _, mode := range []string{"body writer", "query writer", "person-scope body writer", "person-scope answer"} {
 		t.Run(mode, func(t *testing.T) {
 			trace := &namedSessionOrderTrace{}
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Tracer: trace})
@@ -322,6 +324,11 @@ func TestANamedSessionsUseIsRecordedBeforeItsContent(t *testing.T) {
 				} else {
 					input["actor"] = model.Actor{Kind: "session", ID: apitest.BrokerTestSession}
 				}
+			}
+			if mode == "person-scope answer" {
+				ask := testserver.OpenAskAs(t, rig.Handler, issue, "the-asking-session", "Shall we?")
+				method, target, want, content = http.MethodPost, "/api/v1/asks/"+ask+"/answer", http.StatusOK, "answer"
+				input = map[string]any{"text": "Yes.", "expected_edited_at": nil, "actor": model.Actor{Kind: "session", ID: apitest.BrokerTestSession}}
 			}
 			ctx := context.WithValue(t.Context(), namedSessionOrderKey{}, true)
 			response := httptest.NewRecorder()

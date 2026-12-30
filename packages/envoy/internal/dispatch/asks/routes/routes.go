@@ -40,6 +40,8 @@ type Kit interface {
 	Person(r *http.Request) (model.Actor, error)
 	// Writer is who writes. supplied is whom the body names.
 	Writer(r *http.Request, supplied *model.Actor) (model.Actor, error)
+	// ActingSession is person acting through the session that a body names in supplied, whose use it has recorded.
+	ActingSession(r *http.Request, person model.Actor, supplied *model.Actor) (model.Actor, error)
 	// MayNameSession refuses a session that person names and that acts for somebody else.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
 	// Viewer is what the caller may see.
@@ -107,7 +109,7 @@ func (h *Routes) person(w http.ResponseWriter, r *http.Request) (model.Actor, bo
 }
 
 func (h *Routes) actingSession(w http.ResponseWriter, r *http.Request, person model.Actor, supplied *model.Actor) (model.Actor, bool) {
-	acting, err := apiform.ActingSession(r.Context(), person, supplied, h.Kit.MayNameSession)
+	acting, err := h.Kit.ActingSession(r, person, supplied)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 	}
