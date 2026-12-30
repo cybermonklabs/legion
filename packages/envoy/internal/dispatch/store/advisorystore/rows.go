@@ -557,7 +557,7 @@ var (
 	}
 	SearchItems = Row{
 		Name: "search-items", Key: pair(hashName("dispatch-search-items"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:        "Reads and writes of search_items by the queue worker, the fill and the BM25 counts fill.",
+		Guards:        "Reads and writes of search_items by the queue worker, the release pass of moved posts and the BM25 counts fill.",
 		Why:           "Any worker or fill batch can write an item the other reads; each batch must read after the previous one commits so an older read cannot overwrite a newer item.",
 		KeyCapturedAt: "fbf8cf6f",
 		Statements:    []Statement{{Exclusive, Transaction, searchItemsSQL}},

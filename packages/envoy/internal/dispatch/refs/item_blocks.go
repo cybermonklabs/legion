@@ -504,9 +504,10 @@ type ItemIndexing struct {
 	firstIndexing bool
 	// replyShown reports that a block the item's index held before this one changes what a reply
 	// naming it shows (ReplyBlocks): its text, its type or its excerpt changes, or it is removed or
-	// restored. A block this index makes for the first time is named by no reply yet, since a reply
-	// reads the block it names from the index (api's namedReplyBlock), so an index that only adds
-	// blocks, as an ask's answer does, raises no comment list (queueReplyListsRaise).
+	// restored. An index that only adds blocks, as an ask's answer does, raises no comment list
+	// (queueReplyListsRaise): a reply can name a block before it stands in the index only while its
+	// comment is owed its first index, and the list's validator names those comments
+	// (api's commentsOwedIndexSQL).
 	replyShown bool
 	moved      []Target
 	// current is the excerpt of each block the body holds, by block id: what a reply naming one
@@ -805,7 +806,7 @@ type raisedItem struct {
 // reply's comment list and marks the reply with it. A reply carries the text of the block it
 // answers, and whether it is removed, read from these rows (ReplyBlocks): a block of the comment
 // it answers, or a part of the ask it was asked under. The list's validator stands on that
-// watermark (api's readCommentListBasis), and the triggers that mark a comment watch comments,
+// watermark and on the comments owed their first index (api's readCommentListBasis), and the triggers that mark a comment watch comments,
 // comment_mentions and comment_deliveries, none of which an index of an item's blocks writes. The
 // block-index reconciliation (IndexOwedItemBlocks), a re-index under this build's grammar
 // (ReindexOwed, ReindexScopeSource) and the restoration of a decided ask's wording (docs'

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"maps"
 	"net/http"
 	"slices"
@@ -121,6 +122,11 @@ type commentListBasis struct {
 	sight     string
 }
 
+func (b commentListBasis) write(hash hash.Hash) {
+	_, _ = fmt.Fprintf(hash, "created=%d\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nowed=%s\nsight=%q\n",
+		b.createdAt.UnixMicro(), b.watermark, b.raisedBy, b.epoch, b.storage, b.lastSeq, b.owed, b.sight)
+}
+
 func (b commentListBasis) keeps() bool {
 	return b.ownerHeld && !b.unstored
 }
@@ -185,13 +191,9 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 
 func (s *server) commentListETag(who model.Actor, owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nowed=%s\n",
-		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch,
-		basis.storage, basis.lastSeq, basis.owed)
+	_, _ = fmt.Fprintf(hash, "issue=%s\nartifact=%s\nfilter=%s\n", deref(owner.IssueKey), deref(owner.ArtifactID), artifactFilter)
+	basis.write(hash)
 	writeReader(hash, who)
-	if basis.sight != "" {
-		_, _ = fmt.Fprintf(hash, "sight=%s\n", basis.sight)
-	}
 	if page != nil {
 		before := ""
 		if page.before != nil {
