@@ -73,6 +73,22 @@ func (state *transactionSchema) check() error {
 	return nil
 }
 
+// UnderWriteSchema judges what a write rests on under one schema, and answers that schema. Inside
+// UnderTransactionSchema it judges once: the write that an install overtakes runs again, and the
+// judgment with it.
+func UnderWriteSchema[T any](ctx context.Context, judge func(pmdoc.Schema) (T, error)) (T, pmdoc.Schema, error) {
+	state := transactionSchemaOf(ctx)
+	if state == nil {
+		return pmdoc.UnderOneSchema(ctx, judge)
+	}
+	made, err := judge(state.schema)
+	if moved := state.check(); moved != nil {
+		var zero T
+		return zero, pmdoc.Schema{}, moved
+	}
+	return made, state.schema, err
+}
+
 // FenceTransactionSchema preserves tx's operations and checks the served schema again where only the
 // database's COMMIT is left to send (store.CommitChecked).
 // Commit and Begin are the only overridden pgx.Tx methods: Begin keeps nested savepoints fenced;

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
@@ -191,6 +193,72 @@ func TestARepeatedIssueStateCloseStoresOnceAndReadsGitHubOnce(t *testing.T) {
 	}
 	if reads == 0 || repeatedReads != reads {
 		t.Errorf("the overtaken write read %d GitHub check-run pages and the undisturbed one %d, want the same number above none", repeatedReads, reads)
+	}
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestACloseJudgesItsChecksOnceForEachRunOfItsWrite(t *testing.T) {
+	const inputs = "left join check_result_supersessions supersession on supersession.later_result_id = result.id"
+	for _, write := range []struct {
+		name  string
+		close func(t *testing.T, handler http.Handler, issue string) *httptest.ResponseRecorder
+	}{
+		{"the status of an issue edit", func(t *testing.T, handler http.Handler, issue string) *httptest.ResponseRecorder {
+			return closeCheckPatch(t, handler, issue, "done")
+		}},
+		{"the state with a reason", func(t *testing.T, handler http.Handler, issue string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue),
+				map[string]any{"state": "done", "reason": "Delivered."}, "alice")
+		}},
+	} {
+		judged := func(t *testing.T, installs bool) (reads int) {
+			t.Helper()
+			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+			installed := pmdoctest.CalloutKindCreatableSince(t, 1)
+			github, sent := apitest.NewCheckRunsFake(), &storetest.SentStatements{}
+			var install atomic.Bool
+			options := testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" },
+				apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", Handler: func(w http.ResponseWriter, r *http.Request) {
+					if install.CompareAndSwap(true, false) {
+						if err := pmdoc.Install(installed); err != nil {
+							t.Errorf("install while the close reads its checks: %v", err)
+						}
+					}
+					github.Serve(w, r)
+				}})
+			options.StagedCI = true
+			options.Store = storetest.SentStore(t, storetest.Open(t), sent)
+			options.Identity = apitest.HeaderIdentity(options.Store)
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
+			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "Merged with its check passed").Key
+			apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckKept))
+			github.Set(apitest.CloseCheckStoredMerge(t, database, issue), apitest.CompletedRun(12, apitest.CiCheckRun, "success"))
+			testserver.AwaitBackgroundWrites(t, served)
+			testserver.AwaitSettledDocuments(t, database)
+			from := sent.StatementCount()
+			install.Store(installs)
+			if response := write.close(t, handler, issue); response.Code != http.StatusOK {
+				t.Fatalf("the close = %d %s, want 200", response.Code, response.Body.String())
+			}
+			if install.Load() {
+				t.Fatal("the close read no check run from GitHub, so no install overtook it")
+			}
+			for _, statement := range sent.StatementsSince(from) {
+				if strings.Contains(statement.SQL, inputs) {
+					reads++
+				}
+			}
+			return reads
+		}
+		t.Run(write.name, func(t *testing.T) {
+			var undisturbed, overtaken int
+			t.Run("no install", func(t *testing.T) { undisturbed = judged(t, false) })
+			t.Run("an install while it reads its checks", func(t *testing.T) { overtaken = judged(t, true) })
+			if undisturbed == 0 || overtaken != undisturbed+1 {
+				t.Errorf("the overtaken close read the inputs of its checks %d times and the undisturbed one %d, want one time more for its second run", overtaken, undisturbed)
+			}
+		})
 	}
 }
 
