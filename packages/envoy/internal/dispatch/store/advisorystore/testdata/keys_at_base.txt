@@ -148,3 +148,5 @@ deployment-issue-dependencies|shared|transaction||advisory|3008382501|0|2|ShareL
 # captured at 4a975a39f108 (standalone SQL capture on an isolated database)
 dependency-tree|exclusive|transaction|root=ACME-2|advisory|1414677829|4070100349|2|ExclusiveLock
 dependency-tree|shared|transaction|root=ACME-2|advisory|1414677829|4070100349|2|ShareLock
+# captured at 75581d57f00 (internal/dispatch/store/workflow_task_attempt_keys_fill.go:40)
+workflow-task-attempt-keys-fill|tried|session||advisory|1096045643|1163478604|1|ExclusiveLock

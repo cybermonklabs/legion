@@ -251,6 +251,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return TryBuildAnnounce()
 	case &Migration:
 		return LockMigration()
+	case &WorkflowTaskAttemptKeysFill:
+		return LockWorkflowTaskAttemptKeysFill()
 	case &DeliveryChangeLog:
 		return LockDeliveryChangeLog()
 	case &LegionObservations:

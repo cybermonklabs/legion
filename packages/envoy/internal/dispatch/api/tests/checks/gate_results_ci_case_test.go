@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -24,17 +24,17 @@ func TestGateResultsCarryTheCICase(t *testing.T) {
 	const actions, other = "15368", "5341240"
 	for _, row := range []struct {
 		name    string
-		runs    []cistore.Check
+		runs    []cirecord.Check
 		waits   bool
 		reduced string
 	}{
-		{name: "in_progress_not_completed", runs: []cistore.Check{{Name: "go-checks", CheckRunID: 11, AppID: actions, Status: "in_progress"}},
+		{name: "in_progress_not_completed", runs: []cirecord.Check{{Name: "go-checks", CheckRunID: 11, AppID: actions, Status: "in_progress"}},
 			waits: true, reduced: "running"},
-		{name: "completed_without_conclusion_not_completed", runs: []cistore.Check{{Name: "go-checks", CheckRunID: 11, AppID: actions, Status: "completed"}},
+		{name: "completed_without_conclusion_not_completed", runs: []cirecord.Check{{Name: "go-checks", CheckRunID: 11, AppID: actions, Status: "completed"}},
 			waits: true, reduced: "unconcluded"},
-		{name: "failed_is_not_waiting", runs: []cistore.Check{{Name: "go-checks", CheckRunID: 11, AppID: actions, Status: "completed", Conclusion: "failure"}},
+		{name: "failed_is_not_waiting", runs: []cirecord.Check{{Name: "go-checks", CheckRunID: 11, AppID: actions, Status: "completed", Conclusion: "failure"}},
 			reduced: "failed"},
-		{name: "failure_beside_unfinished_is_not_waiting", runs: []cistore.Check{
+		{name: "failure_beside_unfinished_is_not_waiting", runs: []cirecord.Check{
 			{Name: "go-checks", CheckRunID: 11, AppID: other, Status: "completed", Conclusion: "failure"},
 			{Name: "go-checks", CheckRunID: 12, AppID: actions, Status: "queued"}},
 			reduced: "failed beside running"},
