@@ -1203,11 +1203,25 @@ export function endPressOnLeaving(): void {
 }
 
 let pressedPath = "";
+const HOLDING_KEYS = ["Enter", " "] as const;
+const refusedRepeats = new Set<string>();
 
 if (typeof window !== "undefined") {
   window.addEventListener("popstate", () => {
     if (window.location.pathname !== pressedPath) armed?.end();
   });
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (!event.repeat) {
+        refusedRepeats.delete(event.key);
+      } else if (refusedRepeats.has(event.key)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    true
+  );
 }
 
 function armPress(
@@ -1661,7 +1675,9 @@ export function controlsLikeRow(row: Element, control: Element, from: Element): 
 
 export function focusNoScroll(target: HTMLElement): boolean {
   target.focus({ preventScroll: true });
-  return document.activeElement === target;
+  const landed = document.activeElement === target;
+  if (landed) for (const key of HOLDING_KEYS) refusedRepeats.add(key);
+  return landed;
 }
 
 export function ownStopOf(region: HTMLElement): HTMLElement {

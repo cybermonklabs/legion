@@ -83,7 +83,8 @@ func TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass(t *testing.T
 }
 
 const (
-	gateOpenedLine      = `msg="dispatch: readiness gate opened"`
+	gateOpenedMessage   = "dispatch: readiness gate opened"
+	gateOpenedLine      = `msg="` + gateOpenedMessage + `"`
 	eventStoreStartLine = `msg="dispatch: starting the event store migrations"`
 )
 
@@ -187,17 +188,17 @@ func TestAStepOnProcessStartsItsAnnouncerOnceReady(t *testing.T) {
 	timed := timeDDLCommands(t, db)
 	p := startDispatchProcessWith(t, env["DATABASE_URL"], dispatchOptions{Binary: binary, Env: env, WebDist: env["DISPATCH_WEB_DIST"]})
 	waitReadyz(t, p)
-	started := `msg="` + announcerStartLine + `"`
-	const made = `msg="dispatch: made the delivery rank cutover: one board order across projects"`
-	p.WaitForOutput(t, started, made)
-	out := p.Output.String()
-	gate := strings.Index(out, gateOpenedLine)
-	for _, line := range []string{started, made} {
-		if at := strings.Index(out, line); gate < 0 || at < gate {
-			t.Errorf("%s is at byte %d of the log and the readiness gate opened at byte %d; want it after the gate", line, at, gate)
+	started := logLine(announcerStartLine)
+	made := logLine("dispatch: made the delivery rank cutover: one board order across projects")
+	p.awaitLoggedLine(t, started)
+	p.awaitLoggedLine(t, made)
+	gate := p.logIndex(logLine(gateOpenedMessage))
+	for _, want := range []lineWant{started, made} {
+		if at := p.logIndex(want); gate < 0 || at < gate {
+			t.Errorf("a line of %s is line %d of the log and the readiness gate opened at line %d; want it after the gate", want, at, gate)
 		}
 	}
-	if n := strings.Count(out, started); n != 1 {
+	if n := len(p.linesMatching(started)); n != 1 {
 		t.Errorf("the announcer started %d times, want once", n)
 	}
 	if !timed {
@@ -210,7 +211,7 @@ func TestAStepOnProcessStartsItsAnnouncerOnceReady(t *testing.T) {
 		return altered, altered
 	})
 	altered := migrateRead[time.Time](t, db, `select min(at) `+ofRankOrders)
-	if opened := p.loggedAt(t, gateOpenedLine); altered.Before(opened) {
+	if opened := p.loggedLineAt(t, logLine(gateOpenedMessage)); altered.Before(opened) {
 		t.Errorf("project_rank_orders was altered at %s, before the readiness gate opened at %s", altered.Format(time.RFC3339Nano), opened.Format(time.RFC3339Nano))
 	}
 }
@@ -463,19 +464,18 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			migrateSQL(t, db, `drop table release_pass_receipts;
 				delete from schema_migrations where version = 20261222175000;`)
 			p := stepProcess(t, db, env)
-			p.WaitForOutput(t, p.listeningLine())
+			p.awaitLoggedLine(t, p.listeningWant())
 			requireReadyz(t, p.url(""), time.Second)
 			requireServedAsset(t, p)
 			releaseWaitSnapshot(t, env, 0, "")
 			migrateEmbeddedVersions(t, db)
-			output := p.Output.String()
-			listening := strings.Index(output, p.listeningLine())
-			for _, line := range []string{
-				`msg="dispatch: filled artifact_version_counts for the artifacts stored before this release"`,
-				`msg="dispatch: published dashboard assets"`,
+			listening := p.logIndex(p.listeningWant())
+			for _, message := range []string{
+				"dispatch: filled artifact_version_counts for the artifacts stored before this release",
+				"dispatch: published dashboard assets",
 			} {
-				if at := strings.Index(output, line); at < 0 || at >= listening {
-					t.Errorf("%s did not precede listening:\n%s", line, output)
+				if at := p.logIndex(logLine(message)); at < 0 || at >= listening {
+					t.Errorf("%q did not precede listening:\n%s", message, p.Output.String())
 				}
 			}
 		})
@@ -501,7 +501,7 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := stepProcess(t, db, env)
-		p.WaitForOutput(t, p.listeningLine())
+		p.awaitLoggedLine(t, p.listeningWant())
 		testwait.Eventually(t, "the optional index's build waiting for the older snapshot", func() bool {
 			return migrateRead[bool](t, db, `select exists (select from pg_stat_progress_create_index
 				where datname = current_database() and relid = 'legion_current'::regclass
@@ -538,7 +538,7 @@ func TestAStepOnServerIsReadyAndMigrateEndsWithTaskRunStartsOwed(t *testing.T) {
 	const none = `{"1": null, "2": null}`
 
 	p := stepProcess(t, db, env)
-	p.WaitForOutput(t, p.listeningLine())
+	p.awaitLoggedLine(t, p.listeningWant())
 	readyz := testwait.Until(t, "/readyz to answer ready or to name a release pass", func() (readyzObservation, bool) {
 		got := readReadyz(t, p.url(""), 2*time.Second)
 		return got, got.Ready || slices.ContainsFunc(got.Missing, func(missing string) bool { return strings.HasPrefix(missing, "pass ") })
@@ -558,7 +558,7 @@ func TestAStepOnServerIsReadyAndMigrateEndsWithTaskRunStartsOwed(t *testing.T) {
 func TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
-	build, err := hashReleaseExecutable(binary)
+	build, err := identifyReleaseExecutable(binary)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -573,7 +573,7 @@ func TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed(t *testing.T) {
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
 			if row.hold {
-				env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1", "1"
+				env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
 			}
 			if n := migrateRead[int](t, db, `select count(*) from asks`); n != 0 {
 				t.Fatalf("test database has %d asks", n)
@@ -586,7 +586,7 @@ func TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed(t *testing.T) {
 
 func requireDecisionsReceipts(t *testing.T, db *store.Store, builds ...string) {
 	t.Helper()
-	got := migrateRead[[]string](t, db, `select coalesce(array_agg(build order by build), '{}')
+	got := migrateRead[[]string](t, db, `select coalesce(array_agg(build order by build collate "C"), '{}')
 		from release_pass_receipts where pass = $1`, readiness.PassDecisionsPhase1)
 	slices.Sort(builds)
 	if !slices.Equal(got, builds) {
@@ -600,13 +600,13 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	env := stepEnvironment(t, db)
 	a := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	b := cmdtest.BuildStamped(t, "envoy-dispatch-decisions-b", "decisions-build-b", serverTag)
-	aID, err := hashReleaseExecutable(a)
+	aID, err := identifyReleaseExecutable(a)
 	if err != nil {
 		t.Fatal(err)
 	}
-	bID, err := hashReleaseExecutable(b)
+	bID, err := identifyReleaseExecutable(b)
 	if err != nil || aID == bID {
-		t.Fatalf("build IDs: A %q, B %q (%v), want different executable hashes", aID, bID, err)
+		t.Fatalf("build IDs: A %q, B %q (%v), want different release builds", aID, bID, err)
 	}
 	releaseResult(t, env, 0, aID, "migrate")
 	requireDecisionsReceipts(t, db, aID)
