@@ -16,9 +16,11 @@ import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../a
 import type { Artifact, ArtifactReview, AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
+import { StripMeasure } from "../../components/strip-text";
 import { pagePaneBg } from "../../theme/classes";
 import { pageMutedText } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
+import type { ApprovalFootPress } from "../ask-body/AskBody";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { CHANGED_BLOCK_CLASS, changeCount, REMOVED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
@@ -81,11 +83,12 @@ interface PaneFlowProps {
 }
 
 function columnHead({ ask, viewer }: Pick<PaneFlowProps, "ask" | "viewer">): AskCardHead {
+  const askPage = askPagePath(ask);
   return {
-    issue: { elementTiming: "inbox-content" },
+    issue: { elementTiming: "inbox-content", to: askPage },
     actions: {
       assigns: true,
-      openPage: askPagePath(ask),
+      openPage: askPage,
       snoozes: true,
       unassigned: isUnassigned({ ask, kind: "ask" }),
       viewer,
@@ -97,27 +100,23 @@ function ApprovalFoot({
   approvesVersion,
   artifact,
   ask,
-  held,
-  note,
   onAnswered,
 }: {
   approvesVersion: number | undefined;
   artifact: Artifact;
   ask: InboxRow;
-  held: boolean;
-  note: () => string;
   onAnswered: AskAnswered;
 }): ReactNode {
-  const documents = useRequestDocuments(ask.approval, true);
+  const documents = useRequestDocuments(ask.approval, artifact !== undefined);
   return (
     <ApprovalRequestReview
       approvesVersion={approvesVersion}
       artifact={artifact}
       ask={ask}
       documents={documents}
-      held={held}
-      note={note}
+      noteRefusal={refusal}
       onAnswered={onAnswered}
+      {...press}
     />
   );
 }
@@ -174,11 +173,7 @@ function QuestionCard({
 }
 
 function CardBody(flow: PaneFlowProps): ReactNode {
-  return (
-    <PaneFrame head={null}>
-      <QuestionCard {...flow} />
-    </PaneFrame>
-  );
+  return <PaneFrame head={null}>{questionCard(flow)}</PaneFrame>;
 }
 
 const MARKED_CHANGES = `.${CHANGED_BLOCK_CLASS}, .${REMOVED_BLOCK_CLASS}`;
@@ -253,6 +248,8 @@ function markedWords(
     : `${named}: ${counted(approved)}`;
 }
 
+const NEXT_CHANGE = "Next change";
+
 function MarkingLine({
   changes,
   mark,
@@ -294,18 +291,29 @@ function MarkingLine({
       </div>
     );
   }
+  const offered = onNextChange !== undefined;
+  const against = mark.read === "settled" ? mark.approved?.version : undefined;
+  const mayOffer = offered || (against !== undefined && against !== version);
   return (
     <p
       className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${pageMutedText} ${onNextChange === undefined ? "" : `${UNDER_STUCK_HEAD} py-1 ${pagePaneBg}`}`}
       data-approval-marking=""
-      data-pane-stuck-line={onNextChange === undefined ? undefined : ""}
+      data-pane-stuck-line={offered ? "" : undefined}
     >
-      {markedWords(name, version, mark, counted)}
-      {onNextChange === undefined ? null : (
-        <Button onClick={onNextChange} variant="ghost">
-          Next change
-        </Button>
-      )}
+      <span className="min-w-0 break-words">{markedWords(name, version, mark, counted)}</span>
+      {mayOffer ? (
+        <span className="inline-grid shrink-0 *:col-start-1 *:row-start-1">
+          <StripMeasure
+            className="whitespace-nowrap border-x px-3 text-sm font-medium"
+            text={NEXT_CHANGE}
+          />
+          {offered ? (
+            <Button onClick={onNextChange} variant="ghost">
+              {NEXT_CHANGE}
+            </Button>
+          ) : null}
+        </span>
+      ) : null}
     </p>
   );
 }
@@ -459,6 +467,7 @@ function ApprovalBody({
   const servedAsk = (blockId: string): ServedAsk | undefined =>
     servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, shownId, blockId);
   const opened = isText(versionQuery.data) ? ask.id : undefined;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the request is what this effect is of; the hold it arms reads only the scroller's ref.
   useEffect(() => {
     const column = scroller.current;
     if (column === null) {
@@ -556,6 +565,7 @@ function ApprovalBody({
             documentLine={documentLine}
             documents={failed ? undefined : documents}
             gate={gate}
+            waitingLead={waitingRequestLead(ask, documents)}
           />
         }
         ask={ask}

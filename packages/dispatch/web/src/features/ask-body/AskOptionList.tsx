@@ -10,6 +10,7 @@ export function AskOptionList({
   bare = false,
   options,
   palette = "main",
+  quiet = false,
   renderText = markdownText,
   rowClassName,
   selected,
@@ -18,6 +19,7 @@ export function AskOptionList({
   bare?: boolean;
   options: AskOptionWithTrees[];
   palette?: AskPalette;
+  quiet?: boolean;
   renderText?: AskTextRenderer;
   rowClassName?: string;
   selected: readonly string[];
@@ -27,7 +29,7 @@ export function AskOptionList({
     return null;
   }
   return (
-    <ul aria-label={ASK_RECORD_WORDS.options} className="mt-2 space-y-1">
+    <ul aria-label={ASK_RECORD_WORDS.options} className={quiet ? "mt-1" : "mt-2 space-y-1"}>
       {options.map((option) => (
         <AskRecordRow
           bare={bare}
@@ -35,6 +37,7 @@ export function AskOptionList({
           key={option.label}
           option={option}
           palette={palette}
+          quiet={quiet}
           renderText={renderText}
           selected={selected.includes(option.label)}
           source={source}

@@ -16,7 +16,7 @@ export {
   type CardHeaderWording,
   type CardHeaderWriteFailure,
 } from "./CardHeader";
-export { type KindRoom, kindTakesCompact, useFittedTitle } from "./card-head-fit";
+export { type KindRoom, kindTakesCompact, useFittedTitle, wordsWidth } from "./card-head-fit";
 export { EmptyState, type EmptyStateProps, type EmptyValue } from "./EmptyState";
 export type {
   ActionValue,

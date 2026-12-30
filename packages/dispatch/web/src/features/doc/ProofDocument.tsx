@@ -16,6 +16,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -654,6 +655,20 @@ export function ProofDocument({
     },
     [queryClient, artifact.id, onAskAnswered]
   );
+  const hostedBlockCard = useCallback(
+    (ask: Ask): ReactNode => (
+      <AskCard
+        ask={ask}
+        frame="block"
+        markRead
+        onAnswered={blockAnswered}
+        owner={blockOwner}
+        thread="collapsed"
+        variant="compact"
+      />
+    ),
+    [blockAnswered, blockOwner]
+  );
   const openBlockAsks = useMemo(
     () =>
       blockAsks
@@ -845,6 +860,14 @@ export function ProofDocument({
     return () => onToolbarChange?.(undefined);
   }, [onToolbarChange, page]);
 
+  // The document each row this page saves names, as it stands when the row is saved: the writer
+  // the connection gets reads it at each save, so the rows a connection saves after a rename, which
+  // keeps the artifact's id and reconnects nothing, name the new name.
+  const writerDocument = useEffectEvent(() => ({
+    issue: owner.kind === "issue" ? owner.key : null,
+    name: artifact.name,
+    slug: artifact.slug,
+  }));
   useLayoutEffect(() => () => sessionRef.current?.takeUnreadInput(), []);
 
   useEffect(() => {
@@ -1122,10 +1145,8 @@ export function ProofDocument({
               }
             },
             writer: {
-              document: {
-                issue: owner.kind === "issue" ? owner.key : null,
-                name: artifact.name,
-                slug: artifact.slug,
+              get document() {
+                return writerDocument();
               },
               login: userRef.current.login,
             },
@@ -1515,17 +1536,7 @@ export function ProofDocument({
               <AskBlockCard
                 ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
                 host={host}
-                hostedCard={(ask) => (
-                  <AskCard
-                    ask={ask}
-                    frame="block"
-                    markRead
-                    onAnswered={blockAnswered}
-                    owner={blockOwner}
-                    thread="collapsed"
-                    variant="compact"
-                  />
-                )}
+                hostedCard={hostedBlockCard}
                 inBody={false}
                 key={host.key}
                 owner={blockOwner}

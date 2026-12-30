@@ -926,7 +926,7 @@ for (const { name, open, pick, words } of [
       await askBackWithB(pick, words);
       await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
       const alert = await screen.findByRole("alert");
-      expect(alert).toHaveTextContent(ASK_FORM_WORDS.clarification_failed);
+      expect(alert).toHaveTextContent("Dispatch refused this comment.");
       await answerHeldOverQuestionBack(answerAsk, pick, words);
 
       const landed = Promise.withResolvers<Comment>();

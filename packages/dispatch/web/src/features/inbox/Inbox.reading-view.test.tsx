@@ -23,6 +23,7 @@ import { ApiError, api } from "../../api/client";
 import { inboxQuery, myRepliesKey } from "../../api/queries";
 import type { InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { armHandOff, holdHandOff, pressArmed, pressMadeIn } from "../../components/focus-place";
+import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { firstVisibleTarget } from "../../lib/browser-timing-draws";
 import type * as BrowserTimings from "../../lib/browser-timings";
 import * as browserTimings from "../../lib/browser-timings";
@@ -59,6 +60,7 @@ import {
   rowIds,
   selectedIds,
   selectionActions,
+  setInboxViewport,
   shortRow,
   soon,
 } from "./inbox-page-fixture";
@@ -177,7 +179,7 @@ test.each(["page", "drawer"])(
     try {
       await waitFor(() => expect(rowIds()).toEqual(["first", "second", "moved"]));
       await afterFrameAndTasks();
-      expect(new Set(presentation.mock.calls.map(([ask]) => ask.id))).toEqual(
+      expect(new Set(presentation.mock.calls.map(([ask]) => ask?.id))).toEqual(
         new Set(["first", "second", "moved"])
       );
       presentation.mockClear();
@@ -187,7 +189,7 @@ test.each(["page", "drawer"])(
       await waitFor(() => expect(rowIds()).toEqual(["moved", "first", "second"]));
       await afterFrameAndTasks();
       expect(shortRow("moved")).toHaveTextContent("Updated question");
-      expect(new Set(presentation.mock.calls.map(([ask]) => ask.id))).toEqual(new Set(["moved"]));
+      expect(new Set(presentation.mock.calls.map(([ask]) => ask?.id))).toEqual(new Set(["moved"]));
     } finally {
       unmount();
       presentation.mockRestore();
@@ -2179,7 +2181,6 @@ test("below the split width Escape on the view head's Snooze goes back to the li
     await waitFor(() => expect(document.activeElement?.matches("[data-inbox-snooze]")).toBe(true));
 
     await user.keyboard("{Escape}");
-    await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/");
     expect(shortRow("ask-b")).toHaveFocus();
@@ -2190,6 +2191,107 @@ test("below the split width Escape on the view head's Snooze goes back to the li
     getIssue.mockRestore();
   }
 });
+
+test("beside the list h on the card head's issue link or its closed More puts the focus on the head's Snooze, and an open More keeps its keys and its Escape", async () => {
+  const width = setInboxViewport({ width: 1440 });
+  const user = userEvent.setup();
+  const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox("/?item=ask-a");
+  const onSnooze = () => document.activeElement?.matches("[data-inbox-snooze]") === true;
+
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const head = await waitFor(() => {
+      const found = pane.querySelector<HTMLElement>("[data-ask-card] [data-ask-card-head]");
+      if (found?.querySelector("[data-inbox-snooze]") == null) throw new Error("no Snooze yet");
+      return found;
+    });
+    const link = head.querySelector<HTMLElement>("a[data-issue-unit]") as HTMLElement;
+    const more = head.querySelector<HTMLElement>("[data-ask-more]") as HTMLElement;
+    const snoozeFrom = async (from: HTMLElement) => {
+      act(() => from.focus());
+      expect(from).toHaveFocus();
+      await user.keyboard("h");
+      const landed = onSnooze();
+      if (document.activeElement?.getAttribute("aria-expanded") === "true") {
+        await user.keyboard("{Escape}");
+      }
+      return landed;
+    };
+    expect({ link: await snoozeFrom(link), more: await snoozeFrom(more) }).toEqual({
+      link: true,
+      more: true,
+    });
+
+    await user.click(more);
+    const page = within(head).getByRole("menuitem", { name: "Open page" });
+    act(() => page.focus());
+    await user.keyboard("h");
+    expect(page).toHaveFocus();
+    expect(more).toHaveAttribute("aria-expanded", "true");
+    await user.keyboard("{Escape}");
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    expect(more).toHaveFocus();
+  } finally {
+    unmount();
+    width();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+test.each([
+  ["Snooze", "[data-inbox-snooze]"],
+  ["Priority", PRIORITY_TRIGGER_SELECTOR],
+  ["More", "[data-ask-more]"],
+])(
+  "below the split width one Escape on the closed %s of the card's head goes back to the list, and an open one takes its own Escape first",
+  async (_control, selector) => {
+    const user = userEvent.setup();
+    const rows = [
+      inboxIssue("ask-a", "CORE-1", "Which approach?"),
+      inboxIssue("ask-b", "CORE-2", "Which format?"),
+    ];
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    const getAsk = mockAskReads(rows);
+    const getIssue = mockIssueReads();
+    const { unmount } = renderInbox();
+
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+      await user.click(shortRow("ask-b"));
+      const view = await screen.findByTestId("inbox-reading-view");
+      const control = () => {
+        const found = view.querySelector<HTMLElement>(
+          `[data-ask-card] [data-ask-card-head] ${selector}`
+        );
+        if (found === null) throw new Error(`no ${selector} in the card's head`);
+        return found;
+      };
+      await user.click(await waitFor(control));
+      await waitFor(() => expect(control()).toHaveAttribute("aria-expanded", "true"));
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(control()).toHaveAttribute("aria-expanded", "false"));
+      expect(screen.getByTestId("inbox-reading-view")).toBe(view);
+      expect(control()).toHaveFocus();
+
+      await user.keyboard("{Escape}");
+      await waitFor(() =>
+        expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument()
+      );
+      expect(shortRow("ask-b")).toHaveFocus();
+    } finally {
+      unmount();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+      getIssue.mockRestore();
+    }
+  }
+);
 
 test("below the split width an open row that leaves on its own brings the list back at its place and says so, with the focus on the body and nothing scrolled", async () => {
   const user = userEvent.setup();

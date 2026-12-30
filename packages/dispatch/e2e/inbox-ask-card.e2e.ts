@@ -12,6 +12,7 @@ import {
   getInbox,
   latestVersion,
   patchIssue,
+  renameArtifact,
   requestApproval,
   reviewArtifact,
   rewriteAsk,
@@ -19,8 +20,10 @@ import {
   withOpenedAsk,
 } from "./api";
 import { badgeOf, rewriteRule, rewriteText } from "./ask-card";
+import { CARD_PARTS, drawnParts, expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
+import { recordClipboard } from "./clipboard";
 import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
-import { listTrigger, pickFromList } from "./filters";
+import { listOf, listTrigger, pickFromList } from "./filters";
 import { expectNoteOverTheHead, expectWholeReason, headBand } from "./head-note";
 import {
   DONE,
@@ -34,6 +37,8 @@ import {
 } from "./inbox-pane";
 import { headRoom } from "./inbox-pane-scroll";
 import { asSession, replyRowId, seedAskThread, THREAD_SESSION } from "./inbox-threads";
+import { TYPEFACE } from "./issue-page-typeface";
+import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type Route, test } from "./test";
@@ -103,15 +108,31 @@ async function seedQuestion(): Promise<{ id: string; key: string }> {
   return { id: ask.id, key: issue.key };
 }
 
-async function seedApproval(): Promise<{ id: string }> {
+async function seedApproval({
+  specApproved = false,
+  withVerification = false,
+} = {}): Promise<{ id: string }> {
   await createProject({ key: "LDG", name: "Ledger" });
   const issue = await createIssue({
     project: "LDG",
     spec: `# ${SPEC_HEADING}\n\nThe mirror moves first and the ledger one day later.\n`,
     title: "Ledger cluster move",
   });
+  const spec = issue.primary_artifact_id;
+  if (withVerification) {
+    await createIssueArtifact(
+      issue.key,
+      { content: "# Verification\n\nThe ledger reads each lease once.\n", name: "verification.md" },
+      agent
+    );
+  }
+  if (specApproved) await reviewArtifact(spec, { state: "approved" }, { login: "alice" });
   const { ask } = withOpenedAsk(
-    await requestApproval(issue.primary_artifact_id, { summary: "The mirror-first plan." }, agent)
+    await requestApproval(
+      spec,
+      { include_verification: withVerification, summary: "The mirror-first plan." },
+      agent
+    )
   );
   await createComment(issue.key, { ask_id: ask.id, body: ALICE_ASKS }, { login: "alice" });
   await createComment(issue.key, { ask_id: ask.id, body: AGENT_ANSWERS }, agent);
@@ -222,6 +243,129 @@ test("the card head names the issue first, then priority, urgency, status and ac
   }
 });
 
+for (const name of ["Priority", "Snooze", "More"] as const) {
+  // SLOW(>=2s): one question seeded, its column taken across 44 rem and back with a head control focused, then open.
+  test(`the head's ${name} keeps the focus and its open menu while the column crosses the width of a one-line head`, async ({
+    page,
+  }) => {
+    const { id, key } = await seedQuestion();
+    const card = await openCard(page, 1440, id);
+    await page.getByRole("button", { name: "Hide sidebar" }).click();
+    await dragDividerTo(page, 0);
+    const head = card.locator("[data-ask-card-head]");
+    const control = {
+      More: head.locator("[data-ask-more]"),
+      Priority: listTrigger(head, `Priority of ${key}`),
+      Snooze: listTrigger(head, new RegExp(`^Snooze ${key}\\b`)),
+    }[name];
+    const cross = async (width: number, lines: number) => {
+      await page.setViewportSize({ height: 900, width });
+      await expect(
+        card.locator("[data-pane-head-second]"),
+        `at ${width} px the head stands on ${lines} line(s)`
+      ).toHaveCount(lines - 1);
+      await twoFrames(page);
+      const line = await boxOf(card.locator("[data-pane-head-line]"), "the head's first line");
+      expect(line.height, `at ${width} px the first line's height`).toBe(44);
+      const frame = await boxOf(card, `the card at ${width} px`);
+      expect(line.top - frame.top, `at ${width} px the first line opens the card`).toBe(1);
+      const stands = await boxOf(control, `${name} at ${width} px`);
+      const over = (stands.top + stands.bottom) / 2 < line.bottom;
+      expect(over, `at ${width} px ${name} stands on the first line`).toBe(lines === 1);
+    };
+    await cross(1440, 1);
+
+    await control.focus();
+    for (const [width, lines] of [
+      [1024, 2],
+      [1440, 1],
+    ] as const) {
+      await cross(width, lines);
+      await expect.soft(control, `${name} keeps the focus at ${width} px`).toBeFocused();
+    }
+
+    await control.click();
+    const menu = name === "More" ? head.locator("[data-ask-more-menu]") : listOf(control).first();
+    await expect(menu, `${name} opens`).toBeVisible();
+    for (const [width, lines] of [
+      [1024, 2],
+      [1440, 1],
+    ] as const) {
+      await cross(width, lines);
+      await expect(menu, `${name} is open at ${width} px`).toBeVisible();
+      const under = await boxOf(menu, `${name}'s menu at ${width} px`);
+      const from = await boxOf(control, `${name} at ${width} px`);
+      expect(
+        Math.abs(under.top - from.bottom),
+        `${name}'s menu hangs from it at ${width} px`
+      ).toBeLessThanOrEqual(60);
+      expect(under.right, `${name}'s menu is on the screen at ${width} px`).toBeLessThanOrEqual(
+        width
+      );
+    }
+    await page.keyboard.press("Escape");
+    await expect(menu, `Escape shuts ${name}`).toBeHidden();
+    await expect(control, `Escape leaves the focus on ${name}`).toBeFocused();
+  });
+}
+
+// SLOW(>=2s): two approvals seeded, and the head of each read at 1024 px.
+test("at 1024 px an approval's head keeps its kind in words beside a short issue title, and leaves half the head to a long one", async ({
+  page,
+}) => {
+  await createProject({ key: "LEDGER", name: "Ledger" });
+  const approvalOf = async (title: string): Promise<string> => {
+    const issue = await createIssue({
+      project: "LEDGER",
+      spec: `# ${SPEC_HEADING}\n\nThe mirror moves first and the ledger one day later.\n`,
+      title,
+    });
+    return withOpenedAsk(
+      await requestApproval(issue.primary_artifact_id, { summary: "The mirror-first plan." }, agent)
+    ).ask.id;
+  };
+  const short = "Dry-run flag spec";
+  const long = "Move the ledger cluster to the mirror before the export window closes on Sunday";
+  const shortId = await approvalOf(short);
+  const longId = await approvalOf(long);
+  const head = async (id: string) => {
+    const band = (await openCard(page, 1024, id)).locator("[data-ask-card-head]");
+    return {
+      band,
+      title: band.locator("[data-card-issue-title]"),
+      word: band.locator("[data-ask-kind-word]"),
+    };
+  };
+
+  const beside = await head(shortId);
+  await expect(beside.title, "the short title is whole").toHaveText(short);
+  await expect(beside.word).toHaveText("Approval request");
+  await expect
+    .poll(async () => (await boxOf(beside.word, "the kind's word")).height, {
+      message: "the kind's word is drawn beside the short title",
+    })
+    .toBeGreaterThan(10);
+
+  const under = await head(longId);
+  await expect(under.title, "the long title is cut after a whole word").toHaveText(/ \S+…$/u);
+  await expect
+    .poll(async () => (await boxOf(under.word, "the kind's word")).height, {
+      message: "the kind gives its word's room to the long title",
+    })
+    .toBeLessThanOrEqual(1);
+  await expect
+    .poll(
+      () =>
+        under.band.evaluate((band) => {
+          const wide = (part: string) =>
+            band.querySelector(part)?.getBoundingClientRect().width ?? Number.NaN;
+          return wide("[data-card-issue-title]") / wide("[data-pane-head-line]");
+        }),
+      { message: "the long title keeps at least half the head" }
+    )
+    .toBeGreaterThanOrEqual(0.5);
+});
+
 async function questionAndFirstControl(
   card: Locator,
   at: string
@@ -271,18 +415,44 @@ for (const width of [1440, 1024, 390]) {
 }
 
 // SLOW(>=2s): six issues of one question each, every strip title read at 390 px.
-test("at 390 px a short issue title that has the room stands whole in the head", async ({
+function drawInAppTypeface(page: Page): Promise<unknown> {
+  return page.addInitScript((family) => {
+    document.addEventListener("DOMContentLoaded", () => {
+      const drawn = document.createElement("style");
+      drawn.textContent = `* { font-family: "${family}" !important; }`;
+      document.head.append(drawn);
+    });
+  }, TYPEFACE);
+}
+
+test("at 390 px a short issue title that has the room stands whole in the head @phone", async ({
   page,
 }) => {
+  await drawInAppTypeface(page);
   await createProject({ key: "CARD", name: "Card" });
   const seeded: { id: string; title: string }[] = [];
-  for (const title of ["Ledger", "Rollback", "Failover", "Leases", "Billing", "Mirror"]) {
+  for (const title of ["Ledger", "Rollback", "Runbook", "Leases", "Release train", "Audit log"]) {
     const issue = await createIssue({ project: "CARD", title });
     const ask = await createAsk(issue.key, { options: OPTIONS, question: QUESTION }, agent);
     seeded.push({ id: ask.id, title });
   }
   for (const { id, title } of seeded) {
     await openCard(page, 390, id);
+    const widths = await page.evaluate(async (family) => {
+      await Promise.all(
+        [400, 500].map((weight) => document.fonts.load(`${weight} 14px "${family}"`))
+      );
+      const context = document.createElement("canvas").getContext("2d");
+      return [400, 500].map((weight) => {
+        if (context === null) return 0;
+        context.font = `${weight} 14px "${family}"`;
+        return context.measureText("Release train").width;
+      });
+    }, TYPEFACE);
+    expect(widths[1], "the medium weight is wider than the normal one").toBeGreaterThan(
+      (widths[0] ?? 0) + 0.5
+    );
+    await twoFrames(page);
     await expect(
       readingView(page).locator("[data-inbox-reading-title] [data-card-issue-title]")
     ).toHaveText(title);
@@ -391,62 +561,116 @@ test("at 390 px the question stands where it stood when its ask is snoozed, and 
   }
 });
 
-for (const width of [1440, 1024, 390]) {
+const THREAD_HEAD_PARTS = [
+  "[data-ask-head-issue]",
+  "[data-ask-head-priority]",
+  "[data-ask-head-status]",
+  "[data-inbox-dismiss]",
+  "[data-ask-more]",
+  "[data-ask-kind]",
+];
+
+async function threadHead(pane: Locator): Promise<Record<string, number[]>> {
+  const band = await headBand(pane);
+  const parts = await pane
+    .locator("[data-ask-card-head]")
+    .first()
+    .evaluate((head, names) => {
+      const boxes: Record<string, number[]> = {};
+      for (const name of names) {
+        const box = head.querySelector(name)?.getBoundingClientRect();
+        if (box !== undefined && box.width > 0) {
+          boxes[name] = [Math.round(box.left), Math.round(box.top)];
+        }
+      }
+      return boxes;
+    }, THREAD_HEAD_PARTS);
+  return { ...parts, "the head's top and height": [Math.round(band.top), Math.round(band.height)] };
+}
+
+async function expectThreadHeadStill(
+  page: Page,
+  width: number,
+  id: string,
+  landed: (pane: Locator) => Promise<void>
+): Promise<void> {
+  const gate = Promise.withResolvers<void>();
+  await page.route(
+    (url) => url.pathname === `/api/v1/asks/${id}`,
+    async (route) => {
+      await gate.promise;
+      await route.fallback();
+    }
+  );
+  await page.setViewportSize({ height: 900, width });
+  await page.goto("/");
+  await selectRow(page, replyRowId(id));
+  const pane = width >= 1024 ? inboxPane(page) : readingView(page);
+  const opening = pane.getByRole("status", { name: "Opening the thread" });
+  await expect(opening).toBeVisible();
+  const before = await threadHead(pane);
+  expect(Object.keys(before), "the head before the read lands").toContain("[data-ask-more]");
+  gate.resolve();
+  await expect(opening).toHaveCount(0);
+  await landed(pane);
+  await twoFrames(page);
+  const after = await threadHead(pane);
+  expect
+    .soft(
+      Object.fromEntries(Object.entries(after).filter(([name]) => name in before)),
+      "what the head drew before the read lands"
+    )
+    .toEqual(before);
+}
+
+for (const width of [1440, 1024, 390, 360]) {
+  const phone = width < 1024 ? " @phone" : "";
   // SLOW(>=2s): one answered question's thread seeded, its read held while the head is measured, then let go.
-  test(`at ${width} px the head of an answered question's thread stands still when its read lands`, async ({
+  test(`at ${width} px the head of an answered question's thread stands still when its read lands${phone}`, async ({
     page,
   }) => {
+    if (width < 1024) await drawInAppTypeface(page);
     await createProject({ key: "CARD", name: "Card" });
     const issue = await createIssue({
       project: "CARD",
       title: "Lease mirror: hand a refused lease back",
     });
     const id = await seedAskThread(issue.key, QUESTION, AGENT_ANSWERS);
-    const gate = Promise.withResolvers<void>();
-    await page.route(
-      (url) => url.pathname === `/api/v1/asks/${id}`,
-      async (route) => {
-        await gate.promise;
-        await route.fallback();
-      }
+    await expectThreadHeadStill(page, width, id, (pane) =>
+      expect(pane.locator("[data-ask-head-status]")).toContainText("Answered")
     );
-    await page.setViewportSize({ height: 900, width });
-    await page.goto(INBOX);
-    await selectRow(page, replyRowId(id));
-    const pane = width >= 1024 ? inboxPane(page) : readingView(page);
-    const opening = pane.getByRole("status", { name: "Opening the thread" });
-    await expect(opening).toBeVisible();
-    const drawn = () =>
-      pane
-        .locator("[data-ask-card-head]")
-        .first()
-        .evaluate((head) => {
-          const boxes: Record<string, number[]> = {};
-          for (const name of [
-            "[data-ask-head-issue]",
-            "[data-ask-head-priority]",
-            "[data-ask-head-status]",
-            "[data-inbox-dismiss]",
-            "[data-ask-more]",
-            "[data-ask-kind]",
-          ]) {
-            const box = head.querySelector(name)?.getBoundingClientRect();
-            if (box !== undefined && box.width > 0)
-              boxes[name] = [Math.round(box.left), Math.round(box.top)];
-          }
-          return boxes;
-        });
-    const before = await drawn();
-    expect(Object.keys(before), "the head before the read lands").toContain("[data-ask-more]");
-    gate.resolve();
-    await expect(opening).toHaveCount(0);
-    await expect(pane.locator("[data-ask-head-status]")).toContainText("Answered");
-    await twoFrames(page);
-    const after = await drawn();
-    expect(
-      Object.fromEntries(Object.entries(after).filter(([name]) => name in before)),
-      "what the head drew before the read lands"
-    ).toEqual(before);
+  });
+
+  // SLOW(>=2s): four open questions the reader replied to, each opened with its read held, then let go.
+  test(`at ${width} px the head of an open question's thread stands still when its read lands, at each urgency${phone}`, async ({
+    page,
+  }) => {
+    if (width < 1024) await drawInAppTypeface(page);
+    await createProject({ key: "CARD", name: "Card" });
+    await setLiveSessions([THREAD_SESSION]);
+    for (const [urgency, word] of [
+      ["low", "Low"],
+      ["med", "Medium"],
+      ["high", "High"],
+      ["blocking", "Blocking"],
+    ] as const) {
+      const issue = await createIssue({ assignee: "bob", project: "CARD", title: `${word} lease` });
+      await patchIssue(issue.key, { priority: 1 });
+      const ask = await createAsk(
+        issue.key,
+        { options: OPTIONS, question: QUESTION, urgency },
+        asSession()
+      );
+      await createComment(issue.key, { ask_id: ask.id, body: ALICE_ASKS }, { login: "alice" });
+      await createComment(issue.key, { ask_id: ask.id, body: AGENT_ANSWERS }, asSession());
+      await test.step(word, () =>
+        expectThreadHeadStill(page, width, ask.id, async (pane) => {
+          const head = pane.locator("[data-ask-card-head]").first();
+          await expect(head.locator("[data-ask-head-urgency]")).toHaveText(word);
+          await expect(head.locator("[data-inbox-snooze]")).toBeVisible();
+        })
+      );
+    }
   });
 }
 
@@ -493,8 +717,10 @@ for (const control of ["snooze", "priority", "Assign to me"] as const) {
   });
 }
 
+const QUESTION_PARTS = { ...CARD_PARTS, "an option": "[data-ask-option]" } as const;
+
 // SLOW(>=2s): one question seeded, its card read while its own reads are held, then once they land.
-test("the question and its first option stay where they are first drawn while the ask's and the issue's reads are held and once they land", async ({
+test("the question and its options stay where they are first drawn while the card's own reads are held and once they land", async ({
   page,
 }) => {
   const { id, key } = await seedQuestion();
@@ -510,28 +736,20 @@ test("the question and its first option stay where they are first drawn while th
       return route.fallback();
     }
   );
-  const card = await openCard(page, 1440, id);
-  const question = card.locator("[data-ask-question]");
-  const firstOption = card.locator("[data-ask-option]").first();
+  await watchParts(page, QUESTION_PARTS);
+  await openCard(page, 1440, id);
   await expect
     .poll(() => held.length, { message: "a read of the ask or its issue is held" })
     .toBeGreaterThan(0);
-  const drawn = [
-    await boxOf(question, "the question"),
-    await boxOf(firstOption, "the first option"),
-  ];
-  const heldThen = [...held];
-  gate.resolve();
-  await page.waitForLoadState("networkidle");
+  await expect
+    .poll(async () => Object.keys(await drawnParts(page)), {
+      message: "the parts drawn while the reads are held",
+    })
+    .toEqual(expect.arrayContaining(["question", "an option", "an option 2"]));
+  const at = `1440 px, a question once ${held.join(", ")} landed`;
   await twoFrames(page);
-  const landed = [
-    await boxOf(question, "the question"),
-    await boxOf(firstOption, "the first option"),
-  ];
-  expect(
-    landed.map((box) => box.top),
-    `the question and its first option once ${heldThen.join(", ")} landed`
-  ).toEqual(drawn.map((box) => box.top));
+  gate.resolve();
+  expectOnePlaceEach(await settledParts(page, at), at);
 });
 
 // SLOW(>=2s): one approval request seeded, its document reads held while the card is drawn, then let go.
@@ -577,6 +795,7 @@ for (const width of [1440, 390]) {
         await route.continue();
       }
     );
+    await watchParts(page, RECORD_PARTS);
     await page.setViewportSize({ height: 900, width });
     const askRead = page.waitForResponse(
       (response) => new URL(response.url()).pathname === `/api/v1/asks/${id}`
@@ -592,16 +811,24 @@ for (const width of [1440, 390]) {
       "the skeleton while the issue read is out"
     ).toBeVisible();
     await expect(question, "the question while the issue read is out").toHaveCount(0);
+    expect(
+      Object.keys(await drawnParts(page)),
+      "the parts drawn while the issue read is out"
+    ).not.toContain("a line of the record");
     release();
+    await expect(
+      reading.locator(RECORD_PARTS["a line of the record"]).first(),
+      "the record's first line"
+    ).toHaveText(QUESTION);
     const head = reading.locator(`[data-answer-card="${id}"] [data-ask-card-head]`).first();
-    const drawn = await boxOf(question, "the question as it is first drawn");
     await expect(head.locator("[data-ask-head-priority]"), "the head's priority").toBeVisible();
     await expect(head.locator("[data-status-glyph]"), "the head's issue status").toBeVisible();
-    await page.waitForLoadState("networkidle");
-    await page.waitForTimeout(1000);
-    const landed = await boxOf(question, "the question once the page is idle");
-    expect(landed.top, "the question stays where it was first drawn").toBe(drawn.top);
-    expect(landed.left, "the question stays where it was first drawn").toBe(drawn.left);
+    const at = `${width} px, an answered item in Done`;
+    const drawn = await settledParts(page, at);
+    expect(Object.keys(drawn), `${at}: the parts drawn`).toEqual(
+      expect.arrayContaining(["a line of the record", "head", "the priority", "the status"])
+    );
+    expectOnePlaceEach(drawn, at);
   });
 }
 
@@ -784,11 +1011,11 @@ async function expectCountOfMarks(card: Locator, line: string, count: number): P
 async function markTops(page: Page, card: Locator): Promise<number[]> {
   const room = await headRoom(page);
   return scroller(page).evaluate(
-    (column, headRoom) =>
+    (column, stuckEnd) =>
       [...column.querySelectorAll(".dispatch-change-block, .dispatch-change-removed")].map((mark) =>
-        Math.round(mark.getBoundingClientRect().top - column.getBoundingClientRect().top - headRoom)
+        Math.round(mark.getBoundingClientRect().top - stuckEnd)
       ),
-    room
+    stuckTo
   );
 }
 
@@ -851,6 +1078,84 @@ for (const width of [1440, 390]) {
       [picker, "the version picker"],
     ] as const) {
       await expectFreeAndWhole(part, `${width} px, once another version is picked: ${what}`);
+    }
+  });
+}
+
+async function watchText(page: Page): Promise<() => Promise<string[]>> {
+  await page.addInitScript(() => {
+    const tops: string[] = [];
+    Reflect.set(window, "textTops", tops);
+    const read = () => {
+      const text = document.querySelector("[data-inbox-approval-content] .dispatch-doc");
+      const title = text?.querySelector("h1");
+      const last = [...(text?.querySelectorAll("p") ?? [])].at(-1);
+      if (title == null || last === undefined || title.getBoundingClientRect().height === 0) return;
+      if (!title.checkVisibility({ visibilityProperty: true })) return;
+      const scrolled = title.closest('[data-testid="inbox-pane-scroller"]')?.scrollTop ?? 0;
+      const top = (line: Element) => Math.round(line.getBoundingClientRect().top + scrolled);
+      const at = `title ${top(title)}, last line ${top(last)}`;
+      if (tops.at(-1) !== at) tops.push(at);
+    };
+    new MutationObserver(read).observe(document, { childList: true, subtree: true });
+    const frame = () => {
+      read();
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+  return () => page.evaluate(() => Reflect.get(window, "textTops") as string[]);
+}
+
+function changedWords(page: Page, index: number): Promise<{ over: string; under: number }> {
+  return scroller(page).evaluate((column, at) => {
+    const mark = column.querySelectorAll(".dispatch-change-block, .dispatch-change-removed")[at];
+    if (mark === undefined) return { over: "no such change", under: Number.NaN };
+    const range = document.createRange();
+    range.selectNodeContents(mark);
+    const first = [...range.getClientRects()].find((box) => box.width > 0 && box.height > 0);
+    if (first === undefined) return { over: "no words drawn", under: Number.NaN };
+    const stuck = document.querySelectorAll(
+      "[data-pane-head-line], [data-pane-stuck-line], [data-inbox-reading-bar]:not([data-inbox-strip-hidden])"
+    );
+    const stuckTo = Math.max(...[...stuck].map((line) => line.getBoundingClientRect().bottom));
+    const hit = document.elementFromPoint(first.left + 4, first.top + first.height / 2);
+    return {
+      over: hit !== null && mark.contains(hit) ? "" : (hit?.textContent ?? "nothing").slice(0, 60),
+      under: Math.round(first.top - stuckTo),
+    };
+  }, index);
+}
+
+for (const width of [1440, 1024, 390]) {
+  // SLOW(>=2s): one request of two documents seeded, then its four changes stepped through at one width.
+  test(`at ${width} px an approval's text stays where it is first drawn when Next change comes, and each press brings the changed words clear below what is stuck over them${width < 1024 ? " @phone" : ""}`, async ({
+    page,
+  }) => {
+    const { askId } = await seedTwoDocuments();
+    const tops = await watchText(page);
+    const card = await openCard(page, width, askId);
+    await expectCountOfMarks(card, "spec.md v3", 4);
+    const next = card
+      .locator("[data-approval-marking]")
+      .getByRole("button", { exact: true, name: "Next change" });
+    await expect(next).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await twoFrames(page);
+    expect.soft(await tops(), "each place the text was drawn at").toHaveLength(1);
+    for (const [press, change] of [0, 1, 2, 3, 0].entries()) {
+      await next.click();
+      const at = `press ${press + 1}, change ${change + 1}`;
+      await expect
+        .poll(async () => (await changedWords(page, change)).under, {
+          message: `${at}: the changed words stand below what is stuck`,
+        })
+        .toBeGreaterThanOrEqual(0);
+      const { over, under } = await changedWords(page, change);
+      expect(over, `${at}: what is drawn over the changed words`).toBe("");
+      if (change < 2) {
+        expect(under, `${at}: the changed words stand at the column's top`).toBeLessThanOrEqual(16);
+      }
     }
   });
 }
@@ -1336,6 +1641,111 @@ for (const width of [1440, 390]) {
   });
 }
 
+const LONG_NAME = `${"x".repeat(197)}.md`;
+
+for (const width of [1440, 1024, 390]) {
+  // SLOW(>=2s): one approval over two documents seeded, the second renamed to 200 characters, its card read before and after that document is picked.
+  test(`at ${width} px a document name of 200 characters is cut in its tab and in the list of documents, with its version after it, and nothing of the card scrolls sideways${width < 1024 ? " @phone" : ""}`, async ({
+    page,
+  }) => {
+    await createProject({ key: "LONG", name: "Long" });
+    const issue = await createIssue({
+      project: "LONG",
+      spec: `# ${SPEC_HEADING}\n\nThe mirror moves first and the ledger one day later.\n`,
+      title: "Ledger cluster move",
+    });
+    const verification = await createIssueArtifact(
+      issue.key,
+      { content: "# Verification\n\nThe ledger reads each lease once.\n", name: "verification.md" },
+      agent
+    );
+    await renameArtifact(verification.artifact.id, { name: LONG_NAME }, agent);
+    const { ask } = withOpenedAsk(
+      await requestApproval(
+        issue.primary_artifact_id,
+        { include_verification: true, summary: "The mirror-first plan." },
+        agent
+      )
+    );
+    const card = await openCard(page, width, ask.id);
+    const tab = card.getByRole("tab", { exact: true, name: `${LONG_NAME} v1` });
+    const entry = card.locator("[data-request-document]").last();
+    await expect(tab, "the tab's whole name is its accessible name").toHaveCount(1);
+    await expect(entry.getByRole("link", { exact: true, name: LONG_NAME })).toHaveCount(1);
+    await page.waitForLoadState("networkidle");
+
+    const read = async (when: string) => {
+      expect
+        .soft(
+          await card.evaluate((element) => {
+            const above: Element[] = [];
+            for (let one = element.parentElement; one !== null; one = one.parentElement)
+              above.push(one);
+            return [element, ...element.querySelectorAll("*"), ...above]
+              .filter((one) => {
+                const { overflowX } = getComputedStyle(one);
+                const scrolls =
+                  overflowX === "auto" ||
+                  overflowX === "scroll" ||
+                  one === document.scrollingElement;
+                return (one === element || scrolls) && one.scrollWidth > one.clientWidth;
+              })
+              .map((one) => `${one.tagName} ${one.scrollWidth} > ${one.clientWidth}`);
+          }),
+          `${when} what scrolls sideways`
+        )
+        .toEqual([]);
+      const frame = await boxOf(card, `${when} the card`);
+      for (const [what, part] of [
+        ["its tab", tab],
+        ["the list of documents", entry],
+      ] as const) {
+        const at = `${when} in ${what}`;
+        const words = part.getByText(LONG_NAME, { exact: true });
+        const drawn = await boxOf(words, `${at} the name`);
+        const version = await boxOf(part.getByText("v1", { exact: true }), `${at} the version`);
+        expect(
+          await words.evaluate((element) => element.scrollWidth > element.clientWidth),
+          `${at} the name is cut`
+        ).toBe(true);
+        await expect(words, `${at} the whole name is in the tooltip`).toHaveAttribute(
+          "title",
+          LONG_NAME
+        );
+        expect(version.left, `${at} the version after the name`).toBeGreaterThanOrEqual(
+          drawn.right - 1
+        );
+        expect(
+          Math.abs(version.top + version.bottom - drawn.top - drawn.bottom) / 2,
+          `${at} the version on the name's line`
+        ).toBeLessThanOrEqual(2);
+        expect(version.right, `${at} the version inside the card`).toBeLessThanOrEqual(frame.right);
+      }
+    };
+    const places = async (when: string) => {
+      const frame = await boxOf(card, `${when} the card`);
+      return Promise.all(
+        [card.getByRole("tab").first(), tab].map(async (one, index) => {
+          const { left, right, top } = await boxOf(one, `${when} tab ${index + 1}`);
+          return [left - frame.left, right - frame.left, top - frame.top].map(Math.round);
+        })
+      );
+    };
+    await read("as the card opens,");
+    const drawn = await places("as the card opens,");
+    await tab.click();
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(
+      card.getByRole("heading", { exact: true, name: "Verification" }).first()
+    ).toBeVisible();
+    await read("with that document picked,");
+    expect(
+      await places("with that document picked,"),
+      "each tab's edges once the other document is picked"
+    ).toEqual(drawn);
+  });
+}
+
 const REPLY_WORDS =
   "The mirror keeps the lease while it retries, and the ledger reads the lease before each write, so a refused lease never reaches the ledger twice.";
 const LONG_SPEC = Array.from({ length: 24 }, (_, n) => `Step ${n + 1}: ${REPLY_WORDS}`).join(
@@ -1539,6 +1949,38 @@ for (const type of CARD_TYPES) {
         .toBeLessThanOrEqual(1);
     });
   }
+}
+
+for (const width of [1440, 390]) {
+  // SLOW(>=2s): one decision seeded, its document's read refused through the client's own retries, then read again.
+  test(`a decision at ${width} px whose document cannot be read says so with Retry and keeps its options and box, and Retry draws the document`, async ({
+    page,
+  }) => {
+    const seeded = await seedType("decision");
+    const refusedRead = "**/api/v1/artifacts/*";
+    await page.route(refusedRead, (route) =>
+      route.fulfill({
+        body: JSON.stringify({
+          code: "DOC_SERVICE_UNAVAILABLE",
+          error: "document service is unavailable",
+        }),
+        contentType: "application/json",
+        status: 500,
+      })
+    );
+    const card = await openType(page, width, seeded);
+    const failure = card.getByRole("alert").filter({ hasText: "Could not open the document." });
+    const retry = failure.getByRole("button", { name: "Retry" });
+    await expect(retry).toBeVisible({ timeout: 30_000 });
+    await card.getByText("One hour", { exact: true }).click();
+    await expect(card.getByRole("radio", { name: "One hour" })).toBeChecked();
+
+    await page.unroute(refusedRead);
+    await retry.click();
+    await expect(card.locator(`[data-block-id="${BLOCK}"]`)).toBeVisible();
+    await expect(failure).toHaveCount(0);
+    await expect(card.getByRole("radio", { name: "One hour" })).toBeChecked();
+  });
 }
 
 const SENT = "Noted: the mirror keeps the lease.";

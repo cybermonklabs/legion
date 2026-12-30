@@ -9,6 +9,7 @@ import {
 import { createPortal } from "react-dom";
 
 import type { OpenAskOwner } from "../../api/types";
+import { usePaintMark } from "../../components/list/paint-mark";
 import { canvasText } from "../../theme/shell-classes";
 import { putTheBoxAt } from "../doc/readers-place";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
@@ -33,23 +34,18 @@ export interface ReadingItem {
 }
 
 function ReadingViewTitle({ row }: { row: InboxListRow | ReadingItem }): ReactNode {
+  const mark = usePaintMark("inbox-content");
   return (
     <div
       className={`flex items-center text-sm ${row.kind === "thread" ? "flex-1 min-w-0" : "flex-auto"}`}
       data-inbox-reading-title=""
     >
       {row.kind === "ask" ? (
-        <InboxOwnerLink
-          ask={row.ask}
-          cardTitle
-          elementTiming="inbox-content"
-          fitStrip
-          rowOwner={false}
-        />
+        <InboxOwnerLink ask={row.ask} cardTitle elementTiming={mark} fitStrip rowOwner={false} />
       ) : row.kind === "answered" || row.kind === "item" ? (
         <AskOwnerLink
           cardTitle
-          elementTiming="inbox-content"
+          elementTiming={mark}
           fitStrip
           owner={row.kind === "item" ? row.owner : row.answered.entries[0].owner}
         />
@@ -57,7 +53,7 @@ function ReadingViewTitle({ row }: { row: InboxListRow | ReadingItem }): ReactNo
         <ThreadOwnerLine
           cardTitle
           className="min-w-0 truncate text-sm font-semibold"
-          elementTiming="inbox-content"
+          elementTiming={mark}
           thread={row.thread}
         />
       )}

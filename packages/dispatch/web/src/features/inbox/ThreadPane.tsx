@@ -1,8 +1,6 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
-import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { whoAmIQuery } from "../../api/queries";
 import type { MyReplyRow, MyReplyThreadRow } from "../../api/types";
 import { unreadWrites } from "../threads/thread-layout";
 import { ASK_CARD_FRAME, AskCard, type AskCardHead, type AskCardProps } from "./AskCard";
@@ -15,12 +13,12 @@ import { ApprovalLines } from "./ReadingPaneHead";
 import {
   ColumnThread,
   FramedThread,
-  replyAskIssueHead,
   ThreadBody,
   ThreadFrameHead,
   type TurnActions,
+  useReplyAskIssueHead,
 } from "./ThreadBody";
-import { ThreadPaneHead } from "./ThreadPaneHead";
+import { ThreadPaneHead, useReplyAskActs } from "./ThreadPaneHead";
 import { WithinIssueContext } from "./within-issue";
 
 type ThreadPaneBody = "agent" | "ask" | "document" | "issue";
@@ -120,18 +118,17 @@ export function AskThreadPane({
   thread: MyReplyThreadRow;
 }): ReactNode {
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
-  const viewer = useQuery(whoAmIQuery()).data?.login;
+  const issueHead = useReplyAskIssueHead(thread);
   const ask = read.data?.ask;
+  const acts = useReplyAskActs(ask);
   const decision = ask !== undefined && isDecisionAsk(ask);
   const head: AskCardHead = {
-    ...replyAskIssueHead(thread),
+    ...issueHead,
     actions: {
-      assigns: ask?.state === "open",
+      ...acts,
       dismissThread: thread,
       openPage: thread.ref,
       oneQuestion: true,
-      snoozes: true,
-      viewer,
     },
   };
   useInboxOpenResult(
@@ -185,14 +182,16 @@ export function AskThreadPane({
     );
   }
   return (
-    <ThreadBodyPane
-      askHead={head}
-      body="ask"
-      carded={ask !== undefined}
-      frame={frame}
-      quote={false}
-      thread={thread}
-    />
+    <KeptPaneFocus item={thread.thread_id}>
+      <ThreadBodyPane
+        askHead={head}
+        body="ask"
+        carded={ask !== undefined}
+        frame={frame}
+        quote={false}
+        thread={thread}
+      />
+    </KeptPaneFocus>
   );
 }
 

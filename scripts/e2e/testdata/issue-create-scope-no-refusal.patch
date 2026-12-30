@@ -7,7 +7,7 @@
  }
 --- a/packages/envoy/internal/dispatch/api/core/issue_create.go
 +++ b/packages/envoy/internal/dispatch/api/core/issue_create.go
-@@ -100,11 +100,6 @@
+@@ -107,11 +107,6 @@
  		return
  	}
  	input.Project = strings.TrimSpace(input.Project)
@@ -17,5 +17,5 @@
 -		return
 -	}
  	actor := caller.Actor
- 	create, err := s.readIssueCreate(r, caller, input, outage != nil)
- 	if err != nil {
+ 	var pool Queryer
+ 	if s.Deps.Store != nil {

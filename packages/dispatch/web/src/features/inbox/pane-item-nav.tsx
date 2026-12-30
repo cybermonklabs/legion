@@ -5,6 +5,7 @@ import {
   type RefObject,
   useContext,
   useLayoutEffect,
+  useRef,
   useState,
 } from "react";
 
@@ -208,6 +209,9 @@ function HeadSteps({
     </span>
   );
 }
+
+// biome-ignore lint/plugin/literal-style: the pane's first head line keeps main's strip layer (z-10, as PhoneReadingView's reading strip), above the column's text and below the head's menus; its notes lie inside it at z-20
+const STUCK_LINE = "sticky top-0 z-10 rounded-t-lg";
 
 export function PaneItemHead({
   copy,

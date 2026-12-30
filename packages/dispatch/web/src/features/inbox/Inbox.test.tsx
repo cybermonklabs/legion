@@ -840,6 +840,60 @@ test("in a window of 1024 to 1279 px, Blocked on you shows You and its count, an
   }
 });
 
+test.each([1024, 1279])(
+  "beside the column at %i px Blocked on you draws its short words at one size, and More ticks Done",
+  async (width) => {
+    const user = userEvent.setup();
+    const restoreViewport = setInboxViewport({ width });
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
+    const listed = Promise.withResolvers<{ pending: CredentialPendingRow[] }>();
+    mocks.getCredentialPending.mockReturnValue(listed.promise);
+    const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
+      dispatch_sign_in: false,
+      machine_code_page: false,
+    });
+    const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([]));
+    const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue(threadsAnswer([]));
+    const { unmount } = renderInbox();
+    const hidden = (control: HTMLElement) =>
+      control.querySelector<HTMLElement>("[aria-hidden='true']");
+    const doneItem = () => screen.getByRole("menuitemcheckbox", { name: "Done" });
+    try {
+      const waiting = await screen.findByRole("button", { name: "Blocked on you" });
+      expect(waiting.textContent).toBe("You");
+      expect(hidden(waiting)).toHaveClass("text-xs", "tabular-nums");
+
+      listed.resolve({ pending: [secretRequest()] });
+      const counted = await screen.findByRole("button", {
+        name: /^Blocked on you: 2 items, oldest /,
+      });
+      expect(counted.textContent).toBe("You 2");
+      expect(hidden(counted)).toHaveClass("text-xs", "tabular-nums");
+
+      const [more] = screen
+        .getAllByRole("button", { name: "More" })
+        .filter((button) => button.getAttribute("data-control") === "more-menu");
+      if (more === undefined) throw new Error("the bar drew no More");
+      await user.click(more);
+      expect(doneItem()).toHaveAttribute("aria-checked", "false");
+      expect(hidden(doneItem())).toHaveTextContent("✓");
+      expect(hidden(doneItem())).toHaveClass("invisible");
+
+      await user.click(doneItem());
+      await waitFor(() => expect(doneItem()).toHaveAttribute("aria-checked", "true"));
+      expect(hidden(doneItem())).toHaveTextContent("✓");
+      expect(hidden(doneItem())).not.toHaveClass("invisible");
+    } finally {
+      unmount();
+      listMyReplies.mockRestore();
+      listMyAnswers.mockRestore();
+      getCredentialCapabilities.mockRestore();
+      getInbox.mockRestore();
+      restoreViewport();
+    }
+  }
+);
+
 test("Blocked on you draws no number after the credential list's first read failed", async () => {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
   mocks.getCredentialPending.mockRejectedValue(
@@ -1843,7 +1897,7 @@ test.each(["Answer", "Reply"] as const)(
         await refusal.promise.catch(() => undefined);
       });
       expect(await within(form).findByRole("alert")).toHaveTextContent(
-        action === "Answer" ? "Could not save your answer." : "Could not post your reply."
+        "Dispatch refused this send."
       );
       await afterFrameAndTasks();
       expect(rowIds()).toEqual([id, next.id]);
@@ -8416,7 +8470,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
     const refused = await waitFor(() =>
       within(screen.getByTestId("inbox-pane")).getByRole("alert")
     );
-    expect(refused).toHaveTextContent("Could not save your answer.");
+    expect(refused).toHaveTextContent("expected_edited_at is required");
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
     expect(selectedIds()).toEqual(["ask-a"]);
     expect(address()).toBe("/?item=ask-a");
@@ -11666,7 +11720,7 @@ test("an answer from the column's card keeps its row while it is out after the s
     });
     await waitFor(() =>
       expect(within(shortRow("ask-a")).getByRole("alert")).toHaveTextContent(
-        "Could not save your answer."
+        "Dispatch refused this answer."
       )
     );
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
@@ -11675,7 +11729,7 @@ test("an answer from the column's card keeps its row while it is out after the s
     await user.click(shortRow("ask-a"));
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
     const refused = await within(screen.getByTestId("inbox-pane")).findByRole("alert");
-    expect(refused).toHaveTextContent("Could not save your answer.");
+    expect(refused).toHaveTextContent("Dispatch refused this answer.");
     await user.click(within(refused).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
 
@@ -12205,7 +12259,7 @@ test("a question back from the column's card keeps its row while it is out after
     });
     await waitFor(() =>
       expect(within(shortRow("ask-a")).getByRole("alert")).toHaveTextContent(
-        "Could not send your clarification."
+        "Dispatch refused this comment."
       )
     );
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
@@ -12214,7 +12268,7 @@ test("a question back from the column's card keeps its row while it is out after
     await user.click(shortRow("ask-a"));
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
     const refused = await within(screen.getByTestId("inbox-pane")).findByRole("alert");
-    expect(refused).toHaveTextContent("Could not send your clarification.");
+    expect(refused).toHaveTextContent("Dispatch refused this comment.");
     await user.click(within(refused).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
 
@@ -12309,7 +12363,7 @@ test("a thread Reply keeps its focus and remounted refusal, and its pane keeps t
     });
     await waitFor(() =>
       expect(within(shortRow("reply:ask-done")).getByRole("alert")).toHaveTextContent(
-        "Could not post your reply."
+        "Dispatch refused this comment."
       )
     );
     expect(selectedIds()).toEqual(["ask-b"]);
@@ -12317,7 +12371,7 @@ test("a thread Reply keeps its focus and remounted refusal, and its pane keeps t
     await user.click(shortRow("reply:ask-done"));
     await waitFor(() => expect(selectedIds()).toEqual(["reply:ask-done"]));
     const refused = await within(screen.getByTestId("inbox-pane")).findByRole("alert");
-    expect(refused).toHaveTextContent("Could not post your reply.");
+    expect(refused).toHaveTextContent("Dispatch refused this comment.");
     await user.click(within(refused).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
 

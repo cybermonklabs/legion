@@ -61,6 +61,54 @@ const TONES = {
   },
 } as const;
 
+const QUIET_SHAPE = "flex items-start gap-2 text-sm leading-prose";
+
+function QuietOptionText({
+  chosen,
+  option,
+  renderText,
+  source,
+}: {
+  chosen: boolean;
+  option: AskOptionWithTrees;
+  renderText: AskTextRenderer;
+  source?: TextSource;
+}): ReactNode {
+  const label = renderText({
+    markdown: option.label,
+    source,
+    surface: "ask-option-text",
+    tree: option.label_tree,
+    variant: "inline",
+  });
+  return (
+    <span className="min-w-0">
+      <span className="inline-grid" data-ask-option-label="">
+        <span aria-hidden className="invisible col-start-1 row-start-1 font-semibold">
+          {label}
+        </span>
+        <span
+          className={`col-start-1 row-start-1 ${chosen ? "font-semibold text-page-decision" : "text-page-ink"}`}
+        >
+          {label}
+        </span>
+      </span>
+      {option.description === undefined || option.description === "" ? null : (
+        <span className="text-page-muted" data-ask-option-description="">
+          {" "}
+          {renderText({
+            markdown: option.description,
+            source,
+            surface: "ask-option-text",
+            tree: option.description_tree,
+            variant: "inline",
+          })}
+        </span>
+      )}
+    </span>
+  );
+}
+
 function OptionText({
   option,
   palette,
@@ -113,6 +161,7 @@ export function AskChoiceRow({
   option,
   other = false,
   palette = "main",
+  quiet = false,
   renderText,
   source,
 }: {
@@ -129,19 +178,28 @@ export function AskChoiceRow({
   option: AskOptionWithTrees;
   other?: boolean;
   palette?: AskPalette;
+  quiet?: boolean;
   renderText: AskTextRenderer;
   source?: TextSource;
 }): ReactNode {
   const tones = bare ? BARE_TONES[palette] : TONES[palette];
   return (
     <label
-      className={`${bare ? BARE_ROW_SHAPE : ROW_SHAPE} ${checked ? tones.chosen : tones.choice} ${className}`}
+      className={
+        quiet
+          ? `${QUIET_SHAPE} cursor-pointer ${className}`
+          : `${bare ? BARE_ROW_SHAPE : ROW_SHAPE} ${checked ? tones.chosen : tones.choice} ${className}`
+      }
     >
       <input
         {...heldChoice(held, onChange)}
         aria-keyshortcuts={hotkey}
-        // biome-ignore lint/plugin/literal-style: main's 2 px drop of the option mark, which keeps it on the first line of the option's text
-        className={`mt-0.5 size-4 shrink-0 ${bare && !multiple ? `appearance-none rounded-full border-[1.5px] ${BARE_TONES[palette].ring} checked:appearance-auto checked:border-0` : ""}`}
+        className={
+          quiet
+            ? "mt-1 size-3 shrink-0"
+            : // biome-ignore lint/plugin/literal-style: main's 2 px drop of the option mark, which keeps it on the first line of the option's text; the quiet 12 px mark takes mt-1
+              `mt-0.5 size-4 shrink-0 ${bare && !multiple ? `appearance-none rounded-full border-[1.5px] ${BARE_TONES[palette].ring} checked:appearance-auto checked:border-0` : ""}`
+        }
         checked={checked}
         data-ask-option={other ? undefined : ""}
         data-ask-option-key={hotkey}
@@ -150,7 +208,11 @@ export function AskChoiceRow({
         onClick={held || multiple || !checked ? undefined : onReselect}
         type={multiple ? "checkbox" : "radio"}
       />
-      <OptionText option={option} palette={palette} renderText={renderText} source={source} />
+      {quiet ? (
+        <QuietOptionText chosen={checked} option={option} renderText={renderText} source={source} />
+      ) : (
+        <OptionText option={option} palette={palette} renderText={renderText} source={source} />
+      )}
     </label>
   );
 }
@@ -160,6 +222,7 @@ export function AskRecordRow({
   className = "",
   option,
   palette = "main",
+  quiet = false,
   renderText,
   selected,
   source,
@@ -168,11 +231,32 @@ export function AskRecordRow({
   className?: string;
   option: AskOptionWithTrees;
   palette?: AskPalette;
+  quiet?: boolean;
   renderText: AskTextRenderer;
   selected: boolean;
   source?: TextSource;
 }): ReactNode {
   const tones = TONES[palette];
+  if (quiet) {
+    return (
+      <li className={QUIET_SHAPE} data-selected={selected}>
+        <span
+          className="w-3 shrink-0 text-page-quiet"
+          {...(selected
+            ? { "aria-label": ASK_RECORD_WORDS.option_selected, role: "img" }
+            : { "aria-hidden": true })}
+        >
+          {selected ? "●" : "○"}
+        </span>
+        <QuietOptionText
+          chosen={selected}
+          option={option}
+          renderText={renderText}
+          source={source}
+        />
+      </li>
+    );
+  }
   if (bare) {
     return (
       <li className={BARE_RECORD_SHAPE} data-selected={selected}>

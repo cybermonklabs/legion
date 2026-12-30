@@ -530,6 +530,19 @@ If a different row holds focus, it keeps focus.
   Messages sent through Dispatch and any unsent text stay in the view.
   If the session runs an older plugin, the view says it cannot send earlier turns.
   You can still send messages and see new replies.
+- A picture in an Oh My Pi session's own conversation shows in its turn.
+  A picture in a message shows below the message's text.
+  A picture that a tool read shows in the tool call's row when you open the row.
+  Dispatch reads the picture from the session when it shows it, and does not store it.
+  Dispatch shows a PNG, JPEG, GIF or WebP picture of up to 3,750,000 bytes.
+  For any other picture, it shows the type and the size.
+  If Dispatch cannot read a picture, the turn says so. Choose **Try again** to read it again.
+  If the session does not answer the read, for example because it is busy or Oh My Pi restarted, the view subscribes to the session once more.
+  Such a picture says that it cannot be shown, and has no button.
+  The view reads it again on each replay that follows, so it shows as soon as the session answers.
+  A turn shows up to 16 pictures.
+  If a turn has more, or has a picture the session cannot send, the turn shows how many pictures it does not show.
+  On a subagent's page, a picture does not show yet: it says that it cannot be shown, or gives its type and size.
 - The live views you open stay open behind you. The one you are looking at is live; the one you
   left stays live for 30 seconds, in case you come straight back; the rest sleep, holding nothing
   — no connection to the session, and no conversation drawn. Each keeps the text you have not sent
@@ -618,7 +631,7 @@ Ten things it shows differently, or cannot show at all:
   `allowManagedModsOnly` or `allowManagedHooksOnly` in managed settings).
 
 - **An image in the conversation.**
-  It shows as `[image]`, as it does for an Oh My Pi session.
+  It shows as `[image]`.
 
 - **A resumed session.**
   A Claude Code session that restarts with `claude --resume` replays the newest turns from its own transcript.
@@ -648,9 +661,10 @@ shows the same three things:
   also says **Unresponsive** in words beside its name, with the heartbeat it was last seen at,
   because that is the state a reader has to decide about.
 - **A link to its live view**: choose the name. Where the name is itself a button, such as an
-  agent's row on this page or the asker on a card on the issue page or in a document, which shows
-  the session's ID and title to copy, the link is the **↗** beside it. On an Inbox card the asker's
-  name is the link itself, and **More** (⋯) in the card's head copies the session's ID and title.
+  agent's row on this page or the asker on a card in a document or on the issue page outside its
+  **Threads** tab, which shows the session's ID and title to copy, the link is the **↗** beside it.
+  On a card in the Inbox or the **Threads** tab the asker's name is the link itself, and **More**
+  (⋯) in the card's head copies the session's ID and title.
 
 The page stays current while it is open: Dispatch checks which sessions are running every 15
 seconds, so a renamed or stopped agent changes in place, without a reload.

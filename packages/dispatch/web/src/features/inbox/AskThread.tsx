@@ -2,7 +2,7 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import type { MutationKey, UseQueryResult } from "@tanstack/react-query";
 import { hashKey, useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useContext, useRef, useState } from "react";
-import type { ArtifactOwner, WriteMethod } from "../../api/client";
+import { type ArtifactOwner, apiErrorMessage, type WriteMethod } from "../../api/client";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
@@ -274,7 +274,10 @@ export function replyRefusal(reply: {
   readonly error: unknown;
   readonly method: WriteMethod | undefined;
 }): string {
-  return stoppedNote(reply, REPLY_WORDS.what, REPLY_WORDS.made) ?? REPLY_WORDS.failed;
+  return (
+    stoppedNote(reply, REPLY_WORDS.what, REPLY_WORDS.made) ??
+    apiErrorMessage(reply.error, REPLY_WORDS.failed)
+  );
 }
 
 export function AskReplyComposer({

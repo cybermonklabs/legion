@@ -64,6 +64,10 @@ const webkitPhoneRows = [
   /a ready choice pressed (?:as Safari presses it|the Safari way)/,
   /the Inbox count is the same badge in the phone top bar and the drawer/,
   /on a phone the issue page a recording answers draws in WebKit on an iPhone/,
+  /at 390 px a short issue title that has the room stands whole/,
+  /at 3[69]0 px the head of an (?:answered|open) question's thread stands still/,
+  /at 390 px the request, conversation and Approve of an approval of two documents stay/,
+  /at 390 px an approval's text stays where it is first drawn when Next change comes/,
 ];
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
@@ -193,7 +197,7 @@ const parallelProjects = [
   {
     name: "webkit-iphone",
     testMatch: [
-      /\/(?:agent-view|agent-view-settings|phone-conversation|live-socket|inbox-phone|inbox|inbox-reading-pane|ask-card-rewrite-instructions)\.e2e\.ts$/,
+      /\/(?:agent-view|agent-view-settings|phone-conversation|live-socket|inbox-phone|inbox|inbox-ask-card|inbox-reading-pane|ask-card-rewrite-instructions)\.e2e\.ts$/,
       /\/agent-attach-file\.e2e\.ts$/,
     ],
     grep: webkitPhoneRows,

@@ -8,6 +8,7 @@
  */
 import { chromium } from "@playwright/test";
 
+import { BAR_STEPS_LIST_WIDTH, LIST_MIN_WIDTH } from "../web/src/features/inbox/useInboxLayout";
 import { createIssue, requestApproval, withOpenedAsk } from "./api";
 import { designFindings } from "./design-audits";
 import { nextFrames, settledScrollTop } from "./frames";
@@ -47,6 +48,46 @@ function answerBox(page: Page): Locator {
     .locator("[data-held-foot]")
     .getByRole("textbox", { exact: true, name: "Your answer" });
 }
+
+// SLOW(>=2s): three questions seeded, then three windows, each stepped with Next and Previous.
+test("beside the list Previous item and Next item stand in its bar and step the opened item", async ({
+  browser,
+}) => {
+  await seedQuestions(3);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const width of [SPLIT_WIDTH, 1180, 1279]) {
+      const named = `${width} px`;
+      await openInbox(page, width, 3);
+      const [first, second] = await drawnIds(page);
+      if (first === undefined || second === undefined) {
+        throw new Error(`${named}: the list holds no second row`);
+      }
+      await selectRow(page, first);
+      await expectOpen(page, first, `${named}: the first item`);
+      const previous = page.getByRole("button", { exact: true, name: "Previous item" });
+      const next = page.getByRole("button", { exact: true, name: "Next item" });
+      await expect(previous, `${named}: no item before the first`).toBeDisabled();
+      const bar = await boxOf(page.locator("[data-inbox-head]"), `${named}: the bar`);
+      const pane = await boxOf(inboxPane(page), `${named}: the pane`);
+      const at = await boxOf(next, `${named}: Next item`);
+      expect(at.x + at.width, `${named}: Next item ends left of the item`).toBeLessThanOrEqual(
+        pane.x
+      );
+      expect(at.y, `${named}: Next item starts in the bar`).toBeGreaterThanOrEqual(bar.y);
+      expect(at.y + at.height, `${named}: Next item ends in the bar`).toBeLessThanOrEqual(
+        bar.y + bar.height
+      );
+      await next.click();
+      await expectOpen(page, second, `${named}: after Next item`);
+      await previous.click();
+      await expectOpen(page, first, `${named}: after Previous item`);
+    }
+  } finally {
+    await alice.close();
+  }
+});
 
 // Review Focus 3: an item the reader opened stays open when the window crosses the split width
 // either way - in the column beside the list from the split width, and in the phone layout's
@@ -316,8 +357,7 @@ async function swipeItem(page: Page, way: "left" | "right"): Promise<void> {
 // it - a swipe to the left the next, to the right the previous - as the strip's Previous and
 // Next do; one swipe is one navigation, to that item, and never the browser's own back gesture;
 // a scroll down opens no other item; and a pan inside a code block or a table scrolls that block.
-// SLOW(>=2s): five questions, two threads and an approval seeded, then three windows, each swiped
-// through four times, stepped with Previous and Next, scrolled with a thumb and panned inside two blocks.
+// SLOW(>=2s): eight items seeded, then three windows, each swiped, stepped, scrolled and panned.
 test("a swipe opens the next or the previous item @phone", async ({ baseURL }) => {
   test.slow();
   const names = ["eastern", "northern", "western", "southern", "coastal"];
@@ -380,7 +420,6 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
         page.locator("[data-inbox-row]"),
         `${named}: the eight seeded items`
       ).toHaveCount(8);
-      // The list has drawn its eight rows, which the line above waited for, so this reads them.
       const drawn = await drawnIds(page);
       const from = Math.max(0, drawn.indexOf(approval) - 1);
       const [start, next, after] = drawn.slice(from, from + 3);
@@ -690,6 +729,46 @@ test.describe("the middle-width Inbox", () => {
     }
   });
 
+  // SLOW(>=2s): a seeded Inbox loaded and its options opened by touch at three widths.
+  test("each toolbar button in Inbox options has the shared height and a 44 px press square of its own with a filter on, at 390, 768 and 1023 px", async ({
+    page,
+  }) => {
+    const { asks, firstIssue } = await seedQuestions(2);
+    await seedCommentThread(
+      firstIssue,
+      "The mirror's window moved an hour later last night, and nobody said why.",
+      "The window moves back tonight."
+    );
+    const buttons = ["panel-trigger", "bar-action", "display-menu", "more-menu"].map(
+      (control) => `[role="dialog"][aria-label="Inbox options"] [data-control="${control}"]`
+    );
+    for (const [width, high] of [
+      [390, 36],
+      [768, 28],
+      [PHONE_LAYOUT_WIDTH, 28],
+    ] as const) {
+      await page.setViewportSize({ height: 768, width });
+      await page.goto("/?type=question,reply");
+      await expect(page.locator("[data-inbox-row]")).toHaveCount(asks.length + 1);
+      await page.getByRole("button", { exact: true, name: "Inbox options" }).tap();
+      const drawn = page.locator(buttons.join(", ")).filter({ visible: true });
+      await expect(
+        drawn.and(page.getByRole("button", { exact: true, name: "Mark all read" })),
+        `${width}px: the unread reply offers Mark all read`
+      ).toBeVisible();
+      await expect(drawn, `${width}px: Filter, Mark all read, View and More`).toHaveCount(4);
+      await nextFrames(page);
+      const heights = await drawn.evaluateAll((faces) =>
+        faces.map((face) => Math.round(face.getBoundingClientRect().height))
+      );
+      expect(heights, `${width}px: the four heights`).toEqual([high, high, high, high]);
+      const findings: string[] = [];
+      for (const button of buttons)
+        findings.push(...(await designFindings(page, button, "presses")));
+      expect(findings, `${width}px: presses on each of the four`).toEqual([]);
+    }
+  });
+
   // SLOW(>=2s): seed a real Inbox, exercise the compressed toolbar and minimum divider at both widths.
   test("Search, active filters and compose fit the split list at its minimum width", async ({
     page,
@@ -708,6 +787,7 @@ test.describe("the middle-width Inbox", () => {
       const filter = head.getByRole("button", { exact: true, name: "Filter · 9" });
       const compose = head.getByRole("button", { exact: true, name: "New message" });
       const more = head.getByRole("button", { exact: true, name: "More" });
+      const steps = head.getByRole("button", { name: /^(Previous|Next) item$/ });
 
       const taps = await page.evaluateHandle(() => {
         const events: string[] = [];
@@ -722,12 +802,16 @@ test.describe("the middle-width Inbox", () => {
         }
         return events;
       });
-      for (const narrow of [false, true]) {
-        if (narrow) {
+      for (const list of [undefined, BAR_STEPS_LIST_WIDTH, LIST_MIN_WIDTH]) {
+        const narrow = list === LIST_MIN_WIDTH;
+        const named = list === undefined ? "default" : `${list}px`;
+        if (list !== undefined) {
           const start = await centerOf(divider);
-          await touchDrag(page, start, { x: start.x - 320, y: start.y }, 0);
-          await expect(divider).toHaveAttribute("aria-valuenow", "320");
+          const drawn = Number(await divider.getAttribute("aria-valuenow"));
+          await touchDrag(page, start, { x: start.x - drawn + list, y: start.y }, 0);
+          await expect(divider).toHaveAttribute("aria-valuenow", String(list));
         }
+        await expect(steps, `${named} list: Previous item and Next item`).toHaveCount(narrow ? 0 : 2);
         await expect(search).toBeVisible();
         const placeholderRoom = await search.evaluate((input: HTMLInputElement) => {
           const style = getComputedStyle(input);
@@ -737,7 +821,7 @@ test.describe("the middle-width Inbox", () => {
           const padding = Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight);
           return input.clientWidth - padding - canvas.measureText(input.placeholder).width;
         });
-        expect(placeholderRoom, `${size.width}px viewport, ${narrow ? "320 px list" : "default list"}`)
+        expect(placeholderRoom, `${size.width}px viewport, ${named} list`)
           .toBeGreaterThanOrEqual(0);
         const trailing = await boxOf(compose, "New message");
         const dividing = await boxOf(divider, "list divider");
@@ -746,12 +830,12 @@ test.describe("the middle-width Inbox", () => {
         await nextFrames(page);
         await page.screenshot({
           animations: "disabled",
-          path: info.outputPath(`${size.width}-${narrow ? "minimum" : "default"}-filters.png`),
+          path: info.outputPath(`${size.width}-${named}-filters.png`),
         });
 
         await filter.tap();
         const events = await taps.evaluate((seen) => seen.splice(0));
-        await info.attach(`${size.width}-${narrow ? "minimum" : "default"}-touch`, {
+        await info.attach(`${size.width}-${named}-touch`, {
           body: JSON.stringify(events),
           contentType: "application/json",
         });

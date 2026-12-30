@@ -490,6 +490,51 @@ test("a hover that ends before the delay, a touch pointer, or a held button neve
   }
 });
 
+test("a reference the page brings under a still pointer reads nothing and opens no card until the pointer moves on it", () => {
+  const getIssue = mockIssues();
+  jest.useFakeTimers();
+  const view = render(<Harness />);
+  try {
+    const first = screen.getByRole("link", { name: "first" });
+    const second = screen.getByRole("link", { name: "second" });
+    const left = { clientX: 40, clientY: 60, pointerType: "mouse" };
+    fireEvent.pointerMove(document.body, left);
+    fireEvent.pointerOver(first, left);
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS * 2);
+    });
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(getIssue).not.toHaveBeenCalled();
+
+    fireEvent.pointerOut(first, { ...left, relatedTarget: document.body });
+    fireEvent.pointerMove(document.body, { ...left, clientX: 41 });
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    expect(getIssue).not.toHaveBeenCalled();
+
+    fireEvent.pointerOver(first, { ...left, clientX: 41 });
+    fireEvent.pointerMove(first, { ...left, clientX: 42 });
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    expect(first).toHaveAttribute("aria-describedby", screen.getByRole("tooltip").id);
+    expect(getIssue.mock.calls.map(([key]) => key)).toEqual(["CORE-1"]);
+
+    const onSecond = { ...left, clientY: 90 };
+    fireEvent.pointerOut(first, { ...onSecond, relatedTarget: second });
+    fireEvent.pointerOver(second, { ...onSecond, relatedTarget: first });
+    fireEvent.pointerMove(second, onSecond);
+    act(() => {
+      jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
+    });
+    expect(second).toHaveAttribute("aria-describedby", screen.getByRole("tooltip").id);
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
 const NO_HOVER_FRAME = { [NO_HOVER_PREVIEW_ATTRIBUTE]: "" };
 
 test("a reference on the issue page opens no card on hover, its keyboard focus does, and another page's hover still does", () => {
