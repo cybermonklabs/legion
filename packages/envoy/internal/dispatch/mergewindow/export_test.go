@@ -3,6 +3,7 @@ package mergewindow
 import (
 	"context"
 	"slices"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -20,6 +21,18 @@ var (
 
 func StackLendingOf(s Snapshot) []deliveryrank.StackLending {
 	return newWindow(s).stackLending()
+}
+
+// AddBotRefusal adds refusal, which holds for each pull request holds answers true, after the
+// merge bot's refusals (BotRefuses) until the test ends, for the tests that show that each caller
+// of BotRefuses asks it. A test that calls it must not run in parallel with others.
+func AddBotRefusal(t testing.TB, refusal BotRefusal, holds func(PullRequest) bool) {
+	kept := botRefusals
+	botRefusals = append(slices.Clone(kept), struct {
+		refusal BotRefusal
+		holds   func(PullRequest) bool
+	}{refusal, holds})
+	t.Cleanup(func() { botRefusals = kept })
 }
 
 // EvaluateJudged is Evaluate without render's publication of a base-settled run as a conflict
