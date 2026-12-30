@@ -1202,8 +1202,6 @@ _MEMORY_HISTORY = ["TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves"]
 # keep
 _MEMORY_DECODE_CAP = ["TestVersionsPastTheDecodeCapRebuildTheDocument"]
 
-# Each write-limits part runs at most four leaf tests, one for each processor of CI's runner, so no
-# leaf waits for another and each test's clock, which its 60-second case cap holds, is its longest leaf.
 # keep
 _MEMORY_WRITE_LIMITS = ["TestHeadingsBreaksListItemsAndTableRowsCannotGrowADocumentPastWhatOneUploadMayHold"]
 

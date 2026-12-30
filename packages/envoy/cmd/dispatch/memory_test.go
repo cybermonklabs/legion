@@ -365,8 +365,10 @@ func quotedMemoryIssue(t *testing.T) memoryTemplate[createdIssue] {
 	})
 }
 
-// These shapes are two tests, each run by its own Bazel part under its own 60-second case cap. As one test on
-// CI's four processors, the seven shapes and the two tests beside them ran 76 s, though no shape took 48 s.
+// TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold holds three write-growth shapes, and
+// TestHeadingsBreaksListItemsAndTableRowsCannotGrowADocumentPastWhatOneUploadMayHold holds the other four. Each Bazel part
+// that runs them has at most four leaves, one for each processor of CI's runner: a leaf that waits for a free slot ends
+// later, and the 60-second case cap counts from its test's first leaf to its last.
 func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
 	requireWritesCannotGrowADocument(t, []writeGrowthShape{
