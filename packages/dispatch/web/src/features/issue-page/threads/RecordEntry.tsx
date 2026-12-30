@@ -1,4 +1,3 @@
-import { Button, CONTROL_ROW, PaletteScope } from "@legion/design/ui";
 import type { CSSProperties, ReactNode, Ref } from "react";
 
 import type { CommentWithTrees, MessageWithTrees } from "../../../api/types";
@@ -14,7 +13,7 @@ import { textSourceOf } from "../../refs/text-references";
 import type { DwellRef } from "../../shell/useDwell";
 import { QuotableText } from "../../threads/SelectedWordsBar";
 import { DeletedLine } from "../node-line";
-import { authorText, pageChrome, pressLine } from "../page-structure";
+import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS } from "../page-words";
 import { RowText } from "../RowText";
 
@@ -94,18 +93,28 @@ export function RecordEntry({
         ))
       )}
       {deleted !== null || edit !== undefined ? null : (
-        <PaletteScope name="page">
-          <p className={`${CONTROL_ROW} ${pressLine}`}>
-            <Button data-entry-reply={post.id} onClick={onReply} variant="link" {...pageChrome}>
-              {CONTROL_LABELS.reply}
-            </Button>
-            {onEdit === undefined ? null : (
-              <Button data-entry-edit={post.id} onClick={onEdit} variant="link" {...pageChrome}>
-                {CONTROL_LABELS.edit}
-              </Button>
-            )}
-          </p>
-        </PaletteScope>
+        <p className="flex gap-2 text-xs">
+          <button
+            className={ENTRY_CONTROL}
+            data-entry-reply={post.id}
+            onClick={onReply}
+            type="button"
+            {...pageChrome}
+          >
+            {CONTROL_LABELS.reply}
+          </button>
+          {onEdit === undefined ? null : (
+            <button
+              className={ENTRY_CONTROL}
+              data-entry-edit={post.id}
+              onClick={onEdit}
+              type="button"
+              {...pageChrome}
+            >
+              {CONTROL_LABELS.edit}
+            </button>
+          )}
+        </p>
       )}
       {markRef === undefined ? null : <ReadMarkFoot markRef={markRef} />}
     </li>

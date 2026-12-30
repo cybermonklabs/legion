@@ -51,7 +51,6 @@ import { chipName } from "./first-line";
 import { ChildIssueFacts, ChildIssueTag } from "./IssueChildren";
 import { bringOnScreen, partToPlace, useHeldInRoom } from "./identity-block";
 import { isStatement, type NodeAnswer, type NodeChip, type TreeNode } from "./issue-tree";
-import { LineAct } from "./LineAct";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { NodeFacts } from "./NodeFacts";
 import { NodeGlyph } from "./NodeGlyph";
@@ -771,27 +770,31 @@ export function RowActs({
   return (
     <p className={pageRowActs} data-row-acts="">
       {acts.map(({ act, label, run }) => (
-        <LineAct
+        <button
+          className={`dispatch-inline-link ${pageRowAct}`}
           data-row-act={act}
           key={act}
-          line={pageRowAct}
           onClick={run}
+          onMouseDown={(event) => event.preventDefault()}
           tabIndex={tabStops ? undefined : -1}
+          type="button"
           {...pageChrome}
         >
           {label}
-        </LineAct>
+        </button>
       ))}
       {reference === undefined ? null : (
-        <LineAct
+        <button
+          className={`dispatch-inline-link ${pageRowAct}`}
           data-row-copy=""
-          line={pageRowAct}
           onClick={() => copy(reference)}
+          onMouseDown={(event) => event.preventDefault()}
           tabIndex={tabStops ? undefined : -1}
+          type="button"
           {...pageChrome}
         >
           {CONTROL_LABELS.copy_reference}
-        </LineAct>
+        </button>
       )}
       {status === "idle" ? null : (
         <span
@@ -1159,12 +1162,17 @@ export function KeepOpen({
   tabStops: boolean;
 }): ReactNode {
   return (
-    <p className={`flex text-xs font-medium ${pageQuietText}`}>
-      <LineAct onClick={onPin} tabIndex={tabStops ? undefined : -1} {...pageChrome}>
-        <span className="block py-1">
-          {pinned ? CONTROL_LABELS.let_close : CONTROL_LABELS.keep_open}
-        </span>
-      </LineAct>
+    <p>
+      <button
+        className={`dispatch-inline-link text-xs leading-6 font-medium ${pageQuietText}`}
+        onClick={onPin}
+        onMouseDown={(event) => event.preventDefault()}
+        tabIndex={tabStops ? undefined : -1}
+        type="button"
+        {...pageChrome}
+      >
+        {pinned ? CONTROL_LABELS.let_close : CONTROL_LABELS.keep_open}
+      </button>
     </p>
   );
 }
