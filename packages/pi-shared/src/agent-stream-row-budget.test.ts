@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { setImmediate } from "node:timers/promises";
 import { AGENT_STREAM_LIMITS, agentStreamFramesSubject } from "@legion/contracts";
 import {
   type AssistantMessage,
@@ -331,9 +332,9 @@ function fillRing(stream: Publisher, first: number): string[] {
 
 test("T17 reads only the retained tail of 5,000 ascending journal rows", () => {
   const stream = publisher(4 * historyBytes);
-  start(stream);
-  fillRing(stream, 1);
   const { messages, reads } = countedReplies(1_000, "journal input");
+  start(stream, messages);
+  fillRing(stream, 1);
   let idsRead = 0;
   if (stream.commitBatch === undefined) {
     for (const raw of messages) journal(stream, raw);
@@ -366,10 +367,10 @@ test.each(["batch", "unwatched", "watched"] as const)(
       },
       transcriptSources: () => ({ kind: "none" }),
     });
-    start(stream);
+    const { messages, reads } = countedReplies(1_000, "out of range");
+    start(stream, messages);
     const kept = fillRing(stream, 10_000);
     published.length = 0;
-    const { messages, reads } = countedReplies(1_000, "out of range");
     if (path === "batch") {
       stream.commitBatch(SUBJECT, messages, () => undefined, (raw) => ({ at: raw.timestamp }));
     } else {
@@ -394,7 +395,7 @@ test("T17 restores only the newest bodies that fit the byte budget", () => {
   const { messages, reads } = countedReplies(first, text);
   const singleRow = replyCharge(row("reply-5999", 5_999, text));
   const stream = publisher(kept * singleRow);
-  start(stream);
+  start(stream, messages);
   stream.restore(messages);
 
   expect(reads()).toBe(kept);
@@ -577,7 +578,7 @@ test("T4 direct refusal waits for an async source witness before cutting", async
   journal(stream, newest);
   expect(ids(stream.replay(SESSION).frames)).toEqual(["old", "newest"]);
   ready.resolve();
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  await setImmediate();
   const replay = stream.replay(SESSION);
   expect(ids(replay.frames)).toEqual(["newest"]);
   expect(ids((await older(stream, replay.earlier)).frames)).toEqual(["old", "refused"]);
@@ -628,7 +629,7 @@ test("T4 a refused batch does not announce history until its async source witnes
   const pendingCursor = stream.replay(SESSION).earlier;
   const pendingNotices = notices.length;
   ready.resolve();
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  await setImmediate();
   expect(pendingCursor).toBeNull();
   expect(pendingNotices).toBe(before);
   const replay = stream.replay(SESSION);
@@ -657,4 +658,158 @@ test("T4 a same-key note refused on replacement is paged from its new journal ro
   expect(ids(page.frames)).toEqual(["old", "e:omp:dispatch-first"]);
   const noteFrame = page.frames.at(-1);
   expect(noteFrame).toMatchObject({ message: { parts: [{ text: "runtime:", type: "text" }, { text: updated.content, type: "text" }] } });
+});
+
+test("T4 a refused async source proof restores an older cursor withheld during the read", async () => {
+  const old = row("old", 1, "older source row");
+  const kept = row("kept", 2, "the held row");
+  const refused = row("refused", 3, "r".repeat(6_000));
+  const ready = Promise.withResolvers<void>();
+  const notices: number[] = [];
+  const stream = new agentStream.AgentStreamPublisher({
+    now: () => 1_000,
+    publish: (_subject, payload) => {
+      const frame = JSON.parse(payload);
+      if (frame.kind === "replay-needed") notices.push(frame.seq);
+    },
+    ringBytes: 5_000,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  stream.attachHistory(SESSION, { read: async () => {
+    await ready.promise;
+    return materializedHistory([old, kept]);
+  } }, () => true);
+  stream.noteViewer();
+  journal(stream, kept);
+  stream.publishState(SUBJECT);
+  expect(stream.replay(SESSION).earlier).toBeString();
+  journal(stream, refused);
+  expect(stream.replay(SESSION).earlier).toBeNull();
+  ready.resolve();
+  await setImmediate();
+  expect(notices).toHaveLength(2);
+  expect(notices[1]).toBeGreaterThan(notices[0] ?? Infinity);
+  const replay = stream.replay(SESSION);
+  expect(ids(replay.frames)).toEqual(["kept"]);
+  expect(ids((await older(stream, replay.earlier)).frames)).toEqual(["old"]);
+});
+
+test("T4 repositioning an older row across the cutoff keeps the refused row reachable", async () => {
+  const old = row("old", 10, "older source");
+  const refused = row("refused", 20, "x".repeat(6_000));
+  const moved = row("moved", 30, "will move");
+  const newest = row("newest", 40, "kept");
+  const stream = publisher(5_000);
+  start(stream, [old, refused, moved, newest]);
+  for (const message of [old, refused, moved, newest]) {
+    stream.record(SUBJECT, message, false, undefined, { at: message.timestamp });
+  }
+  stream.reposition(SUBJECT, "m:moved", { at: 15 });
+  const replay = stream.replay(SESSION);
+  expect(ids(replay.frames)).toEqual(["newest"]);
+  expect(ids((await older(stream, replay.earlier)).frames)).toContain("refused");
+});
+
+test("T4 an async restore preserves a newer journal change made during another body's read", async () => {
+  const other = row("other", 1, "another body");
+  const changed = row("changed", 2, "same body");
+  const reading = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  const stream = publisher(10_000);
+  start(stream, [other, changed]);
+  journal(stream, changed, "old-id");
+  const restoring = stream.restoreHistory({
+    messages: [other, changed],
+    withMessageBodies: (use) => use(async (raw) => {
+      reading.resolve();
+      await ready.promise;
+      return raw;
+    }),
+  }, Infinity, () => true);
+  await reading.promise;
+  journal(stream, changed, "new-id");
+  ready.resolve();
+  expect(await restoring).toBe(true);
+  const updated = stream.replay(SESSION).frames.find((frame) => frame.kind === "message" && frame.message.id === "changed");
+  expect(updated).toMatchObject({ message: { dispatchMessageId: "new-id" } });
+});
+
+test("T4 an async restore does not reinstall a copied row that a proof cut during its read", async () => {
+  const [first, second, refused, newest] = [
+    row("first", 1, "needs a body read"), row("second", 2, "copied from the ring"),
+    row("refused", 3, "r".repeat(6_000)), row("newest", 4, "copied too"),
+  ];
+  const reading = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  const stream = publisher(5_000);
+  stream.attachHistory(SESSION, { read: async () => materializedHistory([first, second, refused, newest]) }, () => true, SECRET);
+  stream.noteViewer();
+  journal(stream, second);
+  journal(stream, newest);
+  const restoring = stream.restoreHistory({
+    messages: [first, second, newest],
+    withMessageBodies: (use) => use(async (raw) => {
+      reading.resolve();
+      await ready.promise;
+      return raw;
+    }),
+  }, Infinity, () => true);
+  await reading.promise;
+  stream.record(SUBJECT, refused, false, undefined, { at: refused.timestamp });
+  await setImmediate();
+  ready.resolve();
+  expect(await restoring).toBe(true);
+  const replay = stream.replay(SESSION);
+  expect(ids(replay.frames)).toEqual(["newest"]);
+  expect(ids((await older(stream, replay.earlier)).frames)).toEqual(["first", "second", "refused"]);
+});
+
+test("T17 a batch publishes the skipped rows if the source cannot page them", () => {
+  const published: string[] = [];
+  const stream = new agentStream.AgentStreamPublisher({
+    now: () => 1_000,
+    publish: (_, payload) => {
+      const frame = JSON.parse(payload);
+      if (frame.kind === "message") published.push(frame.message.id);
+    },
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  stream.attachHistory(SESSION, { read: () => materializedHistory([]) });
+  stream.noteViewer();
+  const rows = Array.from({ length: 201 }, (_, index) => row(`row-${index}`, index + 1, "once"));
+  stream.commitBatch(SUBJECT, rows, () => undefined);
+  expect(published).toEqual(rows.map(({ streamId }) => streamId));
+  expect(stream.replay(SESSION).earlier).toBeNull();
+});
+
+test("T4 a refusal at a key's last position is not proved where the page index places its first", () => {
+  const failures: string[] = [];
+  const old = row("old", 10, "older source");
+  const refused = row("dup", 20, "x".repeat(6_000));
+  const transcript = [old, row("dup", 30, "first copy"), refused, row("kept", 25, "kept"), row("newest", 40, "new")];
+  const stream = new agentStream.AgentStreamPublisher({
+    failed: (_error, kind) => failures.push(kind),
+    now: () => 1_000,
+    publish: () => undefined,
+    ringBytes: 5_000,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  stream.attachHistory(SESSION, {
+    read: () => ({ ...materializedHistory(transcript), positionOf: (message) => ({ at: message.timestamp }) }),
+  }, () => false, SECRET);
+  stream.noteViewer();
+  stream.record(SUBJECT, old, false, undefined, { at: 10 });
+  stream.record(SUBJECT, refused, false, undefined, { at: 20 });
+  expect(failures).toEqual(["row-over-budget"]);
+  expect(ids(stream.replay(SESSION).frames)).toEqual(["old"]);
+});
+
+test("T17 a restore that stops at the row limit sets no cursor when the source cannot page the stop", () => {
+  const stream = publisher(AGENT_STREAM_RING_BYTES ?? 2 * 1024 * 1024);
+  start(stream);
+  const rows = Array.from({ length: 201 }, (_, index) => row(`row-${index}`, index + 1, "restored"));
+  stream.restore(rows);
+  const replay = stream.replay(SESSION);
+  expect(ids(replay.frames)).toEqual(rows.slice(1).map(({ streamId }) => streamId));
+  expect(replay.earlier).toBeNull();
 });

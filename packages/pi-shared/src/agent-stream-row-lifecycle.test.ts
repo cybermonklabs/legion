@@ -449,14 +449,14 @@ test("a cold tool part keeps no tool arguments after rendering even while the ho
 });
 
 test("T17 a skipped tool result ends its call without opening the result body", () => {
-  const { stream } = fixture({ describeTools: { call: () => ({}), result: () => ({}) } });
   const id = "skipped-result";
   const call = (timestamp: number) => ({ role: "assistant", timestamp, content: [{ id, name: "read", type: "toolCall" }] });
+  const result = countedMessage({ role: "toolResult", timestamp: 2, toolCallId: id, toolName: "read" }, () => []);
+  const rows = [result.host, ...Array.from({ length: 199 }, (_, index) => assistant(index + 3, "newer")), call(202)];
+  const { stream } = fixture({ describeTools: { call: () => ({}), result: () => ({}) }, transcript: rows });
   stream.record(SUBJECT, call(1), false);
   stream.toolStarted(SUBJECT, id);
   expect(message(stream.replay(SESSION).frames, "a1").message.parts[0]).toHaveProperty("status", "in_progress");
-  const result = countedMessage({ role: "toolResult", timestamp: 2, toolCallId: id, toolName: "read" }, () => []);
-  const rows = [result.host, ...Array.from({ length: 199 }, (_, index) => assistant(index + 3, "newer")), call(202)];
   stream.commitBatch(SUBJECT, rows, () => undefined, (row) => ({ at: row.timestamp }));
   expect(result.probe.reads.count).toBe(0);
   const final = message(stream.replay(SESSION).frames, "a202").message.parts[0];

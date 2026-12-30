@@ -504,7 +504,7 @@ export class AgentStreamPublisher {
   #historySource: AttachedHistory | undefined;
   #historyEvicted = false;
   #floor: { at: number; tie: string } | undefined;
-  #cutProofs: { revision: number; pending: number } | undefined;
+  #cutProofs: { revision: number; pending: number; withheld: boolean } | undefined;
   #order = new ConversationOrder();
   #pendingOrder: (() => Iterable<unknown> | undefined) | undefined;
   #ordering: Generator<undefined, boolean> | undefined;
@@ -769,9 +769,11 @@ export class AgentStreamPublisher {
   ): void {
     this.#seq += 1;
     const member = (transcript: AgentStreamHistoryRead<M, Body> | undefined, row: OrderedHistoryEntry, raw?: unknown): boolean => {
-      const selected = transcript?.messages.findLast((candidate) => readSlot(candidate, row.at)?.key === row.key);
-      return selected !== undefined && (raw === undefined || selected === raw) &&
-        (transcript?.positionOf?.(selected)?.at ?? row.at) === row.at;
+      const matches = (candidate: M) => readSlot(candidate, row.at)?.key === row.key;
+      const first = transcript?.messages.find(matches);
+      const selected = transcript?.messages.findLast(matches);
+      return first !== undefined && selected !== undefined && (raw === undefined || selected === raw) &&
+        (transcript?.positionOf?.(first)?.at ?? row.at) === row.at;
     };
     const history: AttachedHistory = {
       framesSubject: agentStreamFramesSubject(sessionID),
@@ -1495,7 +1497,9 @@ export class AgentStreamPublisher {
     if (previous === undefined || previous.at === position.at) return;
     if (this.#kindOf(previous.written, previous.committed) === "counted") this.#order.count({ at: position.at, key });
     const entry = { ...previous, at: position.at, seq: ++this.#seq };
-    this.#put(entry);
+    if (previous.live === undefined && this.#floor !== undefined && compareHistory(entry, this.#floor) <= 0) {
+      this.#drop(key);
+    } else this.#put(entry);
     this.#show(subject, entry);
   }
 
@@ -1533,9 +1537,13 @@ export class AgentStreamPublisher {
     entry: OrderedHistoryEntry & { committed?: boolean; written?: boolean },
     written = entry.committed || entry.written
   ): boolean {
+    return this.#cutWithProof(entry, written === true, true);
+  }
+
+  #cutWithProof(entry: OrderedHistoryEntry, pageable: boolean, report: boolean): boolean {
     const history = this.#attachedHistory();
-    if (history === undefined || !written) {
-      this.#fail("row-over-budget", entry.key);
+    if (history === undefined || !pageable) {
+      if (report) this.#fail("row-over-budget", entry.key);
       return false;
     }
     const row = { at: entry.at, key: copied(entry.key) };
@@ -1545,21 +1553,22 @@ export class AgentStreamPublisher {
       return true;
     }
     if (covers === false) {
-      this.#fail("row-over-budget", row.key);
+      if (report) this.#fail("row-over-budget", row.key);
       return false;
     }
     const revision = this.#historyRevision;
-    if (this.#cutProofs?.revision !== revision) this.#cutProofs = { revision, pending: 0 };
+    if (this.#cutProofs?.revision !== revision) this.#cutProofs = { revision, pending: 0, withheld: false };
     const proofs = this.#cutProofs;
     proofs.pending += 1;
     void covers.then((covered) => {
       proofs.pending -= 1;
-      if (revision !== this.#historyRevision || history !== this.#attachedHistory() || this.#history.has(row.key)) return;
-      if (!covered) {
-        this.#fail("row-over-budget", row.key);
-        return;
-      }
-      this.#cutBefore(row);
+      if (revision !== this.#historyRevision || history !== this.#attachedHistory()) return;
+      const held = this.#history.has(row.key);
+      const cut = covered && !held;
+      if (cut) this.#cutBefore(row);
+      else if (!covered && !held && report) this.#fail("row-over-budget", row.key);
+      if (!cut && !proofs.withheld) return;
+      proofs.withheld = false;
       history.unwatchedThrough = ++this.#seq;
       this.publishState(history.framesSubject);
     });
@@ -1707,8 +1716,7 @@ export class AgentStreamPublisher {
       if (this.#history.get(slot.key)?.live !== undefined) continue;
       if (this.#floor !== undefined && compareHistory(slot, this.#floor) <= 0) break;
       if (rows.length >= AGENT_STREAM_LIMITS.historyMessages || room <= ROW_FIXED_BYTES) {
-        if (this.#historySource !== undefined) this.#cutBefore(slot);
-        else this.#historyEvicted = true;
+        if (!this.#cutWithProof(slot, true, false) && this.#historySource === undefined) this.#historyEvicted = true;
         break;
       }
       const planned: PlannedPicture[] = [];
@@ -1752,7 +1760,8 @@ export class AgentStreamPublisher {
     const inBranch = new Set<string>();
     const latest = this.#placedForRestore(transcript.messages, walk, transcript.positionOf, inBranch);
     const rows: RingEntry[] = [];
-    const hidden = new Map<string, object>();
+    const observed = new Map<string, RingEntry | undefined>();
+    const hidden = new Map<string, RingEntry>();
     let skipped: OrderedHistoryEntry | undefined;
     let room = this.#budget - this.#liveChargeExcept("");
     const collected = await transcript.withMessageBodies(async (materialize) => {
@@ -1776,7 +1785,7 @@ export class AgentStreamPublisher {
           row = this.#restoredRow({ ...slot, raw }, transcript.dispatchMessageIdOf, false, history);
         }
         if (row === undefined) {
-          if (prior !== undefined) hidden.set(slot.key, prior.token);
+          if (prior !== undefined) hidden.set(slot.key, prior);
           continue;
         }
         const fit = this.#fitRow(row, room);
@@ -1786,17 +1795,20 @@ export class AgentStreamPublisher {
         }
         room -= fit.charge;
         rows.push(fit);
+        observed.set(fit.key, prior);
       }
       return true;
     });
     if (collected !== true || !current()) return false;
     this.#order.adopt(walk.order);
+    const unchanged = rows.filter((row) => this.#history.get(row.key) === observed.get(row.key));
     if (skipped !== undefined) this.#cutBefore(skipped);
-    for (const [key, token] of hidden) {
-      if (this.#history.get(key)?.token === token) this.#drop(key);
+    for (const [key, prior] of hidden) {
+      if (this.#history.get(key) === prior) this.#drop(key);
     }
     if (!Number.isFinite(priorTo)) this.#removeDeparted(inBranch, rows.at(-1)?.at);
-    this.#installRestore(rows);
+    const floor = this.#floor;
+    this.#installRestore(unchanged.filter((row) => floor === undefined || compareHistory(row, floor) > 0));
     return true;
   }
 
@@ -1927,10 +1939,7 @@ export class AgentStreamPublisher {
     if (first > 0) {
       const skipped = latest[first - 1];
       if (history !== undefined && refused !== undefined) witnessed = this.#refuseRow(refused);
-      else if (history !== undefined && skipped !== undefined) {
-        this.#cutBefore(skipped);
-        witnessed = true;
-      }
+      else if (history !== undefined && skipped !== undefined) witnessed = this.#cutWithProof(skipped, true, false);
       if (!witnessed && this.watched) {
         for (const slot of latest.slice(0, first)) {
           const row = refused?.key === slot.key ? refused : this.#restoredRow(slot, () => slot.id);
@@ -2208,8 +2217,10 @@ export class AgentStreamPublisher {
       const frames: AgentStreamFrame[] = kept.map(({ shown }) => shown.frame);
       if (this.#cleared !== undefined) frames.unshift(this.#cleared);
       frames.push(...tail);
-      const pending = this.#cutProofs?.revision === this.#historyRevision && this.#cutProofs.pending > 0;
-      const earlier = history === undefined ? undefined : !pending && (cut || this.#needsTranscript(history))
+      const proofs = this.#cutProofs?.revision === this.#historyRevision ? this.#cutProofs : undefined;
+      const paged = history !== undefined && (cut || this.#needsTranscript(history));
+      if (paged && proofs !== undefined && proofs.pending > 0) proofs.withheld = true;
+      const earlier = history === undefined ? undefined : paged && proofs?.withheld !== true
         ? historyCursor(history.secret, kept[0]?.row) : null;
       return {
         frames, session_id: sessionID, v: AGENT_STREAM_PROTOCOL,
@@ -2338,42 +2349,52 @@ export class AgentStreamPublisher {
     transcript: AgentStreamHistoryRead<M, Body>
   ): Promise<AgentStreamHistoryPage | undefined> {
     const generation = this.#generation;
-    const current = () => generation === this.#generation && this.#attachedHistory() === history && this.watched;
+    const revision = this.#historyRevision;
+    const current = () => generation === this.#generation && revision === this.#historyRevision && this.#attachedHistory() === history && this.watched;
     const messages = transcript.messages;
     const index = await this.#indexed(history, messages, transcript.positionOf);
     if (index === undefined || !current()) return undefined;
-    const rows = Array.from(this.#history.values(), ({ key, at, historyTie }) => ({ key, at, historyTie }));
-    const kept = new Set(rows.map(({ historyTie: tie }) => tie));
-    const indexed = index.rows.page(boundary, kept).map(({ at, tie, position }) => ({ at, tie, position }));
-    const selection = selectHistoryPage([...rows, ...indexed], boundary);
-    if (selection === undefined) return undefined;
-    return transcript.withMessageBodies((materialize) =>
-      buildHistoryPage(history.sessionID, history.secret, selection, (entry, remainingBytes) => {
-        if (!current()) return undefined;
-        const presentation = { page: "earlier" as const, remainingBytes };
-        if (!("position" in entry)) {
-          const row = this.#history.get(entry.key);
-          return row?.at === entry.at && row.historyTie === entry.historyTie
-            ? this.#frame(row, history, presentation)
-            : undefined;
-        }
-        const raw = messages[entry.position];
-        if (raw === undefined) return undefined;
-        return materialize(raw).then((data) => {
-          if (!current() || messages[entry.position] !== raw ||
-              index.rows.atOfTie(entry.tie) !== entry.at ||
-              index.rows.positionOfTie(entry.tie) !== entry.position) return undefined;
-          const slot = readSlot(data, entry.at);
-          if (slot === null) return { kind: "hidden" } as const;
-          if (historyTie({ key: slot.key, at: entry.at }) !== entry.tie) return undefined;
-          const body = this.#render(slot.message, slot.key, transcript.dispatchMessageIdOf?.(data), [], false);
-          if (body === undefined) return { kind: "hidden" } as const;
-          return frameOf({
-            ...entry, body, seq: AGENT_STREAM_TRANSCRIPT_SEQ, streaming: false, historyTie: entry.tie,
-          }, { ...presentation, cleared: this.#cleared, hasHistory: true, images: this.#images(history), tools: this.#tools });
-        });
-      })
-    );
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const rows = Array.from(this.#history.values(), ({ key, at, historyTie }) => ({ key, at, historyTie }));
+      const kept = new Set(rows.map(({ historyTie: tie }) => tie));
+      const indexed = index.rows.page(boundary, kept).map(({ at, tie, position }) => ({ at, tie, position }));
+      const selection = selectHistoryPage([...rows, ...indexed], boundary);
+      if (selection === undefined) return undefined;
+      let moved = false;
+      const page = await transcript.withMessageBodies((materialize) =>
+        buildHistoryPage(history.sessionID, history.secret, selection, (entry, remainingBytes) => {
+          if (!current()) return undefined;
+          const presentation = { page: "earlier" as const, remainingBytes };
+          if (!("position" in entry)) {
+            const row = this.#history.get(entry.key);
+            if (row?.at === entry.at && row.historyTie === entry.historyTie) return this.#frame(row, history, presentation);
+            moved = true;
+            return undefined;
+          }
+          const raw = messages[entry.position];
+          if (raw === undefined) return undefined;
+          return materialize(raw).then((data) => {
+            if (!current()) return undefined;
+            if (messages[entry.position] !== raw || index.rows.atOfTie(entry.tie) !== entry.at ||
+                index.rows.positionOfTie(entry.tie) !== entry.position) {
+              moved = true;
+              return undefined;
+            }
+            const slot = readSlot(data, entry.at);
+            if (slot === null) return { kind: "hidden" } as const;
+            if (historyTie({ key: slot.key, at: entry.at }) !== entry.tie) return undefined;
+            const body = this.#render(slot.message, slot.key, transcript.dispatchMessageIdOf?.(data), [], false);
+            if (body === undefined) return { kind: "hidden" } as const;
+            return frameOf({
+              ...entry, body, seq: AGENT_STREAM_TRANSCRIPT_SEQ, streaming: false, historyTie: entry.tie,
+            }, { ...presentation, cleared: this.#cleared, hasHistory: true, images: this.#images(history), tools: this.#tools });
+          });
+        })
+      );
+      if (!current()) return undefined;
+      if (!moved) return page;
+    }
+    return undefined;
   }
 
   #images(history: AttachedHistory | undefined): MintImageCursor | undefined {
