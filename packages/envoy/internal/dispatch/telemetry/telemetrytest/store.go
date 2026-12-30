@@ -561,7 +561,6 @@ func (h *AckHold) OpenWhenDeliveredAgain(t testing.TB, name string, held []Messa
 				name, info.NumRedelivered, want, d.name, deadline.Format(time.RFC3339), ackHoldCap(), s.readerState(t, subjectsOf(messages)))
 		}
 	}
-	h.open(t)
 }
 
 func (h *AckHold) open(t testing.TB) {
