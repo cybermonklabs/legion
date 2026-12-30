@@ -426,6 +426,73 @@ func TestALineLargerThanAPartStillComes(t *testing.T) {
 	})
 }
 
+func TestTheOldestLinesGoOverTheLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		r.hub.KeepLines(20_000)
+		early, _ := r.join("watch")
+		for i := range 300 {
+			r.says(fmt.Sprint(i))
+			if got := early.line().Update.Content.Text; got != fmt.Sprint(i) {
+				t.Fatalf("a client that follows got %q, want %d", got, i)
+			}
+		}
+		late, state := r.join("watch")
+		first, last := state.Meta.First, state.Meta.Last
+		if first < 100 || first > 250 || last != 300 {
+			t.Fatalf("the join says lines %d to %d, want 300 as the last and only the newest 20,000 bytes", first, last)
+		}
+		from, lines := late.history(1, last)
+		for from > first {
+			before, older := late.history(1, from-1)
+			from, lines = before, append(older, lines...)
+		}
+		if from != first || lines[0].Update.Content.Text != fmt.Sprint(first-1) || int64(len(lines)) != last-first+1 {
+			t.Fatalf("the history begins with line %d %q and has %d lines, want each line from %d to %d", from, lines[0].Update.Content.Text, len(lines), first, last)
+		}
+		gone := late.refused(legionacp.MethodSessionHistory, map[string]any{"sessionId": session, "from": 1, "to": first - 1})
+		var data struct {
+			First int64 `json:"dev.theorem.legion/first"`
+		}
+		if err := json.Unmarshal(gone.Data, &data); err != nil || gone.Code != -32602 || data.First != first {
+			t.Fatalf("a request for lines that are gone answered the error %d %s (%v), want -32602 with %d as the first line", gone.Code, gone.Data, err, first)
+		}
+	})
+}
+
+func TestAClientLosesItsConnectionWhenItsNextLineIsGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		r.hub.KeepLines(20_000)
+		slow := r.dial()
+		slow.ask(legionacp.MethodAttach, joining("watch"))
+		answer := bufio.NewReader(slow.conn)
+		if _, err := answer.ReadBytes('\n'); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 300 {
+			r.says(fmt.Sprint(i))
+		}
+		synctest.Wait()
+		for want := int64(1); ; want++ {
+			data, err := answer.ReadBytes('\n')
+			if err != nil {
+				if want > 200 {
+					t.Fatalf("the connection closed at line %d, want that lines were gone before", want)
+				}
+				return
+			}
+			var m message
+			if err := json.Unmarshal(data, &m); err != nil {
+				t.Fatal(err)
+			}
+			if got := parsed(t, m.Params).Meta.Line; got != want {
+				t.Fatalf("got line %d, want %d or the end of the connection", got, want)
+			}
+		}
+	})
+}
+
 func TestAClientThatTakesNothingHoldsUpNobody(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := opened(t)

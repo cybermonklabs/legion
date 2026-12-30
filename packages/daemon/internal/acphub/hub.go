@@ -8,9 +8,10 @@
 // gets each later line. It asks for the earlier ones by number, so the change from the old lines to
 // the new ones has no gap and no repeat.
 //
-// The lines are in a file that has no name, and in memory the hub keeps only where each line ends. A
-// client is a place in that file. So a slow client holds up nobody and costs no memory, and the lines
-// go when the process ends.
+// The lines are in files that have no name, and in memory the hub keeps only where each line ends. A
+// client is a place in them. So a slow client holds up nobody and costs no memory, and the lines go
+// when the process ends. The hub keeps the newest 128 MiB and drops the oldest quarter of that when it
+// needs room. A client that was so slow that its next line is gone loses its connection.
 //
 // One connection is one client. What it says of the person behind it, and of the right to write, is
 // believed, so only programs that may say this can reach the socket.
@@ -162,8 +163,8 @@ func (h *Hub) forget() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.closed = true
-	if err := h.lines.file.Close(); err != nil {
-		h.log.Warn("the file with the lines did not close", "error", err)
+	if err := h.lines.close(); err != nil {
+		h.log.Warn("the files with the lines did not close", "error", err)
 	}
 }
 

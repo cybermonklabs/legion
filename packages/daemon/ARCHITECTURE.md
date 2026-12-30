@@ -59,7 +59,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - More ACP clients join the agent that the runner runs, on a local socket (`internal/acphub`; the names of the connection are in `packages/envoy/legionacp`).
   Each `session/update` of the program and each start and end of a turn gets a number, the same for every client, so a client that joins late or again asks for exactly the lines that it does not have.
-  The lines are in an unlinked file, and memory holds where each one ends, so a slow client holds up neither the program nor another client, and it loses its connection when it takes nothing for 30 seconds.
+  The lines are in unlinked files, and memory holds where each one ends, so a slow client holds up neither the program nor another client, and it loses its connection when it takes nothing for 30 seconds.
+  The hub keeps the newest 128 MiB of them.
+  A client that asks for older ones gets an error with the first line that is still there, and a client that is so slow that its next line is gone loses its connection.
   The numbering begins again with each start of the program, because `session/load` then sends the conversation again: a client sees a new name of the log and starts over.
   The program's own connection stays with the runner: clients never speak to the program, and only the runner knows which turn runs, so a stop goes through it and names the turn.
   The hub believes what a connection says of its person and of its right to write.
