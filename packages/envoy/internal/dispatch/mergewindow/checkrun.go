@@ -101,10 +101,10 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 	return ""
 }
 
-// waitFact is the unread fact of v that its title names: its first fact of its own, else its first
-// fact.
+// waitFact is the unread fact of v that its title names: its first fact of its own, by the number
+// its writer kept with it (PullRequestVerdict.pulls), else its first fact.
 func waitFact(v PullRequestVerdict) string {
-	k := slices.IndexFunc(v.Unread, func(f string) bool { return pullAt(f, v.Number) >= 0 })
+	k := slices.IndexFunc(v.Unread, func(f string) bool { return v.pulls[f] == v.Number })
 	if k < 0 {
 		k = slices.IndexFunc(v.Unread, func(f string) bool { return f != "" })
 	}

@@ -2364,6 +2364,27 @@ func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 	})
 }
 
+// A Not judged title names a fact of its own pull request before a fact of another, by the number
+// the window keeps with each fact from where it reads it to the title, also where the replay sorts
+// the other pull request's fact first. #2 and #3 are ready, their ranks unread, and their changes
+// conflict: each rank decides whether #2 holds #3, and #3's facts sort #2's rank first. Control: a
+// window that drops the numbers on the way (in the replay, its facts or the verdict) titles #3 with
+// #2's rank, and fails.
+func TestANotJudgedTitleNamesItsOwnFactBeforeOneTheReplaySortsFirst(t *testing.T) {
+	t.Parallel()
+	unreadRank := func(n int) mergewindow.DeliveryRank {
+		return mergewindow.DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", n)}
+	}
+	s := window(pull(2, unreadRank(2)), pull(3, unreadRank(3)))
+	head, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(2), headOf(3))...)).Heads, 3)
+	if want := []string{"the Dispatch issue of #2", "the Dispatch issue of #3"}; v.Kind != mergewindow.NotJudged || !slices.Equal(v.Unread, want) {
+		t.Fatalf("#3 = kind %d on %q, want Not judged on %q", v.Kind, v.Unread, want)
+	}
+	if want := "Not judged: #3 waits for its Dispatch issue"; head.Title != want {
+		t.Fatalf("#3's title = %q, want %q", head.Title, want)
+	}
+}
+
 // A holder that a fact it read already keeps from ready holds nothing, whatever the fact it did not
 // read turns out to say, so a lower pull request whose change conflicts with it is judged as though
 // it were not there, and the window asks nothing of their changes; the holder's own verdict still
