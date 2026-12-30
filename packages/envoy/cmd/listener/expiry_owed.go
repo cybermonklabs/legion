@@ -230,7 +230,7 @@ func (r expiryReach) takes(streamID string, stored bus.StoredMessage) bool {
 	if named, underForm := formSession(stored.Subject); underForm {
 		return named == r.record.SessionID
 	}
-	spellings := contracts.PublicSpellings(stored.Subject)
+	spellings := []string{contracts.PublicForm(stored.Subject)}
 	subjects := make([][]string, len(spellings))
 	for i, spelling := range spellings {
 		subjects[i] = strings.Split(spelling, ".")
