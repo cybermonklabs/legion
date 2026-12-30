@@ -385,9 +385,7 @@ export function heartbeat(
   isEnding = false
 ): Follows {
   if (state.endIsOut || sent.answeredCall !== state.answeredCall) return state;
-  const still = stillTold(state.told, word, { ...sent, heardNews: sent.savedNews });
-  const unheard = [...state.told].filter(([topic]) => still.has(topic) && state.trying.has(topic));
-  const told = new Map([...still, ...unheard]);
+  const told = stillTold(state.told, word, { ...sent, heardNews: sent.savedNews });
   const takenOff = newRemovals(told, word.taken_off).filter(
     ({ topic }) => !state.trying.has(topic)
   );

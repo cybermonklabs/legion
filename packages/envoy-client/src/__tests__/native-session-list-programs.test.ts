@@ -370,6 +370,19 @@ describe("rule 7: another program stores a list before each try of ours", () => 
     waits(rig, 60_000);
   });
 
+  test("so does one that a newer try has heard before the older one was overtaken", () => {
+    const rig = overtaken();
+    const older = rig.last("list");
+    rig.advance(rig.now + 5_000);
+    closes(rig);
+    answerTo(rig, older, { result: newer() });
+    saveAll(rig);
+    const sent = rig.calls("list").length;
+    hears(rig, []);
+    expect(follows(rig, "D").calls("list")).toHaveLength(sent);
+    waits(rig, 60_000);
+  });
+
   test("a wait that the service has named outlives the pause of an overtaken try, also on a new connection", () => {
     const rig = followed();
     changed(rig);
