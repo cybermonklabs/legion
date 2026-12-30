@@ -307,6 +307,8 @@ func searchSnippetLaterals(texts string, seen int) string {
 
 var searchRerankTexts = strings.Replace(searchPresentTexts, "\n    end as text\n", "\n    end || '' as text\n", 1)
 
+const searchRerankPlanTaskOpening = `'(:::plan_task)[ \t]*\{[^\r\n]*', '\1', 'g'`
+
 func searchPresentPageAndTail(seen int, rerank bool) string {
 	pageStart, pageEnd := "", "limit $3 offset $6"
 	texts := searchPresentTexts
@@ -320,11 +322,13 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
 		passagePage = " and false"
 		lookup = fmt.Sprintf(`  -- Each item's text in the form store's search item sources index it, built from the current
     -- content and not read from search_items, whose row can be older than the item. Posts use the
-    -- caller-visible text.
+    -- caller-visible text. A plan task's opening keeps its name and loses its attribute set, cut
+    -- from the markdown before anything else reads it: ids and references say nothing of what the
+    -- text is about, and a reference can name an item the caller cannot read.
   left join lateral (
     select case r.kind
       when 'issue' then (select search_text(r.id) || ' ' || search_text(txt.text) || E'\n' ||
-                                search_document_text(s.markdown)
+                                search_document_text(regexp_replace(s.markdown, %[2]s))
                            from (select coalesce((select v.markdown from artifacts a
                                                     join artifact_versions v on v.artifact_id = a.id
                                                    where a.issue_key = r.id and a.is_primary
@@ -332,12 +336,12 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
                                                                       where ad.artifact_id = a.id and ad.deleted_at is not null)
                                                    order by v.number desc limit 1), '') || '' as markdown offset 0) s)
       when 'document' then search_text(ar.name) || ' ' || search_text(ar.slug) || E'\n' ||
-                           search_document_text(coalesce(txt.text, ''))
+                           search_document_text(regexp_replace(coalesce(txt.text, ''), %[2]s))
       else search_text(txt.text)
     end as rerank_text
     where r.position <= %[1]d
   ) indexed on true
-`, SearchRerankDepth)
+`, SearchRerankDepth, searchRerankPlanTaskOpening)
 	}
 	statement := fmt.Sprintf(`page as (
   %[6]sselect * from (select l.*, f.score, f.own_lead, f.passage_id, f.passage_score

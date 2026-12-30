@@ -825,6 +825,74 @@ func TestARerankedSearchReadsThePlanNeedsOfItsPageAlone(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // the document writer's staged schema setting is process-wide.
+func TestTheRerankerGetsNoPlanTaskAttributes(t *testing.T) {
+	t.Cleanup(pmdoc.CreateStagedForTest())
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	producer := rig.Issue(t, apitest.PrivateTestProject, "First producer", nil)
+	testserver.CreateIssueDocument(t, rig.Handler, producer, "plan.md",
+		":::plan_task{#hidden-input role=\"implementer\"}\nPrepare the first input.\n:::\n")
+	words := "Record the orrery ledger before assembly."
+	task := func(id string) string {
+		return ":::plan_task{#" + id + " role=\"implementer\" needs=\"dispatch://" + producer + "/artifact/plan-md#b-hidden-input\"}\n" +
+			words + "\n:::\n"
+	}
+	filler := strings.TrimSpace(strings.Repeat("The team met and the notes were kept for the record. ", 40))
+	specified := rig.Issue(t, apitest.BrokerTestProject, "Assembly spec", map[string]any{"spec": task("specified")})
+	opening := rig.Issue(t, apitest.BrokerTestProject, "Assembly plan", nil)
+	testserver.CreateIssueDocument(t, rig.Handler, opening, "plan.md", task("opening"))
+	passage := rig.Issue(t, apitest.BrokerTestProject, "Assembly notes", nil)
+	testserver.CreateIssueDocument(t, rig.Handler, passage, "plan.md", "Workshop notes.\n\n"+filler+"\n\n"+filler+"\n\n"+task("later"))
+	mentioned := rig.Issue(t, apitest.BrokerTestProject, "Assembly mention", nil)
+	testserver.CreateIssueDocument(t, rig.Handler, mentioned, "plan.md", "Write `:::ask{#id}` to ask a person.\n\n"+task("mentioned"))
+	rig.MakePrivate(t)
+	testserver.SettleServed(t, rig.Served)
+	apitest.DrainSearchItems(t, t.Context(), rig.Database)
+	var mu sync.Mutex
+	var inputs []rerank.Input
+	api.ServerDepsForTest(rig.Served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Minute,
+		Client: rerankForTest(func(_ context.Context, _ string, given []rerank.Input) ([]int, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			inputs = append(inputs, given...)
+			positions := make([]int, len(given))
+			for i := range positions {
+				positions[i] = i
+			}
+			return positions, nil
+		})}
+	response := rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/search/results?q=orrery+ledger&limit=20", nil)
+	api.ServerDetachedForTest(rig.Served).Wait()
+	if response.Code != http.StatusOK {
+		t.Fatalf("the search answered %d %s", response.Code, response.Body.String())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	sent := map[string]rerank.Input{}
+	for _, input := range inputs {
+		sent[input.Kind+" "+input.OwnerKey] = input
+		for _, hidden := range []string{producer, "hidden-input"} {
+			if strings.Contains(input.Text, hidden) || strings.Contains(input.Passage, hidden) {
+				t.Errorf("the reranker got %q in the %s of %s: text %q, passage %q", hidden, input.Kind, input.OwnerKey, input.Text, input.Passage)
+			}
+		}
+	}
+	for _, want := range []struct {
+		kind, key string
+		passage   bool
+	}{{"issue", specified, false}, {"document", opening, false}, {"document", passage, true}, {"document", mentioned, false}} {
+		input, ok := sent[want.kind+" "+want.key]
+		got := input.Text
+		if want.passage {
+			got = input.Passage
+		}
+		if !ok || !strings.Contains(got, words) || want.passage && strings.Contains(input.Text, words) {
+			t.Errorf("control: the reranker got the %s of %s (%t) with text %q and passage %q, want the task's words in its passage alone: %t",
+				want.kind, want.key, ok, input.Text, input.Passage, want.passage)
+		}
+	}
+}
+
 func TestAPageAcrossPlaceFiftySendsTheRerankerFiftyHits(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
