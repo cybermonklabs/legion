@@ -18,6 +18,8 @@ go packages/envoy/internal/cistore ^TestTheReconcileWriterFirstMarksNoOtherCheck
 go packages/envoy/internal/cistore ^TestEachListedAppsVerificationRunIsPublishedByApp$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestADroppedVerificationRunStillCountsInItsSuite$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestAnUpdateWithNoAppOfAKeptVerificationRunIsRecorded$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestAPendingMarkedVerificationRunHoldsNoSettlement$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestANewConclusionOfAnAppsVerificationRunSettlesAgain$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/cmd/dispatch ^TestTheCIReconcilerGetsTheVerificationApps$ packages/envoy/cmd/dispatch/cireconcile_test.go
 go packages/envoy/cmd/dispatch ^TestSettingsReachTheirReaders$/^ENVOY_VERIFICATION_APP_ID$ packages/envoy/cmd/dispatch/settings_github_test.go
 go packages/envoy/cmd/dispatch ^TestConfigCheckNamesEachInvalidSettingWithoutItsValue$/^ENVOY_VERIFICATION_APP_ID$ packages/envoy/cmd/dispatch/config_check_test.go
