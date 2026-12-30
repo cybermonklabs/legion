@@ -53,14 +53,20 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_probe_stopped` | `time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])` | `0s` | `seconds`: 120 | The 2 minutes in which the probe may send nothing; the 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too |
 | `envoy_catchup_away` | `time() - max(max_over_time(envoy_catchup_own_record_timestamp_seconds[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > ${replicas})) > ${seconds}` | `0s` | `seconds`: 90; `replicas`: 0 | A record that is older than 90 seconds counts as a break (`presence.ServiceRecord`), and each replica writes one every 15 seconds; with a scrape every 30 seconds it looks at most about 60 seconds old in good times, that is 15 until the next write, 30 until the scrape that shows it, and the rest for a slow write and the next evaluation; after a restart of the NATS server that all replicas are on it looks at most about 90 seconds old, since a replica attends for 41 seconds before it writes again; the 10-minute range keeps the samples from before a failed scrape, and without any sample in it, a Deployment that is meant to run counts as one whose last record is from the epoch, so the rule fires for as long as the service is away; a Deployment that asks for no replica, or none at all, is no fault |
 | `envoy_catchup_heartbeats_refused` | `(sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable\|no_place\|not_sent\|bad_request\|no_request_id"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > ${heartbeats}) > ${ratio}` | `0s` | `ratio`: 0.05; `heartbeats`: 19 | A session that hears nothing or `unavailable` asks again within seconds, so single refusals cost nothing, and above 5 percent the store is slow or full, the limit of writes at one time is too small, or a library sends what the service does not understand, and each of its sessions then looks gone; a library reaches the sessions one by one, so a higher ratio would hide the first of them; a ratio of fewer than 20 heartbeats would fire for one that failed |
+| `envoy_catchup_lists_failed` | `(young_or_increase(envoy_catchup_calls_total{call="list",outcome=~"unavailable\|not_sent\|no_request_id"}[5m]) + young_or_increase(envoy_catchup_calls_dropped_total[5m]) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (young_or_increase(envoy_catchup_calls_total{call="list"}[5m]) + young_or_increase(envoy_catchup_calls_dropped_total[5m]) > ${calls}) > ${ratio}` | `0s` | `ratio`: 0.05; `calls`: 19 | A session that hears `unavailable` or nothing asks again within seconds, so single failures cost nothing; above 5 percent a store is slow or refuses, the service has no place for the calls, or the server refuses its answers; a ratio of fewer than 20 calls would fire for one that failed |
+| `envoy_catchup_list_foreign`, `envoy_catchup_list_passed_over`, `envoy_catchup_list_number_too_high`, `envoy_catchup_number_went_back`, `envoy_catchup_move_unknown`, `envoy_catchup_value_too_large` | `young_or_increase(envoy_catchup_cases_total{case="…"}[10m]) > ${cases}`, with the rule's name after `envoy_catchup_` as the `case` | `0s` | `cases`: 0 | Each of them is a fault that one case shows |
+| `envoy_catchup_build_refused`, `envoy_catchup_store_settings` | `sum(increase(envoy_catchup_cases_total{case="…"}[90s])) > ${cases}`, with the rule's name after `envoy_catchup_` as the `case` | `1m` | `cases`: 0 | One refusal can come from a reconnect or from the topology step at work; a session that is refused asks again after at most 38 seconds, so a fault that lasts is counted anew in at least every second scrape, and a single count shows for 30 seconds only |
 
+In the table, `young_or_increase(c[5m])` stands for `sum(last_over_time(c[5m]) unless c offset 5m or increase(c[5m]))`.
+A series that did not exist 5 minutes ago counts from 0 there, since `increase()` sees nothing of what its first sample holds: a replica can count a case, or refuse a whole wave of sign-ins, before its first scrape.
+One case stays unseen: a container that starts again in the same pod keeps its series, so if the first scrape after that shows the same number as the last one before it, `increase()` sees no change.
 The table gives each expression for reading; the rules file holds its exact text.
 
 ## The read service's rules
 
 agent-infra's alert policies link to these headings.
 
-Both rules have the owner `catchup`.
+Each of these rules has the owner `catchup`.
 
 ### envoy_catchup_away
 
@@ -82,6 +88,69 @@ Roll the service forward.
 `no_request_id` is a heartbeat with no valid `request_id`, which gets no answer; for both, the log names the session and the reason (`catch-up refuses a heartbeat`).
 With `envoy_catchup_answers_refused_total` above 0, the answering login lacks its right to publish answers, and the log says so once: the presences are stored, and no session hears of it.
 
+### envoy_catchup_lists_failed
+
+A session says by the call `list` what it follows, at its start and with each change.
+While the alert fires, sessions cannot sign in or change what they follow; the lists that are stored go on to count.
+Look at `envoy_catchup_calls_total` by `outcome`.
+`unavailable` is a store that is slow or refuses, a move that is not finished, or one of the cases below, which then has an alert of its own.
+`envoy_catchup_calls_dropped_total` rises where a replica does not take the calls as fast as they come.
+`not_sent` is an answer for which there was no connection, and `no_request_id` a call with no valid `request_id`, which gets no answer.
+With `envoy_catchup_answers_refused_total` above 0, [the heartbeats' alert](#envoy_catchup_heartbeats_refused) fires too, and says what to do.
+`bad_request` and `list_too_large` do not count here: the session is told, and asking again would not help it.
+
+### envoy_catchup_list_foreign
+
+The log names the session.
+Somebody else wrote the entry, or the store of the records came back older than the log.
+The service takes the entry over, or writes its own list again where the entry is an older one, and notes for the session that mail may be missing.
+Look at who may publish `notifications.envoy.list.>`: only `catchup-store` should.
+
+### envoy_catchup_list_passed_over
+
+The log names the session.
+Its mail goes by the list before, until fan-out has read the new one.
+The service writes the list again, at most once an hour for one session, and notes that mail may be missing.
+If the alert comes again after an hour, look at fan-out: it passes over lists.
+
+### envoy_catchup_list_number_too_high
+
+The log names the session.
+The service passes over that number and notes at a sign-in that mail may be missing, so the session goes on.
+Look at the program of that session and at the list number that its host has saved.
+
+### envoy_catchup_number_went_back
+
+A store that has lost messages without a new identity shows this: a server came back with older files, or somebody restored the stream by hand.
+Look at the streams `ENVOY_NOTIFICATIONS`, `ENVOY_MAILBOXES` and `KV_envoy_session_records`, and at what was done to the hub just before.
+
+### envoy_catchup_build_refused
+
+The service asks for the build of the NATS server before it takes a list or answers for mail, and `natsversion` names the builds that it takes.
+While the alert fires, every `list` is answered `unavailable` and every heartbeat calls the mail unknown.
+Presences are written, and the lists are renewed.
+The replica answers `/readyz` with 503, so a rollout stops.
+Roll the hub forward to a build that `natsversion` takes, or the service back.
+The service counts at each request, so the alert is silent while no session asks.
+
+### envoy_catchup_store_settings
+
+`topology/session_records.go` holds the declared settings of `envoy_session_records`.
+Every `list` is answered `unavailable` and every heartbeat calls the mail unknown, as on a refused build, and here the lists are not renewed either.
+A list ends 72 hours after its last write, so put the settings right before that.
+
+### envoy_catchup_move_unknown
+
+The log names the session.
+Its record of the move between the old mail path and this one says `unknown`, or it is gone although the session's list or its sign-in names a move.
+That session hears `unavailable` until somebody writes the record.
+
+### envoy_catchup_value_too_large
+
+The log names the session.
+A value of `envoy_session_records` has at most 393,216 bytes with its headers.
+The write was not made, and the session hears `unavailable`.
+
 ## The rule tests
 
 `delivery.rules.test.yaml` names `delivery.rules.rendered.yaml` in its `rule_files` and runs under `promtool test rules`, from this directory.
@@ -91,6 +160,9 @@ A group shows where its input stands with a `promql_expr_test` of the expression
 Each alert that fires is listed at the evaluation it fires at, and an empty alert list at each evaluation before it.
 For the probe it gives a message with no receipt 60 s after its send, on one path and on both, with the stop just after a receipt, which fires 104 s after the stop; receipts that come 62 s after each send, which fire, since the overdue counter keeps each such message while the overdue gauge reads 0 at every scrape; a probe that stops sending while it runs, with the stop just after a send, which fires 150 s after the stop; a probe whose series go stale, which fires in the same 150 s; a probe whose series end with no staleness marker, which the last-send clause fires for until the 10-minute range holds no sample of its paths, and only the absent clause after that, so a rule without the absent clause fails that case alone; and receipts that come 58 s after each send, which fire nothing.
 That last group also serves `other` at 0 beside the two healthy paths, and requires no stopped-probe alert.
+For the read service's list calls it also gives answers that are no failure, and a start at which each new replica has refused calls before its first scrape and none after it, which fires at the second scrape.
+For each case that fires at once it gives the first case of a running replica, which ends the alert after 10 minutes, and one that a new replica has counted before its first scrape, beside another case that is counted all the time.
+For each of the two that have to last a minute it gives a single refusal, which stays silent, one session that is refused once a minute, and a new replica that refuses from before its first scrape.
 
 ## promtool
 
