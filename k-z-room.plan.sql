@@ -1,3 +1,6 @@
+/*
+beside any commit: this only reads how much room the added comments have
+*/
 \pset pager off
 \timing on
 select min(created_at) as first, max(created_at) as newest from public.events \gset
