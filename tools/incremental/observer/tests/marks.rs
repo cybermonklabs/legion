@@ -407,6 +407,26 @@ fn a_unit_is_told_where_a_link_leads_now_that_was_turned_since_another_unit_aske
     }
 }
 
+/// A unit made a file, and another one found it by way of a link that somebody turned since. By that link the first one gets to another
+/// place now, where nothing is of its own, so it asks for what is there.
+#[test]
+fn what_a_unit_made_is_not_its_own_by_way_of_a_link_that_leads_elsewhere_now() {
+    let (scratch, settings) = ready("turned-from-its-own");
+    for dir in ["d1", "d2"] {
+        std::fs::create_dir_all(scratch.at.join("up").join(dir)).unwrap();
+    }
+    std::os::unix::fs::symlink("d1", scratch.at.join("up/l")).unwrap();
+    let mut worker = start(&settings, &scratch.at);
+    let mut all = |orders: &[&str]| orders.iter().for_each(|order| assert_eq!(worker.ask(order), "ok", "{order}"));
+    all(&["begin two", "make up/d1/m", "works one", "ask up/l/m"]);
+    turn(&scratch, "up/l", "d2");
+    all(&["read up/l/m", "ask end", "end two"]);
+    let facts = Lists::default().all(&worker.watched.seen("two", &[], &[]));
+    let there = asked(&facts, &Ask::File("up/l/m".to_owned()));
+    assert!(there.is_some(), "it asked for what is there now: {facts:?}");
+    worker.end();
+}
+
 /// What a unit can do itself to the link `l`, which leads to the directory `d1` before and after. Each gives it another time.
 const ITS_OWN: [&str; 8] = [
     "rm l; ln -s d1 l",

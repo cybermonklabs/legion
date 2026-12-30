@@ -379,6 +379,13 @@ impl State {
         had.unwrap_or_else(|| Arc::new(self.owned.place(path, follow)))
     }
 
+    /// Whether the path leads to another place now, or by another way, than as this version was asked.
+    fn leads_elsewhere(&mut self, place: usize, path: &[u8], kind: u8) -> bool {
+        let follow = kind != LINK;
+        let had = self.answers[place].leads[usize::from(follow)].clone();
+        had.is_some_and(|had| *had != self.owned.place(path, follow))
+    }
+
     /// Notes where the path of a version leads.
     fn note_leads(&mut self, place: usize, kind: u8, to: &Arc<Place>) {
         let had = &mut self.answers[place].leads[usize::from(kind != LINK)];
@@ -499,7 +506,16 @@ impl World {
             let what = "a process that took rights from itself asked for a path, and the client has these rights";
             state.spans.gap(target, "identity", b"", what.to_owned());
         }
-        let known = state.places.get(&*key(path, kind)).copied();
+        let mut known = state.places.get(&*key(path, kind)).copied();
+        // Somebody can have turned a link since another span asked. Then the path leads elsewhere, also where the same is there, such as
+        // nothing. A turn while this span runs is a gap at the link itself.
+        if let Some(place) = known
+            && state.answers[place].by != target
+            && state.leads_elsewhere(place, path, kind)
+        {
+            self.close_one(&mut state, place);
+            known = None;
+        }
         let to = state.leads(known, path, kind);
         if let Some(place) = known
             && state.spans.has_with(target, &Item::Path(place, kind), who.program)
@@ -3392,6 +3408,11 @@ mod tests {
                 let at = root.join(name);
                 let path = at.as_os_str().as_encoded_bytes();
                 let asked = std::ffi::CString::new(path).unwrap();
+                if what == TARGET {
+                    // What a link says is kept for its stamp, and then nobody looks. A new one has another.
+                    std::fs::remove_file(&at).unwrap();
+                    std::os::unix::fs::symlink("file", &at).unwrap();
+                }
                 let world = World::new(Settings::default(), &[], String::new());
                 let args = match nr {
                     SYS_getdents64 => [of_dir, 0, 0, 0, 0, 0],
