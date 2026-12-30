@@ -14,18 +14,25 @@ _PACKAGE_FILES = glob(
     ],
 )
 
-# The license and notice files at the package root, in any case. scripts/build.ts writes each
-# LICENSE*, LICENCE*, COPYING* and NOTICE* file there into THIRD_PARTY_NOTICES
-# (scripts/third-party-notices.ts), so every target that builds the package reads them. Prepack
-# (scripts/pack-skills.sh) lists LICENSE* and LICENCE*, and `bun pm pack` ships the LICENSE and
-# LICENCE files whatever package.json's `files` names. _CODE takes this list, so it leaves out the
-# `*.test.ts` files of a root directory such as licensing/, as _CODE's glob does: each of them
-# reaches only the one Bun test target whose `srcs` hold it.
+# The license and notice files at the package root, in any case. scripts/build.ts writes each root
+# file named LICENSE, LICENCE, COPYING or NOTICE, alone or followed by `.` or `-` and more, into
+# THIRD_PARTY_NOTICES (scripts/third-party-notices.ts), so every target that builds the package
+# reads them. Prepack (scripts/pack-skills.sh) sets the modes of each root entry named LICENSE* or
+# LICENCE*, a directory with every file in it, and `bun pm pack` ships the LICENSE and LICENCE
+# files whatever package.json's `files` names.
+#
+# _CODE, which every target takes, takes this list. So it holds a `*.test.ts` file only when one of
+# those readers reads that file by its name: a root file such as LICENSE.test.ts or NOTICE.test.ts,
+# or a file under a root directory such as LICENSE.d/. Bun then runs it in each test:main target,
+# since two of them build the package (tests/build-out.test.ts, tests/codex-packed.test.ts). Each
+# other `*.test.ts` file here, such as licensing/normalize.test.ts or notices.test.ts, is left out,
+# as _CODE's glob leaves out its own, so it reaches only the one target whose `srcs` hold it.
 _LICENSES = [
     path
     for path in _PACKAGE_FILES
     if (path.split("/")[0].lower().startswith(("licen", "copying", "notice")) and
-        not path.endswith(".test.ts"))
+        (not path.endswith(".test.ts") or path.lower().startswith(("license", "licence")) or
+         ("/" not in path and path.lower().startswith(("copying.", "copying-", "notice.", "notice-")))))
 ]
 
 # The READMEs at the package root, in any case: prepack (scripts/pack-skills.sh) lists README*,
@@ -139,13 +146,15 @@ _TEST_DATA = _BUILD_DATA + _TEST_FILES + _ROOT_FILES + _RELEASE_SCRIPTS + [
     "//scripts:daemon-contract.sh",
 ]
 
-# test:main runs `bun test` with no file named, so Bun runs each file of the package named
-# <stem>.test.<ext>, <stem>_test.<ext>, <stem>.spec.<ext> or <stem>_spec.<ext>, where <ext> is js,
-# jsx, ts, tsx, mjs, cjs, mts or cts and the name matches in any case (`p.SPEC.TS` runs), except
-# under a directory whose name starts with a dot. _TEST_MAIN_DATA lowercases each path, so it holds
-# every such file, and those under a dot directory too. A `*.test.ts` file reaches the one target
-# whose `srcs` hold it. Every other such file reaches each test:main target here, as it did when
-# each target held the whole package; those under src/, tests/ and the other directories of _CODE
+# test:main runs `bun test` with no file named. Bun picks a file by its name: <stem>.test.<ext>,
+# <stem>_test.<ext>, <stem>.spec.<ext> or <stem>_spec.<ext>, where <ext> is js, jsx, ts, tsx, mjs,
+# cjs, mts or cts, and the whole name matches in any case (`p.SPEC.TS` runs). Bun skips some paths
+# whatever their names: each directory whose name starts with a dot, each node_modules directory,
+# and the six files that test:main names with --path-ignore-patterns (package.json), which
+# test:alone runs. _TEST_MAIN_DATA lowercases each path, so it holds every file whose name
+# matches, those under a path Bun skips too. A `*.test.ts` file reaches the one target whose
+# `srcs` hold it. Every other such file reaches each test:main target here, as it did when each
+# target held the whole package; those under src/, tests/ and the other directories of _CODE
 # already come with _TEST_DATA.
 _BUN_TEST_ENDINGS = tuple([
     kind + "." + extension
