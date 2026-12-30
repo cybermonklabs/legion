@@ -10,7 +10,10 @@
   {
     "pattern": "notifications.envoy.mailbox.>",
     "writers": ["fanout", "role-storage"],
-    "except": ["notifications.envoy.mailbox.hold.barrier"],
+    "except": [
+      "notifications.envoy.mailbox.hold.barrier",
+      "notifications.envoy.mailbox.role.hold.barrier"
+    ],
     "class": "never-joins",
     "writer_accounts": { "first-hold": ["FANOUT", "ROLE"], "containment": ["FANOUT", "ROLE"] },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "MAILBOXES" }
@@ -34,13 +37,21 @@
   {
     "pattern": "notifications.envoy.mailbox.role.>",
     "writers": ["role-storage"],
-    "except": [],
+    "except": ["notifications.envoy.mailbox.role.hold.barrier"],
     "class": "never-joins",
     "writer_accounts": { "first-hold": ["ROLE"], "containment": ["ROLE"] },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "MAILBOXES" }
   },
   {
     "pattern": "notifications.envoy.mailbox.hold.barrier",
+    "writers": ["held-operator"],
+    "except": [],
+    "class": "never-joins",
+    "writer_accounts": { "first-hold": ["JETSTREAM"], "containment": ["MAILBOXES"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "MAILBOXES" }
+  },
+  {
+    "pattern": "notifications.envoy.mailbox.role.hold.barrier",
     "writers": ["held-operator"],
     "except": [],
     "class": "never-joins",
@@ -73,10 +84,10 @@
   },
   {
     "pattern": "notifications.envoy.kept.session.>",
-    "writers": ["role-storage"],
+    "writers": [],
     "except": [],
-    "class": "never-joins",
-    "writer_accounts": { "first-hold": ["ROLE"], "containment": ["ROLE"] },
+    "class": "no-crossing",
+    "writer_accounts": { "first-hold": [], "containment": [] },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
@@ -201,10 +212,10 @@
   },
   {
     "pattern": "notifications.envoy.deadletter.r.*.*",
-    "writers": ["role-storage"],
+    "writers": [],
     "except": [],
-    "class": "never-joins",
-    "writer_accounts": { "first-hold": ["ROLE"], "containment": ["ROLE"] },
+    "class": "no-crossing",
+    "writer_accounts": { "first-hold": [], "containment": [] },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
@@ -273,23 +284,23 @@
   },
   {
     "pattern": "notifications.legion.*.wake",
-    "writers": ["listener", "webhook-listener", "dispatch-listener", "fanout"],
+    "writers": ["listener", "webhook-listener", "dispatch-listener", "fanout", "role-storage"],
     "except": [],
     "class": "may-join",
     "writer_accounts": {
-      "first-hold": ["CLIENTS", "FANOUT"],
-      "containment": ["CLIENTS", "FANOUT"]
+      "first-hold": ["CLIENTS", "FANOUT", "ROLE"],
+      "containment": ["CLIENTS", "FANOUT", "ROLE"]
     },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
     "pattern": "private.*.notifications.legion.*.wake",
-    "writers": ["listener", "webhook-listener", "dispatch-listener", "fanout"],
+    "writers": ["listener", "webhook-listener", "dispatch-listener", "fanout", "role-storage"],
     "except": [],
     "class": "may-join",
     "writer_accounts": {
-      "first-hold": ["CLIENTS", "FANOUT"],
-      "containment": ["CLIENTS", "FANOUT"]
+      "first-hold": ["CLIENTS", "FANOUT", "ROLE"],
+      "containment": ["CLIENTS", "FANOUT", "ROLE"]
     },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
