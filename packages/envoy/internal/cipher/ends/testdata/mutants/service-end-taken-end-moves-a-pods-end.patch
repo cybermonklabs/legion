@@ -1,0 +1,14 @@
+# service-end-taken-end-moves-a-pods-end: a later end of a pod replaces its first one.
+# package: ./internal/cipher/ends/
+# must fail: TestAnEndOfTheBrokersDatabaseIsTakenWithItsTimeAndCutsOnlyWhatCanBeLeft
+--- a/packages/envoy/internal/cipher/ends/ends.go
++++ b/packages/envoy/internal/cipher/ends/ends.go
+@@ -214,7 +214,7 @@
+ 		first := stored.RowsAffected() == 1
+ 		if !first {
+ 			stored, err = tx.Exec(ctx, `update `+s.table("nats_ended")+` set ended_at = $3, reason = $4, ended_by = $5
+-				where kind = $1 and record = $2 and case kind when 'pod' then ended_at > $3 else ended_at < $3 end`,
++				where kind = $1 and record = $2 and ended_at <> $3`,
+ 				end.Kind, end.Record, end.At, end.Reason, end.By)
+ 			if err != nil {
+ 				return false, fmt.Errorf("ends: take the end of a %s: %w", end.Kind, err)

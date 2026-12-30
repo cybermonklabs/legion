@@ -1,0 +1,16 @@
+# service-end-taken-end-counts-from-its-run: an end that is copied to the login's database counts from the time of the run.
+# package: ./internal/cipher/ends/
+# must fail: TestAnEndOfTheBrokersDatabaseIsTakenWithItsTimeAndCutsOnlyWhatCanBeLeft
+# package: ./cmd/cipherd/
+# must fail: TestEachDatabaseGetsTheEndsOfTheOther/two_databases
+--- a/packages/envoy/internal/cipher/ends/ends.go
++++ b/packages/envoy/internal/cipher/ends/ends.go
+@@ -207,7 +207,7 @@
+ 	}
+ 	err = logindb.InTx(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
+ 		stored, err := tx.Exec(ctx, `insert into `+s.table("nats_ended")+` (kind, record, ended_at, reason, ended_by)
+-			values ($1, $2, $3, $4, $5) on conflict (kind, record) do nothing`, end.Kind, end.Record, end.At, end.Reason, end.By)
++			values ($1, $2, $3, $4, $5) on conflict (kind, record) do nothing`, end.Kind, end.Record, time.Now(), end.Reason, end.By)
+ 		if err != nil {
+ 			return false, fmt.Errorf("ends: take the end of a %s: %w", end.Kind, err)
+ 		}

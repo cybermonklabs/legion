@@ -3,19 +3,18 @@
 # must fail: TestWhatAnEndEnds/each_login_of_an_account
 --- a/packages/envoy/internal/cipher/enroll/enroll.go
 +++ b/packages/envoy/internal/cipher/enroll/enroll.go
-@@ -1635,12 +1635,12 @@
+@@ -1634,11 +1634,11 @@
  	if err != nil {
- 		return err
+ 		return false, err
  	}
--	if err := oauthstore.DeleteCredentialTokens(ctx, tx, id); err != nil {
--		return err
--	}
- 	if !live {
- 		return nil
- 	}
-+	if err := oauthstore.DeleteCredentialTokens(ctx, tx, id); err != nil {
-+		return err
++	if !wasLive {
++		return false, nil
 +	}
- 	if _, err := tx.Exec(ctx, `update launcher_credentials set expires_at = now() where id = $1`, id); err != nil {
- 		return err
+ 	if err := oauthstore.DeleteCredentialTokens(ctx, tx, id); err != nil {
+ 		return false, err
+-	}
+-	if !wasLive {
+-		return false, nil
  	}
+ 	if _, err := tx.Exec(ctx, `update launcher_credentials set expires_at = now() where id = $1`, id); err != nil {
+ 		return false, err
