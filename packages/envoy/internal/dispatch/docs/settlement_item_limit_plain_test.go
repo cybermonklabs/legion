@@ -1,0 +1,154 @@
+//go:build !race
+
+package docs
+
+import (
+	"context"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+//nolint:paralleltest // its documents hold about a million CRDT items.
+func TestASettlementLeavesADocumentAtTheItemLimitLoadable(t *testing.T) {
+	const (
+		kept = "Kept paragraph.\n"
+		ask  = "\n:::ask{#malformed urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Ship: Release it\n- Hold: Wait\n:::\n"
+	)
+	filler := sync.OnceValue(func() []byte {
+		writer := crdt.New(crdt.WithClientID(9))
+		writer.Transact(func(transaction *crdt.Transaction) { fillItems(transaction, "shared", maxUpdateItems-itemsPerCase) })
+		return crdt.EncodeStateAsUpdateV1(writer, nil)
+	})
+	for _, test := range []struct {
+		name         string
+		stored       string
+		typed        string
+		room         int
+		editedAfter  bool
+		settlesAfter int
+		roomAfter    int
+	}{
+		{name: "the block ids do not fit", stored: kept, typed: "Typed one.\n\nTyped two.\n\nTyped three.\n", room: 1, roomAfter: 1},
+		{name: "an edit takes the room the block ids were counted into", stored: kept, typed: "Typed one.\n\nTyped two.\n\nTyped three.\n", room: 3, editedAfter: true, roomAfter: 2},
+		{name: "the block id fits and the repair does not", stored: kept + ask, typed: "Typed one.\n", room: 1, roomAfter: 0},
+		{name: "the block id and the repair fit", stored: kept + ask, typed: "Typed one.\n", room: 64, settlesAfter: 2, roomAfter: 62},
+		{name: "far below the limit", stored: kept + ask, typed: "Typed one.\n", settlesAfter: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			database := storetest.Open(t)
+			versioned := NewPgVersioned(database)
+			document := createDocument(t, database, test.stored)
+			service := newTestServiceOnTo(t, database, nil)
+			service.settle = time.Hour
+			seedServiceText(t, service, document, test.stored)
+			if err := service.Evict(ctx, document); err != nil {
+				t.Fatal(err)
+			}
+			typeUnsettledBlocks(t, database, document, test.typed)
+			if test.room > 0 {
+				top := itemsPerCase - test.room - loadDocument(t, versioned, document).Doc.StructCount()
+				if err := AppendStoredChangeForTest(ctx, database, document, func(transaction *crdt.Transaction, _ *crdt.YXmlFragment) error {
+					fillItems(transaction, "own", top)
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := versioned.AppendUpdate(ctx, document, filler()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.editedAfter {
+				service.afterSettleItemsCounted = sync.OnceFunc(func() {
+					service.srv.GetDoc(document).Transact(func(transaction *crdt.Transaction) { fillItems(transaction, "late", 1) })
+				})
+			}
+
+			owes := func(want bool, when string) {
+				t.Helper()
+				if owed, err := settlementPending(ctx, database.Pool, document); err != nil || owed != want {
+					t.Errorf("%s the document owes a settlement: %t (%v), want %t", when, owed, err, want)
+				}
+			}
+			for settlement := 1; settlement <= 2; settlement++ {
+				settleNow(service, document)
+				owes(test.settlesAfter == 0 || settlement < test.settlesAfter, "after settlement "+strconv.Itoa(settlement))
+			}
+			state := service.room(document)
+			state.mu.Lock()
+			failures := state.settleFailures
+			state.mu.Unlock()
+			if failures != 0 {
+				t.Errorf("the settlements counted %d failures, which arm a retry, want none", failures)
+			}
+			if err := service.Evict(ctx, document); err != nil {
+				t.Fatal(err)
+			}
+			loaded := loadDocument(t, versioned, document)
+			if left := maxUpdateItems - loaded.Doc.StructCount(); test.room > 0 && left != test.roomAfter {
+				t.Errorf("the document loads with room for %d items, want %d", left, test.roomAfter)
+			}
+			if text := docMarkdown(loaded.Doc); !strings.HasSuffix(text, test.typed) {
+				t.Errorf("the document reads %q, want the typed %q at its end", text, test.typed)
+			}
+			if test.settlesAfter > 0 || test.editedAfter {
+				return
+			}
+
+			edit, err := joinedApplyOps(service, document, []model.EditOp{{Op: "replace", Find: "Kept paragraph.", With: "Shorter."}}, model.Actor{Kind: "user", ID: "alice"}, nil)
+			if err != nil || !edit.Changed {
+				t.Fatalf("shorten the document: changed %t, error %v", edit.Changed, err)
+			}
+			settleNow(service, document)
+			owes(false, "after the document was shortened")
+			if text := latestVersionMarkdown(t, service, document); !strings.HasPrefix(text, "Shorter.\n") || !strings.HasSuffix(text, test.typed) {
+				t.Errorf("the settled version reads %q, want the edit and the typed %q", text, test.typed)
+			}
+		})
+	}
+}
+
+const itemsPerCase = 1024
+
+func fillItems(transaction *crdt.Transaction, name string, items int) {
+	filler := transaction.GetMap("item-limit-filler")
+	for entry := range items {
+		filler.Set(transaction, name+strconv.Itoa(entry), true)
+	}
+}
+
+func typeUnsettledBlocks(t *testing.T, database *store.Store, document, markdown string) {
+	t.Helper()
+	typed, err := pmdoc.Parse(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, block := range typed.Children {
+		block.Attrs.BlockID = pmdoc.Attr[string]{}
+	}
+	if err := AppendStoredChangeForTest(t.Context(), database, document, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+		tree, err := pmdoc.ReadInTransaction(transaction, fragment)
+		if err != nil {
+			return err
+		}
+		for _, block := range tree.Children {
+			if block.ID() == "malformed" {
+				block.Children[1].Children[0].Children[0].Children = nil
+			}
+		}
+		tree.Children = append(tree.Children, typed.Children...)
+		return pmdoc.Update(transaction, fragment, tree)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

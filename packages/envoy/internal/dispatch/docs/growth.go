@@ -225,6 +225,41 @@ func elements(size pmdoc.DocumentSize) string {
 	return fmt.Sprintf("more than %d", pmdoc.MaxDocumentElements)
 }
 
+func nearItemLimit(doc *crdt.Doc) bool {
+	return doc.StructCount()+doc.PendingStats().Items > maxUpdateItems/2
+}
+
+func (s *Service) transactWithinItemLimit(doc *crdt.Doc, write func(*crdt.Transaction) error, origin any) error {
+	if !nearItemLimit(doc) {
+		return doc.TransactE(write, origin)
+	}
+	log := doc.OpenUpdateLogWithoutBase()
+	defer log.Close()
+	for {
+		log.Drain()
+		items := 0
+		if _, err := doc.Speculate(doc.ClientID(), nil, write, crdt.WithEncodeStructCount(func(count int) { items = count })); err != nil {
+			return err
+		}
+		if items > maxUpdateItems {
+			return fmt.Errorf("%w: the server's own write would leave its live state at %d items, past the %d ygo decodes in one update",
+				ErrDocumentTooLarge, items, maxUpdateItems)
+		}
+		if s.afterSettleItemsCounted != nil {
+			s.afterSettleItemsCounted()
+		}
+		edited := false
+		if err := doc.TransactE(func(transaction *crdt.Transaction) error {
+			if edited = log.Pending() > 0; edited {
+				return nil
+			}
+			return write(transaction)
+		}, origin); err != nil || !edited {
+			return err
+		}
+	}
+}
+
 func refuseUndecodable(fork *crdt.Doc) error {
 	var clocks uint64
 	for _, clock := range fork.StateVector() {

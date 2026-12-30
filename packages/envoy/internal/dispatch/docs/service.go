@@ -187,6 +187,7 @@ type Service struct {
 	afterSettleTreeRead         func(room string, read *pmdoc.Node)
 	beforeSettleVersionRender   func(room string, read *pmdoc.Node, reused bool)
 	afterSettleReconcile        func(room string)
+	afterSettleItemsCounted     func()
 	afterSettleVersionRead      func(room string)
 	afterSettleVersionWrite     func(room string) error
 	afterBlockIndexWrite        func(artifactID string) error
@@ -1266,15 +1267,15 @@ func ArtifactVersionEventPayload(
 	return payload
 }
 
-func stampBlockIDs(doc *crdt.Doc, origin any, at func()) (*pmdoc.Node, int, []stampedAsk, error) {
+func (s *Service) stampBlockIDs(doc *crdt.Doc, origin any, at func()) (*pmdoc.Node, int, []stampedAsk, error) {
 	minted := 0
 	var stamped []stampedAsk
-	tree, err := rewriteLiveWith(doc, origin, func(live *pmdoc.Node) bool {
+	tree, err := s.rewriteLiveWithinItemLimit(doc, origin, func(live *pmdoc.Node) bool {
 		if at != nil {
 			at()
 		}
 		before := askBlockOrder(live)
-		minted = pmdoc.EnsureBlockIDsCount(live)
+		minted, stamped = pmdoc.EnsureBlockIDsCount(live), nil
 		if minted > 0 && len(before) > 0 {
 			stamped = stampedAskBlocks(before, askBlockOrder(live))
 		}
@@ -1737,7 +1738,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		if s.afterBackfillRead != nil {
 			s.afterBackfillRead(artifactID)
 		}
-		_, minted, stampRenamed, err := stampBlockIDs(doc, origin, nil)
+		_, minted, stampRenamed, err := s.stampBlockIDs(doc, origin, nil)
 		report.Stamped = minted
 		renamed = stampRenamed
 		return err
