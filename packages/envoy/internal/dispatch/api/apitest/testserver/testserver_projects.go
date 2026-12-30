@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-type projectsTestOptions struct {
+type ProjectsTestOptions struct {
 	Admins                   []string
 	AccessAccounts           []core.ServiceSubject
 	AccessList               *accesslist.Keeper
@@ -35,7 +35,7 @@ type projectsTestOptions struct {
 	ExclusionRosterReaders   map[string]string
 }
 
-func projectsTestInput(options projectsTestOptions) api.ProjectsDepsInput {
+func projectsTestInput(options ProjectsTestOptions) api.ProjectsDepsInput {
 	return api.ProjectsDepsInput{
 		Admins:                   options.Admins,
 		AccessAccounts:           options.AccessAccounts,

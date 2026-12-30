@@ -104,6 +104,7 @@ func memberNames(item map[string]json.RawMessage) []string {
 func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	createSixIssuesNaming(t, handler, "PAGE", "Quillbeacon")
 	from := time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)
 	to := from.Add(24 * time.Hour)
 	at := func(offset time.Duration) apitest.SeededSearchRecord {
@@ -528,12 +529,238 @@ func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 	requireOpenedHitRefused(t, "carol's read after the first record", apitest.DispatchRequest(t, handler, http.MethodGet, afterFirst, nil, carol), apicode.PositionInvalid)
 }
 
+// A direct key read is recorded with the projects its key can name counted beside those the search
+// named, and is listed to a reader who may see one of the key's projects and from whom none of them
+// is hidden, the searcher among them: OPEN21 can name OPEN-21, of a project all see, and OPEN2-1, a
+// private issue. OPEN31 can name no project that is hidden, since OPEN3 does not exist. Alice sees
+// every project, erin no private one, gus SECRET alone of the private ones, and iris SECRET until
+// she has searched. A server that knows only the count must not list a record of a key that is
+// hidden from erin: while two builds run side by side it reads the records that the other one stores.
+func TestASearchRecordOfAnIssueKeyIsListedOnlyToAReaderWhoMaySeeItsProject(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	ctx := context.Background()
+	const erin, gus, iris = "erin@example.com", "gus@example.com", "iris@example.com"
+	for _, project := range []string{"OPEN", "OPEN2", "SECRET", "VAULT2"} {
+		apitest.CreateInteractionIssue(t, handler, project, "Lanternwick roster", "Notes on the roster.")
+	}
+	apitest.SeedExec(t, database, "alice, erin, gus and iris, full members",
+		`insert into people (email, member_kind) values ('alice', 'full'), ($1, 'full'), ($2, 'full'), ($3, 'full')
+		on conflict (email) do update set member_kind = excluded.member_kind`, erin, gus, iris)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the access writes: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	by := model.Actor{Kind: "user", ID: "alice"}
+	for _, project := range []string{"OPEN2", "SECRET", "VAULT2"} {
+		if _, _, err := access.SetOwner(ctx, tx, deps.Events, project, "alice", by); err != nil {
+			t.Fatalf("give %s to alice: %v", project, err)
+		}
+		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, project, model.ProjectPrivate, by); err != nil {
+			t.Fatalf("make %s private: %v", project, err)
+		}
+	}
+	for _, person := range []string{gus, iris} {
+		if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "SECRET", access.PrincipalPerson, person, by); err != nil {
+			t.Fatalf("name %s on SECRET's access list: %v", person, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the access writes: %v", err)
+	}
+
+	searches := []struct {
+		words, login, project string
+		direct                bool
+		count                 int
+		hidden                string
+	}{
+		{words: "OPEN-1", login: "alice", direct: true, count: 1},
+		{words: "open-999", login: "alice", direct: true, count: 1},
+		{words: "OPEN1", login: "alice", direct: true, count: 1},
+		{words: "OPEN21", login: "alice", direct: true, count: 2, hidden: "OPEN2"},
+		{words: "OPEN21", login: erin, direct: true, count: 2, hidden: "OPEN2"},
+		{words: "OPEN31", login: "alice", direct: true, count: 2},
+		{words: "OPEN31", login: erin, direct: true, count: 2},
+		{words: "OPEN-1", login: "alice", project: "OPEN", direct: true, count: 1},
+		{words: "OPEN21", login: "alice", project: "OPEN", direct: true, count: 2, hidden: "OPEN2"},
+		{words: "NOPE-999", login: "alice"},
+		{words: "1", login: "alice"},
+		{words: "999", login: "alice"},
+		{words: "SECRET-999", login: erin},
+		{words: "SECRET-1", login: "alice", direct: true, count: 1, hidden: "SECRET"},
+		{words: "SECRET-1", login: iris, direct: true, count: 1, hidden: "SECRET"},
+		{words: "SECRET-999", login: "alice", direct: true, count: 1, hidden: "SECRET"},
+		{words: "secret-1", login: "alice", direct: true, count: 1, hidden: "SECRET"},
+		{words: "secret-999", login: "alice", direct: true, count: 1, hidden: "SECRET"},
+		{words: "SECRET 1", login: "alice", direct: true, count: 1, hidden: "SECRET"},
+		{words: "SECRET 999", login: "alice", direct: true, count: 1, hidden: "SECRET"},
+		{words: "SECRET1", login: "alice", direct: true, count: 1, hidden: "SECRET"},
+		{words: "SECRET999", login: "alice", direct: true, count: 3, hidden: "SECRET"},
+		{words: "SECRET-1", login: "alice", project: "OPEN", direct: true, count: 2, hidden: "SECRET"},
+		{words: "SECRET-1", login: "alice", project: "SECRET", direct: true, count: 1, hidden: "SECRET"},
+		{words: "VAULT21", login: "alice", direct: true, count: 2, hidden: "VAULT2"},
+		{words: "VAULT2999", login: "alice", direct: true, count: 4, hidden: "VAULT2"},
+	}
+	var all, ofErin, ofGus []string
+	words := map[string]string{}
+	for _, search := range searches {
+		query := url.Values{"q": {search.words}, "kind": {"issue"}}
+		what := search.login + ": " + search.words
+		if search.project != "" {
+			query.Set("project", search.project)
+			what += " in " + search.project
+		}
+		id := apitest.SearchIDOf(t, search.login+"'s search of issues for "+search.words,
+			apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?"+query.Encode(), search.login, "")))
+		all, words[id] = append(all, id), what
+		if search.hidden == "" {
+			ofErin = append(ofErin, id)
+		}
+		if search.hidden == "" || search.hidden == "SECRET" {
+			ofGus = append(ofGus, id)
+		}
+	}
+	api.ServerDetachedForTest(served).Wait()
+	apitest.AccessWrite(t, database, "take iris off SECRET's access list", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(ctx, tx, deps.Events, "SECRET", access.PrincipalPerson, iris, by)
+		return err
+	})
+	for index, search := range searches {
+		record := oneSearchRecord(t, database, "id = $1::uuid", all[index])
+		if (record.Shape == core.SearchShapeIssueKey) != search.direct {
+			t.Fatalf("%s's search of issues for %s has the shape %s, want the direct key read: %t", search.login, search.words, record.Shape, search.direct)
+		}
+		if record.Filters.ProjectCount != search.count {
+			t.Errorf("the record of the search %q counts %d projects, want %d", words[all[index]], record.Filters.ProjectCount, search.count)
+		}
+		if record.Filters.ProjectCount <= len(record.Filters.Projects) && search.hidden != "" && search.project != search.hidden {
+			t.Errorf("a server that knows only the count lists the record of the search %q to erin, who may not see %s", words[all[index]], search.hidden)
+		}
+	}
+
+	now := time.Now().UTC()
+	window := "/api/v2/search-records?" + url.Values{
+		"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+	for _, reader := range []struct {
+		login string
+		want  []string
+	}{{"alice", all}, {erin, ofErin}, {gus, ofGus}, {iris, ofErin}} {
+		answer := readSearchRecords(t, handler, window, reader.login)
+		read := searchRecordIDs(answer)
+		for _, id := range all {
+			if got, want := slices.Contains(read, id), slices.Contains(reader.want, id); got != want {
+				t.Errorf("%s reads the record of the search %q: %t, want %t", reader.login, words[id], got, want)
+			}
+		}
+		if answer.Total == nil || *answer.Total != len(reader.want) {
+			t.Errorf("%s reads a total of %s, want %d", reader.login, searchRecordsTotal(answer), len(reader.want))
+		}
+	}
+
+	newest := oneSearchRecord(t, database, "id = $1::uuid", all[len(all)-1])
+	afterNewest := window + "&" + url.Values{"after": {newest.SearchedAt.UTC().Format(time.RFC3339Nano) + "," + all[len(all)-1]}}.Encode()
+	if response := apitest.DispatchRequest(t, handler, http.MethodGet, afterNewest, nil, "alice"); response.Code != http.StatusOK {
+		t.Errorf("alice's read after the newest record answered %d %s, want 200", response.Code, response.Body.String())
+	}
+	requireOpenedHitRefused(t, "erin's read after the newest record, one of a key of VAULT2",
+		apitest.DispatchRequest(t, handler, http.MethodGet, afterNewest, nil, erin), apicode.PositionInvalid)
+}
+
+// A person's session and personal token read that person's records, and either can see fewer
+// projects than the person: alice searches OPEN21 at a browser and finds OPEN2-1, an issue of her
+// private project, so the record is listed to her and to her session that lists OPEN2, and to no
+// credential of hers that does not list it.
+func TestAPersonsRecordOfAKeySearchIsListedToTheirCredentialsThatSeeTheKeysProjects(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	for _, project := range []string{"OPEN", "OPEN2"} {
+		apitest.CreateInteractionIssue(t, rig.Handler, project, "Lanternwick roster", "Notes on the roster.")
+	}
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "OPEN2")
+	id := apitest.SearchIDOf(t, "alice's search of issues for OPEN21",
+		apitest.ServeSearch(rig.Handler, apitest.SearchAs("/api/v1/search?q=OPEN21&kind=issue", "alice", "")))
+	api.ServerDetachedForTest(rig.Served).Wait()
+	record := oneSearchRecord(t, rig.Database, "id = $1::uuid", id)
+	if record.Shape != core.SearchShapeIssueKey || record.Total == nil {
+		t.Fatalf("alice's search for OPEN21 is recorded with the shape %s and the total %v, want a direct key read with a total", record.Shape, record.Total)
+	}
+	if *record.Total != 1 {
+		t.Fatalf("alice's search for OPEN21 found %d issues, want OPEN2-1 alone", *record.Total)
+	}
+
+	now := time.Now().UTC()
+	window := "/api/v2/search-records?" + url.Values{
+		"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+	machine := testserver.NewBrokerCaller(t)
+	asSession := func(token string, projects ...string) *http.Request {
+		credential := apitest.PersonScopedTokenAnswer(machine.Jkt)
+		credential.Person, credential.Projects = "alice", projects
+		rig.Broker.Says(token, credential)
+		return machine.Presenting(t, http.MethodGet, window, token, nil)
+	}
+	asToken := func(projects ...string) *http.Request {
+		token := apitest.MintListingToken(t, rig.Handler, "alice", "lists "+strings.Join(projects, " and "), projects)
+		request := httptest.NewRequest(http.MethodGet, window, nil)
+		request.Header.Set("Authorization", "Bearer "+token)
+		return request
+	}
+	for _, reader := range []struct {
+		name    string
+		request *http.Request
+		want    bool
+	}{
+		{"alice at a browser", apitest.SearchAs(window, "alice", ""), true},
+		{"her session that lists OPEN and OPEN2", asSession("lists-both", "OPEN", "OPEN2"), true},
+		{"her session that lists OPEN", asSession("lists-open", "OPEN"), false},
+		{"her token that lists OPEN and OPEN2", asToken("OPEN", "OPEN2"), true},
+		{"her token that lists OPEN", asToken("OPEN"), false},
+	} {
+		response := apitest.ServeSearch(rig.Handler, reader.request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("the read of %s answered %d %s, want 200", reader.name, response.Code, response.Body.String())
+		}
+		answer := apitest.DecodeBody[searchRecordsAnswer](t, response)
+		if got := slices.Contains(searchRecordIDs(answer), id); got != reader.want {
+			t.Errorf("%s reads alice's record of OPEN21: %t, want %t", reader.name, got, reader.want)
+		}
+	}
+}
+
+func TestASearchRecordsRuleReadsTheProjectsOfAKeyAsTheSearchDoes(t *testing.T) {
+	t.Parallel()
+	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	for _, text := range []string{
+		"SECRET-999", "secret-999", "SECRET 999", "SECRET - 9", "SECRET\t-9", "SECRET999", "SECRET2999", "SECRET20", "AB12", "A12",
+		"INFRA-0042", "INFRA-0", "ABCDEFGHIJ-1", "ABCDEFGHIJ123456789", "ABCDEFGHIJK-1", "INFRA-1234567890", "INFRA-1042.",
+		"999", "A-1", "utf-8", "words of INFRA-1", `"INFRA-1"`,
+	} {
+		want := []string{}
+		keys, _ := core.SearchKeyFormsForTest(text)
+		for _, key := range keys {
+			project, _, _ := strings.Cut(key, "-")
+			want = append(want, project)
+		}
+		var got []string
+		if err := database.Pool.QueryRow(t.Context(), `select array(`+core.SearchKeyProjectsSQL("$1::text")+`)`, text).Scan(&got); err != nil {
+			t.Fatalf("read the projects of %q: %v", text, err)
+		}
+		slices.Sort(want)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("the records' rule reads the projects %q in %q, want the search's %q", got, text, want)
+		}
+	}
+}
+
 // A search's record is held to every project the search named, though it keeps only the first
 // ten of them. Alice searches through GET /api/v2/search-results naming the ten projects ROSTER0
 // to ROSTER9 and then VAULT, a private project of hers; she searches the ten ROSTER projects
 // alone, a record that keeps every project it names; and she searches VAULT alone.
-// Erin, an open member who sees every ROSTER project and not VAULT, reads the search of the
-// ten alone and a total of 1. Replaying the recorded searches as Frank's own tests the same
+// She searches both sets of projects for the issue key ROSTER0-1 too, a direct key read.
+// Erin, an open member who sees every ROSTER project and not VAULT, reads the two searches of the
+// ten alone and a total of 2. Replaying the recorded searches as Frank's own tests the same
 // project filter for a restricted member listed on the ROSTER projects but not VAULT.
 func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *testing.T) {
 	t.Parallel()
@@ -575,28 +802,38 @@ func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *te
 	ofTen := apitest.SearchIDOf(t, "alice's search of the ten ROSTER projects",
 		apitest.ServeSearch(handler, apitest.SearchAs("/api/v2/search-results?"+ten.Encode(), "alice", "")))
 	ofVault := apitest.SearchIDOf(t, "alice's search of VAULT", apitest.ServeSearch(handler, apitest.SearchAs("/api/v2/search-results?q=vaultkeeper&project=VAULT", "alice", "")))
+	keyOf := func(what string, projects []string) string {
+		query := url.Values{"q": {"ROSTER0-1"}, "kind": {"issue"}, "project": projects}
+		return apitest.SearchIDOf(t, "alice's search of "+what+" for ROSTER0-1",
+			apitest.ServeSearch(handler, apitest.SearchAs("/api/v2/search-results?"+query.Encode(), "alice", "")))
+	}
+	keyOfEleven, keyOfTen := keyOf("eleven projects", named["project"]), keyOf("the ten ROSTER projects", rosters)
 	api.ServerDetachedForTest(served).Wait()
+	for _, id := range []string{keyOfEleven, keyOfTen} {
+		if record := oneSearchRecord(t, database, "id = $1::uuid", id); record.Shape != core.SearchShapeIssueKey {
+			t.Fatalf("the search for ROSTER0-1 has the shape %s, want %s", record.Shape, core.SearchShapeIssueKey)
+		}
+	}
 	now := time.Now().UTC()
 	window := "/api/v2/search-records?" + url.Values{
 		"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
 
-	if answer := readSearchRecords(t, handler, window, erin); !slices.Equal(searchRecordIDs(answer), []string{ofTen}) ||
-		answer.Total == nil || *answer.Total != 1 {
-		t.Errorf("erin reads %v and a total of %s, want the search of the ten ROSTER projects (%s) alone and a total of 1, not the search of eleven projects (%s) nor the search of VAULT (%s)",
-			searchRecordIDs(answer), searchRecordsTotal(answer), ofTen, ofEleven, ofVault)
+	if answer := readSearchRecords(t, handler, window, erin); !slices.Equal(searchRecordIDs(answer), []string{ofTen, keyOfTen}) ||
+		answer.Total == nil || *answer.Total != 2 {
+		t.Errorf("erin reads %v and a total of %s, want the searches of the ten ROSTER projects (%s, and %s for a key) alone and a total of 2, not those of eleven projects (%s, and %s for a key) nor the search of VAULT (%s)",
+			searchRecordIDs(answer), searchRecordsTotal(answer), ofTen, keyOfTen, ofEleven, keyOfEleven, ofVault)
 	}
-	if read := searchRecordIDs(readSearchRecords(t, handler, window, "alice")); !slices.Contains(read, ofEleven) ||
-		!slices.Contains(read, ofTen) || !slices.Contains(read, ofVault) {
-		t.Errorf("alice reads %v, want her search of eleven projects (%s), her search of the ten ROSTER projects (%s) and her search of VAULT (%s)",
-			read, ofEleven, ofTen, ofVault)
+	all := []string{ofEleven, ofTen, ofVault, keyOfEleven, keyOfTen}
+	if read := searchRecordIDs(readSearchRecords(t, handler, window, "alice")); !slices.Equal(read, all) {
+		t.Errorf("alice reads %v, want her searches of eleven projects, of the ten ROSTER projects and of VAULT, and those of eleven and of ten projects for a key: %v", read, all)
 	}
 	apitest.SeedExec(t, database, "record the same completed searches as frank's", `
 		update search_records set caller_id = $1 where id::text = any($2)
-	`, frank, []string{ofEleven, ofTen, ofVault})
-	if answer := readSearchRecords(t, handler, window, frank); !slices.Equal(searchRecordIDs(answer), []string{ofTen}) ||
-		answer.Total == nil || *answer.Total != 1 {
-		t.Errorf("frank reads %v and a total of %s, want his search of the ten ROSTER projects (%s) alone and a total of 1",
-			searchRecordIDs(answer), searchRecordsTotal(answer), ofTen)
+	`, frank, all)
+	if answer := readSearchRecords(t, handler, window, frank); !slices.Equal(searchRecordIDs(answer), []string{ofTen, keyOfTen}) ||
+		answer.Total == nil || *answer.Total != 2 {
+		t.Errorf("frank reads %v and a total of %s, want his searches of the ten ROSTER projects (%s, and %s for a key) alone and a total of 2",
+			searchRecordIDs(answer), searchRecordsTotal(answer), ofTen, keyOfTen)
 	}
 }
 
