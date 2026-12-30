@@ -94,7 +94,7 @@ func (mp *copyMultiplier) pauseQuietTriggers(ctx context.Context) error {
 			return err
 		}
 		left, err := mp.leftOn(ctx, tx, "")
-		if err != nil || left == "" || true {
+		if err != nil || left == "" {
 			return err
 		}
 		return fmt.Errorf("the multiply does not know how to pause %s, which runs before an insert into a table whose copy rule names an order boundary (EventBoundaryCols), so a replica's boundary would be that trigger's and not its source's: name the boundary's column in the rule and its trigger in copyBoundaryTriggers as this schema does", left)
