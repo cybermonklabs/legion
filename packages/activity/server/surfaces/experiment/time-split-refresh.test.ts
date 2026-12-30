@@ -3,6 +3,7 @@ import { workTimeClassification } from "../../../shared/timeline";
 import { type SurfaceStepContext, surfaceStepBudgetMs } from "../../model";
 import { surfaceGenerationRead } from "../../model/surface-steps";
 import { partsUnknownOf, type SessionInput, splitSession } from "../../model/time-split";
+import { cutHostsSql } from "../../sources/cut-guard";
 import type { StoreReader } from "../../sources/store";
 import * as assembly from "../../sources/time-split-assemble";
 import { day, experimentModel, hour } from "./read.fixture";
@@ -26,6 +27,16 @@ test("a session the experiment's issue ties found by a Legion title is a worker,
     _params: unknown,
     decode: (row: unknown) => T
   ) {
+    if (sql === cutHostsSql)
+      yield decode({
+        host: "box-1",
+        state: "committed",
+        loads: 1,
+        batch: 1,
+        at: 1,
+        block: 1,
+        hash: "1",
+      });
     if (sql.includes("system.columns")) yield decode({ n: "0" });
     for (const session_id of sessions) {
       if (sql.includes("transcripts.sessions_latest"))

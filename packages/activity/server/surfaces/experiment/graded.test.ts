@@ -2338,13 +2338,15 @@ test("Experiment refresh uses only scoped objects for grade and merge facts", as
       .map(({ sql }) => [...new Set(sql.match(/\bevents\s*\.\s*\w+/gi))])
   ).toEqual([["events.session_issue_time_coverage"]]);
   // The time split reads each member by its key: here one, with no worker launch, no pull request
-  // and no issue, so no read by issue, project or repository is asked.
+  // and no issue, so no read by issue, project or repository is asked. The cut guard checks the
+  // member's host before the reads, and its host and its session after them.
   expect(
     reads
       .filter((read) => read.surface === "experiment-time-split")
       .map(({ sql }) => [...new Set(sql.match(/\b(?:events|transcripts)\s*\.\s*\w+/gi))])
   ).toEqual([
     [],
+    ["transcripts.loads", "transcripts.load_starts"],
     ["transcripts.sessions_latest"],
     ["events.session_state_sets"],
     ["transcripts.messages"],
@@ -2355,5 +2357,7 @@ test("Experiment refresh uses only scoped objects for grade and merge facts", as
     ["events.legion_worker_events_public"],
     ["transcripts.messages"],
     ["events.dispatch_events_public"],
+    ["transcripts.loads", "transcripts.load_starts"],
+    ["transcripts.resets", "transcripts.loads", "transcripts.tool_calls", "transcripts.sessions"],
   ]);
 });

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { workTimeClassification } from "../../../shared/timeline";
 import { createHandler } from "../../http";
-import type { Model } from "../../model";
+import { type Model, surfaceStepBudgetMs } from "../../model";
+import { surfaceGenerationRead } from "../../model/surface-steps";
 import {
   partsUnknownOf,
   type SessionInput,
@@ -9,6 +10,13 @@ import {
   splitSession,
 } from "../../model/time-split";
 import { workHours } from "../../model/work-sums";
+import {
+  cutGuardStatements,
+  cutHostsSql,
+  type OpenLoadWait,
+  openLoadWait,
+} from "../../sources/cut-guard";
+import type { StoreReader } from "../../sources/store";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { routes } from "./index";
 import { mergeFactsSurface } from "./merges";
@@ -23,6 +31,7 @@ import {
   proofMerged,
 } from "./read.fixture";
 import { experimentSurface } from "./storage";
+import { experimentTimeSplitRefresh } from "./time-split-refresh";
 import { experimentTimeSplitSurface, storedSession, writeStoredSession } from "./time-split-store";
 import { comparisonReader } from "./v2";
 
@@ -438,6 +447,204 @@ test("where T1's split and the session hours disagree, each known member is null
       },
     ]);
   }
+});
+
+type CutAnswer = {
+  /** The states of `box-1`'s loads at each check of the cut, the last one repeated. */
+  checks: readonly (readonly ("committed" | "open")[])[];
+  /** The sessions a batch after the cut changed, and why. */
+  changed: readonly { sessionId: string; reason: string }[];
+};
+
+/**
+ * A store whose rows give `measured` 40 minutes of model work from the day's start and give
+ * `no-coverage` nothing, whose cut guard answers as `cut` says, and which keeps each other
+ * statement in `sent`.
+ */
+function guardedStore(cut: CutAnswer, sent: string[]): StoreReader {
+  let checks = 0;
+  return async function* <T>(sql: string, _params: unknown, decode: (row: unknown) => T) {
+    if (sql === cutHostsSql) {
+      const states = cut.checks[Math.min(checks, cut.checks.length - 1)] ?? [];
+      checks += 1;
+      for (const state of states)
+        yield decode(
+          state === "committed"
+            ? { host: "box-1", state, loads: 1, batch: 1, at: 1, block: 1, hash: "1" }
+            : { host: "box-1", state, loads: 1, batch: 2, at: 2, block: 0, hash: "" }
+        );
+      return;
+    }
+    if (cutGuardStatements.includes(sql)) {
+      for (const { sessionId, reason } of cut.changed)
+        yield decode({ host: "box-1", sessionId, reason });
+      return;
+    }
+    sent.push(sql);
+    if (sql.includes("system.columns")) yield decode({ n: "0" });
+    else if (sql.includes("transcripts.sessions_latest"))
+      yield decode({
+        host: "box-1",
+        session_id: "measured",
+        span_from: String(day.from),
+        span_to: String(at(40)),
+        parent_session: null,
+        title: null,
+      });
+    else if (sql.includes("events.session_state_sets"))
+      yield decode({
+        host: "box-1",
+        session_id: "measured",
+        set_version: "1",
+        classifier_version: workTimeClassification.classifierVersion,
+        classified_from: String(day.from),
+        classified_to: String(at(40)),
+        in_window: [["model", day.from, at(40), "", []]],
+      });
+  };
+}
+
+test("where the store does not prove T1's reads at their cut, the split is null with the guard's words and is read again", async () => {
+  const open = "The transcript store did not prove 1 host at the cut: box-1 (open_load).";
+  const reset = "The transcript store changed this session after the cut (reset).";
+  const refused = (reason: string): Members => ({
+    model_work: null,
+    failed_request_in_model: null,
+    unknown: [
+      { part: "model_work", reason },
+      { part: "failed_request_in_model", reason },
+    ],
+    // No call is recorded, so the session lists no class whose work is unknown.
+    tools: [],
+    tools_work_unknown: null,
+  });
+  const known: Members = {
+    model_work: 40 * minute,
+    failed_request_in_model: 0,
+    unknown: [],
+    tools: [],
+    tools_work_unknown: null,
+  };
+  // Each case: whether T1's span read was sent, then each kept read: the session, whether it is
+  // read again, the span end it keeps and the module's reason for it. The route shows
+  // `no-coverage`, which has no published hour, as a tie with no split.
+  type Read = [string, number, number | null, string | null];
+  const cases: [string, CutAnswer, Members, boolean, Read[]][] = [
+    [
+      "a load open before the reads",
+      { checks: [["committed", "open"]], changed: [] },
+      refused(open),
+      false,
+      [
+        ["measured", 1, null, open],
+        ["no-coverage", 1, null, open],
+      ],
+    ],
+    [
+      "a load opened during the reads",
+      { checks: [["committed"], ["committed", "open"]], changed: [] },
+      refused(open),
+      true,
+      [
+        ["measured", 1, null, open],
+        ["no-coverage", 1, null, open],
+      ],
+    ],
+    // Only the changed session is unproven: `measured` keeps its split.
+    [
+      "a session changed after the cut",
+      { checks: [["committed"]], changed: [{ sessionId: "no-coverage", reason: "reset" }] },
+      known,
+      true,
+      [
+        ["measured", 0, at(40), null],
+        ["no-coverage", 1, null, reset],
+      ],
+    ],
+  ];
+  for (const [name, cut, measuredMembers, spansSent, reads] of cases) {
+    using model = splitModel();
+    hoursOf(model, measured, {
+      intervals: [interval("model", day.from, at(40))],
+      calls: [],
+      failures: [],
+    });
+    const sent: string[] = [];
+    const write = await experimentTimeSplitRefresh(guardedStore(cut, sent), {
+      openLoadWait: null,
+    }).prepare(
+      { from: day.from, to: day.to, observedAt: day.to, previous: null },
+      new AbortController().signal,
+      {
+        db: model.db,
+        generation: surfaceGenerationRead(model.db, "experiment_memberships"),
+        last: null,
+        budgetEndsAt: Date.now() + surfaceStepBudgetMs,
+      }
+    );
+    if (typeof write !== "function") throw new Error("The time split step writes a generation.");
+    write(model.db, "g");
+    const served = await get(model, item, {
+      from: "2026-12-26T00:00:00Z",
+      to: "2026-12-26T02:00:00Z",
+      include: "sessions",
+    });
+    expect([
+      name,
+      members(sessionRow(served.body, "measured")),
+      sent.some((sql) => sql.includes("transcripts.sessions_latest")),
+      model.db
+        .query<
+          { session_id: string; retry: number; span_to: number | null; split: string | null },
+          []
+        >(
+          "SELECT session_id, retry, span_to, split FROM experiment_time_split_reads ORDER BY session_id"
+        )
+        .all()
+        .map(({ session_id, retry, span_to, split }) => [session_id, retry, span_to, split]),
+    ]).toEqual([name, measuredMembers, spansSent, reads]);
+  }
+});
+
+test("a load that commits while the cut guard waits leaves the split known", async () => {
+  using model = splitModel();
+  hoursOf(model, measured, {
+    intervals: [interval("model", day.from, at(40))],
+    calls: [],
+    failures: [],
+  });
+  let clock = day.to;
+  const waited: string[] = [];
+  const wait: OpenLoadWait = {
+    ...openLoadWait,
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms;
+    },
+    log: (line) => waited.push(line),
+  };
+  const store = guardedStore({ checks: [["committed", "open"], ["committed"]], changed: [] }, []);
+  const write = await experimentTimeSplitRefresh(store, { openLoadWait: wait }).prepare(
+    { from: day.from, to: day.to, observedAt: day.to, previous: null },
+    new AbortController().signal,
+    {
+      db: model.db,
+      generation: surfaceGenerationRead(model.db, "experiment_memberships"),
+      last: null,
+      budgetEndsAt: Date.now() + surfaceStepBudgetMs,
+    }
+  );
+  if (typeof write !== "function") throw new Error("The time split step writes a generation.");
+  write(model.db, "g");
+  const served = await get(model, item, {
+    from: "2026-12-26T00:00:00Z",
+    to: "2026-12-26T02:00:00Z",
+    include: "sessions",
+  });
+  expect([members(sessionRow(served.body, "measured")).model_work, waited.length]).toEqual([
+    40 * minute,
+    1,
+  ]);
 });
 
 /**

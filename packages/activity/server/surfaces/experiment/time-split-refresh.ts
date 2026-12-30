@@ -10,7 +10,19 @@ import {
 import { envoyFilter } from "../../model/envoy-publishers";
 import { ceilMs, type ExactWindow, floorMs } from "../../model/time-ns";
 import { type SessionInput, type Span, splitSession } from "../../model/time-split";
-import { type StoreReader, StoreResponseError, visibleSince } from "../../sources/store";
+import {
+  type CutVerdict,
+  cutGuard,
+  type OpenLoadWait,
+  openLoadWait,
+  refuseCut,
+} from "../../sources/cut-guard";
+import {
+  HostCoverageError,
+  type StoreReader,
+  StoreResponseError,
+  visibleSince,
+} from "../../sources/store";
 import {
   type Answer,
   assembleSessions,
@@ -180,7 +192,8 @@ async function readRows<S extends z.ZodType>(
 
 /**
  * One read's answer for T1's assembly: the rows of the keys asked, or the store's refusal in plain
- * words. A read with no key to ask is not sent. Any other failure fails the step.
+ * words, the cut guard's among them. A read with no key to ask is not sent. Any other failure fails
+ * the step.
  */
 async function answer<T>(
   asked: readonly string[],
@@ -192,12 +205,32 @@ async function answer<T>(
     return { asked, rows: await read(), covered };
   } catch (error) {
     if (error instanceof StoreResponseError) return { asked, refused: readFailureCause(error) };
+    if (error instanceof HostCoverageError) return { asked, refused: error.message };
     throw error;
   }
 }
 
 const keyOf = (host: string, sessionId: string) => JSON.stringify([host, sessionId]);
 const floorHour = (ms: number) => Math.floor(ms / hourMs) * hourMs;
+
+/**
+ * The guard's words for each session of `asked` whose rows at the cut `verdict` does not prove: a
+ * host refusal leaves every session of the read unproven, since the guard then checks no session.
+ */
+function unproven(verdict: CutVerdict, asked: readonly string[]): Map<string, string> {
+  if (verdict.proven) return new Map();
+  if (verdict.hosts.length > 0) {
+    const reason = new HostCoverageError(verdict.hosts, verdict.waitedMs).message;
+    return new Map(asked.map((key) => [key, reason]));
+  }
+  const reasons = Map.groupBy(verdict.sessions, ({ host, sessionId }) => keyOf(host, sessionId));
+  return new Map(
+    [...reasons].map(([key, rows]) => [
+      key,
+      `The transcript store changed this session after the cut (${rows.map(({ reason }) => reason).join(", ")}).`,
+    ])
+  );
+}
 
 /** A member session as the refresh reads it. */
 interface Member extends SessionKey {
@@ -305,6 +338,8 @@ type Plan = { member: Member; from: number; changed: boolean };
 /**
  * T1's reads for one batch of members over `window`, and their assembly, one assembly for each
  * Legion project of the batch's workers: the admission snapshots of one project are one sequence.
+ * A session whose transcript rows the cut guard does not prove at `observedAt` gets the guard's
+ * words as its span: T1 then splits none of its time. `retry` names the sessions to read again.
  */
 async function readBatch(
   store: StoreReader,
@@ -312,17 +347,27 @@ async function readBatch(
   window: ExactWindow,
   observedAt: number,
   withFacts: boolean,
+  wait: OpenLoadWait | null,
   signal: AbortSignal
 ): Promise<{
   inputs: Map<string, SessionInput>;
   spans: Map<string, number | null>;
-  refused: boolean;
+  retry: Set<string>;
 }> {
   const keys = members.map(({ host, sessionId }) => ({ host, sessionId }));
   const asked = members.map(({ host, sessionId }) => keyOf(host, sessionId));
   const [repository = ""] = members.map(({ repository }) => repository);
-  const read = <S extends z.ZodType>(name: string, schema: S, sql: string) =>
-    readRows(store, name, schema, sql, signal);
+  const guard = cutGuard(store, {
+    observedAt,
+    depends: { messages: true, toolCalls: true, sessionsLatest: true },
+    ...(wait === null ? {} : { wait }),
+  });
+  const before = await guard.before(keys, signal);
+  // A read whose hosts the guard refused before it began cannot be proven, so it sends no statement.
+  const read = <S extends z.ZodType>(name: string, schema: S, sql: string) => {
+    refuseCut(before);
+    return readRows(store, name, schema, sql, signal);
+  };
   const whole: Span = { from: floorMs(window.fromNs), to: ceilMs(window.toNs) };
   const spans = await answer(asked, whole, () =>
     read("spans", rows.spans, timeSplitSql.spans(keys))
@@ -509,10 +554,19 @@ async function readBatch(
   const refused = [...Object.values(answers), ...admissions].some(
     (value) => typeof value === "object" && value !== null && "refused" in value
   );
+  const changed = unproven(await guard.after(signal), asked);
+  for (const [key, reason] of changed) {
+    const input = inputs.get(key);
+    if (input !== undefined) inputs.set(key, { ...input, span: { missing: reason } });
+  }
   return {
     inputs,
-    spans: new Map(spanRows.map((row) => [keyOf(row.host, row.session_id), row.span_to])),
-    refused,
+    spans: new Map(
+      spanRows
+        .map((row) => [keyOf(row.host, row.session_id), row.span_to] as const)
+        .filter(([key]) => !changed.has(key))
+    ),
+    retry: refused ? new Set(asked) : new Set(changed.keys()),
   };
 }
 
@@ -530,8 +584,16 @@ async function readBatch(
  * first UTC hour. Members are read `timeSplitReadKeys` at a time, by repository, until
  * `fillReserveMs` before the budget ends; a changed member left unread leaves the census, so the
  * seam sends it as a session with no kept split rather than send a stale split.
+ *
+ * T1's reads of the transcript store give a session's rows at the cut only where the cut guard
+ * (`server/sources/cut-guard.ts`) proves them, so an unproven session's split is unknown with the
+ * guard's words and is read again. A guard check that finds only open loads waits for them to
+ * commit as `openLoadWait` says (`null`: refuse at once).
  */
-export function experimentTimeSplitRefresh(store: StoreReader): RefreshStep {
+export function experimentTimeSplitRefresh(
+  store: StoreReader,
+  { openLoadWait: wait = openLoadWait }: { openLoadWait?: OpenLoadWait | null } = {}
+): RefreshStep {
   return {
     surface: experimentTimeSplitSurface,
     async prepare(cut: ReadCut, signal, { db, last, budgetEndsAt }): Promise<WriteGeneration> {
@@ -606,12 +668,13 @@ export function experimentTimeSplitRefresh(store: StoreReader): RefreshStep {
           const batch = group.slice(at, at + timeSplitReadKeys);
           const from = Math.min(...batch.map((plan) => plan.from));
           const toNs = BigInt(cut.to) * nsPerMs;
-          const { inputs, spans, refused } = await readBatch(
+          const { inputs, spans, retry } = await readBatch(
             store,
             batch.map(({ member }) => member),
             { fromNs: BigInt(from) * nsPerMs, toNs },
             observedAt,
             withFacts,
+            wait,
             signal
           );
           for (const plan of batch) {
@@ -624,7 +687,7 @@ export function experimentTimeSplitRefresh(store: StoreReader): RefreshStep {
               from: plan.from,
               to: cut.to,
               spanTo: spans.get(key) ?? null,
-              retry: refused,
+              retry: retry.has(key),
             };
             stored.push({ member: plan.member, stored: storedSession(range, split) });
           }
