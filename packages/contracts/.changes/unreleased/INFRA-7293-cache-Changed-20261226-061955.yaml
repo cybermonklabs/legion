@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch's generated route descriptions state credential-aware cache selection and private
+  revalidation for responses carrying the current caller, including file versions and OpenAPI.
+  Public reads with supplied unresolved credentials return a full response instead of 304 so
+  a private cache replaces caller metadata retained from an earlier successful resolution.
+  Response bodies and their validators are unchanged.
+time: 2026-12-26T06:19:55Z
+custom:
+  Issue: INFRA-7293

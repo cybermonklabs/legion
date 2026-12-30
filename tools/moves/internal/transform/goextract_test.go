@@ -757,6 +757,34 @@ func Label(u Unmoved) string { return value.Keep(u).label() }
 		testrepo.GoBuildVet(t, testrepo.CheckoutTree(t, dir, got))
 	})
 
+	t.Run("a key of another package's literal is a field or a moved name by its type", func(t *testing.T) {
+		t.Parallel()
+		source := `package model
+
+import "example.com/m/value"
+
+type Scopes []string
+type Unmoved struct{ Held Scopes }
+const Mark = "mark"
+var Names = value.Table{Mark: 1}
+func Keep(names []string) value.Credential { return value.Credential{Scopes: names} }
+`
+		m := extractMap([]string{"Scopes"}, nil, false)
+		m.Consts = []string{"Mark"}
+		r, dir, tree := repo(t, map[string]string{
+			"go.mod":               "module example.com/m\n\ngo 1.27\n",
+			modelDir + "/model.go": source,
+			"value/value.go":       "package value\n\ntype Credential struct{ Scopes []string }\ntype Table map[string]int\n",
+		})
+		got, err := transform.Apply(ctx, r, tree, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		moved := testrepo.Show(t, dir, got, modelDir+"/model.go")
+		testrepo.Contains(t, modelDir+"/model.go", moved, "value.Credential{Scopes: names}", "Held anchors.Scopes", "value.Table{anchors.Mark: 1}")
+		testrepo.GoBuildVet(t, testrepo.CheckoutTree(t, dir, got))
+	})
+
 	t.Run("an external package name survives an edited file", func(t *testing.T) {
 		t.Parallel()
 		source := `package model
@@ -888,8 +916,7 @@ func TestGoExtractRefusalKindsNameOffendingLines(t *testing.T) {
 		{
 			name: "literal key of an unread type", kind: "unresolved-reference", subject: modelDir + "/model.go:9", reason: "Names uses KindMark as the key of a literal",
 			files: base(map[string]string{
-				"internal/wait/wait.go": waitTable,
-				modelDir + "/model.go":  "package model\n\nimport \"example.com/m/internal/wait\"\n\n// KindMark is the mark kind.\nconst KindMark = 1\n\n// Names names the kinds.\nvar Names = wait.Table{KindMark: \"mark\"}\n",
+				modelDir + "/model.go": "package model\n\nimport \"example.com/other/wait\"\n\n// KindMark is the mark kind.\nconst KindMark = 1\n\n// Names names the kinds.\nvar Names = wait.Table{KindMark: \"mark\"}\n",
 			}),
 			m: kindMark,
 		},
@@ -984,6 +1011,24 @@ func TestGoExtractSecondReviewRegressions(t *testing.T) {
 		r, _, tree := repo(t, files)
 		_, err := transform.Apply(ctx, r, tree, extractMap([]string{"Event"}, nil, true))
 		refusedAs(t, err, "private-method", anchorsDir+"/other.go:4")
+	})
+
+	t.Run("a second module of the same path leaves the source module's imports typed", func(t *testing.T) {
+		t.Parallel()
+		source := "package model\n\nimport \"example.com/m/value\"\n\ntype Anchor struct{}\nfunc (Anchor) label() string { return \"anchor\" }\ntype Unmoved struct{}\nfunc (Unmoved) label() string { return \"unmoved\" }\nfunc Label(u Unmoved) string { return value.Keep(u).label() }\n"
+		files := map[string]string{
+			"go.mod":                       "module example.com/m\n\ngo 1.27\n",
+			modelDir + "/model.go":         source,
+			"value/value.go":               "package value\n\nfunc Keep[T any](v T) T { return v }\n",
+			"a/testdata/m/go.mod":          "module example.com/m\n\ngo 1.27\n",
+			"a/testdata/m/value/value.go":  "package value\n\nfunc Keep[T any](v T) string { return \"\" }\n",
+			"zz/testdata/m/go.mod":         "module example.com/m\n\ngo 1.27\n",
+			"zz/testdata/m/value/value.go": "package value\n\nfunc Keep[T any](v T) string { return \"\" }\n",
+		}
+		r, _, tree := repo(t, files)
+		if _, err := transform.Apply(ctx, r, tree, extractMap([]string{"Anchor"}, nil, true)); err != nil {
+			t.Fatal(err)
+		}
 	})
 
 	t.Run("partially typed local imports retain resolved members", func(t *testing.T) {

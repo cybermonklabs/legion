@@ -192,8 +192,6 @@ var SearchAsOfKeywordLegsForTest = searchAsOfKeywordLegs
 
 var SearchAsOfLiteralForTest = searchAsOfLiteral
 
-const SearchAsOfMessagesOfProjectForTest = searchAsOfMessagesOfProject
-
 var SearchAsOfPostFiltersForTest = searchAsOfPostFilters
 
 var SearchAsOfQueryForTest = searchAsOfQuery
@@ -307,6 +305,8 @@ const SearchBuiltinPathForTest = searchBuiltinPath
 var SearchClientConnectionCheckForTest = searchClientConnectionCheck
 
 const SearchCommentKindForTest = searchCommentKind
+
+const SearchComparedDistanceForTest = searchComparedDistance
 
 var SearchConditionWordsBudgetLiteralForTest = searchConditionWordsBudgetLiteral
 
@@ -641,6 +641,7 @@ var (
 	RelatedTermReadOptionsForTest            = relatedTermReadOptions
 	RelatedTermSetSQLForTest                 = relatedTermSetSQL
 	SearchAsOfMeaningQueryForTest            = searchAsOfMeaningQuery
+	SearchAsOfMeaningScopedQueryForTest      = searchAsOfMeaningScopedQuery
 	SearchProjectScopeOfOwnedReadableForTest = searchProjectScope.ofOwnedReadable
 	SearchReadsAfterPageForTest              = searchReads.afterPage
 	SearchTraceEmbedCallsForTest             = (*SearchTrace).embedCalls
