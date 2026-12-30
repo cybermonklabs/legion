@@ -1190,6 +1190,130 @@ func TestLegionTestPGRefusesNonLoopbackAndForeignSocketHost(t *testing.T) {
 	}
 }
 
+func TestPGDiskAResetStopsAForeignPostmasterOnTheDataInode(t *testing.T) {
+	requireUserNamespaces(t)
+	r := newStoppedPGDiskRig(t)
+	r.unpackCluster(t, r.dir)
+	r.port = 5432
+	r.dsn = r.databaseDSN("legion_test")
+	r.cfg.testPG.dsn = r.dsn
+	ctx, cancel := context.WithTimeout(testwait.Context(t), testPGBound)
+	ensure := exec.CommandContext(ctx, "unshare", "--map-current-user", "--mount", "--propagation", "private", r.link, "ensure")
+	ensure.WaitDelay = time.Second
+	ensure.Env = mergeEnv(os.Environ(), append(append([]string{}, r.cfg.testPG.env...),
+		TestPGVariable+"="+r.dsn, testPGDirVariable+"="+r.dir, testPGLogVariable+"="+testPGLog(r.cfg.RolesDir)))
+	out, err := ensure.CombinedOutput()
+	cancel()
+	if err != nil {
+		t.Fatalf("ensure in the child mount namespace: %v: %s", err, out)
+	}
+
+	data := filepath.Join(r.dir, "data")
+	written, err := os.ReadFile(filepath.Join(data, "postmaster.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _, _ := strings.Cut(string(written), "\n")
+	pid, err := strconv.Atoi(first)
+	if err != nil || pid < 2 {
+		t.Fatalf("the original postmaster.pid names %q", first)
+	}
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = process.Release() })
+	proc := fmt.Sprintf("/proc/%d", pid)
+	tick, err := pgDiskForeignStartTick(proc)
+	if err != nil || tick == "" {
+		t.Fatalf("the original postmaster pid=%d has no live start tick (%v)", pid, err)
+	}
+	original, err := os.Stat(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cwdPath := filepath.Join(proc, "cwd")
+	if held, err := os.Stat(cwdPath); err != nil || !os.SameFile(original, held) {
+		t.Fatalf("the original postmaster pid=%d does not hold the inode of %s (%v)", pid, data, err)
+	}
+	t.Cleanup(func() {
+		live, err := pgDiskForeignStartTick(proc)
+		if err != nil {
+			t.Errorf("read the original postmaster's start tick for cleanup: %v", err)
+			return
+		}
+		if live != tick {
+			return
+		}
+		if err := process.Signal(syscall.SIGQUIT); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			t.Errorf("stop the original postmaster pid=%d start_tick=%s: %v", pid, tick, err)
+			return
+		}
+		testwait.WithinPolling(t, 10*time.Second, 50*time.Millisecond, "the original postmaster to stop", func() bool {
+			live, err := pgDiskForeignStartTick(proc)
+			return err == nil && live != tick
+		})
+	})
+	parentNS, err := os.Readlink("/proc/self/ns/mnt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignNS, err := os.Readlink(filepath.Join(proc, "ns", "mnt"))
+	if err != nil || foreignNS == parentNS {
+		t.Fatalf("the original postmaster pid=%d has mount namespace %q (%v), want one distinct from %s", pid, foreignNS, err, parentNS)
+	}
+	cwd, err := os.Readlink(cwdPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.makeDatabases(t, "tpg_one", "tpg_two")
+	if still, err := pgDiskForeignStartTick(proc); err != nil || still != tick {
+		t.Fatalf("the original postmaster pid=%d start_tick=%s did not survive setup (%v)", pid, tick, err)
+	}
+	id := original.Sys().(*syscall.Stat_t)
+	t.Logf("LC5 FOREIGN before pid=%d start_tick=%s reset_ns=%s postmaster_ns=%s cwd=%q device=%d inode=%d",
+		pid, tick, parentNS, foreignNS, cwd, id.Dev, id.Ino)
+
+	resetErr := runTestPG(testwait.Context(t), r.cfg, r.roleLog(), &pidGuard{}, resetRun(pgDiskUnder, pgDiskSize))
+	live, err := pgDiskForeignStartTick(proc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live == tick {
+		cwd, cwdErr := os.Readlink(cwdPath)
+		t.Fatalf("LC5 FOREIGN: reset left the original postmaster running (pid=%d start_tick=%s cwd=%q cwd_error=%v reset_error=%v)\n%s",
+			pid, tick, cwd, cwdErr, resetErr, r.log)
+	}
+	if resetErr != nil {
+		t.Fatalf("reset from the parent mount namespace: %v\n%s", resetErr, r.log)
+	}
+	assertHeld(t, r.assertReset(t), "tpg_one", "tpg_two", "legion_test")
+	t.Logf("LC5 FOREIGN reclaimed pid=%d start_tick=%s and the replacement answers with no old databases", pid, tick)
+}
+
+func pgDiskForeignStartTick(proc string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(proc, "stat"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	stat := string(raw)
+	closing := strings.LastIndex(stat, ") ")
+	if closing < 0 {
+		return "", fmt.Errorf("%s/stat has no process state: %q", proc, stat)
+	}
+	fields := strings.Fields(stat[closing+2:])
+	if len(fields) < 20 {
+		return "", fmt.Errorf("%s/stat has no start tick: %q", proc, stat)
+	}
+	if fields[0] == "Z" || fields[0] == "X" {
+		return "", nil
+	}
+	return fields[19], nil
+}
+
 func TestPGDiskUnixSocketStartsInAPathWithSpaces(t *testing.T) {
 	t.Parallel()
 	r := newStoppedPGDiskRig(t)
