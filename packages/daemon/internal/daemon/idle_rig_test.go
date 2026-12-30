@@ -21,6 +21,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"k8s.io/client-go/util/flowcontrol"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -107,6 +108,7 @@ type idleRigOptions struct {
 	podLoadSettle            time.Duration
 	noWakeJitter             bool
 	wakePaceClock            supervise.Clock
+	refreshClock             *clocktest.Fake
 	releaseTiming            projectReleaseTiming
 	parallelStarts           bool
 	projectSecretsOnWrite    bool
@@ -583,6 +585,9 @@ func (r *idleWakeRig) boot() {
 		o.idleTick = r.options.idleTick
 	}
 	o.storeTracer = r.options.storeTracer
+	if r.options.refreshClock != nil {
+		o.refreshClock = r.options.refreshClock
+	}
 	if r.options.outboxSweep > 0 {
 		o.outboxSweep = r.options.outboxSweep
 	}

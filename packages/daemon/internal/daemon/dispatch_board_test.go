@@ -119,17 +119,28 @@ func (b *liveDispatch) showsWorkflow(key string) bool {
 }
 
 func (b *liveDispatch) serveWorkflow(key string, req *http.Request, w http.ResponseWriter) {
+	b.answerWorkflowFrom(key, req, w, func() (any, bool) {
+		snapshot, shown := b.workflows[key]
+		if !shown {
+			snapshot = b.rootWorkflow(key)
+		}
+		return snapshot, true
+	})
+}
+
+func (b *liveDispatch) answerWorkflowFrom(key string, req *http.Request, w http.ResponseWriter, snapshotLocked func() (any, bool)) {
 	b.mu.Lock()
 	if b.refusesWorkflow[key] {
 		b.mu.Unlock()
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	snapshot, shown := b.workflows[key]
-	if !shown {
-		snapshot = b.rootWorkflow(key)
-	}
+	snapshot, held := snapshotLocked()
 	b.mu.Unlock()
+	if !held {
+		answerRefusal(w, http.StatusNotFound, dispatch.IssueNotFound, "issue not found")
+		return
+	}
 	if err := json.NewEncoder(w).Encode(snapshot); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch workflow of %s: %v", key, err)
 	}
@@ -1886,21 +1897,7 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 //   - people as readWorkflowPeopleFor: the status at the issue's revision and the event that set it, where the board
 //     holds that event; no approvals, asks, waits or notices, which the board holds none of. asks likewise.
 func (b *liveDispatch) answerWorkflow(key string, req *http.Request, w http.ResponseWriter) {
-	b.mu.Lock()
-	if b.refusesWorkflow[key] {
-		b.mu.Unlock()
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	snapshot, held := b.workflowLocked(key)
-	b.mu.Unlock()
-	if !held {
-		answerRefusal(w, http.StatusNotFound, dispatch.IssueNotFound, "issue not found")
-		return
-	}
-	if err := json.NewEncoder(w).Encode(snapshot); err != nil && !clientGone(req, err) {
-		b.t.Errorf("write the Dispatch workflow of %s: %v", key, err)
-	}
+	b.answerWorkflowFrom(key, req, w, func() (any, bool) { return b.workflowLocked(key) })
 }
 
 type liveEventHeader struct {
