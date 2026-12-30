@@ -1095,7 +1095,7 @@ The relay has forgotten those messages by then, and its boundary stays where it 
 So each of them comes again and counts a receipt and `done` a second time: the receipt is `received` above the boundary, and a hand-over receipt at or below it.
 `PriorDelivered` is the consumer's delivered position as a start read it, or, where the start had messages put back, as its last update answered.
 `LostDelivered` is the highest delivered position of the consumers that the same restart read before that one on the same stream, where another process made the session's consumer again meanwhile; only the classification of copies reads it.
-Only fixed names have it, and it lacks the position of a consumer that the restart found gone before it began again because another process moved the session's resume record.
+Only fixed names have it.
 Both classify copies and never receipts: a first send of the relay at or below the largest such position of its starts on that same stream counts as `redelivered`, and after a restart that found its stream replaced, so does one at or below the old consumer's position.
 No boundary from another stream classifies a new stream's messages, and no other prior-delivered position does.
 A consumer is created by the stream's name, so a restart that creates one reads the stream's identity again after the create.
@@ -1107,6 +1107,13 @@ A start that keeps that consumer has the replaced one's creation and sends, whic
 A start's gap stays with the relay until a published frame of that stream carries it (`relayRecord.gapStream`), since the server moves a consumer created below the stream's first message up to it, and a later start of that consumer finds no gap.
 A copy of a message another relay framed counts as a first send, not as `redelivered`, when this relay has not sent it before, receives it as delivery 1, and holds it at a sequence above every delivered position its starts read, since no record across listeners says that an earlier relay framed it.
 Such a copy comes from a reset of the consumer's history between the two relays' pulls of the message, in either order and whichever relay frames it first, by a recreation or by a delete and a new create at any process, or, in the fresh naming mode (`ENVOY_CONSUMER_NAMES=fresh`), from a replaced consumer that still delivers to one relay while a later consumer of the session delivers to the other, from the replacement's publication until the replaced consumer's delete, which can come late or fail.
+It also comes after a restart of the relay that forgot what the lost consumer had delivered:
+
+- With fresh names, a restart that goes round again after a conflict with another process, and keeps that one's new consumer.
+
+- With fixed names, a restart that fails at its restoring update, after which the next restart finds another process's consumer and keeps it.
+
+- With fixed names, a restart that finds the consumer gone and goes round again because another process wrote the session's resume record first.
 
 An earlier relay stops framing only when its listener's session cache hears of the move, through the cache's KV watch (`sessionRelays.onChange` and `wanted`), and nothing bounds when it hears: `relayPruneInterval`, 30 s, bounds only lapsed records.
 While two relays of one session overlap, a new relay that kept the consumer can be sent a message after the earlier relay took its receipt, and both count it as delivered unless a start of the new one that had messages put back raised its H first ("Moves", below).
