@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The daemon stops with `durable consumer ... stopped unexpectedly` when its NATS consumer is deleted while it handles a message. It noticed a deletion only while a pull waited, and otherwise ran on and read nothing more. A restart of the NATS server still ends no reader.
+time: 2026-12-29T06:30:00Z
+custom:
+  Issue: INFRA-9626
