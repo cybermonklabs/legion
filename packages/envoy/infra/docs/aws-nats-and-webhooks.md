@@ -259,7 +259,7 @@ system), `logGroupName`, `taskDefinitionArn`, `metricNamespace`, `internalUrl`,
 | `serverArgs` | JetStream on `/data`, ports 4222 and 8222 | `nats-server`'s arguments: JetStream, its store directory, the ports. With `authorization` they follow `--config <configPath>`. |
 | `configPath` | with `authorization` | Where the start script writes the configuration in the container. Required with `authorization` and refused without it. |
 | `bucketsNkey` | unset | The public key of the hub's static `buckets` user, which the rendered configuration adds to `authorization.users` with exactly `buckets.Grant()`, the rights `envoy-infra buckets create` needs; beside a `callout` the auth service does not judge it. Refused without `authorization` and when it is not a user public key ([The hub](aws-roles.md#the-hub)). |
-| `natsImage` | `mirror.gcr.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523` | The `nats` container's image: by default the nats-server each release's role service is tested against, the one the one-machine setup pins. Another image makes the role service refuse the hub ([The auth callout and the role service on AWS](aws-roles.md#the-hub)). |
+| `natsImage` | `mirror.gcr.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523` | The `nats` container's image: by default the nats-server each release is tested against, the one the one-machine setup pins. |
 | `tailscaleImage` | required | The sidecar's image. |
 | `tailnetHostname` | required | The sidecar's node name, `TS_HOSTNAME`. |
 | `tailnetTags` | required | The tags the node advertises, joined with `,` into `--advertise-tags`: at least one, since an auth key made from an OAuth client must advertise one. |
@@ -281,7 +281,7 @@ system), `logGroupName`, `taskDefinitionArn`, `metricNamespace`, `internalUrl`,
 | `baseTags` | `{}` | Tags on every tagged child, beside `service`, which the component sets. |
 | `metricNamespace` | `Envoy/<N>` | The namespace of the filters' metrics. |
 | `metricFilterLogicalNamePrefix` | `<N>` | What the filters' logical names start with. |
-| `waitForSteadyState` | unset | The ECS service's `waitForSteadyState`, set only when given. |
+| `waitForSteadyState` | `true` with `bucketsNkey`, else unset | The ECS service's `waitForSteadyState`: whether an update waits until ECS reports the service steady. `aws:RoleService`'s provisioning job runs against the hub once this component's `serviceArn` resolves, so leave it on beside that component. |
 | `adopt` | `false` | See [Moving an existing deployment onto them](#moving-an-existing-deployment-onto-them). |
 
 ### What `aws:WebhookListener` deploys
@@ -425,6 +425,7 @@ it made, and `alarmTopicArn`, the topic its alarms page, yours or the one it mad
 | `apiTokenSecretVersionId` | with `apiTokenSecretArn` | The token's secret version. The component only orders the task definition after it, so pass your `SecretVersion`'s `versionId` output: a literal orders nothing. |
 | `seedSecretArn` | unset | The secret holding the seed of the NATS user the listener connects as. Unset, it connects with none. Refused beside `natsAudience`. |
 | `natsAudience` | unset | The audience the listener's STS token carries, the NATS auth service's `natsAudience`: the listener connects through the auth service as its task role, with the token file its writer keeps. Name a `taskRoleArn` made first, so the auth service's `natsServices` can name it. |
+| `natsServiceNames` | with `natsAudience` | `aws:SecretsBroker`'s `natsServiceNames` output, the services its auth service admits. Required with `natsAudience` and refused without it. It must hold `webhook-listener/<machineId>` for a listener that takes GitHub's webhooks, and `listener/<machineId>` for one with no webhook; a preview fails otherwise ([The auth service](aws-roles.md#the-auth-service)). |
 | `natsProvisioned` | unset | `aws:RoleService`'s `natsProvisioned` output: the service starts after the provisioning job. |
 | `webhooks` | required | The webhooks the listener serves: `["github", "slack"]`, or `[]` for none. With `[]` the container carries no webhook's setting or secret, and the listener mounts no webhook route. This version takes no other list. |
 | `githubWebhookSecretArn`, `reviewerAppId`, `mentionTrigger` | with `github` | Required while `webhooks` lists `github`, refused while it does not. `reviewerAppId` stays required beside `verdictAppId`: an earlier listener requires `ENVOY_REVIEWER_APP_ID` whatever `ENVOY_VERDICT_APP_ID` holds, so a rollback to one needs it. |
@@ -497,8 +498,9 @@ the input:
   other than `key` or `none`, or one beside `alarmTopicArn`; `administrators` beside
   `alarmTopicArn` or `alarmTopicEncryption: "none"`, or an entry not starting with `arn:`; a
   `natsAudience` that is empty or holds a space or a control character, or one beside
-  `seedSecretArn`, since the listener connects with one credential; then
-  the role settings below; a `baseTags` holding `service`.
+  `seedSecretArn`, since the listener connects with one credential; `natsAudience` without
+  `natsServiceNames`, or the reverse, and a `natsServiceNames` in which the listener's machine id
+  has not the kind that its `webhooks` take; then the role settings below; a `baseTags` holding `service`.
 - Either, of the role settings: `permissionsBoundaryArn`, `iamPath` or `namePrefix` given while both
   roles are named, so no role would take it; an `iamPath` that does not start and end with `/` or
   is over 512 characters; a `namePrefix` over 38 characters or holding a character a role name does

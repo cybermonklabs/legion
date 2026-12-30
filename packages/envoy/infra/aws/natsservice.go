@@ -320,6 +320,8 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	}
 	if args.WaitForSteadyState != nil {
 		serviceArgs.WaitForSteadyState = pulumi.Bool(*args.WaitForSteadyState)
+	} else if args.BucketsNkey != "" {
+		serviceArgs.WaitForSteadyState = pulumi.Bool(true)
 	}
 	waits := append(append(data.ready(), tsnet.ready()...), network.egress()...)
 	waits = append(waits, groupRules...)

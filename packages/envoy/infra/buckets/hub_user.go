@@ -2,8 +2,8 @@ package buckets
 
 import "github.com/sjawhar/envoy/infra/core"
 
-// HubUserName names the static user `envoy-infra buckets create` connects as on a hub of the
-// one-machine setup or the AWS components, whose topology grant does not reach the copied buckets.
+// HubUserName names the static user that `envoy-infra buckets create` connects as on a hub of the
+// one-machine setup or the AWS components.
 const HubUserName = "buckets"
 
 // HubUser is the static hub user nkey's seed signs in as, with exactly Grant() as its rules. Like

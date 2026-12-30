@@ -88,9 +88,7 @@ type brokerBuild struct {
 	key, backupKey                                         *kms.Key
 	backupBucket                                           *s3.Bucket
 	db                                                     brokerDatabase
-	bootstrap, authorityBootstrap                          *local.Command
-	bootstrapRole                                          *iam.Role
-	bootstrapReads                                         []pulumi.Resource
+	bootstrap                                              *local.Command
 	roles                                                  struct{ execution, task *iam.Role }
 	logs                                                   *cloudwatch.LogGroup
 	lb                                                     *brokerLoadBalancer
@@ -169,9 +167,6 @@ func (b *brokerBuild) build() error {
 		return err
 	}
 	if err := b.newBootstrap(); err != nil {
-		return err
-	}
-	if err := b.newAuthorityBootstrap(); err != nil {
 		return err
 	}
 	if err := b.newService(); err != nil {

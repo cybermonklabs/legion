@@ -8,8 +8,10 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,7 +24,7 @@ import (
 )
 
 type initDirs struct {
-	root, hubConfig, callout, bucketsSeed, issuerKey, superuser, broker, provision, roleService, natsData, listenerToken string
+	root, hubConfig, callout, bucketsSeed, issuerKey, superuser, broker, natsData, listenerToken string
 }
 
 func newInitDirs(t *testing.T) initDirs {
@@ -43,8 +45,6 @@ func newInitDirs(t *testing.T) initDirs {
 		issuerKey:     filepath.Join(volume("issuer-key"), "key.pem"),
 		superuser:     volume("superuser-database"),
 		broker:        volume("broker-database"),
-		provision:     volume("provision-database"),
-		roleService:   volume("role-service-database"),
 		natsData:      volume("nats-data"),
 		listenerToken: volume("listener-token"),
 	}
@@ -59,8 +59,6 @@ func (d initDirs) args() []string {
 		"--issuer-key", d.issuerKey,
 		"--superuser-database", d.superuser,
 		"--broker-database", d.broker,
-		"--provision-database", d.provision,
-		"--role-service-database", d.roleService,
 		"--volume", d.natsData,
 		"--volume", d.listenerToken,
 	}
@@ -172,13 +170,13 @@ func TestInitWritesEachSecretForItsOwnReaderAlone(t *testing.T) {
 	for _, private := range []string{
 		filepath.Join(d.callout, "service.seed"), filepath.Join(d.callout, "issuer.seed"), filepath.Join(d.callout, "xkey.seed"), filepath.Join(d.bucketsSeed, "buckets.seed"),
 		d.issuerKey, filepath.Join(d.hubConfig, "rendered.conf"), filepath.Join(d.hubConfig, "nats.conf"), filepath.Join(d.superuser, "password"), filepath.Join(d.superuser, "pgpass"),
-		filepath.Join(d.broker, "pgpass"), filepath.Join(d.provision, "pgpass"), filepath.Join(d.roleService, "pgpass"),
+		filepath.Join(d.broker, "pgpass"),
 	} {
 		if got := mode(t, private); got != 0o600 {
 			t.Errorf("%s has mode %04o, want 0600", private, got)
 		}
 	}
-	for _, dir := range []string{d.hubConfig, d.callout, d.bucketsSeed, filepath.Dir(d.issuerKey), d.superuser, d.broker, d.provision, d.roleService, d.natsData, d.listenerToken} {
+	for _, dir := range []string{d.hubConfig, d.callout, d.bucketsSeed, filepath.Dir(d.issuerKey), d.superuser, d.broker, d.natsData, d.listenerToken} {
 		if got := mode(t, dir); got != 0o700 {
 			t.Errorf("the volume %s has mode %04o, want 0700", dir, got)
 		}
@@ -188,8 +186,6 @@ func TestInitWritesEachSecretForItsOwnReaderAlone(t *testing.T) {
 	for _, want := range []struct{ dir, database, user string }{
 		{d.superuser, "*", "postgres"},
 		{d.broker, "broker", "broker"},
-		{d.provision, "role_generation", "role_generation"},
-		{d.roleService, "role_generation", "role_service"},
 	} {
 		raw := read(t, filepath.Join(want.dir, "pgpass"))
 		match := pgpassLine.FindStringSubmatch(string(raw))
@@ -198,7 +194,7 @@ func TestInitWritesEachSecretForItsOwnReaderAlone(t *testing.T) {
 		}
 		passwords[match[3]] = want.user
 	}
-	if len(passwords) != 4 {
+	if len(passwords) != 2 {
 		t.Fatalf("the database users share a password: %v", passwords)
 	}
 	if superuser := strings.TrimSpace(string(read(t, filepath.Join(d.superuser, "password")))); passwords[superuser] != "postgres" {
@@ -246,14 +242,12 @@ func TestInitWritesEachSecretForItsOwnReaderAlone(t *testing.T) {
 func TestASecretThatDoesNotParseIsWrittenAgainAndTheHubFollowsIt(t *testing.T) {
 	d := newInitDirs(t)
 	runInit(t, d.args())
-	brokerPassword := read(t, filepath.Join(d.broker, "pgpass"))
+	superuserPassword := read(t, filepath.Join(d.superuser, "password"))
 	for path, broken := range map[string]string{
 		filepath.Join(d.callout, "issuer.seed"):      "SUAM" + strings.Repeat("A", 54),
 		filepath.Join(d.bucketsSeed, "buckets.seed"): "SAAM" + strings.Repeat("A", 54),
-		d.issuerKey:                            string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte{0}})),
-		filepath.Join(d.provision, "pgpass"):   "*:*:broker:broker:" + strings.Repeat("0", 64) + "\n",
-		filepath.Join(d.superuser, "password"): "short\n",
-		filepath.Join(d.roleService, "pgpass"): "",
+		d.issuerKey:                       string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte{0}})),
+		filepath.Join(d.broker, "pgpass"): "*:*:other:broker:" + strings.Repeat("0", 64) + "\n",
 	} {
 		if err := os.WriteFile(path, []byte(broken), 0o600); err != nil {
 			t.Fatal(err)
@@ -273,20 +267,70 @@ func TestASecretThatDoesNotParseIsWrittenAgainAndTheHubFollowsIt(t *testing.T) {
 	if _, err := parseIssuerKey(read(t, d.issuerKey)); err != nil {
 		t.Errorf("the issuer's key that did not parse was not written again: %v", err)
 	}
-	for _, want := range []struct{ dir, database, user string }{
-		{d.provision, "role_generation", "role_generation"},
-		{d.roleService, "role_generation", "role_service"},
-	} {
-		if match := pgpassLine.FindStringSubmatch(string(read(t, filepath.Join(want.dir, "pgpass")))); match == nil || match[1] != want.database || match[2] != want.user {
-			t.Errorf("%s/pgpass that did not parse was not written again for %s", want.dir, want.user)
-		}
+	if match := pgpassLine.FindStringSubmatch(string(read(t, filepath.Join(d.broker, "pgpass")))); match == nil || match[1] != "broker" || match[2] != "broker" {
+		t.Errorf("%s/pgpass that did not parse was not written again for broker", d.broker)
 	}
+	if !bytes.Equal(read(t, filepath.Join(d.superuser, "password")), superuserPassword) {
+		t.Error("a password that parsed was written again")
+	}
+	if err := os.WriteFile(filepath.Join(d.superuser, "password"), []byte("short\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runInit(t, d.args())
 	superuser := strings.TrimSpace(string(read(t, filepath.Join(d.superuser, "password"))))
 	if !passwordShape.MatchString(superuser) || !bytes.Contains(read(t, filepath.Join(d.superuser, "pgpass")), []byte(superuser)) {
 		t.Errorf("the superuser's password that did not parse was not written again, or its pgpass does not follow it")
 	}
-	if !bytes.Equal(read(t, filepath.Join(d.broker, "pgpass")), brokerPassword) {
-		t.Error("a password that parsed was written again")
+}
+
+func TestAVolumeAnotherUserWroteBecomesTheSetupsWhole(t *testing.T) {
+	root := t.TempDir()
+	volume, outside := filepath.Join(root, "nats-data"), filepath.Join(root, "outside")
+	stream := filepath.Join(volume, "jetstream", "$G", "streams", "ENVOY_NOTIFICATIONS", "msgs")
+	for _, dir := range []string{stream, outside} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{filepath.Join(stream, "1.blk"), filepath.Join(outside, "secret")} {
+		if err := os.WriteFile(file, []byte("kept"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(volume, "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+
+	given := map[string]owner{}
+	record := func(path string, uid, gid int) error {
+		given[path] = owner{uid, gid}
+		return nil
+	}
+	setupUser := owner{os.Getuid() + 1, os.Getgid() + 1}
+	if err := ownTree(volume, setupUser, record); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]owner{link: setupUser, filepath.Join(stream, "1.blk"): setupUser}
+	for dir := stream; dir != root; dir = filepath.Dir(dir) {
+		want[dir] = setupUser
+	}
+	if !maps.Equal(given, want) {
+		t.Fatalf("the volume another user wrote gave %v to the setup's user, want %v: a link itself, and nothing it leads to", given, want)
+	}
+
+	clear(given)
+	if err := ownTree(volume, owner{os.Getuid(), os.Getgid()}, record); err != nil || len(given) != 0 {
+		t.Fatalf("a volume that is the setup's already had the owner of %v set again (%v), want none", given, err)
+	}
+	refused := errors.New("refused")
+	err := ownTree(volume, setupUser, func(string, int, int) error { return refused })
+	if !errors.Is(err, refused) || !strings.Contains(err.Error(), volume) {
+		t.Fatalf("a volume whose owner could not be set answered %v, want the refusal, naming the path", err)
+	}
+	vanished := func(string, int, int) error { return fs.ErrNotExist }
+	if err := ownTree(volume, setupUser, vanished); err != nil {
+		t.Fatalf("a file that its service removed during the walk failed it: %v", err)
 	}
 }
 

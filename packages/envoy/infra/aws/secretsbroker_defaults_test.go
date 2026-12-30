@@ -37,15 +37,6 @@ func certificateBrokerArgs() *envoyaws.SecretsBrokerArgs {
 
 func runDefaultBroker(t *testing.T, args *envoyaws.SecretsBrokerArgs) (map[string]pulumitest.Registration, error) {
 	t.Helper()
-	m := defaultBrokerMocks(t)
-	if err := runBroker(t, m, args); err != nil {
-		return nil, err
-	}
-	return brokerChildren(t, m), nil
-}
-
-func defaultBrokerMocks(t *testing.T) *pulumitest.Mocks {
-	t.Helper()
 	m := newBrokerMocks(t)
 	computed := m.Computed
 	m.Computed = func(a pulumi.MockResourceArgs) (string, resource.PropertyMap) {
@@ -65,7 +56,10 @@ func defaultBrokerMocks(t *testing.T) *pulumitest.Mocks {
 		}
 		return call(a)
 	}
-	return m
+	if err := runBroker(t, m, args); err != nil {
+		return nil, err
+	}
+	return brokerChildren(t, m), nil
 }
 
 var brokerDataChildren = []string{

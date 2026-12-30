@@ -4,8 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
-	"github.com/pulumi/pulumi-command/sdk/go/command"
+	p "github.com/pulumi/pulumi-go-provider"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
@@ -14,12 +15,11 @@ import (
 )
 
 const (
-	listenerRoleArn  = "arn:aws:iam::000000000000:role/envoy/example-listener-task"
-	provisionRoleArn = "arn:aws:iam::000000000000:role/envoy/example-provision-task"
-	stsIssuer        = "https://example-account.tokens.sts.global.api.aws"
-	natsSeedArn      = "arn:aws:secretsmanager:us-west-2:000000000000:secret:example/nats/auth-user"
-	natsIssuerArn    = "arn:aws:secretsmanager:us-west-2:000000000000:secret:example/nats/issuer"
-	natsXkeyArn      = "arn:aws:secretsmanager:us-west-2:000000000000:secret:example/nats/xkey"
+	listenerRoleArn = "arn:aws:iam::000000000000:role/envoy/example-listener-task"
+	stsIssuer       = "https://example-account.tokens.sts.global.api.aws"
+	natsSeedArn     = "arn:aws:secretsmanager:us-west-2:000000000000:secret:example/nats/auth-user"
+	natsIssuerArn   = "arn:aws:secretsmanager:us-west-2:000000000000:secret:example/nats/issuer"
+	natsXkeyArn     = "arn:aws:secretsmanager:us-west-2:000000000000:secret:example/nats/xkey"
 )
 
 func natsBrokerArgs() *envoyaws.SecretsBrokerArgs {
@@ -31,7 +31,7 @@ func natsBrokerArgs() *envoyaws.SecretsBrokerArgs {
 	args.NatsServices = []envoyaws.SecretsBrokerNatsServiceArgs{
 		{Kind: "listener", MachineId: "example-machine", RoleArn: pulumi.String(listenerRoleArn)},
 		{Kind: "dispatch", MachineId: "example-machine", RoleArn: pulumi.String(dispatchRoleArn)},
-		{Kind: "topology", RoleArn: pulumi.String(provisionRoleArn)},
+		{Kind: "role-service", RoleArn: pulumi.String(roleServiceRoleArn)},
 	}
 	return args
 }
@@ -44,7 +44,7 @@ func TestSecretsBrokerRendersTheNatsAuthService(t *testing.T) {
 	require.Equal(t, "nats://example-nats.internal.example:4222", env["BROKER_NATS_URLS"])
 	require.Equal(t, stsIssuer, env["BROKER_AWS_STS_ISSUER"])
 	require.Equal(t, "envoy-nats", env["BROKER_NATS_AWS_AUDIENCE"], "the audience every service's writer asks STS for")
-	require.Equal(t, "listener/example-machine/*="+listenerRoleArn+" dispatch/example-machine/*="+dispatchRoleArn+" topology/-/*="+provisionRoleArn,
+	require.Equal(t, "listener/example-machine/*="+listenerRoleArn+" dispatch/example-machine/*="+dispatchRoleArn+" role-service/-/*="+roleServiceRoleArn,
 		env["BROKER_NATS_SERVICES"], "each service is admitted as its own task role, which its STS token names")
 	secrets := map[string]string{}
 	for _, s := range r.containers["agent-secrets-broker"]["secrets"].([]any) {
@@ -72,12 +72,33 @@ func TestSecretsBrokerRendersTheNatsAuthService(t *testing.T) {
 	for _, arn := range []string{natsSeedArn, natsIssuerArn, natsXkeyArn} {
 		require.Contains(t, read, arn, "the execution role reads each seed ECS injects")
 	}
-	bootstrap := containerDefinitions(t, children, "agent-secrets-authority-bootstrap-task")[0]
-	script := toStrings(bootstrap["command"])[0]
-	for _, want := range []string{"CREATE DATABASE role_generation", "role_generation_provision", "role_generation_service", "role_generation_writer", "GRANT rds_iam"} {
-		require.Contains(t, script, want)
+}
+
+func TestSecretsBrokerNamesItsServicesInAPreview(t *testing.T) {
+	for _, row := range []struct {
+		name, kind string
+		want       []string
+	}{
+		{"a webhook listener", "webhook-listener", []string{exampleWebhookEntry, "dispatch/example-machine", "role-service/-"}},
+		{"a listener", "listener", []string{"listener/example-machine", "dispatch/example-machine", "role-service/-"}},
+		{"no hub", "", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := natsBrokerArgs()
+			if args.NatsServices[0].Kind = row.kind; row.kind == "" {
+				args = minimalBrokerArgs()
+			}
+			args.VpcId, args.SubnetIds = pulumi.String("vpc-example"), subnetList("subnet-a", "subnet-b")
+			m := newBrokerMocks(t)
+			m.Preview = true
+			resp, err := pulumitest.Construct(t, m, secretsBrokerType, "agent-secrets", inputs(t, *args, fromUpstream), true, map[tokens.Package]p.ProviderReference{
+				"aws":     {Urn: resource.URN(providerURN), ID: "example-aws-id"},
+				"command": {Urn: "urn:pulumi:s::p::pulumi:providers:command::example-command", ID: "example-command-id"},
+			})
+			require.NoError(t, err)
+			require.Equal(t, row.want, outputValue(resp.State.Get("natsServiceNames")))
+		})
 	}
-	requireRegistered(t, children, "command:local:Command", "agent-secrets-authority-bootstrap")
 }
 
 func TestSecretsBrokerWithoutNatsRendersNoAuthService(t *testing.T) {
@@ -86,7 +107,6 @@ func TestSecretsBrokerWithoutNatsRendersNoAuthService(t *testing.T) {
 	for name := range renderedTaskOf(t, children, "agent-secrets-broker-task").env("agent-secrets-broker") {
 		require.False(t, strings.HasPrefix(name, "BROKER_NATS_") || name == "BROKER_AWS_STS_ISSUER", "%s is set with no hub", name)
 	}
-	require.NotContains(t, children, "agent-secrets-authority-bootstrap")
 }
 
 func TestSecretsBrokerRefusesNatsSettingsItCannotServe(t *testing.T) {
@@ -103,7 +123,12 @@ func TestSecretsBrokerRefusesNatsSettingsItCannotServe(t *testing.T) {
 		}},
 		{"a kind no AWS service is", "natsServices[0]", func(a *envoyaws.SecretsBrokerArgs) { a.NatsServices[0].Kind = "daemon" }},
 		{"a listener on no machine", "natsServices[0]", func(a *envoyaws.SecretsBrokerArgs) { a.NatsServices[0].MachineId = "" }},
-		{"the topology on a machine", "natsServices[2]", func(a *envoyaws.SecretsBrokerArgs) { a.NatsServices[2].MachineId = "example-machine" }},
+		{"a Dispatch by a name no subject holds", "natsServices[1]", func(a *envoyaws.SecretsBrokerArgs) { a.NatsServices[1].MachineId = "example.machine" }},
+		{"two listeners on one machine", "natsServices[1]", func(a *envoyaws.SecretsBrokerArgs) {
+			a.NatsServices[1] = envoyaws.SecretsBrokerNatsServiceArgs{Kind: "listener", MachineId: "example-machine", RoleArn: pulumi.String(dispatchRoleArn)}
+			a.NatsServices[0].Kind = "webhook-listener"
+		}},
+		{"the role service on a machine", "natsServices[2]", func(a *envoyaws.SecretsBrokerArgs) { a.NatsServices[2].MachineId = "example-machine" }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := natsBrokerArgs()
@@ -112,42 +137,4 @@ func TestSecretsBrokerRefusesNatsSettingsItCannotServe(t *testing.T) {
 			requireInputError(t, err, row.input)
 		})
 	}
-}
-
-func TestSecretsBrokerOutputsTheAuthoritysWayIn(t *testing.T) {
-	outputsOf := func(t *testing.T, args *envoyaws.SecretsBrokerArgs) (map[string]string, map[string]pulumitest.Registration) {
-		t.Helper()
-		m := defaultBrokerMocks(t)
-		var out map[string]string
-		require.NoError(t, m.Run(func(ctx *pulumi.Context) error {
-			awsp, err := aws.NewProvider(ctx, "dispatch-aws", &aws.ProviderArgs{Region: pulumi.String(oracleRegion)})
-			if err != nil {
-				return err
-			}
-			cmd, err := command.NewProvider(ctx, "dispatch-command", nil)
-			if err != nil {
-				return err
-			}
-			b, err := envoyaws.NewSecretsBroker(ctx, "agent-secrets", args, pulumi.Providers(awsp, cmd))
-			if err != nil {
-				return err
-			}
-			out, err = awaitOutputs(ctx, map[string]pulumi.StringOutput{
-				"authorityEndpoint": b.AuthorityEndpoint, "authorityResourceId": b.AuthorityResourceId,
-				"authoritySecurityGroupId": b.AuthoritySecurityGroupId,
-			})
-			return err
-		}))
-		return out, brokerChildren(t, m)
-	}
-	out, children := outputsOf(t, natsBrokerArgs())
-	database := inputsOf(t, children, "agent-secrets-database-ingress-task")["securityGroupId"]
-	require.NotEmpty(t, database)
-	require.Equal(t, database, out["authoritySecurityGroupId"], "the store's own group, which the provisioning job's rules open")
-	require.Equal(t, "agent-secrets-aurora.cluster-test."+oracleRegion+".rds.amazonaws.com", out["authorityEndpoint"])
-	require.Equal(t, "cluster-agent-secrets-aurora", out["authorityResourceId"])
-
-	out, _ = outputsOf(t, minimalBrokerArgs())
-	require.Equal(t, map[string]string{"authorityEndpoint": "", "authorityResourceId": "", "authoritySecurityGroupId": ""}, out,
-		"with no hub there is no authority")
 }

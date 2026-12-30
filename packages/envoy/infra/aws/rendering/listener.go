@@ -201,7 +201,7 @@ func ListenerContainerDefinitions(c ListenerContainer) (string, error) {
 	if c.Env.NatsAudience != "" {
 		reader := tokenReader{}
 		listener = append(listener, core.Field{Key: "mountPoints", Value: []core.Object{reader.mount()}}, reader.dependsOn())
-		containers = append(containers, TokenWriter{Image: c.Image, Audience: c.Env.NatsAudience, LogGroup: c.LogGroup, Region: c.Region, Essential: true}.container())
+		containers = append(containers, TokenWriter{Image: c.Image, Audience: c.Env.NatsAudience, LogGroup: c.LogGroup, Region: c.Region}.container())
 	}
 	listener = append(listener,
 		core.Field{Key: "healthCheck", Value: healthCheck(

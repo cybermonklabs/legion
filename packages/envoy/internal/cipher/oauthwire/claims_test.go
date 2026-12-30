@@ -16,7 +16,7 @@ var storedClaims = []string{
 	"account_issuer", "account_subject", "credential_created_at", "as_of", "held_for", "ci",
 	"credential_id", "operator", "record_id", "host", "dispatch_scopes", "act",
 	"introspectors", "person_pod", "sandbox_uid",
-	"actor_uid", "owner", "binding_generation",
+	"actor_uid", "owner", "binding_generation", "legion_owner",
 }
 
 type claimRow struct {
@@ -46,6 +46,12 @@ func claimRows() []claimRow {
 		typed: oauthwire.Claims{Session: "pilot-session", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopeNamed,
 			Projects: []string{"ACME"}, LegacyProject: "ACME", ActorUID: "actor-uid", Owner: "example-session", BindingGeneration: 3},
 		stored: `{"session":"pilot-session","person":"ada@example.com","service":"","project_scope":"named","projects":"ACME","project":"ACME","actor_uid":"actor-uid","owner":"example-session","binding_generation":3}`,
+	}, {
+		name:   "a Legion role's token: its owner stands apart from an actor's",
+		claims: []string{"legion_owner"},
+		typed: oauthwire.Claims{Session: "legion-acme-acme-1-implementer", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopeNamed,
+			Projects: []string{"ACME"}, LegacyProject: "ACME", LegionOwner: "legion-acme"},
+		stored: legionRoleStored,
 	}, {
 		name:   "a read entry's token: an empty person and an empty list are held, not missing",
 		claims: []string{"person", "service", "projects"},
@@ -144,6 +150,23 @@ func claimRows() []claimRow {
 		typed:  oauthwire.Claims{},
 		stored: `{}`,
 	}}
+}
+
+const legionRoleStored = `{"session":"legion-acme-acme-1-implementer","person":"ada@example.com","service":"","project_scope":"named","projects":"ACME","project":"ACME","legion_owner":"legion-acme"}`
+
+func TestAReaderWithoutTheLegionOwnerClaimTakesALegionRolesToken(t *testing.T) {
+	t.Parallel()
+	stored := decodeObject(t, []byte(legionRoleStored))
+	read, err := oauthwire.ReadClaims(stored)
+	if err != nil || read.Session != "legion-acme-acme-1-implementer" || !slices.Equal(read.Projects, []string{"ACME"}) || read.Owner != "" {
+		t.Fatalf("ReadClaims = %+v, %v, want the role's token with no actor's owner", read, err)
+	}
+	stored["owner"] = stored["legion_owner"]
+	delete(stored, "legion_owner")
+	var malformed *oauthwire.ClaimsError
+	if _, err := oauthwire.ReadClaims(stored); !errors.As(err, &malformed) || !malformed.Names("binding_generation") {
+		t.Errorf("ReadClaims of the same owner under an actor's key = %v, want it malformed: an actor's owner needs its generation", err)
+	}
 }
 
 func TestEveryClaimFieldHasARoundTripRow(t *testing.T) {
@@ -260,6 +283,7 @@ func malformedClaims() []malformedClaim {
 		{"person_pod", "a string rather than a Boolean", "true"},
 		{"actor_uid", "a number", 1.0},
 		{"owner", "a list", []any{"example-session"}},
+		{"legion_owner", "a number", 1.0},
 		{"binding_generation", "a fraction", 1.5},
 	}
 }

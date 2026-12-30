@@ -597,12 +597,6 @@ func flowControlPair(services []ContextService) []DisjointPair {
 	}}
 }
 
-// placements are where step places each occupant: ClickHouse's reader in its own account, each
-// store account's operator user in it and the hold's census user in the system account, catch-up's
-// and fan-out's kinds in their accounts, the intake receiver in INTAKE, the diagnostic readers in
-// CLIENTS until the containment cut gives them JETSTREAM's reader account, and every other
-// admitted kind, the capture reader under its own CONNECT user among them, every session and every
-// static user in CLIENTS.
 func placements(step Step, storeAccounts []string) []Placement {
 	place := func(kind, user, account string) Placement {
 		return Placement{Occupant: Occupant{Kind: kind, User: user}, Account: account}
@@ -637,6 +631,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))
 	}
 	return append(p, place(natsgrant.KindCaptureRead, natscred.CaptureReadUser, ClientsAccount),
+		place(natsgrant.KindRoleService, natscred.RoleServiceUser, ClientsAccount),
 		place(KindSession, "", ClientsAccount), place(KindStatic, "", ClientsAccount))
 }
 

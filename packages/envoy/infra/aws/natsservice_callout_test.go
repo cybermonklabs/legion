@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
@@ -110,6 +111,27 @@ func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, m.Types(), taskDefinitionType)
 	})
+}
+
+func TestNatsServiceWithTheBucketsUserWaitsUntilItIsSteady(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		edit func(a *envoyaws.NatsServiceArgs)
+		want any
+	}{
+		{"with the buckets user", func(a *envoyaws.NatsServiceArgs) { a.BucketsNkey = keyBuckets }, true},
+		{"told not to", func(a *envoyaws.NatsServiceArgs) {
+			a.BucketsNkey, a.WaitForSteadyState = keyBuckets, pulumi.BoolRef(false)
+		}, false},
+		{"without the buckets user", func(*envoyaws.NatsServiceArgs) {}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := calloutNatsService()
+			row.edit(args)
+			_, children := runNats(t, args)
+			require.Equal(t, row.want, inputsOf(t, children, "example-nats-service")["waitForSteadyState"])
+		})
+	}
 }
 
 func TestNatsServiceRefusesANoAuthUserBesideTheCallout(t *testing.T) {

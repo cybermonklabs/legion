@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { access, constants, lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { connect, createConnection, createServer } from "node:net";
 import { join } from "node:path";
@@ -8,7 +8,18 @@ import { createInterface } from "node:readline";
 import { type DpopKey, dpopKeyOf } from "../../../cipher-client/src/dpop";
 import { BrokerTokenClient } from "../../../cipher-client/src/token-client";
 import { SUBJECT_TOKEN_TYPE_KUBERNETES } from "../../../cipher-client/src/wire";
+import { contextId } from "../../../contracts/src/envoy-native-context";
+import {
+  type CanonicalScope,
+  encodeRoleSendRequest,
+  roleSendSubject,
+  roleServiceReplyPrefix,
+} from "../../../contracts/src/envoy-native-role-service";
+import type { RequestCredential } from "../../../envoy-client/src/bearer";
 import { brokerCredential, heldTokenFor } from "../../../envoy-client/src/broker-credential";
+import { createConsumerDelivery } from "../../../envoy-client/src/consumer-delivery";
+import { connectListenerRelay } from "../../../envoy-client/src/listener-relay";
+import { brokerNatsCredential } from "../../../envoy-client/src/nats-credential";
 import { createEnvoyClient } from "../../../envoy-client/src/transport";
 
 const REPLY = "reply ";
@@ -16,6 +27,7 @@ const JWT = /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+/;
 const ANSWER_CHARS = 2000;
 const SAID_CHARS = 300;
 const WAIT_MS = 30_000;
+const ROLE_SEND_WAIT_MS = 15_000;
 const SCAN_MS = 5 * 60_000;
 const DIRS_PER_FIND = 500;
 const LARGEST_READ = 1 << 20;
@@ -60,11 +72,21 @@ function thumbprint(key: DpopKey): string {
   return createHash("sha256").update(JSON.stringify({ crv, kty, x, y })).digest("base64url");
 }
 
+const ANONYMOUS: RequestCredential = {
+  scheme: "Bearer",
+  headers: () => ({}),
+  secret: () => "",
+};
+
+function credentialOf(session: string): RequestCredential {
+  return env["NATS_AUTH"] === "broker" ? brokerCredential(env, session) : ANONYMOUS;
+}
+
 async function call(op: Op): Promise<Reply> {
   const session = text(op, "session");
   const url = text(op, "url");
   const method = typeof op["method"] === "string" ? op["method"] : "GET";
-  const credential = brokerCredential(env, session);
+  const credential = credentialOf(session);
   const headers = new Headers(await credential.headers(method, url));
   const init: RequestInit = { method, headers, signal: AbortSignal.timeout(WAIT_MS) };
   if (op["body"] !== undefined) {
@@ -92,7 +114,7 @@ async function register(op: Op): Promise<Reply> {
   const client = createEnvoyClient({
     baseUrl: text(op, "url"),
     fetch,
-    credential: brokerCredential(env, session),
+    credential: credentialOf(session),
     retry: false,
     timeoutMs: WAIT_MS,
   });
@@ -150,7 +172,6 @@ async function files(op: Op): Promise<Reply> {
 function found(args: string[]): Promise<string[]> {
   const { promise, resolve, reject } = Promise.withResolvers<string[]>();
   execFile("find", args, { maxBuffer: 256 << 20, timeout: SCAN_MS }, (error, stdout) => {
-    // find exits 1 where it may not enter a directory, which an unprivileged scan always meets.
     if (error !== null && (error.killed || error.code !== 1)) {
       reject(new Error(`find failed: ${error.message}`));
       return;
@@ -160,13 +181,6 @@ function found(args: string[]): Promise<string[]> {
   return promise;
 }
 
-// The files this process's user could have made or written in this run, read up to LARGEST_READ
-// each. It makes a file only in a directory it can write, and it can take write away from no
-// directory but its own, so its files are in the directories it can write or owns: the first pass
-// lists those, which reads directory entries alone and stats no file. In them the second pass
-// takes each file the user owns, and each file of another owner it can write whose ctime is past
-// `since`, since a write moves a file's ctime and nobody can set it back: a machine's thousands of
-// files every user may write, but nobody wrote in this run, are not read.
 async function scan(op: Op): Promise<Reply> {
   const tokens = texts(op, "tokens");
   const since = op["since"];
@@ -177,8 +191,6 @@ async function scan(op: Op): Promise<Reply> {
   const owned = ["-uid", String(uid)];
   const roots = texts(op, "roots");
   for (const root of roots) {
-    // find answers a missing root as it answers a directory it may not enter, which would shrink
-    // the scan without a word.
     if (!(await lstat(root)).isDirectory()) throw new Error(`the root ${root} is no directory`);
   }
   const began = Date.now();
@@ -188,7 +200,6 @@ async function scan(op: Op): Promise<Reply> {
     ...["-xdev", "(", ...pruned, ")", "-prune", "-o"],
     ...["-type", "d", "(", ...owned, "-o", "-writable", ")", "-print0"],
   ]);
-  // A root on the file system of another, such as /tmp on that of /, lists its directories twice.
   const dirs = [...new Set(listing)];
   const listed = Date.now() - began;
   const sizes = new Map<string, number>();
@@ -250,6 +261,19 @@ async function read(op: Op): Promise<Reply> {
     try {
       await readFile(path);
       results.push({ path, code: "read" });
+    } catch (error) {
+      results.push({ path, code: errorCode(error) });
+    }
+  }
+  return { results };
+}
+
+async function enter(op: Op): Promise<Reply> {
+  const results: Reply[] = [];
+  for (const path of texts(op, "paths")) {
+    try {
+      await access(path, constants.X_OK);
+      results.push({ path, code: "entered" });
     } catch (error) {
       results.push({ path, code: errorCode(error) });
     }
@@ -356,6 +380,288 @@ async function otherKey(op: Op): Promise<Reply> {
   const own = dpopKeyOf(generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey, "own");
   const other = dpopKeyOf(generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey, "other");
   return { otherKey: await tradeAs(session, own, other), ownKey: await tradeAs(session, own, own) };
+}
+
+async function receive(op: Op): Promise<Reply> {
+  const session = text(op, "session");
+  const url = text(op, "url");
+  const wanted = text(op, "text");
+  const quietMs = Number(op["quietMs"] ?? 0);
+  const credential = credentialOf(session);
+  const relay = await connectListenerRelay(
+    {
+      url,
+      session,
+      credential,
+      outage: { refused: (error) => process.stderr.write(`${String(error)}\n`) },
+      log: (line) => process.stderr.write(`${line}\n`),
+    },
+    AbortSignal.timeout(WAIT_MS)
+  );
+  const first = Promise.withResolvers<void>();
+  const messages: string[] = [];
+  const timer = setTimeout(
+    () => first.reject(new Error(`${session} received no message that holds ${wanted}`)),
+    WAIT_MS
+  );
+  const delivery = createConsumerDelivery({
+    sessionID: session,
+    host: {
+      deliver: (frame) => {
+        if (frame.data.includes(wanted)) {
+          messages.push(frame.data);
+          first.resolve();
+        }
+        frame.done();
+      },
+      gap: (notice) => first.reject(new Error(notice.message)),
+      log: (line) => process.stderr.write(`${line}\n`),
+    },
+    publish: (reply, body) => relay.publish(reply, new TextEncoder().encode(body)),
+    ledger: { delivered: () => false, liveFailed: async () => true },
+    persist: () => true,
+  });
+  const subscription = relay.subscribe(delivery.subject);
+  void (async () => {
+    try {
+      for await (const message of subscription) delivery.receive(message);
+    } catch (error) {
+      first.reject(error);
+    }
+  })();
+  try {
+    await relay.flush();
+    const client = createEnvoyClient({
+      baseUrl: url,
+      fetch,
+      credential,
+      retry: false,
+      timeoutMs: WAIT_MS,
+    });
+    const registered = await client.subscribe({
+      sessionID: session,
+      directory: setting("HOME"),
+      topics: [],
+      port: 0,
+      title: "Setup role holder",
+      capabilities: ["steer"],
+      driving: true,
+      delivery: delivery.registration(),
+      plugin: { name: "one-machine-compose-role-send", version: "0.0.0" },
+    });
+    delivery.answered(registered.delivery);
+    await first.promise;
+    await new Promise((resolve) => setTimeout(resolve, quietMs));
+    await relay.flush();
+    return { messages };
+  } finally {
+    clearTimeout(timer);
+    delivery.close();
+    subscription.unsubscribe();
+    await relay.close();
+  }
+}
+
+type HubEvent =
+  | { readonly kind: "message"; readonly headers: string; readonly body: string }
+  | { readonly kind: "refusal"; readonly line: string }
+  | { readonly kind: "pong" }
+  | { readonly kind: "ended"; readonly why: string };
+
+interface Hub {
+  readonly token: string;
+  send(...parts: readonly (string | Uint8Array)[]): void;
+  next(): Promise<HubEvent>;
+  close(): void;
+}
+
+async function connectHub(session: string, server: string, boundMs: number): Promise<Hub> {
+  const credential = brokerNatsCredential(env, session);
+  await credential.ready({ boundMs });
+  const token = heldTokenFor(env, session)?.token.accessToken ?? "";
+  const address = new URL(server);
+  const socket = connect({ host: address.hostname, port: Number(address.port) });
+  const events: HubEvent[] = [];
+  let waiting: ((event: HubEvent) => void) | undefined;
+  const emit = (event: HubEvent): void => {
+    const waiter = waiting;
+    waiting = undefined;
+    if (waiter === undefined) events.push(event);
+    else waiter(event);
+  };
+  const ended = (why: string): void => emit({ kind: "ended", why });
+  let pending = Buffer.alloc(0);
+  let message: { readonly headers: number; readonly total: number } | undefined;
+  let greeted = false;
+  const line = (text: string): void => {
+    if (text.startsWith("INFO ")) {
+      if (greeted) return;
+      greeted = true;
+      const { nonce } = JSON.parse(text.slice(5)) as { nonce?: string };
+      const options = {
+        verbose: false,
+        pedantic: false,
+        protocol: 1,
+        headers: true,
+        no_responders: true,
+        lang: "typescript",
+        version: "0.0.0",
+        name: `setup-proof-${session}`,
+        ...credential.authenticator(nonce),
+      };
+      socket.write(`CONNECT ${JSON.stringify(options)}\r\nPING\r\n`);
+    } else if (text === "PING") {
+      socket.write("PONG\r\n");
+    } else if (text === "PONG") {
+      emit({ kind: "pong" });
+    } else if (text.startsWith("-ERR")) {
+      emit({ kind: "refusal", line: text });
+    } else if (text.startsWith("MSG ") || text.startsWith("HMSG ")) {
+      const fields = text.split(" ");
+      message = {
+        headers: text.startsWith("HMSG ") ? Number(fields.at(-2)) : 0,
+        total: Number(fields.at(-1)),
+      };
+    }
+  };
+  socket.setTimeout(boundMs, () => ended("ETIMEDOUT"));
+  socket.on("error", (error) => ended(errorCode(error)));
+  socket.on("close", () => ended("closed"));
+  socket.on("data", (chunk: Buffer) => {
+    pending = Buffer.concat([pending, chunk]);
+    for (;;) {
+      if (message !== undefined) {
+        if (pending.length < message.total + 2) return;
+        emit({
+          kind: "message",
+          headers: pending.subarray(0, message.headers).toString("utf8").trim(),
+          body: pending.subarray(message.headers, message.total).toString("utf8"),
+        });
+        pending = pending.subarray(message.total + 2);
+        message = undefined;
+        continue;
+      }
+      const end = pending.indexOf("\r\n");
+      if (end < 0) return;
+      const read = pending.subarray(0, end).toString("utf8");
+      pending = pending.subarray(end + 2);
+      line(read);
+    }
+  });
+  const hub: Hub = {
+    token,
+    send: (...parts) => {
+      for (const part of parts) socket.write(part);
+    },
+    next: () => {
+      const event = events.shift();
+      if (event !== undefined) return Promise.resolve(event);
+      const { promise, resolve } = Promise.withResolvers<HubEvent>();
+      waiting = resolve;
+      return promise;
+    },
+    close: () => socket.destroy(),
+  };
+  const admitted = await hub.next();
+  if (admitted.kind !== "pong") {
+    hub.close();
+    throw new Error(`the hub did not admit ${session}: ${JSON.stringify(admitted)}`);
+  }
+  return hub;
+}
+
+function scopeOf(projects: readonly string[]): CanonicalScope {
+  return {
+    scope: "public",
+    read_only: false,
+    approve_only: false,
+    projects: [...projects],
+    owner: "",
+    binding_generation: 0,
+  };
+}
+
+function contextOf(session: string, scope: CanonicalScope): string {
+  return contextId(
+    session,
+    scope.scope,
+    scope.read_only,
+    scope.projects,
+    scope.owner,
+    scope.binding_generation
+  );
+}
+
+async function roleSend(op: Op): Promise<Reply> {
+  const session = text(op, "session");
+  const project = text(op, "project");
+  const role = text(op, "role");
+  const publication = text(op, "publication");
+  const scope = scopeOf(texts(op, "projects"));
+  const subjectOf = typeof op["subjectOf"] === "string" ? op["subjectOf"] : session;
+  const source = typeof op["source"] === "string" ? op["source"] : session;
+  const body = Buffer.from(
+    encodeRoleSendRequest({
+      publication_id: publication,
+      role,
+      project,
+      projects: [project],
+      envelope: JSON.stringify({
+        event_id: randomUUID(),
+        source: "agent",
+        source_event_id: publication,
+        source_session: source,
+        topic: `notifications.role.${project}.${role}`,
+        dedupe_key: publication,
+        issued_at: Date.now(),
+        payload_summary: text(op, "message"),
+        trace_id: publication,
+      }),
+      delivery_mode: "ordinary",
+      authority: { scope },
+    })
+  );
+  const subject = roleSendSubject("session", subjectOf, contextOf(subjectOf, scope));
+  const reply = `${roleServiceReplyPrefix("session", session, contextOf(session, scope))}.${randomUUID()}`;
+  const hub = await connectHub(session, text(op, "server"), ROLE_SEND_WAIT_MS);
+  const began = Date.now();
+  try {
+    hub.send(`SUB ${reply} 1\r\n`, `PUB ${subject} ${reply} ${body.length}\r\n`, body, "\r\n");
+    for (;;) {
+      const event = await hub.next();
+      if (event.kind === "pong") continue;
+      return {
+        subject,
+        reply,
+        token: createHash("sha256").update(hub.token).digest("hex").slice(0, 16),
+        ms: Date.now() - began,
+        answer: event.kind === "message" ? event.body : "",
+        headers: event.kind === "message" ? event.headers : "",
+        error: event.kind === "refusal" ? event.line : event.kind === "ended" ? event.why : "",
+      };
+    }
+  } finally {
+    hub.close();
+  }
+}
+
+async function hubRefusals(op: Op): Promise<Reply> {
+  const session = text(op, "session");
+  const hub = await connectHub(session, text(op, "server"), WAIT_MS);
+  const refusals: string[] = [];
+  try {
+    for (const command of texts(op, "commands")) hub.send(`${command}\r\n`);
+    hub.send("PING\r\n");
+    for (;;) {
+      const event = await hub.next();
+      if (event.kind === "refusal") refusals.push(event.line);
+      else if (event.kind === "ended")
+        throw new Error(`the hub ended the connection: ${event.why}`);
+      else if (event.kind === "pong") return { refusals };
+    }
+  } finally {
+    hub.close();
+  }
 }
 
 function nats(op: Op): Promise<Reply> {
@@ -466,9 +772,13 @@ const OPS: Readonly<Record<string, (op: Op) => Promise<Reply>>> = {
   files,
   scan,
   read,
+  enter,
   reach,
   bind,
   "other-key": otherKey,
+  receive,
+  "role-send": roleSend,
+  "hub-refusals": hubRefusals,
   nats,
   groups,
   postgres,

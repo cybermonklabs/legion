@@ -2,18 +2,19 @@
 // setup (packages/envoy/deploy/compose/single-node.compose.yml) that need code.
 //
 // `init`, the one container of the setup that runs as root, gives each of the setup's named
-// volumes the setup's uid and mode 0700, since Docker makes a new volume owned by root. It writes
-// each secret only where none is there: the auth callout's seeds, the seed of the hub's static user
-// buckets (whose grant the topology service's does not widen to), the issuer's ES256 key and a
-// password for each database user, each in the volume of the one service that reads it, mode
-// 0600. A secret counts as there only where it parses, and each is written to a temporary file,
-// synced, renamed and its directory synced, since a lost key or password does not come back. It
-// renders the hub's configuration at each run (core.Authorization.ServerConfig, which
-// `envoy-infra render nats-config` prints), so a later release's hub settings reach an installed
-// machine. A run over what an earlier run wrote changes no byte.
+// volumes and everything in it to the setup's uid, since Docker makes a new volume owned by root
+// and a hub that ran as root left its files as root's. It writes each secret only where none is
+// there: the auth callout's seeds, the seed of the hub's static user buckets, the issuer's ES256
+// key and the passwords of Postgres's superuser and of the auth service's user, each in the volume
+// of the one service that reads it, mode 0600. A secret counts as there only where it parses, and
+// each is written to a temporary file, synced, renamed and its directory synced, since a lost key
+// or password does not come back. It renders the hub's configuration at each run
+// (core.Authorization.ServerConfig, which `envoy-infra render nats-config` prints), so a later
+// release's hub settings reach an installed machine. A run over what an earlier run wrote changes
+// no byte.
 //
-// `database` (database.go) then makes the databases and the users and sets each password from its
-// file, at each run.
+// `database` then makes the auth service's database and its user and sets the user's password from
+// its file, at each run.
 package singlenode
 
 import (
@@ -34,6 +35,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/nats-io/nkeys"
 
@@ -43,13 +45,14 @@ import (
 
 const usageText = `usage: envoy-infra single-node init --owner <uid>:<gid> --hub-config <dir> --callout-keys <dir>
            --buckets-seed <dir> --issuer-key <file> --superuser-database <dir> --broker-database <dir>
-           --provision-database <dir> --role-service-database <dir> [--volume <dir>]...
-       envoy-infra single-node database --address <postgres URL> --broker-database <dir>
-           --provision-database <dir> --role-service-database <dir> [--wait <d>]
+           [--volume <dir>]...
+       envoy-infra single-node database --address <postgres URL> --broker-database <dir> [--wait <d>]
   init writes each secret of the one-machine setup that is not there, or does not parse, and
     renders the hub's configuration; a secret an earlier run wrote keeps its bytes, and every
-    file and volume gets its owner and mode again. Every file is mode 0600, owned by --owner,
+    file it writes gets its owner and mode again. Every such file is mode 0600, owned by --owner,
     the setup's uid, and every directory a flag names, and each --volume, mode 0700.
+  --volume gives a directory and everything in it to --owner: each file, directory and link whose
+    owner is another, and never what a link leads to. The files keep their modes.
   --hub-config gets rendered.conf, the hub's whole configuration (core.Authorization.ServerConfig,
     which envoy-infra render nats-config prints): the auth callout's public keys, the static user
     buckets, and JetStream's block; and nats.conf, which the hub runs: rendered.conf, with the
@@ -59,17 +62,13 @@ const usageText = `usage: envoy-infra single-node init --owner <uid>:<gid> --hub
     in as with exactly buckets.Grant() and which the callout does not judge; --issuer-key gets the
     token issuer's ES256 key (a PKCS #8 PEM P-256 key).
   --superuser-database gets password, Postgres's superuser password (POSTGRES_PASSWORD_FILE), and
-    pgpass, the same password for the database job; --broker-database, --provision-database and
-    --role-service-database each get pgpass, the password of the database user broker, of
-    role_generation and of role_service.
+    pgpass, the same password for the database job; --broker-database gets pgpass, the password of
+    the auth service's user broker.
   database signs in at --address, which names a password file (passfile=) and no password, and
-    makes the databases broker and role_generation, the users broker, role_generation (the owner
-    of role_generation, which makes the generation authority's tables) and role_service, and the
-    NOLOGIN role role_generation_writer, which role_service is a member of; it sets each user's
-    password from the pgpass of its directory, takes CONNECT and TEMPORARY on both databases from
-    PUBLIC, gives each database's CONNECT to its users alone and sets synchronous_commit on for
-    role_generation. A run over a made database changes nothing but a password its file changed.
-    It tries to sign in for --wait (2m unless given) while Postgres does not answer.
+    makes the database broker and the user broker, its owner; it sets the user's password from the
+    pgpass in --broker-database, takes CONNECT and TEMPORARY on the database from PUBLIC and gives
+    CONNECT to the user alone. A run over a made database changes nothing but a password its file
+    changed. It tries to sign in for --wait (2m unless given) while Postgres does not answer.
   Exit codes: 0 done; 1 a file could not be read or written, or a statement failed; 2 usage.
 `
 
@@ -77,11 +76,16 @@ const monitorAddress = "127.0.0.1:8222"
 
 const calloutServiceUser = "auth-service"
 
+const (
+	pgpassPrefix = "*:*:" + brokerDatabase + ":" + brokerUser + ":"
+	pgpassForm   = pgpassPrefix + "<64 hex digits>"
+)
+
 const hubHeader = "the one-machine setup's hub, rendered by envoy-infra single-node init from the auth callout's public keys"
 
 var (
 	passwordShape = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	pgpassShape   = regexp.MustCompile(`^\*:\*:([a-z_*]+):([a-z_]+):([0-9a-f]{64})\n$`)
+	pgpassShape   = regexp.MustCompile(`^` + regexp.QuoteMeta(pgpassPrefix) + `([0-9a-f]{64})\n$`)
 )
 
 // Command runs `envoy-infra single-node` with args, the words after "single-node", and returns
@@ -108,8 +112,6 @@ func Command(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&s.issuerKey, "issuer-key", "", "")
 	fs.StringVar(&s.superuser, "superuser-database", "", "")
 	fs.StringVar(&s.broker, "broker-database", "", "")
-	fs.StringVar(&s.provision, "provision-database", "", "")
-	fs.StringVar(&s.roleService, "role-service-database", "", "")
 	fs.Func("volume", "", func(dir string) error {
 		if dir == "" {
 			return errors.New("empty")
@@ -131,7 +133,7 @@ func Command(args []string, stdout, stderr io.Writer) int {
 	if fs.NArg() > 0 {
 		return usage(fmt.Sprintf("unexpected argument %q", fs.Arg(0)))
 	}
-	for _, required := range []string{s.hubConfig, s.callout, s.bucketsSeed, s.issuerKey, s.superuser, s.broker, s.provision, s.roleService} {
+	for _, required := range []string{s.hubConfig, s.callout, s.bucketsSeed, s.issuerKey, s.superuser, s.broker} {
 		if required == "" {
 			return usage("every flag but --volume is required")
 		}
@@ -161,28 +163,21 @@ func parseOwner(value string) (owner, error) {
 }
 
 type setup struct {
-	owner                                                                                 owner
-	hubConfig, callout, bucketsSeed, issuerKey, superuser, broker, provision, roleService string
-	volumes                                                                               []string
-	log                                                                                   io.Writer
-}
-
-type databaseUser struct {
-	dir, database, user string
-}
-
-func databaseUsers(broker, provision, roleService string) []databaseUser {
-	return []databaseUser{
-		{broker, brokerDatabase, brokerUser},
-		{provision, authorityDatabase, provisionUser},
-		{roleService, authorityDatabase, roleServiceUser},
-	}
+	owner                                                         owner
+	hubConfig, callout, bucketsSeed, issuerKey, superuser, broker string
+	volumes                                                       []string
+	log                                                           io.Writer
 }
 
 func (s setup) init() error {
-	dirs := append([]string{s.hubConfig, s.callout, s.bucketsSeed, filepath.Dir(s.issuerKey), s.superuser, s.broker, s.provision, s.roleService}, s.volumes...)
+	dirs := append([]string{s.hubConfig, s.callout, s.bucketsSeed, filepath.Dir(s.issuerKey), s.superuser, s.broker}, s.volumes...)
 	for _, dir := range dirs {
 		if err := own(dir, s.owner, 0o700); err != nil {
+			return err
+		}
+	}
+	for _, volume := range s.volumes {
+		if err := ownTree(volume, s.owner, os.Lchown); err != nil {
 			return err
 		}
 	}
@@ -261,21 +256,35 @@ func (s setup) init() error {
 	if err := s.render(filepath.Join(s.superuser, "pgpass"), []byte("*:*:*:"+superuserName+":"+superuser+"\n")); err != nil {
 		return err
 	}
-	for _, u := range databaseUsers(s.broker, s.provision, s.roleService) {
-		parse := func(raw []byte) (string, error) {
-			match := pgpassShape.FindSubmatch(raw)
-			if match == nil || string(match[1]) != u.database || string(match[2]) != u.user {
-				return "", fmt.Errorf("is not *:*:%s:%s:<64 hex digits>", u.database, u.user)
-			}
-			return string(match[3]), nil
+	parsePgpass := func(raw []byte) (string, error) {
+		match := pgpassShape.FindSubmatch(raw)
+		if match == nil {
+			return "", errors.New("is not " + pgpassForm)
 		}
-		if _, err := s.secret(filepath.Join(u.dir, "pgpass"), parse, func() ([]byte, error) {
-			return []byte("*:*:" + u.database + ":" + u.user + ":" + newPassword() + "\n"), nil
-		}); err != nil {
-			return err
-		}
+		return string(match[1]), nil
 	}
-	return nil
+	_, err = s.secret(filepath.Join(s.broker, "pgpass"), parsePgpass, func() ([]byte, error) {
+		return []byte(pgpassPrefix + newPassword() + "\n"), nil
+	})
+	return err
+}
+
+func ownTree(root string, o owner, lchown func(path string, uid, gid int) error) error {
+	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		var info fs.FileInfo
+		if err == nil {
+			info, err = entry.Info()
+		}
+		if err == nil {
+			if held := info.Sys().(*syscall.Stat_t); int(held.Uid) != o.uid || int(held.Gid) != o.gid {
+				err = lchown(path, o.uid, o.gid)
+			}
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("own %s: %w", path, err)
+		}
+		return nil
+	})
 }
 
 func own(path string, o owner, mode fs.FileMode) error {

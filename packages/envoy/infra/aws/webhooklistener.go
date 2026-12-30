@@ -25,8 +25,9 @@ type WebhookListenerArgs struct {
 	Image     string                  `pulumi:"image"`
 	Region    string                  `pulumi:"region,optional"`
 
-	NatsAudience    string             `pulumi:"natsAudience,optional"`
-	NatsProvisioned pulumi.StringInput `pulumi:"natsProvisioned,optional"`
+	NatsAudience     string                  `pulumi:"natsAudience,optional"`
+	NatsServiceNames pulumi.StringArrayInput `pulumi:"natsServiceNames,optional"`
+	NatsProvisioned  pulumi.StringInput      `pulumi:"natsProvisioned,optional"`
 
 	ApiTokenSecretArn       pulumi.StringInput    `pulumi:"apiTokenSecretArn,optional"`
 	ApiTokenSecretVersionId pulumi.StringInput    `pulumi:"apiTokenSecretVersionId,optional"`
@@ -265,6 +266,10 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		policies = append(policies, identity)
 	}
 
+	natsServiceNames := pulumi.StringArray{}.ToStringArrayOutput()
+	if args.NatsServiceNames != nil {
+		natsServiceNames = args.NatsServiceNames.ToStringArrayOutput()
+	}
 	region := resolveRegion(ctx, args.Region, invoke)
 	definitions := pulumi.All(
 		args.NatsUrls.ToStringArrayOutput(),
@@ -273,9 +278,15 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		webhookArns.ToStringMapOutput(),
 		seedArn,
 		region,
+		natsServiceNames,
 	).ApplyT(func(v []any) (string, error) {
 		natsUrls, logGroupName, tokenArn, webhookSecretArns, seed, region := v[0].([]string), v[1].(string), v[2].(string),
 			v[3].(map[string]string), v[4].(string), v[5].(string)
+		if args.NatsAudience != "" {
+			if err := rendering.CheckNatsListener(args.MachineID, args.Webhooks, v[6].([]string)); err != nil {
+				return "", fmt.Errorf("%s %s: %w", webhookListenerType, name, err)
+			}
+		}
 		c := rendering.ListenerContainer{
 			Image:             args.Image,
 			Env:               args.environment(natsUrls),
@@ -477,6 +488,12 @@ func (args *WebhookListenerArgs) validate() (bool, error) {
 	}
 	if args.NatsAudience != "" && args.SeedSecretArn != nil {
 		return false, core.InputErrorf("seedSecretArn", "seedSecretArn is given beside natsAudience: the listener connects to NATS with one credential, its task role's identity token through the auth service or a static user's seed")
+	}
+	if err := rendering.CheckOwnedInputs([]rendering.OwnedInput{{
+		Owner: rendering.Owner{Name: "natsAudience", Present: args.NatsAudience != "", Absent: "which is not given"},
+		Field: "natsServiceNames", Given: args.NatsServiceNames != nil, Set: args.NatsServiceNames != nil,
+	}}); err != nil {
+		return false, err
 	}
 	arns := args.webhookSecretArns()
 	inputs := make([]rendering.OwnedInput, len(rendering.Webhooks))

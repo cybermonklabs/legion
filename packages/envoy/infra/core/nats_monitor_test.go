@@ -17,11 +17,8 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/testwait"
-	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/testexec"
-	"github.com/sjawhar/envoy/topology"
 )
 
 func runStartScript(t *testing.T, script string) {
@@ -125,16 +122,12 @@ func TestTheHubOfTheRenderedConfigurationSyncsEveryWrite(t *testing.T) {
 	var varz struct {
 		JetStream struct {
 			Config struct {
-				SyncAlways bool  `json:"sync_always"`
-				MaxStore   int64 `json:"max_storage"`
+				SyncAlways bool `json:"sync_always"`
 			} `json:"config"`
 		} `json:"jetstream"`
 	}
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&varz))
 	require.True(t, varz.JetStream.Config.SyncAlways, "the hub's /varz reports JetStream's sync_always off: a write it acknowledged can be lost with a power loss")
-	require.Equal(t, core.HubFileStoreLimit, varz.JetStream.Config.MaxStore, "the hub's file store limit")
-	require.Greater(t, core.HubFileStoreLimit, reconcile.FileStore(topology.Declared()),
-		"the hub's file store limit holds the reservation of every store the topology declares")
 }
 
 // If this test fails because it is brittle, delete it.

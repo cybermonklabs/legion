@@ -99,6 +99,7 @@ go_test(
         "placement_test.go",
         "private_projects_test.go",
         "proof_frontier_test.go",
+        "publishers_test.go",
         "queue_test.go",
         "redial_test.go",
         "refusal_log_test.go",
@@ -115,7 +116,9 @@ go_test(
         anchored(GO_LIST + POSTGRES + CLUSTER),
         "-test.parallel=4",
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",
+    ],  # keep
     embed = [":natscallout"],
     race = "on",  # keep
     tags = ["resources:memory:1800"],  # keep

@@ -18,35 +18,20 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/pgdsn"
-	"github.com/sjawhar/envoy/rolegeneration"
 )
 
 const (
-	superuserName     = "postgres"
-	brokerUser        = "broker"
-	brokerDatabase    = "broker"
-	provisionUser     = "role_generation"
-	roleServiceUser   = "role_service"
-	authorityDatabase = "role_generation"
-	addressSetting    = "--address"
+	superuserName  = "postgres"
+	brokerUser     = "broker"
+	brokerDatabase = "broker"
+	addressSetting = "--address"
 )
-
-type names struct {
-	broker, provision, roleService, writer, brokerDatabase, authorityDatabase string
-}
-
-var setupNames = names{
-	broker: brokerUser, provision: provisionUser, roleService: roleServiceUser, writer: rolegeneration.WriterRole,
-	brokerDatabase: brokerDatabase, authorityDatabase: authorityDatabase,
-}
 
 func databaseCommand(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("envoy-infra single-node database", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	address := fs.String("address", "", "")
 	broker := fs.String("broker-database", "", "")
-	provision := fs.String("provision-database", "", "")
-	roleService := fs.String("role-service-database", "", "")
 	wait := fs.Duration("wait", 2*time.Minute, "")
 	usage := func(problem string) int {
 		_, _ = fmt.Fprintf(stderr, "envoy-infra single-node database: %s\n%s", problem, usageText)
@@ -59,8 +44,8 @@ func databaseCommand(args []string, stdout, stderr io.Writer) int {
 		}
 		return usage(err.Error())
 	}
-	if fs.NArg() > 0 || *address == "" || *broker == "" || *provision == "" || *roleService == "" || *wait < 0 {
-		return usage("--address, --broker-database, --provision-database and --role-service-database are required, and --wait is 0 or more")
+	if fs.NArg() > 0 || *address == "" || *broker == "" || *wait < 0 {
+		return usage("--address and --broker-database are required, and --wait is 0 or more")
 	}
 	if err := pgdsn.Refusal(addressSetting, *address); err != nil {
 		return usage(err.Error())
@@ -72,13 +57,9 @@ func databaseCommand(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "envoy-infra single-node database: %v\n", err)
 		return 1
 	}
-	passwords := map[string]string{}
-	for _, u := range databaseUsers(*broker, *provision, *roleService) {
-		password, err := readPassword(filepath.Join(u.dir, "pgpass"), u.database, u.user)
-		if err != nil {
-			return fail(err)
-		}
-		passwords[u.user] = password
+	password, err := readPassword(filepath.Join(*broker, "pgpass"))
+	if err != nil {
+		return fail(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *wait+time.Minute)
 	defer cancel()
@@ -87,22 +68,22 @@ func databaseCommand(args []string, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
-	if err := apply(ctx, conn, setupNames, passwords, stdout); err != nil {
+	if err := apply(ctx, conn, brokerUser, brokerDatabase, password, stdout); err != nil {
 		return fail(err)
 	}
 	return 0
 }
 
-func readPassword(path, database, user string) (string, error) {
+func readPassword(path string) (string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return "", fmt.Errorf("read %s: %w", path, err)
 	}
 	match := pgpassShape.FindSubmatch(raw)
-	if match == nil || string(match[1]) != database || string(match[2]) != user {
-		return "", fmt.Errorf("%s is not *:*:%s:%s:<64 hex digits>", path, database, user)
+	if match == nil {
+		return "", fmt.Errorf("%s is not %s", path, pgpassForm)
 	}
-	return string(match[3]), nil
+	return string(match[1]), nil
 }
 
 func connect(ctx context.Context, address string, wait time.Duration, log io.Writer) (*pgx.Conn, error) {
@@ -124,7 +105,7 @@ func connect(ctx context.Context, address string, wait time.Duration, log io.Wri
 	}
 }
 
-func apply(ctx context.Context, conn *pgx.Conn, n names, passwords map[string]string, log io.Writer) error {
+func apply(ctx context.Context, conn *pgx.Conn, user, database, password string, log io.Writer) error {
 	exec := func(statement string) error {
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("%s: %w", strings.SplitN(statement, " PASSWORD ", 2)[0], err)
@@ -136,70 +117,42 @@ func apply(ctx context.Context, conn *pgx.Conn, n names, passwords map[string]st
 		err := conn.QueryRow(ctx, "SELECT EXISTS ("+query+")", name).Scan(&found)
 		return found, err
 	}
-	role := func(name, attributes string) error {
-		found, err := exists("SELECT FROM pg_roles WHERE rolname = $1", name)
-		if err != nil {
-			return err
-		}
-		if !found {
-			if err := exec("CREATE ROLE " + ident(name)); err != nil {
-				return err
-			}
-			fmt.Fprintf(log, "made the role %s\n", name)
-		}
-		return exec("ALTER ROLE " + ident(name) + " " + attributes)
-	}
-	for _, user := range []struct{ role, password string }{
-		{n.broker, passwords[brokerUser]}, {n.provision, passwords[provisionUser]}, {n.roleService, passwords[roleServiceUser]},
-	} {
-		verifier, err := scramVerifier(user.password, derivedSalt(user.password))
-		if err != nil {
-			return err
-		}
-		if err := role(user.role, "LOGIN PASSWORD "+literal(verifier)); err != nil {
-			return err
-		}
-	}
-	if err := role(n.writer, "NOLOGIN"); err != nil {
+	verifier, err := scramVerifier(password, derivedSalt(password))
+	if err != nil {
 		return err
 	}
-	if err := exec("GRANT " + ident(n.writer) + " TO " + ident(n.roleService)); err != nil {
+	found, err := exists("SELECT FROM pg_roles WHERE rolname = $1", user)
+	if err != nil {
 		return err
 	}
-	for _, database := range []struct {
-		name, owner string
-		users       []string
-	}{
-		{n.brokerDatabase, n.broker, []string{n.broker}},
-		{n.authorityDatabase, n.provision, []string{n.provision, n.roleService}},
-	} {
-		found, err := exists("SELECT FROM pg_database WHERE datname = $1", database.name)
-		if err != nil {
+	if !found {
+		if err := exec("CREATE ROLE " + ident(user)); err != nil {
 			return err
 		}
-		if !found {
-			if err := exec("CREATE DATABASE " + ident(database.name) + " OWNER " + ident(database.owner)); err != nil {
-				return err
-			}
-			fmt.Fprintf(log, "made the database %s\n", database.name)
-		} else if err := exec("ALTER DATABASE " + ident(database.name) + " OWNER TO " + ident(database.owner)); err != nil {
-			return err
-		}
-		if err := exec("REVOKE CONNECT, TEMPORARY ON DATABASE " + ident(database.name) + " FROM PUBLIC"); err != nil {
-			return err
-		}
-		grantees := make([]string, len(database.users))
-		for i, user := range database.users {
-			grantees[i] = ident(user)
-		}
-		if err := exec("GRANT CONNECT ON DATABASE " + ident(database.name) + " TO " + strings.Join(grantees, ", ")); err != nil {
-			return err
-		}
+		fmt.Fprintf(log, "made the role %s\n", user)
 	}
-	if err := exec("ALTER DATABASE " + ident(n.authorityDatabase) + " SET synchronous_commit = on"); err != nil {
+	if err := exec("ALTER ROLE " + ident(user) + " LOGIN PASSWORD " + literal(verifier)); err != nil {
 		return err
 	}
-	fmt.Fprintf(log, "the databases %s and %s, their users and each password are set\n", n.brokerDatabase, n.authorityDatabase)
+	found, err = exists("SELECT FROM pg_database WHERE datname = $1", database)
+	if err != nil {
+		return err
+	}
+	if !found {
+		if err := exec("CREATE DATABASE " + ident(database) + " OWNER " + ident(user)); err != nil {
+			return err
+		}
+		fmt.Fprintf(log, "made the database %s\n", database)
+	} else if err := exec("ALTER DATABASE " + ident(database) + " OWNER TO " + ident(user)); err != nil {
+		return err
+	}
+	if err := exec("REVOKE CONNECT, TEMPORARY ON DATABASE " + ident(database) + " FROM PUBLIC"); err != nil {
+		return err
+	}
+	if err := exec("GRANT CONNECT ON DATABASE " + ident(database) + " TO " + ident(user)); err != nil {
+		return err
+	}
+	fmt.Fprintf(log, "the database %s, its user %s and the user's password are set\n", database, user)
 	return nil
 }
 

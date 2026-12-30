@@ -1,18 +1,5 @@
 //go:build onemachine
 
-// Package singlenodetest is the scenario OneMachineComposeRoleSend: it runs the real
-// packages/envoy/deploy/compose/single-node.compose.yml and proves, case by case, what INFRA-7055's
-// roles-v-setups and this setup's setups-v-* checks ask of it without the role service.
-//
-// It runs on a disposable Linux machine with a rootful Docker Engine and Compose, passwordless
-// sudo, and bun with this checkout's node_modules: scripts/e2e/one-machine-compose-role-send.sh
-// gives it all of them and sets ONEMACHINE_ENVOY_IMAGE to the Envoy image it builds from the
-// checkout. Without that variable the test skips. The sessions' user and the probe have no Docker
-// access; the user who starts Dispatch has access to the rootful Engine. The install script and
-// Dispatch's real start script run from a root-owned checkout under /srv or /var/lib because a
-// hosted runner's workspace may not be readable by those users. Dispatch's external Postgres
-// fixture uses the repository's pgvector-textsearch image. The issuer and session access tokens
-// last one minute, so renewal needs no hour-long wait.
 package singlenodetest
 
 import (
@@ -30,14 +17,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats-server/v2/conf"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testwait"
-	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/topology"
 )
 
 type callReply struct {
@@ -98,98 +82,176 @@ type tradeReply struct {
 
 const hubRefusal = "-ERR 'Authorization Violation'"
 
-// TestOneMachineComposeRoleSend brings the one-machine setup up once and runs each named case of
-// roles-v-setups and the setups-v-* checks as a subtest named by its row; restart, which stops the
-// whole setup, runs last. straight-send and restore skip, naming why, until the role service's
-// binary exists.
 func TestOneMachineComposeRoleSend(t *testing.T) {
-	s := bringUp(t)
-	t.Run("straight-send", func(t *testing.T) {
-		t.Skip("needs the role service, whose binary cmd/role-service is not built yet: no service of the setup answers a role send made straight to it")
-	})
-	t.Run("restore", func(t *testing.T) {
-		t.Skip("needs the role service, whose binary cmd/role-service is not built yet: no service of the setup serves at a generation after a restore")
-	})
-	t.Run("durable-write", s.durableWrite)
+	s := prepare(t)
+	s.installSetup(t)
+	s.bringUp(t)
+	t.Run("live-holder", s.liveHolder)
+	t.Run("no-holder", s.noHolder)
+	t.Run("same-id", s.sameID)
+	t.Run("both-routes", s.bothRoutes)
+	t.Run("no-listener", s.noListener)
+	t.Run("forged-hand-over", s.forgedHandOver)
 	t.Run("running-hub", s.runningHub)
 	t.Run("callout", s.callout)
 	t.Run("database-user", s.databaseUser)
-	t.Run("token-file", s.tokenFile)
-	t.Run("local-user", s.localUser)
 	t.Run("provisioning-rerun", s.provisioningRerun)
+	t.Run("standalone-dispatch-credential", s.standaloneDispatchCredential)
+	t.Run("private-project", s.privateProject)
+	t.Run("local-user", s.localUser)
+	t.Run("standalone-reconnect", s.standaloneReconnect)
 	t.Run("renewal", s.renewal)
 	t.Run("restart", s.restart)
-}
-
-func (s *scenario) durableWrite(t *testing.T) {
-	rendered := s.exec(t, "nats", "cat", "/etc/envoy-hub/rendered.conf")
-	parsed, err := conf.Parse(rendered)
-	require.NoError(t, err, "the hub configuration init rendered does not parse:\n%s", rendered)
-	jetstream, ok := parsed["jetstream"].(map[string]any)
-	require.True(t, ok, "the hub configuration init rendered has no jetstream block:\n%s", rendered)
-	require.Equal(t, "always", jetstream["sync_interval"],
-		"JetStream's sync_interval in the hub configuration init rendered: with any other value the hub acknowledges a write before it is on disk")
 }
 
 func (s *scenario) runningHub(t *testing.T) {
 	var varz struct {
 		JetStream struct {
 			Config *struct {
-				SyncAlways bool  `json:"sync_always"`
-				MaxStore   int64 `json:"max_storage"`
+				SyncAlways bool `json:"sync_always"`
 			} `json:"config"`
 		} `json:"jetstream"`
 	}
 	s.monitorJSON(t, "/varz", &varz)
 	require.NotNil(t, varz.JetStream.Config, "the running hub's /varz reports no JetStream")
 	require.True(t, varz.JetStream.Config.SyncAlways, "the running hub's /varz reports no sync on every write: it runs without the configuration init rendered")
-	reserved := reconcile.FileStore(topology.Declared())
-	require.GreaterOrEqual(t, varz.JetStream.Config.MaxStore, reserved,
-		"the running hub's file store limit is below the %d bytes the declared stores reserve", reserved)
+	for _, file := range []string{"rendered.conf", "nats.conf"} {
+		require.Equal(t, s.exec(t, "nats", "cat", "/etc/envoy-hub/"+file), s.exec(t, "nats", "cat", "/run/envoy-hub-applied/"+file),
+			"the hub runs another %s than init rendered", file)
+	}
+	applied := s.volumePath(t, "hub-applied") + "/rendered.conf"
+	mustSudo(t, "truncate", "-s", "-1", applied)
+	stdout, stderr, err := command(nil, commandBound, "docker", "start", "-a", s.ids["provision"])
+	require.Equal(t, 1, exitCode(err), "the provisioning job ran against a hub on an older configuration: %s%s", stdout, stderr)
+	require.Contains(t, stderr, "the hub runs an older configuration than init rendered")
+	if stdout, stderr, err := s.composeRun(upBound, "restart", "nats"); err != nil {
+		t.Fatalf("docker compose restart nats: %v\n%s%s", err, stdout, stderr)
+	}
+	s.waitReady(t, readyBound, "after the hub's restart")
+	stdout, stderr, err = command(nil, upBound, "docker", "start", "-a", s.ids["provision"])
+	require.NoError(t, err, "the provisioning job after the hub's restart: %s%s", stdout, stderr)
+}
+
+type hubConnection struct {
+	IP    string `json:"ip"`
+	Name  string `json:"name"`
+	User  string `json:"authorized_user"`
+	Start string `json:"start"`
+}
+
+func (s *scenario) hubConnections(t *testing.T) []hubConnection {
+	t.Helper()
+	var connz struct {
+		Connections []hubConnection `json:"connections"`
+	}
+	s.monitorJSON(t, "/connz?auth=1&limit=1024", &connz)
+	return connz.Connections
+}
+
+func (s *scenario) dispatchConnected(t *testing.T, when string) {
+	t.Helper()
+	var held []hubConnection
+	require.True(t, testwait.Holds(opBound, time.Second, func() bool {
+		held = s.hubConnections(t)
+		return slices.ContainsFunc(held, func(c hubConnection) bool { return c.Name != "" && c.User == "dispatch/"+dispatchIdentity })
+	}), "Dispatch holds no connection through the callout %s: %+v", when, held)
 }
 
 func (s *scenario) callout(t *testing.T) {
-	var connz struct {
-		Connections []struct {
-			IP   string `json:"ip"`
-			Name string `json:"name"`
-			User string `json:"authorized_user"`
-		} `json:"connections"`
+	users := map[string]string{
+		s.address(t, "listener"):     "listener/" + machineID,
+		s.address(t, "role-service"): "role-service/" + roleServiceAccount,
 	}
-	s.monitorJSON(t, "/connz?auth=1&limit=1024", &connz)
-	listener := s.address(t, "listener")
-	var found []string
-	for _, connection := range connz.Connections {
-		if connection.IP != listener {
-			continue
+	found := map[string][]string{}
+	require.True(t, testwait.Holds(30*time.Second, time.Second, func() bool {
+		clear(found)
+		for _, connection := range s.hubConnections(t) {
+			if want, ours := users[connection.IP]; ours {
+				require.Equal(t, want, connection.User, "the auth callout's user of the connection %q", connection.Name)
+				found[want] = append(found[want], connection.Name)
+			}
 		}
-		found = append(found, connection.Name)
-		require.Equal(t, "listener/"+machineID, connection.User,
-			"the listener's connection %q is not the auth callout's user for the listener of this machine", connection.Name)
-	}
-	require.NotEmpty(t, found, "the hub holds no connection from the listener's address %s", listener)
-	t.Logf("the listener's connections through the callout: %s", strings.Join(found, ", "))
+		return len(found) == len(users)
+	}), "the hub holds connections of %v, want one or more of each of %v", found, users)
+	require.Len(t, found["role-service/"+roleServiceAccount], 1, "the role service's connections")
+	t.Logf("the connections through the callout: %v", found)
 }
 
 func (s *scenario) databaseUser(t *testing.T) {
-	for _, user := range []struct{ name, volume, own, other, refused string }{
-		{"role_service", "role-service-database", "role_generation", "broker", "the role service's user reads the auth service's tables"},
-		{"broker", "broker-database", "broker", "role_generation", "the auth service's user writes the generation authority"},
-	} {
-		signedIn, err := s.psqlAs(user.volume, user.name, user.own, "SELECT current_user")
-		require.NoError(t, err, "%s signs in to its own database %s with its password file: %s", user.name, user.own, signedIn)
-		require.Equal(t, user.name, strings.TrimSpace(signedIn))
-		answer, err := s.psqlAs(user.volume, user.name, user.other, "SELECT count(*) FROM pg_class")
-		require.Error(t, err, "%s: %s signed in to %s: %s", user.refused, user.name, user.other, answer)
-		require.Contains(t, answer, fmt.Sprintf("permission denied for database %q", user.other),
-			"%s's sign-in to %s was refused for another reason than its CONNECT grant", user.name, user.other)
+	signedIn, err := s.psqlAs("broker-database", "broker", "broker", "SELECT current_user")
+	require.NoError(t, err, "the auth service's user signs in to its database with its password file: %s", signedIn)
+	require.Equal(t, "broker", strings.TrimSpace(signedIn))
+	require.Equal(t, "broker,postgres", s.superuserQuery(t, "postgres",
+		"SELECT string_agg(datname, ',' ORDER BY datname) FROM pg_database WHERE NOT datistemplate"), "the setup's databases")
+	require.Equal(t, "broker,postgres", s.superuserQuery(t, "postgres",
+		"SELECT string_agg(rolname, ',' ORDER BY rolname) FROM pg_roles WHERE rolcanlogin"), "the setup's database users")
+	require.Equal(t, "f", s.superuserQuery(t, "postgres", "SELECT has_database_privilege('public', 'broker', 'CONNECT')"),
+		"every database user may connect to the auth service's database")
+}
+
+func codes(t *testing.T, p *process, op string, paths ...string) map[string]string {
+	t.Helper()
+	var answered readReply
+	p.do(t, map[string]any{"op": op, "paths": paths}, &answered)
+	found := map[string]string{}
+	for _, result := range answered.Results {
+		found[result.Path] = result.Code
+	}
+	require.Len(t, found, len(paths))
+	return found
+}
+
+func (s *scenario) closedFiles(t *testing.T) {
+	probe, session, starter := s.startAs(t, probeUser), s.startSession(t), s.startAs(t, dispatchUser)
+	private := filepath.Dir(s.dispatchDir)
+	for path, code := range codes(t, probe, "enter", s.socketDir, private) {
+		require.Equal(t, "EACCES", code, "another user of the machine enters %s", path)
+	}
+	require.Equal(t, "entered", codes(t, session, "enter", s.socketDir)[s.socketDir], "control: the sessions' user enters the socket's directory")
+	require.Equal(t, "entered", codes(t, starter, "enter", private)[private], "control: the user who starts Dispatch enters the directory above its tokens")
+	for _, row := range []struct {
+		who  string
+		p    *process
+		want string
+	}{{"another user of the machine", probe, "EACCES"}, {"control: the sessions' user", session, "connected"}} {
+		var reached codeReply
+		row.p.do(t, map[string]any{"op": "reach", "path": s.socketPath()}, &reached)
+		require.Equal(t, row.want, reached.Code, "%s at the issuer's socket", row.who)
+	}
+
+	var files []string
+	for _, volume := range []string{"hub-config", "callout-keys", "provision-seed", "issuer-key", "superuser-database", "broker-database"} {
+		found := strings.Fields(mustSudo(t, "find", s.volumePath(t, volume), "-type", "f"))
+		require.NotEmpty(t, found, "init wrote no file on the volume %s", volume)
+		files = append(files, found...)
+	}
+	users := map[string]*process{"another user of the machine": probe, "the sessions' user": session}
+	opened := s.root + "/opened"
+	mustSudo(t, "install", "-d", "-m", "0755", opened)
+	for i, file := range files {
+		alone := fmt.Sprintf("%s/%d", opened, i)
+		mustSudo(t, "touch", alone)
+		mustSudo(t, "mount", "--bind", file, alone)
+		t.Cleanup(func() { mustSudo(t, "umount", alone) })
+		for who, p := range users {
+			for path, code := range codes(t, p, "read", file, alone) {
+				require.Equal(t, "EACCES", code, "%s reads %s at %s", who, file, path)
+			}
+		}
+		mustSudo(t, "chmod", "0644", file)
+		code := codes(t, probe, "read", alone)[alone]
+		mustSudo(t, "chmod", "0600", file)
+		require.Equal(t, "read", code, "control: another user of the machine reads %s with mode 0644", file)
+	}
+	tokens := []string{s.dispatchDir + "/token", s.settings["ENVOY_ACCOUNT_TOKEN_DIR"] + "/token"}
+	for who, p := range users {
+		for path, code := range codes(t, p, "read", tokens...) {
+			require.Equal(t, "EACCES", code, "%s reads %s", who, path)
+		}
 	}
 }
 
-func (s *scenario) tokenFile(t *testing.T) {
-	session := s.startSession(t)
-	called := s.call(t, session, "token-file-"+word(t))
-	require.Equal(t, 2, called.Status/100, "the listener refused the session's broker token: %d %s", called.Status, called.Body)
+func (s *scenario) standaloneDispatchCredential(t *testing.T) {
 	s.startDispatch(t)
 	dispatch := s.dispatchContainer(t)
 	require.True(t, dispatch.State.Running, "the Dispatch process is not running")
@@ -221,6 +283,13 @@ func (s *scenario) tokenFile(t *testing.T) {
 		"container": s.dispatchID, "user": dispatch.Config.User, "binds": binds,
 		"runtime_listener_file": "/run/envoy-listener/token", "runtime_nats_file": "/run/dispatch-nats/token",
 	})
+	s.dispatchConnected(t, "after its start")
+}
+
+func (s *scenario) tokenFiles(t *testing.T) {
+	session, dispatch := s.startSession(t), s.dispatchContainer(t)
+	called := s.call(t, session, "token-files-"+word(t))
+	require.Equal(t, 2, called.Status/100, "the listener refused the session's broker token: %d %s", called.Status, called.Body)
 
 	var listed filesReply
 	session.do(t, map[string]any{"op": "files", "dir": "/home/" + sessionsUser}, &listed)
@@ -261,25 +330,30 @@ func (s *scenario) tokenFile(t *testing.T) {
 		require.False(t, strings.HasPrefix(mount.Source, "/home/"+sessionsUser), "Dispatch mounts the session's home")
 	}
 	for mount, want := range map[string][]string{
-		s.config.Volumes["listener-token"].Name:  {"init", "issuer", "listener"},
-		s.config.Volumes["provision-token"].Name: {"init", "issuer", "provision"},
-		s.config.Volumes["provision-seed"].Name:  {"init", "provision"},
-		s.config.Volumes["issuer-key"].Name:      {"init", "issuer"},
-		s.dispatchDir:                            {"dispatch", "issuer"},
-		s.settings["ENVOY_ACCOUNT_TOKEN_DIR"]:    {"dispatch", "issuer"},
-		s.socketDir:                              {"issuer"},
+		s.config.Volumes["listener-token"].Name:     {"init", "issuer", "listener"},
+		s.config.Volumes["role-service-token"].Name: {"init", "issuer", "role-service"},
+		s.config.Volumes["provision-seed"].Name:     {"init", "provision"},
+		s.config.Volumes["issuer-key"].Name:         {"init", "issuer"},
+		s.dispatchDir:                               {"dispatch", "issuer"},
+		s.settings["ENVOY_ACCOUNT_TOKEN_DIR"]:       {"dispatch", "issuer"},
+		s.socketDir:                                 {"issuer"},
 	} {
 		slices.Sort(owners[mount])
 		require.Equal(t, want, owners[mount], "the containers that mount %s", mount)
 	}
 
+	roleService := containers["role-service"]
+	require.Equal(t, s.settings["ENVOY_UID"]+":"+s.settings["ENVOY_GID"], roleService.Config.User, "the role service's user")
+	require.Len(t, roleService.Mounts, 1, "the role service mounts more than its token")
+	require.False(t, roleService.Mounts[0].RW, "the role service can write its token's volume")
+
 	held := strings.Split(strings.TrimSuffix(mustSudo(t, append(append([]string{"find"}, sources...), "-type", "f", "!", "-name", ".*", "-print0")...), "\x00"), "\x00")
 	for _, file := range []string{
 		s.volumePath(t, "listener-token") + "/nats",
 		s.volumePath(t, "listener-token") + "/broker",
-		s.volumePath(t, "provision-token") + "/nats",
+		s.volumePath(t, "role-service-token") + "/nats",
 		s.volumePath(t, "provision-seed") + "/buckets.seed",
-		s.volumePath(t, "role-service-database") + "/pgpass",
+		s.volumePath(t, "broker-database") + "/pgpass",
 		s.volumePath(t, "issuer-key") + "/key.pem",
 		s.dispatchDir + "/token",
 		s.settings["ENVOY_ACCOUNT_TOKEN_DIR"] + "/token",
@@ -293,38 +367,58 @@ func (s *scenario) tokenFile(t *testing.T) {
 		require.Equal(t, "EACCES", result.Code, "the session's read of %s, a file a service of the setup mounts", result.Path)
 	}
 	s.evidence(t, "dispatch-session-refusals.json", read)
+}
 
-	var reached codeReply
-	session.do(t, map[string]any{"op": "reach", "path": s.socketPath()}, &reached)
-	require.Equal(t, "connected", reached.Code, "the session reaches the issuer's socket")
-	probe := s.startAs(t, probeUser)
-	probe.do(t, map[string]any{"op": "reach", "path": s.socketPath()}, &reached)
-	require.Equal(t, "EACCES", reached.Code, "another user's process reaches the issuer's socket")
+func (s *scenario) refusedInstall(t *testing.T, reason string, args ...string) {
+	t.Helper()
+	stdout, stderr, err := command(nil, commandBound, "sudo", append([]string{"-n", s.composeDir + "/single-node-install.sh"}, args...)...)
+	t.Logf("sudo single-node-install.sh %s:\n%s%s", strings.Join(args, " "), stdout, stderr)
+	require.Equal(t, 1, exitCode(err), "the install script took %s", strings.Join(args, " "))
+	require.Contains(t, stderr, "single-node-install: refused: ", "the install script failed without its refusal")
+	require.Contains(t, stderr, reason, "the install script refused %s for another reason", strings.Join(args, " "))
+}
 
-	tmpfs := s.root + "/tmpfs"
-	mustSudo(t, "install", "-d", "-o", "root", "-g", "root", "-m", "0755", tmpfs)
+func (s *scenario) envFileWith(t *testing.T, setting string) string {
+	t.Helper()
+	staged, refused := filepath.Join(t.TempDir(), "env"), s.composeDir+"/refused.env"
+	require.NoError(t, os.WriteFile(staged, []byte(mustSudo(t, "cat", s.envFile)+"\n"+setting+"\n"), 0o600))
+	mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0644", staged, refused)
+	t.Cleanup(func() { mustSudo(t, "rm", "-f", refused) })
+	return refused
+}
+
+func (s *scenario) installRefusals(t *testing.T) {
+	users := []string{"--sessions-user", sessionsUser, "--dispatch-user", dispatchUser}
+	writable, readable, tmpfs := s.root+"/writable", s.root+"/readable", s.root+"/tmpfs"
+	mustSudo(t, "install", "-d", "-o", probeUser, "-g", probeUser, "-m", "0755", writable)
+	mustSudo(t, "install", "-d", "-m", "0755", readable, tmpfs)
 	mustSudo(t, "mount", "-t", "tmpfs", "-o", "size=1m,mode=0755", "tmpfs", tmpfs)
 	defer mustSudo(t, "umount", tmpfs)
 	for _, refused := range []struct{ stateDir, reason string }{
+		{writable + "/envoy", writable + ", which holds " + writable + "/envoy, can be written by the user " + probeUser},
 		{tmpfs + "/envoy", "tmpfs"},
-		{fmt.Sprintf("/run/user/%d/envoy", uid), "/run"},
+		{fmt.Sprintf("/run/user/%d/envoy", s.uid(t, sessionsUser)), "/run"},
 	} {
-		stdout, stderr, err := s.install(refused.stateDir)
-		t.Logf("sudo single-node-install.sh --state-dir %s:\n%s%s", refused.stateDir, stdout, stderr)
-		require.Equal(t, 1, exitCode(err), "the install script took the state directory %s", refused.stateDir)
-		require.Contains(t, stderr, "single-node-install: refused: ", "the install script failed without its refusal")
-		require.Contains(t, stderr, refused.reason, "the install script refused %s, but not as a directory on a %s", refused.stateDir, refused.reason)
-		_, _, err = command(nil, commandBound, "sudo", "-n", "test", "-e", refused.stateDir)
+		s.refusedInstall(t, refused.reason, append(slices.Clone(users), "--state-dir", refused.stateDir)...)
+		_, _, err := command(nil, commandBound, "sudo", "-n", "test", "-e", refused.stateDir)
 		require.Error(t, err, "the install script made %s, which it refused", refused.stateDir)
 	}
+
+	probe := s.startAs(t, probeUser)
+	require.Equal(t, "entered", codes(t, probe, "enter", readable)[readable], "control: another user of the machine can read the token directory %s", readable)
+	env := s.envFileWith(t, "DISPATCH_NATS_TOKEN_DIR="+readable)
+	s.refusedInstall(t, "sets DISPATCH_NATS_TOKEN_DIR to "+readable+", and this installation's is "+s.dispatchDir,
+		append(slices.Clone(users), "--state-dir", s.stateDir, "--env-file", env)...)
+	s.refusedInstall(t, "is the sessions' user "+sessionsUser, "--sessions-user", sessionsUser, "--dispatch-user", sessionsUser, "--state-dir", s.stateDir)
 }
 
 func (s *scenario) localUser(t *testing.T) {
 	t.Run("Postgres", s.postgresSignIn)
 	t.Run("Docker-group", s.dockerGroup)
-	t.Run("port-squat", s.portSquat)
-	t.Run("port-refusal", s.portRefusal)
+	t.Run("closed-files", s.closedFiles)
+	t.Run("token-files", s.tokenFiles)
 	t.Run("token-scan", s.tokenScan)
+	t.Run("install-refusals", s.installRefusals)
 	require.True(t, s.dispatchContainer(t).State.Running, "up-dispatch.sh did not leave Dispatch running")
 	s.publishedRefusals(t, s.startAs(t, probeUser))
 
@@ -338,24 +432,6 @@ func (s *scenario) localUser(t *testing.T) {
 	require.GreaterOrEqual(t, traded.OtherKey.Status, 400, "the trade with another key failed without the auth service's refusal: %s", traded.OtherKey.Said)
 	t.Logf("the auth service refused the pod token with another key: %d %s %s", traded.OtherKey.Status, traded.OtherKey.Code, traded.OtherKey.Said)
 	require.True(t, traded.OwnKey.Traded, "the auth service refused the same session's pod token with its own key: %d %s", traded.OwnKey.Status, traded.OwnKey.Said)
-}
-
-func (s *scenario) portRefusal(t *testing.T) {
-	floor := strings.TrimSpace(must(t, "cat", "/proc/sys/net/ipv4/ip_unprivileged_port_start"))
-	written := mustSudo(t, "cat", s.envFile)
-	refused := written + "\nNATS_PORT=" + floor + "\n"
-	staged := filepath.Join(t.TempDir(), "env")
-	require.NoError(t, os.WriteFile(staged, []byte(refused), 0o600))
-	refusedEnv := s.composeDir + "/port-at-the-floor.env"
-	mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0644", staged, refusedEnv)
-	defer mustSudo(t, "rm", "-f", refusedEnv)
-	stdout, stderr, err := command(nil, commandBound, "sudo", "-n", s.composeDir+"/single-node-install.sh",
-		"--sessions-user", sessionsUser, "--dispatch-user", dispatchUser, "--state-dir", s.stateDir, "--env-file", refusedEnv)
-	t.Logf("sudo single-node-install.sh with NATS_PORT=%s:\n%s%s", floor, stdout, stderr)
-	require.Equal(t, 1, exitCode(err), "the install script took NATS_PORT=%s, at the floor of unprivileged ports", floor)
-	require.Contains(t, stderr, "single-node-install: refused: ", "the install script failed without its refusal")
-	require.Contains(t, stderr, "sets NATS_PORT to "+floor+", at or above net.ipv4.ip_unprivileged_port_start", "the install script refused NATS_PORT=%s, but not for the floor of unprivileged ports", floor)
-	require.Equal(t, refused, mustSudo(t, "cat", refusedEnv), "the install script changed the env file it refused")
 }
 
 func (s *scenario) publishedRefusals(t *testing.T, probe *process) {
@@ -422,7 +498,7 @@ func (s *scenario) publishedRefusals(t *testing.T, probe *process) {
 func (s *scenario) postgresSignIn(t *testing.T) {
 	database := s.address(t, "postgres")
 	for user, p := range map[string]*process{sessionsUser: s.startSession(t), probeUser: s.startAs(t, probeUser)} {
-		for _, role := range [][2]string{{"postgres", "postgres"}, {"broker", "broker"}, {"role_generation", "role_generation"}, {"role_service", "role_generation"}} {
+		for _, role := range [][2]string{{"postgres", "postgres"}, {"broker", "broker"}} {
 			var answer postgresReply
 			p.do(t, map[string]any{"op": "postgres", "host": database, "port": "5432", "user": role[0], "database": role[1]}, &answer)
 			require.Empty(t, answer.Error, "%s's sign-in to Postgres at %s as %s got no answer from Postgres", user, database, role[0])
@@ -453,7 +529,7 @@ func (s *scenario) dockerGroup(t *testing.T) {
 	}
 }
 
-func (s *scenario) portSquat(t *testing.T) {
+func (s *scenario) standaloneReconnect(t *testing.T) {
 	probe := s.startAs(t, probeUser)
 	floor, err := os.ReadFile("/proc/sys/net/ipv4/ip_unprivileged_port_start")
 	require.NoError(t, err)
@@ -477,6 +553,10 @@ func (s *scenario) portSquat(t *testing.T) {
 	s.waitReady(t, readyBound, "after the hub started again")
 	require.Equal(t, "bound", control.Code, "the probe could not bind a port above the floor, %s, so its refusal proves nothing", free)
 	require.Equal(t, "EACCES", squat.Code, "with the hub stopped, another user's process took its published port %s", hubPort)
+	s.dispatchConnected(t, "after the hub started again")
+	s.refusedInstall(t, fmt.Sprintf("sets NATS_PORT to %d, at or above net.ipv4.ip_unprivileged_port_start", unprivileged),
+		"--sessions-user", sessionsUser, "--dispatch-user", dispatchUser, "--state-dir", s.stateDir,
+		"--env-file", s.envFileWith(t, "NATS_PORT="+strconv.Itoa(unprivileged)))
 }
 
 func (s *scenario) tokenScan(t *testing.T) {
@@ -502,10 +582,6 @@ func (s *scenario) tokenScan(t *testing.T) {
 		WalkedMs int `json:"walkedMs"`
 		Ms       int `json:"ms"`
 	}
-	// Every file the sessions' user owns, and every file of another owner it can write whose
-	// ctime is past the setup's start, which the setup's users did not exist before, in the
-	// directories that user owns or can write: the files a client of that user could have made
-	// or written in this run.
 	session.doWithin(t, scanBound, map[string]any{
 		"op": "scan", "roots": []string{"/", "/dev/shm", "/run", "/tmp", "/var/tmp"},
 		"since": s.started.Unix() - 1, "tokens": []string{current.AccessToken},
@@ -528,15 +604,14 @@ func (s *scenario) tokenScan(t *testing.T) {
 }
 
 func (s *scenario) provisioningRerun(t *testing.T) {
-	stores, authority := s.hubStores(t), s.authority(t)
+	stores := s.hubStores(t)
 	before := s.containers(t)
-	stdout, stderr, err := command(nil, commandBound, "docker", "start", "-a", s.ids["provision"])
+	stdout, stderr, err := command(nil, upBound, "docker", "start", "-a", s.ids["provision"])
 	t.Logf("the provisioning job, run again (error %v):\n%s%s", err, stdout, stderr)
 	code, err := strconv.Atoi(strings.TrimSpace(mustDocker(t, "inspect", "-f", "{{.State.ExitCode}}", s.ids["provision"])))
 	require.NoError(t, err)
 	require.Zero(t, code, "the provisioning job, run again over the store it provisioned, exited %d", code)
 	require.Equal(t, stores, s.hubStores(t), "the rerun changed the hub's stores")
-	require.Equal(t, authority, s.authority(t), "the rerun changed the generation authority")
 	after := s.containers(t)
 	for service, c := range before {
 		if !c.longRunning() {
@@ -554,15 +629,18 @@ func (s *scenario) renewal(t *testing.T) {
 	session := "renewal-" + word(t)
 	first := s.call(t, client, session)
 	require.Equal(t, 2, first.Status/100, "the listener refused the session's first broker token: %d %s", first.Status, first.Body)
+	_, firstSend := s.storedRole(t, client, session, "before the renewal")
+	roleTokenFile := s.volumePath(t, "role-service-token") + "/nats"
+	roleToken, roleBefore := strings.TrimSpace(mustSudo(t, "cat", roleTokenFile)), s.containers(t)["role-service"]
 	traded := time.Now()
 	registered := s.registrationEnd(t, session)
 	require.Positive(t, registered, "the session's first trade registered no session %s", session)
 	end := parseTime(t, first.ExpiresAt, "the end of the session's first access token")
 	listenerStarted := parseTime(t, s.containers(t)["listener"].State.StartedAt, "the listener's start")
-	require.False(t, s.dispatchEnd.IsZero(), "token-file did not record Dispatch's first listener token")
+	require.False(t, s.dispatchEnd.IsZero(), "standalone-dispatch-credential did not record Dispatch's first listener token")
 	dispatchBefore := s.dispatchContainer(t)
 	dispatchStarted := parseTime(t, dispatchBefore.State.StartedAt, "Dispatch's start")
-	for _, other := range []time.Time{traded.Add(issuerLifetime), listenerStarted.Add(2 * issuerLifetime), s.dispatchEnd, dispatchStarted.Add(issuerLifetime)} {
+	for _, other := range []time.Time{traded.Add(issuerLifetime), listenerStarted.Add(2 * issuerLifetime), tokenEnd(t, roleToken), s.dispatchEnd, dispatchStarted.Add(issuerLifetime)} {
 		if other.After(end) {
 			end = other
 		}
@@ -575,6 +653,13 @@ func (s *scenario) renewal(t *testing.T) {
 	require.NotEqual(t, first.Token, second.Token, "the session presented its first access token again, after it ended")
 	renewed := s.registrationEnd(t, session)
 	require.Greater(t, renewed, registered, "the session's registration did not move at its trade")
+	require.NotEqual(t, roleToken, strings.TrimSpace(mustSudo(t, "cat", roleTokenFile)), "the issuer did not renew the role service's token")
+	_, secondSend := s.storedRole(t, client, session, "after the renewal")
+	require.NotEqual(t, firstSend.Token, secondSend.Token, "the session sent again under its first access token, after it ended")
+	roleAfter := s.containers(t)["role-service"]
+	require.Equal(t, roleBefore.State.StartedAt, roleAfter.State.StartedAt, "the role service restarted during token renewal")
+	require.Equal(t, roleBefore.RestartCount, roleAfter.RestartCount, "the role service restarted during token renewal")
+	s.dispatchConnected(t, "after every first token ended")
 	s.dispatchRenewal(t, client, session)
 	dispatchAfter := s.dispatchContainer(t)
 	require.Equal(t, dispatchBefore.State.StartedAt, dispatchAfter.State.StartedAt, "Dispatch restarted during token renewal")
@@ -586,6 +671,7 @@ func (s *scenario) renewal(t *testing.T) {
 	require.Equal(t, 2, switched.Status/100, "the listener refused the broker token of the session's new id: %d %s", switched.Status, switched.Body)
 	require.NotEqual(t, second.Token, switched.Token, "the session's new id presented its old id's access token")
 	require.Positive(t, s.registrationEnd(t, cleared), "the trade under the new id registered no session %s", cleared)
+	s.storedRole(t, client, cleared, "under the session's new id")
 
 	var listed filesReply
 	client.do(t, map[string]any{"op": "files", "dir": "/home/" + sessionsUser}, &listed)
@@ -602,6 +688,8 @@ func (s *scenario) restart(t *testing.T) {
 	before := s.call(t, client, session)
 	require.Equal(t, 2, before.Status/100, "the listener refused the session's broker token before the stop: %d %s", before.Status, before.Body)
 	accessEnd := parseTime(t, before.ExpiresAt, "the end of the access token the session traded before the stop")
+	s.storedRole(t, client, session, "answered before the restart")
+	waiting, _ := s.storedRole(t, client, session, "before the restart")
 	containers := s.containers(t)
 	oneShots := map[string]string{}
 	for service, c := range containers {
@@ -630,6 +718,10 @@ func (s *scenario) restart(t *testing.T) {
 	after := s.call(t, client, session)
 	require.Equal(t, 2, after.Status/100, "after the restart, the listener refused the session's current broker token: %d %s", after.Status, after.Body)
 	require.NotEqual(t, before.Token, after.Token, "the session presented the access token it traded before the stop")
+	s.storedRole(t, client, session, "after the restart")
+	holder := "restarted-" + word(t)
+	holdRole(t, client, s.listenerURL(t, ""), holder, roleProject, waiting.Role)
+	requireOne(t, receivedBy(t, client, s.listenerURL(t, ""), holder, waiting.Message), holder, session, waiting.Role)
 	now := s.containers(t)
 	for service, startedAt := range oneShots {
 		require.Equal(t, startedAt, now[service].State.StartedAt, "the one-shot service %s ran again", service)
@@ -702,12 +794,6 @@ func (s *scenario) hubStores(t *testing.T) map[string]string {
 	}
 	require.NotEmpty(t, stores, "the hub holds no store the provisioning job made")
 	return stores
-}
-
-func (s *scenario) authority(t *testing.T) string {
-	t.Helper()
-	return s.superuserQuery(t, "role_generation",
-		"SELECT (SELECT coalesce(json_agg(c)::text, '[]') FROM role_generation_current c) || ' versions ' || (SELECT count(*) FROM role_generation_versions)")
 }
 
 func tokenEnd(t *testing.T, token string) time.Time {

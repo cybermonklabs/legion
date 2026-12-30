@@ -76,7 +76,8 @@ func requireTokenFromItsOwnWriter(t *testing.T, r renderedTask, reader, audience
 		"the writer names its own entry point, since the Envoy image's is the listener")
 	require.Equal(t, true, writer["essential"], "a dead writer restarts the service's task")
 	require.Equal(t, []any{map[string]any{"containerName": "nats-token-writer", "condition": "HEALTHY"}}, r.containers[reader]["dependsOn"])
-	for _, s := range r.containers[reader]["secrets"].([]any) {
+	secrets, _ := r.containers[reader]["secrets"].([]any)
+	for _, s := range secrets {
 		require.NotContains(t, s.(map[string]any)["name"], "NATS", "the definition holds no token")
 	}
 }

@@ -1,7 +1,6 @@
 package render
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -281,27 +280,43 @@ func secretsBrokerContainers(args []string, stdout, stderr io.Writer) int {
 	return c.print(stdout, rendering.BrokerContainerDefinitions(b))
 }
 
-func roleServiceProvisionContainers(args []string, stdout, stderr io.Writer) int {
-	c := newContainerFlags("role-service-provision-containers",
-		"--image <ref> --nats-url <url>... --nats-audience <aud> --authority-address <address> --buckets-seed-secret-arn <arn> --region <r> --log-group <g>", stderr,
+func roleServiceContainers(args []string, stdout, stderr io.Writer) int {
+	c := newContainerFlags("role-service-containers", "--image <ref> --nats-url <url>... --nats-audience <aud> --nats-service-name <kind>/<machine id>... --region <r> --log-group <g>", stderr,
 		append([]stringFlag{
-			{"nats-audience", "natsAudience", "natsAudience: the audience the job's token writer asks STS for"},
-			{"authority-address", "", "the generation authority's address, postgres://role_generation_provision@<authorityEndpoint>:5432/role_generation?sslmode=verify-full&sslrootcert=/etc/ssl/rds/global-bundle.pem in the component"},
-			{"buckets-seed-secret-arn", "bucketsSeedSecretArn", "bucketsSeedSecretArn: the secret holding the hub's buckets user's seed, which ECS injects"},
+			{"nats-audience", "natsAudience", "natsAudience: the audience the token writer asks STS for"},
 		}, commonContainerFlags...),
-		[]stringFlag{{"nats-url", "natsUrls", "natsUrls: one hub URL; give it once per URL"}})
-	if code, stop := c.parse(args, "image", "nats-url", "nats-audience", "authority-address", "buckets-seed-secret-arn", "region", "log-group"); stop {
+		[]stringFlag{
+			{"nats-url", "natsUrls", "natsUrls: one hub URL; give it once per URL"},
+			{"nats-service-name", "natsServiceNames", "natsServiceNames: one service the auth service admits, <kind>/<machine id>; give it once per service"},
+		})
+	if code, stop := c.parse(args, "image", "nats-url", "nats-audience", "nats-service-name", "region", "log-group"); stop {
 		return code
 	}
 	if err := rendering.CheckNatsAudience("natsAudience", c.get("nats-audience")); err != nil {
 		return c.s.refusedInput(err)
 	}
-	if strings.ContainsAny(c.get("authority-address"), "\r\n") {
-		return c.s.refused("authority-address", errors.New("holds a line break"))
+	definitions, err := rendering.RoleServiceContainerDefinitions(rendering.RoleService{
+		Image: c.get("image"), Audience: c.get("nats-audience"), NatsURLs: *c.lists["nats-url"],
+		Dispatches: rendering.DispatchesOf(*c.lists["nats-service-name"]), LogGroup: c.get("log-group"), Region: c.get("region"),
+	})
+	if err != nil {
+		return c.s.refusedInput(err)
+	}
+	return c.print(stdout, definitions)
+}
+
+func roleServiceProvisionContainers(args []string, stdout, stderr io.Writer) int {
+	c := newContainerFlags("role-service-provision-containers",
+		"--image <ref> --nats-url <url>... --buckets-seed-secret-arn <arn> --region <r> --log-group <g>", stderr,
+		append([]stringFlag{
+			{"buckets-seed-secret-arn", "bucketsSeedSecretArn", "bucketsSeedSecretArn: the secret holding the hub's buckets user's seed, which ECS injects"},
+		}, commonContainerFlags...),
+		[]stringFlag{{"nats-url", "natsUrls", "natsUrls: one hub URL; give it once per URL"}})
+	if code, stop := c.parse(args, "image", "nats-url", "buckets-seed-secret-arn", "region", "log-group"); stop {
+		return code
 	}
 	return c.print(stdout, rendering.ProvisionContainerDefinitions(rendering.Provision{
-		Image: c.get("image"), Audience: c.get("nats-audience"), NatsURLs: *c.lists["nats-url"],
-		AuthorityAddress: c.get("authority-address"), BucketsSeedArn: c.get("buckets-seed-secret-arn"),
+		Image: c.get("image"), NatsURLs: *c.lists["nats-url"], BucketsSeedArn: c.get("buckets-seed-secret-arn"),
 		LogGroup: c.get("log-group"), Region: c.get("region"),
 	}))
 }

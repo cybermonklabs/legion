@@ -43,24 +43,26 @@ what the command and the restore after `check` send, and nothing more (`buckets.
   again), and for each copied bucket `<B>`: `$JS.API.STREAM.INFO.KV_<B>` and
   `$JS.API.STREAM.CREATE.KV_<B>`, and for the restore after `check`, run as the same user
   (`nats stream restore --inbox-prefix=_INBOX_envoy_buckets`), `$JS.API.STREAM.RESTORE.KV_<B>`
-  and `$JS.SNAPSHOT.RESTORE.KV_<B>.*`. No stream update and no stream delete: `create` raises and
+  and `$JS.SNAPSHOT.RESTORE.KV_<B>.*`; and the info and create of `KV_envoy_private_projects`. No
+  stream update and no stream delete: `create` raises and
   changes no bucket, and `recreate` refuses before it connects;
 - subscribe `_INBOX_envoy_buckets.>` alone, the prefix its replies take: a user that subscribes
   `_INBOX.>` receives every other client's replies, sessions' push deliveries among them.
 
 This static user lasts until the cutover to the auth service's callout, which replaces it.
 The one-machine setup (`deploy/compose/single-node.compose.yml`) and the AWS components keep it on
-their hubs, beside the callout: the topology service's grant there does not reach the copied
-buckets, so each runs `buckets create` as its hub's static user `buckets` (`buckets.HubUser`, with
-exactly `buckets.Grant()` as its rules). Its key is one of the callout's `auth_users`, so the auth
-service never judges it, and the step that runs it has `NATS_NKEY_SEED_FILE` alone, no token.
+their hubs, beside the callout: each runs `buckets create` as its hub's static user `buckets`
+(`buckets.HubUser`, with exactly `buckets.Grant()` as its rules). Its key is one of the callout's
+`auth_users`, so the auth service never judges it.
 
 `create` makes every copied bucket that is absent (or each `--bucket`), at `--replicas` copies or
 else `ENVOY_NATS_REPLICAS` (each 1 to 5, and refused with exit 2 outside it), with the bucket's
 own configuration: `bus.CopiedBucketConfig` (`packages/envoy/internal/bus/stream.go`), the
 configuration the listeners' bus declares for it - file storage, one value a key, and the session
-bucket's 2 hours, the known sessions' 30 days and the CI state's 7 days of age. It reads each
-named bucket first, and changes no bucket that is there, so it can run again:
+bucket's 2 hours, the known sessions' 30 days and the CI state's 7 days of age. It also makes
+`envoy_private_projects`, as the [topology](topology.md) declares it, when `--bucket` names it: no
+listener copies that bucket, so a run that names no bucket leaves it out, and `check` refuses it.
+It reads each named bucket first, and changes no bucket that is there, so it can run again:
 
 - a bucket there at those copies with that configuration is present: the run prints
   `<bucket> present at <n> copies with its own configuration: left as it is` and exits 0;
