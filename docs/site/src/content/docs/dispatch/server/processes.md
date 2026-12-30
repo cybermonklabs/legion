@@ -236,7 +236,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   - The earlier build's message readers, such as its Agents page, show no post, reply, answer, edit or dismissal that this build writes.
     Each of those stays on the comment, and the earlier build shows a message as it was last written there, or as deleted.
     A reference count that the earlier build answers can include a direct post of this build, and it gives neither the post's text nor its id.
-    The earlier build's event log and live socket carry up to the first 32,000 characters of a direct post of this build, as they do for a direct message.
+    The earlier build's event log and live socket carry up to the first 32,000 characters of a direct post of this build to every signed-in caller.
+    That includes a personal token or an agent's own token without the person scope, which read there no direct message with another person's session.
 
   - Where both builds open an attempt at one old message at the same moment, the database refuses the later one, nothing of it is stored, and its caller sends it again.
 
