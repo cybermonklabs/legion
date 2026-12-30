@@ -8,7 +8,6 @@ type Layout struct {
 	labels      []blockLabels
 	charges     []blockCharge
 	footnotes   footnoteLabelSet
-	spanCells   int
 	incremental bool
 }
 
@@ -20,7 +19,6 @@ type blockFlags uint8
 
 const (
 	blockHoldsFootnoteDefinition blockFlags = 1 << iota
-	blockChargesSpanCells
 	blockEmptyParagraph
 	blockBulletList
 	blockOrderedList
@@ -80,7 +78,6 @@ func renderedFlags(written *Node, other bool) blockFlags {
 
 func (l *Layout) appendRendered(flags blockFlags, end, charged int) {
 	if charged > 0 {
-		flags |= blockChargesSpanCells
 		l.charges = append(l.charges, blockCharge{block: int32(len(l.ends)), cells: int32(charged)})
 	}
 	l.ends = append(l.ends, uint32(end))
@@ -88,7 +85,6 @@ func (l *Layout) appendRendered(flags blockFlags, end, charged int) {
 }
 
 func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCode bool) {
-	l.spanCells = spanCells - r.spanBudget
 	l.incremental = l.incremental && len(written.Children) >= 2 && written.Children[0].Type != "hr" &&
 		!blankEmptyCode && spanCells == maxSpanCells && !r.spansCutShort
 	l.footnotes = r.footnoteLabels

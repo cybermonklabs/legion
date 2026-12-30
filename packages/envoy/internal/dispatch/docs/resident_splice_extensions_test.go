@@ -51,7 +51,5 @@ func TestResidentBrowserSpliceExtensionsCountWholeRenders(t *testing.T) {
 	})
 	waitForLandedAppends(t, service, artifactID)
 	shadow.check(t)
-	got := measure.since()
-	t.Logf("browser commits=%d whole=%d incremental=%d reused=%d untouched=%d", got.observed(), got.noteRendered, got.noteIncremental, got.noteReused, got.noteUntouched)
 	measure.expect(t, renderPaths{noteIncremental: 4})
 }

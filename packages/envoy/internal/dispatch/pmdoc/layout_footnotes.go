@@ -28,9 +28,7 @@ func (l *Layout) compactStructure() {
 	}
 }
 
-// FootnoteLabels returns the node labels recorded for the document, in block order.
-// The returned labels belong to the immutable layout.
-func (l *Layout) FootnoteLabels() []string {
+func (l *Layout) footnoteLabels() []string {
 	if l == nil {
 		return nil
 	}
