@@ -24,6 +24,7 @@ import {
   SUBJECT_TOKEN_TYPE_PERSON,
   TOKEN_TYPE_PROXY_PLACEHOLDER,
 } from "@legion/cipher-client/wire";
+import { scrub } from "@legion/contracts/held-secrets";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
@@ -657,22 +658,36 @@ test("a sign-in whose token lacks approve trades the placeholder", async () => {
   expect(dispatch.asked).toHaveLength(0);
 });
 
-test("against a broker that refuses the placeholder, a review fails, names agent-secrets login --approve, and sends Dispatch nothing", async () => {
-  const broker = placeholderBroker({ refusePlaceholder: true });
+test("a later placeholder refusal gives the approval sign-in step after a successful trade", async () => {
+  const broker = placeholderBroker();
+  const denied = placeholderBroker({ refusePlaceholder: true });
   const dispatch = stubDispatch();
   const issuer = await issuerFor();
   const record = await signedIn(PERSON, { client_id: CLIENT_ID });
   const { env } = await signedInPod(broker.url, dispatch.url, issuer.url, [record]);
-  const client = await dispatchOf(env);
+  const resolution = await dispatchSettings(env, await noFile(env), {});
+  if (!resolution.enabled) throw new Error(`Dispatch is off: ${resolution.error}`);
 
+  const route = await resolution.credential.approveRoute?.();
+  if (route === undefined) throw new Error("the successful trade supplied no approval route");
+  expect(route.placeholder).toStartWith(PLACEHOLDER_PREFIX);
+  const fragment = route.placeholder.slice(-12);
+  const protectedText = scrub(`whole ${route.placeholder} fragment ${fragment}`);
+  expect(protectedText).not.toContain(route.placeholder);
+  expect(protectedText).not.toContain(fragment);
+
+  const client = await dispatchOf({ ...env, AGENT_SECRETS_URL: denied.url });
   const refusal = await refusalOf(client.reviewArtifact("artifact-1", 3, { state: "approved" }));
-  expect(refusal).toContain("agent-secrets login --approve");
-  expect(refusal).toContain("No review was sent");
-  expect(refusal).toContain("confirmed in Dispatch sends reviews straight to Dispatch");
-  expect(broker.trades.map(({ form }) => form.get(FORM_REQUESTED_TOKEN_TYPE))).toEqual([
-    null,
-    TOKEN_TYPE_PROXY_PLACEHOLDER,
-  ]);
+  expect(refusal).toMatch(/Agent Secrets CLI/i);
+  expect(refusal).toContain("login --approve");
+  expect(refusal).toMatch(/confirm.*sign-in.*Dispatch/i);
+  expect(refusal).toContain("invalid_request");
+  for (const rig of [broker, denied]) {
+    expect(rig.trades.map(({ form }) => form.get(FORM_REQUESTED_TOKEN_TYPE))).toEqual([
+      null,
+      TOKEN_TYPE_PROXY_PLACEHOLDER,
+    ]);
+  }
   expect(dispatch.asked).toHaveLength(0);
 });
 

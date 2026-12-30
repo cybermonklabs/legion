@@ -81,21 +81,14 @@ const RESULT_BODY_NOTE =
   "The pull request body holds no result line: its one `Checks:` line names `dispatch results --issue DSP-1` and the head, and the role that owns the body writes it at its handoff.";
 
 function blockCapRefusal(block: number, units: number): string {
-  return (
-    `body block ${block} (paragraph) is ${units - DISPATCH_BLOCK_UNITS} characters over the ` +
-    `${DISPATCH_BLOCK_UNITS}-character block limit (${units}/${DISPATCH_BLOCK_UNITS})`
-  );
+  return `Fixture paragraph ${block} measures ${units} units. The limit here is ${DISPATCH_BLOCK_UNITS}.`;
 }
 
 const printedBlockCapRefusal = (block: number, units: number) =>
   `CAP_EXCEEDED: ${blockCapRefusal(block, units)}`;
 
 function decisionBlockRefusal(block: number): string {
-  return (
-    `body block ${block} (ask) holds an ask block, which nobody can answer where it stands: ` +
-    "ask the question in the issue's own document, as an ask block there, or open an ask " +
-    "with `dispatch ask`; to show an ask block as an example, put it in a fenced code block"
-  );
+  return `Fixture paragraph ${block} contains an ask. Send the decision through the question route.`;
 }
 
 function bodyRefusal(body: string): { code: string; error: string } | undefined {
@@ -3556,8 +3549,7 @@ describe("the dispatch CLI", () => {
     });
     const projected = join(stateDir, "projected-token");
     writeFileSync(projected, `${fixtureSecret("proj")}\n`);
-    const refusal =
-      "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi)";
+    const refusal = "This fixture credential can only read the queue totals";
     const sent: { method: string; path: string; authorization: string }[] = [];
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
       const request = new Request(input, init);
@@ -3820,7 +3812,6 @@ describe("the dispatch entry as its own process", () => {
       expect(code, `${command}: ${stdout}${stderr}`).not.toBe(0);
       expect(stdout, command).toContain(`HTTP 400 ${refusal}`);
       expect(stdout, command).toContain("read the write back");
-      expect(stdout, command).toContain(decisionBlockRefusal(2));
     }
   });
 

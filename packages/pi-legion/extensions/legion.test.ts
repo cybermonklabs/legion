@@ -4745,10 +4745,17 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(pane.sentMessages).toEqual([
         {
           customType: "legion-task-report",
-          content: expect.stringContaining("RUN_REPORT_CONFLICT: the run ended"),
+          content: expect.any(String),
           display: true,
         },
       ]);
+      const [notice] = pane.sentMessages;
+      expect(notice?.content).toContain("RUN_REPORT_CONFLICT");
+      expect(notice?.content).toContain("the run ended");
+      expect(notice?.content).toContain(issue);
+      expect(notice?.content).toContain(run);
+      expect(notice?.content).toMatch(/may have reached Dispatch/);
+      expect(notice?.content).toMatch(/same handoff_complete call/);
       expect(pane.sentMessageOptions).toEqual([{ deliverAs: "steer", triggerTurn: true }]);
     }
     expect(pane.requests.filter(({ path }) => path === "/legion/v1/claims/ready")).toHaveLength(2);

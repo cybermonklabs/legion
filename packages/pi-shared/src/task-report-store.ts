@@ -115,7 +115,6 @@ interface Sender {
   readonly alone: Promise<Sent>;
   readonly task: string;
   agentKnows: boolean;
-  work?: string | undefined;
 }
 
 const senders = new Map<string, Sender>();
@@ -123,13 +122,9 @@ const noticesBeingSent = new Set<string>();
 
 export function taskReportWaits(session: string, work: string | undefined): boolean {
   for (const sender of senders.values()) {
-    if (sender.session !== session || !sender.agentKnows) continue;
-    if (work?.startsWith("task:")) {
-      if (work.startsWith(sender.task)) return true;
-      continue;
+    if (sender.session === session && sender.agentKnows && work?.startsWith(sender.task)) {
+      return true;
     }
-    sender.work ??= work;
-    if (sender.work === work) return true;
   }
   return false;
 }

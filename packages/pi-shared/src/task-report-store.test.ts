@@ -14,6 +14,7 @@ import { taskReportWaits } from "./task-report-store";
 
 const stateDirectory = temporaryDirectories("legion-task-report-store");
 const run = "00000000-0000-4000-8000-000000000301";
+const task = `task:LEGION-208:${run}:1:3:build`;
 const commit = "a".repeat(40);
 const pull = { repository: "acme/widgets", number: 16, repository_id: 282, pull_id: 723 };
 const body = JSON.stringify({ head: commit, pull_request: pull, note: "Implemented." });
@@ -248,12 +249,12 @@ test("an unconfirmed answer after acknowledgement reaches the agent and leaves t
 test("a blocked inbox delays its notice while the same saved report can still recover", async () => {
   const session = reporting("ses_untold");
   await session.report();
-  expect(taskReportWaits("ses_untold", "task-1")).toBe(true);
+  expect(taskReportWaits("ses_untold", task)).toBe(true);
   await session.holding();
   session.inboxOpen(false);
   session.answers(refused);
   session.wake();
-  await until("the wait to end", () => !taskReportWaits("ses_untold", "task-1"));
+  await until("the wait to end", () => !taskReportWaits("ses_untold", task));
   await session.holding();
   expect(session.rows("pending_reports")).toBe(1);
   await expect(session.report()).rejects.toMatchObject({
@@ -286,7 +287,7 @@ test("a repeated handoff joins an in-flight startup recovery on the same saved r
   const replayed = session.replay();
   await until("the startup request to send", () => session.sent.length === 2);
   const repeated = session.report();
-  expect(taskReportWaits("ses_restarted", "task-1")).toBe(false);
+  expect(taskReportWaits("ses_restarted", task)).toBe(false);
   receipt.resolve(session.confirm());
   expect(await repeated).toEqual(session.receipt);
   await settled("startup recovery to finish", replayed);
@@ -297,19 +298,19 @@ test("a repeated handoff joins an in-flight startup recovery on the same saved r
 
 test("only the work whose report waits for Dispatch counts as reported", async () => {
   const session = reporting("ses_waiting");
-  expect(taskReportWaits("ses_waiting", "task-1")).toBe(false);
+  expect(taskReportWaits("ses_waiting", task)).toBe(false);
   await session.report();
   const later = "00000000-0000-4000-8000-000000000401";
   expect(taskReportWaits("ses_waiting", `task:LEGION-208:${later}:1:3:build`)).toBe(false);
   expect(taskReportWaits("ses_waiting", `task:LEGION-208:${run}:2:3:build`)).toBe(false);
-  expect(taskReportWaits("ses_waiting", `task:LEGION-208:${run}:1:3:build`)).toBe(true);
-  expect(taskReportWaits("ses_other", "task-1")).toBe(false);
-  expect(taskReportWaits("ses_waiting", "task-1")).toBe(true);
-  expect(taskReportWaits("ses_waiting", "task-2")).toBe(false);
+  expect(taskReportWaits("ses_waiting", task)).toBe(true);
+  expect(taskReportWaits("ses_other", task)).toBe(false);
+  expect(taskReportWaits("ses_waiting", "phase:LEGION-208:3:tester:84")).toBe(false);
+  expect(taskReportWaits("ses_waiting", undefined)).toBe(false);
   await session.holding();
   session.answers(session.confirm);
   session.wake();
-  await until("the wait to end", () => !taskReportWaits("ses_waiting", "task-1"));
+  await until("the wait to end", () => !taskReportWaits("ses_waiting", task));
   expect(session.rows("settled_reports")).toBe(1);
 });
 
@@ -378,13 +379,13 @@ test("ending the host cancels a clean provider wait after acknowledging the save
   expect(await session.report()).toMatchObject({ status: "pending" });
   await session.holding();
   expect(session.sent).toHaveLength(6);
-  expect(taskReportWaits("ses_ended_host", "task-1")).toBe(true);
+  expect(taskReportWaits("ses_ended_host", task)).toBe(true);
   host.abort();
   session.answers(session.confirm);
   session.wake();
   await until(
     "the stopped host to release its sender",
-    () => !taskReportWaits("ses_ended_host", "task-1")
+    () => !taskReportWaits("ses_ended_host", task)
   );
   expect(session.sent).toHaveLength(6);
   expect(session.rows("pending_reports")).toBe(1);

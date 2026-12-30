@@ -195,7 +195,7 @@ describe("sending pictures", () => {
   });
 
   test("a body the picture lines carry over a block bound is posted whole and refused by Dispatch", async () => {
-    const over = `body block 1 (paragraph) is 1 characters over the ${DISPATCH_BLOCK_UNITS}-character block limit (${DISPATCH_BLOCK_UNITS + 1}/${DISPATCH_BLOCK_UNITS})`;
+    const over = `The fixture counts ${DISPATCH_BLOCK_UNITS + 1} units after attaching the image.`;
     const server = dispatch((pathname, init) =>
       pathname === "/api/v1/issues/DSP-41/messages" && init.method === "POST"
         ? json({ code: "CAP_EXCEEDED", error: over }, 400)
@@ -216,7 +216,7 @@ describe("sending pictures", () => {
   });
 
   test("an ask's question goes to Dispatch with its ref and its picture lines, and Dispatch bounds it", async () => {
-    const over = `question and options is 1 characters over the ${DISPATCH_EVENT_BODY_MAX}-character limit (${DISPATCH_EVENT_BODY_MAX + 1}/${DISPATCH_EVENT_BODY_MAX})`;
+    const over = `The fixture counts ${DISPATCH_EVENT_BODY_MAX + 1} units with the question and options.`;
     const server = dispatch((pathname, init) =>
       pathname === "/api/v1/issues/DSP-41/asks" && init.method === "POST"
         ? json({ code: "CAP_EXCEEDED", error: over }, 400)
@@ -683,7 +683,7 @@ describe("sending pictures", () => {
   });
 
   test("the line a picture gets names the version Dispatch gave it, and Dispatch bounds the text", async () => {
-    const over = `body block 1 (paragraph) is 1 characters over the ${DISPATCH_BLOCK_UNITS}-character block limit (${DISPATCH_BLOCK_UNITS + 1}/${DISPATCH_BLOCK_UNITS})`;
+    const over = `The fixture counts ${DISPATCH_BLOCK_UNITS + 1} units with the latest image version.`;
     const server = dispatch((pathname, init) => {
       if (pathname === "/api/v1/issues/DSP-41/artifacts" && init.method === "POST") {
         return json(uploaded(pathname, { slug: "shot-png", name: "shot.png" }, 12));

@@ -4,7 +4,7 @@ body: |-
 
   Bun can resend a PUT or DELETE when a reused connection closes. When an earlier copy may have reached Dispatch, `dispatch` tells you to check the result before retrying. This includes an authentication or access refusal (401 or 403), `PROJECT_NOT_FOUND` outside the listed project settings routes, and `DELETE_CONTENDED`. The `dispatch_delete_comment` and `dispatch_delete_message` tools tell you to read the post and retry only if it is still present.
 
-  The client also reports uncertainty if a resend reaches an older server that has no route for the write, or if a conditional comment edit returns `INVALID_COMMENT` for a block the first copy may have removed. A refusal that applies to every copy still settles the write, such as `PRECONDITION_REQUIRED` when the edit lacks `If-Match`.
+  The client also reports uncertainty if a resend reaches an older server that has no route for the write, if a conditional comment edit returns `INVALID_COMMENT` for a block the first copy may have removed, or if a later response reports `PRECONDITION_REQUIRED`.
 
   If a gateway returns 429 after a write, `dispatch` keeps the status and tells you to check whether the write took effect, even if the response says the gateway did not forward it.
 

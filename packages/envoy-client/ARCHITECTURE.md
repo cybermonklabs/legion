@@ -62,11 +62,12 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Each try is one request: the function gives `post` the options of a client that sends no second one, since the client's own tries would come on top of the waits.
   Two cases are left to the client: it asks once more with a renewed sign-in, and about every three seconds, for up to 20 seconds, while Dispatch still works on a request with the same key.
   Dispatch's `reply` routes answer a repeat for the same attempt with the first reply that they stored, so sending again posts nothing twice there.
-  Where Dispatch refuses the answer for good, the agent gets a notice with the text, and the host records the outcome only once a kill cannot lose that notice.
-  If an earlier try may have stored the answer, the notice says so and tells the agent to read the conversation first.
-  After a restart the host no longer knows of that try, so its notice gives only the refusal.
+  A terminal reply that leaves the write unconfirmed gives the agent a notice with the observed status and code and tells the agent to read the original thread.
+  The notice also gives that advice after a restart, when the host has lost its record of the earlier sends.
+  The host records the outcome once the notice is durable.
   Oh My Pi writes a notice's row only after it took the notice, so there the plugin first saves the notice as an entry of the journal that also holds the record.
   A notice names the attempt that it is about and its recipient, so a restart finds its row and shows it no second time.
+  A restarted command with a saved terminal notice records the failed local outcome using that notice.
   The notice that an answer waits for the sign-in goes out beside the tries, since a session can take it only after a long turn, or not at all, and the answer must still go.
   A host needs no retry and no notice of its own for these answers: once the outcome is on record, a repeat of the frame sends nothing.
 

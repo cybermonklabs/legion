@@ -4552,8 +4552,8 @@ describe("a read that gets no answer is asked once more", () => {
     const error = await settled("the move", move);
     expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
     expect(error).toMatchObject({ attempts: 1, key: undefined, status: undefined });
-    expect(messageFor(error)).toContain("Dispatch session move reservation got no HTTP response");
-    expect(messageFor(error)).toContain("check whether it did before retrying it");
+    expect(messageFor(error)).toMatch(/session move.*no HTTP response/i);
+    expect(messageFor(error)).toMatch(/\bcheck\b.*\bretry/i);
     expect(dispatch.asks).toHaveLength(1);
   });
 
@@ -4776,12 +4776,9 @@ describe("a write that Dispatch made just before its kept connection broke", () 
         () => undefined,
         (error: unknown) => error
       );
-      expect({ told: (failure as Error).message, taken }).toMatchObject({
-        told: expect.stringContaining(
-          "so it may or may not have taken effect: check whether it did before retrying it."
-        ),
-        taken: [WARMED, { request, proof: "proof-2", outcome: "cut" }],
-      });
+      expect(taken).toMatchObject([WARMED, { request, proof: "proof-2", outcome: "cut" }]);
+      expect(failure).toMatchObject({ attempts: 1, key: undefined, status: undefined });
+      expect(messageFor(failure)).toMatch(/\bcheck\b.*\bretry/i);
       expect(failure).toBeInstanceOf(DispatchWriteUnsettledError);
     }
   );

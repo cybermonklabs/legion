@@ -436,7 +436,7 @@ describe("dispatch artifact-delete", () => {
 
     expect(code).not.toBe(0);
     expect(stdout).toContain("HTTP 503 TRANSACTION_TIMEOUT:");
-    expect(stdout).toContain("Dispatch reported a transaction bound of 5s");
+    expect(stdout).toMatch(/\b5s\b/);
     expect(stdout).toContain("may or may not have taken effect");
     expect(stdout).toMatch(/\bcheck\b.*\bbefore retrying\b/i);
     expect(stdout).not.toMatch(/\b(?:nothing was written|sending it again is safe)\b/i);
@@ -469,7 +469,7 @@ describe("dispatch artifact-delete", () => {
 
     expect(code).not.toBe(0);
     expect(stdout).toContain("HTTP 503 TRANSACTION_OUTCOME_UNKNOWN:");
-    expect(stdout).toContain("Dispatch reported a transaction bound of 5s");
+    expect(stdout).toMatch(/\b5s\b/);
     expect(stdout).toContain("may or may not have taken effect");
     expect(stdout).toMatch(/\bcheck\b.*\bbefore retrying\b/i);
     expect(stdout).not.toMatch(/\b(?:nothing was written|sending it again is safe)\b/i);

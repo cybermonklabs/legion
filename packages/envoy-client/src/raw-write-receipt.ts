@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { type NativeJsonSource, readNativeJson } from "@legion/contracts/dispatch-api-v2";
 import { goTrimSpace } from "@legion/contracts/go-blank";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import { WRITE_ROWS } from "./dispatch-write-rows";
 import {
@@ -37,9 +38,11 @@ const RAW_EDIT_SUCCESS = z.object({
   written: z.string(),
 });
 
-const RAW_ISSUE = WRITE_ROWS.issue.extend({
-  external_links: z.array(z.object({ url: z.string() })).nullish(),
-});
+const RAW_ISSUE = /* @__PURE__ */ lazySchema("RAW_ISSUE", () =>
+  WRITE_ROWS.issue.extend({
+    external_links: z.array(z.object({ url: z.string() })).nullish(),
+  })
+);
 
 export function rawWriteKind(method: string, path: string): "issue" | "edit" | undefined {
   if (method !== "POST") return undefined;
