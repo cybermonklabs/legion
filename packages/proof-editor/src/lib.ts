@@ -200,6 +200,7 @@ import {
   withLocalUndoKeys,
   withSharedUndoKeys,
 } from "./shared-undo";
+import { tabStaysPlugin } from "./tab-stays";
 import {
   liveTableCellSchemas,
   noneInHeaderCells,
@@ -628,6 +629,7 @@ async function theConstruction(
     .use(referenceDecorationsPlugin)
     .use(referencePickerPlugin)
     .use(listTabPlugin)
+    .use(tabStaysPlugin)
     .use(outlinerFoldsPlugin)
     .use(outlinerActionsPlugin(opts.blockSchema))
     .use(outlinerControlsPlugin)

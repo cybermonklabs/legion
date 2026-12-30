@@ -1,3 +1,6 @@
+/** The keys that lead out of a text whose Tab is typing, as `armsListTabExit` hears them. */
+export const WAY_OUT_OF_A_TEXT = "Control+M, then Tab";
+
 const armed = new WeakMap<HTMLElement, () => void>();
 const nativeTabs = new WeakSet<Event>();
 
