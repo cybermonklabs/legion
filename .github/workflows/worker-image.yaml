@@ -253,8 +253,8 @@ jobs:
         run: |
           exists=$("$GITHUB_WORKSPACE/.github/scripts/release-npm-package-exists.sh" @sjawhar/pi-dispatch)
           if [ "$exists" != true ]; then
-            echo "::notice::@sjawhar/pi-dispatch is not on npm: its first version is published by hand, so this release publishes nothing (it planned $PI_DISPATCH)"
-            exit 0
+            echo "::error::@sjawhar/pi-dispatch $PI_DISPATCH is not on npm: the package must exist before the worker can publish a version"
+            exit 1
           fi
           mkdir -p "$RUNNER_TEMP/notes/pi-dispatch-notes"
           notes="$RUNNER_TEMP/notes/pi-dispatch-notes/release-notes.md"
