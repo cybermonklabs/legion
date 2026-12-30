@@ -155,13 +155,6 @@ func proofPluginsDir() string {
 	return ""
 }
 
-func proofClaudePluginDir() string {
-	if runfile := os.Getenv("LEGION_TEST_CHAIN_CLAUDE_PLUGIN"); runfile != "" {
-		return filepath.Join(os.Getenv("TEST_SRCDIR"), runfile)
-	}
-	return ""
-}
-
 //nolint:paralleltest // Proof root selection uses the process environment and working directory.
 func TestProofCheckoutRootLayouts(t *testing.T) {
 	for _, layout := range []struct {

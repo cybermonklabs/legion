@@ -851,8 +851,8 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 
 func buildClaudeEnvoy(t *testing.T, root, work, bun string) string {
 	t.Helper()
-	if plugin := proofClaudePluginDir(); plugin != "" {
-		return plugin
+	if plugins := proofPluginsDir(); plugins != "" {
+		return filepath.Join(plugins, "claude-envoy")
 	}
 	out := filepath.Join(work, "claude-envoy")
 	build := exec.Command(bun, filepath.Join(root, "packages", "claude-envoy", "scripts", "build.ts"), "--out", out)
