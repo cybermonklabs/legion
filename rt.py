@@ -138,6 +138,8 @@ if __name__ == '__main__':
         for n in sys.argv[5].split(','):
             row = rows[n]; asked = [search(port, row, 0) for _ in range(3)]; took = [x['ms'] for x in asked]; status, text, _ = get(port, '/_explain')
             if status != 200 or not json.loads(text or '{}'): bad = 1; print(f'PROVES NOTHING: no plan of row {n}: {status} {text[:200]}'); continue
+            get(port, '/_sent'); search(port, row, 0); sent = json.loads(get(port, '/_sent')[1]) or []; small = [x for x in sent if x['sql'] != 'the search']; print(f"SMALL row {n}: {len(sent)} statements, {sum(x['ms'] for x in small):.1f} ms in {len(small)} beside the main one")
+            for i, x in enumerate(small, 1): print(f"SMALL   row {n} {i}: {x['ms']:.2f} ms | {' '.join(x['sql'].split())[:230]}")
             plans = json.loads(text); print(f"ROW {n} | {row['mode']} {row['project']} {row['kinds']}, {row['words']} words, {row['by_words']} matches by words | without its embedding {took} ms, its statements {[x['statements'] for x in asked]}", flush=True); out.write(json.dumps(dict(n=n, ms=took, plans=plans)) + '\n'); out.flush()
             status, text, _ = get(port, '/_role'); roles = json.loads(text) if status == 200 else {}
             if not roles: bad = 1; print(f'PROVES NOTHING: nobody knows as whom the plans of row {n} run: {status} {text[:200]}')

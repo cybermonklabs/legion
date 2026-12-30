@@ -293,7 +293,7 @@ func (z *zTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.T
 	if ctx.Value(zSpentKey{}) != nil {
 		ctx = context.WithValue(ctx, zKindKey{}, zKindOf(data.SQL))
 	}
-	return context.WithValue(ctx, zSent{}, zSent{PID: conn.PgConn().PID(), SQL: name[:min(len(name), 60)], at: time.Now()})
+	return context.WithValue(ctx, zSent{}, zSent{PID: conn.PgConn().PID(), SQL: name[:min(len(name), 900)], at: time.Now()})
 }
 
 func (z *zTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
