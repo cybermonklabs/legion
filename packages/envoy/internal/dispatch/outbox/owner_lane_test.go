@@ -256,6 +256,40 @@ func TestAStoppedScanGivesBackTheWakeOfABatchThatReadPastAHeldOwner(t *testing.T
 	}
 }
 
+// TestABatchThatEndsBlockedGivesBackTheWakeItSpent has the second batch read another owner's event
+// past the first batch's, and then ends both blocked: each releases its event as the connection is
+// replaced. The scan must give back the wake that the second batch spent, since no later one is due.
+func TestABatchThatEndsBlockedGivesBackTheWakeItSpent(t *testing.T) {
+	t.Parallel()
+	publisher := &replacedConnection{sending: make(chan struct{}, 1), replaced: make(chan struct{})}
+	replace := sync.OnceFunc(func() { close(publisher.replaced) })
+	defer replace()
+	database := messageToSend(t)
+	outbox := holding(t, Deps{Store: database, Publisher: publisher})
+	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
+	ended := make(chan scanEnd, 1)
+	go func() { ended <- outbox.scan(ctx, unfenced{}) }()
+	testwait.Receive(t, "the first batch to send", publisher.sending)
+
+	seedSecondIssue(t, database, "T-2")
+	appendMessage(t, database, "T-2")
+	outbox.wake <- struct{}{}
+	testwait.Receive(t, "the second batch to send beside the first", publisher.sending)
+	replace()
+
+	if end := testwait.Receive(t, "the scan to return", ended); end != (scanEnd{}) {
+		t.Fatalf("the scan ended %+v, want nothing lost or failed", end)
+	}
+	if left := unpublishedCount(t, database); left != 2 {
+		t.Fatalf("%d events are unpublished, want both released", left)
+	}
+	select {
+	case <-outbox.wake:
+	default:
+		t.Fatal("the scan kept the wake that its second batch spent, so nothing reads the events that both batches released")
+	}
+}
+
 type answeringTopics struct {
 	publishOnly
 	answers map[string]error

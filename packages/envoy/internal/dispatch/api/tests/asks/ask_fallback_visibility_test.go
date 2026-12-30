@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -67,7 +68,7 @@ func TestLimitedAskHistoryOmitsAnUnnamedFormerDefault(t *testing.T) {
 		t.Helper()
 		v1 := f.Send(t, http.MethodGet, testserver.WithAsOf(t, path, cut), nil, login)
 		apitest.NamedPersonStatus(t, "read the ask at the cut in v1", v1, http.StatusOK)
-		if got := apitest.DecodeBody[core.AskReadForTest](t, v1).Ask.WaitingOnPerson; got != want {
+		if got := apitest.DecodeBody[askroutes.AskRead](t, v1).Ask.WaitingOnPerson; got != want {
 			t.Errorf("v1 historical waiting_on_person as %s = %q; want %q", login, got, want)
 		}
 		list := f.Send(t, http.MethodGet, testserver.WithAsOf(t, "/api/v1/issues/"+issue.Key+"/asks", cut), nil, login)

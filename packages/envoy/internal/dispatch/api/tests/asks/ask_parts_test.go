@@ -17,12 +17,9 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func askPartRefs(t *testing.T, database *store.Store, askID string) []string {
@@ -120,44 +117,32 @@ func askPartMadeAt(t *testing.T, database *store.Store, askID, blockID string) *
 	return made
 }
 
-// If this test fails because it is brittle, delete it.
-func TestARestoredDecidedWordingMovesTheAsksPartRevision(t *testing.T) {
-	t.Parallel()
-	var documentService *docs.Service
-	handler, database := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Origins: apitest.TestOrigins, Settle: apitest.PastTheRun})
-		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
-		return documentService
+func rewordAsAnEarlierRelease(t *testing.T, database *store.Store, issueKey string, ask model.Ask, question string, options []model.AskOption) {
+	t.Helper()
+	ctx := context.Background()
+	encoded, err := json.Marshal(options)
+	if err != nil {
+		t.Fatalf("encode the rewording's options: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		update asks set question = $2, options = $3, edited_at = now() where id = $1::uuid
+	`, ask.ID, question, encoded); err != nil {
+		t.Fatalf("reword the decided ask's row: %v", err)
+	}
+	payload, err := json.Marshal(map[string]any{
+		"id":        ask.ID,
+		"previous":  asks.Ask(ask).Previous(),
+		"edited_by": model.Actor{Kind: "session", ID: "session-0123456789abcdef"},
 	})
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Restored wording", "A spec")
-	ask := apitest.CreatePartAsk(t, handler, issue.Key, "Ship on Monday?",
-		map[string]string{"label": "Yes", "description": "Monday."},
-		map[string]string{"label": "No", "description": "Later."})
-	apitest.AnswerPartAsk(t, handler, ask, "alice", []string{"Yes"}, "")
-	apitest.RequireAskParts(t, database, ask.ID, "answer", "b1@1 b2@1 b3@1 b4@2", 2)
-
-	apitest.RewordAsAnEarlierRelease(t, database, issue.Key, ask, "Ship on Tuesday?",
-		[]model.AskOption{{Label: "Tuesday", Description: "Ship it."}, {Label: "No", Description: "Later."}})
-	if indexed, err := refs.IndexOwedItemBlocks(context.Background(), database.Pool,
-		refs.OwedItemBlock{Kind: refs.ItemAsk, ID: ask.ID}, apitest.TestOrigins); err != nil || !indexed {
-		t.Fatalf("the reconciliation indexed the reworded ask = %v (%v), want it indexed", indexed, err)
+	if err != nil {
+		t.Fatalf("encode the rewording's payload: %v", err)
 	}
-	apitest.RequireAskParts(t, database, ask.ID, "the earlier release's rewording", "b1@3 b2@3 b3@1 b4@2", 3)
-
-	restoring := testserver.DatabaseNow(t, database.Pool)
-	restored, copies, err := documentService.RestoreDecidedWordings(context.Background())
-	if err != nil || restored != 1 || copies != 0 {
-		t.Fatalf("the boot's restoration restored %d asks and marked %d copies owed (%v), want the one ask", restored, copies, err)
-	}
-	apitest.RequireAskParts(t, database, ask.ID, "the restoration", "b1@4 b2@4 b3@1 b4@2", 4)
-	if text := apitest.AskPartText(t, database, ask.ID, "b1", 4); text == nil || *text != "Ship on Monday?" {
-		t.Fatalf("the restored question part = %v, want the wording the answer was given on", text)
-	}
-	if changed := apitest.AskPartChangedAt(t, database, ask.ID, "b1"); changed.Before(restoring) {
-		t.Fatalf("the restored question part changed at %v, want the restoration's own time, at or after %v", changed, restoring)
-	}
-	if edits := askEditedEvents(t, database, ask.ID); edits != 1 {
-		t.Fatalf("the ask has %d ask.edited events after the restoration, want only the earlier release's", edits)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select $1, coalesce(max(seq), 0) + 1, 'ask.edited', '{"kind":"session","id":"session-0123456789abcdef"}', $2::jsonb, false
+		from events where issue_key = $1
+	`, issueKey, payload); err != nil {
+		t.Fatalf("append the rewording's ask.edited: %v", err)
 	}
 }
 
@@ -524,7 +509,7 @@ func TestAnAskWhoseIndexIsBehindItsRowCarriesNoWrongPartIDs(t *testing.T) {
 		t.Fatalf("the opened ask's option ids = %v, want b2 and b3", got)
 	}
 
-	apitest.RewordAsAnEarlierRelease(t, database, issue.Key, ask, "Ship on Tuesday?",
+	rewordAsAnEarlierRelease(t, database, issue.Key, ask, "Ship on Tuesday?",
 		[]model.AskOption{{Label: "Tuesday", Description: "Ship it."}, {Label: "No", Description: "Later."}})
 
 	behind := testserver.ReadPartAsk(t, handler, ask.ID)

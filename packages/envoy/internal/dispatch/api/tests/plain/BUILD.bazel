@@ -8,6 +8,7 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "edit_decode_cap_plain_test.go",
+        "issue_close_item_limit_plain_test.go",
         "main_test.go",
         "results_ci_parity_events_test.go",
         "spec_form_bound_plain_test.go",
@@ -51,16 +52,20 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/apiform",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/specform",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/testcleanup",
@@ -69,18 +74,16 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
     ],
 )
 
 test_parts(
-    capped_parts = [
-        "no_database_test",
-    ],
     long_parts = [
-        "no_database_test",
         "norace_test",
     ],
 )

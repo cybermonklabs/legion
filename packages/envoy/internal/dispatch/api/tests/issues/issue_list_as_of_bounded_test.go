@@ -197,7 +197,7 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 					}
 					head := atCutListingRows(t, database, apitest.BoundAtCut(t, headText, cut), withListingCut(args, cut))
 					main := atCutListingRows(t, database, apitest.BoundAtCut(t, mainListingAtCut(texts.projectFilter, texts.order, paged), cut), args)
-					if pastTheEnd := page[1] > len(keys); pastTheEnd {
+					if paged && carriesTotalAlone(head) && carriesTotalAlone(main) {
 						head, main = listingTotals(head), listingTotals(main)
 					}
 					requireSameAnswers(t, fmt.Sprintf("%s, %s, page %v, at cut %d", texts.name, filter.name, page, index+1), head, main)
@@ -211,6 +211,10 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 			t.Errorf("the filter %q answered no issue at any cut: the fixture did not reach the comparison", filter.name)
 		}
 	}
+}
+
+func carriesTotalAlone(rows []string) bool {
+	return len(rows) == 1 && strings.Fields(rows[0])[1] == "false"
 }
 
 // listingTotals keeps of each row of a page the total and whether the row is of the page. The one row

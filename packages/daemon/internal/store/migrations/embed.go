@@ -17,9 +17,10 @@ import (
 var files embed.FS
 
 type Migration struct {
-	Version int
-	Name    string
-	SQL     string
+	Version          int
+	Name             string
+	SQL              string
+	SatisfiesVersion int
 }
 
 func All() ([]Migration, error) {

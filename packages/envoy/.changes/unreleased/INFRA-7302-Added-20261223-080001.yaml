@@ -15,7 +15,8 @@ body: |-
   is sure to serve every caller from 9 on, and 4 more for each build CPU above one: an index
   migration that it builds in the background keeps two connections until the graph builds that it
   waits for end. With fewer it logs a warning at its start. A search at a past time is answered for a time after a running graph
-  build began. Every other concurrent index build keeps the migration
+  build began, the keyword fill does not count a running graph build as load, and search upkeep does
+  not wait for one before it starts. Every other concurrent index build keeps the migration
   runner's serial 1 GB rule, and `pgmigrate` refuses sized settings on a build that is not HNSW.
   Graph builds and the search index build keep out of each other: each graph build's connection
   holds `store.MeaningGraphBuildsKey`, a graph pass starts nothing while the search index build's

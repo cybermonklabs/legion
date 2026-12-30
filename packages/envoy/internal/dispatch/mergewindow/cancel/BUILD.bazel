@@ -29,6 +29,7 @@ go_library(
 
 go_test(
     name = "cancel_test",
+    timeout = "short",
     srcs = [
         "attempt_ack_test.go",
         "attempt_lock_test.go",

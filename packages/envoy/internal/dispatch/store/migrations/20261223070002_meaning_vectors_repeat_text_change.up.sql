@@ -11,7 +11,7 @@
 set local lock_timeout = '500ms';
 
 create function public.meaning_vectors_queue_text_change() returns trigger
-language plpgsql as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   insert into public.meaning_vectors_repeat_queue (project_key, kind, owner_id)
   values (new.project_key, new.kind,
@@ -20,6 +20,7 @@ begin
   return null;
 end;
 $$;
+revoke all on function public.meaning_vectors_queue_text_change() from public;
 
 create trigger meaning_vectors_repeat_text_change after update of content_hash on public.embeddings
   for each row when (new.kind in ('document_block', 'comment_block') and old.content_hash is distinct from new.content_hash)

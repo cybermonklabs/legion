@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -29,7 +28,7 @@ func TestTheReadsOfAnAnchoredRootSendOneCountOnEachPoolAtACut(t *testing.T) {
 
 func testAnchoredRoundTrips(t *testing.T, atCut bool) {
 	t.Helper()
-	when, forms := "present", []routedRoundTripRead{{apitest.SingleAskRoute, ""}, {apitest.V2AskRoute, "include=thread"}, {apitest.V1CommentRoute, ""}, {apitest.V2CommentRoute, ""}}
+	when, forms := "present", []routedRoundTripRead{{apitest.SingleAskRoute, ""}, {v2AskRoute, "include=thread"}, {apitest.V1CommentRoute, ""}, {apitest.V2CommentRoute, ""}}
 	if atCut {
 		when, forms = "cut", []routedRoundTripRead{{apitest.SingleAskRoute, ""}, {apitest.V1CommentRoute, ""}}
 	}
@@ -40,7 +39,7 @@ func testAnchoredRoundTrips(t *testing.T, atCut bool) {
 	reply := func(i int) []string { return []string{fmt.Sprintf("Anchored reply %04d.", i)} }
 	corpus := threadCorpus{ask: createRoundTripAsk(t, seed, path+"/asks", map[string]any{"question": "Which passage?", "actor": apitest.SessionActor(), "anchor": anchor})}
 	root := apitest.CreateThreadComment(t, seed, issue, map[string]any{"body": "This passage.", "anchor": anchor}, "bob")
-	if root.Anchor == nil || core.AnchorNamesNoBlockForTest(root.Anchor) {
+	if root.Anchor == nil || root.Anchor.NamesNoBlock() {
 		t.Fatalf("the anchored comment names no block: %+v", root.Anchor)
 	}
 	corpus.comment = root.ID

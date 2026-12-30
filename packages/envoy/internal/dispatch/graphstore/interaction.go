@@ -232,7 +232,7 @@ func QueueFrameTuple(batch *pgx.Batch, tuple Tuple) error {
 	if err != nil {
 		return err
 	}
-	batch.Queue(tupleInsert(1, "")+valueRepeatKey, args...)
+	batch.Queue(tupleInsert(1, "")+repeatKey, args...)
 	return nil
 }
 

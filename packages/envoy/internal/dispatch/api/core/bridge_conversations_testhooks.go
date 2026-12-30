@@ -23,8 +23,6 @@ func AgentFrameTimingClosingForTest(v *AgentFrameTiming) int { return v.Closing 
 
 var AgentFrameTimingRelayForTest = AgentFrameTiming.relay
 
-var BodyPersonMentionsForTest = bodyPersonMentions
-
 type BroadcastRecoveryForTest = BroadcastRecovery
 
 func CommentListCacheEvictedForTest(v *CommentListCache) int { return v.evicted }
@@ -104,13 +102,7 @@ type CommentListStampFieldsForTest struct {
 
 type CommentListStampForTest = commentListStamp
 
-func CommentPartiesNamedForTest(v *CommentParties) bool { return v.named }
-
 var CommentPartiesOfForTest = commentPartiesOf
-
-func CommentPartiesPeopleForTest(v *CommentParties) []string { return v.People }
-
-func CommentPartiesTargetsForTest(v *CommentParties) []string { return v.Targets }
 
 var CommentStoreWriteRowNodeForTest = CommentStoreWrite.RowNode
 
@@ -228,8 +220,6 @@ var ReadOwnerCommentsAmongForTest = readOwnerCommentsAmong
 type RelayGenerationForTest = relayGeneration
 
 func RelayGenerationWakeForTest(v *relayGeneration) chan struct{} { return v.wake }
-
-type ReplyBlockReadForTest = ReplyBlockRead
 
 func RosterCacheBuiltForTest(v *RosterCache) *RouteRoster { return &v.built }
 
