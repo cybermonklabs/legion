@@ -57,11 +57,11 @@ func SingleEnvelopeFields(data []byte) error {
 
 // DecodeEnvelope reads a stored message's envelope by its exact keys, the last of a repeated key,
 // as JavaScript's JSON.parse does; encoding/json alone also takes a key in another case. On an
-// error, the envelope holds the fields that could be read.
+// error, the envelope holds the fields that could be read, and the error quotes nothing of the message.
 func DecodeEnvelope(data []byte) (contracts.Envelope, error) {
 	var item contracts.Envelope
 	if err := json.Unmarshal(data, &struct{}{}); err != nil {
-		return item, err
+		return item, contracts.DecodeFault(err)
 	}
 	raw := make([]json.RawMessage, reflect.TypeFor[contracts.Envelope]().NumField())
 	if err := EachTopLevelField(data, func(token, value []byte) {
@@ -78,7 +78,7 @@ func DecodeEnvelope(data []byte) (contracts.Envelope, error) {
 			continue
 		}
 		if err := json.Unmarshal(value, fields.Field(i).Addr().Interface()); err != nil && first == nil {
-			first = fmt.Errorf("envelope field %s: %w", fields.Type().Field(i).Name, err)
+			first = fmt.Errorf("envelope field %s: %w", fields.Type().Field(i).Name, contracts.DecodeFault(err))
 		}
 	}
 	return item, first

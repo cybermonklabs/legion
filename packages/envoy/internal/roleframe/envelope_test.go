@@ -108,6 +108,8 @@ func TestAnUnreadableEnvelopeIsRefusedAndKeepsWhatWasRead(t *testing.T) {
 	}{
 		{"a payload that is an object", `{"topic":"a","payload":{},"dedupe_key":"k"}`, contracts.Envelope{Topic: "a", DedupeKey: "k"}},
 		{"a time that is text", `{"topic":"a","issued_at":"1"}`, contracts.Envelope{Topic: "a"}},
+		{"a time that is no whole number", `{"topic":"a","issued_at":7316529480137.25}`, contracts.Envelope{Topic: "a"}},
+		{"a character that no value begins with", "Ж", contracts.Envelope{}},
 		{"a byte order mark", "\xef\xbb\xbf" + `{"topic":"a"}`, contracts.Envelope{}},
 		{"text after the object", `{"topic":"a"}x`, contracts.Envelope{}},
 		{"an invalid value under a key of no field", `{"topic":"a","note":nul}`, contracts.Envelope{}},
@@ -115,6 +117,8 @@ func TestAnUnreadableEnvelopeIsRefusedAndKeepsWhatWasRead(t *testing.T) {
 	} {
 		if got, err := DecodeEnvelope([]byte(row.data)); err == nil || !reflect.DeepEqual(got, row.want) {
 			t.Errorf("%s: %s reads as %+v, %v; want an error and %+v", row.name, row.data, got, err, row.want)
+		} else if strings.Contains(err.Error(), "7316529480137.25") || strings.Contains(err.Error(), "Ж") {
+			t.Errorf("%s: the error quotes the message: %v", row.name, err)
 		}
 	}
 }

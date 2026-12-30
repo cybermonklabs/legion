@@ -8,16 +8,14 @@
  	"errors"
  	"fmt"
  	"log/slog"
-@@ -3408,11 +3409,9 @@
+@@ -3419,9 +3420,7 @@
  }
  
  func decodeStoredEnvelope(data []byte, item *contracts.Envelope) error {
 -	decoded, err := roleframe.DecodeEnvelope(data)
+-	*item = decoded
 -	if err != nil {
 +	if err := json.Unmarshal(data, item); err != nil {
  		return err
  	}
--	*item = decoded
  	if err := contracts.ValidateWire(data); err != nil {
- 		return err
- 	}

@@ -388,6 +388,7 @@ go_test(
         "session_fresh_owner_test.go",
         "session_fresh_test.go",
         "session_own_subjects_test.go",
+        "session_pull_batch_test.go",
         "session_pull_concurrent_test.go",
         "session_pull_forged_test.go",
         "session_pull_interrupted_drain_test.go",
