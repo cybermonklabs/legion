@@ -424,6 +424,7 @@ func unknownSession(sessionID string) listenerwire.NoLiveSessionRefusal {
 type edgeTopicHold struct {
 	sessionID     string
 	projects      []string
+	tokenProjects []string
 	repositories  *edgeRepositories
 	private       *privateHold
 	logger        *logging.Logger
@@ -436,15 +437,16 @@ type edgeTopicHold struct {
 }
 
 func newEdgeTopicHold(r *http.Request, repositories *edgeRepositories, private *privateProjects, sessionID string, logger *logging.Logger, clk clock.Clock, budgetEnds time.Time) *edgeTopicHold {
+	caller, _ := brokerCaller(r)
 	projects, held := heldProjects(r)
 	if held {
-		return &edgeTopicHold{sessionID: sessionID, projects: projects, repositories: repositories, logger: logger, clock: clk, budgetEnds: budgetEnds}
+		return &edgeTopicHold{sessionID: sessionID, projects: projects, tokenProjects: caller.NamedProjects(), repositories: repositories, logger: logger, clock: clk, budgetEnds: budgetEnds}
 	}
 	hold := private.holdOf(r)
 	if hold == nil {
 		return nil
 	}
-	return &edgeTopicHold{sessionID: sessionID, projects: hold.named, private: hold, logger: logger, clock: clk, budgetEnds: budgetEnds}
+	return &edgeTopicHold{sessionID: sessionID, projects: hold.allowed, tokenProjects: hold.issued, private: hold, logger: logger, clock: clk, budgetEnds: budgetEnds}
 }
 
 func edgeTopicRule(sessionID string, projects []string, topic string) (reason, owner, name string) {
@@ -573,19 +575,15 @@ func (h *edgeTopicHold) holdPlan(ctx context.Context, plan store.InterestPlan) (
 	return plan, refused, nil
 }
 
-func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, sessions *session.SessionRegistry, machineID string, renewRoles func(renewedAt int64), err error) {
+func (h *edgeTopicHold) answerRepositoryOutage(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, err error) {
 	if h.private != nil {
 		h.logger.Warn("listener could not read which projects are private, which the registration needs; the registration is refused 503",
 			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
-	} else {
-		h.logger.Warn("edge listener could not read the repositories of the session's projects; the registration is refused 503",
-			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
-	}
-	h.renewThroughOutage(ctx, sessions, machineID, renewRoles)
-	if h.private != nil {
 		privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
 		return
 	}
+	h.logger.Warn("edge listener could not read the repositories of the session's projects; the registration is refused 503",
+		slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
 	refusal := refuseEdge(http.StatusServiceUnavailable, edgeRepositoriesUnknown,
 		fmt.Sprintf("the repositories of %s's issues could not be read, so no GitHub topic is followed now; register again shortly", strings.Join(h.projects, ", ")))
 	if wait, named := serverwait.WaitIn(err); named {
@@ -599,9 +597,8 @@ func holdOutage(err error) bool {
 }
 
 func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *session.SessionRegistry, machineID string, renewRoles func(renewedAt int64)) {
-	projects := slices.Sorted(slices.Values(h.projects))
 	owns := func(entry session.SessionEntry) bool {
-		return entry.MachineID == machineID && slices.Equal(slices.Sorted(slices.Values(entry.Projects)), projects)
+		return entry.MachineID == machineID && sameProjects(entry.Projects, h.tokenProjects)
 	}
 	renewedAt, err := sessions.RenewWithin(ctx, h.sessionID, owns, sentSeries(h.checkCounters.EdgeSessionWrites, "kind", "renewal"))
 	if err != nil {
@@ -618,7 +615,7 @@ func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *sessio
 
 func (h *edgeTopicHold) followed() string {
 	if h.private != nil {
-		return "a session follows no topic of a private project its access token does not name, and no wildcard that reaches one"
+		return "a session follows no explicit topic of a private project its access token does not name; wildcard messages are judged at delivery"
 	}
 	list := strings.Join(h.projects, ", ")
 	return fmt.Sprintf("a session at the edge follows its own agent subject, exact subjects for its task subagents, the topics of %s, and the GitHub topics of one repository each that an issue of %s resolves to", list, list)
@@ -722,11 +719,12 @@ func edgeLegionWriteRefusal(r *http.Request) *edgeRefusal {
 	return refuseEdge(http.StatusForbidden, edgeLegionRegistryNotWritten, "the Legion agent registry is not written at the edge")
 }
 
-func registeringProjects(r *http.Request) []string {
-	if caller, ok := brokerCaller(r); ok && len(caller.Projects) > 0 {
-		return caller.Projects
+func registeringProjects(r *http.Request) session.TokenProjects {
+	caller, _ := brokerCaller(r)
+	return session.TokenProjects{
+		Named:   append([]string{}, caller.NamedProjects()...),
+		Refused: caller.RefusedProjects(), CheckedAt: caller.ProjectsCheckedAt,
 	}
-	return []string{}
 }
 
 var edgeRefusedSettings = []string{
