@@ -1743,62 +1743,101 @@ test("the labels' count names every label the line leaves out, at every width of
 test("the labels' count names every label the line does not draw whole after the typeface loads", async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(400_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     await patchIssue(seeded.key, { labels: [...TWENTY_LABELS], title: MEASURED_TITLE });
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
     const address = await typefaceAddress(page);
 
-    const held = await asUser(browser, "alice");
-    try {
-      await withIssuePage(held, "alice");
-      const file = Promise.withResolvers<void>();
-      await held.route(address, async (route) => {
-        await file.promise;
-        await route.fallback();
-      });
-      const swapping = await held.newPage();
-      await swapping.setViewportSize(DESKTOP);
-      await gotoIssue(swapping, `/issues/${seeded.key}/conversation`);
-      await expectHeaderDrawn(swapping);
-      await expect(labelsLeft(swapping)).toBeVisible();
-      await expect
-        .poll(() => typefaceStatuses(swapping), {
-          message: `the ${TYPEFACE} face is not waiting for its file`,
-        })
-        .toEqual(["loading"]);
-
-      await holdLabelsAtTheirChips(swapping);
-      await framesDrawn(swapping, 4);
-      const inTheFallback = await labelsAgainstTheCount(swapping);
-      expect(inTheFallback.whole, "the line draws no label in the fallback").toBeGreaterThan(0);
-      expect(inTheFallback.cut, "a label is cut in the fallback").toEqual([]);
-      expect(
-        inTheFallback.whole + inTheFallback.left,
-        `in the fallback ${inTheFallback.whole} labels are drawn whole and the count names ${inTheFallback.left}`
-      ).toBe(TWENTY_LABELS.length);
-
-      file.resolve();
-      await expect
-        .poll(() => typefaceStatuses(swapping), {
-          message: `the ${TYPEFACE} face did not load once its file was let go`,
-        })
-        .toEqual(["loaded"]);
-      await framesDrawn(swapping, 4);
-      const inTheFace = await labelsAgainstTheCount(swapping);
-      expect(inTheFace.cut, `a label is cut once ${TYPEFACE} has loaded`).toEqual([]);
-      expect(
-        inTheFace.whole + inTheFace.left,
-        `once ${TYPEFACE} has loaded ${inTheFace.whole} labels are drawn whole and the count names ${inTheFace.left}`
-      ).toBe(TWENTY_LABELS.length);
-      expect(
-        inTheFace.left,
-        `the face pushed no label off the line: the count names ${inTheFace.left} once ${TYPEFACE} has loaded and ${inTheFallback.left} in the fallback`
-      ).toBeGreaterThan(inTheFallback.left);
-    } finally {
-      await held.close();
+    const lines: string[] = [];
+    const read = (target: Page) =>
+      propertiesLine(target).evaluate((line, labels) => {
+        const round = (value: number) => Math.round(value * 100) / 100;
+        const box = line.querySelector<HTMLElement>('[data-testid="issue-header-labels"]');
+        if (box === null) throw new Error("no labels' box");
+        const chip = box.querySelector("[data-header-label]");
+        const row = document.createElement("div");
+        row.style.cssText =
+          "position:absolute;visibility:hidden;display:flex;gap:6px;width:max-content";
+        for (const label of labels) {
+          const one = chip?.cloneNode(true) as HTMLElement;
+          one.textContent = label;
+          row.append(one);
+        }
+        line.append(row);
+        const from = row.getBoundingClientRect().left;
+        const ends = [...row.children].map((one) =>
+          round(one.getBoundingClientRect().right - from)
+        );
+        row.remove();
+        const chips = [...box.querySelectorAll("[data-header-label]")];
+        const last = chips.at(-1);
+        const outer = box.getBoundingClientRect();
+        return {
+          measuring: box.classList.contains("invisible"),
+          chips: chips.length,
+          hold:
+            last === undefined ? null : Math.ceil(last.getBoundingClientRect().right - outer.left),
+          lastDown: last === undefined ? null : round(last.getBoundingClientRect().top - outer.top),
+          box: round(outer.width),
+          count: line.querySelector('[data-testid="issue-labels-left"]')?.textContent,
+          ends,
+          parts: [...line.children].map(
+            (part) =>
+              `${part.getAttribute("data-testid") ?? part.tagName.toLowerCase()} "${(part.textContent ?? "").slice(0, 26)}" ${round(part.getBoundingClientRect().width)}@${round(part.getBoundingClientRect().top - line.getBoundingClientRect().top)}`
+          ),
+        };
+      }, TWENTY_LABELS);
+    for (const slow of [1, 1, 1, 1, 1, 1, 1, 1, 4, 4, 4, 4, 4, 4, 8, 8, 8, 8, 8, 8]) {
+      const held = await asUser(browser, "alice");
+      try {
+        await withIssuePage(held, "alice");
+        const file = Promise.withResolvers<void>();
+        await held.route(address, async (route) => {
+          await file.promise;
+          await route.fallback();
+        });
+        const swapping = await held.newPage();
+        const cdp = await held.newCDPSession(swapping);
+        await cdp.send("Emulation.setCPUThrottlingRate", { rate: slow });
+        await swapping.setViewportSize(DESKTOP);
+        await gotoIssue(swapping, `/issues/${seeded.key}/conversation`);
+        await expectHeaderDrawn(swapping);
+        await expect(labelsLeft(swapping)).toBeVisible();
+        await expect.poll(() => typefaceStatuses(swapping)).toEqual(["loading"]);
+        const atHold = await read(swapping);
+        await holdLabelsAtTheirChips(swapping);
+        const flex = await propertiesLine(swapping).evaluate(
+          (line) =>
+            line.querySelector<HTMLElement>('[data-testid="issue-header-labels"]')?.style.flex
+        );
+        await framesDrawn(swapping, 4);
+        const settled = await read(swapping);
+        const fallback = await labelsAgainstTheCount(swapping);
+        file.resolve();
+        await expect.poll(() => typefaceStatuses(swapping)).toEqual(["loaded"]);
+        await framesDrawn(swapping, 4);
+        const face = await labelsAgainstTheCount(swapping);
+        const { ends, parts, ...hold } = atHold;
+        const { ends: _, parts: after, ...then } = settled;
+        lines.push(
+          `PROBE x${slow} ${fallback.left}->${face.left} flex ${flex} hold ${JSON.stringify(hold)} then ${JSON.stringify(then)}`
+        );
+        if (lines.length === 1 || fallback.left === face.left) {
+          lines.push(`PARTS hold ${parts.join(" | ")}`, `PARTS then ${after.join(" | ")}`);
+        }
+        if (lines.length < 4) {
+          lines.push(
+            `ENDS fallback ${ends.join(" ")}`,
+            `ENDS face ${(await read(swapping)).ends.join(" ")}`
+          );
+        }
+      } finally {
+        await held.close();
+      }
     }
+    throw new Error(lines.join("\n"));
   });
 });
 
