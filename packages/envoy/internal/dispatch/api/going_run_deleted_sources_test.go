@@ -8,12 +8,15 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
+	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -159,7 +162,7 @@ func TestWhatAPersonLosesDuringAReadStaysASourceOfIt(t *testing.T) {
 		{"the list of people, as its reader is restricted", "/api/v1/people", carol, func(t *testing.T, w commandWitness) {
 			seedMember(t, w.db, w.server.deps, commandWitnessBob, "restricted", commandWitnessProject)
 		}},
-		{"a count of every project's issues, as one turns private", "/api/v2/issues?limit=1", `"total":2`, func(t *testing.T, w commandWitness) {
+		{"a count of every project's issues, as one turns private", "/api/v2/issues?limit=1&offset=2", `"total":2`, func(t *testing.T, w commandWitness) {
 			w.setVisibility(t, "VAULT", model.ProjectPrivate, commandWitnessAlice)
 		}},
 	} {
@@ -221,6 +224,64 @@ func TestNoModelIsGivenWordsWhoseSourceTheirPersonLost(t *testing.T) {
 	}
 	if written != 2 || judged != 1 || writer.count() != written || decided != judged {
 		t.Errorf("the writers were asked %d times and then %d, the decision model %d and then %d", written, writer.count(), judged, decided)
+	}
+}
+
+func TestAModelIsTriedAgainOnlyWhileThePersonSeesTheSources(t *testing.T) {
+	t.Parallel()
+	for sender, send := range map[string]func(context.Context, questionWork) error{
+		"a decision": func(ctx context.Context, run questionWork) error {
+			_, err := run.Decide(ctx, json.RawMessage(`{"request":"`+harbourCode+`"}`), question.AsksQuestions())
+			return err
+		},
+		"the words of a change": func(ctx context.Context, run questionWork) error {
+			_, err := run.changeWork.Write(ctx, "Write a title.", harbourCode)
+			return err
+		},
+		"the words of an answer": func(ctx context.Context, run questionWork) error {
+			_, err := run.Write(ctx, "Answer the question.", harbourCode, func(string) error { return nil })
+			return err
+		},
+	} {
+		for _, lost := range []bool{false, true} {
+			t.Run(sender+map[bool]string{true: " after a source is lost", false: " while the sources are seen"}[lost], func(t *testing.T) {
+				t.Parallel()
+				w := newCommandWitness(t)
+				createTestIssue(t, w.alice, commandWitnessProject, "Ferry work")
+				createTestIssue(t, w.alice, "VAULT", "Harbour code "+harbourCode)
+				run := w.claimed(t, w.bob, "what is the harbour code")
+				run.reads(t, "/api/v2/issues/VAULT-1", harbourCode)
+				var asked atomic.Int32
+				provider := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, _ *http.Request) {
+					if asked.Add(1) == 1 && lost {
+						w.setVisibility(t, "VAULT", model.ProjectPrivate, commandWitnessAlice)
+					}
+					out.Header().Set("Retry-After", "0")
+					out.WriteHeader(http.StatusTooManyRequests)
+				}))
+				testcleanup.Add(t, provider.Close)
+				served := func(kind agentloop.Kind) agentloop.Model {
+					return agentloop.Model{ID: "going-test-deployment", Endpoint: agentloop.Endpoint{
+						Kind: kind, BaseURL: provider.URL, Token: func(context.Context) (string, error) { return goingModelBearer, nil },
+					}}
+				}
+				answerer, err := going.NewAnswerer(going.AnswererConfig{Model: served(agentloop.OpenAIChat)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				w.server.deps.Decider = &Decider{timeout: 5 * time.Second, model: served(agentloop.SystemOne)}
+				w.server.deps.ChangeWriter = &changeplan.Writer{Model: served(agentloop.OpenAIChat)}
+				w.server.deps.Answerer = answerer
+				ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+				defer stop()
+				err = send(ctx, run)
+				var refusal *agentwire.Error
+				gone := errors.As(err, &refusal) && refusal.Reason == goingGrantSourceLost
+				if got := asked.Load(); gone != lost || (lost && got != 1) || (!lost && got < 2) {
+					t.Errorf("the model is asked %d times and the run is told %v", got, err)
+				}
+			})
+		}
 	}
 }
 

@@ -267,12 +267,15 @@ func (w *changeWork) Decide(ctx context.Context, state json.RawMessage, question
 	request.Decision = &agentwire.DecisionRequest{State: state, Questions: questions}
 	var fault agentloop.Fault
 	for range changeTries {
-		if err := w.maySeeSources(ctx); err != nil {
+		var answer agentwire.CallAnswer
+		if err := w.whileSeen(ctx, func(ctx context.Context) error {
+			var refusal *agentwire.Error
+			if answer, refusal = w.retried(ctx, request); refusal != nil {
+				return refusal
+			}
+			return nil
+		}); err != nil {
 			return nil, err
-		}
-		answer, refusal := w.retried(ctx, request)
-		if refusal != nil {
-			return nil, refusal
 		}
 		if fault = answer.Decision.Fault; fault == "" {
 			return answer.Decision.Answers, nil
@@ -285,11 +288,13 @@ func (w *changeWork) Decide(ctx context.Context, state json.RawMessage, question
 }
 
 func (w *changeWork) Write(ctx context.Context, system, input string) (string, error) {
-	if err := w.maySeeSources(ctx); err != nil {
-		return "", err
-	}
-	written, tokens, err := w.a.s.deps.ChangeWriter.Write(ctx, system, input)
-	w.tokens += tokens
+	var written string
+	err := w.whileSeen(ctx, func(ctx context.Context) (err error) {
+		var tokens int
+		written, tokens, err = w.a.s.deps.ChangeWriter.Write(ctx, system, input)
+		w.tokens += tokens
+		return err
+	})
 	return written, err
 }
 

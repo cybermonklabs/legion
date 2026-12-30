@@ -232,6 +232,23 @@ func (w *changeWork) maySeeSources(ctx context.Context) error {
 	return nil
 }
 
+// whileSeen calls a model for as long as the person sees the sources: a call can wait for its turn
+// and can be tried again, and a source can be lost meanwhile.
+func (w *changeWork) whileSeen(ctx context.Context, call func(context.Context) error) error {
+	if err := w.maySeeSources(ctx); err != nil {
+		return err
+	}
+	var lost error
+	err := call(agentloop.WithGate(ctx, func(ctx context.Context) error {
+		lost = w.maySeeSources(ctx)
+		return lost
+	}))
+	if lost != nil {
+		return lost
+	}
+	return err
+}
+
 func (w *changeWork) request(kind string) agentwire.CallRequest {
 	return agentwire.CallRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step + 1, Call: 1, Kind: kind}
 }

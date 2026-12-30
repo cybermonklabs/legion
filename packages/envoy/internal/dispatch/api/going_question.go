@@ -210,16 +210,17 @@ func questionReadPath(arguments json.RawMessage) (string, *agentwire.Error) {
 }
 
 func (w questionWork) Write(ctx context.Context, system, input string, onText func(string) error) (string, error) {
-	if err := w.maySeeSources(ctx); err != nil {
-		return "", err
+	proser, streams := w.a.s.deps.Answerer.(questionProser)
+	if !streams {
+		return w.changeWork.Write(ctx, system, input)
 	}
-	if proser, streams := w.a.s.deps.Answerer.(questionProser); streams {
-		written, tokens, err := proser.Prose(ctx, system, input, onText)
+	var written string
+	err := w.whileSeen(ctx, func(ctx context.Context) (err error) {
+		var tokens int
+		written, tokens, err = proser.Prose(ctx, system, input, onText)
 		w.tokens += tokens
-		return written, err
-	}
-	written, tokens, err := w.a.s.deps.ChangeWriter.Write(ctx, system, input)
-	w.tokens += tokens
+		return err
+	})
 	return written, err
 }
 
