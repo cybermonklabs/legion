@@ -39,7 +39,7 @@ func requireCreatedMessage(t *testing.T, response *httptest.ResponseRecorder) mo
 
 type agentPublisherFunc func(context.Context, contracts.Envelope) (bool, error)
 
-func (p agentPublisherFunc) PublishReportingDuplicateWithin(ctx context.Context, envelope contracts.Envelope) (bool, error) {
+func (p agentPublisherFunc) PublishSessionCopy(ctx context.Context, _ string, envelope contracts.Envelope, _ string) (bool, error) {
 	return p(ctx, envelope)
 }
 

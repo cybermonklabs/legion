@@ -8,7 +8,6 @@ import (
 	"testing/fstest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // questionMapRevisionsVersion is the migration that keeps the question map's revisions, and
@@ -50,7 +49,7 @@ func questionMapRevisionsPendingSet() (fs.FS, error) {
 		name := entry.Name()
 		version, _, _ := strings.Cut(name, "_")
 		if version >= questionMapRevisionsVersion && version <= questionMapRevisionTriggersLast && strings.HasSuffix(name, ".up.sql") {
-			covers = append(covers, "-- pgmigrate:covers "+name+" ")
+			covers = append(covers, name)
 		}
 	}
 	set := fstest.MapFS{}
@@ -66,7 +65,7 @@ func questionMapRevisionsPendingSet() (fs.FS, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read the embedded migration %s: %w", name, err)
 		}
-		if pgmigrate.IsBaselineText(string(data)) && coversOne(string(data), covers) {
+		if baselineCovers(string(data), covers) {
 			continue
 		}
 		set["migrations/"+name] = &fstest.MapFile{Data: data}
