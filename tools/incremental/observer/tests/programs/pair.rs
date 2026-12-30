@@ -162,6 +162,15 @@ fn does(order: &str, held: &mut Open) -> String {
             },
         ),
         // Opens it and keeps it open, to write to it later. No call of that stops.
+        // A new time for the file, by a descriptor that is not for writing.
+        "touch" => match open(path, libc::O_RDONLY) {
+            Ok(file) => {
+                let said = word(unsafe { libc::futimens(file, std::ptr::null()) });
+                close(file);
+                said
+            }
+            Err(error) => error,
+        },
         "hold" => match open(path, libc::O_WRONLY) {
             Ok(file) => {
                 held.to_write.replace(file).into_iter().for_each(close);

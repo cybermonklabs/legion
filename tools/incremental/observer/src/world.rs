@@ -1788,7 +1788,7 @@ impl World {
             // A null path changes the descriptor's own file, whose opening was seen. That need not have been one to write.
             SYS_utimensat | SYS_futimesat if args[1] == 0 => {
                 if let Ok(path) = mem::fd_path(tid, args[0] as i32) {
-                    self.state().owned.unsettles(&path);
+                    self.state().owned.unsettles_file(&path);
                 }
             }
             SYS_utimensat if !follows(args[3]) => with(args[0], args[1], &|path| {
