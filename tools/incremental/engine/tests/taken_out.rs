@@ -13,13 +13,11 @@ use incremental::message::{Asked, Complete, Kept, Output, Ran, Unit, Verdict, Wh
 use incremental::store::{Maker, Record, Store};
 use incremental::world::World;
 use serde_json::json;
-use std::ffi::{CString, c_int};
+use std::ffi::CString;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -41,56 +39,6 @@ fn text(record: &Record) -> &str {
     match &record.outputs["text"] {
         Kept::Text(text) => text,
         Kept::Path(..) => unreachable!(),
-    }
-}
-
-fn copy(from: &Path, to: &Path) {
-    let _ = fs::remove_dir_all(to);
-    assert!(Command::new("cp").arg("-a").args([from, to]).status().unwrap().success());
-}
-
-/// Runs a collection of what nobody used for a month, as a program of its own, and copies the store each time that another file
-/// is in `records/` or one is not there any more. It is stopped before and after each of its system calls, so these are all
-/// states that another process can find, and all in which this one can be killed. The last one is what it leaves.
-fn states_of_a_collection(store: &Path, copies: &Path) -> Vec<PathBuf> {
-    let _ = fs::remove_dir_all(copies);
-    fs::create_dir_all(copies).unwrap();
-    let mut collect = engine_program();
-    collect.args(["collect", "--days", "30", "--store"]).arg(store).stdout(Stdio::null());
-    let traced = || {
-        // SAFETY: it takes no memory of this process.
-        let is_traced = unsafe { libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0) } == 0;
-        if is_traced { Ok(()) } else { Err(io::Error::last_os_error()) }
-    };
-    // SAFETY: between the fork and the start of the program it makes one system call.
-    unsafe { collect.pre_exec(traced) };
-    let child = c_int::try_from(collect.spawn().unwrap().id()).unwrap();
-    let (mut states, mut before) = (Vec::new(), names(&store.join("records")));
-    loop {
-        let mut status = 0;
-        // SAFETY: the status lives until the call returns. Only this thread waits for this child.
-        assert_eq!(unsafe { libc::waitpid(child, &raw mut status, 0) }, child, "{}", io::Error::last_os_error());
-        let now = names(&store.join("records"));
-        if now != before {
-            let state = copies.join(states.len().to_string());
-            copy(store, &state);
-            states.push(state);
-            before = now;
-        }
-        if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
-            assert_eq!(status, 0, "the collection failed");
-            return states;
-        }
-        // Its start and each system call say SIGTRAP. Any other signal is its own.
-        let stopped_by = libc::WSTOPSIG(status);
-        let signal = if stopped_by == libc::SIGTRAP { 0 } else { stopped_by };
-        // SAFETY: the child is stopped, and this takes no memory of this process.
-        assert_eq!(
-            unsafe { libc::ptrace(libc::PTRACE_SYSCALL, child, 0, signal) },
-            0,
-            "{}",
-            io::Error::last_os_error()
-        );
     }
 }
 
