@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1300,7 +1299,7 @@ func TestTheSharedWriteCheckAdmitsBothDeliveryWriters(t *testing.T) {
 	if stored := apitest.CountRows(t, pair.Database, `select count(*) from delivery_settings`); stored != 0 {
 		t.Errorf("the refused delivery settings are stored %d times, want none", stored)
 	}
-	if _, _, err := delivery.RecordDeploy(ctx, pair.Database.Pool, api.ServerDepsForTest(pair.B.Served).Events, displaymodel.Deploy{}); !errors.Is(err, refused) {
+	if _, _, err := delivery.RecordDeploy(ctx, pair.Database.Pool, api.ServerDepsForTest(pair.B.Served).Events, model.Deploy{}); !errors.Is(err, refused) {
 		t.Errorf("deploy recording answered %v, want the common check's refusal", err)
 	}
 }
