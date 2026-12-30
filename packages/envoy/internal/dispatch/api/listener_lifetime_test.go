@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"sync"
@@ -114,6 +115,30 @@ func TestProductionReadWorkerRefusalDoesNotRunOrKeepObservationBusy(t *testing.T
 	if workRunning(served.readWorkers) {
 		t.Fatal("the refused production read worker left its optional observer busy")
 	}
+}
+
+func TestARelatedCheckRefusedItsReadWorkersAnswersAtOnce(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		served := register(http.NewServeMux(), t.Context(), Deps{Embedder: &fakeEmbedder{}})
+		served.readWork.Stop()
+		started := time.Now()
+		embedding := served.startRelatedEmbedding(t.Context(), "beacon keeper")
+		testwait.Receive(t, "the refused embedding of the question to settle", embedding.done)
+		if !errors.Is(embedding.err, errShuttingDown) {
+			t.Fatalf("the refused embedding of the question ended with %v, want %v", embedding.err, errShuttingDown)
+		}
+		check := served.relatedCheck(t.Context(), relatedInput{
+			project: "REFUSED", text: "beacon keeper", question: true, embedding: embedding, viewer: fixedRelatedViewer(everyProjectViewer),
+		})
+		if check.Outcome != relatedNotMade || check.Missing != relatedSearchFailedMissing {
+			t.Fatalf("the check refused its read workers answered %q (%q), want %q (%q)",
+				check.Outcome, check.Missing, relatedNotMade, relatedSearchFailedMissing)
+		}
+		if waited := time.Since(started); waited != 0 {
+			t.Fatalf("the check refused its read workers waited %s before it answered, want none", waited)
+		}
+	})
 }
 
 func TestTheStopOfAdmissionRefusesEveryServerWorkerAndSettlesItsResult(t *testing.T) {
