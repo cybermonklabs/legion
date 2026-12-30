@@ -640,7 +640,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
         const saved = await records.append(binding, [threadRecord(thread)])
         if (saved.kind !== "committed") return saved
       }
-      threads = [...new Set([...named, thread])]
+      threads = [thread]
       return { kind: "found", value: threads }
     },
     sourceReads,
