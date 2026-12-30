@@ -175,7 +175,7 @@ func treeNodes(tree json.RawMessage, opaque func(kind string) bool) ([]treeNode,
 		}
 		for next := decoder.PeekKind(); next != '}' && next != ']'; next = decoder.PeekKind() {
 			if kind == '[' {
-				if err := read(); err != nil {
+				if err := decoder.SkipValue(); err != nil {
 					return err
 				}
 				continue
