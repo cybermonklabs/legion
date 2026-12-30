@@ -406,14 +406,23 @@ func TestABroadenedSearchThatRunsOutOfTimeIsNoEmptyAnswer(t *testing.T) {
 			firstTakes, countTakes  time.Duration
 			countSleeps, readSleeps string
 			finds                   bool
+			degraded                string
 		}{
-			{"an author, a quick count", "alice", 0, 0, "0", "0", true},
-			{"an author, a count that takes more than half of the time left", "alice", 0, core.SearchStatementBound * 6 / 10, "0", "0", true},
-			{"an author, a count that takes more than the time left", "alice", core.SearchStatementBound * 7 / 10, 0, "60", "0", false},
-			{"an author, a count and a read that fit the time left alone, not together", "alice", 0, core.SearchStatementBound * 8 / 10, "0", "5", false},
-			{"no author, a read that takes more than half of the time left", "", 0, 0, "0", "8", true},
-			{"no author, a read that takes more than the time left", "", core.SearchStatementBound * 8 / 10, 0, "0", "60", false},
+			{"an author, a quick count", "alice", 0, 0, "0", "0", true, ""},
+			{"an author, a count that takes more than half of the time left", "alice", 0, core.SearchStatementBound * 6 / 10, "0", "0", true, ""},
+			{"an author, a count that takes more than the time left", "alice", core.SearchStatementBound * 7 / 10, 0, "60", "0", false, ""},
+			{"an author, a count and a read that fit the time left alone, not together", "alice", 0, core.SearchStatementBound * 8 / 10, "0", "5", false, ""},
+			{"no author, a read that takes more than half of the time left", "", 0, 0, "0", "8", true, ""},
+			{"no author, a read that takes more than the time left", "", core.SearchStatementBound * 8 / 10, 0, "0", "60", false, ""},
+			{"no author, a read that takes more than the time left, a fallback that has time", "", core.SearchStatementBound * 8 / 10, 0, "0", "60", true, contracts.SearchDegradedMeaningTimeout},
 		} {
+			fallback := time.Nanosecond
+			if row.degraded != "" {
+				if keywordsOnly == "true" {
+					continue
+				}
+				fallback = apitest.PastTheRun
+			}
 			t.Run("keywords_only="+keywordsOnly+", "+row.name, func(t *testing.T) {
 				t.Parallel()
 				recorder := &storetest.StatementRecorder{}
@@ -422,7 +431,7 @@ func TestABroadenedSearchThatRunsOutOfTimeIsNoEmptyAnswer(t *testing.T) {
 				options.Embedder = &apitest.FakeEmbedder{Vectors: map[string][]float32{}}
 				w := newFallbackWorldTraced(t, options, recorder)
 				slow.beside = anotherConnectionsTimeout(t, w)
-				(*api.ServerSearchFallbackBudgetForTest(w.served)) = time.Nanosecond
+				(*api.ServerSearchFallbackBudgetForTest(w.served)) = fallback
 				slowBroadenedRead(t, w)
 				apitest.DrainSearchItems(t, t.Context(), w.database)
 				query := apitest.Keywords(`"` + fallbackAbsentPhrase + `" lighthouse keeper tide`)
@@ -448,8 +457,8 @@ func TestABroadenedSearchThatRunsOutOfTimeIsNoEmptyAnswer(t *testing.T) {
 					t.Fatalf("the search answered %d %s, want the three comments that hold its words", response.Code, response.Body.String())
 				}
 				answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
-				if answer.Degraded != "" {
-					t.Fatalf("the search answered degraded %q, so its meaning half did not run", answer.Degraded)
+				if answer.Degraded != row.degraded {
+					t.Fatalf("the search answered degraded %q, want %q", answer.Degraded, row.degraded)
 				}
 				if answer.Total != 3 || len(answer.Results) != 3 || !answer.Query.Broadened {
 					t.Fatalf("the search answered %d of %d, broadened %t; want the three comments that hold its words, broadened", len(answer.Results), answer.Total, answer.Query.Broadened)
