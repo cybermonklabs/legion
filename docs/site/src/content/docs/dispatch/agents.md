@@ -618,6 +618,11 @@ It differs in these points:
   The page starts again with the conversation that the program loaded.
   To-do list, subagents and context use start empty.
 
+- **Too many open views.**
+  Dispatch can have a limited number of these views open at the same time.
+  When there is no room for one more, the header reads **Too many open views**.
+  The agent is not affected, and the view opens when another one closes.
+
 ### A Claude Code session in the live view
 
 A Claude Code session on Claude Code 2.1.310 or newer streams its conversation here, like any
