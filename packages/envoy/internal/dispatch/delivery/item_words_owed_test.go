@@ -520,3 +520,32 @@ func (r *unreadRemovalRig) requireWordsUnread(t *testing.T, when string, want bo
 		t.Errorf("%s, its words are unread: %t, want %t", when, unread, want)
 	}
 }
+
+func TestAKeyThatALaterListLacksCountsUntilAWholeRead(t *testing.T) {
+	t.Parallel()
+	p := newChangingPull(t, firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}})
+	p.event(t, "opened")
+	p.recordRun(t, unreadRemovalNumber)
+	p.requireHidden(t, "read whole", false)
+	listAt := func(head string, keys ...string) {
+		t.Helper()
+		keys = append([]string{}, keys...)
+		claimMarkExec(t, p.pool, `update pull_request_heads set head_sha = $3, commit_keys_head = $3, commit_keys_base = base_ref,
+			commit_keys = $4, commit_trailer_keys = '{}', commit_keys_version = $5 where repo = $1 and number = $2`,
+			p.key.Repo, p.key.Number, head, keys, attributiontext.Version)
+		p.drain(t)
+	}
+	const second, third, fourth = "2222222222222222222222222222222222222222", "3333333333333333333333333333333333333333", "4444444444444444444444444444444444444444"
+
+	listAt(second, hiddenIssue)
+	p.requireHidden(t, "with the key in the list of the second head", true)
+	listAt(third)
+	p.requireHidden(t, "with a list of the third head that lacks the key", true)
+
+	p.sha, p.updated = third, firstSourceMerged.Add(time.Hour).Format(time.RFC3339)
+	p.pass(t, true)
+	p.requireWords(t, "with the third head read whole", itemWordsState{readHead: third})
+	p.requireHidden(t, "with the third head read whole", false)
+	listAt(fourth)
+	p.requireHidden(t, "with a list of the fourth head", false)
+}

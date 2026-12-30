@@ -211,6 +211,10 @@ func TestAStoredKeyCountsUntilThePullRequestWasReadWhole(t *testing.T) {
 			'{"TitleKeys":[],"CitedIssues":[],"BranchKeys":["OWN-KEY"],"CommitKeys":[],"CommitTrailerKeys":[],"TitleOnlyKeys":[],"HeadRepo":"acme/removed","BodyTrailerKeys":[]}'::jsonb)
 		from pull_request_heads h where h.number = i.number;
 		select refresh_pull_request_item_claims('acme/removed', 932)`
+	const listed = `update pull_request_heads set commit_keys_head = head_sha, commit_keys_base = base_ref, commit_keys_version = RULE-VERSION,
+		commit_keys = '{}', commit_trailer_keys = '{}' where number = 932`
+	const listedNaming = `update pull_request_heads set head_sha = 'named', commit_keys_head = 'named', commit_keys_base = base_ref,
+		commit_keys_version = RULE-VERSION, commit_keys = array['HIDE-7'], commit_trailer_keys = '{}' where number = 932`
 	const headDeleted = `delete from pull_request_heads where number = 932`
 	const staleDelivery = `insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues,
 			attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys,
@@ -227,6 +231,12 @@ func TestAStoredKeyCountsUntilThePullRequestWasReadWhole(t *testing.T) {
 	}{
 		{name: "a commit of a head, then a push", writes: []string{head, pushed}, hidden: true},
 		{name: "a commit of a head, then a push and its deletion", writes: []string{head, pushed, headDeleted}, hidden: true},
+		{name: "a commit of a head, then a push whose list lacks it", writes: []string{head, pushed, listed}, hidden: true},
+		{name: "a commit of a head, then a push whose list lacks it and its deletion", writes: []string{head, pushed, listed, headDeleted}, hidden: true},
+		{name: "a commit of a head, then a push whose list lacks it, read whole", writes: []string{head, pushed, listed, read}},
+		{name: "a commit after a whole read, then a push", writes: []string{headWithoutCommits, read, listedNaming, pushed}, hidden: true},
+		{name: "a commit after a whole read, then a push and its deletion", writes: []string{headWithoutCommits, read, listedNaming, pushed, headDeleted}, hidden: true},
+		{name: "a commit after a whole read, then a push whose list lacks it", writes: []string{headWithoutCommits, read, listedNaming, pushed, listed}, hidden: true},
 		{name: "a commit of a head, then a push that was read whole", writes: []string{head, pushed, read}},
 		{name: "a commit of a head, then a push that was read whole and its deletion", writes: []string{head, pushed, read, headDeleted}},
 		{name: "a stale delivery", writes: []string{staleDelivery}, hidden: true},

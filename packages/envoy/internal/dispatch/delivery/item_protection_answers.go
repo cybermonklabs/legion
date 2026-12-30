@@ -259,8 +259,9 @@ func itemAnswerRelations() string {
             when ` + guard + ` then laid.held || jsonb_build_object(` + strings.Join(updates, ", ") + `)
                 || case when not step.stamp and (step.evidence->>'commits_read')::boolean
                     then jsonb_build_object('commit_keys_head', excluded.commit_keys_head, 'commit_keys_base', excluded.commit_keys_base,
-                        'commit_keys_version', excluded.commit_keys_version, 'commit_keys', to_jsonb(excluded.commit_keys),
-                        'commit_trailer_keys', to_jsonb(excluded.commit_trailer_keys)) else '{}'::jsonb end
+                        'commit_keys_version', excluded.commit_keys_version,
+                        'commit_keys', to_jsonb(coalesce(stored.commit_keys, '{}'::text[]) || coalesce(excluded.commit_keys, '{}'::text[])),
+                        'commit_trailer_keys', to_jsonb(coalesce(stored.commit_trailer_keys, '{}'::text[]) || coalesce(excluded.commit_trailer_keys, '{}'::text[]))) else '{}'::jsonb end
             else laid.held end,
         case when (not laid.found or (` + guard + `)) and not step.stamp then step.evidence else laid.evidence end,
         case when (not laid.found or (` + guard + `)) and not step.stamp and excluded.attribution_complete

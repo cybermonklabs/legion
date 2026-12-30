@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -542,6 +543,30 @@ func TestItemClaimsFollowChangedAnswerWordsWithoutChangingTheHeadFold(t *testing
 		gadgetsRepo, number).Scan(&stored); err != nil || stored != 0 {
 		t.Errorf("folded response wrote %d shared heads, err=%v; want zero", stored, err)
 	}
+}
+
+func TestAnAnswerWithACutListTakesBackNoKeyOfTheStoredHead(t *testing.T) {
+	t.Parallel()
+	rig := newItemProtectionRig(t)
+	const number = 894
+	rig.link(t, rig.own, firstSourceURL(number))
+	claimMarkExec(t, rig.pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title,
+			commit_keys, commit_trailer_keys, commit_keys_head, commit_keys_base, commit_keys_version)
+		values ($1, $2, 'first', 'work', 'main', 'open', 'Work', array[$3::text], '{}', 'first', 'main', $4)`,
+		gadgetsRepo, number, hiddenIssue, attributiontext.Version)
+	fake := newFakeGitHub(t)
+	pull := firstSourcePull{title: "Work", branch: "work", merged: true, commits: slices.Repeat([]string{"feat: work"}, pullRequestCommitsLimit+1)}
+	serveFirstSourcePull(t, fake, number, &pull)
+	requestCtx := store.WithOwnerRules(rig.everyone, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests})
+	pulls, err := NewAttributor().ReadPullRequestHead(requestCtx, rig.requests, fake.newTestClient(), &CommitMessageReads{},
+		gadgetsRepo, number, firstSourceMerged.Add(time.Hour), HeadAnswers{})
+	if err != nil || len(pulls.Heads) != 1 {
+		t.Fatalf("read the answer: %+v %v", pulls, err)
+	}
+	var answers HeadAnswers
+	answers.Add(pulls)
+	requireAnswerItemUse(t, readAnswerItemUse(t, rig, number, answers, []string{deliveryProject, "GDGT", "HIDE", "SEALED"}, true),
+		PullRequestItemUse{TargetProjectKeys: []string{store.EveryProjectTarget, "GDGT", "HIDE"}})
 }
 
 func TestItemClaimAnswerStampsPreserveStoredWordsAndUncertainty(t *testing.T) {

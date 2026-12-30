@@ -25,7 +25,7 @@ func itemClaimRemovedHeadsSQL(removed string) string {
                 cross join lateral unnest(
                     case when n.own_decided then array[h.issue_key] else '{}'::text[] end
                     || coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])
-                    || case when h.commits_current or n.words_unread then coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[]) else '{}'::text[] end
+                    || case when h.commits_current or not n.words_present then coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[]) else '{}'::text[] end
                 ) k(key)
                 order by k.key
             ),
@@ -40,6 +40,9 @@ func itemClaimRemovedHeadsSQL(removed string) string {
         cross join lateral (select regexp_replace(lower(h.repo), '\.git$', '') as repo) named
         cross join lateral (
             select named.repo, h.issue_key is not null and h.attribution_source in ` + itemClaimOwnSources + ` as own_decided,
+                exists (select from public.pull_request_items s
+                    where s.repo = named.repo and s.number = h.number and ` + itemClaimInputsWhole + `
+                        and not ` + itemClaimInputsDiffer + `) as words_present,
                 not exists (select from public.pull_request_items s
                     where s.repo = named.repo and s.number = h.number and ` + itemClaimInputsWhole + `
                         and (not ` + itemClaimInputsDiffer + ` or s.own_words_owed_head is not null and s.item_claims_gone_since is null
@@ -116,6 +119,20 @@ begin
                 and not exists (select from public.pull_request_items i
                 where i.repo = regexp_replace(lower(o.repo), '\.git$', '') and i.number = o.number)
         ) h;
+        -- A list of commits that replaces another can be cut off. The keys that it lacks stay with the item until a whole read.
+        select coalesce(v_writes, '[]'::jsonb) || coalesce(jsonb_agg(jsonb_build_object('repo', dropped.repo, 'number', dropped.number, 'head_sha', '', 'own_issue_keys', dropped.keys)), '[]'::jsonb)
+        into v_writes
+        from (
+            select gone.repo, gone.number, array_agg(gone.key order by gone.key) as keys
+            from (
+                select regexp_replace(lower(o.repo), '\.git$', '') as repo, o.number, k.key
+                from old_rows o cross join lateral unnest(coalesce(o.commit_keys, '{}'::text[]) || coalesce(o.commit_trailer_keys, '{}'::text[])) k(key)
+                except
+                select regexp_replace(lower(n.repo), '\.git$', ''), n.number, k.key
+                from new_rows n cross join lateral unnest(coalesce(n.commit_keys, '{}'::text[]) || coalesce(n.commit_trailer_keys, '{}'::text[])) k(key)
+            ) gone
+            group by gone.repo, gone.number
+        ) dropped;
         ` + itemClaimLeftKeySQL("head_sha") + `
     end if;
     if v_removed is not null then

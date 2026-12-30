@@ -694,7 +694,8 @@ The three share one module, which pins their dependency versions, and one image;
   The items and their commits stay after the live head is deleted.
   A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
   The keys of its delivery row claim it too, but don't prove that every word was read.
-  Until all words were read once, neither a push nor the deletion of a row takes back a key that the row stored.
+  Until the head that stands was read whole, neither a push, nor another list of its commits, nor the deletion of a row takes back a key that the row stored.
+  The item takes over such a key (`own_issue_keys`), and the whole read clears it there.
   Only a list of every commit does, and `commitHead.whole` decides that for each reader: GitHub ends its own list at the newest 250 and a comparison after its last page, both without an error, and a comparison leaves out what the base already holds.
   An item keeps the keys that its words name and no issue has (`unfound_issue_keys`) and each address that they cite (`cited_addresses`), because a new issue or link finds its pull requests by them.
   Their indexes hold hashes (`item_search_hashes`), because words can name a key or cite an address that is too long for an index entry.
@@ -718,6 +719,7 @@ The three share one module, which pins their dependency versions, and one image;
   So a new issue whose key an open head write names waits for that write.
   A save waits for at most 2 seconds (`store.SaveLockWait`), then writes nothing, takes no number and answers `503 TRANSACTION_TIMEOUT`.
   Every writer takes the locks on issue keys before those on addresses, each in the order of their text, and a pass that settles several pull requests in one transaction takes those of all of them first (`lock_unfound_item_sources`).
+  A task-plan save is the exception: it stores what GitHub answered about each of its pull requests one after the other, so the words of the next one are not in the database yet when it settles the one before.
   The credit pass commits after every 25 stored rows (`attributionMovesTogether`), so that no save waits for a whole pass.
   Before locking those rows, a finalizing head write, stored-credit pass or task-plan binding locks every event owner it predicts, including dependents notified by a protected or joined merge.
   An observed-word write uses that complete prepared set after locking its rows and takes no new owner there.

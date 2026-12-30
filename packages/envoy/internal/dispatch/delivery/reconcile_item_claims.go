@@ -179,7 +179,8 @@ func storeItemWords(ctx context.Context, tx pgx.Tx, repo string, number int, wor
 	tag, err := tx.Exec(ctx, `
 		update pull_request_items i
 		set own_inputs = $4::jsonb || jsonb_build_object('read_inputs_digest', h.read_inputs_digest),
-			own_words_owed_head = null, item_claims_gone_since = null, item_claims_retry_after = null
+			own_words_owed_head = null, item_claims_gone_since = null, item_claims_retry_after = null,
+			own_issue_keys = case when i.own_claims_unread or i.own_words_unread is true then i.own_issue_keys else '{}' end
 		from pull_request_heads h
 		where i.repo = $1 and i.number = $3 and h.repo = $2 and h.number = $3
 			and h.head_sha = $5 and h.base_ref = $6 and h.head_ref = $7 and h.title = $8 and h.event_at is not distinct from $9::timestamptz`,

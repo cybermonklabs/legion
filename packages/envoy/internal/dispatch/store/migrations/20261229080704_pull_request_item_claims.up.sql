@@ -170,11 +170,27 @@ begin
             where held.repo = i.repo and held.number = i.number and held.head_sha = i.head_sha and held.read_via = through.read_via)
     on conflict do nothing;
     update public.pull_request_items i
-    set own_issue_keys = array(select distinct k.key from (
-            select unnest(i.own_issue_keys) as key
-            union all
-            select unnest(w.own_issue_keys) from jsonb_to_recordset(v_writes) w(own_issue_keys text[])
-        ) k order by k.key),
+    set own_issue_keys = case
+            -- The write that left these keys can be the one that read the pull request whole.
+            when not i.own_claims_unread and i.own_words_unread is not true
+                and not exists (select from jsonb_to_recordset(v_writes) w(own_unread boolean, own_words_unread boolean) where w.own_unread or w.own_words_unread)
+                and exists (
+                    select from public.pull_request_items s
+                    join public.pull_request_heads h on regexp_replace(lower(h.repo), '\.git$', '') = s.repo and h.number = s.number
+                    where s.repo = v_repo and s.number = p_number and (s.own_inputs->>'version')::integer = 1
+        and jsonb_typeof(s.own_inputs->'inputs'->'CommitKeys') = 'array'
+        and jsonb_typeof(s.own_inputs->'inputs'->'CommitTrailerKeys') = 'array'
+                    group by s.repo having not bool_or((h.head_sha is distinct from s.own_inputs->>'head_sha'
+            or h.base_ref is distinct from s.own_inputs->>'base_ref'
+            or h.head_ref is distinct from s.own_inputs->>'head_ref'
+            or h.title is distinct from s.own_inputs->>'title'
+            or h.read_inputs_digest is distinct from s.own_inputs->>'read_inputs_digest')))
+            then '{}'::text[]
+            else array(select distinct k.key from (
+                select unnest(i.own_issue_keys) as key
+                union all
+                select unnest(w.own_issue_keys) from jsonb_to_recordset(v_writes) w(own_issue_keys text[])
+            ) k order by k.key) end,
         own_claims_unread = i.own_claims_unread
             or exists (select from jsonb_to_recordset(v_writes) w(own_unread boolean) where w.own_unread),
         own_words_unread = case
@@ -500,10 +516,11 @@ with norm as (
     from heads h
     cross join decision dec
     cross join lateral public.attribution_keys(h.repo, h.head_ref, h.title, '', array[]::text[]) ak
-    -- Until every word was read once, a push takes back no key that an older commit named.
+    -- GitHub cuts a long list of commits off. So until the head that stands was read whole, a push takes back no key that an
+    -- older commit named.
     cross join lateral unnest(
         coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])
-        || case when h.commits_current or not dec.words_read then coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[]) else '{}'::text[] end
+        || coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[])
     ) k(key)
     where not dec.words_present
     union
@@ -511,7 +528,7 @@ with norm as (
     from kept
     cross join decision dec
     cross join lateral unnest(kept.own_issue_keys) k(key)
-    where not dec.has_heads or not dec.words_read
+    where not dec.has_heads or not dec.words_present
 ), own_named (issue_key) as (
     select distinct i.key
     from raw_own r
@@ -692,6 +709,20 @@ begin
                 and not exists (select from public.pull_request_items i
                 where i.repo = regexp_replace(lower(o.repo), '\.git$', '') and i.number = o.number)
         ) h;
+        -- A list of commits that replaces another can be cut off. The keys that it lacks stay with the item until a whole read.
+        select coalesce(v_writes, '[]'::jsonb) || coalesce(jsonb_agg(jsonb_build_object('repo', dropped.repo, 'number', dropped.number, 'head_sha', '', 'own_issue_keys', dropped.keys)), '[]'::jsonb)
+        into v_writes
+        from (
+            select gone.repo, gone.number, array_agg(gone.key order by gone.key) as keys
+            from (
+                select regexp_replace(lower(o.repo), '\.git$', '') as repo, o.number, k.key
+                from old_rows o cross join lateral unnest(coalesce(o.commit_keys, '{}'::text[]) || coalesce(o.commit_trailer_keys, '{}'::text[])) k(key)
+                except
+                select regexp_replace(lower(n.repo), '\.git$', ''), n.number, k.key
+                from new_rows n cross join lateral unnest(coalesce(n.commit_keys, '{}'::text[]) || coalesce(n.commit_trailer_keys, '{}'::text[])) k(key)
+            ) gone
+            group by gone.repo, gone.number
+        ) dropped;
         select jsonb_agg(r.gone) into v_removed
         from (
             select apart.gone, bool_or(apart.gone is null) over (partition by apart.repo, apart.number, apart.same) as respelled
@@ -713,7 +744,7 @@ begin
                 cross join lateral unnest(
                     case when n.own_decided then array[h.issue_key] else '{}'::text[] end
                     || coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])
-                    || case when h.commits_current or n.words_unread then coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[]) else '{}'::text[] end
+                    || case when h.commits_current or not n.words_present then coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[]) else '{}'::text[] end
                 ) k(key)
                 order by k.key
             ),
@@ -729,6 +760,15 @@ begin
         cross join lateral (select regexp_replace(lower(h.repo), '\.git$', '') as repo) named
         cross join lateral (
             select named.repo, h.issue_key is not null and h.attribution_source in ('branch', 'title_body', 'title', 'commit_message') as own_decided,
+                exists (select from public.pull_request_items s
+                    where s.repo = named.repo and s.number = h.number and (s.own_inputs->>'version')::integer = 1
+        and jsonb_typeof(s.own_inputs->'inputs'->'CommitKeys') = 'array'
+        and jsonb_typeof(s.own_inputs->'inputs'->'CommitTrailerKeys') = 'array'
+                        and not (h.head_sha is distinct from s.own_inputs->>'head_sha'
+            or h.base_ref is distinct from s.own_inputs->>'base_ref'
+            or h.head_ref is distinct from s.own_inputs->>'head_ref'
+            or h.title is distinct from s.own_inputs->>'title'
+            or h.read_inputs_digest is distinct from s.own_inputs->>'read_inputs_digest')) as words_present,
                 not exists (select from public.pull_request_items s
                     where s.repo = named.repo and s.number = h.number and (s.own_inputs->>'version')::integer = 1
         and jsonb_typeof(s.own_inputs->'inputs'->'CommitKeys') = 'array'

@@ -166,10 +166,11 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
     from heads h
     cross join decision dec
     cross join lateral public.attribution_keys(h.repo, h.head_ref, h.title, '', array[]::text[]) ak
-    -- Until every word was read once, a push takes back no key that an older commit named.
+    -- GitHub cuts a long list of commits off. So until the head that stands was read whole, a push takes back no key that an
+    -- older commit named.
     cross join lateral unnest(
         coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])
-        || case when h.commits_current or not dec.words_read then coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[]) else '{}'::text[] end
+        || coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[])
     ) k(key)
     where not dec.words_present
     union
@@ -177,7 +178,7 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
     from kept
     cross join decision dec
     cross join lateral unnest(kept.own_issue_keys) k(key)
-    where not dec.has_heads or not dec.words_read
+    where not dec.has_heads or not dec.words_present
 ), own_named (issue_key) as (
     select distinct i.key
     from raw_own r

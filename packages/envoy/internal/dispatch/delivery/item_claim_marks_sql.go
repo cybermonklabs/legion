@@ -112,11 +112,21 @@ begin
             where held.repo = i.repo and held.number = i.number and held.head_sha = i.head_sha and held.read_via = through.read_via)
     on conflict do nothing;
     update public.pull_request_items i
-    set own_issue_keys = array(select distinct k.key from (
-            select unnest(i.own_issue_keys) as key
-            union all
-            select unnest(w.own_issue_keys) from jsonb_to_recordset(v_writes) w(own_issue_keys text[])
-        ) k order by k.key),
+    set own_issue_keys = case
+            -- The write that left these keys can be the one that read the pull request whole.
+            when not i.own_claims_unread and i.own_words_unread is not true
+                and not exists (select from jsonb_to_recordset(v_writes) w(own_unread boolean, own_words_unread boolean) where w.own_unread or w.own_words_unread)
+                and exists (
+                    select from public.pull_request_items s
+                    join public.pull_request_heads h on regexp_replace(lower(h.repo), '\.git$', '') = s.repo and h.number = s.number
+                    where s.repo = v_repo and s.number = p_number and ` + itemClaimInputsWhole + `
+                    group by s.repo having not bool_or(` + itemClaimInputsDiffer + `))
+            then '{}'::text[]
+            else array(select distinct k.key from (
+                select unnest(i.own_issue_keys) as key
+                union all
+                select unnest(w.own_issue_keys) from jsonb_to_recordset(v_writes) w(own_issue_keys text[])
+            ) k order by k.key) end,
         own_claims_unread = i.own_claims_unread
             or exists (select from jsonb_to_recordset(v_writes) w(own_unread boolean) where w.own_unread),
         own_words_unread = case

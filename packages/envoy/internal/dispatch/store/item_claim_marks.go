@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -29,9 +30,10 @@ func itemClaimMarksInstalled(ctx context.Context, q Queryer) (bool, error) {
 type markedPullRequest struct {
 	repo   string
 	number int
+	oldest int64
 }
 
-// DrainItemClaimMarks settles up to limit committed items, one transaction per item.
+// DrainItemClaimMarks settles up to limit committed items, one transaction per item, and reports how many it settled.
 // writer restricts the selected items to marks made by that transaction; empty selects all writers.
 func (s *Store) DrainItemClaimMarks(ctx context.Context, writer string, limit int) (int, error) {
 	if limit < 1 || limit > ItemClaimMarksBatch {
@@ -41,30 +43,45 @@ func (s *Store) DrainItemClaimMarks(ctx context.Context, writer string, limit in
 	if err != nil || !installed {
 		return 0, err
 	}
-	return s.drainItemClaimMarks(ctx, writer, limit)
+	items, err := s.markedPullRequests(ctx, writer, 0, limit)
+	if err != nil {
+		return 0, err
+	}
+	return s.settleItemClaims(ctx, items)
 }
 
-func (s *Store) drainItemClaimMarks(ctx context.Context, writer string, limit int) (int, error) {
-	rows, err := s.Pool.Query(ctx, `select repo, number from public.pull_request_item_claim_marks
+func (s *Store) markedPullRequests(ctx context.Context, writer string, after int64, limit int) ([]markedPullRequest, error) {
+	rows, err := s.Pool.Query(ctx, `select repo, number, min(id) from public.pull_request_item_claim_marks
 		where ($1::text = '' or writer_xid = nullif($1, '')::xid8)
-		group by repo, number order by min(id) limit $2`, writer, limit)
+		group by repo, number having min(id) > $2 order by min(id) limit $3`, writer, after, limit)
 	if err != nil {
-		return 0, fmt.Errorf("read committed pull request item marks: %w", err)
+		return nil, fmt.Errorf("read committed pull request item marks: %w", err)
 	}
 	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (markedPullRequest, error) {
 		var item markedPullRequest
-		err := row.Scan(&item.repo, &item.number)
+		err := row.Scan(&item.repo, &item.number, &item.oldest)
 		return item, err
 	})
 	if err != nil {
-		return 0, fmt.Errorf("read committed pull request item marks: %w", err)
+		return nil, fmt.Errorf("read committed pull request item marks: %w", err)
 	}
-	for index, item := range items {
-		if err := s.settleItemClaim(ctx, item); err != nil {
-			return index, err
+	return items, nil
+}
+
+func (s *Store) settleItemClaims(ctx context.Context, items []markedPullRequest) (int, error) {
+	settled := 0
+	var failed []error
+	for _, item := range items {
+		if err := ctx.Err(); err != nil {
+			return settled, errors.Join(append(failed, err)...)
 		}
+		if err := s.settleItemClaim(ctx, item); err != nil {
+			failed = append(failed, err)
+			continue
+		}
+		settled++
 	}
-	return len(items), nil
+	return settled, errors.Join(failed...)
 }
 
 func (s *Store) settleItemClaim(ctx context.Context, item markedPullRequest) error {
@@ -79,22 +96,25 @@ func (s *Store) settleItemClaim(ctx context.Context, item markedPullRequest) err
 	return tx.Commit(ctx)
 }
 
-// SettleItemClaimMarks drains committed marks without fill pacing or a completion prerequisite.
+// SettleItemClaimMarks drains committed marks without fill pacing or a completion prerequisite. An item that cannot be
+// settled keeps its marks and holds up no other; the errors of all of them come back together.
 func (s *Store) SettleItemClaimMarks(ctx context.Context, writer string) error {
 	installed, err := s.ItemClaimMarksInstalled(ctx)
 	if err != nil || !installed {
 		return err
 	}
-	for {
-		taken, err := s.drainItemClaimMarks(ctx, writer, ItemClaimMarksBatch)
+	var failed []error
+	for after := int64(0); ; {
+		items, err := s.markedPullRequests(ctx, writer, after, ItemClaimMarksBatch)
 		if err != nil {
-			return err
+			return errors.Join(append(failed, err)...)
 		}
-		if taken < ItemClaimMarksBatch {
-			return nil
+		if _, err := s.settleItemClaims(ctx, items); err != nil {
+			failed = append(failed, err)
 		}
-		if err := ctx.Err(); err != nil {
-			return err
+		if len(items) < ItemClaimMarksBatch || ctx.Err() != nil {
+			return errors.Join(failed...)
 		}
+		after = items[len(items)-1].oldest
 	}
 }
