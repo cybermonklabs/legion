@@ -257,6 +257,32 @@ func TestAServiceKeeperLogsInAgainBeforeTheShortestLoginTheHubDraws(t *testing.T
 		loggedIn.Add(8*time.Minute+30*time.Second))
 }
 
+// The auth service's answer names the end of each login. With the shortest draw, a login on a token of
+// an hour ends 10 minutes 30 seconds after it began, and the keeper logs in again before that end.
+func TestAServiceKeeperLogsInAgainBeforeTheHubEndsItsShortestDrawnLogin(t *testing.T) {
+	observer, seed := loginObserver(t)
+	rig := startRig(t, "daemon/-/*="+daemonAccount, natscallout.Deps{
+		ServiceToken: (&presented{}).serviceToken, LoginDraw: func() float64 { return 0 },
+	}, observer)
+	logins := rig.hearLogins(t, seed)
+	fake := clocktest.New(time.Now())
+	token := platformToken(daemonAccount, fake.Now().Add(time.Hour))
+	option, keeper := natscred.ServiceOn(readerFunc(func() (string, error) { return token, nil }), fake)
+	var reconnected atomic.Int64
+	firstReconnect, onReconnect := watchReconnects(&reconnected)
+	nc, err := nats.Connect(rig.url, option, nats.Name("daemon"), nats.Timeout(10*time.Second), onReconnect)
+	require.NoError(t, err, "the service's token was refused:\n%s", rig.log.String())
+	defer nc.Close()
+	ends := time.Unix(testwait.Receive(t, "the auth service's answer to the first login", logins).Expires, 0)
+	require.Less(t, ends.Sub(fake.Now()), natscred.LoginLife-natscred.ServiceLoginRenewBefore, "the first login did not get the shortest draw")
+	go keeper.Keep(t.Context(), nc)
+
+	renews := fake.AwaitArmed(t, "the keeper's wait to log in again", 1)[0]
+	require.True(t, renews.Before(ends), "the keeper logs in again at %s, and the hub ends the login at %s", renews, ends)
+	fake.Set(renews)
+	awaitReconnect(t, firstReconnect, 10*time.Second, "the keeper's reconnect before the hub ends its login")
+}
+
 type readerFunc func() (string, error)
 
 func (r readerFunc) Read() (string, error) { return r() }

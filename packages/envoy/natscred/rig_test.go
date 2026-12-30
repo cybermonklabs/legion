@@ -21,6 +21,9 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
@@ -45,6 +48,7 @@ const operatorAccount = "system:serviceaccount:envoy-operator:envoy-operator"
 type rig struct {
 	url      string
 	server   *testnats.Server
+	xkeySeed string
 	log      *logtest.Buffer
 	registry *metrics.Registry
 
@@ -75,10 +79,10 @@ func newOperatorRig(t *testing.T, serviceToken func(context.Context, string) (id
 	})
 }
 
-func startRig(t *testing.T, services string, deps natscallout.Deps) *rig {
+func startRig(t *testing.T, services string, deps natscallout.Deps, static ...testnats.StaticUser) *rig {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
-	server, url := testnats.StartWithCalloutServer(t, keys)
+	server, url := testnats.StartWithCalloutServer(t, keys, static...)
 	dir := t.TempDir()
 	write := func(name, seed string) string {
 		path := filepath.Join(dir, name)
@@ -94,7 +98,7 @@ func startRig(t *testing.T, services string, deps natscallout.Deps) *rig {
 	deps.Log = slog.New(slog.NewTextHandler(log, nil))
 	deps.Metrics = natscallout.NewMetrics(registry)
 	r := &rig{
-		url: url, server: server, log: log, registry: registry,
+		url: url, server: server, xkeySeed: keys.XKeySeed, log: log, registry: registry,
 		settings: natscallout.Settings{
 			URLs:     []string{url},
 			SeedFile: write("service.seed", keys.ServiceSeed), IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
@@ -189,4 +193,62 @@ func readPlatformToken(raw string) (identity.Caller, error) {
 		return identity.Caller{}, err
 	}
 	return identity.Caller{Account: account, IssuedAt: time.Unix(claims.Iat, 0), Expiry: time.Unix(claims.Exp, 0)}, nil
+}
+
+const (
+	loginRequests = "$SYS.REQ.USER.AUTH"
+	loginAnswers  = "$SYS._INBOX.>"
+)
+
+func loginObserver(t *testing.T) (testnats.StaticUser, string) {
+	t.Helper()
+	seed, key := testnats.User(t)
+	return testnats.StaticUser{NKey: key, Publish: []string{"observer.publishes.nothing"}, Subscribe: []string{loginRequests, loginAnswers}}, seed
+}
+
+func (r *rig) hearLogins(t *testing.T, observerSeed string) <-chan *jwt.UserClaims {
+	t.Helper()
+	xkey, err := nkeys.FromSeed([]byte(r.xkeySeed))
+	require.NoError(t, err)
+	conn, err := testnats.ConnectSeed(t, r.url, observerSeed)
+	require.NoError(t, err, "the hub did not admit the observer")
+	t.Cleanup(conn.Close)
+	heard, logins := make(chan *nats.Msg, 64), make(chan *jwt.UserClaims, 64)
+	for _, subject := range []string{loginRequests, loginAnswers} {
+		_, err := conn.ChanSubscribe(subject, heard)
+		require.NoError(t, err)
+	}
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+	admitted := func(answer []byte, serverXKey string) (*jwt.UserClaims, error) {
+		opened, err := xkey.Open(answer, serverXKey)
+		if err != nil {
+			return nil, err
+		}
+		response, err := jwt.DecodeAuthorizationResponseClaims(string(opened))
+		if err != nil {
+			return nil, err
+		}
+		return jwt.DecodeUserClaims(response.Jwt)
+	}
+	go func() {
+		var serverXKey string
+		for {
+			select {
+			case <-t.Context().Done():
+				return
+			case msg := <-heard:
+				if msg.Subject == loginRequests {
+					serverXKey = msg.Header.Get("Nats-Server-Xkey")
+					continue
+				}
+				user, err := admitted(msg.Data, serverXKey)
+				if err != nil {
+					t.Errorf("the auth service's answer admits no user: %v", err)
+					return
+				}
+				logins <- user
+			}
+		}
+	}()
+	return logins
 }

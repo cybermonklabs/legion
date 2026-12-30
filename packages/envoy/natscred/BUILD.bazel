@@ -72,6 +72,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
         "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
