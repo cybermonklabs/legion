@@ -634,15 +634,22 @@ describe("rule 4: a message that only a dropped copy has shown holds the place u
     expect(rest).toMatchObject({ after: new Map() });
   });
 
+  test("a page that went over its number without it brings a read from the place for its sake", () => {
+    const run = new MailboxRun();
+    const read = run.asks();
+    expect(run.hears(copy(1, "a"))).toBe("read");
+    run.isAnswered(read, [], 1);
+    expect(run.asks()).toMatchObject({ why: "dropped", after: new Map() });
+  });
+
   test("a page that ends below it does not go over it", () => {
     const run = new MailboxRun();
     run.reads([], 0);
     expect(run.hears(copy(2, "b"))).toBe("read");
     run.reads([copy(1, "a")], 1);
-    expect(run.hears({ ...copy(3, "c"), before: 1n })).toBe("give");
-    for (const id of ["a", "c"]) run.handles(id);
+    run.handles("a");
     expect(run.sends()?.place).toBe(1n);
-    expect(run.asks().after).toEqual(new Map());
+    expect(run.asks()).toMatchObject({ after: new Map([["s", 1n]]), reach: 2n });
   });
 
   test("a page that shows it under a higher number answers it, though it came while the read was out", () => {

@@ -9,9 +9,10 @@ import {
   reconnect,
   STORED,
   serve,
+  textOf,
 } from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
-import { heartbeatFence, textOf } from "../native/session";
+import { heartbeatFence } from "../native/session";
 
 const base = { at: { logId: "l1", listSeq: 90211n }, topics: ["T", "U"] };
 const lower = { ...list, list_seq: 90180n, topics: ["U"] };

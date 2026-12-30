@@ -1,18 +1,23 @@
 import { expect, test } from "bun:test";
 import {
   ack,
+  answerTo,
+  beat,
+  comes,
   copy,
   idle,
   known,
   list,
   messages,
+  moves,
   page,
   Rig,
   STORED,
   saveAll,
   session,
+  textOf,
 } from "../../test/native/session-bench";
-import { heartbeatFence, heartbeatMail, status, textOf } from "../native/session";
+import { heartbeatFence, heartbeatMail, status } from "../native/session";
 
 test("HB6: fifty page copies report only the sixteenth sequence actually at the host", () => {
   const rig = new Rig()
@@ -28,6 +33,21 @@ test("HB6: fifty page copies report only the sixteenth sequence actually at the 
     mailbox_id: "m1",
     at_host: new Map([[session, 17n]]),
   });
+});
+
+test("HB8: each read counts under the reason for which it goes", () => {
+  const rig = beat(idle(), known(0n));
+  const counted = () => status(rig.state).reads;
+  expect(counted()).toEqual({ "from-place": 1 });
+  beat(rig, known(1n)).answer("mail", page([copy(1)], 1n, { more: true }));
+  expect(counted()).toEqual({ "from-place": 1, reach: 1, page: 1 });
+  rig.answer("mail", page([copy(2)]));
+  beat(rig, { ...known(2n), gaps: true }).answer("mail", page([], 2n));
+  expect(counted()).toEqual({ "from-place": 1, reach: 1, page: 1, gaps: 1 });
+  answerTo(moves(rig, page([], 0n, { mailbox_id: "m2" })), rig.last("mail"), { result: page() });
+  const moved = counted();
+  comes(rig, copy(3), "m1");
+  expect(counted()).toEqual({ ...moved, mailbox: 1 });
 });
 
 test("HB8: ten minutes of missed live copies retain each read's reason and last receipt movement", () => {

@@ -1,7 +1,6 @@
 import type {
   SessionLiveCopy,
   SessionMailCopy,
-  SessionMailGap,
   SessionMailPageGap,
   SessionRefuseReason,
 } from "@legion/contracts/envoy-native";
@@ -10,6 +9,7 @@ import type { HostWord } from "./host";
 import {
   complete,
   endWait,
+  gapKey,
   hasPassed,
   isComplete,
   isNext,
@@ -44,21 +44,10 @@ export function hasWaiting(state: Session): boolean {
   return reached(state.row.entries).some(({ place }) => place.kind !== "open");
 }
 
-function gapKey(gap: SessionMailGap): string {
-  return JSON.stringify([
-    gap.kind,
-    gap.session,
-    gap.mailbox_id,
-    gap.last_lost?.toString(),
-    gap.since,
-    gap.to,
-  ]);
-}
-
-/** No gap waits for a copy that the library no longer holds. */
+/** No gap waits behind a copy that is not at the host: it can be of the gap's own page, or no longer held. */
 function gapsFirst(row: Row<Queued>): Row<Queued> {
-  const gone = row.entries.findIndex(({ place }) => place.kind === "gone");
-  return gone === -1 ? row : putBefore(row, gone, (item) => "gap" in item);
+  const first = row.entries.findIndex(({ item, place }) => "mail" in item && place.kind !== "open");
+  return first === -1 ? row : putBefore(row, first, (item) => "gap" in item);
 }
 
 export const forgetMail = (row: Row<Queued>): Row<Queued> =>
@@ -101,21 +90,21 @@ function refuse(
   store: string,
   reason: SessionRefuseReason
 ): void {
-  let refusals = remember(turn.state.refusals, mail.message_id, store, mail, reason);
+  let refusals = remember(turn.state.refusals, mail.message_id, store, mail, reason, turn.now);
   if (store !== turn.state.mailbox.store) {
     refusals = restoreRefusals(refusals, turn.state.mailbox.store ?? "");
     const current = turn.state.mailbox.passed
       .filter(({ message_id }) => message_id === mail.message_id)
       .at(-1);
     if (current !== undefined && turn.state.mailbox.store !== undefined)
-      refusals = seen(refusals, mail.message_id, turn.state.mailbox.store, current);
+      refusals = seen(refusals, mail.message_id, turn.state.mailbox.store, current, turn.now);
   }
   update(turn, { refusals });
 }
 
 function reapply(turn: Turn, mail: SessionMailCopy, store: string): void {
   if (!isComplete(turn.state.mailbox, mail.message_id))
-    update(turn, { refusals: seen(turn.state.refusals, mail.message_id, store, mail) });
+    update(turn, { refusals: seen(turn.state.refusals, mail.message_id, store, mail, turn.now) });
 }
 
 function queue(turn: Turn, items: readonly Extract<Queued, { readonly mail: unknown }>[]): void {
@@ -139,7 +128,7 @@ function queue(turn: Turn, items: readonly Extract<Queued, { readonly mail: unkn
     const since = turn.state.putAside.get(key);
     if (since !== undefined && turn.now < since + PUT_OFF_MS) row = holdBack(row, key, since);
   }
-  update(turn, { row });
+  update(turn, { row: gapsFirst(row) });
 }
 
 export function queueGaps(
@@ -172,18 +161,19 @@ function turnAway(
   });
 }
 
+/** Whether the message asks for a mode that the host does not take now. It is refused then. */
+function turnsAway(turn: Turn, item: Queued): boolean {
+  if (!("mail" in item) || item.mail.kind === "project_removed") return false;
+  const reading = readSessionCopy(turn.state.name, item.mail, turn.state.capabilities);
+  if (reading.kind !== "refused") return false;
+  turnAway(turn, item.mail, item.store, reading.reason);
+  return true;
+}
+
 export function takeCapabilities(turn: Turn, capabilities: readonly string[]): void {
   update(turn, { capabilities });
-  const { name, row } = turn.state;
-  for (const { item, place } of row.entries) {
-    const isDue = place.kind === "waiting" || place.kind === "put-off";
-    const reading =
-      isDue && "mail" in item && item.mail.kind !== "project_removed"
-        ? readSessionCopy(name, item.mail, capabilities)
-        : undefined;
-    if (reading?.kind === "refused" && "mail" in item)
-      turnAway(turn, item.mail, item.store, reading.reason);
-  }
+  for (const { item, place } of turn.state.row.entries)
+    if (place.kind === "waiting" || place.kind === "put-off") turnsAway(turn, item);
 }
 
 export function ingest(turn: Turn, copies: readonly SessionMailCopy[], store: string): void {
@@ -210,13 +200,52 @@ export function ingest(turn: Turn, copies: readonly SessionMailCopy[], store: st
   queue(turn, items);
 }
 
+function isLiveHeard({ state }: Turn, connection = state.version): boolean {
+  return state.up && state.end === undefined && connection === state.version;
+}
+
+/** What a live copy under the session's own subject says, also one of which only the mailbox and the number can be read. */
+function hearLive(turn: Turn, copy: Parameters<typeof isNext>[1], isKnown: boolean) {
+  const { follows, mailbox } = turn.state;
+  const next = isNext(mailbox, copy, {
+    firstList: follows.firstList,
+    now: turn.now,
+    isFree: free(turn.state),
+    isKnown,
+    hasWaiting: hasWaiting(turn.state),
+  });
+  update(turn, { mailbox: next.state });
+  if ("log_id" in copy.copy) update(turn, { follows: underLog(follows, copy.copy.log_id) });
+  if (mailbox.store !== next.state.store) movedStore(turn);
+  return next;
+}
+
+/** A live copy of which at most the mailbox and the number can be read. */
+export function liveUnreadable(
+  turn: Turn,
+  {
+    mailbox,
+    own,
+    connection,
+  }: {
+    readonly mailbox?: { readonly id: string; readonly seq: bigint };
+    readonly own: boolean;
+    readonly connection?: number;
+  }
+): void {
+  if (!isLiveHeard(turn, connection)) return;
+  countDropped(turn);
+  if (own && mailbox !== undefined)
+    hearLive(turn, { mailbox_id: mailbox.id, copy: { seq: mailbox.seq } }, false);
+}
+
+export function countDropped(turn: Turn): void {
+  const { counters } = turn.state;
+  update(turn, { counters: { ...counters, dropped: counters.dropped + 1 } });
+}
+
 export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection?: number): void {
-  if (
-    !turn.state.up ||
-    turn.state.end !== undefined ||
-    (connection !== undefined && connection !== turn.state.version)
-  )
-    return;
+  if (!isLiveHeard(turn, connection)) return;
   if (!own) {
     countDropped(turn);
     return;
@@ -224,19 +253,9 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
   const id = "message_id" in copy.copy ? copy.copy.message_id : undefined;
   const known =
     id !== undefined &&
-    (turn.state.refusals.reasons.has(id) || turn.state.row.entries.some(({ key }) => key === id));
-  const before = turn.state.mailbox.store;
-  const next = isNext(turn.state.mailbox, copy, {
-    firstList: turn.state.follows.firstList,
-    now: turn.now,
-    isFree: free(turn.state),
-    isKnown: known,
-    hasWaiting: hasWaiting(turn.state),
-  });
-  update(turn, { mailbox: next.state });
-  if ("log_id" in copy.copy)
-    update(turn, { follows: underLog(turn.state.follows, copy.copy.log_id) });
-  if (before !== next.state.store) movedStore(turn);
+    (turn.state.refusals.reasons.has(id) ||
+      turn.state.row.entries.some(({ key, place }) => key === id && place.kind !== "gone"));
+  const next = hearLive(turn, copy, known);
   if ("message_id" in copy.copy && copy.mailbox_id === next.state.store)
     countAtHost(turn, [copy.copy]);
   if (next.kind === "give" && copy.copy.kind !== "gap") {
@@ -245,11 +264,6 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
   } else if (next.kind === "known" && copy.copy.kind !== "gap")
     reapply(turn, copy.copy, copy.mailbox_id);
   else countDropped(turn);
-}
-
-export function countDropped(turn: Turn): void {
-  const { counters } = turn.state;
-  update(turn, { counters: { ...counters, dropped: counters.dropped + 1 } });
 }
 
 export function word(turn: Turn, call: number, answer: HostWord): void {
@@ -279,7 +293,8 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
           ? { kind: "host_refused" }
           : { kind: "agent_input_refused", case: answer.never }
       );
-  } else if ("mail" in item) {
+  } else if (turnsAway(turn, item)) update(turn, { row: gapsFirst(turn.state.row) });
+  else if ("mail" in item) {
     const { mailbox, putAside, hostPause } = turn.state;
     const id = item.mail.message_id;
     const held = [...putAside].filter(([, since]) => turn.now < since + PUT_OFF_MS);

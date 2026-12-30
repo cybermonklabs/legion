@@ -195,7 +195,7 @@ export const withMore = (state: Mailbox): Mailbox => ({ ...state, hasMore: true 
 export const withWait = (state: Mailbox, until: number): Mailbox => ({
   ...state,
   hasMore: true,
-  wait: { store: state.store ?? "m1", until, read: state.reads, page: state.pages },
+  waits: [{ store: state.store ?? "m1", until, read: state.reads, page: state.pages }],
 });
 
 interface Receipt extends ReceiptCall {

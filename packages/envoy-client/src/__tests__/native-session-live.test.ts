@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import {
   ack,
+  answerTo,
+  beat,
   comes,
   copy,
   gap,
@@ -222,16 +224,10 @@ test("LV12: a restored live identity replaces the in-flight read without either 
 });
 
 test("LV12: other_mailbox discards the old read and sends an unnumbered one", () => {
-  const rig = new Rig().start();
-  const call = rig.last("mail");
-  rig
-    .event({
-      kind: "answer",
-      call: call.call,
-      answer: { request_id: "x", refusal: { code: "other_mailbox", mailbox_id: "m2" } },
-    })
-    .run();
-  expect(rig.calls("mail")).toHaveLength(2);
+  const rig = beat(new Rig().start().answer("mail", page()), known(2n));
+  const reads = rig.calls("mail").length;
+  answerTo(rig, rig.last("mail"), { refusal: { code: "other_mailbox", mailbox_id: "m2" } });
+  expect(rig.calls("mail")).toHaveLength(reads + 1);
   expect(rig.last("mail").request).toEqual({ verb: "mail", request: { after: new Map() } });
   rig.answer(
     "mail",

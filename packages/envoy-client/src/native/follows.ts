@@ -220,7 +220,7 @@ const readyNotices = (state: Follows): SavedNotices =>
       .slice(0, state.mostNotices)
   );
 
-const isSignInOwed = (state: Follows): boolean =>
+export const isSignInOwed = (state: Follows): boolean =>
   state.debts.start !== undefined || state.debts.rights !== undefined;
 
 /** Whether the reads wait for a list of ours. They do not for one that is owed only since a list came from other rights. */
