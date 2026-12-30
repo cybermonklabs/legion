@@ -966,11 +966,13 @@ func (s *Server) BeginSearchScan(ctx context.Context, scan []string, bound time.
 		if err != nil {
 			return nil, err
 		}
+		batch := &pgx.Batch{}
 		for _, setting := range settings {
-			if _, err := tx.Exec(ctx, setting); err != nil {
-				_ = tx.Rollback(context.WithoutCancel(ctx))
-				return nil, err
-			}
+			batch.Queue(setting)
+		}
+		if err := s.sendInOneTrip(ctx, tx, batch).Close(); err != nil {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
+			return nil, err
 		}
 		return tx, nil
 	}
@@ -1674,7 +1676,12 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 		arguments = searchBM25StatementArguments(arguments, read, s.Deps.SearchAddedIssues)
 		broadened = read.broadened
 	}
-	rows, err := tx.Query(ctx, statement, arguments...)
+	var rows pgx.Rows
+	if parameters.Versions != nil {
+		rows, err = s.queryAtACut(ctx, tx, bound, statement, arguments)
+	} else {
+		rows, err = tx.Query(ctx, statement, arguments...)
+	}
 	if err != nil {
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 	}
@@ -1713,6 +1720,10 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		return displaymodel.SearchResponse{}, err
 	}
 	started := time.Now()
+	besideCtx, err := poolguard.ForConcurrentRead(ctx)
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
 	bound, keywordBound := s.SearchBounds(ctx)
 	boundClock := parameters.boundClock()
 	deadline := boundClock.Now().Add(bound)
@@ -1749,13 +1760,26 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	}
 	parameters.noteShape(ctx, shape)
 	var words json.RawMessage
+	var beside *nearestBeside
+	var page *plannedRead
+	var wordsEnded, pagePlanned, pageStarted time.Duration
+	pagePlannedBy := "the first"
 	if parameters.Versions != nil && parameters.ranksFirstAtACut() {
+		if beside, err = s.readNearestBeside(ctx, besideCtx, tx, parameters, embedding, identity, deadline); err != nil {
+			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
+		}
+		defer beside.end(ctx)
 		step := SearchTraceOf(ctx).startRead(searchStepWordsRead)
-		words, err = rankWordsAtACut(ctx, tx, parameters)
+		words, err = s.rankWordsAtACut(ctx, tx, parameters)
 		step.finishRead(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), "")
 		if err != nil {
 			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 		}
+		wordsEnded = time.Since(beside.started)
+		if page, err = beside.planPage(ctx, tx, parameters, identity); err != nil {
+			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
+		}
+		pagePlanned = time.Since(beside.started)
 	}
 	if parameters.Versions == nil {
 		step := SearchTraceOf(ctx).startRead(searchStepBM25Read)
@@ -1783,24 +1807,43 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	} else {
 		SearchTraceOf(ctx).noteVectorSet(identity)
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, identity)
-		if words != nil {
-			arguments = append(arguments, words)
-		}
 	}
 	if parameters.Versions == nil {
 		arguments = searchBM25StatementArguments(arguments, read, s.Deps.SearchAddedIssues)
 	}
-	if waited || parameters.Versions != nil {
-		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
-			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
-		}
-	}
+	left := deadline.Sub(boundClock.Now())
 	if meaning && s.MeaningStatementBound > 0 {
-		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(s.MeaningStatementBound)); err != nil {
-			return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
-		}
+		left = s.MeaningStatementBound
 	}
-	rows, err := tx.Query(ctx, statement, arguments...)
+	var rows pgx.Rows
+	if meaning && beside != nil {
+		read := beside.take()
+		if read.err != nil {
+			return displaymodel.SearchResponse{}, SearchEndedAt(read.err, bound)
+		}
+		if page == nil {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
+			tx, page = read.tx, read.page
+			pagePlanned, pagePlannedBy = read.at.pagePlanned, "the second"
+		}
+		pageStarted = time.Since(beside.started)
+		defer func() {
+			slog.InfoContext(ctx, "dispatch search: two connections at a past time", "text", parameters.Text, "words_ended", wordsEnded.String(),
+				"documents_ended", read.at.documents.String(), "nearest_planned", read.at.planned.String(), "embedding_ended", read.at.embedding.String(),
+				"nearest_ended", read.at.nearest.String(), "page_planned", pagePlanned.String(), "page_planned_by", pagePlannedBy,
+				"page_started", pageStarted.String(), "page_ended", time.Since(beside.started).String())
+		}()
+		rows, err = page.runWithin(ctx, left, words, read.held)
+	} else if parameters.Versions != nil {
+		rows, err = s.queryAtACut(ctx, tx, left, statement, arguments)
+	} else {
+		if waited || meaning && s.MeaningStatementBound > 0 {
+			if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(left)); err != nil {
+				return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
+			}
+		}
+		rows, err = tx.Query(ctx, statement, arguments...)
+	}
 	if err != nil {
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 	}
@@ -1816,6 +1859,47 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	response.Degraded = degraded
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
+}
+
+// sendInOneTrip sends a batch on a search's transaction in one round trip. At a past time nothing
+// has told the connection the types of a statement's parameters, so a JSON argument goes as text:
+// as bytes it would go as bytea.
+func (s *Server) sendInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		for _, queued := range batch.QueuedQueries {
+			for at, argument := range queued.Arguments {
+				if encoded, bytes := argument.([]byte); bytes {
+					queued.Arguments[at] = string(encoded)
+				}
+			}
+		}
+	}
+	return s.Deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, batch)
+}
+
+// queryAtACut sends the statement of a search at a past time in one round trip with its bound. Its
+// text holds the time, so no connection has it prepared, and a round trip that asks for its
+// parameters first would have PostgreSQL parse it twice.
+func (s *Server) queryAtACut(ctx context.Context, tx pgx.Tx, bound time.Duration, statement string, arguments []any) (pgx.Rows, error) {
+	batch := &pgx.Batch{}
+	settings := []string{store.StatementTimeoutSetting(bound), searchCustomPlans}
+	for _, setting := range settings {
+		batch.Queue(setting)
+	}
+	batch.Queue(statement, arguments...)
+	results := s.sendInOneTrip(ctx, tx, batch)
+	for range settings {
+		if _, err := results.Exec(); err != nil {
+			_ = results.Close()
+			return nil, err
+		}
+	}
+	rows, err := results.Query()
+	if err != nil {
+		_ = results.Close()
+		return nil, err
+	}
+	return &searchReadRows{Rows: rows, results: results}, nil
 }
 
 func meaningStatementFor(statements *searchStatements, project string, filtered bool) (statement, shape string) {
