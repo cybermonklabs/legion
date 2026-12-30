@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  After a recorded gap in the CI lane, Dispatch reads from GitHub each older commit status at an open
+  pull request's head, by its context, with nobody running a command. Until something newer than the
+  gap proves such a status, it does not count: a failed answer, an answer without the context and an
+  older status that arrives late no longer end that hold. One log line says that these reads started
+  and one that they ended, an ERROR where a head is still held.
+time: 2026-12-30T16:00:00Z
+custom:
+    Issue: ci-repair-reads-after-gap

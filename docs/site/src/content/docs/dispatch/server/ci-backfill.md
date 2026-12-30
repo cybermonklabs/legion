@@ -14,8 +14,9 @@ Run it:
 
 - again in full after a recorded lane gap whose loss the repair could not name, which it logs with the reason `receipt_window_incomplete` or as `dispatch ci loss recovery: unknown`, an outage of the CI lane, a rollback of the webhook listener, or a rollback of the listener's CI copies; where the [CI lane](/legion/dispatch/server/ci-lane/) asks for a new activation, run it after that activation;
 
-- with `--statuses-only` after a recorded lane gap whose loss the repair could name:
-  it then reads only the status list of each open pull request's current head whose record holds a row and is not whole.
+- with `--statuses-only`, to repair by hand after a recorded lane gap whose loss the repair could name.
+  This is no routine step, since the repair reads those statuses by itself ([CI repair](/legion/dispatch/server/ci-repair/)); it is for the heads that the repair left held, which its ERROR line `dispatch ci repair: the reads after a gap ended` counts.
+  The run reads only the status list of each open pull request's current head whose record holds a row and is not whole.
   A head whose record holds no row is left to the full run:
   a gap may have lost every event of it, and its statuses alone would make it read whole with its check runs, suites and workflow runs never read.
 
@@ -55,7 +56,7 @@ What follows `--args --` is the run's own arguments, the only values to fill in:
 
 - `--hours <HH-HH>`, or nothing to send in every hour ([The window](#the-window));
 
-- `--statuses-only` after a recorded lane gap whose loss the repair could name.
+- `--statuses-only`, to repair by hand after a recorded lane gap whose loss the repair could name.
 
 `kubectl create` prints the Job's name, `job.batch/dispatch-ci-backfill-<suffix>`.
 Read the run's output, its last line among it, with `kubectl -n <namespace> logs job/dispatch-ci-backfill-<suffix> -c ci-backfill`.

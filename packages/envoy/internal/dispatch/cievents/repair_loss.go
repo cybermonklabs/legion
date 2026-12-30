@@ -26,7 +26,8 @@ const (
 	readRequests           = 11
 )
 
-// CIIntakeGapAlertMessage is the ERROR message matched by dispatch-ci-intake-gap.
+// CIIntakeGapAlertMessage is the message of the ERROR line that a recorded gap in the CI lane writes, for a
+// deployment's alert to match.
 const CIIntakeGapAlertMessage = "dispatch ci intake: messages left the stream before Dispatch read them"
 
 const CIReceiptWindowIncomplete = "receipt_window_incomplete"

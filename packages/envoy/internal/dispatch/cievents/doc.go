@@ -29,7 +29,8 @@
 //     It reads an object only when the record proves it incomplete (ci_repair_needs) or its
 //     unapplied copy is known lost, and publishes the answer for the intake to apply.
 //     repair_needs.go chooses the objects that the record owes, repair_needs_read.go reads them, and
-//     repair_gave_up.go reports those that the repair gave up on; repair_loss.go and
+//     repair_gave_up.go reports those that the repair gave up on, and repair_gap_reads.go the start and the
+//     end of the reads after a recorded gap; repair_loss.go and
 //     repair_receipts.go recover lost copies.
 //     repair_readers.go holds the reader of each object kind (Readers), and repair_budget.go each
 //     installation's allowance, workers and pace in a pass and the report of what it still owes.

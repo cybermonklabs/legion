@@ -10,7 +10,7 @@ It never lists a commit's check runs or statuses, and it reads nothing of a head
 ## What the record proves owed
 
 The view `ci_repair_needs` names each owed object, at the head of an open pull request, a former head of one, or the head of a pull request merged in the last 30 days.
-Five things start a read:
+Six things start a read:
 
 - **An overdue object.**
   A run is not completed though its suite or its newest workflow run attempt is, or is missing or not completed though its workflow job is.
@@ -29,7 +29,15 @@ Five things start a read:
 - **A marker**, which the listener sends in place of an object that is too large for the hub.
   A commit status is read by its context at the commit.
 
-The read waits 2 minutes after the event that proves the object owed, as the object's own delivery can still arrive, and none for an unresolved run or a marker.
+- **A recorded gap in the CI lane**, which holds each commit status from before it at the current head of an open pull request.
+  A newer status may have been lost in the gap, so the record counts the old one for nothing until something newer than the gap proves it.
+  The repair reads each such status by its context, with the number `12` as its `need`; the recovery's own reads carry `11`.
+  These reads wait while the gap can still grow and until the receipts of its range are matched.
+  A status whose own receipt nothing has answered is left to the recovery.
+  Their 24 hours count from the first pass that finds such a status after the gap.
+  A status at a merge group's head is not read: only a newer status of its context ends that hold.
+
+The read waits 2 minutes after the event that proves the object owed, as the object's own delivery can still arrive, and none for an unresolved run, a marker or a recorded gap.
 An answer that leaves the object owed is asked for again, at the earliest 10 minutes later, and each wait doubles up to 6 hours.
 24 hours after the event the repair gives up on an object that it has read: the head then shows the gap `repair_gave_up`, and the pass owes the check states of its pull requests.
 
@@ -234,8 +242,16 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 
 - `dispatch ci loss recovery: unknown`: the reason Dispatch cannot prove recovery coverage.
 
-- A proven prefix with incomplete receipt coverage uses the existing `dispatch-ci-intake-gap` ERROR alarm, with reason `receipt_window_incomplete`.
-  The durable cursor records that outcome before Dispatch emits the alarm.
+- A proven prefix with incomplete receipt coverage writes the ERROR line of a gap, `dispatch ci intake: messages left the stream before Dispatch read them`, with reason `receipt_window_incomplete`.
+  The durable cursor records that outcome before Dispatch writes the line.
+
+- `dispatch ci repair: the reads after a gap started`: a recorded gap is closed and holds a commit status at the head of an open pull request; `heads` counts those heads.
+  While the gap can still grow the repair reads nothing for it and writes no line, so only the gap's own ERROR line shows that time.
+
+- `dispatch ci repair: the reads after a gap ended`: no such status is owed a read any more; `heads` counts the heads of open pull requests that the gap still holds, and the line is an ERROR where any is left.
+  For those, GitHub gave no answer for 24 hours, or the recovery cannot read the receipt.
+  Each start has one such line, whichever process writes it.
+  A merge group's head is in neither number.
 
 - `dispatch ci loss recovery: scan`: the proven range and the receipt rows scanned and processed in the pass.
   An empty scan is not proof that every sequence held a recoverable receipt.

@@ -270,16 +270,20 @@ The checks below on an applied copy, a repair and a whole head do not count a `m
    - window: no window inside the receipts' 72 hours is reported incomplete;
 
    - read once: in both counts, each object with a delivery whose copy expired unapplied is read exactly once, even where Dispatch applied an older delivery of it, and an object with no such delivery is read once where the record proved it owed, and otherwise not at all; the one exception is the crash of the third run below: an object whose repair read went out before Dispatch was killed and before its answer was stored in `ci_repair_outbox` is read exactly twice.
-     The record proves an object owed as [CI repair](/legion/dispatch/server/ci-repair/) says, and the one listing of a suite that is short of its newest attempt's runs is such a read.
-     The repair answer's `need` tells the two apart: `11` for a missed object, `1` to `10` for one that the record proved owed;
+     The record proves an object owed as [CI repair](/legion/dispatch/server/ci-repair/) says, and the one listing of a suite that is short of its newest attempt's runs is such a read, as is that of a commit status from before the gap.
+     The repair answer's `need` tells the two apart: `11` for a missed object, `1` to `10` or `12` for one that the record proved owed;
 
    - restart: both counts hold after a restart of Dispatch and its next repair pass.
 
-   Where the gap's receipt coverage cannot be proved, each commit status stored before it keeps reading `status_before_lane_gap` until a full `ci-backfill` reads it or a later message of its context arrives, and an unanswered receipt keeps its window incomplete.
-   For a gap with proved receipt coverage, check that the release under proof lifts the hold by its own receipt rules.
+   Where the gap's receipt coverage cannot be proved, an unanswered receipt keeps its window incomplete.
+   Where it is proved, check that no commit status at the head of an open pull request reads `status_before_lane_gap` any more, with nobody running a command.
    The backfill's reads count under `ci_backfill`, not `ci_repair`; take both counts before it runs.
 
-No backfill reads a merge group's head: one that `status_before_lane_gap` holds stays held until each of those statuses is delivered again, or until 30 days after its `merge_group` run was first stored.
+A commit status from before a recorded gap reads `status_before_lane_gap` until something newer than the gap proves it: a newer status of its context, or, at the head of an open pull request, an answer of GitHub that holds a status of the context and whose read began after the gap.
+A failed answer, an answer without the context and an older status that arrives late prove nothing.
+The repair sends that read by itself ([CI repair](/legion/dispatch/server/ci-repair/)).
+
+No repair and no backfill reads a merge group's head for that: one that `status_before_lane_gap` holds stays held until a newer status of each of those contexts is delivered, or until 30 days after its `merge_group` run was first stored.
 
 Proof 2's run includes four controls, each a run that first checks its fault was set up, then must fail its named check, whatever other checks fail with it, and not on a setup error:
 a second read of a missed object must fail read once;

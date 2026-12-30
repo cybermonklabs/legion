@@ -58,7 +58,7 @@ func (s *RepairStep) dueNeeds(ctx context.Context, cutoff, answersThrough, now t
 			select n.*, (n.read_at is null or n.read_at < n.origin) as never_read,
 				case when n.read_at is null or n.read_at < n.origin then
 					n.origin + case n.need
-						when 4 then interval '0' when 5 then interval '0'
+						when 4 then interval '0' when 5 then interval '0' when 12 then interval '0'
 						when 6 then $3::bigint * interval '1 microsecond'
 						when 9 then ($2::bigint + $1::bigint) * interval '1 microsecond'
 						else $2::bigint * interval '1 microsecond' end
@@ -70,12 +70,13 @@ func (s *RepairStep) dueNeeds(ctx context.Context, cutoff, answersThrough, now t
 		where d.due <= $4
 			and (d.need <> 9 or d.head_last_delivery_at is null
 				or d.head_last_delivery_at + $1::bigint * interval '1 microsecond' <= $4)
-			and not exists (select 1 from ci_receipt_debts u
+			and (d.need <> 12 or not `+gapCanGrow+` and not `+receiptsUnmatched+`)
+			and (d.need = 12 or not exists (select 1 from ci_receipt_debts u
 				where u.repo = lower(d.repo) and u.head_sha = d.head_sha
 					and (u.kind <> 'status' or d.kind = 'status' and u.context = d.object_name)
 					and u.raw_stream = $7
 					and u.stream_epoch = (select stream_epoch from ci_event_positions where durable = $8 and worker = 0)
-					and `+uncoveredReceipt+` and `+recoveryOwes("$1", "$9")+`)
+					and `+uncoveredReceipt+` and `+recoveryOwes("$1", "$9")+`))
 		order by d.never_read desc, d.due, d.need`,
 		s.Waits.W.Microseconds(), s.Waits.G.Microseconds(), s.Waits.GJob.Microseconds(), cutoff, now,
 		longestWait.Microseconds(), s.Publisher.CopyStream(), copyPositionKey(s.Publisher.CopyStream()), answersThrough)

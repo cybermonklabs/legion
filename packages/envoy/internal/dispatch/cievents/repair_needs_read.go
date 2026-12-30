@@ -41,6 +41,9 @@ func (s *RepairStep) listNeeds(ctx context.Context) ([]owed, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the needs: %w", err)
 	}
+	if err := s.noteGapReads(ctx, answersThrough, now); err != nil {
+		return nil, fmt.Errorf("note the reads after a gap: %w", err)
+	}
 	return due, nil
 }
 
