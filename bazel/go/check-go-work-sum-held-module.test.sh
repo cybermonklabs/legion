@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Runs the checksum check on a held module outside the three workspace source trees and verifies
+# that tidy keeps the requirement used by its source.
+
 skeleton=$PWD/$1
 held=$2
 shift 2

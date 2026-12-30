@@ -3337,6 +3337,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			}
 			return nil
 		}
+		// Three registrations write before the admission, and none of them changes the recorded
+		// principal: the renewal through an outage (renewThroughOutage) judges no principal, and
+		// the other two are first judged as the admission would judge them (JudgeRegistration).
 		var held recordedAccess
 		superseded := false
 		judged := sync.OnceValue(func() error {

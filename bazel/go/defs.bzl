@@ -206,7 +206,8 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     keeps its sources as given.
 
     glob_test_srcs = True compiles every `*_test.go` file of the package's folder, so a new test
-    file there edits no BUILD file. The test's srcs, kept with `# keep` so that Gazelle adds no
+    file there edits no BUILD file, and rules_go still compiles one that needs a tag set only where
+    its tag is set. The test's srcs, kept with `# keep` so that Gazelle adds no
     line to them, may still name the folder's test files and add none: each name must be a
     `*_test.go` file name of the folder, and a name whose file is gone is read no more."""
     if shard_check_tags and not shards:

@@ -250,6 +250,7 @@ func (m *sessionRelays) walkExpiry(ctx context.Context, now time.Time) error {
 	m.cfg.client.ResumeStoredReads()
 	known := m.cfg.known
 	// A walk without the right to read the sessions' consumers counts mail that a session has read as unread.
+	// So a listener that runs with ENVOY_NO_SESSION_CONSUMER_GRANT=true never walks, and its place age stays 0.
 	if known == nil || m.delivery.configuredNoGrant() {
 		return nil
 	}

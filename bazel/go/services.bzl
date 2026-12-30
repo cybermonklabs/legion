@@ -51,6 +51,9 @@ SERVICES = {
         },
         data = [],
     ),
+    # postgres_dispatch without its reservation of 2,048 MiB for a medium test, so it keeps a medium
+    # test's files in the test's directory: name it for a medium test whose databases can pass twice
+    # 2,048 MiB, as those of dispatch_full_margin_memory_test do.
     "postgres_dispatch_disk": struct(
         label = "//bazel/postgres:server_dispatch_disk",
         env = {

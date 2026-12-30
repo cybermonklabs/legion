@@ -131,6 +131,8 @@ func privateProjectsVerdict(private []string, readable bool, scope sessionScope,
 	return framePasses()
 }
 
+// A record on a private subject is the exception to internal/frameprojects: privateRecordVerdict
+// judges it, since that rule compares the subject with the text and the reader.
 func privateRecordVerdict(scope copyScope, projects []string) (frameVerdict, bool) {
 	project, verdict, record := privateRecordFrame(scope)
 	if record && verdict.action == framePass && !slices.Contains(projects, project) {

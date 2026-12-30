@@ -79,8 +79,9 @@ func WithExtraMigrations(fsys fs.FS) OpenOption {
 // at or below the store's bound. An open that migrates a deployed database passes
 // SmallIndexBuildBudget, and dispatchd-test, the build with -tags testhooks, a shorter one from a
 // setting of its own, so its stalled small build spends it in seconds; every other open, and a
-// Store literal, builds each such build in the step with no budget. A budget that is not positive
-// is refused.
+// Store literal, builds each such build in the step with no budget, so a test under CI's load
+// never finds a small index owed, and an open that a test adds needs no option. A budget that is
+// not positive is refused.
 func WithIndexBuildBudget(budget time.Duration) OpenOption {
 	return func(options *openOptions) {
 		options.indexBuildBudget = budget
