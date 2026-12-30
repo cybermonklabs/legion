@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -34,9 +35,8 @@ var graphExcerptMissCauses = []string{graphExcerptMissNoProof, graphExcerptMissG
 const graphExcerptTextsTimeout = time.Second
 
 type graphEdgeList struct {
-	edges              []refs.Edge
-	texts              graphExcerptTexts
-	statusCommentTexts map[string]string
+	edges []refs.Edge
+	texts graphExcerptTexts
 }
 
 type graphExcerptTexts struct {
@@ -48,7 +48,7 @@ type graphExcerptTexts struct {
 func graphExcerptBlockTexts(ctx context.Context, tx pgx.Tx, who model.Actor, edges []refs.Edge) (graphExcerptTexts, error) {
 	var asked []refs.Target
 	for _, edge := range edges {
-		if edge.Source().BlockSum == "" || edge.Excerpt == nil || graphTextMode(edge.Node) == pmdoc.DisplayBody ||
+		if edge.Source().BlockSum == "" || edge.Excerpt == nil || core.GraphTextMode(edge.Node) == pmdoc.DisplayBody ||
 			!commentEndsTheCut(edge.Excerpt.Text) {
 			continue
 		}
@@ -64,7 +64,7 @@ func graphExcerptBlockTexts(ctx context.Context, tx pgx.Tx, who model.Actor, edg
 	}
 	texts, _, err := refs.BlockTexts(ctx, tx, who, asked)
 	switch {
-	case searchStatementEnded(err):
+	case core.SearchStatementEnded(err):
 		slog.Warn("dispatch: leave the whole texts of graph excerpts unread past their bound",
 			"blocks", len(asked), "bound", graphExcerptTextsTimeout, "error", err)
 		return graphExcerptTexts{asked: asked, timedOut: true}, nil
@@ -180,7 +180,7 @@ func (s *server) graphExcerptsHidden(list graphEdgeList, trees bool) map[int][]i
 		if edge.Excerpt == nil {
 			continue
 		}
-		if graphTextMode(edge.Node) == pmdoc.DisplayBody {
+		if core.GraphTextMode(edge.Node) == pmdoc.DisplayBody {
 			if comments := strings.Count(edge.Excerpt.Text, pmdoc.TaskFormComment); comments > 0 {
 				logExcerptComments(s.graphExcerptLog(), edge.GraphEdge, excerptDrawing{comments: comments})
 			}
@@ -212,19 +212,19 @@ func logExcerptComments(log *slog.Logger, edge model.GraphEdge, drawing excerptD
 }
 
 func (s *server) graphExcerptLog() *slog.Logger {
-	if s.graphExcerptLogs == nil {
+	if s.GraphExcerptLogs == nil {
 		return slog.Default()
 	}
-	return s.graphExcerptLogs
+	return s.GraphExcerptLogs
 }
 
-func excerptTreeWithout(mode pmdoc.DisplayMode, markdown string, piece bool, source blockTreeSource, hidden []int) displaymodel.DisplayTree {
+func excerptTreeWithout(mode pmdoc.DisplayMode, markdown string, piece bool, source core.BlockTreeSource, hidden []int) displaymodel.DisplayTree {
 	if piece {
 		markdown, hidden = pieceHidden(markdown, hidden)
 	}
-	if len(source.labels) > 0 {
-		tree := pmdoc.DisplayJSONWithout(pmdoc.WithStandInDefinitions(markdown, source.labels), mode, hidden)
-		if shown, ok := withoutStandInDefinitions(tree, len(source.labels)); ok {
+	if len(source.Labels) > 0 {
+		tree := pmdoc.DisplayJSONWithout(pmdoc.WithStandInDefinitions(markdown, source.Labels), mode, hidden)
+		if shown, ok := core.WithoutStandInDefinitions(tree, len(source.Labels)); ok {
 			return displaymodel.DisplayTree(shown)
 		}
 	}
