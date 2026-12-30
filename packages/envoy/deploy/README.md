@@ -710,10 +710,12 @@ grant does not.
 
 ```bash
 names=$(nats --inbox-prefix _INBOX_envoy._operator consumer ls ENVOY_NOTIFICATIONS --names) &&
-  { grep '^listener-.*~' <<< "$names" || echo 'no old consumer'; }
+  { grep -E '^listener-.*~[0-9A-Za-z]{22}$' <<< "$names" || echo 'no old consumer'; }
 ```
 
 An error of `nats` is no answer: go on only after a name or `no old consumer`.
+This list only says whether there is one: take the name that you paste below from the machine's record.
+Any listener's login can create a consumer, and one with a `'` in its name would run as a command there.
 
 A machine can have two such consumers: the one that its listener reads through, and one that the
 listener gave up while its create was still under way. Take the first. The second can stand at a
@@ -726,11 +728,13 @@ d='listener-<machine id>'
 key="durable.$(jq -rn --arg d "$d" '$d | @uri | gsub("%"; "=") | gsub("~"; "=7E")')"
 nats --inbox-prefix _INBOX_envoy._operator req --raw '$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers' \
   "$(jq -cn --arg key "$key" '{last_by_subj: ("$KV.envoy_session_consumers." + $key)}')" |
-  jq -er '.message.data // empty | @base64d | fromjson | .current // empty'
+  jq -er --arg d "$d" '.message.data // empty | @base64d | fromjson | .current // empty
+    | select(startswith($d + "~") and (ltrimstr($d + "~") | length == 22 and (test("[^0-9A-Za-z]") | not)))'
 ```
 
 While the old listener runs, `nats consumer info` of that consumer also shows `push_bound: true`.
-Stop if the command names no consumer, or if another one is the bound one, and find out why first.
+The command prints only a name of this machine's durable, `~` and 22 letters or digits.
+Stop if it prints none, or if another one is the bound one, and find out why first.
 
 If there is an old consumer, and `listener-<machine id>` does not exist, make the fixed durable first, with
 that machine's own listener credential, as above. The old listener can run meanwhile, and nothing

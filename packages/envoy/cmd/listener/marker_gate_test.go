@@ -148,20 +148,24 @@ func TestAListenerReadsNoSessionsPlaceBeforeItsConnectionReadsTheMarker(t *testi
 	if got := testwait.Receive(t, "the durable's message while the sessions' connection is down", received); got != "while the sessions' connection is down" {
 		t.Fatalf("the durable received %q", got)
 	}
-	requireNoPlace := func(when string) {
+	requireNoPlace := func(when string) error {
 		t.Helper()
 		read, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		if floor, known, err := client.SessionReadFloor(read, sessionID); err == nil {
+		floor, known, err := client.SessionReadFloor(read, sessionID)
+		if err == nil {
 			t.Fatalf("the place of a session of a converted store %s = %d, %t, want a refusal", when, floor, known)
 		}
+		return err
 	}
-	requireNoPlace("while the sessions' connection is down")
+	_ = requireNoPlace("while the sessions' connection is down")
 	link.Restore()
 	if err := testwait.Receive(t, "the sessions' connection to report the converted store", converted); !errors.Is(err, bus.ErrConvertedStore) {
 		t.Fatalf("the reconnect reported %v, want the converted store", err)
 	}
-	requireNoPlace("once the sessions' connection is back")
+	if err := requireNoPlace("once the sessions' connection is back"); !errors.Is(err, bus.ErrMarkerUnread) {
+		t.Fatalf("the place of a session once the sessions' connection is back is refused with %v, want %v", err, bus.ErrMarkerUnread)
+	}
 }
 
 func TestARegistrationTheMarkerGateRefusesNamesTheMarker(t *testing.T) {

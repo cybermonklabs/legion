@@ -132,7 +132,8 @@ func (s *SessionConsumers) ObserveNames(observe func(consumernames.Operation, co
 // server accepted (consumernames Selection.Deleted): Ensure, EnsureAfterStop, Prepare, Info,
 // UpdateFilter, RestartAtFloor, RestartAtFloorDroppingRequests, KeepListed and CleanRetired, each
 // once the selection step that finished it has returned, whatever the call answers after it, and
-// SessionReadFloor, whose Info is made on a handle of c's own. Delete is not among them: its answer
+// SessionReadFloor, whose Info is made on a handle of c's own, unless ReadSessionConsumersThrough
+// gave c another client's, whose hook it then tells. Delete is not among them: its answer
 // carries that delete as its own (SessionConsumerDelete.Deleted). Every handle on c tells this one
 // hook, so no handle the client makes for itself finishes a delete that no hook decides. finished
 // runs on the caller's goroutine, which can hold the caller's locks, so it must return at once. A
