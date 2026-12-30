@@ -210,8 +210,8 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 // making the same attempt again may get past, as against a failure to attribute one:
 // the reconcile's head pass reads stored rows alone (ListStalePullRequestHeads), so it never makes a
 // missing row, and a row the write did not reach keeps the head of the write before it until a
-// later event or read of the pull request writes it. An envelope whose head was not stored is
-// handed back, and kept for the reconcile once its deliveries are spent (fateOf). The write claims
+// later event or read of the pull request writes it. What becomes of the envelope is not decided by
+// this mark: fateOf reads the cause that it wraps. The write claims
 // the envelope's delivery in its own transaction before it writes anything (claimEffect,
 // effectPullRequestHead): a redelivery writes the head whole where the failed attempt wrote
 // nothing, and nothing where that attempt had in fact landed.
@@ -226,8 +226,8 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 // refused any of them is as lost as one lost at the insert, so recordPullRequestHead marks it
 // (markHeadNotStored). Before it, for an `edited` envelope of a
 // merged pull request, eventApply.pullRequest writes the forget of the delivery row's inputs
-// (ForgetAttributionInputs), and marks its failure the same way, so the envelope is handed back
-// before any head write and the redelivery makes both.
+// (ForgetAttributionInputs), and marks its failure the same way: no head write follows it, and the
+// next try makes both.
 //
 // A read of GitHub the App refused, a rate limit included, is no failure of that path at all, and
 // neither is a commit read that ran past its part of the message's deadline (headWriteReserve):

@@ -2998,7 +2998,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 
 	testwait.Until(t, fmt.Sprintf("an intake to handle the merged pull request published on %s", subject), func() (withOutput[string], bool) {
 		pair.requireNoneExited(t, fmt.Sprintf("before the envelope published on %s was handled", subject))
-		return readWith("no failed handling logged by either process's intake: either no process delivered it, or its handling no longer fails at the fake's 404",
+		return readWith("no kept event logged by either process's intake: either no process delivered it, or its handling no longer keeps the event at the fake's 404",
 			outputs{{"A", pair.a}, {"B", pair.b}}), intakeHandlings(pair.a, subject)+intakeHandlings(pair.b, subject) > 0
 	})
 	t.Logf("the merged pull request's envelope was handled %v after it was published", time.Since(publishedAt).Round(time.Millisecond))
@@ -3044,7 +3044,7 @@ func takeTriesEndAtTheGiveUp(t *testing.T, env map[string]string) {
 }
 
 func intakeHandlings(process *dispatchProcess, subject string) int {
-	return len(process.linesMatching(logLine("dispatch delivery: gave up a part of a GitHub event", "subject", subject)))
+	return len(process.linesMatching(logLine("dispatch delivery: saved an envelope for reconcile", "subject", subject)))
 }
 
 func addPopulationAuthor(t *testing.T, database *store.Store, author string) {

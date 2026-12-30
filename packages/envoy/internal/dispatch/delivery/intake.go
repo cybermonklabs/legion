@@ -2,8 +2,11 @@
 // Dispatch follows GitHub between two passes of the reconcile. Its writes are the reconcile's own
 // upserts, and a delivery that comes again repeats none of them (claimEffect).
 //
-// A part of an event that fails is never only logged: route returns it, and settle hands the event
-// back to NATS, keeps what the work needs in the database, or gives the part up (fateOf).
+// route returns each part of an event that failed, and settle hands the event back to NATS, keeps
+// what the work needs in the database, or gives the part up (fateOf). A failure is only logged where
+// other work makes the same thing again: the read of a CI-results run (its repair), issue.deployed and
+// the production deploys (recordDeployed; the next pass of the reconcile), and the time of the last
+// event (RecordEventAt; the next event).
 //
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
@@ -228,36 +231,33 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	}
 	ctx = withWebhookEvent(ctx, kind)
 	payload := flatPayload(fields)
-	apply := in.eventApply()
 	wrote := false
-	switch kind {
-	case "pr":
-		var errs []error
-		wrote, errs = apply.pullRequest(ctx, settings, payload)
-		failed(partPullRequest, errs...)
-		handled = settings != nil
-	case "workflow":
-		taken, err := in.readCIResultsRun(ctx, payload)
-		if err != nil {
-			in.tuning.log.Warn("dispatch delivery: process event", "subject", envelope.Topic, "error", err)
+	if work, kept := keptKinds[kind]; kept {
+		handled = settings != nil && work.settings != settingsUnused
+		taken := false
+		if kind == "workflow" {
+			var err error
+			if taken, err = in.readCIResultsRun(ctx, payload); err != nil {
+				in.tuning.log.Warn("dispatch delivery: process event", "subject", envelope.Topic, "error", err)
+				handled = false
+			}
 		}
 		if !taken {
-			wrote, err = apply.workflowRun(ctx, settings, payload)
-			failed(partDeployRun, err)
+			var errs []error
+			wrote, errs = work.apply(in.eventApply(), ctx, settings, payload)
+			failed(work.part, errs...)
 		}
-		handled = settings != nil && (!taken || err == nil)
-	case "push":
-		failed(partPush, apply.push(ctx, payload)...)
-	case "checks":
-		failed(partChecks, apply.settlement(ctx, payload)...)
-	case "review", "merge_group":
-	case contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
-		contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
-		failed(partAuthority, in.applyGitHubAuthority(ctx, envelope, payload["repo"]))
-		return false, failures
-	default:
-		failed(partMergeWindow, in.applyWindow(ctx, envelope, payload, fields))
-		return false, failures
+	} else {
+		switch kind {
+		case "review", "merge_group":
+		case contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
+			contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
+			failed(partAuthority, in.applyGitHubAuthority(ctx, envelope, payload["repo"]))
+			return false, failures
+		default:
+			failed(partMergeWindow, in.applyWindow(ctx, envelope, payload, fields))
+			return false, failures
+		}
 	}
 	if wrote {
 		in.recordDeployed(ctx, *settings)
@@ -285,28 +285,16 @@ func sameWorkflow(a, b string) bool {
 }
 
 var (
-	errTimelineNotStored  = errors.New("delivery timeline row not stored")
 	errWorkflowRunID      = errors.New("workflow envelope: malformed run_id")
-	errDeployNotInstalled = fmt.Errorf("%w: the App is not installed on the deploy repository", errTimelineNotStored)
+	errDeployNotInstalled = errors.New("the App is not installed on the deploy repository")
+	errRunJobsNotAllEnded = errors.New("GitHub's list of the run's jobs is not whole, or names a job that has not ended")
 )
 
-func timelineFinal(err error) bool {
-	return errors.Is(err, errWorkflowRunID) || errors.Is(err, githubapp.ErrNoInstallation) ||
-		errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, ErrRunNotFound)
-}
-
-func timelineRetry(err error) error {
-	if err == nil || timelineFinal(err) {
-		return err
-	}
-	return fmt.Errorf("%w: %w", errTimelineNotStored, err)
-}
-
-func deployTimelineRetry(err error, repoFull string, settings DeliverySettings) error {
+func deployRepositoryError(err error, repoFull string, settings DeliverySettings) error {
 	if errors.Is(err, githubapp.ErrNoInstallation) && strings.EqualFold(repoFull, settings.DeployRepo) {
 		return fmt.Errorf("%w: %w", errDeployNotInstalled, err)
 	}
-	return timelineRetry(err)
+	return err
 }
 
 func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]string) (bool, error) {
@@ -626,7 +614,15 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
 	}
 	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
-	return true, UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, listedAfterEnd(fetched.RunAttempt, whole))
+	if err := UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, listedAfterEnd(fetched.RunAttempt, whole)); err != nil {
+		return true, err
+	}
+	// The reconcile lists the runs of the pull request checks and reads their jobs again, and no pass
+	// does that for a deploy.
+	if kind == DeliveryRunKindDeploy && (!whole || slices.ContainsFunc(jobs, jobUnfinished)) {
+		return true, fmt.Errorf("%w: run %d of %s", errRunJobsNotAllEnded, runID, repoFull)
+	}
+	return true, nil
 }
 
 const maxCommitPages = 5

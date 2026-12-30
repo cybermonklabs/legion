@@ -203,7 +203,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if _, err := cievents.DiscardSettledReceipts(ctx, r.pool, now.Add(contracts.GitHubCIReceiptTTL-AppliedDeliveriesKept)); err != nil {
 		slog.Error("dispatch delivery: discard the settled CI receipts", "error", err)
 	}
-	_, replayErr := r.replayOwedDeliveries(ctx, nil, []string{"push", "checks"}, now, false, nil)
+	_, replayErr := r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsUnused), now, false, nil)
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
 			name string
@@ -221,11 +221,13 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		}
 	}
 	settings, err := GetSettings(ctx, r.pool)
+	var kept []owedFailure
+	if err == nil || errors.Is(err, ErrNoSettings) {
+		var headsErr error
+		kept, headsErr = r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsForTimeline), now, err == nil, nil)
+		replayErr = errors.Join(replayErr, headsErr)
+	}
 	if err != nil {
-		if errors.Is(err, ErrNoSettings) {
-			_, pullErr := r.replayOwedDeliveries(ctx, nil, []string{"pr"}, now, false, nil)
-			replayErr = errors.Join(replayErr, pullErr)
-		}
 		logEarlyFailures()
 		if errors.Is(err, ErrNoSettings) {
 			slog.Info("dispatch delivery: delivery is not configured — its steps are idle and the pull request head pass has run")
@@ -234,8 +236,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		slog.Error("dispatch delivery: read settings for reconcile", "error", err)
 		return
 	}
-	kept, pullErr := r.replayOwedDeliveries(ctx, &settings, []string{"pr"}, now, false, nil)
-	replayErr = errors.Join(replayErr, pullErr)
 	owner, repo, err := refs.SplitGitHubRepo(settings.DeployRepo)
 	if err != nil {
 		replayErr = errors.Join(replayErr, r.oweAgain(ctx, kept...))
@@ -281,7 +281,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	} else if changed > 0 {
 		slog.Info("dispatch delivery: attributed stored pull requests", "changed", changed)
 	}
-	_, timelineErr := r.replayOwedDeliveries(ctx, &settings, []string{"pr", "workflow"}, now, true, kept)
+	_, timelineErr := r.replayOwedDeliveries(ctx, &settings, kindsThatUse(settingsForTimeline, settingsRequired), now, false, kept)
 	recordRead("replay owed deliveries", errors.Join(replayErr, timelineErr))
 	if _, err := RecordProductionDeploys(ctx, r.pool, r.events, settings); err != nil {
 		record("record production deploys", err)

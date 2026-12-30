@@ -124,8 +124,8 @@ An event has parts, such as the head of its pull request, its push or its change
 The intake acknowledges an event only when each part is applied, kept or given up, because an acknowledged event does not come again.
 One rule, [`fateOf`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/event_outcome.go), decides for each part that failed:
 
-- **Given up at once:** a part that no repeat can apply. Its payload cannot be read, PostgreSQL cannot store one of its values (SQLSTATE class 22), GitHub has no such pull request or run, the App is not installed on the repository, or the CI record of a settled merge is gone.
-- **Kept at once:** a part that another try within minutes does not help. GitHub answered with its rate limit, the App cannot read the repository or the run, the deploy repository has no App, a merge carries no label, or an event names too little for the merge window.
+- **Given up at once:** a part that no repeat can apply. Its payload cannot be read, PostgreSQL cannot store one of its values (SQLSTATE class 22), the App is not installed on the repository, or the CI record of a settled merge is gone.
+- **Kept at once:** a part that another try within minutes does not help. GitHub answered with its rate limit, GitHub shows no such pull request or run (the App can lack access to it for a time), the App cannot read the repository or the run, the deploy repository has no App, a merge carries no label, or an event names too little for the merge window.
 - **Handed back to NATS:** a part with any other failure. After `headWriteMaxDeliveries` deliveries the part is kept, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
 
 Two parts are never kept.
@@ -137,7 +137,12 @@ To keep a part, the intake saves the event in `delivery_owed_envelopes` for the 
 It writes that repair row last, so that an event that goes back leaves none behind.
 The acknowledgement of such an event says `give_up` in its `envoy.durable_ack` line, because no later pass applies the event: the repair reads from GitHub what it names.
 An event that it cannot keep goes back without a limit, unless PostgreSQL refuses the values of that row (SQLSTATE class 22 or 23).
-Two failures are only logged: a write of `last_event_at`, which the next event makes again, and a read of a CI-results run, which its own repair makes again.
+A failure is only logged where other work makes the same thing again:
+
+- the write of `last_event_at`: the next event
+- the read of a CI-results run: its own repair
+- the records of `issue.deployed` and of the production deploys, after the merge or the deploy run is stored: the next pass of the delivery reconcile
+
 [`envoy_dispatch_delivery_unapplied_total`](/legion/dispatch/server/metrics/#github-events-that-were-not-applied) counts each part that is kept, given up or too old.
 
 After each take-over, the intake marks the check states of every issue with an open pull request, because a settlement can have been published while no durable existed.
@@ -177,7 +182,8 @@ Where no live intake holds the durable, no push reaches the importer, so every p
 The intake hands back a push that it could not pass to the importer, because the source could otherwise stay unread for that long, or, where its notes were refused, until its next push.
 
 Each pass deletes the consumer `delivery-jobs`, which an older build made for the job events of a deploy run, once no process holds it.
-Dispatch reads the jobs of a deploy run at the event of the run's end and not at its job events, because one read then brings all of them, and the rule of the GitHub intake keeps that event when its work fails.
+Dispatch reads the jobs of a deploy run at the event of the run's end and not at its job events, because one read then brings all of them.
+Where GitHub's list is not whole, or names a job that has not ended, the event's work has failed, so the rule of the GitHub intake has the jobs read again.
 
 The attribution of merged pull requests to deploys takes the repositories in turn, so that one repository cannot fill a pass.
 After a repository gives no answer, the pass asks nothing more for it, so that one unreadable repository does not use up the calls of the others.

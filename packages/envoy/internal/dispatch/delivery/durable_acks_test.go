@@ -196,7 +196,7 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 		windowRepo         string
 		maxDeliveries      uint64
 		githubBody         string
-		terminalTimeline   bool
+		pullNotFound       bool
 		refuseEveryFact    bool
 		refuseFirstFact    bool
 		refuseEverySave    bool
@@ -210,23 +210,25 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 		want               []string
 	}{
 		{
-			name:               "terminal timeline failure with a refused window write below the cap",
+			name:               "a pull request that GitHub does not show with a refused window write below the cap",
 			windowRepo:         "acme/widgets",
 			maxDeliveries:      2,
-			terminalTimeline:   true,
+			pullNotFound:       true,
 			refuseEveryFact:    true,
+			wantSaved:          1,
 			wantRepairs:        "42 not_applied",
 			wantWindowWarnings: 1,
 			want:               []string{"github nak 1", "github give_up 2"},
 		},
 		{
-			name:             "terminal timeline failure with a refused window write at the cap",
-			windowRepo:       "acme/widgets",
-			maxDeliveries:    1,
-			terminalTimeline: true,
-			refuseEveryFact:  true,
-			wantRepairs:      "42 not_applied",
-			want:             []string{"github give_up 1"},
+			name:            "a pull request that GitHub does not show with a refused window write at the cap",
+			windowRepo:      "acme/widgets",
+			maxDeliveries:   1,
+			pullNotFound:    true,
+			refuseEveryFact: true,
+			wantSaved:       1,
+			wantRepairs:     "42 not_applied",
+			want:            []string{"github give_up 1"},
 		},
 		{
 			name:            "window still fails and envelope saved at once",
@@ -317,7 +319,7 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 			answerGitHub(t, fake, nil)
 			var labeled atomic.Bool
 			var reads atomic.Int32
-			if row.terminalTimeline {
+			if row.pullNotFound {
 				fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
 					w.WriteHeader(http.StatusNotFound)
 					mustEncode(t, w, map[string]string{"message": "Not Found"})
@@ -378,7 +380,7 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 				want[i] = fmt.Sprintf("%d %s", merge.Sequence, answer)
 			}
 			awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
-			if row.terminalTimeline {
+			if row.pullNotFound {
 				head := readHead(t, ctx, pool, "acme/widgets", 42)
 				if head.State != "merged" || head.HeadSHA != "0000000000000000000000000000000000000042" {
 					t.Errorf("after the merge's last delivery: the head is %s at %s, want merged at 0000000000000000000000000000000000000042", head.State, head.HeadSHA)
@@ -396,15 +398,15 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 						!strings.Contains(cause, "complete merged PR acme/widgets#42") ||
 						!strings.Contains(cause, "pull request not found or gone") || !strings.Contains(cause, "404") ||
 						!strings.Contains(cause, "refuse_every_fact") {
-						t.Errorf("the window hand-back diagnostic is %v; want a WARN for %s naming both the terminal timeline 404 and refused window fact", record, envelope.Topic)
+						t.Errorf("the window hand-back diagnostic is %v; want a WARN for %s naming both the 404 and refused window fact", record, envelope.Topic)
 					}
 				}
-				processed := messagesOf(logs(), eventGivenUpLine)
-				if len(processed) != 1 || processed[0]["level"] != "ERROR" || processed[0]["part"] != string(partPullRequest) || processed[0]["subject"] != envelope.Topic ||
+				processed := messagesOf(logs(), eventSavedLine)
+				if len(processed) != 1 || processed[0]["level"] != "INFO" || processed[0]["part"] != string(partPullRequest) || processed[0]["subject"] != envelope.Topic ||
 					!strings.Contains(fmt.Sprint(processed[0]["error"]), "complete merged PR acme/widgets#42") ||
 					!strings.Contains(fmt.Sprint(processed[0]["error"]), "pull request not found or gone") ||
 					!strings.Contains(fmt.Sprint(processed[0]["error"]), "404") {
-					t.Errorf("the final delivery's process diagnostic is %v; want one ERROR of the pull request for %s naming the terminal timeline 404", processed, envelope.Topic)
+					t.Errorf("the final delivery's process diagnostic is %v; want one line that the pull request's part is kept for %s, naming the 404", processed, envelope.Topic)
 				}
 				parks := messagesOf(logs(), windowParkedLine)
 				if len(parks) != 1 || !strings.Contains(fmt.Sprint(parks[0]["error"]), "refuse_every_fact") {

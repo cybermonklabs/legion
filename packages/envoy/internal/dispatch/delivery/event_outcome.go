@@ -28,6 +28,9 @@ const (
 	partAuthority   eventPart = "authority"
 )
 
+// eventParts is the order in which settle keeps the parts that failed. The merge window comes after
+// each part that delivery_owed_envelopes keeps: a repair row written before a save that fails would
+// stay behind when the event goes back.
 var eventParts = []eventPart{partEnvelope, partPullRequest, partPush, partChecks, partDeployRun, partMergeWindow, partMergeGroup, partAuthority}
 
 type partFailure struct {
@@ -54,14 +57,14 @@ func (f fate) String() string {
 // force. A merge group event is not kept past the limit, because the group is over by then.
 func fateOf(f partFailure, spent bool) fate {
 	switch _, limited := githubapp.AsRateLimit(f.err); {
-	case errors.Is(f.err, errMalformedPayload), errors.Is(f.err, errWorkflowRunID),
-		errors.Is(f.err, ErrPullRequestNotFound), errors.Is(f.err, ErrRunNotFound), errors.Is(f.err, errMergedHeadRecordGone),
+	case errors.Is(f.err, errMalformedPayload), errors.Is(f.err, errWorkflowRunID), errors.Is(f.err, errMergedHeadRecordGone),
 		store.ReadSQLState(f.err).DataException(),
 		errors.Is(f.err, githubapp.ErrNoInstallation) && !errors.Is(f.err, errDeployNotInstalled):
 		return giveUp
 	case f.part == partAuthority:
 		return handBack
 	case limited, errors.Is(f.err, githubapp.ErrRepositoryUnreadable), errors.Is(f.err, ErrRunRefused),
+		errors.Is(f.err, ErrPullRequestNotFound), errors.Is(f.err, ErrRunNotFound),
 		errors.Is(f.err, errDeployNotInstalled), errors.Is(f.err, errUnclassifiedPullRequest), errors.Is(f.err, errWindowMalformed):
 		return keep
 	case !spent:

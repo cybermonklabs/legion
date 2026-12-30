@@ -201,6 +201,39 @@ func TestAHeadAndAWindowThatBothFailAreBothKept(t *testing.T) {
 	}
 }
 
+func TestAMergeWhoseHeadCannotBeStoredKeepsTheCIOfItsMergedHead(t *testing.T) {
+	t.Parallel()
+	rig := startEventRig(t)
+	const number = firstEventNumber
+	event := eventCaseNamed(t, "pull request merged")
+	seedEventPullRequest("merged")(t, rig.pool, number)
+	refuseHeadValues(t, rig.pool, number)
+	rig.publish(t, event, number)
+	awaitAcknowledged(t, rig.client)
+	if kept := keptCIRuns(t, rig.pool, number); kept != 1 {
+		t.Errorf("the database keeps %d CI runs of the merged head, want the one of the listener's record", kept)
+	}
+	rig.requireGivenUp(t, partPullRequest, eventGUID(number), event.envelope(t, eventGUID(number), number).Topic)
+}
+
+func keptCIRuns(t *testing.T, pool *store.Pool, number int) int {
+	t.Helper()
+	return count(t, t.Context(), pool, `select count(*) from ci_merged_head_runs where head_sha = $1`, eventHead(number))
+}
+
+// refuseHeadValues has PostgreSQL refuse each write of the pull request's head as a value that it cannot store.
+func refuseHeadValues(t *testing.T, pool *store.Pool, number int) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), fmt.Sprintf(`
+		create function refuse_the_value() returns trigger language plpgsql as $$
+			begin raise exception 'a value that cannot be stored' using errcode = 'data_exception'; end;
+		$$;
+		create trigger refuse_the_value before insert on pull_request_heads
+			for each row when (new.number = %d) execute function refuse_the_value()`, number)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAnEventIsNotAcknowledgedUntilItIsKept(t *testing.T) {
 	t.Parallel()
 	t.Run("the kept event's own write", func(t *testing.T) {
@@ -225,6 +258,9 @@ func TestAnEventIsNotAcknowledgedUntilItIsKept(t *testing.T) {
 			func() string {
 				return fmt.Sprintf("no repair row was refused; the calls that failed: %q", rig.failing.refused(guid))
 			})
+		if saved := rig.kept(t, firstEventNumber); len(saved) != 1 {
+			t.Errorf("the event is saved %d times when its repair row is refused, want once: the repair row must be the last write", len(saved))
+		}
 		rig.failing.failMatching(guid, applies)
 		awaitAcknowledged(t, rig.client)
 		want := map[string]int64{"pull_request kept": 1, "merge_window kept": 1}

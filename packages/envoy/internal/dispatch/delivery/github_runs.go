@@ -23,10 +23,10 @@ import (
 
 // ErrRunNotFound is a 404 from GitHub reading a specific run (FetchWorkflowRun) or listing its
 // jobs, one attempt's jobs or its artifacts: the run or its repository no longer exists, or no
-// longer reaches this token. A permanent condition, unlike every other failure of those reads (a
-// transient 5xx, a rate limit) -- reconcile.reconcileRun marks the run's jobs unfetchable rather
-// than retrying forever, the same treatment github_prs.go's ErrPullRequestNotFound gives a
-// permanently-gone pull request.
+// longer reaches this token. The reconcile takes it as permanent, unlike every other failure of
+// those reads (a transient 5xx, a rate limit) -- storeListedCheckRun marks the run's jobs
+// unfetchable rather than retrying forever, the same treatment github_prs.go's
+// ErrPullRequestNotFound gives a permanently-gone pull request. fateOf keeps the work of an event here too.
 var ErrRunNotFound = errors.New("workflow run not found or gone")
 
 // ErrRunRefused is GitHub's 403 that is no rate limit to a read of a run, a listing of its jobs,
