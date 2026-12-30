@@ -794,11 +794,13 @@ func merged(counts ...map[graphcensus.StoredKind][]string) map[graphcensus.Store
 	joined := map[graphcensus.StoredKind][]string{}
 	for _, count := range counts {
 		for kind, terms := range count {
+			all := joined[kind]
 			for _, term := range terms {
-				if !slices.Contains(joined[kind], term) {
-					joined[kind] = append(joined[kind], term)
+				if !slices.Contains(all, term) {
+					all = append(all, term)
 				}
 			}
+			joined[kind] = all
 		}
 	}
 	return joined
