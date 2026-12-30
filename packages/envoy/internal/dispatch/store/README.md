@@ -871,6 +871,7 @@ A statement that locks with `skip locked` waits for no row and needs no order.
 While a vector stands in a detached partition, the triggers that delete or clear its copy, and the repair of its owner, do not reach it.
 So each move compares the vectors with their sources and queues an owner repair where the source or the owner's place in the project is gone.
 On the way out a batch does so for the vectors that it moves, and on the way back the comparison follows the attach.
+The comparison asks for the owner and its kind of author too: an owner can go while its vector is detached and be made again after the attach, and a writer that brings its old vector back leaves the copy as it stands.
 A batch out also leaves out a vector whose source is gone or has no vector, because no writer can change that while the batch holds the owner's key.
 Let it leave out a vector for no other reason: a move of an issue to another project and the deletion of a comment take no owner key, so the batch moves those vectors and queues the repair of their owner.
 It first tries the owners' keys, exclusively, and compares in a later statement, because a statement that did both would compare with a snapshot from before the keys.
@@ -891,6 +892,7 @@ So a read can meet an owner whose vectors are repaired in part: a search that re
 The claim takes only entries that were seen before its bound: the start of the oldest open transaction of the Dispatch login, and never later than the claim's own look at those transactions.
 Without the second half a claim that sees no open transaction would also take an entry that another server saw a moment later, while a transaction that this entry has to wait for is still open.
 So by the read every transaction of the Dispatch login that was open when the entry was seen has ended, and none of them still brings a copy of an older project.
+While a prepared transaction stands in the database, of any login, no claim takes an entry.
 A copy that is right at the read needs no second look: a move or a deletion of the owner queues an entry, and so does a new owner that has a source, and a writer of a source repairs its copy.
 A copy that is wrong at the read is decided again under the key: a writer compares the model and the vector alone, so a source that comes back with the same vector leaves the copy as an earlier owner had it.
 So after each page of deletes the batch asks which of the page's ids have a source now, whatever the read found, and writes those too, each id once.
@@ -909,6 +911,7 @@ An owner with nothing to repair needs no key to end: a writer that comes after t
 An owner gets one turn in a pass, which is its read and then about a second of batches, and further turns only once no other owner waits or the pass has taken its limit of owners.
 An owner that a writer keeps out of its turn does not count towards the limit, and its entries keep their place and their times.
 After the read a batch that finds a writer on the key is tried again after 20 ms, until the turn ends.
+So is a batch that PostgreSQL refuses with SQLSTATE `23514` and no constraint's name: a partition was attached after the write had chosen the default partition, and the next try finds the new one.
 Entries that are gone mean that another server has finished the owner, and it counts as done.
 An error from PostgreSQL in one owner does not end the pass: the pass goes on with the next owner and returns the errors at its end.
 A lost connection ends it.

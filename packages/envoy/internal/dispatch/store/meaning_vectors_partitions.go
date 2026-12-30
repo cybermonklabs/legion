@@ -361,10 +361,13 @@ func checkMeaningVectorPartitionStep(ctx context.Context, tx pgx.Tx, key string,
 	return checkMeaningVectors, err
 }
 
+const meaningVectorAsItsOwner = `exists (select from public.meaning_vectors_owner(v.kind, v.id) o
+			where (o.project_key, o.owner_id, o.author_kind) is not distinct from (v.project_key, v.owner_id, v.author_kind))`
+
 func queueMeaningVectorRepairs(ctx context.Context, tx pgx.Tx, part meaningVectorPartition, rows, held string) error {
 	if _, err := tx.Exec(ctx, `insert into public.meaning_vectors_owner_repairs (kind, owner_id)
 		select distinct v.kind, `+meaningVectorRepairOwner+`
-		from `+part.sql()+` v where v.ctid = any($1::text::tid[]) and (v.ctid = any($2::text::tid[]) or not (`+meaningVectorHasSource+` and `+meaningVectorInItsProject+`))`, rows, held); err != nil {
+		from `+part.sql()+` v where v.ctid = any($1::text::tid[]) and (v.ctid = any($2::text::tid[]) or not (`+meaningVectorHasSource+` and `+meaningVectorAsItsOwner+`))`, rows, held); err != nil {
 		return fmt.Errorf("queue the repairs of the vectors' owners: %w", err)
 	}
 	return nil

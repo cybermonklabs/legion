@@ -1,5 +1,5 @@
 kind: Fixed
-body: The job that repairs the vectors of an owner in `meaning_vectors` passes over an owner that a writer holds at the cost of one round trip to the database. Dozens of such owners no longer keep a long document behind them from its repair where the database answers slowly.
+body: The job that repairs the vectors of an owner in `meaning_vectors` passes over an owner that a writer holds at the cost of one round trip to the database. Dozens of such owners no longer keep a long document behind them from its repair where the database answers slowly. A repair that meets the attach of a partition tries again and logs no error.
 time: 2026-12-30T07:20:00Z
 custom:
   Issue: vector-repair-busy-owners

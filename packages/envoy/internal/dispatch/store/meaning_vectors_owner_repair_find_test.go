@@ -53,6 +53,20 @@ func (before statementTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, 
 
 func (statementTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+type repairTracer struct {
+	before func(ctx context.Context, conn *pgx.Conn, sql string)
+	after  func(err error)
+}
+
+func (tracer repairTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	tracer.before(ctx, conn, data.SQL)
+	return ctx
+}
+
+func (tracer repairTracer) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	tracer.after(data.Err)
+}
+
 const (
 	readOfPreparedTransactions = "from pg_prepared_xacts"
 	readOfTheOwner             = "array_agg(v.project_key"
@@ -64,15 +78,42 @@ const (
 
 func tracedPool(t *testing.T, db *Store, before statementTracer) *Pool {
 	t.Helper()
+	return tracedBy(t, db, before)
+}
+
+func tracedBy(t *testing.T, db *Store, tracer pgx.QueryTracer) *Pool {
+	t.Helper()
 	config := db.Pool.Config()
 	config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
-	config.ConnConfig.Tracer = before
+	config.ConnConfig.Tracer = tracer
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { testwait.Returns(t, "the connection of the traced pool to come back", pool.Close) })
 	return NewPool(pool)
+}
+
+func withoutLimits(ctx context.Context, conn *pgx.Conn, sql string) {
+	if strings.Contains(sql, writeOfACopy) || strings.Contains(sql, "delete from public.meaning_vectors v") {
+		_ = conn.PgConn().Exec(ctx, `set local lock_timeout = 0; set local statement_timeout = 0`).Close()
+	}
+}
+
+func unhurriedConnection(t *testing.T, db *Store) (*Pool, uint32) {
+	t.Helper()
+	pool := tracedBy(t, db, repairTracer{before: withoutLimits, after: func(error) {}})
+	return pool, pidOfPool(t, pool)
+}
+
+func pidOfPool(t *testing.T, oneConnection *Pool) uint32 {
+	t.Helper()
+	conn, err := oneConnection.Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	return conn.Conn().PgConn().PID()
 }
 
 func seedOtherDocuments(t *testing.T, ctx context.Context, db *Store, windows int) {

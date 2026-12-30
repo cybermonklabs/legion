@@ -308,6 +308,69 @@ func TestTheComparisonQueuesTheOwnerWhoseKeyAWriterHolds(t *testing.T) {
 	}
 }
 
+func TestTheComparisonQueuesTheOwnerOfACopyWithAnotherOwnerOrAuthor(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	p := seedPartitionedProject(t, db, "MVAGAIN", 5)
+	execFixture(t, ctx, db, "make a document", makeDocument(p.key, "user"))
+	execFixture(t, ctx, db, "write its source", writeSource)
+	p.startWayBack(t)
+	p.takeSlice(t, 2)
+	p.takeSlice(t, 2)
+	if detached := repairCount(t, db, `select count(*) from public.`+p.partition+` where kind = 'document_block'`); detached != 1 || p.attached(t) {
+		t.Fatalf("control: the detached partition holds %d vectors of the document, want 1", detached)
+	}
+	execFixture(t, ctx, db, "delete the document", removeDocument)
+	execFixture(t, ctx, db, "clear its source", clearSource)
+	p.repair(t)
+	for p.takeSlice(t, 2) && !p.attached(t) {
+	}
+	execFixture(t, ctx, db, "make the document again", makeDocument(p.key, "session"))
+	execFixture(t, ctx, db, "write the same vector again", setSource("first"))
+	execFixture(t, ctx, db, "give the copy of an issue to another owner", `update meaning_vectors set owner_id = 'MVAGAIN-2' where id = 'MVAGAIN-1'`)
+	owners := func() (queued []string) {
+		return slices.DeleteFunc(p.queued(t), func(owner string) bool {
+			return owner != "document_block/"+repairedDocument && owner != "issue/MVAGAIN-1"
+		})
+	}
+	if held, stale := heldCopies(t, db), "b1 MVAGAIN "+repairedDocument+" user first 0.5"; held != stale || len(owners()) != 0 {
+		t.Fatalf("control: before the comparison the copies are %s and the queue has %q, want %s and neither owner", held, owners(), stale)
+	}
+	p.runPass(t, 2)
+	if queued, want := owners(), []string{"document_block/" + repairedDocument, "issue/MVAGAIN-1"}; !slices.Equal(queued, want) {
+		t.Errorf("the comparison queued %q, want %q", queued, want)
+	}
+	p.repair(t)
+	if held, want := heldCopies(t, db), "b1 MVAGAIN "+repairedDocument+" session first 0.5"; held != want {
+		t.Errorf("after the repairs the copies are %s, want %s", held, want)
+	}
+	p.requireVectors(t, "after the repairs", p.partition, "", "")
+}
+
+func TestAComparisonThatAnotherServerEndsIsNoError(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	p := seedPartitionedProject(t, db, "MVENDED", 5)
+	p.startWayBack(t)
+	owed, ended := false, false
+	onAUsedConnection := p
+	onAUsedConnection.db = &Store{Pool: tracedPool(t, db, func(sql string) {
+		if owed && !ended && strings.Contains(sql, `pg_try_advisory_xact_lock($1)`) {
+			ended = true
+			p.runPass(t, 2)
+		}
+	})}
+	for onAUsedConnection.takeSlice(t, 2) && !p.attached(t) {
+	}
+	owed = true
+	back := &meaningVectorReturn{key: p.key, step: checkMeaningVectors}
+	if done, err := back.run(ctx, onAUsedConnection.db, 2, time.Now().Add(time.Hour)); err != nil || done || !ended {
+		t.Errorf("the comparison that another server ended before this one had the lock answers done = %t, %v; want the projects listed again", done, err)
+	}
+}
+
 func TestALongWayBackHoldsUpNoOtherProject(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)

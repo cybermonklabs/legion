@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -265,7 +266,7 @@ func TestAnOwnerThatIsBackAfterTheBatchAskedForItIsRepairedByItsOwnEntry(t *test
 	if want := []string{questionForSources, endOfARepair}; !slices.Equal(statements, want) {
 		t.Errorf("the turn sent %q, want %q and no write", statements, want)
 	}
-	if left := queuedEntries(t, db); len(left) != 1 || slices.Contains(repair.entries, left[0]) || heldCopies(t, db) != "none" {
+	if left := queuedEntries(t, db); len(left) != 1 || holdsAny(left, repair.entries) || heldCopies(t, db) != "none" {
 		t.Errorf("after the turn the entries %d and the copies %s are left, want one entry that is none of %d, and no copy", left, heldCopies(t, db), repair.entries)
 	}
 	finishRepairs(t, ctx, db)
@@ -328,5 +329,61 @@ func TestAnOwnerDeletedAfterTheReadGetsNoCopyBack(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestARepairWhoseWriteAnAttachRefusesTriesAgain(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := testwait.Context(t)
+	seedOwnerToRepair(t, ctx, db, repairedDocument, 1)
+	attach, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = attach.Rollback(context.WithoutCancel(ctx)) }()
+	attached := false
+	var refusals []string
+	pool := tracedBy(t, db, repairTracer{
+		before: func(ctx context.Context, conn *pgx.Conn, sql string) {
+			if attached || !strings.Contains(sql, writeOfACopy) {
+				return
+			}
+			attached = true
+			withoutLimits(ctx, conn, sql)
+			if _, err := attachMeaningVectorPartitionInTx(ctx, attach, "LABL", 10); err != nil {
+				t.Errorf("attach the partition before the write: %v", err)
+			}
+		},
+		after: func(err error) {
+			if refusal := ReadSQLState(err).PgError(); refusal != nil {
+				refusals = append(refusals, refusal.Code)
+			}
+		},
+	})
+	pid := pidOfPool(t, pool)
+	type result struct {
+		repaired int
+		err      error
+	}
+	ended := make(chan result, 1)
+	go func() {
+		repaired, err := meaningVectorOwnerRepairs{pool: pool, clock: clock.Real(), hold: time.Minute, turn: time.Minute, pass: time.Minute}.run(ctx, 1)
+		ended <- result{repaired, err}
+	}()
+	if pass, early := awaitBlockedBy(t, db, attach.Conn().PgConn().PID(), pid, ended); early {
+		t.Fatalf("the pass ends with %d owners, %v, before its write waits for the attach", pass.repaired, pass.err)
+	}
+	if err := attach.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if pass := testwait.Receive(t, "the pass beside the attach", ended); pass.err != nil || pass.repaired != 1 {
+		t.Errorf("the pass beside the attach ends with %d owners repaired, %v; want 1 and no error", pass.repaired, pass.err)
+	}
+	if !slices.Equal(refusals, []string{pgerrcode.CheckViolation}) {
+		t.Errorf("control: PostgreSQL refused statements of the pass with %q, want the write alone, by the default partition's constraint", refusals)
+	}
+	if copies := repairCount(t, db, `select count(*) from public.meaning_vectors_p_labl where owner_id = $1 and model = 'second'`, repairedDocument); copies != 1 {
+		t.Errorf("after the pass the new partition holds %d repaired copies, want 1", copies)
 	}
 }

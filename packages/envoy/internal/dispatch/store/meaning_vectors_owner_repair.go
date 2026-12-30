@@ -143,17 +143,17 @@ func (repairs meaningVectorOwnerRepairs) takeTurn(ctx context.Context, repair *m
 		case done || !repairs.clock.Now().Before(until):
 			return done, nil
 		case busy:
-			select {
-			case <-ctx.Done():
-				return false, ctx.Err()
-			case <-repairs.clock.After(20 * time.Millisecond):
+			if err := repairs.clock.Sleep(ctx, 20*time.Millisecond); err != nil {
+				return false, err
 			}
 		}
 	}
 }
 
 func meaningVectorOwnerIsBusy(err error) bool {
-	return errors.Is(err, errMeaningVectorOwnerBusy) || ReadSQLState(err).Is(pgerrcode.LockNotAvailable)
+	state := ReadSQLState(err)
+	attached := state.Is(pgerrcode.CheckViolation) && state.PgError().ConstraintName == ""
+	return attached || state.Is(pgerrcode.LockNotAvailable) || errors.Is(err, errMeaningVectorOwnerBusy)
 }
 
 const (
@@ -429,23 +429,15 @@ func warnStalledMeaningVectorRepair(ctx context.Context, tx pgx.Tx, oldest *time
 }
 
 func observeMeaningVectorOwnerRepairs(ctx context.Context, pool *Pool, limit int) error {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return fmt.Errorf("begin meaning vector owner observation: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, meaningVectorOwnerRepairBounds); err != nil {
-		return fmt.Errorf("bound meaning vector owner observation: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `with batch as (
-		select id from public.meaning_vectors_owner_repairs where seen_at is null
-		order by id limit $1 for update skip locked
-	) update public.meaning_vectors_owner_repairs q set seen_at = clock_timestamp()
-	from batch where q.id = batch.id`, limit); err != nil {
+	if err := inMeaningVectorRepairTx(ctx, pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `with batch as (
+			select id from public.meaning_vectors_owner_repairs where seen_at is null
+			order by id limit $1 for update skip locked
+		) update public.meaning_vectors_owner_repairs q set seen_at = clock_timestamp()
+		from batch where q.id = batch.id`, limit)
+		return err
+	}); err != nil {
 		return fmt.Errorf("observe meaning vector owner repairs: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit meaning vector owner observation: %w", err)
 	}
 	return nil
 }
