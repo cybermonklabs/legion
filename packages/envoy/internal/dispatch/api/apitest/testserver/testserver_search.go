@@ -20,7 +20,7 @@ func searchTestDeps(options apitest.SearchTestOptions, deps *core.Deps) {
 
 func searchTestServed(options apitest.SearchTestOptions, served *api.ServerForTest) {
 	(*api.ServerCutStatementBoundForTest(served)) = options.CutStatementBound
-	(*api.ServerSearchBesideWaitForTest(served)) = apitest.OnOneConnection
+	(*api.ServerSearchBesideWaitForTest(served)) = apitest.PastTheRun
 	if options.ReadsBeside {
 		(*api.ServerSearchBesideWaitForTest(served)) = apitest.PastTheRun
 	}
