@@ -280,6 +280,10 @@ const (
 
 const LockTimeoutRetryBudget = 3 * time.Minute
 
+// LongestPause is the longest that a runner sends nothing on its connection: the pause between two tries of a lock,
+// after the diagnosis of its holder.
+const LongestPause = LockTimeoutRetryPauseMax + LockTimeout + diagnosisCleanupTimeout
+
 // LockRefusedRetryPause is the pause after an attempt whose NOWAIT was refused and that the lock watch never saw waiting.
 // Nothing queued behind it, so the next one may come soon; an attempt that waited for a lock held up every later write
 // and pauses longer.
@@ -988,6 +992,7 @@ type LockTimeoutError struct {
 	Drop             bool
 	CallerRetries    bool
 	FirstLock        bool
+	OneQuery         bool
 	Timeout          time.Duration
 	RunDeadline      bool
 	RetryBudget      time.Duration
@@ -1030,6 +1035,8 @@ func (e *LockTimeoutError) Error() string {
 	}
 	if refusedAtOnce(e.Err) {
 		fmt.Fprintf(&b, "%s was refused a lock that it asks for with NOWAIT%s", subject, effect)
+	} else if e.OneQuery {
+		fmt.Fprintf(&b, "%s gave up waiting for a lock%s: its query waits %s for the advisory lock of the runners and for each lock that keeps no read out, and %s for each that its text needs beside them", subject, effect, e.Timeout, oneQueryLockTimeout)
 	} else if e.Wait == nil {
 		fmt.Fprintf(&b, "%s gave up waiting for a lock %s%s; the lock watch did not see which lock", subject, ended, effect)
 		if e.WatchErr != nil {
@@ -1062,6 +1069,8 @@ func (e *LockTimeoutError) Error() string {
 		fmt.Fprintf(&b, "; the run's retry budget is spent, and the next start tries the migration again: %v", e.Err)
 	case e.CallerRetries:
 		fmt.Fprintf(&b, "; end the holder or let it finish; the drop is tried again later: %v", e.Err)
+	case e.OneQuery:
+		fmt.Fprintf(&b, "; end the holder or let it finish: %v", e.Err)
 	default:
 		fmt.Fprintf(&b, "; end the holder or let it finish, then start the service again: %v", e.Err)
 	}

@@ -205,13 +205,16 @@ type Deps struct {
 	// read on every health request, so it reads nothing itself: cmd/cipherd's answers what its
 	// last beat read. Nil is a broker that never falls behind a head of that kind.
 	PolicyReady func() error
-	// LoginReady reports whether the NATS auth service that this process runs may keep the pod out of
-	// its Services: nil once the hub has accepted it or has given no answer for 10 seconds, and nil for
-	// good after that, since the pod serves tokens too. An auth service that has not joined the hub yet,
-	// since it changes the login's tables while another pod serves, is pending. Before that GET /healthz answers 503
-	// LOGIN_LEVEL_REFUSED for ErrLoginRefused and 503 LOGIN_LEVEL_PENDING for any other error, so the
-	// rollout of a release that the hub refuses stops at its first pod. Nil is a broker that runs no
-	// auth service.
+	// LoginReady reports whether the NATS login may keep the pod out of its Services. While it errs GET /healthz
+	// answers 503 LOGIN_LEVEL_REFUSED for ErrLoginRefused and 503 LOGIN_LEVEL_PENDING for any other error.
+	//
+	// Where the login has a database of its own, a pod errs until its tables are as this release needs them, as
+	// long as another pod serves in its place. At the hub it could let no session in before, and without a hub its
+	// tokens would name no mail path. A pod that runs the NATS auth service also errs until the hub has accepted it
+	// or has given no answer for 10 seconds, so the rollout of a release that the hub refuses stops at its first
+	// pod. Once nil it stays nil, since the pod serves tokens too.
+	//
+	// Nil is a broker that runs no auth service and whose login has no database of its own.
 	LoginReady func() error
 	// NATSHold separates GET-only readers from signed operator writes. Its zero value admits
 	// neither.
@@ -1117,7 +1120,7 @@ var ErrLoginRefused = errors.New("the NATS hub refuses each login level this bro
 
 // healthResponse is GET /healthz's answer while the broker is not draining, its proxy holds an
 // intermediate, it can reach Postgres, the committed policy head is one it can reach and its NATS
-// auth service has had its hub's answer. No refusal has a type of its own: each is the ordinary
+// login keeps it out of no Service (Deps.LoginReady). No refusal has a type of its own: each is the ordinary
 // broker error object writeError writes, so this stays the route's one named response type.
 type healthResponse struct {
 	// "ok".

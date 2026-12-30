@@ -262,7 +262,10 @@ func main() {
 	login, err := openLoginDatabase(ctx, cfg, st, natsMetrics)
 	fatal(err)
 	defer login.Close()
-	fatal(login.start(ctx))
+	address, err := servingAddress(cfg.PublicURL)
+	fatal(err)
+	replica := newPolicyReplica(st, address)
+	fatal(login.start(ctx, replica.anotherServes))
 	holdFloor := &signedrecord.Floor{}
 	// BROKER_SECRETS_PREFIX: the namespace of the agent secrets. Required. With
 	// aws-secrets-manager, a Secrets Manager name prefix ending in "/" (for example
@@ -297,9 +300,6 @@ func main() {
 	retry := secrets.NewRetry(registry)
 	kms := newKMS()
 	loader := policyLoader(cfg, st, secretStore, profiles, registry, groupReader, newGitHubApp(cfg, retry, kms))
-	address, err := servingAddress(cfg.PublicURL)
-	fatal(err)
-	replica := newPolicyReplica(st, address)
 	loader.Activation = replica
 	if persons != nil {
 		cfg.Identity = cfg.Identity.WithPersonPods(persons)
@@ -531,8 +531,11 @@ func main() {
 	}
 	deps.PolicyReady = replica.Ready
 	var callout atomic.Pointer[natscallout.Service]
-	if cfg.NATS.Enabled() {
+	switch {
+	case cfg.NATS.Enabled():
 		deps.LoginReady = loginReady(&callout)
+	case login.Apart():
+		deps.LoginReady = login.turn
 	}
 	api.Register(mux, deps)
 	answers := answer.NewAnswers(registry)
@@ -620,43 +623,7 @@ func main() {
 			defer holdPool.Close()
 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
 		}
-		join := func() {
-			service, err := natscallout.Start(ctx, natscallout.Settings{
-				URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,
-				XKeySeedFile: cfg.NATS.XKeySeedFile, Services: cfg.NATS.Services, Account: cfg.NATS.Account,
-				Protected: cfg.NATS.Protected,
-			}, deps)
-			fatal(err)
-			callout.Store(service)
-			go func() {
-				level, err := service.Answering(ctx)
-				if err != nil {
-					if ctx.Err() == nil {
-						fatal(err)
-					}
-					return
-				}
-				slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services),
-					"login_level", level)
-				login.keepServing(ctx, func() bool { return service.LoginState().Level >= 0 })
-			}()
-		}
-		select {
-		case <-login.joins:
-			join()
-		default:
-			slog.Info("NATS auth service", "state", "waiting", "detail", "another copy serves, and this one joins the hub once the tables of the login are changed")
-			go func() {
-				select {
-				case <-ctx.Done():
-				case <-login.joins:
-					join()
-					if ctx.Err() != nil {
-						callout.Load().Close()
-					}
-				}
-			}()
-		}
+		joinHub(ctx, cfg.NATS, deps, login, &callout)
 	} else {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
@@ -672,8 +639,13 @@ func main() {
 	defer wakes.Close()
 	reqMachine.Wakes = wakes
 	replica.serving = serving
-	if current.Staged() && cfg.NATS.Enabled() {
-		replica.held = hubHolds(&callout)
+	if current.Staged() {
+		switch {
+		case cfg.NATS.Enabled():
+			replica.held = hubHolds(&callout)
+		case login.Apart():
+			replica.held = func() bool { return login.turn() != nil }
+		}
 	}
 	if current.Staged() && airlockCA != nil {
 		for airlockCA.Ready() != nil && ctx.Err() == nil {
