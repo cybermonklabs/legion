@@ -79,10 +79,11 @@ type ResultsView struct {
 	Standing      bool   `json:"-" dispatch:"private"`
 	Check         string `json:"-" dispatch:"private"`
 	NoComparisons bool   `json:"-" dispatch:"private"`
+	QueueWriters  bool   `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
-	body, reader, err := s.discoverIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, view)
+	body, reader, err := s.discoverIssueChecks(ctx, issueKey, at, readOnly, gate, trees, view, nil)
 	if reader != nil {
 		if flushErr := delivery.RequestCIWholeReads(ctx, s.Deps.Store.Pool, reader.wholeReads); flushErr != nil {
 			return IssueCheckResults{}, nil, flushErr
@@ -94,7 +95,10 @@ func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, r
 	return body, reader, nil
 }
 
-func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
+func (s *Server) discoverIssueChecks(
+	ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader,
+	view ResultsView, projection *IssueStateVerification,
+) (IssueCheckResults, *ComparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
@@ -119,7 +123,7 @@ func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
 	} else {
-		checks, err = CheckBlocksOf(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees)
+		checks, err = preparedCheckBlocks(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees, projection)
 	}
 	if err != nil {
 		return IssueCheckResults{}, nil, err
@@ -146,17 +150,31 @@ func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	}
 	var reader *ComparisonReader
 	if !atCut {
+		var finishLearning func()
 		if s.Deps.ResultsGitHubForAPI() != nil {
+			if view.QueueWriters && at == NoCommitNamed && !readOnly {
+				finishLearning, err = s.takeResultsLearning(ctx, issueKey)
+				if err != nil {
+					return IssueCheckResults{}, nil, err
+				}
+				defer finishLearning()
+			}
 			if err := s.TakeResultsRead(ctx); err != nil {
 				return IssueCheckResults{}, nil, err
 			}
 			defer func() { <-s.ResultsReads }()
 		}
 		reader = NewComparisonReader(s, at, readOnly, map[string]RepositoryAnswer{issueKey: repo})
+		if err := seedPreparedCheckWords(reader, projection, checks); err != nil {
+			return IssueCheckResults{}, reader, err
+		}
 		if gate != nil {
 			reader.gateHeads = gate.Heads
 		}
 		reader.learn(ctx, checks)
+		if finishLearning != nil {
+			finishLearning()
+		}
 		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
 			return IssueCheckResults{}, nil, err
@@ -473,7 +491,11 @@ func lineWordsFor(keys []string, origins text.Origins) LineWords {
 }
 
 func (w LineWords) drops(word string) bool {
-	return !plainWord(word, w.punctuation) || w.holds(word) || w.holds(norm.NFKC.String(word))
+	if !plainWord(word, w.punctuation) || w.holds(word) {
+		return true
+	}
+	normal := norm.NFKC.String(word)
+	return normal != word && w.holds(normal)
 }
 
 func (w LineWords) holds(word string) bool {

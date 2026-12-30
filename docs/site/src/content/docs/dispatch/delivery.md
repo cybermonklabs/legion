@@ -19,9 +19,11 @@ For a replayable merge, reopen or deploy-run delivery whose facts cannot be stor
 A merge of the deploy repository by a population author that has neither the `task` nor the `non-task` label is saved at once when only the label is missing.
 If its head row or merged-head CI operation also fails, intake normally hands it back first, then saves it once only the label is missing or its retry budget is spent.
 A replayable delivery error that reports a GitHub rate limit is saved at once, unless a failed merge-window write still requires a handback.
-When merge-window handbacks reach their cap, intake parks the window event and separately saves any joined replayable timeline, head-row or CI failure, using the live handling context even if the message deadline expired.
+When merge-window handbacks reach their cap, intake first handles any joined replayable timeline, head-row or CI failure, using the live handling context even if the message deadline expired.
+If that work requires a handback, intake parks nothing; otherwise it attempts to park the window event.
 A failed save is retried until twice the intake retry cap, except a data or integrity error stops retries at once.
-If intake cannot save the envelope within those limits, it logs an error and acknowledges the delivery without its facts.
+If intake cannot save the envelope within those limits, it logs the retention failure.
+A failed window park below its retry cap can still require a handback; otherwise intake acknowledges the delivery without the facts it could not save.
 The reconcile retries an unlabeled merge until it has one of the labels, and stores it when the label is `non-task`.
 For failures other than GitHub rate limits, reconcile increases the delay between saved-delivery attempts, up to an hour.
 Rate-limited attempts wait twice the reconcile interval without increasing the failure count.
@@ -155,15 +157,21 @@ when the subscription resumed from 0 or from an event the log still holds, and t
 within its bounds: Dispatch replays every event after it, so the page refreshes only what those
 events change. It is false with no resume, for a resume whose event the log does not hold (a log
 that was reset, or a database that was restored to before that event), and for a replay past its
-bounds, none of which can cover the gap: then the page
+bounds, none of which can cover the gap. It is also false for a resume from before the reader lost
+a project, since no event tells the reader so, and for each resume of a limited member, for whom
+Dispatch cannot tell whether they lost one. When it is false, the page
 refreshes everything it holds but the per-source question-map bindings, the
 `GET /api/v1/references/questions` read of an ask, a comment or a message, which says only which
 document a text no read named belongs to. The map of each shown document is refreshed, and so are
 the reader-specific reads that name each text's document (`question_document`), the comment, ask
 and message lists among them; a change of project access, whose own refresh names every
-question-map read, still reaches each binding. An agent subscription receives `agent` frames
+question-map read, still reaches each binding of a reader who sees the project. A reader who lost
+the project does not get that change, and keeps a binding until its own read refuses the document.
+An agent subscription receives `agent` frames
 whose `event` is `responder`, `replay`, or `frame`; their `data` is the session's JSON. Either kind
 may receive `ended` with `behind` or `dropped`; subscribe that view again at once. An events view
+also ends `behind` when its reader stops seeing a project. The `project.access_changed` of a private
+project goes only to those who see the project. An events view
 that ends with no `events_start` since it was sent is one Dispatch could not start, which it ends a
 second after each subscription while its database does not answer: subscribe it again after a
 backoff from 1 s, doubling up to 30 s, as after an events `error`, and refresh what the page holds

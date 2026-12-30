@@ -75,7 +75,6 @@ require (
 	golang.org/x/term v0.49.0
 	golang.org/x/text v0.45.0
 	golang.org/x/time v0.16.0
-	golang.org/x/tools v0.54.0
 	google.golang.org/api v0.312.0
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
@@ -192,8 +191,8 @@ require (
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	go.opentelemetry.io/proto/otlp v1.11.1 // indirect
 	go.uber.org/atomic v1.12.0 // indirect
-	go.yaml.in/yaml/v3 v3.0.5 // indirect
-	golang.org/x/mod v0.44.0 // indirect
+	go.yaml.in/yaml/v3 v3.0.6 // indirect
+	golang.org/x/tools v0.54.0 // indirect
 	google.golang.org/genproto v0.0.0-20261110000943-09e21b237f2c // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20261110000943-09e21b237f2c // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261110000943-09e21b237f2c // indirect
@@ -214,10 +213,12 @@ require (
 // Runtime constraints relied on by Dispatch:
 // - A commit never waits on a room's persistence worker while that worker runs; an update that
 //   cannot pass at once queues for a feeder, and a wait on that queue covers only earlier work.
-// - A room answers a SyncStep1 in Update frames of about 64 KiB and then a SyncStep2
-//   (stateFrameBytes), which the document sockets' bounds weigh
+// - A room answers the SyncStep1 of a page that holds nothing in Update frames of about 64 KiB
+//   and then a SyncStep2 (stateFrameBytes), which the document sockets' bounds weigh
 //   (internal/dispatch/docs/write_queue.go) and the test peer passes frame by frame (docstest's
-//   Peer.Answers, from which AnswerDoc builds the state).
+//   Peer.Answers, from which AnswerDoc builds the state). It answers a page that holds a state
+//   with one SyncStep2 of any length: the page's editor reads the document after each frame, and
+//   deletes a list item, a table row or a quote whose content the next frame carries.
 // - After ygo writes a close frame for a cancel cause, it waits up to 5 s for the WebSocket
 //   closing handshake before closing the connection (closeHandshakeTimeout). When a queued-frame
 //   write fails while input is still accepted, ygo stops writing and keeps reading for at most
@@ -247,7 +248,7 @@ require (
 // packages/daemon/go.mod, packages/envoy/infra/go.mod and tools/go.mod hold this replace for their
 // builds with no workspace; moving the fork's version changes all four lines: Go refuses a
 // workspace whose modules disagree on a replace.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.33
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.36
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the
 // daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the

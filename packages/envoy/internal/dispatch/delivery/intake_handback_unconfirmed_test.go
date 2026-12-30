@@ -194,12 +194,12 @@ func closedChannel(ch <-chan struct{}) bool {
 
 func holdReleased(t *testing.T, pool *store.Pool) bool {
 	t.Helper()
-	var gone bool
-	if err := pool.QueryRow(t.Context(), "select not exists (select 1 from duty_holds where name = $1)",
-		intakeHoldName(consumernames.DispatchDeliveryDurable)).Scan(&gone); err != nil {
+	var free bool
+	if err := pool.QueryRow(t.Context(), "select not exists (select 1 from duty_holds where name = $1 and expires_at > now())",
+		intakeHoldName(consumernames.DispatchDeliveryDurable)).Scan(&free); err != nil {
 		t.Fatalf("read the delivery durable's hold: %v", err)
 	}
-	return gone
+	return free
 }
 
 func writeFiller(conn *natsgo.Conn) error {

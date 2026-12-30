@@ -1,0 +1,170 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+
+# gazelle:build_tags natslive
+
+# keep
+exports_files(
+    ["BUILD.bazel"],
+    visibility = ["//packages/envoy/internal/textcheck:__pkg__"],
+)
+
+go_library(
+    name = "nativeclient",
+    srcs = [
+        "call.go",
+        "connection.go",
+        "delivery.go",
+        "doc.go",
+        "heartbeat.go",
+        "holder.go",
+        "host.go",
+        "nats.go",
+        "reactions.go",
+        "session.go",
+        "status.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/nativeclient",
+    visibility = [
+        "//packages/envoy/cmd/envoy-probe/probe:__pkg__",
+        "//packages/envoy/nativeclient:__pkg__",
+    ],  # keep
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/buildversion",
+        "//packages/envoy/internal/connend",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsconn",
+        "//packages/envoy/natsdial",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+EVEN_FAULT_RUNS = ["TestEveryFaultRunHoldsOnTheLibraryEvenScripts"]
+
+# keep
+ODD_FAULT_RUNS = ["TestEveryFaultRunHoldsOnTheLibraryOddScripts"]
+
+# keep
+HOST_WORDS = [
+    "TestEverySequenceOfTheHostsWords",
+    "TestEverySequenceOfTheHostsWordsAndEvents",
+]
+
+# keep
+EVENT_ORDERS = ["TestEveryOrderOfEventsOnARole"]
+
+go_test(
+    name = "nativeclient_test",
+    size = "small",
+    srcs = [
+        "cases_claims_test.go",
+        "cases_ending_test.go",
+        "cases_pushes_test.go",
+        "cases_reading_test.go",
+        "cases_receipts_test.go",
+        "cases_rights_test.go",
+        "clock_test.go",
+        "close_test.go",
+        "dial_test.go",
+        "forms_test.go",
+        "heartbeat_test.go",
+        "holder_test.go",
+        "nats_live_test.go",
+        "orders_test.go",
+        "rights_test.go",
+        "role_mail_runs_test.go",
+        "service_test.go",
+        "status_test.go",
+        "wire_live_test.go",
+        "words_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(EVEN_FAULT_RUNS + ODD_FAULT_RUNS + HOST_WORDS + EVENT_ORDERS),
+    ],
+    data = [
+        "//packages/contracts:fixtures/envoy-native/role-mail-runs.json",  # keep
+        "//packages/contracts:fixtures/native-session-grant.json",  # keep
+    ],
+    deadline = 60,
+    embed = [":nativeclient"],
+    shared_inner = True,
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/rolemailruns",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "nativeclient_even_runs_test",
+    size = "small",
+    of = "nativeclient_test",
+    args = [
+        "-test.run",
+        anchored(EVEN_FAULT_RUNS),
+    ],
+    deadline = 60,
+    env = {"GOGC": "800"},
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "nativeclient_odd_runs_test",
+    size = "small",
+    of = "nativeclient_test",
+    args = [
+        "-test.run",
+        anchored(ODD_FAULT_RUNS),
+    ],
+    deadline = 60,
+    env = {"GOGC": "800"},
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "nativeclient_words_test",
+    size = "small",
+    of = "nativeclient_test",
+    args = [
+        "-test.run",
+        anchored(HOST_WORDS),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "nativeclient_orders_test",
+    size = "small",
+    of = "nativeclient_test",
+    args = [
+        "-test.run",
+        anchored(EVENT_ORDERS),
+    ],
+    deadline = 60,
+    env = {"GOGC": "800"},
+    shared = True,
+)
+
+# keep
+go_tagged_test(
+    name = "nativeclient_natslive_test",
+    size = "small",
+    of = "nativeclient_test",
+    deadline = 60,
+    tag = "natslive",
+)

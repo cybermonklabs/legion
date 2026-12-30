@@ -558,6 +558,10 @@ type CloseWaitView struct {
 	Unread           *CloseWaitUnreadView       `json:"unread,omitempty"`
 }
 
+type closeWaitInFlight struct {
+	InFlight []CloseWaitHeadView `json:"inFlight"`
+}
+
 type CloseWaitIssueView struct {
 	Key    string    `json:"key"`
 	Status string    `json:"status"`
@@ -685,13 +689,10 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 			}
 		}
 		if i.CloseWait != nil && len(i.CloseWait.InFlight) > 0 {
-			type closeWait struct {
-				InFlight []CloseWaitHeadView `json:"inFlight,omitempty"`
-			}
 			return json.Marshal(struct {
 				wire
-				CloseWait closeWait `json:"closeWait"`
-			}{wire: out, CloseWait: closeWait{InFlight: i.CloseWait.InFlight}})
+				CloseWait closeWaitInFlight `json:"closeWait"`
+			}{wire: out, CloseWait: closeWaitInFlight{InFlight: i.CloseWait.InFlight}})
 		}
 	}
 	return json.Marshal(out)
@@ -1014,15 +1015,6 @@ type SetPullRequestView struct {
 	PullRequestView
 	Task   string `json:"task,omitempty"`
 	Linked bool   `json:"linked"`
-}
-
-func (p SetPullRequestView) MarshalJSON() ([]byte, error) {
-	type wire PullRequestView
-	return json.Marshal(struct {
-		wire
-		Task   string `json:"task,omitempty"`
-		Linked bool   `json:"linked"`
-	}{wire: wire(p.PullRequestView), Task: p.Task, Linked: p.Linked})
 }
 
 type GateView struct {

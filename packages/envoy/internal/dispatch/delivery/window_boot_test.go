@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,7 +16,8 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -57,31 +59,17 @@ func windowGapsRecorded(t *testing.T, ctx context.Context, pool *store.Pool) int
 	return n
 }
 
-// A boot catches the window up from where its stored state stands, with no read of GitHub: the
-// intake applies #7's opened, its write recording the stream position with the facts, and stops;
-// a synchronize and an approval are published while no intake runs; a new intake takes the durable
-// over and applies both, so the facts hold head-7b, the opinion is recorded, and the position is the
-// approval's sequence. Every acknowledgement follows its write's commit, so the durable resumes at
-// the first event the stored state does not hold.
-//
-// A durable lost while no intake runs is created again at the stream's next message, past the
-// events published meanwhile, which no write then holds: the take-over records a gap of the
-// window's stream, which owes each repository its cold start, rather than taking the stored state
-// for whole.
-//
-// Fails at the base: the intake drops each envelope that carries no payload, and no table holds a
-// position or a gap.
 func TestABootCatchesUpFromTheStoredPosition(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name     string
-		lose     bool
-		facts    string
-		position func(opened, approved uint64) uint64
-		gaps     int
+		name        string
+		lose, purge bool
+		facts       string
+		gaps        int
 	}{
-		{"the durable kept", false, "head=head-7b files=2 +9 -1", func(_, approved uint64) uint64 { return approved }, 0},
-		{"the durable lost while no intake runs", true, "head=head-7 files=1 +3 -0", func(opened, _ uint64) uint64 { return opened }, 1},
+		{name: "the durable kept", facts: "head=head-7b files=2 +9 -1"},
+		{name: "the durable lost while no intake runs", lose: true, facts: "head=head-7b files=2 +9 -1"},
+		{name: "the durable and an event lost while no intake runs", lose: true, purge: true, facts: "head=head-7 files=1 +3 -0", gaps: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -89,7 +77,7 @@ func TestABootCatchesUpFromTheStoredPosition(t *testing.T) {
 			fake := newFakeGitHub(t)
 			var requested atomic.Int64
 			github := newAppClient(t, githubtest.Spec{Handle: fake.mux.ServeHTTP, Record: func(*http.Request) { requested.Add(1) }},
-				githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+				githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 			start := func() func() {
 				in := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 				in.windowRepos = []string{"acme/widgets"}
@@ -112,6 +100,11 @@ func TestABootCatchesUpFromTheStoredPosition(t *testing.T) {
 			}
 			publishWindowBody(t, observer, "pr.7", "pull_request", windowPullRequestBody("synchronize", 7, "head-7b", "2026-09-03T12:02:00Z", 2, 9, 1))
 			approved := publishWindowBody(t, observer, "pr.7.review", "pull_request_review", windowReviewBody(7, 702, "bob", "approved", "head-7b", "head-7b", "2026-09-03T12:03:00Z"))
+			if row.purge {
+				if err := observer.JS().PurgeStream(testnatsstream.NotificationsStream, &natsgo.StreamPurgeRequest{Sequence: approved}); err != nil {
+					t.Fatalf("purge the synchronize while no intake runs: %v", err)
+				}
+			}
 			requests := requested.Load()
 
 			start()
@@ -120,8 +113,8 @@ func TestABootCatchesUpFromTheStoredPosition(t *testing.T) {
 			if got := windowFactsCounts(t, ctx, pool, 7); got != row.facts {
 				t.Errorf("#7's facts after the boot = %s, want %s", got, row.facts)
 			}
-			if got, want := windowPositionOf(t, ctx, pool, "acme/widgets"), row.position(opened, approved); got != want {
-				t.Errorf("the window's position after the boot = %d, want %d", got, want)
+			if got := windowPositionOf(t, ctx, pool, "acme/widgets"); got != approved {
+				t.Errorf("the window's position after the boot = %d, want the approval's sequence %d", got, approved)
 			}
 			if got := windowGapsRecorded(t, ctx, pool); got != row.gaps {
 				t.Errorf("%d gaps recorded after the boot, want %d", got, row.gaps)
@@ -130,6 +123,62 @@ func TestABootCatchesUpFromTheStoredPosition(t *testing.T) {
 				t.Errorf("the boot made %d requests to GitHub, want none", got-requests)
 			}
 		})
+	}
+}
+
+func TestAQuietRepositorysFirstEventLostWithTheDurableIsFoundByACompleteRead(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	seedLinkIssues(t, ctx, r.pool, 1)
+	observer := intakeTestClient(t)
+	r.WithEventFeed(NewWindowEventFeed(observer))
+	start := func() func() {
+		in := newIntake(tuningFor(t), intakeTestClient(t), r.pool, deliveryTestLeases(t, r.pool), r.github, events.NewBroker(), loadedSettingsCache(t, ctx, r.pool), NewAttributor())
+		in.windowRepos = []string{"acme/widgets"}
+		return runIntake(t, in)
+	}
+	stop := start()
+	awaitBoundDurable(t, observer)
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the cold start: %v", err)
+	}
+	lists := windowGitHubReadsOf(fake).lists
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the repair pass with nothing lost: %v", err)
+	}
+	if got := windowGitHubReadsOf(fake).lists; lists == 0 || got != lists {
+		t.Fatalf("control: the cold start read the list of open pull requests %d times and the pass after it %d more, want a complete read and then none", lists, got-lists)
+	}
+	stop()
+	if position, gaps := windowPositionOf(t, ctx, r.pool, "acme/widgets"), windowGapsRecorded(t, ctx, r.pool); position != 0 || gaps != 0 {
+		t.Fatalf("control: the window stands at position %d with %d gaps after a first boot with no event, want neither", position, gaps)
+	}
+
+	if err := observer.JS().DeleteConsumer(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable); err != nil {
+		t.Fatalf("delete the durable while no intake runs: %v", err)
+	}
+	fake.mu.Lock()
+	fake.pulls = append(fake.pulls, windowTestPull(8, "main"))
+	fake.rest[8] = windowRESTPullAt(8, "LINK-1: the work", "main", "head-8")
+	fake.mu.Unlock()
+	publishWindowBody(t, observer, "pr.8", "pull_request", windowPullRequestBody("opened", 8, "head-8", "2026-09-03T12:02:00Z", 1, 3, 0))
+	if err := observer.JS().PurgeStream(testnatsstream.NotificationsStream); err != nil {
+		t.Fatalf("purge #8's opened while no intake runs: %v", err)
+	}
+
+	start()
+	awaitBoundDurable(t, observer)
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the repair pass after the loss: %v", err)
+	}
+	snapshot, err := windowAttributor().LoadWindowSnapshot(ctx, r.pool, "acme/widgets", windowSnapshotNow(t, ctx, r.pool))
+	if err != nil {
+		t.Fatalf("load the merge window: %v", err)
+	}
+	if !slices.ContainsFunc(snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 8 }) {
+		t.Errorf("the merge window lacks #8, whose only event was purged with the durable gone, after a repair pass with %d gaps recorded: %+v",
+			windowGapsRecorded(t, ctx, r.pool), snapshot.PullRequests)
 	}
 }
 

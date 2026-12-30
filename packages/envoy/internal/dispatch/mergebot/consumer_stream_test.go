@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -25,8 +25,8 @@ func TestRunnerConsumerChecksEachMessagesStream(t *testing.T) {
 		}
 	}
 	oldStream := streamIdentity(t, r.js)
-	bustest.RemoveStream(t, r.js)
-	bustest.ProvisionStream(t, []string{r.url}, testnatsstream.Settings{})
+	envoybustest.RemoveStream(t, r.js)
+	envoybustest.ProvisionStream(t, []string{r.url}, testnatsstream.Settings{})
 	b := r.consumer(t, "acme/widgets")
 	if err := b.Bind(t.Context()); err != nil {
 		t.Fatal(err)
@@ -76,8 +76,8 @@ func TestRunnerConsumerAppliesAStreamCreatedAgainFromItsStart(t *testing.T) {
 		t.Fatalf("the position is %d in %q, want 21 in %q", sequence, stream, first)
 	}
 
-	bustest.RemoveStream(t, r.js)
-	bustest.ProvisionStream(t, []string{r.url}, testnatsstream.Settings{})
+	envoybustest.RemoveStream(t, r.js)
+	envoybustest.ProvisionStream(t, []string{r.url}, testnatsstream.Settings{})
 	second := streamIdentity(t, r.js)
 	if second == first {
 		t.Fatalf("the stream created again kept the identity %q", first)
@@ -111,8 +111,8 @@ func TestRunnerConsumerRunBindsAgainToAStreamCreatedAgain(t *testing.T) {
 	r.publish(t, "started", "run-a")
 	r.awaitWrites(t, 1, running)
 	first := streamIdentity(t, r.js)
-	bustest.RemoveStream(t, r.js)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.RemoveStream(t, r.js)
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	second := streamIdentity(t, r.js)
 	if second == first {
 		t.Fatalf("the stream created again kept the identity %q", first)

@@ -97,11 +97,15 @@ func issueStopFences(ctx context.Context, tx pgx.Tx, project, issue, tree, what 
 	if stopping {
 		return false, wait.Errorf("issue %s %s waits for its role stop effects", issue, what)
 	}
-	var pending string
-	err := tx.QueryRow(ctx, `select token || ':' || state from claims where project = $1 and issue = $2 and `+claimMayRun+`
-		order by token limit 1`, project, issue).Scan(&pending)
+	var pending, reason string
+	err := tx.QueryRow(ctx, `select token || ':' || state, case
+		when state in ('shim_connected', 'registered', 'ready', 'working', 'idle')
+			and nullif(locator->>'incarnation', '') is not null and process_ended_at is null and uncertain_streak = 0
+		then 'process recorded as running' else 'process liveness unknown' end
+		from claims where project = $1 and issue = $2 and `+claimMayRun+`
+		order by token limit 1`, project, issue).Scan(&pending, &reason)
 	if err == nil {
-		return false, wait.Errorf("issue %s %s waits for stored claim %s", issue, what, pending)
+		return false, wait.Errorf("issue %s %s waits for stored claim %s, %s", issue, what, pending, reason)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return false, err

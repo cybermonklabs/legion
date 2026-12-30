@@ -8,6 +8,8 @@ package api
 import (
 	"reflect"
 
+	"github.com/sjawhar/envoy/dispatchwire/invocations"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -30,6 +32,12 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(askroutes.OpenAskOwner{}):               "OpenAskItemOwner",
 	reflect.TypeOf(displaymodel.MyAnswerItem{}):            "MyAnswerRow",
 	reflect.TypeOf(core.Page[displaymodel.MyAnswerItem]{}): "PageOfMyAnswerRow",
+	reflect.TypeOf(issues.Actor{}):                         "IssueStateActor",
+	reflect.TypeOf(issues.ActorAct{}):                      "IssueStateActorAct",
+	reflect.TypeOf(issues.ActorOrigin{}):                   "IssueStateActorOrigin",
+	reflect.TypeOf(issues.StateInput{}):                    "IssueStateInput",
+	reflect.TypeOf(invocations.Response{}):                 "InvocationRead",
+	reflect.TypeOf(invocations.Step{}):                     "InvocationStep",
 	reflect.TypeOf(issueWorkflowRead{}):                    "IssueWorkflowSnapshot",
 
 	reflect.TypeOf(core.AcceptedComment{}):          "AcceptSuggestionResponse",
@@ -194,7 +202,7 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 
 type itemUnion struct {
 	Key  string
-	Arms map[string]any
+	Arms map[string]reflect.Type
 }
 
 var itemUnions = map[reflect.Type]itemUnion{
@@ -223,11 +231,10 @@ var (
 	openAPIIssuePriority = map[string]any{
 		"type": "integer", "minimum": 0, "maximum": 3,
 		"description": "an issue priority, P0 to P3. " +
-			"Numeric levels do not order delivery rank. " +
-			"The admission line, the merge window and the next issue follow board rank. " +
-			"The following P0 effects remain until a later change retires them: " +
-			"starts bypass the ordinary admission cap and measured-signal limits subject to a separate P0 bound, " +
-			"and a holder's resolved level determines which cap counts it.",
+			"Board rank orders admission, the merge window and the next issue. Numeric priority does not. " +
+			"These P0 effects remain until a later change retires them: P0 starts bypass ordinary start limits, subject to a separate P0 cap, " +
+			"and P0 work uses the high model-gateway class. " +
+			"A holder's resolved priority decides which cap counts it and which gateway class it gets.",
 	}
 	openAPIRepository = map[string]any{
 		"type":        "string",

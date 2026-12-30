@@ -62,7 +62,9 @@ func Call(name string, migration Function) Class {
 	}
 }
 
-var bookkeepingTables = [...]string{"request_keys", "request_key_steps", "doc_conditional_edit_queue"}
+var bookkeepingTables = [...]string{
+	"request_keys", "request_key_steps", "request_invocations", "request_invocation_steps", "doc_conditional_edit_queue",
+}
 
 // BookkeepingTables is the tables that hold a request's own bookkeeping and nothing that a reader
 // of Dispatch sees.
