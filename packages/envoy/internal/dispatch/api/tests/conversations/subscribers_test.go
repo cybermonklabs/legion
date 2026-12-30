@@ -2376,8 +2376,11 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 			t.Errorf("%s: status=%d body=%s, want %d %s", what, response.Code, response.Body.String(), status, code)
 		}
 	}
-	requireDeleted := func(t *testing.T, what string, response *httptest.ResponseRecorder) {
+	requireDeleted := func(t *testing.T, what, version string, response *httptest.ResponseRecorder) {
 		t.Helper()
+		if version == "v2" {
+			contract.HoldStatusOrDefault(t, removalRoute, response)
+		}
 		if refusal := apitest.DecodeBody[core.ArtifactDeletedBody](t, response); response.Code != http.StatusGone || refusal.Code != "ARTIFACT_DELETED" {
 			t.Errorf("%s: status=%d body=%s, want 410 ARTIFACT_DELETED", what, response.Code, response.Body.String())
 		}
@@ -2398,7 +2401,7 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 			unchanged(t, calls, events)
 
 			gone := rig.Serve(caller.Presenting(t, http.MethodDelete, base+deleted.ID+"/subscribers/"+sessionB, token, nil))
-			requireDeleted(t, "another session's retained deleted document", gone)
+			requireDeleted(t, "another session's retained deleted document", version, gone)
 			retained(t)
 			unchanged(t, calls, events)
 			if version == "v1" {
@@ -2406,7 +2409,7 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 				request.Body = io.NopCloser(strings.NewReader(`{"actor":`))
 				request.ContentLength = int64(len(`{"actor":`))
 				request.Header.Set("Content-Type", "application/json")
-				requireDeleted(t, "a deleted document before its optional actor body is decoded", rig.Serve(request))
+				requireDeleted(t, "a deleted document before its optional actor body is decoded", version, rig.Serve(request))
 				unchanged(t, calls, events)
 			}
 
