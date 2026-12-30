@@ -269,6 +269,7 @@ go_library(
         "issue_list_stream.go",
         "issue_management_writes.go",
         "issue_map.go",
+        "issue_owner_lock.go",
         "issue_p0_scope.go",
         "issue_page.go",
         "issue_progress.go",
