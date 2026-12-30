@@ -423,7 +423,7 @@ func runStartsValueWriteOf(data pgx.TraceQueryStartData, position runStartsPosit
 }
 
 func runStartsLimit(data pgx.TraceQueryStartData) int {
-	return data.Args[4].(int)
+	return data.Args[3].(int)
 }
 
 func runStartsSelectedAfter(data pgx.TraceQueryStartData) runStartsPosition {

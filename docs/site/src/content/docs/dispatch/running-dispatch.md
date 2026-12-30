@@ -1941,9 +1941,23 @@ of 128 versions), so a server that takes over after another dies starts from wha
   version before it holds a value; each selection after one that skipped such versions takes twice
   as many more, up to 128. An attempt that finds only versions it cannot fill stores nothing, and
   the repair waits before its next attempt. An attempt that has gone through the owed versions from
-  the first document to the last reads `store.TaskRunStartsOwed`,
-  whether any version is still owed, such as one that an earlier build wrote during a roll or after
-  a rollback, or one written behind the attempt. That read is the fill's end. The repair logs
+  the first document to the last reads whether any version is still owed, such as one that an
+  earlier build wrote during a roll or after a rollback, or one written behind the attempt. That
+  read is the fill's end. To count the versions that are owed, run the query below. It counts them
+  by the schema version of their stored text, and the server leaves a version in a newer schema
+  than it reads to a build that reads it.
+
+  ```sql
+  select coalesce(f.schema_version, 0) as schema_version, count(*) as owed
+  from artifact_versions v
+  left join artifact_version_forms f on f.version_id = v.id
+  where f.task_run_starts is null
+    and (v.markdown is not null or f.text_form is not null)
+    and not exists (select from task_run_starts_fill_unreadable u where u.version_id = v.id)
+  group by 1 order by 1;
+  ```
+
+  The repair logs
   `dispatch: no stored document version owes its task run starts` once none is owed, and a process
   that has logged it does not run the repair again: a version that an older build writes after
   that is filled at the next start of a server whose roles include `worker`.

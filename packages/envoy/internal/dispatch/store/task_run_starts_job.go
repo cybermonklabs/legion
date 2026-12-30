@@ -41,8 +41,7 @@ const taskRunStartsSelectionStatement = `
 		               left join public.artifact_version_forms pf on pf.version_id = p.id
 		               where p.artifact_id = v.artifact_id and p.number = v.number - 1
 		                 and pf.task_run_starts is null)` + taskRunStartsOwedVersions + `
-		  and (v.artifact_id, v.number) > ($2::uuid, $3::integer)
-		  and v.artifact_id <> all($4::uuid[])`
+		  and (v.artifact_id, v.number) > ($2::uuid, $3::integer)`
 
 var taskRunStartsTextsStatement = `
 	select t.at, ` + versions.TextOf("v") + `
@@ -536,15 +535,15 @@ func (p *taskRunStartsPass) committed(filled int64, recorded []unreadableTaskRun
 
 func selectOwedTaskRunStarts(ctx context.Context, q Queryer, after taskRunStartsKey, artifactID string, limit int) ([]owedTaskRunStarts, error) {
 	statement := taskRunStartsSelectionStatement
-	args := []any{pmdoc.SchemaVersion(), after.artifactID, after.number, []string{}, limit}
+	args := []any{pmdoc.SchemaVersion(), after.artifactID, after.number, limit}
 	if artifactID != "" {
 		statement += `
-		  and v.artifact_id = $6::uuid`
+		  and v.artifact_id = $5::uuid`
 		args = append(args, artifactID)
 	}
 	rows, err := q.Query(ctx, statement+`
 		order by v.artifact_id, v.number
-		limit $5`, args...)
+		limit $4`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("select the versions that owe task run starts after version %d of document %s: %w", after.number, after.artifactID, err)
 	}
