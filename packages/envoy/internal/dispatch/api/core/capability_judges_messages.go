@@ -52,7 +52,7 @@ func (s *Server) JudgeMessageCreate(ctx context.Context, q Queryer, caller RuleC
 		return nil, err
 	}
 	if input.InReplyToBlock != nil {
-		if _, _, err := s.PlanReplyBlock(ctx, q, actor, refs.ItemMessage, parent.ID, *input.InReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, input.Quote, input.Occurrence); err != nil {
+		if _, _, err := s.PlanReplyBlock(ctx, q, actor, AnsweredMessage(parent.ID), *input.InReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, input.Quote, input.Occurrence); err != nil {
 			return nil, err
 		}
 	}

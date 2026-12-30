@@ -9378,9 +9378,10 @@ test.each([
     await frames.run();
     await frames.run();
     if (pending) {
-      expect(rowsFor(page.main, "head-b"), "the first read must leave the comment undrawn").toHaveLength(
-        0
-      );
+      expect(
+        rowsFor(page.main, "head-b"),
+        "the first read must leave the comment undrawn"
+      ).toHaveLength(0);
     } else {
       expect(focusedRow(page.main)).toBe("head-b");
       await user.keyboard("{Shift}");
