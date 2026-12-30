@@ -480,7 +480,7 @@ func TestAVacantRolesCopyWaitsOnlyWhileItsClaimsAreRefused(t *testing.T) {
 func TestACopyThatWaitedGoesToTheRolesPresentHolder(t *testing.T) {
 	t.Parallel()
 	const role = "waiting-moved"
-	cause := unreadAnswer()
+	cause := undecidedItem()
 	rig := newWaitingRig(t, true)
 	before, former := rig.register(t, privIntruder)
 	after, present := rig.register(t, privOwner)
