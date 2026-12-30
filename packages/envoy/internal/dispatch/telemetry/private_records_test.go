@@ -115,7 +115,14 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 		t.Fatalf("control: the old durable delivered %d private records", got)
 	}
 	store.StopReader(t)
-	readPrivateRecords(t, store)
+	owner, err := bus.Connect([]string{store.NATSURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(owner.Close)
+	if err := owner.MigrateClickHousePrivateRecordFilter(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	store.StartReader(t)
 	publish(privateRecordMessage(t, "plan-recorded.json", "BB", 1102, true))
 	publish(beforeTheSchema)
@@ -815,27 +822,10 @@ func clearTimelineChanges(t *testing.T, store *telemetrytest.Store) {
 	}
 }
 
-func readPrivateRecords(t *testing.T, store *telemetrytest.Store) {
-	t.Helper()
-	const records = contracts.PrivatePrefix + "*." + contracts.DispatchRecordTopicPrefix + ">"
-	info, err := store.JS.ConsumerInfo(bus.Stream, bus.ClickHouseDurable)
-	if err != nil {
-		t.Fatalf("read the durable before it takes private records: %v", err)
-	}
-	if slices.ContainsFunc(info.Config.FilterSubjects, func(filter string) bool { return bus.SubjectContains(filter, records) }) {
-		return
-	}
-	info.Config.FilterSubjects = append(info.Config.FilterSubjects, records)
-	if _, err := store.JS.UpdateConsumer(bus.Stream, &info.Config); err != nil {
-		t.Fatalf("add private records to the durable: %v", err)
-	}
-}
-
 func publishDerivative(t *testing.T, store *telemetrytest.Store, message telemetrytest.Message) {
 	t.Helper()
 	if strings.HasPrefix(message.Subject, contracts.PrivatePrefix) {
 		bustest.CarryPrivateRecords(t, store.JS)
-		readPrivateRecords(t, store)
 	}
 	telemetrytest.Direct(t, store, telemetrytest.Publish{Route: "stored", Subject: message.Subject, Body: message.Data})
 }

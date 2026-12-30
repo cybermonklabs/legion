@@ -2346,7 +2346,8 @@ The file reports each consumer left out for a message on a `left_out` row of its
 
 The sender counts as any other recipient: a session's own consumer, whose filter holds every topic of its row, delivers its own message on a topic it follows, and that delivery is work.
 The fan-out's echo refusal (`judgeFollowedTopic`) is no delivery.
-The listener makes ClickHouse's durable with `bus.ClickHouseFilters` but never updates one that exists, so the report names any difference between those filters and the ones the reads show.
+The listener makes ClickHouse's durable with `bus.ClickHouseFilters`.
+On one that exists it adds the filter of private records where none of the durable's filters covers it (`bus.Client.MigrateClickHousePrivateRecordFilter`) and changes nothing else, so the report names any difference between those filters and the ones the reads show.
 
 ### The ClickHouse count
 

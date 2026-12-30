@@ -1,0 +1,7 @@
+kind: Added
+custom:
+  Issue: INFRA-7332
+body: |-
+  The owning listener lets private records into the event store: ClickHouse's durable
+  is made with their filter, and a start adds that filter to an existing durable in
+  place, keeping its settings and its position.
