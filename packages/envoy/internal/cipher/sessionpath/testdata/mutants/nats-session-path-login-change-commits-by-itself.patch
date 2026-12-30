@@ -1,0 +1,14 @@
+# nats-session-path-login-change-commits-by-itself: a change in one query may hold a commit of its own, and a part of it then stays without its record.
+# package: ./internal/pgmigrate/
+# must fail: TestTheOneQueryMarkerIsReadOnTheFirstLineAndByNoOtherRunner
+--- a/packages/envoy/internal/pgmigrate/onequery.go
++++ b/packages/envoy/internal/pgmigrate/onequery.go
+@@ -70,7 +70,7 @@
+ 	return err == nil && recorded
+ }
+ 
+-var endsOneQuery = []string{"abort", "begin", "commit", "end", "prepare", "reset", "rollback", "start"}
++var endsOneQuery = []string{"abort", "begin", "end", "prepare", "reset", "rollback", "start"}
+ 
+ // refuseInOneQuery refuses a text that ends the transaction of its query, which would keep a part of the migration
+ // without its record, and one that changes how long the query may wait and run.

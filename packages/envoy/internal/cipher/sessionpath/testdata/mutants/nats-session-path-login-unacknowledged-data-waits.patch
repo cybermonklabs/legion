@@ -3,8 +3,8 @@
 # must fail: TestTheKernelAsksAfterEachConnectionToTheLoginsDatabase
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -201,7 +201,6 @@
- 	config.BeforeClose = closeUnanswered
+@@ -214,7 +214,6 @@
+ 	config.BeforeClose = store.CloseUnanswered
  	dialer := &net.Dialer{
  		Timeout:         dialLimit,
 -		Control:         endUnacknowledged,

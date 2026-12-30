@@ -1,0 +1,14 @@
+# nats-session-path-login-without-a-hub-ready-at-once: a copy without a hub does not wait for its tables, so a rollout ends the copies whose tokens name a path.
+# package: ./cmd/cipherd/
+# must fail: TestACopyWithoutAHubIsReadyOnlyOnceItsTablesAreChangedOrNobodyElseServes/another-one-serves
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -535,7 +535,7 @@
+ 	case cfg.NATS.Enabled():
+ 		deps.LoginReady = loginReady(&callout)
+ 	case login.Apart():
+-		deps.LoginReady = login.turn
++		login.goOn()
+ 	}
+ 	api.Register(mux, deps)
+ 	answers := answer.NewAnswers(registry)
