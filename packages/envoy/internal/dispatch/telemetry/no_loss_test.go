@@ -114,18 +114,26 @@ func twoReplicaStore(t *testing.T, fixture storeFixture) *telemetrytest.Store {
 	return store
 }
 
+// eventsTables is the number of tables of events, but the migration ledger, that the migrations
+// make. A migration that adds or drops a table changes it.
+const eventsTables = 43
+
 // requireCleanStart fails the case unless each replica, read on its own before the reader starts,
-// holds no control database and no row in any table of events but the migration ledger, other than
-// the empty snapshot a refresh writes of an empty store (one row of snapshot_rows 1, with no project
-// and no issue). A case that keeps the pair empties it table by table on each server, so a row that
-// emptying missed is counted on the replica that holds it, once, with nothing that waits for it to
-// go. A deleted row that no merge has removed yet counts as a row.
+// holds no control database, the same eventsTables tables of events as the other replica, and no row
+// in any of them but the migration ledger, other than the empty snapshot a refresh writes of an empty
+// store: one row, not deleted, of snapshot_rows 1 whose every other column but snapshot_at and
+// snapshot_id is empty, zero or NULL, as the refresh's header row writes it. A case that keeps the
+// pair empties it table by table on each server, so a row that emptying missed is counted on the
+// replica that holds it, once, with nothing that waits for it to go. A deleted row that no merge has
+// removed yet counts as a row.
 func requireCleanStart(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	const listed = "WITH (SELECT groupArray(extract(create_table_query, 'APPEND TO events[.]([A-Za-z0-9_]+)')) FROM system.tables WHERE database = 'events' AND engine = 'MaterializedView' AND match(create_table_query, 'REFRESH EVERY')) AS refreshed " +
 		"SELECT name, has(refreshed, name) AND name IN (SELECT table FROM system.columns WHERE database = 'events' AND name = 'snapshot_rows') FROM system.tables " +
 		"WHERE database = 'events' AND engine NOT IN ('View', 'MaterializedView') AND name != 'legion_schema_versions' ORDER BY name"
+	const header = "SELECT name FROM system.columns WHERE database = 'events' AND table = '%s' AND name NOT IN ('snapshot_at', 'snapshot_id', 'snapshot_rows') AND default_kind NOT IN ('ALIAS', 'EPHEMERAL') ORDER BY position"
 	const physical = " SETTINGS apply_deleted_mask = 0, optimize_use_projections = 0"
+	var first []string
 	for _, server := range store.Servers() {
 		if control := store.QueryOn(t, server, telemetrytest.Admin, "SELECT count() FROM system.databases WHERE name = 'control'"); control != "0" {
 			t.Fatalf("%s starts with a control database (%s), which an earlier case of this process left", server, control)
@@ -137,15 +145,28 @@ func requireCleanStart(t *testing.T, store *telemetrytest.Store) {
 			rows := "count()"
 			if snapshot == "1" {
 				snapshots++
-				rows = "countIf(NOT (snapshot_rows = 1 AND toString(project) = '' AND toString(issue_key) = ''))"
+				empty := []string{"_row_exists", "snapshot_rows = 1"}
+				for column := range strings.Lines(store.QueryOn(t, server, telemetrytest.Admin, fmt.Sprintf(header, table))) {
+					column = "`" + strings.TrimSpace(column) + "`"
+					empty = append(empty, "(isNull("+column+") OR assumeNotNull("+column+") = defaultValueOfArgumentType(assumeNotNull("+column+")))")
+				}
+				if len(empty) == 2 {
+					t.Fatalf("control: %s lists no column of events.%s but its snapshot's, so whether a row of it is an empty snapshot is unknown", server, table)
+				}
+				rows = "countIf(NOT (" + strings.Join(empty, " AND ") + "))"
 			}
 			tables = append(tables, table)
 			counts = append(counts, "SELECT '"+table+"', "+rows+" FROM events.`"+table+"`"+physical)
 		}
-		if !slices.Contains(tables, "bus") {
-			t.Fatalf("control: %s lists the tables of events as %v, which lacks events.bus, so the rows it holds are unknown", server, tables)
+		if !slices.Contains(tables, "bus") || len(tables) != eventsTables {
+			t.Fatalf("control: %s lists %d tables of events but the migration ledger, want %d with events.bus, so the rows it holds are unknown: %v", server, len(tables), eventsTables, tables)
 		}
 		slices.Sort(tables)
+		if first == nil {
+			first = tables
+		} else if !slices.Equal(tables, first) {
+			t.Fatalf("control: %s lists the tables of events as %v, unlike the first replica's %v", server, tables, first)
+		}
 		var read, held []string
 		for line := range strings.Lines(store.QueryOn(t, server, telemetrytest.Admin, strings.Join(counts, " UNION ALL "))) {
 			table, rows, _ := strings.Cut(strings.TrimSpace(line), "\t")

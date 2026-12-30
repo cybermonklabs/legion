@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -87,8 +88,7 @@ type Store struct {
 	servers         []Server
 	down            map[string]bool
 	managedReplicas bool
-	// reset holds whether Start dropped the store, so that a migration that succeeds on it applies
-	// every migration.
+	// reset holds whether Start dropped the store and no migration has run on it since.
 	reset bool
 
 	heldSubjects map[string]bool
@@ -176,9 +176,10 @@ func Start(t testing.TB, options Options) *Store {
 var prebuiltLeased atomic.Bool
 
 // liveMigrated holds whether, since this process last reset a store, a Start reset the two replicas
-// and every migration was then applied to them while both ran: Replicated database DDL returns only
-// once both replicas applied it. A later Start of the two replicas with KeepSchema then keeps that
-// schema, emptied of rows, rather than reset it.
+// and its first migration applied every migration while each replica ran: MigrateSchema reads when
+// each one started, before and after the migration, and fails the case on a start again. A later
+// Start of the two replicas with KeepSchema then keeps that schema, emptied of rows, rather than
+// reset it.
 var liveMigrated atomic.Bool
 
 func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, error) {
@@ -466,14 +467,65 @@ func (s *Store) Migrate(t testing.TB) []int {
 
 func (s *Store) MigrateSchema(t testing.TB) []int {
 	t.Helper()
+	live := s.reset && s.managedReplicas && len(s.down) == 0
+	var started []int64
+	if live {
+		started = s.serverStarts(t)
+	}
 	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), telemetry.Unlocked)
 	if err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
 	}
-	if s.reset && s.managedReplicas && len(s.down) == 0 {
-		liveMigrated.Store(true)
+	if !live {
+		return applied
 	}
+	s.reset = false
+	versions := make([]string, len(applied))
+	for i, version := range applied {
+		versions[i] = strconv.Itoa(version)
+	}
+	const ledger = "SELECT arrayStringConcat(groupArray(toString(version)), ',') FROM (SELECT version FROM events.legion_schema_versions FINAL ORDER BY version)"
+	for _, server := range s.servers {
+		if err := s.ServerClient(t, server.Name, Admin).Exec(t.Context(), "SYSTEM SYNC REPLICA events.legion_schema_versions"); err != nil {
+			t.Fatalf("wait for %s to hold the migration ledger: %v", server.Name, err)
+		}
+		if held := s.QueryOn(t, server.Name, Admin, ledger); held != strings.Join(versions, ",") || len(applied) == 0 {
+			t.Fatalf("the store was reset, so its first migration applies every version that each replica's ledger then holds, but %s holds %s and the migration applied %v", server.Name, held, applied)
+		}
+	}
+	ended := s.serverStarts(t)
+	for i, start := range ended {
+		if start < started[i]-1 || start > started[i]+1 {
+			t.Fatalf("%s started again during the migration: it started at %d before it and at %d after it (unix seconds of its clock), so the migration did not run on two live replicas", s.servers[i].Name, started[i], start)
+		}
+	}
+	t.Logf("the two replicas ran from before the migration to after it (they started at %v before it and at %v after it, unix seconds of each one's clock), and each one's ledger holds the %d versions it applied", started, ended, len(applied))
+	liveMigrated.Store(true)
 	return applied
+}
+
+// serverStarts reads when each of the store's servers started, in whole seconds of its own clock,
+// once it has run 3 seconds: a server that starts again after the read then reads a start at least
+// 2 seconds later.
+func (s *Store) serverStarts(t testing.TB) []int64 {
+	t.Helper()
+	starts := make([]int64, len(s.servers))
+	for i, server := range s.servers {
+		testwait.Until(t, server.Name+" to have run 3 seconds, so that a start of it again shows", func() (string, bool) {
+			answer := s.QueryOn(t, server.Name, Admin, "SELECT toUnixTimestamp(now()) - uptime(), uptime()")
+			start, uptime, _ := strings.Cut(answer, "\t")
+			var err error
+			if starts[i], err = strconv.ParseInt(start, 10, 64); err != nil {
+				t.Fatalf("%s answered its start as %q: %v", server.Name, answer, err)
+			}
+			ran, err := strconv.ParseInt(uptime, 10, 64)
+			if err != nil {
+				t.Fatalf("%s answered its uptime as %q: %v", server.Name, answer, err)
+			}
+			return answer, ran >= 3
+		})
+	}
+	return starts
 }
 
 func (s *Store) GrantReaders(t testing.TB) {
