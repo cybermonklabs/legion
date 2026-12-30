@@ -12,6 +12,12 @@ import type { MainRouteDependencies, SurfaceChild, SurfaceModule } from "./surfa
 const temp = temporaryDirectories("activity-surface-child");
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 
+const {
+  TRANSCRIPT_STORE_URL: _deploymentStore,
+  TRANSCRIPT_STORE_TOKEN_FILE: _deploymentToken,
+  ...inherited
+} = process.env;
+
 function alive(pid: number) {
   try {
     process.kill(pid, 0);
@@ -143,7 +149,7 @@ processRow(
     const entry = await serviceEntry();
     const service = Bun.spawn({
       cmd: [process.execPath, entry.path],
-      env: { ...process.env, ...(await serviceSettings(temp(), store.url)) },
+      env: { ...inherited, ...(await serviceSettings(temp(), store.url)) },
       stdout: "pipe",
       stderr: "ignore",
     });

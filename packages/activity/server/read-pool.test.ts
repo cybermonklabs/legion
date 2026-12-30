@@ -31,6 +31,13 @@ import { registerSurfaces } from "./surface-registry";
 const temp = temporaryDirectories("activity-read-pool");
 const entries = temporaryDirectories("activity-read-pool-entry", { root: bunModuleRoot() });
 const headers = { "Tailscale-User-Login": "operator@example.com" };
+
+const {
+  TRANSCRIPT_STORE_URL: _deploymentStore,
+  TRANSCRIPT_STORE_TOKEN_FILE: _deploymentToken,
+  ...inherited
+} = process.env;
+
 const empty: Sources = {
   async *issues() {},
   async *memberships() {},
@@ -1029,7 +1036,7 @@ processRow("the service process exits on SIGTERM with its writer and read worker
   const service = Bun.spawn({
     cmd: [process.execPath, join(import.meta.dir, "index.ts")],
     env: {
-      ...process.env,
+      ...inherited,
       ACTIVITY_WEB_DIST: web,
       ACTIVITY_DB_PATH: join(directory, "data", "model.sqlite"),
       ACTIVITY_PORT: "0",
