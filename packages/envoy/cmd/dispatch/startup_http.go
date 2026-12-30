@@ -16,7 +16,9 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -135,7 +137,7 @@ func (state *startupState) prepareServer() {
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 		MembershipWake: state.wakes.announcerMembership, AnnouncedWake: state.wakes.announcerAnnounced,
 		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
-		Agreed: api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit),
+		Agreed: api.DeliveryRankCutover(core.Deps{Store: database, Events: state.broker}, buildCommit),
 	})
 
 	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)
@@ -188,6 +190,13 @@ func (state *startupState) prepareServer() {
 	waitPush := state.startPush()
 	sharesStopped := runner.startTrackedJob(jobCallerShares, func() { shares.Run(ctx) })
 	waitShares := func() { waitForJob(sharesStopped) }
+	var keepWarmStopped <-chan struct{}
+	if state.keepWarm != nil {
+		keepWarmStopped = runner.startTrackedJob(jobEmbedderKeepWarm, func() {
+			embed.KeepWarm(ctx, clock.Real(), boot.Embedder.KeepWarmInterval, state.keepWarm, slog.Default())
+		})
+	}
+	waitKeepWarm := func() { waitForJob(keepWarmStopped) }
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
@@ -207,6 +216,7 @@ func (state *startupState) prepareServer() {
 	state.waitCounts = waitCounts
 	state.waitPush = waitPush
 	state.waitShares = waitShares
+	state.waitKeepWarm = waitKeepWarm
 	state.exitAfterIntakes = exitAfterIntakes
 }
 
@@ -221,6 +231,7 @@ func (state *startupState) serve() {
 	serving, background := state.serving, state.background
 	waitIntakes, waitFill, waitCounts := state.waitIntakes, state.waitFill, state.waitCounts
 	waitShares, waitCancel := state.waitShares, state.waitCancel
+	waitKeepWarm := state.waitKeepWarm
 	outboxStopped := state.outboxStopped
 	sweeper := state.sweeper
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
@@ -237,7 +248,11 @@ func (state *startupState) serve() {
 	if !boot.MigrateStep {
 		release = &state.release
 	}
-	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
+	var outbox outboxStatus
+	if state.replyPath != nil {
+		outbox = state.replyPath
+	}
+	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, natsHealth{client: natsClient, outbox: outbox, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
 		issuerHealth, reads)
@@ -257,6 +272,7 @@ func (state *startupState) serve() {
 				waitFill()
 				waitCounts()
 				waitShares()
+				waitKeepWarm()
 				waitCancel()
 				state.waitMergeReads()
 				state.waitPush()
@@ -320,6 +336,7 @@ func (state *startupState) serve() {
 		waitFill()
 		waitCounts()
 		waitShares()
+		waitKeepWarm()
 		waitCancel()
 		state.waitMergeReads()
 		state.waitPush()
