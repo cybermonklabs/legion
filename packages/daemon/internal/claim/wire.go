@@ -16,7 +16,7 @@ import (
 type RegisterRequest struct {
 	BootToken      string `json:"bootToken"`
 	SessionID      string `json:"sessionId"`
-	OmpSessionFile string `json:"ompSessionFile"`
+	OmpSessionFile string `json:"ompSessionFile,omitempty"`
 	AgentID        string `json:"agentId"`
 	PluginContract int    `json:"pluginContract"`
 }
