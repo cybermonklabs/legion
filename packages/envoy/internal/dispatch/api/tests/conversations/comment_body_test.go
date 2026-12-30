@@ -3,6 +3,8 @@
 package conversations_test
 
 import (
+	"runtime"
+	"sync"
 	"context"
 	"fmt"
 	"net/http"
@@ -24,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func commentBodyWriteAnswer(t *testing.T, step string, response *httptest.ResponseRecorder) (api.CommentBodyV2ForTest, string, int) {
@@ -323,8 +327,47 @@ func TestCommentBodyPutWithNoETagIsRefusedAndChangesNothing(t *testing.T) {
 	}
 }
 
-func TestCommentBodyTwoPutsAtOneETagWriteOnlyOne(t *testing.T) {
+func TestDiagTwoPuts(t *testing.T) {
 	t.Parallel()
+	for i := range 200 {
+		t.Run(fmt.Sprint(i), func(t *testing.T) { t.Parallel(); diagTwoPuts(t) })
+	}
+}
+
+var diagSeen sync.Map
+
+func diagStacks(t *testing.T, pool *store.Pool, atLock, inMemory int) {
+	if _, seen := diagSeen.LoadOrStore(t.Name(), true); seen {
+		return
+	}
+	buffer := make([]byte, 64<<20)
+	buffer = buffer[:runtime.Stack(buffer, true)]
+	own := fmt.Sprintf("store.(*Pool).BeginInTurn(%p", pool)
+	inTurn, outside := []string{}, map[string]int{}
+	for _, stack := range strings.Split(string(buffer), "\n\n") {
+		frames := []string{}
+		for _, line := range strings.Split(stack, "\n") {
+			if strings.Contains(line, "internal/dispatch/") && !strings.HasPrefix(line, "\t") {
+				name := line[strings.LastIndex(line, "/")+1:]
+				if at := strings.LastIndex(name, "("); at > 0 {
+					name = name[:at]
+				}
+				frames = append(frames, name)
+			}
+		}
+		chain := strings.Join(frames[:min(len(frames), 14)], " < ")
+		switch {
+		case strings.Contains(stack, own):
+			inTurn = append(inTurn, chain)
+		case !strings.Contains(stack, "BeginInTurn(") && (strings.Contains(chain, "LockOwner") || strings.Contains(chain, "lockOwner")):
+			outside[chain]++
+		}
+	}
+	t.Logf("DIAGSTACK %d at the lock, %d in memory\n  in turn on this pool: %s\n  outside, any pool: %v", atLock, inMemory, strings.Join(inTurn, "\n      "), outside)
+}
+
+func diagTwoPuts(t *testing.T) {
+	began, logged := time.Now(), map[string]bool{}
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Two saves at one ETag", "before")
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "The first words."}, "alice")
@@ -358,6 +401,18 @@ func TestCommentBodyTwoPutsAtOneETagWriteOnlyOne(t *testing.T) {
 		}
 		atLock, _ := storetest.OwnerLockWaiters(t, database)
 		inMemory := database.Pool.WritersInMemoryForTest()
+		if atLock > 1 || time.Since(began) > 5*time.Second {
+			diagStacks(t, database.Pool, atLock, inMemory)
+			rows, err := database.Pool.Query(context.Background(), `select application_name || ' | ' || state || ' | ' || coalesce(wait_event, '-') || ' | ' || left(regexp_replace(query, '\s+', ' ', 'g'), 200) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() order by 1`)
+			if err == nil {
+				all, _ := pgx.CollectRows(rows, pgx.RowTo[string])
+				said := fmt.Sprint(atLock, " at the lock, ", inMemory, " in memory: ", strings.Join(all, " ;; "))
+				if !logged[said] && len(logged) < 6 {
+					logged[said] = true
+					t.Logf("DIAG after %s: %s", time.Since(began).Round(time.Millisecond), said)
+				}
+			}
+		}
 		return [2]int{atLock, inMemory}, atLock == 1 && inMemory == len(bodies)-1
 	})
 	if early != nil {
