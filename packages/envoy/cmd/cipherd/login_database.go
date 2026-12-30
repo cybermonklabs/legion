@@ -32,7 +32,6 @@ const (
 
 type loginDatabase struct {
 	*logindb.Database
-	own     bool
 	process string
 	metrics *natscallout.Metrics
 	label   atomic.Pointer[func(kind, id string) string]
@@ -47,9 +46,9 @@ type loginDatabase struct {
 	heldBack sync.Once
 }
 
-func newLoginDatabase(database *logindb.Database, own bool, metrics *natscallout.Metrics) *loginDatabase {
+func newLoginDatabase(database *logindb.Database, metrics *natscallout.Metrics) *loginDatabase {
 	joins := make(chan struct{})
-	return &loginDatabase{Database: database, own: own, process: rand.Text(), metrics: metrics,
+	return &loginDatabase{Database: database, process: rand.Text(), metrics: metrics,
 		ready: make(chan struct{}), joins: joins, join: sync.OnceFunc(func() { close(joins) }), asked: make(chan struct{})}
 }
 
@@ -59,7 +58,7 @@ func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Sto
 		if err != nil {
 			return nil, err
 		}
-		return newLoginDatabase(logindb.In(broker, schema), false, metrics), nil
+		return newLoginDatabase(logindb.In(broker, schema), metrics), nil
 	}
 	opts, err := signInOptions(ctx, cfg.NATS.LoginDatabaseIAM)
 	if err != nil {
@@ -69,17 +68,11 @@ func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Sto
 	if err != nil {
 		return nil, fmt.Errorf("the NATS login's database: %w", err)
 	}
-	return newLoginDatabase(database, true, metrics), nil
-}
-
-func (l *loginDatabase) close() {
-	if l.own {
-		l.Close()
-	}
+	return newLoginDatabase(database, metrics), nil
 }
 
 func (l *loginDatabase) start(ctx context.Context) error {
-	if !l.own {
+	if !l.Apart() {
 		return l.prepareOverSilence(ctx)
 	}
 	refused := make(chan error, 1)
@@ -186,7 +179,7 @@ func (l *loginDatabase) migrateWhereDue(ctx context.Context) error {
 	l.told.Do(func() { slog.Info("the NATS login's database", "state", "migrating", "schema", l.Schema) })
 	migrating, stop := context.WithCancel(ctx)
 	defer stop()
-	if l.own {
+	if l.Apart() {
 		go l.joinWhereNoneServes(migrating)
 	}
 	if err := l.Migrate(migrating); err != nil {

@@ -19,6 +19,7 @@ const rankMoveAttempts = 3
 const CloseCheckAttempts = 3
 
 const closeLockRetryWindow = 2 * time.Second
+
 const closeLockRetryDelay = 100 * time.Millisecond
 
 var errCloseLocksContended = errors.New("close locks contended after sampling an exact branch")
@@ -66,11 +67,7 @@ func (s *Server) writeIssueWithRank(ctx context.Context, call IssueWriteCall) (I
 	if move == nil {
 		return s.writeIssueAttemptOrDeadlockRetry(ctx, call)
 	}
-	for _, neighbour := range []*string{move.After, move.Before} {
-		if neighbour != nil {
-			*neighbour = strings.TrimSpace(*neighbour)
-		}
-	}
+	trimRankNeighbours(move)
 	if move.After != nil || move.Before != nil {
 		viewer, err := s.ViewerAt(ctx, call.Writer.Caller)
 		if err != nil {
@@ -101,30 +98,34 @@ func (s *Server) writeIssueWithRank(ctx context.Context, call IssueWriteCall) (I
 	}
 }
 
-func (s *Server) probeEqualMove(ctx context.Context, call IssueWriteCall) error {
+func trimRankNeighbours(move *RankInput) {
+	for _, neighbour := range []*string{move.After, move.Before} {
+		if neighbour != nil {
+			*neighbour = strings.TrimSpace(*neighbour)
+		}
+	}
+}
+
+func probeEqualMove(ctx context.Context, q Queryer, call IssueWriteCall) error {
 	move := call.Fields.Rank
 	if move == nil {
 		return nil
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return err
-	}
-	plan, err := boardrank.PlanMove(ctx, pool, call.rankVisibility, call.Key, move.After, move.Before)
+	plan, err := boardrank.PlanMove(ctx, q, call.rankVisibility, call.Key, move.After, move.Before)
 	if err != nil || !plan.Equal {
 		return nil
 	}
-	return refuseBoardRank(boardrank.ProbeOlderRelease(ctx, pool))
+	return refuseBoardRank(boardrank.ProbeOlderRelease(ctx, q))
 }
 
-func planBoardMove(ctx context.Context, tx pgx.Tx, call IssueWriteCall) (boardrank.Plan, error) {
+func planBoardMove(ctx context.Context, q Queryer, call IssueWriteCall) (boardrank.Plan, error) {
 	move := call.Fields.Rank
 	if move == nil {
 		return boardrank.Plan{}, nil
 	}
-	plan, err := boardrank.PlanMove(ctx, tx, call.rankVisibility, call.Key, move.After, move.Before)
+	plan, err := boardrank.PlanMove(ctx, q, call.rankVisibility, call.Key, move.After, move.Before)
 	if err == nil && plan.Equal {
-		err = boardrank.ProbeOlderRelease(ctx, tx)
+		err = boardrank.ProbeOlderRelease(ctx, q)
 	}
 	return plan, refuseBoardRank(err)
 }

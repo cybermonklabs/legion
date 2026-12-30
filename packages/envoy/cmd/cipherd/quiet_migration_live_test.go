@@ -33,6 +33,7 @@ func (c laterChange) made(t *testing.T, conn *pgx.Conn) bool {
 
 var (
 	loginChange = laterChange{"login", "session_path_changes", "alter table session_path_changes add column example text"}
+	listChange  = laterChange{"login", "session_lists", "alter table session_lists add column example text"}
 	tokenChange = laterChange{"broker", "oauth_access_tokens", "alter table oauth_access_tokens add column example text"}
 )
 
@@ -75,6 +76,9 @@ type rollout struct {
 	tokens   []string
 	signIns  int
 	refused  []refusedSignIn
+	asked    int
+	askedAt  time.Time
+	untold   []refusedSignIn
 	was      bool
 }
 
@@ -137,7 +141,11 @@ func decisions(t *testing.T, broker *brokerProcess, outcome string) (count float
 	return count, reasons
 }
 
+// betweenTokens keeps the requests to each of two copies below the two a second of api.DefaultTokenLimit.
+const betweenTokens = 300 * time.Millisecond
+
 // signInOnce signs a session in as a new one: it has no stored path, so its sign-in reads the changes too.
+// Where the lists of projects are changed, the sessions also ask for tokens, each of which reads a list.
 func (r *rollout) signInOnce(t *testing.T) {
 	t.Helper()
 	p, token := r.sessions[r.signIns%len(r.sessions)], r.tokens[r.signIns%len(r.sessions)]
@@ -146,6 +154,14 @@ func (r *rollout) signInOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	began := time.Now()
+	if r.change == listChange && time.Since(r.askedAt) > betweenTokens {
+		r.asked++
+		r.askedAt = began
+		if _, path, problem := p.token(t, r.brokers[r.asked%len(r.brokers)]); path != "native" || problem != "" {
+			r.untold = append(r.untold, refusedSignIn{p.name, began, time.Now(), fmt.Errorf("its token names the path %q and the problem %q", path, problem)})
+		}
+		began = time.Now()
+	}
 	in := testwait.Receive(t, "the hub's answer to "+p.name, p.signInMeanwhile(token))
 	if in.err != nil {
 		r.refused = append(r.refused, refusedSignIn{p.name, began, time.Now(), in.err})
@@ -167,7 +183,7 @@ func (r *rollout) signInWhile(t *testing.T, goes func() bool) {
 			t.Fatalf("the third copy refused %v sign-ins %s after its start, before it was ready", refused, time.Since(r.began))
 		}
 		if healthy && !r.was && !r.change.made(t, r.watch) {
-			t.Fatalf("the third copy says that it is ready %s after its start, before %s is changed", time.Since(r.began), r.change.table)
+			t.Fatalf("the third copy says that it is ready %s after its start, before %s is changed:\n%s", time.Since(r.began), r.change.table, r.third.Log())
 		}
 		r.was = r.was || healthy
 		testwait.Pause(betweenSignIns)
@@ -206,7 +222,7 @@ func (r *rollout) watchWaits(t *testing.T) (ended func() []time.Time) {
 		for ctx.Err() == nil {
 			var waiting bool
 			if conn.QueryRow(ctx, `select exists (select from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'relation'
-				and (query like '%session_path%' or query like '%oauth_%') and query not like 'begin%' and query not like 'alter%'
+				and (query like '%session_path%' or query like '%session_lists%' or query like '%oauth_%') and query not like 'begin%' and query not like 'alter%'
 				and clock_timestamp() - query_start > interval '100 milliseconds')`).Scan(&waiting) == nil && waiting {
 				waits = append(waits, time.Now())
 			}
@@ -222,7 +238,7 @@ func (r *rollout) watchWaits(t *testing.T) (ended func() []time.Time) {
 func (r *rollout) requireNobodyKeptOut(t *testing.T, waits []time.Time) {
 	t.Helper()
 	behind := 0
-	for _, refused := range r.refused {
+	for _, refused := range slices.Concat(r.refused, r.untold) {
 		if slices.ContainsFunc(waits, func(at time.Time) bool { return at.After(refused.began) && at.Before(refused.end) }) {
 			behind++
 			if behind == 1 {
@@ -234,8 +250,8 @@ func (r *rollout) requireNobodyKeptOut(t *testing.T, waits []time.Time) {
 	}
 	const slowSignIns = 3
 	byThird, reasons := decisions(t, r.third, "refused")
-	t.Logf("%d sign-ins, %d of them refused and %d of these behind a lock; the third copy refused %v; %s after its start all three served",
-		r.signIns, len(r.refused), behind, reasons, time.Since(r.began))
+	t.Logf("%d sign-ins, %d of them refused, and %d requests for a token, %d of them refused, %d of all these behind a lock; the third copy refused %v; %s after its start all three served",
+		r.signIns, len(r.refused), r.asked, len(r.untold), behind, reasons, time.Since(r.began))
 	if byOthers := float64(len(r.refused)) - byThird; byThird > byOthers+slowSignIns {
 		t.Errorf("the third copy refused %v sign-ins after it was ready, and the two others %v, so that is no slow machine: %q\n%s", byThird, byOthers, reasons, r.third.Log())
 	}
@@ -311,35 +327,65 @@ func (r *rollout) refusal(t *testing.T, p pathSession) string {
 
 const silenceLasts = 16 * time.Second
 
-func TestAChangeOfTheTablesKeepsNoSessionOut(t *testing.T) {
-	t.Parallel()
-	silentAt := func(change laterChange, ownDatabase, after bool) func(*testing.T) {
-		return func(t *testing.T) {
-			t.Parallel()
-			r := newRollout(t, change, ownDatabase, 2)
-			silent := r.reads.goSilentAt(change.sql, after)
-			var wentSilent time.Time
-			spoke := false
-			r.keepsNobodyOut(t, func() bool {
-				select {
-				case <-silent:
-					wentSilent, silent = time.Now(), nil
-				default:
-				}
-				if !spoke && !wentSilent.IsZero() && time.Since(r.began) > silenceLasts {
-					r.reads.speak()
-					spoke = true
-				}
-				return !spoke
-			})
-			if took := time.Since(wentSilent); took > 2*time.Minute {
-				t.Errorf("all three copies served %s after the third one's connections went silent, want 2 minutes at most", took)
+func silentAt(change laterChange, ownDatabase, after bool) func(*testing.T) {
+	return func(t *testing.T) {
+		t.Parallel()
+		r := newRollout(t, change, ownDatabase, 2)
+		silent := r.reads.goSilentAt(change.sql, after)
+		var wentSilent time.Time
+		spoke := false
+		r.keepsNobodyOut(t, func() bool {
+			select {
+			case <-silent:
+				wentSilent, silent = time.Now(), nil
+			default:
 			}
+			if !spoke && !wentSilent.IsZero() && time.Since(r.began) > silenceLasts {
+				r.reads.speak()
+				spoke = true
+			}
+			return !spoke
+		})
+		if took := time.Since(wentSilent); took > 2*time.Minute {
+			t.Errorf("all three copies served %s after the third one's connections went silent, want 2 minutes at most", took)
 		}
 	}
+}
+
+// heldBy changes a table that a transaction with statement keeps from the change for 10 seconds.
+func heldBy(change laterChange, statement string) func(*testing.T) {
+	return func(t *testing.T) {
+		t.Parallel()
+		r := newRollout(t, change, true, 2)
+		holder, err := connectTo(t, r.tables).Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = holder.Rollback(context.WithoutCancel(t.Context())) }()
+		if _, err := holder.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+		var due time.Time
+		holds := true
+		r.keepsNobodyOut(t, func() bool {
+			if due.IsZero() && strings.Contains(r.third.Log(), `"state":"migrating"`) {
+				due = time.Now()
+			}
+			if holds && !due.IsZero() && time.Since(due) > 10*time.Second {
+				if err := holder.Rollback(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				holds = false
+			}
+			return holds
+		})
+	}
+}
+
+func TestAChangeOfTheTablesKeepsNoSessionOutOnTheLoginsOwnDatabase(t *testing.T) {
+	t.Parallel()
 	t.Run("1-silent-before-the-change-is-sent", silentAt(loginChange, true, false))
 	t.Run("1-silent-after-the-change-is-sent", silentAt(loginChange, true, true))
-
 	t.Run("2-silent-before-it-says-whether-a-change-is-due", func(t *testing.T) {
 		t.Parallel()
 		r := newRollout(t, loginChange, true, 2)
@@ -347,39 +393,23 @@ func TestAChangeOfTheTablesKeepsNoSessionOut(t *testing.T) {
 		r.keepsNobodyOut(t, func() bool { return false })
 		testwait.Receive(t, "the third copy's first connection to go silent", first.process)
 	})
+	t.Run("4-another-transaction-has-read-the-table", heldBy(loginChange, `select from session_path_changes`))
+	t.Run("4-another-transaction-has-written-to-the-lists", heldBy(listChange,
+		`insert into session_lists (session, id, access, projects, identity, ends_at) values ('ses_elsewhere', 'a-list', 'all', '{}', 'nobody', clock_timestamp() + interval '1 hour')`))
+}
 
+func TestAChangeOfTheTablesKeepsNoSessionOutOnTheAuthServicesDatabase(t *testing.T) {
+	t.Parallel()
 	t.Run("3-the-auth-services-own-database-silent-before", silentAt(loginChange, false, false))
 	t.Run("3-the-auth-services-own-database-silent-after", silentAt(loginChange, false, true))
 	t.Run("3-the-tokens-silent-before", silentAt(tokenChange, false, false))
 	t.Run("3-the-tokens-silent-after", silentAt(tokenChange, false, true))
+	t.Run("3-the-lists-silent-before", silentAt(listChange, false, false))
+	t.Run("3-the-lists-silent-after", silentAt(listChange, false, true))
+}
 
-	t.Run("4-another-transaction-has-read-the-table", func(t *testing.T) {
-		t.Parallel()
-		r := newRollout(t, loginChange, true, 2)
-		reader, err := connectTo(t, r.tables).Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = reader.Rollback(context.WithoutCancel(t.Context())) }()
-		if _, err := reader.Exec(t.Context(), `select from session_path_changes`); err != nil {
-			t.Fatal(err)
-		}
-		var due time.Time
-		reads := true
-		r.keepsNobodyOut(t, func() bool {
-			if due.IsZero() && strings.Contains(r.third.Log(), `"state":"migrating"`) {
-				due = time.Now()
-			}
-			if reads && !due.IsZero() && time.Since(due) > 10*time.Second {
-				if err := reader.Rollback(t.Context()); err != nil {
-					t.Fatal(err)
-				}
-				reads = false
-			}
-			return reads
-		})
-	})
-
+func TestAChangeOfTheTablesKeepsNoSessionOutOfALoneOrAnOlderCopy(t *testing.T) {
+	t.Parallel()
 	t.Run("5-the-database-gives-no-answer-and-nobody-else-serves", func(t *testing.T) {
 		t.Parallel()
 		r := newRollout(t, loginChange, true, 2)
@@ -425,7 +455,7 @@ func TestAChangeOfTheTablesKeepsNoSessionOut(t *testing.T) {
 	t.Run("7-the-release-before-serves-on-the-changed-tables", func(t *testing.T) {
 		t.Parallel()
 		before := releaseBefore(t)
-		for name, change := range map[string]laterChange{"login": loginChange, "tokens": tokenChange} {
+		for name, change := range map[string]laterChange{"login": loginChange, "lists": listChange, "tokens": tokenChange} {
 			r := newRollout(t, change, false, 0)
 			r.startThird(t)
 			testwait.Eventually(t, "the new release to change the tables and be healthy", func() bool { return r.change.made(t, r.watch) && r.thirdIsHealthy(t) })
@@ -459,7 +489,7 @@ func TestAStartWhoseReadOfItsOwnDatabaseGoesSilentGoesOn(t *testing.T) {
 }
 
 // releaseBeforeCommit is main's commit before a change of the login's tables was one query.
-const releaseBeforeCommit = "05735efc380e0f49bba233080a6a4621d60c2c3f"
+const releaseBeforeCommit = "f6c7bb2859f81f891d4209bfe5842c6e2fa7d580"
 
 func releaseBefore(t *testing.T) string {
 	t.Helper()
