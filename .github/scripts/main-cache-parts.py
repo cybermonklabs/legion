@@ -9,13 +9,14 @@ is the workflow's matrix. A target belongs to the part that names the deepest di
 package. The Dispatch layout suite and its shards run together outside the other web tests.
 Expand the browser suite e2e_all before dividing targets: it includes those same layout shards.
 The agent-session tests share a job with their control inventory.
+The listener's controls run apart from its other targets.
 A target below no named directory belongs to `rest`, so a new package needs no edit here.
 It fails, and prints no list, unless the files hold each selected target exactly once.
 
 For //... the targets are //<package>:all for each package that the checkout tracks. Bazel reads
 that as one target where a package has a target of the name `all`, so a BUILD file that names one
 is refused. One that a macro, `exports_files` or `outs` makes is not seen. Bazel lists the non-manual
-rules of the web and scripts packages to separate their targets even on a full selection.
+rules of the web, scripts and listener packages to separate their targets even on a full selection.
 """
 
 import json
@@ -53,6 +54,8 @@ PARTS = {
 LABEL = re.compile(r'(?:@@?[^/]*)?//([^:]*):[^:]+')
 WEB = '//packages/dispatch:'
 SCRIPTS = '//scripts:'
+LISTENER = '//packages/envoy/cmd/listener:'
+DIVIDED = (WEB, SCRIPTS, LISTENER)
 
 
 def part_of(label):
@@ -61,6 +64,10 @@ def part_of(label):
         return 'sessions'
     if local.startswith(WEB) and re.fullmatch(r'e2e_layout(_shard_[0-9]+)?', local[len(WEB):]):
         return 'layout'
+    # Each control compiles and links its own copy of a large test binary. A selection gives labels
+    # and no rule class, so the name tells a control.
+    if local.startswith(LISTENER + 'control_'):
+        return 'controls'
     package = local.removeprefix('//').partition(':')[0]
     owners = {
         directory: part
@@ -105,8 +112,8 @@ def targets(selection):
         if not LABEL.fullmatch(line):
             sys.exit(f'::error::{selection}: {line!r} is no target label')
         local = re.sub(r'^@@?//', '//', line)
-        selected.add(local if local.startswith((WEB, SCRIPTS)) else line)
-    for prefix in (WEB, SCRIPTS):
+        selected.add(local if local.startswith(DIVIDED) else line)
+    for prefix in DIVIDED:
         if prefix + 'all' in selected:
             selected.remove(prefix + 'all')
             selected.update(package_rules(prefix))
