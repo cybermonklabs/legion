@@ -37,6 +37,8 @@ claude-envoy is the same design for Claude Code.
   Through the same relay a task subagent receives the topics that it follows and the messages to its private address, which go to the parent where the subagent cannot take them.
   For a message to a private address, the parent saves a `hand-over` in its own records before the subagent gets it, and a completion once the subagent has saved it and its model has produced output after it, so the parent can say after a restart that it may be a repeat.
   For a post on a topic that only subagents follow, it saves neither, only the relay position: the post is answered once each of these subagents has saved it, ended or failed to take it.
+  A copy that comes while a subagent still saves the post goes back, also where the main agent follows the topic; each reader that already has the post takes no second copy.
+  A subagent that ends before its store confirms the line gives the post up: it is answered `done`, and the log says so.
   If the relay closes while a parent card is prepared or waits for the store, the frame goes back at once, and a later relay of that session shows the card or finds its line.
   A card that Oh My Pi takes back unwritten, at an abort, is handed over again, and one that it drops at a change of session goes back with that session.
   A card is registered as waiting for its write before Oh My Pi gets it, since the host can report it written before the call returns.
@@ -173,6 +175,7 @@ claude-envoy is the same design for Claude Code.
   A child gets a message to its private address at most twice, and the lines in its conversation count the copies, because they outlast a restart.
   After the second stop without an answer the message goes to the parent.
   All messages for that subagent share one hold, which tells that conversation after a minute without a store answer and once again when the store answers.
+  Neither notice starts a turn: an aside does so in an idle Oh My Pi even with `triggerTurn: false`, so an idle subagent gets a steer, and a working one an aside, because a steer cuts its tools short.
   When the child ends, one final save is attempted; an unconfirmed line remains mail for the parent, marked as a possible repeat.
   The parent also routes ordinary topics to the main-thread conversations that follow them, and still takes the posts that a role's ended topic is owed.
   Subagent interests are not restored as the parent's on resume, except private addresses, which are held until their subagent comes back or their waiting mail is told.

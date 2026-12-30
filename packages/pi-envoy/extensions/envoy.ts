@@ -364,6 +364,7 @@ import {
 import { withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
 import {
+  ChildHoldsMailError,
   ENDED_SUBAGENT_MAIL_ENTRY,
   EndedSubagentMail,
   type SubagentMessage,
@@ -428,7 +429,7 @@ import { registerStaleAsksStop, STALE_ASKS_PROMPTED_ENTRY } from "../src/stale-a
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
-import { SubagentInbox } from "../src/subagent-inbox";
+import { SubagentInbox, showSubagentNotice } from "../src/subagent-inbox";
 import { SubagentTranscripts } from "../src/subagent-transcripts";
 import { refuseStep, stepWasRefused, taskWasAbandoned } from "../src/task-queue";
 import {
@@ -5627,25 +5628,26 @@ function installDelivery(
           }
         }
         const childrenSettled = pending === undefined ? undefined : Promise.allSettled(pending);
-        if (!forParent) {
-          if (childrenSettled !== undefined) {
-            frame.release();
-            await childrenSettled;
+        const answer = async (): Promise<void> => {
+          const isStillSaving = (result: PromiseSettledResult<void>) =>
+            result.status === "rejected" && result.reason instanceof ChildHoldsMailError;
+          if ((await childrenSettled)?.some(isStillSaving)) {
+            frame.nak(relayOpen(owner) ? undefined : closedRelayRefusal());
+            return;
           }
           frame.done();
-          owner.delivery.persist();
+          if (!forParent || relayOpen(owner)) owner.delivery.persist();
+        };
+        if (!forParent) {
+          if (childrenSettled !== undefined) frame.release();
+          await answer();
           return;
         }
         if (childrenSettled !== undefined) {
           try {
             await deliver(owner, {
               ...frame,
-              done: () => {
-                void childrenSettled.then(() => {
-                  frame.done();
-                  if (relayOpen(owner)) owner.delivery.persist();
-                });
-              },
+              done: () => void answer(),
               nak: (refusal) => {
                 void childrenSettled.then(() => frame.nak(refusal));
               },
@@ -9305,12 +9307,7 @@ function installSubagentRelays(
         { customType: ENVOY_MESSAGE, content, display: true, details },
         { deliverAs: "aside", triggerTurn: true }
       ),
-    notice: (content) => {
-      void pi.sendMessage(
-        { customType: ENVOY_MESSAGE, content, display: true, details: LOCAL_ENVOY_NOTICE },
-        { deliverAs: "aside", triggerTurn: false }
-      );
-    },
+    notice: (content) => showSubagentNotice(pi, vars.subagentContext, content),
     log: (message) => logger.info(message),
   });
   later.subagentInbox = subagentInbox;
@@ -9325,14 +9322,12 @@ function installSubagentRelays(
         await subagentInbox.deliver(identity, rendered.content, direct?.mayBeRepeat);
         if (rendered.envelope !== undefined && !vars.shuttingDown) noteInbox(rendered.envelope);
       } catch (error) {
-        if (direct !== undefined) throw error;
-        if (!vars.shuttingDown) {
-          logger.warn("envoy: a topic event could not be written to its subagent", {
-            sessionID: vars.subagentID,
-            subject: frame.subject,
-            error: messageFor(error),
-          });
-        }
+        if (direct !== undefined || error instanceof ChildHoldsMailError) throw error;
+        scrubbedHostLogger.warn("envoy: a topic event could not be written to its subagent", {
+          sessionID: vars.subagentID,
+          subject: frame.subject,
+          error: messageFor(error),
+        });
       }
     },
   };

@@ -8,7 +8,8 @@ import {
 } from "@legion/envoy-client/host/identity";
 import { createStoreHold, type StoreHold } from "@legion/envoy-client/host/record-delivery";
 import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage";
-import type { ContentBlock, SessionContext } from "@legion/pi-shared/pi-types";
+import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
+import type { ContentBlock, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { stringField } from "@legion/pi-shared/read-once";
 import { confirmSessionSave } from "@legion/pi-shared/subagent-session";
 import {
@@ -84,6 +85,18 @@ interface InboxHost {
   ): void | Promise<void>;
   notice(text: string): void;
   log(message: string): void;
+}
+
+export function showSubagentNotice(
+  pi: Pick<PiApi, "sendMessage">,
+  context: Pick<SessionContext, "isIdle"> | undefined,
+  content: string
+): void {
+  const isWorking = context?.isIdle?.() === false;
+  void pi.sendMessage(
+    { customType: ENVOY_MESSAGE, content, display: true, details: LOCAL_ENVOY_NOTICE },
+    { deliverAs: isWorking ? "aside" : "steer", triggerTurn: false }
+  );
 }
 
 export class SubagentInbox {
