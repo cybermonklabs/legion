@@ -1406,7 +1406,12 @@ function drawThreads(client: QueryClient, search = "") {
   return render(
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1${search}`]}>
       <QueryClientProvider client={client}>
-        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
