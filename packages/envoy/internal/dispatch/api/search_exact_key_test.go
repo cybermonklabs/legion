@@ -441,7 +441,7 @@ func TestAnExactKeySearchKeepsItsRemainingDeadline(t *testing.T) {
 				ctx := withRequestViewer(t.Context(), alice)
 				parameters := searchParameters{text: w.issue, kinds: searchIssuesAlone, limit: searchDefaultLimit,
 					viewer: everyProjectViewer, who: alice, clock: fake, deadline: fake.Now().Add(row.left)}
-				projectStatement := searchKeyProjectReadableSQL
+				sent := func(sql string) string { return sql }
 				if name == "past text" {
 					cut := w.cut(t)
 					w.fill(t, cut)
@@ -451,22 +451,19 @@ func TestAnExactKeySearchKeepsItsRemainingDeadline(t *testing.T) {
 						t.Fatal(err)
 					}
 					parameters.versions = &versions
-					projectStatement, err = asof.Bind(projectStatement, cut)
-					if err != nil {
-						t.Fatal(err)
+					sent = func(sql string) string {
+						bound, err := asof.Bind(sql, cut)
+						if err != nil {
+							t.Fatal(err)
+						}
+						return bound
 					}
 				}
-				pageStatement, _ := parameters.issueKeyStatement(ctx)
-				if cut, set := asof.CutFrom(ctx); set {
-					var err error
-					pageStatement, err = asof.Bind(pageStatement, cut)
-					if err != nil {
-						t.Fatal(err)
-					}
-				}
+				page, _ := parameters.issueKeyStatement(ctx)
+				projectStatement := sent(searchKeyProjectReadableSQL)
 				trace.observe(projectStatement, "project access")
-				trace.observe(pageStatement, "key page")
-				accessHeld := trace.holdStart(t, access.VisibleProjectsSQL)
+				trace.observe(sent(page), "key page")
+				accessHeld := trace.holdStart(t, sent(access.VisibleProjectsSQL))
 				projectHeld := trace.holdStart(t, projectStatement)
 				type searchAnswer struct {
 					response displaymodel.SearchResponse

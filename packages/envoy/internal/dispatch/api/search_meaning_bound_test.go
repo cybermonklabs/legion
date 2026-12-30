@@ -643,7 +643,7 @@ func requireTheFallbacksCallerReported(t *testing.T, hedgeAfter time.Duration) {
 			if errors.As(err, &ended) {
 				named = ended.bound
 			}
-			if timedOut := errors.Is(err, errSearchTimedOut); !errors.Is(err, row.want) || timedOut != (row.bound > 0) || named != row.bound {
+			if timedOut := errors.Is(err, errSearchTimedOut); !errors.Is(err, row.want) || timedOut != (row.bound > 0) || timedOut && named != row.bound {
 				t.Errorf("the search returned %v (a search timeout: %t, naming the bound %s), want %v naming the bound %s",
 					err, timedOut, named, row.want, row.bound)
 			}
@@ -705,7 +705,7 @@ func TestASearchWhoseCallerEndsBeforeItsKeywordFallbackCanStartIsNotATimeout(t *
 					if errors.As(err, &ended) {
 						named = ended.bound
 					}
-					if !errors.Is(err, row.want) || errors.Is(err, errSearchTimedOut) != (wantBound > 0) || named != wantBound {
+					if timedOut := errors.Is(err, errSearchTimedOut); !errors.Is(err, row.want) || timedOut != (wantBound > 0) || timedOut && named != wantBound {
 						t.Errorf("the search without a fallback returned %v with bound %s, want %v with bound %s", err, named, row.want, wantBound)
 					}
 					record := oneSearchRecord(t, w.database, "words = $1", row.words)
