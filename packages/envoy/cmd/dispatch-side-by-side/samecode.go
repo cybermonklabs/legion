@@ -37,10 +37,10 @@ func oneServer(ctx context.Context, opts options, oneTree bool) (bool, error) {
 }
 
 // serverCode answers a digest of the code of the server at root. The binary the run builds cannot tell:
-// it is package api's test binary, so a changed test changes it and leaves the server as it was.
+// it is a test binary, so a changed test changes it and leaves the server as it was.
 func serverCode(ctx context.Context, root string) (string, error) {
-	list := exec.CommandContext(ctx, "go", "list", hooksTag, "-deps", "-json=ImportPath,Dir,Standard,GoFiles,CgoFiles,CFiles,HFiles,SFiles,EmbedFiles", apiPackage)
-	list.Dir = filepath.Join(root, "packages", "envoy")
+	list := exec.CommandContext(ctx, "go", "list", hooksTag, "-deps", "-json=ImportPath,Dir,Standard,GoFiles,CgoFiles,CFiles,HFiles,SFiles,EmbedFiles", serverPackage)
+	list.Dir = envoyDir(root)
 	packages, err := list.Output()
 	if err != nil {
 		var exit *exec.ExitError

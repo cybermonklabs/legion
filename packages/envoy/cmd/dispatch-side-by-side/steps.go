@@ -28,15 +28,19 @@ func (s *stepsFlag) Set(path string) error {
 	if slices.ContainsFunc(*s, func(given string) bool { return filepath.Base(given) == name }) {
 		return fmt.Errorf("the steps file %s is given twice", name)
 	}
-	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.PackageClauseOnly)
-	if err != nil {
+	if _, err := packageOf(path); err != nil {
 		return fmt.Errorf("read the steps file: %w", err)
-	}
-	if file.Name.Name != "api" {
-		return fmt.Errorf("the steps file %s is of package %s, not api", path, file.Name.Name)
 	}
 	*s = append(*s, path)
 	return nil
+}
+
+func packageOf(path string) (string, error) {
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.PackageClauseOnly)
+	if err != nil {
+		return "", err
+	}
+	return file.Name.Name, nil
 }
 
 // stepsFile is a --steps file as the base's binary was built with it.
@@ -49,8 +53,9 @@ type stepsFile struct {
 }
 
 // layStepsFiles copies each file to out/steps, so that what is built is what the report's digest names,
-// and writes the overlay that lays the copies in package api of the checkout at root.
-func layStepsFiles(paths []string, root, out string) (files []stepsFile, overlay string, err error) {
+// and writes the overlay that lays the copies in recorder, the folder of the recorder at the checkout
+// at root. A file of another package than the recorder's is refused.
+func layStepsFiles(paths []string, root, recorder, out string) (files []stepsFile, overlay string, err error) {
 	if len(paths) == 0 {
 		return nil, "", nil
 	}
@@ -61,12 +66,21 @@ func layStepsFiles(paths []string, root, out string) (files []stepsFile, overlay
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, "", err
 	}
-	in, err := filepath.Abs(apiDir(root))
+	in, err := filepath.Abs(filepath.Join(envoyDir(root), recorder))
 	if err != nil {
 		return nil, "", err
 	}
+	want, err := packageOf(filepath.Join(in, recorderFile))
+	if err != nil {
+		return nil, "", fmt.Errorf("read the recorder's package: %w", err)
+	}
 	laid := struct{ Replace map[string]string }{map[string]string{}}
 	for _, path := range paths {
+		if held, err := packageOf(path); err != nil {
+			return nil, "", fmt.Errorf("read the steps file: %w", err)
+		} else if held != want {
+			return nil, "", fmt.Errorf("the steps file %s is of package %s, not %s", path, held, want)
+		}
 		text, err := os.ReadFile(path)
 		if err != nil {
 			return nil, "", fmt.Errorf("read the steps file: %w", err)

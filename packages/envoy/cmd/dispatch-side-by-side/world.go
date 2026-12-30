@@ -83,7 +83,7 @@ func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (world
 	}
 	defer b.close(progress)
 	log.Accepted = b.cmp.counted
-	recorder, err := startTest("the recorder", opts.binaries[sidebyside.ComparisonBase], apiDir(opts.base), sidebyside.RecordTest, sidebyside.RecordFlag, opts.dir,
+	recorder, err := startTest("the recorder", opts.binaries[sidebyside.ComparisonBase], filepath.Join(envoyDir(opts.base), opts.recorders[sidebyside.ComparisonBase]), sidebyside.RecordTest, sidebyside.RecordFlag, opts.dir,
 		filepath.Join(opts.dir, "record.log"), opts.env)
 	if err != nil {
 		return worldRun{}, err
@@ -392,7 +392,7 @@ func (b *both) serve(ctx context.Context, opts worldOptions, world sidebyside.Wo
 			return err
 		}
 		started[which] = time.Now()
-		served, err := startTest("the "+name, opts.binaries[which], apiDir(root), sidebyside.ServeTest, sidebyside.ServeFlag, path,
+		served, err := startTest("the "+name, opts.binaries[which], filepath.Join(envoyDir(root), opts.recorders[which]), sidebyside.ServeTest, sidebyside.ServeFlag, path,
 			filepath.Join(opts.dir, "serve-"+name+".log"), opts.env)
 		if err != nil {
 			return err
@@ -517,7 +517,7 @@ func unsetParts(runs []worldRun) []notCovered {
 	}
 	slices.Sort(unset)
 	return []notCovered{{What: "what a part of the server does that no world turns on",
-		Why: "each world's server is built with these fields of package api's Deps unset, on both sides: " + strings.Join(unset, ", ")}}
+		Why: "each world's server is built with these fields of the server's Deps unset, on both sides: " + strings.Join(unset, ", ")}}
 }
 
 // failedDrives says, for a line of the run's progress, how many drives of a world failed as they were

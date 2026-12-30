@@ -5,33 +5,54 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 )
 
-// apiPackage is the package whose test binary is the server the run builds, as its test worlds
-// serve it.
-const apiPackage = "./internal/dispatch/api"
+// serverPackage is the package that holds the server.
+const serverPackage = "./internal/dispatch/api"
 
-// hooksTag turns on the test hooks, without which package api's test binary holds no world, no tour
-// and no recorder.
+// recorderFile is the test file that marks the package whose test binary is the server the run
+// builds, as its test worlds serve it.
+const recorderFile = "side_by_side_record_test.go"
+
+// hooksTag turns on the test hooks, without which that test binary holds no world, no tour and no
+// recorder.
 const hooksTag = "-tags=testhooks"
 
-// apiDir is the directory the test binary runs in, as go test runs it, so that it finds its
-// testdata.
-func apiDir(root string) string {
-	return filepath.Join(root, "packages", "envoy", "internal", "dispatch", "api")
+func envoyDir(root string) string {
+	return filepath.Join(root, "packages", "envoy")
 }
 
-// buildServer builds the api test binary of the checkout at root, with the files of overlay where it
-// names one (layStepsFiles).
-func buildServer(ctx context.Context, root, binary, overlay string, log io.Writer) error {
-	build := exec.CommandContext(ctx, "go", buildArgs(binary, overlay)...)
-	build.Dir = filepath.Join(root, "packages", "envoy")
+// recorderDir finds the recorder's folder in the checkout at root, and answers it below packages/envoy.
+// Each side is searched, since a base and a head may hold it in two folders. A test binary runs in
+// its package's folder, as go test runs it, so that it finds its testdata.
+func recorderDir(root string) (string, error) {
+	var held []string
+	for _, folder := range []string{"internal/dispatch/api", "internal/dispatch/api/tests/*"} {
+		found, err := fs.Glob(os.DirFS(envoyDir(root)), folder+"/"+recorderFile)
+		if err != nil {
+			return "", fmt.Errorf("find the recorder at %s: %w", root, err)
+		}
+		held = append(held, found...)
+	}
+	if len(held) != 1 {
+		return "", fmt.Errorf("the checkout at %s holds %d files %s in the API's test packages, want one: %q", root, len(held), recorderFile, held)
+	}
+	return path.Dir(held[0]), nil
+}
+
+// buildServer builds the recorder's test binary of the checkout at root, with the files of overlay
+// where it names one (layStepsFiles).
+func buildServer(ctx context.Context, root, recorder, binary, overlay string, log io.Writer) error {
+	build := exec.CommandContext(ctx, "go", buildArgs(recorder, binary, overlay)...)
+	build.Dir = envoyDir(root)
 	build.Stdout, build.Stderr = log, log
 	if err := build.Run(); err != nil {
 		return fmt.Errorf("build the server at %s: %w", root, err)
@@ -39,12 +60,12 @@ func buildServer(ctx context.Context, root, binary, overlay string, log io.Write
 	return nil
 }
 
-func buildArgs(binary, overlay string) []string {
+func buildArgs(recorder, binary, overlay string) []string {
 	args := []string{"test", hooksTag, "-c", "-o", binary}
 	if overlay != "" {
 		args = append(args, "-overlay", overlay)
 	}
-	return append(args, apiPackage)
+	return append(args, "./"+recorder)
 }
 
 // checkout answers the commit a checkout's HEAD names and its tree.

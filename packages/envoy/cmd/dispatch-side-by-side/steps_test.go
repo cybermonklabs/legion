@@ -28,7 +28,7 @@ func writeFile(t *testing.T, dir, name, text string) string {
 
 // The base's binary is its server too, so a file that is no test's would change the server the run
 // compares with. It is refused as the flags are read, before the run builds.
-func TestAStepsFileThatIsNoTestFileOfPackageAPIIsRefusedBeforeTheRunBuilds(t *testing.T) {
+func TestAStepsFileThatIsNoTestFileIsRefusedBeforeTheRunBuilds(t *testing.T) {
 	t.Parallel()
 	good := writeFile(t, t.TempDir(), "asks_steps_test.go", "package api\n")
 	for _, tc := range []struct {
@@ -36,7 +36,6 @@ func TestAStepsFileThatIsNoTestFileOfPackageAPIIsRefusedBeforeTheRunBuilds(t *te
 		want  string
 	}{
 		{[]string{writeFile(t, t.TempDir(), "asks.go", "package api\n")}, "asks.go is not named *_test.go"},
-		{[]string{writeFile(t, t.TempDir(), "asks_test.go", "package api_test\n")}, "asks_test.go is of package api_test, not api"},
 		{[]string{writeFile(t, t.TempDir(), "asks_test.go", "no Go\n")}, "asks_test.go"},
 		{[]string{filepath.Join(t.TempDir(), "gone_test.go")}, "gone_test.go"},
 		{[]string{good, writeFile(t, t.TempDir(), "asks_steps_test.go", "package api\n")}, "asks_steps_test.go is given twice"},
@@ -56,10 +55,13 @@ func TestAStepsFileThatIsNoTestFileOfPackageAPIIsRefusedBeforeTheRunBuilds(t *te
 func TestTheBaseIsBuiltWithTheStepsFiles(t *testing.T) {
 	t.Parallel()
 	root, out := t.TempDir(), t.TempDir()
-	writeFile(t, apiDir(root), "held_test.go", "package api // the base's\n")
+	const recorder = "internal/dispatch/api/tests/routes"
+	in := filepath.Join(envoyDir(root), recorder)
+	writeFile(t, in, recorderFile, "package api\n")
+	writeFile(t, in, "held_test.go", "package api // the base's\n")
 	added, held := "package api // added\n", "package api // the head's\n"
 	paths := []string{writeFile(t, t.TempDir(), "asks_steps_test.go", added), writeFile(t, t.TempDir(), "held_test.go", held)}
-	files, overlay, err := layStepsFiles(paths, root, out)
+	files, overlay, err := layStepsFiles(paths, root, recorder, out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,19 +79,23 @@ func TestTheBaseIsBuiltWithTheStepsFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{"asks_steps_test.go": added, "held_test.go": held} {
-		built, err := os.ReadFile(laid.Replace[filepath.Join(apiDir(root), name)])
+		built, err := os.ReadFile(laid.Replace[filepath.Join(in, name)])
 		if err != nil || string(built) != want {
 			t.Errorf("the base is built with %q as %s (%v), want %q", built, name, err, want)
 		}
 	}
-	if got, want := buildArgs("base.api.test", overlay), []string{"test", hooksTag, "-c", "-o", "base.api.test", "-overlay", overlay, apiPackage}; !slices.Equal(got, want) {
+	if got, want := buildArgs(recorder, "base.api.test", overlay), []string{"test", hooksTag, "-c", "-o", "base.api.test", "-overlay", overlay, "./" + recorder}; !slices.Equal(got, want) {
 		t.Errorf("the base is built by go %q, want %q", got, want)
 	}
-	if files, overlay, err := layStepsFiles(nil, root, out); len(files) != 0 || overlay != "" || err != nil {
+	if files, overlay, err := layStepsFiles(nil, root, recorder, out); len(files) != 0 || overlay != "" || err != nil {
 		t.Errorf("with no steps file: %v, %q, %v; want nothing laid", files, overlay, err)
 	}
-	if got, want := buildArgs("head.api.test", ""), []string{"test", hooksTag, "-c", "-o", "head.api.test", apiPackage}; !slices.Equal(got, want) {
+	if got, want := buildArgs(recorder, "head.api.test", ""), []string{"test", hooksTag, "-c", "-o", "head.api.test", "./" + recorder}; !slices.Equal(got, want) {
 		t.Errorf("a side with no overlay is built by go %q, want %q", got, want)
+	}
+	other := writeFile(t, t.TempDir(), "asks_test.go", "package api_test\n")
+	if _, _, err := layStepsFiles([]string{other}, root, recorder, out); err == nil || !strings.Contains(err.Error(), "asks_test.go is of package api_test, not api") {
+		t.Errorf("a steps file of another package: %v, want it refused by its package", err)
 	}
 }
 

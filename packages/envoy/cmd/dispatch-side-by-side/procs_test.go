@@ -63,3 +63,25 @@ func TestASideThatEndsWithAFailureFailsTheRun(t *testing.T) {
 		t.Errorf("the sides stopped again: %v, want nothing left to stop", err)
 	}
 }
+
+// A change that moves the tests leaves the base's recorder in one folder and the head's in another.
+func TestEachCheckoutsRecorderIsFoundWhereItLies(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		held []string
+		want string
+	}{
+		"beside the server":       {[]string{"internal/dispatch/api"}, "internal/dispatch/api"},
+		"in a package of its own": {[]string{"internal/dispatch/api/tests/routes"}, "internal/dispatch/api/tests/routes"},
+		"nowhere":                 {nil, ""},
+		"twice":                   {[]string{"internal/dispatch/api", "internal/dispatch/api/tests/routes"}, ""},
+	} {
+		root := t.TempDir()
+		for _, folder := range tc.held {
+			writeFile(t, filepath.Join(envoyDir(root), folder), recorderFile, "package routes_test\n")
+		}
+		if got, err := recorderDir(root); got != tc.want || (err == nil) != (tc.want != "") {
+			t.Errorf("a recorder held %s: %q, %v; want %q", name, got, err, tc.want)
+		}
+	}
+}

@@ -2,7 +2,8 @@
 // serves each on its own clone of one seed, sends both the same requests in the same order, and
 // compares what each answered, stored and published.
 //
-// The server it builds at a commit is that commit's internal/dispatch/api test binary, as its
+// The server it builds at a commit is that commit's test binary of the package that holds
+// side_by_side_record_test.go, as its
 // caller worlds serve it (the router, the handlers, the store and the worlds' fakes): the caller
 // record's kinds of caller need the cookie, the Identity-Aware Proxy and the header sign-in on one
 // server, and envoy-dispatch takes one of them (DISPATCH_IDENTITY). So cmd/dispatch's own wiring,
@@ -61,7 +62,7 @@
 // them for every route and table. An entry of accepted, which can be left out as its step can, lets the
 // head write that one row more than the base at that route, and nothing else (acceptance).
 //
-// --steps names a _test.go file of package api whose tour steps (addTourSteps) the run sends too, each by
+// --steps names a _test.go file of the recorder's package whose tour steps (addTourSteps) the run sends too, each by
 // a name of its own: a pull request writes there the cases that it needs. The base's binary, which
 // records the requests, is built with the file. The report names the file with its SHA-256, and a step of
 // it that no world was sent fails the run.
@@ -94,6 +95,7 @@ import (
 type options struct {
 	base, head, out, databaseURL, subject, plan string
 	routes, steps                               []string
+	recorders                                   [2]string
 	recordBound, bootBound                      time.Duration
 }
 
@@ -116,7 +118,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&opts.databaseURL, "database-url", os.Getenv("DISPATCH_TEST_DATABASE_URL"), "a Postgres server's URL whose login may create databases")
 	flags.StringVar(&opts.subject, "subject", "", "a JSON file of the subject's name, routes and tables, to which the report's lists of what it did not cover keep")
 	flags.StringVar(&opts.plan, "plan", "", "the plan of a request mix (the plan step's), whose requests the recorder also sends")
-	flags.Var(&steps, "steps", "a _test.go file of package api whose tour steps the run sends too; repeat it")
+	flags.Var(&steps, "steps", "a _test.go file of the recorder's package whose tour steps the run sends too; repeat it")
 	flags.Var(&routes, "route", "'<METHOD> <pattern>' of the routes the run sends, a filter for debugging; repeat it")
 	flags.DurationVar(&opts.recordBound, "record-bound", 30*time.Minute, "the longest the base's binary may take to make a world and to record its drives")
 	flags.DurationVar(&opts.bootBound, "boot-bound", 30*time.Minute, "the longest each side's binary may take to serve a world")
@@ -149,15 +151,15 @@ func conclude(out string, found report, err error, stdout, stderr io.Writer) int
 
 // notCoveredByDesign is what no run compares.
 var notCoveredByDesign = []notCovered{
-	{What: "cmd/dispatch's wiring", Why: "the servers compared are each commit's internal/dispatch/api test binary as its caller worlds serve it, since the caller record needs the cookie, the Identity-Aware Proxy and the header sign-in on one server and envoy-dispatch takes one (DISPATCH_IDENTITY); envoy-dispatch's settings, its NATS and its outside services are not built or compared"},
+	{What: "cmd/dispatch's wiring", Why: "the servers compared are each commit's API test binary as its caller worlds serve it, since the caller record needs the cookie, the Identity-Aware Proxy and the header sign-in on one server and envoy-dispatch takes one (DISPATCH_IDENTITY); envoy-dispatch's settings, its NATS and its outside services are not built or compared"},
 	{What: "what a build without the test hooks holds in their place", Why: "both servers are built with the tag testhooks, as the worlds and the tour need, so a file that only a deployed server compiles (//go:build !testhooks) is on no side"},
 	{What: "the wire to Envoy's listener", Why: "each side's server calls a fake listener of its own, and what it received is not compared; the rows each delivery is recorded in are"},
 	{What: "a web push", Why: "the run reads no push a server sends to a device"},
 	{What: "an embedding", Why: "the caller worlds' servers have no embedder"},
 	{What: "what a drive's Setup left outside the database", Why: "the run sets on each side only the states sidebyside.State names (the listener's topics, the secrets broker's answers, a session's history, a keyed body being received, a closed document room, the merge window's repositories); both sides call the recorder's one GitHub, OAuth, token broker, sign-in and model fakes, which answer as the last drive of the world left them"},
 	{What: "the compaction of a document's updates", Why: "its queue folds them on a timer, minutes after they were written, and a document's room folds them as it closes, a minute after its last use, whatever is being served then: so the worlds' servers run no queue, and close a room only where a drive has them close it"},
-	{What: "what requests that overlap do to each other", Why: "the run sends a request once the one before it has settled, so two writers of one row, or an answer that arrives while a background call still waits for it, are not sent: only a test of package api that sends both at once shows those"},
-	{What: "what a request leaves behind that fails partway", Why: "the run adds no failed statement and no failed outside call to what the drives hold, so a write that now commits a part of itself before a later step fails would not show: only a test of package api that makes the step fail shows it"},
+	{What: "what requests that overlap do to each other", Why: "the run sends a request once the one before it has settled, so two writers of one row, or an answer that arrives while a background call still waits for it, are not sent: only a test of the API that sends both at once shows those"},
+	{What: "what a request leaves behind that fails partway", Why: "the run adds no failed statement and no failed outside call to what the drives hold, so a write that now commits a part of itself before a later step fails would not show: only a test of the API that makes the step fail shows it"},
 	{What: "a change in the order in which a transaction takes its locks", Why: "the run sees the rows that a transaction leaves and not what it waits for, and it sends no two requests to a side at once, so two transactions that now wait for each other would not show"},
 	{What: "a write that leaves its row as it was, and which transaction makes a write", Why: "the change log holds a row only where a statement changed it, and the rows are compared by what they hold"},
 	{What: "an edit sent over a document's socket", Why: "the run opens each socket a drive opens and compares its handshake, and sends no message over it, so an edit only the editor makes there, such as taking an open question block out of a document and putting it back, is not compared"},
@@ -202,23 +204,28 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 		return report{}, err
 	}
 	say(progress, "base %s, head %s", baseCommit, headCommit)
+	for side, root := range [2]string{opts.base, opts.head} {
+		if opts.recorders[side], err = recorderDir(root); err != nil {
+			return report{}, err
+		}
+	}
 	buildLog, err := os.Create(filepath.Join(opts.out, "build.log"))
 	if err != nil {
 		return report{}, err
 	}
 	defer buildLog.Close()
 	binaries := [2]string{filepath.Join(opts.out, "base.api.test"), filepath.Join(opts.out, "head.api.test")}
-	steps, overlay, err := layStepsFiles(opts.steps, opts.base, opts.out)
+	steps, overlay, err := layStepsFiles(opts.steps, opts.base, opts.recorders[sidebyside.ComparisonBase], opts.out)
 	if err != nil {
 		return report{}, err
 	}
-	if err := buildServer(ctx, opts.base, binaries[sidebyside.ComparisonBase], overlay, buildLog); err != nil {
+	if err := buildServer(ctx, opts.base, opts.recorders[sidebyside.ComparisonBase], binaries[sidebyside.ComparisonBase], overlay, buildLog); err != nil {
 		return report{}, err
 	}
 	if headTree == baseTree {
 		binaries[sidebyside.ComparisonHead] = binaries[sidebyside.ComparisonBase]
 		say(progress, "built the server once: the base and the head hold one tree")
-	} else if err := buildServer(ctx, opts.head, binaries[sidebyside.ComparisonHead], "", buildLog); err != nil {
+	} else if err := buildServer(ctx, opts.head, opts.recorders[sidebyside.ComparisonHead], binaries[sidebyside.ComparisonHead], "", buildLog); err != nil {
 		return report{}, err
 	}
 	sameCode, err := oneServer(ctx, opts, baseTree == headTree)
@@ -309,7 +316,7 @@ func (w *sharedWriter) Write(text []byte) (int, error) {
 func listMounts(ctx context.Context, binary string, opts options, env []string) (sidebyside.List, error) {
 	path := filepath.Join(opts.out, "list.json")
 	listing := exec.CommandContext(ctx, binary, "-test.run", "^"+sidebyside.ListTest+"$", "-test.count=1", "-test.v", "-"+sidebyside.ListFlag+"="+path)
-	listing.Dir, listing.Env = apiDir(opts.base), env
+	listing.Dir, listing.Env = filepath.Join(envoyDir(opts.base), opts.recorders[sidebyside.ComparisonBase]), env
 	output, err := listing.CombinedOutput()
 	if writeErr := os.WriteFile(filepath.Join(opts.out, "list.log"), output, 0o644); writeErr != nil {
 		return sidebyside.List{}, writeErr
