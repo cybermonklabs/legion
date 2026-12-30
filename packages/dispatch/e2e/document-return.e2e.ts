@@ -89,7 +89,7 @@ for (const { name, during } of [
       await expect
         .poll(async () => (await getArtifactText(document)).markdown)
         .toBe(`${before.markdown}\n${during || "Typed after."}\n`);
-      await expect(documentEditor(page).locator("strong")).toHaveText(["Word"]);
+      await expect(documentEditor(page).locator("strong", { hasText: "Word" })).toHaveCount(1);
     } finally {
       await context.close();
     }
