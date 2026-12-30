@@ -92,6 +92,9 @@ func readOwnedSchema(t *testing.T, ctx context.Context, database *store.Store) *
 		if err := rows.Scan(&table, &c.Name, &c.DataType, &c.UDTName, &c.Nullable, &c.HasDefault, &c.Generated); err != nil {
 			t.Fatalf("scan column: %v", err)
 		}
+		if slices.Contains(copyEmptyOf(table), c.Name) {
+			continue
+		}
 		if _, ok := s.cols[table]; !ok {
 			s.tables = append(s.tables, table)
 		}
@@ -407,6 +410,16 @@ func plantPrivateNativeRows(t *testing.T, ctx context.Context, database *store.S
 			select $1::uuid, coalesce(max(attempt), 0) + 1, 'steer', $2, 'pending', now(),
 				'{"kind":"user","id":"alice"}'::jsonb, $2, $2
 			from message_deliveries where message_id = $1::uuid`, []any{message, markerCandidates(marker, "session_id")[0]}},
+		{"broadcasts", `with hidden_copy as (
+				insert into messages (author, body, target, broadcast_id)
+				values ('{"kind":"user","id":"alice"}'::jsonb, $1, 'session:' || $2::text, gen_random_uuid())
+				returning id, author, body, target, broadcast_id
+			), hidden_node as (
+				insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
+				select 'message', id::text, 'message', 'project', 'live', now(), author, 0, array['person:alice', target] from hidden_copy
+			)
+			insert into broadcasts as t (id, author, body, delivery)
+			select broadcast_id, author, body, 'steer' from hidden_copy`, []any{markerCandidates(marker, "body")[0], markerCandidates(marker, "session_id")[0]}},
 	} {
 		if err := insertPrivateNativeRow(ctx, database, s, row.table, row.statement, row.args, private); err != nil {
 			t.Errorf("plant a complete native row of %s: %v", row.table, err)
