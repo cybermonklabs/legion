@@ -102,13 +102,11 @@ export const FRAME_REFUSAL_REASONS = [
 export type FrameRefusalReason = (typeof FRAME_REFUSAL_REASONS)[number];
 
 export const STREAM_ID_MAX_BYTES = 64;
-export const STORE_IDENTITY_MAX_BYTES = 97;
 export const PROJECT_KEY_MAX_BYTES = 10;
 export const JETSTREAM_HEADER_MAX_BYTES = 65535;
 export { JSON_SEQUENCE_MAX };
 
 export const STREAM_ID_PATTERN = new RegExp(`^[A-Za-z0-9._-]{1,${STREAM_ID_MAX_BYTES}}$`);
-export const STORE_IDENTITY_PATTERN = new RegExp(`^[A-Za-z0-9._-]{1,${STORE_IDENTITY_MAX_BYTES}}$`);
 const DECIMAL = /^(0|[1-9][0-9]*)$/;
 const HEADER_NAME = /^[!-9;-~]+$/;
 const CANONICAL_TIME =
@@ -130,10 +128,6 @@ export type FrameResult<T> =
 
 export function isStreamId(value: string): boolean {
   return STREAM_ID_PATTERN.test(value);
-}
-
-export function isStoreIdentity(value: string): boolean {
-  return STORE_IDENTITY_PATTERN.test(value);
 }
 
 export function isGapContextHeader(value: string): boolean {

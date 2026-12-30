@@ -6,7 +6,6 @@ package native
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"strconv"
 )
 
@@ -33,10 +32,10 @@ const (
 
 // The most bytes of an encoding of each of fan-out's stored values.
 const (
-	FanoutRowMaxBytes    = 6407
+	FanoutRowMaxBytes    = 6403
 	FanoutPlaceMaxBytes  = 740
 	FanoutOwnerMaxBytes  = 526
-	FanoutBehindMaxBytes = 82719
+	FanoutBehindMaxBytes = 82715
 	FanoutSignMaxBytes   = 365
 	FanoutLossMaxBytes   = 220
 )
@@ -114,15 +113,15 @@ type FanoutListEntry struct {
 func readFanoutListEntry(r *recordReader) *FanoutListEntry {
 	r.keys([]string{"log_seq", "write_id", "first_seq", "stored_at", "log_id", "records_id"}, "write_before")
 	v := new(FanoutListEntry)
-	v.LogSeq = r.uintText("log_seq", 1, JSONSequenceMax)
+	v.LogSeq = r.uintText("log_seq", 1)
 	v.WriteID = r.matching("write_id", isRandomID, "a random id")
-	v.FirstSeq = r.uintText("first_seq", 1, JSONSequenceMax)
+	v.FirstSeq = r.uintText("first_seq", 1)
 	if r.has("write_before") {
 		v.WriteBefore = r.matching("write_before", isRandomID, "a random id")
 	}
 	v.StoredAt = r.timeText("stored_at", 1)
-	v.LogID = r.matching("log_id", ValidStoreIdentity, "a store identity")
-	v.RecordsID = r.matching("records_id", ValidStoreIdentity, "a store identity")
+	v.LogID = r.storeID("log_id")
+	v.RecordsID = r.storeID("records_id")
 	return v
 }
 
@@ -151,7 +150,7 @@ type FanoutListID struct {
 func readFanoutListID(r *recordReader) *FanoutListID {
 	r.keys([]string{"log_seq", "write_id"})
 	v := new(FanoutListID)
-	v.LogSeq = r.uintText("log_seq", 1, JSONSequenceMax)
+	v.LogSeq = r.uintText("log_seq", 1)
 	v.WriteID = r.matching("write_id", isRandomID, "a random id")
 	return v
 }
@@ -175,7 +174,7 @@ type FanoutSubagentBeforeList struct {
 func readFanoutSubagentBeforeList(r *recordReader) *FanoutSubagentBeforeList {
 	r.keys([]string{"log_seq", "stored_at"})
 	v := new(FanoutSubagentBeforeList)
-	v.LogSeq = r.uintText("log_seq", 1, JSONSequenceMax)
+	v.LogSeq = r.uintText("log_seq", 1)
 	v.StoredAt = r.timeText("stored_at", 1)
 	return v
 }
@@ -232,7 +231,7 @@ type FanoutRow struct {
 func readFanoutRow(r *recordReader) *FanoutRow {
 	r.keys([]string{"copy", "log_id"}, "gap", "stored_at", "mailbox_id", "message_id", "log_seq", "log_time", "change", "from_change", "list", "previous_list", "removal_seq", "steps", "subagent_before_list", "ready_owed")
 	v := new(FanoutRow)
-	v.Copy = r.uintText("copy", 0, JSONSequenceMax)
+	v.Copy = r.uintText("copy", 0)
 	if r.has("gap") {
 		if !(v.Copy > 0) {
 			r.fail("%s is not held here", "gap")
@@ -255,7 +254,7 @@ func readFanoutRow(r *recordReader) *FanoutRow {
 		r.required("mailbox_id")
 	}
 	if r.has("mailbox_id") {
-		v.MailboxID = r.matching("mailbox_id", ValidStoreIdentity, "a store identity")
+		v.MailboxID = r.storeID("mailbox_id")
 	}
 	if v.Copy > 0 {
 		r.required("message_id")
@@ -266,7 +265,7 @@ func readFanoutRow(r *recordReader) *FanoutRow {
 		}
 		v.MessageID = r.digest("message_id")
 	}
-	v.LogID = r.matching("log_id", ValidStoreIdentity, "a store identity")
+	v.LogID = r.storeID("log_id")
 	if v.Copy > 0 && !v.Gap {
 		r.required("log_seq")
 	}
@@ -274,7 +273,7 @@ func readFanoutRow(r *recordReader) *FanoutRow {
 		if !(v.Copy > 0) {
 			r.fail("%s is not held here", "log_seq")
 		}
-		v.LogSeq = r.uintText("log_seq", 1, JSONSequenceMax)
+		v.LogSeq = r.uintText("log_seq", 1)
 	}
 	if v.Copy > 0 && !v.Gap {
 		r.required("log_time")
@@ -292,10 +291,10 @@ func readFanoutRow(r *recordReader) *FanoutRow {
 		if !(v.Copy > 0) {
 			r.fail("%s is not held here", "change")
 		}
-		v.Change = r.uintText("change", 0, math.MaxUint64)
+		v.Change = r.uintText("change", 0)
 	}
 	if r.has("from_change") {
-		v.FromChange = r.uintText("from_change", 1, JSONSequenceMax)
+		v.FromChange = r.uintText("from_change", 1)
 	}
 	if r.has("list") {
 		v.List = readFanoutListEntry(r.object("list", r.fields["list"]))
@@ -304,7 +303,7 @@ func readFanoutRow(r *recordReader) *FanoutRow {
 		v.PreviousList = readFanoutListEntry(r.object("previous_list", r.fields["previous_list"]))
 	}
 	if r.has("removal_seq") {
-		v.RemovalSeq = r.uintText("removal_seq", 1, JSONSequenceMax)
+		v.RemovalSeq = r.uintText("removal_seq", 1)
 	}
 	if v.Copy > 0 {
 		r.required("steps")
@@ -313,7 +312,7 @@ func readFanoutRow(r *recordReader) *FanoutRow {
 		if !(v.Copy > 0) {
 			r.fail("%s is not held here", "steps")
 		}
-		v.Steps = r.uintTexts("steps", 255, 0, JSONSequenceMax)
+		v.Steps = r.uintTexts("steps", 255, 0)
 	}
 	if r.has("subagent_before_list") {
 		v.SubagentBeforeList = readFanoutSubagentBeforeList(r.object("subagent_before_list", r.fields["subagent_before_list"]))
@@ -420,8 +419,8 @@ type FanoutBegan struct {
 func readFanoutBegan(r *recordReader) *FanoutBegan {
 	r.keys([]string{"log_id", "log_seq"})
 	v := new(FanoutBegan)
-	v.LogID = r.matching("log_id", ValidStoreIdentity, "a store identity")
-	v.LogSeq = r.uintText("log_seq", 0, JSONSequenceMax)
+	v.LogID = r.storeID("log_id")
+	v.LogSeq = r.uintText("log_seq", 0)
 	return v
 }
 
@@ -444,7 +443,7 @@ type FanoutPlace struct {
 	// Where the slice began under this bucket. The writer sets it at the slice's first place there,
 	// and changes it only where an owner could not read it, and then to number 0. A reader that finds
 	// it absent or malformed reads the place without it, as not known, and a write without it is
-	// refused (calls v81).
+	// refused (calls v91 part 2).
 	Began *FanoutBegan
 	// The mailbox identity of mailbox_seq.
 	MailboxID string
@@ -466,8 +465,8 @@ type FanoutPlace struct {
 func readFanoutPlace(r *recordReader) *FanoutPlace {
 	r.keys([]string{"log_id", "log_seq", "mailbox_id", "mailbox_seq", "named_seq", "empty_at"}, "log_at", "began", "named_log_id", "named_at", "stopped")
 	v := new(FanoutPlace)
-	v.LogID = r.matching("log_id", ValidStoreIdentity, "a store identity")
-	v.LogSeq = r.uintText("log_seq", 0, JSONSequenceMax)
+	v.LogID = r.storeID("log_id")
+	v.LogSeq = r.uintText("log_seq", 0)
 	if v.LogSeq > 0 {
 		r.required("log_at")
 	}
@@ -478,9 +477,9 @@ func readFanoutPlace(r *recordReader) *FanoutPlace {
 		v.LogAt = r.timeText("log_at", 1)
 	}
 	v.Began = readKnown(r, "began", readFanoutBegan)
-	v.MailboxID = r.matching("mailbox_id", ValidStoreIdentity, "a store identity")
-	v.MailboxSeq = r.uintText("mailbox_seq", 0, JSONSequenceMax)
-	v.NamedSeq = r.uintText("named_seq", 0, JSONSequenceMax)
+	v.MailboxID = r.storeID("mailbox_id")
+	v.MailboxSeq = r.uintText("mailbox_seq", 0)
+	v.NamedSeq = r.uintText("named_seq", 0)
 	if v.NamedSeq > 0 {
 		r.required("named_log_id")
 	}
@@ -488,7 +487,7 @@ func readFanoutPlace(r *recordReader) *FanoutPlace {
 		if !(v.NamedSeq > 0) {
 			r.fail("%s is not held here", "named_log_id")
 		}
-		v.NamedLogID = r.matching("named_log_id", ValidStoreIdentity, "a store identity")
+		v.NamedLogID = r.storeID("named_log_id")
 	}
 	if v.NamedSeq > 0 {
 		r.required("named_at")
@@ -532,7 +531,8 @@ func writeFanoutPlace(v *FanoutPlace) []byte {
 	return o.bytes()
 }
 
-// DecodeFanoutPlace reads a stored FanoutPlace and refuses what its form does not hold.
+// DecodeFanoutPlace reads a stored FanoutPlace and refuses what its form does not hold. It leaves
+// Began nil where the stored began is absent or malformed.
 func DecodeFanoutPlace(raw []byte) (FanoutPlace, error) {
 	r := readRecord("FanoutPlace", raw, FanoutPlaceMaxBytes)
 	r.refuseRepeatedMember(raw)
@@ -596,8 +596,8 @@ type FanoutNameCount struct {
 func readFanoutNameCount(r *recordReader) *FanoutNameCount {
 	r.keys([]string{"count", "last_seq"})
 	v := new(FanoutNameCount)
-	v.Count = r.uintText("count", 0, JSONSequenceMax)
-	v.LastSeq = r.uintText("last_seq", 0, JSONSequenceMax)
+	v.Count = r.uintText("count", 0)
+	v.LastSeq = r.uintText("last_seq", 0)
 	return v
 }
 
@@ -627,7 +627,7 @@ func readFanoutNewSession(r *recordReader) *FanoutNewSession {
 			v.Counts[i] = *readFanoutNameCount(r.object("counts", items[i]))
 		}
 	}
-	v.LogFirst = r.uintText("log_first", 1, JSONSequenceMax)
+	v.LogFirst = r.uintText("log_first", 1)
 	return v
 }
 
@@ -666,14 +666,14 @@ type FanoutBehind struct {
 func readFanoutBehind(r *recordReader) *FanoutBehind {
 	r.keys([]string{"log_id", "log_seq", "list", "list_log_seq", "list_log_id", "list_write_id", "list_count_from", "change", "reason"}, "new_session")
 	v := new(FanoutBehind)
-	v.LogID = r.matching("log_id", ValidStoreIdentity, "a store identity")
-	v.LogSeq = r.uintText("log_seq", 0, JSONSequenceMax)
+	v.LogID = r.storeID("log_id")
+	v.LogSeq = r.uintText("log_seq", 0)
 	v.List = r.listObject("list", 81920)
-	v.ListLogSeq = r.uintText("list_log_seq", 1, JSONSequenceMax)
-	v.ListLogID = r.matching("list_log_id", ValidStoreIdentity, "a store identity")
+	v.ListLogSeq = r.uintText("list_log_seq", 1)
+	v.ListLogID = r.storeID("list_log_id")
 	v.ListWriteID = r.matching("list_write_id", isRandomID, "a random id")
-	v.ListCountFrom = r.uintText("list_count_from", 0, JSONSequenceMax)
-	v.Change = r.uintText("change", 0, math.MaxUint64)
+	v.ListCountFrom = r.uintText("list_count_from", 0)
+	v.Change = r.uintText("change", 0)
 	v.Reason = r.word("reason", fanoutBehindWords)
 	if r.has("new_session") {
 		v.NewSession = readFanoutNewSession(r.object("new_session", r.fields["new_session"]))
@@ -735,9 +735,9 @@ type FanoutSign struct {
 func readFanoutSign(r *recordReader) *FanoutSign {
 	r.keys([]string{"store", "bucket", "seq", "stored_at"}, "publication_digest", "write_id")
 	v := new(FanoutSign)
-	v.Store = r.matching("store", ValidStoreIdentity, "a store identity")
-	v.Bucket = r.matching("bucket", ValidStoreIdentity, "a store identity")
-	v.Seq = r.uintText("seq", 1, JSONSequenceMax)
+	v.Store = r.storeID("store")
+	v.Bucket = r.storeID("bucket")
+	v.Seq = r.uintText("seq", 1)
 	if r.has("publication_digest") {
 		v.PublicationDigest = r.digest("publication_digest")
 	}
@@ -808,11 +808,11 @@ func readFanoutLoss(r *recordReader) *FanoutLoss {
 	v := new(FanoutLoss)
 	v.Value = r.matching("value", isRandomID, "a random id")
 	v.Before = r.matching("before", isPriorID, "a random id or empty")
-	v.Through = r.uintText("through", 0, JSONSequenceMax)
+	v.Through = r.uintText("through", 0)
 	if v.Before == "" && v.Through != 0 {
 		r.fail("%s is not 0 while %s is empty", "through", "before")
 	}
-	v.At = r.uintText("at", 1, JSONSequenceMax)
+	v.At = r.uintText("at", 1)
 	v.StreamID = r.streamIdentity("stream_id")
 	return v
 }

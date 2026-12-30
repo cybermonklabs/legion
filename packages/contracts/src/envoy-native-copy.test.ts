@@ -36,7 +36,7 @@ test("copy headers refuse malformed fields and forbidden transport headers", () 
   for (const [name, value] of [
     ["Envoy-Log-Seq", "01"],
     ["Envoy-Mailbox-Before", "-1"],
-    ["Envoy-Kind", "future"],
+    ["Envoy-Kind", "Future"],
   ]) {
     expect(() =>
       copy.parseCopyHeader(lines.map(([key, old]) => [key, key === name ? (value as string) : old]))

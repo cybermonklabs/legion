@@ -1,19 +1,22 @@
 import { utf8Bytes } from "./dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
-import { SEQUENCE_MAX } from "./envoy-native-digest";
 import {
   INT64_MAX,
   isOriginProject,
   isOriginSubject,
-  isStoreIdentity,
   JSON_SEQUENCE_MAX,
   PROJECT_KEY_MAX_BYTES,
   parseSequence,
-  STORE_IDENTITY_MAX_BYTES,
   STREAM_ID_MAX_BYTES,
 } from "./envoy-native-frames";
 import { RecordReader, readBody } from "./envoy-native-record-reader";
-import { isWord, SESSION_WORD_MAX_BYTES, word } from "./envoy-native-session-call";
+import {
+  isWord,
+  SESSION_STORE_ID_MAX_BYTES,
+  SESSION_WORD_MAX_BYTES,
+  storeId,
+  word,
+} from "./envoy-native-session-call";
 import { isNativeSessionId } from "./envoy-native-subjects";
 import {
   DIGEST_HEX_LENGTH,
@@ -59,7 +62,6 @@ export interface FormField<Name extends string = string> {
   readonly zeroUnless?: string;
   readonly absentWith?: readonly [field: string, word: string];
   readonly zero?: string;
-  readonly uint64?: string;
   readonly words?: readonly string[];
   readonly openWords?: string;
   readonly readOptional?: string;
@@ -128,18 +130,17 @@ export interface NumberRange {
 
 /** @internal The range of a number field, which TypeScript's engine and the Go generator both
  *  read: 1 to 2^53 − 1 for `uint`, `ms` and the items of `uints`, and 1 to the int64 bound for
- *  `time`. A field's `zero` cites the part of the contract that lets it hold 0, and its `uint64`
- *  the line that lets a `uint` hold any uint64. Undefined for a field of no number kind. */
+ *  `time`. A field's `zero` cites the part of the contract that lets it hold 0. Undefined for a
+ *  field of no number kind. */
 export function numberRange(field: FormField): NumberRange | undefined {
   const least = field.zero === undefined ? 1n : 0n;
   switch (field.kind) {
     case "uint":
     case "uints":
-      return { least, most: field.uint64 === undefined ? SEQ_MAX : SEQUENCE_MAX };
-    case "time":
-      return { least, most: INT64_MAX };
     case "ms":
       return { least, most: SEQ_MAX };
+    case "time":
+      return { least, most: INT64_MAX };
     default:
       return undefined;
   }
@@ -200,9 +201,9 @@ const STANDINGS = new WeakMap<Forms, Map<string, readonly Standing[]>>();
 /** @internal How each field of form `name` stands. It throws for a table that the two readings
  *  would split: a field that may stand without having to must take no zero value, a field that
  *  `unless` or `optionalWith` names must be one that may be absent and takes no zero value, a
- *  field that `zeroUnless` names must always stand, `when` must name a `uint`, `zero` and `uint64`
- *  must stand on a number kind that has them, and `readOptional` on one nested form that has no
- *  other reason to be absent. */
+ *  field that `zeroUnless` names must always stand, `when` must name a `uint`, `zero` must stand
+ *  on a number kind, and `readOptional` on one nested form that has no other reason to be
+ *  absent. */
 export function standingsOf(forms: Forms, name: string): readonly Standing[] {
   let byName = STANDINGS.get(forms);
   if (byName === undefined) {
@@ -237,8 +238,6 @@ function readStandings(forms: Forms, name: string): readonly Standing[] {
   return fields.map((field) => {
     if (field.zero !== undefined && numberRange(field) === undefined)
       refuse(field, "allows 0 on a kind that has no lower bound to lift");
-    if (field.uint64 !== undefined && field.kind !== "uint" && field.kind !== "uints")
-      refuse(field, "takes any uint64 on a kind that holds no uint64");
     const gate = field.when === undefined ? undefined : earlier(field, field.when);
     if (gate !== undefined && gate.kind !== "uint")
       refuse(field, `stands by ${gate.name}, which is no uint`);
@@ -348,7 +347,7 @@ function readValue(
       return reader.integer(name, Number(range.most), Number(range.least));
     }
     case "store":
-      return reader.matching(name, isStoreIdentity, "a store identity");
+      return storeId(reader, name);
     case "stream":
       return reader.streamIdentity(name);
     case "id":
@@ -473,6 +472,13 @@ function readForm(
   return out;
 }
 
+/** @internal The word that a writer may write in `field`, whose reader can take others. */
+export function listedWord(field: FormField, value: unknown): string {
+  if (typeof value !== "string" || !wordsOf(field).includes(value))
+    throw new TypeError(`${field.name} ${JSON.stringify(value)} is no word of its list`);
+  return value;
+}
+
 function writeValue(forms: Forms, field: FormField, value: unknown): string {
   switch (field.kind) {
     case "uint":
@@ -496,9 +502,7 @@ function writeValue(forms: Forms, field: FormField, value: unknown): string {
       if (!isObject(value)) throw new TypeError(`${field.name} is not an object`);
       return mentionsText(value as Record<string, string>);
     case "word":
-      if (typeof value !== "string" || !wordsOf(field).includes(value))
-        throw new TypeError(`${field.name} ${JSON.stringify(value)} is no word of its list`);
-      return JSON.stringify(value);
+      return JSON.stringify(listedWord(field, value));
     case "true":
     case "ms":
     case "store":
@@ -536,13 +540,15 @@ function writeForm(forms: Forms, name: string, value: unknown): string {
 
 const quoted = (bytes: number) => bytes + 2;
 
-export function plainTextMaxBytes(field: FormField): number {
+/** @internal The most bytes of a field's plain text, as its reader takes it or as fan-out writes
+ *  it: the two differ for a word field with `openWords`. */
+export function plainTextMaxBytes(field: FormField, side: "read" | "written" = "read"): number {
   switch (field.kind) {
     case "uint":
     case "time":
       return rangeOf(field).most.toString().length;
     case "store":
-      return STORE_IDENTITY_MAX_BYTES;
+      return SESSION_STORE_ID_MAX_BYTES;
     case "stream":
       return STREAM_ID_MAX_BYTES;
     case "id":
@@ -551,7 +557,7 @@ export function plainTextMaxBytes(field: FormField): number {
     case "digest":
       return DIGEST_HEX_LENGTH;
     case "word":
-      return field.openWords === undefined
+      return field.openWords === undefined || side === "written"
         ? Math.max(...wordsOf(field).map((word) => word.length))
         : SESSION_WORD_MAX_BYTES;
     case "project":

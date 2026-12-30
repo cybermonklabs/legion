@@ -45,10 +45,6 @@ test("a table that presence and zero values would read apart is refused", () => 
     [[flag, { ...count, when: "flag" }], "stands by flag, which is no uint"],
     [[{ name: "id", go: "ID", kind: "store", zero: "x", doc: "d" }], "no lower bound"],
     [
-      [{ name: "id", go: "ID", kind: "store", uint64: "x", doc: "d" }],
-      "takes any uint64 on a kind that holds no uint64",
-    ],
-    [
       [
         { name: "id", go: "ID", kind: "store", optional: true, doc: "d" },
         { ...count, zero: "x", zeroUnless: "id" },

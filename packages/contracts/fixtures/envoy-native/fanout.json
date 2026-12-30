@@ -1,19 +1,4 @@
 {
-  "store_identities": {
-    "valid": [
-      "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210",
-      "Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._",
-      "a"
-    ],
-    "refused": [
-      "Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._x",
-      "",
-      "has space",
-      "slash/no",
-      "colon:no",
-      "ü"
-    ]
-  },
   "headers": {
     "valid": [
       [
@@ -50,11 +35,85 @@
         ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
         ["Envoy-Kind", "project_removed"],
         ["Envoy-Log-Time", "9223372036854775807"],
-        ["Envoy-Change", "18446744073709551615"]
+        ["Envoy-Change", "9007199254740991"]
       ]
     ],
     "refused": [
       [],
+      [
+        ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
+        ["Envoy-Mailbox-Before", "7"],
+        ["Envoy-Log-Seq", "41"],
+        ["Envoy-Log-Id", "fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef"],
+        ["Envoy-List-Seq", "1"],
+        ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
+        ["Envoy-Kind", "message"],
+        ["Envoy-Log-Time", "1798500000000000000"],
+        ["Envoy-Change", "9007199254740992"]
+      ],
+      [
+        ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
+        ["Envoy-Mailbox-Before", "7"],
+        ["Envoy-Log-Id", "fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef"],
+        ["Envoy-List-Seq", "1"],
+        ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
+        ["Envoy-Kind", "future"],
+        ["Envoy-Log-Time", "1798500000000000000"],
+        ["Envoy-Change", "2"]
+      ],
+      [
+        ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
+        ["Envoy-Mailbox-Before", "7"],
+        ["Envoy-Log-Seq", "41"],
+        ["Envoy-Log-Id", "fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef"],
+        ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
+        ["Envoy-Kind", "future"],
+        ["Envoy-Log-Time", "1798500000000000000"],
+        ["Envoy-Change", "2"]
+      ],
+      [
+        ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
+        ["Envoy-Mailbox-Before", "7"],
+        ["Envoy-Log-Seq", "41"],
+        ["Envoy-Log-Id", "fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef"],
+        ["Envoy-List-Seq", "1"],
+        ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
+        ["Envoy-Kind", "future"],
+        ["Envoy-Change", "2"]
+      ],
+      [
+        ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
+        ["Envoy-Mailbox-Before", "7"],
+        ["Envoy-Log-Seq", "41"],
+        ["Envoy-Log-Id", "fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef"],
+        ["Envoy-List-Seq", "1"],
+        ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
+        ["Envoy-Kind", "Future"],
+        ["Envoy-Log-Time", "1798500000000000000"],
+        ["Envoy-Change", "2"]
+      ],
+      [
+        ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
+        ["Envoy-Mailbox-Before", "7"],
+        ["Envoy-Log-Seq", "41"],
+        ["Envoy-Log-Id", "fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef"],
+        ["Envoy-List-Seq", "1"],
+        ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
+        ["Envoy-Kind", ""],
+        ["Envoy-Log-Time", "1798500000000000000"],
+        ["Envoy-Change", "2"]
+      ],
+      [
+        ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
+        ["Envoy-Mailbox-Before", "7"],
+        ["Envoy-Log-Seq", "41"],
+        ["Envoy-Log-Id", "fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef"],
+        ["Envoy-List-Seq", "1"],
+        ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
+        ["Envoy-Kind", "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"],
+        ["Envoy-Log-Time", "1798500000000000000"],
+        ["Envoy-Change", "2"]
+      ],
       [
         ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
         ["Envoy-Mailbox-Before", "01"],
@@ -230,6 +289,30 @@
       ]
     ]
   },
+  "unlisted_header_kinds": [
+    [
+      ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
+      ["Envoy-Mailbox-Before", "7"],
+      ["Envoy-Log-Seq", "41"],
+      ["Envoy-Log-Id", "fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef"],
+      ["Envoy-List-Seq", "1"],
+      ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
+      ["Envoy-Kind", "future"],
+      ["Envoy-Log-Time", "1798500000000000000"],
+      ["Envoy-Change", "2"]
+    ],
+    [
+      ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
+      ["Envoy-Mailbox-Before", "7"],
+      ["Envoy-Log-Seq", "41"],
+      ["Envoy-Log-Id", "fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef"],
+      ["Envoy-List-Seq", "1"],
+      ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
+      ["Envoy-Kind", "0_-kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"],
+      ["Envoy-Log-Time", "1798500000000000000"],
+      ["Envoy-Change", "2"]
+    ]
+  ],
   "header_values": {
     "refused": [
       {

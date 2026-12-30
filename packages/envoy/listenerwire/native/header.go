@@ -176,12 +176,6 @@ func ValidStreamID(value string) bool {
 	return streamIDPattern.MatchString(value)
 }
 
-// ValidStoreIdentity reports whether value is a mailbox or log identity of fan-out's copies and
-// forms (StoreIdentityMaxBytes).
-func ValidStoreIdentity(value string) bool {
-	return storeIdentityPattern.MatchString(value)
-}
-
 func ValidGapContextHeader(value string) bool {
 	return ValidContextID(value)
 }

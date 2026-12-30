@@ -22,7 +22,7 @@ test("a row holds its numbers up to their bounds as bigints", () => {
     log_id: store,
     log_seq: 9007199254740991n,
     log_time: 9223372036854775807n,
-    change: 18446744073709551615n,
+    change: 9007199254740991n,
     steps: [9007199254740991n, 0n],
   };
   expect(fanout.decodeFanoutRow(fanout.encodeFanoutRow(row))).toEqual(row);

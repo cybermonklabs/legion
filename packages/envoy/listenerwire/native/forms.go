@@ -23,14 +23,14 @@ func readKnown[T any](r *recordReader, key string, read func(*recordReader) *T) 
 	return v
 }
 
-func (r *recordReader) uintText(key string, least, most uint64) uint64 {
+func (r *recordReader) uintText(key string, least uint64) uint64 {
 	var text string
 	if !r.decode(key, &text, "decimal text") {
 		return 0
 	}
 	n, ok := ParseSequence(text)
-	if !ok || n < least || n > most {
-		r.fail("%s is not decimal text from %d to %d", key, least, most)
+	if !ok || n < least || n > JSONSequenceMax {
+		r.fail("%s is not decimal text from %d to %d", key, least, uint64(JSONSequenceMax))
 		return 0
 	}
 	return n
@@ -49,7 +49,7 @@ func (r *recordReader) timeText(key string, least int64) int64 {
 	return int64(n)
 }
 
-func (r *recordReader) uintTexts(key string, max int, least, most uint64) []uint64 {
+func (r *recordReader) uintTexts(key string, max int, least uint64) []uint64 {
 	items := r.array(key)
 	if len(items) > max {
 		r.fail("%s lists more than %d numbers", key, max)
@@ -58,7 +58,7 @@ func (r *recordReader) uintTexts(key string, max int, least, most uint64) []uint
 	values := make([]uint64, len(items))
 	for i, raw := range items {
 		item := &recordReader{what: r.what, err: r.err, fields: map[string]json.RawMessage{key: raw}}
-		values[i] = item.uintText(key, least, most)
+		values[i] = item.uintText(key, least)
 	}
 	return values
 }
@@ -181,11 +181,11 @@ func isPriorID(value string) bool {
 
 func copyBodyKind(kind string) error {
 	switch kind {
-	case CopyKindMessage, CopyKindTooLarge:
+	case SessionMailCopyKindMessage, SessionMailCopyKindTooLarge:
 		return nil
-	case CopyKindProjectRemoved:
+	case SessionMailCopyKindProjectRemoved:
 		return errors.New("native: a project_removed word's body is a RemovalBody")
-	case CopyKindGap:
+	case SessionLiveGap:
 		return errors.New("native: a gap entry's body is a FanoutGap")
 	}
 	return fmt.Errorf("native: a copy of kind %q has no body", kind)
