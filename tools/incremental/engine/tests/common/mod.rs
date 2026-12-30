@@ -508,6 +508,26 @@ pub fn names(dir: &Path) -> Vec<String> {
 }
 
 /// Runs all units, and then keeps them all.
+/// Runs all, and says how each unit ended, and why the next run starts each of which this one says so.
+pub fn drive_and_later(scratch: &Scratch, plugin: &mut Closures) -> (BTreeMap<String, End>, BTreeMap<String, Why>) {
+    let mut engine = scratch.engine(plugin);
+    let ends = drive(&mut engine, &[], 4).unwrap();
+    let starts = engine.later().iter().filter(|(_, later)| later.starts);
+    (ends, starts.map(|(unit, later)| (unit.clone(), later.why.clone())).collect())
+}
+
+/// After a run that said why the next one starts `one`: that one starts it once, for this reason, says it of no unit, and the
+/// one after it keeps all.
+pub fn the_next_run_starts(scratch: &Scratch, plugin: &mut Closures, one: &str, why: &Why) {
+    plugin.started.borrow_mut().clear();
+    let (ends, later) = drive_and_later(scratch, plugin);
+    let started = plugin.started.borrow().iter().flatten().filter(|unit| unit.unit == one).count();
+    assert_eq!((started, &later), (1, &BTreeMap::new()), "{ends:?}");
+    assert!(matches!(&ends[one], End::Ran(because, _) if because == why), "{why:?}: {ends:?}");
+    let ends = scratch.drive(plugin);
+    assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
+}
+
 pub fn runs_then_keeps(scratch: &Scratch, plugin: &mut Closures) {
     let first = scratch.drive(plugin);
     assert!(first.values().all(|end| *end == End::Ran(Why::NoRecord, None)), "{first:?}");

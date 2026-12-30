@@ -1694,7 +1694,8 @@ fn two_units_that_never_settle_end_the_run() {
     }
 }
 
-/// `reads` was kept, and then ran at the same time as a unit that nobody knew when the run began.
+/// `reads` was kept, and then ran at the same time as a unit that nobody knew when the run began. It goes back after each of
+/// the two. After the first it starts, and after the second it stays, since it ran: the next run starts it.
 #[test]
 fn a_unit_goes_back_after_it_was_kept_and_again_after_it_ran() {
     let scratch = Scratch::new();
@@ -1722,10 +1723,13 @@ fn a_unit_goes_back_after_it_was_kept_and_again_after_it_ran() {
     let mut plugin = Closures::new(Vec::new(), answer, run);
     runs_then_keeps(&scratch, &mut plugin);
     scratch.write("list", "reads early");
-    let ends = scratch.drive(&mut plugin);
-    assert_eq!(scratch.read("seen"), "early first late", "{ends:?}");
+    let (ends, later) = drive_and_later(&scratch, &mut plugin);
+    assert_eq!(scratch.read("seen"), "early first", "{ends:?}");
     let started: Vec<String> = plugin.started.borrow().iter().flatten().map(|one| one.unit.clone()).collect();
-    assert_eq!(started, ["reads", "early", "reads", "late", "reads"]);
+    assert_eq!(started, ["reads", "early", "reads", "late"]);
+    assert_eq!(later.keys().collect::<Vec<_>>(), ["reads"], "{ends:?}");
+    the_next_run_starts(&scratch, &mut plugin, "reads", &later["reads"]);
+    assert_eq!(scratch.read("seen"), "early first late");
 }
 
 /// Units that another one makes: `maker` makes one for each word in `list`.

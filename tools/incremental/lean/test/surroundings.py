@@ -429,7 +429,7 @@ COUNTS = WITH + SAY('(← System.FilePath.readDir "shared").size')
 # the first holds all that it did. No record of a compile that renames is used.
 MARKS = '  unless ← System.FilePath.pathExists "box/mark" do\n    IO.FS.writeFile "box/mark" ""\n'
 MOVES = '  discard <| (IO.FS.rename "box/old" "box/new").toBaseIO\n'
-WAITS = "changed after it had run, and nothing starts twice in one run for that: the next run starts it"
+WAITS = "nothing starts twice in one run for that: the next run starts it"
 RAN_TWICE = "it ran twice in this run, and the second time what it wrote the first time was there"
 SECOND = "; it had run in this run already, and this was its second start"
 # This reads an output of `Late`, which imports it and so always compiles after it, and says whether that is the one of an older source
