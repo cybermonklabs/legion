@@ -30,11 +30,13 @@ const copyStepScrubRules = "scrub-rules"
 //go:embed copy_vocabulary.txt copy_workflow.go
 var copyScrubSources embed.FS
 
-var copyScrubRules = sync.OnceValues(func() (string, error) { return digestSources(copyScrubSources) })
+var copyScrubRules = sync.OnceValues(digestScrubRules)
+
+func digestScrubRules() (string, error) { return digestSources(copyScrubSources, copyServerVocabulary) }
 
 // digestSources digests the files of sources, a Go file by its tokens: another comment leaves a copy
 // usable, and any other change needs no number that somebody must remember to raise.
-func digestSources(sources fs.FS) (string, error) {
+func digestSources(sources fs.FS, _ map[string]bool) (string, error) {
 	files, err := fs.ReadDir(sources, ".")
 	if err != nil {
 		return "", err
