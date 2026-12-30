@@ -1,0 +1,3 @@
+rest-lost-record-1|claude||2.1.355||lost-record/quoted-native-line|
+rest-read-failure|claude||2.1.355||conformance/read-failure|
+rest-queue-operation|claude||2.1.355||conformance/queue-operation-only|

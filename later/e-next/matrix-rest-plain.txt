@@ -1,0 +1,21 @@
+rest-handled-1|claude||2.1.355||handled/later-attempts handled/over-20000-records|
+rest-handled-2|claude||2.1.355||handled/burst-admission handled/source-collisions handled/two-routes|
+rest-handled-3|claude||2.1.355||handled/answer-waits handled/answer-waits-by-bridge handled/bridge-repeat-echo|
+rest-handled-5|claude||2.1.355||handled/retry-in-the-other-mode handled/retry-in-the-other-mode-by-bridge|
+rest-lost-record-1-base|claude|d948fc7c0abce45f18e221d67abe1ce9479aee0b|2.1.355||lost-record/unseen-post|
+rest-origin-1|claude||2.1.355||origin/session-dispatch-collision|
+rest-outage-1|claude||2.1.355||outage/records-damaged|
+rest-copies-terminal|claude||2.1.355||handled/retry-with-its-own-key|
+rest-delay-restart-terminal|claude||2.1.355||handled/command-delay-restart|
+rest-delay-store-terminal|claude||2.1.355||handled/command-delay-store|
+rest-delay-turn-terminal|claude||2.1.355||handled/command-delay-turn|
+rest-copies-bridge|claude||2.1.355||handled/corrected-words-by-bridge handled/retry-with-its-own-key-by-bridge|
+rest-late-bridge|claude||2.1.355||handled/late-while-dispatch-is-away-by-bridge|
+rest-delay-restart-bridge|claude||2.1.355||handled/command-delay-restart-by-bridge|
+rest-delay-store-bridge|claude||2.1.355||handled/command-delay-store-by-bridge|
+rest-delay-turn-bridge|claude||2.1.355||handled/command-delay-turn-by-bridge|
+rest-outage-line|claude||2.1.355||handled/outage-line|
+rest-blank-line|claude||2.1.355||upgrade/keeper-blank-line|
+rest-startup|claude||2.1.355||startup/new-workspace|
+rest-event-restore|claude||2.1.355||event-restore/database-restore|
+rest-stop-on-line-311|claude||2.1.311||stop/stopped-on-its-line|
