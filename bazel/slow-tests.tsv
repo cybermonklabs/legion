@@ -12,7 +12,6 @@
 # label	case	seconds	note
 //packages/daemon/internal/launcher:launcher_test	TestAProgramCopiedIntoARolesConfigHomeWhileTheProcessForksRuns	300	no repair named yet
 //packages/daemon/internal/launcher:launcher_test	TestAReviewerRoleInitWhosePreparationFailsEndsItsProcessesBeforeItReturns	300	no repair named yet
-//packages/daemon/internal/launcher:launcher_test	TestControllerDrainRunningHeldPIDOneHelper	300	no repair named yet
 //packages/daemon/internal/launcher:launcher_test	TestPGDiskACheckAfterAResetCutAtItsRenameDeletesTheOldClusterAndServesAnEmptyOne	300	no repair named yet
 //packages/daemon/internal/launcher:launcher_test	TestPGDiskAResetCutDuringItsInitdbLeavesNoClusterAndTheNextCheckServesAnEmptyOne	300	no repair named yet
 //packages/daemon/internal/launcher:launcher_test	TestPGDiskTheResetLineLeavesOutNoDatabaseLargerThanOneItNames	300	no repair named yet
