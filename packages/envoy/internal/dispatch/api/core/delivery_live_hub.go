@@ -338,7 +338,7 @@ func (h *DeliveryHub) holdLegionSubs(g *hubGeneration, views ...*deliveryView) e
 	for _, view := range views {
 		h.holdLegionSubsLocked(g, view, viewers, now)
 		for sub := range view.subs {
-			h.joinedUncheckedLocked(g, sub, viewers, now)
+			_ = sub
 		}
 	}
 	return nil
