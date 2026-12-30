@@ -410,7 +410,8 @@ func TestWordsOfThreeWritesAskTheNextGroupAndItsRouteOnceMore(t *testing.T) {
 	if err != nil || !slices.Equal(chosen, []string{changeIssue, resolveAsk, messageAgent}) || len(calls) != 5 {
 		t.Fatalf("three writes chose %v, %v in %d calls; want the change, the resolution, then the message, in 5 calls", chosen, err, len(calls))
 	}
-	if got := offered(t, calls[0].questions["count"]); !same(got, "0", "1", "2", "3", "4") || !strings.Contains(calls[0].questions["count"].Instructions, "How many different writes") {
+	if got := offered(t, calls[0].questions["count"]); !same(got, "0", "1", "2", "3", "4") || !strings.Contains(calls[0].questions["count"].Instructions, "How many different kinds of write") ||
+		!strings.Contains(calls[0].questions["count"].Instructions, "Count kinds of write, not records") {
 		t.Errorf("the first call asks the count of writes as %v, %q", got, calls[0].questions["count"].Instructions)
 	}
 	more := calls[3].questions["more"]

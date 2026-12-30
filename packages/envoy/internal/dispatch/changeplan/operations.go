@@ -47,15 +47,16 @@ const severalQuestion = "Does `request` ask the assistant for two or more differ
 	"one write, also when it asks for it on several records, when it asks for one write and a question that the assistant " +
 	"answers, and when it asks for no write."
 
-const countQuestion = "How many different writes in Dispatch does `request` ask the assistant to make? A question that the " +
-	"assistant answers is no write."
+const countQuestion = "How many different kinds of write in Dispatch does `request` ask the assistant to make? Count kinds " +
+	"of write, not records: one write made on several records, or one request that makes several like records, such as " +
+	"three new issues or a comment on each of two issues, is one write. A question that the assistant answers is no write."
 
 var writeCounts = map[string]string{
 	"0": "No write.",
-	"1": "One write, also one made on several records.",
-	"2": "Two different writes.",
-	"3": "Three different writes.",
-	"4": "Four or more different writes.",
+	"1": "One kind of write, also one made on several records or one that makes several like records.",
+	"2": "Two different kinds of write.",
+	"3": "Three different kinds of write.",
+	"4": "Four or more different kinds of write.",
 }
 
 const sessionMessage = "POST /api/v2/agents/{session_id}/messages"
