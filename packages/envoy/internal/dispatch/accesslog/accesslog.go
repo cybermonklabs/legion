@@ -312,18 +312,18 @@ func (t *Timing) AddRosterWait(waited time.Duration) {
 	}
 }
 
+// AddHorizonWait adds one wait of a since read for a safe horizon of the event log.
+func (t *Timing) AddHorizonWait(waited time.Duration) {
+	if t != nil {
+		t.horizonWait.Add(int64(waited))
+	}
+}
+
 // AddAccessCheck adds one authoritative grant read, or the setting of the rights it found on the
 // transaction, to the request's access-check time.
 func (t *Timing) AddAccessCheck(spent time.Duration) {
 	if t != nil {
 		t.accessCheck.Add(int64(spent))
-	}
-}
-
-// AddHorizonWait adds one wait of a since read for a safe horizon of the event log.
-func (t *Timing) AddHorizonWait(waited time.Duration) {
-	if t != nil {
-		t.horizonWait.Add(int64(waited))
 	}
 }
 
