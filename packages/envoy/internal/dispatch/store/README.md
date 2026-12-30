@@ -244,10 +244,15 @@ In its looks at rights, comments and owners it passes over the objects of Postgr
 It refuses default rights that differ from those that the declared `ALTER DEFAULT PRIVILEGES` statements give on an empty database.
 It reads no right on `schema_migrations` or `index_build_declarations`: those come from the runner after each run, and from the declared grants to `dispatch_app`.
 The dump leaves out everything else on those two tables too, so the cut refuses a replay where either is not as the runner makes it: one with a constraint, a row policy, a trigger, an index or a setting of its own; it can miss a change in the order of a table's columns, in its tablespace or in its access method.
+The dump leaves out the rows of those two tables too.
+The proof finds a row that a covered file adds to `schema_migrations` or deletes from it.
+Neither the cut nor the proof reads the rows of `index_build_declarations`, so a baseline loses unseen each row that a covered file writes there, and each one that the runner writes for a marked index build that the baseline covers.
 The proof compares the rights that `pg_dump` writes, those on `schema_migrations` and `index_build_declarations`, and the roles' settings in the database, in both of its halves.
+It does not compare a row policy, a constraint, an index or a trigger that a file above the cut puts on one of those two tables, so it misses one that such a file makes in only one of the databases.
 On those two tables it leaves out the columns that `dispatch_reader` may read, since the runner of each build that knows the role gives those itself.
+It also leaves out each right on a system column of those two tables, such as `ctid`.
 In the history half, the runner of an older source commit can make no `index_build_declarations`: the proof then compares no right on that table there, and its log says so.
-The upgrade half always compares them, because this build's runner makes the table in both of its databases.
+The upgrade half compares them, because this build's runner makes the table in both of its databases before any file runs; where a file drops it, the log says that its rights are not compared.
 A cut replays on copies of `template0`, and a shipped cut's exact bytes come back only on a server whose `template0` has the encoding `UTF8` and the libc collation `en_US.utf8`.
 Preserve the replayed files' index-build order because PostgreSQL breaks equal-cost plan ties in index OID order.
 `baseline prove` does not compare the order of an upgraded database's indexes, because an upgraded database builds a late migration of a lower version after those of higher versions; so a plan test on a fresh database does not settle which of two equal-cost indexes an upgraded one picks.
