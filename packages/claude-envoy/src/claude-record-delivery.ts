@@ -1746,7 +1746,7 @@ export async function moveOwedCards(
   if (sessionId === from.binding.sessionId) return
   const cards = (await from.read()).owed.filter(
     ({ identity, debt }) =>
-      debt.kind === "card" && !from.wasCarried(identity) && !from.wasStopped(identity),
+      debt.kind === "card" && !from.wasCarried(identity),
   )
   if (cards.length === 0) return
   await to.append(
