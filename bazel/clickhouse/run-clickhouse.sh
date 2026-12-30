@@ -21,6 +21,37 @@ if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
   fi
   if [[ ! -f "$restored" ]]; then
     restore=1
+    stop_read() {
+      trap '' HUP INT TERM
+      if [[ -n ${!:-} ]]; then
+        kill -TERM "$!" 2>/dev/null || :
+        wait "$!" 2>/dev/null || :
+      fi
+      exit "$1"
+    }
+    trap 'stop_read 129' HUP
+    trap 'stop_read 130' INT
+    trap 'stop_read 143' TERM
+    timeout -k 1s 8s bash -c '
+      trap "wait; exit 1" TERM
+      bytes=$(stat -Lc %s -- "$1") || exit 1
+      blocks=$(((bytes + 1048575) / 1048576))
+      span=$(((blocks + 15) / 16))
+      readers=()
+      for ((part = 0; part < 16; part++)); do
+        dd if="$1" of=/dev/null bs=1M skip=$((part * span)) count="$span" status=none &
+        readers+=("$!")
+      done
+      status=0
+      for reader in "${readers[@]}"; do
+        wait "$reader" || status=1
+      done
+      exit "$status"
+    ' bash "$runfiles/$CLICKHOUSE" &
+    if ! wait "$!" 2>/dev/null; then
+      (echo 'ClickHouse: could not finish reading the server program before startup' >&2) || :
+    fi
+    trap - HUP INT TERM
   fi
 fi
 cp -T --remove-destination -- "$runfiles/$CLICKHOUSE_CONFIG" "$dir/config.xml"
