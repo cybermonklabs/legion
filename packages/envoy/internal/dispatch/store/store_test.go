@@ -918,8 +918,16 @@ func TestMigrateSkipsVersionRecordedOutsideTheRunner(t *testing.T) {
 		t.Fatalf("read hand-recorded version 8: %v", err)
 	}
 
-	if err := store.MigrateThrough(ctx, 9); err != nil {
+	set, err := store.migrationSet()
+	if err != nil {
+		t.Fatalf("the store's migration set: %v", err)
+	}
+	applied, err := store.applyPending(ctx, set, pgmigrate.Through(9))
+	if err != nil {
 		t.Fatalf("migrate past a hand-recorded version: %v", err)
+	}
+	if want := []int{9}; !reflect.DeepEqual(applied, want) {
+		t.Errorf("the run applied versions %v, want %v", applied, want)
 	}
 	if recorded, want := recordedVersions(t, store), []int{1, 2, 3, 4, 5, 6, 7, 8, 9}; !reflect.DeepEqual(recorded, want) {
 		t.Errorf("recorded versions = %v, want %v", recorded, want)
