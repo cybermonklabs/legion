@@ -292,6 +292,34 @@ fn what_one_unit_made_is_an_input_of_the_next() {
     worker.end();
 }
 
+/// Nothing is there, and once the link leads to the directory in which the unit makes that file, nothing is there either, but the
+/// unit sees its own file then. So where the link leads is a question: for a look before that and after it, and also where the
+/// place is the unit's own.
+#[test]
+fn where_a_link_on_the_way_leads_is_a_question_whatever_is_at_its_end() {
+    for (name, orders, link, leads) in [
+        ("link-before", ["read l/m", "make d2/m"], "l", "d1"),
+        ("link-after", ["make d2/m", "read l/m"], "l", "d1"),
+        ("link-twice", ["read ll/m", "make d2/m"], "l", "d1"),
+        ("link-own", ["make d2/m", "read k/m"], "k", "d2"),
+    ] {
+        let (scratch, settings) = ready(name);
+        for dir in ["d1", "d2"] {
+            std::fs::create_dir(scratch.at.join(dir)).unwrap();
+        }
+        for (to, at) in [("d1", "l"), ("l", "ll"), ("d2", "k")] {
+            std::os::unix::fs::symlink(to, scratch.at.join(at)).unwrap();
+        }
+        let mut worker = start(&settings, &scratch.at);
+        for order in ["begin one", orders[0], orders[1], "end one"] {
+            assert_eq!(worker.ask(order), "ok", "{order}");
+        }
+        let facts = Lists::default().all(&worker.watched.seen("one", &[], &[]));
+        assert_eq!(asked(&facts, &Ask::Link(link.into())), Some(Got::Found(format!("link {leads}"))), "{name}");
+        worker.end();
+    }
+}
+
 #[test]
 fn what_was_shared_and_one_unit_changed_is_an_input_of_the_next() {
     let (scratch, settings) = ready("changed-by-another");

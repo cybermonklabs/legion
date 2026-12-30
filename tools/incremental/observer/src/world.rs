@@ -394,15 +394,20 @@ impl World {
         match state.owner(path, kind, target) {
             Owner::Own if kind != NAMES => {
                 state.use_own(path, who);
+                drop(state);
+                self.links_to(tid, path, kind);
                 return false;
             }
             Owner::Own if state.owned.is_alone_in(path, target) => {
                 state.use_own(path, who);
                 state.spans.targets[target].own_listed.insert(path.to_vec());
+                drop(state);
+                self.links_to(tid, path, kind);
                 return false;
             }
             Owner::Via(to) => {
                 drop(state);
+                self.links_to(tid, path, kind);
                 return self.ask(tid, &to, kind, look);
             }
             Owner::Own | Owner::Outside => {}
@@ -428,7 +433,18 @@ impl World {
         if let Some((kind, what)) = gap {
             state.spans.gap(target, kind, path, what);
         }
+        drop(state);
+        self.links_to(tid, path, kind);
         true
+    }
+
+    /// Asks where each link on the way to a path leads. Elsewhere there can be the same as here, and yet the unit makes something
+    /// there itself, before this look or after it, and sees that then.
+    fn links_to(&self, tid: i32, path: &[u8], kind: u8) {
+        // Where a link of `/proc` leads is of one process (`self`, `cwd`, a descriptor), so no other start can ask for it.
+        for at in answer::links(path, kind != LINK).iter().filter(|at| !at.starts_with(b"/proc/")) {
+            self.look_at(tid, at);
+        }
     }
 
     /// Asks what is at the end of a path and what is in it.
