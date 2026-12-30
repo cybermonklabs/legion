@@ -282,12 +282,30 @@ func startStepped(t *testing.T, h *hub, d *door, servers []string, unheld ...str
 	fake := clocktest.New(time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC))
 	c, seen := startCloser(t, h, d, fake, servers)
 	awaitHeld(t, c, unheld...)
-	fake.AwaitArmedAt(t, "the wait after the first dials", fake.Now().Add(redialWait))
-	fake.Advance(redialWait)
+	s := &stepped{Closer: c, fake: fake, door: d, seen: seen}
+	s.passWait(t)
 	if len(unheld) > 0 {
-		fake.AwaitArmedAt(t, "the pause of the dials", fake.Now().Add(redialPause))
+		for _, pause := range shorterPauses {
+			s.awaitPause(t, pause)
+			fake.Advance(pause)
+			s.passWait(t)
+		}
+		s.awaitPause(t, redialPause)
 	}
-	return &stepped{Closer: c, fake: fake, door: d, seen: seen}
+	return s
+}
+
+var shorterPauses = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second}
+
+func (s *stepped) passWait(t *testing.T) {
+	t.Helper()
+	s.fake.AwaitArmedAt(t, "the wait after the dials", s.fake.Now().Add(redialWait))
+	s.fake.Advance(redialWait)
+}
+
+func (s *stepped) awaitPause(t *testing.T, pause time.Duration) {
+	t.Helper()
+	s.fake.AwaitArmedAt(t, fmt.Sprintf("the pause of %s of the dials", pause), s.fake.Now().Add(pause))
 }
 
 func (s *stepped) look(t *testing.T, row Row, during func(), seconds ...[2]int) Report {
@@ -399,7 +417,7 @@ func TestTheCloserDialsUntilItHoldsEachServerAndWorksWithWhatItHas(t *testing.T)
 	h := startHub(t)
 	d := startDoor(t, h, func(dial int) string { return h.names[dial/2%2] })
 	s := startStepped(t, h, d, h.names, "n3")
-	tries := triesPerServer * len(h.names)
+	tries := triesPerServer * len(h.names) * (len(shorterPauses) + 1)
 	require.Equal(t, tries, d.dialled())
 	oneEach := func(names ...string) {
 		t.Helper()
@@ -424,23 +442,32 @@ func TestTheCloserDialsUntilItHoldsEachServerAndWorksWithWhatItHas(t *testing.T)
 	awaitHeld(t, s.Closer)
 	oneEach("n1", "n2", "n3")
 
-	s.fake.AwaitArmedAt(t, "the wait after the dials", s.fake.Now().Add(redialWait))
-	s.fake.Advance(redialWait)
+	s.passWait(t)
 	s.lose(t, "n1")
 	awaitHeld(t, s.Closer)
 	oneEach("n1", "n2", "n3")
+	s.passWait(t)
+
+	d.land(func(dial int) string { return h.names[dial/2%2] })
+	s.connectionTo("n3").Close()
+	awaitHeld(t, s.Closer, "n3")
+	s.passWait(t)
+	s.awaitPause(t, shorterPauses[0])
+}
+
+func (s *stepped) connectionTo(server string) *nats.Conn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.held[server]
 }
 
 func (s *stepped) lose(t *testing.T, server string) {
 	t.Helper()
-	s.mu.Lock()
-	conn := s.held[server]
-	s.mu.Unlock()
+	conn := s.connectionTo(server)
 	conn.Close()
 	testwait.Eventually(t, "the closer to hold another connection to "+server, func() bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.held[server] != nil && s.held[server] != conn
+		held := s.connectionTo(server)
+		return held != nil && held != conn
 	})
 }
 
