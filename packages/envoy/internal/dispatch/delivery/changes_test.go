@@ -294,7 +294,13 @@ func TestFreshnessOnlySettingsWritesLogNoChangeButNotify(t *testing.T) {
 			return sameTime(p.LastEventAt, eventAt) && sameTime(p.LastReconcileAt, reconciledAt) && p.LastError == nil
 		}},
 		{"RecordReconcileError", func() error { return RecordReconcileError(ctx, pool, "rate limited") }, func(p freshnessPayload) bool {
-			return sameTime(p.LastReconcileAt, reconciledAt) && p.LastError != nil && *p.LastError == "rate limited"
+			return sameTime(p.LastReconcileAt, reconciledAt) && p.LastError != nil && *p.LastError == "The last delivery reconcile failed."
+		}},
+		{"RecordEventAt beside an error", func() error { return RecordEventAt(ctx, pool) }, func(p freshnessPayload) bool {
+			return p.LastError != nil && *p.LastError == "The last delivery reconcile failed."
+		}},
+		{"RecordReconcileSuccess after an error", func() error { return RecordReconcileSuccess(ctx, pool, reconciledAt) }, func(p freshnessPayload) bool {
+			return p.LastError == nil
 		}},
 	}
 	for _, write := range writes {
@@ -545,25 +551,6 @@ func TestAPruneThatEndsAmongChangesOfOneTimeTakesTheEarlierOnes(t *testing.T) {
 		t.Fatalf("one batch took %d changes, %v; want 2", pruned, err)
 	}
 	requireIssueFacts(t, ctx, pool, "after a batch that ends among them", 3)
-}
-
-func TestTheFreshnessPayloadStaysUnderTheNotifyLimit(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	conn := listenConn(t, ctx, pool, "delivery_freshness")
-	for name, message := range map[string]string{
-		"control characters":   strings.Repeat("\x01", 5000),
-		"four-byte characters": strings.Repeat("\U0001F600", 5000),
-	} {
-		if err := RecordReconcileError(ctx, pool, message); err != nil {
-			t.Fatalf("RecordReconcileError with 5,000 %s: %v", name, err)
-		}
-		notification := nextNotification(t, conn, "the notification of 5,000 "+name)
-		if size := len(notification.Payload); size >= 8000 {
-			t.Fatalf("5,000 %s notified %d bytes, want under 8,000", name, size)
-		}
-	}
 }
 
 func TestEveryLoggedChangeNotifiesAtCommit(t *testing.T) {
