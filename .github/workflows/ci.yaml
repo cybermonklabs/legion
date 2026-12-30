@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 # A ready pull request's new head cancels an older first attempt. Reruns use a separate group so an
 # old rerun cannot replace a pending run for the current head: GitHub replaces a waiting run even when
@@ -188,6 +189,8 @@ jobs:
           path: .worktrees/source
           fetch-depth: 1
           persist-credentials: false
+
+      - uses: ./.worktrees/source/.github/actions/rerun-gate
 
       - name: Find the comparison base
         env:
@@ -708,9 +711,9 @@ jobs:
         run: |
           set -euo pipefail
           trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"' EXIT
-          if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
-            source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
-            PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 3590
+          if [[ -f "$PWD/.github/scripts/ci-build-and-test.sh" ]]; then
+            source "$PWD/.github/scripts/ci-build-and-test.sh"
+            PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 30
             bazel() { ci_bazel_run "$@"; }
           else
             mkdir -p "$BEP_DIR"
@@ -802,6 +805,7 @@ jobs:
           fi
           if [[ -n $collect_parts ]]; then phases=(); fi
           result=0
+          result=3
           for phase in "${phases[@]}"; do
             status=0
             if [[ $phase == test-build ]]; then
