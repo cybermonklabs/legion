@@ -146,6 +146,8 @@ type startupState struct {
 	waitCancel       func()
 	waitMergeReads   func()
 	waitMergeBot     func()
+	upkeepStopped    <-chan struct{}
+	embeddingStopped <-chan struct{}
 	stopGitHubRate   func()
 	exitAfterIntakes func()
 	announcer        *startup.Announcer
@@ -156,6 +158,7 @@ type startupState struct {
 }
 
 type startupWakes struct {
+	upkeep                                            <-chan struct{}
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
 	ciServing                                         <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}

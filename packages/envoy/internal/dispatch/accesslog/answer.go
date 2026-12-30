@@ -28,8 +28,8 @@ const (
 	// Aborted is a plain abort, by http.ErrAbortHandler or a failed write: the row keeps the
 	// status sent and reads aborted=true.
 	Aborted
-	// ClientClosed is a request its client closed (MarkClosedByClient): the row reads
-	// StatusClientClosed and no aborted.
+	// ClientClosed is a request its client closed (MarkClosedByClient, MarkClientEnded): the row
+	// reads StatusClientClosed and no aborted.
 	ClientClosed
 	// ReadDeadline is a read that the read deadline ended before its header, answered with the
 	// boundary's 503: the row reads cut=read_deadline in place of a past-time read's source, and
@@ -77,10 +77,15 @@ type answerLine struct {
 	shares   *Shares
 }
 
-func observeAnswer(w http.ResponseWriter) *AnswerObservation {
+type boundary interface {
+	AnswerObservation() *AnswerObservation
+	BeginLastFlush()
+}
+
+func boundaryOf(w http.ResponseWriter) boundary {
 	for w != nil {
-		if answer, ok := w.(interface{ AnswerObservation() *AnswerObservation }); ok {
-			return answer.AnswerObservation()
+		if answer, ok := w.(boundary); ok {
+			return answer
 		}
 		layer, ok := w.(interface{ Unwrap() http.ResponseWriter })
 		if !ok {

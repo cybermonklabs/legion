@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
@@ -175,7 +177,7 @@ type recorder struct {
 	browserTiming                                    bool
 	browserTimingID                                  string
 	request                                          context.Context
-	closedByClient                                   bool
+	closedByClient                                   atomic.Bool
 	hijacked                                         bool
 	flushed                                          bool
 	cut                                              CutSource
@@ -276,6 +278,7 @@ type Timing struct {
 	rosterWait  atomic.Int64
 	horizonWait atomic.Int64
 	githubCalls atomic.Int64
+	accessCheck atomic.Int64
 }
 
 // TimingOf is the Timing of the request whose line ctx carries, or nil for a context that carries
@@ -317,6 +320,14 @@ func (t *Timing) AddRosterWait(waited time.Duration) {
 func (t *Timing) AddHorizonWait(waited time.Duration) {
 	if t != nil {
 		t.horizonWait.Add(int64(waited))
+	}
+}
+
+// AddAccessCheck adds one authoritative grant read, or the setting of the rights it found on the
+// transaction, to the request's access-check time.
+func (t *Timing) AddAccessCheck(spent time.Duration) {
+	if t != nil {
+		t.accessCheck.Add(int64(spent))
 	}
 }
 
@@ -384,7 +395,7 @@ func (rec *recorder) startResponse(status int) {
 	if rec.observer != nil {
 		rec.streaming = streams(status, rec.Header())
 	}
-	if !rec.browserTiming || rec.closedByClient || rec.request.Err() != nil {
+	if !rec.browserTiming || rec.closedByClient.Load() || rec.request.Err() != nil {
 		return
 	}
 	if status != http.StatusNotModified && (status < http.StatusOK || status >= http.StatusMultipleChoices) {
@@ -642,7 +653,11 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	if !resolved {
 		caller = callerFacts{kind: KindAnonymous}
 	}
-	answer := observeAnswer(w)
+	bounded := boundaryOf(w)
+	var answer *AnswerObservation
+	if bounded != nil {
+		answer = bounded.AnswerObservation()
+	}
 	if answer != nil && answer.Route == "" {
 		answer.Route = route
 	}
@@ -682,8 +697,11 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 		completed = true
 		return
 	}
+	if bounded != nil {
+		bounded.BeginLastFlush()
+	}
 	err := rec.FlushError()
-	if err == nil || errors.Is(err, http.ErrNotSupported) || rec.closedByClient || MarkClosedByClient(rec) {
+	if err == nil || errors.Is(err, http.ErrNotSupported) || rec.closedByClient.Load() || MarkClosedByClient(rec) {
 		completed = true
 		return
 	}
@@ -903,7 +921,33 @@ func LogID(ctx context.Context) string {
 // handler's goroutine, once the handler has written its answer, as the mark is set there.
 func MarkedClosedByClient(ctx context.Context) bool {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
-	return rec != nil && rec.closedByClient
+	return rec != nil && rec.closedByClient.Load()
+}
+
+// ClientEnded reports whether ctx has itself ended canceled, carries a request's line, and that
+// request's own context has ended canceled: its client ended it while its handler ran
+// (MarkClosedByClient), or net/http did once the handler returned. A context no request made, one
+// Detached masks, and a context.WithoutCancel of the request's context, which carries its line
+// but never ends, answer false. A child of that last one, which the server cancels itself, answers
+// true once the client has left. A request that the read deadline ended (ErrReadDeadline) answers
+// false.
+func ClientEnded(ctx context.Context) bool {
+	if ctx.Err() != context.Canceled {
+		return false
+	}
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	return rec != nil && endedByClient(rec.request)
+}
+
+// MarkClientEnded marks the line of ctx's request closed by its client when ClientEnded(ctx): the
+// client ended the request while a statement ran on ctx, so the line says StatusClientClosed
+// whatever that statement then answers, a result included, and whatever the handler then writes.
+// store's request-abort handler calls it, on pgx's context-watcher goroutine, when it takes over
+// such a statement; the mark is an atomic, so the line reads it from the handler's goroutine.
+func MarkClientEnded(ctx context.Context) {
+	if ClientEnded(ctx) {
+		ctx.Value(callerKey{}).(*recorder).closedByClient.Store(true)
+	}
 }
 
 // Detached returns ctx with its request's recorder masked, so a caller resolved on it names no
@@ -1525,7 +1569,7 @@ func markClosedByClient(w http.ResponseWriter) *recorder {
 	if rec.timedOut() {
 		return nil
 	}
-	rec.closedByClient = true
+	rec.closedByClient.Store(true)
 	if rec.answer != nil {
 		rec.answer.Record(ClientClosed)
 	}
@@ -1536,23 +1580,28 @@ const closedByClientMessage = "dispatch: request closed by its client"
 
 // ClosedByClient reports whether err failed the request w answers because the request's own
 // client closed it before the answer (a page that navigated away, a closed tab, a search the bar
-// replaced): err is context.Canceled and the client ended the request (MarkClosedByClient). When
-// it did, the request's line says StatusClientClosed and one debug line stands in for the warning
-// or error line a failure writes, written to the logger the request's line goes to (HandlerOn);
-// for a Part, the line and the logger are its request's, and that request's handler marks the
-// line. The caller still answers the request as it answers any other failure, so a client that
-// only half-closed its side and still reads gets the error rather than an empty 200 that would
-// read as success (net/http ends the request's context on that half-close too). Any other failure
-// that reaches a request its client also ended, as a dependency's answer can land together with
-// the close, is that failure and reports false; so does a cancel the client did not cause - a
-// handler's own context, the server's lifetime - which leaves the request's context live, the read
-// deadline (ClosedByClientOrDeadline), a cancel at or after the deadline a stream recorded
-// (Stream.Deadline), which is the server's timeout, and a writer that hides the request's
-// (api.keyedAnswer). The debug line carries no part of err: its chain carries whatever the request
-// wrapped it in, the caller's own identity among it, and the request line already names the route
-// and the caller (CodeQL go/clear-text-logging).
+// replaced): err is context.Canceled, a 57014 (query_canceled) or pgconn.ErrConnClosed, and the
+// client ended the request (MarkClosedByClient). Whether a 57014 came from the server's cancel of
+// the statement (store's request-abort handler) or from the statement's own bound, which can end
+// it while that cancel is on its way, the request's own context decides, as store.ClientLeft's
+// does. pgconn.ErrConnClosed is what a statement answers on a connection that handler closed
+// because it did not keep it, whatever context the request ran the statement on.
+// When it did, the request's line says StatusClientClosed and one debug line stands in for the
+// warning or error line a failure writes, written to the logger the request's line goes to
+// (HandlerOn); for a Part, the line and the logger are its request's, and that request's handler
+// marks the line. The caller still answers the request as it answers any other failure, so a
+// client that only half-closed its side and still reads gets the error rather than an empty 200
+// that would read as success (net/http ends the request's context on that half-close too). Any
+// other failure that reaches a request its client also ended, as a dependency's answer can land
+// together with the close, is that failure and reports false; so does a cancel the client did not
+// cause - a handler's own context, the server's lifetime - which leaves the request's context
+// live, the read deadline (ClosedByClientOrDeadline), a cancel at or after the deadline a stream
+// recorded (Stream.Deadline), which is the server's timeout, and a writer that hides the
+// request's (core.KeyedAnswer). The debug line carries no part of err: its chain carries whatever
+// the request wrapped it in, the caller's own identity among it, and the request line already
+// names the route and the caller (CodeQL go/clear-text-logging).
 func ClosedByClient(w http.ResponseWriter, err error) bool {
-	if !errors.Is(err, context.Canceled) {
+	if !endedWithItsContext(err) {
 		return false
 	}
 	rec := markClosedByClient(w)
@@ -1565,20 +1614,30 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 
 // ClosedByClientOrDeadline reports what ClosedByClient reports, and also true where err failed the
 // request w answers because the answer boundary's read deadline ended its context: err is
-// ErrReadDeadline, or context.Canceled on a request whose context ended with that cause. A guard
-// of an error line calls it, so neither a client's close nor the deadline writes one. The deadline
+// ErrReadDeadline, or one of the errors ClosedByClient takes on a request whose context ended with
+// that cause. A guard of an error line calls it, so neither a client's close nor the deadline
+// writes one. The deadline
 // marks no client close and writes no debug line: the boundary answers the request with its 503.
 func ClosedByClientOrDeadline(w http.ResponseWriter, err error) bool {
 	if errors.Is(err, ErrReadDeadline) {
 		return true
 	}
-	if !errors.Is(err, context.Canceled) {
+	if !endedWithItsContext(err) {
 		return false
 	}
 	if rec, _ := requestRecorder(w); rec != nil && EndedByReadDeadline(rec.request) {
 		return true
 	}
 	return ClosedByClient(w, err)
+}
+
+func endedWithItsContext(err error) bool {
+	return errors.Is(err, context.Canceled) || queryCanceled(err) || errors.Is(err, pgconn.ErrConnClosed)
+}
+
+func queryCanceled(err error) bool {
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pgErr.Code == pgerrcode.QueryCanceled
 }
 
 // Member writes the line of one member of a read of several single reads (api's
@@ -1668,6 +1727,10 @@ const (
 	fieldHorizonWaitMS = "horizon_wait_ms"
 
 	fieldGitHubCalls = "github_calls"
+
+	fieldAccessCheckMS = "access_check_ms"
+
+	fieldAccessCheckNS = "access_check_ns"
 
 	fieldCommit = "commit"
 
@@ -1775,10 +1838,13 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	inboxQuoted, inboxQuotedSet := rec.inboxQuoted, rec.inboxQuotedSet
 	ciHeads, ciHeadsSet := rec.ciHeads, rec.ciHeadsSet
 	rec.mu.Unlock()
-	closedByClient, deadlineCut, readDeadline := rec.closedByClient, false, false
+	closedByClient, deadlineCut, readDeadline := rec.closedByClient.Load(), false, false
 	writeMS := int64(0)
 	hasWriteMS := false
 	if rec.answer != nil {
+		if closedByClient {
+			rec.answer.Record(ClientClosed)
+		}
 		outcome := rec.answer.Outcome
 		closedByClient, deadlineCut, readDeadline = outcome == ClientClosed, outcome == DeadlineCut, outcome == ReadDeadline
 		aborted = outcome != Answered && !closedByClient && !readDeadline
@@ -1820,7 +1886,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	database := time.Duration(rec.timing.database.Load())
 	lineKind, lineID, lineCredential := caller.lineFields()
-	attrs := make([]slog.Attr, 0, 26)
+	attrs := make([]slog.Attr, 0, 28)
 	attrs = append(attrs,
 		slog.String(fieldMethod, Clip(r.Method)),
 		slog.String(fieldRoute, rec.route),
@@ -1842,6 +1908,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		slog.Int64(fieldGitHubCalls, rec.timing.githubCalls.Load()),
 		slog.String(fieldCommit, rec.commit),
 	)
+	if spent := rec.timing.accessCheck.Load(); spent > 0 {
+		attrs = append(attrs, slog.Int64(fieldAccessCheckMS, time.Duration(spent).Milliseconds()), slog.Int64(fieldAccessCheckNS, spent))
+	}
 	if readShape != "" {
 		attrs = append(attrs, slog.String(fieldReadShape, readShape))
 	}
@@ -1913,7 +1982,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if logID != "" {
 		attrs = append(attrs, slog.String(fieldLogID, logID))
 	}
-	if caller.kind == KindUser && status == http.StatusCreated && !aborted {
+	if caller.kind == KindUser && !aborted {
 		if uploadArtifactID != "" {
 			attrs = append(attrs, slog.String(fieldUploadSource, contracts.DispatchFilePickerUploadSource), slog.String(fieldArtifactID, uploadArtifactID), slog.Int(fieldArtifactVersion, uploadArtifactVersion))
 		}

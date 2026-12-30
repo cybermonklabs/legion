@@ -7,10 +7,12 @@
 // request, and both at a hijack, where the upgraded protocol's own limits take over. Nothing is
 // armed before an answer commits. At commitment the boundary arms the answer's write deadline,
 // and, where the request body has not reached io.EOF, its read deadline: the answer's due, or an
-// inner layer's earlier read deadline that the layer has not lifted. A download and an event
-// stream arm again before each write and each flush, the boundary's last flush included, so what
-// net/http sends after the handler returns goes out under a deadline that has not passed. An
-// abort sets both deadlines to the moment it aborts.
+// inner layer's earlier read deadline that the layer has not lifted. A download arms again before
+// each write and each flush. An event stream arms again where a frame begins, and the writes and
+// the flush of that frame share the budget. Each flush after the handler returns, the access
+// log's and then the boundary's own, arms both kinds again, so that flush and what net/http
+// sends after it go out under a deadline that has not passed. An abort sets both deadlines to
+// the moment it aborts.
 //
 // A GET or HEAD also has a read deadline, counted on the boundary's clock from the moment the
 // boundary receives it (Bounds.Read). It ends the request's context with a cause of its own
@@ -56,7 +58,8 @@ const (
 	Whole Kind = iota
 	// Download gives each write and flush a fresh budget without bounding the whole answer.
 	Download
-	// EventStream gives each write and flush of its frames a fresh budget.
+	// EventStream gives each frame, from BeginFrame to its flush, one fresh budget. The first
+	// frame's budget starts when its header is committed.
 	EventStream
 	// Upgrade shares a whole answer's budget until its connection is hijacked; the upgraded
 	// protocol then owns the connection's deadlines.
@@ -136,7 +139,8 @@ func Declare(w http.ResponseWriter, kind Kind) {
 	}
 }
 
-// BeginFrame arms an event stream's write budget for the frame it begins.
+// BeginFrame starts the write budget of the event stream's next frame, which each write and flush
+// up to the next BeginFrame shares.
 func BeginFrame(w http.ResponseWriter) {
 	if answer := find(w); answer != nil {
 		answer.beginFrame()
@@ -336,6 +340,9 @@ func (w *writer) finish(r *http.Request, recovered any, panics *metrics.Counter)
 	answered := recovered == nil || w.answerPanic(r, recovered, panics)
 	if answered && w.hijacked == nil && w.err == nil {
 		w.flushLast(r.Method == http.MethodHead)
+		if w.err != nil && errors.Is(r.Context().Err(), context.Canceled) {
+			w.observation.Record(accesslog.ClientClosed)
+		}
 	}
 	w.releaseHeld()
 	w.observation.ReturnedAt = returned
@@ -385,7 +392,7 @@ func (w *writer) answerPanic(r *http.Request, recovered any, panics *metrics.Cou
 	}
 	panics.Inc([2]string{"answer", label})
 	route := cmp.Or(w.observation.Route, r.Pattern, "unmatched")
-	cmp.Or(w.options.Logger, slog.Default()).Error("dispatch: a handler panicked", "method", accesslog.Clip(r.Method), "route", accesslog.Clip(route), "panic", accesslog.Clip(fmt.Sprint(recovered)), "stack", string(debug.Stack()))
+	cmp.Or(w.options.Logger, slog.Default()).Error("dispatch: a handler panicked", "method", accesslog.Clip(r.Method), "route", accesslog.Clip(route), "panic", fmt.Sprint(recovered), "stack", string(debug.Stack()))
 	return answered
 }
 
@@ -424,7 +431,16 @@ func (w *writer) flushLast(head bool) {
 		w.WriteHeader(http.StatusOK)
 	}
 	w.setLength(head)
+	w.BeginLastFlush()
 	_ = w.FlushError()
+}
+
+// BeginLastFlush gives a flush made after the handler returned a budget of its own on an event
+// stream, whose last frame's budget can have passed by then.
+func (w *writer) BeginLastFlush() {
+	if w.kind == EventStream {
+		_ = w.armFresh()
+	}
 }
 
 func (w *writer) AnswerObservation() *accesslog.AnswerObservation { return &w.observation }
@@ -441,7 +457,7 @@ func (w *writer) beginFrame() {
 	if w.kind != EventStream {
 		panic("httpanswer: frame on a non-event answer")
 	}
-	_ = w.arm()
+	_ = w.armFresh()
 }
 
 func (w *writer) due(now time.Time) time.Time {
@@ -457,11 +473,15 @@ func (w *writer) due(now time.Time) time.Time {
 }
 
 func (w *writer) arm() error {
-	if w.err != nil {
-		return w.err
+	if w.kind == Download {
+		return w.armFresh()
 	}
-	if w.observation.Status == 0 || (w.kind != Download && w.kind != EventStream) {
-		return nil
+	return w.err
+}
+
+func (w *writer) armFresh() error {
+	if w.err != nil || w.observation.Status == 0 {
+		return w.err
 	}
 	return w.armWrite(w.due(w.options.Clock.Now()))
 }

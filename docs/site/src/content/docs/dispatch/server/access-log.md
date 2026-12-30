@@ -76,7 +76,7 @@ The handler declares another answer kind before header commitment:
   It has no total duration bound.
   An error, JSON or 304 answer on the same route remains whole.
 
-- Each write and each flush of an event stream's frame (the going-request and going-run streams, and the model-draft streams of a Rewrite and a Define) has its own 10 s budget.
+- Each frame of an event stream (the going-request and going-run streams, and the model-draft streams of a Rewrite and a Define) has one 10 s budget, which starts where the frame begins and covers its writes and its flush.
   The stream has no total duration bound, and a pause between its frames cuts nothing.
 
 - The unpaged issue listing (`GET /api/v1/issues` streamed) ends every write at its own bound, counted from the listing's start.
@@ -179,7 +179,7 @@ The line reads one outcome of the answer: of the ones that happened, the highest
 
 4. the read deadline's 503: `"status":503` and `"cut":"read_deadline"`, with no `aborted`;
 
-5. a client close the handler marked: `499`, with no `aborted`;
+5. a client close that the handler marked, or that ended one of the request's database statements: `499`, with no `aborted`;
 
 6. an abort with `http.ErrAbortHandler` or a failed write: the sent status and `"aborted":true`.
 

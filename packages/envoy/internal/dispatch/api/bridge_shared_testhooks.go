@@ -77,6 +77,8 @@ type BroadcastTargetForTest = broadcastTarget
 
 var BuildGoingCatalogueForTest = buildGoingCatalogue
 
+var CallerHeaderValueForTest = callerHeaderValue
+
 var CallerRuleAuthForTest = callerRuleAuth
 
 var CallerRuleScopesForTest = callerRuleScopes
@@ -947,6 +949,8 @@ func ServerSocketAccessForTest(v *server) *store.AccessChanges { return &v.Socke
 
 func ServerSocketCheckBoundForTest(v *server) *time.Duration { return &v.SocketCheckBound }
 
+func ServerSocketHandlersForTest(v *server) *duty.Work { return &v.SocketHandlers }
+
 var ServerStartEventsSubscriptionForTest = (*server).startEventsSubscription
 
 func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, step int) {
@@ -1019,7 +1023,7 @@ var SweepGoingRequestsForTest = sweepGoingRequests
 
 var SweepRequestKeysForTest = sweepRequestKeys
 
-const TaggedAnswerCacheControlForTest = taggedAnswerCacheControl
+const TaggedAnswerCacheControlForTest = core.TaggedAnswerCacheControl
 
 type TaskGateResultFieldsForTest struct {
 	Basis      workflowstore.MergeEvidenceBasis

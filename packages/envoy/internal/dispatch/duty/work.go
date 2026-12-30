@@ -57,6 +57,20 @@ func (w *Work) Go(first func(), rest ...func()) bool {
 	return true
 }
 
+// GoHeld starts work for a caller that runs on a place w already counts, and counts it on a place
+// of its own. Stop does not refuse it, since the work it belongs to was admitted before. It panics
+// where w counts nothing.
+func (w *Work) GoHeld(work func()) {
+	w.mu.Lock()
+	if w.running == 0 {
+		w.mu.Unlock()
+		panic("duty: Work.GoHeld with no work running")
+	}
+	w.running++
+	w.mu.Unlock()
+	w.launch(work)
+}
+
 func (w *Work) launch(work func()) {
 	go func() {
 		defer w.Done()

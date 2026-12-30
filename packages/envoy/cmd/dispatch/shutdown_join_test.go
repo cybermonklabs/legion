@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -222,7 +223,15 @@ func TestThePlannedShutdownKeepsThePoolsOpenWhileTheAPIsJoinIsHeld(t *testing.T)
 	joining, release := make(chan struct{}), make(chan struct{})
 	releaseJoin := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(releaseJoin)
+	var stopped atomic.Bool
+	state.background.Stop = func() {
+		router.background.Stop()
+		stopped.Store(true)
+	}
 	state.background.Wait = func() {
+		if !stopped.Load() {
+			t.Error("shutdown waits for the API's work with its admission still open")
+		}
 		close(joining)
 		<-release
 		router.background.Wait()

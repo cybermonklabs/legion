@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -144,6 +146,43 @@ func TestARelatedCheckRefusedItsReadWorkersAnswersAtOnce(t *testing.T) {
 			t.Fatalf("the check refused its read workers waited %s before it answered, want none", waited)
 		}
 	})
+}
+
+func TestARouteRosterReadWhoseFetchIsRefusedAnswersAtOnce(t *testing.T) {
+	t.Parallel()
+	for _, stopped := range []struct {
+		name string
+		work func(served *api.ServerForTest) *duty.Work
+	}{
+		{"the read workers", func(served *api.ServerForTest) *duty.Work { return &served.ReadWork }},
+		{"the detached work", api.ServerDetachedForTest},
+	} {
+		for _, awaitStorage := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s stopped, storage awaited %t", stopped.name, awaitStorage), func(t *testing.T) {
+				t.Parallel()
+				testwait.Bubble(t, func(t testing.TB) {
+					served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
+					stopped.work(served).Stop()
+					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+					defer cancel()
+					roster, err := core.QueuedRouteRosterFinishForTest(&core.QueuedRouteRosterForTest{}, ctx, served.Server, awaitStorage)
+					if err != nil {
+						t.Fatalf("the read answered %v, want an unreachable roster", err)
+					}
+					if roster.Answered || roster.Reason != model.RouteReasonUnreachable || !errors.Is(roster.Err, core.ErrShuttingDown) {
+						t.Fatalf("the read answered answered=%t reason=%q err=%v, want an unreachable roster for %v",
+							roster.Answered, roster.Reason, roster.Err, core.ErrShuttingDown)
+					}
+					if core.RosterCacheFetchForTest(api.ServerRostersForTest(served)) != nil {
+						t.Fatal("the refused fetch stands as the running one, so each later read waits on it")
+					}
+					if apitest.WorkRunning(api.ServerDetachedForTest(served)) {
+						t.Fatal("the refused fetch left the detached work busy, so the server's stop never ends")
+					}
+				})
+			})
+		}
+	}
 }
 
 func TestTheStopOfAdmissionRefusesEveryServerWorkerAndSettlesItsResult(t *testing.T) {

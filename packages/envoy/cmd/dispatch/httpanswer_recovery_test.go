@@ -85,6 +85,35 @@ func requireRecoveredPanic(t *testing.T, server *httptest.Server, path, encoding
 	return text
 }
 
+func TestTheProductionServerCountsAPanicOnItsMetrics(t *testing.T) {
+	t.Parallel()
+	state := &startupState{met: metrics.New()}
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", state.met.Handler())
+	mux.HandleFunc("/panic", func(http.ResponseWriter, *http.Request) { panic("a handler's panic") })
+	server := httptest.NewUnstartedServer(nil)
+	server.Config = state.httpServer(mux, nil)
+	server.Start()
+	defer server.Close()
+	for _, read := range []struct {
+		path, want string
+		status     int
+	}{
+		{"/panic", "internal server error", http.StatusInternalServerError},
+		{"/metrics", httpanswer.HandlerPanicsMetric + `{answer="500"} 1`, http.StatusOK},
+	} {
+		response, err := server.Client().Get(server.URL + read.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil || response.StatusCode != read.status || !strings.Contains(string(body), read.want) {
+			t.Fatalf("GET %s = %d %v, want %d with %q:\n%s", read.path, response.StatusCode, err, read.status, read.want, body)
+		}
+	}
+}
+
 func requirePanicLine(t *testing.T, logged string) {
 	t.Helper()
 	var lines []string

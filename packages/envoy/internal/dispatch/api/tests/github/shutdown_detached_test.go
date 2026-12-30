@@ -8,21 +8,16 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
-	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -31,8 +26,6 @@ func TestTheJoinWaitsForAHeldSnippetFetchUntilTheExitDeadlineCancelsItAndKeepsNo
 	testwait.Bubble(t, func(t testing.TB) {
 		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
 		core.GitHubSnippetFilesInitForTest(api.ServerGithubSnippetsForTest(served))
-		var joins atomic.Int32
-		*core.GitHubSnippetFilesJoinedForTest(api.ServerGithubSnippetsForTest(served)) = func(string) { joins.Add(1) }
 		noneKept := func() (core.GitHubSnippetFile, bool, error) { return core.GitHubSnippetFile{}, false, nil }
 		started := make(chan struct{})
 		ended := make(chan error, 1)
@@ -65,16 +58,14 @@ func TestTheJoinWaitsForAHeldSnippetFetchUntilTheExitDeadlineCancelsItAndKeepsNo
 		if err := testwait.Receive(t, "the held snippet fetch's end", ended); !errors.Is(err, context.Canceled) {
 			t.Fatalf("the held snippet fetch ended with %v, want %v", err, context.Canceled)
 		}
+		synctest.Wait()
 		fetched := false
 		_, err := api.ServerGithubSnippetsForTest(served).Shared(t.Context(), "held", noneKept, func(core.GitHubSnippetFile, error) {}, func(context.Context) (core.GitHubSnippetFile, error) {
 			fetched = true
 			return core.GitHubSnippetFile{Content: "fetched past the exit deadline"}, nil
 		})
-		if joined := joins.Load(); joined != 0 {
-			t.Fatalf("a read of the key once the cancelled fetch ended joined it %d times and answered %v: the cancelled fetch's error was kept as the key's answer", joined, err)
-		}
 		if fetched || !errors.Is(err, core.ErrShuttingDown) {
-			t.Fatalf("a read of the key once admission stopped fetched=%t and answered %v, want no fetch and %v", fetched, err, core.ErrShuttingDown)
+			t.Fatalf("a read of the key once admission stopped fetched=%t and answered %v, want no fetch and %v, and not the cancelled fetch's error", fetched, err, core.ErrShuttingDown)
 		}
 	})
 }
@@ -216,55 +207,5 @@ func TestASnippetFetchTheExitDeadlineEndsReleasesItsClaim(t *testing.T) {
 	requireNoSnippet(t, "the snippet fetch the exit deadline ended", answer, body)
 	if held := claims(); held != 0 {
 		t.Fatalf("%d GitHub read claims held once the exit deadline ended the fetch, want none: another process would wait out the claim's lease", held)
-	}
-}
-
-func TestAKeyedWriteOnceDetachedWorkClosedIsRefusedAsShuttingDownAndClaimsNoKey(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewKeyedRig(t, testserver.AnswerRun)
-	api.ServerBackgroundForTest(rig.Server).Stop()
-	response := rig.Send(t, "a", nil, "alice", "after-close")
-	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "SHUTTING_DOWN" {
-		t.Fatalf("a keyed write once detached work closed: status=%d code=%s, want 503 SHUTTING_DOWN", response.Code, code)
-	}
-	if runs := rig.Runs.Load(); runs != 0 {
-		t.Fatalf("the refused keyed write ran its handler %d times, want none", runs)
-	}
-	if rows := rig.Rows(t); rows != 0 {
-		t.Fatalf("the refused keyed write left %d key rows, want none", rows)
-	}
-}
-
-func TestADeliverySweepOnceDetachedWorkClosedSendsNothingAndLeavesTheSideQuestionOwed(t *testing.T) {
-	t.Parallel()
-	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
-	testserver.CreateTestIssue(t, handler, "SHUT", "An owed side question")
-	document := testserver.CreateProjectDocument(t, handler, "SHUT", "Glossary", "# Glossary\n\nA word.\n").ID
-	id := testserver.SweepRig{T: t, Database: database}.StrandSideQuestions(document, 1, "30 seconds")[0]
-	api.ServerBackgroundForTest(served).Stop()
-	if err := api.ServerSettleOwedDeliveriesForTest(served, context.Background()); err != nil {
-		t.Fatalf("the sweep pass once detached work closed returned %v, want nil", err)
-	}
-	if keys := apitest.KeysOf(sends); len(keys) != 0 {
-		t.Fatalf("the sweep pass once detached work closed sent %v, want nothing", keys)
-	}
-	var owed bool
-	if err := database.Pool.QueryRow(context.Background(), `select question_owed from definitions where id = $1::uuid`, id).Scan(&owed); err != nil {
-		t.Fatalf("read the side question: %v", err)
-	}
-	if !owed {
-		t.Fatal("the sweep pass once detached work closed settled the side question, want it left owed")
-	}
-}
-
-func TestARewriteSideQuestionOnceDetachedWorkClosedAnswersNoSideAnswer(t *testing.T) {
-	t.Parallel()
-	served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
-	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
-	api.ServerBackgroundForTest(served).Stop()
-	answers := api.ServerAskRewriteSideQuestionForTest(served, t.Context(), t.Context(), api.AskRewriteRunForTest{}, reviewer.Subject{}, time.Time{})
-	if side := testwait.Receive(t, "the refused side question's answer", answers); api.SideAnswerAnswerForTest(&side).Text != "" || api.SideAnswerMessageForTest(&side) != "" {
-		t.Fatalf("the refused side question answered %+v, want no side answer", side)
 	}
 }

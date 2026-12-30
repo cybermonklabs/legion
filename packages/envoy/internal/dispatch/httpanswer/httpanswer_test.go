@@ -352,6 +352,85 @@ func TestTheBoundarySetsAReadDeadlineOnABodyNotReadToItsEnd(t *testing.T) {
 	}
 }
 
+func TestAFramesWritesAndItsFlushShareOneBudget(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
+	const bound = 10 * time.Second
+	fake := clocktest.New(start)
+	recorder := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	frame := func(w http.ResponseWriter) {
+		BeginFrame(w)
+		for range 2 {
+			fake.Advance(time.Second)
+			_, _ = io.WriteString(w, "data: a frame in two writes\n\n")
+		}
+		fake.Advance(time.Second)
+		_ = http.NewResponseController(w).Flush()
+	}
+	Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		Declare(w, EventStream)
+		w.WriteHeader(http.StatusOK)
+		_ = http.NewResponseController(w).Flush()
+		frame(w)
+		frame(w)
+		fake.Advance(time.Minute)
+	}), Options{Clock: fake, Bounds: Bounds{EventFrame: bound}}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/events", nil))
+	want := []time.Time{start.Add(bound), start.Add(bound), start.Add(3*time.Second + bound), start.Add(66*time.Second + bound)}
+	if !slices.EqualFunc(recorder.deadlines, want, time.Time.Equal) {
+		t.Fatalf("write deadlines = %v, want %v: one at the header, one where each frame begins and one at the boundary's last flush", recorder.deadlines, want)
+	}
+}
+
+type pacedConnection struct {
+	*httptest.ResponseRecorder
+	clock     *clocktest.Fake
+	perSecond int
+	deadline  time.Time
+}
+
+func (c *pacedConnection) SetWriteDeadline(at time.Time) error {
+	c.deadline = at
+	return nil
+}
+
+func (c *pacedConnection) Write(p []byte) (int, error) {
+	c.clock.Advance(time.Duration(len(p)) * time.Second / time.Duration(c.perSecond))
+	if c.clock.Now().After(c.deadline) {
+		return 0, os.ErrDeadlineExceeded
+	}
+	return c.ResponseRecorder.Write(p)
+}
+
+func TestASteadyClientGetsADownloadThatOutlastsItsBound(t *testing.T) {
+	t.Parallel()
+	const bound = 20 * time.Second
+	body := strings.Repeat("x", 1<<20)
+	fake := clocktest.New(time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC))
+	began := fake.Now()
+	connection := &pacedConnection{ResponseRecorder: httptest.NewRecorder(), clock: fake, perSecond: 10 << 10}
+	Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		Declare(w, Download)
+		w.WriteHeader(http.StatusOK)
+		if n, err := io.WriteString(w, body); err != nil {
+			t.Errorf("the download's one write was cut after %d of %d bytes: %v", n, len(body), err)
+		}
+	}), Options{Clock: fake, Bounds: Bounds{Download: bound}}).ServeHTTP(connection, httptest.NewRequest(http.MethodGet, "/file", nil))
+	if took := fake.Now().Sub(began); took < 2*bound || connection.Body.Len() != len(body) {
+		t.Fatalf("the client got %d of %d bytes in %v, want all of them, over more than two bounds of %v", connection.Body.Len(), len(body), took, bound)
+	}
+}
+
+func TestTheLoggedPanicHoldsItsWholeValue(t *testing.T) {
+	t.Parallel()
+	logged := &logtest.Buffer{}
+	joined := "joined read: " + strings.Repeat("x", 8<<10) + " stack of the read that panicked"
+	handler := Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(joined) }), Options{Logger: slog.New(slog.NewTextHandler(logged, nil))})
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/joined", nil))
+	if !strings.Contains(logged.String(), joined) {
+		t.Fatalf("the panic's line does not hold its whole value: %.600s", logged.String())
+	}
+}
+
 type timingOutBody struct{ timedOut bool }
 
 func (b *timingOutBody) Read(p []byte) (int, error) {

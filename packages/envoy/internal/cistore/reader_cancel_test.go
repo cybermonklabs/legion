@@ -3,6 +3,7 @@ package cistore
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+const natsFrame = "github.com/nats-io/nats%2ego."
 
 type heldReaderOpen struct {
 	nats.JetStreamContext
@@ -62,9 +65,9 @@ func TestCanceledColdBindNeverInstallsAnAbandonedReader(t *testing.T) {
 		testwait.ReceiveInCleanup(t, "the cold bind to join", joined)
 	})
 	id := testwait.Receive(t, "the cold bind to start", ids)
-	testwait.UntilPolling(t, 10*time.Millisecond, "the cold bind to wait in OpenReader", func() (string, bool) {
-		trace, _ := goroutinetest.Trace(id)
-		return trace, strings.Contains(trace, "cistore.OpenReader")
+	testwait.UntilPolling(t, 10*time.Millisecond, "the cold bind's own bucket open to run in OpenReader", func() ([]string, bool) {
+		opens := goroutinetest.StartedBy(id)
+		return opens, slices.ContainsFunc(opens, func(trace string) bool { return strings.Contains(trace, "bus.OpenKeyValue(") })
 	})
 	cancel()
 	select {
@@ -78,9 +81,9 @@ func TestCanceledColdBindNeverInstallsAnAbandonedReader(t *testing.T) {
 	}
 	testnats.RequireLockHeld(t, conn)
 	release()
-	testwait.Until(t, "the abandoned bucket open to return after the publisher lock is released", func() ([]uint64, bool) {
-		ids := goroutinetest.Running("cistore.OpenReader.func1")
-		return ids, len(ids) == 0
+	testwait.Until(t, "the abandoned bucket open to return after the publisher lock is released", func() ([]string, bool) {
+		opens := goroutinetest.StartedBy(id)
+		return opens, len(opens) == 0
 	})
 	reader.binding <- struct{}{}
 	if reader.reader != nil || reader.conn != nil {
@@ -115,9 +118,10 @@ func TestOpenReaderBoundsTheSecondHandleOpenOnTheCallerContext(t *testing.T) {
 	}}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	done, joined := make(chan error, 1), make(chan struct{})
+	ids, done, joined := make(chan uint64, 1), make(chan error, 1), make(chan struct{})
 	go func() {
 		defer close(joined)
+		ids <- goroutinetest.ID()
 		_, err := OpenReader(ctx, conn, js)
 		done <- err
 	}()
@@ -127,9 +131,9 @@ func TestOpenReaderBoundsTheSecondHandleOpenOnTheCallerContext(t *testing.T) {
 		release()
 		testwait.ReceiveInCleanup(t, "the reader open to join", joined)
 	})
-	testwait.Until(t, "the second handle open to wait behind the publisher lock", func() ([]uint64, bool) {
-		ids := goroutinetest.Running("bus.wrapKeyValue")
-		return ids, len(ids) > 0
+	id := testwait.Receive(t, "the reader open to start", ids)
+	testwait.Until(t, "this open's second handle to wait behind the publisher lock", func() (string, bool) {
+		return goroutinetest.LockWaitUnder(id, natsFrame, "bus.wrapKeyValue")
 	})
 	cancel()
 	select {
@@ -177,9 +181,10 @@ func TestSettlerHeadCancellationBoundsTheLockedMaxAgeRead(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	done, joined := make(chan error, 1), make(chan struct{})
+	ids, done, joined := make(chan uint64, 1), make(chan error, 1), make(chan struct{})
 	go func() {
 		defer close(joined)
+		ids <- goroutinetest.ID()
 		_, _, err := reader.Head(ctx, h.owner, h.repo, h.number, h.sha)
 		done <- err
 	}()
@@ -189,9 +194,9 @@ func TestSettlerHeadCancellationBoundsTheLockedMaxAgeRead(t *testing.T) {
 		release()
 		testwait.ReceiveInCleanup(t, "the head read to join", joined)
 	})
-	testwait.Until(t, "the MaxAge read to wait on the publisher's held lock", func() ([]uint64, bool) {
-		ids := goroutinetest.Running("bus.KeyValue.ReadStreamState")
-		return ids, len(ids) > 0
+	id := testwait.Receive(t, "the head read to start", ids)
+	testwait.Until(t, "this read's MaxAge read to wait on the publisher's held lock", func() (string, bool) {
+		return goroutinetest.LockWaitUnder(id, natsFrame, "bus.KeyValue.ReadStreamState")
 	})
 	cancel()
 	select {
