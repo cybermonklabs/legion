@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const deployListing = "GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs"
@@ -1194,6 +1195,55 @@ func TestAnInFlightMergeWhoseReceiptWouldHideNewerFactsIsJudgedAgain(t *testing.
 	}
 	if got := requests.between(readBeforeDuplicate, requests.mark()); len(got) != 0 {
 		t.Errorf("the handled duplicate made GitHub requests %v, want none", got)
+	}
+}
+
+func TestAnInFlightMergeDeletesAnOlderRowAndKeepsTheWinningReceipt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	ctx = withDeliveryID(ctx, "delivery-42")
+	handle := func(client *githubapp.Client) (bool, error) {
+		return NewAttributor().storeMergedDelivery(ctx, clock.Real(), pool, client, settings, deployMergePayload(42), 42, nil)
+	}
+
+	held, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, held)
+	if err := lockHeadLinkReadOf(ctx, held, deliveryRepo, 42); err != nil {
+		t.Fatalf("hold the pull request head lock: %v", err)
+	}
+
+	older := populationMergeClient(t, "non-task", func() {}, nil)
+	olderDone := make(chan struct{})
+	t.Cleanup(func() { <-olderDone })
+	go func() {
+		defer close(olderDone)
+		if stored, err := handle(older); err != nil || !stored {
+			t.Errorf("the older handler stored the merge = %t, %v, want true, nil", stored, err)
+		}
+	}()
+	// The older write's transaction starts before the other handler reads.
+	// Release it during that read so its row and receipt commit first.
+	waitFor(t, func() bool { return advisoryWaiter(t, ctx, pool) }, func() string {
+		return "the older handler did not reach the head lock before the other handler read"
+	})
+	finishOlder := sync.OnceFunc(func() {
+		if err := held.Commit(ctx); err != nil {
+			t.Errorf("release the pull request head lock: %v", err)
+			return
+		}
+		testwait.Receive(t, "the older handler to finish its write", olderDone)
+	})
+	newer := populationMergeClient(t, "task", finishOlder, nil)
+	stored, err := handle(newer)
+	if left := mergeOf42Stored(t, ctx, pool); stored || err != nil || left {
+		t.Fatalf("the in-flight handler answered %t, %v with row left = %t, want the older row deleted without a retry", stored, err, left)
+	}
+	if claimed, err := effectClaimed(ctx, pool, effectPullRequest); err != nil || !claimed {
+		t.Errorf("the receipt after the guarded delete is present = %t, %v, want true, nil", claimed, err)
 	}
 }
 
