@@ -400,3 +400,27 @@ export function refuseCut(verdict: CutVerdict, range?: HostCoverageRange) {
   if (verdict.hosts.length > 0) throw new HostCoverageError(verdict.hosts, verdict.waitedMs, range);
   throw new SessionCoverageError(verdict.sessions);
 }
+
+/**
+ * The guard's words for each of `asked` whose rows at the cut `verdict` does not prove, keyed by
+ * `keyOf`: a host refusal leaves every session asked unproven, since the guard then checks no
+ * session; a session refusal leaves that session alone unproven.
+ */
+export function unprovenSessions(
+  verdict: CutVerdict,
+  asked: readonly SessionKey[],
+  keyOf: (host: string, sessionId: string) => string
+): Map<string, string> {
+  if (verdict.proven) return new Map();
+  if (verdict.hosts.length > 0) {
+    const reason = new HostCoverageError(verdict.hosts, verdict.waitedMs).message;
+    return new Map(asked.map(({ host, sessionId }) => [keyOf(host, sessionId), reason]));
+  }
+  const reasons = Map.groupBy(verdict.sessions, ({ host, sessionId }) => keyOf(host, sessionId));
+  return new Map(
+    [...reasons].map(([key, rows]) => [
+      key,
+      `The transcript store changed this session after the cut (${rows.map(({ reason }) => reason).join(", ")}).`,
+    ])
+  );
+}

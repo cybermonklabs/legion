@@ -50,7 +50,7 @@ import {
 } from "./contract";
 import { readGraded } from "./graded";
 import { readMerges, time } from "./merges";
-import { idleModelCostSql, messagesInWindowSql } from "./message-presence";
+import { idleModelCostSql, messagesInWindowSql, messagesUnprovenSql } from "./message-presence";
 import { experimentSurface, hourMs, timedCallsThrough } from "./storage";
 import type { ExperimentRead } from "./window";
 
@@ -125,6 +125,8 @@ const unrecordedText = (sessions: number) =>
   `sessions with no model or tool call in the window and no complete transcript read proving they were idle (${sessionCount(sessions)})`;
 const messagesWithoutCallsText = (sessions: number) =>
   `sessions with messages and no model or tool call in the window (${sessionCount(sessions)})`;
+const unprovenText = (sessions: number) =>
+  `sessions whose messages at the cut the transcript store did not prove (${sessionCount(sessions)})`;
 const shortWorkText = (sessions: number) =>
   `work certification does not cover all the time ${sessionCount(sessions)} may have been active in the window`;
 const shortCoverageText = (sessions: number) => {
@@ -203,6 +205,7 @@ export type CallGap = {
   negative: number;
   unrecorded: number;
   messagesWithoutCalls: number;
+  unproven: number;
 };
 const noGap = (): CallGap => ({
   unpriced: 0,
@@ -210,19 +213,27 @@ const noGap = (): CallGap => ({
   negative: 0,
   unrecorded: 0,
   messagesWithoutCalls: 0,
+  unproven: 0,
 });
 
-/** The cause for a member left without a model call by the call search. */
+/**
+ * The cause for a member left without a model call by the call search. `unproven` holds the cut
+ * guard's words when the message read asked for the member's messages and could not prove them:
+ * the member then has no message answer, neither idle nor with messages.
+ */
 export function callGapKind({
   tools,
   idle,
   messages,
+  unproven = null,
 }: {
   tools: number;
   idle: number;
   messages: number;
-}): "uncosted" | "messagesWithoutCalls" | "unrecorded" | null {
+  unproven?: string | null;
+}): "uncosted" | "unproven" | "messagesWithoutCalls" | "unrecorded" | null {
   if (tools) return "uncosted";
+  if (unproven !== null) return "unproven";
   if (idle) return null;
   return messages ? "messagesWithoutCalls" : "unrecorded";
 }
@@ -261,25 +272,35 @@ export function* readMissingCallGaps(
         tools: number;
         idle: number;
         messages: number;
+        unproven: string | null;
       },
       Bindings
     >(
       `${ids}, calls AS MATERIALIZED (${calls})
        SELECT i.host, i.session_id AS sessionId, i.role, i.tools,
          CASE WHEN NOT i.tools THEN ${idleModelCostSql(db, "i")} ELSE 0 END AS idle,
-         CASE WHEN NOT i.tools THEN ${messagesInWindowSql(db, "i")} ELSE 0 END AS messages
+         CASE WHEN NOT i.tools THEN ${messagesInWindowSql(db, "i")} ELSE 0 END AS messages,
+         CASE WHEN NOT i.tools THEN ${messagesUnprovenSql(db, "i")} END AS unproven
        FROM calls i
        WHERE (i.tools AND NOT i.modelBefore) OR (NOT i.tools AND NOT i.model)`
     )
     .all({ fromTrimNs: 0, toTrimNs: 0, ...bindings })) {
     const gap = callGapKind(facts);
-    if (gap !== null) yield { host, sessionId, role, gap };
+    if (gap === "unproven" && facts.unproven !== null)
+      yield { host, sessionId, role, gap, words: facts.unproven };
+    else if (gap !== null) yield { host, sessionId, role, gap };
   }
 }
 
+/**
+ * The reader's words for a cost left unknown by `gap`. The cut guard's words for the unproven
+ * sessions (`guardWords`) pass through verbatim after them; for one session they are its only
+ * words, since an unproven session has no model call to price.
+ */
 function costGap(
-  { unpriced, uncosted, negative, unrecorded, messagesWithoutCalls }: CallGap,
-  scope: "window" | "role" | "session" | "others"
+  { unpriced, uncosted, negative, unrecorded, messagesWithoutCalls, unproven }: CallGap,
+  scope: "window" | "role" | "session" | "others",
+  guardWords: Iterable<string> = []
 ): string | null {
   const session = scope === "session";
   const causes = [
@@ -306,20 +327,31 @@ function costGap(
             : messagesWithoutCallsText(messagesWithoutCalls),
         ]
       : []),
+    ...(unproven > 0 && !session ? [unprovenText(unproven)] : []),
   ];
-  if (causes.length === 0) return null;
+  const words = [...new Set(guardWords)].join(" ");
+  if (causes.length === 0) return words === "" ? null : words;
   const text = hostList.format(causes);
-  if (scope === "window") return `The window has ${text}, so the model cost is unknown.`;
-  if (scope === "others") return `the other sessions have ${text}`;
-  return `this ${scope} has ${text}`;
+  const reason =
+    scope === "window"
+      ? `The window has ${text}, so the model cost is unknown.`
+      : scope === "others"
+        ? `the other sessions have ${text}`
+        : `this ${scope} has ${text}`;
+  if (words === "") return reason;
+  return scope === "window" ? `${reason} ${words}` : `${reason}. ${words}`;
 }
 
 /**
  * Why a session's cost is unknown, in the reader's words, or null when it has no gap: the one
- * wording of each gap, for a session of a role's top and for one the top leaves out.
+ * wording of each gap, for a session of a role's top and for one the top leaves out. `guardWords`
+ * are the cut guard's words for an unproven session.
  */
-export function sessionCostReason(gap: Partial<CallGap>): string | null {
-  return costGap({ ...noGap(), ...gap }, "session");
+export function sessionCostReason(
+  gap: Partial<CallGap>,
+  guardWords: Iterable<string> = []
+): string | null {
+  return costGap({ ...noGap(), ...gap }, "session", guardWords);
 }
 
 function callCoverage(costed: Extract<CostedHours, { state: "partial" }>, read?: ExperimentRead) {
@@ -880,6 +912,10 @@ export function readExperimentWithCost(
     for (const sum of [totalGap, gapOf(roleGaps, role), gapOf(gaps, `${host}\u0000${sessionId}`)])
       sum[cause] += n;
   };
+  // The cut guard's words for the unproven sessions of the window (""), of each role and of each
+  // session, which pass through verbatim beside the reader's own words.
+  const guardWords = new Map<string, Set<string>>();
+  const wordsOf = (key: string) => guardWords.get(key) ?? [];
   if (callsRead.state === "costed") {
     for (const row of db
       .query<
@@ -904,13 +940,16 @@ export function readExperimentWithCost(
       if (row.unpriced > 0) addGap(row.host, row.sessionId, row.role, "unpriced", row.unpriced);
       if (row.negative > 0) addGap(row.host, row.sessionId, row.role, "negative", row.negative);
     }
-    for (const { host, sessionId, role, gap } of readMissingCallGaps(
+    for (const { host, sessionId, role, gap, words } of readMissingCallGaps(
       db,
       ids,
       { ...callBindings, costFrom: read.from - hourMs },
       labelPeriods
     )) {
       addGap(host, sessionId, role, gap);
+      if (words !== undefined)
+        for (const key of ["", `role\u0000${role}`, `session\u0000${host}\u0000${sessionId}`])
+          guardWords.set(key, (guardWords.get(key) ?? new Set()).add(words));
     }
   }
   const globalRefusal = callsRead.state === "costed" ? null : callsReadReason(callsRead, read);
@@ -923,7 +962,7 @@ export function readExperimentWithCost(
         ? callsReadReason({ state: "notRead", hosts: [host] }, read, held)
         : gap === undefined
           ? null
-          : sessionCostReason(gap));
+          : sessionCostReason(gap, wordsOf(`session\u0000${key}`)));
     return shownCost(costs.get(key) ?? 0, reason);
   };
   const roleCost = (role: string): Total => {
@@ -935,7 +974,7 @@ export function readExperimentWithCost(
         ? callsReadReason({ state: "notRead", hosts }, read, held)
         : gap === undefined
           ? null
-          : costGap(gap, "role"));
+          : costGap(gap, "role", wordsOf(`role\u0000${role}`)));
     return shownCost(roleUsd.get(role) ?? 0, reason);
   };
 
@@ -1087,7 +1126,8 @@ export function readExperimentWithCost(
               ? "Tool time and model cost are unknown because Experiment membership is unknown."
               : (toolHoldDetail ?? callsReadReason(costed, read, held)),
           };
-  const costReason = tools.state === "costed" ? costGap(totalGap, "window") : tools.reason;
+  const costReason =
+    tools.state === "costed" ? costGap(totalGap, "window", wordsOf("")) : tools.reason;
   const roundedCost =
     costReason === null
       ? canonicalCost([...costs.values()].reduce((sum, value) => sum + value, 0))

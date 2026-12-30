@@ -7,6 +7,7 @@ import {
   surfaceGenerationRead,
   writeSurfaces,
 } from "../../model/surface-steps";
+import { cutHostsSql, cutSessionsSql } from "../../sources/cut-guard";
 import { type Params, StoreIncompleteError, type StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 import {
@@ -49,6 +50,14 @@ class TranscriptStore {
   }
 
   reader: StoreReader = async function* (this: TranscriptStore, sql, params, decode) {
+    // The cut guard finds every host committed and no session changed, so these tests see only
+    // the message reads; the guard's refusals have their own tests.
+    if (sql === cutHostsSql) {
+      for (const host of params.hosts as string[])
+        yield decode({ host, state: "committed", loads: 1, batch: 1, at: 1, block: 1, hash: "1" });
+      return;
+    }
+    if (sql === cutSessionsSql({ messages: true })) return;
     const tag = /\/\* (experiment:messages:\w+) \*\//.exec(sql)?.[1];
     if (tag === undefined) throw new Error(`Unexpected store read: ${sql.slice(0, 60)}`);
     this.asked.push({ tag, params });
@@ -196,7 +205,12 @@ function scene() {
     "rig-d": complete,
     "rig-e": null,
   };
-  return { model, store, coverage, step: [experimentMessageRefresh(store.reader)] };
+  return {
+    model,
+    store,
+    coverage,
+    step: [experimentMessageRefresh(store.reader, { openLoadWait: null })],
+  };
 }
 
 describe("the proof that a member with no model call and no tool call was idle", () => {

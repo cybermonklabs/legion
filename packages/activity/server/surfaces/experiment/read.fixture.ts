@@ -3,6 +3,7 @@ import { type Model, openModel } from "../../model";
 import { sessionSpans } from "../../model/session-spans";
 import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import { iso, withSelection } from "../../selection";
+import { cutHostsSql, cutSessionsSql } from "../../sources/cut-guard";
 import type { StoreReader } from "../../sources/store";
 import type { Experiment } from "./contract";
 import { migrations } from "./index";
@@ -82,16 +83,38 @@ export const prepared = (
     reason,
   ]);
 
-/** Publishes the store's committed message hours through the Experiment refresh step. */
+/**
+ * Publishes the store's committed message hours through the Experiment refresh step. The cut
+ * guard finds every host committed unless `guard` names a host with a load open at the cut
+ * (`open`) or a session the store changed after it (`changed`); it refuses at once.
+ */
 export async function publishMessages(
   model: Model,
-  messages: readonly { host: string; sessionId: string; at: number; committedAt: number }[] = []
+  messages: readonly { host: string; sessionId: string; at: number; committedAt: number }[] = [],
+  guard: {
+    open?: readonly string[];
+    changed?: readonly { host: string; sessionId: string; reason: string }[];
+  } = {}
 ) {
   const cut = { ...day, observedAt: day.to + 300_000, previous: null };
   const reader: StoreReader = async function* (sql, params, decode) {
-    if (sql !== messageHoursSql) throw new Error("Expected the first read of message hours.");
     const hosts = params.hosts as string[];
     const sessions = params.sessions as string[];
+    if (sql === cutHostsSql) {
+      for (const host of hosts) {
+        yield decode({ host, state: "committed", loads: 1, batch: 1, at: 1, block: 1, hash: "1" });
+        if (guard.open?.includes(host))
+          yield decode({ host, state: "open", loads: 1, batch: 2, at: 2, block: 0, hash: "" });
+      }
+      return;
+    }
+    if (sql === cutSessionsSql({ messages: true })) {
+      for (const row of guard.changed ?? [])
+        if (hosts.some((host, i) => host === row.host && sessions[i] === row.sessionId))
+          yield decode(row);
+      return;
+    }
+    if (sql !== messageHoursSql) throw new Error("Expected the first read of message hours.");
     for (const message of messages)
       if (
         message.committedAt < Number(params.observedAt) &&
@@ -108,7 +131,7 @@ export async function publishMessages(
   const steps = await prepareSurfaces(
     model.db,
     surfaceGenerationRead(model.db, "experiment_memberships"),
-    [experimentMessageRefresh(reader)],
+    [experimentMessageRefresh(reader, { openLoadWait: null })],
     cut,
     new AbortController().signal,
     budgetMs

@@ -1,6 +1,13 @@
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import type { Migration, RefreshStep, SurfaceStepContext, WriteGeneration } from "../../model";
+import {
+  type CutGuard,
+  cutGuard,
+  type OpenLoadWait,
+  openLoadWait,
+  unprovenSessions,
+} from "../../sources/cut-guard";
 import type { Params, StoreReader } from "../../sources/store";
 import type { ReadCut, SessionKey } from "../../sources/types";
 
@@ -16,6 +23,9 @@ export const experimentMessageSurface = "experiment-messages";
  * message of it has no time (`untimed`); `experiment_message_hours` holds each UTC hour in which
  * the store holds a committed message of such a session, of any kind; `experiment_message_read`
  * holds the generation, the observation and the window end (`through`) of the last kept read.
+ * `experiment_message_unproven` names each member session whose messages the last read asked for
+ * but the cut guard did not prove, with the guard's words (`reason`); such a session is not in the
+ * census.
  */
 export const experimentMessageMigrations: readonly Migration[] = [
   {
@@ -35,6 +45,15 @@ export const experimentMessageMigrations: readonly Migration[] = [
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
         generation_id TEXT NOT NULL, observed_at INTEGER NOT NULL, through INTEGER NOT NULL
       ) STRICT;
+    `,
+  },
+  {
+    id: "experiment.022",
+    sql: `
+      CREATE TABLE experiment_message_unproven (
+        host TEXT NOT NULL, session_id TEXT NOT NULL, reason TEXT NOT NULL CHECK (reason != ''),
+        PRIMARY KEY (host, session_id)
+      ) WITHOUT ROWID, STRICT;
     `,
   },
 ];
@@ -207,8 +226,20 @@ async function readHours(
  * until a later refresh reads it. A read that fails or ends short fails the step: the core keeps
  * the last write and records why, and `idleModelCostSql` is false while the kept read is not of
  * the current generation.
+ *
+ * The message read gives a session's messages at the cut only where the cut guard
+ * (`server/sources/cut-guard.ts`) proves them: a source not proved complete is not ready, never
+ * "no message". Each host has its own guard, checked before the first read of its sessions and
+ * again after the last read. A host the guard refuses leaves each of its sessions asked unproven,
+ * and a session the store changed after the cut leaves that session alone unproven. An unproven
+ * session leaves the census and keeps the guard's words (`messagesUnprovenSql`) until a later
+ * refresh reads it. A guard check that finds only open loads waits for them to commit as
+ * `openLoadWait` says (`null`: refuse at once).
  */
-export function experimentMessageRefresh(store: StoreReader): RefreshStep {
+export function experimentMessageRefresh(
+  store: StoreReader,
+  { openLoadWait: wait = openLoadWait }: { openLoadWait?: OpenLoadWait | null } = {}
+): RefreshStep {
   return {
     surface: experimentMessageSurface,
     async prepare(cut: ReadCut, signal, { db, last, budgetEndsAt }): Promise<WriteGeneration> {
@@ -250,20 +281,49 @@ export function experimentMessageRefresh(store: StoreReader): RefreshStep {
       });
       const unread = members.filter(({ host, sessionId }) => !census.has(keyOf(host, sessionId)));
       const queue = [...again, ...later, ...unread];
+      const guards = new Map<string, CutGuard>();
       const read: SessionKey[] = [];
       const rows: HourRow[] = [];
       for (let start = 0; start < queue.length; start += messageReadKeys) {
         if (Date.now() >= budgetEndsAt - fillReserveMs) break;
         const keys = queue.slice(start, start + messageReadKeys);
-        rows.push(...(await readHours(store, keys, windowStart, observedAt, signal)));
+        const refused = new Set<string>();
+        for (const [host, own] of Map.groupBy(keys, ({ host }) => host)) {
+          const guard =
+            guards.get(host) ??
+            cutGuard(store, {
+              observedAt,
+              depends: { messages: true },
+              ...(wait === null ? {} : { wait }),
+            });
+          guards.set(host, guard);
+          if (!(await guard.before(own, signal)).proven) refused.add(host);
+        }
+        // A host refused before the read cannot be proven, so the read does not ask for its sessions.
+        const asked = keys.filter(({ host }) => !refused.has(host));
+        if (asked.length > 0)
+          rows.push(...(await readHours(store, asked, windowStart, observedAt, signal)));
         read.push(...keys);
       }
+      const unproven = new Map<string, string>();
+      const readByHost = Map.groupBy(read, ({ host }) => host);
+      for (const [host, guard] of guards)
+        for (const [key, reason] of unprovenSessions(
+          await guard.after(signal),
+          readByHost.get(host) ?? [],
+          keyOf
+        ))
+          unproven.set(key, reason);
+      const proven = read.filter(({ host, sessionId }) => !unproven.has(keyOf(host, sessionId)));
+      const provenRows = rows.filter(
+        ({ host, sessionId }) => !unproven.has(keyOf(host, sessionId))
+      );
       const reread = new Set(read.map(({ host, sessionId }) => keyOf(host, sessionId)));
       const keep = JSON.stringify(
         current
           .filter(({ host, sessionId }) => {
             const key = keyOf(host, sessionId);
-            return !changed.has(key) || reread.has(key);
+            return (!changed.has(key) || reread.has(key)) && !unproven.has(key);
           })
           .map(({ host, sessionId }) => [host, sessionId])
       );
@@ -285,7 +345,7 @@ export function experimentMessageRefresh(store: StoreReader): RefreshStep {
           [windowStart]
         );
         const untimed = new Set(
-          rows.flatMap((row) => (row.hour === null ? [keyOf(row.host, row.sessionId)] : []))
+          provenRows.flatMap((row) => (row.hour === null ? [keyOf(row.host, row.sessionId)] : []))
         );
         const clear = writer.query(
           "DELETE FROM experiment_message_hours WHERE host = ? AND session_id = ?"
@@ -295,14 +355,23 @@ export function experimentMessageRefresh(store: StoreReader): RefreshStep {
            VALUES (?, ?, ?, ?)
            ON CONFLICT (host, session_id) DO UPDATE SET read_from = excluded.read_from, untimed = excluded.untimed`
         );
-        for (const { host, sessionId } of read) {
+        for (const { host, sessionId } of proven) {
           clear.run(host, sessionId);
           session.run(host, sessionId, windowStart, untimed.has(keyOf(host, sessionId)) ? 1 : 0);
         }
         const hour = writer.query(
           "INSERT OR IGNORE INTO experiment_message_hours (host, session_id, hour) VALUES (?, ?, ?)"
         );
-        for (const row of rows) if (row.hour !== null) hour.run(row.host, row.sessionId, row.hour);
+        for (const row of provenRows)
+          if (row.hour !== null) hour.run(row.host, row.sessionId, row.hour);
+        writer.run("DELETE FROM experiment_message_unproven");
+        const unprovenRow = writer.query(
+          "INSERT INTO experiment_message_unproven (host, session_id, reason) VALUES (?, ?, ?)"
+        );
+        for (const { host, sessionId } of read) {
+          const reason = unproven.get(keyOf(host, sessionId));
+          if (reason !== undefined) unprovenRow.run(host, sessionId, reason);
+        }
         writer.run(
           `INSERT INTO experiment_message_read (singleton, generation_id, observed_at, through)
            VALUES (1, ?1, ?2, ?3)
@@ -319,6 +388,7 @@ const proofColumns: Record<string, readonly string[]> = {
   experiment_message_sessions: ["host", "session_id", "read_from", "untimed"],
   experiment_message_hours: ["host", "session_id", "hour"],
   experiment_message_read: ["singleton", "generation_id", "observed_at", "through"],
+  experiment_message_unproven: ["host", "session_id", "reason"],
   surface_preparations: ["surface", "generation_id"],
   generation: ["id"],
   coverage: ["source", "host", "complete_through"],
@@ -388,4 +458,20 @@ export function messagesInWindowSql(db: Database, alias: string): string {
         AND mw_h.hour > $from - ${hourMs} AND mw_h.hour < $to
     )
   ))`;
+}
+
+/**
+ * The SQL value of the cut guard's words for the session `<alias>.host, <alias>.session_id` when
+ * the kept message read of the current generation asked for its messages and the guard did not
+ * prove them, else NULL. Such a session is in no census, so neither proof above holds for it, and
+ * these words say why. Without this model's tables, it is `NULL`.
+ */
+export function messagesUnprovenSql(db: Database, alias: string): string {
+  const a = checkedAlias(alias);
+  if (!proofTablesPresent(db)) return "NULL";
+  return `(SELECT mu_u.reason FROM generation mu_g
+    JOIN experiment_message_read mu_r ON mu_r.generation_id = mu_g.id
+    JOIN surface_preparations mu_p ON mu_p.surface = '${experimentMessageSurface}'
+      AND mu_p.generation_id = mu_g.id
+    JOIN experiment_message_unproven mu_u ON mu_u.host = ${a}.host AND mu_u.session_id = ${a}.session_id)`;
 }

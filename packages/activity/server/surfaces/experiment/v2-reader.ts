@@ -666,6 +666,7 @@ function readSessions(
     { usd: number; unpriced: number; negative: number; calls: number }
   >();
   const callGaps = new Map<string, keyof CallGap>();
+  const guardWords = new Map<string, string>();
   if (callsReason === null) {
     for (const row of db
       .query<
@@ -709,13 +710,15 @@ function readSessions(
           calls: row.calls,
         });
     }
-    for (const { host, sessionId, gap } of readMissingCallGaps(
+    for (const { host, sessionId, gap, words } of readMissingCallGaps(
       db,
       ids,
       { ...callBindings, costFrom: read.from - hourMs },
       labelPeriods
-    ))
+    )) {
       callGaps.set(sessionKey(host, sessionId), gap);
+      if (words !== undefined) guardWords.set(sessionKey(host, sessionId), words);
+    }
   }
 
   const bySession = new Map<string, MemberRow[]>();
@@ -779,13 +782,17 @@ function readSessions(
       : guardedSplit(splits.get(key), parts ?? zeroParts(), statesNs, toolRows);
     const cost = costs.get(key);
     const gap = callGaps.get(key);
+    const words = guardWords.get(key);
     const costReason =
       callsReason ??
-      sessionCostReason({
-        negative: cost?.negative ?? 0,
-        unpriced: cost?.unpriced ?? 0,
-        ...(gap === undefined ? {} : { [gap]: 1 }),
-      });
+      sessionCostReason(
+        {
+          negative: cost?.negative ?? 0,
+          unpriced: cost?.unpriced ?? 0,
+          ...(gap === undefined ? {} : { [gap]: 1 }),
+        },
+        words === undefined ? [] : [words]
+      );
     const cut = cutNotes.get(key);
     // A session's calls are figures of its hours (API design: each session-hour row gives
     // `model_calls` and `unpriced`), so a cut that leaves its hours unknown leaves them unknown.

@@ -98,7 +98,7 @@ test("an item read sends the same statements for 20 sessions as for 2", async ()
   // The comparison reads ten items, so a statement per session would make it grow with the
   // experiment until it misses the route's deadline.
   expect([await itemStatements(two), await itemStatements(twenty)]).toEqual([
-    { status: 200, statements: 72 },
-    { status: 200, statements: 72 },
+    { status: 200, statements: 90 },
+    { status: 200, statements: 90 },
   ]);
 });

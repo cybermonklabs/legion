@@ -11,11 +11,11 @@ import { envoyFilter } from "../../model/envoy-publishers";
 import { ceilMs, type ExactWindow, floorMs } from "../../model/time-ns";
 import { type SessionInput, type Span, splitSession } from "../../model/time-split";
 import {
-  type CutVerdict,
   cutGuard,
   type OpenLoadWait,
   openLoadWait,
   refuseCut,
+  unprovenSessions,
 } from "../../sources/cut-guard";
 import {
   HostCoverageError,
@@ -219,25 +219,6 @@ async function answer<T>(
 
 const keyOf = (host: string, sessionId: string) => JSON.stringify([host, sessionId]);
 const floorHour = (ms: number) => Math.floor(ms / hourMs) * hourMs;
-
-/**
- * The guard's words for each session of `asked` whose rows at the cut `verdict` does not prove: a
- * host refusal leaves every session of the read unproven, since the guard then checks no session.
- */
-function unproven(verdict: CutVerdict, asked: readonly string[]): Map<string, string> {
-  if (verdict.proven) return new Map();
-  if (verdict.hosts.length > 0) {
-    const reason = new HostCoverageError(verdict.hosts, verdict.waitedMs).message;
-    return new Map(asked.map((key) => [key, reason]));
-  }
-  const reasons = Map.groupBy(verdict.sessions, ({ host, sessionId }) => keyOf(host, sessionId));
-  return new Map(
-    [...reasons].map(([key, rows]) => [
-      key,
-      `The transcript store changed this session after the cut (${rows.map(({ reason }) => reason).join(", ")}).`,
-    ])
-  );
-}
 
 /** A member session as the refresh reads it. */
 interface Member extends SessionKey {
@@ -563,7 +544,7 @@ async function readBatch(
   const refused = [...Object.values(answers), ...admissions].some(
     (value) => typeof value === "object" && value !== null && "refused" in value
   );
-  const changed = unproven(await guard.after(signal), asked);
+  const changed = unprovenSessions(await guard.after(signal), keys, keyOf);
   for (const [key, reason] of changed) {
     const input = inputs.get(key);
     if (input !== undefined) inputs.set(key, { ...input, span: { missing: reason } });
