@@ -15,17 +15,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// endForGood ends the enrollment as the end of its pod does: with its login, and with no other enrollment that
-// takes over what it held.
+// endForGood ends the pod that the enrollment is made for. The enrollment has a session that another pod could
+// carry on, which is what the end must not leave to one.
 func endForGood(t *testing.T, m *Machine, enrollmentID string) error {
 	t.Helper()
 	ctx := testwait.Context(t)
-	return pgx.BeginFunc(ctx, m.Store.Pool, func(tx pgx.Tx) error {
-		var login string
-		if err := tx.QueryRow(ctx, `select launcher_credential_id::text from enrollments where id = $1`, enrollmentID).Scan(&login); err != nil {
-			return err
+	var pod string
+	if err := m.Store.Pool.QueryRow(ctx, `update enrollments set kind = 'pod', session_id = 'example-session', carry_principal = 'person:' || operator
+		where id = $1 returning runtime_id`, enrollmentID).Scan(&pod); err != nil {
+		return err
+	}
+	return pgx.BeginTxFunc(ctx, m.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		met, err := enrollments(t, m.Store).EndService(ctx, tx, serviceends.End{Kind: serviceends.KindPod, Record: pod, Reason: "its token leaked", By: "operator@example.com"})
+		if err == nil && met.Enrollments != 1 {
+			t.Errorf("the end of the pod took %d enrollments, want 1", met.Enrollments)
 		}
-		return enrollments(t, m.Store).RevokeReusedCredential(ctx, tx, login)
+		return err
 	})
 }
 
