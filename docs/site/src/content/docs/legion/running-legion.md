@@ -232,14 +232,13 @@ rename pass, which reads a configured pair's installations), `credential_refresh
 runtime's refresh of the pods' and panes' credentials), `orphan_sweep` (the repository cache pass
 after boot and at each orphan sweep tick), `controller_credential`
 (the API's build of an operator-run controller's GitHub credential),
-`token_identity`, `leak_check`, `rate_reading`, and
-`other` for a call no code path names). A read inside a code path that names a narrower kind keeps
-it: a launch's role file read
-counts as `role_file`. Only the calls made with an installation's token reach `core_own` and
-`graphql_own`; calls under an App's own credential are reported separately. The
-first call of each code path that still counts under `other` logs one `github_call_untagged` line
-at WARN, naming the request's method and path, the installation and the code that made the call,
-so the path can be given a kind of its own.
+`token_identity`, `leak_check`, and `rate_reading`).
+A call without an explicit caller is grouped under `source:<function>` when Legion can identify the initiating function, or `UNKNOWN` otherwise.
+A narrower explicit caller takes precedence, so a launch's role file read counts as `role_file`.
+Only calls made with an installation's token reach `core_own` and `graphql_own`.
+Calls under an App's own credential are reported separately.
+The counter logs `github_call_untagged` warnings for up to 64 call paths without an explicit caller.
+Each warning names the request's method, path, installation and caller stack.
 
 The GraphQL points of the daemon's own calls are recorded by the same kinds:
 `graphql_points_own`, how far each answer raised GitHub's used count over the largest the daemon's
@@ -336,11 +335,12 @@ An installation that leaves the set, one whose last release is more than 7 days 
 App's list no longer holds, gets one last message with `leaving: true`. Each message carries the
 installation's live rate windows as the daemon's own answers from GitHub named them, one for each
 resource and reset with the largest used count those answers gave for that reset, the daemon's
-calls since that scope's last message by caller kind (each kind of the rate reading's list above,
-`other` among them, and `token_mint`, each with no calls where it made none), rate resource and
+calls since that scope's last message by caller kind, rate resource and
 status class (`2xx`, `304`, `3xx`, `4xx`, `5xx`, or `error` for no answer), and each secondary
 limit the daemon met since then as a hold of
-cause `secondary_limit`. It makes no call to GitHub. Its subjects are
+cause `secondary_limit`.
+The caller list includes `token_mint` and an empty `other` row.
+It makes no call to GitHub. Its subjects are
 `notifications.envoy.github_rate.<account>._` for an installation,
 `notifications.envoy.github_rate._app.<app id>` for an App and
 `notifications.envoy.github_rate._none.legion-daemon` for the daemon's own scope. Its `program` and
@@ -1188,6 +1188,7 @@ What each part is for:
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
 - **`consumer_names`** (optional) is how the daemon names its durable consumers,
   `legion-go-<project>-dispatch`, `-wake`, `-kept`, the five more that `scoped_nats_intake` opens
+  (`-project`, `-project-access`, `-private-dispatch`, `-private-project` and `-private-wake`)
   and the hand-off consumer `legion-go-<token>-answers`, where `<token>` is the project's letters
   and digits in lower case.
   `fixed` (the default) keeps those names.
@@ -1266,6 +1267,7 @@ What each part is for:
   decimals allowed. The merge puts the issue in `verifying`, and the issue closes when its checks
   pass, as [the close](/legion/legion/concepts/#the-close) says),
   `goal_check_interval_minutes` (60: how many minutes apart the daemon wakes a root's architect for a goal check while the root's goal is open; positive decimals allowed),
+  `stalled_tree_notice_hours` (a positive number of hours without movement before the daemon tells the registered controller, default 6. An invalid value uses the default and logs a warning),
   `pod_update_max_open_rounds` (how many issues may hold an open pod-update round at once) and
   `pod_update_rounds_per_minute` (how many rounds one sweep opens), each a positive integer whose
   absent key is no limit at all, `controller_wake_interval_seconds` (3600), and the supervision
@@ -1439,7 +1441,6 @@ What each part is for:
 - **`controller_turn_bound_minutes`** is accepted and ignored: the daemon logs one line naming it.
 - **`worker_silence_minutes`** is accepted and ignored: the daemon logs one line naming it.
 - **`worker_background_hours`** is accepted and ignored: the daemon logs one line naming it.
-- **`stalled_tree_notice_hours`** is accepted and ignored: the daemon logs one line naming it.
 
 The loader refuses any key it does not know, naming it, and refuses `omp_invocation` and
 `omp_launch_prefix` under Kubernetes, since every pod runs the image's Oh My Pi.
@@ -2224,7 +2225,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   (the notices Envoy stores for the project's daemon on `notifications.envoy.kept.daemon.<project>.>`).
   [Envoy](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver) says what the
   notices carry and what the daemon does with each.
-  With `scoped_nats_intake` there is a line for each of the five more consumers the daemon opens.
+  With `scoped_nats_intake` there is a line for each of the five more consumers the daemon opens
+  (`-project`, `-project-access`, `-private-dispatch`, `-private-project` and `-private-wake`).
   Each line counts waiting messages, including messages delivered and awaiting acknowledgement,
   messages awaiting delivery and events the daemon will acknowledge without acting on.
   It also gives the age of the oldest waiting message (`oldest unknown` when that message is not known).

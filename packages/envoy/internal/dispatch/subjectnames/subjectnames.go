@@ -39,7 +39,7 @@ func OldForm(subject string) string {
 		return subject
 	}
 	if claim, ok := RoleClaim(subject); ok {
-		return contracts.RoleTopicPrefix + claim
+		return contracts.RoleTopic(claim)
 	}
 	return subject
 }
