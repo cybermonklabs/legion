@@ -1,0 +1,372 @@
+diff --git a/packages/envoy/cmd/listener/expiry_create_test.go b/packages/envoy/cmd/listener/expiry_create_test.go
+index 3036f5f3343..8a9feddc323 100644
+--- a/packages/envoy/cmd/listener/expiry_create_test.go
++++ b/packages/envoy/cmd/listener/expiry_create_test.go
+@@ -236,7 +236,7 @@ func TestARegistrationAsksNothingOfAConsumerThatTheServerStillMakes(t *testing.T
+ 	held.requireNoRequest(t, "in the 5 s of the create")
+ 
+ 	rig.land(t, held)
+-	rig.awaitReport(t)
++	rig.awaitReport(t, 2)
+ 	rig.requireToldOnce(t, "once the consumer is made", back, lost)
+ 	rig.store(t, rig.inbox())
+ 	requireFrameWithoutGap(t, standIn.receive(t, 1)[0])
+@@ -318,7 +318,7 @@ func TestALossIsToldWhereTheSessionStopsAfterItsCreatePassedItsLimit(t *testing.
+ 				held := rig.comeBackSlowly(t, back)
+ 				held.requireSilent(t)
+ 				rig.land(t, held)
+-				rig.awaitReport(t)
++				rig.awaitReport(t, 1)
+ 			} else {
+ 				rig.deregister(t, rig.sessionID, "")
+ 				serverMakesIt()
+diff --git a/packages/envoy/cmd/listener/expiry_front_test.go b/packages/envoy/cmd/listener/expiry_front_test.go
+index b87876f27cc..090bca72852 100644
+--- a/packages/envoy/cmd/listener/expiry_front_test.go
++++ b/packages/envoy/cmd/listener/expiry_front_test.go
+@@ -280,9 +280,8 @@ func TestEachRuleOfTheStreamsFrontLeavesMailTheWalkHasSeenToIt(t *testing.T) {
+ 			standIn := rig.attach(t, answerDone)
+ 			rig.store(t, rig.inbox())
+ 			frame := standIn.receive(t, 1)[0]
+-			rig.awaitStartJudged(t)
+ 			if told {
+-				rig.awaitReport(t)
++				rig.awaitReport(t, 1)
+ 				rig.requireFrameNames(t, frame, rig.frontKey(t, gone))
+ 			} else {
+ 				requireFrameWithoutGap(t, frame)
+diff --git a/packages/envoy/cmd/listener/expiry_notice_test.go b/packages/envoy/cmd/listener/expiry_notice_test.go
+index d7e3234dd60..5f0764bf04e 100644
+--- a/packages/envoy/cmd/listener/expiry_notice_test.go
++++ b/packages/envoy/cmd/listener/expiry_notice_test.go
+@@ -52,12 +52,13 @@ func (r *expiryRig) loseUnseen(t *testing.T) uint64 {
+ 	return gone
+ }
+ 
+-func (r *expiryRig) awaitReport(t *testing.T) {
++func (r *expiryRig) awaitReport(t *testing.T, sessions int) {
+ 	t.Helper()
+ 	testwait.Eventually(t, "the relay's run to judge the session's notice", func() bool {
+ 		record, held := r.deps.known.Get(r.sessionID)
+ 		return held && record.Expiry != nil && len(record.Expiry.Reports) > 0
+ 	})
++	r.awaitStartsJudged(t, sessions)
+ }
+ 
+ // awaitNoticeFrame stores mail until a frame carries a notice: no frame waits for the judgement at the relay's start.
+@@ -383,7 +384,7 @@ func TestAFrameCarriesNoNoticeOfALossItsSessionMayNoLongerRead(t *testing.T) {
+ 	rig.pass(t, walkedAge)
+ 	rig.ageOut(t, lost)
+ 	standIn := rig.attach(t, answerDone)
+-	rig.awaitReport(t)
++	rig.awaitReport(t, 1)
+ 	access.makePrivate(t, "PRIV")
+ 	rig.storeProjectMail(t, "INFRA")
+ 	requireFrameWithoutGap(t, standIn.receive(t, 1)[0])
+@@ -409,7 +410,7 @@ func TestALossForbiddenWhileItsReportIsToldAgainIsToldOnceItMayBeRead(t *testing
+ 		}},
+ 		{"before a first frame", func(t *testing.T, access *privateRig, rig *expiryRig, _ []session.ExpiryKey) {
+ 			standIn := rig.attach(t, answerDone)
+-			rig.awaitReport(t)
++			rig.awaitReport(t, 1)
+ 			access.makePrivate(t, "PRIV")
+ 			rig.storeProjectMail(t, "INFRA")
+ 			frame := standIn.receive(t, 1)[0]
+@@ -422,7 +423,7 @@ func TestALossForbiddenWhileItsReportIsToldAgainIsToldOnceItMayBeRead(t *testing
+ 			fake := clocktest.New(rig.now())
+ 			rig.relays.clock = fake
+ 			standIn := rig.attach(t, func(relayedFrame) []string { return nil })
+-			rig.awaitReport(t)
++			rig.awaitReport(t, 1)
+ 			rig.storeProjectMail(t, "INFRA")
+ 			frame := standIn.receive(t, 1)[0]
+ 			rig.requireFrameNames(t, frame, lost...)
+@@ -478,7 +479,7 @@ func TestAFrameTellsNoFrontGapItsSessionHasConfirmed(t *testing.T) {
+ 		t.Fatalf("remove the message at %d from the stream's front: %v", gone, err)
+ 	}
+ 	standIn := rig.attach(t, answerDone)
+-	rig.awaitReport(t)
++	rig.awaitReport(t, 1)
+ 	told := rig.requireFront(t, "at a registration before the first frame", back, gone)
+ 	rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
+ 	rig.store(t, rig.inbox())
+@@ -515,7 +516,7 @@ func TestAResentFrameCarriesNoNoticeItsSessionHasConfirmed(t *testing.T) {
+ 			rig.requireNoLoss(t, "before the loss", expiryReturn{})
+ 			lost := row.lose(t, rig)
+ 			standIn := rig.attach(t, func(relayedFrame) []string { return nil })
+-			rig.awaitReport(t)
++			rig.awaitReport(t, 1)
+ 			rig.store(t, rig.inbox())
+ 			frame := standIn.receive(t, 1)[0]
+ 			told := rig.requireFrameNames(t, frame, lost)
+@@ -812,7 +813,7 @@ func TestARoleClaimKeepsTheWordOfTheSessionsHost(t *testing.T) {
+ 		t.Errorf("the claim's rewrite of the entry says that the host does not confirm")
+ 	}
+ 	standIn := rig.attach(t, answerDone)
+-	rig.awaitReport(t)
++	rig.awaitReport(t, 1)
+ 	rig.store(t, rig.inbox())
+ 	rig.requireFrameNames(t, standIn.receive(t, 1)[0], rig.lossKeys(t, lost)...)
+ }
+@@ -854,7 +855,7 @@ func TestAListenerWhoseCopyOfTheEntryIsOldClearsNoLossOfAHostThatConfirms(t *tes
+ 	}
+ 
+ 	standIn := rig.attach(t, func(relayedFrame) []string { return nil })
+-	rig.awaitReport(t)
++	rig.awaitReport(t, 1)
+ 	rig.store(t, rig.inbox())
+ 	first := standIn.receive(t, 1)[0]
+ 	if header := first.msg.Header; header.Get(bus.RelayHeaderGap) != "true" || header.Get(bus.RelayHeaderGapStreamSeq) != "" {
+diff --git a/packages/envoy/cmd/listener/expiry_owner_test.go b/packages/envoy/cmd/listener/expiry_owner_test.go
+index cc2bf10b3b0..b224fa07b3c 100644
+--- a/packages/envoy/cmd/listener/expiry_owner_test.go
++++ b/packages/envoy/cmd/listener/expiry_owner_test.go
+@@ -14,8 +14,8 @@ import (
+ 
+ func TestALossIsToldOnceWhereAnotherListenerTakesTheSessionOver(t *testing.T) {
+ 	t.Parallel()
+-	first := newExpiryRig(t)
+-	first.requireNoLoss(t, "at its first host, which confirms", expiryReturn{})
++	first := expiryRigOn(t, expiryRelay(t))
++	first.joinAs(t, expirySession, expiryReturn{confirms: true})
+ 	second := expiryRigOn(t, expiryRelay(t))
+ 	second.sessionID, second.resume = first.sessionID, first.resume
+ 	lost, next := first.store(t, first.inbox()), first.store(t, first.inbox())
+@@ -46,8 +46,7 @@ func TestAFrameThatIsHeldBackUntilItExpiresIsALoss(t *testing.T) {
+ 		t.Helper()
+ 		return access.call(t, http.MethodPost, token, "/v1/interests/subscribe", body)
+ 	}
+-	rig.join(t, privIntruder)
+-	rig.requireNoLoss(t, "at its first host, which confirms", expiryReturn{})
++	rig.joinAs(t, privIntruder, expiryReturn{confirms: true})
+ 	held := rig.storeProjectMail(t, "PRIV")
+ 	rig.pass(t, walkedAge)
+ 	rig.requireOwed(t, "before it is held back", held)
+diff --git a/packages/envoy/cmd/listener/expiry_position_test.go b/packages/envoy/cmd/listener/expiry_position_test.go
+index 38e776deed9..a9e2a5916d1 100644
+--- a/packages/envoy/cmd/listener/expiry_position_test.go
++++ b/packages/envoy/cmd/listener/expiry_position_test.go
+@@ -35,6 +35,7 @@ func TestALossIsToldWhereTheRelayStartsAnewDuringTheJudgement(t *testing.T) {
+ 	rig.requireOwed(t, "before it is handed over", lost)
+ 	first := rig.attach(t, answerReceived)
+ 	first.receive(t, 1)
++	rig.awaitStartJudged(t)
+ 	look, err := rig.relays.lookAtOneExpiry(testwait.Context(t), rig.sessionID)
+ 	if err != nil || look.answer == nil || look.answer.Relay == nil || look.answer.Position.Consumer != 1 || look.answer.Position.FloorConsumer != 0 {
+ 		t.Fatalf("UNKNOWN: the look at the consumer is %+v (%v), want one delivery that waits for its answer at a relay here", look, err)
+@@ -83,7 +84,7 @@ func TestALossIsToldAfterAFrontGapWhoseAnswerCameBeforeItsWrite(t *testing.T) {
+ 	awaitAcked(t, rig.consumers, rig.sessionID, first)
+ 	testwait.Receive(t, "the write of the front's gap to reach the record", write.Held())
+ 	write.Release()
+-	rig.awaitReport(t)
++	rig.awaitReport(t, 1)
+ 	standIn.close()
+ 	rig.relays.setOwned(false)
+ 
+@@ -147,7 +148,7 @@ func TestAMessageAnsweredBetweenTwoTriesOfAJudgementIsNotOwed(t *testing.T) {
+ 	t.Parallel()
+ 	probe := &bucketWriteProbe{}
+ 	rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+-	rig.join(t, expirySession)
++	rig.joinAs(t, expirySession, expiryReturn{confirms: true})
+ 	lost := rig.store(t, rig.inbox())
+ 	rig.setClock(rig.storedAt(t, lost).Add(20 * time.Hour))
+ 	read, waits := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
+@@ -424,9 +425,11 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
+ 				err = rig.relays.reconcileExpiry(testwait.Context(t), rig.sessionID, known)
+ 			} else {
+ 				var slept atomic.Bool
++				awake := make(chan struct{})
+ 				probe.set(func() {
+ 					probe.beforeSend = func(_, key string) error {
+ 						if key == rig.sessionID && slept.CompareAndSwap(false, true) {
++							defer close(awake)
+ 							return callbackStep(t, sleep)
+ 						}
+ 						return nil
+@@ -435,6 +438,8 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
+ 				if err = row.judge(t, rig); !slept.Load() {
+ 					t.Fatal("UNKNOWN: the judgement wrote nothing, so the machine did not sleep in it")
+ 				}
++				// A write returns once its time is over, also while the sleep in it goes on, and a stop reports no such write.
++				testwait.Receive(t, "the sleep inside the write to end", awake)
+ 			}
+ 			if err != nil {
+ 				t.Fatalf("judge the record of %s: %v", rig.sessionID, err)
+diff --git a/packages/envoy/cmd/listener/expiry_read_ahead_test.go b/packages/envoy/cmd/listener/expiry_read_ahead_test.go
+index d6f6888ce6e..08babd3659e 100644
+--- a/packages/envoy/cmd/listener/expiry_read_ahead_test.go
++++ b/packages/envoy/cmd/listener/expiry_read_ahead_test.go
+@@ -764,6 +764,33 @@ func expiryWideTopics(count int) []string {
+ 	return topics
+ }
+ 
++func (r *expiryRig) comeBackUntilItsConsumerIsMade(t *testing.T, back expiryReturn) expiryAnswer {
++	t.Helper()
++	body := r.registration(t, back)
++	return testwait.Until(t, "a registration of "+r.sessionID+" to be answered with its consumer made", func() (expiryAnswer, bool) {
++		recorder := r.send(t, body)
++		if recorder.Code == http.StatusServiceUnavailable {
++			return expiryAnswer{raw: recorder.Body.String()}, false
++		}
++		answer := expiryAnswerOf(t, recorder)
++		if creating := r.deps.consumers.inFlight(r.sessionID); creating != nil {
++			testwait.Receive(t, "the create of the consumer of "+r.sessionID+" to end", creating.done)
++			return answer, false
++		}
++		return answer, r.deps.consumers.keptStart(r.sessionID).start == 0
++	})
++}
++
++func (r *expiryRig) joinUntilItsConsumerIsMade(t *testing.T, sessionID string, topics ...string) {
++	t.Helper()
++	r.sessionID = sessionID
++	answer := r.comeBackUntilItsConsumerIsMade(t, expiryReturn{topics: topics})
++	if answer.start == 0 {
++		t.Fatalf("the registration's answer names no consumer start: %s", answer.raw)
++	}
++	r.resume = answer.start - 1
++}
++
+ func TestASessionWithManyTopicsHoldsTheWalkForNoOther(t *testing.T) {
+ 	t.Parallel()
+ 	const wide, other, otherTopic = "ses_expiry_wide", "ses_expiry_beside_wide", "notifications.team.expiry-beside-wide"
+@@ -777,7 +804,7 @@ func TestASessionWithManyTopicsHoldsTheWalkForNoOther(t *testing.T) {
+ 			rig.join(t, other, otherTopic)
+ 			rig.leave(t)
+ 			topics := expiryWideTopics(row.topics)
+-			rig.join(t, wide, topics...)
++			rig.joinUntilItsConsumerIsMade(t, wide, topics...)
+ 			first := rig.store(t, topics[0])
+ 			if err := rig.walkAt(ctx, rig.aged(t, walkedAge)); err != nil {
+ 				t.Fatalf("the walk past the first message: %v", err)
+@@ -807,7 +834,7 @@ func TestASessionWithManyTopicsHoldsTheWalkForNoOther(t *testing.T) {
+ 	}
+ }
+ 
+-func TestASessionWithManyTopicsIsToldOfItsLossAtItsFirstRegistration(t *testing.T) {
++func TestASessionWithManyTopicsIsToldOfItsLossOnceItsConsumerIsMade(t *testing.T) {
+ 	t.Parallel()
+ 	for _, row := range []struct {
+ 		topics    int
+@@ -816,7 +843,7 @@ func TestASessionWithManyTopicsIsToldOfItsLossAtItsFirstRegistration(t *testing.
+ 		t.Run(fmt.Sprintf("%d topics at %s", row.topics, row.roundTrip), func(t *testing.T) {
+ 			rig, proxy := expiryWideRig(t)
+ 			topics := expiryWideTopics(row.topics)
+-			rig.join(t, "ses_expiry_wide", topics...)
++			rig.joinUntilItsConsumerIsMade(t, "ses_expiry_wide", topics...)
+ 			rig.leave(t)
+ 			lost := rig.store(t, topics[0])
+ 			if err := rig.walkAt(testwait.Context(t), time.Now().Add(walkedAge)); err != nil {
+@@ -825,7 +852,8 @@ func TestASessionWithManyTopicsIsToldOfItsLossAtItsFirstRegistration(t *testing.
+ 			rig.ageOut(t, lost)
+ 			rig.storeBeside(t)
+ 			proxy.SetLatency(row.roundTrip)
+-			rig.requireLoss(t, "at the first registration after the loss", expiryReturn{topics: topics, resume: &rig.resume}, lost)
++			back := expiryReturn{topics: topics, resume: &rig.resume, confirms: true}
++			rig.requireLossIn(t, "at the first answer with its consumer made", rig.comeBackUntilItsConsumerIsMade(t, back), lost)
+ 			proxy.SetLatency(0)
+ 		})
+ 	}
+diff --git a/packages/envoy/cmd/listener/expiry_start_test.go b/packages/envoy/cmd/listener/expiry_start_test.go
+index 5c85c954cad..036f3ec19dc 100644
+--- a/packages/envoy/cmd/listener/expiry_start_test.go
++++ b/packages/envoy/cmd/listener/expiry_start_test.go
+@@ -46,7 +46,7 @@ func TestARelaysStartAsksNothingOfTheConsumerBeforeItsFirstMessage(t *testing.T)
+ func TestALossIsToldOnceWhereTheSessionRegistersWhileARelaysRestartMakesItsConsumer(t *testing.T) {
+ 	t.Parallel()
+ 	rig := newSlowCreateRig(t)
+-	rig.requireNoLoss(t, "at its first host, which confirms", expiryReturn{})
++	requireNoLossIn(t, "at its first host, which confirms", rig.comeBack(t, expiryReturn{confirms: true}))
+ 	lost, next := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
+ 	rig.pass(t, walkedAge)
+ 	rig.requireOwed(t, "before it expires", lost)
+@@ -88,7 +88,7 @@ func TestALossIsToldWithNoWaitingMessage(t *testing.T) {
+ 	rig.requireOwed(t, "before it expires", lost)
+ 	rig.ageOut(t, lost)
+ 	standIn := rig.attach(t, answerDone)
+-	rig.awaitReport(t)
++	rig.awaitReport(t, 1)
+ 	later := rig.store(t, rig.inbox())
+ 	frame := standIn.receive(t, 1)[0]
+ 	if gap := frame.msg.Header.Get(bus.RelayHeaderGap); frame.seq != later || gap != "true" {
+diff --git a/packages/envoy/cmd/listener/expiry_walk_test.go b/packages/envoy/cmd/listener/expiry_walk_test.go
+index 6634cedea13..76c6b8b3917 100644
+--- a/packages/envoy/cmd/listener/expiry_walk_test.go
++++ b/packages/envoy/cmd/listener/expiry_walk_test.go
+@@ -443,6 +443,7 @@ func (r *expiryRig) joinAs(t *testing.T, sessionID string, first expiryReturn) {
+ 	t.Helper()
+ 	r.sessionID = sessionID
+ 	answer := r.comeBack(t, first)
++	requireNoLossIn(t, "at the first registration of "+sessionID, answer)
+ 	if answer.start == 0 {
+ 		t.Fatalf("the first registration's answer names no consumer start: %s", answer.raw)
+ 	}
+@@ -479,7 +480,12 @@ func (r *expiryRig) requireGaps(t *testing.T, when string, back expiryReturn, wa
+ func (r *expiryRig) requireNoLoss(t *testing.T, when string, back expiryReturn) {
+ 	t.Helper()
+ 	back.confirms = true
+-	if answer := r.comeBack(t, back); answer.gap || answer.key != nil {
++	requireNoLossIn(t, when, r.comeBack(t, back))
++}
++
++func requireNoLossIn(t *testing.T, when string, answer expiryAnswer) {
++	t.Helper()
++	if answer.gap || answer.key != nil {
+ 		t.Fatalf("%s: the answer tells a gap, want none: %s", when, answer.raw)
+ 	}
+ }
+@@ -487,7 +493,11 @@ func (r *expiryRig) requireNoLoss(t *testing.T, when string, back expiryReturn)
+ func (r *expiryRig) requireLoss(t *testing.T, when string, back expiryReturn, lost uint64) *lossKey {
+ 	t.Helper()
+ 	back.confirms = true
+-	answer := r.comeBack(t, back)
++	return r.requireLossIn(t, when, r.comeBack(t, back), lost)
++}
++
++func (r *expiryRig) requireLossIn(t *testing.T, when string, answer expiryAnswer, lost uint64) *lossKey {
++	t.Helper()
+ 	if !answer.gap || answer.key == nil {
+ 		t.Fatalf("%s: the answer tells no gap with a key: %s", when, answer.raw)
+ 	}
+@@ -823,6 +833,40 @@ func TestALossIsToldAgainUntilTheClientConfirmsIt(t *testing.T) {
+ 		rig.takes(t)
+ 		rig.requireLoss(t, "after a second loss with the same resume point", back, lose(t, rig))
+ 	})
++	t.Run("by the next registration after its relay's judgement was refused", func(t *testing.T) {
++		t.Parallel()
++		probe := &bucketWriteProbe{}
++		rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
++		rig.join(t, expirySession)
++		back := expiryReturn{resume: &rig.resume}
++		rig.requireNoLoss(t, "before the loss", back)
++		lost := lose(t, rig)
++		conflicts := probe.conflicts.Load()
++		probe.set(func() {
++			probe.beforeUpdate = func(key string) {
++				if key == rig.sessionID {
++					if err := putStoredAgain(probe.KeyValue, key); err != nil {
++						t.Errorf("move the record under the start's judgement: %v", err)
++					}
++				}
++			}
++		})
++		standIn := rig.attach(t, answerDone)
++		testwait.Eventually(t, "the start's judgement to lose its record revision", func() bool {
++			return strings.Contains(rig.harness.logs.String(), "session relay could not judge the session's expired mail")
++		})
++		probe.set(func() { probe.beforeUpdate = nil })
++		if probe.conflicts.Load() <= conflicts {
++			t.Fatal("UNKNOWN: the start's judgement met no conflicting write")
++		}
++		rig.requireOwed(t, "after the start's judgement was refused", lost)
++		if reports := rig.readExpiry(t, rig.sessionID).Reports; len(reports) != 0 {
++			t.Fatalf("the refused judgement left the reports %+v, want none", reports)
++		}
++		rig.store(t, rig.inbox())
++		requireFrameWithoutGap(t, standIn.receive(t, 1)[0])
++		rig.requireLoss(t, "at the registration after the refused judgement", back, lost)
++	})
+ 	t.Run("by a frame before any answer", func(t *testing.T) {
+ 		t.Parallel()
+ 		rig := newExpiryRig(t)
