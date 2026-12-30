@@ -86,6 +86,7 @@ const (
 type PositionField struct {
 	Field string
 	Type  PositionType
+	Moves bool
 }
 
 type ListBounds struct {

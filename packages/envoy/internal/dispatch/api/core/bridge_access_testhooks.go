@@ -74,6 +74,8 @@ type BrokerSocketKeptKeyForTest = BrokerSocketKeptKey
 
 func CallerKindFactsBrowserLateOfForTest(v callerKindFacts) bool { return v.BrowserLate }
 
+var CommentPageQueryForTest = commentPageQuery
+
 const CredentialPersonalTokenForTest = credentialPersonalToken
 
 const CredentialSharedTokenForTest = credentialSharedToken
@@ -81,6 +83,8 @@ const CredentialSharedTokenForTest = credentialSharedToken
 const CredentialSignInForTest = CredentialSignIn
 
 var CurrentSessionMoveForTest = CurrentSessionMove
+
+var DocumentCommentPageQueryForTest = documentCommentPageQuery
 
 var ErrCredentialExpiredForTest = ErrCredentialExpired
 
@@ -91,6 +95,8 @@ type ForeignChildOpenForTest = foreignChildOpen
 var HidesPathTargetForTest = HidesPathTarget
 
 var HoldLegionIssueToSightForTest = holdLegionIssueToSight
+
+var IssueCommentPageQueryForTest = issueCommentPageQuery
 
 type IssueWaitsInputFieldsForTest struct {
 	Field    string

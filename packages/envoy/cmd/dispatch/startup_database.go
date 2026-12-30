@@ -168,6 +168,8 @@ func (startup *startupState) openDatabase() {
 		}{
 			{issueLastEventReleasePass, "dispatch: fill issue_last_event for the events stored before this release"},
 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
+			{agentProjectionReleasePass, "dispatch: fill the agents projection for the events, asks and roster stored before this release"},
+			{userAgentUnreadReleasePass, "dispatch: fill user_agent_unread for the direct conversations stored before this release"},
 			{personAnswersReleasePass, "dispatch: fill person_answers for the answers and replies stored before this release"},
 			{workflowStepOrderReleasePass, "dispatch: fill workflow step order for the runs stored before this release"},
 			{decisionsReleasePass, "dispatch: the decisions step's backfill"},

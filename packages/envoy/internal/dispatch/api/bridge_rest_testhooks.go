@@ -316,6 +316,8 @@ type TypedWriterForTest = typedWriter
 
 var V2DecoderReadBodyForTest = (*v2Decoder).readBody
 
+var V2QueryParametersForTest = v2QueryParameters
+
 var ValidateCLIMetadataForTest = validateCLIMetadata
 
 var WithSweepCutoffForTest = withSweepCutoff

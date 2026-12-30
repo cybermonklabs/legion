@@ -37,6 +37,7 @@ API_DATA = [
     "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
     "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+    "//packages/envoy/internal/dispatch/store:README.md",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
     "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
     "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",
@@ -136,6 +137,8 @@ _PARTS = {
         ["access_cases"],
         limit = _limit("medium", "long", 900),
         check = _SKIPS_CHECK,
+        env = {"DISPATCH_TEST_LIST_PAGES_TEMPLATE_BEFORE_TESTS": "1"},
+        tags = ["resources:memory:4000"],
     ),
     "architecture_notes_test": _part(
         ["architecture_notes"],

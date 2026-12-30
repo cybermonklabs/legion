@@ -52,11 +52,13 @@ func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 	t.Run("a refusal names the route of the version that answers", func(t *testing.T) {
 		issue := tour.Issue(t)
 		for _, version := range []string{"/api/v1", "/api/v2"} {
-			response := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, version+"/artifacts/"+issue.Document+"/asks", nil, "alice")
-			code, message := testserver.RefusalOf(t, response)
-			if response.Code != http.StatusBadRequest || code != "ARTIFACT_LINKED" || !strings.Contains(message, version+"/issues/"+issue.Key+"/") {
-				t.Errorf("%s: an issue document's asks answered %d %s, want 400 ARTIFACT_LINKED naming %s/issues/%s/",
-					version, response.Code, response.Body.String(), version, issue.Key)
+			for _, items := range []string{"asks", "comments"} {
+				response := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, version+"/artifacts/"+issue.Document+"/"+items, nil, "alice")
+				code, message := testserver.RefusalOf(t, response)
+				if response.Code != http.StatusBadRequest || code != "ARTIFACT_LINKED" || !strings.Contains(message, version+"/issues/"+issue.Key+"/") {
+					t.Errorf("%s: an issue document's %s answered %d %s, want 400 ARTIFACT_LINKED naming %s/issues/%s/",
+						version, items, response.Code, response.Body.String(), version, issue.Key)
+				}
 			}
 		}
 	})

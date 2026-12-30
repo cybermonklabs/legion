@@ -48,6 +48,7 @@ type v2DecoderKey struct {
 	optional        bool
 	textChecked     bool
 	list            core.ListBoundsForAPI
+	position        core.PositionField
 	bodyLimit       core.RouteBodyLimit
 	delegation      core.DelegationWriteForAPI
 	delegationState string
@@ -90,7 +91,7 @@ func newV2Decoder(route core.ApiRoute) (*v2Decoder, error) {
 		pattern: route.Pattern, queryType: reflect.TypeOf(route.Query),
 		bodyType: reflect.TypeOf(route.Body.Type), bodyKind: route.Body.Kind,
 		optional: route.Body.Optional, textChecked: route.Body.TextChecked,
-		list: route.List, bodyLimit: route.BodyLimitForAPI(),
+		list: route.List, position: route.Position, bodyLimit: route.BodyLimitForAPI(),
 		delegation: route.Delegation, delegationState: route.DelegationState,
 		noSession: route.NoSession, sensitive: route.Body.Sensitive,
 	}, route.Body)
@@ -227,7 +228,7 @@ func (d *v2Decoder) readQuery(r *http.Request) (*http.Request, error) {
 		value := reflect.New(d.query.Type).Elem()
 		for _, field := range d.query.Fields {
 			values, present := given[field.Key]
-			accepted, refusal := field.Decode(values, present, value.FieldByIndex(field.Index), d.list)
+			accepted, refusal := field.Decode(values, present, value.FieldByIndex(field.Index), d.list, d.position)
 			if refusal != nil {
 				return r, core.Errorf(refusal.Code, "%s", refusal.Message)
 			}

@@ -14,6 +14,7 @@ go_library(
         "agent_tokens.go",
         "agents.go",
         "agents_known.go",
+        "agents_listing.go",
         "anchors.go",
         "answer_agreements.go",
         "answers.go",

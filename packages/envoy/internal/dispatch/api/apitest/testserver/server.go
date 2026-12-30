@@ -82,6 +82,7 @@ func RunTests(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		return 1
 	}
+	from = append(from, apitest.ListPagesFrom(os.Getenv(apitest.ListPagesTemplateBeforeTests))...)
 	code := listenerservertest.Run(func() int {
 		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
 	})

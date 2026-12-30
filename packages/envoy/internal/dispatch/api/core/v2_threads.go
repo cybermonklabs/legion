@@ -2,14 +2,13 @@ package core
 
 import (
 	"context"
-
 	"fmt"
 	"net/http"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -86,14 +85,65 @@ func (s *Server) RequireMessageV2(w http.ResponseWriter, r *http.Request, id str
 	return s.RequireHeldV2(w, r, id, "message", MessageHeldSQL, MissingMessageV2(id))
 }
 
+func commentPageQuery(ids string) string {
+	return `
+	select ` + inboxsql.CommentColumns + `,
+	       (select count(*) from (` + ids + `) counted)
+	from (values (true)) as one (present)
+	left join lateral (
+		select ` + inboxsql.CommentThreadColumns + `
+		from comments c
+		where c.id = any(array(` + ids + ` limit $1 offset $2))
+	) listed on true
+	order by listed.created_at, listed.id`
+}
+
+var (
+	issueCommentPageQuery    = commentPageQuery(`select id from comments where issue_key = $3 order by created_at, id`)
+	anchorCommentPageQuery   = commentPageQuery(`select id from comments where issue_key = $3 and anchor->>'artifact_id' = $4 order by created_at, id`)
+	documentCommentPageQuery = commentPageQuery(`select id from comments where artifact_id = $3 order by created_at, id`)
+)
+
 func (s *Server) CommentPageV2(ctx context.Context, who, scopeFor model.Actor, owner Owner, artifactFilter string, query PageQuery) (Page[model.Comment], error) {
-	comments, err := readOwnerComments(ctx, s.Deps.Store.Pool, owner, artifactFilter)
+	var statement string
+	arguments := []any{query.Limit, query.Offset}
+	switch {
+	case owner.IssueKey != nil && artifactFilter == "":
+		statement, arguments = issueCommentPageQuery, append(arguments, *owner.IssueKey)
+	case owner.IssueKey != nil:
+		statement, arguments = anchorCommentPageQuery, append(arguments, *owner.IssueKey, artifactFilter)
+	case owner.ArtifactID != nil:
+		statement, arguments = documentCommentPageQuery, append(arguments, *owner.ArtifactID)
+	default:
+		return Page[model.Comment]{}, OwnerInvalid()
+	}
+	rows, err := s.Deps.Store.Pool.Query(ctx, statement, arguments...)
 	if err != nil {
+		return Page[model.Comment]{}, fmt.Errorf("read a page of comments: %w", err)
+	}
+	defer rows.Close()
+	var total int
+	comments := make([]model.Comment, 0, query.Limit)
+	for rows.Next() {
+		if rows.RawValues()[0] == nil {
+			skipped := make([]any, len(rows.FieldDescriptions()))
+			skipped[len(skipped)-1] = &total
+			if err := rows.Scan(skipped...); err != nil {
+				return Page[model.Comment]{}, fmt.Errorf("scan an empty page of comments: %w", err)
+			}
+			continue
+		}
+		comment, err := ScanComment(rows, &total)
+		if err != nil {
+			return Page[model.Comment]{}, fmt.Errorf("scan a page of comments: %w", err)
+		}
+		comments = append(comments, comment)
+	}
+	if err := rows.Err(); err != nil {
+		return Page[model.Comment]{}, fmt.Errorf("read a page of comments: %w", err)
+	}
+	if comments, err = s.hydrateCommentReads(ctx, s.Deps.Store.Pool, who, scopeFor, comments); err != nil {
 		return Page[model.Comment]{}, err
 	}
-	listed := PageOf(comments, query)
-	if listed.Items, err = s.hydrateCommentReads(ctx, s.Deps.Store.Pool, who, scopeFor, listed.Items); err != nil {
-		return Page[model.Comment]{}, err
-	}
-	return listed, nil
+	return NewPage(comments, total, query), nil
 }

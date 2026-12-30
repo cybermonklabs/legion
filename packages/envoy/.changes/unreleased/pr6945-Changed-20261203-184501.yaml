@@ -1,0 +1,47 @@
+kind: Changed
+body: |-
+  Dispatch's `/api/v2` agents (`GET /api/v2/agents`), marks (`GET /api/v2/me/marks`) and comment
+  (`GET /api/v2/issues/{key}/comments` and `GET /api/v2/artifacts/{id}/comments`) lists each
+  read one page in SQL through indexes rather than reading the whole list into Go. A page of
+  comments also reads the comments that its own answer or quote, and with `artifact=` it reads
+  the issue's comments. The agents and the marks are backed by trigger-maintained tables filled
+  in short committed batches before a release serves, by the release passes
+  `agent-projection-fill` and `user-agent-unread-fill`, which `envoy-dispatch migrate` runs (a
+  process that takes no migrate step runs them before it listens) and each of which records a
+  receipt for its build that readiness waits for (a batch that a deadlock with a serving writer
+  ends runs again, logged at INFO): `agent_activity`, `agent_roster` and `agent_roster_state`
+  (`20261223201201` through `20261223201205`, `store.FillAgentProjection`) and
+  `user_agent_unread` (`20261223201206` through `20261223201210`, `store.FillUserAgentUnread`).
+  Two indexes are built concurrently: `user_agent_thread_dismissed_login_message`
+  (`20261223201211`) and `comments_artifact_created` (`20261223201212`). The read role
+  `dispatch_reader` may read every column of the new tables (`20261228165429`). `GET /api/v2/agents`
+  reads the time and the state of the listener's stored answer without its sessions, and answers
+  `503 DATABASE_UNAVAILABLE` with `Retry-After` if the listener answer accepted by the
+  request could not be stored rather than paging an older roster. It pages by position,
+  `after=<last_seen>,<session_id>` and `before`, a row's `last_seen` as an RFC3339 time and its
+  session id, in its own order (newest heartbeat first, then session id), and refuses an
+  `offset` above 0 with `400 INVALID_OFFSET` naming `after`, since every roster store updates
+  the indexed `last_seen` and an offset read past the first page then checks the heap for every
+  row it passes. `GET /api/v1/agents` and `GET /api/v1/me/agents/state` read `agent_activity`
+  and `user_agent_unread` while keeping their `/api/v1` response bytes unchanged, and `/api/v1`
+  comment lists stay unchanged. `GET /api/v1/agents` orders each roster and encodes each row up
+  to its counts once, on the roster's first list, and each list reads only the counts and writes
+  its body through a pooled buffer, with the same bytes. The shared listener roster starts its
+  next fetch ahead of the stored answer's expiry, by twice the process's last fetch and at most
+  half the 5 s TTL, so the next answer is usually stored before the reads need it. No read takes a
+  stored answer past the TTL; a read that waited for a fetch after the expiry gets that fetch's
+  answer, which can be older than the TTL when storing it was slow. A listener silence never replaces a stored answer still
+  inside its TTL: an early fetch whose listener fails, times out or is refilling stores nothing,
+  and the first read after the answer's expiry fetches again. A commit that inserts a reply,
+  changes a message's `in_reply_to`, `target`, `author` or `issue_key`, deletes a message or
+  writes a read-by-id row settles `user_agent_unread` under transaction advisory locks of a
+  class of its own, at most 256 per transaction, one for each stripe of the thread roots its
+  writes reach, so a concurrent change of a thread's ancestry never leaves a kept count stale. A
+  commit that owes any of these kept values at an isolation level other than READ COMMITTED is
+  refused with SQLSTATE 55000. After writes that skipped triggers, such as a bulk load in
+  replica mode, run the rebuild that `internal/dispatch/store/README.md` describes before
+  serving. The six new tables declare their row classes in the schema inventory. The
+  cross-project activity aggregate stays open for classification before private projects are enabled.
+time: 2026-12-03T18:45:01Z
+custom:
+  Issue: pr6945

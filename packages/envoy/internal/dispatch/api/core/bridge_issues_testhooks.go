@@ -80,6 +80,8 @@ const DuplicateMinTermsForTest = duplicateMinTerms
 
 const DuplicateTitleWordsSQLForTest = duplicateTitleWordsSQL
 
+var ErrListenerSilenceForTest = errListenerSilence
+
 var EventPayloadJSONForTest = eventPayloadJSON
 
 var ExternalURLForTest = externalURL
@@ -309,6 +311,8 @@ var ProgressScanResolveForTest = (*progressScan).resolve
 
 var ProgressScanTargetsForTest = (*progressScan).targets
 
+var QueuedRouteRosterFinishForTest = (*queuedRouteRoster).finish
+
 func QueuedRouteRosterNowForTest(v *queuedRouteRoster) time.Time { return v.now }
 
 var ReadOutageItemForTest = ReadOutageItem
@@ -329,15 +333,25 @@ type RewriteWordingReadForTest = RewriteWordingRead
 
 type RiskTextsForTest = RiskTexts
 
-func RosterCacheBuiltSentForTest(v *RosterCache) *time.Time { return &v.builtSent }
-
 func RosterCacheFetchForTest(v *RosterCache) *rosterFetch { return v.fetch }
 
 type RosterCacheForTest = RosterCache
 
+var RosterCacheKeepForTest = (*RosterCache).keep
+
 var RosterCacheRememberForTest = (*RosterCache).remember
 
+func RosterCacheTookForTest(v *RosterCache) *time.Duration { return &v.took }
+
 func RosterCacheWaitingForTest(v *RosterCache) *atomic.Int32 { return &v.waiting }
+
+func RosterFetchAheadForTest(v *rosterFetch) time.Time { return v.ahead }
+
+func RosterFetchDoneForTest(v *rosterFetch) <-chan struct{} { return v.done }
+
+type RosterFetchForTest = rosterFetch
+
+func RosterFetchRosterForTest(v *rosterFetch) *RouteRoster { return &v.roster }
 
 func RouteRosterAnsweredForTest(v *RouteRoster) bool { return v.Answered }
 
@@ -361,9 +375,13 @@ var RouteRosterReachForTest = RouteRoster.Reach
 
 func RouteRosterReasonForTest(v *RouteRoster) string { return v.Reason }
 
+var RouteRosterStateForTest = RouteRoster.state
+
 const RouteRosterTimeoutForTest = RouteRosterTimeout
 
 var ScanIssueRowForTest = ScanIssueRow
+
+var ServerStoreRouteRosterForTest = (*Server).storeRouteRoster
 
 var ServesServiceTokenForTest = servesServiceToken
 
@@ -396,6 +414,8 @@ var StatusGroupForTest = StatusGroup
 var StopCauseOfForTest = stopCauseOf
 
 type StopNoticeForTest = stopNotice
+
+const StoreRouteRosterQueryForTest = storeRouteRosterQuery
 
 type SupersededApprovalGateForTest = supersededApprovalGate
 
