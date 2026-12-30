@@ -1314,7 +1314,7 @@ func endedAndConnected(ctx context.Context, consuming jetstream.ConsumeContext, 
 		return false
 	case <-consuming.Closed():
 	}
-	for forget(broke); !conn.IsConnected(); forget(broke) {
+	for !conn.IsConnected() {
 		select {
 		case <-ctx.Done():
 			return false
