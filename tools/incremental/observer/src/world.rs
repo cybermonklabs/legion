@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 const EMPTY: u64 = AT_EMPTY_PATH as u64;
@@ -68,6 +68,11 @@ struct Answers {
     link: Option<Got>,
     /// The stamp that the link had right before that, and whether the next one that comes there has another.
     link_at: Option<(Stamp, bool)>,
+    /// A call of the work that gives the file another stamp and leaves what it holds is on its way ([`Move`]). Until it is over, only the
+    /// time of the last write says something, and what the file holds was read before.
+    may_move: bool,
+    /// The stamp is from after such a call. So what the file holds has to be the same once more, and then the stamp stands for it.
+    is_restamped: bool,
     /// Its names with what each is, as they were at the listing.
     names: Option<Vec<(Vec<u8>, u32)>>,
     /// The stamp that the directory had right before that, where it says whether a name came or went since.
@@ -128,7 +133,7 @@ struct State {
     answers: Vec<Answers>,
     /// The open version of each path, and of each right that was asked for there ([`key`]).
     places: HashMap<Vec<u8>, usize>,
-    /// The places whose content is not read yet, by the device and the inode of the file.
+    /// The places of each file and link that somebody asked for, by its device and its inode.
     by_file: HashMap<(u64, u64), Vec<usize>>,
     owned: Owned,
     /// The work's own addresses, ports and sockets, each with the span that made it.
@@ -167,6 +172,29 @@ pub struct World {
     pub guard: OnceLock<Guard>,
     /// Whether some process of the work took rights from itself that the client has.
     gave_away: AtomicBool,
+    /// The calls that give a file another stamp and may not have been made yet.
+    moves: Mutex<Vec<Move>>,
+    /// How many they are. Mostly there is none, and then no call and no look waits for the list.
+    moving: AtomicUsize,
+    /// How many such calls ever came.
+    moved: AtomicUsize,
+}
+
+/// A call of the work that gives a file or a link another stamp and leaves what is there, such as another name for it. The next call of
+/// its thread says that this one was made or refused.
+#[derive(Clone, Copy)]
+struct Move {
+    tid: i32,
+    /// The stamp right before it.
+    from: Stamp,
+    /// Whether another such call for the same file was on its way meanwhile. Then a new stamp can come from that one.
+    is_beside: bool,
+}
+
+impl Move {
+    fn is_of(&self, file: Stamp) -> bool {
+        (self.from.dev, self.from.ino) == (file.dev, file.ino)
+    }
 }
 
 impl World {
@@ -205,6 +233,9 @@ impl World {
             first: AtomicU64::new(0),
             guard: OnceLock::new(),
             gave_away: AtomicBool::new(false),
+            moves: Mutex::default(),
+            moving: AtomicUsize::new(0),
+            moved: AtomicUsize::new(0),
         }
     }
 
@@ -368,6 +399,16 @@ impl State {
 }
 
 impl Answers {
+    /// A call of the work that gave the file another stamp is over, so this is its stamp from now on. Not if somebody else did more to it.
+    fn restamp(&mut self) {
+        let Some((was, mode)) = self.stamp.filter(|_| self.may_move && !self.closed) else { return };
+        let Ok(there) = answer::stat(&self.path, true) else { return };
+        let now = answer::stamp(&there);
+        if is_written_as(now, was) && there.st_mode == mode {
+            (self.stamp, self.may_move, self.is_restamped) = (Some((now, mode)), false, true);
+        }
+    }
+
     /// Whether anybody asked what is at the end of the path, and not only what is at the path itself. To look there goes through each
     /// link on the way, which can wait for the host ([`answer::stat`]).
     fn has_end(&self) -> bool {
@@ -444,11 +485,8 @@ impl World {
         state.answers[place].by = target;
         let gap = look(self, &mut state.answers[place]);
         let had = &state.answers[place];
-        for (dev, ino) in [had.stamp.map(|(at, _)| (at.dev, at.ino)), had.link_at.map(|(at, _)| (at.dev, at.ino))]
-            .into_iter()
-            .flatten()
-        {
-            let same = state.by_file.entry((dev, ino)).or_default();
+        for at in [had.stamp.map(|(at, _)| at), had.link_at.map(|(at, _)| at)].into_iter().flatten() {
+            let same = state.by_file.entry((at.dev, at.ino)).or_default();
             if !same.contains(&place) {
                 same.push(place);
             }
@@ -479,16 +517,27 @@ impl World {
         self.look_with(tid, path, None);
     }
 
-    /// The same, where somebody has just looked at the path and found no link.
-    fn look_with(&self, tid: i32, path: &[u8], there: Option<stat64>) {
+    /// The same, where somebody has just looked at the path and found no link, with how many calls had given a file another stamp by then
+    /// ([`World::moved`]). One that came since then did not find this answer, so then that look says nothing. Nor does it where one was on
+    /// its way.
+    fn look_with(&self, tid: i32, path: &[u8], there: Option<(Option<usize>, stat64)>) {
         let is_shut = Cell::new(false);
         self.ask(tid, path, FILE, &|_, had| {
             if had.file.is_some() || had.stamp.is_some() {
                 return by_way_of_proc(had.is_by_way_of_proc); // for each unit that asks
             }
-            let there = there.map_or_else(|| answer::stat(&had.path, true), Ok);
+            let (moves, there) = match &there {
+                Some((Some(moved), there)) if *moved == self.moved.load(SeqCst) => (Vec::new(), Ok(*there)),
+                _ => (self.moves_now(), answer::stat(&had.path, true)),
+            };
             is_shut.set(there.as_ref().is_err_and(|error| *error == EACCES));
             match &there {
+                // Another stamp can come from that call then, so what it holds says whether it is the same, and not the stamp.
+                Ok(found) if found.st_mode & S_IFMT == S_IFREG && is_moving(&moves, answer::stamp(found)) => {
+                    had.may_move = true;
+                    had.stamp = Some((answer::stamp(found), found.st_mode));
+                    had.file = Some(answer::file(&had.path, &there));
+                }
                 // What the kernel makes up has no stamp that says anything, so it is read at once.
                 Ok(found) if found.st_mode & S_IFMT == S_IFREG && !answer::is_on_made_up(&had.path, found) => {
                     // A write within one tick of the clock would not move the stamp. So where the content has only just
@@ -574,17 +623,20 @@ impl World {
     fn look_at(&self, tid: i32, path: &[u8]) {
         let file = Cell::new(None);
         let is_new = self.ask(tid, path, LINK, &|_, had| {
+            let (moved, moves) = (self.moved.load(SeqCst), self.moves_now());
             let there = answer::stat(&had.path, false);
             if had.link.is_none() {
-                had.link_at = there.as_ref().ok().and_then(|there| link_at(&had.path, there));
+                let still = there.as_ref().ok().filter(|there| !is_moving(&moves, answer::stamp(there)));
+                had.link_at = still.and_then(|there| link_at(&had.path, there));
                 had.link = Some(answer::link(&had.path, &there));
             }
-            file.set(there.ok().filter(|there| there.st_mode & S_IFMT == S_IFREG));
+            let is_file = there.is_ok_and(|there| there.st_mode & S_IFMT == S_IFREG);
+            file.set(there.ok().filter(|_| is_file).map(|there| (moves.is_empty().then_some(moved), there)));
             // The look at the content of a file tells it too.
-            by_way_of_proc(file.get().is_none() && is_by_way_of_proc(&had.path, &there, false))
+            by_way_of_proc(!is_file && is_by_way_of_proc(&had.path, &there, false))
         });
         // The look told the file's time and size as well, and its content stands for those.
-        if is_new && let Some(there) = file.get() {
+        if is_new && let Some(there) = file.take() {
             self.look_with(tid, path, Some(there));
         }
     }
@@ -720,33 +772,96 @@ impl World {
         std::mem::take(&mut self.read.lock().unwrap_or_else(|held| held.into_inner()))
     }
 
-    /// Reads the content of each open question about the file at a path, under whatever name it was asked. The call that
-    /// follows moves the stamp of the file, also where it leaves the content as it is. Gives the places.
-    ///
-    /// Of a link itself the stamp says whether it is still the one that the work met. So the answers about it are closed.
-    fn settle_file(&self, state: &mut State, path: &[u8]) -> Vec<usize> {
-        let Ok(there) = answer::stat(path, false) else { return Vec::new() };
+    /// The call that follows gives this file or link another stamp. The stamp says whether it is still the one that the work met. So each
+    /// answer about it ends here, by whatever name it was asked, and who asks from then on has the new one. Gives the places.
+    fn close_file(&self, state: &mut State, there: &stat64) -> Vec<usize> {
         let places = state.by_file.get(&(there.st_dev, there.st_ino)).cloned().unwrap_or_default();
         for place in &places {
-            if there.st_mode & S_IFMT == S_IFLNK {
-                self.close_one(state, *place);
-            } else {
-                self.settle(&mut state.answers[*place]);
-            }
+            self.close_one(state, *place);
         }
         places
     }
 
+    /// The same for a call that leaves what a file holds, such as another name for it. The answers about it stay, and get its new stamp
+    /// once the call is over ([`World::has_moved`]). Whoever has the file open can read it after that with no call that names it.
+    ///
+    /// The list of these calls changes only with the state held, and so the stamp is looked at then: what a call did that is not in the
+    /// list any more is in that look.
+    fn moves_file(&self, state: &mut State, tid: i32, path: &[u8]) {
+        let Some(there) = file_at(path) else { return };
+        let from = answer::stamp(&there);
+        for place in state.by_file.get(&(from.dev, from.ino)).cloned().unwrap_or_default() {
+            let had = &mut state.answers[place];
+            if had.closed || had.may_move {
+                continue;
+            }
+            if had.stamp == Some((from, there.st_mode)) {
+                self.settle(had);
+                had.may_move = true;
+            } else {
+                self.close_one(state, place); // it is another one, or the link itself
+            }
+        }
+        let mut moves = self.moves();
+        let mut is_beside = false;
+        for one in moves.iter_mut().filter(|one| one.is_of(from)) {
+            (one.is_beside, is_beside) = (true, true);
+        }
+        moves.push(Move { tid, from, is_beside });
+        self.moved.fetch_add(1, SeqCst);
+        self.moving.store(moves.len(), SeqCst);
+    }
+
+    fn moves(&self) -> MutexGuard<'_, Vec<Move>> {
+        self.moves.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// A thread makes its next call, so the one before it is over. So is that of a thread that is gone. The answers about a file that
+    /// nobody else is about to give another stamp get the one that it has now.
+    fn has_moved(&self, tid: i32) {
+        if self.moving.load(SeqCst) == 0 {
+            return;
+        }
+        let mut state = self.state();
+        let mut moves = self.moves();
+        let (over, left): (Vec<Move>, Vec<Move>) =
+            moves.iter().partition(|one| one.tid == tid || mem::is_gone(one.tid));
+        for one in over.iter().filter(|one| !left.iter().any(|other| other.is_of(one.from))) {
+            for place in state.by_file.get(&(one.from.dev, one.from.ino)).cloned().unwrap_or_default() {
+                state.answers[place].restamp();
+            }
+        }
+        self.moving.store(left.len(), SeqCst);
+        *moves = left;
+    }
+
+    /// The calls that can still be on their way. Whoever looks at a file takes them before that look: what a call did that is over by then
+    /// is in what the look finds.
+    fn moves_now(&self) -> Vec<Move> {
+        if self.moving.load(SeqCst) == 0 {
+            return Vec::new();
+        }
+        self.moves().iter().filter(|one| !mem::is_gone(one.tid)).copied().collect()
+    }
+
     /// Something else is at this very path from now on: every answer about it is closed.
-    fn close(&self, state: &mut State, path: &[u8]) {
-        self.settle_file(state, path);
+    fn close(&self, state: &mut State, tid: i32, path: &[u8]) {
         let (dir, name) = split(path);
         let real = join(&state.owned.real_dir(dir), name);
         for name in [path, &real] {
-            if let Some(place) = state.places.get(name).copied() {
-                self.close_one(state, place);
-            }
+            self.close_name(state, name);
             self.close_rights(state, name);
+        }
+        match file_at(path) {
+            Some(there) if there.st_nlink > 1 => self.moves_file(state, tid, path), // its other names stay
+            Some(there) => drop(self.close_file(state, &there)),
+            None => {}
+        }
+    }
+
+    fn close_name(&self, state: &mut State, path: &[u8]) {
+        if let Some(place) = state.places.get(path).copied() {
+            self.close_one(state, place);
         }
     }
 
@@ -759,12 +874,15 @@ impl World {
     }
 
     fn close_one(&self, state: &mut State, place: usize) {
-        self.settle(&mut state.answers[place]);
         let had = &mut state.answers[place];
-        // Nobody looks at it again. So whether somebody turned a link and turned it back is asked now.
-        if had.link_at.is_some() && !had.closed && !had.moved {
-            had.moved = !is_same_link(had, &answer::stat(&had.path, false));
+        // Nobody looks at it again. So whether it was another one for a while is asked now. The read of a file asks it too.
+        if !had.closed && !had.moved {
+            let is_link = had.link_at.is_none() || is_same_link(had, &answer::stat(&had.path, false));
+            let known = had.file.as_ref().filter(|_| had.stamp.is_some());
+            let is_file = known.is_none_or(|got| is_same_file(had, got, &answer::stat(&had.path, true)));
+            had.moved = !is_link || !is_file;
         }
+        self.settle(had);
         had.closed = true;
         let key = key(&had.path, had.right);
         if state.places.get(&*key) == Some(&place) {
@@ -795,7 +913,7 @@ impl World {
     fn make_new(&self, tid: i32, path: &[u8], is_link: bool) {
         let mut state = self.state();
         let Some(who) = state.doer(tid) else { return };
-        self.close(&mut state, path);
+        self.close(&mut state, tid, path);
         self.close_listing(&mut state, path);
         if is_link {
             self.close_below(&mut state, path);
@@ -818,16 +936,13 @@ impl World {
         let mut state = self.state();
         let Some(who) = state.doer(tid) else { return };
         let mut names = vec![path.to_vec(), end.clone()];
-        for place in self.settle_file(&mut state, &end) {
+        for place in file_at(&end).map_or_else(Vec::new, |there| self.close_file(&mut state, &there)) {
             if state.spans.targets[who.span].has(&Item::Path(place, FILE)) {
                 names.push(state.answers[place].path.clone());
             }
-            self.close_one(&mut state, place);
         }
         for name in names {
-            if let Some(place) = state.places.get(&name).copied() {
-                self.close_one(&mut state, place);
-            }
+            self.close_name(&mut state, &name);
             state.owned.write(&name, who);
         }
     }
@@ -838,7 +953,14 @@ impl World {
             self.right_at(tid, path, WRITE);
         }
         self.write(tid, path);
-        self.settle_file(&mut self.state(), path); // it can be of a link itself
+        self.moves_link(path);
+    }
+
+    /// The call can be of a link itself.
+    fn moves_link(&self, path: &[u8]) {
+        if let Some(there) = file_at(path) {
+            self.close_file(&mut self.state(), &there);
+        }
     }
 
     /// The call changes something of what is at `path` itself.
@@ -848,7 +970,7 @@ impl World {
         if answer::stat(path, false).is_ok_and(|there| there.st_mode & S_IFMT == S_IFREG) {
             self.write(tid, path);
         } else {
-            self.settle_file(&mut self.state(), path);
+            self.moves_file(&mut self.state(), tid, path);
         }
     }
 
@@ -866,7 +988,7 @@ impl World {
         if leads && !matches!(state.owner(path, LINK, who.span), Owner::Own) {
             self.close_below(&mut state, path); // paths such as `path/../file`, which lead nowhere afterwards
         }
-        self.close(&mut state, path);
+        self.close(&mut state, tid, path);
         self.close_listing(&mut state, path);
         state.owned.take(path, who, leads);
     }
@@ -953,7 +1075,7 @@ impl World {
             if is_dir || is_link || answer::stat(path, false).is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK) {
                 self.close_below(&mut state, path);
             }
-            self.close(&mut state, path);
+            self.close(&mut state, tid, path);
             self.close_listing(&mut state, path);
         }
         let real = |state: &mut State, path: &[u8]| {
@@ -1243,6 +1365,7 @@ impl World {
     /// Takes one stopped call. A fault of the recorder itself goes into the record, and is never a call that nobody
     /// read.
     pub fn take(&self, call: &Call) {
+        self.has_moved(call.tid);
         self.calls.fetch_add(1, Relaxed);
         self.surely(call, || self.read(call));
     }
@@ -1480,7 +1603,7 @@ impl World {
                     // Read under its new name, the file would count as the span's own. The new name moves its stamp.
                     self.content(tid, path);
                     let path = mem::realpath(path).unwrap_or_else(|| path.to_vec());
-                    self.settle_file(&mut self.state(), &path);
+                    self.moves_file(&mut self.state(), tid, &path);
                 });
                 with(to_dir, to, &|path| self.make(tid, path, is_link.get()));
             }
@@ -1524,7 +1647,7 @@ impl World {
             SYS_utimensat | SYS_futimesat => with(args[0], args[1], &|path| self.sets_times(tid, path)),
             SYS_fchmodat | SYS_fchmodat2 | SYS_fchownat => with(args[0], args[1], &|path| {
                 self.write(tid, path);
-                self.settle_file(&mut self.state(), path); // it can be of a link itself
+                self.moves_link(path);
                 self.sets_rights(tid, path);
             }),
             SYS_connect => self.peer(call, args[1], args[2]),
@@ -2091,6 +2214,12 @@ impl World {
                     let has_moved = got == Got::Unknown
                         || had.moved
                         || (!is_fresh && now.is_some_and(|(end, _)| !is_same_file(had, &got, end)));
+                    let had = &mut state.answers[place];
+                    // It was read again just now, so its stamp stands for what it holds, as at a first look.
+                    let is_told = !had.closed && !had.may_move;
+                    if !has_moved && is_told && had.stamp.is_some_and(|(at, _)| mem::tick_is_over(at.ctime)) {
+                        had.is_restamped = false;
+                    }
                     if is_question("file", has_moved, "its content changed while the work ran, or can not be read") {
                         facts.push((Ask::File(self.named(&path)), got));
                     }
@@ -2289,6 +2418,7 @@ impl World {
     /// `parts` for which paths, with all below them, the client answers.
     pub fn seen_of(&self, unit: Option<&str>, results: &[PathBuf], parts: &[PathBuf]) -> Seen {
         let mut seen = Seen::default();
+        self.has_moved(0); // the calls of threads that are gone
         let mut state = self.state();
         if !state.canary {
             let what = "recorder: it did not see the one look that only it knows of, so nothing that it says holds";
@@ -2441,13 +2571,32 @@ fn steady(path: &[u8], mut found: stat64) -> Option<stat64> {
     None
 }
 
-/// Whether the file at a path is still the one that the work got. A stamp that did not move says so without a read, where it
-/// stands for the content.
+/// The file or the link that is at a path itself.
+fn file_at(path: &[u8]) -> Option<stat64> {
+    answer::stat(path, false).ok().filter(|there| [S_IFREG, S_IFLNK].contains(&(there.st_mode & S_IFMT)))
+}
+
+/// Whether another stamp than this one, which a look has just found, can come from one of the calls that were on their way before it. One
+/// alone that gave the file another stamp by then has been made.
+fn is_moving(moves: &[Move], now: Stamp) -> bool {
+    moves.iter().filter(|one| one.is_of(now)).any(|one| one.is_beside || one.from == now)
+}
+
+/// Whether a file still is as the work met it: the very one, by its stamp. Somebody can have put other content there for a while, and at
+/// the end it holds again what it held. Where the stamp can not tell of each write, what the file holds has to be the same as well.
 fn is_same_file(had: &Answers, got: &Got, there: &There) -> bool {
-    let is_still = |(was, mode): (Stamp, u32)| {
-        there.as_ref().is_ok_and(|there| answer::stamp(there) == was && there.st_mode == mode)
-    };
-    had.held.is_none() && had.stamp.is_some_and(is_still) || answer::file(&had.path, there) == *got
+    let holds_it = || answer::file(&had.path, there) == *got;
+    let Some((was, mode)) = had.stamp else { return holds_it() };
+    let Ok(found) = there else { return false };
+    let now = answer::stamp(found);
+    let is_it = if had.may_move { is_written_as(now, was) } else { now == was };
+    is_it && found.st_mode == mode && (!had.may_move && !had.is_restamped && had.held.is_none() || holds_it())
+}
+
+/// Whether two stamps are of one file, with no write to it in between. Another name for it moves only the time of the last change.
+fn is_written_as(one: Stamp, other: Stamp) -> bool {
+    let written = |at: Stamp| (at.dev, at.ino, at.size, at.mtime);
+    written(one) == written(other)
 }
 
 /// What stands for the link that was just found at a path, or nothing where no link is there, or one that the kernel makes up.
