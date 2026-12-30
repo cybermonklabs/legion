@@ -18,8 +18,8 @@ from typing import Any
 
 from incremental_watch._hooks import IMPORTS, behind
 from incremental_watch._places import whole
-from incremental_watch._reach import Reach
-from incremental_watch._things import Space, address, names_in, names_of, state
+from incremental_watch._reach import Left, Reach
+from incremental_watch._things import Name, Space, address, names_in, names_of, state
 
 # Of each call on the way: the names of its module, the line, and the instruction.
 type _Place = tuple[tuple[int, int, int], ...]
@@ -138,16 +138,15 @@ class Kept:
     def _is_importing(self) -> bool:
         return any(map(_is_being_imported, self._spaces().values()))
 
-    def imported(self, name: str, *, is_between: bool = False) -> None:
-        """The import system is done with this module. What is held between two stages is none's."""
+    def imported(self, name: str) -> None:
+        """The import system is done with this module."""
         module: Any = sys.modules.get(name)
         if not issubclass(type(module), types.ModuleType):
             return
         space = names_in(module)
         if isinstance(file := space.get("__file__"), str) and self._is_of_project(file):
-            if not is_between:
-                self._for_imports.add(whole(file))
-                self._has_imported = True
+            self._for_imports.add(whole(file))
+            self._has_imported = True
             self._reach.imported(space)
 
     def is_new(self) -> bool:
@@ -172,25 +171,23 @@ class Kept:
             self._others[at] = before is None or state(space) != before
         return self._others[at]
 
-    def has_left(self) -> bool:
-        return self._reach.has_left()
+    @property
+    def left(self) -> list[Left]:
+        """What each earlier stage left that a later one gets by a name."""
+        return self._reach.left
 
-    def takes(self) -> bool:
-        """Whether the stage could get at something that an earlier one left by a name."""
-        return self._reach.takes()
+    def taken(self) -> list[Left]:
+        """What of that the stage could get at."""
+        return self._reach.taken()
 
-    def leaves(self, variables: Iterable[str]) -> bool | None:
-        """Whether the stage left something that a later one gets by a name. None where that can be
-        without one, as for the `variables` that the project's own code set."""
-        is_by_name = self._reach.leaves()
+    def leaves(self, variables: Iterable[str]) -> tuple[set[Name], set[int]] | None:
+        """The names and the things by which a later stage gets what this one left. None where that
+        can be without one, as for the `variables` that the project's own code set."""
+        by_name = self._reach.leaves()
         # A class that is gone holds nothing for anybody.
         is_in_sent = any(self._sent.get(at) != state for at, state in _of_sent().items())
         is_in_variable = not self._changed.isdisjoint(map(os.fsencode, variables))
-        return None if is_in_sent or is_in_variable else is_by_name
-
-    def is_left_to_all(self) -> None:
-        """What was left by a name so far, each later stage takes from now on."""
-        self._reach.is_left_to_all()
+        return None if is_in_sent or is_in_variable else by_name
 
     def is_over(self) -> None:
         self._reach.forget()

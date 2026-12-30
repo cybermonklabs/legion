@@ -209,7 +209,6 @@ def stage(root: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Finis
     monkeypatch.setattr(_c_code, "_looked_at", {*sys.modules})
     monkeypatch.setattr(_c_code, "_owners", {})
     monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
-    monkeypatch.setattr(_stage, "_earlier_named", _stage.Seen())
     monkeypatch.setattr(_stage, "_kept", _kept.Kept(_hooks.is_of_project))
     watch.install(own=[root / "host"])
 
@@ -439,8 +438,7 @@ def test_no_code_of_a_class_runs_for_the_look(
     tables = load(source)
     stage(tables.keeps)
     assert stage(tables.asks)["files"] == [], "and the look at it did not fail"
-    monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
-    monkeypatch.setattr(_stage, "_earlier_named", _stage.Seen())
+    _stage._kept.left.clear()
     stage(read_own)
     assert stage(ask_for_all)["earlier"] == []
     stage(lambda: setattr(tables.Table, "text", read_own()))
@@ -1380,6 +1378,126 @@ def test_what_two_stages_left_by_a_name_is_there_for_a_third_one(
     assert stage(kept.use)["files"] == ["table.txt"]
 
 
+KEPT_IN_TWO = """
+import functools
+@functools.cache
+def table(): return open("table.txt").read()
+@functools.cache
+def own(): return open("own.txt").read()
+sizes = []
+def asks_table(): return table()
+def asks_own(): return own()
+def asks_both(): return own(), table()
+def adds(): sizes.append(len(table()))
+def asks_sizes(): return sizes
+def asks_nothing(): return 1
+"""
+
+
+@pytest.fixture
+def both(stage: Finish, load: Callable[..., types.ModuleType]) -> types.ModuleType:
+    """One stage left `table` with what is in table.txt, and another one `own` with own.txt."""
+    tables = load(KEPT_IN_TWO)
+    stage(tables.asks_table)
+    assert stage(tables.asks_own)["files"] == ["own.txt"], "it does not name `table`"
+    return tables
+
+
+def test_a_stage_gets_only_what_was_left_where_it_can_get(
+    both: types.ModuleType, stage: Finish
+) -> None:
+    for _ in range(2):
+        assert stage(both.asks_table)["files"] == ["table.txt"]
+        assert stage(both.asks_own)["files"] == ["own.txt"]
+        assert stage(both.asks_nothing)["files"] == []
+        assert stage(both.asks_both)["files"] == ["own.txt", "table.txt"]
+
+
+def test_what_a_stage_took_from_one_place_is_left_at_another_one(
+    both: types.ModuleType, stage: Finish
+) -> None:
+    assert stage(both.adds)["files"] == ["table.txt"]
+    assert stage(both.asks_sizes)["files"] == ["table.txt"]
+    assert stage(both.asks_own)["files"] == ["own.txt"]
+
+
+def test_what_a_stage_took_goes_to_all_where_nobody_knows_what_it_left(
+    both: types.ModuleType, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """And what it did not take, still only to those who can get at that."""
+    monkeypatch.setenv("SIZE", "0")
+    exec("import os\ndef sets(): os.environ['SIZE'] = str(len(table()))", vars(both))
+    assert stage(both.sets)["files"] == ["table.txt"]
+    assert stage(both.asks_nothing)["files"] == ["table.txt"]
+    assert stage(both.asks_own)["files"] == ["own.txt", "table.txt"]
+
+
+@pytest.mark.parametrize("most", ["_MOST_LEFT", "_MOST_PATHS"])
+def test_of_many_stages_that_left_something_the_oldest_two_become_one(
+    most: str,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_stage, most, 2)
+    names = ["one", "two", "three"]
+    keeps = """
+        import functools
+        @functools.cache
+        def text(): return open("{}.txt").read()
+        def use(): return text()
+        """
+    modules = [load(keeps.format(name), name) for name in names]
+    for name, module in zip(names, modules, strict=True):
+        pathlib.Path(f"{name}.txt").write_text(name)
+        assert stage(module.use)["files"] == [f"{name}.txt"]
+    assert len(_stage._kept.left) == 2
+    found = [stage(module.use)["files"] for module in modules]
+    assert found[0] == ["one.txt", "two.txt"], "what two left is not told apart any more"
+    assert found[2] == ["three.txt"]
+
+
+def test_two_stages_that_saw_other_names_in_a_directory_are_not_as_one(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """Whichever of the two was there first."""
+    (root / "notes").mkdir()
+    tables = load("""
+        import functools, os
+        @functools.cache
+        def first(): return os.listdir("notes")
+        @functools.cache
+        def then(): return os.listdir("notes")
+        def both(): return first(), then()
+        """)
+    stage(tables.first)
+    (root / "notes/a").touch()
+    stage(tables.then)
+    assert stage(tables.both)["found_in"] == {"notes": _places.answer_of_names({})}
+    os.remove(root / "notes/a")
+    now = {"a": "file"}
+    assert stage(tables.both)["found_in"] == {"notes": _places.answer_of_names(now)}
+
+
+@pytest.mark.parametrize("is_other_way", [False, True])
+def test_two_stages_that_saw_another_thing_at_a_place(is_other_way: bool) -> None:
+    missing, there = _stage.Seen(), _stage.Seen()
+    for seen, found, moment in ((missing, _hooks.NOTHING, 5), (there, _hooks.SOMETHING, 7)):
+        seen.reads["a"] = seen.links["b"] = None
+        seen.got.update({"a": found, "b": found})
+        seen.since["a"] = moment
+        seen.untold["c"] = 1
+    missing.hollow.update({"a", "d"})
+    missing.reads["d"] = None
+    of_both = _stage.Seen()
+    for one in (there, missing) if is_other_way else (missing, there):
+        of_both.take_over(one)
+    assert of_both.hollow == {"d"}, "one of the two read something in `a`"
+    assert of_both.got == {"a": _hooks.SOMETHING, "b": _hooks.SOMETHING}
+    assert (of_both.since, of_both.untold["c"]) == ({"a": 5}, 2)
+    assert missing.got["a"] == _hooks.NOTHING, "and each still says what it saw"
+
+
 def test_what_a_cached_function_has_already_is_no_change(
     stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:
@@ -1432,7 +1550,7 @@ def test_what_a_stage_puts_into_its_own_things_is_not_left(
             one.text = open("table.txt").read()
         """)
     stage(tables.sets)
-    assert not _stage._kept.has_left()
+    assert not _stage._kept.left
 
 
 def test_a_stage_gets_what_it_took_out_of_a_library(
@@ -1599,6 +1717,22 @@ def test_what_is_left_by_a_name_is_so_after_the_time_between_two_stages(
     watch.before_stages(str(root), str(root / ".scratch"))
     setattr(other, "text", importlib.import_module("settings").text)
     assert stage(other.asks)["files"] == ["table.txt"]
+
+
+def test_a_time_between_two_stages_in_which_no_code_ran_takes_nothing(
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tables = load(textwrap.dedent(WAYS["a dictionary"]) + "def asks_nothing(): return 1\n")
+    reach = _stage._kept._reach
+    is_of_project = reach._is_of_project
+    monkeypatch.setattr(reach, "_is_of_project", lambda f: f != __file__ and is_of_project(f))
+    stage(tables.use)
+    watch.before_stages(str(root), str(root / ".scratch"))
+    assert stage(tables.asks_nothing)["files"] == []
+    assert stage(tables.use)["files"] == ["table.txt"]
 
 
 def test_a_stage_that_forks_gets_all(
