@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -316,6 +317,116 @@ func (r *joinRig) startB(t *testing.T, rig *diagnosticsRig, ctx context.Context,
 	testwait.Receive(t, "B's planning to end", r.fetches.prefetched)
 	r.fetches.awaitStarts(t, "B's fetches to start", starts)
 	return answer
+}
+
+func (r *joinRig) startQueuedB(t *testing.T, caller discoveryCaller) (<-chan *httptest.ResponseRecorder, map[string]int) {
+	t.Helper()
+	r.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+	r.record(t, passAtSecond, "k1", "pass", secondUnheadedCommit)
+	r.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered(parityOpenPull(61, unheadedCommit, r.issue)))
+	second := pullsKey(parityRepo, secondUnheadedCommit)
+	r.github.answer(second, discoveryAnswered("[]"))
+	before := r.github.snapshot()
+	r.asks.holdFirst(second, 1)
+	answer := r.startB(t, r.diagnosticsRig, t.Context(), caller, 1)
+	r.asks.next(t, "B's first ask to hold its queued pair", second)
+	return answer, before
+}
+
+func wantQueuedHead(t *testing.T, rig *diagnosticsRig, read issueResults) {
+	t.Helper()
+	head := fmt.Sprintf("pull request 61 at %.7s", unheadedCommit)
+	wantComparedWith(t, read, "k1", head)
+	rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitAtBasis+" "+head)
+	rig.wantStands(t, read, "k1", passAtSecond, model.CommitOtherCommit)
+	wantPass(t, read, "k1", model.PassStandsYes, head+": yes")
+}
+
+func TestAQueuedFetchDoesNotRepeatAPairAnotherReadFinished(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	pulls := pullsKey(parityRepo, unheadedCommit)
+	second := pullsKey(parityRepo, secondUnheadedCommit)
+	for _, terminal := range []string{"completed", "failed"} {
+		t.Run(terminal, func(t *testing.T) {
+			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+				rig := newJoinRig(t, appKey, "JQTERM", 1)
+				leader := rig.another(t, "JQLEAD", parityBeforeMergeCheck)
+				leader.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+				bAnswer, before := rig.startQueuedB(t, caller)
+				if terminal == "failed" {
+					rig.github.answer(pulls, discoveryServerError)
+				}
+				aAt := rig.clock.now()
+				aAnswer := startNamed(t, leader, t.Context(), raceA, discoveryWriter)
+				testwait.Receive(t, "A's planning to end while B's pair stays queued", rig.fetches.prefetched)
+				aRead := leader.finish(t, testwait.Receive(t, "A to finish and release its fetch", aAnswer), discoveryWriter, "A's read")
+				if terminal == "failed" {
+					wantNotKnown(t, aRead, "k1")
+				}
+				wantAsked(t, rig.github.since(before), pulls, 1)
+				aID := rig.gates.id(raceA)
+				mark, afterA := rig.logged.Len(), rig.github.snapshot()
+				rig.clock.advance(time.Minute)
+				rig.github.answer(pulls, discoveryAnswered(parityOpenPull(61, unheadedCommit, rig.issue)))
+				rig.asks.answer(second)
+				bRead := rig.finish(t, testwait.Receive(t, "B's answer after A finished its queued pair", bAnswer), caller, "B's queued read")
+				wantAsked(t, rig.github.since(afterA), pulls, 0)
+				wantAsked(t, rig.github.since(before), pulls, 1)
+				wantAsked(t, rig.github.since(before), second, 1)
+				if terminal == "completed" {
+					wantQueuedHead(t, rig.diagnosticsRig, bRead)
+					return
+				}
+				rig.wantStands(t, bRead, "k1", passAtUnheaded, notKnownResult)
+				wantPass(t, bRead, "k1", notKnownPass)
+				lines, bID := logged(t, rig.diagnosticsRig, mark)
+				failure := causeWant{dependencyCommitPulls, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, "claim"}
+				if aID == "" || aID == bID {
+					t.Fatalf("A's read ID is %q and B's is %q, want distinct named reads", aID, bID)
+				}
+				wantEarlier(t, lines, bID, failure, earlierAt(aID, aAt, "500"))
+				wantCauseOnceFor(t, lines, bID, failure, "k1")
+				rig.clock.advance(delivery.CommitPullReadStaleAfter)
+				recovered, asked := rig.read(t, discoveryWriter, "the writer after the failed claim expires")
+				wantAsked(t, asked, pulls, 1)
+				wantQueuedHead(t, rig.diagnosticsRig, recovered)
+			})
+		})
+	}
+}
+
+func TestAQueuedFetchStillReadsAPairClaimedWhileItWaited(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	pulls := pullsKey(parityRepo, unheadedCommit)
+	second := pullsKey(parityRepo, secondUnheadedCommit)
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig := newJoinRig(t, appKey, "JQHELD", 1)
+		bClaiming := rig.gates.hold(raceClaiming, raceB)
+		bAnswer, before := rig.startQueuedB(t, caller)
+		claimed := rig.clock.now()
+		if !rig.served.commitPulls.Claim(parityRepo, unheadedCommit, claimed) {
+			t.Fatalf("the test's own claim on B's queued pair %s was refused", unheadedCommit)
+		}
+		testcleanup.Add(t, func() { rig.served.commitPulls.Release(parityRepo, unheadedCommit, claimed) })
+		rig.asks.answer(second)
+		testwait.Receive(t, "B's speculative fetch to land before its claim", bClaiming.arrived)
+		wantAsked(t, rig.github.since(before), pulls, 1)
+		rig.served.commitPulls.Release(parityRepo, unheadedCommit, claimed)
+		bClaiming.open()
+		bRead := rig.finish(t, testwait.Receive(t, "B's answer after the held claim is released", bAnswer), caller, "B's queued read")
+		wantAsked(t, rig.github.since(before), pulls, 1)
+		wantAsked(t, rig.github.since(before), second, 1)
+		wantQueuedHead(t, rig.diagnosticsRig, bRead)
+		next, asked := rig.read(t, discoveryWriter, "the writer after B releases its fetch")
+		want := 0
+		if caller == discoveryReadOnly {
+			want = 1
+		}
+		wantAsked(t, asked, pulls, want)
+		wantQueuedHead(t, rig.diagnosticsRig, next)
+	})
 }
 
 // TestASecondReadJoinsAWritersCommitPullFetch holds, with reads A and B of one server, the join:
@@ -743,6 +854,50 @@ func TestAReadAsksGitHubAgainWhereADeadlineCutAHistoryReadOfTheFetchItJoined(t *
 		{"A's deadline cuts the history read of the fork's parent's pull request inside A's answer",
 			messagesKey(parityParentRepo, 22415), "JCP", parentHistoryAtUnheaded, false},
 	})
+}
+
+func TestAJoinedReadKeepsTheFailureItsLeaderMetBesideADeadlineCut(t *testing.T) {
+	t.Parallel()
+	rig := newJoinRig(t, fixtureAppPEM(t), "JCF", 0)
+	pulls, cut := pullsKey(parityRepo, unheadedCommit), messagesKey(parityRepo, 62)
+	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+	rig.github.answer(pulls, discoveryAnswered("["+parityOpenPullTitled(63, pastHeadCommit, "Tidy the docs")+","+
+		parityOpenPullTitled(62, pastHeadCommit, "Tidy the build")+"]"))
+	rig.github.answer(messagesKey(parityRepo, 63), discoveryServerError)
+	rig.asks.holdFirst(cut, 1)
+	bJoined := &claimGate{arrived: make(chan struct{}), release: make(chan struct{})}
+	testcleanup.Add(t, bJoined.open)
+	rig.served.resultsJoined = func(string, string) {
+		bJoined.reached.Do(func() { close(bJoined.arrived) })
+		select {
+		case <-bJoined.release:
+		case <-t.Context().Done():
+		}
+	}
+	mark, before := rig.logged.Len(), rig.github.snapshot()
+	aAnswer, _ := rig.startA(t)
+	rig.asks.next(t, "A's history read of #62 to be held", cut)
+	failedHistoryLine(63)(t, rig.diagnosticsRig, mark)
+	awaitArmedAt(t, rig.serverClock, "A's GitHub deadline", historyClockStart.Add(testHistoryDeadline))
+	rig.serverClock.Advance(joinDelta)
+	bAnswer := rig.startB(t, rig.diagnosticsRig, t.Context(), discoveryWriter, 1)
+	testwait.Receive(t, "B's fetch to find A's", bJoined.arrived)
+	aAt := rig.clock.now()
+	rig.serverClock.Advance(testHistoryDeadline - joinDelta)
+	testwait.Receive(t, "A to fail its claim and answer", aAnswer)
+	rig.clock.advance(time.Minute)
+	rig.github.answer(pulls, discoveryAnswered(parityOpenPull(61, unheadedCommit, rig.issue)))
+	mark = rig.logged.Len()
+	bJoined.open()
+	bRead := rig.finish(t, testwait.Receive(t, "B's answer", bAnswer), discoveryWriter, "B's read")
+	lines, bID := logged(t, rig.diagnosticsRig, mark)
+	wantAsked(t, rig.github.since(before), pulls, 1)
+	wantAsked(t, rig.github.since(before), cut, 1)
+	wantAsked(t, rig.github.since(before), messagesKey(parityRepo, 63), 1)
+	rig.wantStands(t, bRead, "k1", passAtUnheaded, notKnownResult)
+	failure := causeWant{dependencyCommitPulls, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, "claim"}
+	wantEarlier(t, lines, bID, failure, earlierAt(rig.gates.id(raceA), aAt, "500"))
+	wantCauseOnceFor(t, lines, bID, failure, "k1")
 }
 
 func TestAJoinedReadEndsAtItsOwnDeadlineOrCaller(t *testing.T) {
