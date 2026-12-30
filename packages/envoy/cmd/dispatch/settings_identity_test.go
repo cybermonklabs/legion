@@ -60,6 +60,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		t.Run("several values", sharedAgentTokenListReachesTheAPI)
 	},
 	"DISPATCH_IDENTITY": func(t *testing.T) {
+		t.Parallel()
 		header, err := resolveBootConfig(envGetter(headerIdentityEnvironment(map[string]string{"DISPATCH_IDENTITY": " header:X-Dispatch-User "})))
 		if err != nil || header.IdentityHeader != "X-Dispatch-User" {
 			t.Errorf("header: IdentityHeader = %q, %v", header.IdentityHeader, err)
@@ -81,6 +82,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		})
 	},
 	"DISPATCH_SIGNIN_ISSUER": func(t *testing.T) {
+		t.Parallel()
 		pool := signInPool(t, "dispatch-client", "client-secret")
 		boot := resolveWith(t, map[string]string{"DISPATCH_SIGNIN_ISSUER": " " + pool.URL() + " "})
 		if boot.SignInIssuer != pool.URL() {
@@ -100,6 +102,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		})
 	},
 	"DISPATCH_SIGNIN_CLIENT_ID": func(t *testing.T) {
+		t.Parallel()
 		pool := signInPool(t, "table-client", "client-secret")
 		boot := resolveWith(t, map[string]string{"DISPATCH_SIGNIN_ISSUER": pool.URL(), "DISPATCH_SIGNIN_CLIENT_ID": " table-client "})
 		if boot.SignInClientID != "table-client" {
@@ -114,6 +117,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		})
 	},
 	"DISPATCH_SIGNIN_CLIENT_SECRET": func(t *testing.T) {
+		t.Parallel()
 		secret := "table-" + "secret"
 		pool := signInPool(t, "dispatch-client", secret)
 		boot := resolveWith(t, map[string]string{"DISPATCH_SIGNIN_ISSUER": pool.URL(), "DISPATCH_SIGNIN_CLIENT_SECRET": " " + secret + " "})
@@ -134,6 +138,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		})
 	},
 	"DISPATCH_SIGNIN_GROUP": func(t *testing.T) {
+		t.Parallel()
 		pool := signInPool(t, "dispatch-client", "client-secret")
 		boot := resolveWith(t, map[string]string{"DISPATCH_SIGNIN_ISSUER": pool.URL(), "DISPATCH_SIGNIN_GROUP": " table-group "})
 		if boot.SignInGroup != "table-group" {
@@ -164,6 +169,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		})
 	},
 	"DISPATCH_SIGNIN_DOMAIN": func(t *testing.T) {
+		t.Parallel()
 		google := map[string]string{"DISPATCH_SIGNIN_ISSUER": "https://accounts.google.com", "DISPATCH_SIGNIN_GROUP": ""}
 		domain := func(value string) map[string]string {
 			overrides := map[string]string{"DISPATCH_SIGNIN_DOMAIN": value}
@@ -208,6 +214,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		})
 	},
 	"DISPATCH_SIGNIN_WORKSPACE_DOMAINS": func(t *testing.T) {
+		t.Parallel()
 		domains := map[string]string{"DISPATCH_SIGNIN_WORKSPACE_DOMAINS": "example.net,example.org"}
 		without, err := resolveBootConfig(envGetter(googleSignInEnvironment(nil)))
 		if err != nil {

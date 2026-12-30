@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+const hocuspocusAuth = 2
+
 func capablePage(count string) url.Values {
 	query := earlierPage(count)
 	query.Set(contracts.WebCapabilitiesParam, contracts.WebCapabilityDocumentDelete)

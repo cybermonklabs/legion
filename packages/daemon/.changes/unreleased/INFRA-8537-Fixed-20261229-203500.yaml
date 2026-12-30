@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  PostgreSQL no longer ends one of these daemon transactions with `deadlock detected` (SQLSTATE 40P01)
+  because two of them wait for each other: the write of a task that tells an architect what a person
+  decided, an architect's request for its task, the settlement of a catch-up message, a Dispatch event
+  that changes an issue, a listing of the project's issues, and a pass of admission. Each now takes the
+  lock of admission before it writes a row that a pass of admission writes too. The daemon did the
+  ended work again, so no decision was lost, but the work came later.
+time: 2026-12-29T20:35:00Z
+custom:
+  Issue: INFRA-8537

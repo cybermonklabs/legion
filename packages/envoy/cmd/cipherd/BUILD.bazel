@@ -200,6 +200,30 @@ _LOGIN_SILENCE_TESTS = [
     "TestLoginLevelHealthOfABrokerWhoseHubIsSilent",
 ]
 
+_BROKER_OUTAGE = "TestABrokerOutageLongerThanALease"
+
+_LOGIN_HEALTH_TESTS = [
+    "TestLoginLevelHealthOfABrokerThatTheHubAcceptedBefore",
+    "TestLoginLevelHealthOfABrokerWhoseKeyEachServerRefuses",
+    "TestLoginLevelHealthOfABrokerWhoseKeyOneServerRefuses",
+]
+
+_DEPENDENCY_OUTAGE_TESTS = [
+    "TestATokenOfAnIssuerWhoseDiscoveryHangsIsAnswered503OnEveryRoute",
+    "TestAnOutageOfTheLoginsDatabaseShowsInTheCountOfItsReads",
+    "TestAnOutageOfTheOneDatabaseShowsInTheCountOfTheTokensReads",
+    "TestEachSilentConnectionToTheLoginsDatabaseRefusesOneSignInAtMost",
+]
+
+_LONG_WAIT_TESTS = [
+    "TestACopyWithoutItsHubTakesTheOperatorsRequests",
+    "TestAMoveEndsTheOldLoginInTimeAndLabelsThePathAnew",
+    "TestASessionsListOutlivesItsLoginsAndItsMoves",
+    "TestAfterARestoreNoSessionIsInBeforeTheOperatorSetItsPath",
+    "TestTheBinaryVersionsJudgesTheRecordedMigrationsAndWritesNothing",
+    "TestTheBrokerBinaryRelaysAnEdgeListenersRepositories",
+]
+
 _MULTIPROCESS_LOGIN = "TestLoginLevelHealthOfAnOlderBrokerBesideARefusedGeneration"
 
 _TYPESCRIPT_HOST_TESTS = [
@@ -383,6 +407,7 @@ go_test(
         "named_issuers_test.go",
         "nats_hold_reader_test.go",
         "nats_hold_test.go",
+        "nats_narrowing_test.go",
         "natscallout_generation_multiprocess_test.go",
         "natscallout_issuers_test.go",
         "natscallout_login_test.go",
@@ -462,10 +487,11 @@ go_test(
     args = [
         "-test.skip",
         anchored([
+            _BROKER_OUTAGE,
             _HOLDER_BOUND,
             _PATHS_OUTAGE,
             _WEBSOCKET_BOUND,
-        ] + _LOGIN_SILENCE_TESTS + _TYPESCRIPT_HOST_TESTS + _CIPHERD_JUDGE_TIMEOUT_CONTROL_TESTS + _CIPHERD_JUDGE_SERVING_S1_TESTS + _CIPHERD_COMPILED_BROKER_S1_TESTS),
+        ] + _DEPENDENCY_OUTAGE_TESTS + _LOGIN_HEALTH_TESTS + _LOGIN_SILENCE_TESTS + _LONG_WAIT_TESTS + _TYPESCRIPT_HOST_TESTS + _CIPHERD_JUDGE_TIMEOUT_CONTROL_TESTS + _CIPHERD_JUDGE_SERVING_S1_TESTS + _CIPHERD_COMPILED_BROKER_S1_TESTS),
     ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
@@ -485,7 +511,7 @@ go_test(
     embed = [":cipherd_lib"],
     env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},  # keep
     services = ["postgres"],  # keep
-    shards = 8,  # keep
+    shards = 12,  # keep
     tags = ["cpu:2"],  # keep
     tools = ["jq"],  # keep
     deps = [
@@ -575,6 +601,7 @@ go_test(
         "@rules_go//go/platform:aix": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",
@@ -591,6 +618,7 @@ go_test(
         "@rules_go//go/platform:android": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",
@@ -607,6 +635,7 @@ go_test(
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",
@@ -623,6 +652,7 @@ go_test(
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",
@@ -639,6 +669,7 @@ go_test(
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",
@@ -655,6 +686,7 @@ go_test(
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",
@@ -671,6 +703,7 @@ go_test(
         "@rules_go//go/platform:ios": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",
@@ -687,6 +720,7 @@ go_test(
         "@rules_go//go/platform:linux": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",
@@ -703,6 +737,7 @@ go_test(
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",
@@ -719,6 +754,7 @@ go_test(
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",
@@ -735,6 +771,7 @@ go_test(
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",
@@ -952,6 +989,69 @@ go_test_part(
         anchored([_HOLDER_BOUND]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
+)
+
+# keep
+go_test_part(
+    name = "cipherd_broker_outage_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored([_BROKER_OUTAGE]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "cipherd_dependency_outage_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(_DEPENDENCY_OUTAGE_TESTS),
+        "-test.parallel=8",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "cipherd_login_health_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(_LOGIN_HEALTH_TESTS),
+        "-test.parallel=8",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "cipherd_long_wait_test",
+    size = "small",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(_LONG_WAIT_TESTS),
+        "-test.parallel=8",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
 )
 
 # keep

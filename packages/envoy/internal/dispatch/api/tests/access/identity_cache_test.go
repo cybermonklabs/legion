@@ -46,7 +46,7 @@ var identityStatements = []struct {
 	pattern *regexp.Regexp
 }{
 	{"CurrentSessionGeneration", regexp.MustCompile(`(?is)^\s*select\s+generation\s+from\s+user_sessions\s+where\s+login\b`)},
-	{"PgPeopleStore.Membership", regexp.MustCompile(`(?is)^\s*select\s+refresh_token\s*,\s*now\(\)\s*-\s*confirmed_at\b.*\bfrom\s+\(select\)\s+as\s+asked\s+left\s+join\s+people\s+on\s+people\.email\s*=\s*\$1\s*$`)},
+	{"PgPeopleStore.Membership", regexp.MustCompile(`(?is)^\s*select\s+refresh_token\s*,\s*asked\.read_at\s*-\s*confirmed_at\b.*\bfrom\s+\(select\s+clock_timestamp\(\)\s+as\s+read_at\)\s+as\s+asked\s+left\s+join\s+people\s+on\s+people\.email\s*=\s*\$1\s*$`)},
 	{"PgPeopleStore.Record", regexp.MustCompile(`(?is)^\s*with\s+stale\s+as\s*\(\s*update\s+people\s+set\s+last_request_at\s*=\s*now\(\)\s+where\s+email\s*=\s*\$1\s+and\s+.*?\s+returning\s+1\s*\)\s*` +
 		`insert\s+into\s+people\s*\(\s*email\s*,\s*last_request_at\s*\)\s+select\s+\$1\s*,\s*now\(\)\s+where\s+not\s+exists\s*\(\s*select\s+1\s+from\s+stale\s*\)\s+on\s+conflict\s*\(\s*email\s*\)\s+do\s+nothing\s*$`)},
 	{"the personal token's lookup", regexp.MustCompile(`(?is)\bfrom\s+agent_(read_)?tokens\s+where\s+token_hash\b`)},

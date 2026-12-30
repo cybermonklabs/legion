@@ -2828,6 +2828,9 @@ func TestLogoutRevokesCopiedSessionCookieAndForgetsTheRefreshToken(t *testing.T)
 	if logoutResponse.Code != http.StatusOK {
 		t.Fatalf("logout status = %d body=%s, want %d", logoutResponse.Code, logoutResponse.Body.String(), http.StatusOK)
 	}
+	if got := logoutResponse.Body.String(); got != "{\"ok\":true}\n" {
+		t.Fatalf("logout answer = %q, want the recorded success object", got)
+	}
 	if membership, _ := people.get("sami@d.example"); membership.RefreshToken != "" {
 		t.Fatalf("logout kept the refresh token: %#v", membership)
 	}

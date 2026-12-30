@@ -1,0 +1,2 @@
+v2 problem v2 RESULT_SUPERSESSION_FORBIDDEN 403, v1 none	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#result_supersession_forbidden","title":"Forbidden","status":403,"detail":"m","code":"RESULT_SUPERSESSION_FORBIDDEN","error":"m"}
+v2 v2 RESULT_SUPERSESSION_FORBIDDEN 403, v1 none	403	application/json	{}	{"code":"RESULT_SUPERSESSION_FORBIDDEN","error":"m"}
