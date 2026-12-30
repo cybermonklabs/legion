@@ -4,8 +4,12 @@
 # must fail: TestLoginLengthDrawsFromTimeLeft/short
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -487,3 +487,3 @@
+@@ -501,7 +501,7 @@
+ 		issued, left = received.Truncate(time.Second), left-unnamedTimeReserve
+ 	}
  	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {
 -		left = shortest + time.Duration(draw()*float64(left-shortest))
-+		left = min(userLife, expires.Sub(now))
++		left = min(userLife, expires.Sub(received))
  	}
+ 	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
+ }

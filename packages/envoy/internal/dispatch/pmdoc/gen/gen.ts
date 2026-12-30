@@ -598,16 +598,6 @@ const nextFences = `[\n${fenceCases
   .map((line) => `  ${line}`)
   .join(",\n")}\n]\n`;
 
-const editorNamesOut = join(here, "..", "schema", "editor-node-names.json");
-const nextEditorNames = `${JSON.stringify(
-  {
-    nodes: Object.keys(engine.schema.nodes).sort(),
-    marks: Object.keys(engine.schema.marks).sort(),
-  },
-  null,
-  2
-)}\n`;
-
 type EngineQuestion = { kind: string; input: string };
 const answersOut = join(here, "..", "testdata", "engine-answers.json");
 let currentAnswers: string | undefined;
@@ -723,8 +713,7 @@ if (check) {
     readFileSync(taskFormNearOut, "utf8") !== nextTaskFormNear ||
     readFileSync(taskFormLiveOut, "utf8") !== nextTaskFormLive ||
     readFileSync(taskFormPasteOut, "utf8") !== nextTaskFormPaste ||
-    readFileSync(fenceOut, "utf8") !== nextFences ||
-    readFileSync(editorNamesOut, "utf8") !== nextEditorNames
+    readFileSync(fenceOut, "utf8") !== nextFences
   ) {
     console.error("generated pmdoc fixtures are stale: run `bun run gen`");
     process.exit(1);
@@ -748,7 +737,6 @@ if (check) {
   writeFileSync(taskFormLiveOut, nextTaskFormLive);
   writeFileSync(taskFormPasteOut, nextTaskFormPaste);
   writeFileSync(fenceOut, nextFences);
-  writeFileSync(editorNamesOut, nextEditorNames);
   writeFileSync(answersOut, nextAnswers);
   console.log(`wrote ${fixtures.length} documents and ${replaceRangeCases.length} splice cases`);
   console.log(`wrote engine-answers.json (${answers.length} answers)`);

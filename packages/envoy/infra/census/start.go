@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -62,7 +63,11 @@ type safety struct {
 	started time.Time
 }
 
-type hubServers struct{ first, count int32 }
+type hubServers struct {
+	first, count int32
+	uid          string
+	generation   int64
+}
 
 var (
 	errReadBound = errors.New("census read reached its fifteen-minute bound")
@@ -100,22 +105,29 @@ func claim(ctx context.Context, req Request, deps dependencies, awaited *string)
 		if err != nil {
 			return operationFailure(ctx, "cannot list census Jobs")
 		}
-		waiting := false
+		waiting, holdRead := false, false
 		for i := range jobs.Items {
 			job := &jobs.Items[i]
 			ended, transition := terminal(job)
-			remove := req.HoldID != "" && ((!ended && job.Annotations[holdAnnotation] != req.HoldID) || (ended && job.Name == jobName))
-			if ended && job.Name == jobName && req.HoldID == "" {
-				remove = !transition.IsZero() && !deps.clock.Now().Before(transition.Add(terminalGrace))
+			if ended && job.Name != jobName {
+				continue
 			}
-			if remove {
-				*awaited = job.Name
-				if err := deleteJob(ctx, deps.kube, req.CensusNamespace, job.Name, job.UID); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
-					return operationFailure(ctx, "cannot delete the census Job by its UID")
+			waiting, *awaited = true, job.Name
+			remove := ended || job.Annotations[holdAnnotation] != req.HoldID
+			if req.HoldID == "" {
+				remove = ended && !transition.IsZero() && !deps.clock.Now().Before(transition.Add(terminalGrace))
+			}
+			if !remove || job.DeletionTimestamp != nil {
+				continue
+			}
+			if !holdRead {
+				if _, reason := readHold(ctx, req, deps); reason != nil {
+					return Result{NoReading: reason}, nil
 				}
-				waiting = true
-			} else if !ended || job.Name == jobName {
-				waiting, *awaited = true, job.Name
+				holdRead = true
+			}
+			if err := deleteJob(ctx, deps.kube, req.CensusNamespace, job.Name, job.UID); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+				return operationFailure(ctx, "cannot delete the census Job by its UID")
 			}
 		}
 		if waiting {
@@ -166,6 +178,10 @@ func claim(ctx context.Context, req Request, deps dependencies, awaited *string)
 			}
 			overlap = other.Name
 			if req.HoldID != "" && other.Annotations[holdAnnotation] != req.HoldID {
+				if _, reason := readHold(ctx, req, deps); reason != nil {
+					_ = deleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID)
+					return Result{NoReading: reason}, nil
+				}
 				if err := deleteJob(ctx, deps.kube, req.CensusNamespace, other.Name, other.UID); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 					_ = deleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID)
 					return operationFailure(ctx, "cannot remove foreign scheduled census by UID")
@@ -203,7 +219,7 @@ func readHubServers(ctx context.Context, req Request, deps dependencies) (hubSer
 	if err != nil {
 		return hubServers{}, nil, operationError(ctx, "cannot read declared hub StatefulSet")
 	}
-	servers := hubServers{count: 1}
+	servers := hubServers{count: 1, uid: string(statefulSet.UID), generation: statefulSet.Generation}
 	if statefulSet.Spec.Replicas != nil {
 		servers.count = *statefulSet.Spec.Replicas
 	}
@@ -248,7 +264,7 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 	}
 	if before.hub != after.hub {
 		_ = cleanup()
-		return Refused(ReasonServerMissing, "the hub StatefulSet's declared servers changed during the census"), nil
+		return Refused(ReasonServerMissing, "the hub StatefulSet changed during the census"), nil
 	}
 	pod, reason, err := claimedPod(ctx, req, deps, created)
 	if reason != nil || err != nil {
@@ -268,10 +284,18 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 	}
 	reading, health, err := parseLog(string(raw))
 	if err != nil {
-		result := Refused(ReasonCensusOutput, "census pod log lacks complete machine evidence")
+		message := "census pod log lacks complete machine evidence"
+		if errors.Is(err, errHubUnnamed) {
+			message = err.Error()
+		}
+		result := Refused(ReasonCensusOutput, message)
 		result.Health = health
 		return result, nil
 	}
+	if asked := req.HubNamespace + "/" + req.StatefulSetName; reading.Hub.String() != asked {
+		return Refused(ReasonCensusOutput, fmt.Sprintf("the census read the hub %s, and not %s: another hub's census runs in the census namespace", reading.Hub, asked)), nil
+	}
+	reading.Hub.UID, reading.Hub.Generation = after.hub.uid, after.hub.generation
 	reading.GuardLookbackNanos = strconv.FormatInt(int64(endedAt.Sub(before.started)), 10)
 	reason = judgeInventory(req.StatefulSetName, after.hub, reading)
 	if reason == nil {
@@ -281,8 +305,14 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 		}
 		reason = evaluate(reading, req.DropKinds, req.DropUsers, holdListing)
 	}
+	if reason == nil {
+		reason = endedClientsLost(reading, deps.rule)
+	}
 	if reason != nil {
 		return Result{NoReading: reason, Health: health}, nil
+	}
+	if req.HoldID != "" {
+		reading.Hold = &HoldReading{ID: req.HoldID, Phase: after.hold.phase}
 	}
 	result := Success(retainRecent(reading))
 	result.Health = health
@@ -364,16 +394,24 @@ func samePod(ctx context.Context, req Request, deps dependencies, pod *corev1.Po
 	return nil, nil
 }
 
-func judgeInventory(statefulSet string, hub hubServers, reading Reading) *Reason {
-	declared := make(map[string]bool, hub.count)
-	for i := range hub.count {
-		declared[fmt.Sprintf("%s-%d", statefulSet, hub.first+i)] = true
+// DeclaredServers are the names of the servers that a hub's StatefulSet declares: count of them, from
+// the ordinal first on.
+func DeclaredServers(statefulSet string, first, count int) []string {
+	names := make([]string, count)
+	for i := range names {
+		names[i] = fmt.Sprintf("%s-%d", statefulSet, first+i)
 	}
+	return names
+}
+
+func judgeInventory(statefulSet string, hub hubServers, reading Reading) *Reason {
+	declared := DeclaredServers(statefulSet, int(hub.first), int(hub.count))
 	for _, server := range reading.Servers {
-		if !declared[server.Name] {
+		at := slices.Index(declared, server.Name)
+		if at < 0 {
 			return &Reason{Code: ReasonServerMissing, Message: "census server inventory differs from the declared StatefulSet"}
 		}
-		delete(declared, server.Name)
+		declared = slices.Delete(declared, at, at+1)
 	}
 	if len(declared) != 0 {
 		return &Reason{Code: ReasonServerMissing, Message: "census omitted a declared StatefulSet server"}

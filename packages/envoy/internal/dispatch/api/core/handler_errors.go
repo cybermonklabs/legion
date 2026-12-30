@@ -20,25 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-func DocumentErrorCode(err error) (apicode.Code, bool) {
-	switch {
-	case errors.Is(err, docs.ErrServiceUnavailable):
-		return apicode.DocServiceUnavailable, true
-	case errors.Is(err, docs.ErrDocumentUnloadable):
-		return apicode.DocumentUnloadable, true
-	case errors.Is(err, docs.ErrDocNewerContent):
-		return apicode.DocNewerContent, true
-	case errors.Is(err, docs.ErrDocSchema):
-		return apicode.DocSchema, true
-	}
-	return apicode.InternalError, false
-}
 
 type editPreconditionCurrent struct {
 	Blocks   []model.EditBlockPrecondition `json:"blocks"`
@@ -106,7 +94,7 @@ func (s *Server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 		slog.Warn("dispatch: read the project of a concurrent edit refusal", "error", err)
 		return &filtered
 	}
-	if project == "" || !ViewerReads(viewer, project) {
+	if project == "" || !viewer.Reads(project) {
 		return &filtered
 	}
 	candidates := make([]string, 0, len(original.Participants))
@@ -134,7 +122,7 @@ func (s *Server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	return &filtered
 }
 
-func DeletedPostError(kind refs.ItemKind) *ApiError {
+func DeletedPostError(kind refs.ItemKind) *apicode.Refused {
 	return Errorf(apicode.PostDeleted, "this %s is deleted", kind)
 }
 
@@ -233,13 +221,23 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, formRefusal.body(code))
 		return
 	}
-	var apiErr *ApiError
+	roomFailed := errors.Is(err, docs.ErrServiceUnavailable)
+	var staleEpoch *legion.StaleEpochError
+	if errors.As(err, &staleEpoch) && (!roomFailed || staleAtOwnEpoch(r, staleEpoch)) {
+		WriteError(w, r, apicode.StaleEpoch, staleEpoch.Error()+"; this write's transaction rolled back")
+		return
+	}
+	if !roomFailed && errors.Is(err, legion.ErrFenceIsolation) {
+		WriteError(w, r, apicode.InternalError, "internal server error")
+		return
+	}
+	var apiErr *apicode.Refused
 	if errors.As(err, &apiErr) {
 		if apiErr.RetryAfter > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(apiErr.RetryAfter))
 		}
-		if apiErr.scope != "" {
-			w.Header().Set("WWW-Authenticate", insufficientScopeChallenge(apiErr.scope))
+		if apiErr.Scope != "" {
+			w.Header().Set("WWW-Authenticate", insufficientScopeChallenge(apiErr.Scope))
 		}
 		if apiErr.StatusOverride != 0 {
 			writeErrorAt(w, r, apiErr.Code, apiErr.StatusOverride, apiErr.Message)
@@ -269,6 +267,11 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, body)
 		return
 	}
+	var nodeRefusal *conversationnodes.Refusal
+	if errors.As(err, &nodeRefusal) {
+		writeNodeRefusal(w, r, nodeRefusal)
+		return
+	}
 	var deleted *ArtifactDeletedRefusal
 	if errors.As(err, &deleted) {
 		code, status := RefusalPair(r, apicode.ArtifactDeleted)
@@ -288,7 +291,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeAmbiguousID(w, r, ambiguousID)
 		return
 	}
-	documentCode, documentError := DocumentErrorCode(err)
+	documentCode, documentError := docs.RefusalCode(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:
 		WriteError(w, r, documentCode, docs.ErrServiceUnavailable.Error())
@@ -448,6 +451,10 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteError(w, r, apicode.InvalidMarkdown, err.Error())
 		return
 	}
+	if errors.Is(err, docs.ErrDocumentLive) {
+		WriteError(w, r, apicode.DocumentLive, err.Error())
+		return
+	}
 	if docs.IsTooLarge(err) {
 		WriteError(w, r, apicode.CapExceededTooLarge, err.Error())
 		s.logHandlerError(r, slog.LevelWarn, "dispatch: API refused a document too large to store", err)
@@ -554,9 +561,11 @@ func callerLogsFailure(w http.ResponseWriter) bool {
 	return ok && answer.CallerLogs
 }
 
-func (a *ErrorAnswer) Header() http.Header         { return a.HeaderForAPI }
+func (a *ErrorAnswer) Header() http.Header { return a.HeaderForAPI }
+
 func (a *ErrorAnswer) Write(p []byte) (int, error) { return a.Body.Write(p) }
-func (a *ErrorAnswer) WriteHeader(status int)      { a.Status = status }
+
+func (a *ErrorAnswer) WriteHeader(status int) { a.Status = status }
 
 func (a *ErrorAnswer) Unwrap() http.ResponseWriter { return a.Outer }
 

@@ -2,14 +2,13 @@ package api
 
 import (
 	"context"
-
 	"fmt"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -62,7 +61,7 @@ func (s *server) projectOfArtifact(ctx context.Context, q core.Queryer, path cor
 }
 
 func artifactProject(ctx context.Context, q core.Queryer, id string) (string, bool, error) {
-	if _, ok := core.PostgresUUID(id); !ok {
+	if _, ok := access.CanonicalID(id); !ok {
 		return "", false, nil
 	}
 	return core.ScanProjectKey(q.QueryRow(ctx, `
@@ -85,13 +84,14 @@ func (s *server) projectOfAsk(ctx context.Context, q core.Queryer, path core.Pat
 }
 
 func askProject(ctx context.Context, q core.Queryer, id string) (string, bool, error) {
-	id, ok := core.PostgresUUID(id)
+	id, ok := access.CanonicalID(id)
 	if !ok {
 		return "", false, nil
 	}
 	return core.ScanProjectKey(q.QueryRow(ctx, `
-		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
-		from asks a`+inboxsql.AskedOfPersonJoins+`
+		select coalesce(a.project_key, ''), coalesce(p.visibility = 'private', false)
+		from `+askrows.Judged(askrows.ID, askrows.ProjectKey)+` a
+		left join projects p on p.key = a.project_key
 		where a.id = $1
 	`, id))
 }
@@ -101,7 +101,7 @@ func (s *server) projectOfComment(ctx context.Context, q core.Queryer, path core
 }
 
 func commentProject(ctx context.Context, q core.Queryer, id string) (string, bool, error) {
-	id, ok := core.PostgresUUID(id)
+	id, ok := access.CanonicalID(id)
 	if !ok {
 		return "", false, nil
 	}
@@ -109,7 +109,7 @@ func commentProject(ctx context.Context, q core.Queryer, id string) (string, boo
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
 		from comments c
 		left join issues i on i.key = c.issue_key
-		left join artifacts ar on ar.id = c.artifact_id`+inboxsql.OwnerProjectJoin+`
+		left join artifacts ar on ar.id = c.artifact_id`+askrows.OwnerProjectJoin+`
 		where c.id = $1
 	`, id))
 }
@@ -119,7 +119,7 @@ func (s *server) projectOfMessage(ctx context.Context, q core.Queryer, path core
 }
 
 func messageProject(ctx context.Context, q core.Queryer, id string) (string, bool, error) {
-	id, ok := core.PostgresUUID(id)
+	id, ok := access.CanonicalID(id)
 	if !ok {
 		return "", false, nil
 	}
@@ -133,7 +133,7 @@ func messageProject(ctx context.Context, q core.Queryer, id string) (string, boo
 }
 
 func (s *server) projectOfCheckResult(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
-	id, ok := core.PostgresUUID(path.PathValue("id"))
+	id, ok := access.CanonicalID(path.PathValue("id"))
 	if !ok {
 		return "", false, nil
 	}
@@ -213,10 +213,10 @@ func (s *server) projectScopeRefusal(
 		return fmt.Errorf("read the project of the write's target: %w", err)
 	}
 	// (withinSeenTarget). The check does not hide which ids exist, and it does not claim
-	if belongsTo == "" || core.HidesPathTarget(ctx, path) || !access.CredentialCovers(credential, belongsTo, private) {
+	if belongsTo == "" || access.HidesTarget(ctx, path.PathValue("id"), path.PathValue("key")) || !access.CredentialCovers(credential, belongsTo, private) {
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
-	if (route.HidesRow != nil || private && readsDocumentByID(*route, documentRowOf(*route))) && !core.ViewerReads(reads, belongsTo) {
+	if (route.HidesRow != nil || private && readsDocumentByID(*route, documentRowOf(*route))) && !reads.Reads(belongsTo) {
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
 	if second := s.secondProjectResolverFor(*route); second != nil {
@@ -225,7 +225,7 @@ func (s *server) projectScopeRefusal(
 			return fmt.Errorf("read the project of the retracted check: %w", err)
 		}
 		if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) ||
-			route.HidesRow != nil && !core.ViewerReads(reads, checkProject) {
+			route.HidesRow != nil && !reads.Reads(checkProject) {
 			return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 		}
 	}

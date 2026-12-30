@@ -102,16 +102,9 @@ func fleetServesFilesFromRows(ctx context.Context, db store.Queryer) (bool, erro
 	return len(bucketless) > 0, nil
 }
 
-const (
-	VersionCacheControl  = "private, max-age=31536000, immutable"
-	downloadCacheControl = "private, no-cache"
-)
+const TaggedAnswerCacheControl = "private, no-cache"
 
-func (s *Server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifactID, filename string, number int, download bool, content []byte, contentType, sha *string, size *int64) {
-	cacheControl := VersionCacheControl
-	if download {
-		cacheControl = downloadCacheControl
-	}
+func (s *Server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifactID, filename string, number int, content []byte, contentType, sha *string, size *int64) {
 	answerType := versionAnswerType(Deref(contentType))
 	etag, tagged := Deref(sha), sha != nil
 	if RequestAPIVersion(r) == ApiV2 && (sha != nil || content != nil) {
@@ -120,7 +113,7 @@ func (s *Server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 			stored = files.SHA256(content)
 		}
 		etag, tagged = versionETag(stored, filename, answerType), true
-		if versionNotModified(w, r, etag, cacheControl) {
+		if versionNotModified(w, r, etag) {
 			return
 		}
 	}
@@ -129,7 +122,6 @@ func (s *Server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		if tagged {
 			w.Header().Set("ETag", etag)
 		}
-		w.Header().Set("Cache-Control", cacheControl)
 		w.Header().Set("Content-Disposition", attachmentDisposition(filename))
 		w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
 		w.WriteHeader(http.StatusOK)
@@ -190,7 +182,7 @@ func versionAnswerType(stored string) string {
 	return cmp.Or(stored, "application/octet-stream")
 }
 
-func (s *Server) BytelessVersionRefusal(artifactID string, number int, sha *string) *ApiError {
+func (s *Server) BytelessVersionRefusal(artifactID string, number int, sha *string) *apicode.Refused {
 	if s.Deps.Files == nil {
 		slog.Error("dispatch: a file version holds no bytes and no file store is configured", "artifact", artifactID, "version", number, "sha256", Deref(sha))
 		return Errorf(apicode.FileStoreUnconfigured, "this file's bytes are in a store this server is not configured to read")
@@ -210,12 +202,12 @@ func versionETag(stored, filename, contentType string) string {
 	return QuotedTag(hash.Sum(sum[:0]))
 }
 
-func versionNotModified(w http.ResponseWriter, r *http.Request, tag, cacheControl string) bool {
+func versionNotModified(w http.ResponseWriter, r *http.Request, tag string) bool {
 	if !IfNoneMatchMatches(r.Header.Values("If-None-Match"), tag) {
 		return false
 	}
 	w.Header().Set("ETag", tag)
-	w.Header().Set("Cache-Control", cacheControl)
+	w.Header().Set("Cache-Control", TaggedAnswerCacheControl)
 	w.WriteHeader(http.StatusNotModified)
 	return true
 }

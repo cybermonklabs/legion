@@ -159,7 +159,7 @@ func readSeenLegionObservations(ctx context.Context, pool *store.Pool, project s
 	if err != nil {
 		return nil, 0, err
 	}
-	if !core.ViewerReads(reader, project) {
+	if !reader.Reads(project) {
 		return nil, 0, core.ErrProjectNotFound()
 	}
 	misses, err := core.MissesProject(ctx, tx, reader)
@@ -234,7 +234,7 @@ func repeatedObservations(ctx context.Context, tx pgx.Tx, reader model.Viewer, w
 }
 
 func holdObservationsToSight(ctx context.Context, q store.Queryer, reader model.Viewer, items []legionObservationItem) error {
-	admissions, waits := make([]*legion.Admission, len(items)), make([]*core.DaemonWait, len(items))
+	admissions, waits := make([]*legion.Admission, len(items)), make([]*legion.WaitDetail, len(items))
 	var keys, asks []string
 	for index, item := range items {
 		if observedNothing(item.Value) {

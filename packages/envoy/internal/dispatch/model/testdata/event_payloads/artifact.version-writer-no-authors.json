@@ -1,0 +1,15 @@
+{
+  "type": "artifact.version",
+  "payload": {
+    "artifact_id": "49494949-4949-4949-8949-494949494949",
+    "name": "Widget notes",
+    "version": {
+      "number": 2,
+      "named": false,
+      "summary": null,
+      "authors": [],
+      "created_at": "2026-12-01T13:00:00.223456Z",
+      "size": 57
+    }
+  }
+}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -54,8 +55,8 @@ func MessageWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 const MessageThreadText = "Each thread is one row: its root message's own fields at top level, with the root's delivery " +
 	"attempts in deliveries, and replies, every message replying to it, oldest first, each with its own attempts."
 
-func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error, more ...any) bool {
-	held, err := HeldV2(r.Context(), s.Deps.Store.Pool, id, what, exists, more...)
+func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error) bool {
+	held, err := HeldV2(r.Context(), s.Deps.Store.Pool, id, what, exists)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
@@ -66,11 +67,11 @@ func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what,
 	return held
 }
 
-func HeldV2(ctx context.Context, q Queryer, id, what, exists string, more ...any) (held bool, err error) {
-	if _, err := uuid.Parse(id); err != nil || HidesID(ctx, id) {
+func HeldV2(ctx context.Context, q Queryer, id, what, exists string) (held bool, err error) {
+	if _, err := uuid.Parse(id); err != nil || access.HidesID(ctx, id) {
 		return false, nil
 	}
-	if err := q.QueryRow(ctx, exists, append([]any{id}, more...)...).Scan(&held); err != nil {
+	if err := q.QueryRow(ctx, exists, id).Scan(&held); err != nil {
 		return false, fmt.Errorf("read whether the %s exists: %w", what, err)
 	}
 	return held, nil

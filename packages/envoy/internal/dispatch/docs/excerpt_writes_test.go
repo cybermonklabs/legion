@@ -36,42 +36,6 @@ type refsUpdate struct {
 func installRefsUpdateTrigger(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, `
-		select attname from pg_attribute
-		where attrelid = 'refs'::regclass and attnum > 0 and not attisdropped
-		order by attname
-	`)
-	if err != nil {
-		t.Fatalf("read refs columns: %v", err)
-	}
-	var gotColumns []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			t.Fatalf("scan refs column: %v", err)
-		}
-		gotColumns = append(gotColumns, name)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate refs columns: %v", err)
-	}
-	wantColumns := []string{
-		"created_at",
-		"excerpt_block_id",
-		"excerpt_text",
-		"excerpt_version",
-		"from_id",
-		"from_kind",
-		"kind",
-		"source_seq",
-		"to_id",
-		"to_kind",
-	}
-	if !slices.Equal(gotColumns, wantColumns) {
-		t.Fatalf("refs columns = %v, want %v; update installRefsUpdateTrigger", gotColumns, wantColumns)
-	}
-
 	if _, err := database.Pool.Exec(ctx, `
 		create table test_refs_updates (
 			seq bigserial primary key,
@@ -82,21 +46,11 @@ func installRefsUpdateTrigger(t *testing.T, database *store.Store) {
 			changed_columns text[] not null
 		);
 		create function test_record_refs_update() returns trigger language plpgsql as $$
-		declare
-			cols text[] := array[]::text[];
 		begin
-			if old.from_kind is distinct from new.from_kind then cols := array_append(cols, 'from_kind'); end if;
-			if old.from_id is distinct from new.from_id then cols := array_append(cols, 'from_id'); end if;
-			if old.to_kind is distinct from new.to_kind then cols := array_append(cols, 'to_kind'); end if;
-			if old.to_id is distinct from new.to_id then cols := array_append(cols, 'to_id'); end if;
-			if old.kind is distinct from new.kind then cols := array_append(cols, 'kind'); end if;
-			if old.created_at is distinct from new.created_at then cols := array_append(cols, 'created_at'); end if;
-			if old.source_seq is distinct from new.source_seq then cols := array_append(cols, 'source_seq'); end if;
-			if old.excerpt_block_id is distinct from new.excerpt_block_id then cols := array_append(cols, 'excerpt_block_id'); end if;
-			if old.excerpt_text is distinct from new.excerpt_text then cols := array_append(cols, 'excerpt_text'); end if;
-			if old.excerpt_version is distinct from new.excerpt_version then cols := array_append(cols, 'excerpt_version'); end if;
 			insert into test_refs_updates (from_kind, from_id, to_kind, to_id, changed_columns)
-			values (new.from_kind, new.from_id, new.to_kind, new.to_id, cols);
+			values (new.from_kind, new.from_id, new.to_kind, new.to_id, array(
+				select written.key from jsonb_each(to_jsonb(new)) written
+				where written.value is distinct from to_jsonb(old)->written.key order by written.key));
 			return null;
 		end $$;
 		create trigger test_record_refs_update
@@ -321,7 +275,8 @@ func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testin
 			name: "upgraded from original 20261205112557",
 			open: func(t testing.TB) *store.Store {
 				t.Helper()
-				return storetest.OpenFrom(t, processestest.UpgradedFromMain8684184eKey, processestest.MigrateUpgradedFromMain8684184e)
+				migrations := processestest.NewMigrations(storetest.WithBuildDeadline)
+				return storetest.OpenFrom(t, processestest.UpgradedFromMain8684184eKey, migrations.MigrateUpgradedFromMain8684184e)
 			},
 			sides: []*largeVersionSide{
 				{name: "served by this build alone", stage: func(t *testing.T, database *store.Store) {
@@ -1098,7 +1053,7 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 					replacement := refs.PlanReplaceFrom(held, "artifact", document, citations, &at)
 					counted := slices.Clone(replacement.Changed())
 					if cuts[i] != nil {
-						moved, err := refs.ExcerptsMoved(ctx, tx, document, version, replacement.Held(), cuts[i])
+						moved, _, err := refs.ExcerptsMoved(ctx, tx, document, version, replacement.Held(), cuts[i])
 						if err != nil {
 							return err
 						}
@@ -1184,4 +1139,86 @@ func replaceVersionRefsAndClear(ctx context.Context, tx pgx.Tx, artifactID strin
 		return changes, err
 	}
 	return changes, write(ctx, tx, clearOwed)
+}
+
+func TestAVersionWriteSendsEachNewOrChangedExcerptOnce(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	tracer := &statementTracer{}
+	service := blockIndexServiceOn(t, storetest.TracedStore(t, database, tracer))
+	const mark = "names an issue"
+	body := func(uncited, seventh string) string {
+		paragraphs := []string{uncited}
+		for i := 1; i <= 10; i++ {
+			paragraph := fmt.Sprintf("Paragraph %d %s: dispatch://CORE-%d.", i, mark, i)
+			if i == 7 {
+				paragraph = seventh + " " + mark + ": dispatch://CORE-7."
+			}
+			paragraphs = append(paragraphs, paragraph)
+		}
+		return strings.Join(paragraphs, "\n\n") + "\n"
+	}
+	var document string
+	for _, version := range []struct {
+		what  string
+		write func()
+		want  int
+	}{
+		{"the first version, which adds ten mentions,", func() {
+			document = writeIndexedDocument(t, database, service, "sent-once", body("An uncited paragraph.", "Paragraph 7"))
+			settle(t, database, document)
+		}, 10},
+		{"a version that changes no excerpt", func() {
+			uploadDocumentVersion(t, database, service, document, body("An uncited paragraph, edited.", "Paragraph 7"))
+		}, 0},
+		{"a version that rewrites one cited paragraph", func() {
+			uploadDocumentVersion(t, database, service, document, body("An uncited paragraph, edited.", "Paragraph 7, rewritten,"))
+		}, 1},
+	} {
+		since := tracer.mark()
+		version.write()
+		var sent []string
+		send := func(value string) {
+			if strings.Contains(value, mark) {
+				sent = append(sent, value)
+			}
+		}
+		tracer.mu.Lock()
+		for _, trip := range tracer.trips[since:] {
+			for _, statement := range trip.statements {
+				if !strings.Contains(statement.sql, "excerpt_text") {
+					continue
+				}
+				for _, arg := range statement.args {
+					switch values := arg.(type) {
+					case []string:
+						for _, value := range values {
+							send(value)
+						}
+					case []*string:
+						for _, value := range values {
+							if value != nil {
+								send(*value)
+							}
+						}
+					}
+				}
+			}
+		}
+		tracer.mu.Unlock()
+		slices.Sort(sent)
+		if once := slices.Compact(slices.Clone(sent)); len(sent) != version.want || len(once) != version.want {
+			t.Errorf("%s sends %d excerpts, %d of them different: %q; want %d, each once", version.what, len(sent), len(once), sent, version.want)
+		}
+		stored := readStoredRefs(t, database, document)
+		for i := 1; i <= 10; i++ {
+			var excerpt string
+			if held := stored[refs.Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", i)}].ExcerptText; held != nil {
+				excerpt = *held
+			}
+			if rewritten := i == 7 && version.want == 1; !strings.Contains(excerpt, mark) || strings.Contains(excerpt, "rewritten") != rewritten {
+				t.Errorf("after %s the mention of CORE-%d holds the excerpt %q; want its paragraph's, rewritten: %t", version.what, i, excerpt, rewritten)
+			}
+		}
+	}
 }

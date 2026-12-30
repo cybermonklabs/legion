@@ -3,15 +3,19 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -80,6 +84,120 @@ func requireFanoutException(t *testing.T, exceptions []contracts.Envelope, item 
 	}
 	if got != want {
 		t.Fatalf("delivery exception payload = %+v; want %+v", got, want)
+	}
+}
+
+type passedDeadlines struct {
+	*clocktest.Fake
+	bounds []time.Duration
+}
+
+func (c *passedDeadlines) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	c.bounds = append(c.bounds, d)
+	return c.Fake.WithTimeout(drainDeadline{Context: ctx, at: time.Now()}, d)
+}
+
+func TestAnExceptionTheStreamGaveNoAnswerToIsSentAgainAndStoredOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                string
+		untaken, lost       int
+		late                time.Duration
+		full                bool
+		sends, stored, kept int
+	}{
+		{name: "the first answer is lost", lost: 1, sends: 2, stored: 1},
+		{name: "every answer is lost", lost: 3, sends: 3, stored: 1, kept: 1},
+		{name: "every answer is lost and the first try ends late", late: bus.PublishBound / 2, lost: 2, sends: 2, stored: 1, kept: 1},
+		{name: "no stream takes the first try", untaken: 1, sends: 1, stored: 1},
+		{name: "no stream takes any try", untaken: 3, kept: 1},
+		{name: "the stream refuses it", full: true, sends: 1, kept: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			item := listenerTestEnvelope("notifications.team.exception-unanswered", "exception-unanswered-"+id.New())
+			item.Payload = strings.Repeat("p", 1<<10)
+			lane := bus.ExceptionTopicPrefix + item.Topic
+			url := testnats.URL(t)
+			relay := testnats.StartUnansweredRelayOn(t, url, lane)
+			relay.Misdirect(0, row.untaken, "test.no-stream."+id.New())
+			proxy := testnats.StartProxy(t, relay.URL())
+			client := setupPublishTestClientOn(t, proxy.URL(), bus.WithStreamMaxBytes(16<<10))
+			harness := newListenerDeliveryHarnessOn(t, client)
+			watch := setupPublishTestClientOn(t, url, bus.WithStreamMaxBytes(16<<10))
+			cfg, clk := harness.config, &passedDeadlines{Fake: clocktest.New(time.Now())}
+			cfg.reports = newTestReportKeeper(t, clk)
+			heard := subscribeExceptionFrames(t, watch, lane)
+			if row.full {
+				bustest.FillStream(t, client)
+			}
+			stream, err := watch.JS().StreamInfo(bus.Stream, natsgo.Context(testwait.Context(t)))
+			if err != nil {
+				t.Fatalf("read the stream's last sequence: %v", err)
+			}
+			answer := proxy.WithholdPublishAck(bus.Stream, stream.State.LastSeq+1)
+
+			began := clk.Now()
+			applied := make(chan struct{})
+			go func() {
+				defer close(applied)
+				applyDeliveryOutcome(cfg, item, deliveryOutcome{sessionID: "ses_exception_unanswered", exceptionReason: "delivery_failed", fanoutRefusal: true})
+			}()
+			for send := 1; send <= row.sends; send++ {
+				testwait.Receive(t, fmt.Sprintf("send %d of the exception", send), heard)
+				if send > row.lost {
+					answer.Release()
+					continue
+				}
+				bound := bus.PublishBound / 3
+				if send == 1 {
+					bound += row.late
+				}
+				clk.Advance(min(bound, began.Add(bus.PublishBound).Sub(clk.Now())))
+			}
+			testwait.Receive(t, "the delivery outcome to finish applying", applied)
+			tries := slices.Clone(clk.bounds[1:])
+			if want := row.untaken + row.sends; len(tries) != want {
+				t.Errorf("the exception had %d tries, want %d", len(tries), want)
+			}
+			for _, bound := range tries {
+				if bound != bus.PublishBound/3 {
+					t.Errorf("a try had %s, want a third of the %s one publish may take", bound, bus.PublishBound)
+				}
+			}
+
+			lanes, err := watch.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: lane}, natsgo.Context(testwait.Context(t)))
+			if err != nil {
+				t.Fatalf("read the copies on %s: %v", lane, err)
+			}
+			if got := lanes.State.Subjects[lane]; got != uint64(row.stored) {
+				t.Errorf("the stream stored %d copies of the exception, want %d", got, row.stored)
+			}
+			if logged := linesIn(harness.logs.String(), reportKeptLine, map[string]any{"event_id": item.EventID}); len(logged) != row.kept {
+				t.Errorf("the listener logged %d kept exceptions, want %d:\n%s", len(logged), row.kept, harness.logs.String())
+			}
+			if row.kept == 1 && !row.full {
+				answer.Release()
+				again := clk.Now().Add(reportRetry)
+				clk.AwaitArmedAt(t, "the next try of the kept exception", again)
+				clk.Set(again)
+				testwait.Receive(t, "the kept exception's next try", heard)
+				awaitNothingUnsent(t, cfg.reports)
+				copies, err := watch.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: lane}, natsgo.Context(testwait.Context(t)))
+				if err != nil {
+					t.Fatalf("read the copies on %s after the kept exception's next try: %v", lane, err)
+				}
+				if got := copies.State.Subjects[lane]; got != 1 {
+					t.Errorf("the stream holds %d copies of the exception after its next try, want 1: each try carries one id", got)
+				}
+			}
+			if later := exceptionFramesThroughMarker(t, watch, heard, item.Topic); len(later) != 0 {
+				t.Errorf("the exception reached its subject %d times more than the listener sent it, want none", len(later))
+			}
+			if lost := linesIn(harness.logs.String(), exceptionPublishFailedLine, nil); len(lost) != 0 {
+				t.Errorf("the listener gave up %d exceptions, want none:\n%s", len(lost), harness.logs.String())
+			}
+		})
 	}
 }
 
@@ -252,6 +370,51 @@ func TestTheFanoutRecordsARecipientItCannotReachBeforeItsException(t *testing.T)
 	}
 	if logs := harness.logs.String(); !strings.Contains(logs, "listener attempt-dedupe skip") {
 		t.Fatalf("the redelivery of %s was not the attempt-dedupe skip:\n%s", sessionID, logs)
+	}
+}
+
+func TestAMessageBelowASessionsConsumerStartIsSentBackAndNotReportedAsAMissingRecord(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRig(t)
+	run := id.New()
+	took := "ses_before_start_took_" + run
+	late := "ses_before_start_late_" + run
+	topic := "notifications.github.acme.before-start-" + run + ".mention"
+
+	standIn := startSessionStandIn(t, rig.url, took, answerDone)
+	rig.subscribe(t, consumerRegistration(took, "epoch-1", topic))
+	item, seq := rig.storeEvent(t, topic)
+	requireFrames(t, standIn.receive(t, 1), item)
+	awaitAcked(t, rig.consumers, took, seq)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, took)
+	rig.deregister(t, took, "")
+	rig.awaitNoConsumer(t, took)
+	rig.subscribe(t, consumerRegistration(took, "epoch-2", topic))
+	rig.subscribe(t, consumerRegistration(late, "epoch-1", topic))
+	for _, sessionID := range []string{took, late} {
+		if entry := rig.entry(t, sessionID); entry.Delivery != session.DeliveryConsumer || entry.ConsumerStart <= seq {
+			t.Fatalf("the plant did not take: the entry of %s records delivery %q from %d, want the consumer's from past %d",
+				sessionID, entry.Delivery, entry.ConsumerStart, seq)
+		}
+	}
+
+	durable := "listener-before-start-" + run
+	acks := watchAcks(t, rig.url)
+	bindTestDurable(t, rig, durable, topic)
+	if answer := acks.answer(t, durable, seq, 1); !answer.waited(durableRetryDelay) {
+		t.Fatalf("the listener sent %s, want a NAK asking the server to wait %s: a start past the message does not show that the session took it",
+			answer, durableRetryDelay)
+	}
+	for _, sessionID := range []string{took, late} {
+		entry := rig.entry(t, sessionID)
+		reason := session.Resolve(item, sessionID, &entry, seq, rig.harness.client.DeployedStreamCaptures(topic))
+		if reason == nil || errors.Is(reason, session.ErrNoSessionRecord) {
+			t.Fatalf("the message below the consumer start of %s resolves to %v, want a reason other than a missing record: the listener holds the record", sessionID, reason)
+		}
+		lines := rig.logLines(t, "listener delivery failed", sessionID)
+		if len(lines) != 1 || lines[0]["error"] != reason.Error() {
+			t.Fatalf("the fan-out reported the failed deliveries %v for %s, want one giving %q", lines, sessionID, reason)
+		}
 	}
 }
 
