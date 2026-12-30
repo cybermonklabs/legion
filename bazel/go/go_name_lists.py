@@ -911,9 +911,20 @@ def env_of(attributes: dict) -> dict:
 
 def check_model_inner(label, package, data, held, inners, rules, raw):
     """Precompiled model tests take their selection from the CI model manifest, and the gotags of the declared
-    binary hold the tags that the declaration gives it."""
+    binary hold the tags that the declaration gives it. The declaration gives each field once, in small letters,
+    as that of a leg does (declared_object), and a name in its faults is any text."""
     try:
-        declaration = json.loads(raw)
+        declaration = json.loads(raw, object_pairs_hook=declared_object)
+        tags = declaration.get("tags")
+        if not all(re.fullmatch("[a-z0-9_]+", name) for name in declaration):
+            raise ValueError("a field of the declaration is not in small letters, digits and _ alone")
+        if tags is not None and not (isinstance(tags, list) and all(isinstance(tag, str) for tag in tags)):
+            raise ValueError("the declaration's tags are no list of strings")
+    except (AttributeError, ValueError):
+        problems.append(f"{label}: its MODELS_GO_TEST_BINARY cannot be read: it is an object that gives each field "
+                        "once and in small letters, digits and _ alone, and its tags are a list of strings")
+        return
+    try:
         binary = LABEL_VARIABLE.fullmatch(declaration["binary"])
         converter = LABEL_VARIABLE.fullmatch(declaration["test2json"])
         model_package = (Path(declaration["module"]) / declaration["package"]).as_posix()
@@ -926,7 +937,7 @@ def check_model_inner(label, package, data, held, inners, rules, raw):
             and any(key == model and path == model_package and in_ci
                     for key, _, path, _, in_ci, _ in model_go_tests())
         ):
-            missing = sorted(set(declaration.get("tags") or ()) - set(build_of(attributes_of(rules[held[0]]))[0]))
+            missing = sorted(set(tags or ()) - set(build_of(attributes_of(rules[held[0]]))[0]))
             if missing:
                 problems.append(f"{label}: MODELS_GO_TEST_BINARY gives {held[0]} the tags {', '.join(missing)}, "
                                 "which its gotags do not hold")
@@ -951,11 +962,11 @@ def model_leg(label, attributes):
 
 
 def declared_object(pairs):
-    """An object of MODELS_DECLARED, with each name once. The models command, which is Go, merges a field given
-    twice and takes its name in any case, some letters outside ASCII included, and Bazel expands a
-    $(rootpath ...) in a name. So check_model_leg takes a field of small letters, digits and _ alone: another
-    spelling would name a binary that only the models command reads. What Bazel expands inside a value, such
-    as a Make variable in an import path, is not read here."""
+    """An object of MODELS_DECLARED or MODELS_GO_TEST_BINARY, with each name once. The models command, which is
+    Go, merges a field given twice and takes its name in any case, some letters outside ASCII included, and
+    Bazel expands a $(rootpath ...) in a name. So check_model_leg and check_model_inner take a field of small
+    letters, digits and _ alone: another spelling would give a binary or a tag that only the models command
+    reads. What Bazel expands inside a value, such as a Make variable in an import path, is not read here."""
     held = dict(pairs)
     if len(held) != len(pairs):
         raise ValueError("an object of the declaration gives a name twice")
