@@ -340,7 +340,8 @@ func accountScopedAuth(needs power, h func(*server, http.ResponseWriter, *http.R
 //
 // An account that BROKER_POD_OPERATORS maps to a person is refused, 403 PERSON_ACCOUNT
 // (serviceCaller), for a token bound to a pod and for a token bound to no pod. A person's pod
-// calls no route of this class.
+// calls no route of this class. A token of a pod that the operator has ended is refused, 403
+// service_ended.
 //
 // It is a class of its own rather than a power of accountAuth's because the two lists are two
 // authorities: BROKER_API_ACCOUNTS names the callers that relay a person's decisions and read
@@ -401,9 +402,9 @@ func signInAuth(h func(*approval.Page, http.ResponseWriter, *http.Request, appro
 // broker token is also every session that person's agents run, so it cannot single out one
 // operator. A token whose check reached no verdict because its issuer's discovery document has
 // not been read or its key set could not be read is no refusal: 503 issuer_unavailable with
-// Retry-After (operatorCaller). Where the broker cuts connections, a token of a pod or an account that the
-// operator has ended is 403 service_ended, and 503 DATABASE_UNAVAILABLE while that cannot be read
-// (refuseEndedCaller). Every route of the class spends its source address's
+// Retry-After (operatorCaller). A token of a pod or an account that the operator has ended is 403
+// service_ended, and 503 DATABASE_UNAVAILABLE while that cannot be read (refuseServiceEndedAtHold; where the
+// broker cuts connections, refuseEndedCaller first). Every route of the class spends its source address's
 // DefaultAccountLimit bucket first (authenticate), so a flood of forged tokens costs no
 // verification. The handler is given the operator's account, which every row it writes names as
 // its writer.
@@ -423,7 +424,8 @@ func operatorAuth(h func(*server, http.ResponseWriter, *http.Request, string)) r
 // signature of the request. Any other token, a session's own among them, is 403 not_operator, before
 // the address, the query or the body of the request is judged, so its caller learns nothing of them.
 // A token whose check reached no verdict because its issuer could not be read is no refusal: 503
-// issuer_unavailable with Retry-After. Every route of the class spends its source address's
+// issuer_unavailable with Retry-After. A token of an ended pod or account is answered as operatorAuth's
+// is. Every route of the class spends its source address's
 // DefaultAccountLimit bucket first (authenticate). The handler is given the caller's account, which
 // the change it makes is recorded under, and whether it is the operator.
 func sessionMoveAuth(h func(*server, http.ResponseWriter, *http.Request, pathCaller)) routeHandler {
