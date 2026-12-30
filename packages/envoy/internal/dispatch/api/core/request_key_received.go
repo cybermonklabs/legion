@@ -10,22 +10,23 @@ import (
 
 type ReceivingBodies struct {
 	mu     sync.Mutex
-	bodies map[receivingKey][]*receivingBody
+	bodies map[ReceivingKey][]*receivingBody
 }
 
-type receivingKey struct{ login, key string }
+type ReceivingKey struct {
+	Login, Invocation, Key string `json:"-" dispatch:"private"`
+}
 
 type receivingBody struct {
 	read   atomic.Int64
 	length int64
 }
 
-func (b *ReceivingBodies) Start(login, key string, body io.ReadCloser, length int64) (counted io.ReadCloser, stop func()) {
-	at := receivingKey{login: login, key: key}
+func (b *ReceivingBodies) Start(at ReceivingKey, body io.ReadCloser, length int64) (counted io.ReadCloser, stop func()) {
 	receiving := &receivingBody{length: length}
 	b.mu.Lock()
 	if b.bodies == nil {
-		b.bodies = map[receivingKey][]*receivingBody{}
+		b.bodies = map[ReceivingKey][]*receivingBody{}
 	}
 	b.bodies[at] = append(b.bodies[at], receiving)
 	b.mu.Unlock()
@@ -42,10 +43,10 @@ func (b *ReceivingBodies) Start(login, key string, body io.ReadCloser, length in
 	return countedBody{ReadCloser: body, into: receiving, stop: stop}, stop
 }
 
-func (b *ReceivingBodies) Received(login, key string) (read, length int64, ok bool) {
+func (b *ReceivingBodies) Received(at ReceivingKey) (read, length int64, ok bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	bodies := b.bodies[receivingKey{login: login, key: key}]
+	bodies := b.bodies[at]
 	if len(bodies) == 0 {
 		return 0, 0, false
 	}

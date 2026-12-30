@@ -12,7 +12,7 @@ fi
 
 case ${1:-} in
   embedder)
-    exec e2e/name-files.sh bun run e2e:embedder:run -- --output "$output"
+    exec bun run e2e:embedder:run -- --output "$output"
     ;;
   chromium-alone|chromium-bus|firefox-alone|webkit-alone)
     export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\""
@@ -29,7 +29,7 @@ case ${1:-} in
     export TMPDIR="$scratch" DISPATCH_E2E_KEEP_LOGS=1
     log=$worker_logs/dispatch.log
     status=0
-    e2e/name-files.sh bunx playwright test --config e2e/playwright.config.ts \
+    bunx playwright test --config e2e/playwright.config.ts \
       --project="$1" --workers=1 --output "$output" |& tee "$log" || status=$?
     sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$log" | tail -n 1 > "$rows/alone-$1.txt"
     for postgres_log in "$real_scratch"/dispatch-e2e-run-*/worker-0/postgres.log; do

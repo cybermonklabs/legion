@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -556,12 +555,9 @@ func statusAnswerBody(status github.RepoStatus) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	var fields map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(encoded))
-	decoder.UseNumber()
-	if err := decoder.Decode(&fields); err != nil {
+	var entry contracts.StatusListEntry
+	if err := json.Unmarshal(encoded, &entry); err != nil {
 		return nil, err
 	}
-	delete(fields, "creator")
-	return contracts.StatusListAnswerBody([]map[string]any{fields}), nil
+	return contracts.StatusListAnswerBody([]contracts.StatusListEntry{entry}), nil
 }
