@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"os"
@@ -42,10 +43,6 @@ func TestClusterShTakesTheArgumentsOfEachCampaignJob(t *testing.T) {
 		}
 		return path
 	}
-	mix, err := filepath.Abs("testdata/mix/mix-fixture.json")
-	if err != nil {
-		t.Fatal(err)
-	}
 	up := []string{"--storage-class", "example-rwo", "--pg-major", "18", "--listener-image", "example.invalid/listener" + testDigest, "--runner-compute-class", "example-class",
 		"--github-fake", "0", "--github-fake-image", "example.invalid/loadtest" + testDigest, "--github-fake-graphql-costs", testGraphQLCosts(t),
 		"--legion-sample", file("legion-sample.json", 0o600, map[string]any{"day": "2026-11-30", "from": "2026-11-30T04:00:00Z", "to": "2026-12-01T04:00:00Z", "source": "a test", "lines": []string{
@@ -53,10 +50,20 @@ func TestClusterShTakesTheArgumentsOfEachCampaignJob(t *testing.T) {
 	for _, name := range []string{"chat", "gateway", "broker", "merge-window", "identity", "file-store"} {
 		up = append(up, "--"+name+"-no-record", "the test's day has no record")
 	}
-	replay := []string{"--mix", mix, "--rate-multiple", "10", "--session-multiple", "10", "--mix-hour", "22", "--merges-per-day", "1450",
+	tc := newTestCampaign(t, nil)
+	schedule, err := os.ReadFile(argAfter(tc.start, "-schedule"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	load := func(multiple int) string {
+		doc := testAgentsLoad(multiple)
+		doc.Agents.ScheduleSHA256 = sha256Hex(schedule)
+		return file(fmt.Sprintf("mix-%d.json", multiple), 0o600, doc)
+	}
+	replay := []string{"--mix", load(10), "--headroom-mix", "1.2=" + load(12), "--headroom-mix", "1.5=" + load(15), "--share", "0.5",
+		"--rate-multiple", "10", "--session-multiple", "10", "--mix-hour", "22", "--merges-per-day", "1450",
 		"--webhook-no-record", "the test's day has no record", "--embed-no-record", "the test's day has no record",
 		"--stub-embed-latency", "250ms", "--stub-embed-documents-latency", "300ms"}
-	tc := newTestCampaign(t, nil)
 	if err := tc.run(append(dropFlags(tc.start, "-up-args", "-replay-args"),
 		"-up-args", file("up-args.json", 0o600, up), "-replay-args", file("replay-args.json", 0o600, replay))...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)

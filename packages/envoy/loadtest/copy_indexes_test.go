@@ -94,11 +94,11 @@ func TestGraphTuplesTakesItsReplicasWithNoSecondaryIndex(t *testing.T) {
 	ctx := context.Background()
 	before := writeTupleSource(t, ctx, database)
 	if _, err := database.Pool.Exec(ctx, `
-		create function public.loadtest_tuple_indexes_dropped() returns boolean language sql stable as $$
+		create function public.loadtest_tuple_indexes_dropped() returns boolean language sql stable as 'select true';
+		alter table public.graph_tuples add constraint loadtest_tuple_indexes_dropped check (public.loadtest_tuple_indexes_dropped());
+		create or replace function public.loadtest_tuple_indexes_dropped() returns boolean language sql stable as $$
 			select not exists (select 1 from pg_index where indrelid = 'public.graph_tuples'::regclass and not indisprimary)
-		$$;
-		alter table public.graph_tuples add constraint loadtest_tuple_indexes_dropped
-			check (public.loadtest_tuple_indexes_dropped()) not valid
+		$$
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -111,9 +111,128 @@ func TestGraphTuplesTakesItsReplicasWithNoSecondaryIndex(t *testing.T) {
 		t.Fatalf("copyDatabase: %v", err)
 	}
 	requireSameDefinitions(t, before, secondaryIndexes(t, ctx, database.Pool, "graph_tuples"))
+	requireValidConstraint(t, ctx, database.Pool, "loadtest_tuple_indexes_dropped")
 	if after := countTable(t, ctx, database.Pool, "graph_tuples"); after <= tuples {
 		t.Errorf("graph_tuples holds %d rows after the copy and held %d before it, so the copy wrote no replica of one", after, tuples)
 	}
+}
+
+func partitionIndexes(t *testing.T, ctx context.Context, pool *store.Pool, method string) map[string]liveIndex {
+	t.Helper()
+	rows, err := pool.Query(ctx, `select i.relname::text, pg_get_indexdef(i.oid), i.oid, i.relfilenode
+		from pg_inherits h join pg_index x on x.indrelid = h.inhrelid join pg_class i on i.oid = x.indexrelid join pg_am a on a.oid = i.relam
+		where h.inhparent = 'public.meaning_vectors'::regclass and a.amname = $1`, method)
+	if err != nil {
+		t.Fatalf("read the %s indexes of the partitions of meaning_vectors: %v", method, err)
+	}
+	indexes := map[string]liveIndex{}
+	var name string
+	var index liveIndex
+	if _, err := pgx.ForEachRow(rows, []any{&name, &index.Definition, &index.OID, &index.Filenode}, func() error {
+		indexes[name] = index
+		return nil
+	}); err != nil {
+		t.Fatalf("read the %s indexes of the partitions of meaning_vectors: %v", method, err)
+	}
+	return indexes
+}
+
+func writeVectorSource(t *testing.T, ctx context.Context, database *store.Store, projects ...string) map[string]liveIndex {
+	t.Helper()
+	for _, project := range projects {
+		writeSmallCopySource(t, database, project, 2)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, project_key, embedded_at)
+		select 'issue', i.key, 'text', 'h', 'h', 'm', array_fill((0.01 * i.number)::real, array[1536])::vector, i.project_key, now() from issues i
+		on conflict (kind, id) do update set embedded_hash = embeddings.content_hash, model = 'm', embedding = excluded.embedding, embedded_at = now()`); err != nil {
+		t.Fatalf("embed the source: %v", err)
+	}
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
+		t.Fatal(err)
+	}
+	built := partitionIndexes(t, ctx, database.Pool, "hnsw")
+	if len(built) != len(projects) {
+		t.Fatalf("the server built the HNSW indexes %v, want one for the partition of each of %v", slices.Sorted(maps.Keys(built)), projects)
+	}
+	return built
+}
+
+func requireServerFindsEachVectorIndex(t *testing.T, ctx context.Context, database *store.Store) {
+	t.Helper()
+	settled, err := database.MeaningVectorWorkSettled(ctx)
+	if err != nil || !settled {
+		t.Errorf("the server's read finds each partition's index valid: %t, %v", settled, err)
+	}
+	if built, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil || len(built) > 0 {
+		t.Errorf("the server's build made %v on the copy, %v; want none", built, err)
+	}
+}
+
+// TestMeaningVectorsTakeTheirReplicasWithNoHNSWIndex copies a source whose meaning_vectors
+// refuses a written row while an HNSW index of a partition is live. After the copy each is back
+// with its definition, the server finds it valid and builds none, and the partitions' other
+// indexes are the ones the source held.
+func TestMeaningVectorsTakeTheirReplicasWithNoHNSWIndex(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	before := writeVectorSource(t, ctx, database, "VEA", "VEB")
+	others := partitionIndexes(t, ctx, database.Pool, "btree")
+	if _, err := database.Pool.Exec(ctx, `
+		create function public.loadtest_refuse_live_hnsw() returns trigger language plpgsql as $$
+		begin
+			if exists (select 1 from pg_inherits h join pg_index x on x.indrelid = h.inhrelid
+				join pg_class i on i.oid = x.indexrelid join pg_am a on a.oid = i.relam
+				where h.inhparent = 'public.meaning_vectors'::regclass and a.amname = 'hnsw') then
+				raise exception 'a row of meaning_vectors is written with an HNSW index live';
+			end if;
+			return new;
+		end
+		$$;
+		create trigger loadtest_refuse_live_hnsw before insert or update on public.meaning_vectors
+			for each row execute function public.loadtest_refuse_live_hnsw()
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update public.meaning_vectors set model = model`); err == nil || !strings.Contains(err.Error(), "with an HNSW index live") {
+		t.Fatalf("a write of meaning_vectors with its HNSW indexes live returned %v, want the trigger's refusal", err)
+	}
+	vectors := countTable(t, ctx, database.Pool, "meaning_vectors")
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), tupleCopyOptions("vector-copy", 2)); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	requireSameDefinitions(t, before, partitionIndexes(t, ctx, database.Pool, "hnsw"))
+	requireServerFindsEachVectorIndex(t, ctx, database)
+	if after := partitionIndexes(t, ctx, database.Pool, "btree"); !maps.Equal(after, others) {
+		t.Errorf("the partitions' btree indexes are %v after the copy, want %v as before it", after, others)
+	}
+	if after := countTable(t, ctx, database.Pool, "meaning_vectors"); vectors == 0 || after != 2*vectors {
+		t.Errorf("meaning_vectors holds %d rows after the copy, want twice the source's %d", after, vectors)
+	}
+}
+
+// TestACopyTakenUpAfterItsReplicasBuildsEachPartitionsHNSWIndex stops a copy after its last
+// replica, finds no HNSW index of a partition there, and resumes it: each is back with its
+// definition, and the server finds it valid.
+func TestACopyTakenUpAfterItsReplicasBuildsEachPartitionsHNSWIndex(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	before := writeVectorSource(t, ctx, database, "VRA", "VRB")
+	opts := tupleCopyOptions("vector-resume", 2)
+	stopBeforeTheIndexBuilds(t, ctx, database, opts)
+	if live := partitionIndexes(t, ctx, database.Pool, "hnsw"); len(live) != 0 {
+		t.Fatalf("after the last replica the partitions hold the HNSW indexes %v, want none", slices.Sorted(maps.Keys(live)))
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
+		t.Fatalf("the resumed copy: %v", err)
+	}
+	requireSameDefinitions(t, before, partitionIndexes(t, ctx, database.Pool, "hnsw"))
+	requireServerFindsEachVectorIndex(t, ctx, database)
 }
 
 func multiplierWithIndexesDropped(t *testing.T, ctx context.Context, database *store.Store, copyID string, sets ...copyIndexSet) *copyMultiplier {
@@ -135,8 +254,9 @@ func multiplierWithIndexesDropped(t *testing.T, ctx context.Context, database *s
 
 // TestEachIndexIsBuiltWithTheMemoryAndWorkersOfItsTable adds to each recorded definition a
 // statement that writes down the settings in force, so the session that builds the index reads
-// them back itself: graph_tuples' indexes take the options' memory and workers, embeddings' the
-// options' memory and no worker, and the server's own settings are as they were.
+// them back itself: graph_tuples' indexes take the options' memory and workers, embeddings' and
+// the partitions' of meaning_vectors the options' memory and no worker, and the server's own
+// settings are as they were.
 func TestEachIndexIsBuiltWithTheMemoryAndWorkersOfItsTable(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -146,14 +266,19 @@ func TestEachIndexIsBuiltWithTheMemoryAndWorkersOfItsTable(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, served).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	tuples, vectors := copyIndexSets(copyOptions{TupleIndexMemoryGiB: 2, TupleIndexWorkers: 1, VectorIndexMemoryGiB: 3})
-	mp := multiplierWithIndexesDropped(t, ctx, database, "index-settings", tuples, vectors)
+	if _, err := database.Pool.Exec(ctx, `create index meaning_vectors_default_hnsw on public.meaning_vectors_default using hnsw (embedding_prefix halfvec_cosine_ops)`); err != nil {
+		t.Fatal(err)
+	}
+	opts := copyOptions{TupleIndexMemoryGiB: 2, TupleIndexWorkers: 1, VectorIndexMemoryGiB: 3}
+	tuples, vectors := copyIndexSets(opts)
+	partitions := copyPartitionIndexSet(opts)
+	mp := multiplierWithIndexesDropped(t, ctx, database, "index-settings", tuples, vectors, partitions)
 	if _, err := database.Pool.Exec(ctx, `create table loadtest_copy.builds (indexed text, used text)`); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{}
 	for _, set := range []struct{ kept, table, used string }{
-		{"graph_tuples_indexes", "graph_tuples", "2GB 1"}, {"hnsw_indexes", "embeddings", "3GB 0"},
+		{"graph_tuples_indexes", "graph_tuples", "2GB 1"}, {"hnsw_indexes", "embeddings", "3GB 0"}, {"meaning_vectors_indexes", "meaning_vectors", "3GB 0"},
 	} {
 		rows, err := database.Pool.Query(ctx, `update loadtest_copy.`+set.kept+`
 			set definition = definition || '; insert into loadtest_copy.builds select ' || quote_literal(name) || ', x.used from (`+strings.ReplaceAll(served, "'", "''")+` as used) x'
@@ -170,7 +295,7 @@ func TestEachIndexIsBuiltWithTheMemoryAndWorkersOfItsTable(t *testing.T) {
 		}
 	}
 	mp.stopper = &copyStopper{left: len(want)}
-	if err := mp.buildIndexes(ctx, newLogger("copy"), time.Time{}, tuples, vectors); !errors.Is(err, errCopyStopped) {
+	if err := mp.buildIndexes(ctx, newLogger("copy"), time.Time{}, tuples, vectors, partitions); !errors.Is(err, errCopyStopped) {
 		t.Fatalf("the builds ended with %v, want errCopyStopped after the last one", err)
 	}
 	rows, err := database.Pool.Query(ctx, `select indexed, used from loadtest_copy.builds`)
@@ -334,6 +459,124 @@ func TestTheCopyRefusesAnIndexThatIsNotTheOneItDropped(t *testing.T) {
 	}
 	if done, err := mp.progress.done(ctx, copyStepBuildIndex, "", 0); err != nil || done {
 		t.Errorf("the refused builds are recorded: %t, %v", done, err)
+	}
+}
+
+// leaveInvalidIndex builds the index concurrently while another transaction may still write its
+// table, and gives up that wait: Postgres keeps the index, of the same definition, as not valid.
+func leaveInvalidIndex(t *testing.T, ctx context.Context, pool *store.Pool, table, definition string) {
+	t.Helper()
+	writer, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(ctx) }()
+	if _, err := writer.Exec(ctx, `lock table `+table+` in row exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, `set lock_timeout = '100ms'`); err != nil {
+		t.Fatal(err)
+	}
+	var pgErr *pgconn.PgError
+	if _, err := conn.Exec(ctx, strings.Replace(definition, "CREATE INDEX", "CREATE INDEX CONCURRENTLY", 1)); !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+		t.Fatalf("the concurrent build beside a writer of %s ended with %v, want its lock timeout", table, err)
+	}
+	if _, err := conn.Exec(ctx, `reset lock_timeout`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestTheCopyRefusesAPartitionsIndexThatIsMissingInvalidOrDifferent builds the partitions' dropped
+// indexes, then drops one, leaves one invalid and builds one with other parameters: the check at
+// the builds' end names each of the three and no fourth, and the step stays unrecorded.
+func TestTheCopyRefusesAPartitionsIndexThatIsMissingInvalidOrDifferent(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	before := writeVectorSource(t, ctx, database, "VCA", "VCB", "VCC", "VCD")
+	set := copyPartitionIndexSet(copyOptions{})
+	mp := multiplierWithIndexesDropped(t, ctx, database, "vector-check", set)
+	mp.stopper = &copyStopper{left: 4}
+	if err := mp.buildIndexes(ctx, newLogger("copy"), time.Time{}, set); !errors.Is(err, errCopyStopped) {
+		t.Fatalf("the builds ended with %v, want errCopyStopped after the last one", err)
+	}
+	mp.stopper = nil
+	for _, statement := range []string{
+		`drop index public.meaning_vectors_p_vca_hnsw`,
+		`drop index public.meaning_vectors_p_vcb_hnsw`,
+		`drop index public.meaning_vectors_p_vcc_hnsw`,
+		`create index meaning_vectors_p_vcc_hnsw on public.meaning_vectors_p_vcc using hnsw (embedding_prefix halfvec_cosine_ops) with (m = 16)`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	leaveInvalidIndex(t, ctx, database.Pool, "public.meaning_vectors_p_vcb", before["meaning_vectors_p_vcb_hnsw"].Definition)
+	err := mp.buildIndexes(ctx, newLogger("copy"), time.Time{}, set)
+	if err == nil {
+		t.Fatal("the builds ended with no error over a missing, an invalid and a different index")
+	}
+	for name, want := range map[string]string{"meaning_vectors_p_vca_hnsw": `is "no index"`, "meaning_vectors_p_vcb_hnsw": `, not valid"`, "meaning_vectors_p_vcc_hnsw": `m='16'`} {
+		if !slices.ContainsFunc(strings.Split(err.Error(), "; "), func(part string) bool {
+			return strings.Contains(part, name+" was ") && strings.Contains(part, want)
+		}) {
+			t.Errorf("the refusal %v does not say of %s %s", err, name, want)
+		}
+	}
+	if strings.Contains(err.Error(), "meaning_vectors_p_vcd_hnsw") {
+		t.Errorf("the refusal %v names an index that is as the copy dropped it", err)
+	}
+	if done, err := mp.progress.done(ctx, copyStepBuildIndex, "", 0); err != nil || done {
+		t.Errorf("the refused builds are recorded: %t, %v", done, err)
+	}
+}
+
+// TestTheCopyRefusesAPartitionsIndexThatItsTablesOwnIndexHolds copies a source whose
+// meaning_vectors has an HNSW index of its own, to which each partition's is attached: Postgres
+// drops none of those alone, so the copy ends before its first write, naming both indexes, and
+// leaves every index and row as it was.
+func TestTheCopyRefusesAPartitionsIndexThatItsTablesOwnIndexHolds(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "VPA", 1)
+	if _, err := database.Pool.Exec(ctx, `create index loadtest_whole_hnsw on public.meaning_vectors using hnsw (embedding_prefix halfvec_cosine_ops)`); err != nil {
+		t.Fatal(err)
+	}
+	before, issues := partitionIndexes(t, ctx, database.Pool, "hnsw"), countTable(t, ctx, database.Pool, "issues")
+	_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), tupleCopyOptions("vector-attached", 2))
+	if err == nil || !strings.Contains(err.Error(), "drop an index of meaning_vectors") || !strings.Contains(err.Error(), "because index loadtest_whole_hnsw requires it") {
+		t.Fatalf("the copy ended with %v, want a refusal to drop an index that loadtest_whole_hnsw holds", err)
+	}
+	if after := partitionIndexes(t, ctx, database.Pool, "hnsw"); len(before) == 0 || !maps.Equal(after, before) {
+		t.Errorf("the partitions hold the HNSW indexes %v after the refusal, want %v as before it", after, before)
+	}
+	if after := countTable(t, ctx, database.Pool, "issues"); after != issues {
+		t.Errorf("the refused copy left %d issues, want the source's %d", after, issues)
+	}
+}
+
+// TestADatabaseWithNoMeaningVectorsHasNoPartitionsIndexToBuild drops and builds the partitions'
+// indexes of a database that lacks the table.
+func TestADatabaseWithNoMeaningVectorsHasNoPartitionsIndexToBuild(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `drop table public.meaning_vectors cascade`); err != nil {
+		t.Fatal(err)
+	}
+	set := copyPartitionIndexSet(copyOptions{})
+	mp := multiplierWithIndexesDropped(t, ctx, database, "vector-none", set)
+	if left, err := mp.indexesLeft(ctx, set); err != nil || len(left) > 0 {
+		t.Errorf("the indexes left to build are %v, %v; want none", left, err)
+	}
+	if err := mp.buildIndexes(ctx, newLogger("copy"), time.Time{}, set); err != nil {
+		t.Errorf("the builds ended with %v", err)
 	}
 }
 

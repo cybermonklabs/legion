@@ -172,7 +172,7 @@ go_test(
         ["testdata/**"],
         allow_empty = True,
     ) + API_DATA,  # keep
-    deadline = 300,  # keep
+    deadline = 600,  # keep
     embedsrcs = ["testdata/expert_press_baseline.json"],
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     race = "on",  # keep

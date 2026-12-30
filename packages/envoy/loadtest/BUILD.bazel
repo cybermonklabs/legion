@@ -128,6 +128,7 @@ _FAILOVER_CASES = [
 
 # Each sends the whole mix and holds a target of its own, since two do not fit one minute.
 _FAILOVER_MATCH_PARTS = {
+    "loadtest_failover_daemon_writes_test": "TestTheFailoverMatchFindsEachWriteOfTheDaemon",
     "loadtest_failover_match_test": "TestTheFailoverMatchFindsEachWriteOfTheMixAndMissesItInAnEarlierCopy",
     "loadtest_failover_damage_even_test": "TestTheFailoverMatchFindsDamageToEachEvenRoute",
     "loadtest_failover_damage_odd_test": "TestTheFailoverMatchFindsDamageToEachOddRoute",
@@ -288,6 +289,7 @@ go_library(
         "campaign_connection_memory.go",
         "campaign_first.go",
         "campaign_job_files.go",
+        "campaign_loads.go",
         "campaign_neighbour_hours.go",
         "campaign_plan.go",
         "campaign_production_flags.go",
@@ -402,7 +404,9 @@ go_library(
         "job_files.go",
         "job_tree.go",
         "judge.go",
+        "judge_calls.go",
         "judge_changes.go",
+        "judge_closes.go",
         "judge_command.go",
         "judge_deploy.go",
         "judge_hub.go",
@@ -411,8 +415,10 @@ go_library(
         "judge_input_podlogs.go",
         "judge_load.go",
         "judge_parts.go",
+        "judge_plan.go",
         "judge_pods.go",
         "judge_request_lines.go",
+        "judge_search.go",
         "judge_sql_proxy.go",
         "judge_standins.go",
         "keptlines.go",
@@ -438,19 +444,25 @@ go_library(
         "metrics.go",
         "minutes.go",
         "mix.go",
+        "mix_agents.go",
         "mix_bodies.go",
+        "mix_calls.go",
         "mix_changes.go",
-        "mix_content.go",
+        "mix_closes.go",
+        "mix_closes_run.go",
         "mix_credentials.go",
         "mix_credentials_mint.go",
         "mix_draws.go",
         "mix_edit_steps.go",
         "mix_edits.go",
         "mix_fetch.go",
+        "mix_hour.go",
         "mix_line.go",
         "mix_logging.go",
+        "mix_one_project.go",
         "mix_plan.go",
         "mix_pools.go",
+        "mix_reads_more.go",
         "mix_redact.go",
         "mix_replay.go",
         "mix_replay_run.go",
@@ -461,6 +473,12 @@ go_library(
         "mix_targets.go",
         "mix_topup.go",
         "mix_topup_file.go",
+        "mix_week.go",
+        "mix_write_changes.go",
+        "mix_write_comments.go",
+        "mix_write_uploads.go",
+        "mix_write_weights.go",
+        "mix_writes_more.go",
         "neighbour.go",
         "neighbour_added.go",
         "neighbour_compare.go",
@@ -493,6 +511,7 @@ go_library(
         "people.go",
         "pgclock.go",
         "pgpoll.go",
+        "pgsearch.go",
         "pgstats.go",
         "pgwire.go",
         "pgwrites.go",
@@ -507,6 +526,7 @@ go_library(
         "probe_run.go",
         "process_cpus_linux.go",
         "process_cpus_other.go",
+        "processes_window.go",
         "prodlatency.go",
         "production_flags.go",
         "proxy.go",
@@ -1013,7 +1033,9 @@ go_test(
         "issuelist_test.go",
         "job_files_fixture_test.go",
         "job_files_test.go",
+        "judge_calls_test.go",
         "judge_changes_test.go",
+        "judge_closes_test.go",
         "judge_delivery_paths_test.go",
         "judge_fixture_test.go",
         "judge_hub_scope_test.go",
@@ -1022,6 +1044,8 @@ go_test(
         "judge_input_test.go",
         "judge_job_test.go",
         "judge_lines_test.go",
+        "judge_mix_lines_test.go",
+        "judge_plan_test.go",
         "judge_pods_test.go",
         "judge_prewindow_test.go",
         "judge_request_lines_test.go",
@@ -1037,15 +1061,19 @@ go_test(
         "logger_test.go",
         "merge_state_github_test.go",
         "metrics_window_test.go",
+        "mix_agents_test.go",
+        "mix_calls_test.go",
         "mix_conditional_test.go",
         "mix_fetch_test.go",
         "mix_fixture_test.go",
+        "mix_mean_rate_test.go",
         "mix_phase_test.go",
         "mix_redact_test.go",
         "mix_replay_boundaries_test.go",
         "mix_replay_run_test.go",
         "mix_schedule_count_test.go",
         "mix_schedule_test.go",
+        "mix_week_test.go",
         "oidc_subjects_test.go",
         "oidcmint_test.go",
         "opendocs_day_test.go",
@@ -1057,6 +1085,7 @@ go_test(
         "opendocs_series_test.go",
         "own_postgres_test.go",
         "pgpoll_test.go",
+        "pgsearch_test.go",
         "pgstats_test.go",
         "phase_receipts_test.go",
         "podcpu_test.go",
@@ -1619,6 +1648,7 @@ go_test(
         "testmain_test.go",
         "version_delta_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/loadtest_copy_scrub_test.tsv",
     data = ["//packages/envoy:go_tree"],
     deadline = 300,
     embed = [":loadtest_lib"],
@@ -2430,6 +2460,9 @@ go_test(
     ],
 )
 
+# gazelle:exclude copy_empty_columns_test.go
+# gazelle:exclude copy_step_order_test.go
+
 go_test(
     name = "loadtest_copy_step_order_test",
     size = "small",
@@ -2466,17 +2499,20 @@ go_test(
 # gazelle:exclude locked_buffer_test.go
 # gazelle:exclude merges_tell_test.go
 # gazelle:exclude merges_test.go
+# gazelle:exclude mix_closes_test.go
 # gazelle:exclude mix_creates_test.go
 # gazelle:exclude mix_credentials_test.go
 # gazelle:exclude mix_draws_test.go
 # gazelle:exclude mix_edit_steps_test.go
 # gazelle:exclude mix_edits_test.go
 # gazelle:exclude mix_id_reads_test.go
+# gazelle:exclude mix_one_project_test.go
 # gazelle:exclude mix_phase_replicas_test.go
 # gazelle:exclude mix_open_writes_test.go
 # gazelle:exclude mix_plan_messages_test.go
 # gazelle:exclude mix_plan_test.go
 # gazelle:exclude mix_population_test.go
+# gazelle:exclude mix_reads_more_test.go
 # gazelle:exclude mix_reads_test.go
 # gazelle:exclude roster_authors_copy_test.go
 # gazelle:exclude mix_registered_test.go
@@ -2486,7 +2522,10 @@ go_test(
 # gazelle:exclude mix_targets_test.go
 # gazelle:exclude mix_target_identity_test.go
 # gazelle:exclude mix_topup_test.go
-# gazelle:exclude mix_write_content_test.go
+# gazelle:exclude mix_write_changes_test.go
+# gazelle:exclude mix_write_comments_test.go
+# gazelle:exclude mix_write_uploads_test.go
+# gazelle:exclude mix_writes_more_test.go
 # gazelle:exclude sender_dispatch_test.go
 # gazelle:exclude sender_transport_test.go
 # gazelle:exclude seed_test.go
@@ -2529,6 +2568,7 @@ go_test(
         "locked_buffer_test.go",
         "merges_tell_test.go",
         "merges_test.go",
+        "mix_closes_test.go",
         "mix_creates_test.go",
         "mix_credentials_test.go",
         "mix_draws_test.go",
@@ -2536,11 +2576,13 @@ go_test(
         "mix_edits_test.go",
         "mix_fixture_test.go",
         "mix_id_reads_test.go",
+        "mix_one_project_test.go",
         "mix_open_writes_test.go",
         "mix_phase_replicas_test.go",
         "mix_plan_messages_test.go",
         "mix_plan_test.go",
         "mix_population_test.go",
+        "mix_reads_more_test.go",
         "mix_reads_test.go",
         "mix_registered_test.go",
         "mix_replay_test.go",
@@ -2549,7 +2591,10 @@ go_test(
         "mix_target_identity_test.go",
         "mix_targets_test.go",
         "mix_topup_test.go",
-        "mix_write_content_test.go",
+        "mix_write_changes_test.go",
+        "mix_write_comments_test.go",
+        "mix_write_uploads_test.go",
+        "mix_writes_more_test.go",
         "oidc_subjects_test.go",
         "roster_authors_copy_test.go",
         "search_accounting_test.go",
@@ -2586,6 +2631,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
@@ -2600,9 +2646,11 @@ go_test(
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/metrics",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
@@ -2670,6 +2718,7 @@ go_test_part(
         "-test.run",
         anchored(_COPY_TITLE_CHECK_CASES),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/loadtest_copy_title_check_test.tsv",
     deadline = 180,
     shared = True,
 )
@@ -3483,6 +3532,8 @@ filegroup(
         "commit-trigger.sql",
         "open-docs-2026-11-30.json",
         "replay-2026-10-26.json",
+        "testdata/mix/copy.json",
+        "testdata/mix/mix-fixture.json",
         ":common_scripts",
         "//packages/envoy:docker/loadtest.Dockerfile",
         "//scripts/e2e/lib:reads_envoy_loadtest",
@@ -3505,6 +3556,7 @@ _CLUSTER_GO_TOOLS = [
 
 # keep
 _CLUSTER_PARTS_WITH_LOADGEN = [
+    "shape-agents-order",
     "shape-long-prewarm",
     "shape-long-restarts",
     "shape-three-restarts",
@@ -3515,6 +3567,7 @@ _CLUSTER_PARTS_WITH_LOADGEN = [
 
 _CLUSTER_PARTS_OF_ONE_LONG_RUN = [
     "prepare",
+    "shape-agents-order",
     "shape-long-prewarm",
     "shape-long-upkeep",
     "shape-three-restarts",
@@ -3530,20 +3583,28 @@ _CLUSTER_PARTS_OF_MINUTES = [
     "named-shape",
     "open-docs",
     "prepare",
+    "prepare-m1-life",
     "prepare-multiplied-resume-failed",
+    "prewindow-failures",
     "requests-shape",
     "shape-after-hour-lost",
+    "shape-agents-order",
     "shape-connection-memory",
     "shape-connection-memory-split",
+    "shape-data-cache",
     "shape-long-prewarm",
     "shape-long-restarts",
     "shape-long-upkeep",
     "shape-prewarm-headroom",
     "shape-prewarm-order",
     "shape-prewarm-restarts",
+    "shape-prewarm-stop",
+    "shape-production-env",
     "shape-production-env-no-upkeep",
     "shape-production-env-unlisted",
+    "shape-swap-index",
     "shape-three-restarts",
+    "tenfold-github-fake",
     "units",
     "waits",
 ]
@@ -3668,7 +3729,6 @@ go_test(
     ],
     data = [
         "testdata/mix/copy.json",
-        "testdata/mix/mix-fixture.json",
         ":cluster_harness_data",
     ],
     embed = [":loadtest_lib"],
@@ -4336,6 +4396,20 @@ go_test(
     size = "small",
     srcs = ["pacing_test.go"],
     embed = [":loadtest_lib"],
+)
+
+# gazelle:exclude processes_window_test.go
+# keep
+go_test(
+    name = "loadtest_processes_window_test",
+    size = "small",
+    srcs = [
+        "judge_fixture_test.go",
+        "processes_window_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    tools = ["jq"],
+    deps = ["//packages/envoy/internal/metrics"],
 )
 
 # gazelle:exclude fence_cases_test.go

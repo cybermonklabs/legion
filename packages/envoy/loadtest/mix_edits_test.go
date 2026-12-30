@@ -518,9 +518,10 @@ func TestAWriteWhoseReplyWasLostCountsOnceAndLeavesItsDocumentEditable(t *testin
 						entry: &mixEntry{Name: editRoute, Method: http.MethodPost, Route: "/api/v1/artifacts/{id}/edits", Kind: kindWrite},
 						path:  "/api/v1/artifacts/" + h.doc + "/edits", body: h.replayed(t, s, uint64(marker))}
 					if upload {
-						req.entry = &mixEntry{Name: mixUploadRoute, Method: http.MethodPost, Route: "/api/v1/issues/{key}/artifacts", Kind: kindWrite}
+						req.entry = &mixEntry{Name: mixIssueUploadRoute, Method: http.MethodPost, Route: "/api/v1/issues/{key}/artifacts", Kind: kindWrite}
 						req.path = "/api/v1/issues/ED-2/artifacts"
-						req.body = &mixDocumentUpload{walks: s.edits, id: h.doc, name: name, marker: markerTag(7159, marker), actor: sessionActor(traceSession), again: true}
+						req.body = &mixNewVersion{walks: s.edits, id: h.doc, unsent: func() { t.Error("the new version was not sent") },
+							upload: mixUpload{Name: name, Type: mixMarkdownType, Summary: markerTag(7159, marker), Actor: sessionActor(traceSession)}}
 					}
 					if marker == lost {
 						lose.Store(true)
