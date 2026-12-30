@@ -42,7 +42,8 @@ func loadLensKindNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map
 	return nil
 }
 
-var _ = declareNodeKind(graphstore.KindConstraint, authoredKind(loadConstraintNodes).withAccess(storeSourceReadable(graphstore.KindConstraint)))
+var _ = declareNodeKind(graphstore.KindConstraint, authoredKind(loadConstraintNodes).withAccess(storeSourceReadable(graphstore.KindConstraint)).
+	withCountTest(referencedByStoreNodeTest(graphstore.KindConstraint)))
 
 var constraintPlacementSQL = `select newest.to_id from (
 				` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,

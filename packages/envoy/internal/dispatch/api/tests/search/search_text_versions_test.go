@@ -918,14 +918,10 @@ func keywordRound(t *testing.T, server keywordServer, round int, wake func()) []
 	return answers
 }
 
-var (
-	keywordUUID = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
-	keywordTime = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})`)
-	keywordTook = regexp.MustCompile(`("[a-z_]+_ms"):\d+`)
-)
+var keywordTook = regexp.MustCompile(`("[a-z_]+_ms"):\d+`)
 
 func keywordMasked(body string) string {
-	masked := keywordTime.ReplaceAllString(keywordUUID.ReplaceAllString(body, "<uuid>"), "<time>")
+	masked := apitest.KeywordTime.ReplaceAllString(apitest.KeywordUUID.ReplaceAllString(body, "<uuid>"), "<time>")
 	return keywordTook.ReplaceAllString(masked, "$1:<ms>")
 }
 

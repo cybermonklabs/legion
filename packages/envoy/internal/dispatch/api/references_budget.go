@@ -39,8 +39,10 @@ func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey st
 
 const closureSettings = refs.ClosureTag + "select set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_generic_plan', true)"
 
+const jitOff = "set local jit = off"
+
 func (s *server) inJITOffRead(ctx context.Context, tag string, read func(tx pgx.Tx) error) error {
-	return s.InSettingsRead(ctx, tag+"set local jit = off", read)
+	return s.InSettingsRead(ctx, tag+jitOff, read)
 }
 
 type closureBudget struct {

@@ -26,7 +26,7 @@ import {
 import { recordingPath } from "./recordings";
 import { stubRecording } from "./selection";
 
-async function answerTheBuildPoll(page: Page): Promise<void> {
+export async function answerTheBuildPoll(page: Page): Promise<void> {
   await page.route("**/api/v1/dashboard/builds", async (route) => {
     const entry = await page.evaluate(() => {
       const script = document.querySelector<HTMLScriptElement>('script[src^="/assets/"]');

@@ -426,6 +426,15 @@ func DecodeBody[T any](t testing.TB, response *httptest.ResponseRecorder) T {
 	return value
 }
 
+func DecodeAnswer[T any](t *testing.T, body []byte) T {
+	t.Helper()
+	var decoded T
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	return decoded
+}
+
 func OverCapCases(limit int) map[string]struct {
 	Text   string
 	Length int
