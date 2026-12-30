@@ -1,5 +1,8 @@
 import type {
+  SessionGapId,
+  SessionList,
   SessionListBase,
+  SessionMailPageGap,
   SessionTopicGap,
   SessionTopicRefusal,
 } from "@legion/contracts/envoy-native";
@@ -17,9 +20,15 @@ export interface TakenOff {
   readonly reason: string;
 }
 
+/**
+ * Where a list stands. `write` tells it from another one that has its number after a loss, and `cameBy` is the stay that
+ * it belongs to: a list proves nothing about one of another stay, and one without it is of no stay with it.
+ */
 export interface ListAt {
   readonly logId: string;
   readonly listSeq: bigint;
+  readonly write: string;
+  readonly cameBy?: bigint;
 }
 
 /** What the agent has to hear of its projects. The host saves it as owed, and shows it once. */
@@ -38,6 +47,10 @@ export type SessionWord =
       readonly until?: number;
     };
 
+/** A loss that an answer to a list has named. `followsSlept`: the host names the topics of its record beside it, which got no mail. */
+export type SessionGap = SessionMailPageGap & { readonly followsSlept?: true };
+
+/** Where `gap` has `followsSlept`, the write of this ends `listWasAsked`, as that of `listAskIsOver` does. */
 export interface SessionNews {
   readonly answered: readonly string[];
   readonly changes?: readonly TopicChange[];
@@ -52,6 +65,7 @@ export interface SessionNews {
     readonly topic: string;
     readonly reason: "move" | "changed_elsewhere";
   }[];
+  readonly gap?: SessionGap;
   readonly followsGone?: true;
   readonly pathChangeSaved?: string;
   readonly listWasAsked?: true;
@@ -75,24 +89,32 @@ export interface SavedList {
   readonly leavesOut?: readonly SessionTopicGap[];
 }
 
-/** What the host knows of its topics: the list that it has written, or that none is left where it had written no list. */
-export type KnownList = SavedList | { readonly at?: undefined; readonly topics: readonly never[] };
-
 export interface NewsQueue {
-  readonly savedList?: KnownList;
+  readonly savedList?: SavedList;
   readonly news: readonly NewsEntry[];
   readonly newsCount: number;
 }
 
-export const listAt = ({ log_id, list_seq }: SessionListBase): ListAt => ({
+export const listAt = ({
+  log_id,
+  list_seq,
+  write,
+  came_by: cameBy,
+}: SessionListBase & Pick<SessionList, "came_by">): ListAt => ({
   logId: log_id,
   listSeq: list_seq,
+  write,
+  ...(cameBy === undefined ? {} : { cameBy }),
 });
 
-export const listBase = ({ logId, listSeq }: ListAt): SessionListBase => ({
+export const listBase = ({ logId, listSeq, write }: ListAt): SessionListBase => ({
   log_id: logId,
   list_seq: listSeq,
+  write,
 });
+
+export const isSameBase = (one: SessionListBase, other: SessionListBase): boolean =>
+  one.log_id === other.log_id && one.list_seq === other.list_seq && one.write === other.write;
 
 const NO_NEWS: SessionNews = { answered: [], refused: [], takenOff: [], takenOn: [] };
 
@@ -131,14 +153,13 @@ export function isRemovalBeingSaved({ news }: NewsQueue, topic: string): boolean
   return news.some(({ news }) => removedBy(news).has(topic));
 }
 
-/** Whether a notice of the service about this topic, a move or a removal, still waits for the host's write. */
-export function isNoticeBeingSaved({ news }: NewsQueue, topic: string): boolean {
-  return news.some(({ news }) => removedBy(news).has(topic) || movedBy(news).includes(topic));
+export function isGapBeingSaved({ news }: NewsQueue, { gap_id }: SessionGapId): boolean {
+  return news.some(({ news }) => news.gap?.gap_id === gap_id);
 }
 
-/** The topics that this notice says the service added after a move. */
-export const movedBy = ({ takenOn }: SessionNews): readonly string[] =>
-  takenOn.filter(({ reason }) => reason === "move").map(({ topic }) => topic);
+/** Whether the write of this ends the mark that the host has saved after `no_list`. */
+export const endsMark = ({ gap, listAskIsOver }: SessionNews): boolean =>
+  listAskIsOver === true || gap?.followsSlept === true;
 
 /** The topics that this notice says the service took off, and not another program. */
 export const removedBy = ({ takenOff }: SessionNews): ReadonlySet<string> =>
@@ -167,13 +188,10 @@ export function wordsAfter(
 }
 
 /** What the host knows of its topics after it has written this. */
-export function afterSave(before: KnownList | undefined, news: SessionNews): KnownList | undefined {
+export function afterSave(before: SavedList | undefined, news: SessionNews): SavedList | undefined {
   const saved = news.list ?? before;
-  if (news.followsGone)
-    return saved?.at === undefined ? { topics: [] } : withTopics(saved, () => false);
   const removed = removedBy(news);
-  if (saved?.at === undefined || removed.size === 0) return saved;
-  return withTopics(saved, (topic) => !removed.has(topic));
+  return saved && withTopics(saved, (topic) => !news.followsGone && !removed.has(topic));
 }
 
 /** The same list with these of its topics alone. */
@@ -189,5 +207,5 @@ export const withTopics = <L extends SavedList>(
 });
 
 /** What the host knows of its topics once it has written all that waits. */
-export const listOnceSaved = ({ savedList, news }: NewsQueue): KnownList | undefined =>
-  news.reduce<KnownList | undefined>((saved, entry) => afterSave(saved, entry.news), savedList);
+export const listOnceSaved = ({ savedList, news }: NewsQueue): SavedList | undefined =>
+  news.reduce<SavedList | undefined>((saved, entry) => afterSave(saved, entry.news), savedList);

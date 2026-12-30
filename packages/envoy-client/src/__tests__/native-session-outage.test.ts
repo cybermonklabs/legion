@@ -198,7 +198,7 @@ for (const isWhole of [false, true])
     const rig = idle();
     rig.event({ kind: "changes", changes: [{ id: "t", topic: "T", kind: "unfollow" }] }).run();
     if (isWhole) {
-      rig.answer("list", { status: "no_list" });
+      rig.answer("list", { status: "no_list", last_write: null });
       saveAll(rig);
     }
     const { request } = rig.last("list");

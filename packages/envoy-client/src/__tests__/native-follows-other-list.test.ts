@@ -20,6 +20,7 @@ import {
   takeAnswer,
   unfollow,
   wholeListAfterMark,
+  writeOf,
 } from "../../test/native/follows-bench";
 import { change, type Follows, heartbeat, isHostAsked, retryList, signIn } from "../native/follows";
 
@@ -79,7 +80,7 @@ test("rule 13: a lower heartbeat checks the own list number with only unanswered
     whole: false,
     add: ["U"],
   });
-  state = saved(answer(state, { status: "no_list" }));
+  state = saved(answer(state, { status: "no_list", last_write: null }));
   expect(nextList(state, 0)).toMatchObject({ base: { list_seq: 10n }, whole: true });
   state = saved(answer(state, stored(list(8))));
   expect(state.base?.list_seq).toBe(8n);
@@ -94,7 +95,7 @@ test("rule 13: the host saves a list's number even when its topics did not chang
   state = answer(state, stored(list(11)));
   expect(state.news[0]?.news.list).toMatchObject({
     topics: [],
-    at: { logId: "l1", listSeq: 11n },
+    at: { logId: "l1", listSeq: 11n, write: writeOf(11) },
   });
 });
 
@@ -198,7 +199,7 @@ test.each([
   state = wholeListAfterMark(state, [follow("t", "T"), follow("u", "U")]);
   expect(state.news).toHaveLength(1);
   expect(state.news[0]?.news).toMatchObject({
-    list: { at: { logId: log, listSeq: 12n }, topics: ["U", "remote"] },
+    list: { at: { logId: log, listSeq: 12n, write: writeOf(12, log) }, topics: ["U", "remote"] },
     takenOff: [],
   });
   expect(state.news[0]?.news.takenOn).toEqual([
@@ -430,7 +431,7 @@ test("FO9: a heartbeat-only list check ends at changed without a repeat", () => 
 
 test("LO7: the first list stored in the restored log takes the place of a higher number", () => {
   const state = saved(answer(signIn(signed(), "log"), stored(list(3, [], "l2"))));
-  expect(state.firstList).toEqual({ log_id: "l2", list_seq: 3n });
+  expect(state.firstList).toEqual({ log_id: "l2", list_seq: 3n, write: writeOf(3, "l2") });
 });
 
 test("RI5: a list answer under the old rights leaves only its list for the end", () => {

@@ -4,6 +4,7 @@ import type {
   SessionListChange,
   SessionListResult,
 } from "@legion/contracts/envoy-native";
+import { isSameBase, listAt, listBase } from "./session-news";
 import { type Pace, sent } from "./session-waits";
 
 const BRAKE_MS = 10 * 60_000;
@@ -53,9 +54,6 @@ export interface ListSending {
   readonly over?: string;
 }
 
-const isSame = (one: SessionListBase, other: SessionListBase): boolean =>
-  one.log_id === other.log_id && one.list_seq === other.list_seq;
-
 const pair = (own: string, other: string): string => [own, other].sort().join("/");
 
 export function isForeign({ own, list }: ListRights): boolean {
@@ -64,9 +62,9 @@ export function isForeign({ own, list }: ListRights): boolean {
 
 export function holdOtherList(
   state: ListRights,
-  { list: { log_id, list_seq }, context_id, needsSignIn }: HeardList
+  { list, context_id, needsSignIn }: HeardList
 ): ListRights {
-  return { ...state, list: { at: { log_id, list_seq }, context_id, needsSignIn } };
+  return { ...state, list: { at: listBase(listAt(list)), context_id, needsSignIn } };
 }
 
 /** No list is in force, so nobody follows the session's topics, and no list of another program can be written over. */
@@ -92,7 +90,7 @@ export function heardChanged(
 
 export function holdOwnList(
   { retry, lapsed, ...state }: ListRights,
-  { log_id, list_seq }: SessionListBase,
+  list: SessionListBase,
   { sentAt, over, start, saved }: ListSending & Pick<SessionListChange, "start" | "saved">
 ): ListRights {
   if (state.own === undefined) return state;
@@ -100,7 +98,8 @@ export function holdOwnList(
   const stored = new Map([...state.stored].filter(([, since]) => since + BRAKE_MS > sentAt));
   if (over !== undefined && over !== context_id && !start && saved.length === 0)
     stored.set(pair(context_id, over), sentAt);
-  return { ...state, stored, list: { at: { log_id, list_seq }, context_id, needsSignIn: false } };
+  const at = listBase(listAt(list));
+  return { ...state, stored, list: { at, context_id, needsSignIn: false } };
 }
 
 /** A list that states nothing but our rights keeps its token when it goes again, while the other rights stay the same. */
@@ -120,7 +119,11 @@ export function askSignIn(state: ListRights, now: number): ListRights {
 }
 
 export function signedIn({ signingIn, ...state }: ListRights): ListRights {
-  if (signingIn === undefined || state.list === undefined || !isSame(state.list.at, signingIn.at))
+  if (
+    signingIn === undefined ||
+    state.list === undefined ||
+    !isSameBase(state.list.at, signingIn.at)
+  )
     return state;
   return { ...state, list: { ...state.list, needsSignIn: false } };
 }

@@ -21,7 +21,7 @@ for (const at of ["marker-save", "host-callback", "list-save", "after-sign-in"] 
     const host = new SessionRecord({
       changes: [],
       isNew: false,
-      savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T"] },
+      savedList: { at: { logId: "l1", listSeq: 10n, write: list.write }, topics: ["T"] },
     });
     const rig = host
       .start()
@@ -39,7 +39,7 @@ for (const at of ["marker-save", "host-callback", "list-save", "after-sign-in"] 
     } else {
       host.change(rig, [{ id: "u", topic: "U", kind: "follow" }]);
     }
-    rig.answer("list", { status: "no_list" });
+    rig.answer("list", { status: "no_list", last_write: null });
     const loss = page([copy(1)], 1n, { gaps: [gap()] });
     const answerOld = () =>
       rig
@@ -80,7 +80,7 @@ for (const [when, reads] of [
 ] as const)
   test(`FO5: an older read that is still out when the recovery's sign-in is stored holds the new one until its page or its pause: its page comes ${when}`, () => {
     const listed = { ...STORED, list: { ...list, list_seq: 10n, topics: ["T"] } };
-    const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["T"] };
+    const savedList = { at: { logId: "l1", listSeq: 10n, write: list.write }, topics: ["T"] };
     const host = new SessionRecord({ changes: [], isNew: false, savedList });
     const rig = host.start().answer("list", listed);
     host.saveAll(rig);
@@ -90,7 +90,7 @@ for (const [when, reads] of [
     host.saveAll(rig);
     const old = rig.last("mail");
     host.change(rig, [{ id: "u", topic: "U", kind: "follow" }]);
-    rig.answer("list", { status: "no_list" });
+    rig.answer("list", { status: "no_list", last_write: null });
     host.saveAll(rig);
     rig.answer("list", { ...STORED, list: { ...list, list_seq: 11n, topics: ["T"] } });
     host.saveAll(rig);
@@ -116,9 +116,9 @@ test("FO30.5: a first normal page may finish a mark while a deferred-list save w
   const host = new SessionRecord({
     changes: [],
     isNew: false,
-    savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T"] },
+    savedList: { at: { logId: "l1", listSeq: 10n, write: list.write }, topics: ["T"] },
   });
-  const rig = host.start().answer("list", { status: "no_list" });
+  const rig = host.start().answer("list", { status: "no_list", last_write: null });
   host.saveAll(rig);
   rig.answer("list", {
     ...STORED,
@@ -145,7 +145,7 @@ for (const request of ["change", "saved"] as const) {
       changes: [],
       isNew: false,
       listWasAsked: true,
-      savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T"] },
+      savedList: { at: { logId: "l1", listSeq: 10n, write: list.write }, topics: ["T"] },
     });
     const rig = host
       .start()

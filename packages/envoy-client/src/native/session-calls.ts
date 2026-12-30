@@ -1,3 +1,4 @@
+import type { SessionGapId } from "@legion/contracts/envoy-native";
 import {
   endSent,
   isListHeldBack,
@@ -25,6 +26,7 @@ import {
 import { hostIsDone } from "./row";
 import { forgetMail, free, hasWaiting } from "./session-delivery";
 import { elsewhereUntil } from "./session-elsewhere";
+import { isGapBeingSaved } from "./session-news";
 import { paced } from "./session-refusals";
 import { askSignIn, needsSignIn } from "./session-rights";
 import {
@@ -110,14 +112,17 @@ export function callRead(turn: Turn): void {
   update(turn, { counters: { ...counters, reads } });
 }
 
+const confirmable = ({ follows, mailbox }: Session): readonly SessionGapId[] =>
+  mailbox.savedGaps.filter((gap) => !isGapBeingSaved(follows, gap));
+
 function receiptOf(state: Session) {
   const spot = place(state.mailbox);
   const host = handled(state.mailbox, state.follows.base?.log_id);
   const newest = newestHandled(state.handledAnswered, host, state.follows.base?.log_id ?? "");
   const fresh = newest !== state.handledAnswered ? newest : null;
-  if (spot === undefined && fresh === null && state.mailbox.savedGaps.length === 0)
-    return undefined;
-  return { spot: standingPlace(state.mailbox), handled: fresh, gaps: state.mailbox.savedGaps };
+  const gaps = confirmable(state);
+  if (spot === undefined && fresh === null && gaps.length === 0) return undefined;
+  return { spot: standingPlace(state.mailbox), handled: fresh, gaps };
 }
 
 /** Only the repeat of a place that was answered lower has to wait, and nothing that no receipt has named yet. */
@@ -130,9 +135,9 @@ function hasNews(state: Session): boolean {
 }
 
 function hasReceipt(state: Session): boolean {
-  const { answered, identities, reading, savedGaps, store } = state.mailbox;
+  const { answered, identities, reading, store } = state.mailbox;
   if (reading !== "none") return receiptOf(state) !== undefined;
-  if (savedGaps.length > 0) return true;
+  if (confirmable(state).length > 0) return true;
   return [...identities.values()].some(
     ({ completed, numbers }) =>
       completed !== undefined &&

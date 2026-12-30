@@ -174,7 +174,7 @@ test("FO24.9: a heartbeat that says that no list is in force ends the ten minute
   expect(rig.last("list").request).toMatchObject({
     request: { start: false, whole: false, base: { list_seq: 4n }, add: [], remove: [] },
   });
-  hear(rig.answer("list", { status: "no_list" }), null);
+  hear(rig.answer("list", { status: "no_list", last_write: null }), null);
   saveAll(rig);
   expect(rig.last("list").request).toMatchObject({
     request: { start: true, whole: true, base: { list_seq: 4n }, add: ["T"] },
@@ -323,14 +323,14 @@ test("FO24.17: a changed that names a list under third rights leaves the ten min
   expect(signIns(rig)).toBe(signs + 1);
 });
 
-test("a saved notice of a topic that has a newer one waiting for its save ends no ten minutes, and that save does", () => {
-  const rig = hear(contended().advance(2 * MINUTE), 4n, { replaces_wanted: true });
-  saveAll(signedIn(rig).answer("list", { ...stored(5n, ["T"]), added: ["T"] }));
-  expect(rig.last("list").request).toMatchObject({ request: { saved: ["T"] } });
+test("a saved removal of a topic that has a newer one waiting for its save ends no ten minutes, and that save does", () => {
+  const taken_off = new Map([["no_right", ["T"]]] as const);
+  const rig = signedIn(contended(other, ["T"]).advance(10 * MINUTE));
+  saveAll(hear(rig, 4n, { taken_off }));
   saveAll(rig.answer("list", changed(6n, other, ["T"])));
   expect(signIns(rig)).toBe(3);
   const lists = rig.calls("list").length;
-  hear(rig, 6n, { taken_off: new Map([["no_right", ["T"]]]) });
+  hear(rig, 6n, { taken_off });
   signedIn(rig);
   expect(rig.calls("list")).toHaveLength(lists);
   saveAll(rig);
@@ -359,7 +359,7 @@ test.each([
   {
     what: "our whole list that is stored",
     end: (rig: Rig) => {
-      saveAll(rig.answer("list", { status: "no_list" }));
+      saveAll(rig.answer("list", { status: "no_list", last_write: null }));
       return rig.answer("list", stored(5n));
     },
   },

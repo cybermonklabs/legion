@@ -10,6 +10,7 @@ import {
 import { wholeList as hostNamed, takeAnswer as takeWhile } from "../../src/native/list-answer";
 import { endAsk, pastGaps, saveNews } from "../../src/native/list-save";
 import type { TopicChange } from "../../src/native/session-news";
+import { hexId } from "./hex-id";
 
 export const follow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "follow" });
 export const unfollow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "unfollow" });
@@ -17,9 +18,11 @@ export const SESSION = "me";
 export const newFollows = (options: Omit<SessionMailOptions, "listConfirmedAt">): Follows =>
   followsOf(SESSION, { listConfirmedAt: 0, ...options });
 export type ListAnswer = SessionListResult | "list_too_large";
+export const writeOf = (seq: number | bigint, log_id = "l1"): string => hexId(log_id, seq);
 export const list = (seq = 10, topics: readonly string[] = [], log_id = "l1"): SessionList => ({
   log_id,
   list_seq: BigInt(seq),
+  write: writeOf(seq, log_id),
   list_id: `list-${seq}`,
   topics,
   leaves_out: [],
@@ -72,14 +75,14 @@ export const wholeListAfterMark = (
 ): Follows => hostNamed(asked(state), words);
 export const besidesId = ({ newestList, ...state }: Follows): Omit<Follows, "newestList"> => state;
 export function forgotten(state: Follows): Follows {
-  return saved(answer(state, { status: "no_list" }));
+  return saved(answer(state, { status: "no_list", last_write: null }));
 }
 export function asStored(seq: number, topics: readonly string[]) {
   return { status: "stored" as const, list: list(seq, topics), refused: [], added: [] };
 }
 export type SavedList = NonNullable<SessionMailOptions["savedList"]>;
 export const hostList = (topics: readonly string[] = ["T"], listSeq = 10n): SavedList => ({
-  at: { logId: "l1", listSeq },
+  at: { logId: "l1", listSeq, write: writeOf(listSeq) },
   topics,
 });
 /** A program that starts from what the host has saved of the list. */
@@ -116,6 +119,7 @@ export function knownMail(
     gaps: false,
     given_again: false,
     replaces_wanted: false,
+    list_write: word.list_seq === null ? null : writeOf(word.list_seq, word.log_id),
     ...word,
   };
 }

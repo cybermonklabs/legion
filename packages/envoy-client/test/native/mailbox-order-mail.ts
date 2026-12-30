@@ -4,8 +4,8 @@ import { HeldCopies } from "./mailbox-order-held";
 import { type Held, type Item, MailboxHost } from "./mailbox-order-host";
 import { MailboxJudge } from "./mailbox-order-judge";
 import { MailboxLibrary } from "./mailbox-order-library";
-import { ListStage } from "./mailbox-order-list";
-import { gapName, type How, isNewer, MailService } from "./mailbox-order-service";
+import { ListStage, thresholdOf } from "./mailbox-order-list";
+import { type How, isNewer, MailService } from "./mailbox-order-service";
 import type { Statement } from "./mailbox-order-statements";
 
 export class MailboxMail {
@@ -13,10 +13,7 @@ export class MailboxMail {
   readonly host: MailboxHost;
   protected readonly library: MailboxLibrary;
   protected readonly judge: MailboxJudge;
-  protected readonly list = new ListStage({
-    log_id: this.service.log,
-    list_seq: this.service.list,
-  });
+  protected readonly list = new ListStage(thresholdOf(this.service.log, this.service.list));
   protected readonly receipts = new MailboxReceipts();
   protected live: SessionLiveCopy[] = [];
   protected isConnected = true;
@@ -126,7 +123,7 @@ export class MailboxMail {
     const keep = this.host.keeps(answer.mailbox_id === this.library.store);
     const page = this.library.page(demand, answer, keep, this.now);
     if (page.isTaken) this.#follows(false, question.id);
-    const taken = { copies: page.copies, gaps: page.gaps.map(gapName) };
+    const taken = { copies: page.copies, gaps: page.gaps.map(({ gap_id }) => gap_id) };
     this.judge.page(question, answer, duty, page.isTaken ? taken : undefined, this.now);
     this.#follows();
     if (!page.isTaken) return this.ends();

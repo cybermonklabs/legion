@@ -1,7 +1,12 @@
 import type { SessionHandled, SessionMailPage } from "@legion/contracts/envoy-native";
 import { isHostAsked } from "../../src/native/follows";
 import { status } from "../../src/native/session";
-import type { SessionNews, SessionWord, TopicChange } from "../../src/native/session-news";
+import type {
+  SessionGap,
+  SessionNews,
+  SessionWord,
+  TopicChange,
+} from "../../src/native/session-news";
 import type { SessionUnder } from "../../src/native/session-rights";
 import { ack, currentReceipt, type Rig, type RigOptions, withOptions } from "./session-bench";
 
@@ -9,6 +14,8 @@ import { ack, currentReceipt, type Rig, type RigOptions, withOptions } from "./s
 export class SessionRecord {
   readonly saved: SessionNews[] = [];
   readonly handled = new Set<string>();
+  /** The gaps that came with a list, as they went to disk with it. */
+  readonly gaps: SessionGap[] = [];
   /** Notices that a write holds and that the agent has not seen. */
   owed: readonly SessionWord[] = [];
   /** The two times of `MailStatus` as they went to disk with what the agent has handled. */
@@ -88,6 +95,7 @@ export class SessionRecord {
       answered,
       changes: made = [],
       followsGone,
+      gap,
       list,
       listWasAsked,
       listAskIsOver,
@@ -121,10 +129,11 @@ export class SessionRecord {
             },
           }),
       ...(listWasAsked ? { listWasAsked } : {}),
-      ...(listAskIsOver ? { listWasAsked: false } : {}),
+      ...(listAskIsOver || gap?.followsSlept ? { listWasAsked: false } : {}),
       ...(projectRecord === undefined ? {} : { projectRecord }),
     };
     this.owed = [...this.owed, ...notices];
+    if (gap !== undefined) this.gaps.push(gap);
     this.saved.push(news);
     return news;
   }

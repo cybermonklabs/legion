@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { gapIdOf } from "../../test/native/hex-id";
 import {
   ack,
   answerTo,
@@ -95,7 +96,7 @@ test("EN4: close waits before the first page for the place of a refused message 
     expect(rig.now).toBe(0);
   }
   expect(currentReceipt(refused).places.get(session)?.seq).toBe(1n);
-  expect(currentReceipt(saved).gaps).toEqual([gap()]);
+  expect(currentReceipt(saved).gaps).toEqual([gapIdOf(gap())]);
 });
 
 test.each([

@@ -21,6 +21,7 @@ function isConfirmed(follows: Follows, answeredCall: number, mail: KnownMail): b
     answeredCall === follows.answeredCall &&
     follows.base?.log_id === mail.log_id &&
     follows.base.list_seq === mail.list_seq &&
+    follows.base.write === mail.list_write &&
     !isListWaiting(follows)
   );
 }

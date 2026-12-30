@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { hexId } from "../../test/native/hex-id";
 import {
   copy,
   known,
@@ -56,6 +57,16 @@ test("confirmed H3: only the number of the saved list confirms, whoever stored t
   saveAll(rig);
   beat(rig, 300, 400, { ...known(), list_seq: 2n });
   expect(times(rig)).toEqual([300, 300]);
+});
+
+test("HB11.3 and LO14.1: the number of the saved list with another write confirms neither clock", () => {
+  const rig = running();
+  beat(rig, 100, 200);
+  beat(rig, 300, 400, { ...known(), list_write: hexId("another list") });
+  expect(times(rig)).toEqual([100, 100]);
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: false, whole: false, base: { list_seq: 1n, write: list.write } },
+  });
 });
 
 test("confirmed H4: a pending list or loss save holds both clocks but not mail", () => {

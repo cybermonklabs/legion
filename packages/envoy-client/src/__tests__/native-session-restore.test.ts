@@ -99,7 +99,7 @@ for (const noList of [false, true]) {
     const rig = withOptions({
       isNew: false,
       changes: [{ id: "u", topic: "U", kind: "follow" }],
-      savedList: { at: { logId: "l1", listSeq: 1n }, topics: ["T"] },
+      savedList: { at: { logId: "l1", listSeq: 1n, write: list.write }, topics: ["T"] },
     })
       .start()
       .answer("mail", page());
@@ -115,7 +115,7 @@ for (const noList of [false, true]) {
       request: { start: true, base: null, whole: false, add: [] },
     });
     if (noList) {
-      rig.answer("list", { status: "no_list" });
+      rig.answer("list", { status: "no_list", last_write: null });
       saveAll(rig);
       expect(rig.acts.filter((act) => act.kind === "whole")).toHaveLength(1);
       rig.event({ kind: "whole", words: [{ id: "all", topic: "U", kind: "follow" }] }).run();
@@ -320,7 +320,7 @@ test("FO27 v34: changed rights preserve a nonempty whole recovery through its re
   const rig = withOptions({
     changes: [],
     isNew: false,
-    savedList: { at: { logId: "l1", listSeq: 1n }, topics: ["T", "U"] },
+    savedList: { at: { logId: "l1", listSeq: 1n, write: list.write }, topics: ["T", "U"] },
   })
     .event({ kind: "up" })
     .run()
@@ -329,7 +329,7 @@ test("FO27 v34: changed rights preserve a nonempty whole recovery through its re
   saveAll(rig);
   const mail = { ...known(), list_seq: 2n };
   rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
-  rig.answer("list", { status: "no_list" });
+  rig.answer("list", { status: "no_list", last_write: null });
   saveAll(rig);
   const before = rig.last("list").request;
   expect(before).toMatchObject({

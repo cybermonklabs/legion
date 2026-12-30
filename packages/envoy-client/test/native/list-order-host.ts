@@ -1,5 +1,5 @@
 import type { NewsEntry, SessionNews, TopicChange } from "../../src/native/session-news";
-import { OWN, T, TOPICS } from "./list-order-service";
+import { FIRST_WRITE, OWN, T, TOPICS } from "./list-order-service";
 
 export const ELSEWHERE = "changed_elsewhere";
 
@@ -25,7 +25,11 @@ export class ListHost {
     changes: [],
     isNew: false,
     listWasAsked: false,
-    savedList: { topics: [T], leavesOut: [], at: { logId: "l1", listSeq: 2_000_010n } },
+    savedList: {
+      topics: [T],
+      leavesOut: [],
+      at: { logId: "l1", listSeq: 2_000_010n, write: FIRST_WRITE },
+    },
   };
   #follows = new Set<string>([T]);
   #queue: (NewsEntry | "whole")[] = [];

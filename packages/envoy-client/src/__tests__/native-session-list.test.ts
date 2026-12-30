@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { SessionListResult, SessionMailPage } from "@legion/contracts/envoy-native";
+import { gapIdOf } from "../../test/native/hex-id";
 import {
   ack,
   answerTo,
@@ -79,7 +80,10 @@ for (const refused of [false, true]) {
 }
 
 test("FO4: not-known whole recovery retries save after five seconds before signing in empty", () => {
-  const rig = new Rig().event({ kind: "up" }).run().answer("list", { status: "no_list" });
+  const rig = new Rig()
+    .event({ kind: "up" })
+    .run()
+    .answer("list", { status: "no_list", last_write: null });
   saveAll(rig);
   expect(rig.acts.filter((act) => act.kind === "whole")).toHaveLength(1);
   rig.event({ kind: "whole", words: "not-known" }).run();
@@ -103,10 +107,10 @@ test("FO4: not-known whole recovery retries save after five seconds before signi
 
 for (const isCrashed of [false, true]) {
   test(`FO5: a remembered list goes out after its mark is saved, and its gap says the follows slept${isCrashed ? ", also after a crash" : ""}`, () => {
-    const savedList = { at: { logId: "l1", listSeq: 1n }, topics: ["T"] };
+    const savedList = { at: { logId: "l1", listSeq: 1n, write: list.write }, topics: ["T"] };
     const whole = { ...list, topics: ["T"] };
     let rig = withOptions({ isNew: false, changes: [], savedList }).event({ kind: "up" }).run();
-    rig.answer("list", { status: "no_list" });
+    rig.answer("list", { status: "no_list", last_write: null });
     const mark = saves(rig).at(-1);
     if (mark?.kind !== "save") throw new Error("the mark is not saved");
     expect(mark.news.listWasAsked).toBe(true);
@@ -131,7 +135,10 @@ for (const isCrashed of [false, true]) {
 
 for (const crashed of [false, true]) {
   test(`FO5: slept-topic gap ${crashed ? "after restart" : "after whole storage"} retains its durable association`, () => {
-    let rig = new Rig().event({ kind: "up" }).run().answer("list", { status: "no_list" });
+    let rig = new Rig()
+      .event({ kind: "up" })
+      .run()
+      .answer("list", { status: "no_list", last_write: null });
     saveAll(rig);
     rig.event({ kind: "whole", words: [{ id: "t", topic: "T", kind: "follow" }] }).run();
     rig.answer("list", {
@@ -145,7 +152,7 @@ for (const crashed of [false, true]) {
     expect(rig.given()[0]).toMatchObject({ item: { kind: "gap", followsSlept: true } });
     giveGap(rig, "handled");
     ack(rig);
-    expect(currentReceipt(rig).gaps).toEqual([gap()]);
+    expect(currentReceipt(rig).gaps).toEqual([gapIdOf(gap())]);
   });
 }
 
@@ -216,7 +223,7 @@ test("FO10: an older definite no_list retires the repeat and begins one whole re
     .event({
       kind: "answer",
       call: older.call,
-      answer: { request_id: "older", result: { status: "no_list" } },
+      answer: { request_id: "older", result: { status: "no_list", last_write: null } },
     })
     .run();
   expect(openCalls(rig.state).has(newer.call)).toBe(false);
@@ -228,7 +235,7 @@ test("FO10: an older definite no_list retires the repeat and begins one whole re
     .event({
       kind: "answer",
       call: newer.call,
-      answer: { request_id: "newer", result: { status: "no_list" } },
+      answer: { request_id: "newer", result: { status: "no_list", last_write: null } },
     })
     .run();
   expect(rig.last("list").call).toBe(whole.call);
@@ -351,12 +358,17 @@ for (const start of ["change", "restart", "whole", "known-whole"] as const) {
             isNew: false,
             changes: [],
             ...(start === "known-whole"
-              ? { savedList: { at: { logId: "l1", listSeq: 1n }, topics: ["A", "B"] } }
+              ? {
+                  savedList: {
+                    at: { logId: "l1", listSeq: 1n, write: list.write },
+                    topics: ["A", "B"],
+                  },
+                }
               : {}),
           })
             .event({ kind: "up" })
             .run()
-            .answer("list", { status: "no_list" })
+            .answer("list", { status: "no_list", last_write: null })
         : withOptions({ isNew: false, changes: pending }).start();
     saveAll(rig);
     if (start === "whole") rig.event({ kind: "whole", words: pending }).run();
@@ -410,7 +422,7 @@ test("FO4: a changed list below its own base asks the host for the whole list wi
     isNew: false,
     changes: [],
     savedList: {
-      at: { logId: "l1", listSeq: 9_000_000n },
+      at: { logId: "l1", listSeq: 9_000_000n, write: list.write },
       topics: ["T", "U"],
     },
   })
@@ -468,16 +480,16 @@ test("FO17: a restarted program signs in before retrying its unanswered later to
 });
 
 test("FO5: a first page that names only a gap which the host has saved already ends the mark", () => {
-  const savedList = { at: { logId: "l1", listSeq: 1n }, topics: ["T"] };
+  const savedList = { at: { logId: "l1", listSeq: 1n, write: list.write }, topics: ["T"] };
   const whole = { ...list, topics: ["T"] };
   const rig = withOptions({ isNew: false, changes: [], savedList }).event({ kind: "up" }).run();
   rig.answer("list", { ...STORED, list: whole }).answer("mail", page([], 0n, { gaps: [gap()] }));
   saveAll(rig);
   giveGap(rig, "handled");
-  expect(rig.state.mailbox.savedGaps).toEqual([gap()]);
+  expect(rig.state.mailbox.savedGaps).toEqual([gapIdOf(gap())]);
   const mail = { ...known(), list_seq: null };
   rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
-  rig.answer("list", { status: "no_list" });
+  rig.answer("list", { status: "no_list", last_write: null });
   saveAll(rig);
   rig.answer("list", { ...STORED, list: { ...whole, list_seq: 2n } });
   saveAll(rig);
@@ -490,7 +502,10 @@ test("FO5: a first page that names only a gap which the host has saved already e
 });
 
 test("FO4: while the save of the recovered list fails, nothing signs in and no page can end the mark", () => {
-  const savedList = { at: { logId: "l1", listSeq: 9_000_000n }, topics: ["T", "U"] };
+  const savedList = {
+    at: { logId: "l1", listSeq: 9_000_000n, write: list.write },
+    topics: ["T", "U"],
+  };
   const lower = {
     status: "changed",
     context_id: "c",
@@ -528,7 +543,7 @@ const HIGH_LIST = { ...list, list_seq: 9_000_000n, topics: ["T"] };
 const earlyPage = (): SessionMailPage => page([copy(1)], 1n, { gaps: [gap()] });
 
 function readBefore(answer: SessionListResult): { readonly rig: Rig; readonly early: number } {
-  const at = { logId: "l1", listSeq: HIGH_LIST.list_seq };
+  const at = { logId: "l1", listSeq: HIGH_LIST.list_seq, write: list.write };
   const rig = withOptions({ isNew: false, changes: [], savedList: { at, topics: ["T"] } });
   rig
     .event({ kind: "up" })
@@ -546,7 +561,7 @@ function answerRead(rig: Rig, call: number): void {
 }
 
 test("FO6: a page asked for before no_list is not the first one after the whole list", () => {
-  const { rig, early } = readBefore({ status: "no_list" });
+  const { rig, early } = readBefore({ status: "no_list", last_write: null });
   answerRead(rig, early);
   expect(rig.given()).toEqual([]);
   expect(rig.state.follows.listWasAsked).toBe(true);
@@ -583,9 +598,9 @@ test("LO11: a lower list that asks the host leaves an open page, the first list 
 });
 
 test("rule 13: a restart whose whole list hears changed signs in on the other list before it reads", () => {
-  const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["T"] };
+  const savedList = { at: { logId: "l1", listSeq: 10n, write: list.write }, topics: ["T"] };
   const rig = withOptions({ changes: [], isNew: false, savedList }).event({ kind: "up" }).run();
-  rig.answer("list", { status: "no_list" });
+  rig.answer("list", { status: "no_list", last_write: null });
   saveAll(rig);
   const other = { ...list, list_seq: 12n, topics: ["T"] };
   rig.answer("list", { status: "changed", context_id: "c", list: other });
@@ -599,19 +614,19 @@ test("rule 13: a restart whose whole list hears changed signs in on the other li
   expect(rig.calls("mail")).toHaveLength(1);
 });
 
-test("rule 13: no_list again and again to the whole list repeats it with growing pauses, and asks nobody", () => {
-  const savedList = { at: { logId: "l1", listSeq: 1n }, topics: ["T"] };
+test("rule 13: no_list again and again to the whole list repeats it at once and then with growing pauses, and asks nobody", () => {
+  const savedList = { at: { logId: "l1", listSeq: 1n, write: list.write }, topics: ["T"] };
   const rig = withOptions({ changes: [], isNew: false, savedList }).event({ kind: "up" }).run();
-  rig.answer("list", { status: "no_list" });
+  rig.answer("list", { status: "no_list", last_write: null });
   saveAll(rig);
   const { request } = rig.last("list");
   expect(request).toMatchObject({ request: { start: true, whole: true, add: ["T"] } });
-  for (const pause of [5_000, 10_000, 20_000]) {
+  for (const pause of [0, 5_000, 10_000, 20_000, 30_000, 30_000]) {
     const { now } = rig;
     const count = rig.calls("list").length;
-    rig.answer("list", { status: "no_list" });
-    rig.advance(now + pause - 1);
-    expect(rig.calls("list")).toHaveLength(count);
+    rig.answer("list", { status: "no_list", last_write: null });
+    if (pause > 0) rig.advance(now + pause - 1);
+    if (pause > 0) expect(rig.calls("list")).toHaveLength(count);
     rig.advance(now + pause);
     expect(rig.calls("list")).toHaveLength(count + 1);
     expect(rig.last("list").request).toEqual(request);
@@ -632,14 +647,14 @@ function stores(rig: Rig, more: readonly string[] = []) {
 
 /** An ordinary list hears `no_list`, and the whole list that follows it is stored. */
 function loses(rig: Rig, more: readonly string[] = []) {
-  rig.answer("list", { status: "no_list" });
+  rig.answer("list", { status: "no_list", last_write: null });
   saveAll(rig);
   expect(asked(rig)).toMatchObject({ whole: true });
   stores(rig, more);
 }
 
 function lostList() {
-  const savedList = { at: { logId: "l1", listSeq: 1n }, topics: ["T"] };
+  const savedList = { at: { logId: "l1", listSeq: 1n, write: list.write }, topics: ["T"] };
   const rig = withOptions({ changes: [], isNew: false, savedList }).event({ kind: "up" }).run();
   stores(rig);
   return rig;
@@ -725,7 +740,7 @@ test.each([
     const rig = lostList();
     wish(rig, "w1", "A");
     loses(rig);
-    rig.answer("list", { status: "no_list" });
+    rig.answer("list", { status: "no_list", last_write: null });
     saveAll(rig);
     recovers(rig.advance(4_000));
     const sent = rig.calls("list").length;
@@ -776,10 +791,10 @@ test.each([
 test("rule 7: a whole list that hears no_list itself does not lengthen the pause of the wish behind it", () => {
   const rig = lostList();
   wish(rig, "w1", "A");
-  rig.answer("list", { status: "no_list" });
+  rig.answer("list", { status: "no_list", last_write: null });
   saveAll(rig);
   for (const at of [5_000, 15_000]) {
-    rig.answer("list", { status: "no_list" });
+    rig.answer("list", { status: "no_list", last_write: null });
     saveAll(rig);
     expect(asked(rig.advance(at))).toMatchObject({ whole: true });
   }

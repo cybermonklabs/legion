@@ -2,6 +2,7 @@ import type {
   HeartbeatMail,
   SessionListBase,
   SessionListChange,
+  SessionTopicRefusal,
 } from "@legion/contracts/envoy-native";
 import type { ProjectRecord } from "./project-record";
 import {
@@ -20,9 +21,8 @@ import {
   wordsOnceSaved,
 } from "./session-changes";
 import {
-  isNoticeBeingSaved,
   isOfKnownTopic,
-  listAt,
+  isRemovalBeingSaved,
   listBase,
   listOnceSaved,
   type NewsQueue,
@@ -73,14 +73,24 @@ export interface ListCall extends Omit<SessionListChange, "request_id">, ListSen
 /** The most that the names of one list, or of one part of a call, can have as JSON. */
 const LIST_BYTES = 64_000;
 
-/** By topic: the notice of the service that the host has saved and the service has not heard so. */
-export type SavedNotices = ReadonlyMap<
-  string,
-  { readonly notice: number; readonly isMove: boolean }
->;
+/** By topic: the notice of its removal, which the host has saved and the service has not heard so. */
+export type SavedNotices = ReadonlyMap<string, number>;
 
 /** The list of a `changed`. It is taken in at once, or once the host has named its topics. */
 export interface TakenList extends HeardList, NewsMoment {}
+
+/**
+ * The whole list that is owed since `no_list`. It carries both words of that answer, and a host that saved them would send
+ * them after a loss that they say nothing about.
+ */
+export interface LostList {
+  readonly base: SessionListBase | null;
+  readonly lastWrite: string | null;
+  readonly cameBy?: bigint;
+  /** What the host has named for it. Without this it is the list that the host has saved. */
+  readonly given?: readonly PendingChange[];
+  readonly isGone?: true;
+}
 
 export interface Follows extends NewsQueue {
   readonly session: string;
@@ -101,15 +111,18 @@ export interface Follows extends NewsQueue {
   readonly signInOut?: number;
   readonly trying: ReadonlySet<string>;
   readonly saved: SavedNotices;
+  /** By topic: the refusal that the host was told last. It is news again once the host has changed the topic or a list has had it. */
+  readonly refusals: ReadonlyMap<string, SessionTopicRefusal>;
   readonly savedNews: number;
   readonly answeredCall: number;
-  readonly otherList?: { readonly after: number; readonly listSeq: bigint | null };
+  readonly otherList?: {
+    readonly after: number;
+    readonly listSeq: bigint | null;
+    readonly write: string | null;
+  };
   readonly told: ToldRemovals;
   readonly pathChangeSaved?: string;
-  readonly lostList?: {
-    readonly base: SessionListBase | null;
-    readonly changes: readonly PendingChange[];
-  };
+  readonly lostList?: LostList;
   readonly hostQuestion?: { readonly taken?: TakenList; readonly isByMark?: boolean };
   readonly listWasAsked: boolean;
   readonly listAsk?: number;
@@ -143,6 +156,7 @@ export function newFollows(session: string, options: SessionMailOptions): Follow
         : { pathChangeSaved: options.pathChangeSaved }),
       changes: new Map(),
       saved: new Map(),
+      refusals: new Map(),
       isNew: options.isNew,
       version: 0,
       calls: 0,
@@ -162,12 +176,23 @@ export function newFollows(session: string, options: SessionMailOptions): Follow
   );
 }
 
+export function withoutTopics<V>(
+  from: ReadonlyMap<string, V>,
+  topics: readonly string[]
+): ReadonlyMap<string, V> {
+  return new Map([...from].filter(([topic]) => !topics.includes(topic)));
+}
+
 const isTooLong = ({ topic }: TopicChange): boolean =>
   new TextEncoder().encode(JSON.stringify([topic])).length > LIST_BYTES;
 
 export function change(state: Follows, words: readonly TopicChange[]): Follows {
   const next = {
     ...state,
+    refusals: withoutTopics(
+      state.refusals,
+      words.map(({ topic }) => topic)
+    ),
     changes: joined(
       state.changes,
       words.filter((word) => !isTooLong(word))
@@ -218,7 +243,7 @@ export const isHostAsked = (state: Follows): boolean =>
 const readyNotices = (state: Follows): SavedNotices =>
   new Map(
     [...state.saved]
-      .filter(([topic]) => !isNoticeBeingSaved(state, topic))
+      .filter(([topic]) => !isRemovalBeingSaved(state, topic))
       .slice(0, state.mostNotices)
   );
 
@@ -249,7 +274,7 @@ export const isListHeldBack = (state: Follows): boolean =>
   state.hostQuestion !== undefined ||
   state.news.some(({ holds }) => holds === "list") ||
   [...state.changes.values()].some((word) => isHeldByRemoval(state, word)) ||
-  [...state.saved.keys()].some((topic) => isNoticeBeingSaved(state, topic));
+  [...state.saved.keys()].some((topic) => isRemovalBeingSaved(state, topic));
 
 function nextList(state: Follows, now: number): ListCall | undefined {
   if (
@@ -262,7 +287,7 @@ function nextList(state: Follows, now: number): ListCall | undefined {
     return undefined;
   const lost = state.lostList;
   const notices = readyNotices(state);
-  let changes: readonly PendingChange[] = (lost?.changes ?? []).filter(({ topic, id }) =>
+  let changes: readonly PendingChange[] = (lost?.given ?? []).filter(({ topic, id }) =>
     isPartOf(state.changes.get(topic), id)
   );
   if (!isSignInOwed(state)) {
@@ -285,17 +310,16 @@ function nextList(state: Follows, now: number): ListCall | undefined {
     debts: state.debts,
     start,
     whole: lost !== undefined,
-    base:
-      lost !== undefined
-        ? lost.base
-        : state.base === undefined
-          ? null
-          : listBase(listAt(state.base)),
+    ...(lost === undefined ? {} : { last_write: lost.lastWrite, came_by: lost.cameBy ?? null }),
+    base: lost === undefined ? (state.base ?? null) : lost.base,
     new_session: state.isNew,
     ...(start && state.pathChangeSaved !== undefined
       ? { path_change_saved: state.pathChangeSaved }
       : {}),
-    add: (lost?.base ?? null) === null ? followed : (listOnceSaved(state)?.topics ?? []),
+    add:
+      lost === undefined || lost.given !== undefined
+        ? followed
+        : (listOnceSaved(state)?.topics ?? []),
     remove: changes.filter((word) => word.kind === "unfollow").map((word) => word.topic),
     saved: [...notices.keys()],
     notices,
@@ -360,18 +384,21 @@ export function underLog(state: Follows, log: string): Follows {
   return isOther ? signIn(state, "log") : state;
 }
 
-function withNumber(state: Follows, { log_id, list_seq }: NamedList): Follows {
+function withNumber(
+  state: Follows,
+  { log_id, list_seq, list_write: write }: Extract<HeartbeatMail, { readonly state: "known" }>
+): Follows {
   if (state.base === undefined) return state;
   const next =
     list_seq === null && isSignInOwed(state) ? { ...state, under: lapse(state.under) } : state;
   if (
     state.base.log_id !== log_id ||
-    list_seq === state.base.list_seq ||
-    list_seq === state.otherList?.listSeq
+    (list_seq === state.base.list_seq && write === state.base.write) ||
+    (list_seq === state.otherList?.listSeq && write === state.otherList.write)
   )
     return next;
   const { after = state.calls } = state.otherList ?? {};
-  return { ...next, otherList: { after, listSeq: list_seq } };
+  return { ...next, otherList: { after, listSeq: list_seq, write } };
 }
 
 export function heartbeat(
@@ -412,7 +439,7 @@ export function tell(
   return {
     ...state,
     told: next,
-    saved: new Map([...state.saved].filter(([topic, { notice }]) => isOwed(topic, notice))),
+    saved: new Map([...state.saved].filter(([topic, notice]) => isOwed(topic, notice))),
   };
 }
 

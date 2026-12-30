@@ -27,6 +27,11 @@ import { type Pace, sent } from "./session-waits";
 import type { SessionWatch, WatchNotice } from "./session-watch";
 
 export type SessionItem =
+  /**
+   * `mail.origin_subject` is the name under which the message lies in the log. For a private project it can begin with
+   * `private.<KEY>.`, where `mail.origin_project` is `<KEY>`: the host shows the name without that. One event can come
+   * under both names, and it has the same event id under each.
+   */
   | { readonly kind: "message"; readonly mail: SessionMailCopy; readonly envelope: Envelope }
   | {
       readonly kind: "unreadable";
@@ -203,6 +208,8 @@ export interface Session {
   readonly unfit: ReadonlySet<SessionRequest["verb"]>;
   /** @internal How many tries of the list in a row have found another program's list. */
   readonly changedTries: number;
+  /** @internal How many tries of the whole list in a row have heard `no_list`. */
+  readonly wholeTries: number;
   /**
    * @internal The lists in a row that have heard `no_list`, without the whole lists that followed. Their pause begins
    * once the recovery is stored, and holds back every list but one that the mail waits for.

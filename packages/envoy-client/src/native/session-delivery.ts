@@ -9,8 +9,8 @@ import type { HostWord } from "./host";
 import {
   complete,
   endWait,
-  gapKey,
   hasPassed,
+  hasSavedGap,
   isComplete,
   isNext,
   otherMailbox,
@@ -32,6 +32,7 @@ import {
   reached,
   takeWord,
 } from "./row";
+import { isGapBeingSaved } from "./session-news";
 import { refusalOf, remember, restore as restoreRefusals, seen } from "./session-refusals";
 import { later, outdate, type Queued, type Session, type Turn, update } from "./session-state";
 
@@ -137,10 +138,21 @@ export function queueGaps(
 ): void {
   for (const item of items) {
     update(turn, {
-      row: putNext(turn.state.row, { key: gapKey(item.gap), item }, (other) => "gap" in other),
+      row: putNext(turn.state.row, { key: item.gap.gap_id, item }, (other) => "gap" in other),
     });
   }
   update(turn, { row: gapsFirst(turn.state.row) });
+}
+
+/** Takes out each gap that waits here and that the save of a list tells the host. */
+export function dropToldGaps(turn: Turn): void {
+  const { follows, mailbox, row } = turn.state;
+  const isTold = (gap: SessionMailPageGap): boolean =>
+    isGapBeingSaved(follows, gap) || hasSavedGap(mailbox, gap);
+  const entries = row.entries.filter(
+    ({ item, place }) => !("gap" in item) || place.kind === "open" || !isTold(item.gap)
+  );
+  update(turn, { row: { ...row, entries } });
 }
 
 function turnAway(

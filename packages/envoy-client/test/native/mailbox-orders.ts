@@ -1,6 +1,6 @@
 import { type Beat, MailboxBeats } from "./mailbox-order-beats";
+import { thresholdOf } from "./mailbox-order-list";
 import { MailboxMail } from "./mailbox-order-mail";
-import { gapName } from "./mailbox-order-service";
 
 const TURNS_MAX = 8_000;
 const DAY_MS = 24 * 60 * 60_000;
@@ -43,11 +43,11 @@ export class MailboxOrder extends MailboxMail {
     if (hasGap && this.host.saving !== undefined) return false;
     this.service.storesList();
     if (how === "another's") return true;
-    this.list.stores({ log_id: this.service.log, list_seq: this.service.list });
+    this.list.stores(thresholdOf(this.service.log, this.service.list));
     if (hasGap) {
       const gap = this.service.notesGap();
       this.host.saving = gap;
-      this.judge.gives(gapName(gap));
+      this.judge.gives(gap.gap_id);
     }
     return true;
   }
@@ -57,7 +57,7 @@ export class MailboxOrder extends MailboxMail {
     if (saving === undefined) return false;
     this.host.saving = undefined;
     this.library.saves(saving);
-    this.judge.saves(gapName(saving));
+    this.judge.saves(saving.gap_id);
     return this.ends();
   }
 

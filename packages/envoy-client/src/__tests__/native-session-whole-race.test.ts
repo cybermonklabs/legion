@@ -4,7 +4,7 @@ import { SessionRecord } from "../../test/native/session-record";
 import { heartbeatFence } from "../native/session";
 
 const topic = { id: "host-t", topic: "T", kind: "follow" } as const;
-const saved = { at: { logId: "l1", listSeq: 10n }, topics: ["T"] };
+const saved = { at: { logId: "l1", listSeq: 10n, write: list.write }, topics: ["T"] };
 const winner = { ...list, log_id: "l2", list_seq: 3n, topics: ["U"] };
 const changed = { status: "changed", context_id: "c", list: winner } as const;
 
@@ -23,7 +23,7 @@ for (const cut of ["before-topics", "before-list", "after-list"] as const) {
         mail: { ...known(), log_id: "l2", list_seq: null },
       })
       .run();
-    rig.answer("list", { status: "no_list" });
+    rig.answer("list", { status: "no_list", last_write: null });
     expect(rig.last("list").request).toMatchObject({ request: { base: null, whole: false } });
     if (cut !== "before-topics") {
       host.whole(rig, [topic]);
@@ -38,11 +38,11 @@ for (const cut of ["before-topics", "before-list", "after-list"] as const) {
       if (cut === "after-list") host.saveAll(rig);
     }
     expect(host.options.savedList?.at).toEqual(
-      cut === "after-list" ? { logId: "l2", listSeq: 3n } : saved.at
+      cut === "after-list" ? { logId: "l2", listSeq: 3n, write: list.write } : saved.at
     );
     rig = host.start();
     if (cut !== "after-list") {
-      rig.answer("list", { status: "no_list" });
+      rig.answer("list", { status: "no_list", last_write: null });
       host.saveAll(rig);
       rig.answer("list", changed);
       expect(rig.state.whole).toBeDefined();
@@ -65,7 +65,7 @@ for (const cut of ["before-topics", "before-list", "after-list"] as const) {
 for (const cut of ["before-topics", "before-topics-raced", "before-list", "after-list"] as const) {
   test(`FO6 no-baseline ${cut}: a crash retains the host wish without a restoration notice`, () => {
     const host = new SessionRecord({ changes: [], isNew: false });
-    let rig = host.start().answer("list", { status: "no_list" });
+    let rig = host.start().answer("list", { status: "no_list", last_write: null });
     host.saveAll(rig);
     if (!cut.startsWith("before-topics")) {
       host.whole(rig, [topic]);
@@ -74,7 +74,7 @@ for (const cut of ["before-topics", "before-topics-raced", "before-list", "after
     }
     rig = host.start();
     if (cut === "before-topics") {
-      rig.answer("list", { status: "no_list" });
+      rig.answer("list", { status: "no_list", last_write: null });
       host.whole(rig, [topic]);
     }
     rig.answer("list", changed);
@@ -101,7 +101,7 @@ test("FO6.15: a completed different-log restoration save survives a crash before
   let rig = host.start().answer("list", changed);
   host.whole(rig, [topic]);
   host.saveAll(rig);
-  expect(host.options.savedList?.at).toEqual({ logId: "l2", listSeq: 3n });
+  expect(host.options.savedList?.at).toEqual({ logId: "l2", listSeq: 3n, write: list.write });
   rig = host.start().answer("list", { ...STORED, list: { ...winner, list_seq: 4n } });
   host.saveAll(rig);
   rig.answer("list", { ...STORED, list: { ...winner, list_seq: 5n, topics: ["U", "T"] } });

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionMailCopy, SessionMailPage } from "@legion/contracts/envoy-native";
+import { gapIdOf } from "../../test/native/hex-id";
 import {
   ack,
   answerTo,
@@ -128,7 +129,7 @@ describe("rule 12: no other answer than a page with mail ends a standstill of th
     expect(notices(rig)).toEqual([silent]);
     const mail = { ...known(2n), list_seq: 2n };
     rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
-    rig.answer("list", { status: "no_list" });
+    rig.answer("list", { status: "no_list", last_write: null });
     expect(notices(rig)).toEqual([silent]);
   });
 });
@@ -239,12 +240,12 @@ describe("a try of a read is heard until its answer, for two minutes at most", (
     rig.answer("mail", page([], 0n, { gaps: [gap()] }));
     giveGap(rig, "handled");
     const receipts = rig.calls("receipt").length;
-    expect(currentReceipt(rig).gaps).toEqual([gap()]);
+    expect(currentReceipt(rig).gaps).toEqual([gapIdOf(gap())]);
     rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
     rig.answer("mail", page([copy(1)], 1n, { gaps: [gap()] }));
     ack(rig);
     expect(rig.calls("receipt")).toHaveLength(receipts + 1);
-    expect(currentReceipt(rig).gaps).toEqual([gap()]);
+    expect(currentReceipt(rig).gaps).toEqual([gapIdOf(gap())]);
     expect(rig.given().filter(({ item }) => item.kind === "gap")).toHaveLength(1);
   });
 
@@ -461,7 +462,7 @@ test("rule 3: the page after a recovery gives its gap at once, though the host h
   rig.answer("mail", page([copy(1), copy(2)])).word("m2", "not-now");
   const none = { ...known(2n), list_seq: null };
   rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: none }).run();
-  rig.answer("list", { status: "no_list" });
+  rig.answer("list", { status: "no_list", last_write: null });
   saveAll(rig);
   rig.answer("list", STORED);
   saveAll(rig);
@@ -480,7 +481,7 @@ describe("rule 3 and RD13: the read of a recovery beside an older read", () => {
     return rig;
   };
   const recover = (rig: Rig) => {
-    rig.answer("list", { status: "no_list" });
+    rig.answer("list", { status: "no_list", last_write: null });
     saveAll(rig);
     rig.answer("list", STORED);
     saveAll(rig);

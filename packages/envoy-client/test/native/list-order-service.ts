@@ -5,12 +5,14 @@ import type {
   SessionTopicRefusal,
 } from "@legion/contracts/envoy-native";
 import type { ListCall } from "../../src/native/follows";
+import { hexId } from "./hex-id";
 
 export const T = "t";
 export const U = "u";
 export const TOPICS = [T, U] as const;
 export const OWN = "notifications.agent.s";
 export const CLOSED = "private_project";
+export const FIRST_WRITE = hexId("first");
 const MOST_AHEAD = 1_000_000n;
 
 export type Answer = SessionListResult | "list_too_large";
@@ -18,13 +20,14 @@ export type KnownMail = Extract<HeartbeatMail, { readonly state: "known" }>;
 
 interface Stored {
   readonly seq: bigint;
+  readonly write: string;
   readonly topics: readonly string[];
   readonly off: readonly string[];
 }
 
 export class ListService {
   log = "l1";
-  list: Stored | undefined = { seq: 2_000_010n, topics: [T], off: [] };
+  list: Stored | undefined = { seq: 2_000_010n, write: FIRST_WRITE, topics: [T], off: [] };
   #wantsReplaces = false;
   #isNarrow = false;
   #isNarrowForEnds = false;
@@ -34,10 +37,11 @@ export class ListService {
   readonly #added = new Set<string>();
   readonly #closed = new Set<string>();
   readonly #unjudged = new Set<string>();
-  #before: Stored[] = [{ seq: 2_000_000n, topics: [U], off: [] }];
+  #before: Stored[] = [{ seq: 2_000_000n, write: hexId("before"), topics: [U], off: [] }];
   #highest = 2_000_010n;
   #lowest = 8n;
   #names = 1;
+  #writeCount = 0;
   logBefore?: string;
   #proven?: { readonly log: string; readonly seq: bigint };
   #wantsAll = false;
@@ -120,7 +124,7 @@ export class ListService {
   goesFarBack(): boolean {
     if (this.#highest <= MOST_AHEAD) return false;
     this.#highest = 9n;
-    this.list = { seq: 9n, topics: [], off: [] };
+    this.list = { seq: 9n, write: this.#newWrite(), topics: [], off: [] };
     this.#before = [];
     this.#isLossKnown = true;
     return true;
@@ -188,7 +192,7 @@ export class ListService {
   judges({ base, start, whole, add, remove, saved }: ListCall): Answer {
     if (whole && this.#refusesWhole) {
       this.#refusesWhole = false;
-      return { status: "no_list" };
+      return { status: "no_list", last_write: null };
     }
     const isProven = base?.log_id === this.#proven?.log && base?.list_seq === this.#proven?.seq;
     const isOfLog = base?.log_id === this.log && base.list_seq <= this.#highest + MOST_AHEAD;
@@ -196,7 +200,7 @@ export class ListService {
     const isLost =
       this.list === undefined ||
       (own === undefined ? this.#wantsAll : this.#isLossKnown && own > this.list.seq);
-    if (isLost && !whole) return { status: "no_list" };
+    if (isLost && !whole) return { status: "no_list", last_write: null };
     if (!isLost && (whole || own !== this.list?.seq))
       return { status: "changed", list: this.#shows(), context_id: "rights" };
     const before = whole ? [] : (this.list?.topics ?? []);
@@ -239,6 +243,7 @@ export class ListService {
       mailbox_id: "m1",
       log_id: this.log,
       list_seq: this.list?.seq ?? null,
+      list_write: this.list?.write ?? null,
       list_read: true,
       newest: new Map([["s", 0n]]),
       taken_off: this.#off(this.list?.off ?? []),
@@ -255,18 +260,29 @@ export class ListService {
   #writes(topics: readonly string[], off: readonly string[]): boolean {
     if (this.list !== undefined) this.#before.push(this.list);
     this.#highest += 1n;
-    this.list = { seq: this.#highest, topics, off };
+    this.list = { seq: this.#highest, write: this.#newWrite(), topics, off };
     this.#wantsAll = false;
     this.#isLossKnown = true;
     this.#proven = undefined;
     return true;
   }
 
+  #newWrite(): string {
+    this.#writeCount += 1;
+    return hexId("write", this.#writeCount);
+  }
+
   #shows(): SessionList {
-    const { seq, topics, off } = this.list ?? { seq: 0n, topics: [], off: [] };
+    const { seq, write, topics, off } = this.list ?? {
+      seq: 0n,
+      write: hexId(),
+      topics: [],
+      off: [],
+    };
     return {
       log_id: this.log,
       list_seq: seq,
+      write,
       list_id: `${this.log}.${seq}`,
       topics,
       leaves_out: topics.map((topic) => ({ topic, what: ["checks"] })),

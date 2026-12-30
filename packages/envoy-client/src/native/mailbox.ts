@@ -1,9 +1,9 @@
 import type {
   SessionCopyId,
+  SessionGapId,
   SessionListBase,
   SessionLiveCopy,
   SessionMailCopy,
-  SessionMailGap,
   SessionMailPage,
   SessionMailPageGap,
   SessionMailRequest,
@@ -51,8 +51,8 @@ export interface Mailbox {
     { readonly numbers: ReadonlyMap<string, bigint>; readonly completed?: "host" | "library" }
   >;
   readonly dropped: readonly Dropped[];
-  readonly savedGaps: readonly SessionMailGap[];
-  readonly confirmedGaps: readonly SessionMailGap[];
+  readonly savedGaps: readonly SessionGapId[];
+  readonly confirmedGaps: readonly SessionGapId[];
   readonly reach: bigint;
   readonly hasMore: boolean;
   /** The waits that pages of one mailbox have named. An answer from between two pages can end the first alone. */
@@ -90,9 +90,9 @@ export interface ReadCall extends Omit<SessionMailRequest, "request_id"> {
 
 export interface ReceiptCall {
   readonly mailbox_id: string;
-  readonly gaps: readonly SessionMailGap[];
+  readonly gaps: readonly SessionGapId[];
   readonly shown?: bigint;
-  readonly named?: readonly SessionMailGap[];
+  readonly named?: readonly string[];
 }
 
 export interface Unfinished {
@@ -417,7 +417,7 @@ export function pageShown<Receipt extends ReceiptCall>(
 ): Receipt {
   if (!isReadHeard(state, read, now)) return receipt;
   const { session } = state;
-  const named = page.gaps.filter((gap) => receipt.gaps.some((one) => sameGap(one, gap)));
+  const named = page.gaps.map(({ gap_id }) => gap_id);
   const lower =
     read.after.has(session) || receipt.mailbox_id !== page.mailbox_id
       ? undefined
@@ -571,18 +571,11 @@ function pass(
 }
 
 function newGaps(state: Mailbox, page: SessionMailPage): readonly SessionMailPageGap[] {
-  return page.gaps.filter((gap) => !state.savedGaps.some((one) => sameGap(one, gap)));
+  return page.gaps.filter((gap) => !isAmong(state.savedGaps, gap));
 }
 
 function renewGaps(state: Mailbox, page: SessionMailPage): Mailbox {
-  const again = state.confirmedGaps.filter((gap) => page.gaps.some((one) => sameGap(one, gap)));
-  return {
-    ...state,
-    savedGaps: [
-      ...state.savedGaps,
-      ...again.filter((gap) => !state.savedGaps.some((one) => sameGap(one, gap))),
-    ],
-  };
+  return state.confirmedGaps.filter((gap) => isAmong(page.gaps, gap)).reduce(saveGap, state);
 }
 
 function heldBack(
@@ -695,21 +688,26 @@ export function isSafe(
   return true;
 }
 
-export function saveGap(state: Mailbox, { open_start, ...gap }: SessionMailPageGap): Mailbox {
-  return { ...state, savedGaps: [...state.savedGaps, gap] };
+const isAmong = (gaps: readonly SessionGapId[], { gap_id }: SessionGapId): boolean =>
+  gaps.some((gap) => gap.gap_id === gap_id);
+
+function withGap(gaps: readonly SessionGapId[], gap: SessionGapId): readonly SessionGapId[] {
+  return isAmong(gaps, gap) ? gaps : [...gaps, { session: gap.session, gap_id: gap.gap_id }];
 }
 
+export function saveGap(state: Mailbox, gap: SessionGapId): Mailbox {
+  return { ...state, savedGaps: withGap(state.savedGaps, gap) };
+}
+
+export const hasSavedGap = ({ savedGaps, confirmedGaps }: Mailbox, gap: SessionGapId): boolean =>
+  isAmong(savedGaps, gap) || isAmong(confirmedGaps, gap);
+
 function confirmGaps(state: Mailbox, receipt: ReceiptCall): Mailbox {
-  const confirmed = receipt.gaps.filter(
-    (gap) => !(receipt.named ?? []).some((one) => sameGap(one, gap))
-  );
+  const confirmed = receipt.gaps.filter(({ gap_id }) => receipt.named?.includes(gap_id) !== true);
   return {
     ...state,
-    savedGaps: state.savedGaps.filter((saved) => !confirmed.some((gap) => sameGap(saved, gap))),
-    confirmedGaps: [
-      ...state.confirmedGaps,
-      ...confirmed.filter((gap) => !state.confirmedGaps.some((one) => sameGap(one, gap))),
-    ],
+    savedGaps: state.savedGaps.filter((gap) => !isAmong(confirmed, gap)),
+    confirmedGaps: confirmed.reduce(withGap, state.confirmedGaps),
   };
 }
 
@@ -757,13 +755,6 @@ function retire(state: Mailbox, now: number): Mailbox {
     identities,
   };
 }
-
-export function gapKey(gap: SessionMailGap): string {
-  const { kind, session, mailbox_id, last_lost, since, to } = gap;
-  return JSON.stringify([kind, session, mailbox_id, last_lost?.toString(), since, to]);
-}
-
-const sameGap = (a: SessionMailGap, b: SessionMailGap): boolean => gapKey(a) === gapKey(b);
 
 function identity({ session, seq, log_seq, log_id, message_id }: SessionCopyId): SessionCopyId {
   return { session, seq, log_seq, log_id, message_id };

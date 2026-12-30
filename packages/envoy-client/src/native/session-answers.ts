@@ -309,7 +309,8 @@ function listAnswered(
   );
   const isNew = follows.answeredCall !== turn.state.follows.answeredCall;
   const isLost = result.status === "no_list";
-  settle(turn, "list", isNew ? Infinity : call, !(isLost && attempt.list.whole));
+  const { list: before } = turn.state.lanes;
+  settle(turn, "list", isNew ? Infinity : call);
   update(turn, {
     follows,
     saving: follows.news.some(({ id }) => id === saving?.id) ? saving : undefined,
@@ -317,6 +318,12 @@ function listAnswered(
   if (!isNew) return;
   if (isLost) owesRead(turn);
   fit(turn, "list");
+  const wholeTries = isLost && list.whole ? turn.state.wholeTries + 1 : 0;
+  update(turn, { wholeTries });
+  if (wholeTries > 0) {
+    const pace = overtaken(turn.state.lanes.list, wholeTries, turn.now, turn.random);
+    lane(turn, "list", unmoved(before, pace, turn.now));
+  }
   if (result.status === "changed" && !isPassive(follows, turn.now)) {
     const changedTries = turn.state.changedTries + 1;
     update(turn, { changedTries });

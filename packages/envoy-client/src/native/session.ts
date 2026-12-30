@@ -13,7 +13,7 @@ import {
 import type { MailStatus } from "./host";
 import { wholeList } from "./list-answer";
 import { askEndFailed, endAsk, saveNews } from "./list-save";
-import { cut, hearReach, newMailbox } from "./mailbox";
+import { cut, hearReach, newMailbox, saveGap } from "./mailbox";
 import { EMPTY_ROW, HOST_CALLS_MAX, hostSince, markFailed, PUT_OFF_MS } from "./row";
 import { answer, malformed } from "./session-answers";
 import {
@@ -27,6 +27,7 @@ import {
 import { chain, type PendingChange } from "./session-changes";
 import { confirm } from "./session-confirmation";
 import {
+  dropToldGaps,
   forgetMail,
   give,
   live,
@@ -97,6 +98,7 @@ export function newSession(inputs: {
     watched: { mail: undefined, changes: new Map() },
     unfit: new Set(),
     changedTries: 0,
+    wholeTries: 0,
     lost: { tries: 0 },
     ready: false,
   };
@@ -162,6 +164,7 @@ export function step(
   take(turn, event);
   stamp(turn);
   if (event.kind === "time" && !hasEnded(turn.state, now)) {
+    dropToldGaps(turn);
     save(turn);
     callEnds(turn);
     if (turn.state.up && !turn.state.end?.sent) {
@@ -243,6 +246,7 @@ function heartbeat(turn: Turn, event: Extract<SessionEvent, { kind: "heartbeat" 
     mail.gaps &&
     event.fence.receipts === turn.state.receipts &&
     !turn.state.row.entries.some(({ item }) => "gap" in item) &&
+    !turn.state.follows.news.some(({ news }) => news.gap !== undefined) &&
     turn.state.mailbox.savedGaps.length === 0
   )
     update(turn, { gapDemand: turn.state.gapDemand ?? turn.state.calls });
@@ -321,8 +325,15 @@ function take(turn: Turn, event: SessionEvent): void {
       update(turn, { whole: { until: turn.now + PUT_OFF_MS } });
       return;
     case "saved":
-      if (turn.state.saving?.id === event.id)
-        update(turn, { follows: saveNews(turn.state.follows, event.id), saving: undefined });
+      if (turn.state.saving?.id === event.id) {
+        const { follows, mailbox } = turn.state;
+        const gap = follows.news.find(({ id }) => id === event.id)?.news.gap;
+        update(turn, {
+          follows: saveNews(follows, event.id),
+          saving: undefined,
+          ...(gap === undefined ? {} : { mailbox: saveGap(mailbox, gap) }),
+        });
+      }
       return;
     case "save-failed":
       if (turn.state.saving?.id === event.id) {

@@ -1,7 +1,7 @@
 import type {
+  SessionGapId,
   SessionLiveCopy,
   SessionMailCopy,
-  SessionMailGap,
   SessionMailPage,
   SessionMailPageGap,
   SessionPlace,
@@ -35,7 +35,7 @@ import {
 } from "../../src/native/mailbox";
 import type { Held, Refusals } from "./mailbox-order-host";
 import type { Threshold } from "./mailbox-order-list";
-import { gapName, isNewer, type Receipt, SESSION } from "./mailbox-order-service";
+import { isNewer, type Receipt, SESSION } from "./mailbox-order-service";
 import type { Gate, ReadGate } from "./mailbox-order-statements";
 
 export type Demand = ReadCall;
@@ -61,7 +61,7 @@ export class MailboxLibrary {
     return this.#state.store;
   }
 
-  get savedGaps(): readonly SessionMailGap[] {
+  get savedGaps(): readonly SessionGapId[] {
     return this.#state.savedGaps;
   }
 
@@ -99,7 +99,7 @@ export class MailboxLibrary {
     const next = takePage(this.#state, demand, answer, keep, now, () => 0.5);
     this.#state = next.state;
     if (next.state.pages > pages) this.#pagesAt.push(now);
-    const gaps = next.gaps.filter((gap) => !keep.has(gapName(gap)));
+    const gaps = next.gaps.filter((gap) => !keep.has(gap.gap_id));
     return { isTaken: next.kind === "page", copies: next.copies, gaps };
   }
 
