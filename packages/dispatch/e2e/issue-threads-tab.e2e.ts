@@ -910,6 +910,41 @@ test("with the browser's scroll anchoring off, a jump to the end or the middle o
   }
 });
 
+// SLOW(>=2s): it seeds 50 threads.
+test("on a phone End from the top of the Threads list lands on its end, below the room the Jump to latest control takes when it shows", async ({
+  browser,
+}) => {
+  const { key } = await seedMirrors(50);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(threadsAt(key));
+    await showRows(page, 50);
+    const scroller = page.locator("[data-issue-threads-scroller]");
+    const jump = page.locator("[data-issue-threads-jump]");
+    await list(page).focus();
+    for (const time of ["first", "second"]) {
+      await page.keyboard.press("Home");
+      await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBe(0);
+      await expect(jump, "the Jump control at the top of the list").toHaveCount(0);
+      await page.keyboard.press("End");
+      await expect(jump, "the Jump control away from the top").toBeVisible();
+      await expect
+        .poll(
+          () =>
+            scroller.evaluate((element) =>
+              Math.round(element.scrollHeight - element.clientHeight - element.scrollTop)
+            ),
+          `px from the end of the list after the ${time} End`
+        )
+        .toBe(0);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it seeds 52 threads, more than one page of the list.
 test("on a phone Back returns to the list's place and to the row that was opened, or to the list when that row is not drawn, and a failed Show more says so beside the button", async ({
   browser,

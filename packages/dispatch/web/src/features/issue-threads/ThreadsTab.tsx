@@ -27,7 +27,7 @@ import {
 import { PaintMark } from "../../components/list/paint-mark";
 import { QueryError } from "../../components/QueryError";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
-import { useFootInset } from "../../hooks/useFootInset";
+import { afterFootPass, useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -113,6 +113,19 @@ function useAwayFromTop(box: HTMLElement | null): boolean {
     return () => box.removeEventListener("scroll", scrolled, { capture: true });
   }, [box]);
   return away;
+}
+
+// On a phone the Jump control floats over the end of the list, and the room it takes comes in the
+// foot pass after it shows. A list that stood at its end when the control showed stays at its end.
+function useEndKeptUnderFloat(scroller: HTMLElement | null, floating: boolean): void {
+  useLayoutEffect(() => {
+    if (!floating || scroller === null || scroller.scrollTop <= 0) return;
+    if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 1) return;
+    const landed = scroller.scrollTop;
+    afterFootPass(() => {
+      if (scroller.scrollTop === landed) scroller.scrollTop = scroller.scrollHeight;
+    });
+  }, [floating, scroller]);
 }
 
 function useUnreadFrom(issueKey: string): string | undefined {
@@ -610,6 +623,7 @@ export default function ThreadsTab({
   const jumpRef = useRef<HTMLDivElement>(null);
   useFootInset(jumpRef, jumpShown && phone, "top");
   useFloatEdges(jumpRef, jumpShown && phone);
+  useEndKeptUnderFloat(scroller, jumpShown && phone);
   const shownRecords = shown.flatMap((row) => {
     const shownRecord = recordOf(threadsRowId(row));
     return shownRecord === undefined ? [] : [shownRecord];
