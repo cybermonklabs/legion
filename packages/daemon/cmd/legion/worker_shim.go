@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-const workerShimUsage = "legion worker-shim --connect <unix:///path|tcp://host:port> --boot-token-file <path> [--path <PATH>] [--dir <workspace>] [--provider-env-dir <dir>] [--pod-safety] [--stop-grace <duration>] [--warm-codegraph] [--reap-orphans] [--agent-secrets-key-dir <dir> --pod-token-file <path> --agent-secrets-bin <path>] -- <omp argv…>"
+const workerShimUsage = "legion worker-shim --connect <unix:///path|tcp://host:port> --boot-token-file <path> [--path <PATH>] [--dir <workspace>] [--provider-env-dir <dir>] [--pod-safety] [--stop-grace <duration>] [--resumed-session <id>] [--warm-codegraph] [--reap-orphans] [--agent-secrets-key-dir <dir> --pod-token-file <path> --agent-secrets-bin <path>] -- <omp argv…>"
 
 var workerShimGrace = shim.DefaultGrace
 
@@ -43,6 +43,7 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&given.bootTokenFile, "boot-token-file", "", "the file holding the pane's boot token")
 	flags.StringVar(&given.providerEnvDir, "provider-env-dir", "", "a directory whose files become NAME=contents in OMP's environment only")
 	flags.StringVar(&given.sessionEvidenceID, shimwire.SessionEvidenceFlag, "", "record the appended prompt and raw turn evidence for this native session")
+	flags.StringVar(&given.resumedSession, shimwire.ResumedSessionFlag, "", "the id of the session whose file the command resumes, which the file's name need not hold")
 	flags.StringVar(&given.path, "path", "", "the PATH every process of this shim runs under, set before anything else (a tmux pane's, which the pane's command exports too)")
 	flags.StringVar(&given.dir, "dir", "", "the directory this shim changes to before anything else (a tmux pane's workspace)")
 	podSafety := flags.Bool("pod-safety", false, "start OMP on a pod's baseline (internal/podsafety)")
@@ -109,7 +110,7 @@ func podSafeEnvironment(environ []string) ([]string, error) {
 
 type workerShimFlags struct {
 	connect, bootTokenFile, providerEnvDir, path, dir, keyDir, tokenFile, agentSecretsBin string
-	sessionEvidenceID                                                                     string
+	sessionEvidenceID, resumedSession                                                     string
 	taskScope                                                                             bool
 	warmCodegraph, reapOrphans, freezeWriters                                             bool
 	stopGrace                                                                             time.Duration
@@ -186,6 +187,7 @@ func workerShimConfig(set map[string]bool, given workerShimFlags, argv []string)
 		TaskScope:         given.taskScope,
 		FreezeWriters:     given.freezeWriters,
 		SessionEvidenceID: given.sessionEvidenceID,
+		ResumedSession:    given.resumedSession,
 	}
 	if given.warmCodegraph {
 		cfg.WarmCodegraph = workspace.WarmCodegraphIndex

@@ -463,13 +463,6 @@ func (r *lateCompletionLive) applyDocumentedCompletionRollback(target twoTreeBui
 		header := completionRollbackHeader(migration.SQL)
 		r.rollbackCapture(migration.Name+".header", []byte(header+"\n"))
 		r.note("selected header %s:\n%s", migration.Name, header)
-		doc := filepath.Join(root, "docs/rollbacks", strings.TrimSuffix(migration.Name, ".up.sql")+".md")
-		if body, err := os.ReadFile(doc); err == nil {
-			r.rollbackCapture(filepath.Base(doc), body)
-			r.note("selected supplemental procedure %s:\n%s", filepath.Base(doc), body)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			t.Fatal(err)
-		}
 		block := blocks[migration.Version]
 		if block == "" {
 			continue

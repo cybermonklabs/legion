@@ -1,0 +1,14 @@
+# nats-session-list-compared-on-legacy: two programs of one session on legacy with different lists shut each other out.
+# package: ./internal/cipher/natscallout/
+# must fail: TestOnlyALoginWithTheRightsOfNativeHasAList/a_session_on_legacy
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -34,7 +34,7 @@
+ 	if err != nil {
+ 		return Decision{}, err
+ 	}
+-	if admission.Path == sessionpath.Native && !admission.TwoSubscribes {
++	if deps.Paths != nil && !admission.TwoSubscribes {
+ 		held, err := holdList(ctx, deps, valid.answer, decision.Expires)
+ 		if err != nil {
+ 			return Decision{}, err
