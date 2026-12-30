@@ -54,9 +54,6 @@ func documentThrough(ctx context.Context, logger *slog.Logger, room string, vers
 	if len(state) == 0 {
 		return nil, nil
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	doc := newCappedDocumentCopy(maxPending)
 	if err := decodeStoredState(doc, state); err != nil {
 		return nil, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
@@ -174,7 +171,7 @@ func memoryUpdates(ctx context.Context, updates [][]byte) updateSource {
 				return err
 			}
 		}
-		return ctx.Err()
+		return nil
 	}
 }
 
@@ -291,7 +288,7 @@ func eachUpdateThrough(ctx context.Context, q store.Queryer, room string, versio
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read document updates: %w", err)
 	}
-	return ctx.Err()
+	return nil
 }
 
 type LoadedDocument struct {
