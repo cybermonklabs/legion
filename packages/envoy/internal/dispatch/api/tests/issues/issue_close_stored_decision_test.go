@@ -4,6 +4,7 @@ package issues_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -551,23 +553,20 @@ func (c containedClose) lands(t *testing.T, write func(context.Context) error) (
 	}, landed
 }
 
-func TestACloseReadsItsContainingMergesLast(t *testing.T) {
+func TestAVerifiedCloseReadsItsContainingMergesLast(t *testing.T) {
 	t.Parallel()
 	const fork = "acme/fork"
 	for _, tc := range []struct {
 		name          string
-		terminalMerge string
 		store         func(*testing.T, containedClose)
 		write         func(context.Context, containedClose) error
-		before, after bool
+		closes        bool
+		confirmations int64
 	}{
-		{name: "the parent's joined work merges", after: true, write: func(ctx context.Context, child containedClose) error {
-			return child.store(ctx, child.terminalIssue, containedTerminalPull, apitest.IntegrationCommit, apitest.MergeCommit)
-		}},
-		{name: "a joiner merges the parent's merge", terminalMerge: apitest.MergeCommit, before: true, after: true, write: func(ctx context.Context, child containedClose) error {
+		{name: "a joiner merges the parent's merge", closes: true, confirmations: 2, write: func(ctx context.Context, child containedClose) error {
 			return child.store(ctx, child.terminalIssue, containedJoinerPull, apitest.MergeCommit, containedJoinerMerge)
 		}},
-		{name: "a joiner's row moves from the fork to the parent", terminalMerge: apitest.MergeCommit, before: true, store: func(t *testing.T, child containedClose) {
+		{name: "a joiner's row moves from the fork to the parent", confirmations: 1, store: func(t *testing.T, child containedClose) {
 			child.observe(t, child.terminalIssue, containedJoinerPull, apitest.MergeCommit, containedJoinerMerge)
 			apitest.SeedExec(t, child.Database, "keep the joiner's row and its finalization under the fork", `with kept as (
 				update pull_request_heads set repo = $3 where repo = $1 and number = $2 returning number)
@@ -580,51 +579,54 @@ func TestACloseReadsItsContainingMergesLast(t *testing.T) {
 			return err
 		}},
 	} {
-		for _, verified := range []bool{true, false} {
-			for _, late := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s, verified %t, after the last read %t", tc.name, verified, late), func(t *testing.T) {
-					t.Parallel()
-					between := &statementHook{text: containingStatement}
-					child := newPassingContainedClose(t, tc.terminalMerge, between)
-					if tc.store != nil {
-						tc.store(t, child)
-					}
-					write, landed := child.lands(t, func(ctx context.Context) error { return tc.write(ctx, child) })
-					confirmations := child.confirmations(t, func() func() {
-						if late {
-							return write
-						}
-						between.then = write
-						between.until.Store(2)
-						return nil
-					})
-					var response *httptest.ResponseRecorder
-					if verified {
-						response = child.Close(t, child.Daemon, uuid.NewString(), child.Revision(t))
-					} else {
-						response = closeCheckPatch(t, child.Handler, child.Issue, "done")
-					}
-					if !landed.Load() {
-						t.Fatalf("the close answered %d %s before the write", response.Code, response.Body.String())
-					}
-					closes, want := tc.after, int64(2)
+		for _, late := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, after the last read %t", tc.name, late), func(t *testing.T) {
+				t.Parallel()
+				between := &statementHook{text: containingStatement}
+				child := newPassingContainedClose(t, apitest.MergeCommit, between)
+				if tc.store != nil {
+					tc.store(t, child)
+				}
+				write, landed := child.lands(t, func(ctx context.Context) error { return tc.write(ctx, child) })
+				confirmations := child.confirmations(t, func() func() {
 					if late {
-						closes, want = tc.before, 1
+						return write
 					}
-					switch {
-					case closes:
-						apitest.WantStatus(t, "close the child", response, http.StatusOK)
-					case verified:
-						testserver.WantCloseRefused(t, response, apicode.CloseCheckPending, "d1")
-					default:
-						apitest.CloseCheckRefusal(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, "d1")
-					}
-					if got := confirmations.Load(); got != want {
-						t.Errorf("the close confirmed %d reads, want %d", got, want)
-					}
+					between.then = write
+					between.until.Store(2)
+					return nil
 				})
-			}
+				response := child.Close(t, child.Daemon, uuid.NewString(), child.Revision(t))
+				if !landed.Load() {
+					t.Fatalf("the close answered %d %s before the write", response.Code, response.Body.String())
+				}
+				closes, want := tc.closes, tc.confirmations
+				if late {
+					closes, want = true, 1
+				}
+				if closes {
+					testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+				} else {
+					testserver.WantCloseRefused(t, response, apicode.CloseCheckPending, "d1")
+				}
+				if got := confirmations.Load(); got != want {
+					t.Errorf("the close confirmed %d reads, want %d", got, want)
+				}
+			})
 		}
+	}
+}
+
+func TestAChildsFirstContainingMergeChangesItsEmptyAnswer(t *testing.T) {
+	t.Parallel()
+	child := newPassingContainedClose(t, "")
+	empty := map[[2]string][]workflowstore.ContainingMerge{{child.Issue, apitest.CloseRepo}: nil}
+	if err := core.ConfirmContainingMerges(t.Context(), child.Database.Pool, empty); err != nil {
+		t.Fatalf("the empty answer before the parent's joined work merges: %v", err)
+	}
+	child.observe(t, child.terminalIssue, containedTerminalPull, apitest.IntegrationCommit, apitest.MergeCommit)
+	if err := core.ConfirmContainingMerges(t.Context(), child.Database.Pool, empty); !errors.Is(err, core.ErrStaleCloseChecks) {
+		t.Errorf("the empty answer after the parent's joined work merged: %v, want %v", err, core.ErrStaleCloseChecks)
 	}
 }
 
@@ -651,7 +653,7 @@ func TestACloseComparesTheContainingMergesItsStoredRunRead(t *testing.T) {
 				}
 				return nil
 			})
-			run.until.Store(2)
+			run.until.Store(1)
 			apitest.WantStatus(t, "close the child", closeCheckPatch(t, child.Handler, child.Issue, "done"), http.StatusOK)
 			if !run.fired.Load() || landed.Load() != moves {
 				t.Fatalf("the own merge left %t and the joiner merged %t, want true and %t", run.fired.Load(), landed.Load(), moves)
