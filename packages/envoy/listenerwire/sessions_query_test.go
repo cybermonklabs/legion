@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -18,7 +17,7 @@ func TestASessionsQueryReadsBackAsTheQueryItsValuesSend(t *testing.T) {
 		{IDs: []string{}},
 		{IDs: []string{"z", "a"}, IncludeUnresponsive: true, Dir: "/work/a b", Title: "rev&iew", Machine: "box-1",
 			OmitSubagents: true, OmitUntitled: true, ExcludeIDs: []string{"self", "other"}, Limit: 25, PageToken: "tok/en+="},
-		{Limit: MaxSessionPageLimit},
+		{Limit: 1000},
 		{ExcludeIDs: []string{"self"}, PageToken: "token"},
 	} {
 		encoded := query.Values().Encode()
@@ -68,19 +67,27 @@ func TestParseSessionsQueryRefusesAKeyItCannotRead(t *testing.T) {
 	for _, refused := range []struct {
 		query string
 		key   string
+		code  string
 	}{
-		{"limit=0", "limit"},
-		{"limit=-1", "limit"},
-		{"limit=" + strconv.Itoa(MaxSessionPageLimit+1), "limit"},
-		{"limit=ten", "limit"},
-		{"limit=2.5", "limit"},
-		{"subagents=no", "subagents"},
-		{"subagents=FALSE", "subagents"},
-		{"untitled=", "untitled"},
-		{"ids=a&ids=b", "ids"},
-		{"exclude_ids=a&exclude_ids=b", "exclude_ids"},
-		{"ids=" + strings.Join(ids, ","), "ids"},
-		{"exclude_ids=" + strings.Join(ids, ","), "exclude_ids"},
+		{"limit=0", "limit", ""},
+		{"limit=-1", "limit", ""},
+		{"limit=1001", "limit", ""},
+		{"limit=ten", "limit", ""},
+		{"limit=2.5", "limit", ""},
+		{"limit=", "limit", ""},
+		{"limit=1&limit=2", "limit", ""},
+		{"page_token=", "page_token", "page_token_invalid"},
+		{"page_token=a&page_token=b", "page_token", "page_token_invalid"},
+		{"machine=a&machine=b", "machine", ""},
+		{"subagents=no", "subagents", ""},
+		{"subagents=FALSE", "subagents", ""},
+		{"subagents=false&subagents=false", "subagents", ""},
+		{"untitled=", "untitled", ""},
+		{"untitled=true&untitled=false", "untitled", ""},
+		{"ids=a&ids=b", "ids", ""},
+		{"exclude_ids=a&exclude_ids=b", "exclude_ids", ""},
+		{"ids=" + strings.Join(ids, ","), "ids", ""},
+		{"exclude_ids=" + strings.Join(ids, ","), "exclude_ids", ""},
 	} {
 		values, err := url.ParseQuery(refused.query)
 		if err != nil {
@@ -88,17 +95,49 @@ func TestParseSessionsQueryRefusesAKeyItCannotRead(t *testing.T) {
 		}
 		_, err = ParseSessionsQuery(values)
 		var refusal *SessionsQueryError
-		if !errors.As(err, &refusal) || refusal.Key != refused.key || !strings.Contains(refusal.Reason, refused.key) {
-			t.Errorf("ParseSessionsQuery(%.60s) = %v, want a refusal of %s that names it", refused.query, err, refused.key)
+		if !errors.As(err, &refusal) || refusal.Key != refused.key || refusal.Code != refused.code || !strings.Contains(refusal.Reason, refused.key) {
+			t.Errorf("ParseSessionsQuery(%.60s) = %#v, want a refusal of %s that names it, with code %q", refused.query, err, refused.key, refused.code)
 		}
 	}
-	for _, kept := range []string{"limit=1", "limit=" + strconv.Itoa(MaxSessionPageLimit), "ids=" + strings.Join(ids[:MaxSessionQueryIDs], ",") + ",session-0"} {
+	for _, kept := range []string{"limit=1", "limit=1000", "ids=" + strings.Join(ids[:MaxSessionQueryIDs], ",") + ",session-0"} {
 		values, err := url.ParseQuery(kept)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err := ParseSessionsQuery(values); err != nil {
 			t.Errorf("ParseSessionsQuery(%.60s) = %v, want it read", kept, err)
+		}
+	}
+}
+
+func TestParseSessionsRawQueryRefusesAPagingKeyWhoseEscapeDoesNotDecode(t *testing.T) {
+	t.Parallel()
+	for _, refused := range []struct {
+		raw  string
+		key  string
+		code string
+	}{
+		{"limit=%ZZ", "limit", ""},
+		{"lim%69t=1%", "limit", ""},
+		{"limit=1;2", "limit", ""},
+		{"limit=1&page_token=%ZZ", "page_token", "page_token_invalid"},
+		{"page_token=ab%2", "page_token", "page_token_invalid"},
+	} {
+		_, err := ParseSessionsRawQuery(refused.raw)
+		var refusal *SessionsQueryError
+		if !errors.As(err, &refusal) || refusal.Key != refused.key || refusal.Code != refused.code {
+			t.Errorf("ParseSessionsRawQuery(%q) = %#v, want a refusal of %s with code %q", refused.raw, err, refused.key, refused.code)
+		}
+	}
+	for raw, want := range map[string]SessionsQuery{
+		"":                   {},
+		"title=%ZZ&dir=work": {Dir: "work"},
+		"%ZZ=1&limit=2":      {Limit: 2},
+		"limit=%31%30":       {Limit: 10},
+	} {
+		parsed, err := ParseSessionsRawQuery(raw)
+		if err != nil || !reflect.DeepEqual(parsed, want) {
+			t.Errorf("ParseSessionsRawQuery(%q) = %#v, %v; want %#v", raw, parsed, err, want)
 		}
 	}
 }
@@ -114,9 +153,15 @@ func TestSessionsNextPageReadsTheOneNextLink(t *testing.T) {
 		{links: []string{"<" + target + `>; rel="next"`}, want: target, wantOK: true},
 		{links: []string{`</api/v2/openapi.json>; rel="service-desc"`, "<" + target + ">; rel=next"}, want: target, wantOK: true},
 		{links: []string{`</v1/sessions?limit=2>; rel="first", <` + target + `>; rel="next"`}, want: target, wantOK: true},
+		{links: []string{`</v1/sessions?limit=2>; title="one, two"; rel="first", <` + target + `>; rel="next"`}, want: target, wantOK: true},
+		{links: []string{`</v1/sessions?page_token=decoy>; title="a; rel=next"`, "<" + target + `>; rel="next"`}, want: target, wantOK: true},
 		{links: nil},
 		{links: []string{`</v1/sessions?limit=2>; rel="last"`}},
 		{links: []string{"<" + target + `>; rel="next"`, `</v1/sessions?page_token=other>; rel="next"`}},
+		{links: []string{`<//other.example/v1/sessions?page_token=abc>; rel="next"`}},
+		{links: []string{`<https://other.example/v1/sessions?page_token=abc>; rel="next"`}},
+		{links: []string{`<v1/sessions?page_token=abc>; rel="next"`}},
+		{links: []string{`<>; rel="next"`}},
 	} {
 		header := http.Header{}
 		for _, link := range test.links {
@@ -145,11 +190,11 @@ func TestSessionsTotalReadsAWholeNumberAlone(t *testing.T) {
 	} {
 		header := http.Header{}
 		for _, value := range test.values {
-			header.Add(SessionsTotalHeader, value)
+			header.Add("Envoy-Total", value)
 		}
 		got, ok := SessionsTotal(header)
 		if got != test.want || ok != test.wantOK {
-			t.Errorf("SessionsTotal(%s: %q) = %d, %v; want %d, %v", SessionsTotalHeader, test.values, got, ok, test.want, test.wantOK)
+			t.Errorf("SessionsTotal(Envoy-Total: %q) = %d, %v; want %d, %v", test.values, got, ok, test.want, test.wantOK)
 		}
 	}
 }

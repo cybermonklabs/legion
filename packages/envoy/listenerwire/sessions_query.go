@@ -72,10 +72,11 @@ type SessionsQuery struct {
 	PageToken           string
 }
 
-// SessionsQueryError is ParseSessionsQuery's refusal of a query: Key names the query key and Reason
-// says what is wrong with it.
+// SessionsQueryError is ParseSessionsQuery's refusal of a query: Key names the query key, Code is
+// the code of the listener's 400 answer, if it has one, and Reason says what is wrong with it.
 type SessionsQueryError struct {
 	Key    string
+	Code   string
 	Reason string
 }
 
@@ -108,6 +109,12 @@ func (q SessionsQuery) Values() url.Values {
 		values.Set(SessionsLimitKey, strconv.Itoa(q.Limit))
 	}
 	return values
+}
+
+// ParseSessionsRawQuery reads GET /v1/sessions's raw query as the listener does.
+func ParseSessionsRawQuery(raw string) (SessionsQuery, error) {
+	values, _ := url.ParseQuery(raw)
+	return ParseSessionsQuery(values)
 }
 
 // ParseSessionsQuery reads GET /v1/sessions's query as the listener does. A refused query is a

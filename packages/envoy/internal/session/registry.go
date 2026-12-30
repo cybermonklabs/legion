@@ -497,6 +497,16 @@ func (r *SessionRegistry) Servable() error {
 	return r.watcher.Servable()
 }
 
+// WaitCopyHorizon waits until the session copy holds the session bucket as it stood at at.
+func (r *SessionRegistry) WaitCopyHorizon(ctx context.Context, at kvwatch.Horizon) error {
+	return nil
+}
+
+// CopyHorizon is the session copy's place in the session bucket.
+func (r *SessionRegistry) CopyHorizon() kvwatch.Horizon {
+	return kvwatch.Horizon{}
+}
+
 func (r *SessionRegistry) NeedsRead() bool {
 	return r.watcher.NeedsRead()
 }

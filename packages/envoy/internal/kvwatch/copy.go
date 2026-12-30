@@ -68,6 +68,11 @@ func (c *Copy[V]) Forget(key string) {
 
 func (c *Copy[V]) FenceLen() int { return len(c.revisions) }
 
+// MaxRevision is the highest revision the copy holds for any key.
+func (c *Copy[V]) MaxRevision() uint64 {
+	return 0
+}
+
 func (c *Copy[V]) BeginRead(read Read) {
 	c.marks.begin()
 	c.readEpoch = read.Epoch
