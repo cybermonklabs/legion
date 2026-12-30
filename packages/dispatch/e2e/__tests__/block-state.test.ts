@@ -267,3 +267,33 @@ test.skipIf(!live)(
     }
   }
 );
+
+test("a block's parameters must be plain JSON, so two different instants cannot share a key", () => {
+  const at = (ms: number) => ({ name: "corpus", params: { at: new Date(ms) } });
+  expect(() => blockKey(at(0))).toThrow(/not plain JSON/u);
+  expect(() => blockKey(at(86_400_000))).toThrow(/not plain JSON/u);
+  for (const params of [
+    { kinds: new Map([["a", 1]]) },
+    { kinds: new Set(["a"]) },
+    { read: () => 1 },
+    { size: Number.NaN },
+    { size: 2n },
+    { left: undefined },
+  ]) {
+    expect(() => blockKey({ name: "corpus", params })).toThrow(/not plain JSON/u);
+  }
+  expect(
+    blockKey({ name: "corpus", params: { list: [1, "a", null, true, { b: [] }] } }).schema
+  ).toMatch(/^e2e_block_[0-9a-f]{16}$/u);
+});
+
+test("a seed's ids must be plain JSON, so no row gets an instant back as a string", async () => {
+  const calls: string[] = [];
+  const states = blockStates(recording(calls));
+  const seed: BlockSeed = {
+    name: "dated",
+    params: {},
+    run: async () => ({ at: new Date(0) }),
+  };
+  await expect(states.state(seed)).rejects.toThrow(/not plain JSON/u);
+});

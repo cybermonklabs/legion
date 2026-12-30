@@ -1028,10 +1028,49 @@ export interface BlockStates {
   dispose(): Promise<void>;
 }
 
+/**
+ * Where `value` holds a value that JSON would not give back as it is - an instant, a Map or a Set,
+ * a class instance, a function, a bigint, a symbol, undefined, NaN or an infinity, or an array's
+ * hole - the path to the first such value; undefined where it is plain JSON throughout.
+ */
+function notPlainJson(value: unknown, path: string): string | undefined {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return undefined;
+  if (typeof value === "number") return Number.isFinite(value) ? undefined : `${path} is ${value}`;
+  if (typeof value !== "object") return `${path} is of type ${typeof value}`;
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index++) {
+      const fault =
+        index in value
+          ? notPlainJson(value[index], `${path}[${index}]`)
+          : `${path}[${index}] is a hole`;
+      if (fault !== undefined) return fault;
+    }
+    return undefined;
+  }
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) {
+    const made = typeof value.constructor === "function" ? value.constructor.name : "";
+    return `${path} is ${made === "" ? "no plain object" : `a ${made}`}`;
+  }
+  if (Object.getOwnPropertySymbols(value).length > 0) return `${path} has a symbol key`;
+  for (const [key, entry] of Object.entries(value)) {
+    const fault = notPlainJson(entry, `${path}.${key}`);
+    if (fault !== undefined) return fault;
+  }
+  return undefined;
+}
+
 export function blockKey(seed: Pick<BlockSeed, "name" | "params">): {
   schema: string;
   title: string;
 } {
+  const fault = notPlainJson(seed.params, "params");
+  if (fault !== undefined) {
+    throw new Error(
+      `The block ${JSON.stringify(seed.name)} has parameters that are not plain JSON (${fault}): ` +
+        "its key is their JSON text, which would give two different values one key."
+    );
+  }
   const ordered = (value: unknown): unknown =>
     Array.isArray(value)
       ? value.map(ordered)
@@ -1050,14 +1089,18 @@ export function blockKey(seed: Pick<BlockSeed, "name" | "params">): {
 }
 
 function plainCopy<Ids extends SeededIds>(seed: BlockSeed<Ids>, ids: Ids): Ids {
-  const copy = JSON.parse(JSON.stringify(ids)) as Ids;
-  if (JSON.stringify(copy) !== JSON.stringify(ids) || Array.isArray(copy) || copy === null) {
+  const fault =
+    ids === null || typeof ids !== "object" || Array.isArray(ids)
+      ? "ids is no plain object"
+      : notPlainJson(ids, "ids");
+  if (fault !== undefined) {
     throw new Error(
-      `The seed ${JSON.stringify(seed.name)} returned ids that are not a plain object of ` +
-        "strings, numbers, booleans, arrays and plain objects, so no row can be given a copy."
+      `The seed ${JSON.stringify(seed.name)} returned ids that are not plain JSON (${fault}): ` +
+        "a plain object of strings, finite numbers, booleans, nulls, arrays and plain objects, " +
+        "so no row can be given a copy."
     );
   }
-  return copy;
+  return JSON.parse(JSON.stringify(ids)) as Ids;
 }
 
 export function blockStates(harness: BlockStateHarness): BlockStates {
