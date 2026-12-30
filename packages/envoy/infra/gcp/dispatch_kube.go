@@ -814,12 +814,21 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	appVolumes := corev1.VolumeArray{nats.volume}
 	appVolumes = append(appVolumes, tokenVolume)
 	appGrants := nats.appGrants
+	var agentSecretsEnv corev1.EnvVarArray
+	var agentSecretsMount corev1.VolumeMountArgs
+	var agentSecretsVolume corev1.VolumeArgs
 	if s.agentSecretsURL != "" {
-		appEnv = append(appEnv, valueEnv("DISPATCH_AGENT_SECRETS_URL", s.agentSecretsURL), valueEnv("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", "/var/run/secrets/dispatch/agent-secrets-account-token"))
-		appMounts = append(appMounts, corev1.VolumeMountArgs{Name: pulumi.String("agent-secrets-account-token"), MountPath: pulumi.String("/var/run/secrets/dispatch"), ReadOnly: pulumi.Bool(true)})
-		appVolumes = append(appVolumes, corev1.VolumeArgs{Name: pulumi.String("agent-secrets-account-token"), Projected: &corev1.ProjectedVolumeSourceArgs{Sources: corev1.VolumeProjectionArray{
+		agentSecretsEnv = corev1.EnvVarArray{
+			valueEnv("DISPATCH_AGENT_SECRETS_URL", s.agentSecretsURL),
+			valueEnv("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", "/var/run/secrets/dispatch/agent-secrets-account-token"),
+		}
+		agentSecretsMount = corev1.VolumeMountArgs{Name: pulumi.String("agent-secrets-account-token"), MountPath: pulumi.String("/var/run/secrets/dispatch"), ReadOnly: pulumi.Bool(true)}
+		agentSecretsVolume = corev1.VolumeArgs{Name: pulumi.String("agent-secrets-account-token"), Projected: &corev1.VolumeProjectionArgs{Sources: corev1.VolumeProjectionArray{
 			corev1.VolumeProjectionArgs{ServiceAccountToken: &corev1.ServiceAccountTokenProjectionArgs{Audience: pulumi.String(s.agentSecretsAudience), ExpirationSeconds: pulumi.Int(agentSecretsTokenSeconds), Path: pulumi.String("agent-secrets-account-token")}},
-		}}})
+		}}}
+		appEnv = append(appEnv, agentSecretsEnv...)
+		appMounts = append(appMounts, agentSecretsMount)
+		appVolumes = append(appVolumes, agentSecretsVolume)
 	}
 	brokerEnv, brokerMounts, brokerVolumes := s.broker.pod()
 	appEnv = append(appEnv, brokerEnv...)
@@ -966,11 +975,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			Env:       env, VolumeMounts: mounts,
 		}
 	}
+	var schedulerVolumes corev1.VolumeArray
 	appPod := func(container corev1.ContainerArgs, account pulumi.StringPtrInput, scheduler bool) corev1.PodSpecArgs {
 		var initContainers corev1.ContainerArray
 		volumes := appVolumes
 		if scheduler {
-			volumes = nil
+			volumes = schedulerVolumes
 		} else if nats.seeded {
 			initContainers = append(initContainers, seedStatContainer(container, natsMount))
 		}
@@ -990,7 +1000,13 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		mounts := appMounts
 		if entry.runsCodegraphBases() {
 			base, mounts = schedulerEnv, nil
-			if entry.env["DISPATCH_CODEGRAPH_TEST_ONLY"] != "1" && entry.env["DISPATCH_CODEGRAPH_DISCOVERY_ONLY"] != "1" {
+			switch {
+			case codegraphReadOnly(entry.env):
+			case strings.TrimSpace(entry.env[dispatchCodegraphGitHubReadProfileEnv]) != "":
+				base = append(base, agentSecretsEnv...)
+				mounts = corev1.VolumeMountArray{agentSecretsMount}
+				schedulerVolumes = corev1.VolumeArray{agentSecretsVolume}
+			default:
 				base = append(base, githubAppEnv...)
 			}
 		}

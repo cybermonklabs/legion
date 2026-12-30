@@ -660,7 +660,14 @@ The `serviceAccount` fields are `name` and `googleServiceAccount`. The component
 
 Use the scheduler entry's `env` to set its non-secret `DISPATCH_CODEGRAPH_*` values. Set `DISPATCH_CODEGRAPH_BROKER_URL` and `DISPATCH_CODEGRAPH_BROKER_PROFILE` for repository-scoped private source access. The API uses `codegraphOwnerProject` for its owner-project setting and `codegraphApiEnv` for its regional buckets, release-gate identity, and source authorization settings.
 
-The scheduler keeps the Cloud SQL Proxy sidecar and runs without the app credential volume, NATS credentials, or event-store settings. It gets GitHub App settings unless `DISPATCH_CODEGRAPH_TEST_ONLY` or `DISPATCH_CODEGRAPH_DISCOVERY_ONLY` is `1`. Its startup and liveness probes use `/livez`. Its readiness probe uses `/readyz` and includes build manager admission. The scheduler rolls out independently of the API.
+The scheduler keeps the Cloud SQL Proxy sidecar and runs without the serving role's credential volumes, NATS credentials, or event-store settings.
+With broker-backed serving and private sources, set `DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILE` and `DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_SERVICE` on the scheduler entry.
+Bind the service to the scheduler's Kubernetes ServiceAccount and configure a direct installation-token profile with Contents and Metadata read access to the scheduler's enrolled private repositories.
+Use a profile separate from the API reader and from `DISPATCH_CODEGRAPH_BROKER_PROFILE`, which the builder Jobs use.
+The scheduler requests access for one repository at a time using a token projected for its own ServiceAccount.
+Both read-only scheduler modes, `DISPATCH_CODEGRAPH_TEST_ONLY` and `DISPATCH_CODEGRAPH_DISCOVERY_ONLY`, run without a scheduler broker token or GitHub App key.
+With the primary GitHub App configured, the scheduler uses it for ordinary runs.
+The scheduler's startup and liveness probes use `/livez`. Its readiness probe uses `/readyz` and includes build manager admission. The scheduler rolls out independently of the API.
 Budget for the longer of the scheduler's wait and the worker and API waits in sequence.
 
 ### Connection budget

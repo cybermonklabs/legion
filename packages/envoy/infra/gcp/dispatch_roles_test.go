@@ -200,6 +200,54 @@ func TestDispatchOmitsGitHubCredentialsFromReadOnlySchedulerModes(t *testing.T) 
 	}
 }
 
+func TestDispatchSchedulerProjectsItsOwnBrokerIdentityWithoutAnAppKey(t *testing.T) {
+	t.Parallel()
+	const profile = "DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILE"
+	const service = "DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_SERVICE"
+	args := dispatchRoleArgs()
+	args.MigrateStep = true
+	args.AgentSecretsUrl = dispatchBrokerURL
+	args.AgentSecretsAudience = "example-broker-audience"
+	args.GitHubReadBrokerProfile = "EXAMPLE_GITHUB_READ"
+	args.GitHubReadRepository = "example/widgets"
+	args.GitHubReadBrokerService = "example-results-reader"
+	withDispatchScheduler(args)
+	args.Roles[2].Env = map[string]string{
+		profile: "EXAMPLE_SCHEDULER_GITHUB_READ", service: "codegraph-bases",
+		"DISPATCH_CODEGRAPH_BROKER_PROFILE":  "EXAMPLE_BUILDER_GITHUB_READ",
+		"DISPATCH_CODEGRAPH_PRIVATE_SOURCES": "github.com/example/private",
+	}
+
+	m := renderDispatchRoles(t, args)
+	pod := deploymentPodTemplate(t, m, dispatchSchedulerName)
+	spec := pod["spec"].(map[string]any)
+	require.Equal(t, dispatchSchedulerAccount, spec["serviceAccountName"])
+	volumes := spec["volumes"].([]any)
+	require.Len(t, volumes, 1)
+	volume := volumes[0].(map[string]any)
+	require.Equal(t, "agent-secrets-account-token", volume["name"])
+	projected := volume["projected"].(map[string]any)["sources"].([]any)
+	require.Len(t, projected, 1)
+	token := projected[0].(map[string]any)["serviceAccountToken"].(map[string]any)
+	require.Equal(t, "example-broker-audience", token["audience"])
+	require.Equal(t, "agent-secrets-account-token", token["path"])
+	serving := deploymentPodTemplate(t, m, roleDispatchName)
+	require.NotEqual(t, spec["serviceAccountName"], serving["spec"].(map[string]any)["serviceAccountName"])
+	env := containerEnv(t, podContainer(t, pod, "envoy-dispatch"))
+	require.Subset(t, env, map[string]any{
+		profile: "EXAMPLE_SCHEDULER_GITHUB_READ", service: "codegraph-bases",
+		"DISPATCH_AGENT_SECRETS_URL":                dispatchBrokerURL,
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "/var/run/secrets/dispatch/agent-secrets-account-token",
+	})
+	require.NotContains(t, env, "DISPATCH_GITHUB_READ_BROKER_PROFILE")
+	require.NotContains(t, env, "DISPATCH_APP_PEM_B64")
+	require.NotContains(t, dispatchRoleEnv(t, m, roleDispatchName), profile)
+
+	delete(args.Roles[2].Env, profile)
+	_, err := runDispatchNamed(t, args.Hostname, args, true)
+	require.ErrorContains(t, err, profile)
+}
+
 func TestDispatchRendersTheCodegraphOwnerProjectOnlyOnAPIWorkloads(t *testing.T) {
 	t.Parallel()
 	const name = "DISPATCH_CODEGRAPH_OWNER_PROJECT"

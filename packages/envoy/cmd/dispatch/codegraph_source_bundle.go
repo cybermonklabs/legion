@@ -114,7 +114,7 @@ func (b *codegraphBackend) PrepareBundle(ctx context.Context, request codegraphs
 	}
 	mint, cancel := context.WithTimeout(ctx, codegraphIOTimeout)
 	defer cancel()
-	token, repositoryID, err := b.github.RepositoryContentsAccess(mint, owner, repo)
+	token, repositoryID, err := b.sourceBundleContentsAccess(mint, owner, repo)
 	if err != nil || token == "" {
 		if mint.Err() != nil {
 			return nil, mint.Err()
@@ -127,6 +127,18 @@ func (b *codegraphBackend) PrepareBundle(ctx context.Context, request codegraphs
 	return func(ctx context.Context) error {
 		return b.stageBundle(ctx, request, token)
 	}, nil
+}
+
+func (b *codegraphBackend) sourceBundleContentsAccess(ctx context.Context, owner, repo string) (string, int64, error) {
+	if b.config.gitHubReadProfile == "" {
+		return b.github.RepositoryContentsAccess(ctx, owner, repo)
+	}
+	token, err := b.github.RepositoryToken(ctx, owner, repo)
+	if err != nil {
+		return "", 0, err
+	}
+	repository, err := b.github.Repository(ctx, token, owner, repo)
+	return token, repository.ID, err
 }
 
 func (b *codegraphBackend) stageBundle(ctx context.Context, request codegraphsched.JobRequest, token string) error {

@@ -8,10 +8,14 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -82,11 +86,51 @@ func (state *startupState) runCodegraphRole() {
 }
 
 func newCodegraphGitHubClient(boot bootConfig, app *auth.AppConfig, options ...githubapp.Option) (*githubapp.Client, error) {
+	if boot.Codegraph.gitHubReadProfile != "" {
+		if app != nil {
+			return nil, fmt.Errorf("broker-backed CodeGraph reads require the primary GitHub App key to be unset")
+		}
+		tokens, err := codegraphBrokerRepositoryTokens(boot)
+		if err != nil {
+			return nil, err
+		}
+		return githubapp.NewRepositoryReader(boot.GitHubAPIBase, tokens, options...)
+	}
 	client, err := githubapp.New(app, boot.GitHubAPIBase, options...)
 	if err != nil || client != nil {
 		return client, err
 	}
 	return publicCodegraphGitHubClient(boot.GitHubAPIBase)
+}
+
+func codegraphBrokerRepositoryTokens(boot bootConfig) (githubapp.RepositoryTokenSource, error) {
+	if boot.GitHubAPIBase != "" && !cipherclient.TrustedBrokerURL(boot.GitHubAPIBase) {
+		return nil, fmt.Errorf("broker-backed CodeGraph reads require a trusted GitHub API URL")
+	}
+	identity := cipherclient.ProjectedToken{Path: boot.AgentSecretsTokenFile, Setting: cipher.TokenFileSetting}
+	sources := make(map[string]githubapp.RepositoryTokenSource, len(boot.Codegraph.privateSources))
+	for _, repo := range boot.Codegraph.privateSources {
+		if !validCodegraphBundleRepo(repo) {
+			return nil, fmt.Errorf("DISPATCH_CODEGRAPH_PRIVATE_SOURCES must name normalized GitHub repositories")
+		}
+		target, err := cipherclient.NewGitHubRepositoryTarget(strings.TrimPrefix(repo, "github.com/"))
+		if err != nil {
+			return nil, err
+		}
+		source, err := brokertokens.NewRepositoryReader(boot.AgentSecretsURL, identity, boot.Codegraph.gitHubReadService,
+			boot.Codegraph.gitHubReadProfile, target, "Dispatch CodeGraph scheduler reads the listed repository")
+		if err != nil {
+			return nil, err
+		}
+		sources[repo] = source
+	}
+	return func(ctx context.Context, owner, repo string) (string, int64, time.Time, error) {
+		source := sources["github.com/"+strings.ToLower(owner+"/"+repo)]
+		if source == nil {
+			return "", 0, time.Time{}, githubapp.ErrNoInstallation
+		}
+		return source(ctx, owner, repo)
+	}, nil
 }
 
 func logCodegraphStartupCatalog(ctx context.Context, database *store.Pool) {

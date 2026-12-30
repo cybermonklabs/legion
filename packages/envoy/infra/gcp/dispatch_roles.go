@@ -7,6 +7,7 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/pulumi/pulumi-go-provider/infer"
 
@@ -86,7 +87,16 @@ func (r dispatchRole) runsWorker() bool { return r.roles.Has(roles.Worker) }
 
 func (r dispatchRole) runsCodegraphBases() bool { return r.roles.Has(roles.CodegraphBases) }
 
-const dispatchCodegraphOwnerProjectEnv = "DISPATCH_CODEGRAPH_OWNER_PROJECT"
+const (
+	dispatchCodegraphOwnerProjectEnv      = "DISPATCH_CODEGRAPH_OWNER_PROJECT"
+	dispatchCodegraphGitHubReadProfileEnv = "DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILE"
+	dispatchCodegraphGitHubReadServiceEnv = "DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_SERVICE"
+)
+
+func codegraphReadOnly(env map[string]string) bool {
+	return strings.TrimSpace(env["DISPATCH_CODEGRAPH_TEST_ONLY"]) == "1" ||
+		strings.TrimSpace(env["DISPATCH_CODEGRAPH_DISCOVERY_ONLY"]) == "1"
+}
 
 var dispatchCodegraphEnvName = regexp.MustCompile(`^DISPATCH_CODEGRAPH_[A-Z0-9_]+$`)
 
@@ -182,6 +192,30 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 			}
 			if !dispatchCodegraphEnvName.MatchString(name) {
 				return nil, refuse("env key %q must start with DISPATCH_CODEGRAPH_ and have a suffix of uppercase letters, digits, or underscores", name)
+			}
+		}
+		if r.runsCodegraphBases() {
+			profile := strings.TrimSpace(entry.Env[dispatchCodegraphGitHubReadProfileEnv])
+			service := strings.TrimSpace(entry.Env[dispatchCodegraphGitHubReadServiceEnv])
+			privateSources := strings.TrimSpace(entry.Env["DISPATCH_CODEGRAPH_PRIVATE_SOURCES"])
+			readOnly := codegraphReadOnly(entry.Env)
+			switch {
+			case readOnly && (profile != "" || service != ""):
+				return nil, refuse("%s and %s are unavailable in read-only scheduler modes", dispatchCodegraphGitHubReadProfileEnv, dispatchCodegraphGitHubReadServiceEnv)
+			case readOnly:
+			case s.githubRead.profile != "" && privateSources != "" && profile == "":
+				return nil, refuse("%s is required for private sources when serving uses broker-backed GitHub reads", dispatchCodegraphGitHubReadProfileEnv)
+			case profile != "" || service != "":
+				if s.githubRead.profile == "" || privateSources == "" {
+					return nil, refuse("%s requires broker-backed serving and a private source list", dispatchCodegraphGitHubReadProfileEnv)
+				}
+				if !dispatchGitHubReadBrokerLabel.MatchString(profile) || profile == s.githubRead.profile || profile == s.githubRead.contentsProfile ||
+					profile == strings.TrimSpace(entry.Env["DISPATCH_CODEGRAPH_BROKER_PROFILE"]) {
+					return nil, refuse("%s must name a scheduler profile distinct from the serving and builder profiles", dispatchCodegraphGitHubReadProfileEnv)
+				}
+				if !dnsLabel(service) || service == "person" || service == "shared" || service == s.githubRead.service {
+					return nil, refuse("%s must name a separate scheduler broker service", dispatchCodegraphGitHubReadServiceEnv)
+				}
 			}
 		}
 		var limit string

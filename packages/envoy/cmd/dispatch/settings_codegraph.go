@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/codegraphbases/testguard"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -43,6 +44,8 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: codegraphSetting + "DISCOVERY_ONLY", Required: "no", Description: "Set to 1 to read the named build manager's cluster metadata under the scheduler lease. Requires a manager project, location and cluster. Refuses kubeconfig and builder settings and leaves readiness unavailable."},
 		{Name: codegraphSetting + "BROKER_URL", Required: "when scheduling builder Jobs", Description: "URL from which the builder obtains a repository-scoped token."},
 		{Name: codegraphSetting + "BROKER_PROFILE", Required: "when scheduling builder Jobs", Description: "Broker profile for private-source builds and probes."},
+		{Name: codegraphSetting + "GITHUB_READ_BROKER_PROFILE", Required: "when the scheduler uses broker-backed GitHub reads", Description: "Scheduler-only direct GitHub installation profile for the listed private source repositories."},
+		{Name: codegraphSetting + "GITHUB_READ_BROKER_SERVICE", Required: "when the scheduler uses broker-backed GitHub reads", Description: "Broker service bound to the scheduler's projected pod identity."},
 		{Name: codegraphSetting + "BROKER_EGRESS_LABEL", Required: "no", Description: "Pod label key that grants builder Jobs access to the private-source broker."},
 		{Name: codegraphSetting + "PROBE_WORKERS", Required: "when scheduling builder Jobs", Description: "Nonempty JSON array of worker names, cluster names and pinned spot compute classes used for source fetch probes."},
 		{Name: codegraphSetting + "SOURCE_BUNDLE_BUCKET", Required: "when staging source bundles", Description: "Exact name of the dedicated source bucket. Never use a build output bucket."},
@@ -57,6 +60,7 @@ type codegraphConfig struct {
 	namespace, image, serviceAccount, googleAccount           string
 	queue, spotClass, onDemandClass, brokerURL, brokerProfile string
 	brokerEgressLabel                                         string
+	gitHubReadProfile, gitHubReadService                      string
 	production, test                                          codegraphbases.BucketPair
 	diskProfiles                                              codegraphsched.DiskProfiles
 	probeWorkers                                              map[string]codegraphProbeWorker
@@ -93,6 +97,7 @@ func configureCodegraph(env settingValues, set roles.Set, problems *settingProbl
 			"DISK_PROFILES",
 			"BUILDER_GOOGLE_ACCOUNT", "QUEUE", "SPOT_CLASS", "ON_DEMAND_CLASS", "BUCKETS", "TEST_BUCKETS", "TEST_ONLY",
 			"BROKER_URL", "BROKER_PROFILE", "BROKER_EGRESS_LABEL", "PROBE_WORKERS", "PRIVATE_SOURCES", "SOURCE_BUNDLE_BUCKET", "SOURCE_BUNDLE_FALLBACK",
+			"GITHUB_READ_BROKER_PROFILE", "GITHUB_READ_BROKER_SERVICE",
 		} {
 			if get(name) != "" {
 				problems.invalid(codegraphSetting+name, fmt.Errorf("%s%s cannot be set in discovery-only mode", codegraphSetting, name))
@@ -149,6 +154,22 @@ func configureCodegraph(env settingValues, set roles.Set, problems *settingProbl
 		problems.invalid(codegraphSetting+"PROBE_WORKERS", err)
 	}
 	config.privateSources = splitCodegraphSetting(get("PRIVATE_SOURCES"))
+	config.gitHubReadProfile = get("GITHUB_READ_BROKER_PROFILE")
+	config.gitHubReadService = get("GITHUB_READ_BROKER_SERVICE")
+	if config.gitHubReadProfile != "" || config.gitHubReadService != "" {
+		const profile = codegraphSetting + "GITHUB_READ_BROKER_PROFILE"
+		const service = codegraphSetting + "GITHUB_READ_BROKER_SERVICE"
+		switch {
+		case config.testOnly:
+			problems.invalid(profile, fmt.Errorf("%s cannot be set in test-only mode", profile))
+		case config.gitHubReadProfile == "" || config.gitHubReadProfile == config.brokerProfile:
+			problems.invalid(profile, fmt.Errorf("%s must name a profile distinct from the builder's BROKER_PROFILE", profile))
+		case !cipherclient.ValidService(config.gitHubReadService) || config.gitHubReadService == "person" || config.gitHubReadService == "shared":
+			problems.invalid(service, fmt.Errorf("%s must name the scheduler's broker service", service))
+		case len(config.privateSources) == 0:
+			problems.invalid(profile, fmt.Errorf("%s requires PRIVATE_SOURCES", profile))
+		}
+	}
 	config.sourceBundleBucket = get("SOURCE_BUNDLE_BUCKET")
 	config.sourceBundleFallback = splitCodegraphSetting(get("SOURCE_BUNDLE_FALLBACK"))
 	if config.sourceBundleBucket != "" || len(config.sourceBundleFallback) > 0 {

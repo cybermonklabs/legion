@@ -278,6 +278,10 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 				if err != nil || head != comparisonTestSHA || gitHubCalls.Load() != 2 || releases.Load() != 1 {
 					t.Fatalf("private branch: head=%q, error=%v, GitHub requests=%d, broker releases=%d", head, err, gitHubCalls.Load(), releases.Load())
 				}
+				bundleToken, repoID, err := backend.sourceBundleContentsAccess(t.Context(), "example", "widgets")
+				if err != nil || repoID != 123456789 || bundleToken != comparisonTestToken || releases.Load() != 1 {
+					t.Fatalf("bundle access: ID=%d, scoped token=%t, error=%v, broker releases=%d", repoID, bundleToken == comparisonTestToken, err, releases.Load())
+				}
 				return
 			}
 			boot := resolveWith(t, settings)
