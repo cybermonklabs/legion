@@ -19,16 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A loss range whose stream retained copies past it is read only once the copy intake has applied
-// every retained copy through the range's watermark. The copy position's last applied sequence is
-// the highest copy the intake committed, so a lower copy the intake handed back for retry leaves it
-// at the watermark while that copy is unapplied; the copy durable's acknowledgement floor is the
-// contiguous proof. A floor proves nothing for a position recorded with another durable's creation
-// time, nor for a durable with a delivery limit, which moves its floor past a copy whose deliveries
-// ran out.
-// Mutants: the last applied sequence read alone (the range is read while copy 8 is handed back;
-// fails); the durable's creation time not compared (fails); the delivery limit not read (fails).
-func TestALossRangeWaitsForARetainedCopyHandedBackBelowTheAppliedPosition(t *testing.T) {
+// A loss range whose stream retained copies past it waits until the copy intake's committed position
+// reaches the range's watermark. The position is the highest copy the intake committed, so it passes a
+// lower copy that the intake handed back for retry. The repair then reads the range's lost receipt at
+// once, as main's pass, which has no wait, reads it, and the next pass does not read it again. The
+// repair sends no consumer read to tell a handed-back copy from an applied one, since a consumer read
+// is a request to the hub that main does not send. This pins the limit at main's one read.
+func TestALossRangeIsReadOnceWhenTheCommittedPositionPassesAHandedBackCopy(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
@@ -122,8 +119,8 @@ func TestALossRangeWaitsForARetainedCopyHandedBackBelowTheAppliedPosition(t *tes
 	if err != nil || !durable.Exists || durable.DeliveredStreamSeq != 9 || durable.AckFloorStreamSeq != 7 {
 		t.Fatalf("copy durable with copy 8 handed back and copy 9 acknowledged: %+v, %v; want delivered 9 and floor 7", durable, err)
 	}
-	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at,consumer_created)
-		values ($1,0,$2,9,now(),now(),$3)`, envoybustest.DispatchCICopiesPosition, copyInfo.Epoch, durable.Created); err != nil {
+	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at)
+		values ($1,0,$2,9,now(),now())`, envoybustest.DispatchCICopiesPosition, copyInfo.Epoch); err != nil {
 		t.Fatal(err)
 	}
 	var reads atomic.Int32
@@ -158,7 +155,7 @@ func TestALossRangeWaitsForARetainedCopyHandedBackBelowTheAppliedPosition(t *tes
 			t.Fatalf("cumulative GitHub object reads = %d and claimed receipts = %d, want %d of each", got, claimed, want)
 		}
 	}
-	pass(0)
+	pass(1) // The position at copy 9 passes copy 8, handed back and unapplied: the pass reads now, as main's does.
 	redelivered, err := sub.Fetch(1, natsgo.Context(ctx))
 	if err != nil || len(redelivered) != 1 || streamSeq(redelivered[0]) != 8 {
 		t.Fatalf("fetch the handed-back copy again: %d messages, %v; want copy 8", len(redelivered), err)
@@ -166,33 +163,5 @@ func TestALossRangeWaitsForARetainedCopyHandedBackBelowTheAppliedPosition(t *tes
 	if err := redelivered[0].AckSync(natsgo.Context(ctx)); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Until(t, "the copy durable's floor at the range's watermark", func() (envoybustest.CIConsumerState, bool) {
-		state, err := client.CIConsumerInfoOn(ctx, cievidence.CopiesStream, envoybustest.DispatchCIDurable)
-		return state, err == nil && state.AckFloorStreamSeq == 9
-	})
-	if _, err := pool.Exec(ctx, `update ci_event_positions set consumer_created = $2 where durable = $1`,
-		envoybustest.DispatchCICopiesPosition, durable.Created+1); err != nil {
-		t.Fatal(err)
-	}
-	pass(0)
-	if _, err := pool.Exec(ctx, `update ci_event_positions set consumer_created = $2 where durable = $1`,
-		envoybustest.DispatchCICopiesPosition, durable.Created); err != nil {
-		t.Fatal(err)
-	}
-	info, err := js.ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable)
-	if err != nil {
-		t.Fatal(err)
-	}
-	limited := info.Config
-	limited.MaxDeliver = 3
-	if _, err := js.UpdateConsumer(cievidence.CopiesStream, &limited); err != nil {
-		t.Fatalf("limit the copy durable's deliveries: %v", err)
-	}
-	pass(0)
-	limited.MaxDeliver = -1
-	if _, err := js.UpdateConsumer(cievidence.CopiesStream, &limited); err != nil {
-		t.Fatalf("lift the copy durable's delivery limit: %v", err)
-	}
-	pass(1)
 	pass(1)
 }

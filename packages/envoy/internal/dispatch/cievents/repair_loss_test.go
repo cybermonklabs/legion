@@ -109,13 +109,15 @@ func TestALostRangeWithoutItsSettledReceiptsEndsTheSame(t *testing.T) {
 }
 
 // The loss pass takes the copy intake's progress from Dispatch's committed copy position alone, with
-// no request to the hub, so a wrong position must cost no read. A position at another stream epoch,
-// as a replaced stream leaves it, however far it reaches, and one short of the copies retained past
-// the range both leave the range ready, its lost receipts owed and unread, until the stream's first
-// sequence passes them (recoverDedicatedLoss). A position that wrongly says copies 8 and 9 are
-// applied only makes the pass read the range now, as main's pass, which has no wait, does.
-// Mutants: the position read at any epoch (the replaced stream's position 100 opens the range;
-// fails); a position short of the watermark taken (position 8 opens the range; fails).
+// no request to the hub, so a wrong position must cost no GitHub request. A position at another
+// stream epoch, as a replaced stream leaves it, however far it reaches, and one short of the copies
+// retained past the range both leave the range ready, its lost receipts owed and unread, with no
+// request to GitHub, until the stream's first sequence passes them (recoverDedicatedLoss). A
+// position that wrongly says copies 8 and 9 are applied only makes the pass read the range now, as
+// main's pass, which has no wait, does.
+// Mutant: the position read at any epoch. The replaced stream's position 100 opens the range, and
+// each read mints a token before its claim, whose own epoch check then refuses it: the mutant costs
+// GitHub requests but no object read, so only the request count fails it.
 func TestAWrongCopyPositionOnlyMakesTheLossRepairReadOrWait(t *testing.T) {
 	t.Parallel()
 	recoverDedicatedLoss(t, false, true)
@@ -275,6 +277,9 @@ func recoverDedicatedLoss(t *testing.T, discard, wrongPosition bool) {
 		if err := pool.QueryRow(ctx, `select (select phase from ci_loss_recovery), (select count(*) from ci_receipt_debts
 			where answered_through >= raw_seq or claimed_through >= raw_seq)`).Scan(&phase, &touched); err != nil || phase != "ready" || touched != 0 {
 			t.Fatalf("%s: the lost range is %s with %d receipts read or claimed (%v); want it ready with each lost receipt owed", what, phase, touched, err)
+		}
+		if sent := app.requests(); len(sent) != 0 {
+			t.Fatalf("%s: %d GitHub requests, the first %s %s; want none while each lost receipt is owed", what, len(sent), sent[0].method, sent[0].path)
 		}
 	}
 	owed("a committed position at copy 4")
