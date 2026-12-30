@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  While the listener cannot read the list of private projects, or an edge listener the repositories
+  of its projects, a registration renews the session's entry, its roles and its presence only where
+  the session's record would admit it. A registration of another caller without the session's key is
+  answered 403 and renews nothing; before, a token of the same projects on the same machine was
+  enough. Where the record cannot be read, the answer stays 503 and nothing is renewed.
+time: 2026-12-30T21:30:00Z
+custom:
+  Issue: INFRA-8535

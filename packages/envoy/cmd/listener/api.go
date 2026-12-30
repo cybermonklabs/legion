@@ -3413,8 +3413,16 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		present := presentEntry(body, machineID)
 		epochs, statedNames := statedEpochs(body.HolderEpochs)
 		stated := store.NewHolderStatement(epochs, holderShown(r, d, body.SessionID))
-		rolesRenewed := false
+		admitted, rolesRenewed := false, false
 		answerOutage := func(err error) {
+			var unjudged error
+			if !admitted {
+				unjudged = judged()
+			}
+			if errors.Is(unjudged, errRegistrationContinuity) {
+				refuseUnproven(unjudged)
+				return
+			}
 			if superseded {
 				hold.answerRepositoryOutage(w, r, refusals, err)
 				return
@@ -3439,7 +3447,12 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 					renewRoles(ctx, body, others, rowNaming(beside), renewedAt, slog.LevelInfo, stated.AdoptingNone().OnRecord(onlyStated))
 				}
 			}
-			hold.renewThroughOutage(ctx, d.sessions, present, renewHeldRoles)
+			if unjudged != nil && !errors.Is(unjudged, session.ErrKnownSessionsUnavailable) {
+				logger.Warn("listener renewed nothing of a session through the outage of a read its registration needs: it could not read who may register the session",
+					slog.String("session_id", body.SessionID), slog.String("error", unjudged.Error()))
+			} else {
+				hold.renewThroughOutage(ctx, d.sessions, present, renewHeldRoles)
+			}
 			hold.answerRepositoryOutage(w, r, refusals, err)
 		}
 		topicRefusal, err := hold.refusal(ctx, body.Topics)
@@ -3509,7 +3522,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			refuseUnproven(err)
 			return
 		}
-		superseded = false
+		admitted, superseded = true, false
 		released, err := hold.releaseRefusedRoles(ctx, d.registry)
 		defer func() {
 			if hold != nil && hold.scanCause != nil {

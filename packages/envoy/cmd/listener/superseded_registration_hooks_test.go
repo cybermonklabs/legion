@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -358,6 +359,68 @@ func TestASupersededRegistrationRenewsNothingInAListOutage(t *testing.T) {
 				t.Errorf("the session's entry was stored at %v (%v), want the newer registration's of %v", after.StoredAt, err, newer.StoredAt)
 			}
 			records.requireHeld(t, privIntruder, "after the registration", map[string]bool{holdingProcess: !superseded})
+		})
+	}
+}
+
+// TestAListOutageRenewsOnlyTheRegistrationItWouldAdmit: a token for a session names projects, and only the
+// known-session record says who may register the session. A topic of another project needs the list of private
+// projects before the registration is admitted.
+func TestAListOutageRenewsOnlyTheRegistrationItWouldAdmit(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                       string
+		another, unreadable, renew bool
+	}{
+		{name: "control: the session's own", renew: true},
+		{name: "another person's, with another key", another: true},
+		{name: "beside a record that nobody can read", unreadable: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			holder, blind := newOutageHolder(t, true)
+			sessions, registry := holder.deps.sessions, holder.deps.registry
+			roles := []string{holder.own, holder.unnamed}
+			before := map[string]store.RoleClaim{}
+			for _, role := range roles {
+				before[role] = epochLeaderClaim(t, registry, role)
+			}
+			entry, err := sessions.ReadCredential(testwait.Context(t), privIntruder)
+			if err != nil {
+				t.Fatalf("read the session's entry: %v", err)
+			}
+			records := keepPresence(t, holder.sessionConsumerRig)
+			token := holder.namedToken(privIntruder, "INFRA")
+			if row.another {
+				holder.caller, token = ciphertokentest.NewCaller(t), "token-of-another-person"
+				answer := sessionAnswer(privIntruder, "eve@example.com", holder.caller.JKT())
+				answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopeNamed, []string{"INFRA"}
+				holder.broker.Says(token, answer)
+			}
+			if row.unreadable {
+				holder.deps.known = openKnownSessionsOn(t, holder.harness.client.Conn, time.Now, session.WithKnownSessionBucketWrap(withNoLeader))
+			}
+			blind()
+
+			answer := holder.registerWith(t, token, privIntruder, holdingProcess, nil, []string{"notifications.dispatch.issue.PUB.PUB-1"})
+
+			if row.another {
+				requireStatus(t, answer, http.StatusForbidden, "the registration of another person")
+			} else {
+				requirePrivateListOutage(t, answer, "the registration")
+			}
+			for _, role := range roles {
+				if renewed := epochLeaderClaim(t, registry, role).Revision != before[role].Revision; renewed != row.renew {
+					t.Errorf("%s was renewed: %t, want %t", role, renewed, row.renew)
+				}
+				if _, failed := registry.RenewalFailedWithin(role, privIntruder, time.Hour); failed != row.unreadable {
+					t.Errorf("%s has a renewal failure on record: %t, want %t", role, failed, row.unreadable)
+				}
+			}
+			if after, err := sessions.ReadCredential(testwait.Context(t), privIntruder); err != nil || after.StoredAt.Equal(entry.StoredAt) == row.renew {
+				t.Errorf("the session's entry was stored at %v (%v), before the registration at %v; want it renewed: %t", after.StoredAt, err, entry.StoredAt, row.renew)
+			}
+			records.requireHeld(t, privIntruder, "after the registration", map[string]bool{holdingProcess: row.renew})
 		})
 	}
 }

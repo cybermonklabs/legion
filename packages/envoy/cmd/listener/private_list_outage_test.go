@@ -280,12 +280,17 @@ func (h outageHolder) register(t *testing.T, instance string, epochs map[string]
 
 func (h outageHolder) registerSession(t *testing.T, sessionID, instance string, epochs map[string]uint64, topics []string) *httptest.ResponseRecorder {
 	t.Helper()
+	return h.registerWith(t, h.namedToken(sessionID, "INFRA"), sessionID, instance, epochs, topics)
+}
+
+func (h outageHolder) registerWith(t *testing.T, token, sessionID, instance string, epochs map[string]uint64, topics []string) *httptest.ResponseRecorder {
+	t.Helper()
 	var body listenerwire.SubscribeRequest
 	if err := json.Unmarshal([]byte(consumerRegistration(sessionID, "epoch-1", append([]string{releaseKeptTopic}, topics...)...)), &body); err != nil {
 		t.Fatal(err)
 	}
 	body.ClientInstanceID, body.HolderEpochs = instance, epochs
-	return h.call(t, http.MethodPost, h.namedToken(sessionID, "INFRA"), "/v1/interests/subscribe", string(mustJSON(t, body)))
+	return h.call(t, http.MethodPost, token, "/v1/interests/subscribe", string(mustJSON(t, body)))
 }
 
 func (h outageHolder) rewrite(t *testing.T, role string, change func(*store.RoleClaim)) store.RoleClaim {
