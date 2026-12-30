@@ -246,13 +246,18 @@ type issueWriteRead struct {
 	repo, dueDate                 *string
 	repoProvided, dueDateProvided bool
 	parentKey                     string
+	parentAbsent                  bool
 	targets                       IssueWaitsInput
 	closes                        bool
 	fold                          *issueFold
 }
 
 func (read issueWriteRead) p0() p0Write {
-	return p0Write{priority: read.priority, namesPriority: read.priorityProvided, parent: read.parent, namesParent: read.parentProvided}
+	write := p0Write{priority: read.priority, namesPriority: read.priorityProvided, parent: read.parent, namesParent: read.parentProvided}
+	if read.parentAbsent {
+		write.parent = nil
+	}
+	return write
 }
 
 func (read issueWriteRead) ordinaryClose() bool {
@@ -395,6 +400,9 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	if pool, err = s.ReadyPool(); err != nil {
 		return IssueWriteResult{}, err
 	}
+	if err := call.firstRead.once(ctx, pool, call.Writer, &read); err != nil {
+		return IssueWriteResult{}, err
+	}
 	waits, waitsProvided, changesBlockers := read.waits, read.waits.Provided, read.changesBlockers
 	blockerAdds, blockerRemoves, advances, status := read.blockerAdds, read.blockerRemoves, read.advances, read.status
 	priority, priorityProvided, assignee, assigneeProvided := read.priority, read.priorityProvided, read.assignee, read.assigneeProvided
@@ -402,13 +410,6 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	repo, repoProvided, dueDate, dueDateProvided := read.repo, read.repoProvided, read.dueDate, read.dueDateProvided
 	key, parentKey, targets, callerProject := call.Key, read.parentKey, read.targets, call.Writer.CallerProject
 	closes, p0, fold := read.closes, read.p0(), read.fold
-	if err := call.firstRead.once(ctx, pool, call.Writer, fold, parentKey, targets); err != nil {
-		return IssueWriteResult{}, err
-	}
-	waits.absent, targets.absent = call.firstRead.absent, call.firstRead.absent
-	if call.firstRead.absent[parentKey] {
-		p0.parent = nil
-	}
 	var verifiedRead *verifiedCloseCheckRead
 	if read.ordinaryClose() {
 		if err := probeEqualMove(ctx, pool, call); err != nil {
@@ -613,7 +614,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
-	parentAbsent = parentAbsent || call.firstRead.absent[parentKey]
+	parentAbsent = parentAbsent || read.parentAbsent
 	moveWrite := p0
 	if parentAbsent {
 		moveWrite.parent = nil
@@ -632,12 +633,10 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	}
 
 	named := make([]string, 0, 3+len(inheriting))
-	if fold != nil {
-		if fold.unseen = call.firstRead.foldUnseen; !fold.unseen {
-			named = append(named, fold.target)
-		}
-	}
 	unseenFold := fold != nil && fold.unseen
+	if fold != nil && !unseenFold {
+		named = append(named, fold.target)
+	}
 	if parent != nil && !parentAbsent {
 		named = append(named, *parent)
 		if authorityChain {
