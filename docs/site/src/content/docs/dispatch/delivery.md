@@ -181,8 +181,8 @@ reader who sees the agent, and the person who made the mark always gets it, in t
 token that holds the person scope. A limited member gets a `user_state.updated` or a
 `user_thread_state.updated` only for their own mark. Every full member gets `priority.updated`, and
 everybody gets `github_repository.invalidated`. Any other event of no project goes only to a full
-member who sees every project, and so does `role.undelivered`. An event that is left out does not
-make a replay incomplete.
+member who sees every project, and so do `role.undelivered` and an event of a type for which Dispatch
+has no rule yet. An event that is left out does not make a replay incomplete.
 
 An agent whose conversation the reader may not read answers as one that does not exist: a `responder`
 that is not `responding`, and no history. A token sees a private project only where its list names it,

@@ -5,6 +5,7 @@ package conversations_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -293,6 +295,55 @@ func TestAPageGetsOnlyTheEventsThatItsReaderMaySee(t *testing.T) {
 				t.Errorf("%d replays asked %d times what their readers may see, want one statement for a page of events", len(pages), len(asked))
 			}
 		})
+	}
+}
+
+func TestTheFeedKeepsBackWhatTheRowRuleKeepsForReadersOfEveryProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivacyRig(t, nil, false)
+	const ask = "8d0f3f1e-6b8e-4a53-9a5b-0d6b3c1f2a12"
+	apitest.SeedAsk(t, rig.Database, rig.public, ask, "Which one?")
+	since := apitest.EventHead(t, rig.Database)
+	unjudged := []string{"issue.unjudged", "message.unjudged"}
+	rows, err := rig.Database.Pool.Query(t.Context(), `
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select $1, 1000 + n, kind, '{"kind": "user", "id": "alice"}'::jsonb,
+			case when kind like 'ask.%' then jsonb_build_object('id', $6::text) else '{}' end, false
+		from unnest($2::text[]) with ordinality as named(kind, n)
+		union all
+		select null, 1000, $3, '{"kind": "user", "id": "alice"}', jsonb_build_object('target', $4::text), false
+		returning id, type, coalesce($5 = any(target_project_keys), true)
+	`, rig.public, append(slices.Clone(contracts.DispatchEventTypes), unjudged[0]), unjudged[1], "session:"+openAgent, store.EveryProjectTarget, ask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := map[int64]string{}
+	var id int64
+	var kind string
+	var everyProject bool
+	if _, err := pgx.ForEachRow(rows, []any{&id, &kind, &everyProject}, func() error {
+		if everyProject {
+			kept[id] = kind
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if stored := slices.Collect(maps.Values(kept)); !slices.Contains(stored, unjudged[0]) || !slices.Contains(stored, unjudged[1]) {
+		t.Fatalf("the row rule keeps events of the types %v for readers of every project, want %v among them", stored, unjudged)
+	}
+	pages := map[string]*feedPage{bob: rig.open(t, bob), carol: rig.open(t, carol)}
+	for _, page := range pages {
+		page.subscribe(t, &since)
+	}
+	last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
+	for login, page := range pages {
+		got := page.through(t, last)
+		for id, kind := range kept {
+			if gets := slices.Contains(got, id); gets != (login == bob) {
+				t.Errorf("%s got the %s that the row rule keeps for readers of every project: %t, want that for bob alone", login, kind, gets)
+			}
+		}
 	}
 }
 
