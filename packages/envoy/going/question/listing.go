@@ -562,7 +562,9 @@ func (a *answer) show(ctx context.Context, l listing) error {
 	}
 	itemsAsked := l.items && l.shape != shapeChart
 	group, within := groupings[l.group], ""
-	if one := l.oneGroup(); grouped && l.shape != shapeChart && (itemsAsked || one) {
+	groups, unheld := l.chain.Run(l.rows)
+	// No row holds the group's field where nobody holds a claim, so all the rows are one group.
+	if one := unheld != nil || len(groups) == 1; grouped && (unheld != nil || l.shape != shapeChart && (itemsAsked || one)) {
 		grouped, l.chain = false, l.filters()
 		if !one {
 			within = group.field
@@ -584,10 +586,6 @@ func (a *answer) show(ctx context.Context, l listing) error {
 		kind := going.BlockTable
 		if l.shape == shapeChart {
 			kind = going.BlockChart
-		}
-		groups, err := l.chain.Run(l.rows)
-		if err != nil {
-			return err
 		}
 		return a.draw(ctx, going.RunBlock{Kind: kind, Title: l.title, Steps: refs, Chain: l.chain}, len(groups))
 	case !itemsAsked && (l.shape == shapeNumber || a.look.count && l.shape != shapeTable && l.shape != shapeChart):
@@ -714,11 +712,6 @@ func (a *answer) sessionNamed(session string) string {
 		return fmt.Sprintf("the agent session %q (%s)", title, session)
 	}
 	return "the agent session " + session
-}
-
-func (l listing) oneGroup() bool {
-	groups, err := l.chain.Run(l.rows)
-	return err == nil && len(groups) == 1
 }
 
 func (l listing) filters() going.Chain {

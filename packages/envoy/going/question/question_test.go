@@ -13,6 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type shownFrame struct {
@@ -563,6 +565,88 @@ func TestAListingThatAsksWhichIssuesShowsThemAndOneThatAsksHowManyCountsThem(t *
 		more := slices.ContainsFunc(a.facts, func(fact string) bool { return strings.Contains(fact, "and 3 more are not in it") })
 		if more != (c.rows > listedMax) {
 			t.Errorf("%s: a fact says how many more the table leaves out: %t, want %t (%q)", c.name, more, c.rows > listedMax, a.facts)
+		}
+	}
+}
+
+type drawingRun struct{ *fakeRun }
+
+func (r drawingRun) Draw(_ context.Context, block going.RunBlock) (going.BlockData, error) {
+	spec, err := json.Marshal(block)
+	if err != nil {
+		return going.BlockData{}, err
+	}
+	parsed, err := going.ParseRunBlock(spec)
+	if err != nil {
+		return going.BlockData{}, BlockRefusal{Reason: err.Error()}
+	}
+	saved := make([]going.Result, len(block.Steps))
+	for at, ref := range block.Steps {
+		saved[at] = going.Result{Step: ref.Step, Call: ref.Call, Tool: "dispatch_get", Status: 200, Body: []byte(r.reads[r.steps[ref.Step]])}
+	}
+	data, err := parsed.Draw(saved)
+	if err != nil {
+		return going.BlockData{}, BlockRefusal{Reason: err.Error()}
+	}
+	return data, nil
+}
+
+func TestEveryGroupThatAQuestionNamesIsDrawnFromTheRowsOfTheAPI(t *testing.T) {
+	at := func(month time.Month, day int) *time.Time {
+		return new(time.Date(2026, month, day, 9, 0, 0, 0, time.UTC))
+	}
+	held := []displaymodel.IssueSummary{
+		{Key: "OPS-1", Title: "Quote commas", Status: "todo", Priority: new(2), Labels: []string{"ui"}, Parent: new("OPS-9"), Assignee: new("gus@example.com"),
+			Claim: &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s-2", Origin: &model.ActorOrigin{SessionTitle: "Second agent"}}}, CreatedAt: *at(time.November, 11), ClosedAt: at(time.November, 12)},
+		{Key: "FERRY-3", Title: "Harbour light", Status: "in_progress", Priority: new(1), Labels: []string{"bug"}, Parent: new("OPS-8"), Assignee: new("ana@example.com"),
+			Claim: &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s-1", Origin: &model.ActorOrigin{SessionTitle: "First agent"}}}, CreatedAt: *at(time.October, 1), ClosedAt: at(time.October, 2)},
+		{Key: "OPS-2", Title: "Nightly backup", Status: "todo", Labels: []string{}, CreatedAt: *at(time.November, 11), ClosedAt: at(time.November, 12)},
+	}
+	bare := []displaymodel.IssueSummary{{Key: "OPS-1", Title: "Quote commas", Status: "todo", Labels: []string{}, CreatedAt: *at(time.November, 11)},
+		{Key: "FERRY-3", Title: "Harbour light", Status: "in_progress", Labels: []string{}, CreatedAt: *at(time.October, 1)}}
+	for group, grouping := range groupings {
+		if strings.HasPrefix(group, "ask_") {
+			continue
+		}
+		for _, wish := range []struct {
+			words string
+			items bool
+		}{{"list all issues " + grouping.words, true}, {"how many issues are there " + grouping.words, false}} {
+			for name, rows := range map[string][]displaymodel.IssueSummary{"rows that hold it": held, "rows that hold only what every issue has": bare} {
+				saved, err := json.Marshal(map[string]any{"items": rows, "total": len(rows)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				run := opsRun(len(rows), "The table lists the issues.")
+				run.reads["/api/v2/issues?limit=200&offset=0"] = string(saved)
+				run.yes = map[string]bool{aspectListing: true}
+				run.picks = map[string]string{pickShape: shapeTable, pickGroup: group, pickLabel: "any", pickAssignee: "any", pickStatus: "any"}
+				answered, err := Answer(t.Context(), drawingRun{run}, Request{Words: wish.words, Now: noon})
+				if err != nil {
+					t.Errorf("%q over %s ends with %v", wish.words, name, err)
+					continue
+				}
+				if facts := factsOf(run); strings.Contains(facts, "could not draw") && !strings.Contains(facts, ": 0.") {
+					t.Errorf("%q over %s asks for a table that is refused:\n%.900s", wish.words, name, facts)
+				}
+				if len(rows) == len(bare) {
+					continue
+				}
+				if len(answered.Blocks) != 1 {
+					t.Errorf("%q over %s draws %d tables, want one: %+v", wish.words, name, len(answered.Blocks), run.drawn)
+					continue
+				}
+				first, column := answered.Blocks[0].Rows[0], groupColumn(group, grouping)
+				if wish.items {
+					column = grouping.field
+				}
+				if (first["key"] != nil) != wish.items || first[column] == nil {
+					t.Errorf("%q over %s draws the first row %v, want the issues: %v, and the column %s", wish.words, name, first, wish.items, column)
+				}
+				if wish.items && group != "status" && first["key"] != "FERRY-3" || wish.items && group == "status" && first["status"] != "in_progress" {
+					t.Errorf("%q lists %v first, want the issue of the first group", wish.words, first)
+				}
+			}
 		}
 	}
 }
