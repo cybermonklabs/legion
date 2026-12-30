@@ -199,10 +199,22 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	if found {
 		return true, m.AdoptTaskProcess(ctx, c.Generation, loc)
 	}
-	if err := st.ClearUnstartedTaskProcess(ctx, c.Token, c.Generation); err != nil {
-		return true, err
+	unbound := func(ctx context.Context) error {
+		bound, err := st.TaskProcessLaunches(ctx, c.Token, c.Generation)
+		if err != nil {
+			return err
+		}
+		for _, launch := range bound {
+			if launch.ExecutionEndedAt == nil && launch.ScopeEnd == nil {
+				return fmt.Errorf("the launcher has not accounted for bound task launch %s at generation %d", launch.BindingID, c.Generation)
+			}
+		}
+		return nil
 	}
-	_, err = m.ReleaseUnfinishedLaunchAt(ctx, c.Generation)
+	if !c.UnfinishedLaunch() {
+		return true, unbound(ctx)
+	}
+	_, err = m.ReleaseUnfinishedTaskLaunchAt(ctx, c.Generation, unbound)
 	return true, err
 }
 
@@ -211,9 +223,8 @@ func nativeTaskStartIsUnbound(c supervise.Claim, launch store.SavedTaskLaunch) b
 		launch.ProcessGeneration == 0 && launch.ProcessLocator == nil && launch.Session == "" && launch.EndedAt == nil
 }
 
-// A start held after its first preparation leaves a launch bound to a generation that has no
-// process, and so does a process that was made and never recorded. A nil locator is therefore not
-// absence: the binding is cleared only after the runtime's own search answers for that generation.
+// A binding without a locator can belong to a process whose start was never recorded.
+// Recovery searches for that exact generation without treating a miss as an execution end.
 func taskProcessSearchOwed(c supervise.Claim, launches []store.SavedTaskLaunch) bool {
 	if c.Locator != nil || c.Generation == 0 || !slices.Contains(supervise.RunsNothingStates(), c.State) {
 		return false

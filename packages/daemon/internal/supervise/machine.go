@@ -1465,6 +1465,17 @@ func (m *Machine) ReleaseUnfinishedLaunchAt(ctx context.Context, generation uint
 	})
 }
 
+// ReleaseUnfinishedTaskLaunchAt checks the task's current process binding before requeuing its claim.
+func (m *Machine) ReleaseUnfinishedTaskLaunchAt(ctx context.Context, generation uint64, unbound func(context.Context) error) (bool, error) {
+	return m.releaseUnfinishedLaunch(ctx, func(ctx context.Context) (bool, error) {
+		if m.claim.Generation != generation {
+			return false, nil
+		}
+		err := unbound(ctx)
+		return err == nil, err
+	})
+}
+
 // ReleaseUnboundTaskStart requeues its exact native generation if its reservation is still unbound.
 func (m *Machine) ReleaseUnboundTaskStart(ctx context.Context, generation uint64, binding string,
 	unbound func(context.Context) (bool, error),

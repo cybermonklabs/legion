@@ -332,8 +332,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return err
 			}
 			c = m.View().Claim
-			if found && !isOutsideTaskLaunch(launch) && c.Locator == nil && launch.ProcessLocator == nil && launch.Session == "" {
-				launch.ProcessGeneration = 0
+			if found {
+				launch, err = w.bootStore.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+				if err != nil {
+					return err
+				}
 			}
 		}
 		if found && launch.EndedAt == nil && launch.ProcessGeneration == c.Generation && !c.ProcessEndedAt().IsZero() {
