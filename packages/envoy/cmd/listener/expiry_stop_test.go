@@ -68,6 +68,21 @@ func (r *expiryStopRig) answerUnrecorded(t testing.TB, frame relayedFrame) {
 	r.known.set(func() { r.known.beforeSend = held })
 }
 
+func (r *expiryStopRig) refusingRecordWrites(step func()) {
+	r.known.set(func() { r.known.beforeSend = func(string, string) error { return errWalkEnded } })
+	defer r.known.set(func() { r.known.beforeSend = nil })
+	step()
+}
+
+func (r *expiryStopRig) awaitFloorRead(t *testing.T, record *relayRecord) {
+	t.Helper()
+	testwait.Eventually(t, "the relay to end any read of its consumer's floor", func() bool {
+		r.relays.framesMu.Lock()
+		defer r.relays.framesMu.Unlock()
+		return record.endFloorRead == nil
+	})
+}
+
 func (r *expiryStopRig) endRelay(t testing.TB) {
 	t.Helper()
 	r.relays.setOwned(false)
@@ -517,12 +532,6 @@ func (h *handedOut) done(withheld, notice bool) {
 	h.relays.onReply(reply)
 }
 
-func (h *handedOut) refusingRecordWrites(step func()) {
-	h.known.set(func() { h.known.beforeSend = func(string, string) error { return errWalkEnded } })
-	defer h.known.set(func() { h.known.beforeSend = nil })
-	step()
-}
-
 func (h *handedOut) awaitAcknowledgement(t testing.TB) {
 	t.Helper()
 	testwait.Eventually(t, "the acknowledgement of the message to end", func() bool {
@@ -785,6 +794,63 @@ func TestAWithheldMessageThatWaitsAgainStaysOwed(t *testing.T) {
 			r.requireNoLoss(t, "after the answered message has left the stream", expiryReturn{resume: &r.resume})
 		})
 	}
+}
+
+func TestAWithheldMessageBehindTheFloorIsToldOf(t *testing.T) {
+	t.Parallel()
+	const bound = 2
+	r := newExpiryStopRig(t)
+	r.relays.doneRangesBound, r.relays.floorReadInterval = bound, time.Minute
+	run := &relayRun{sessionID: r.sessionID, done: make(chan struct{}), resume: make(chan uint64, 1)}
+	r.relays.relayFor(r.sessionID, nil, run, relayStartRegistration)
+	start, pull, _ := r.relays.restart(testwait.Context(t), run)
+	if pull == nil {
+		t.Fatal("UNKNOWN: the relay pulls no messages")
+	}
+	defer pull.Stop()
+	take := func(sequence uint64) bus.SessionMessage {
+		t.Helper()
+		msg, err := pull.Next(testwait.Context(t))
+		if err != nil || msg.StreamSeq != sequence {
+			t.Fatalf("pulled message %d: %v, want %d", msg.StreamSeq, err, sequence)
+		}
+		r.relays.takeExpiry(run, start.StreamID, msg)
+		return msg
+	}
+	withhold := func(msg bus.SessionMessage) {
+		r.relays.refuse(run, start.StreamID, msg, withheldProjectNotHeld, r.relays.acknowledgeWithheld(r.sessionID, start.StreamID, msg, withheldProjectNotHeld))
+	}
+	lost := r.store(t, r.inbox())
+	r.pass(t, walkedAge)
+	r.requireOwed(t, "before the listener withholds the message", lost)
+	first := take(lost)
+	first.SessionAcker = &stubAcker{}
+	r.refusingRecordWrites(func() { withhold(first) })
+	var last uint64
+	for range bound {
+		answered := take(r.store(t, r.inbox()))
+		r.answer(run.relay, answered.StreamSeq)
+		if err := answered.Ack(); err != nil {
+			t.Fatalf("acknowledge message %d: %v", answered.StreamSeq, err)
+		}
+		last = r.store(t, r.inbox())
+		withhold(take(last))
+	}
+	r.awaitFloorRead(t, run.relay)
+	r.ageOut(t, lost)
+	awaitAckState(t, r.consumers, r.sessionID, 0, last)
+	for range bound + 1 {
+		r.storeBeside(t)
+		last = r.store(t, r.inbox())
+		withhold(take(last))
+		awaitAckState(t, r.consumers, r.sessionID, 0, last)
+		r.awaitFloorRead(t, run.relay)
+	}
+	if err := r.relays.judgeExpiry(testwait.Context(t), r.sessionID); err != nil {
+		t.Fatalf("judge the session's record: %v", err)
+	}
+	r.finishBeside(run.relay)
+	r.requireToldOf(t, lost, 0)
 }
 
 func TestAStopKeepsWhatWaitsBehindALateAnswer(t *testing.T) {

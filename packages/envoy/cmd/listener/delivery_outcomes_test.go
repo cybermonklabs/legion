@@ -1877,18 +1877,18 @@ func TestARelayWhoseCompletionsInterleaveKeepsItsDoneRangesWithinTheBound(t *tes
 	}
 }
 
-// Messages that left the stream join the ranges of answered ones into one range of settled ones, so
-// the answered ranges alone show how much the relay keeps. They are held to the bound too.
+// Messages that left the stream join the ranges of answered ones into one range of settled ones. The
+// relay then reads no floor, and nothing prunes the answered ranges, so they end at the bound.
 func TestTheAnsweredRangesBetweenRemovedMessagesAreHeldToTheBound(t *testing.T) {
 	t.Parallel()
 	const (
 		sessionID = "ses_floor_removed"
 		bound     = 2
-		rounds    = 8
+		rounds    = 5
 	)
 	url := testnats.URL(t)
 	rig := newOutcomeRigOnAStillBus(t, url, url)
-	rig.relays.doneRangesBound, rig.relays.floorReadInterval = bound, time.Minute
+	rig.relays.doneRangesBound = bound
 	rig.relays.setOwned(true)
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	rig.register(t, sessionID)
@@ -1897,9 +1897,13 @@ func TestTheAnsweredRangesBetweenRemovedMessagesAreHeldToTheBound(t *testing.T) 
 	if err != nil {
 		t.Fatalf("read the stream's identity: %v", err)
 	}
+	var kept seqRanges
 	for round := range rounds {
-		item, _ := storeAs(t, rig.relayRig, sessionID, "done-")
+		item, sequence := storeAs(t, rig.relayRig, sessionID, "done-")
 		gone, removed := storeAs(t, rig.relayRig, sessionID, "open-")
+		if round < bound {
+			kept = append(kept, seqRange{sequence, sequence})
+		}
 		requireFrames(t, standIn.receive(t, 2), item, gone)
 		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): float64(round + 1), outcomeSeries(outcomeReceived): float64(2 * (round + 1))})
 		rig.awaitRelay(t, sessionID, "count the send of the message to delete", func(view relayView) bool {
@@ -1910,7 +1914,6 @@ func TestTheAnsweredRangesBetweenRemovedMessagesAreHeldToTheBound(t *testing.T) 
 		}
 		awaitAckState(t, rig.consumers, sessionID, 0, removed)
 		rig.relays.presenceRemoved(streamID, removed)
-		rig.awaitRelay(t, sessionID, "end any read of its consumer", func(view relayView) bool { return !view.reading })
 		run := rig.ownerOf(t, sessionID)
 		rig.relays.framesMu.Lock()
 		done := run.relay.done[streamID]
@@ -1919,16 +1922,15 @@ func TestTheAnsweredRangesBetweenRemovedMessagesAreHeldToTheBound(t *testing.T) 
 		if len(settled) > 1 {
 			t.Fatalf("UNKNOWN: after round %d the settled ranges are %v, want one", round+1, settled)
 		}
-		if len(answered) > bound+1 {
-			t.Fatalf("after round %d the relay holds %d answered ranges, more than the bound %d and one round's: %v", round+1, len(answered), bound, answered)
+		if !slices.Equal(answered, kept) {
+			t.Fatalf("after round %d the relay holds the answered ranges %v, want %v: the first %d and no later one", round+1, answered, kept, bound)
 		}
-		rig.fake.Advance(time.Minute)
 	}
 }
 
 func TestTheRangesThatNoFrameSettlesAreHeldToTheBound(t *testing.T) {
 	t.Parallel()
-	const bound, rounds = 2, 8
+	const bound, rounds = 2, 4
 	for _, row := range []struct {
 		name, sessionID string
 		settle          func(relays *sessionRelays, run *relayRun, streamID string, msg bus.SessionMessage) error
@@ -1948,7 +1950,7 @@ func TestTheRangesThatNoFrameSettlesAreHeldToTheBound(t *testing.T) {
 			t.Parallel()
 			url := testnats.URL(t)
 			rig := newOutcomeRigOnAStillBus(t, url, url)
-			rig.relays.doneRangesBound, rig.relays.floorReadInterval = bound, time.Minute
+			rig.relays.doneRangesBound = bound
 			rig.register(t, row.sessionID)
 			run := &relayRun{sessionID: row.sessionID, done: make(chan struct{}), resume: make(chan uint64, 1)}
 			rig.relays.relayFor(row.sessionID, nil, run, relayStartRegistration)
@@ -1966,13 +1968,21 @@ func TestTheRangesThatNoFrameSettlesAreHeldToTheBound(t *testing.T) {
 				rig.relays.takeExpiry(run, start.StreamID, msg)
 				return msg
 			}
+			var kept seqRanges
 			for round := range rounds {
-				msg := take(round + 1)
-				if err := row.settle(rig.relays, run, start.StreamID, msg); err != nil {
-					t.Fatalf("settle message %d: %v", msg.StreamSeq, err)
+				var settled seqRange
+				for range 2 {
+					msg := take(round + 1)
+					if err := row.settle(rig.relays, run, start.StreamID, msg); err != nil {
+						t.Fatalf("settle message %d: %v", msg.StreamSeq, err)
+					}
+					settled = seqRange{msg.StreamSeq - 1, msg.StreamSeq}
+				}
+				if round < bound {
+					kept = append(kept, settled)
 				}
 				if row.leavesBetween {
-					msg = take(round + 1)
+					msg := take(round + 1)
 					rig.relays.framesMu.Lock()
 					rig.relays.settleLocked(run.relay, run.relay.identityLocked(relayIdentityKey{streamID: start.StreamID, seq: msg.StreamSeq}))
 					rig.relays.framesMu.Unlock()
@@ -1982,15 +1992,12 @@ func TestTheRangesThatNoFrameSettlesAreHeldToTheBound(t *testing.T) {
 				} else {
 					rig.storeEvent(t, contracts.LegacyAgentSubject("ses_floor_unfollowed"))
 				}
-				awaitAckState(t, rig.consumers, row.sessionID, 0, msg.StreamSeq)
-				rig.awaitRelay(t, row.sessionID, "end any read of its consumer", func(view relayView) bool { return !view.reading })
 				rig.relays.framesMu.Lock()
 				ranges := slices.Clone(row.ranges(run.relay.settledOn(start.StreamID)))
 				rig.relays.framesMu.Unlock()
-				if len(ranges) > bound+2 {
-					t.Fatalf("after round %d the relay holds %d ranges, more than the bound %d, one that the read began for and one round's: %v", round+1, len(ranges), bound, ranges)
+				if !slices.Equal(ranges, kept) {
+					t.Fatalf("after round %d the relay holds the ranges %v, want %v: the first %d whole and no later one", round+1, ranges, kept, bound)
 				}
-				rig.fake.Advance(time.Minute)
 			}
 		})
 	}
