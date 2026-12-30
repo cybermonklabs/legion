@@ -25,6 +25,10 @@ rows=(
   authorization-containment.golden
   authorization-first-hold-private.golden
   authorization-first-hold.golden
+  authorization-login-level-0.golden
+  authorization-login-level-1.golden
+  authorization-login-level-none.golden
+  authorization-login-level-none-queued.golden
   authorization-no-callout-before-timeout.golden
 )
 declare -A goldens=()
@@ -59,6 +63,30 @@ reading() {
   local out
   out=$(auth_conf)
   jq -c 'if .error then . else {callout, users: [.users[].name]} end' <<<"$out" 2>/dev/null || echo "$out"
+}
+
+publishers() {
+  local out
+  out=$(auth_conf)
+  jq -c 'if .error then . else {callout, users: [.users[] | {name, nkey, publish: .permissions.publish}]} end' <<<"$out" 2>/dev/null || echo "$out"
+}
+
+leveled() {
+  local golden=$1 level=$2 queue=envoy-auth
+  [ "$level" = 0 ] || queue=envoy-auth-$level
+  PLAIN='{"allow": ["$SYS.REQ.USER.AUTH"]}' QUEUED="{\"allow\": [\"\$SYS.REQ.USER.AUTH $queue\"]}" \
+    NAMED=", \"envoy-login-level-$level\"]" METADATA="server_metadata: {\"envoy-login-level\": \"$level\"}" awk '
+    (at = index($0, ENVIRON["PLAIN"])) {
+      $0 = substr($0, 1, at - 1) ENVIRON["QUEUED"] substr($0, at + length(ENVIRON["PLAIN"])); entries++
+    }
+    /^    auth_users: \[.*\]$/ { $0 = substr($0, 1, length($0) - 1) ENVIRON["NAMED"]; names++ }
+    { print }
+    END { print ENVIRON["METADATA"]; exit !(entries == 1 && names == 1) }' "${goldens[$golden]}" ||
+    { echo "legacy-subjects-gate-reader.test.sh: $golden holds the login user's entry and auth_users not once each" >&2; exit 1; }
+}
+
+refused_at() {
+  jq -nc --argjson line "$1" --arg text "$2" --arg why "$3" '{error: {line: $line, text: $text, why: $why}}'
 }
 
 varied() {
@@ -101,6 +129,10 @@ check "authorization-callout-private.golden reads as authorization-callout-priva
 echo "case: a layout render, which opens with accounts {, is refused as at the base"
 for golden in authorization-containment.golden authorization-first-hold.golden authorization-first-hold-private.golden; do
   check "$golden is refused at its accounts block" "$layout" "$(reading <"${goldens[$golden]}")"
+  check "$golden with an envoy-file entry is refused at the same line" "$layout" "$({
+    cat "${goldens[$golden]}"
+    echo 'server_metadata: {"envoy-file": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}'
+  } | reading)"
 done
 
 echo "case: a callout render with another line in the timeout line's place is refused there"
@@ -128,6 +160,119 @@ check "authorization-callout-private.golden tagged with a list of two is refused
   '{"error":{"line":19,"text":"server_tags: [\"envoy-private-projects\", \"envoy-layout-first-hold\"]","why":"follows its authorization block"}}' \
   "$(varied authorization-callout-private.golden 'server_tags: ["envoy-private-projects"]' \
     'server_tags: ["envoy-private-projects", "envoy-layout-first-hold"]' | reading)"
+
+echo "case: a callout render with a login level names the publishers it names without one"
+check "authorization-login-level-none.golden reads its three users and a callout" \
+  '{"callout":true,"users":["example-host","example-dispatch","example-auth"]}' \
+  "$(reading <"${goldens[authorization-login-level-none.golden]}")"
+check "authorization-login-level-none-queued.golden names the publishers of authorization-login-level-none.golden" \
+  "$(publishers <"${goldens[authorization-login-level-none.golden]}")" \
+  "$(publishers <"${goldens[authorization-login-level-none-queued.golden]}")"
+for level in 0 1; do
+  check "authorization-login-level-$level.golden is authorization-login-level-none.golden with the marks of level $level" \
+    "$(cat -- "${goldens[authorization-login-level-$level.golden]}")" \
+    "$(leveled authorization-login-level-none.golden "$level")"
+  check "authorization-login-level-$level.golden names the publishers of authorization-login-level-none.golden" \
+    "$(publishers <"${goldens[authorization-login-level-none.golden]}")" \
+    "$(publishers <"${goldens[authorization-login-level-$level.golden]}")"
+  for golden in authorization-callout.golden authorization-callout-before-timeout.golden \
+    authorization-callout-private.golden authorization-callout-private-before-timeout.golden; do
+    check "$golden at level $level names the publishers it names without a level" \
+      "$(publishers <"${goldens[$golden]}")" "$(leveled "$golden" "$level" | publishers)"
+  done
+  for golden in authorization-containment.golden authorization-first-hold.golden authorization-first-hold-private.golden; do
+    check "$golden at level $level is refused at its accounts block" "$layout" "$(leveled "$golden" "$level" | reading)"
+  done
+done
+
+echo "case: a render whose auth_users holds anything but its users' keys and one level's name is refused there"
+keys='"UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD", "UAUK2YFQ7SM5YNV4VH6NPEKN3UZVY43S4JUE5767FR4CX76R7E7JTWYJ", "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN"'
+users_line="    auth_users: [$keys, \"envoy-login-level-1\"]"
+while IFS= read -r changed; do
+  check "authorization-login-level-1.golden with $changed is refused at line 14" \
+    "$(refused_at 14 "    auth_users: [$changed]" "is no line of its auth_callout block")" \
+    "$(varied authorization-login-level-1.golden "$users_line" "    auth_users: [$changed]" | reading)"
+done <<EOF
+$keys, "example-login"
+$keys, "envoy-login-level-1", "example-login"
+$keys, "envoy-login-level-0", "envoy-login-level-1"
+$keys, "envoy-login-level-1", "envoy-login-level-1"
+"envoy-login-level-1", $keys
+$keys, "envoy-login-level-01"
+$keys, "envoy-login-level-"
+$keys, "envoy-login-level-x"
+$keys, envoy-login-level-1
+$keys, "envoy-login-level-9223372036854775808"
+$keys, "UBZEZDPQNFYMZ4J4XOLTB2IN5PBPZ6FZEGY55R623A4GPBPZLTQFKDYV", "envoy-login-level-1"
+EOF
+
+metadata='server_metadata: {"envoy-login-level": "1"}'
+echo "case: a render that names its file beside its level reads as it reads without that name"
+for level in 0 1; do
+  file=$([ "$level" = 0 ] && echo example-config || echo example.config-2)
+  check "authorization-login-level-$level.golden with an envoy-file entry of $file reads as without it" \
+    "$(reading <"${goldens[authorization-login-level-$level.golden]}")" \
+    "$(varied "authorization-login-level-$level.golden" "server_metadata: {\"envoy-login-level\": \"$level\"}" \
+      "server_metadata: {\"envoy-login-level\": \"$level\", \"envoy-file\": \"$file e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}" | reading)"
+done
+
+echo "case: a render whose server_metadata line is not one level's, or one level's and one file's, is refused there"
+while IFS= read -r changed; do
+  check "authorization-login-level-1.golden with $changed is refused at line 22" \
+    "$(refused_at 22 "$changed" "follows its authorization block")" \
+    "$(varied authorization-login-level-1.golden "$metadata" "$changed" | reading)"
+done <<'EOF'
+server_metadata: {"envoy-login-level": 1}
+server_metadata: {envoy-login-level: "1"}
+server_metadata: {"envoy-login-level": "01"}
+server_metadata: {"envoy-login-level": "x"}
+server_metadata: {"envoy-login-level": ""}
+server_metadata: {"login-level": "1"}
+server_metadata: {"envoy-login-level": "1", "region": "example"}
+server_metadata: {"envoy-login-level": "1", "region": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "example-config"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "Example-Config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "example..config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "example.-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "example-config E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b8550"}
+server_metadata: {"envoy-login-level": "1", "envoy-file": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "region": "example"}
+server_metadata: {"envoy-login-level": "0", "envoy-file": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+server_metadata: {"envoy-file": "example-config e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+server_metadata: {}
+server_metadata: {"envoy-login-level": "1"
+EOF
+long="server_metadata: {\"envoy-login-level\": \"1\", \"envoy-file\": \"$(printf 'a%.0s' {1..254}) e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}"
+check "authorization-login-level-1.golden with a ConfigMap's name of 254 characters is refused at line 22" \
+  "$(refused_at 22 "$long" "follows its authorization block")" \
+  "$(varied authorization-login-level-1.golden "$metadata" "$long" | reading)"
+check "authorization-login-level-1.golden with its server_metadata line twice is refused at line 23" \
+  "$(refused_at 23 "$metadata" "follows its authorization block")" \
+  "$(varied authorization-login-level-1.golden "$metadata" "$metadata" "$metadata" | reading)"
+
+echo "case: a render that does not name one level in both places is refused"
+other='server_metadata: {"envoy-login-level": "0"}'
+check "authorization-login-level-1.golden with $other in place of its own is refused at line 22" \
+  "$(refused_at 22 "$other" "follows its authorization block")" \
+  "$(varied authorization-login-level-1.golden "$metadata" "$other" | reading)"
+check "authorization-login-level-1.golden with $other after its own is refused at line 23" \
+  "$(refused_at 23 "$other" "follows its authorization block")" \
+  "$(varied authorization-login-level-1.golden "$metadata" "$metadata" "$other" | reading)"
+check "authorization-login-level-1.golden without its server_metadata line is refused" \
+  '{"error":{"why":"its auth_users names login level 1, and no server_metadata line does"}}' \
+  "$(varied authorization-login-level-1.golden "$metadata" | reading)"
+check "authorization-login-level-1.golden without its level in auth_users is refused at line 22" \
+  "$(refused_at 22 "$metadata" "follows its authorization block")" \
+  "$(varied authorization-login-level-1.golden "$users_line" "    auth_users: [$keys]" | reading)"
+check "authorization-no-callout-before-timeout.golden with a server_metadata line is refused at line 15" \
+  "$(refused_at 15 "$metadata" "follows its authorization block")" \
+  "$(varied authorization-no-callout-before-timeout.golden '}' '}' "$metadata" | reading)"
+largest=9223372036854775807
+check "authorization-login-level-1.golden at level $largest, the largest that natslevel.ParseNumber takes, reads as at level 1" \
+  "$(reading <"${goldens[authorization-login-level-1.golden]}")" \
+  "$(sed "s/envoy-login-level-1\"/envoy-login-level-$largest\"/; s/\"envoy-login-level\": \"1\"/\"envoy-login-level\": \"$largest\"/" \
+    "${goldens[authorization-login-level-1.golden]}" | reading)"
 
 [ "$failed" = 0 ] || exit 1
 echo "PASS: the legacy-subjects gate reads each render it is given and refuses each other line"

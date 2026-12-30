@@ -55,11 +55,12 @@ test("Save is held and says why until the input is non-empty", async () => {
     await user.paste("   ");
     expect(save).toHaveAttribute("aria-disabled", "true");
     await user.tab();
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
     await user.tab();
-    expect(save).toHaveFocus();
-    await user.keyboard("{Enter}");
+    expect(save).not.toHaveFocus();
     await user.click(save);
     expect(save).toHaveFocus();
+    await user.keyboard("{Enter}");
     expect(saved).toEqual([]);
 
     await user.clear(input);
@@ -68,6 +69,9 @@ test("Save is held and says why until the input is non-empty", async () => {
     expect(save).not.toHaveAttribute("aria-disabled");
     expect(save).not.toHaveAttribute("title");
     expect(save).toHaveAccessibleDescription("");
+    await user.tab();
+    await user.tab();
+    expect(save).toHaveFocus();
     await user.click(save);
     expect(saved).toEqual([{ armed: true, summary: "Tightened the intro" }]);
   } finally {

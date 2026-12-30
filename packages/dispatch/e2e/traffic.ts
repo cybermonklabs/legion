@@ -9,6 +9,7 @@ import {
 } from "@playwright/test";
 
 import type { QueryActivity } from "../web/src/api/query-activity";
+import { chunkHolding, webDistOf } from "./harness-processes";
 
 export interface Traffic {
   readonly gets: string[];
@@ -202,6 +203,10 @@ export async function watchLoad(page: Page): Promise<ApiRequests> {
 
 export const LOAD_QUIET_MS = 1_500;
 
+export async function expectLoadSettled(traffic: Pick<ApiRequests, "quietFor">): Promise<void> {
+  await quietWindow(traffic);
+}
+
 interface LoadActivity extends QueryActivity {
   inFlight: number;
 }
@@ -231,8 +236,8 @@ export async function expectQueriesSettled(
   await untilSettled(page, traffic);
 }
 
-async function quietWindow(traffic: ApiRequests): Promise<void> {
-  await test.step(`no query activity on this build: wait for ${LOAD_QUIET_MS} ms with nothing in flight`, async () => {
+async function quietWindow(traffic: Pick<ApiRequests, "quietFor">): Promise<void> {
+  await test.step(`wait for ${LOAD_QUIET_MS} ms with nothing in flight`, async () => {
     await expect
       .poll(() => traffic.quietFor(LOAD_QUIET_MS), {
         message: "the page never went quiet, so its load has no settled cost",
@@ -291,14 +296,16 @@ export async function expectNothingLater(
   });
 }
 
+const tableSource = "packages/dispatch/web/src/components/DataTable.tsx";
+
 export function watchTableChunk(page: Page) {
+  const chunk = chunkHolding(webDistOf("a"), tableSource);
   const requests: string[] = [];
   page.on("request", (request) => {
-    if (/^\/assets\/DataTable-[\w-]+\.js$/.test(new URL(request.url()).pathname)) {
-      requests.push(request.url());
-    }
+    if (new URL(request.url()).pathname === chunk) requests.push(request.url());
   });
   return {
+    chunk,
     requests,
     async clickList(list: Locator) {
       await list.evaluate((button) => {
@@ -310,9 +317,11 @@ export function watchTableChunk(page: Page) {
       await list.click();
     },
     async expectAfterListClick() {
-      expect(requests, "requests for the table chunk").toHaveLength(1);
+      expect(requests, `requests for ${chunk}, the script that holds ${tableSource}`).toHaveLength(
+        1
+      );
       const [request] = requests;
-      if (request === undefined) throw new Error("The table chunk was not requested");
+      if (request === undefined) throw new Error(`${chunk} was not requested`);
       const { click, start } = await page.evaluate(
         (url) => ({
           click: performance.getEntriesByName("activate-list", "mark")[0]?.startTime,

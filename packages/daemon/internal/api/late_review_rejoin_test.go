@@ -156,9 +156,9 @@ func TestAnImportedLateReviewKeepsItsOriginalHeadAndAttempt(t *testing.T) {
 	lateReviewOfReturnedInput(t, h, issue, false)
 	launch := seedImportedHandoffClaim(t, h, reviewer, claim.RoleReviewer, attempt)
 	tag, err := h.store.Pool().Exec(t.Context(), `update task_workflow_imports
-		set legacy = jsonb_set(legacy, '{runs,0,task}', '"c"'),
+		set legacy = jsonb_set(jsonb_set(legacy, '{runs,0,task}', '"c"'), '{runs,0,start_commit}', to_jsonb($2::text)),
 			tasks = '[{"id":"c","legacy_task":"c","legacy_place":1,"generation":1,"role":"reviewer"}]'
-		where issue = $1`, issue)
+		where issue = $1`, issue, attesterJoinedHead)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("bind the imported reviewer to task c: %s, %v", tag, err)
 	}
@@ -166,7 +166,7 @@ func TestAnImportedLateReviewKeepsItsOriginalHeadAndAttempt(t *testing.T) {
 	req.FailedTasks = []string{"a"}
 	changed := req
 	changed.GrantID, changed.Commit = reviewer.grant(t), strings.Repeat("e", 40)
-	refused(t, h.complete(changed), http.StatusConflict, "ATTESTATION_WAITING")
+	refused(t, h.complete(changed), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
 	if staged := stagedHandoffs(t, h, issue); len(staged) != 0 {
 		t.Fatalf("the changed head staged %+v, want no report", staged)
 	}

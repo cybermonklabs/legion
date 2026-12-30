@@ -670,6 +670,7 @@ describe("a relay socket", () => {
             driving: false,
             selfSubscribed: true,
             plugin: { name: "test", version: "0.0.0" },
+            transcriptSources: { kind: "none" },
             delivery: request,
           }),
         answered: () => undefined,

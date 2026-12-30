@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -285,7 +286,7 @@ func callOf[Q, A any](a *agent, verb string, ask Q, encode func(Q) ([]byte, erro
 	if err != nil {
 		a.r.t.Fatal(err)
 	}
-	answer := a.r.ask(a.by.conn, subject, nats.Header{native.RoleAuthorityHeader: {string(authority)}}, request)
+	answer := a.r.ask(a.by.conn, subject, nats.Header{rolecaller.AuthorityHeader: {string(authority)}}, request)
 	decoded, err := decode(answer.Data)
 	if err != nil {
 		a.r.t.Fatalf("%s hears %q on %s: %v", a.by.identity, answer.Data, subject, err)

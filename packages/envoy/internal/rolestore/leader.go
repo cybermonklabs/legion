@@ -22,12 +22,14 @@ const (
 func atLeader[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
 	ctx, cancel := context.WithTimeout(ctx, storeLimit)
 	defer cancel()
+	limit, _ := ctx.Deadline()
 	for {
 		try, end := context.WithTimeout(ctx, leaderTry)
+		deadline, _ := try.Deadline()
 		value, err := ask(try)
-		silent := err != nil && try.Err() != nil
 		end()
-		if !silent || ctx.Err() != nil {
+		silent := err != nil && !time.Now().Before(deadline)
+		if !silent || !deadline.Before(limit) {
 			return value, err
 		}
 	}

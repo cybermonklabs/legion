@@ -3,8 +3,10 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -265,6 +267,13 @@ func (r *agingRig) hourPasses(t *testing.T) {
 	}
 }
 
+func (r *expiryRig) judgeStop(t testing.TB) {
+	t.Helper()
+	evidence := r.relays.watchStop(r.sessionID)
+	defer evidence.release()
+	r.deps.consumers.keepSettledPosition(testwait.Context(t), r.sessionID, evidence)
+}
+
 // newShiftedExpiryRig is a rig whose server tells the time that has passed, so that new mail is young after old mail.
 func newShiftedExpiryRig(t *testing.T, options ...session.KnownSessionsOption) (*expiryRig, *randomTime) {
 	t.Helper()
@@ -297,7 +306,7 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 			return err
 		}},
 		{"at a stop", false, func(t *testing.T, rig *expiryRig) error {
-			rig.deps.consumers.keepSettledPosition(testwait.Context(t), rig.sessionID)
+			rig.judgeStop(t)
 			return nil
 		}},
 	} {
@@ -326,7 +335,7 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 				t.Helper()
 				passed.pass(walkedAge)
 				rig.setClock(passed.now())
-				if _, err := rig.relays.moveExpiryPlace(testwait.Context(t), passed.now()); err != nil {
+				if _, err := rig.movePlace(testwait.Context(t), passed.now()); err != nil {
 					t.Fatalf("walk while the judgement waits: %v", err)
 				}
 				standIn.reply(frames[0], bus.RelayReplyDone)
@@ -407,7 +416,7 @@ func TestTheListenersMarkIsNoLaterThanItsReadOfTheStream(t *testing.T) {
 	began := fake.Now()
 	var sleep sync.Once
 	probe.set(func() { probe.after = func(observedBucketWrite) { sleep.Do(func() { fake.Advance(slept) }) } })
-	_, err := rig.relays.moveExpiryPlace(testwait.Context(t), began)
+	_, err := rig.movePlace(testwait.Context(t), began)
 	probe.set(func() { probe.after = nil })
 	if fake.Now().Sub(began) < slept {
 		t.Fatalf("UNKNOWN: the walk wrote nothing (%v), so the machine did not sleep in it", err)
@@ -450,7 +459,7 @@ func TestAWalkWhoseClockRunsAheadClosesNoSetAtTheSessionsListener(t *testing.T) 
 	rig.setClock(passed.now())
 	early := passed.now().Add(2 * time.Hour)
 	ahead.setClock(early)
-	if place, err := ahead.relays.moveExpiryPlace(testwait.Context(t), early); err != nil || place.Through < waits {
+	if place, err := ahead.movePlace(testwait.Context(t), early); err != nil || place.Through < waits {
 		t.Fatalf("UNKNOWN: the walk whose clock is two hours ahead stands at %d (%v), want it past %d", place.Through, err, waits)
 	}
 	rig.requireOwed(t, "after the early walk", answered)
@@ -506,7 +515,7 @@ func TestAWalkWhoseClockRunsAheadTellsAQuietSessionNothing(t *testing.T) {
 		rig.hourPasses(t)
 		early := passed.now().Add(2 * time.Hour)
 		ahead.setClock(early)
-		place, err := ahead.relays.moveExpiryPlace(testwait.Context(t), early)
+		place, err := ahead.movePlace(testwait.Context(t), early)
 		if age := passed.now().Sub(time.UnixMilli(place.PassedAt)); err != nil || age >= 47*time.Hour {
 			t.Fatalf("UNKNOWN: the walk that runs ahead passed a message of %s last (%v), want one that is young to the session's listener", age, err)
 		}
@@ -615,4 +624,405 @@ func TestAQuietSessionWhoseLastMessageWasOldIsToldOnceMoreAtMostAtEachReturn(t *
 			}
 		})
 	}
+}
+
+type readingRig struct {
+	*agingRig
+	listen  func() *expiryRig
+	standIn *sessionStandIn
+	back    expiryReturn
+	epochs  int
+	keys    []lossKey
+	heard   []string
+}
+
+func newReadingRigOn(t *testing.T, confirms bool, url string, copies int) *readingRig {
+	t.Helper()
+	passed := &randomTime{}
+	listen := func() *expiryRig {
+		t.Helper()
+		return unwalkedExpiryRigOn(t, shiftedRelayRig(t, url, passed, bus.WithReplicas(copies)), session.WithKnownSessionReplicas(copies))
+	}
+	rig := &readingRig{agingRig: &agingRig{expiryRig: listen(), passed: passed}, listen: listen, back: expiryReturn{confirms: confirms}}
+	rig.pass(t, 0)
+	rig.join(t, expirySession)
+	rig.standIn = rig.attach(t, answerDone)
+	for range int(walkedAge / time.Hour) {
+		rig.reads(t)
+		rig.hourPasses(t)
+	}
+	rig.setClock(rig.passed.now())
+	rig.registers(t)
+	return rig
+}
+
+func newReadingRig(t *testing.T, confirms bool) *readingRig {
+	t.Helper()
+	rig := newReadingRigOn(t, confirms, testnats.URL(t), 1)
+	rig.stopsListening(t)
+	read, held := *rig.back.resume, rig.keep(t, rig.inbox())
+	pullAsAnEndedListener(t, rig.relayRig, rig.sessionID, held)
+	start, err := rig.consumers.RestartAtFloor(testwait.Context(t), rig.sessionID, []string{rig.inbox(), "notifications.github.example.repository.pr.1"})
+	if err != nil || !start.Created {
+		t.Fatalf("UNKNOWN: a restart with a changed filter = %+v, %v; want the consumer made again", start, err)
+	}
+	rig.nextListens(t, func(*expiryRig) {})
+	rig.takes(t, held)
+	info, err := rig.consumers.Info(testwait.Context(t), rig.sessionID)
+	if err != nil || info.Config.OptStartSeq <= read {
+		t.Fatalf("UNKNOWN: the next listener's consumer is %+v (%v), want one that begins after %d", info, err, read)
+	}
+	return rig
+}
+
+func (r *readingRig) hears(t *testing.T, how string, gap bool, key *lossKey) {
+	t.Helper()
+	if !gap || key != nil && slices.Contains(r.keys, *key) {
+		return
+	}
+	if key != nil {
+		r.keys, r.back.confirmed = append(r.keys, *key), key
+	}
+	r.heard = append(r.heard, fmt.Sprintf("%s after %s, with the record %s", how, r.passed.now().Sub(r.mail[0].at).Round(time.Hour), mustJSON(t, r.readExpiry(t, r.sessionID))))
+}
+
+func (r *readingRig) hearsFrame(t *testing.T, frame relayedFrame) {
+	t.Helper()
+	header := frame.msg.Header
+	var key *lossKey
+	if sequence, err := strconv.ParseUint(header.Get(bus.RelayHeaderGapStreamSeq), 10, 64); err == nil {
+		key = &lossKey{StreamID: header.Get(bus.RelayHeaderGapStreamID), Sequence: sequence}
+	}
+	r.hears(t, fmt.Sprintf("by the frame of %d", frame.seq), header.Get(bus.RelayHeaderGap) == "true", key)
+}
+
+func (r *readingRig) takes(t *testing.T, sequence uint64) {
+	t.Helper()
+	r.hearsFrame(t, r.standIn.receive(t, 1)[0])
+	awaitAcked(t, r.consumers, r.sessionID, sequence)
+	for {
+		select {
+		case frame := <-r.standIn.frames:
+			r.hearsFrame(t, frame)
+			continue
+		default:
+		}
+		r.back.resume = &sequence
+		return
+	}
+}
+
+func (r *readingRig) reads(t *testing.T) {
+	t.Helper()
+	r.takes(t, r.keep(t, r.inbox()))
+}
+
+func (r *readingRig) registers(t *testing.T) {
+	t.Helper()
+	answer := r.comeBack(t, r.back)
+	r.hears(t, "by a registration", answer.gap, answer.key)
+}
+
+func (r *readingRig) walks(t *testing.T) {
+	t.Helper()
+	r.pass(t, time.Until(r.passed.now()))
+}
+
+func (r *readingRig) hours(t *testing.T, hours int, each func(hour int)) {
+	t.Helper()
+	for hour := range hours {
+		r.reads(t)
+		r.hourPasses(t)
+		r.setClock(r.passed.now())
+		each(hour)
+		r.walks(t)
+		r.registers(t)
+	}
+}
+
+func (r *readingRig) quietHours(t *testing.T, hours int) {
+	t.Helper()
+	for range hours {
+		r.hourPasses(t)
+		r.setClock(r.passed.now())
+		r.registers(t)
+		r.walks(t)
+		r.registers(t)
+	}
+}
+
+func (r *readingRig) awaitStarting(t *testing.T) {
+	t.Helper()
+	testwait.Eventually(t, "the session's relay to start and take no message yet", func() bool {
+		started, relayed := r.relays.expiryStarted(r.sessionID)
+		return relayed && !started
+	})
+}
+
+func (r *readingRig) reconnects(t *testing.T) {
+	t.Helper()
+	r.epochs++
+	r.back.epoch = fmt.Sprintf("epoch-%d", r.epochs+1)
+	r.registers(t)
+	r.walksBesideTheStart(t)
+}
+
+func (r *readingRig) walksBesideTheStart(t *testing.T) {
+	t.Helper()
+	r.awaitStarting(t)
+	r.walks(t)
+	if started, relayed := r.relays.expiryStarted(r.sessionID); started || !relayed {
+		t.Fatalf("UNKNOWN: after the walk the relay runs %t and has started %t, want it still to take its first message", relayed, started)
+	}
+	testwait.Eventually(t, "the walk to have passed the oldest message", func() bool {
+		place, _ := r.deps.known.CachedExpiryWalk()
+		return place.Through >= r.mail[0].sequence
+	})
+}
+
+func (r *readingRig) pauses(t *testing.T) {
+	t.Helper()
+	logged := func(line string) int { return strings.Count(r.harness.logs.String(), line) }
+	paused, ended := logged(relayPausedPrefix), logged(relayRewindPrefix)
+	r.standIn.silent.Store(true)
+	sequence := r.keep(t, r.inbox())
+	testwait.Eventually(t, "the relay to pause", func() bool { return logged(relayPausedPrefix) > paused })
+	r.standIn.silent.Store(false)
+	testwait.Eventually(t, "the relay to end its pause", func() bool { return logged(relayRewindPrefix) > ended })
+	r.takes(t, sequence)
+}
+
+func (r *readingRig) stopsListening(t *testing.T) {
+	t.Helper()
+	r.relays.setOwned(false)
+	testwait.Eventually(t, "the session's relay to end", func() bool {
+		r.relays.runs.mu.Lock()
+		defer r.relays.runs.mu.Unlock()
+		return r.relays.runs.n == 0
+	})
+}
+
+func (r *readingRig) nextListens(t *testing.T, before func(next *expiryRig)) {
+	t.Helper()
+	r.stopsListening(t)
+	next := r.listen()
+	next.sessionID, next.resume = r.sessionID, r.resume
+	next.setClock(r.passed.now())
+	before(next)
+	r.expiryRig = next
+	next.relays.setOwned(true)
+}
+
+func (r *readingRig) changesRecord(t *testing.T, change func(expiry *session.KnownExpiry)) {
+	t.Helper()
+	if err := r.deps.known.UpdateExpiry(testwait.Context(t), r.sessionID, func(record *session.KnownSession, _ uint64) error {
+		if record.Expiry == nil {
+			record.Expiry = &session.KnownExpiry{StreamID: r.streamID(t)}
+		}
+		change(record.Expiry)
+		return nil
+	}); err != nil {
+		t.Fatalf("leave the record as the release before wrote it: %v", err)
+	}
+}
+
+func (r *readingRig) plantFalseRecord(t *testing.T, due bool) {
+	t.Helper()
+	streamID := r.streamID(t)
+	of := func(name string) session.ExpiryAccessFacts {
+		return session.ExpiryAccessFacts{Projects: []string{name}}
+	}
+	owed := func(message agedMessage, facts session.ExpiryAccessFacts) session.ExpiryCandidate {
+		return session.ExpiryCandidate{StreamID: streamID, Sequence: message.sequence, StoredAt: message.at.UnixMilli(), AccessFacts: facts}
+	}
+	first := r.mail[0]
+	r.changesRecord(t, func(expiry *session.KnownExpiry) {
+		expiry.Owed = []session.ExpiryCandidate{owed(r.mail[2], session.ExpiryAccessFacts{}), owed(r.mail[4], of("ONE")), owed(r.mail[8], of("TWO"))}
+		expiry.Open = []session.ExpiryOpenSet{{StreamID: streamID, Sequence: first.sequence, StoredAt: first.at.UnixMilli(), AccessFacts: of("THREE")}}
+		if due {
+			expiry.Lost = []session.ExpiryCandidate{{StreamID: session.AfterKeyStream(streamID), Sequence: first.sequence, AccessFacts: of("THREE")}}
+		}
+	})
+}
+
+type heldPulls struct{ release <-chan struct{} }
+
+func (h heldPulls) BeforeRequest(ctx context.Context, _ bus.PullRequest) {
+	select {
+	case <-h.release:
+	case <-ctx.Done():
+	}
+}
+
+func (heldPulls) RequestSent(bus.PullRequest, error) {}
+
+func forEachHost(t *testing.T, test func(t *testing.T, confirms bool)) {
+	t.Helper()
+	for name, confirms := range map[string]bool{"a host that confirms": true, "a host that does not": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			test(t, confirms)
+		})
+	}
+}
+
+func TestASessionThatReadItsMailBeforeItsConsumerWasMadeHearsOfNoLoss(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		each func(t *testing.T, rig *readingRig, hour int)
+	}{
+		{"while one listener takes over from another", func(t *testing.T, rig *readingRig, hour int) {
+			if hour%10 == 0 {
+				rig.nextListens(t, func(*expiryRig) {})
+				rig.walksBesideTheStart(t)
+			}
+		}},
+		{"while it reconnects with a new epoch", func(t *testing.T, rig *readingRig, hour int) {
+			if hour < 3 {
+				rig.reconnects(t)
+			}
+		}},
+		{"while its relay restarts, also after a pause", func(t *testing.T, rig *readingRig, hour int) {
+			switch {
+			case hour >= 10:
+			case hour%2 == 0:
+				rig.reconnects(t)
+			default:
+				rig.pauses(t)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			forEachHost(t, func(t *testing.T, confirms bool) {
+				rig := newReadingRig(t, confirms)
+				rig.hours(t, 36, func(hour int) { row.each(t, rig, hour) })
+				if len(rig.heard) > 0 {
+					t.Fatalf("the session has read all its mail and hears of missing messages %d times:\n%s", len(rig.heard), strings.Join(rig.heard, "\n"))
+				}
+			})
+		})
+	}
+}
+
+func TestAQuietSessionWhoseConsumerIsOlderThanItsMailHearsOfNoLoss(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		copies  int
+		planted bool
+		most    int
+	}{
+		{"once a new listener takes over, on one server", 1, false, 0},
+		{"where its record holds an open place, on one server", 1, true, 2},
+		{"where its record holds an open place, on three servers", 3, true, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			forEachHost(t, func(t *testing.T, confirms bool) {
+				url := testnats.URL(t)
+				if row.copies > 1 {
+					url = testnats.StartCluster(t, row.copies).URLs()[0]
+				}
+				rig := newReadingRigOn(t, confirms, url, row.copies)
+				first, streamID := rig.mail[0], rig.streamID(t)
+				for range int((agedMailLife-walkedAge)/time.Hour) - 1 {
+					rig.hourPasses(t)
+				}
+				rig.nextListens(t, func(*expiryRig) {
+					if row.planted {
+						rig.changesRecord(t, func(expiry *session.KnownExpiry) {
+							expiry.Open = []session.ExpiryOpenSet{{StreamID: streamID, Sequence: first.sequence, StoredAt: first.at.UnixMilli()}}
+						})
+					}
+				})
+				rig.walksBesideTheStart(t)
+				if row.planted {
+					rig.passed.pass(listenerPresenceInterval)
+					rig.setClock(rig.passed.now())
+					rig.walks(t)
+				}
+				rig.quietHours(t, int(agedMailLife/time.Hour))
+				quiet := len(rig.heard)
+				rig.hours(t, 3, func(int) {})
+				if len(rig.heard) > row.most {
+					t.Fatalf("the session has lost nothing and hears of missing messages %d times while it is quiet and %d times after its next message, want %d at most:\n%s",
+						quiet, len(rig.heard)-quiet, row.most, strings.Join(rig.heard, "\n"))
+				}
+			})
+		})
+	}
+}
+
+func TestOneNoticeEndsWhatARecordOwesOfMailBeforeItsConsumer(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		due   bool
+		first func(rig *readingRig, t *testing.T)
+	}{
+		{"with a loss that is due, and a registration first", true, (*readingRig).registers},
+		{"with no loss yet, and the walk first", false, (*readingRig).walks},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			forEachHost(t, func(t *testing.T, confirms bool) {
+				rig := newReadingRig(t, confirms)
+				rig.nextListens(t, func(*expiryRig) { rig.plantFalseRecord(t, row.due) })
+				rig.awaitStarting(t)
+				row.first(rig, t)
+				rig.hours(t, 36, func(hour int) {
+					if hour < 3 {
+						rig.reconnects(t)
+					}
+				})
+				if len(rig.heard) != 1 {
+					t.Fatalf("the session hears of missing messages %d times, want once:\n%s", len(rig.heard), strings.Join(rig.heard, "\n"))
+				}
+
+				rig.leave(t)
+				lost := rig.keep(t, rig.inbox())
+				for range int(agedMailLife / time.Hour) {
+					rig.hourPasses(t)
+					rig.setClock(rig.passed.now())
+					rig.walks(t)
+				}
+				answer := rig.comeBack(t, rig.back)
+				if !answer.gap {
+					t.Fatalf("the message at %d expired unread after that notice, and the answer tells nothing: %s", lost, answer.raw)
+				}
+				if answer.key != nil {
+					rig.requireReported(t, "at the return after a real loss", *answer.key, rig.lossKeys(t, lost)...)
+				}
+			})
+		})
+	}
+}
+
+func TestMailThatWaitsWhileItsRelayStartsIsOwed(t *testing.T) {
+	t.Parallel()
+	rig := newReadingRig(t, true)
+	rig.stopsListening(t)
+	waits := rig.keep(t, rig.inbox())
+	for range int(walkedAge / time.Hour) {
+		rig.hourPasses(t)
+	}
+	release := make(chan struct{})
+	pull := sync.OnceFunc(func() { close(release) })
+	rig.nextListens(t, func(next *expiryRig) {
+		t.Cleanup(pull)
+		next.deps.consumers.consumers.SetPullObserver(heldPulls{release})
+		next.comeBack(t, rig.back)
+	})
+	rig.walksBesideTheStart(t)
+	rig.requireOwed(t, "beside the start of its relay", waits)
+	rig.standIn.close()
+	pull()
+	rig.leave(t)
+	for range int((agedMailLife - walkedAge) / time.Hour) {
+		rig.hourPasses(t)
+	}
+	rig.setClock(rig.passed.now())
+	rig.requireLoss(t, "after the message that waited expired unread", rig.back, waits)
 }

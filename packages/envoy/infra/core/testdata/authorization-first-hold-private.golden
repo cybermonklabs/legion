@@ -29,6 +29,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.kept.for.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.kept.cursor.>"}
       {"accounts": ["CLIENTS", "ROLE"], "service": "notifications.envoy.kept.expired.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.envoy.kept.unseen"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.resume.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.takeover.>"}
       {"accounts": ["CLIENTS"], "service": "envoy.private.direct_send.>"}
@@ -49,9 +50,11 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_refusals.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_webhook_redelivery.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_private_projects.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_privacy_answer.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_session_consumers.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_consumer_repairs.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_presence.>"}
+      {"accounts": ["BROKER_WAKE"], "service": "notifications.envoy.brokerwake.*"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.session.>"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.fence.>"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.fanout.>"}
@@ -80,7 +83,7 @@ accounts {
       {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness"}
       {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.DIRECT.GET.KV_envoy_fanout"}
       {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"}
-      {"accounts": ["FANOUT", "ROLE"], "service": "private.*.notifications.legion.*.wake"}
+      {"accounts": ["FANOUT"], "service": "private.*.notifications.legion.*.wake"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_leases"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_leases"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.KV_envoy_role_succession"}
@@ -107,6 +110,7 @@ accounts {
       {"accounts": ["ROLE"], "service": "$KV.envoy_role_groups.group.*"}
       {"accounts": ["ROLE"], "service": "$KV.envoy_role_outcomes.>"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.notice.*.*"}
+      {"accounts": ["ROLE"], "service": "private.*.notifications.legion.wake"}
       {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES"}
       {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES"}
       {"accounts": ["CLIENTS"], "stream": "_INBOX.>"}
@@ -144,6 +148,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.for.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.cursor.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.expired.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.unseen"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.resume.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.takeover.>"}}
       {"service": {"account": "JETSTREAM", "subject": "envoy.private.direct_send.>"}}
@@ -164,6 +169,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_refusals.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_webhook_redelivery.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_private_projects.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_privacy_answer.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_session_consumers.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_consumer_repairs.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_presence.>"}}
@@ -222,7 +228,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.notice.*.*"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.wake"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.wake"}}
-      {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.legion.*.wake"}}
+      {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.legion.wake"}}
       {"stream": {"account": "JETSTREAM", "subject": "_INBOX_envoy.role-storage.service.roleleases.>"}}
     ]
   }
@@ -273,6 +279,12 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.PURGE.OBJ_envoy_intake_bodies"}}
       {"service": {"account": "JETSTREAM", "subject": "$O.envoy_intake_bodies.C.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$O.envoy_intake_bodies.M.>"}}
+    ]
+  }
+  # The broker's wake publisher alone, so no other identity can publish its wake lane. It has no JetStream and imports only that lane.
+  BROKER_WAKE {
+    imports: [
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.brokerwake.*"}}
     ]
   }
 }

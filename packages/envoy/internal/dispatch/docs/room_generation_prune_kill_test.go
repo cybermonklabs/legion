@@ -116,6 +116,9 @@ func TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration(t *testing.T) 
 		t.Fatalf("begin the hold on a row above the target: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = holding.Rollback(context.Background()) })
+	if err := storetest.LetSitIdle(ctx, holding); err != nil {
+		t.Fatal(err)
+	}
 	var held int64
 	if err := holding.QueryRow(ctx, `
 		select version from doc_updates where artifact_id = $1 and version > $2 order by version limit 1 for update

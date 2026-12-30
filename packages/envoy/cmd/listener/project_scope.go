@@ -299,21 +299,7 @@ func (s *edgeScope) namesHolderConfirmed(ctx context.Context, sessions *session.
 	return s.showsConfirmed(ctx, sessions, holderID, entry)
 }
 
-func (s *edgeScope) unresolved(role string, err error, logger *logging.Logger) error {
-	if s == nil {
-		return err
-	}
-	return hideUnresolvedHolder(logger, "edge listener could not read a role holder's session; its answer names no holder", role, err)
-}
-
-func unresolvedHolder(scope *edgeScope, private *privateHold, role string, err error, logger *logging.Logger) error {
-	if scope == nil && private.mayHide() {
-		return hideUnresolvedHolder(logger, "listener could not read a role holder's session for a broker token the private rule holds; its answer names no holder", role, err)
-	}
-	return scope.unresolved(role, err, logger)
-}
-
-func hideUnresolvedHolder(logger *logging.Logger, line, role string, err error) error {
+func unresolvedHolder(logger *logging.Logger, role string, err error) error {
 	var resolution *roles.ReadError
 	var claimRead *holderSessionUnread
 	holder := ""
@@ -325,11 +311,19 @@ func hideUnresolvedHolder(logger *logging.Logger, line, role string, err error) 
 	default:
 		return err
 	}
-	return hideHolder(logger, line, role, holder, "read the holder session of role "+role, err)
+	return hideHolder(logger, "listener could not read the session of a role's holder; its answer names no holder", role, holder, "read the holder session of role "+role, err)
 }
 
 func hideHolder(logger *logging.Logger, line, role, holder, text string, err error) error {
 	logger.Warn(line, slog.String("role", role), slog.String("holder_session_id", holder), slog.String("error", err.Error()))
+	return &edgeHolderHidden{text: text, err: err}
+}
+
+func hideClaimant(logger *logging.Logger, line, role, claimant, text string, err error) error {
+	logger.Warn(line, slog.String("role", role), slog.String("session_id", claimant), slog.String("error", err.Error()))
+	if errors.Is(err, bus.ErrTooLarge) {
+		text += ": a stored value would be too large"
+	}
 	return &edgeHolderHidden{text: text, err: err}
 }
 
@@ -574,7 +568,7 @@ func (h *edgeTopicHold) holdPlan(ctx context.Context, plan store.InterestPlan) (
 	return plan, refused, nil
 }
 
-func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, sessions *session.SessionRegistry, present session.SessionEntry, err error) {
+func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, sessions *session.SessionRegistry, present session.SessionEntry, renewRoles func(renewedAt int64), err error) {
 	if h.private != nil {
 		h.logger.Warn("listener could not read which projects are private, which the registration needs; the registration is refused 503",
 			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
@@ -582,7 +576,7 @@ func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.Respo
 		h.logger.Warn("edge listener could not read the repositories of the session's projects; the registration is refused 503",
 			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
 	}
-	h.renewThroughOutage(ctx, sessions, present)
+	h.renewThroughOutage(ctx, sessions, present, renewRoles)
 	if h.private != nil {
 		privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
 		return
@@ -599,19 +593,23 @@ func holdOutage(err error) bool {
 	return errors.Is(err, errRepositoriesUnknown) || errors.Is(err, errPrivateProjectsUnknown)
 }
 
-func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *session.SessionRegistry, present session.SessionEntry) {
+func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *session.SessionRegistry, present session.SessionEntry, renewRoles func(renewedAt int64)) {
 	projects := slices.Sorted(slices.Values(h.projects))
 	owns := func(entry session.SessionEntry) bool {
 		return entry.MachineID == present.MachineID && slices.Equal(slices.Sorted(slices.Values(entry.Projects)), projects)
 	}
-	renewed, err := sessions.RenewWithin(ctx, h.sessionID, owns, sentSeries(h.checkCounters.EdgeSessionWrites, "kind", "renewal"))
+	renewedAt, err := sessions.RenewWithin(ctx, h.sessionID, owns, sentSeries(h.checkCounters.EdgeSessionWrites, "kind", "renewal"))
 	if err != nil {
 		h.logger.Warn("listener could not renew the session's entry through the outage of a read its registration needs",
 			slog.String("session_id", h.sessionID), slog.String("error", err.Error()))
 	}
-	if renewed {
-		h.presence.registered(ctx, present, h.budgetEnds)
+	if renewedAt == 0 {
+		return
 	}
+	if renewRoles != nil {
+		renewRoles(renewedAt)
+	}
+	h.presence.registered(ctx, present, h.budgetEnds)
 }
 
 func (h *edgeTopicHold) followed() string {

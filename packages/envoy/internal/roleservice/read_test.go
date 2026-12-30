@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -93,6 +94,49 @@ func TestAQuotedReplyOfAnUnknownProjectIsCut(t *testing.T) {
 	s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "comment.created", `{"reply_block":{"node":"comment/7","text":"said elsewhere"}}`))
 	if s.read(a); len(s.copies) != 1 || strings.Contains(s.copies[0].Body, "elsewhere") {
 		t.Errorf("the holder reads %+v, want one copy without the quoted text", s.copies)
+	}
+}
+
+// What a listener takes out of an event for a session while a project is private, the role service takes out too.
+func TestAnEventTellsItsReaderNoMoreThanTheListenerWould(t *testing.T) {
+	const (
+		results  = `{"check":"b1","state":"passing","results":["r1","r2","r3"],"roles":["tester","reviewer"]`
+		sourced  = results + `,"result_sources":[{"project":"ACME","role":"tester"},{"project":"SECRET","role":"reviewer"},{"project":"OPEN","role":"reviewer"}]}`
+		noResult = `{"check":"b1","state":"passing","results":[],"roles":[]}`
+	)
+	naming := func(projects ...string) rolelease.Caller {
+		by := agent(sessionA)
+		by.Projects = projects
+		return by
+	}
+	everything := agent(sessionA)
+	everything.SeesAll = true
+	for _, row := range []struct {
+		what, kind, payload string
+		by                  rolelease.Caller
+		want                string
+	}{
+		{"results of a hidden project and of a public one that the token does not name", "check.state_changed", sourced, naming("ACME"),
+			`{"check":"b1","state":"passing","results":["r1"],"roles":["tester"]}`},
+		{"results of projects that the token names", "check.state_changed", sourced, naming("ACME", "SECRET", "OPEN"), results + `}`},
+		{"results that do not say where they were recorded", "check.state_changed", results + `}`, naming("ACME"), noResult},
+		{"the same, for a reader of everything", "check.state_changed", results + `}`, everything, results + `}`},
+		{"another session's id", "step.recorded", `{"step":"spec","session":"` + sessionB + `"}`, naming("ACME"), `{"step":"spec","session":""}`},
+		{"the reader's own id", "step.recorded", `{"step":"spec","session":"` + sessionA + `"}`, naming("ACME"), `{"step":"spec","session":"` + sessionA + `"}`},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			s := plainScene(t)
+			s.holds(row.by)
+			s.world.Private("SECRET", rolelease.No)
+			s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", row.kind, row.payload))
+			s.read(row.by)
+			if len(s.copies) != 1 {
+				t.Fatalf("the holder reads %+v, want one copy", s.copies)
+			}
+			if read := string(frameprojects.Read([]byte(s.copies[0].Body)).Event["payload"]); read != row.want {
+				t.Errorf("the holder reads %s, want %s", read, row.want)
+			}
+		})
 	}
 }
 

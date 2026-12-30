@@ -763,7 +763,7 @@ func TestOnlyTheRoleServicesUserAndAccountGetItsGrant(t *testing.T) {
 	services := roleServices(t)
 	request := func(user, token string) Request {
 		req := serviceRequest(token)
-		req.User = user
+		req.User, req.Received = user, now
 		return req
 	}
 	decision, err := Decide(t.Context(), deps, services, request("role-service", "role-service"))

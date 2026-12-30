@@ -121,11 +121,11 @@ type RoleHoldersAnswer struct {
 	RetryAfterMs      uint64
 }
 
-func roleCall() *jsonObject {
-	return newJSONObject().number("protocol", RoleCallProtocol)
+func roleCall() *markObject {
+	return newMarkObject().number("protocol", RoleCallProtocol)
 }
 
-func roleCallAnswer(result string, retryAfterMs uint64) *jsonObject {
+func roleCallAnswer(result string, retryAfterMs uint64) *markObject {
 	o := roleCall().text("result", result)
 	if result == RoleEndResultUnavailable {
 		o.number("retry_after_ms", retryAfterMs)
@@ -133,11 +133,11 @@ func roleCallAnswer(result string, retryAfterMs uint64) *jsonObject {
 	return o
 }
 
-func heldRoleCall(h HeldRole) *jsonObject {
+func heldRoleCall(h HeldRole) *markObject {
 	return roleCall().text("role", h.Role).text("project", h.Project).number("holder_epoch", h.HolderEpoch)
 }
 
-func roleReceiptCall(r RoleReceiptRequest) *jsonObject {
+func roleReceiptCall(r RoleReceiptRequest) *markObject {
 	return heldRoleCall(r.HeldRole).text("copy", r.Copy).number("seq", r.Seq)
 }
 
@@ -285,7 +285,7 @@ func (r *recordReader) roleCopy() RoleMailCopy {
 }
 
 func (c RoleMailCopy) json() []byte {
-	return newJSONObject().text("copy", c.Copy).number("seq", c.Seq).number("first_at", c.FirstAt).
+	return newMarkObject().text("copy", c.Copy).number("seq", c.Seq).number("first_at", c.FirstAt).
 		boolean("repeat", c.Repeat).text("publication_digest", c.PublicationDigest).
 		text("origin_subject", c.OriginSubject).text("origin_project", c.OriginProject).text("body", c.Body).bytes()
 }
@@ -342,7 +342,7 @@ func EncodeRoleCatchupAnswer(a RoleCatchupAnswer) ([]byte, error) {
 		} else {
 			o.number("gap_at", a.GapAt)
 		}
-		o.raw("copies", jsonList(a.Copies, RoleMailCopy.json))
+		o.raw("copies", markList(a.Copies, RoleMailCopy.json))
 	}
 	return checked(o.bytes(), DecodeRoleCatchupAnswer)
 }
@@ -392,7 +392,7 @@ func DecodeRoleRefuseRequest(raw []byte) (RoleRefuseRequest, error) {
 
 // EncodeRoleRefuseRequest is the text of c.
 func EncodeRoleRefuseRequest(c RoleRefuseRequest) ([]byte, error) {
-	reason := newJSONObject().text("kind", c.Reason.Kind)
+	reason := newMarkObject().text("kind", c.Reason.Kind)
 	if c.Reason.Case != "" {
 		reason.text("case", c.Reason.Case)
 	}
@@ -431,7 +431,7 @@ func (r *recordReader) roleCursor(key string) string {
 	return r.text(key, SubjectMaxBytes, true)
 }
 
-func (o *jsonObject) cursor(name, value string) *jsonObject {
+func (o *markObject) cursor(name, value string) *markObject {
 	if value == "" {
 		return o.raw(name, []byte("null"))
 	}
@@ -458,7 +458,7 @@ func (r *recordReader) roleHeldBy() RoleHeldBy {
 }
 
 func (h RoleHeldBy) json() []byte {
-	return newJSONObject().text("project", h.Project).text("role", h.Role).text("session", h.Session).
+	return newMarkObject().text("project", h.Project).text("role", h.Role).text("session", h.Session).
 		text("client_instance_id", h.ClientInstanceID).number("holder_epoch", h.HolderEpoch).bytes()
 }
 
@@ -490,7 +490,7 @@ func DecodeRoleHoldersAnswer(raw []byte) (RoleHoldersAnswer, error) {
 func EncodeRoleHoldersAnswer(a RoleHoldersAnswer) ([]byte, error) {
 	o := roleCallAnswer(a.Result, a.RetryAfterMs)
 	if a.Result == RoleHoldersResultPage {
-		o.cursor("next", a.Next).boolean("listener_serves_all", a.ListenerServesAll).raw("holders", jsonList(a.Holders, RoleHeldBy.json))
+		o.cursor("next", a.Next).boolean("listener_serves_all", a.ListenerServesAll).raw("holders", markList(a.Holders, RoleHeldBy.json))
 	}
 	return checked(o.bytes(), DecodeRoleHoldersAnswer)
 }

@@ -89,30 +89,11 @@ WHERE repository = `+quote(repository)+` AND kind = 'pr'
 GROUP BY number`+jsonRows)
 }
 
-func (s *clickhouseGitStore) repositoryID(ctx context.Context, repository string) (uint64, error) {
-	rows, err := rowsOf[struct {
-		ID uint64 `json:"id"`
-	}](ctx, s.client, `SELECT argMax(repository_id, received_at) AS id
-FROM events.github_pull_items
-WHERE repository = `+quote(repository)+` AND repository_id > 0`+jsonRows)
-	if err != nil || len(rows) == 0 {
-		return 0, err
-	}
-	return rows[0].ID, nil
-}
-
 func (s *clickhouseGitStore) mergedCloses(ctx context.Context, repository string) ([]mergedClose, error) {
 	return rowsOf[mergedClose](ctx, s.client, `SELECT DISTINCT number, repository_id, merge_commit_sha,
     ifNull(toUnixTimestamp64Milli(merged_at), 0) AS merged_ms
 FROM events.github_pull_items
 WHERE repository = `+quote(repository)+` AND kind = 'pr' AND action = 'closed' AND merged`+jsonRows)
-}
-
-func (s *clickhouseGitStore) storedJoins(ctx context.Context, repository string) ([]storedJoin, error) {
-	return rowsOf[storedJoin](ctx, s.client, `SELECT sha AS merge_commit_sha, pr_state, ifNull(pr, 0) AS number, ifNull(repository_id, 0) AS repository_id,
-    ifNull(toUnixTimestamp64Milli(merged_at), 0) AS merged_ms
-FROM events.git_merge_proofs FINAL
-WHERE repo = `+quote(repository)+jsonRows)
 }
 
 func (s *clickhouseGitStore) reviewItems(ctx context.Context, repository string) ([]reviewItem, error) {

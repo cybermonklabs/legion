@@ -547,9 +547,9 @@ func TestAMissingPrincipalRecordKeepsTheHandoverPendingUntilAVerifiedLink(t *tes
 		{name: "case: a claim naming an id whose only unread message is on Dispatch's form for it pages at each pass", stores: func(t *testing.T, rig *gateRig) {
 			rig.storeOn(t, formSubject(t, contracts.NoProject, gateReplaced))
 		}, pages: 2},
-		{name: "case: a claim naming an id whose only unread message is on its agent subject of a project, which no pass reads, sends the one message, and counts nothing", stores: func(t *testing.T, rig *gateRig) {
+		{name: "case: a claim naming an id whose only unread message is on its agent subject of a project pages at each pass", stores: func(t *testing.T, rig *gateRig) {
 			rig.storeOn(t, contracts.AgentSubject("ACME", gateReplaced))
-		}},
+		}, pages: 2},
 		{name: "case: a claim naming an id whose only unread message is a broker's wake under its writer's id pages at each pass", stores: func(t *testing.T, rig *gateRig) {
 			rig.storeOnBrokerLane(t, gateReplaced, writersID(t, native.BrokerWakeMessageID))
 		}, pages: 2},

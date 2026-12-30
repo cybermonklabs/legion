@@ -12,6 +12,7 @@ import {
   MOVED_ACCEPTED_SEND_REPLY,
   normalizeSubscriptionTopic,
   ROLE_TOPIC_PREFIX,
+  type TranscriptSources,
   zodSchemaApi,
 } from "@legion/contracts"
 import { forgetBrokerSession } from "@legion/envoy-client/broker-credential"
@@ -156,6 +157,7 @@ import {
   type ChannelTopics,
   createChannelTopics,
   deliveryIdentity,
+  relayDeliveryKey,
 } from "./channel-topics"
 import { conversationHolds, rowReachesDisk } from "./claude-conversation"
 import {
@@ -169,6 +171,7 @@ import {
 } from "./claude-session"
 import { bridgeSupportsStop, type ClaudeStopHost, createClaudeStop } from "./claude-stop"
 import { claudeTimelineRow } from "./claude-transcript-events"
+import { claudeTranscriptSources } from "./claude-transcript-sources"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
 import { channelConnectionName, installedPluginVersion } from "./installed-build"
@@ -1035,6 +1038,7 @@ interface ChannelSessionOptionsOf<Notification, Router, Title> {
   readonly stampTitle?: (sessionId: string, title: string) => void
   readonly pluginVersion: string
   readonly pluginName: string
+  readonly transcriptSources: (session: string) => TranscriptSources
 }
 
 type DispatchSessionOptions = ChannelSessionOptionsOf<
@@ -2777,7 +2781,7 @@ function installRelay(
           raw: frame.data,
           late: frame.late,
           frame,
-          deliveryKey: identityOf?.dedupe_key,
+          deliveryKey: relayDeliveryKey(identityOf, frame.subject),
         },
         {
           isOpen: () => relayOpen(owner),
@@ -3158,6 +3162,7 @@ function installRelay(
           selfSubscribed: true,
           clientInstanceID: options.clientInstanceID,
           plugin: { name: options.pluginName, version: options.pluginVersion },
+          transcriptSources: options.transcriptSources(sessionID),
           delivery: deliveryRequest,
           fenced: sent.fenced,
         }),
@@ -4265,6 +4270,14 @@ export async function runEnvoyChannelServer(): Promise<void> {
           env: process.env,
           log: phaseLog,
         })
+  const agentTold =
+    inbox === undefined
+      ? {}
+      : {
+          tellAgent: async (content: string) => {
+            await inbox.notification({ content })
+          },
+        }
   const toolDefinitions = [
     ...channelToolDefinitions(),
     ...(daemon === undefined ? [] : [legionToolDefinition(), phaseHookToolDefinition()]),
@@ -4282,6 +4295,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
         dispatch: claimDispatch,
+        ...agentTold,
       }
       const answer = await answerLegionTool(
         legionRuntime,
@@ -4344,6 +4358,15 @@ export async function runEnvoyChannelServer(): Promise<void> {
     sessionId: () => identity.id,
     signal: booting.signal,
   })
+  const servedSources = claudeTranscriptSources(receiptConfigDir)
+  const transcriptSources = (session: string, runtimeSession?: string): TranscriptSources =>
+    servedSources(
+      runtimeSession ??
+        (configuredValue(overrideSessionId) === undefined
+          ? session
+          : (modLink?.sessionId() ?? claudeRuntimeId)),
+      session,
+    )
   const capabilities = (): readonly DeliveryCapability[] =>
     sessionCapabilities({ pane: inboxSocket !== undefined, mod: modLink?.connected() === true })
 
@@ -4530,6 +4553,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           title,
           pluginVersion: installedPluginVersion(bundlePath) ?? "source",
           pluginName: packageName,
+          transcriptSources,
           ...(stamping ? { stampTitle } : {}),
           ...(configuredValue(overrideSessionId) === undefined ? { handoffPid: process.ppid } : {}),
           ...(followSession === undefined ? {} : { followSession }),
@@ -4579,6 +4603,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           runsCommandRow: (row) => claude.runsCommandRow(row),
           runsUnreadPrompt: (row) => claude.runsUnreadPrompt(row),
           tagFor: (row) => live.messageOf(row),
+          transcriptSources,
         })
         link.onSessionId(() => live.capabilitiesChanged())
         link.onConnected(() => {
@@ -4612,6 +4637,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
               session: sessionID,
               dispatch: () => claimDispatch(sessionID),
               signal,
+              ...agentTold,
               warn: logLegionLine,
             })
           }

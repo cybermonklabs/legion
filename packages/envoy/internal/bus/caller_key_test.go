@@ -69,3 +69,41 @@ func TestMsgIDKeyScopesEveryKeyNoPublisherOwns(t *testing.T) {
 		t.Errorf("MsgIDKey gives two notices under %q with other text one base %q", outbox.DedupeKey, outboxBase)
 	}
 }
+
+func TestAProgramsKeyMeetsNoOtherMessagesKey(t *testing.T) {
+	t.Parallel()
+	const (
+		lane = "notifications.team.program."
+		uuid = "3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b"
+	)
+	envelope := func(source, topic, key string) contracts.Envelope {
+		return contracts.Envelope{Source: source, Topic: topic, DedupeKey: key, SourceEventID: uuid, PayloadSummary: "summary", Payload: `{"a":1}`}
+	}
+	own := func(key string) contracts.Envelope { return envelope("program", lane+"deploys", key) }
+	for _, row := range []struct {
+		name           string
+		program, other contracts.Envelope
+	}{
+		{"Dispatch's event", own("dispatch-4711"), envelope("dispatch", "notifications.dispatch.issue.INFRA.INFRA-1.updated", "dispatch-4711")},
+		{"GitHub's delivery", own("github." + uuid), envelope("github", "notifications.github.acme.widgets.push", "github."+uuid)},
+		{"Slack's delivery", own("slack." + uuid), envelope("slack", "notifications.slack.T1.C1.message", "slack."+uuid)},
+		{"a daemon's outbox row with the same text", own("legion-outbox:17"), envelope("agent", "notifications.role.reviewer", "legion-outbox:17")},
+		{"a daemon's update ask", own("legion-update-ask:7"), envelope("agent", "notifications.role.reviewer", "legion-update-ask:7")},
+		{"a daemon's own source", own("legion-daemon.k"), envelope("legion-daemon", "notifications.envoy.github_rate._app.1", "legion-daemon.k")},
+		{"an agent's publish", own("publish." + uuid), envelope("agent", "notifications.team.linux-owners", "publish."+uuid)},
+		{"an agent's send", own("agent.ses_a." + uuid), envelope("agent", "notifications.agent.ses_b", "agent.ses_a."+uuid)},
+		{"an agent under a program's own base", own("k"), envelope("agent", "notifications.team.linux-owners", bus.MsgIDKey(own("k")).String())},
+		{"another program under the same key", own("k"), envelope("program", lane+"backups", "k")},
+		{"another program whose topic ends where this key begins", envelope("program", lane+"a", "b:c"), envelope("program", lane+"a:b", "c")},
+		{"another program whose topic holds this topic", envelope("program", lane+"a", "b.c"), envelope("program", lane+"a.b", "c")},
+	} {
+		if program, other := bus.MsgIDKey(row.program), bus.MsgIDKey(row.other); program == other {
+			t.Errorf("%s: MsgIDKey gives it and the program's message one base %q", row.name, program)
+		}
+	}
+	again := own("k")
+	again.EventID, again.PayloadSummary = "another-event-id", "other"
+	if bus.MsgIDKey(own("k")) != bus.MsgIDKey(again) {
+		t.Errorf("MsgIDKey gives a program's repeat under one key and topic another base")
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -158,7 +159,7 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 			t.Errorf("mail of a private role leaves %d messages on %s", len(got), lane)
 		}
 	}
-	wakes := r.stored("private.ACME." + contracts.LegionWakeSubject("acme"))
+	wakes := r.stored("private.ACME." + bus.LegionWakeTopic)
 	if len(wakes) != 1 || strings.Contains(string(wakes[0].Data), "secret") || strings.Contains(string(wakes[0].Data), "PRIV") {
 		t.Errorf("the project's own lane holds %d wakes, or one with too much in it", len(wakes))
 	}
@@ -237,7 +238,7 @@ func (a *agent) asksForAll() (*nats.Msg, error) {
 	}
 	return a.by.conn.RequestMsg(&nats.Msg{
 		Subject: native.RoleServicePrefix + "holders.session." + a.by.identity + "." + a.by.context,
-		Header:  nats.Header{native.RoleAuthorityHeader: {string(authority)}}, Data: request,
+		Header:  nats.Header{rolecaller.AuthorityHeader: {string(authority)}}, Data: request,
 	}, answerWait)
 }
 

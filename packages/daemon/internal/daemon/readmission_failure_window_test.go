@@ -86,11 +86,20 @@ func (r *todoMoveRig) failedWithinTheHour(issue string, role claim.Role) (claim.
 	return token, machine
 }
 
+func asTheIssueWorkerReads(t *testing.T, pool *store.Pool, fact intake.DispatchIssue) intake.DispatchIssue {
+	t.Helper()
+	fact.StatusChanged = true
+	if recorded := readIssue(t, pool, fact.Key); recorded != nil && recorded.TaskRootNeedsHistory(fact.Seq) {
+		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq}
+	}
+	return fact
+}
+
 func (r *todoMoveRig) moved(key, parent, status string) {
 	r.t.Helper()
 	r.seq++
-	fact := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: r.seq, Type: "issue.updated", Status: status, Title: "Workflow",
-		Rank: "U", Parent: parent, HandedOver: status == "todo"}
+	fact := asTheIssueWorkerReads(r.t, r.pool, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: r.seq, Type: "issue.updated",
+		Status: status, Title: "Workflow", Rank: "U", Parent: parent, HandedOver: status == "todo"})
 	applyFact(r.t, r.pool, "dispatch", "ev-"+key+"-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact, r.engine, r.admission)
 }
 
@@ -184,17 +193,22 @@ func (r *todoMoveRig) wantHeldFrom(key string, from phase.Phase, generation uint
 
 func (r *todoMoveRig) startFirstPhase(key string) {
 	r.t.Helper()
-	issue := readIssue(r.t, r.pool, key)
+	startFirstPhaseOf(r.t, r.pool, r.engine, key)
+}
+
+func startFirstPhaseOf(t *testing.T, pool *store.Pool, engine *workflow.Engine, key string) {
+	t.Helper()
+	issue := readIssue(t, pool, key)
 	if issue == nil || issue.Phase != phase.Admitted {
-		r.t.Fatalf("%s stands %+v, want it admitted for its first phase", key, issue)
+		t.Fatalf("%s stands %+v, want it admitted for its first phase", key, issue)
 	}
-	if err := store.TransactScoped(r.engine.OpenFact(r.ctx), r.pool, "the first phase's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.engine.StartFirstPhase(ctx, tx, *issue, nil); err != nil {
+	if err := store.TransactScoped(engine.OpenFact(context.Background()), pool, "the first phase's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := engine.StartFirstPhase(ctx, tx, *issue, nil); err != nil {
 			return err
 		}
-		return r.engine.SettleFact(ctx, tx)
+		return engine.SettleFact(ctx, tx)
 	}); err != nil {
-		r.t.Fatalf("start the first phase of %s: %v", key, err)
+		t.Fatalf("start the first phase of %s: %v", key, err)
 	}
 }
 
@@ -504,8 +518,11 @@ func TestAReadmissionAClaimTookIsNotTakenAgainAfterAnother(t *testing.T) {
 func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
+	engine := rig.handlers[1].(*workflow.Engine)
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
+	rig.apply("release", asTheIssueWorkerReads(t, rig.pool, intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "todo", Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true, ActorSession: doorRootArchitect.ID}))
+	startFirstPhaseOf(t, rig.pool, engine, doorChild)
 	rig.drain()
 	architect := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
 	rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
@@ -513,8 +530,9 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 
 	rig.apply("in-progress-shown", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
 		Status: "in_progress", Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true, DaemonActor: true})
-	rig.apply("person-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
-		Status: "todo", Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true})
+	rig.apply("person-todo", asTheIssueWorkerReads(t, rig.pool, intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
+		Status: "todo", Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true, PersonActor: "a-person"}))
+	startFirstPhaseOf(t, rig.pool, engine, doorChild)
 	child := readIssue(t, rig.pool, doorChild)
 	readmitted := child.Readmitted()
 	if child.Generation != 2 || readmitted == nil || child.Phase != phase.Planning {

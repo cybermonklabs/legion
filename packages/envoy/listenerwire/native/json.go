@@ -96,15 +96,15 @@ func appendJSONString(dst []byte, s string) []byte {
 	return append(dst, '"')
 }
 
-type jsonObject struct {
+type markObject struct {
 	out []byte
 }
 
-func newJSONObject() *jsonObject {
-	return &jsonObject{out: []byte{'{'}}
+func newMarkObject() *markObject {
+	return &markObject{out: []byte{'{'}}
 }
 
-func (o *jsonObject) key(name string) *jsonObject {
+func (o *markObject) key(name string) *markObject {
 	if len(o.out) > 1 {
 		o.out = append(o.out, ',')
 	}
@@ -112,31 +112,31 @@ func (o *jsonObject) key(name string) *jsonObject {
 	return o
 }
 
-func (o *jsonObject) text(name, value string) *jsonObject {
+func (o *markObject) text(name, value string) *markObject {
 	o.key(name).out = appendJSONString(o.out, value)
 	return o
 }
 
-func (o *jsonObject) number(name string, value uint64) *jsonObject {
+func (o *markObject) number(name string, value uint64) *markObject {
 	o.key(name).out = strconv.AppendUint(o.out, value, 10)
 	return o
 }
 
-func (o *jsonObject) boolean(name string, value bool) *jsonObject {
+func (o *markObject) boolean(name string, value bool) *markObject {
 	o.key(name).out = strconv.AppendBool(o.out, value)
 	return o
 }
 
-func (o *jsonObject) raw(name string, value []byte) *jsonObject {
+func (o *markObject) raw(name string, value []byte) *markObject {
 	o.key(name).out = append(o.out, value...)
 	return o
 }
 
-func (o *jsonObject) bytes() []byte {
+func (o *markObject) bytes() []byte {
 	return append(o.out, '}')
 }
 
-func jsonList[T any](items []T, write func(T) []byte) []byte {
+func markList[T any](items []T, write func(T) []byte) []byte {
 	out := []byte{'['}
 	for i, item := range items {
 		if i > 0 {

@@ -68,7 +68,7 @@ func newPhaseEntryConvergeLive(t *testing.T) *phaseEntryConvergeLive {
 
 func (r *phaseEntryConvergeLive) seed() {
 	r.t.Helper()
-	r.seedImplementing(convergeFirstHead)
+	r.seedImplementing(convergeFirstHead, 0)
 	r.note("seeded: %s implementing on pull request #%d at %s, base %s, its implementer mid-launch serving run 1",
 		r.key, r.number, convergeFirstHead, convergeBase)
 }
@@ -473,10 +473,7 @@ func (r *phaseEntryConvergeLive) theHeldEntryIsRefusedAndTheCurrentEntryIsWorked
 
 func (r *phaseEntryConvergeLive) stateCarriesBothNumbers() {
 	t := r.t
-	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		t.Fatalf("GET /legion/v1/state = %d %s, want 200", status, body)
-	}
+	body := r.d.stateBody()
 	var state struct {
 		Issues map[string]map[string]json.RawMessage `json:"issues"`
 	}

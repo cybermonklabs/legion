@@ -1,10 +1,8 @@
 import { PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
 import type { DeliveryCapability } from "@legion/contracts";
 import { inboundTimestamp } from "../delivery";
-import { LoggableError } from "../errors";
 import { brokerRedialWaitMs } from "../nats-connection";
-import type { NatsToken, NatsTokenFunctions } from "../nats-credential";
-import type { ListSessionsInput, SessionInfo } from "../transport";
+import { type NatsToken, type NatsTokenFunctions, untilReplaced } from "../nats-credential";
 
 export type TransportPath = "relay" | "native";
 
@@ -114,8 +112,6 @@ export interface TransportPathOptions<Context> {
   readonly startNative: (input: TransportFactoryInput<Context>) => Promise<TransportConnection>;
   readonly tell: (notice: PathNotice) => void;
   readonly onError: (error: unknown) => void;
-  readonly scheduleRetry?: (delayMs: number, retry: () => void) => () => void;
-  readonly now?: () => number;
   readonly random?: () => number;
 }
 
@@ -126,25 +122,6 @@ export interface TransportPathController {
   sendFrame(frame: Uint8Array): boolean;
   onOrder(take: (order: Uint8Array) => void): void;
   close(): Promise<void>;
-}
-
-export interface TransportSessionList {
-  readonly sessions: readonly SessionInfo[];
-  readonly notice?: string;
-}
-
-export async function listTransportSessions(
-  listener: { listSessions(input?: ListSessionsInput): Promise<readonly SessionInfo[]> },
-  isNativeSession: (session: SessionInfo) => boolean,
-  input?: ListSessionsInput
-): Promise<TransportSessionList> {
-  const sessions = await listener.listSessions(input);
-  return sessions.some(isNativeSession)
-    ? { sessions }
-    : {
-        sessions,
-        notice: "A session missing from this list can still be live on native delivery.",
-      };
 }
 
 interface ActiveConnection {
@@ -167,8 +144,10 @@ type Choice =
   | { readonly kind: "path"; readonly path: TransportPath }
   | Extract<TransportPathStatus, { readonly kind: "waiting-modes" | "unknown" | "unavailable" }>;
 
+const SHORT_REASON = /^[a-z0-9_]{1,32}$/;
+
 function unusable(missing: string, pathProblem: string): Choice {
-  const said = pathProblem === "" ? "" : ` (${pathProblem})`;
+  const said = SHORT_REASON.test(pathProblem) ? ` (${pathProblem})` : "";
   return { kind: "unknown", reason: `Envoy's sign-in does not say ${missing}${said}` };
 }
 
@@ -178,15 +157,6 @@ function scheduleTimer(delayMs: number, run: () => void): () => void {
   return () => clearTimeout(timer);
 }
 
-function untilReplaced(signal: AbortSignal): Promise<never> {
-  const { promise, reject } = Promise.withResolvers<never>();
-  const end = () =>
-    reject(new LoggableError("this connection cannot use the session's token answer"));
-  if (signal.aborted) end();
-  else signal.addEventListener("abort", end, { once: true });
-  return promise;
-}
-
 export function createTransportPath<Context>(
   options: TransportPathOptions<Context>
 ): TransportPathController {
@@ -194,7 +164,7 @@ export function createTransportPath<Context>(
   let takes = options.deliveryModes.kind === "known" ? options.deliveryModes.takes : undefined;
   let active: ActiveConnection | undefined;
   let newest: NatsToken | undefined;
-  let stood: NatsToken | undefined;
+  const stood = new Map<string, NatsToken>();
   let admitted = options.firstConnectionStands;
   let started = false;
   let tail = Promise.resolve();
@@ -206,8 +176,6 @@ export function createTransportPath<Context>(
   let silence: TransportSilence | undefined;
   const life = new AbortController();
   const told = new Set<string>();
-  const schedule = options.scheduleRetry ?? scheduleTimer;
-  const now = options.now ?? Date.now;
 
   function choiceOf(answer: NatsToken): Choice {
     const { path, pathProblem, authority } = answer.token;
@@ -233,7 +201,7 @@ export function createTransportPath<Context>(
 
   function noTransport(): void {
     if (life.signal.aborted) return;
-    const at = now();
+    const at = Date.now();
     downSince ??= at;
     silence ??= { since: downSince, due: at + 120_000, told: false, cancel: undefined };
     const episode = silence;
@@ -261,7 +229,7 @@ export function createTransportPath<Context>(
 
   function retry(delayMs: number): void {
     if (life.signal.aborted || cancelRetry !== undefined) return;
-    cancelRetry = schedule(delayMs, () => {
+    cancelRetry = scheduleTimer(delayMs, () => {
       cancelRetry = undefined;
       if (active?.life.signal.aborted === true) {
         void settle();
@@ -289,7 +257,7 @@ export function createTransportPath<Context>(
     if (current.life.signal.aborted) return;
     current.up = up;
     if (!up) {
-      downSince ??= now();
+      downSince ??= Date.now();
       return;
     }
     told.clear();
@@ -304,14 +272,22 @@ export function createTransportPath<Context>(
     }
   }
 
+  function take(answer: NatsToken, path: TransportPath): boolean {
+    newest = answer;
+    const isSelected = selects(answer, path);
+    if (isSelected) clearRetry();
+    else void settle();
+    return isSelected;
+  }
+
   function newAnswer(
     broker: TransportBroker,
     signal: AbortSignal,
     waitForReady: boolean | undefined
   ): Promise<NatsToken> {
-    if (stood !== undefined && !isUp(active)) {
-      broker.drop(stood);
-      stood = undefined;
+    if (!isUp(active)) {
+      for (const token of stood.values()) broker.drop(token);
+      stood.clear();
     }
     return broker.trade(signal, waitForReady);
   }
@@ -331,26 +307,26 @@ export function createTransportPath<Context>(
           if (!until.aborted) options.onError(error);
           throw error;
         }
-        newest = answer;
-        if (selects(answer, current.path)) {
-          clearRetry();
-          return answer;
-        }
-        void settle();
-        return untilReplaced(until);
+        return take(answer, current.path)
+          ? answer
+          : untilReplaced(until, "this connection cannot use the session's token answer");
       },
       held: (session) => {
         if (ended.aborted) return undefined;
         const answer = broker.held(session);
-        return answer !== undefined && selects(answer, current.path) ? answer : undefined;
+        if (answer === undefined || !take(answer, current.path)) return undefined;
+        return stood.has(answer.token.accessToken) && !isUp(active) ? undefined : answer;
       },
       drop: (token) => {
         if (ended.aborted) return;
         broker.drop(token);
         if (newest !== undefined && !selects(newest, current.path)) broker.drop(newest);
       },
-      admitted: (token) => {
-        if (!ended.aborted) stood = token;
+      stood: (token) => {
+        for (const [accessToken, previous] of stood) {
+          if (previous.token.expiresAt.getTime() <= Date.now()) stood.delete(accessToken);
+        }
+        stood.set(token.token.accessToken, token);
       },
     };
   }
