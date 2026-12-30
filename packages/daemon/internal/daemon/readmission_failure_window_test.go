@@ -776,3 +776,129 @@ func TestAStartThatCarriesWorkRelaunchesAFailedChildArchitectThatHasNoRetryQueue
 		t.Fatalf("start rows after the relaunch = %v, want none", left)
 	}
 }
+
+func TestAStartThatCarriesWorkRelaunchesAFailedChildArchitectWithTaskLaunchHistory(t *testing.T) {
+	t.Parallel()
+	for _, history := range []struct {
+		name   string
+		seeded bool
+	}{{name: "no task launch"}, {name: "an ended task launch", seeded: true}} {
+		t.Run(history.name, func(t *testing.T) {
+			t.Parallel()
+			root := record.Issue{Key: "LEGION-1", Tree: "LEGION-1", Project: "LEGION",
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Admitted, Status: "in_progress", Rank: "U", Generation: 1}
+			child := root
+			child.Key, child.Parent, child.Rank = "LEGION-2", new(root.Key), "V"
+			rig := newTodoMoveRig(t, root, child).onTheStore()
+			outboxTreeStore(t, rig.pool, child.Key)
+			clock := &heldClock{at: time.Now().UTC().Add(10 * time.Second).Truncate(time.Microsecond)}
+			rig.runner.now, rig.sup.deps.Clock = clock.Now, clock
+			rig.sup.deps.Limits.LaunchFailures = 2
+			rig.sup.deps.TaskClaim = func(ctx context.Context, token claim.Token) (bool, error) {
+				return store.TaskClaimHeld(ctx, rig.pool, token)
+			}
+			firstRefusal := clock.Now().Add(-2 * time.Hour)
+			failed := supervise.Claim{Token: mustClaimToken(t, child.Key, claim.RoleArchitect), Project: "legion", Tree: root.Key,
+				Issue: child.Key, Role: claim.RoleArchitect, State: supervise.StateFailed, Generation: 2,
+				Failure: "the launcher refused the process", FailureCause: supervise.CauseLaunchRefused, FailedAt: firstRefusal.Add(time.Minute),
+				Budgets: supervise.Budgets{LaunchFailures: 2}, LaunchFailureTimes: []time.Time{firstRefusal, firstRefusal.Add(time.Minute)}}
+			if history.seeded {
+				if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, `insert into task_issue_custody (issue) values ($1) on conflict (issue) do nothing`, child.Key); err != nil {
+						return err
+					}
+					_, err := tx.Exec(ctx, `insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, team_run, ended_at)
+						select $1, 'owner', gen_random_uuid(), 1, $2, team_run, now() from task_issue_custody where issue = $1`, child.Key, string(failed.Token))
+					return err
+				}); err != nil {
+					t.Fatalf("seed the ended task launch: %v", err)
+				}
+			}
+			machine, _, err := createPinnedForTest(t, rig.sup, rig.ctx, failed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const task = "Your wait ended. Read the ask and continue the work."
+			enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, child.Key,
+				record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: child.Generation, Task: task}, clock.Now()))
+			if drained, _ := rig.runner.drain(rig.ctx, child.Key, record.LaneKinds(record.LaneLifecycle)); !drained {
+				t.Fatal("the child's lifecycle lane did not drain")
+			}
+			got := machine.Claim()
+			if got.State != supervise.StateLaunching || got.Generation != failed.Generation+1 || got.Locator == nil {
+				t.Fatalf("the failed architect after the start = %+v, want a process in generation %d", got, failed.Generation+1)
+			}
+			if launches := launchesSince(rig.rt, failed.Token, 0); len(launches) != 1 {
+				t.Fatalf("the start launched the architect %+v, want one launch", launches)
+			}
+			if got.Pending == nil || got.Pending.Task != task {
+				t.Fatalf("the relaunched architect holds %+v, want the start's work", got.Pending)
+			}
+		})
+	}
+}
+
+func TestAFailedChildArchitectWhoseFailureChargedNoLaunchFailureIsRetriedAfterAnIncreasingDelay(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		cause     supervise.FailureCause
+		failure   string
+		readyFor  time.Duration
+		wantDelay time.Duration
+	}{
+		{name: "a system prompt too large to launch, never ready", cause: supervise.CauseLaunchRefused,
+			failure: "launch refused, charged no launch failure: the architect's system prompt is too large", wantDelay: 64 * time.Second},
+		{name: "a permanent provider error, ready a second before it", cause: supervise.CauseProviderError,
+			failure: "a provider error that cannot clear ended the turn: invalid_api_key", readyFor: time.Second, wantDelay: 2 * time.Second},
+		{name: "a permanent provider error, ready five seconds before it", cause: supervise.CauseProviderError,
+			failure: "a provider error that cannot clear ended the turn: invalid_api_key", readyFor: 5 * time.Second, wantDelay: 8 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := record.Issue{Key: "LEGION-1", Tree: "LEGION-1", Project: "LEGION",
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Admitted, Status: "in_progress", Rank: "U", Generation: 1}
+			child := root
+			child.Key, child.Parent, child.Rank = "LEGION-2", new(root.Key), "V"
+			rig := newTodoMoveRig(t, root, child).onTheStore()
+			outboxTreeStore(t, rig.pool, child.Key)
+			clock := &heldClock{at: time.Now().UTC().Add(10 * time.Second).Truncate(time.Microsecond)}
+			rig.runner.now, rig.sup.deps.Clock = clock.Now, clock
+			rig.sup.deps.Timeouts.LaunchBackoff = 2 * time.Second
+			failedAt := clock.Now()
+			failed := supervise.Claim{Token: mustClaimToken(t, child.Key, claim.RoleArchitect), Project: "legion", Tree: root.Key,
+				Issue: child.Key, Role: claim.RoleArchitect, State: supervise.StateFailed, Generation: 2,
+				Failure: tc.failure, FailureCause: tc.cause, FailedAt: failedAt}
+			if tc.readyFor != 0 {
+				failed.LastReady = failedAt.Add(-tc.readyFor)
+			}
+			machine, _, err := createPinnedForTest(t, rig.sup, rig.ctx, failed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			applyFact(t, rig.pool, terminalSource, terminalEventID(failed, failed.State),
+				intake.ClaimFailedOf(failed, rig.sup.deps.Limits), rig.engine)
+			if starts := startRowsOf(t, rig.pool, child.Key); len(starts) != 1 {
+				t.Fatalf("the failure queued the starts %v, want one retry", starts)
+			}
+			drain := func(at time.Time) {
+				t.Helper()
+				clock.advance(at.Sub(clock.Now()))
+				if drained, _ := rig.runner.drain(rig.ctx, child.Key, record.LaneKinds(record.LaneLifecycle)); !drained {
+					t.Fatalf("the child's lifecycle lane did not drain at %s", at)
+				}
+			}
+			drain(failedAt.Add(tc.wantDelay - time.Microsecond))
+			if got := machine.Claim(); got.State != supervise.StateFailed || len(launchesSince(rig.rt, failed.Token, 0)) != 0 {
+				t.Fatalf("%s after its failure the architect is %s with launches %+v, want still failed and no launch until %s",
+					tc.wantDelay-time.Microsecond, got.State, launchesSince(rig.rt, failed.Token, 0), tc.wantDelay)
+			}
+			drain(failedAt.Add(tc.wantDelay))
+			if got := machine.Claim(); got.State != supervise.StateLaunching || got.Generation != failed.Generation+1 ||
+				len(launchesSince(rig.rt, failed.Token, 0)) != 1 {
+				t.Fatalf("%s after its failure the architect is %+v with launches %+v, want one launch in generation %d",
+					tc.wantDelay, got, launchesSince(rig.rt, failed.Token, 0), failed.Generation+1)
+			}
+		})
+	}
+}

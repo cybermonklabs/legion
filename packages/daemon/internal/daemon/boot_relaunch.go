@@ -170,7 +170,7 @@ func queuedFailedChildArchitectRetry(ctx context.Context, tx pgx.Tx, records rec
 		return false, err
 	}
 	return slices.ContainsFunc(run.Queued, func(q record.QueuedSupervise) bool {
-		return q.Request.Tree == c.Tree && q.Request.RetryFailedLaunch != nil && *q.Request.RetryFailedLaunch == c.Generation
+		return q.Request.Tree == issue.Tree && q.Request.RetryFailedLaunch != nil && *q.Request.RetryFailedLaunch == c.Generation
 	}), nil
 }
 

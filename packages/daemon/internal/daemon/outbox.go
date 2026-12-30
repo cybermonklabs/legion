@@ -3753,6 +3753,9 @@ func (r *outbox) failedChildArchitectStart(held supervise.Claim, launch uint64) 
 	if until, waits := supervise.LaunchRetryAt(&r.supervisor.deps, held); waits {
 		return false, wait.Routine(wait.Until(until, "the child architect's launch failures still fill its retry window"))
 	}
+	if until, waits := supervise.ChildArchitectRetryAt(&r.supervisor.deps, held); waits {
+		return false, wait.Routine(wait.Until(until, "the child architect's retry waits out its retry delay"))
+	}
 	if held.Pending != nil && held.Pending.TaskLaunch != nil {
 		return false, wait.Routine(wait.Errorf("the child architect's retry waits for its ended task launch to settle"))
 	}
