@@ -818,7 +818,7 @@ func (i ItemIndexing) SettlingForms() ItemIndexing {
 // reconciliation of the item's own references settles it there (queueSettleSourceOwed). A writer
 // asks for it, with SettlingForms, where it queues no such reconciliation because it would change
 // none of the references the write's read of the item found: an answer to an ask whose question
-// still cites what it cited (docs' planAskPartsCounted). The index's settle is then the write's,
+// still cites what it cited (asks' queueAnswer). The index's settle is then the write's,
 // and a row an older build left in that queue is settled as that reconciliation would settle it.
 func (i ItemIndexing) SettlingGrammar() ItemIndexing {
 	i.settleGrammar = true
@@ -860,9 +860,8 @@ type raisedItem struct {
 // it answers, or a part of the ask it was asked under. The list's validator stands on that
 // watermark (api's readCommentListBasis), and the triggers that mark a comment watch comments,
 // comment_mentions and comment_deliveries, none of which an index of an item's blocks writes. The
-// block-index reconciliation (IndexOwedItemBlocks), a re-index under this build's grammar
-// (ReindexOwed, ReindexScopeSource) and the restoration of a decided ask's wording (docs'
-// writeRestoredWordings) write an item's blocks with no event and no row of those tables, so without
+// block-index reconciliation (IndexOwedItemBlocks) and a re-index under this build's grammar
+// (ReindexOwed, ReindexScopeSource) write an item's blocks with no event and no row of those tables, so without
 // this mark a reader of the list kept the old text, or was answered 304 for it, until the list's
 // next write (INFRA-4345 R22). The mark names the reply, as a write of the reply's own row would,
 // so a list kept at the old watermark is read again from the marked rows (api's
@@ -1496,31 +1495,25 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 // that row, whether or not that writer held the owner's lock, where an advisory lock excludes
 // exactly the writers that take it. So this lock rests on an invariant of the whole server -
 // every writer of a comment, a message, an ask or one of their block-state rows takes that
-// item's owner lock first - and api's lock table holds that invariant for the writers it names.
+// item's owner lock first. TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites (api's
+// item_row_owner_lock_test.go) holds the serving writers its table lists to it: it takes an item's
+// owner lock in a transaction of its own and requires each to queue behind it with nothing
+// written yet. Nothing finds a writer the table leaves out. The writers that write inside a
+// transaction their caller opened - docs' helpers that a version write, a settlement or a route
+// calls, this package's block-index statements, the drain's settle and the stamp - take no lock of
+// their own: they rest on the lock that caller took, which that table does not drive.
 //
-// The lock table (TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites,
-// item_row_owner_lock_test.go) takes an item's owner lock in a transaction of its own and
-// requires each serving writer of these rows on it that opens its own transaction to queue behind
-// it with nothing written yet, so one of them that stops taking its lock reds there. The writers
-// that write inside a transaction their caller opened - docs' helpers that a version write, a
-// settlement or a route calls, this package's block-index statements, the drain's settle and the
-// stamp - take no lock of their own: they rest on the lock that caller took, which that table
-// does not drive. No check finds a writer of these rows that is on neither side.
-//
-// Three kinds of writer take no owner lock, and cost this one nothing. cmd/dispatch-seed's three
-// item loaders fill a database before any server is started on it; api's writeBroadcast writes
-// direct messages, whose conversation is no owner (store.OwnerOf); and RebuildAll raises the owed
-// markers of every comment, message and ask so the index re-derives them, and writes no item row
-// and no other column of a state row.
-// Every other writer holds the owner this takes: those the lock table drives, the backfill among
-// them, by taking it themselves, and those that write inside a caller's transaction, through the
-// lock that caller took.
+// Five writers take no owner lock, in three exceptions, and cost this one nothing:
+// cmd/dispatch-seed's three item loaders fill a database before any server is started on it;
+// api's writeBroadcast writes direct messages, whose conversation is no owner (store.OwnerOf);
+// and RebuildAll raises the owed markers of every comment, message and ask so the index
+// re-derives them, and writes no item row and no other column of a state row. Every other writer
+// holds the owner this takes, by taking it itself or through the lock its caller took.
 //
 // A new writer of one of those rows takes this lock before it reads what it writes:
 // store.LockOwner on store.OwnerOf(the row's issue key, its artifact id), as this function,
 // api's lockedComment and lockCommentOwner and docs' lockArtifactOwner each take it, and then
-// reads in the statement after it. Then it goes on the lock table that holds it behind that lock,
-// unless it writes only inside a transaction its caller opened.
+// reads in the statement after it. Where it opens its own transaction, it goes on the lock table.
 func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string) (bool, error) {
 	owner, found, err := sourceOwner(ctx, tx, string(kind), itemID)
 	if err != nil || !found {
@@ -1603,8 +1596,8 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 // every writer of that row, one holding no owner lock included. This read holds it against the
 // writers that take the owner's lock, and what holds a serving writer of that row to taking it
 // is api's lock table, which queues each of them behind a held owner lock (LockItemOwner,
-// TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites). A new writer of the row
-// takes that lock, or the text read here can move under the windows written from it.
+// TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites). A new writer of the row takes
+// that lock, or the text read here can move under the windows written from it.
 func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Block, string, bool, error) {
 	if kind == ItemAsk {
 		read, found, err := askForParts(ctx, tx, itemID)
