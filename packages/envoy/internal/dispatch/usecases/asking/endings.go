@@ -11,8 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // Answer is a person's answer to an ask.
@@ -27,24 +29,28 @@ type Answer struct {
 	ApproveOnly bool
 }
 
+// Named are the sessions, the roles and the people that the text of the answer names. The answer of an
+// approve-only credential names nobody.
+func (answer Answer) Named(origins text.Origins) threads.Parties {
+	var named threads.Parties
+	if answer.Text != nil && !answer.ApproveOnly {
+		threads.ReadParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*answer.Text, origins))
+	}
+	return named
+}
+
 // Answer answers an open ask, or replaces the person's own answer. The answer to an approval
 // request is also a review of each document that the request names.
 func (a *Asks) Answer(ctx context.Context, askID string, answer Answer, who model.Actor, read ReadBack) (Written, error) {
 	var written Written
 	var appended []*model.Event
-	var named threads.Parties
-	if answer.Text != nil && !answer.ApproveOnly {
-		threads.ReadParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*answer.Text, a.Origins))
-	}
+	named := answer.Named(a.Origins)
 	if err := a.withDocuments(ctx, a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		lock, current, err := a.holdAsk(joined, tx, ledger, askID, ToChange)
 		if err != nil {
 			return err
 		}
-		if err := refuseAnswered(current.Ask, answer.Replaces); err != nil {
-			return err
-		}
-		if err := answer.refuse(current.Ask, who); err != nil {
+		if err := RefuseAnswer(current.Ask, answer, who); err != nil {
 			return err
 		}
 		given, err := answerNow(joined, ledger, answer.Selected, answer.Text, who)
@@ -113,33 +119,22 @@ func answerNow(ctx context.Context, ledger *docs.Ledger, selected []string, text
 // Resolve closes an open ask without an answer. personPod says that who is a session on a
 // person's pod, whose credential decides nothing for that person.
 func (a *Asks) Resolve(ctx context.Context, askID, kind, reason string, who model.Actor, personPod bool, read ReadBack) (Written, error) {
-	return a.close(ctx, askID, who, read, func(ask asks.Ask, _ time.Time) (model.AskResolution, error) {
-		if ask.Kind == "approval" && who.Kind == "session" && !ask.Author.SameAs(who) {
-			if personPod {
-				return model.AskResolution{}, apicode.Refuse(apicode.PersonPodToken,
-					"this request's credential is a person's pod's token, which acts for its person but is not that person, and closing another session's approval request is the person's own decision: nothing was recorded")
-			}
-			return model.AskResolution{}, apicode.Refuse(apicode.NotAuthor,
-				"only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
-		}
-		return asks.Resolution(kind, reason, who, time.Now()), nil
+	return a.close(ctx, askID, who, read, func(ask asks.Ask) error {
+		return RefuseResolving(ask, who, personPod)
+	}, func(time.Time) model.AskResolution {
+		return asks.Resolution(kind, reason, who, time.Now())
 	})
 }
 
 // Decline closes an open ask because the person asked does not want to decide it.
 func (a *Asks) Decline(ctx context.Context, askID, note string, who model.Actor, read ReadBack) (Written, error) {
-	return a.close(ctx, askID, who, read, func(ask asks.Ask, now time.Time) (model.AskResolution, error) {
-		if ask.Kind == "approval" {
-			return model.AskResolution{}, apicode.Refuse(apicode.AskNotDeclinable,
-				"an approval request is answered with %s or %s; it is not declined",
-				docs.ApprovalOptionApprove, docs.ApprovalOptionRequestChanges)
-		}
-		return asks.Resolution(model.AskResolutionDeclined, note, who, now), nil
+	return a.close(ctx, askID, who, read, RefuseDeclining, func(now time.Time) model.AskResolution {
+		return asks.Resolution(model.AskResolutionDeclined, note, who, now)
 	})
 }
 
 func (a *Asks) close(
-	ctx context.Context, askID string, who model.Actor, read ReadBack, resolve func(ask asks.Ask, now time.Time) (model.AskResolution, error),
+	ctx context.Context, askID string, who model.Actor, read ReadBack, refuse func(asks.Ask) error, resolve func(now time.Time) model.AskResolution,
 ) (Written, error) {
 	var written Written
 	var event *model.Event
@@ -148,20 +143,14 @@ func (a *Asks) close(
 		if err != nil {
 			return err
 		}
-		if current.Ask.State == asks.StateAnswered {
-			return apicode.Refuse(apicode.AskAnswered, "ask is already answered")
-		}
-		if err := refuseAnswered(current.Ask, nil); err != nil {
+		if err := refuse(current.Ask); err != nil {
 			return err
 		}
 		now, err := ledger.Now(joined)
 		if err != nil {
 			return err
 		}
-		resolution, err := resolve(current.Ask, now)
-		if err != nil {
-			return err
-		}
+		resolution := resolve(now)
 		closed := current.Ask
 		closed.State = asks.StateResolved
 		if err := a.keepBlock(joined, current.Ask, closed, who); err != nil {
@@ -221,7 +210,6 @@ func (a *Asks) keepBlock(ctx context.Context, ask, closed asks.Ask, who model.Ac
 	if err := a.Docs.SettleCopiesOf(ctx, ask); err != nil {
 		return err
 	}
-	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	return a.Docs.KeepAskBlockInStep(ctx, closed, who)
 }
@@ -244,11 +232,53 @@ func refuseAnswered(ask asks.Ask, replaces *time.Time) error {
 	return nil
 }
 
+func refuseEnded(ask asks.Ask) error {
+	if ask.State == asks.StateAnswered {
+		return apicode.Refuse(apicode.AskAnswered, "ask is already answered")
+	}
+	return refuseAnswered(ask, nil)
+}
+
+// RefuseResolving refuses to close the stored ask without an answer: one that ended already, and an
+// approval request that another session than who asked for. personPod says that who is a session on a
+// person's pod, whose credential decides nothing for that person.
+func RefuseResolving(ask asks.Ask, who model.Actor, personPod bool) error {
+	if err := refuseEnded(ask); err != nil {
+		return err
+	}
+	if ask.Kind == "approval" && ofAnotherSession(ask, who) {
+		if personPod {
+			return apicode.Refuse(apicode.PersonPodToken, "%s",
+				apiform.PersonPodRefusal("closing another session's approval request is the person's own decision"))
+		}
+		return apicode.Refuse(apicode.NotAuthor,
+			"only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
+	}
+	return nil
+}
+
+// RefuseDeclining refuses to decline the stored ask: one that ended already, and an approval request.
+func RefuseDeclining(ask asks.Ask) error {
+	if err := refuseEnded(ask); err != nil {
+		return err
+	}
+	if ask.Kind == "approval" {
+		return apicode.Refuse(apicode.AskNotDeclinable,
+			"an approval request is answered with %s or %s; it is not declined",
+			docs.ApprovalOptionApprove, docs.ApprovalOptionRequestChanges)
+	}
+	return nil
+}
+
 func errAnswerChanged() error {
 	return apicode.Refuse(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
 }
 
-func (answer Answer) refuse(ask asks.Ask, who model.Actor) error {
+// RefuseAnswer refuses an answer of who that the stored ask does not take.
+func RefuseAnswer(ask asks.Ask, answer Answer, who model.Actor) error {
+	if err := refuseAnswered(ask, answer.Replaces); err != nil {
+		return err
+	}
 	if err := RefuseAnswerer(ask.Kind, who, answer.ApproveOnly); err != nil {
 		return err
 	}

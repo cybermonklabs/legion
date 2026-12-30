@@ -47,7 +47,7 @@ type rulesRig struct {
 	ctx    context.Context
 	pool   *store.Pool
 	broker *events.Broker
-	envoy  *envoy.Client
+	envoy  envoy.Directory
 	client *githubapp.Client
 	github *rulesGitHub
 	now    time.Time
@@ -176,7 +176,7 @@ func (r *rulesRig) pullInRepo(number int, key string, storedAt, updatedAt time.T
 	repositoryID := r.github.repos[repo].id
 	r.github.mu.Unlock()
 	r.exec(`insert into project_repository_ids (project, repo, repository_id)
-		select project_key, $2, $3 from issues where key = $1
+		select project_key, lower($2), $3 from issues where key = $1
 		on conflict (project, repo) do nothing`, key, repo, repositoryID)
 	must(r.t, delivery.UpsertPullRequestHead(r.ctx, r.pool, r.broker, delivery.PullRequestHead{
 		Repo: repo, Number: number, HeadSHA: pull.sha(), HeadRef: "work", BaseRef: "main", State: pull.state,

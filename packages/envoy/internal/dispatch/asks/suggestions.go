@@ -53,24 +53,43 @@ type RelatedCheck struct {
 	Terms                   []string
 	KeywordMS, MeaningMS    *int
 	TotalMS, Related        int
+	// CrossProject is nil for a check that did not look at other projects.
+	CrossProject *CrossProject
+}
+
+// CrossProject is how a check's look at the answered questions of other projects went.
+type CrossProject struct {
+	MS *int
+	// DropReason is why the check left out what it found there, or "".
+	DropReason string
+}
+
+func (c *CrossProject) columns() (took *int, dropped, reason any) {
+	if c == nil {
+		return nil, nil, nil
+	}
+	return c.MS, c.DropReason != "", orNull(c.DropReason)
 }
 
 const relatedCheckInsert = `
 	insert into related_checks
 		(id, project_key, source_kind, source_issue_key, source_artifact_id, source_ask_id, source_block_id,
-		 actor_kind, actor_id, outcome, search, reason, terms, keyword_ms, meaning_ms, total_ms, related_count)
-	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+		 actor_kind, actor_id, outcome, search, reason, terms, keyword_ms, meaning_ms, total_ms, related_count,
+		 cross_project_ms, cross_project_dropped, cross_project_drop_reason)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 	on conflict (id) do nothing
 `
 
 // QueueRelatedCheck stores the check. A check that is stored already stays as it is.
 func QueueRelatedCheck(b *pgx.Batch, check RelatedCheck) {
 	source := check.Source
+	crossMS, crossDropped, crossReason := check.CrossProject.columns()
 	b.Queue(relatedCheckInsert,
 		check.ID, check.Project, source.Kind, orNull(source.IssueKey), orNull(source.ArtifactID),
 		orNull(source.AskID), orNull(source.BlockID), source.Writer.Kind, source.Writer.ID,
 		check.Outcome, orNull(check.Search), orNull(check.Reason), check.Terms,
 		check.KeywordMS, check.MeaningMS, check.TotalMS, check.Related,
+		crossMS, crossDropped, crossReason,
 	)
 }
 

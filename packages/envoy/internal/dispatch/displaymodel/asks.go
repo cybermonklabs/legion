@@ -59,6 +59,7 @@ type ShapedAsk struct {
 type InboxIssue struct {
 	Key      string  `json:"key"`
 	Title    string  `json:"title"`
+	Status   *string `json:"status,omitempty"`
 	Assignee *string `json:"assignee"`
 }
 

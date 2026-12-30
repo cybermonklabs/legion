@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -84,31 +83,15 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	if err != nil {
 		return refused(err)
 	}
-	ask := asking.NewAsk{Owner: owner.Owner, Question: lineending.ToLF(input.Question), Options: linedOptions(input.Options), Quote: input.Anchor}
-	if ask.Kind, err = askKind(input.Kind); err != nil {
+	ask, err := NewAskOf(input, true)
+	if err != nil {
 		return refused(err)
 	}
-	if err := asking.RefuseOverlong(input.Question, "question"); err != nil {
-		return refused(err)
-	}
-	if err := asking.RefuseEmptyQuestion(ask.Question); err != nil {
-		return refused(err)
-	}
-	if err := refuseOptions(ask.Options); err != nil {
-		return refused(err)
-	}
-	if err := asking.RefuseLongWording(ask.Question, ask.Options); err != nil {
-		return refused(err)
-	}
-	ask.Multiple = input.Multiple != nil && *input.Multiple
-	if ask.Urgency, err = askUrgency(input.Urgency); err != nil {
-		return refused(err)
-	}
+	ask.Owner, ask.Quote = owner.Owner, input.Anchor
+	offered, endOffer := h.Kit.Offer(r, ask.Question)
+	defer endOffer()
 	if input.AskedOf != nil {
 		login, err := h.Kit.MayBeAsked(r.Context(), *input.AskedOf, func() (string, error) {
-			if access.HidesTarget(r.Context(), r.PathValue("id"), r.PathValue("key")) {
-				return "", nil
-			}
 			return h.Asks.Reads.OwnerProject(r.Context(), owner.IssueKey, owner.ArtifactID)
 		})
 		if err != nil {
@@ -125,8 +108,39 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	if err != nil {
 		return refused(err)
 	}
+	committed := h.Clock.Now()
 	h.Kit.Wrote(r.Context(), opened.Ask.ID, texttrees.AskWrittenTexts(nil, opened.Ask.Question, opened.Ask.Options), opened.Events...)
-	return opened, h.Kit.Offer(r, opened.Ask), true
+	return opened, offered(opened.Ask, committed), true
+}
+
+// NewAskOf is the ask that a request opens, or why its form is refused. questionSent is false for a
+// check of a request that is still to say its question: an empty one is not refused then.
+func NewAskOf(input CreateAskInput, questionSent bool) (asking.NewAsk, error) {
+	ask := asking.NewAsk{
+		Question: lineending.ToLF(input.Question), Options: linedOptions(input.Options), Multiple: input.Multiple != nil && *input.Multiple,
+	}
+	var err error
+	if ask.Kind, err = askKind(input.Kind); err != nil {
+		return asking.NewAsk{}, err
+	}
+	if err := asking.RefuseOverlong(input.Question, "question"); err != nil {
+		return asking.NewAsk{}, err
+	}
+	if questionSent {
+		if err := asking.RefuseEmptyQuestion(ask.Question); err != nil {
+			return asking.NewAsk{}, err
+		}
+	}
+	if err := refuseOptions(ask.Options); err != nil {
+		return asking.NewAsk{}, err
+	}
+	if err := asking.RefuseLongWording(ask.Question, ask.Options); err != nil {
+		return asking.NewAsk{}, err
+	}
+	if ask.Urgency, err = askUrgency(input.Urgency); err != nil {
+		return asking.NewAsk{}, err
+	}
+	return ask, nil
 }
 
 func linedOptions(options []model.AskOption) []model.AskOption {

@@ -72,36 +72,41 @@ func Parse(r *http.Request) (Filters, error) {
 	return filters, nil
 }
 
-// where is the condition that the filters make over a row of a history, whose project, issue, act
-// and time the expressions name. under selects the keys of the issues under the one bound at its
-// parameter.
-func (filters Filters) Where(args *[]any, project, issue, act, at string, under func(root string) string) string {
+// Columns are the expressions that name, in a row of a history, what the filters compare.
+// ActRecorded is true where the person acted through a token.
+type Columns struct {
+	Project, Issue, ActRecorded, TokenName, At string
+}
+
+// Where is the condition that the filters make over a row of a history. under selects the keys of
+// the issues under the one bound at its parameter.
+func (filters Filters) Where(args *[]any, columns Columns, under func(root string) string) string {
 	var predicates []string
 	bind := func(value any) string { *args = append(*args, value); return fmt.Sprintf("$%d", len(*args)) }
 	if len(filters.projects) != 0 {
-		predicates = append(predicates, project+" = any("+bind(filters.projects)+"::text[])")
+		predicates = append(predicates, columns.Project+" = any("+bind(filters.projects)+"::text[])")
 	}
 	if filters.root != "" {
-		predicates = append(predicates, issue+" in "+under(bind(filters.root)))
+		predicates = append(predicates, columns.Issue+" in "+under(bind(filters.root)))
 	}
 	switch filters.token {
 	case "":
 	case "yes":
-		predicates = append(predicates, "coalesce("+act+", 'null'::jsonb) <> 'null'::jsonb")
+		predicates = append(predicates, columns.ActRecorded)
 	case "no":
-		predicates = append(predicates, "coalesce("+act+", 'null'::jsonb) = 'null'::jsonb")
+		predicates = append(predicates, "not ("+columns.ActRecorded+")")
 	default:
-		predicates = append(predicates, act+"->>'token_name' = "+bind(filters.token))
+		predicates = append(predicates, columns.TokenName+" = "+bind(filters.token))
 	}
 	if filters.since != nil {
 		lower := filters.since.Truncate(time.Microsecond)
 		if lower.Before(*filters.since) {
 			lower = lower.Add(time.Microsecond)
 		}
-		predicates = append(predicates, at+" >= "+bind(lower))
+		predicates = append(predicates, columns.At+" >= "+bind(lower))
 	}
 	if filters.until != nil {
-		predicates = append(predicates, at+" <= "+bind(filters.until.Truncate(time.Microsecond)))
+		predicates = append(predicates, columns.At+" <= "+bind(filters.until.Truncate(time.Microsecond)))
 	}
 	if len(predicates) == 0 {
 		return ""

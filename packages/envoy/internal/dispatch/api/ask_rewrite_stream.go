@@ -6,11 +6,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
-
-const rewriteDraftPeriod = 150 * time.Millisecond
 
 type askRewriteDrafts struct {
 	writer *modelrun.Drafts
@@ -21,12 +20,12 @@ type askRewriteDrafts struct {
 
 func (s *server) newAskRewriteDrafts(run askRewriteRun) *askRewriteDrafts {
 	d := &askRewriteDrafts{}
-	d.writer = modelrun.NewDrafts(rewriteDraftPeriod, s.clock(), func(ctx context.Context, draft json.RawMessage, first bool) error {
+	d.writer = modelrun.NewDrafts(core.RewriteDraftPeriod, s.Clock(), func(ctx context.Context, draft json.RawMessage, first bool) error {
 		var body *string
 		if err := json.Unmarshal(draft, &body); err != nil {
 			return err
 		}
-		firstText, err := run.Rewriting.Draft(ctx, s.deps.Store.Pool, body, first)
+		firstText, err := run.Rewriting.Draft(ctx, s.Deps.Store.Pool, body, first)
 		if err != nil {
 			return err
 		}

@@ -1269,6 +1269,11 @@ func TestTheAsksArmsAnswerEachRowOnce(t *testing.T) {
 				edge, view, arms, tupled)
 		}
 	}
+	for _, kind := range []string{"artifact", graphstore.KindSession} {
+		if len(before.counts[kind]) == 0 {
+			t.Errorf("the %s backlink counts are empty, so their comparison with the previous release proves nothing", kind)
+		}
+	}
 
 	written := writeAsksAsThePreviousRelease(t, database, fixture)
 	beside := readEachArm(t, database, "beside rows the previous release wrote", moved, tuple, stored)

@@ -2,101 +2,15 @@ package api
 
 import (
 	"context"
-	"encoding/json"
+
 	"fmt"
 	"net/http"
-	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
-
-func (s *server) parseIssueAssignee(ctx context.Context, raw json.RawMessage, issueKey string) (assignee *string, provided bool, err error) {
-	return apiform.TriState(raw, nil, func(raw json.RawMessage) (*string, error) {
-		var login string
-		if err := json.Unmarshal(raw, &login); err != nil {
-			return nil, errorf(apicode.InvalidIssue, "assignee must be a person's email or null")
-		}
-		canonical, err := s.allowedProjectLogin(ctx, login, func() (string, error) {
-			project, _, err := issueProject(ctx, s.deps.Store.Pool, issueKey)
-			return project, err
-		})
-		if err != nil {
-			return nil, err
-		}
-		return &canonical, nil
-	})
-}
-
-func (s *server) allowedLogin(ctx context.Context, login string) (string, error) {
-	canonical := model.CanonicalLogin(login)
-	known, err := s.signedIn(ctx, canonical)
-	if err != nil {
-		return "", err
-	}
-	if !known {
-		return "", errorf(apicode.AssigneeNotAllowed, "%q has not signed in to Dispatch", strings.TrimSpace(login))
-	}
-	return canonical, nil
-}
-
-func (s *server) allowedProjectLogin(ctx context.Context, login string, targetProject func() (string, error)) (string, error) {
-	viewer, restricted := restrictedPersonViewer(ctx)
-	if !restricted {
-		return s.allowedLogin(ctx, login)
-	}
-	canonical := model.CanonicalLogin(login)
-	if canonical != "" {
-		project, err := targetProject()
-		if err != nil {
-			return "", err
-		}
-		people, err := projectNamedPeople(ctx, s.deps.Store.Pool, viewer, project, []string{canonical})
-		if err != nil {
-			return "", err
-		}
-		if len(people) != 0 {
-			return canonical, nil
-		}
-	}
-	return "", errorf(apicode.AssigneeNotAllowed, "%q is not an available assignee on this project", strings.TrimSpace(login))
-}
-
-func (s *server) signedIn(ctx context.Context, canonical string) (bool, error) {
-	if canonical == "" {
-		return false, nil
-	}
-	var known bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select exists(select 1 from people where email = $1)`, canonical).Scan(&known); err != nil {
-		return false, fmt.Errorf("read whether a person has signed in: %w", err)
-	}
-	return known, nil
-}
-
-func actorPerson(actor model.Actor) (string, bool) {
-	if actor.Kind == "user" {
-		return model.CanonicalLogin(actor.ID), true
-	}
-	if actor.Owner != nil {
-		return model.CanonicalLogin(*actor.Owner), true
-	}
-	return "", false
-}
-
-func defaultAssignee(actor model.Actor, parent *string, projectDefault string) *string {
-	if login, acts := actorPerson(actor); acts {
-		return &login
-	}
-	if parent != nil {
-		return parent
-	}
-	return &projectDefault
-}
 
 type dispatchUser struct {
 	Login string `json:"login"`
@@ -109,14 +23,14 @@ type listUsersResponse struct {
 func (s *server) listUsers(w http.ResponseWriter, r *http.Request) {
 	users, err := s.signedInUsers(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, listUsersResponse{Users: users})
+	core.WriteJSON(w, http.StatusOK, listUsersResponse{Users: users})
 }
 
 func (s *server) signedInUsers(ctx context.Context) ([]dispatchUser, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `select email from people order by email`)
+	rows, err := s.Deps.Store.Pool.Query(ctx, `select email from people order by email`)
 	if err != nil {
 		return nil, fmt.Errorf("list people: %w", err)
 	}
@@ -137,9 +51,9 @@ type directoryPerson struct {
 }
 
 func (s *server) listPeople(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `select name, email from people order by email`)
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), `select name, email from people order by email`)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	people, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (directoryPerson, error) {
@@ -148,13 +62,13 @@ func (s *server) listPeople(w http.ResponseWriter, r *http.Request) {
 		return person, err
 	})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if people == nil {
 		people = []directoryPerson{}
 	}
-	WriteJSON(w, http.StatusOK, people)
+	core.WriteJSON(w, http.StatusOK, people)
 }
 
 type whoamiUser struct {
@@ -180,20 +94,20 @@ type whoamiAgent struct {
 }
 
 func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.admittedCaller(w, r)
+	actor, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	r, viewer, resolved, err := s.requestViewerOf(r)
+	r, viewer, resolved, err := s.RequestViewerOf(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	memberKind := memberKindOf(viewer, resolved)
-	scopes := whoamiScopes(actor.Credential)
-	origins := s.deps.WhoamiOrigins
+	memberKind := core.MemberKindOf(viewer, resolved)
+	scopes := core.WhoamiScopes(actor.Credential)
+	origins := s.Deps.WhoamiOrigins
 	if human {
-		WriteJSON(w, http.StatusOK, whoamiUser{Kind: "user", Login: actor.ID, Scopes: scopes, MemberKind: memberKind, Origins: origins})
+		core.WriteJSON(w, http.StatusOK, whoamiUser{Kind: "user", Login: actor.ID, Scopes: scopes, MemberKind: memberKind, Origins: origins})
 		return
 	}
 	var owner *string
@@ -210,14 +124,14 @@ func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
 	}
 	var cut *string
 	if credential := actor.Credential; credential != nil && !credential.Cut.IsZero() {
-		cut = new(cutText(credential.Cut))
+		cut = new(core.CutText(credential.Cut))
 	}
-	_, signInRequired, err := s.signInRequired(r)
+	_, signInRequired, err := s.SignInRequired(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, whoamiAgent{
+	core.WriteJSON(w, http.StatusOK, whoamiAgent{
 		Cut:            cut,
 		Kind:           "agent",
 		Owner:          owner,
@@ -230,28 +144,4 @@ func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
 		SignInRequired: signInRequired,
 		Origins:        origins,
 	})
-}
-
-func whoamiScopes(credential *model.Credential) []string {
-	switch {
-	case credential == nil:
-		return []string{}
-	case credential.DeploysOnly:
-		return []string{ciphertoken.ScopeDeploys}
-	case credential.ReadOnly:
-		return append(slices.Clip(credential.Scopes), model.ScopeRead)
-	case len(credential.Scopes) == 0:
-		return []string{}
-	}
-	return credential.Scopes
-}
-
-func memberKindOf(viewer model.Viewer, resolved bool) *string {
-	switch {
-	case !resolved || viewer.Person == "":
-		return nil
-	case viewer.Restricted:
-		return new(string(model.MemberRestricted))
-	}
-	return new(string(model.MemberFull))
 }

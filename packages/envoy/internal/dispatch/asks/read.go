@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Stored is an ask that a transaction read under the lock of the ask's owner, before it writes
-// to the ask.
+// Stored is an ask with what a write of it, or a check of whether that write would be refused, reads
+// beside it.
 type Stored struct {
 	Ask Ask
 	// Scope is the document that the ask belongs to, or "".
@@ -78,18 +78,10 @@ func Locked(ctx context.Context, u *Unsent, lock store.OwnerLock, id string) (St
 	if err := u.refusal(); err != nil {
 		return Stored{}, err
 	}
-	if canonical, err := uuid.Parse(id); err == nil {
-		id = canonical.String()
-	}
-	var ask known
-	var block, approval Document
-	var now time.Time
+	id = canonicalID(id)
+	var read storedRead
 	b := &pgx.Batch{}
-	b.Queue(knownStatement(ctx, true, documentColumns, documentJoins, `a.id = $1::uuid`), id).QueryRow(func(row pgx.Row) error {
-		var err error
-		ask, err = scanKnown(row, append(append(block.targets(), approval.targets()...), &now)...)
-		return err
-	})
+	b.Queue(storedStatement(ctx), id).QueryRow(read.scan)
 	keep, err := u.queueReads(b, id)
 	if err != nil {
 		return Stored{}, err
@@ -97,23 +89,64 @@ func Locked(ctx context.Context, u *Unsent, lock store.OwnerLock, id string) (St
 	if err := u.writes.Tx().SendBatch(ctx, b).Close(); err != nil {
 		return Stored{}, err
 	}
-	if err := lock.Covers(u.writes.Tx(), ownerOf(ask.ask)); err != nil {
-		return Stored{}, notLocked(ask.ask.ID, err)
+	if err := lock.Covers(u.writes.Tx(), ownerOf(read.ask.ask)); err != nil {
+		return Stored{}, notLocked(read.ask.ask.ID, err)
 	}
-	if ask.opened == nil {
-		return Stored{}, missingOpening(ask.ask.ID)
+	if read.ask.opened == nil {
+		return Stored{}, missingOpening(read.ask.ask.ID)
 	}
 	keep()
-	u.writes.SeedNow(now)
-	ask = u.latest(ask)
-	stored := ask.stored()
-	switch {
-	case ask.ask.BlockArtifactID != nil:
-		stored.Document = &block
-	case ask.ask.Approval != nil:
-		stored.Document = &approval
+	u.writes.SeedNow(read.now)
+	read.ask = u.latest(read.ask)
+	return read.stored(), nil
+}
+
+// StoredUnchecked reads what Locked reads of an ask, its row's state among it, for a check of whether the
+// ask would refuse a write. Its caller has found that the request may see the ask. It asks for no lock of
+// the owner and knows of no write that a transaction queued. It fails with pgx.ErrNoRows where no ask has the id.
+func StoredUnchecked(ctx context.Context, q store.Queryer, id string) (Stored, error) {
+	var read storedRead
+	if err := read.scan(q.QueryRow(ctx, storedStatement(ctx), canonicalID(id))); err != nil {
+		return Stored{}, err
 	}
-	return stored, nil
+	if read.ask.opened == nil {
+		return Stored{}, missingOpening(read.ask.ask.ID)
+	}
+	return read.stored(), nil
+}
+
+func canonicalID(id string) string {
+	if canonical, err := uuid.Parse(id); err == nil {
+		return canonical.String()
+	}
+	return id
+}
+
+func storedStatement(ctx context.Context) string {
+	return knownStatement(ctx, true, documentColumns, documentJoins, `a.id = $1::uuid`)
+}
+
+type storedRead struct {
+	ask             known
+	block, approval Document
+	now             time.Time
+}
+
+func (r *storedRead) scan(row pgx.Row) error {
+	var err error
+	r.ask, err = scanKnown(row, append(append(r.block.targets(), r.approval.targets()...), &r.now)...)
+	return err
+}
+
+func (r *storedRead) stored() Stored {
+	stored := r.ask.stored()
+	switch {
+	case r.ask.ask.BlockArtifactID != nil:
+		stored.Document = &r.block
+	case r.ask.ask.Approval != nil:
+		stored.Document = &r.approval
+	}
+	return stored
 }
 
 // OpenOfIssue reads the open asks of an issue in the order of their ids, for a close.

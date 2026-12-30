@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -62,7 +63,7 @@ func judgeSuggestionPageInTransaction(ctx context.Context, pool *store.Pool, saf
 const suggestionPageStatementTimeout = 140 * time.Second
 
 func beginSuggestionPage(ctx context.Context, pool *store.Pool) (pgx.Tx, error) {
-	return beginBounded(ctx, pool, suggestionPageStatementTimeout)
+	return core.BeginBounded(ctx, pool, suggestionPageStatementTimeout)
 }
 
 func suggestionOutcomePass(ctx context.Context, pool *store.Pool, horizon *events.Horizon, schedule suggestionSchedule) (time.Time, error) {

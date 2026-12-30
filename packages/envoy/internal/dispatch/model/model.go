@@ -452,26 +452,6 @@ type AccessGroupEventPayload struct {
 
 //carry:part projects_model.go
 
-// GitHubRepositoryInvalidatedEvent is the type of the event that Dispatch's delivery intake
-// appends when a verified GitHub event ends the authority of one or more repositories
-// (delivery's applyGitHubAuthority). Its payload is GitHubRepositoryInvalidatedEventPayload.
-const GitHubRepositoryInvalidatedEvent = "github_repository.invalidated"
-
-// GitHubRepositoryInvalidatedEventPayload is `github_repository.invalidated`: a verified GitHub
-// event moved the invalidation generation of the repositories it names. RepositoryIDs are their
-// numeric GitHub ids as decimal strings, the ids that the snippet route sends in
-// X-Dispatch-Snippet-Repository-ID. EveryRepository is true where the event named every
-// repository, and then RepositoryIDs is empty. A browser deletes each snippet answer it keeps of a
-// named repository, and each kept answer without lines, which names no repository; it withdraws
-// those repositories' drawn snippets, discards a read of them still in flight and asks for none of
-// them again on a body already open. The event grants nothing, and it changes no document. A
-// repository belongs to no project, so the event names no owner: the outbox publishes it
-// nowhere, and it never notifies (events.Quiet).
-type GitHubRepositoryInvalidatedEventPayload struct {
-	RepositoryIDs   []string `json:"repository_ids"`
-	EveryRepository bool     `json:"every_repository"`
-}
-
 // GatedStepCriteria and GatedStepSpec are the two design-gate steps Project.GatedSteps names,
 // each one a document of the root issue: its Verification document and its primary document.
 // GatedStepsKnown is the set in the order the gate runs them, which the route checks a published
@@ -1064,7 +1044,7 @@ func NewAskEventPayload(ask Ask, changes ReferenceChanges, scopeArtifactID strin
 //
 // NamedTargets is the route of each agent (`session:<id>`) and each role (`role:<token>`) the
 // answer's text names, each once and in the order the text names them, read by the rules of a
-// comment's body (api.answerPartiesOf): a reference inside code names nobody, a person is not
+// comment's body (asking.Answer.Named): a reference inside code names nobody, a person is not
 // told, and a reference no route reads names nobody. The outbox sends the event to each of them
 // as it sends it to a follower, and every copy carries the list, the
 // outbox's stand-in for an event the bus refused among them (it keeps this list whole, whatever

@@ -25,8 +25,9 @@ func WarnLoneCR(ctx context.Context, field string, values ...string) {
 }
 
 // ActingSession is a person who acts through the session that a body names in supplied. It refuses a
-// body that names another session than the credential proved.
-func ActingSession(ctx context.Context, person model.Actor, supplied *model.Actor) (model.Actor, *apicode.Refused) {
+// body that names another session than the credential proved. Where the credential proved none, the
+// session is the person's word, and mayName refuses one that they may not name.
+func ActingSession(ctx context.Context, person model.Actor, supplied *model.Actor, mayName func(ctx context.Context, person model.Actor, session string) error) (model.Actor, error) {
 	WarnActingSession(ctx, person, supplied)
 	named := ""
 	if supplied != nil && supplied.Kind == "session" {
@@ -38,6 +39,11 @@ func ActingSession(ctx context.Context, person model.Actor, supplied *model.Acto
 	if person.Act.Session != "" && person.Act.Session != named {
 		return model.Actor{}, apicode.Refuse(apicode.ActorSessionMismatch,
 			"this request acts for a session of its own, and its actor names another session; GET /api/v1/whoami names the session its credential proved, and otherwise its session parameter names it")
+	}
+	if person.Act.Session == "" {
+		if err := mayName(ctx, person, named); err != nil {
+			return model.Actor{}, err
+		}
 	}
 	act := *person.Act
 	act.SessionProven = act.SessionProven && act.Session == named

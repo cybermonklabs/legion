@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -64,9 +63,7 @@ type Ledger struct {
 	askAuthors   map[string]map[string]model.Actor
 	owners       map[string]artifactOwner
 	lockedOwners map[string]lockedOwner
-	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
-	liveAhead    *[]processes.Process
 	membersAhead map[string]roomMembersRead
 }
 
@@ -800,7 +797,6 @@ func (l *Ledger) release() {
 	l.lockedRooms = nil
 	l.owners = nil
 	l.lockedOwners = nil
-	l.liveAhead = nil
 	l.membersAhead = nil
 	l.events = nil
 	l.endRebuilds()

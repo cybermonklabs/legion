@@ -3,10 +3,12 @@ package asks
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -72,5 +74,67 @@ func TestALockCoversItsOwnerInItsTransactionAlone(t *testing.T) {
 		if !errors.Is(refused, store.ErrOwnerNotLocked) {
 			t.Errorf("%s: %v, want ErrOwnerNotLocked", name, refused)
 		}
+	}
+}
+
+func TestACheckReadsWhatAWriteReadsWhileTheWriteHoldsItsOwner(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssues(t, database)
+	document := seedDocument(t, database, "spec")
+	closed := seedAsk(t, database, question("Who followed?"))
+	settleAsk(t, database, closed, withdrawn())
+	for _, test := range []struct {
+		name, id, row, state string
+	}{
+		{name: "a question", id: seedAsk(t, database, question("Who follows?")), state: StateOpen},
+		{name: "a document's block", id: seedAsk(t, database, blockQuestion(document)), state: StateOpen},
+		{
+			name:  "an approval request",
+			id:    seedAsk(t, database, request(model.AskApprovalDocument{ArtifactID: document, Name: "spec", Version: 1, RequestedVersion: 1})),
+			state: StateOpen,
+		},
+		{
+			name: "an open ask whose row says that it closed", id: seedAsk(t, database, question("Who follows the crew?")), state: StateResolved,
+			row: `update asks set state = 'resolved', resolution = '{"kind":"resolved","reason":"Settled.","actor":{"kind":"user","id":"alice"},"at":"2026-01-01T00:00:00Z"}' where id = $1`,
+		},
+		{
+			name: "a closed ask whose row says that it is open", id: closed, state: StateOpen,
+			row: `update asks set state = 'open', resolution = null where id = $1`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.row != "" {
+				if _, err := database.Pool.Exec(ctx, test.row, test.id); err != nil {
+					t.Fatalf("write the row past its node: %v", err)
+				}
+			}
+			x := begin(t, database)
+			locked, err := Locked(ctx, x.unsent, x.lock, test.id)
+			if err != nil {
+				t.Fatalf("read the ask for a write: %v", err)
+			}
+			check, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatalf("begin the check: %v", err)
+			}
+			testcleanup.Add(t, func() { _ = check.Rollback(context.Background()) })
+			if _, err := check.Exec(ctx, `set local lock_timeout = '1s'`); err != nil {
+				t.Fatalf("bound the check's wait for a lock: %v", err)
+			}
+			read, err := StoredUnchecked(ctx, check, test.id)
+			if err != nil {
+				t.Fatalf("read the ask for a check while a write holds its owner: %v", err)
+			}
+			if read.Ask.State != test.state {
+				t.Errorf("the check reads the state %s, want its row's, %s", read.Ask.State, test.state)
+			}
+			if !reflect.DeepEqual(read, locked) {
+				t.Errorf("the check reads\n%+v\nand the write\n%+v", read, locked)
+			}
+		})
+	}
+	if _, err := StoredUnchecked(ctx, database.Pool, "00000000-0000-4000-8000-000000000000"); !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("an ask that is not there: %v, want pgx.ErrNoRows", err)
 	}
 }

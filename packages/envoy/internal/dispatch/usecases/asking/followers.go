@@ -72,7 +72,7 @@ func (a *Asks) Follow(ctx context.Context, follow Follow, who model.Actor, read 
 			appended = append(appended, event)
 			return err
 		case !follow.Follows:
-			return apicode.Refuse(apicode.FollowerNotFound, "session does not follow this ask")
+			return RefuseUnfollowing(false)
 		case undoes:
 			return nil
 		}
@@ -90,6 +90,14 @@ func (a *Asks) Follow(ctx context.Context, follow Follow, who model.Actor, read 
 	return stored(appended), nil
 }
 
+// RefuseUnfollowing refuses to end the follow of a session that does not follow the ask.
+func RefuseUnfollowing(follows bool) error {
+	if follows {
+		return nil
+	}
+	return apicode.Refuse(apicode.FollowerNotFound, "session does not follow this ask")
+}
+
 // HandTo asks another person an open ask.
 func (a *Asks) HandTo(ctx context.Context, askID, login string, who model.Actor, read ReadBack) (Written, error) {
 	var written Written
@@ -103,8 +111,8 @@ func (a *Asks) HandTo(ctx context.Context, askID, login string, who model.Actor,
 		if err != nil {
 			return err
 		}
-		if current.Ask.State != asks.StateOpen {
-			return apicode.Refuse(apicode.AskNotOpen, "only open asks may be handed to another person")
+		if err := RefuseHandingOn(current.Ask); err != nil {
+			return err
 		}
 		handed, handedOn, err := asks.HandTo(ctx, unsent, lock, current.Ask.ID, login, who)
 		if err != nil {
@@ -118,4 +126,12 @@ func (a *Asks) HandTo(ctx context.Context, askID, login string, who model.Actor,
 	}
 	written.Events = stored([]*model.Event{event})
 	return written, nil
+}
+
+// RefuseHandingOn refuses to hand the stored ask to another person once it ended.
+func RefuseHandingOn(ask asks.Ask) error {
+	if ask.State != asks.StateOpen {
+		return apicode.Refuse(apicode.AskNotOpen, "only open asks may be handed to another person")
+	}
+	return nil
 }

@@ -30,26 +30,23 @@ func WithdrawnReason(issueKey string) string {
 // PrepareWithdrawal reads the open asks of the issue that lock holds, and shows them as closed in
 // the issue's documents.
 func (a *Asks) PrepareWithdrawal(ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, issue string, who model.Actor) (*Withdrawal, error) {
-	withdrawal, _, err := a.prepareWithdrawal(ctx, ledger, lock, issue, who, nil, false)
-	return withdrawal, err
+	return a.prepareWithdrawal(ctx, ledger, lock, issue, who, nil, false)
 }
 
 // PrepareLateWithdrawal is PrepareWithdrawal for an issue that closed before. The documents show
-// ended as closed too, the asks that closed with the issue or before it. It returns the blocks
-// that no settlement had indexed.
+// ended as closed too, the asks that closed with the issue or before it.
 func (a *Asks) PrepareLateWithdrawal(
 	ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, issue string, who model.Actor, ended []asks.Ask,
-) (*Withdrawal, []docs.BlockRef, error) {
-	// kept for one release: roll-window-attributes
+) (*Withdrawal, error) {
 	return a.prepareWithdrawal(ctx, ledger, lock, issue, who, ended, true)
 }
 
 func (a *Asks) prepareWithdrawal(
 	ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, issue string, who model.Actor, ended []asks.Ask, late bool,
-) (*Withdrawal, []docs.BlockRef, error) {
+) (*Withdrawal, error) {
 	open, err := asks.OpenOfIssue(ctx, ledger.Asks, lock, issue)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	shown := slices.Clone(ended)
 	for _, stored := range open {
@@ -57,11 +54,10 @@ func (a *Asks) prepareWithdrawal(
 		closing.State = asks.StateResolved
 		shown = append(shown, closing)
 	}
-	unindexed, err := a.Docs.WriteIssueAskStates(ctx, issue, shown, who, late)
-	if err != nil {
-		return nil, nil, err
+	if err := a.Docs.WriteIssueAskStates(ctx, issue, shown, who, late); err != nil {
+		return nil, err
 	}
-	return &Withdrawal{asks: a, lock: lock, issue: issue, who: who, open: open}, unindexed, nil
+	return &Withdrawal{asks: a, lock: lock, issue: issue, who: who, open: open}, nil
 }
 
 // AskIDs returns the ids of the asks that the withdrawal closes.
@@ -121,8 +117,7 @@ func (a *Asks) SweepClosed(ctx context.Context, issue ClosedIssue, who model.Act
 		if err != nil {
 			return err
 		}
-		_, err = a.Docs.WriteIssueAskStates(joined, issue.Key, ended, who, true)
-		return err
+		return a.Docs.WriteIssueAskStates(joined, issue.Key, ended, who, true)
 	})
 	if errors.Is(err, errOpenAgain) {
 		return nil
@@ -166,7 +161,7 @@ func (a *Asks) RestoreOfIssue(ctx context.Context, tx store.Tx, ledger *docs.Led
 	}
 	// A copy that shows an earlier wording of a question names its source only while the source
 	// is open, so the questions open before the documents are written.
-	if _, err := a.Docs.WriteIssueAskStates(ctx, issue, questions, who, false); err != nil {
+	if err := a.Docs.WriteIssueAskStates(ctx, issue, questions, who, false); err != nil {
 		return Restoration{}, err
 	}
 	if err := a.Docs.MarkReopenOwedAskDocuments(ctx, issue, questionIDs); err != nil {

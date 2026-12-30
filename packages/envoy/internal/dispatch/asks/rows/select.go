@@ -83,15 +83,17 @@ const (
 	// Type is what a list shows the ask as: 'decision', 'approval' or 'question'.
 	Type Column = "type"
 
-	// IssueTitle, IssueAssignee and IssuePriority are of the issue that the ask stands on, and the
+	// IssueTitle, IssueStatus, IssueAssignee and IssuePriority are of the issue that the ask stands on, and the
 	// priority is the issue's own. DocumentProject, DocumentSlug and DocumentName are of the document
-	// that it stands on.
+	// that it stands on, and DocumentIssue is that document's issue.
 	IssueTitle      Column = "issue_title"
+	IssueStatus     Column = "issue_status"
 	IssueAssignee   Column = "issue_assignee"
 	IssuePriority   Column = "issue_priority"
 	DocumentProject Column = "document_project"
 	DocumentSlug    Column = "document_slug"
 	DocumentName    Column = "document_name"
+	DocumentIssue   Column = "document_issue"
 
 	LastReplyAuthor Column = "last_reply_author"
 	LastReplyAt     Column = "last_reply_at"
@@ -126,7 +128,7 @@ var Placed = append(slices.Clone(Bare),
 // Whole are the columns of an ask with all that asks.ScanShown reads of it, in its order.
 var Whole = append(slices.Clone(Placed),
 	LastReplyAuthor, LastReplyAt, Turn, Person, NodeAnswer,
-	IssueTitle, IssueAssignee, IssuePriority, DocumentProject, DocumentSlug, DocumentName,
+	IssueTitle, IssueStatus, IssueAssignee, IssuePriority, DocumentProject, DocumentSlug, DocumentName,
 )
 
 // BareOf lists Bare from the select aliased ask, and WholeOf lists Whole.
@@ -192,12 +194,12 @@ const (
 var lookups = [...]string{
 	issue: `
 		left join lateral (
-			select i.key, i.title, i.assignee, i.priority, i.project_key, i.closed_at from issues i
+			select i.key, i.title, i.status, i.assignee, i.priority, i.project_key, i.closed_at from issues i
 			where i.key = a.issue_key limit 1
 		) i on true`,
 	document: `
 		left join lateral (
-			select ar.project_key, ar.session_id, ar.slug, ar.name from artifacts ar where ar.id = a.artifact_id limit 1
+			select ar.issue_key, ar.project_key, ar.session_id, ar.slug, ar.name from artifacts ar where ar.id = a.artifact_id limit 1
 		) oa on true`,
 	reply: `
 		left join lateral (` + NewestReply + `) lr on true`,
@@ -272,11 +274,13 @@ var definitions = map[Column]definition{
 	Type: {sql: `case when a.block_id is not null and a.block_artifact_id is not null then 'decision'
 			when a.kind = 'approval' then 'approval' else 'question' end`},
 	IssueTitle:      {sql: `i.title`, reads: []lookup{issue}},
+	IssueStatus:     {sql: `i.status::text`, reads: []lookup{issue}},
 	IssueAssignee:   {sql: `i.assignee`, reads: []lookup{issue}},
 	IssuePriority:   {sql: `i.priority`, reads: []lookup{issue}},
 	DocumentProject: {sql: `oa.project_key`, reads: []lookup{document}},
 	DocumentSlug:    {sql: `oa.slug`, reads: []lookup{document}},
 	DocumentName:    {sql: `oa.name`, reads: []lookup{document}},
+	DocumentIssue:   {sql: `oa.issue_key`, reads: []lookup{document}},
 	LastReplyAuthor: {sql: `lr.author`, reads: []lookup{reply}},
 	LastReplyAt:     {sql: `lr.created_at`, reads: []lookup{reply}},
 
@@ -306,10 +310,18 @@ const WhoseTurn = `case
 
 // ItemRoute is the page of the ask aliased a on the site. Its issue is aliased i and its project's
 // document ar. The page of an issue lands an anchored ask on its document.
-const ItemRoute = `case
-	when i.key is not null then '/issues/' || i.key || '/asks/' || a.id::text
-	else '/projects/' || ar.project_key || '/documents/' || ar.slug || '?ask=' || a.id::text
+var ItemRoute = routeOf(`i.key`, `ar.project_key`, `ar.slug`)
+
+// OwnRoute is ItemRoute for a select of this package aliased a that writes IssueKey, DocumentProject
+// and DocumentSlug, with no issue and no document joined beside it.
+var OwnRoute = routeOf(`a.issue_key`, `a.document_project`, `a.document_slug`)
+
+func routeOf(issue, project, document string) string {
+	return `case
+	when ` + issue + ` is not null then '/issues/' || ` + issue + ` || '/asks/' || a.id::text
+	else '/projects/' || ` + project + ` || '/documents/' || ` + document + ` || '?ask=' || a.id::text
 end`
+}
 
 // Seen is a select, to stand in a FROM, of the asks that the viewer bound at viewer may open:
 // those of the projects they read, and an ask on a file of an agent's conversation for a party to

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -25,11 +26,9 @@ type WaitingPair struct {
 
 var pushWaits = `
 	from viewers viewer
-	join lateral ` + askrows.Seen("viewer.visibility", askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.ProjectKey, askrows.Question,
-	askrows.Open, askrows.IssueOpen, askrows.Turn, askrows.Person) + ` a on a.person = viewer.login
+	join lateral ` + askrows.Seen("viewer.visibility", askrows.ID, askrows.IssueKey, askrows.ProjectKey, askrows.Question,
+	askrows.Open, askrows.IssueOpen, askrows.Turn, askrows.Person, askrows.IssueTitle, askrows.DocumentSlug, askrows.DocumentName) + ` a on a.person = viewer.login
 	left join ` + askrows.SnoozedUnchecked + ` sn on sn.ask_id = a.id and sn.login = viewer.login
-	left join issues i on i.key = a.issue_key
-	left join artifacts ar on ar.id = a.artifact_id
 	where a.open and a.issue_open and ` + access.OpenClause("viewer.visibility")
 
 var pushViewerScope = `viewers as materialized (
@@ -41,7 +40,6 @@ func pushCredentialArgument(login string) (json.RawMessage, error) {
 	return access.CredentialArgument(model.Actor{Kind: "user", ID: login, Credential: &model.Credential{}})
 }
 
-// WaitingPairs reads the asks that count as waiting for the given people, across projects.
 func WaitingPairs(ctx context.Context, q store.Queryer, logins []string, now time.Time) ([]WaitingPair, error) {
 	if len(logins) == 0 {
 		return nil, nil
@@ -64,7 +62,7 @@ func WaitingPairs(ctx context.Context, q store.Queryer, logins []string, now tim
 		return nil, nil
 	}
 	rows, err := q.Query(ctx, `with `+pushViewerScope+`
-		select a.id::text, viewer.login, coalesce(a.project_key, ''), i.key, i.title, ar.slug, ar.name,
+		select a.id::text, viewer.login, coalesce(a.project_key, ''), a.issue_key, a.issue_title, a.document_slug, a.document_name,
 		       a.question, statement_timestamp(), a.turn, sn.snoozed_until`+pushWaits, credentials)
 	if err != nil {
 		return nil, err
@@ -73,14 +71,14 @@ func WaitingPairs(ctx context.Context, q store.Queryer, logins []string, now tim
 	var waiting []WaitingPair
 	for rows.Next() {
 		var pair WaitingPair
-		var count inboxCountRow
+		var count core.InboxCountRow
 		if err := rows.Scan(&pair.AskID, &pair.Login, &pair.ProjectKey, &pair.IssueKey, &pair.IssueTitle,
 			&pair.DocumentSlug, &pair.DocumentName, &pair.Question, &pair.AsOf,
 			&count.WaitingOn, &count.SnoozedUntil); err != nil {
 			return nil, err
 		}
 		count.WaitingOnPerson = pair.Login
-		if count.waitsOn(pair.Login, now) {
+		if count.WaitsOn(pair.Login, now) {
 			waiting = append(waiting, pair)
 		}
 	}
@@ -97,7 +95,7 @@ func AskWaitsOn(ctx context.Context, q store.Queryer, askID, login string, now t
 	if err != nil {
 		return false, err
 	}
-	count := inboxCountRow{WaitingOnPerson: login}
+	count := core.InboxCountRow{WaitingOnPerson: login}
 	err = q.QueryRow(ctx, `with `+pushViewerScope+`
 		select a.turn, sn.snoozed_until`+pushWaits+`
 		  and a.id = $2`, []json.RawMessage{credential}, askID).
@@ -105,5 +103,5 @@ func AskWaitsOn(ctx context.Context, q store.Queryer, askID, login string, now t
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
-	return err == nil && count.waitsOn(login, now), err
+	return err == nil && count.WaitsOn(login, now), err
 }
