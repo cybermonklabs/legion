@@ -1142,7 +1142,7 @@ It is wrong in eight windows:
 
 <!-- binding-move-windows:begin -->
 
-- `live-unseen-relay`: it misses a move whose earlier relay is still live and unseen: a process B that takes no lease, as one of an older build or whose NATS grant lacks the lease's bucket, finds no holder and reads a consumer that a process A recreated after B's start and has not yet pulled from, while A, whose binding is gone, still relays and resumes pulling beside B (an older build until its health probe, every 30 seconds, hears of the loss; a listener of this build until its receive term ends, and without a lease until it stops); A and B can then both take a receipt for one message, so delivered counts it twice while no move is counted.
+- `live-unseen-relay`: it misses a move whose earlier relay is still live and unseen: a process B finds no holder and reads a consumer that a process A recreated after B's start and has not yet pulled from, while A, whose binding is gone, still relays and resumes pulling beside B (an older build until its health probe, every 30 seconds, hears of the loss; a listener of this build until its receive term ends, and without a lease until it stops); A and B can then both take a receipt for one message, so delivered counts it twice while no move is counted.
 
 - `ended-recreated-undelivered`: it misses a move where another process relayed the session but the session's consumer was created after this process started, the first time or again, by any process, this one included, and had delivered nothing when this process's relay started, as when an ended process created or recreated it and ended before delivering from it.
 
@@ -1630,7 +1630,7 @@ A session leaves the gauge once its next registration's consumer call, a repair 
 `envoy_session_consumer_restarts_total` counts the restarts of session consumers (`consumerLooks`).
 The listener that relays a session counts one each time it finds that the session's consumer is not the one it last found, whoever made the new one, by whichever call, and whether or not that call got its answer.
 A consumer is known by its creation time.
-A listener relays a session while it holds its machine's binding and the session's entry names its machine, whether or not a relay of the session runs.
+A listener relays a session from the first bind of its receive term until that term ends, while the session's entry names its machine, whether or not a relay of the session runs.
 
 It looks at these points, each time at a read made under the session's lock that the look still holds, so the looks come in the order of their reads.
 The one read made without that lock is the list of the binding's gain, and a start takes the consumer from it only while no call of this listener on that consumer ended since the list began.
@@ -1883,7 +1883,6 @@ No local time stands in for either.
 Each successful bind publishes its values into the listener's evidence holder.
 The first bind of a receive term does so before `setOwned(true)`.
 The relay loop copies the evidence of that gain into each relay and run it starts.
-A bind within a term publishes its values too, and no gain follows it.
 A start record reads that copy, never the process's latest bind.
 A start judges its move once, after it read the session's consumer, and copies the inputs and the result into its record, so a later bind, a cleared session list or the old run's cancel changes neither the record nor the count, and holding the record's line delays neither the relay loop nor the count.
 Relay starts run apart from the bind, so a start that a gain made can be written after a later bind of the same process, and a relay's end after records of later relays.
@@ -1895,10 +1894,10 @@ The first successful subscription for a receive term sets relay ownership (`sess
 Ending the receive term clears ownership (`sessionRelays.setOwned(false)`).
 A receive term ends when its lease term does, or when the pod leaves the durable to wait it out (`leaveDurable`), which a policy correction that goes unanswered or crosses a reconnect also does.
 A health probe or rebind that keeps the durable leaves relay ownership as it is; a rebind updates the binding evidence.
-The probe binds again within the term where a read answers that the durable does not exist, or where two reads `durableProbeConfirm` apart both find it without a push-bound subscription on this listener's subject; a read that gets no answer changes nothing.
+The probe has the listener bind again (`resubscribe`) where a read answers that the durable does not exist, or where two reads `durableProbeConfirm` apart both find it without a push-bound subscription on this listener's subject; a read that gets no answer changes nothing.
 Before receiving, the pod waits out a push binding unless the lease record carries `stale_binding` and the durable has this build's policy.
 After a reconnect in place, another policy or another deliver subject ends the pod's subscription and relay ownership; it waits again under the same lease.
-On a replaced connection (`resubscribe`, `keepsDurable`), another policy or a push binding on another subject ends them in the same way.
+On that rebind, and on a replaced connection (`keepsDurable`), another policy or a push binding on another subject ends them in the same way.
 There, an unbound durable with this build's policy is bound again on the subject that it names, and the term goes on.
 Without a reconnect, the active holder can correct another build's policy without ending its subscription.
 For an unbound durable under another build's policy, the holder proves a subscription on a new deliver subject before moving the durable to it while correcting the policy.
