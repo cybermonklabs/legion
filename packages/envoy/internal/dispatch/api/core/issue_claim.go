@@ -306,10 +306,10 @@ func writeIssueClaim(ctx context.Context, tx pgx.Tx, key string, holder *model.A
 }
 
 func ClaimEvent(
-	eventType string, key string, actor model.Actor, after model.Issue,
+	kind model.EventPayload[model.IssueClaimEventPayload], key string, actor model.Actor, after model.Issue,
 	previous *model.IssueClaim, reason string, ancestors []string,
 ) model.Event {
-	return IssueOwner(key).Event(eventType, actor, model.IssueClaimEventPayload{
+	return kind.New(IssueOwner(key).Event("", actor, nil), actor, model.IssueClaimEventPayload{
 		Key:          key,
 		Status:       after.Status,
 		Repo:         after.Repo,
