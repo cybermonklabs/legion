@@ -28,7 +28,7 @@ previous_ref=refs/tags/legion-v$version
 previous_object=$(git show-ref --verify --hash -- "$previous_ref")
 previous=$(git rev-parse --verify "$previous_object^{commit}")
 if ! git merge-base --is-ancestor "$previous" "$candidate"; then
-  echo "Published daemon $previous_ref ($previous) is not an ancestor of the image commit $candidate." >&2
+  echo "Image commit $candidate does not contain the published daemon release legion-v$version ($previous). Merge main into its branch, or name a release the commit contains in rollback_target." >&2
   exit 1
 fi
 path=':(glob)packages/daemon/internal/store/migrations/*.up.sql'

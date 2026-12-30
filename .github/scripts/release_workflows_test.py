@@ -287,14 +287,6 @@ program=${0##*/}
 if [ -n "${DEPLOY_KEY+x}" ] && [ "$program ${1:-}" != 'release-push.sh push-pin' ]; then event exposed "$program"; exit 1; fi
 case $program in
   release-plan.sh)
-    if [ "$1" = --previous-only ]; then
-      while IFS='|' read -r prefix version previous rest; do
-        [ "$prefix" = "$2" ] || continue
-        printf '%s\n' "$previous"
-        exit 0
-      done <<< "$FIXTURE_PLANS"
-      exit 1
-    fi
     printf '%q ' "$@" >> "$EVENTS.plans"; printf '\n' >> "$EVENTS.plans"
     if [ "${REAL_PLAN:-false}" = true ] && [ "$1" = pi-envoy-v ]; then
       exec "$REAL_SCRIPTS/release-plan.sh" "$@"
@@ -306,6 +298,15 @@ case $program in
       printf 'skip=%s\nsuperseded=%s\nversion=%s\nprevious=%s\nnotes=%s\n' "$skip" "$superseded" "$version" "$previous" "$notes"
       [ -z "$version" ] || printf 'tag=%s%s\n' "$prefix" "$version"
       case " $* " in *' --npm '*) printf 'resolved_version=%s\n' "$resolved" ;; esac
+      exit 0
+    done <<< "$FIXTURE_PLANS"
+    exit 1 ;;
+  release-rollback-target.sh)
+    event rollback-target "$1" "$(<.fixture-revision)" "$(<"$2/.fixture-revision")" "${3:-}"
+    while IFS='|' read -r prefix version previous rest; do
+      [ "$prefix" = "$1" ] || continue
+      target=${3#"$1"}
+      printf 'version=%s\n' "${target:-$previous}" >> "$GITHUB_OUTPUT"
       exit 0
     done <<< "$FIXTURE_PLANS"
     exit 1 ;;
@@ -583,7 +584,7 @@ class ReleaseFixtures:
             "plan", "create", "publish-npm", "push", "build-legion", "smoke-legion", "pi-envoy-version",
             "pi-legion-version", "claude-envoy-version", "claude-envoy-check-packed", "codex-envoy-check-packed",
             "build-agent-secrets", "build-envoy-infra", "publish-index", "registry-image", "npm-package-exists", "pi-dispatch-manifest",
-            "check-daemon-rollback",
+            "check-daemon-rollback", "rollback-target",
         )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", provider / "build.sh", dist_archive] + [
             self.seed / "bin" / name for name in ("go", "docker", "skopeo", "gh", "npm", "bazel")
         ]:
@@ -756,7 +757,7 @@ class WorkflowRun:
                  unplanned=(), answers=None, failures=(), event="push", ref="refs/heads/main", cancel_after=None,
                  plant=None, action="", schema="same", recorded=PROVIDER_IDENTITY, real_plan=False,
                  on_before_job=None, on_after_job=None, on_before_step=None, versions=None, source_commit="",
-                 judge_failure="", unnoted=(), workflow_ref="", rollback_refused=False):
+                 judge_failure="", unnoted=(), workflow_ref="", rollback_refused=False, rollback_target=""):
         self.name, self.world = name, world
         self.sha = sha or world.source_sha
         self.failures = set(failures)
@@ -764,7 +765,7 @@ class WorkflowRun:
         self.event, self.ref, self.cancel_after, self.cancelled = event, ref, cancel_after, False
         self.on_before_job, self.on_after_job = on_before_job or {}, on_after_job or {}
         self.on_before_step = on_before_step or {}
-        self.inputs = {"source_commit": source_commit, "request_id": ""} if event == "workflow_dispatch" else {}
+        self.inputs = {"source_commit": source_commit, "request_id": "", "rollback_target": rollback_target} if event == "workflow_dispatch" else {}
         self.root = world.root / f"run-{name}"
         self.root.mkdir()
         self.events, self.planned = self.root / "events", self.root / "events.plans"
@@ -1091,7 +1092,7 @@ class WorkflowRun:
             self.record("contract-stamp", job_id)
             return True, {"stamp": "v1:fixture"}
         elif "run" in step and (kind != "build" or re.search(
-            r"scripts/(release-(plan|build|smoke|check-daemon-rollback|\w+-\w+-(version|check-packed)|pi-dispatch-manifest\.sh)|repo-paths|check-loadtest-image)"
+            r"scripts/(release-(plan|build|smoke|check-daemon-rollback|rollback-target|\w+-\w+-(version|check-packed)|pi-dispatch-manifest\.sh)|repo-paths|check-loadtest-image)"
             r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|TestIntakeImageInventory|\bgh\b", step["run"]
         )) and key != "go":
             values = {name: string(value) for name, value in (ctx["env"] | {

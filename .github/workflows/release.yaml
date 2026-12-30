@@ -14,6 +14,11 @@ on:
       request_id:
         description: Optional identifier to find this run.
         type: string
+      rollback_target:
+        description: >-
+          Optional daemon release tag, such as legion-v1.2.3, that source_commit contains. The rollback check
+          then qualifies the image for publication against this release, not the newest published one.
+        type: string
 
 permissions: {}
 cache-mode: read
@@ -92,14 +97,6 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      - name: Select the published rollback target for the test image
-        id: previous
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version=$(.github/scripts/release-plan.sh --previous-only legion-v)
-          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.image_source.outputs.commit }}
@@ -107,6 +104,13 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+      - name: Select the published rollback target for the test image
+        id: previous
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLLBACK_TARGET: ${{ inputs.rollback_target }}
+        run: .github/scripts/release-rollback-target.sh legion-v .rollback-source "$ROLLBACK_TARGET"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: packages/daemon/go.mod
