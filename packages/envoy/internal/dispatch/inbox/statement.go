@@ -600,7 +600,7 @@ func buildThreadParts(sh shape, login, visibility string) []string {
 		`array(select row(listed.*) from (
 				with recursive page as (
 					select kept.thread_id, kept.kind, kept.replied_at, kept.dismissed_at, kept.last_reply_id,
-					       kept.issue_key, kept.artifact_id, kept.read_through, kept.project_key, kept.unread, kept.version
+					       kept.issue_key, kept.artifact_id, kept.read_through, kept.project_key, kept.unread, kept.version, kept.muted
 					from user_threads kept
 					where kept.login = ` + login + ` and kept.thread_id = any(` + pageThreads + `)
 				),` + bindFragment(inboxsql.MyRepliesPageRestFor("$2"), login, visibility) + `

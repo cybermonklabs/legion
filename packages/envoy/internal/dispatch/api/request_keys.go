@@ -164,6 +164,9 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		case prepared.runRefused:
 			s.answerRefusedRun(w, r, mounted, prepared, route)
 			return
+		case prepared.newRefused != nil:
+			s.answerRefusedNewWrite(w, r, mounted, prepared, route)
+			return
 		case prepared.inFlight:
 			s.answerDrainedRepeat(w, r, mounted, prepared, route)
 			return
@@ -355,6 +358,7 @@ type preparedKeyedRequest struct {
 	requestURL   *url.URL
 	login, key   string
 	runRefused   bool
+	newRefused   *core.ApiError
 	inFlight     bool
 	bodiless     bool
 	body         *core.KeyedBody
@@ -427,18 +431,23 @@ func (s *server) prepareKeyedBody(
 			return r, prepared, false
 		}
 		prepared.login = requestKeyLogin(caller, human)
-		var err error
-		prepared.inFlight, err = s.requestKeyInFlight(r.Context(), prepared.login, key)
-		if err != nil {
-			w.Header().Set(contracts.IdempotencyKeyHeader, key)
-			s.RefuseKeyed(w, r, route, err, nil)
-			return r, prepared, false
+		if mounted.RefuseNewKeyedWrite != nil {
+			prepared.newRefused = mounted.RefuseNewKeyedWrite()
+		}
+		if prepared.newRefused == nil {
+			var err error
+			prepared.inFlight, err = s.requestKeyInFlight(r.Context(), prepared.login, key)
+			if err != nil {
+				w.Header().Set(contracts.IdempotencyKeyHeader, key)
+				s.RefuseKeyed(w, r, route, err, nil)
+				return r, prepared, false
+			}
 		}
 	}
 	if prepared.bodiless {
 		r.Body = http.NoBody
 	}
-	if !prepared.runRefused {
+	if !prepared.runRefused && prepared.newRefused == nil {
 		r.Body, prepared.stopCounting = s.Receiving.Start(prepared.login, key, r.Body, r.ContentLength)
 	}
 	r = r.WithContext(context.WithValue(r.Context(), preparedKeyedRequestKey{}, prepared))
@@ -451,7 +460,7 @@ func (s *server) prepareKeyedBody(
 		}
 	}
 	established, refusal := true, error(nil)
-	if prepared.inFlight || prepared.runRefused {
+	if prepared.inFlight || prepared.runRefused || prepared.newRefused != nil {
 		established, refusal = s.discardKeyedRequest(w, r, mounted, wildcards, prepared, inspect)
 	} else {
 		digest := sha256.New()
@@ -876,6 +885,16 @@ func (s *server) answerDrainedRepeat(w http.ResponseWriter, r *http.Request, mou
 func (s *server) answerRefusedRun(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, prepared *preparedKeyedRequest, route core.KeyedRoute) {
 	s.answerFromKeyAlone(w, r, mounted, prepared, route, func(w http.ResponseWriter, _ bool, _ json.RawMessage) {
 		writeGoingRequestNotFound(w, r)
+	})
+}
+
+func (s *server) answerRefusedNewWrite(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, prepared *preparedKeyedRequest, route core.KeyedRoute) {
+	s.answerFromKeyAlone(w, r, mounted, prepared, route, func(w http.ResponseWriter, stopped bool, _ json.RawMessage) {
+		if stopped {
+			s.RefuseKeyed(w, r, route, core.Errorf(apicode.RequestBodyUnreadable, "could not read the request body"), nil)
+			return
+		}
+		s.RefuseKeyed(w, r, route, prepared.newRefused, nil)
 	})
 }
 
