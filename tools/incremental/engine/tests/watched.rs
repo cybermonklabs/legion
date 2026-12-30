@@ -1072,3 +1072,20 @@ fn a_whole_path_of_a_program_that_the_plug_in_answers_for_holds_the_unit_in_its_
     assert_eq!(said.get("started").map(String::as_str), Some("ran"), "{said:?}");
     assert_ne!(said.get("plain").map(String::as_str), Some("ran"), "the control: it knows no whole path: {said:?}");
 }
+
+/// The load program has a recorder of its own in this engine, and the kernel gives the orphans of both to the engine. One that
+/// the load made while a unit was at work is no process that the unit left running.
+#[test]
+fn a_process_that_the_load_program_left_running_was_not_left_by_a_unit() {
+    let project = Project::new(&["loads", "one=shell:sleep 1; cat a.txt"], &["--watch"]);
+    project.scratch.write("a.txt", "one");
+    let load = r#"echo '{"plugin": {"speaks": 3, "name": "marked", "version": "1"}}'
+(while :; do (sleep 2 &); sleep 0.1; done) < /dev/null > /dev/null 2>&1 &
+while read -r request; do echo '{"answers": []}'; done
+kill $!
+"#;
+    project.scratch.write("load.sh", load);
+    assert_eq!(project.ran(), ["one"]);
+    assert_eq!(project.records("one")[0]["complete"], json!(true));
+    assert_eq!(project.ran(), NONE);
+}
