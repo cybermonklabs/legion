@@ -275,7 +275,7 @@ A database that ranks with the built-in text search moves to BM25 once its serve
 
 2. Restart the server, then restart every process of Dispatch.
    The boot creates the extension.
-   Where its login may not, the boot logs `CREATE EXTENSION pg_textsearch`, which an administrator runs in Dispatch's database before one more restart of every process.
+   Where its login may not, the boot logs `CREATE EXTENSION pg_textsearch WITH SCHEMA public`, which an administrator runs in Dispatch's database before one more restart of every process.
    Where the server refuses the extension for another reason, such as a lock timeout, the boot's line `dispatch: keyword search ranks with PostgreSQL's built-in text search` gives the refusal as its `reason`: mend that, then restart Dispatch again.
 
 3. The boot logs `dispatch: keyword search ranks with BM25`, and Dispatch builds the BM25 indexes.
