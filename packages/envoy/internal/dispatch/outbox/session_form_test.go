@@ -163,16 +163,24 @@ func TestACopyIsNamedByItsDocumentsProject(t *testing.T) {
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestACopyForASessionThatTheFormCannotNameStaysOnItsAgentSubjectWithOneWarning(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
+	oweRequest := func(t *testing.T, rig *roleRig, payload map[string]any) model.Event {
+		t.Helper()
+		seedIssue(t, rig.database, "T-1", nil)
+		request := unsubscribeEvent("subscription.remove_requested", alice, payload)
+		request.IssueKey = new("T-1")
+		return appendEvent(t, rig.database, rig.broker, request)
+	}
 	for _, tc := range []struct {
 		name, session string
 		owe           func(t *testing.T, rig *roleRig, session string) model.Event
 	}{
 		{"the event's own copy", "ses~x", func(t *testing.T, rig *roleRig, session string) model.Event {
 			t.Helper()
-			seedIssue(t, rig.database, "T-1", nil)
-			request := unsubscribeEvent("subscription.remove_requested", alice, map[string]any{"session_id": session})
-			request.IssueKey = new("T-1")
-			return appendEvent(t, rig.database, rig.broker, request)
+			return oweRequest(t, rig, map[string]any{"session_id": session})
+		}},
+		{"a copy that is too large whole", "ses~x", func(t *testing.T, rig *roleRig, session string) model.Event {
+			t.Helper()
+			return oweRequest(t, rig, map[string]any{"session_id": session, "note": strings.Repeat("a", 1<<20)})
 		}},
 		{"a role's forward", strings.Repeat("s", native.NativeSessionIDMaxBytes+1), func(t *testing.T, rig *roleRig, session string) model.Event {
 			t.Helper()
