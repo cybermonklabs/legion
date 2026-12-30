@@ -347,6 +347,7 @@ _MANAGED_PERSON_POD_TESTS = [
     "TestEngineeringRolePodEnrollment",
     "TestManagedPersonPodDistinguishesDirectAndPlacedLaunches",
     "TestManagedPersonPodNeedsWorkerProtection",
+    "TestManagedPersonPodNeedsEveryProtectionPin",
     "TestManagedPersonPodRechecksCredentialDeliveryAndRenewal",
     "TestManagedPersonPodOwnerRequiresCurrentVerifiedSignIn",
     "TestManagedPersonPodAirlockRechecksCachedAndRemintedValues",

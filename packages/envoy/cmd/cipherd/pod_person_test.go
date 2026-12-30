@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -157,6 +158,105 @@ func TestManagedPersonPodNeedsWorkerProtection(t *testing.T) {
 		"enroll", "--pod", "--pod-token-file", tokenFile, "--out", session.keyDir)
 	if code == 0 || strings.TrimSpace(stdout) != "" || !strings.Contains(stderr, "MANAGED_POD_UNVERIFIED") {
 		t.Fatalf("enroll without worker protection exited %d, stdout %q, stderr %q; want MANAGED_POD_UNVERIFIED and no enrollment", code, stdout, stderr)
+	}
+}
+
+func TestManagedPersonPodNeedsEveryProtectionPin(t *testing.T) {
+	t.Parallel()
+	t.Run("settings that pin no service proxy policy", func(t *testing.T) {
+		issuer := oidctest.New(t)
+		google := startFakeGoogle(t)
+		worker := podperson.ManagedSettings{
+			API: podpersontest.New().Serve(t, requesterMintedToken), Audience: personPodAudience, Namespaces: []string{"engineering"},
+			NamePrefix: "test-", ClassAnnotation: "example.com/class", ClassValue: "personal", OwnerAnnotation: "example.com/owner",
+			LauncherAnnotation: "example.com/launcher", OwnerIssuer: managedFixtureIssuer, SessionLabel: "example.com/session",
+		}
+		for _, name := range []string{"launch", "session", "streams"} {
+			worker.Protection = append(worker.Protection, podperson.ProtectionPin{
+				Policy:  podperson.ResourcePin{Name: name, UID: name + "-uid", Generation: 2},
+				Binding: podperson.ResourcePin{Name: name + "-binding", UID: name + "-binding-uid", Generation: 2},
+			})
+		}
+		settings, err := json.Marshal(map[string]podperson.ManagedSettings{podPersonCluster: worker})
+		if err != nil {
+			t.Fatal(err)
+		}
+		binary, giveUp := brokerGivingUp(t)
+		broker := startBroker(t, brokerOptions{Binary: binary, NoWaitForListening: true, Env: append([]string{
+			giveUp,
+			"BROKER_DATABASE_URL=" + storetest.URL(t),
+			"BROKER_LISTEN_ADDR=127.0.0.1:0",
+			"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+			"BROKER_SECRETS_STORE=memory",
+			"BROKER_MEMORY_SECRETS_FILE=" + emptyMemoryFile(t),
+			"BROKER_K8S_OIDC_ISSUER=" + podPersonCluster + "=" + issuer.URL(),
+			"BROKER_K8S_OIDC_AUDIENCE=" + personPodAudience,
+			"BROKER_PERSON_ROSTER_GROUPS=engineering=" + podPersonEngineering,
+			"BROKER_PERSON_POD_ISSUER=" + podPersonCluster,
+			"BROKER_PERSON_POD_API=" + worker.API,
+			"BROKER_PERSON_POD_ACCOUNT=" + podPersonClusterReader,
+			"BROKER_PERSON_DOMAIN=example.com",
+			"BROKER_DIRECTORY_ACCOUNT=" + podPersonGroupReader,
+			"BROKER_DIRECTORY_URL=" + startPodPersonDirectory(t),
+			"BROKER_MANAGED_PERSON_PODS=" + string(settings),
+		}, google.env()...)})
+		testwait.Until(t, "the broker to refuse its settings or begin serving", func() (string, bool) {
+			select {
+			case <-broker.Exited:
+				return broker.Log(), true
+			default:
+			}
+			return broker.Log(), len(recordsWith(broker.Log(), "broker listening", nil)) != 0
+		})
+		select {
+		case <-broker.Exited:
+		default:
+			t.Fatal("the broker served with settings that pin no service proxy policy; want it to refuse them at start")
+		}
+		refusals := recordsWith(broker.Log(), "broker: fatal", nil)
+		var refusal string
+		if len(refusals) == 1 {
+			refusal, _ = refusals[0]["error"].(string)
+		}
+		if broker.Cmd.ProcessState.Success() || !strings.Contains(refusal, "BROKER_MANAGED_PERSON_PODS") || !strings.Contains(refusal, "protection") {
+			t.Fatalf("the broker ended with %d refusals, the last %q; want one refusal of BROKER_MANAGED_PERSON_PODS naming its protection:\n%s", len(refusals), refusal, broker.Log())
+		}
+	})
+	b := startManagedPersonPodBroker(t, []memory.Secret{
+		requesterRow(personPodSecret, personPodPerson, policy.TierAgent, personPodSecretValue, nil),
+	})
+	pod := b.enrol(b.oldToken, b.live.podUID)
+	grant := b.ask(pod, personPodSecret)
+	if grant.State != "granted" || grant.GrantID == nil {
+		t.Fatal("the verified owner's Pod did not get an immediate grant")
+	}
+	renewPath := "/v1/enrollments/" + pod.enrollmentID + "/renew"
+	for _, row := range []struct {
+		name   string
+		change func(*managedFixture)
+	}{
+		{"service proxy policy missing", func(next *managedFixture) { next.absent = "service-proxy" }},
+		{"service proxy binding missing", func(next *managedFixture) { next.absent = "service-proxy-binding" }},
+		{"service proxy binding reduced to warn", func(next *managedFixture) { next.warns = "service-proxy-binding" }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			next := b.live
+			row.change(&next)
+			b.state.Store(&next)
+			defer b.state.Store(&b.live)
+			if status, body := b.release(pod.key, pod.enrollmentID, *grant.GrantID, b.oldToken); status != http.StatusForbidden || strings.Contains(string(body), personPodSecretValue) {
+				t.Errorf("credential delivery with the %s returned %d; want 403 with no value", row.name, status)
+			}
+			if status, _ := b.signed(pod, renewPath, map[string]string{"pod_token": b.oldToken}); status != http.StatusForbidden {
+				t.Errorf("renewal with the %s returned %d; want 403", row.name, status)
+			}
+		})
+	}
+	if status, body := b.release(pod.key, pod.enrollmentID, *grant.GrantID, b.oldToken); status != http.StatusOK || !strings.Contains(string(body), personPodSecretValue) {
+		t.Fatalf("credential delivery once the worker enforces its protection again returned %d; want its value", status)
+	}
+	if status, body := b.signed(pod, renewPath, map[string]string{"pod_token": b.oldToken}); status != http.StatusOK {
+		t.Fatalf("renewal once the worker enforces its protection again returned %d %s; want 200", status, body)
 	}
 }
 
@@ -509,6 +609,8 @@ type managedFixture struct {
 	workspace         string
 	class             string
 	action            string
+	absent            string
+	warns             string
 	managerUID        string
 	workloadUID       string
 	workloadOwnerUID  string
@@ -585,11 +687,21 @@ func managedFixtureAPI(t *testing.T, current *atomic.Pointer[managedFixture], to
 		default:
 			const admission = "/apis/admissionregistration.k8s.io/v1/"
 			group, name, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, admission), "/")
-			if r.Method != http.MethodGet || name == "" ||
-				!slices.Contains([]string{"launch", "session", "streams", "launch-binding", "session-binding", "streams-binding"}, name) {
+			if r.Method != http.MethodGet || name == "" || !slices.Contains([]string{
+				"launch", "session", "streams", "service-proxy", "launch-binding", "session-binding", "streams-binding", "service-proxy-binding",
+			}, name) {
 				t.Errorf("the broker called an unexpected worker path %s %s", r.Method, r.URL.Path)
 				w.WriteHeader(http.StatusBadRequest)
 				return
+			}
+			if name == snapshot.absent {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"kind":"Status","reason":"NotFound"}`))
+				return
+			}
+			action := snapshot.action
+			if name == snapshot.warns {
+				action = "Warn"
 			}
 			meta := map[string]any{"name": name, "uid": name + "-uid", "generation": 2}
 			switch group {
@@ -599,7 +711,7 @@ func managedFixtureAPI(t *testing.T, current *atomic.Pointer[managedFixture], to
 			case "validatingadmissionpolicybindings":
 				encode(map[string]any{"apiVersion": strings.TrimSuffix(strings.TrimPrefix(admission, "/apis/"), "/"),
 					"kind": "ValidatingAdmissionPolicyBinding", "metadata": meta, "spec": map[string]any{
-						"policyName": strings.TrimSuffix(name, "-binding"), "validationActions": []string{snapshot.action},
+						"policyName": strings.TrimSuffix(name, "-binding"), "validationActions": []string{action},
 					}})
 			default:
 				t.Errorf("the broker called an unexpected worker API group %s", group)
