@@ -1,14 +1,16 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import type { Comment } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ThreadList } from "./ThreadList";
+import type { CommentActionFailure } from "./useCommentActionQueue";
 import type { Thread } from "./useMarginItems";
 
 beforeAll(async () => {
@@ -163,6 +165,47 @@ test("a refused action on a thread folded under Resolved stays in sight while Re
     view.unmount();
   }
 });
+
+test.each([
+  { anchored: true, from: "beside its text", showResolved: false, shows: "folded" },
+  { anchored: true, from: "beside its text", showResolved: true, shows: "open" },
+  { anchored: false, from: "in Discussion", showResolved: false, shows: "folded" },
+])(
+  "a refused thread $from takes the focus along when its decision moves it under Resolved, $shows",
+  ({ anchored, showResolved }) => {
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const drawn = (decided: boolean): Thread => {
+      const root: Comment = {
+        ...comment("open", "Comment open", decided),
+        suggestion: { accepted: decided ? false : null, replace_with: "Replacement" },
+      };
+      const anchor = anchored ? root.anchor : null;
+      return { ...thread("open", decided), anchor, root: { comment: root, kind: "comment" } };
+    };
+    const refused: CommentActionFailure = {
+      decided: true,
+      id: "open",
+      message: "This suggestion was already decided.",
+      retryable: false,
+    };
+    const actionFailures = new Map([[refused.id, refused]]);
+    const view = renderList({ actionFailures, showResolved, threads: [drawn(false)] });
+    try {
+      const reply = within(screen.getByTestId("margin-comment-open")).getByRole("button", {
+        name: "Cancel reply",
+      });
+      act(() => reply.focus());
+      view.rerender(
+        list({ actionFailures, resolvedThreads: [drawn(true)], showResolved, threads: [] })
+      );
+      expect(reply.isConnected).toBe(false);
+      expect(screen.getByTestId("margin-comment-open")).toHaveFocus();
+    } finally {
+      view.unmount();
+      stopFocusFixup();
+    }
+  }
+);
 
 test("a refused thread under an open Resolved is drawn once", () => {
   const view = renderList({

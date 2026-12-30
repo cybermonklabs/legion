@@ -1078,7 +1078,8 @@ test("an Accept refused in the margin is said on its card while Resolved is fold
     await expect(accept).toBeVisible();
     await rejectSuggestion(suggestion.id, { login: "bob" });
 
-    await accept.click();
+    await accept.focus();
+    await page.keyboard.press("Enter");
     await expect(
       page.getByTestId("margin-sheet").getByRole("button", { name: "Resolved (1)" })
     ).toHaveAttribute("aria-expanded", "false");
@@ -1088,6 +1089,7 @@ test("an Accept refused in the margin is said on its card while Resolved is fold
     ).toBeVisible();
     await expect(card).toContainText("This suggestion was already decided.");
     await expect(accept).toHaveCount(0);
+    await expect(card, "the focus follows the card under Resolved").toBeFocused();
   } finally {
     await alice.close();
   }

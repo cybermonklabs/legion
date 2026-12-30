@@ -1,11 +1,14 @@
 import { DisclosureButton } from "@legion/design/ui";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useMemo, useRef } from "react";
 
+import { ownStopOf } from "../../components/focus-place";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { useCardStack } from "./card-stack";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
+import { cardInMargin } from "./useCardHold";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import {
   type MarginItemAction,
@@ -124,6 +127,14 @@ export function ThreadList({
     anchorElementFor
   );
 
+  const list = useRef<HTMLDivElement>(null);
+  const cardMoved = useFocusHandOff((left) => {
+    const key = left.dataset.threadPlace;
+    const moved =
+      list.current === null || key === undefined ? null : cardInMargin(list.current, key);
+    return moved === null ? undefined : ownStopOf(moved);
+  });
+
   const card = (thread: Thread, composerClassName?: string) => (
     <ThreadCard
       actionFailure={actionFailures.get(thread.key)}
@@ -151,7 +162,7 @@ export function ThreadList({
   );
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3" ref={list}>
       {anchored.length === 0 ? null : (
         <section
           aria-label="Anchored comments"
@@ -162,24 +173,29 @@ export function ThreadList({
           }}
         >
           {anchored.map((thread) => (
-            <div
-              key={thread.key}
-              ref={cardRef(thread.key)}
-              style={{
-                left: 0,
-                position: "absolute",
-                right: 0,
-                top: topOf(thread.key),
-              }}
-            >
-              {card(thread)}
+            <div data-thread-place={thread.key} key={thread.key} ref={cardMoved}>
+              <div
+                ref={cardRef(thread.key)}
+                style={{
+                  left: 0,
+                  position: "absolute",
+                  right: 0,
+                  top: topOf(thread.key),
+                }}
+              >
+                {card(thread)}
+              </div>
             </div>
           ))}
         </section>
       )}
       {discussion.length === 0 ? null : (
         <section aria-label="Discussion" className="space-y-3">
-          {discussion.map((thread) => card(thread))}
+          {discussion.map((thread) => (
+            <div data-thread-place={thread.key} key={thread.key} ref={cardMoved}>
+              {card(thread)}
+            </div>
+          ))}
         </section>
       )}
       {resolvedThreads.length + foldedAskCount === 0 ? null : (

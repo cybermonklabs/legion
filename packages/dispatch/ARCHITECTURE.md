@@ -85,6 +85,7 @@ Each concern goes through one module (paths under `web/src/`):
   An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing, except where a read or another person takes a thread card's reply box or its failed action's line away while the focus is in it.
   The focus then goes to the card, open or folded (`features/margin/ThreadCard.tsx`); from such a line it goes in the Threads tab to the turn (`features/issue-threads/ThreadActions.tsx`), and in the issue page's facts to Resolve or Reopen, else to Pin (`features/issue-page/FocusedNodeFacts.tsx`).
   Where the reader's own press takes one of them away from a card or a turn, that press places the focus (`causedByReader`).
+  Where the margin's list moves a card (`features/margin/ThreadList.tsx`), a focus in it goes along to its new place while the card is drawn there.
 
 ## Layout
 
