@@ -145,11 +145,6 @@ function isDuplicateCandidate(value: unknown): value is DuplicateCandidate {
   );
 }
 
-function duplicateCandidates(error: DispatchServiceError): DuplicateCandidate[] {
-  if (error.candidates === undefined || !error.candidates.every(isDuplicateCandidate)) throw error;
-  return error.candidates;
-}
-
 function advancesRevisionAnswer(issueKey: string, answer: unknown, unsettled: boolean): string {
   if (!dispatchAnswered(answer, 409) || answer.code !== "ADVANCES_REVISION") return "";
   const read = commandLine("dispatch_read", { issue: issueKey });
@@ -241,52 +236,28 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
     };
     return withWriteRecipients(result, created);
   } catch (error) {
-    if (
-      error instanceof DispatchWriteUnsettledError &&
-      error.last instanceof DispatchServiceError &&
-      error.last.code === "POSSIBLE_DUPLICATE" &&
-      error.last.candidates !== undefined
-    ) {
-      const candidates = duplicateCandidates(error.last);
-      throw unsettledWithAccount(
-        error,
-        "The issue creation may have taken effect.",
-        ...candidates.map(({ key, status, title }) => `${key} [${status}] ${title}`),
-        rawWriteReadBack({
-          method: "POST",
-          path: "/api/v1/issues",
-          body: JSON.stringify({ project, title, external }),
-        })
-      );
-    }
-    if (error instanceof DispatchWriteUnsettledError) {
-      throw unsettledWithAccount(
-        error,
-        "The issue creation may have taken effect.",
-        rawWriteReadBack({
-          method: "POST",
-          path: "/api/v1/issues",
-          body: JSON.stringify({ project, title, external }),
-        })
-      );
-    }
-    if (!(error instanceof DispatchServiceError) || error.code !== "POSSIBLE_DUPLICATE") {
-      throw error;
-    }
-    const candidates = duplicateCandidates(error);
-    return {
-      text: [
-        `Not created: "${title}" is a near copy of an open issue.`,
-        ...candidates.map((candidate) => {
-          const href = linkFor(candidate.href, linkBase);
-          return `${candidate.key} [${candidate.status}] ${candidate.title} → ${href}`;
-        }),
-        "Read each issue above. If one is the same work, fold this into it by the duplicate rule of skill://using-dispatch.",
-        "If none is, run dispatch issue again with --force, and write in the new issue's spec why it is not each issue named here.",
-      ].join("\n"),
-      details: { duplicates: candidates },
-      refused: true,
-    };
+    const unsettled = unsettledWrite(error);
+    if (unsettled === undefined) throw error;
+    const answer = unsettled.last;
+    const candidates =
+      dispatchAnswered(answer, 409) &&
+      answer.code === "POSSIBLE_DUPLICATE" &&
+      Array.isArray(answer.candidates) &&
+      answer.candidates.every(isDuplicateCandidate)
+        ? answer.candidates
+        : [];
+    throw unsettledWithAccount(
+      unsettled,
+      "The issue creation may have taken effect.",
+      ...candidates.map(
+        ({ key, status, title, href }) => `${key} [${status}] ${title} → ${linkFor(href, linkBase)}`
+      ),
+      rawWriteReadBack({
+        method: "POST",
+        path: "/api/v1/issues",
+        body: JSON.stringify({ project, title, external }),
+      })
+    );
   }
 }
 
@@ -416,7 +387,11 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     const revisionClause = advancesRevisionAnswer(issueKey, answered, unsettled !== undefined);
     if (closingNote === undefined) {
       if (unsettled !== undefined) {
-        throw unsettledWithAccount(unsettled, taken, revisionClause || read);
+        const fold =
+          foldedInto === undefined || fence === undefined
+            ? ""
+            : `If the read shows the fold is still needed and the sequence is unchanged, keep --expected-sequence ${fence} on the same fold.`;
+        throw unsettledWithAccount(unsettled, taken, revisionClause || read, fold);
       }
       throw refusalWithCode(error, taken, revisionClause);
     }

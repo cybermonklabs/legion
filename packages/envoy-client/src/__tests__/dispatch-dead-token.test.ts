@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { settled } from "@legion/test-fixtures/wait";
 import { routeAnswer } from "../../test/route-answers";
 import { brokerCredential } from "../broker-credential";
-import { DispatchClient } from "../dispatch-http";
+import { DispatchClient, DispatchWriteUnsettledError } from "../dispatch-http";
 import { brokerStandIns } from "./broker-stand-ins";
 
 const { podEnvironment, servers, stubBroker } = brokerStandIns("dispatch-dead-token");
@@ -50,7 +50,7 @@ test.each([
   ],
 ] as const)(
   "%s whose token is dead while the host moves to a warm session drops the dead token alone",
-  async (_, call, answer) => {
+  async (kind, call, answer) => {
     const broker = stubBroker(900);
     let session = "ses-two";
     const dispatch = deadFirst(() => {
@@ -61,13 +61,21 @@ test.each([
     const warm = (await credential.headers("GET", url)).Authorization;
     session = "ses-one";
 
-    await settled<unknown>(
-      "the call whose first token is dead",
-      call(new DispatchClient(dispatch.url, credential, fetch))
-    );
+    const client = new DispatchClient(dispatch.url, credential, fetch);
+    if (kind === "a read") {
+      await settled<unknown>("the read whose first token is dead", call(client));
+      expect(dispatch.presented).toEqual([broker.trades[1]?.token, broker.trades[0]?.token]);
+    } else {
+      const error = await settled<unknown>(
+        "the write whose first token is dead",
+        call(client).catch((caught: unknown) => caught)
+      );
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+      expect(error).toMatchObject({ status: 401, code: "BROKER_TOKEN_NOT_ACTIVE", attempts: 1 });
+      expect(dispatch.presented).toEqual([broker.trades[1]?.token]);
+    }
 
     expect(broker.trades.map((trade) => trade.form.get("session"))).toEqual(["ses-two", "ses-one"]);
-    expect(dispatch.presented).toEqual([broker.trades[1]?.token, broker.trades[0]?.token]);
     expect((await credential.headers("GET", url)).Authorization).toBe(warm);
     expect(broker.trades).toHaveLength(2);
     session = "ses-one";

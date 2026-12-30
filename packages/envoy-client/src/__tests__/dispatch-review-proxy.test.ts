@@ -8,7 +8,6 @@ import {
   DISPATCH_WRITE_RETRY,
   DispatchClient,
   DispatchServiceError,
-  DispatchUnreachableError,
   type DispatchWriteRetry,
   DispatchWriteUnsettledError,
 } from "../dispatch-http";
@@ -131,17 +130,17 @@ test("a Dispatch URL the approve route does not reach sends nothing", async () =
   }
 });
 
-test("Dispatch's own refusal of a review through the proxy (no proxy headers) is Dispatch's answer, without the placeholder", async () => {
+test("a typed review response without proxy proof retains its status and details", async () => {
   const fetchImpl = recordingFetch(403, { code: "NOT_ALLOWED", error: "not allowed by rule" });
   const client = new DispatchClient("https://dispatch.example", credential(ROUTE), fetchImpl);
   const refused = await client.reviewArtifact("artifact-1", 3, { state: "approved" }).then(
     () => null,
     (error: unknown) => error
   );
-  expect(refused).toBeInstanceOf(DispatchServiceError);
-  const refusal = refused as DispatchServiceError;
-  expect([refusal.code, refusal.status, refusal.fromDispatch]).toEqual(["NOT_ALLOWED", 403, true]);
-  expect(refusal.message).not.toContain(PLACEHOLDER);
+  const outcome = expectUnknownReview(refused, fetchImpl.sent, 403);
+  expect(outcome).toMatchObject({ code: "NOT_ALLOWED", last: { fromDispatch: true } });
+  expect(outcome.message).toContain("not allowed by rule");
+  expect(fetchImpl.sent).toHaveLength(1);
 });
 
 const NO_WAIT: DispatchWriteRetry = {
@@ -151,6 +150,25 @@ const NO_WAIT: DispatchWriteRetry = {
 };
 
 const WRITE_ATTEMPTS = 5;
+
+function expectUnknownReview(
+  outcome: unknown,
+  sent: readonly Sent[],
+  status: number | undefined
+): DispatchWriteUnsettledError {
+  expect(outcome).toBeInstanceOf(DispatchWriteUnsettledError);
+  const unsettled = outcome as DispatchWriteUnsettledError;
+  expect(unsettled).toMatchObject({ status, attempts: sent.length });
+  expect(unsettled.key).toBeString();
+  expect(sent.map(({ init }) => new Headers(init.headers).get("Idempotency-Key"))).toEqual(
+    Array(sent.length).fill(unsettled.key)
+  );
+  expect(unsettled.message).toContain("read the write back");
+  expect(unsettled.message).not.toContain("nothing reached Dispatch");
+  expect(unsettled.message).not.toContain("a new `dispatch review` trades a new grant");
+  expect(unsettled.message).not.toContain(PLACEHOLDER);
+  return unsettled;
+}
 
 function unreachableThen(failures: number): typeof fetch & { readonly sent: Sent[] } {
   const sent: Sent[] = [];
@@ -231,7 +249,7 @@ function scriptedFetch(answers: readonly (() => Response)[]): typeof fetch & {
   };
 }
 
-test("the proxy's own refusal, before anything left it, names the proxy and its code and says a new review trades a new grant", async () => {
+test("an override's 407 proxy header leaves the review unconfirmed", async () => {
   const fetchImpl = scriptedFetch([() => proxyAnswer(407, "GRANT_NOT_LIVE", "false")]);
   const client = new DispatchClient("https://dispatch.example", credential(ROUTE), fetchImpl, {
     writeRetry: NO_WAIT,
@@ -241,21 +259,12 @@ test("the proxy's own refusal, before anything left it, names the proxy and its 
     (error: unknown) => error
   );
   expect(fetchImpl.sent).toHaveLength(1);
-  expect(refused).toBeInstanceOf(DispatchServiceError);
-  const refusal = refused as DispatchServiceError;
-  expect([refusal.code, refusal.status, refusal.fromDispatch]).toEqual([
-    "GRANT_NOT_LIVE",
-    407,
-    false,
-  ]);
-  expect(refusal.message).toContain("Cipher's proxy at http://proxy.example:3128");
-  expect(refusal.message).toContain("nothing reached Dispatch");
-  expect(refusal.message).toContain("a new `dispatch review` trades a new grant");
-  expect(refusal.message).not.toContain("Dispatch URL");
-  expect(refusal.message).not.toContain(PLACEHOLDER);
+  const outcome = expectUnknownReview(refused, fetchImpl.sent, 407);
+  expect(outcome.code).toBe("HTTP_407");
+  expect(outcome.message).not.toContain("GRANT_NOT_LIVE");
 });
 
-test("a proxy refusal redacts the placeholder, the proxy URL's password, and its Basic credential", async () => {
+test("a review whose override returns a 407 omits the response body and credentials", async () => {
   const basic = btoa(`agent:${PROXY_PASSWORD}`);
   const fetchImpl = scriptedFetch([
     () =>
@@ -278,15 +287,12 @@ test("a proxy refusal redacts the placeholder, the proxy URL's password, and its
     () => null,
     (error: unknown) => error
   );
-  expect(refused).toBeInstanceOf(DispatchServiceError);
-  const refusal = refused as DispatchServiceError;
-  expect(refusal.code).toBe("GRANT_NOT_LIVE");
-  expect(refusal.message).toContain(
-    "grant not live for [redacted]; http://agent:[redacted]@proxy.example:3128 and Basic [redacted]"
-  );
-  expect(refusal.message).not.toContain(PLACEHOLDER);
-  expect(refusal.message).not.toContain(PROXY_PASSWORD);
-  expect(refusal.message).not.toContain(basic);
+  const outcome = expectUnknownReview(refused, fetchImpl.sent, 407);
+  expect(fetchImpl.sent).toHaveLength(1);
+  expect(outcome.code).toBe("HTTP_407");
+  expect(outcome.message).not.toContain("airlock: grant not live");
+  expect(outcome.message).not.toContain(PROXY_PASSWORD);
+  expect(outcome.message).not.toContain(basic);
 });
 
 for (const [status, code] of [
@@ -296,7 +302,7 @@ for (const [status, code] of [
   [502, "UPSTREAM_UNREACHABLE"],
   [503, "TOKEN_EXCHANGE_REFUSED"],
 ] as const) {
-  test(`the proxy's own ${status} ${code}, before anything left it, is asked again under the write's key`, async () => {
+  test(`an override's ${status} ${code} permits the existing same-key retry`, async () => {
     const fetchImpl = scriptedFetch([
       () => proxyAnswer(status, code, "false"),
       () => Response.json(REVIEW, { status: 201 }),
@@ -315,7 +321,7 @@ for (const [status, code] of [
 }
 
 for (const status of [400, 403, 409]) {
-  test(`the proxy's own ${status}, before anything left it, is its refusal, sent once`, async () => {
+  test(`an override's ${status} remains unconfirmed after one send`, async () => {
     const fetchImpl = scriptedFetch([
       () => proxyAnswer(status, "TOKEN_EXCHANGE_REFUSED", "false"),
       () => Response.json(REVIEW, { status: 201 }),
@@ -328,12 +334,11 @@ for (const status of [400, 403, 409]) {
       (error: unknown) => error
     );
     expect(fetchImpl.sent).toHaveLength(1);
-    expect(refused).toBeInstanceOf(DispatchServiceError);
-    expect((refused as DispatchServiceError).status).toBe(status);
+    expect(expectUnknownReview(refused, fetchImpl.sent, status).code).toBe(`HTTP_${status}`);
   });
 }
 
-test("the proxy's answer after the review may have reached Dispatch leaves the review unsettled, with its key", async () => {
+test("an override's uncertain 407 leaves the review unsettled with its key", async () => {
   const fetchImpl = scriptedFetch([() => proxyAnswer(407, "GRANT_NOT_LIVE", "unknown")]);
   const client = new DispatchClient("https://dispatch.example", credential(ROUTE), fetchImpl, {
     writeRetry: NO_WAIT,
@@ -342,22 +347,13 @@ test("the proxy's answer after the review may have reached Dispatch leaves the r
     () => null,
     (error: unknown) => error
   );
-  expect(ended).toBeInstanceOf(DispatchWriteUnsettledError);
-  const unsettled = ended as DispatchWriteUnsettledError;
-  const keys = new Set(
-    fetchImpl.sent.map((sent) => new Headers(sent.init.headers).get("Idempotency-Key"))
-  );
-  expect(unsettled.key).toBeString();
-  expect([...keys]).toEqual([unsettled.key ?? null]);
-  expect(fetchImpl.sent.length).toBeGreaterThan(1);
-  expect(unsettled.message).toContain("Cipher's proxy");
-  expect(unsettled.message).not.toContain("Dispatch URL");
-  expect(unsettled.message).not.toContain(PLACEHOLDER);
+  expect(fetchImpl.sent).toHaveLength(1);
+  expect(expectUnknownReview(ended, fetchImpl.sent, 407).code).toBe("HTTP_407");
 });
 
-test("after an answer that may have reached Dispatch, the proxy's refusal on the retry leaves the review unsettled and neither says nothing reached Dispatch nor advises a new review", async () => {
+test("a later 407 leaves an earlier gateway response unconfirmed", async () => {
   const fetchImpl = scriptedFetch([
-    () => proxyAnswer(407, "GRANT_NOT_LIVE", "unknown"),
+    () => proxyAnswer(502, "UPSTREAM_UNREACHABLE", "unknown"),
     () => proxyAnswer(407, "GRANT_NOT_LIVE", "false"),
   ]);
   const client = new DispatchClient("https://dispatch.example", credential(ROUTE), fetchImpl, {
@@ -368,13 +364,7 @@ test("after an answer that may have reached Dispatch, the proxy's refusal on the
     (error: unknown) => error
   );
   expect(fetchImpl.sent).toHaveLength(2);
-  expect(ended).toBeInstanceOf(DispatchWriteUnsettledError);
-  const message = (ended as DispatchWriteUnsettledError).message;
-  expect(message).toContain("GRANT_NOT_LIVE");
-  expect(message).toContain("Cipher's proxy");
-  expect(message).not.toContain("nothing reached Dispatch");
-  expect(message).not.toContain("a new `dispatch review` trades a new grant");
-  expect(message).toContain("read the write back");
+  expect(expectUnknownReview(ended, fetchImpl.sent, 407).code).toBe("HTTP_407");
 });
 
 function stepFetch(steps: readonly ((() => Response) | "unreachable")[]): typeof fetch & {
@@ -399,7 +389,10 @@ function stepFetch(steps: readonly ((() => Response) | "unreachable")[]): typeof
 
 // If this test fails because it is brittle, delete it.
 test("after an answer that may have reached Dispatch, an unreachable proxy on the retries leaves the review unsettled with no advice to send it again", async () => {
-  const fetchImpl = stepFetch([() => proxyAnswer(407, "GRANT_NOT_LIVE", "unknown"), "unreachable"]);
+  const fetchImpl = stepFetch([
+    () => proxyAnswer(502, "UPSTREAM_UNREACHABLE", "unknown"),
+    "unreachable",
+  ]);
   const client = new DispatchClient("https://dispatch.example", credential(ROUTE), fetchImpl, {
     writeRetry: NO_WAIT,
   });
@@ -408,8 +401,7 @@ test("after an answer that may have reached Dispatch, an unreachable proxy on th
     (error: unknown) => error
   );
   expect(fetchImpl.sent).toHaveLength(WRITE_ATTEMPTS);
-  expect(ended).toBeInstanceOf(DispatchWriteUnsettledError);
-  const message = (ended as DispatchWriteUnsettledError).message;
+  const { message } = expectUnknownReview(ended, fetchImpl.sent, undefined);
   expect(message).toContain("Cipher's proxy at http://proxy.example:3128");
   expect(message).toContain("The proxy is the secrets broker's.");
   expect(message).not.toContain("restart this agent process");
@@ -444,7 +436,7 @@ test("unbound proxy headers cannot settle review attempts", async () => {
   expect(message).not.toContain("a new `dispatch review`");
 });
 
-test("when the proxy refuses every attempt and only the last refusal may have left it, the unsettled write names no earlier attempt", async () => {
+test("an override's final 407 leaves the whole review unconfirmed after four 503s", async () => {
   const fetchImpl = scriptedFetch([
     () => proxyAnswer(503, "GRANT_UNREADABLE", "false"),
     () => proxyAnswer(503, "GRANT_UNREADABLE", "false"),
@@ -460,14 +452,12 @@ test("when the proxy refuses every attempt and only the last refusal may have le
     (error: unknown) => error
   );
   expect(fetchImpl.sent).toHaveLength(WRITE_ATTEMPTS);
-  expect(ended).toBeInstanceOf(DispatchWriteUnsettledError);
-  const message = (ended as DispatchWriteUnsettledError).message;
-  expect(message).toContain("GRANT_NOT_LIVE");
-  expect(message).toContain("this attempt may have reached Dispatch");
-  expect(message).not.toContain("earlier attempt");
+  const outcome = expectUnknownReview(ended, fetchImpl.sent, 407);
+  expect(outcome.code).toBe("HTTP_407");
+  expect(outcome.message).toContain("an attempt of the write may have reached Dispatch");
 });
 
-test("a proxy that refuses the connection on every attempt says the review can be sent again once the broker answers", async () => {
+test("a connection error from a fetch override leaves the review unconfirmed", async () => {
   const sent: Sent[] = [];
   const impl = async (
     input: Parameters<typeof fetch>[0],
@@ -489,11 +479,10 @@ test("a proxy that refuses the connection on every attempt says the review can b
     () => null,
     (error: unknown) => error
   );
-  expect(sent.length).toBeGreaterThan(0);
-  expect(ended).toBeInstanceOf(DispatchUnreachableError);
-  const message = (ended as DispatchUnreachableError).message;
+  expect(sent).toHaveLength(WRITE_ATTEMPTS);
+  const { message } = expectUnknownReview(ended, sent, undefined);
   expect(message).toContain("Cipher's proxy at http://proxy.example:3128");
-  expect(message).toContain("The review can be sent again once the broker answers.");
+  expect(message).toContain("ECONNREFUSED");
   expect(message).not.toContain("restart this agent process");
 });
 

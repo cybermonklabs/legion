@@ -340,7 +340,7 @@ describe("issue-update --expected-sequence", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("a status change stopped midway ends with ISSUE_CHANGED and exit 1, naming the step it wrote", async () => {
+  test("a status change stopped midway reports ISSUE_CHANGED, the observed step and read-back", async () => {
     stoppedMidway = true;
 
     const { code, stdout } = await run([
@@ -353,13 +353,20 @@ describe("issue-update --expected-sequence", () => {
 
     expect(code, stdout).toBe(1);
     expect(stdout).toContain(
-      `${STOPPED_MIDWAY.code}: ${STOPPED_MIDWAY.error}; the steps before the refusal changed ACME-1 (status todo -> in_progress)`
+      `HTTP 409 ${STOPPED_MIDWAY.code}: ${STOPPED_MIDWAY.error}; the response reports changes to ACME-1 (status todo -> in_progress)`
     );
+    expect(stdout).toContain("The status change may have taken effect");
+    expect(stdout).toContain('dispatch api --path "/api/v1/issues/ACME-1"');
     expect(made()).toEqual([
       "GET /api/v1/issues/ACME-1",
       "GET /api/v1/issues",
       "POST /api/v1/issues/ACME-1/status-change",
     ]);
+    expect(bodyOf("POST", "/api/v1/issues/ACME-1/status-change")).toMatchObject({
+      status: "in_progress",
+      include_children: true,
+      expected_sequence: ISSUE.last_seq,
+    });
   });
 
   test("a value that is no whole number from 1 sends nothing", async () => {

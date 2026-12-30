@@ -111,19 +111,20 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
         ? await client.carryResult(issue, request.input)
         : await client.recordResult(issue, request.input);
   } catch (error) {
-    if (request.kind === "carry" && context.input.dryRun !== true) {
+    if (context.input.dryRun !== true) {
       const unsettled = unsettledWrite(error);
-      if (unsettled !== undefined) throw unsettledWithAccount(unsettled, unconfirmed);
-    }
-    if (dispatchAnswered(error, 409)) {
-      if (error.code === "CHECK_CONTENDED" && context.input.dryRun !== true) {
-        throw refusalWithCode(
-          error,
-          "the check moved twice while this result was being written, and nothing was recorded: run the same dispatch result command again"
-        );
+      if (unsettled !== undefined) {
+        if (request.kind === "carry") throw unsettledWithAccount(unsettled, unconfirmed);
+        if (dispatchAnswered(unsettled.last, 409) && unsettled.last.code === "CHECK_CONTENDED") {
+          const read = commandLine("dispatch_results", { issue });
+          throw new Error(
+            `HTTP 409 CHECK_CONTENDED: The response reports that the check changed during the write. The result may have been recorded. Read the results with \`${read}\` before another write.`,
+            { cause: error }
+          );
+        }
       }
-      if (carriedFrom !== undefined) throw refusalWithCode(error);
     }
+    if (carriedFrom !== undefined && dispatchAnswered(error, 409)) throw refusalWithCode(error);
     throw error;
   }
   const stored = recorded.result;

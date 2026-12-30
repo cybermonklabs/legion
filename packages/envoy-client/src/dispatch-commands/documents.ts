@@ -18,6 +18,7 @@ import {
 } from "../dispatch-http";
 import { dispatchDocumentRef, documentLabel, issueTopic } from "../dispatch-owner";
 import { readPictureHead } from "../dispatch-pictures";
+import { dispatchReadBack } from "../dispatch-read-back";
 import { messageFor } from "../errors";
 import { decisionBlockLines, declinedAskLines } from "../related-check";
 import { ToolInputError } from "../tool-input-errors";
@@ -45,7 +46,7 @@ import {
   refuseRemovingOpenDecisionBlocks,
 } from "./decision-blocks";
 import { approvalLine, documentPlaysPlan, liveBlocks, retiredLine } from "./document-targets";
-import { dispatchAnswered, refusalWithCode } from "./failures";
+import { dispatchAnswered, refusalWithCode, unsettledWrite, withAccount } from "./failures";
 import { attributeValueText } from "./one-line-json";
 import { openAnchoredThreads, waitsOnPerson } from "./render-item";
 import {
@@ -148,16 +149,28 @@ async function listDocumentBlocks(
   };
 }
 
-function withUnguardedBlocks(error: unknown): unknown {
-  if (!dispatchAnswered(error, 409) || error.code !== "PRECONDITION_FAILED") return error;
-  const unguarded = error.unguardedBlocks ?? [];
-  if (unguarded.length === 0) return error;
-  return new DispatchServiceError(
-    error.code,
-    error.status,
-    `${error.message}\nBlock guard: this edit would remove ${guardedBlockList(unguarded, "block")}. A guard names a block as {id, token} in precondition.blocks (--precondition-json), at the token your own read listed.`,
-    error
-  );
+function withUnguardedBlocks(error: unknown, artifactId: string): unknown {
+  const unsettled = unsettledWrite(error);
+  const answer = unsettled?.last ?? error;
+  if (!dispatchAnswered(answer, 409) || answer.code !== "PRECONDITION_FAILED") return error;
+  const { unguardedBlocks } = answer;
+  const guards =
+    !Array.isArray(unguardedBlocks) ||
+    unguardedBlocks.length === 0 ||
+    !unguardedBlocks.every(
+      (block) => typeof block?.id === "string" && typeof block?.token === "string"
+    )
+      ? ""
+      : `\nBlock guard: the response names ${guardedBlockList(unguardedBlocks, "block")}. A guard names a block as {id, token} in precondition.blocks (--precondition-json), at the token your own read listed.`;
+  if (unsettled !== undefined) {
+    const read = dispatchReadBack(`/api/v1/artifacts/${encodeURIComponent(artifactId)}/text`);
+    return new Error(
+      `The edit may have taken effect. Read the document with ${read} before another write.\n${unsettled.answer}${guards}`,
+      { cause: error }
+    );
+  }
+  if (guards === "") return error;
+  return new DispatchServiceError(answer.code, answer.status, `${answer.message}${guards}`, answer);
 }
 
 function guardedBlockList(blocks: readonly EditBlockPrecondition[], kind: string): string {
@@ -183,7 +196,7 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
       actor,
     })
     .catch((error: unknown) => {
-      throw withUnguardedBlocks(error);
+      throw withUnguardedBlocks(error, resolved.artifact.id);
     });
   const retyped = ops.filter((operation) => operation.op === "retype").length;
   const versionText =
@@ -627,10 +640,22 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
       : sent !== undefined
         ? { ...carried, content: sent }
         : carried;
-  const result =
-    artifactOwner.kind === "project"
-      ? await client.projectArtifact(artifactOwner.project, artifactInput)
-      : await client.artifact(issue(), artifactInput);
+  const result = await (artifactOwner.kind === "project"
+    ? client.projectArtifact(artifactOwner.project, artifactInput)
+    : client.artifact(issue(), artifactInput)
+  ).catch((error: unknown) => {
+    const answer = unsettledWrite(error)?.last;
+    if (!dispatchAnswered(answer, 409) || answer.code !== "PRECONDITION_FAILED") throw error;
+    const owner =
+      artifactOwner.kind === "project"
+        ? `projects/${encodeURIComponent(artifactOwner.project)}`
+        : `issues/${encodeURIComponent(issue())}`;
+    const read = dispatchReadBack(`/api/v1/${owner}/artifacts`);
+    throw withAccount(
+      error,
+      `The upload may have taken effect. Check the stored version of ${name} using ${read} before another write.`
+    );
+  });
   const artifactRef = dispatchDocumentRef(
     artifactOwner.kind === "project" ? artifactOwner.project : issue(),
     result.artifact.slug

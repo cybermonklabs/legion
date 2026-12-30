@@ -22,6 +22,7 @@ This package has no `AGENTS.md`.
   The source modules are here. This package holds the credentials, error types and config file reader they use.
   The HTTP client requires the operation's expected receipt before it reports a storing write as confirmed.
   Protected retries hold the caller, key and request bytes fixed. A raw issue create or document edit makes one application send.
+  A delivery take rechecks its recipient before a retry if the earlier attempts received exact no-route replies or were known to have sent no request to Dispatch.
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.

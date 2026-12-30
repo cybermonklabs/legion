@@ -2395,7 +2395,24 @@ export class DispatchClient {
       "result-carries",
       "dry-run",
     ];
-    return this.#writingNothing(path, WRITE_ROWS.dryRunCarryResult, input);
+    try {
+      return await this.#writingNothing<CheckResultDryRun>(
+        path,
+        WRITE_ROWS.dryRunCarryResult,
+        input
+      );
+    } catch (error) {
+      throw this.#refusalOfNoRoute(
+        error,
+        path,
+        (route) =>
+          new DispatchServiceError(
+            "NOT_FOUND",
+            404,
+            `Dispatch answered no route for ${route}. This server does not offer the carry preview.`
+          )
+      );
+    }
   }
 
   async issueResults(issue: string, at?: string, read: AsOfRead = {}): Promise<IssueCheckResults> {
@@ -4462,6 +4479,7 @@ export class DispatchClient {
     let toldRunWait = false;
     let inFlight = false;
     let credentialFailure: unknown;
+    let lastUnrouted: WriteAnswer | undefined;
     const pastLastAsk = (): boolean => this.#now() > (runUntil ?? lastAsk);
     const attempt = async (): Promise<WriteAttempt> => {
       let presented: Readonly<Record<string, string>> | undefined;
@@ -4475,7 +4493,7 @@ export class DispatchClient {
           return { event: "deadline", failure, presented };
         }
         if (stores) progress.caller.confirm(credential, presented);
-        if (progress.state === "nothing-sent") beforeSend?.();
+        if (progress.state === "nothing-sent" || lastUnrouted !== undefined) beforeSend?.();
       } catch (error) {
         return {
           event: stoppedEvent(limit, false, error) ?? credentialEvent(error),
@@ -4533,6 +4551,14 @@ export class DispatchClient {
           heard,
         };
       }
+      if (
+        stores &&
+        !canRefresh &&
+        answer.response.status === 401 &&
+        answer.code === BROKER_TOKEN_NOT_ACTIVE
+      ) {
+        credential.stale?.(undefined, presented);
+      }
       return {
         event: answerEvent(answer, write, method, url, canRefresh && !progress.refreshed),
         answer,
@@ -4546,6 +4572,16 @@ export class DispatchClient {
       if (result.presented !== undefined) credentialFailure = undefined;
       if (result.credentialFailure !== undefined) credentialFailure = result.credentialFailure;
       if (result.sent !== undefined) {
+        if (beforeSend !== undefined) {
+          if (
+            result.event === "no-route" &&
+            (progress.state === "nothing-sent" || lastUnrouted !== undefined)
+          ) {
+            lastUnrouted = result.answer;
+          } else if (result.event !== "unreached") {
+            lastUnrouted = undefined;
+          }
+        }
         if (result.event !== "in-flight" || mayStartRunAt === undefined) {
           mayStartRunAt = result.sent.at;
         }
@@ -4591,7 +4627,7 @@ export class DispatchClient {
             method,
             url,
             event === "exhausted" ? last.event : event,
-            last.answer,
+            last.answer ?? (last.sent === undefined ? lastUnrouted : undefined),
             progress.state === "nothing-sent" &&
               credentialFailure !== undefined &&
               (event === "deadline" || event === "cancelled")
@@ -4853,7 +4889,7 @@ export class DispatchClient {
         event
       );
     } else if (answer !== undefined) {
-      own = this.#writeFailure(answer);
+      own = this.#writeFailure(answer, [], request.split("?", 1)[0]);
     } else if (via !== undefined && failure instanceof AirlockTunnelRefusedError) {
       own = this.#proxyRefusal(
         request,
@@ -4902,7 +4938,11 @@ export class DispatchClient {
     );
   }
 
-  #writeFailure(answer: WriteAnswer, sensitive: readonly string[] = []): DispatchServiceError {
+  #writeFailure(
+    answer: WriteAnswer,
+    sensitive: readonly string[] = [],
+    request?: string
+  ): DispatchServiceError {
     const { response } = answer;
     const refusal = writeRefusalIn(answer.json);
     const code = terminalMarker(answer)
@@ -4941,6 +4981,10 @@ export class DispatchClient {
       } else {
         detail = printable(scrubbed);
       }
+    }
+    if (refusal === undefined && response.status >= 400 && request !== undefined) {
+      const shown = printable(redactServerText(request, tokens));
+      detail = `${shown} answered ${response.status} without a complete Dispatch error.`;
     }
     const target = redirectOrigin(response, this.#baseUrl, tokens);
     if (target !== undefined) detail = `A redirect to ${target}. The client did not follow it.`;

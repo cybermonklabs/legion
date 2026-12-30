@@ -36,10 +36,11 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   markdownRoundTrip: (client) => client.markdownRoundTrip("# Notes\n", false),
   fileRoundTrip: (client) => client.fileRoundTrip(new TextEncoder().encode("# Notes\n"), false),
   recordSpecCheckResult: (client) =>
-    client.recordSpecCheckResult("DSP", {
+    client.recordSpecCheckResult("ACME", {
       commit: "1".repeat(40),
-      check: "Typecheck",
+      check: "p-1",
       verdict: "pass",
+      observed: "--- PASS: TestP (0.01s)",
     }),
   specCheckResults: (client) => client.specCheckResults("DSP", "1".repeat(40)),
   projectArtifact: (client) => client.projectArtifact("DSP", inline),

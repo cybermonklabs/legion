@@ -8,13 +8,12 @@ import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import type { DispatchToolResult } from "../dispatch-execute";
-import { DISPATCH_WRITE_RETRY, DispatchClient, DispatchServiceError } from "../dispatch-http";
+import { DISPATCH_WRITE_RETRY, DispatchClient } from "../dispatch-http";
 import {
   forgetShownPictures,
   readPictures,
   shownPictureAddresses,
   shownPictures,
-  textWithPictures,
 } from "../dispatch-picture-tools";
 import { pictureAddresses } from "../dispatch-pictures";
 import { ToolInputError } from "../tool-input-errors";
@@ -210,7 +209,8 @@ describe("sending pictures", () => {
       run("dispatch_message", { issue: "DSP-41", body, images: [shot] }, server.fetchImpl)
     );
 
-    expect(failure.message).toBe(over);
+    expect(failure.message).toContain(`HTTP 400 CAP_EXCEEDED: ${over}`);
+    expect(failure.message).toContain("may or may not have taken effect");
     expect(server.uploads.map((upload) => upload.name)).toEqual(["shot.png"]);
     expect(server.posted.map((posted) => posted.body)).toEqual([`${body}\n\n${line}`]);
   });
@@ -233,7 +233,8 @@ describe("sending pictures", () => {
       run("dispatch_ask", { issue: "DSP-41", question, ref, images: [shot] }, server.fetchImpl)
     );
 
-    expect(failure.message).toBe(over);
+    expect(failure.message).toContain(`HTTP 400 CAP_EXCEEDED: ${over}`);
+    expect(failure.message).toContain("may or may not have taken effect");
     expect(server.posted.map((posted) => posted.question)).toEqual([
       `${question}\n\nRef: ${ref}\n\n${line}`,
     ]);
@@ -465,8 +466,18 @@ describe("sending pictures", () => {
     ]);
   });
 
+  const uploadRequest = "POST /api/v1/issues/DSP-41/artifacts";
+
+  function expectUnconfirmedUpload(failure: Error, shot: string, diagnostic: string) {
+    expect(failure.message).toStartWith(`images: ${shot} may or may not have been uploaded: `);
+    expect(failure.message).toContain(diagnostic);
+    expect(failure.message).toEndWith(
+      "Nothing was posted. Read the destination's artifacts and check for that filename before sending another upload."
+    );
+  }
+
   // If this test fails because it is brittle, delete it.
-  test("an upload Dispatch refuses fails the call naming its path, and nothing is posted", async () => {
+  test("an unconfirmed upload preserves the path and size diagnostic and leaves the post unsent", async () => {
     const server = dispatch((pathname, init) =>
       pathname === "/api/v1/issues/DSP-41/artifacts" && init.method === "POST"
         ? json({ code: "CAP_EXCEEDED", error: "upload too large" }, 413)
@@ -478,15 +489,12 @@ describe("sending pictures", () => {
       run("dispatch_message", { issue: "DSP-41", body: "Look.", images: [shot] }, server.fetchImpl)
     );
 
-    expect(failure.message).toBe(
-      `images: ${shot} was not uploaded: CAP_EXCEEDED: upload too large. Nothing was posted.`
-    );
+    expectUnconfirmedUpload(failure, shot, "HTTP 413 CAP_EXCEEDED: upload too large");
+    expect(server.requests.filter((request) => request.startsWith("POST "))).toEqual([
+      uploadRequest,
+    ]);
     expect(server.posted).toEqual([]);
   });
-
-  const checkFirst =
-    ". Nothing was posted: check whether the picture was uploaded before you run the call again, " +
-    "which uploads it again.";
 
   // If this test fails because it is brittle, delete it.
   test("an upload that may have reached Dispatch is not said to have failed", async () => {
@@ -520,11 +528,11 @@ describe("sending pictures", () => {
     );
 
     expect(uploads).toBe(2);
-    expect(failure.message).toContain(shot);
-    expect(failure.message).toMatch(/may or may not have been uploaded/i);
-    expect(failure.message).toMatch(/POST\b.*\/issues\/DSP-41\/artifacts\b.*\b429\b/);
-    expect(failure.message).toMatch(/nothing was posted/i);
-    expect(failure.message).toMatch(/check.*picture.*uploaded.*before/i);
+    expectUnconfirmedUpload(failure, shot, "HTTP 429 HTTP_429");
+    expect(server.requests.filter((request) => request.startsWith("POST "))).toEqual([
+      uploadRequest,
+      uploadRequest,
+    ]);
     expect(server.posted).toEqual([]);
   });
 
@@ -543,11 +551,10 @@ describe("sending pictures", () => {
       run("dispatch_message", { issue: "DSP-41", body: "Look.", images: [shot] }, server.fetchImpl)
     );
 
-    expect(failure.message).toBe(
-      `images: ${shot} may or may not have been uploaded: POST ` +
-        "http://dispatch.test/api/v1/issues/DSP-41/artifacts answered 502 with a body that is not " +
-        `Dispatch's error JSON ("502 Bad Gateway"), which looks like a proxy or gateway page ` +
-        `rather than Dispatch's own answer${checkFirst}`
+    expectUnconfirmedUpload(failure, shot, "HTTP 502 HTTP_502");
+    expect(failure.message).not.toContain("<html>");
+    expect(server.requests.filter((request) => request.startsWith("POST "))).toEqual(
+      Array(5).fill(uploadRequest)
     );
     expect(server.posted).toEqual([]);
   });
@@ -558,7 +565,7 @@ describe("sending pictures", () => {
     for (const [answer, got] of [
       [
         (): Response => json({ code: "INTERNAL", error: "the upload failed" }, 500),
-        "INTERNAL: the upload failed",
+        "HTTP 500 INTERNAL: the upload failed",
       ],
       [
         (): Response => {
@@ -583,45 +590,39 @@ describe("sending pictures", () => {
         )
       );
 
-      expect(failure.message).toBe(
-        `images: ${shot} may or may not have been uploaded: ${got}${checkFirst}`
+      expectUnconfirmedUpload(failure, shot, got);
+      expect(server.requests.filter((request) => request.startsWith("POST "))).toEqual(
+        Array(5).fill(uploadRequest)
       );
       expect(server.posted).toEqual([]);
     }
   });
 
   test.each([
-    [408, "may or may not have been uploaded", checkFirst],
-    [503, "may or may not have been uploaded", checkFirst],
-    [413, "was not uploaded", ". Nothing was posted."],
-  ] as const)("an upload Dispatch answered %i %s", async (status, outcome, tail) => {
+    [408, 5],
+    [503, 5],
+    [413, 1],
+  ] as const)("an upload Dispatch answered %i remains unconfirmed", async (status, attempts) => {
     const shot = file(`status-${status}.png`, PNG);
+    const server = dispatch((pathname, init) =>
+      pathname === "/api/v1/issues/DSP-41/artifacts" && init.method === "POST"
+        ? json({ code: "REFUSED", error: "the upload was answered so" }, status)
+        : undefined
+    );
     const failure = await refusal(
-      textWithPictures(
-        "Look.",
-        [{ path: shot, name: path.basename(shot), file: Bun.file(shot, { type: "image/png" }) }],
-        "DSP-41",
-        async () => {
-          throw new DispatchServiceError("REFUSED", status, "the upload was answered so");
-        },
-        { kind: "session", id: session }
-      )
+      run("dispatch_message", { issue: "DSP-41", body: "Look.", images: [shot] }, server.fetchImpl)
     );
-
-    expect(failure.message).toBe(
-      `images: ${shot} ${outcome}: REFUSED: the upload was answered so${tail}`
+    expectUnconfirmedUpload(failure, shot, `HTTP ${status} REFUSED: the upload was answered so`);
+    expect(server.requests.filter((request) => request.startsWith("POST "))).toEqual(
+      Array(attempts).fill(uploadRequest)
     );
+    expect(server.posted).toEqual([]);
   });
 
-  test("an upload that landed with no answer to give says to run the call again, and nothing is posted", async () => {
-    const lost = {
-      ANSWER_NOT_KEPT:
-        "Dispatch gives no copy of its answer, which was too large to keep or holds a comment or " +
-        "a message that was deleted, or a document version name a delete replaced",
-      KEY_COMMITTED: "its answer was lost on the way back",
-    };
-    for (const [code, landing] of [
+  test("a terminal upload marker gives artifact read-back and leaves the post unsent", async () => {
+    for (const [status, code, landing] of [
       [
+        201,
         "ANSWER_NOT_KEPT",
         (key: string) =>
           new Response(JSON.stringify({ code: "ANSWER_NOT_KEPT", error: "not kept" }), {
@@ -634,6 +635,7 @@ describe("sending pictures", () => {
           }),
       ],
       [
+        409,
         "KEY_COMMITTED",
         (key: string) =>
           new Response(
@@ -645,11 +647,11 @@ describe("sending pictures", () => {
           ),
       ],
     ] as const) {
-      let uploads = 0;
+      const keys: (string | null)[] = [];
       const server = dispatch((pathname, init) => {
         if (pathname !== "/api/v1/issues/DSP-41/artifacts" || init.method !== "POST") return;
-        uploads += 1;
-        return uploads === 1
+        keys.push(new Headers(init.headers).get("Idempotency-Key"));
+        return keys.length === 1
           ? json({ code: "UNAVAILABLE", error: "database unavailable" }, 503)
           : landing(new Headers(init.headers).get("Idempotency-Key") ?? "");
       });
@@ -672,15 +674,10 @@ describe("sending pictures", () => {
         })
       );
 
-      expect(uploads).toBe(2);
-      expect(failure.message).toBe(
-        `images: ${shot} was uploaded: POST ` +
-          `http://dispatch.test/api/v1/issues/DSP-41/artifacts was made, but ${lost[code]} ` +
-          `(${code}), so this command cannot print what it made: read it back with \`dispatch ` +
-          "read`, or with the matching list for something it created. That was a picture " +
-          "uploaded before this call's own write, so nothing else was written: run the call " +
-          "again, which uploads it as its next version. Nothing was posted."
-      );
+      expect(keys).toHaveLength(2);
+      expect(keys[0]).toBeString();
+      expect(keys[1]).toBe(keys[0]);
+      expectUnconfirmedUpload(failure, shot, `HTTP ${status} ${code}`);
       expect(server.posted).toEqual([]);
     }
   });
@@ -706,7 +703,8 @@ describe("sending pictures", () => {
       )
     );
 
-    expect(failure.message).toBe(over);
+    expect(failure.message).toContain(`HTTP 400 CAP_EXCEEDED: ${over}`);
+    expect(failure.message).toContain("may or may not have taken effect");
     expect(server.posted.map((sent) => sent.body)).toEqual([`${body}\n\n${posted}`]);
   });
 });

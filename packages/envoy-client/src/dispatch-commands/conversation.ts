@@ -29,11 +29,15 @@ import {
 } from "./context";
 import { anchor, readRefOwner, resolveArtifact } from "./document-targets";
 import {
+  answeredNoPostRoute,
+  checkPostBeforeWrite,
   dispatchAnswered,
   refusalWithCode,
   refuseMissingOfRef,
   refuseMissingPost,
   throughPostCorrections,
+  unsettledWrite,
+  withAccount,
 } from "./failures";
 import {
   itemReplyTo,
@@ -151,6 +155,21 @@ async function writeOnComment<T extends Pick<Comment, "id" | "issue_key" | "arti
   const reference = stringArg(args, "comment");
   const { id, document } = await resolveCommentArgument(input.tool, reference, client);
   const comment = await write(id).catch((error: unknown) => {
+    const unsettled = unsettledWrite(error);
+    if (
+      input.tool === "dispatch_resolve_comment" &&
+      answeredNoPostRoute(
+        unsettled?.last,
+        context.configUrl,
+        "POST",
+        `/api/v1/comments/${id}/resolve`
+      )
+    ) {
+      throw withAccount(
+        error,
+        `This route can be unavailable while a new release of Dispatch is in progress. ${checkPostBeforeWrite({ kind: "comment", id })}`
+      );
+    }
     throw refuseMissingPost(error, { kind: "comment", id });
   });
   return { comment, ...(await commentOwnerResult(client, comment, document)) };
@@ -494,12 +513,14 @@ async function directReplyCommand(
   const reply = await client
     .directReply(id, { body, attempt, actor }, { followUp: true })
     .catch((error: unknown) => {
-      throw dispatchAnswered(error, 403) && error.code === "REPLY_FORBIDDEN"
-        ? refusalWithCode(
-            error,
-            `${ANSWERS_FOR_ITS_SESSION}, and this call runs as session ${hostSession}`
-          )
-        : error;
+      const unsettled = unsettledWrite(error);
+      const answer = unsettled?.last ?? error;
+      if (!dispatchAnswered(answer, 403) || answer.code !== "REPLY_FORBIDDEN") throw error;
+      const context = `${ANSWERS_FOR_ITS_SESSION}, and this call runs as session ${hostSession}`;
+      if (unsettled !== undefined) {
+        throw withAccount(error, `${context}. ${checkPostBeforeWrite({ kind: "comment", id })}`);
+      }
+      throw refusalWithCode(error, context);
     });
   if (reply.duplicate === true && sameButForLineEnds(reply.body, body)) {
     return withWriteRecipients(

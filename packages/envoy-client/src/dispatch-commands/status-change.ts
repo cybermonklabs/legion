@@ -111,31 +111,31 @@ export async function statusChangeCommand(
   } catch (error) {
     const path = `/api/v1/issues/${encodeURIComponent(before.key)}`;
     const answered = error instanceof DispatchWriteUnsettledError ? error.last : error;
-    const committed = answered instanceof DispatchServiceError ? (answered.changed ?? []) : [];
+    const reported = answered instanceof DispatchServiceError ? (answered.changed ?? []) : [];
     const changed =
-      committed.length === 0
+      reported.length === 0
         ? ""
-        : `the response reports changes to ${committed.map((entry) => `${entry.key} (${change(entry)})`).join(", ")}`;
+        : `the response reports changes to ${reported.map((entry) => `${entry.key} (${change(entry)})`).join(", ")}`;
+    const keys = new Set([
+      ...reported.map(({ key }) => key),
+      ...(answered instanceof DispatchServiceError
+        ? (answered.issues ?? []).map(({ key }) => key)
+        : []),
+    ]);
+    keys.delete(before.key);
+    const children = [...keys].map((key) =>
+      dispatchReadBack(`/api/v1/issues/${encodeURIComponent(key)}`)
+    );
     if (closingNote === undefined) {
       if (!(error instanceof DispatchWriteUnsettledError)) throw refusalWithCode(error, changed);
-      const keys = new Set([
-        ...committed.map(({ key }) => key),
-        ...(answered instanceof DispatchServiceError
-          ? (answered.issues ?? []).map(({ key }) => key)
-          : []),
-      ]);
-      keys.delete(before.key);
       const read = `The status change may have taken effect. Read the issue with ${dispatchReadBack(path)} and its affected children before another write.`;
-      const children = [...keys].map((key) =>
-        dispatchReadBack(`/api/v1/issues/${encodeURIComponent(key)}`)
-      );
       throw unsettledWithAccount(error, changed, read, ...children);
     }
     const option = options.includes("include_children") ? "include_children" : "unlink_children";
     const landed = closeAccount(error, before.key, closingNote, option);
     if (error instanceof DispatchServiceError) throw refusalWithCode(error, changed, landed);
     if (error instanceof DispatchWriteUnsettledError) {
-      throw unsettledWithAccount(error, changed, landed);
+      throw unsettledWithAccount(error, changed, landed, ...children.map((read) => `\`${read}\``));
     }
     throw withAccount(error, landed);
   }

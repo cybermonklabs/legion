@@ -16,6 +16,7 @@ interface Recorded {
   readonly method: string;
   readonly path: string;
   readonly body: unknown;
+  readonly key: string | null;
 }
 
 const requests: Recorded[] = [];
@@ -38,7 +39,12 @@ const server = Bun.serve({
       const { pathname } = new URL(request.url);
       const text = await request.text();
       const body: unknown = text === "" ? undefined : JSON.parse(text);
-      requests.push({ method: request.method, path: pathname, body });
+      requests.push({
+        method: request.method,
+        path: pathname,
+        body,
+        key: request.headers.get("Idempotency-Key"),
+      });
       if (pathname === "/api/v1/issues/ACME-1" && request.method === "PATCH") {
         if (reply !== undefined) return reply();
         const issue = routeAnswer(ISSUE_ROUTE, { ...ISSUE, ...answer });
@@ -235,17 +241,20 @@ describe("issue blocker add and remove take no clear flag", () => {
 
 describe("a PATCH Dispatch refuses", () => {
   test.each([
-    ["add", ADD],
-    ["remove", REMOVE],
-  ] as const)("%s exits 1 and prints the refusal with its code", async (_verb, argv) => {
+    ["add", ADD, "needs_add"],
+    ["remove", REMOVE, "needs_remove"],
+  ] as const)("%s exits 1 and prints the refusal with its code", async (_verb, argv, member) => {
     const closed = { code: "ISSUE_CLOSED", error: "issue is closed" };
     reply = () => Response.json(closed, { status: 409 });
 
     const { code, stdout } = await run([...argv, "--blocked-by", "ACME-2"]);
 
     expect(code, stdout).toBe(1);
-    expect(made()).toEqual(["PATCH /api/v1/issues/ACME-1"]);
-    expect(stdout).toBe("ISSUE_CLOSED: issue is closed\n");
+    expect(patchBody()).toMatchObject({ [member]: ["ACME-2"] });
+    expect(requests[0]?.key).toBeString();
+    expect(stdout).toStartWith("HTTP 409 ISSUE_CLOSED: issue is closed");
+    expect(stdout).toContain("may or may not have taken effect");
+    expect(stdout).toContain("Read the issue's blocked-by links with dispatch read --issue ACME-1");
   });
 });
 
@@ -253,15 +262,17 @@ describe("a PATCH whose answer is lost", () => {
   const lost = [
     [
       IDEMPOTENCY_KEY_COMMITTED,
+      "409 KEY_COMMITTED",
       () =>
         Response.json(
           { code: IDEMPOTENCY_KEY_COMMITTED, error: "the write landed and its answer was lost" },
           { status: 409 }
         ),
     ],
-    [DISPATCH_ANSWER_LOST, () => Response.json({})],
+    [DISPATCH_ANSWER_LOST, "200 ANSWER_INVALID", () => Response.json({})],
     [
       IDEMPOTENCY_ANSWER_NOT_KEPT,
+      "200 ANSWER_INVALID",
       () =>
         Response.json(
           { code: IDEMPOTENCY_ANSWER_NOT_KEPT },
@@ -274,25 +285,26 @@ describe("a PATCH whose answer is lost", () => {
     ["remove", REMOVE, "needs_remove"],
   ] as const;
   const rows = commands.flatMap(([verb, argv, member]) =>
-    lost.map(([landed, answer]) => [verb, landed, argv, member, answer] as const)
+    lost.map(
+      ([marker, observed, answer]) => [verb, marker, argv, member, observed, answer] as const
+    )
   );
 
   // If this test fails because it is brittle, delete it.
   test.each(rows)(
     "%s answered %s exits 1 and says whether the links changed is unknown",
-    async (verb, landed, argv, member, answer) => {
+    async (_verb, _marker, argv, member, observed, answer) => {
       reply = answer;
 
       const { code, stdout } = await run([...argv, "--blocked-by", "ACME-2"]);
 
       expect(code, stdout).toBe(1);
-      expect(made()).toEqual(["PATCH /api/v1/issues/ACME-1"]);
-      expect(stdout).toStartWith(
-        `PATCH http://127.0.0.1:${server.port}/api/v1/issues/ACME-1 was made, but `
-      );
-      expect(stdout).toContain(`(${landed}), so this command cannot print what it made`);
+      expect(patchBody()).toMatchObject({ [member]: ["ACME-2"] });
+      expect(requests[0]?.key).toBeString();
+      expect(stdout).toStartWith(`HTTP ${observed}: The response did not confirm the write.`);
+      expect(stdout).toContain("may or may not have taken effect");
       expect(stdout).toEndWith(
-        ` Without the answer's needs_change, this command cannot tell whether the links of ACME-1 changed: a Dispatch older than dispatch issue blocker ${verb} ignores ${member} and changes no link. Read the issue's blocked-by links with dispatch read --issue ACME-1.\n`
+        "Read the issue's blocked-by links with dispatch read --issue ACME-1 before making another change.\n"
       );
     }
   );

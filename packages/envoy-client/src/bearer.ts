@@ -61,11 +61,15 @@ export class DispatchWriteCaller {
       return;
     }
     if (
-      (identity === undefined && authorization === null) ||
-      this.#first.identity !== identity ||
-      this.#first.authorization !== authorization
+      (this.#first.identity === undefined && this.#first.authorization === null) ||
+      (identity === undefined && authorization === null)
     ) {
-      throw new Error("The retry would use a different Dispatch caller.");
+      throw new Error("The retry could not confirm the original Dispatch caller.");
+    }
+    if (this.#first.identity !== identity || this.#first.authorization !== authorization) {
+      throw new Error(
+        "The retry would present as another identity than the original Dispatch caller."
+      );
     }
   }
 }

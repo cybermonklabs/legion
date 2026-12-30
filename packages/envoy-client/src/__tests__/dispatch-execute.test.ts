@@ -39,7 +39,7 @@ import { routeAnswer } from "../../test/route-answers";
 import { UPLOAD_MATRIX_NAMES, UPLOAD_MATRIX_PATHS } from "../../test/upload-type-matrix";
 import { bearerCredential } from "../bearer";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
-import { closeAccount, closeRecoveryAdvice } from "../dispatch-commands/failures";
+import { closeAccount, closeRecoveryAdvice, unsettledWrite } from "../dispatch-commands/failures";
 import { linkFor } from "../dispatch-commands/links";
 import { edgeLine, graphSectionLines, inboundWords } from "../dispatch-commands/render-graph";
 import { withWriteRecipients } from "../dispatch-commands/results";
@@ -472,9 +472,8 @@ describe("executeDispatchTool", () => {
       );
 
     const write = await run("dispatch_message", { issue: "DSP-1", body: "Shipped." });
-    expect(write).toStartWith(
-      "POST http://dispatch.test/api/v1/issues/DSP-1/messages answered 502 Bad Gateway with a body that is not Dispatch's error JSON"
-    );
+    expect(write).toStartWith("HTTP 502 HTTP_502:");
+    expect(write).toContain("POST http://dispatch.test/api/v1/issues/DSP-1/messages answered 502");
     expect(write).not.toContain("<");
     expect(write).toEndWith(
       "(the last of 5 attempts), and an attempt of the write may have reached Dispatch, so it may or " +
@@ -496,7 +495,7 @@ describe("executeDispatchTool", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("tells dispatch_message whether a gateway's answer may have reached Dispatch", async () => {
+  test("reports uncertainty when a gateway answers dispatch_message", async () => {
     for (const [status, statusText] of [
       [408, "Request Timeout"],
       [429, "Too Many Requests"],
@@ -524,7 +523,7 @@ describe("executeDispatchTool", () => {
         () => "",
         (error: Error) => error.message
       );
-
+      expect(failure).toStartWith(`HTTP ${status} HTTP_${status}:`);
       expect(failure).toContain(
         `POST http://dispatch.test/api/v1/issues/DSP-1/messages answered ${status}`
       );
@@ -2006,11 +2005,16 @@ describe("executeDispatchTool", () => {
       `GET /api/v1/comments/${NAMED_COMMENT}?session=ses_reader`,
       `POST /api/v1/comments/${NAMED_COMMENT}/direct-replies?follow_up=true`,
     ]);
-    expect(failure).toMatchObject({ code: "REPLY_FORBIDDEN", status: 403 });
+    expect(unsettledWrite(failure)).toMatchObject({
+      code: "REPLY_FORBIDDEN",
+      status: 403,
+      attempts: 1,
+    });
     expect(messageFor(failure)).toContain(words);
     expect(messageFor(failure)).toContain(
-      "dispatch comment --reply-to answers a direct post only for the session it was sent to, and this call runs as session ses_reader"
+      "Dispatch comment --reply-to answers a direct post only for the session it was sent to, and this call runs as session ses_reader"
     );
+    expect(messageFor(failure)).toContain(`dispatch read --comment ${NAMED_COMMENT}`);
   });
 
   test("a bare --reply-to to a direct post from a call with no session posts nothing and says whom it answers for", async () => {
@@ -2746,9 +2750,18 @@ describe("executeDispatchTool", () => {
   ] as const)(
     "dispatch_architecture_sync %j exits with the server's %s",
     async (args, code, status, error) => {
-      const { result } = runArchitectureSync(args, () => response({ code, error }, status));
-
-      await expect(result).rejects.toMatchObject({ code, status, message: error });
+      const { result, requests } = runArchitectureSync(args, () =>
+        response({ code, error }, status)
+      );
+      const failure = await result.catch((caught: unknown) => caught);
+      expect(failure).toBeInstanceOf(DispatchWriteUnsettledError);
+      expect(failure).toMatchObject({ code, status, last: { fromDispatch: true, message: error } });
+      expect(messageFor(failure)).toContain("read the write back");
+      expect(requests).toEqual([
+        "repo" in args
+          ? "POST /api/v1/projects/CORE/architecture-sources/acme/infra/sync"
+          : "POST /api/v1/projects/CORE/architecture-sources/sync",
+      ]);
     }
   );
 
@@ -3492,7 +3505,7 @@ describe("executeDispatchTool", () => {
     ).rejects.toThrow(`ISSUE_CLAIMED: ${refusal}`);
   });
 
-  test("a re-coded refusal keeps every field the server sent beside its message", async () => {
+  test("an unconfirmed claim keeps the response fields in its cause", async () => {
     const current = {
       document: "sha256:current-document",
       blocks: [{ id: "block-1", token: "sha256:current-block" }],
@@ -3511,28 +3524,24 @@ describe("executeDispatchTool", () => {
         { status: 409, headers: { "Content-Type": "application/json" } }
       );
 
-    await expect(
-      executeDispatchTool({
-        tool: "dispatch_claim",
-        args: { issue: "DSP-1" },
-        cwd: "/workspace",
-        host: "omp",
-        config,
-        env: {},
-        sessionId: "session-one",
-        exec: repoExec("owner/repo"),
-        fetchImpl: fetchImpl as typeof fetch,
-      })
-    ).rejects.toEqual(
-      expect.objectContaining({
-        name: "DispatchServiceError",
-        code: "PRECONDITION_FAILED",
-        status: 409,
-        message: "PRECONDITION_FAILED: stale",
-        current,
-        mismatches,
-      })
-    );
+    const failure = await executeDispatchTool({
+      tool: "dispatch_claim",
+      args: { issue: "DSP-1" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      sessionId: "session-one",
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(failure).toMatchObject({
+      code: "PRECONDITION_FAILED",
+      status: 409,
+      last: { name: "DispatchServiceError", message: "stale", current, mismatches },
+    });
+    expect(messageFor(failure)).toContain("read the write back");
   });
 
   // If this test fails because it is brittle, delete it.
@@ -4783,48 +4792,58 @@ describe("executeDispatchTool", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("dispatch_issue returns duplicate candidates instead of throwing", async () => {
+  test("dispatch_issue keeps duplicate candidates and read-back on an unconfirmed create", async () => {
     const candidates = [
       {
-        key: "LEGION-12",
-        title: "Global search across issues and documents",
+        key: "ACME-233",
+        title: "Print a receipt after checkout",
         status: "triage",
-        snippet: "<mark>Global</mark> <mark>search</mark> …",
+        snippet: "<mark>receipt</mark> after <mark>checkout</mark>",
         shared_terms: 4,
-        href: "/issues/LEGION-12",
+        href: "/issues/ACME-233",
       },
     ];
-    const fetchImpl = async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-      new Response(
-        JSON.stringify({
-          error: "possible duplicate of LEGION-12: Global search across issues and documents",
+    const dispatch = recordingDispatch(() =>
+      response(
+        {
+          error: "possible duplicate of ACME-233: Print a receipt after checkout",
           code: "POSSIBLE_DUPLICATE",
           candidates,
-        }),
-        { status: 409, headers: { "Content-Type": "application/json" } }
-      );
+        },
+        409
+      )
+    );
 
-    const result = await executeDispatchTool({
+    const failure = await executeDispatchTool({
       tool: "dispatch_issue",
-      args: { project: "LEGION", title: "Global search across issues and documents" },
+      args: { project: "ACME", title: "Print a receipt after checkout" },
       cwd: "/workspace",
       host: "omp",
       config,
       env: {},
       exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
+      fetchImpl: dispatch.fetchImpl,
+    }).catch((error: unknown) => error);
 
-    expect(result).toEqual({
-      text: [
-        'Not created: "Global search across issues and documents" is a near copy of an open issue.',
-        "LEGION-12 [triage] Global search across issues and documents → http://dispatch.test/issues/LEGION-12",
-        "Read each issue above. If one is the same work, fold this into it by the duplicate rule of skill://using-dispatch.",
-        "If none is, run dispatch issue again with --force, and write in the new issue's spec why it is not each issue named here.",
-      ].join("\n"),
-      details: { duplicates: candidates },
-      refused: true,
+    expect(unsettledWrite(failure)).toMatchObject({
+      status: 409,
+      code: "POSSIBLE_DUPLICATE",
+      attempts: 1,
+      last: { fromDispatch: true, candidates },
     });
+    const advice = messageFor(failure);
+    expect(advice).toContain("The issue creation may have taken effect.");
+    expect(advice).toContain("ACME-233 [triage] Print a receipt after checkout");
+    expect(advice).toContain("http://dispatch.test/issues/ACME-233");
+    expect(advice).toContain('dispatch api --path "/api/v1/issues?project=ACME"');
+    expect(advice).not.toContain("--force");
+    expect(dispatch.calls).toEqual([
+      expect.objectContaining({
+        method: "POST",
+        path: "/api/v1/issues",
+        body: expect.objectContaining({ project: "ACME", title: "Print a receipt after checkout" }),
+      }),
+    ]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -6328,25 +6347,23 @@ describe("executeDispatchTool", () => {
             headers: { "Content-Type": "application/json" },
           });
 
-    await expect(
-      executeDispatchTool({
-        tool: "dispatch_issue_update",
-        args: { issue: "ACME-175", external_links: [pullRequest] },
-        cwd: "/workspace",
-        host: "omp",
-        config,
-        env: {},
-        exec: repoExec("owner/repo"),
-        fetchImpl: fetchImpl as typeof fetch,
-        writeRetry,
-      })
-    ).rejects.toThrow(
-      "INTERNAL: internal server error (the last of 5 attempts), and Dispatch answers a 5xx when a " +
-        "write fails, which can be after it committed, so it may or may not have taken effect. " +
-        "Dispatch finishes an attempt it received whatever this command does, so read the write " +
-        `back before you send it again: a new command sends it under a new key. One of ${pullRequest} ` +
-        "may already be linked from another issue (a URL links exactly one issue)"
-    );
+    const failure = await executeDispatchTool({
+      tool: "dispatch_issue_update",
+      args: { issue: "ACME-175", external_links: [pullRequest] },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+      writeRetry,
+    }).catch((error: unknown) => error);
+    expect(unsettledWrite(failure)).toMatchObject({ status: 500, code: "INTERNAL", attempts: 5 });
+    const advice = messageFor(failure);
+    expect(advice).toContain("internal server error");
+    expect(advice).toContain(`${pullRequest} may already be linked from another issue`);
+    expect(advice).toContain("The issue update may have taken effect.");
+    expect(advice).toContain('dispatch api --path "/api/v1/issues/ACME-175"');
   });
 
   // If this test fails because it is brittle, delete it.
@@ -6377,19 +6394,20 @@ describe("executeDispatchTool", () => {
       exec: repoExec("owner/repo"),
       fetchImpl: fetchImpl as typeof fetch,
       writeRetry,
-    }).then(
-      () => "",
-      (error: Error) => error.message
-    );
+    }).catch((error: unknown) => error);
 
-    expect(failure).toBe(
-      "PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 500 Internal Server " +
-        'Error with a body that is not Dispatch\'s error JSON ("500 Internal Server Error"), which ' +
-        "looks like a proxy or gateway page rather than Dispatch's own answer (the last of 5 attempts), " +
-        "and an attempt of the write may have reached Dispatch, so it may or may not have taken effect. " +
-        "Dispatch finishes an attempt it received whatever this command does, so read the write back " +
-        "before you send it again: a new command sends it under a new key."
-    );
+    expect(unsettledWrite(failure)).toMatchObject({
+      status: 500,
+      code: "HTTP_500",
+      attempts: 5,
+      last: { fromDispatch: false },
+    });
+    const advice = messageFor(failure);
+    expect(advice).toContain("PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 500");
+    expect(advice).toContain("The issue update may have taken effect.");
+    expect(advice).toContain('dispatch api --path "/api/v1/issues/ACME-175"');
+    expect(advice).not.toContain(pullRequest);
+    expect(advice).not.toContain("<html>");
   });
 
   test("dispatch_issue_update refuses a call with nothing to change before any request", async () => {
@@ -6465,13 +6483,21 @@ describe("executeDispatchTool", () => {
     answers: { message: () => Response; patch: () => Response },
     closedAt: string | null = null
   ) {
-    const requests: Array<{ method: string; pathname: string; body?: unknown }> = [];
+    const requests: Array<{
+      method: string;
+      pathname: string;
+      key: string | null;
+      bytes: string | undefined;
+      body?: unknown;
+    }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const pathname = new URL(String(url)).pathname;
       const method = init?.method ?? "GET";
       requests.push({
         method,
         pathname,
+        key: new Headers(init?.headers).get("Idempotency-Key"),
+        bytes: init?.body === undefined ? undefined : String(init.body),
         ...(init?.body === undefined ? {} : { body: JSON.parse(String(init.body)) }),
       });
       if (pathname === "/api/v1/issues/ACME-175/messages") return answers.message();
@@ -6549,7 +6575,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toContain("folded into dispatch://ACME-176");
   });
 
-  test("a fold with no definitive reply tells the caller to retry with the original sequence", async () => {
+  test("an unconfirmed fold asks for a read and keeps the original sequence fence", async () => {
     const server = closingServer({
       message: () => {
         throw new Error("a fold posted a separate reason message");
@@ -6559,9 +6585,31 @@ describe("executeDispatchTool", () => {
       },
     });
 
-    await expect(closeCall(server.fetchImpl, { target: "ACME-176", sequence: 17 })).rejects.toThrow(
-      "repeat the same fold with --expected-sequence 17"
+    const failure = await closeCall(server.fetchImpl, { target: "ACME-176", sequence: 17 }).catch(
+      (error: unknown) => error
     );
+    expect(unsettledWrite(failure)).toMatchObject({ status: undefined, attempts: 5 });
+    const advice = messageFor(failure);
+    expect(advice).toContain('dispatch api --path "/api/v1/issues/ACME-175"');
+    expect(advice).toContain("--expected-sequence 17");
+    const [read, ...patches] = server.requests;
+    expect(read).toMatchObject({ method: "GET", pathname: "/api/v1/issues/ACME-175" });
+    expect(patches).toHaveLength(5);
+    expect(patches[0]?.key).toBeString();
+    for (const patch of patches) {
+      expect(patch).toMatchObject({
+        method: "PATCH",
+        pathname: "/api/v1/issues/ACME-175",
+        key: patches[0]?.key,
+        body: {
+          status: "done",
+          folded_into: "ACME-176",
+          fold_reason: "Shipped in owner/repo#7.",
+          expected_sequence: 17,
+        },
+      });
+      expect(patch).toEqual(patches[0]);
+    }
   });
 
   test("dispatch_issue_update posts the reason as a message, then closes the issue", async () => {
@@ -6601,7 +6649,7 @@ describe("executeDispatchTool", () => {
     });
   });
 
-  test("dispatch_issue_update leaves the issue open when the reason cannot be posted", async () => {
+  test("dispatch_issue_update sends no close when posting the reason is unconfirmed", async () => {
     const server = closingServer({
       message: () => errorAnswer(403, "FORBIDDEN", "token may not write to ACME"),
       patch: () => {
@@ -6609,9 +6657,12 @@ describe("executeDispatchTool", () => {
       },
     });
 
-    await expect(closeCall(server.fetchImpl)).rejects.toThrow(
-      "FORBIDDEN: token may not write to ACME; the reason was not posted, so the close was not sent"
-    );
+    const failure = await closeCall(server.fetchImpl).catch((error: unknown) => error);
+    expect(unsettledWrite(failure)).toMatchObject({ status: 403, code: "FORBIDDEN", attempts: 1 });
+    const advice = messageFor(failure);
+    expect(advice).toContain("token may not write to ACME");
+    expect(advice).toContain("the reason may have been posted. The close was not sent.");
+    expect(advice).toContain('dispatch api --path "/api/v1/issues/ACME-175/messages"');
     expect(server.requests.map(({ method }) => method)).toEqual(["GET", "POST"]);
   });
 
@@ -6656,8 +6707,6 @@ describe("executeDispatchTool", () => {
       (): Response => {
         throw new DOMException("The operation timed out.", "TimeoutError");
       },
-      (request: string, clause: string, _sentence: string) =>
-        `${request} had no definitive answer when its deadline ended it${clause}`,
       1,
       "deadline",
     ],
@@ -6665,9 +6714,6 @@ describe("executeDispatchTool", () => {
       (): Response => {
         throw Object.assign(new TypeError("fetch failed"), { code: "ECONNREFUSED" });
       },
-      (_request: string, _clause: string, sentence: string) =>
-        "Dispatch at http://dispatch.test is unreachable: ECONNREFUSED. If the Dispatch URL " +
-        `changed, restart this agent process so it picks up the new configuration.${sentence}`,
       5,
       "ECONNREFUSED",
     ],
@@ -6675,10 +6721,6 @@ describe("executeDispatchTool", () => {
       (): Response => {
         throw Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" });
       },
-      (request: string, clause: string, _sentence: string) =>
-        `${request} failed on its last attempt (Dispatch at http://dispatch.test is unreachable: ` +
-        "ECONNRESET. If the Dispatch URL changed, restart this agent process so it picks up the " +
-        `new configuration.)${clause}`,
       5,
       "ECONNRESET",
     ],
@@ -6690,17 +6732,18 @@ describe("executeDispatchTool", () => {
     const reset =
       "The socket connection was closed unexpectedly. For more information, pass `verbose: true` " +
       "in the second argument to fetch()";
-    for (const [message, cause, attempts, uncertain = true] of [
-      [() => gatewayPage(408, "Request Timeout"), "answered 408", 5],
-      [() => gatewayPage(502, "Bad Gateway"), "answered 502", 5],
-      [() => errorAnswer(500, "INTERNAL", "internal server error"), "INTERNAL", 5],
-      ...unanswered.map(([fail, , tries, cause]) => [fail, cause, tries] as const),
+    for (const [message, cause, attempts, status] of [
+      [() => gatewayPage(408, "Request Timeout"), "HTTP_408", 5, 408],
+      [() => gatewayPage(502, "Bad Gateway"), "HTTP_502", 5, 502],
+      [() => errorAnswer(500, "INTERNAL", "internal server error"), "INTERNAL", 5, 500],
+      ...unanswered.map(([fail, tries, cause]) => [fail, cause, tries, undefined] as const),
       [
         (): Response => {
           throw new Error(refused);
         },
         refused,
         5,
+        undefined,
       ],
       [
         (): Response => {
@@ -6708,14 +6751,15 @@ describe("executeDispatchTool", () => {
         },
         reset,
         5,
+        undefined,
       ],
-      [() => gatewayPage(429, "Too Many Requests"), "answered 429", 5],
-      [() => gatewayPage(404, "Not Found"), "answered 404", 1],
+      [() => gatewayPage(429, "Too Many Requests"), "HTTP_429", 5, 429],
+      [() => gatewayPage(404, "Not Found"), "HTTP_404", 1, 404],
       [
         () => errorAnswer(400, "INVALID_MESSAGE", "reason must be non-empty"),
         "INVALID_MESSAGE",
         1,
-        false,
+        400,
       ],
     ] as const) {
       const server = closingServer({
@@ -6725,20 +6769,12 @@ describe("executeDispatchTool", () => {
         },
       });
 
-      const failure = await closeCall(server.fetchImpl).then(
-        () => "",
-        (error: Error) => error.message
-      );
-
-      expect(failure).toContain(cause);
-      expect(failure).toContain("close was not sent");
-      if (uncertain) {
-        expect(failure).toContain("reason may or may not have been posted");
-        expect(failure).toMatch(/read the issue's messages before retrying/);
-        expect(failure).toMatch(/retry.*posts.*reason/);
-      } else {
-        expect(failure).toContain("reason was not posted");
-      }
+      const failure = await closeCall(server.fetchImpl).catch((error: unknown) => error);
+      expect(unsettledWrite(failure)).toMatchObject({ status, attempts });
+      const advice = messageFor(failure);
+      expect(advice).toContain(cause);
+      expect(advice).toContain("the reason may have been posted. The close was not sent.");
+      expect(advice).toContain('dispatch api --path "/api/v1/issues/ACME-175/messages"');
       expect(server.requests.map(({ method }) => method)).toEqual([
         "GET",
         ...Array<string>(attempts).fill("POST"),
@@ -6765,7 +6801,8 @@ describe("executeDispatchTool", () => {
       patch: () => gatewayPage(404, "Not Found"),
     });
     const failure = await closeCall(gateway.fetchImpl).catch((error: Error) => error.message);
-    expect(failure).toContain("answered 404");
+    expect(failure).toContain("HTTP 404 HTTP_404");
+    expect(failure).toContain("The close may have taken effect.");
     expect(failure).toContain("dispatch://ACME-175/message/message-7");
     expect(failure).toContain("dispatch api --path /api/v1/issues/ACME-175");
     expect(gateway.requests.map(({ method }) => method)).toEqual(["GET", "POST", "PATCH"]);
@@ -6779,7 +6816,8 @@ describe("executeDispatchTool", () => {
     });
 
     const failure = await closeCall(server.fetchImpl).catch((error: Error) => error.message);
-    expect(failure).toContain("answered 429");
+    expect(failure).toContain("HTTP 429 HTTP_429");
+    expect(failure).toContain("The close may have taken effect.");
     expect(failure).toContain("dispatch://ACME-175/message/message-7");
     expect(failure).toContain("dispatch api --path /api/v1/issues/ACME-175");
     expect(server.requests.map(({ method }) => method)).toEqual([
@@ -6793,46 +6831,43 @@ describe("executeDispatchTool", () => {
     [
       "unavailable broker",
       () => errorAnswer(503, "BROKER_UNAVAILABLE", "broker unavailable"),
-      5,
       "BROKER_UNAVAILABLE",
     ],
     [
       "unavailable proof store",
       () => errorAnswer(503, "PROOF_STORE_UNAVAILABLE", "proof store unavailable"),
-      5,
       "PROOF_STORE_UNAVAILABLE",
     ],
   ] as const)(
-    "dispatch_issue_update reports a proven refusal from %s",
-    async (_, refused, attempts, cause) => {
+    "dispatch_issue_update preserves uncertainty on a typed 503 from %s",
+    async (_, refused, cause) => {
       const reasonDenied = closingServer({
         message: refused,
         patch: () => {
           throw new Error("close must not be sent");
         },
       });
-      const reason = await closeCall(reasonDenied.fetchImpl).catch((error: Error) => error.message);
-      expect(reason).toContain(cause);
-      expect(reason).toContain("reason was not posted");
-      expect(reason).toContain("close was not sent");
-      expect(reasonDenied.requests.map(({ method }) => method)).toEqual([
-        "GET",
-        ...Array<string>(attempts).fill("POST"),
-      ]);
+      const reason = await closeCall(reasonDenied.fetchImpl).catch((error: unknown) => error);
+      expect(unsettledWrite(reason)).toMatchObject({ status: 503, code: cause, attempts: 1 });
+      expect(messageFor(reason)).toContain(
+        "the reason may have been posted. The close was not sent."
+      );
+      expect(messageFor(reason)).toContain(
+        'dispatch api --path "/api/v1/issues/ACME-175/messages"'
+      );
+      expect(reasonDenied.requests.map(({ method }) => method)).toEqual(["GET", "POST"]);
 
       const closeDenied = closingServer({
         message: () => response({ id: "message-7", issue_key: "ACME-175" }),
         patch: refused,
       });
-      const close = await closeCall(closeDenied.fetchImpl).catch((error: Error) => error.message);
-      expect(close).toContain(cause);
-      expect(close).toContain("dispatch://ACME-175/message/message-7");
-      expect(close).toContain("dispatch api --path /api/v1/issues/ACME-175");
-      expect(closeDenied.requests.map(({ method }) => method)).toEqual([
-        "GET",
-        "POST",
-        ...Array<string>(attempts).fill("PATCH"),
-      ]);
+      const close = await closeCall(closeDenied.fetchImpl).catch((error: unknown) => error);
+      expect(unsettledWrite(close)).toMatchObject({ status: 503, code: cause, attempts: 1 });
+      const advice = messageFor(close);
+      expect(advice).toContain("The close may have taken effect.");
+      expect(advice).toContain("dispatch://ACME-175/message/message-7");
+      expect(advice).toContain("dispatch api --path /api/v1/issues/ACME-175");
+      expect(closeDenied.requests.map(({ method }) => method)).toEqual(["GET", "POST", "PATCH"]);
     }
   );
 
@@ -6845,11 +6880,12 @@ describe("executeDispatchTool", () => {
         throw new Error("close must not be sent");
       },
     });
-    const reason = await closeCall(reasonDenied.fetchImpl).catch((error: Error) => error.message);
-    expect(reason).toContain("HTTP_403");
-    expect(reason).toMatch(
-      /reason may or may not have been posted.*read the issue's messages before retrying/i
+    const reason = await closeCall(reasonDenied.fetchImpl).catch((error: unknown) => error);
+    expect(unsettledWrite(reason)).toMatchObject({ status: 403, code: "HTTP_403", attempts: 1 });
+    expect(messageFor(reason)).toContain(
+      "the reason may have been posted. The close was not sent."
     );
+    expect(messageFor(reason)).toContain('dispatch api --path "/api/v1/issues/ACME-175/messages"');
     expect(reasonDenied.requests.map(({ method }) => method)).toEqual(["GET", "POST"]);
 
     const closeDenied = closingServer({
@@ -6858,6 +6894,7 @@ describe("executeDispatchTool", () => {
     });
     const close = await closeCall(closeDenied.fetchImpl).catch((error: Error) => error.message);
     expect(close).toContain("HTTP_403");
+    expect(close).toContain("The close may have taken effect.");
     expect(close).toContain("dispatch://ACME-175/message/message-7");
     expect(close).toContain("dispatch api --path /api/v1/issues/ACME-175");
     expect(closeDenied.requests.map(({ method }) => method)).toEqual(["GET", "POST", "PATCH"]);
@@ -6875,31 +6912,24 @@ describe("executeDispatchTool", () => {
               headers: { "Cipher-Proxy-Forwarded": "false" },
             }),
     });
-    const close = await closeCall(server.fetchImpl).catch((error: Error) => error.message);
-    expect(close).toContain("403");
+    const failure = await closeCall(server.fetchImpl).catch((error: unknown) => error);
+    expect(unsettledWrite(failure)).toMatchObject({ status: 429, code: "HTTP_429", attempts: 2 });
+    const close = messageFor(failure);
+    expect(close).toContain("The close may have taken effect.");
     expect(close).toContain("dispatch://ACME-175/message/message-7");
     expect(close).toContain("dispatch api --path /api/v1/issues/ACME-175");
     expect(server.requests.map(({ method }) => method)).toEqual(["GET", "POST", "PATCH", "PATCH"]);
+    expect(server.requests[2]?.key).toEqual(expect.any(String));
+    expect(server.requests[2]).toEqual(server.requests[3]);
   });
 
   // If this test fails because it is brittle, delete it.
   test("dispatch_issue_update says the close is unknown when the PATCH times out, 5xxes or 408s after the post", async () => {
-    for (const [patch, expected, attempts] of [
-      ...unanswered.map(
-        ([fail, told, tries]) =>
-          [fail, told("PATCH http://dispatch.test/api/v1/issues/ACME-175", "", ""), tries] as const
-      ),
-      [() => errorAnswer(502, "HTTP_502", "Bad Gateway"), "HTTP_502: Bad Gateway", 5],
-      [
-        () => gatewayPage(502, "Bad Gateway"),
-        "PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 502 Bad Gateway",
-        5,
-      ],
-      [
-        () => gatewayPage(408, "Request Timeout"),
-        "PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 408 Request Timeout",
-        5,
-      ],
+    for (const [patch, cause, attempts, status] of [
+      ...unanswered.map(([fail, tries, cause]) => [fail, cause, tries, undefined] as const),
+      [() => errorAnswer(502, "HTTP_502", "Bad Gateway"), "HTTP_502: Bad Gateway", 5, 502],
+      [() => gatewayPage(502, "Bad Gateway"), "HTTP 502 HTTP_502", 5, 502],
+      [() => gatewayPage(408, "Request Timeout"), "HTTP 408 HTTP_408", 5, 408],
     ] as const) {
       const server = closingServer({
         message: () => response({ id: "message-7", issue_key: "ACME-175" }),
@@ -6908,9 +6938,12 @@ describe("executeDispatchTool", () => {
 
       const failure = await closeCall(server.fetchImpl).catch((error: unknown) => error);
 
-      if (!(failure instanceof Error)) throw new Error(`expected an Error, got ${String(failure)}`);
-      expect(failure.message).toStartWith(expected);
-      expect(failure.message).toContain("dispatch://ACME-175/message/message-7");
+      expect(unsettledWrite(failure)).toMatchObject({ status, attempts });
+      const advice = messageFor(failure);
+      expect(advice).toContain(cause);
+      expect(advice).toContain("dispatch://ACME-175/message/message-7");
+      expect(advice).toContain("The close may have taken effect.");
+      expect(advice).toContain("dispatch api --path /api/v1/issues/ACME-175");
       expect(server.requests.map(({ method }) => method)).toEqual([
         "GET",
         "POST",
@@ -6950,7 +6983,7 @@ describe("executeDispatchTool", () => {
       [
         () => gatewayPage(502, "Bad Gateway"),
         () => gatewayPage(429, "Too Many Requests"),
-        /\bPATCH\b.*\/issues\/ACME-175\b.*\b429\b/,
+        /\bHTTP 429 HTTP_429\b/,
         (patches: number) => expect(patches).toBe(5),
       ],
       [
@@ -6975,6 +7008,7 @@ describe("executeDispatchTool", () => {
 
       expect(failure).toMatch(expected);
       expect(failure).toContain("dispatch://ACME-175/message/message-7");
+      expect(failure).toContain("The close may have taken effect.");
       expect(failure).toContain("dispatch api --path /api/v1/issues/ACME-175");
       asked(patches);
       expect(server.requests.map(({ method }) => method)).toEqual([
@@ -6986,6 +7020,33 @@ describe("executeDispatchTool", () => {
   });
 
   type CloseReadBack = "done" | "open" | "unavailable" | "missing-sequence" | "stale";
+
+  function closeRecoveryRunner(fetchImpl: typeof fetch) {
+    const cwd = makeDirectory();
+    return async (command: string) => {
+      const argv = Array.from(
+        command.matchAll(/'([^']*)'|"([^"]*)"|(\S+)/g),
+        (match) => match[1] ?? match[2] ?? match[3] ?? ""
+      );
+      expect(argv.shift()).toBe("dispatch");
+      let stdout = "";
+      const code = await runDispatchCli(
+        argv,
+        { DISPATCH_URL: "http://dispatch.test", DISPATCH_TOKEN: "test-dispatch-token" },
+        {
+          cwd,
+          fetchImpl,
+          nearestAncestorNamed: () => undefined,
+          readText: (file) => readFileSync(file, "utf8"),
+          stdout: (text) => {
+            stdout += text;
+          },
+          stderr: () => {},
+        }
+      );
+      return { code, stdout };
+    };
+  }
 
   async function closeRecoveryFixture(state: CloseReadBack) {
     const path = "/api/v1/issues/ACME-175";
@@ -7037,37 +7098,13 @@ describe("executeDispatchTool", () => {
     expect(messages).toEqual(["Shipped in owner/repo#7."]);
     expect(status).toBe(state === "done" ? "done" : "in_progress");
 
-    const cwd = makeDirectory();
-    const run = async (command: string) => {
-      const argv = Array.from(
-        command.matchAll(/'([^']*)'|(\S+)/g),
-        (match) => match[1] ?? match[2] ?? ""
-      );
-      expect(argv.shift()).toBe("dispatch");
-      let stdout = "";
-      const code = await runDispatchCli(
-        argv,
-        { DISPATCH_URL: "http://dispatch.test", DISPATCH_TOKEN: "test-dispatch-token" },
-        {
-          cwd,
-          fetchImpl,
-          nearestAncestorNamed: () => undefined,
-          readText: (file) => readFileSync(file, "utf8"),
-          stdout: (text) => {
-            stdout += text;
-          },
-          stderr: () => {},
-        }
-      );
-      return { code, stdout };
-    };
     return {
       failure,
       methods,
       messages,
       reasonLink,
       recoveryPatches,
-      run,
+      run: closeRecoveryRunner(fetchImpl),
       bumpIssueSequence: () => ++seq,
       status: () => status,
     };
@@ -7150,6 +7187,7 @@ describe("executeDispatchTool", () => {
     "v3 close recovery retains the %s status-change effect",
     async (option) => {
       const path = "/api/v1/issues/ACME-175";
+      const childPath = "/api/v1/issues/ACME-176";
       const made: { method: string; path: string; body: unknown }[] = [];
       const issue = {
         key: "ACME-175",
@@ -7159,12 +7197,14 @@ describe("executeDispatchTool", () => {
         last_seq: 31,
         children: [{ key: "ACME-176", status: "in_progress" }],
       };
+      const child = { key: "ACME-176", status: "in_progress", parent: issue.key as string | null };
       const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const pathname = new URL(String(input)).pathname;
         const method = init?.method ?? "GET";
         const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
         made.push({ method, path: pathname, body });
         if (method === "GET" && pathname === path) return response(issue);
+        if (method === "GET" && pathname === childPath) return response(child);
         if (method === "GET" && pathname === "/api/v1/issues") return response([issue]);
         if (method === "POST" && pathname === `${path}/messages`) {
           return response({ id: "message-7", issue_key: issue.key });
@@ -7173,6 +7213,14 @@ describe("executeDispatchTool", () => {
           throw new Error(`unexpected ${method} ${pathname}`);
         }
         if (body.dry_run === true) return response({});
+        if (body.include_children === true) {
+          child.status = "done";
+          issue.children[0] = { key: child.key, status: child.status };
+        }
+        if (body.unlink_children === true) {
+          child.parent = null;
+          issue.children = [];
+        }
         return response(
           {
             code: "ISSUE_CHANGED",
@@ -7200,16 +7248,53 @@ describe("executeDispatchTool", () => {
           fetchImpl,
           writeRetry,
         }).catch((error: unknown) => error);
-        expect(failure).toMatchObject({ status: 409, code: "ISSUE_CHANGED" });
+        expect(unsettledWrite(failure)).toMatchObject({
+          status: 409,
+          code: "ISSUE_CHANGED",
+          attempts: 1,
+          last: {
+            changed: [
+              option === "include_children"
+                ? { key: "ACME-176", status: "done", parent: issue.key }
+                : { key: "ACME-176", status: "in_progress", parent: null },
+            ],
+          },
+        });
         if (!(failure instanceof Error)) throw new Error("expected a status-change failure");
         expect(failure.message).toContain("dispatch://ACME-175/message/message-7");
         expect(failure.message).toContain("ACME-176");
-        expect(closeCommands(failure.message)).toEqual([`dispatch api --path ${path}`]);
+        const [readParent, readChild] = closeCommands(failure.message);
+        if (readParent === undefined || readChild === undefined) {
+          throw new Error("expected read-back commands for the parent and child");
+        }
+        expect(closeCommands(failure.message)).toEqual([
+          `dispatch api --path ${path}`,
+          `dispatch api --path "${childPath}"`,
+        ]);
+        const run = closeRecoveryRunner(fetchImpl);
+        const parentReadBack = await run(readParent);
+        const childReadBack = await run(readChild);
+        expect(parentReadBack.code).toBe(0);
+        expect(childReadBack.code).toBe(0);
+        expect(JSON.parse(parentReadBack.stdout)).toMatchObject({
+          key: "ACME-175",
+          status: "in_progress",
+          children: option === "include_children" ? [{ key: "ACME-176", status: "done" }] : [],
+        });
+        expect(JSON.parse(childReadBack.stdout)).toMatchObject(
+          option === "include_children"
+            ? { key: "ACME-176", status: "done", parent: "ACME-175" }
+            : { key: "ACME-176", status: "in_progress", parent: null }
+        );
+        expect(made.slice(-2)).toEqual([
+          { method: "GET", path, body: undefined },
+          { method: "GET", path: childPath, body: undefined },
+        ]);
         expect(render.mock.calls).toEqual([
           [
             {
               reason: { id: "message-7", ref: "dispatch://ACME-175/message/message-7" },
-              outcome: "refused",
+              outcome: "unknown",
               path,
               afterRead: { kind: "children", option },
             },
@@ -7222,6 +7307,10 @@ describe("executeDispatchTool", () => {
           `POST ${path}/status-change`,
         ]);
         expect(writes[0]?.body).toMatchObject({ [option]: true, dry_run: true });
+        expect(writes[1]?.body).toMatchObject({
+          body: "Finished.",
+          actor: { kind: "session", id: "session-42" },
+        });
         expect(writes[2]?.body).toMatchObject({ [option]: true, status: "done" });
       } finally {
         render.mockRestore();
@@ -10494,36 +10583,54 @@ describe("executeDispatchTool", () => {
     );
   });
 
-  test("a contended dispatch_result says the check moved and to run the command again", async () => {
+  test("a contended dispatch_result reports the moved check and asks for read-back", async () => {
     const refusal =
       "check k1 was reworded at each of 2 attempts while this request waited to lock its issues, so nothing was recorded: read the check and retry";
-    const fetchImpl = async (_url: RequestInfo | URL): Promise<Response> =>
-      new Response(JSON.stringify({ code: "CHECK_CONTENDED", error: refusal }), {
-        status: 409,
-        headers: { "Content-Type": "application/json", "Retry-After": "1" },
-      });
+    const dispatch = recordingDispatch(() =>
+      Response.json(
+        { code: "CHECK_CONTENDED", error: refusal },
+        { status: 409, headers: { "Retry-After": "1" } }
+      )
+    );
+    const failure = await executeDispatchTool({
+      tool: "dispatch_result",
+      args: {
+        issue: "DSP-42",
+        check: "k1",
+        role: "implementer",
+        verdict: "pass",
+        commit: "1".repeat(40),
+      },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      sessionId: "session-one",
+      exec: repoExec("owner/repo"),
+      fetchImpl: dispatch.fetchImpl,
+    }).catch((error: unknown) => error);
 
-    await expect(
-      executeDispatchTool({
-        tool: "dispatch_result",
-        args: {
-          issue: "DSP-42",
+    expect(unsettledWrite(failure)).toMatchObject({
+      status: 409,
+      code: "CHECK_CONTENDED",
+      attempts: 1,
+      last: { retryAfterMs: 1000, message: expect.stringContaining("check k1 was reworded") },
+    });
+    expect(messageFor(failure)).toContain("The result may have been recorded.");
+    expect(messageFor(failure)).toContain("dispatch results --issue DSP-42");
+    expect(messageFor(failure)).not.toContain("run the same dispatch result command again");
+    expect(dispatch.calls).toEqual([
+      expect.objectContaining({
+        method: "POST",
+        path: "/api/v1/issues/DSP-42/results",
+        body: expect.objectContaining({
           check: "k1",
-          role: "implementer",
           verdict: "pass",
           commit: "1".repeat(40),
-        },
-        cwd: "/workspace",
-        host: "omp",
-        config,
-        env: {},
-        sessionId: "session-one",
-        exec: repoExec("owner/repo"),
-        fetchImpl: fetchImpl as typeof fetch,
-      })
-    ).rejects.toThrow(
-      `CHECK_CONTENDED: ${refusal}; the check moved twice while this result was being written, and nothing was recorded: run the same dispatch result command again`
-    );
+          actor: expect.objectContaining({ kind: "session", id: "session-one" }),
+        }),
+      }),
+    ]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -14366,7 +14473,7 @@ describe("executeDispatchTool", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("prints a Block guard line naming each block a refused guarded edit would remove with its token, the advice once in Dispatch's words", async () => {
+  test("an unconfirmed guarded edit keeps block tokens and asks to read the document", async () => {
     const refusal = (body: Record<string, unknown>) => async (url: RequestInfo | URL) => {
       const textRead = editTextRead(url);
       if (textRead !== undefined) return textRead;
@@ -14403,50 +14510,41 @@ describe("executeDispatchTool", () => {
     const current = { document: "sha256:live", blocks: [] };
 
     const one = [{ id: "nested-1", token: "sha256:nested" }];
-    await expect(
-      edit({
+    const two = [...one, { id: "nested-2", token: "sha256:deeper" }];
+    for (const [unguarded, reported, detail] of [
+      [
+        one,
+        'block "nested-1"',
+        'document edit precondition failed: the edit removes block "nested-1", which the block guard does not cover; compare the token this refusal gives it with the token your own read listed for it: if they match, name it in the guard at the token you read and send the edit again; if they differ, or your read listed no token for it, another writer changed or added it since your read, so read the document again before you remove it',
+      ],
+      [
+        two,
+        'blocks "nested-1", "nested-2"',
+        'document edit precondition failed: the edit removes blocks "nested-1", "nested-2", which the block guard does not cover; compare the token this refusal gives each with the token your own read listed for it: if all match, name them in the guard at the tokens you read and send the edit again; if one differs, or your read listed no token for one, another writer changed or added that block since your read, so read the document again before you remove it',
+      ],
+    ] as const) {
+      const failure = await edit({
         code: "PRECONDITION_FAILED",
-        error:
-          'document edit precondition failed: the edit removes block "nested-1", which the block guard does not cover; compare the token this refusal gives it with the token your own read listed for it: if they match, name it in the guard at the token you read and send the edit again; if they differ, or your read listed no token for it, another writer changed or added it since your read, so read the document again before you remove it',
+        error: detail,
         current,
         mismatches: [],
-        unguarded_blocks: one,
-      })
-    ).rejects.toEqual(
-      expect.objectContaining({
-        name: "DispatchServiceError",
-        code: "PRECONDITION_FAILED",
-        status: 409,
-        message:
-          'document edit precondition failed: the edit removes block "nested-1", which the block guard does not cover; compare the token this refusal gives it with the token your own read listed for it: if they match, name it in the guard at the token you read and send the edit again; if they differ, or your read listed no token for it, another writer changed or added it since your read, so read the document again before you remove it\n' +
-          "Block guard: this edit would remove a block the guard did not name: nested-1 (token sha256:nested). A guard names a block as {id, token} in precondition.blocks (--precondition-json), at the token your own read listed.",
-        current,
-        mismatches: [],
-        unguardedBlocks: one,
-      })
-    );
+        unguarded_blocks: unguarded,
+      }).catch((error: unknown) => error);
 
-    const two = [
-      { id: "nested-1", token: "sha256:nested" },
-      { id: "nested-2", token: "sha256:deeper" },
-    ];
-    const plural =
-      'document edit precondition failed: the edit removes blocks "nested-1", "nested-2", which the block guard does not cover; compare the token this refusal gives each with the token your own read listed for it: if all match, name them in the guard at the tokens you read and send the edit again; if one differs, or your read listed no token for one, another writer changed or added that block since your read, so read the document again before you remove it';
-    await expect(
-      edit({
+      expect(unsettledWrite(failure)).toMatchObject({
+        status: 409,
         code: "PRECONDITION_FAILED",
-        error: plural,
-        current,
-        mismatches: [],
-        unguarded_blocks: two,
-      })
-    ).rejects.toEqual(
-      expect.objectContaining({
-        code: "PRECONDITION_FAILED",
-        message: `${plural}\nBlock guard: this edit would remove 2 blocks the guard did not name: nested-1 (token sha256:nested), nested-2 (token sha256:deeper). A guard names a block as {id, token} in precondition.blocks (--precondition-json), at the token your own read listed.`,
-        unguardedBlocks: two,
-      })
-    );
+        attempts: 1,
+        last: { current, mismatches: [], unguardedBlocks: unguarded, message: detail },
+      });
+      const advice = messageFor(failure);
+      expect(advice).toContain(`the edit removes ${reported}`);
+      expect(advice.match(/Block guard:/g)).toHaveLength(1);
+      expect(advice).toContain("nested-1 (token sha256:nested)");
+      if (unguarded.length === 2) expect(advice).toContain("nested-2 (token sha256:deeper)");
+      expect(advice).toContain("--precondition-json");
+      expect(advice).toContain('dispatch api --path "/api/v1/artifacts/artifact-42/text"');
+    }
 
     const stale = await edit({
       code: "PRECONDITION_FAILED",
@@ -14456,12 +14554,23 @@ describe("executeDispatchTool", () => {
         { scope: "block", block_id: "parent-1", expected: "sha256:parent", current: "sha256:now" },
       ],
     }).catch((error: unknown) => error);
-    expect(stale).toEqual(
-      expect.objectContaining({
-        code: "PRECONDITION_FAILED",
+    expect(unsettledWrite(stale)).toMatchObject({
+      code: "PRECONDITION_FAILED",
+      status: 409,
+      last: {
         message: 'document edit precondition failed: block "parent-1" changed',
-      })
-    );
+        current: { document: "sha256:live", blocks: [{ id: "parent-1", token: "sha256:now" }] },
+        mismatches: [
+          {
+            scope: "block",
+            block_id: "parent-1",
+            expected: "sha256:parent",
+            current: "sha256:now",
+          },
+        ],
+      },
+    });
+    expect(messageFor(stale)).toContain('dispatch api --path "/api/v1/artifacts/artifact-42/text"');
   });
 
   test("names the operations whose text the live document no longer has", async () => {
@@ -15604,7 +15713,7 @@ describe("executeDispatchTool", () => {
     expect(form.get("precondition")).toBe(JSON.stringify(precondition));
   });
 
-  test("hands the reader the words a stale base was refused with", async () => {
+  test("an unconfirmed upload keeps its stale-base detail and gives read-back", async () => {
     const error =
       "document edit precondition failed: the document changed; read the document with `dispatch doc-read`, " +
       "which prints `Document token: sha256:…`, and upload again naming that token as " +
@@ -15624,33 +15733,34 @@ describe("executeDispatchTool", () => {
       );
     };
 
-    await expect(
-      executeDispatchTool({
-        tool: "dispatch_artifact",
-        args: {
-          issue: "DSP-42",
-          name: "spec.md",
-          content: "# Spec\n",
-          force: true,
-          precondition: { document: "sha256:behind" },
-        },
-        cwd: "/workspace",
-        host: "omp",
-        sessionId: "session-42",
-        config,
-        env: {},
-        exec: repoExec("owner/repo"),
-        fetchImpl: fetchImpl as typeof fetch,
-      })
-    ).rejects.toEqual(
-      expect.objectContaining({
-        name: "DispatchServiceError",
-        code: "PRECONDITION_FAILED",
-        status: 409,
+    const failure = await executeDispatchTool({
+      tool: "dispatch_artifact",
+      args: {
+        issue: "DSP-42",
+        name: "spec.md",
+        content: "# Spec\n",
+        force: true,
+        precondition: { document: "sha256:behind" },
+      },
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "session-42",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    }).catch((caught: unknown) => caught);
+    expect(unsettledWrite(failure)).toMatchObject({
+      status: 409,
+      code: "PRECONDITION_FAILED",
+      attempts: 1,
+      last: {
         message: error,
         current: { document: "sha256:live-spec", blocks: [], version: 7 },
-      })
-    );
+      },
+    });
+    expect(messageFor(failure)).toContain("The upload may have taken effect.");
+    expect(messageFor(failure)).toContain('dispatch api --path "/api/v1/issues/DSP-42/artifacts"');
     expect(uploads).toEqual([expect.stringMatching(/\/api\/v1\/issues\/DSP-42\/artifacts$/)]);
   });
 
@@ -16814,7 +16924,9 @@ describe("executeDispatchTool", () => {
       expect(message).toContain(
         "Dispatch could not say how it would store this text, so nothing was uploaded: POST /api/v1/markdown/round-trip failed with "
       );
-      expect(message).toContain(error);
+      expect(message).toContain(code);
+      expect(message).toContain(status === 401 ? "the bearer [redacted] is not valid" : error);
+      if (status === 401) expect(message).not.toContain(error);
       expect(message).toContain("Send the upload again once that call is answered.");
       expect(posts).toEqual([]);
     }
@@ -23236,13 +23348,17 @@ function olderDispatch(
   });
 }
 
-test("dispatch edit-comment against a Dispatch without the route says that server predates corrections", async () => {
-  await expect(
-    olderDispatch("dispatch_edit_comment", { comment: correctedComment, body: "corrected text" })
-  ).rejects.toThrow(OLDER_DISPATCH);
+test("dispatch edit-comment gives downlevel advice on its exact no-route response", async () => {
+  const failure = await olderDispatch("dispatch_edit_comment", {
+    comment: correctedComment,
+    body: "corrected text",
+  }).catch((error: unknown) => error);
+  expect(unsettledWrite(failure)).toMatchObject({ status: 404, code: "NOT_FOUND", attempts: 4 });
+  expect(messageFor(failure)).toContain("predates post corrections");
+  expect(messageFor(failure)).toContain(`dispatch read --comment ${correctedComment}`);
 });
 
-test("dispatch edit-comment told its credential lacks the person scope reads the server's age instead", async () => {
+test("dispatch edit-comment keeps the scope error and gives version advice", async () => {
   const scopeRefused = async (): Promise<Response> =>
     response(
       {
@@ -23253,19 +23369,25 @@ test("dispatch edit-comment told its credential lacks the person scope reads the
       403
     );
 
-  await expect(
-    executeDispatchTool({
-      tool: "dispatch_edit_comment",
-      args: { comment: correctedComment, body: "corrected text" },
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-42",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: scopeRefused as unknown as typeof fetch,
-    })
-  ).rejects.toThrow(OLDER_DISPATCH);
+  const failure = await executeDispatchTool({
+    tool: "dispatch_edit_comment",
+    args: { comment: correctedComment, body: "corrected text" },
+    cwd: "/workspace",
+    host: "omp",
+    sessionId: "session-42",
+    config,
+    env: {},
+    exec: repoExec("owner/repo"),
+    fetchImpl: scopeRefused as unknown as typeof fetch,
+  }).catch((error: unknown) => error);
+  expect(unsettledWrite(failure)).toMatchObject({
+    status: 403,
+    code: "OAUTH_SCOPE_REQUIRED",
+    attempts: 1,
+  });
+  expect(messageFor(failure)).toContain("does not hold the person scope");
+  expect(messageFor(failure)).toContain("Check the credential and server version");
+  expect(messageFor(failure)).toContain(`dispatch read --comment ${correctedComment}`);
 });
 
 function commentEditRefusedInvalidJson(message: string): Promise<DispatchToolResult> {
@@ -23284,10 +23406,14 @@ function commentEditRefusedInvalidJson(message: string): Promise<DispatchToolRes
   });
 }
 
-test("dispatch edit-comment refused the unknown field actor reads the server's age instead", async () => {
-  await expect(
-    commentEditRefusedInvalidJson('invalid JSON body: json: unknown field "actor"')
-  ).rejects.toThrow(OLDER_DISPATCH);
+test("dispatch edit-comment gives version advice for the exact unknown actor response", async () => {
+  const failure = await commentEditRefusedInvalidJson(
+    'invalid JSON body: json: unknown field "actor"'
+  ).catch((error: unknown) => error);
+  expect(unsettledWrite(failure)).toMatchObject({ status: 400, code: "INVALID_JSON", attempts: 1 });
+  expect(messageFor(failure)).toContain('unknown field "actor"');
+  expect(messageFor(failure)).toContain("may run a version that does not accept the actor field");
+  expect(messageFor(failure)).toContain(`dispatch read --comment ${correctedComment}`);
 });
 
 test("a comment edit refused INVALID_JSON naming another field keeps that refusal", async () => {
@@ -23358,13 +23484,16 @@ for (const [tool, args] of [
   });
 }
 
-const noRouteFixture = () => {
+const noRouteFixture = (diagnostic?: string) => {
   const requests: string[] = [];
   const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const method = init?.method ?? "GET";
     const { pathname } = new URL(String(url));
     requests.push(`${method} ${pathname}`);
-    return response({ code: "NOT_FOUND", error: `no route for ${method} ${pathname}` }, 404);
+    return response(
+      { code: "NOT_FOUND", error: diagnostic ?? `no route for ${method} ${pathname}` },
+      404
+    );
   };
   return { requests, fetchImpl };
 };
@@ -23428,19 +23557,37 @@ for (const tool of [
   "dispatch_resolve_comment",
 ] as const) {
   test(`${tool} with an id of the right shape reaches the fixture, which answers as a server without the route`, async () => {
+    const id = "11111111-2222-4333-8444-555555555555";
     const { requests, fetchImpl } = noRouteFixture();
-    const error = await runWithFixture(
-      tool,
-      postIdArgs(tool, "11111111-2222-4333-8444-555555555555"),
-      fetchImpl
-    );
+    const args = postIdArgs(tool, id);
+    const error = await runWithFixture(tool, args, fetchImpl);
 
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toMatch(noRouteSentence[tool]);
     if (tool === "dispatch_resolve_comment") {
       expect((error as Error).message).not.toContain("holds no comment");
     }
-    expect(requests).not.toEqual([]);
+    const expected = {
+      dispatch_edit_comment: { method: "PATCH", path: `/api/v1/comments/${id}`, attempts: 4 },
+      dispatch_delete_comment: { method: "DELETE", path: `/api/v1/comments/${id}`, attempts: 1 },
+      dispatch_delete_message: { method: "DELETE", path: `/api/v1/messages/${id}`, attempts: 1 },
+      dispatch_resolve_comment: {
+        method: "POST",
+        path: `/api/v1/comments/${id}/resolve`,
+        attempts: 4,
+      },
+    }[tool];
+    expect(unsettledWrite(error)).toMatchObject({ status: 404, code: "NOT_FOUND" });
+    expect(requests).toEqual(
+      Array.from({ length: expected.attempts }, () => `${expected.method} ${expected.path}`)
+    );
+    if (expected.attempts === 4) {
+      const other = noRouteFixture(`no route for ${expected.method} ${expected.path}/unrelated`);
+      const mismatch = await runWithFixture(tool, args, other.fetchImpl);
+      expect(unsettledWrite(mismatch)).toMatchObject({ status: 404, code: "NOT_FOUND" });
+      expect(messageFor(mismatch)).not.toMatch(noRouteSentence[tool]);
+      expect(other.requests).toEqual([`${expected.method} ${expected.path}`]);
+    }
   });
 }
 
@@ -23720,18 +23867,17 @@ for (const [tool, kind] of [
   ["dispatch_delete_message", "message"],
   ["dispatch_resolve_comment", "comment"],
 ] as const) {
-  test(`${tool} names the post Dispatch does not hold`, async () => {
-    const error = await runWithFixture(
-      tool,
-      postIdArgs(tool, "11111111-2222-4333-8444-555555555555"),
-      async () => response({ code: "NOT_FOUND", error: "not found" }, 404)
+  test(`${tool} names the post in an unconfirmed not-found response`, async () => {
+    const id = "11111111-2222-4333-8444-555555555555";
+    const error = await runWithFixture(tool, postIdArgs(tool, id), async () =>
+      response({ code: "NOT_FOUND", error: "not found" }, 404)
     );
 
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toContain(
-      `this Dispatch holds no ${kind} 11111111-2222-4333-8444-555555555555`
-    );
-    expect((error as Error).message).not.toMatch(noRouteSentence[tool]);
+    expect(unsettledWrite(error)).toMatchObject({ status: 404, code: "NOT_FOUND", attempts: 1 });
+    expect(messageFor(error)).toContain(`The response reports no ${kind} ${id}`);
+    expect(messageFor(error)).toContain(`dispatch read --${kind} ${id}`);
+    expect(messageFor(error)).not.toContain("predates post corrections");
+    expect(messageFor(error)).not.toContain("a new release of Dispatch is in progress");
   });
 }
 
@@ -23798,7 +23944,7 @@ for (const [name, tool, args, issueKey, issueStands, named] of [
   test(`${tool} reports the no-route response for ${name} according to whether the method can be resent`, async () => {
     const error = await runWithFixture(tool, args, postFixture("served"));
 
-    expect(error).toBeInstanceOf(Error);
+    expect(unsettledWrite(error)).toMatchObject({ status: 404, code: "NOT_FOUND" });
     expect((error as Error).message).toMatch(noRouteSentence[tool]);
   });
 }
@@ -23854,10 +24000,14 @@ for (const [name, args, issueStands, named] of [
   });
 }
 
-test("dispatch edit-message against a Dispatch without the route says that server predates corrections", async () => {
-  await expect(
-    olderDispatch("dispatch_edit_message", { message: correctedMessage, body: "corrected text" })
-  ).rejects.toThrow(OLDER_DISPATCH);
+test("dispatch edit-message gives downlevel advice on its exact no-route response", async () => {
+  const failure = await olderDispatch("dispatch_edit_message", {
+    message: correctedMessage,
+    body: "corrected text",
+  }).catch((error: unknown) => error);
+  expect(unsettledWrite(failure)).toMatchObject({ status: 404, code: "NOT_FOUND", attempts: 4 });
+  expect(messageFor(failure)).toContain("predates post corrections");
+  expect(messageFor(failure)).toContain(`dispatch read --message ${correctedMessage}`);
 });
 
 // If this test fails because it is brittle, delete it.

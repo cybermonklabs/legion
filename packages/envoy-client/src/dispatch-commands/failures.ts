@@ -8,6 +8,7 @@ import {
   DispatchServiceError,
   DispatchUnreachableError,
   DispatchWriteUnsettledError,
+  isNoRoute,
 } from "../dispatch-http";
 import type { Owner } from "../dispatch-owner";
 import { dispatchReadBack } from "../dispatch-read-back";
@@ -182,6 +183,28 @@ export function dispatchAnswered(error: unknown, status: number): error is Dispa
 
 const OLDER_COMMENT_EDIT_ACTOR = 'invalid JSON body: json: unknown field "actor"';
 
+export function answeredNoPostRoute(
+  answer: unknown,
+  url: string,
+  method: "PATCH" | "POST",
+  route: string
+): boolean {
+  if (!dispatchAnswered(answer, 404) || answer.code !== "NOT_FOUND") return false;
+  try {
+    const path = decodeURIComponent(new URL(`${url.replace(/\/+$/, "")}${route}`).pathname);
+    return answer.message === `no route for ${method} ${path}`;
+  } catch {
+    return false;
+  }
+}
+
+export function checkPostBeforeWrite(post: {
+  readonly kind: "comment" | "message";
+  readonly id: string;
+}): string {
+  return `Read the ${post.kind} with ${commandLine("dispatch_read", { [post.kind]: post.id })} before another write.`;
+}
+
 export async function throughPostCorrections<T>(
   tool: string,
   url: string,
@@ -191,15 +214,38 @@ export async function throughPostCorrections<T>(
   try {
     return await call;
   } catch (error) {
-    const commentEditIsAge =
-      tool === "dispatch_edit_comment" &&
-      ((dispatchAnswered(error, 403) && error.code === "OAUTH_SCOPE_REQUIRED") ||
-        (dispatchAnswered(error, 400) &&
-          error.code === "INVALID_JSON" &&
-          error.message === OLDER_COMMENT_EDIT_ACTOR));
-    if (!(error instanceof DispatchNoRouteError) && !commentEditIsAge) {
-      throw post === undefined ? error : refuseMissingPost(error, post);
+    if (post !== undefined) {
+      const unsettled = unsettledWrite(error);
+      const answer = unsettled?.last;
+      if (unsettled?.key !== undefined) {
+        if (answeredNoPostRoute(answer, url, "PATCH", `/api/v1/${post.kind}s/${post.id}`)) {
+          throw withAccount(
+            error,
+            `This route may be missing because the server predates post corrections. ${checkPostBeforeWrite(post)}`
+          );
+        }
+        if (tool === "dispatch_edit_comment") {
+          if (dispatchAnswered(answer, 403) && answer.code === "OAUTH_SCOPE_REQUIRED") {
+            throw withAccount(
+              error,
+              `Older servers may require person scope for comment edits. Check the credential and server version. ${checkPostBeforeWrite(post)}`
+            );
+          }
+          if (
+            dispatchAnswered(answer, 400) &&
+            answer.code === "INVALID_JSON" &&
+            answer.message === OLDER_COMMENT_EDIT_ACTOR
+          ) {
+            throw withAccount(
+              error,
+              `The server may run a version that does not accept the actor field on a comment edit. ${checkPostBeforeWrite(post)}`
+            );
+          }
+        }
+      }
+      throw refuseMissingPost(error, post);
     }
+    if (!(error instanceof DispatchNoRouteError)) throw error;
     throw new Error(
       `This Dispatch (${url}) predates post corrections: it has no route by which an agent edits ` +
         "or deletes a post or reads the bodies one replaced. Until it is deployed with this " +
@@ -212,6 +258,16 @@ export function refuseMissingPost(
   error: unknown,
   post: { readonly kind: "comment" | "message"; readonly id: string }
 ): unknown {
+  const unsettled = unsettledWrite(error);
+  if (unsettled !== undefined) {
+    const { last } = unsettled;
+    return dispatchNotFound(last) && !isNoRoute(last)
+      ? withAccount(
+          error,
+          `The response reports no ${post.kind} ${post.id}. ${checkPostBeforeWrite(post)}`
+        )
+      : error;
+  }
   return dispatchNotFound(error)
     ? refusalWithCode(error, `this Dispatch holds no ${post.kind} ${post.id}`)
     : error;

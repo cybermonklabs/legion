@@ -20,7 +20,7 @@ import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import {
   DispatchClient,
-  DispatchServiceError,
+  type DispatchServiceError,
   type DispatchWriteRetry,
   DispatchWriteUnsettledError,
   tokenNotChecked,
@@ -1138,9 +1138,6 @@ test("a v1 router refusal for the requested method and path is retried after 1, 
 
 const ASKING_AGAIN: readonly (readonly Kind[])[] = [
   KINDS.filter((one) => one.role === "repeatable" && one.followsCommit === true),
-  KINDS.filter(
-    (one) => one.role === "repeatable" && one.followsCommit !== true && one.at === "attempt"
-  ),
   [kind("no credential")],
   [kind("dead token")],
   [kind("no route")],
@@ -1186,7 +1183,9 @@ test(
       for (const one of found) findings.add(one);
       if (!run.wantedMore || found.length > 0) return;
       for (const [index, choices] of ASKING_AGAIN.entries()) {
-        const pick = choices[(prefix.length + index) % choices.length] as Kind;
+        const pick = choices[(prefix.length + index) % choices.length];
+        if (pick === undefined)
+          throw new Error("The retry sequence fixture has an empty event group.");
         await explore([...prefix, pick]);
       }
       for (const ending of ENDINGS) {

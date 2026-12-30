@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_HEADER, IDEMPOTENCY_KEY_PATTERN } from "@legion/contracts";
 import { keyedLayer } from "../../test/keyed-layer";
 import { leastAnswerFor } from "../../test/route-answers";
+import { storedSpecResult } from "../../test/spec-check-result";
 import { bearerCredential } from "../bearer";
 import { DISPATCH_WRITE_RETRY, DispatchClient } from "../dispatch-http";
 import {
@@ -35,6 +36,12 @@ test("every DispatchClient method reaches Dispatch through its one request funct
       const recording = keyedLayer(async (url: RequestInfo | URL, init?: RequestInit) => {
         const method = init?.method ?? "GET";
         requests.push({ method, key: new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER) });
+        if (
+          method === "POST" &&
+          new URL(String(url)).pathname === "/api/v1/projects/ACME/results"
+        ) {
+          return Response.json(storedSpecResult(42, "pass", "main", 1), { status: 201 });
+        }
         const written =
           method === "POST" || method === "PATCH"
             ? leastAnswerFor(method, new URL(String(url)).pathname)
@@ -45,7 +52,10 @@ test("every DispatchClient method reaches Dispatch through its one request funct
       }) as typeof fetch;
       const client = new DispatchClient(
         "http://dispatch.test",
-        bearerCredential("secret"),
+        {
+          ...bearerCredential("secret"),
+          resultRun: { repository: "example-org/example-repo", checkRunId: "7001" },
+        },
         recording,
         { writeRetry: DISPATCH_WRITE_RETRY }
       );
