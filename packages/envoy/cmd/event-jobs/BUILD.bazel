@@ -186,6 +186,7 @@ go_test(
     embed = [":event-jobs_lib"],
     shards = 3,
     deps = [
+        "//packages/envoy/commitid",
         "//packages/envoy/internal/codesurvival",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",

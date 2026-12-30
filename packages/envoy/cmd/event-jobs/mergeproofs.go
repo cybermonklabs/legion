@@ -83,7 +83,7 @@ func runMergeProofsWithEnv(ctx context.Context, dir string, in io.Reader, out io
 	scanner := bufio.NewScanner(in)
 	for line := 1; scanner.Scan(); line++ {
 		pair := strings.Fields(scanner.Text())
-		if len(pair) != 2 || !proofObjectID(pair[0]) || !proofObjectID(pair[1]) {
+		if len(pair) != 2 || !commitid.Valid(pair[0]) || !commitid.Valid(pair[1]) {
 			return fmt.Errorf("line %d: expected a first-parent and commit object ID", line)
 		}
 		pairs = append(pairs, mergePair{FirstParent: pair[0], SHA: pair[1]})
@@ -124,10 +124,6 @@ func (e *leanEnv) mergeProofCLIRepository(ctx context.Context, dir, abs string) 
 		slug = strings.TrimPrefix(u.Path, "/")
 	}
 	return strings.TrimSuffix(slug, ".git")
-}
-
-func proofObjectID(id string) bool {
-	return commitid.Valid(id)
 }
 
 func isProofSource(name string) bool {
@@ -245,7 +241,7 @@ func (e *leanEnv) proofChanges(ctx context.Context, read *repoRead, pair mergePa
 	if pair.FirstParent == "" {
 		return nil, errors.New("commit has no first parent")
 	}
-	if !proofObjectID(pair.FirstParent) || !proofObjectID(pair.SHA) {
+	if !commitid.Valid(pair.FirstParent) || !commitid.Valid(pair.SHA) {
 		return nil, errors.New("invalid comparison object ID")
 	}
 	out, err := e.git.gitOutput(ctx, read.dir, "diff-tree", "-r", "-z", "--raw", "--no-abbrev", "-M", "-l0", pair.FirstParent, pair.SHA, "--")
@@ -268,7 +264,7 @@ func (e *leanEnv) checkProofBlobs(ctx context.Context, read *repoRead, objects m
 	}
 	ids := make([]string, 0, len(objects))
 	for id := range objects {
-		if proofObjectID(id) {
+		if commitid.Valid(id) {
 			ids = append(ids, id)
 		}
 	}
@@ -337,7 +333,7 @@ func readProofBlob(stream *bufio.Reader, id string) (bool, error) {
 	var digest hash.Hash
 	var dst io.Writer = io.Discard
 	if fields[1] == "blob" {
-		if len(id) == 40 {
+		if commitid.FormatName(id) == "sha1" {
 			digest = sha1.New()
 		} else {
 			digest = sha256.New()

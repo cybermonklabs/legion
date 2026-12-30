@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
@@ -889,7 +890,7 @@ func proofJobDecode(line, repository string) (proofJobWireRow, error) {
 	if _, err := time.Parse(millisLayout, row.RunAt); err != nil {
 		return row, err
 	}
-	if row.Repo != repository || row.RepositoryID == nil || *row.RepositoryID != proofJobRepoID || !proofObjectID(row.SHA) || !proofObjectID(row.FirstParent) {
+	if row.Repo != repository || row.RepositoryID == nil || *row.RepositoryID != proofJobRepoID || !commitid.Valid(row.SHA) || !commitid.Valid(row.FirstParent) {
 		return row, fmt.Errorf("insert omitted the bound repository and exact comparison: %s", line)
 	}
 	if !slices.Contains([]string{"declarations_complete", "declarations_incomplete", "no_lean_or_rocq_file"}, row.Evidence) {

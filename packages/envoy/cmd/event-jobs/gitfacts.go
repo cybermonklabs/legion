@@ -540,7 +540,7 @@ func (j *gitFactsJob) keepClone(ctx context.Context, repository, dir, format str
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		slog.Warn("replacing an incomplete clone or one of another object format", "repository", repository, "kept", kept, "origin", format)
+		slog.Warn("replacing an incomplete clone or one of another object format", "repository", repository, "kept", kept, "want", format)
 		if err := os.Rename(dir, replaced); err != nil {
 			return err
 		}
