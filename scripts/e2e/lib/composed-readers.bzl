@@ -1,6 +1,6 @@
 """Build the earlier Dispatch server, CLI and daemon reader from the same release."""
 
-load("//packages/envoy/scripts:defs.bzl", "DispatchReleaseSourceInfo", "UNPACK_RELEASE")
+load("//packages/envoy/scripts:release_builds.bzl", "DispatchReleaseSourceInfo", "UNPACK_RELEASE")
 
 _BUILD = """
 set -euo pipefail
