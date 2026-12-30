@@ -35,6 +35,7 @@ const (
 	goingAgentFrameTime = 10 * time.Second
 	GoingCallTime       = 60 * time.Second
 	goingTurnWait       = 10 * time.Second
+	goingStoreTime      = 5 * time.Second
 	GoingCallSlots      = 16
 )
 
@@ -55,6 +56,7 @@ type AgentListener struct {
 	leaseSlots   atomic.Int64
 	decisionTime time.Duration
 	rowTime      time.Duration
+	runTime      time.Duration
 	triesRowOnce bool
 	renewed      atomic.Int64
 	health       atomic.Pointer[agentwire.Health]

@@ -30,6 +30,8 @@ var AgentListenerPlanChangesForTest = (*AgentListener).planChanges
 
 func AgentListenerRowTimeForTest(v *AgentListener) *time.Duration { return &v.rowTime }
 
+func AgentListenerRunTimeForTest(v *AgentListener) *time.Duration { return &v.runTime }
+
 var AgentListenerWorkChangeForTest = (*AgentListener).workChange
 
 type AgentResponseForTest = AgentResponse

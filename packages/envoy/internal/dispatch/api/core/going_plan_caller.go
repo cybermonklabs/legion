@@ -336,7 +336,9 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		landing.Effect = effect
 		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
 	}
-	answer, wait := a.S.ServeGoingWrite(ctx, caller, calls[0], mutation)
+	writing, written := goingWriteTime(ctx, try)
+	defer written()
+	answer, wait := a.S.ServeGoingWrite(writing, caller, calls[0], mutation)
 	if wait > 0 {
 		if !a.triesRowOnce {
 			*busy = wait
@@ -397,6 +399,14 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	return kept, nil
+}
+
+func goingWriteTime(ctx context.Context, try goingTry) (context.Context, context.CancelFunc) {
+	end, bounded := ctx.Deadline()
+	if !try.final || !bounded {
+		return ctx, func() {}
+	}
+	return context.WithDeadline(ctx, end.Add(-min(goingStoreTime, time.Until(end)/2)))
 }
 
 var GoingPassingCodes = map[string]bool{
