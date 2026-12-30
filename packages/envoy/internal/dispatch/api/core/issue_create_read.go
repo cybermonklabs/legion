@@ -86,7 +86,7 @@ func (s *Server) readIssueCreate(ctx context.Context, q Queryer, caller IssueWri
 	}
 	namesTargets := create.parentKey != "" || len(create.waits.targets) > 0
 	if callerProject != "" && namesTargets {
-		if _, err := foreignDependencyTargets(ctx, q, input.Project, callerProject, create.waits, create.parentKey); err != nil {
+		if err := RefuseUnseenDependencies(ctx, q, callerProject, create.waits, create.parentKey); err != nil {
 			return issueCreate{}, err
 		}
 	}
@@ -147,7 +147,7 @@ func (s *Server) readIssueCreate(ctx context.Context, q Queryer, caller IssueWri
 		return issueCreate{}, err
 	}
 	if callerProject == "" && namesTargets && ViewerHidesRows(ctx) {
-		_, create.refusedTarget = foreignDependencyTargets(ctx, q, input.Project, callerProject, create.waits, create.parentKey)
+		create.refusedTarget = RefuseUnseenDependencies(ctx, q, callerProject, create.waits, create.parentKey)
 		if refusal := (*apicode.Refused)(nil); create.refusedTarget != nil && !errors.As(create.refusedTarget, &refusal) {
 			return issueCreate{}, create.refusedTarget
 		}
