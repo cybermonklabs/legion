@@ -1023,7 +1023,7 @@ func TestDeliveryAndLegacyCIShareOneAppCoverageCheckPerHour(t *testing.T) {
 	h.github.refuseInstallationMint(2, "Other", false)
 	h.projectDefault("acme/widgets")
 	h.projectDefault("acme/gone")
-	advance := h.clockAt(time.Now())
+	h.reconciler.now = time.Now
 
 	// Each delivery loop has its own client and serves a distinct lease period.
 	runDelivery := func(interval time.Duration) {
@@ -1064,7 +1064,12 @@ func TestDeliveryAndLegacyCIShareOneAppCoverageCheckPerHour(t *testing.T) {
 	h.pass()
 	requireInventory("legacy CI inside the same hour", 1)
 
-	advance(2 * time.Hour)
+	// Both callers must see the first result as expired in the next round.
+	if tag, err := h.pool.Exec(h.ctx, `
+		update github_app_coverage set checked_at = statement_timestamp() - interval '2 hours'
+		where app_client_id = $1 and checked_at is not null`, h.reconciler.GitHub.AppClientID()); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("age delivery's coverage check: updated %d rows, %v", tag.RowsAffected(), err)
+	}
 	h.pass()
 	requireInventory("legacy CI's next due pass", 2)
 	runDelivery(2 * time.Hour)
