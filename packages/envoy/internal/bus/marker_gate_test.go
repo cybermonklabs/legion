@@ -174,6 +174,34 @@ func TestAMarkerReadNoServerAnswersKeepsTheGateShut(t *testing.T) {
 	}
 }
 
+func TestAGatedRequestThatFailsBeforePublishingIsUnsent(t *testing.T) {
+	t.Parallel()
+	client, err := Connect([]string{testnats.URL(t)}, answered(t)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	request := &natsgo.Msg{Subject: "bus.gated.probe"}
+	requireUnsent := func(want error) {
+		t.Helper()
+		_, err := client.requestGated(ctx, request)
+		if !errors.Is(err, want) || !RequestUnsent(err) {
+			t.Errorf("gated request error = %v (unsent %t), want %v marked unsent", err, RequestUnsent(err), want)
+		}
+	}
+	client.GateOnMarker(nil)
+	requireUnsent(ErrMarkerUnread)
+	if err := client.ReadMarker(ctx); err != nil {
+		t.Fatalf("open the marker gate: %v", err)
+	}
+	request.Subject = "invalid subject"
+	requireUnsent(natsgo.ErrBadSubject)
+	request.Subject = "bus.gated.probe"
+	client.Close()
+	requireUnsent(natsgo.ErrConnectionClosed)
+}
+
 func TestOpenMarkerAnswersAtItsBudgetWhileNATSHoldsTheConnectionLock(t *testing.T) {
 	t.Parallel()
 	const budget = 200 * time.Millisecond

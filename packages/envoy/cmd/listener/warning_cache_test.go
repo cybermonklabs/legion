@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -299,4 +300,80 @@ func TestARegistrationWhoseOwnContextEndsFirstCachesNothing(t *testing.T) {
 	if got := lookup.calls.Load(); got != 1 {
 		t.Fatalf("calls = %d; want the original lookup's own result reused", got)
 	}
+}
+
+func TestACancelledRepositoryWarningStartsNoLookup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cache := &repositoryWarningCache{}
+		fake := clocktest.New(time.Now())
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		var calls atomic.Int64
+		for repo := range 277 {
+			_, err := cache.warning(ctx, fake, fmt.Sprint(repo), func(context.Context) (string, error) {
+				calls.Add(1)
+				return "", nil
+			})
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("repository %d: warning error = %v, want context canceled", repo, err)
+			}
+		}
+		synctest.Wait()
+		if got := calls.Load(); got != 0 {
+			t.Errorf("277 already-cancelled callers started %d inspections, want 0", got)
+		}
+	})
+}
+
+func TestRepositoryWarningsBoundConcurrentStreamInspections(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var once sync.Once
+		defer once.Do(func() { close(release) })
+		lookup := &warningLookup{release: release}
+		fake := clocktest.New(time.Now())
+		deps := &listenerDeps{streamInfo: lookup, repositoryWarnings: &repositoryWarningCache{}, clock: fake}
+		logger := logging.New("test")
+		const limit, distinct = 8, 277
+		answers := make(chan string, distinct)
+		for repo := range distinct {
+			go func() {
+				answers <- unwiredRepositoryWarning(t.Context(), deps, fmt.Sprintf("notifications.github.example-org.repo-%d.pr.>", repo), logger)
+			}()
+		}
+		synctest.Wait()
+		if got := lookup.calls.Load(); got != limit {
+			t.Fatalf("%d distinct repositories started %d held inspections, want %d", distinct, got, limit)
+		}
+
+		fake.Advance(unwiredRepositoryWarningTimeout)
+		synctest.Wait()
+		if got := len(answers); got != distinct {
+			t.Errorf("the lookup deadline left %d callers waiting on held inspections, want none", distinct-got)
+		}
+		const next = "notifications.github.example-org.next.pr.>"
+		answer := make(chan string, 1)
+		go func() { answer <- unwiredRepositoryWarning(t.Context(), deps, next, logger) }()
+		synctest.Wait()
+		if got := lookup.calls.Load(); got != limit {
+			t.Errorf("after the lookup deadlines passed, %d inspections had started while all %d were still held", got, limit)
+		}
+		select {
+		case warning := <-answer:
+			if !strings.Contains(warning, "could not verify GitHub wiring for example-org/next") {
+				t.Errorf("at capacity, got %q, want a warning that the inspection could not be made", warning)
+			}
+		default:
+			t.Error("at capacity, the warning waited for a slot")
+		}
+
+		once.Do(func() { close(release) })
+		synctest.Wait()
+		if got := unwiredRepositoryWarning(t.Context(), deps, next, logger); !strings.Contains(got, "no GitHub event for example-org/next") {
+			t.Errorf("after releasing the held inspections, got %q, want a fresh inspection", got)
+		}
+		if got := lookup.calls.Load(); got != limit+1 {
+			t.Errorf("after retrying, %d inspections had started, want %d", got, limit+1)
+		}
+	})
 }

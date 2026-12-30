@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A listener runs at most eight GitHub repository stream inspections at once and starts none for a
+  caller whose warning deadline has passed. A failed consumer restart reports a possible narrowing
+  only if the delete could have reached NATS.
+time: 2026-12-30T00:18:05Z
+custom:
+  Issue: INFRA-10358

@@ -63,15 +63,26 @@ func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats
 	return c.confirmFlushed(ctx, conn, msg.Subject, before, deadline)
 }
 
-func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) error {
+func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) (bool, error) {
 	if c != nil {
 		if begins := c.beforeConfirmedPublish.Load(); begins != nil {
 			(*begins)(requestCtx)
 		}
 	}
-	err := c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, watch.conn.PublishMsg)
+	mayHaveSent := false
+	err := c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, func(msg *nats.Msg) error {
+		err := watch.conn.PublishMsg(msg)
+		// nats.go can flush inside PublishMsg, so a write error can leave bytes on the wire.
+		switch err {
+		case nats.ErrBadSubject, nats.ErrBadHeaderMsg, nats.ErrHeadersNotSupported, nats.ErrMaxPayload,
+			nats.ErrInvalidConnection, nats.ErrConnectionClosed, nats.ErrConnectionDraining, nats.ErrReconnectBufExceeded:
+		default:
+			mayHaveSent = true
+		}
+		return err
+	})
 	if errors.Is(err, errHeldStateUnread) {
-		return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(nil, true))
+		return false, fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(nil, true))
 	}
 	var flush flushFailed
 	flushed := errors.As(err, &flush)
@@ -81,21 +92,21 @@ func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connW
 	}
 	unsent := errors.Is(err, ErrWindowEndedBeforePublish) && lostWithConnection(requestCtx)
 	if err == nil || errors.Is(err, ErrPublishUnconfirmed) {
-		return err
+		return mayHaveSent, err
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		if unsent || (flushed && errors.Is(err, nats.ErrConnectionClosed)) {
-			return fmt.Errorf("%w: %w", ctxErr, err)
+			return mayHaveSent, fmt.Errorf("%w: %w", ctxErr, err)
 		}
-		return err
+		return mayHaveSent, err
 	}
 	if unsent {
-		return c.unsentAtLoss(ctx, watch.conn, msg.Subject)
+		return false, c.unsentAtLoss(ctx, watch.conn, msg.Subject)
 	}
 	if !lost && !watch.closedUnder(err) {
-		return err
+		return mayHaveSent, err
 	}
-	return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !flushed))
+	return mayHaveSent, fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !mayHaveSent))
 }
 
 func windowSpent(ctx context.Context, deadline time.Time) error {

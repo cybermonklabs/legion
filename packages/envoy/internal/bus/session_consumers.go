@@ -593,6 +593,9 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 		}
 		s.setPendingStart(name, startSeq)
 		if _, err := s.delete(ctx, name); err != nil {
+			if RequestUnsent(err) {
+				return SessionConsumerStart{}, err
+			}
 			if errors.Is(err, errDeleteUnanswered) {
 				s.reportUnansweredDelete(ctx, sessionID, name, passedOver)
 			}
@@ -1747,7 +1750,9 @@ func (s *SessionConsumers) delete(ctx context.Context, name string) (bool, error
 	s.pendingMu.Unlock()
 	var err error
 	if sendFault != nil {
-		err = sendFault(name)
+		if refused := sendFault(name); refused != nil {
+			err = requestNotSent{refused}
+		}
 	}
 	if err == nil {
 		err = s.client.consumerRequest(ctx, consumerAPI("DELETE", name), nil, &response)
@@ -1781,7 +1786,7 @@ func (c *Client) consumerRequest(ctx context.Context, subject string, request, r
 	if request != nil {
 		var err error
 		if data, err = json.Marshal(request); err != nil {
-			return err
+			return requestNotSent{err}
 		}
 	}
 	reply, err := c.requestGated(ctx, &nats.Msg{Subject: subject, Data: data})

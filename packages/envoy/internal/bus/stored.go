@@ -835,7 +835,15 @@ func (c *Client) requestGated(ctx context.Context, msg *nats.Msg) (*nats.Msg, er
 	return c.request(ctx, msg, true, 0)
 }
 
-func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, again time.Duration) (*nats.Msg, error) {
+func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, again time.Duration) (reply *nats.Msg, err error) {
+	mayHaveSent := false
+	if gated {
+		defer func() {
+			if err != nil && !mayHaveSent {
+				err = requestNotSent{err}
+			}
+		}()
+	}
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
@@ -846,7 +854,8 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, again t
 		if err != nil {
 			return nil, err
 		}
-		reply, err := c.requestConfirmedOn(ctx, watch, msg, gated, again)
+		reply, sent, err := c.requestConfirmedOn(ctx, watch, msg, gated, again)
+		mayHaveSent = mayHaveSent || sent
 		if !sentNothingWhileDown(ctx, err) {
 			return reply, namedHeldOn(ctx, c.lockHeld(ctx), watch.conn, err)
 		}
@@ -888,7 +897,7 @@ func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.M
 		if !read {
 			return nil, unowned.unreadBeforeSend(ctx, conn)
 		}
-		reply, err := unowned.requestConfirmedOn(ctx, watch, msg, false, 0)
+		reply, _, err := unowned.requestConfirmedOn(ctx, watch, msg, false, 0)
 		if sentNothingWhileDown(ctx, err) {
 			continue
 		}
@@ -903,35 +912,37 @@ func watchUnowned(conn *nats.Conn) connWatch {
 	return watch
 }
 
-func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool, again time.Duration) (*nats.Msg, error) {
+func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool, again time.Duration) (*nats.Msg, bool, error) {
 	conn, life := watch.conn, watch.life
 	if !lifeCurrent(life) {
-		return nil, c.unsentAtLoss(ctx, conn, msg.Subject)
+		return nil, false, c.unsentAtLoss(ctx, conn, msg.Subject)
 	}
 	if gated {
 		if err := c.markerUnreadWithin(ctx, conn); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	inbox := conn.NewInbox()
 	replies, err := conn.SubscribeSync(inbox)
 	if err != nil {
-		return nil, c.refusedAtSend(msg.Subject, err)
+		return nil, false, c.refusedAtSend(msg.Subject, err)
 	}
 	replied := false
 	defer func() { endReplies(replies, replied && lifeCurrent(life)) }()
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	request := &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}
+	mayHaveSent := false
 	for wait := again; ; wait *= 2 {
-		err = c.publishConfirmedOn(ctx, requestCtx, watch, request)
+		sent, err := c.publishConfirmedOn(ctx, requestCtx, watch, request)
+		mayHaveSent = mayHaveSent || sent
 		if wait != again || errors.Is(err, ErrRequestLostWithConnection) {
 			if reply, refused := readyReply(replies); reply != nil || refused != nil {
-				return reply, refused
+				return reply, true, refused
 			}
 		}
 		if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
-			return nil, err
+			return nil, mayHaveSent, err
 		}
 		if c != nil {
 			if begins := c.replyWaitBegins.Load(); begins != nil {
@@ -946,18 +957,18 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		}
 		if waitErr != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, cmp.Or(err, ctxErr)
+				return nil, mayHaveSent, cmp.Or(err, ctxErr)
 			}
 			lost, named := watch.lossOf(ctx, requestCtx, waitErr)
 			if !named {
-				return nil, waitErr
+				return nil, mayHaveSent, waitErr
 			}
 			if reply, err = readyReply(replies); reply == nil {
-				return nil, cmp.Or(err, fmt.Errorf("bus: request to %q: %w", msg.Subject, lost))
+				return nil, mayHaveSent, cmp.Or(err, fmt.Errorf("bus: request to %q: %w", msg.Subject, lost))
 			}
 		}
 		replied = true
-		return reply, nil
+		return reply, true, nil
 	}
 }
 
@@ -1012,7 +1023,7 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
-	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header})
+	_, err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header})
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		if errors.Is(err, ErrRequestLostWithConnection) {
 			select {

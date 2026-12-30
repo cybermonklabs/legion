@@ -266,6 +266,68 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		})
 	}
 
+	for _, tc := range []struct {
+		id   string
+		want error
+	}{
+		{id: "window", want: bus.ErrWindowEndedBeforePublish},
+		{id: "marker", want: bus.ErrMarkerUnread},
+	} {
+		t.Run("a restart whose delete is unsent at the "+tc.id, func(t *testing.T) {
+			session := "ses_narrowing_unsent_" + tc.id
+			kept := "notifications.team.narrowing-kept-" + tc.id
+			filteringOn(t, session, pairFoo, kept)
+			store(t, stored, session+"-1", session+"-2")
+			deliverUnacked(t, session, 1)
+			ctx := testwait.Context(t)
+			if info, err := rig.consumers.Info(ctx, session); err != nil || info.NumAckPending != 1 {
+				t.Fatalf("the consumer of %s awaits %v acks (%v), want one: the restart would keep it", session, info, err)
+			}
+			name, _ := bus.SessionConsumerName(session)
+			consumers := rig.deps.consumers.consumers
+			var beforeSend atomic.Bool
+			consumers.SetDeleteSendFault(func(consumer string) error {
+				if consumer != name {
+					return nil
+				}
+				beforeSend.Store(true)
+				if tc.id == "marker" {
+					consumers.GateOnMarker(nil)
+					return nil
+				}
+				return tc.want
+			})
+			consumers.SetInfoFault(func(consumer string) error {
+				if consumer == name && beforeSend.Load() {
+					return errors.New("the read back faulted")
+				}
+				return nil
+			})
+			t.Cleanup(func() { consumers.SetDeleteSendFault(nil); consumers.SetInfoFault(nil) })
+			filter := sessionConsumerFilter(session, []string{pairFoo, pairBar, kept})
+			before := rig.harness.logs.Len()
+			if _, err := consumers.RestartAtFloor(ctx, session, filter); !errors.Is(err, tc.want) {
+				t.Fatalf("the restart of %s returned %v, want %v", session, err, tc.want)
+			}
+			if !beforeSend.Load() {
+				t.Fatal("the restart did not reach the delete")
+			}
+			consumers.SetDeleteSendFault(nil)
+			consumers.SetInfoFault(nil)
+			if tc.id == "marker" {
+				if err := consumers.ReadMarker(ctx); err != nil {
+					t.Fatalf("reopen the marker gate: %v", err)
+				}
+			}
+			if filters := rig.filters(t, session); !slices.Contains(filters, pairFoo) {
+				t.Fatalf("the consumer of %s filters on %v, without %s: the delete landed", session, filters, pairFoo)
+			}
+			if lines := linesIn(rig.harness.logs.String()[before:], leftLine, map[string]any{"session_id": session, "from": "narrowing"}); len(lines) != 0 {
+				t.Errorf("an unsent delete logged %v, want no narrowing line while the consumer still carries %s", lines, pairFoo)
+			}
+		})
+	}
+
 	t.Run("a restart whose delete answer is lost and the server never applied it", func(t *testing.T) {
 		const (
 			session = "ses_narrowing_lost_unapplied"

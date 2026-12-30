@@ -215,9 +215,14 @@ func inHookRun(ctx context.Context) bool {
 	return run
 }
 
+type requestNotSent struct{ error }
+
+func (e requestNotSent) Unwrap() error { return e.error }
+
 func RequestUnsent(err error) bool {
+	var unsent requestNotSent
 	var lost *connectionLost
-	return errors.As(err, &lost) && lost.unsent
+	return errors.As(err, &unsent) || (errors.As(err, &lost) && lost.unsent)
 }
 
 func (c *Client) connForRequest(ctx context.Context) error {
