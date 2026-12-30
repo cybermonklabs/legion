@@ -357,6 +357,47 @@ func reviewPod(ctx context.Context, cluster Cluster, audiences []string, token s
 	return held, review.PodName, nil
 }
 
+type establishedKey struct{}
+
+// WithEstablishedConnection marks a request on a connection whose CONNECT proved its Pod's token.
+func WithEstablishedConnection(ctx context.Context) context.Context {
+	return context.WithValue(ctx, establishedKey{}, true)
+}
+
+// EstablishedConnection reports whether ctx is a request on a connection whose CONNECT proved its Pod's token.
+func EstablishedConnection(ctx context.Context) bool {
+	established, _ := ctx.Value(establishedKey{}).(bool)
+	return established
+}
+
+// BoundManagedRecipient rechecks held against its live Pod with the broker's own reader and no token.
+func (p *Persons) BoundManagedRecipient(ctx context.Context, claims identity.PodClaims, held *Recipient) (*Recipient, error) {
+	worker, configured := p.workerFor(claims.Issuer, claims.Subject)
+	namespace := Namespace(claims.Subject)
+	if !configured || held == nil || claims.PodUID == "" || held.PodUID != claims.PodUID || held.Namespace != namespace ||
+		!resourceName(held.Pod) || worker.Worker == nil || worker.Settings.Audience == "" ||
+		(!worker.complete() && worker.Settings.Engineering == nil) {
+		return nil, ErrManagedPodUnverified
+	}
+	pod, err := worker.Worker.Pod(ctx, namespace, held.Pod)
+	switch {
+	case errors.Is(err, ErrPodNotFound):
+		return nil, fmt.Errorf("%w: the cluster holds no pod %s/%s", ErrPodGone, namespace, held.Pod)
+	case err != nil:
+		return nil, unavailable(err)
+	case pod.UID != claims.PodUID || pod.Name != held.Pod || pod.Namespace != namespace || pod.Deleting:
+		return nil, fmt.Errorf("%w: the pod %s/%s is not the live pod %s", ErrPodGone, namespace, held.Pod, claims.PodUID)
+	}
+	if engineeringMarked(pod.Annotations) {
+		pod.review.UserUID = held.Engineering.ServiceAccountUID
+		return worker.verifyEngineering(ctx, claims, pod)
+	}
+	if !worker.Settings.protected(pod, held.Pod) {
+		return nil, ErrManagedPodUnverified
+	}
+	return p.managedRecipient(ctx, worker, claims, held.Pod, pod, nil)
+}
+
 // Admission protects controller references after the configured cutoff and permits only the
 // session watch to write the recorded-session annotation.
 func assignment(ctx context.Context, cluster Cluster, held Pod, namespace string, cutoff time.Time) (identity.SandboxAssignment, error) {
