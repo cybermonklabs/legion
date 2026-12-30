@@ -148,6 +148,9 @@ func TestAnAskStateWriteSkipsADocumentRetiredAfterItsListWasRead(t *testing.T) {
 	issue := apitest.CreateSpecIssue(t, handler, "CORE", "A spec.\n")
 	notes := testserver.UploadIssueDocument(t, handler, issue.Key, "notes.md", "Notes.\n")
 	apitest.SettleIssue(t, documents, issue.Key)
+	apitest.RequireTaken(t, "write into notes.md", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/edits", map[string]any{
+		"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Not settled yet.\n"}},
+	}), http.StatusOK)
 	before := apitest.LatestVersion(t, database, notes.ID).Number
 	alice := model.Actor{Kind: "user", ID: "alice"}
 
@@ -170,7 +173,7 @@ func TestAnAskStateWriteSkipsADocumentRetiredAfterItsListWasRead(t *testing.T) {
 			defer tx.Rollback(ctx)
 			joined, ledger := documents.Join(ctx, tx)
 			defer ledger.Discard()
-			if err := documents.WriteIssueAskStates(joined, issue.Key, nil, alice, true); err != nil {
+			if err := documents.WriteIssueAskStates(joined, issue.Key, nil, alice, &docs.LateStates{}); err != nil {
 				return err
 			}
 			return ledger.Commit(ctx)

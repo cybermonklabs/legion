@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -33,6 +35,14 @@ const (
 	owingIssueDocuments  = `select a.id::text ` + liveIssueDocuments + notRetired + namedOrOwing + ` order by a.id`
 	owingIssueRooms      = `select a.id::text ` + liveIssueDocuments + namedOrOwing + ` order by a.id`
 	issueOwesASettlement = `select exists (select ` + liveIssueDocuments + ` and ` + owesSettlement + `)`
+
+	issueDocumentsToShow = `select a.id::text ` + liveIssueDocuments + notRetired + `
+		and (a.id = any($2::uuid[])
+			or (select 1 from doc_settlements_pending p where p.artifact_id = a.id) is not null
+			or (select 1 from document_blocks b where b.artifact_id = a.id and b.block_id = any($3::text[]) limit 1) is not null
+			or (select v.version from document_block_versions v where v.artifact_id = a.id) is null
+			or (select 1 from document_blocks b where b.artifact_id = a.id limit 1) is null)
+		order by a.id`
 )
 
 func listDocuments(ctx context.Context, q store.Queryer, sql string, args ...any) ([]string, error) {
@@ -58,19 +68,41 @@ func isLifecycleWrite(ctx context.Context) bool {
 	return lifecycle
 }
 
-func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, stripUnindexed bool) error {
+// LateStates is what a repair of a closed issue also writes into the documents that it opens anyway:
+// the questions that ended before it, and the blocks that have no question, which lose their stored
+// state.
+type LateStates struct{ Ended []model.Ask }
+
+func documentsToShow(ctx context.Context, tx pgx.Tx, issueKey string, asks []model.Ask) ([]string, error) {
+	var blocks []string
+	for _, ask := range asks {
+		if ask.BlockID == nil {
+			continue
+		}
+		if len(*ask.BlockID) > text.MaxBlockIDBytes {
+			return listDocuments(ctx, tx, issueDocumentIDs, issueKey)
+		}
+		blocks = append(blocks, *ask.BlockID)
+	}
+	return listDocuments(ctx, tx, issueDocumentsToShow, issueKey, queueFor(ctx, tx).changedDocuments(), blocks)
+}
+
+func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, late *LateStates) error {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return errUnjoined
 	}
-	if len(asks) == 0 && !stripUnindexed {
+	if late == nil && !slices.ContainsFunc(asks, func(ask model.Ask) bool { return ask.BlockID != nil }) {
 		return nil
+	}
+	documents, err := documentsToShow(ctx, tx, issueKey, asks)
+	if err != nil {
+		return err
 	}
 	// kept for one release: stored-ask-state
 	given := asksByID(asks)
-	documents, err := listDocuments(ctx, tx, issueDocumentIDs, issueKey)
-	if err != nil {
-		return err
+	if late != nil {
+		maps.Copy(given, asksByID(late.Ended))
 	}
 	ctx = withLifecycleWrite(withOwnerVerified(ctx))
 	owner := artifactOwner{IssueKey: &issueKey}
@@ -82,7 +114,7 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks
 		if retired {
 			continue
 		}
-		if err := s.writeDocumentAskStates(ctx, tx, document, owner, given, actor, stripUnindexed); err != nil {
+		if err := s.writeDocumentAskStates(ctx, tx, document, owner, given, actor, late != nil); err != nil {
 			return fmt.Errorf("write the ask states of document %s: %w", document, err)
 		}
 	}

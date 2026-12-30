@@ -3,7 +3,6 @@ package asking
 import (
 	"context"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -29,29 +28,28 @@ func WithdrawnReason(issueKey string) string {
 // PrepareWithdrawal reads the open asks of the issue that lock holds, and shows them as closed in
 // the issue's documents.
 func (a *Asks) PrepareWithdrawal(ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, issue string, who model.Actor) (*Withdrawal, error) {
-	return a.prepareWithdrawal(ctx, ledger, lock, issue, who, nil, false)
+	return a.prepareWithdrawal(ctx, ledger, lock, issue, who, nil)
 }
 
-// PrepareLateWithdrawal is PrepareWithdrawal for an issue that closed before. The documents show
-// ended as closed too, the asks that closed with the issue or before it.
+// PrepareLateWithdrawal is PrepareWithdrawal for an issue that closed before. The documents that it
+// opens show ended as closed too, the asks that closed with the issue or before it.
 func (a *Asks) PrepareLateWithdrawal(
 	ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, issue string, who model.Actor, ended []asks.Ask,
 ) (*Withdrawal, error) {
-	return a.prepareWithdrawal(ctx, ledger, lock, issue, who, ended, true)
+	return a.prepareWithdrawal(ctx, ledger, lock, issue, who, &docs.LateStates{Ended: ended})
 }
 
 func (a *Asks) prepareWithdrawal(
-	ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, issue string, who model.Actor, ended []asks.Ask, late bool,
+	ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, issue string, who model.Actor, late *docs.LateStates,
 ) (*Withdrawal, error) {
 	open, err := asks.OpenOfIssue(ctx, ledger.Asks, lock, issue)
 	if err != nil {
 		return nil, err
 	}
-	shown := slices.Clone(ended)
-	for _, stored := range open {
-		closing := stored.Ask
-		closing.State = asks.StateResolved
-		shown = append(shown, closing)
+	shown := make([]asks.Ask, len(open))
+	for index, stored := range open {
+		shown[index] = stored.Ask
+		shown[index].State = asks.StateResolved
 	}
 	if err := a.Docs.WriteIssueAskStates(ctx, issue, shown, who, late); err != nil {
 		return nil, err
@@ -119,7 +117,7 @@ func (a *Asks) RestoreOfIssue(ctx context.Context, tx store.Tx, ledger *docs.Led
 	}
 	// A copy that shows an earlier wording of a question names its source only while the source
 	// is open, so the questions open before the documents are written.
-	if err := a.Docs.WriteIssueAskStates(ctx, issue, questions, who, false); err != nil {
+	if err := a.Docs.WriteIssueAskStates(ctx, issue, questions, who, nil); err != nil {
 		return Restoration{}, err
 	}
 	if err := a.Docs.MarkReopenOwedAskDocuments(ctx, issue, questionIDs); err != nil {

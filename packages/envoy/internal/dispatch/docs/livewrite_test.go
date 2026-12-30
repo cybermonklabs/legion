@@ -662,7 +662,7 @@ func TestJoinedClosePreparationCreditsARepeatedIDBeforeWithdrawal(t *testing.T) 
 	for index := range shown {
 		shown[index].State = "resolved"
 	}
-	if err := service.WriteIssueAskStates(ctx, "DOC-1", shown, closer, false); err != nil {
+	if err := service.WriteIssueAskStates(ctx, "DOC-1", shown, closer, nil); err != nil {
 		t.Fatalf("prepare both block withdrawals: %v", err)
 	}
 	for _, ask := range []model.Ask{original, projected[0]} {

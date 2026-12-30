@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Closing an issue no longer takes longer with each document that it holds. A close went over every
+  document of the issue three times, the last time after the issue was closed. It now asks the store
+  which documents owe a settlement and which can show a question that it withdraws, and opens only
+  those. The pass after the close is gone. For about two minutes after a close, a client of an
+  earlier release can show a question as open in a document that somebody edited, or in a copy of a
+  question that somebody answered, at the moment of the close. A document that fails to open refuses
+  a close or a reopen only where the close or the reopen has to open it.
+time: 2026-12-30T12:00:00Z
+custom:
+    Issue: INFRA-10403

@@ -585,9 +585,9 @@ type peerInsertDocs struct {
 	once   sync.Once
 }
 
-func (d *peerInsertDocs) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, stripUnindexed bool) error {
-	err := d.API.WriteIssueAskStates(ctx, issueKey, asks, actor, stripUnindexed)
-	if err == nil && !stripUnindexed && d.insert != nil {
+func (d *peerInsertDocs) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, late *docs.LateStates) error {
+	err := d.API.WriteIssueAskStates(ctx, issueKey, asks, actor, late)
+	if err == nil && late == nil && d.insert != nil {
 		d.once.Do(d.insert)
 	}
 	return err

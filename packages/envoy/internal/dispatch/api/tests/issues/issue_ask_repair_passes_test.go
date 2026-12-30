@@ -173,14 +173,14 @@ type issueAskFailingDocs struct {
 	writes  map[string]int
 }
 
-func (d *issueAskFailingDocs) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, stripUnindexed bool) error {
+func (d *issueAskFailingDocs) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, late *docs.LateStates) error {
 	d.mu.Lock()
 	d.writes[issueKey]++
 	d.mu.Unlock()
 	if issueKey == d.failing {
 		return errors.New("the issue's documents cannot be written")
 	}
-	return d.API.WriteIssueAskStates(ctx, issueKey, asks, actor, stripUnindexed)
+	return d.API.WriteIssueAskStates(ctx, issueKey, asks, actor, late)
 }
 
 func (d *issueAskFailingDocs) takeWrites() map[string]int {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -77,7 +79,7 @@ func TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone(t *testing
 	closer := model.Actor{Kind: "user", ID: "carol"}
 	withdrawn := []model.Ask{withdrawnAsk(region, closer), withdrawnAsk(transport, closer)}
 
-	writeIssueAskStates(t, service, withdrawn, closer, false)
+	writeIssueAskStates(t, service, withdrawn, closer, nil)
 	originalWant := strings.NewReplacer(
 		`:::ask{#region urgency="med" multiple="false"}`, `:::ask{#region urgency="med" multiple="false" state="resolved"}`,
 		`:::ask{#transport urgency="med" multiple="false"}`, `:::ask{#transport urgency="med" multiple="false" state="resolved"}`,
@@ -89,7 +91,7 @@ func TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone(t *testing
 	requireText(t, service, original, originalWant)
 	requireText(t, service, copied, copiedWant)
 
-	writeIssueAskStates(t, service, withdrawn, closer, true)
+	writeIssueAskStates(t, service, withdrawn, closer, &LateStates{})
 	freshResolved := `:::ask{#fresh urgency="med" multiple="false" state="resolved"}`
 	if !strings.Contains(copiedWant, freshResolved) {
 		t.Fatalf("the copy lacks the unindexed block holding a state:\n%s", copiedWant)
@@ -129,14 +131,14 @@ func TestWritingIssueAskStatesWritesTheFirstOfTwoBlocksUnderAnAsksID(t *testing.
 	withdrawn := []model.Ask{withdrawnAsk(region, closer)}
 	resolved := `:::ask{#region urgency="med" multiple="false" state="resolved"}`
 
-	writeIssueAskStates(t, service, withdrawn, closer, false)
+	writeIssueAskStates(t, service, withdrawn, closer, nil)
 	want := strings.Replace(pastedBefore, `:::ask{#region urgency="med" multiple="false"}`, resolved, 1)
 	if want == pastedBefore {
 		t.Fatalf("the document lacks the ask's open block:\n%s", pastedBefore)
 	}
 	requireText(t, service, original, want)
 
-	writeIssueAskStates(t, service, withdrawn, closer, true)
+	writeIssueAskStates(t, service, withdrawn, closer, &LateStates{})
 	requireText(t, service, original, want)
 	if count := asksOn(t, service, original); count != 1 {
 		t.Fatalf("the document holds %d asks after the writes, want its one", count)
@@ -202,7 +204,7 @@ func TestWritingIssueAskStatesLeavesTheLatestEditSourceAlone(t *testing.T) {
 						return fmt.Errorf("apply the edit: %w", err)
 					}
 				}
-				return service.WriteIssueAskStates(ctx, "DOC-1", []model.Ask{withdrawnAsk(region, closer)}, closer, true)
+				return service.WriteIssueAskStates(ctx, "DOC-1", []model.Ask{withdrawnAsk(region, closer)}, closer, &LateStates{})
 			})
 			if err != nil {
 				t.Fatalf("write the close's ask states: %v", err)
@@ -241,7 +243,7 @@ func TestReopeningAnIssueRestoresTheLatestEditSourceOfARoomLoadedWhileClosed(t *
 			writeThroughLedger(t, service, artifactID, session, freshBlock, withSnapshotVersion)
 			closeTestIssue(t, service)
 			closer := model.Actor{Kind: "user", ID: "carol"}
-			writeIssueAskStates(t, service, []model.Ask{withdrawnAsk(region, closer)}, closer, true)
+			writeIssueAskStates(t, service, []model.Ask{withdrawnAsk(region, closer)}, closer, &LateStates{})
 			load := func(what string) {
 				t.Helper()
 				if err := service.srv.Apply(withOwnerVerified(ctx), artifactID, func(*crdt.Doc, func(func(*crdt.Transaction))) {}); err != nil && !errors.Is(err, ygws.ErrNoChanges) {
@@ -298,7 +300,7 @@ func TestASettlementAfterAReleasingCloseAndAReopenNamesTheLatestEditor(t *testin
 			}
 
 			closer := model.Actor{Kind: "user", ID: "carol"}
-			writeIssueAskStates(t, service, []model.Ask{withdrawnAsk(region, closer)}, closer, true)
+			writeIssueAskStates(t, service, []model.Ask{withdrawnAsk(region, closer)}, closer, &LateStates{})
 			closeTestIssue(t, service)
 			waitFor(t, 30*time.Second, "the closed issue's room state to be released", func() bool {
 				state := service.lockExistingState(artifactID)
@@ -311,7 +313,7 @@ func TestASettlementAfterAReleasingCloseAndAReopenNamesTheLatestEditor(t *testin
 
 			reopenTestIssue(t, service)
 			reopener := model.Actor{Kind: "user", ID: "dave"}
-			writeIssueAskStates(t, service, []model.Ask{region}, reopener, false)
+			writeIssueAskStates(t, service, []model.Ask{region}, reopener, nil)
 			versionsBefore := len(documentVersions(t, service, artifactID))
 			if err := service.SettleIssueDocuments(poolguard.WithTransactionTracking(ctx), "DOC-1"); err != nil {
 				t.Fatalf("settle the reopened issue's documents: %v", err)
@@ -397,7 +399,7 @@ func TestWritingIssueAskStatesReachesAClosedIssuesDocuments(t *testing.T) {
 			}
 
 			closer := model.Actor{Kind: "user", ID: "carol"}
-			writeIssueAskStates(t, service, []model.Ask{withdrawnAsk(region, closer)}, closer, false)
+			writeIssueAskStates(t, service, []model.Ask{withdrawnAsk(region, closer)}, closer, nil)
 			want := strings.Replace(before,
 				`:::ask{#region urgency="med" multiple="false"}`, `:::ask{#region urgency="med" multiple="false" state="resolved"}`, 1)
 			if want == before {
@@ -429,7 +431,7 @@ func TestWritingAReopensAskStatesBackLeavesNoVersionToWrite(t *testing.T) {
 
 	closer := model.Actor{Kind: "user", ID: "carol"}
 	withdrawn := withdrawnAsk(region, closer)
-	writeIssueAskStates(t, service, []model.Ask{withdrawn}, closer, false)
+	writeIssueAskStates(t, service, []model.Ask{withdrawn}, closer, nil)
 	resolution, _ := json.Marshal(withdrawn.Resolution)
 	if _, err := service.store.Pool.Exec(ctx, `update asks set state = 'resolved', resolution = $2 where id = $1`, region.ID, resolution); err != nil {
 		t.Fatalf("withdraw the region ask: %v", err)
@@ -446,7 +448,7 @@ func TestWritingAReopensAskStatesBackLeavesNoVersionToWrite(t *testing.T) {
 		t.Fatalf("restore the region ask: %v", err)
 	}
 	reopener := model.Actor{Kind: "user", ID: "dave"}
-	writeIssueAskStates(t, service, []model.Ask{blockAskOn(t, service, original, "region")}, reopener, false)
+	writeIssueAskStates(t, service, []model.Ask{blockAskOn(t, service, original, "region")}, reopener, nil)
 	for _, document := range documents {
 		if text, latest := documentText(t, service, document), latestVersionMarkdown(t, service, document); text != latest {
 			t.Fatalf("the reopened document renders\n%s\nwant its latest version\n%s", text, latest)
@@ -524,7 +526,7 @@ func TestSettlingAnIssuesDocumentsRefusesToRunInsideATransaction(t *testing.T) {
 func TestWritingIssueAskStatesNeedsAJoinedTransaction(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
-	if err := service.WriteIssueAskStates(context.Background(), "DOC-1", nil, model.Actor{Kind: "user", ID: "carol"}, true); !errors.Is(err, errUnjoined) {
+	if err := service.WriteIssueAskStates(context.Background(), "DOC-1", nil, model.Actor{Kind: "user", ID: "carol"}, &LateStates{}); !errors.Is(err, errUnjoined) {
 		t.Fatalf("an unjoined write = %v, want errUnjoined", err)
 	}
 }
@@ -536,14 +538,14 @@ func withdrawnAsk(ask model.Ask, closer model.Actor) model.Ask {
 	return ask
 }
 
-func writeIssueAskStates(t *testing.T, service *Service, asks []model.Ask, actor model.Actor, stripUnindexed bool) {
+func writeIssueAskStates(t *testing.T, service *Service, asks []model.Ask, actor model.Actor, late *LateStates) {
 	t.Helper()
 	err := joinedWrite(service, func(ctx context.Context) error {
 		tx, _ := txFromContext(ctx)
 		if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
 			return fmt.Errorf("lock the issue: %w", err)
 		}
-		return service.WriteIssueAskStates(ctx, "DOC-1", asks, actor, stripUnindexed)
+		return service.WriteIssueAskStates(ctx, "DOC-1", asks, actor, late)
 	})
 	if err != nil {
 		t.Fatalf("write the issue's ask states: %v", err)
@@ -920,4 +922,122 @@ func TestSettlingAnIssuesDocumentsSettlesARetiredOneAndLeavesADeletedOne(t *test
 	}
 	requireOwes(t, service, retired, false)
 	requireOwes(t, service, deleted, true)
+}
+
+func askStateWriteOpens(t *testing.T, service *Service, ctx context.Context, asks []model.Ask, late *LateStates) []string {
+	t.Helper()
+	var opened []string
+	service.afterForkRead = func(room string) { opened = append(opened, room) }
+	defer func() { service.afterForkRead = nil }()
+	if err := service.WriteIssueAskStates(ctx, "DOC-1", asks, model.Actor{Kind: "user", ID: "closer"}, late); err != nil {
+		t.Fatalf("write the issue's ask states: %v", err)
+	}
+	slices.Sort(opened)
+	return opened
+}
+
+func discardedAskStateWriteOpens(t *testing.T, service *Service, asks []model.Ask, late *LateStates) []string {
+	t.Helper()
+	tx, ledger := joinProbe(t, service)
+	defer func() {
+		ledger.Discard()
+		_ = tx.Rollback(context.Background())
+	}()
+	return askStateWriteOpens(t, service, ledger.ReadContext(context.Background()), asks, late)
+}
+
+func changeIndex(t *testing.T, service *Service, statement, artifactID string) {
+	t.Helper()
+	if changed, err := service.store.Pool.Exec(context.Background(), statement, artifactID); err != nil || changed.RowsAffected() == 0 {
+		t.Fatalf("%s changed %d rows: %v", statement, changed.RowsAffected(), err)
+	}
+}
+
+func TestWritingIssueAskStatesOpensOnlyTheDocumentsThatCanShowThem(t *testing.T) {
+	t.Parallel()
+	counter := &storetest.StatementCounter{}
+	service := newIssuePassService(t, counter)
+	documents := createIssueDocuments(t, service, 7)
+	source, copied, behind, unindexed, owing, nothing, retired := documents[0], documents[1], documents[2], documents[3], documents[4], documents[5], documents[6]
+	elsewhere := createIssueDocument(t, service.store, 2, "# Settled")
+	closer := model.Actor{Kind: "user", ID: "closer"}
+	seedSettled(t, service, "Context.\n\n"+regionBlock, source)
+	seedSettled(t, service, "Context.\n\n"+regionBlock+"\n"+transportBlock, copied, behind, unindexed)
+	seedSettled(t, service, "Context.\n\n"+regionBlock, retired, elsewhere)
+	seedSettled(t, service, "Context.\n\n"+freshBlock, nothing)
+	seedServiceText(t, service, owing, "Context.\n")
+	retireAsItStands(t, service.store, retired, "the retired copy")
+	changeIndex(t, service, `delete from document_blocks where artifact_id = $1 and block_id = 'region'`, behind)
+	changeIndex(t, service, `update document_block_versions set version = null where artifact_id = $1`, behind)
+	changeIndex(t, service, `delete from document_blocks where artifact_id = $1`, unindexed)
+	region := withdrawnAsk(blockAskOn(t, service, source, "region"), closer)
+
+	withoutBlock := region
+	withoutBlock.BlockID = nil
+	_, ledger := joinProbe(t, service)
+	before := counter.Count()
+	if opened := askStateWriteOpens(t, service, ledger.ReadContext(context.Background()), []model.Ask{withoutBlock}, nil); len(opened) != 0 || counter.Count() != before {
+		t.Errorf("a question with no block opened %q and sent %d statements, want none", opened, counter.Count()-before)
+	}
+	if opened, want := discardedAskStateWriteOpens(t, service, nil, &LateStates{Ended: []model.Ask{region}}), []string{behind, unindexed, owing}; !slices.Equal(opened, want) {
+		t.Errorf("a repair with no open question opened %q, want %q: the documents whose index is behind or empty, and the one that owes a settlement", opened, want)
+	}
+	if opened, want := discardedAskStateWriteOpens(t, service, []model.Ask{region}, nil), []string{source, copied, behind, unindexed, owing}; !slices.Equal(opened, want) {
+		t.Errorf("a question's state opened %q, want %q: the documents that can show it", opened, want)
+	}
+
+	writeIssueAskStates(t, service, []model.Ask{region}, closer, nil)
+	for _, document := range append(documents, elsewhere) {
+		shown := strings.Contains(storedMarkdown(t, service.store, document), `state="resolved"`)
+		if want := slices.Contains([]string{source, copied, behind, unindexed}, document); shown != want {
+			t.Errorf("document %d of the issue shows the question as resolved: %t, want %t", slices.Index(documents, document), shown, want)
+		}
+	}
+}
+
+func TestWritingIssueAskStatesOpensADocumentThatItsTransactionSettled(t *testing.T) {
+	t.Parallel()
+	service := newIssuePassService(t, nil)
+	documents := createIssueDocuments(t, service, 2)
+	settled, held := documents[0], documents[1]
+	seedSettled(t, service, "Context.\n\n"+transportBlock, settled, held)
+	holdEdit(t, service, held, freshBlock)
+	_, ledger := joinProbe(t, service)
+	ctx := ledger.ReadContext(context.Background())
+	if err := service.PrepareIssueClose(ctx, "DOC-1", nil); err != nil {
+		t.Fatalf("settle the held edit in the transaction: %v", err)
+	}
+	asked := slices.Collect(maps.Values(ledger.Asks.Blocks(held)))
+	asked = slices.DeleteFunc(asked, func(ask model.Ask) bool { return *ask.BlockID != "fresh" })
+	if len(asked) != 1 {
+		t.Fatalf("the settlement opened %d questions of the held edit, want one", len(asked))
+	}
+	asked[0].State = "resolved"
+	if opened := askStateWriteOpens(t, service, ctx, asked, nil); !slices.Equal(opened, []string{held}) {
+		t.Fatalf("the question of the held edit opened %q, want its document %s alone", opened, held)
+	}
+	if markdown := ledger.live[held].markdown; !strings.Contains(markdown, `#fresh urgency="med" multiple="false" state="resolved"`) {
+		t.Fatalf("the transaction left the document as %q, want the question resolved", markdown)
+	}
+}
+
+func TestWritingIssueAskStatesOpensEveryDocumentForABlockIDThatNoIndexHolds(t *testing.T) {
+	t.Parallel()
+	service := newIssuePassService(t, nil)
+	documents := createIssueDocuments(t, service, 3)
+	source, copied, other := documents[0], documents[1], documents[2]
+	long := strings.Replace(regionBlock, "#region", "#"+strings.Repeat("r", text.MaxBlockIDBytes+1), 1)
+	seedSettled(t, service, long+"\n"+freshBlock, source, copied)
+	seedSettled(t, service, transportBlock, other)
+	closer := model.Actor{Kind: "user", ID: "closer"}
+	asked := withdrawnAsk(blockAskOn(t, service, source, strings.Repeat("r", text.MaxBlockIDBytes+1)), closer)
+	if opened := discardedAskStateWriteOpens(t, service, []model.Ask{asked}, nil); !slices.Equal(opened, documents) {
+		t.Errorf("a question whose block id is in no index opened %q, want each document of the issue, %q", opened, documents)
+	}
+	writeIssueAskStates(t, service, []model.Ask{asked}, closer, nil)
+	for _, document := range []string{source, copied} {
+		if markdown := storedMarkdown(t, service.store, document); !strings.Contains(markdown, `state="resolved"`) {
+			t.Errorf("document %s shows %q, want the question as resolved", document, markdown)
+		}
+	}
 }
