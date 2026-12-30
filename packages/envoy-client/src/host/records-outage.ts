@@ -20,6 +20,7 @@ export interface RecordsOutage {
   refused(answer: Unavailable, place: string, askedAt?: number): void;
   openRefused(answer: Unavailable, place: string, askedAt?: number): void;
   answered(): void;
+  sessionChanged(): void;
   close(): void;
 }
 
@@ -59,6 +60,7 @@ export function recordsOutage({
   let began: number | undefined;
   let endedAt = Number.NEGATIVE_INFINITY;
   let told: string | undefined;
+  let wasTold = false;
   let closed = false;
   let opening = false;
   let last: { readonly answer: Unavailable; readonly place: string } | undefined;
@@ -88,6 +90,7 @@ export function recordsOutage({
       return;
     }
     told = advice;
+    wasTold = true;
     show(outageText(last.answer, last.place, advice), false);
   };
   const note = (answer: Unavailable, place: string, askedAt = now()): void => {
@@ -121,9 +124,13 @@ export function recordsOutage({
       began = undefined;
       last = undefined;
       opening = false;
-      if (told === undefined || stopping()) return;
+      if (!wasTold || stopping()) return;
       told = undefined;
+      wasTold = false;
       show(RESTORED, true);
+    },
+    sessionChanged() {
+      told = undefined;
     },
     close() {
       waiting.clear();

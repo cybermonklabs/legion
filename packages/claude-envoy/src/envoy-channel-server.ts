@@ -3739,6 +3739,7 @@ function installRecordRestore(
   let recordsFailure: string | undefined
   const runningTurns = new Set<ActiveDelivery>()
   const outages = new Map<string, RecordsOutage>()
+  let openedFor: string | undefined
   const outageOf = (sessionId: string, removalLoses: string | undefined): RecordsOutage => {
     let outage = outages.get(sessionId)
     if (outage === undefined) {
@@ -3770,6 +3771,8 @@ function installRecordRestore(
     sessionId: string,
   ): Promise<ReplayStateFile | undefined> => {
     const binding = { sessionId, journalId: sessionId }
+    if (openedFor !== sessionId) outages.get(sessionId)?.sessionChanged()
+    openedFor = sessionId
     const outage = outageOf(sessionId, "open" in config ? config.removalLoses : undefined)
     const file =
       "open" in config ? config.file(sessionId) : claudeHostRecordsFile(config.configDir, sessionId)

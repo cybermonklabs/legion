@@ -8,6 +8,7 @@ import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client
 import { z } from "zod"
 import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
 import { pluginDataDirectory } from "../src/claude-session"
+import { codexInboxDirectory, discardStatusLines } from "../src/codex/codex-inbox"
 import { acceptingCodexOwner, codexServersDirectory, deadlineProbe } from "../src/codex/codex-owner"
 import { PS_TIMEOUT_MS, processStarted } from "../src/codex/codex-process-reads"
 import { serveCodexSession } from "../src/codex/codex-served-session"
@@ -181,6 +182,9 @@ async function sessionStart(raw: unknown): Promise<void> {
             input.source === "compact"
               ? await loadedSharedCodexGeneration(file, started)
               : undefined
+          if (loaded === undefined) {
+            await discardStatusLines(codexInboxDirectory(pluginData, input.session_id))
+          }
           const signal = AbortSignal.timeout(SHARED_RECORD_TIMEOUT_MS)
           let recorded = false
           try {

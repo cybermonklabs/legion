@@ -118,6 +118,24 @@ test("each outage that is told is told as over once, and the next one has a minu
   expect(teller.refusedAt(4 * MINUTE + 1)).toBe(3);
 });
 
+test("a session that is taken up again is told again of an outage that goes on, and of its end where only an earlier visit was told", () => {
+  const goesOn = tellerOnClock();
+  goesOn.messageAt(0);
+  goesOn.refusedAt(0);
+  expect(goesOn.refusedAt(2 * MINUTE)).toBe(1);
+  goesOn.outage.sessionChanged();
+  expect(goesOn.refusedAt(3 * MINUTE)).toBe(2);
+  expect(goesOn.refusedAt(4 * MINUTE)).toBe(2);
+
+  const isOver = tellerOnClock();
+  isOver.messageAt(0);
+  isOver.refusedAt(0);
+  isOver.refusedAt(2 * MINUTE);
+  isOver.outage.sessionChanged();
+  isOver.outage.answered();
+  expect(isOver.told).toEqual([UNAVAILABLE, RESTORED]);
+});
+
 test("a start that fails for more than a minute is told without a message", () => {
   const teller = tellerOnClock();
   expect(teller.openRefusedAt(0)).toBe(0);
