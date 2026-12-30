@@ -753,15 +753,18 @@ func TestTheLastWordsBeforeTheConnectionEndsAreShown(t *testing.T) {
 	view := source.view(dispatchSession)
 	view.mu.Lock()
 	view.sentAt = source.clock.Now().Add(time.Hour)
+	view.mu.Unlock()
+	agent := view.joined()
+	agent.mu.Lock()
 	for i := range 200 {
 		l.say(programSession, said("m1", fmt.Sprintf("%d ", i)))
 	}
 	l.say(programSession, printed("make", "Made."), `{"sessionUpdate":"tool_call_update","toolCallId":"make","status":"completed"}`,
 		said("m2", "Goodbye."), turnEnded("t1", "end_turn"))
 	l.dropClients()
-	testwait.Receive(t, "the end of the connection", view.client.conn.Done())
+	testwait.Receive(t, "the end of the connection", agent.conn.Done())
 	time.Sleep(100 * time.Millisecond)
-	view.mu.Unlock()
+	agent.mu.Unlock()
 	testwait.Eventually(t, "the view ends", func() bool {
 		viewer.mu.Lock()
 		defer viewer.mu.Unlock()
