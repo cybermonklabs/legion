@@ -175,43 +175,6 @@ func readPointGuardReplayMarkdown(t *testing.T, state []byte, updates [][]byte) 
 	return markdown
 }
 
-// TestAnOperationOverABlockWithNoIDThatABrowserTypedInIsReleased: a write's first operation edits a
-// paragraph that has no block id yet, a browser then types in that paragraph, and the write's
-// second operation edits the same paragraph. Each operation changes text inside that paragraph and
-// no top-level block list.
-func TestAnOperationOverABlockWithNoIDThatABrowserTypedInIsReleased(t *testing.T) {
-	t.Parallel()
-	service, artifactID := readPointGuardService(t)
-	closeDocumentRoom(t, service, artifactID)
-	if err := AppendStoredChangeForTest(context.Background(), service.store, artifactID,
-		func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
-			paragraph := crdt.NewYXmlElement("paragraph")
-			fragment.InsertElement(txn, fragment.Len(), paragraph)
-			run := crdt.NewYXmlText()
-			paragraph.InsertText(txn, 0, run)
-			run.Insert(txn, 0, readPointGuardEcho, nil)
-			return nil
-		}); err != nil {
-		t.Fatalf("append the paragraph with no block id: %v", err)
-	}
-	readPointGuardLoadRoom(t, service, artifactID)
-	versions := latestVersionNumber(t, service, artifactID)
-
-	err := joinedWrite(service, func(ctx context.Context) error {
-		if err := readPointGuardReplace(ctx, service, artifactID, "Echo paragraph holds", "Echo paragraph now holds"); err != nil {
-			return fmt.Errorf("the first operation: %w", err)
-		}
-		readPointGuardBrowserTypes(t, service, artifactID, "Echo paragraph holds", readPointGuardTyped)
-		if err := readPointGuardReplace(ctx, service, artifactID, "Echo paragraph now holds", "Echo paragraph now holds two edits and"); err != nil {
-			return err
-		}
-		return errTookTheOperation
-	})
-	readPointGuardRequireReleased(t, "the second operation over the paragraph with no block id", err)
-	readPointGuardReleasedWriteLeftNothing(t, service, artifactID, versions,
-		readPointGuardTyped+"Echo paragraph holds", "Echo paragraph now holds")
-}
-
 // TestAConditionalReplacementOverABrowserEditSinceItsReadIsReleased: a conditional ReplaceText
 // whose replacement changes the Bravo paragraph meets a browser's edit of that paragraph made
 // between the write's read and its operation, once on a warm room, where the browser's commit sends

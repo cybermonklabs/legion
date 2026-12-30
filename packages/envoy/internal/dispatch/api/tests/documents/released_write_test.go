@@ -1,4 +1,6 @@
-package api
+//go:build testhooks
+
+package documents_test
 
 import (
 	"bytes"
@@ -13,6 +15,8 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -68,8 +72,8 @@ func TestAReleasedWriteAnswersServiceUnavailable(t *testing.T) {
 			t.Parallel()
 			fixture := newReleasedWriteFixture(t)
 			artifactID := fixture.artifactID
-			peer := connectBrowserPeer(t, fixture.service, artifactID)
-			testcleanup.Add(t, peer.close)
+			peer := apitest.ConnectBrowserPeer(t, fixture.service, artifactID)
+			testcleanup.Add(t, peer.Close)
 			fixture.idle(t)
 			before := fixture.state(t)
 			versions := storedVersionCount(t, fixture.database, artifactID)
@@ -96,20 +100,20 @@ func TestAReleasedWriteAnswersServiceUnavailable(t *testing.T) {
 					t.Fatalf("the handler's joined context reads %q, %v; want the first operation's state %q", joined, err, wantJoined)
 				}
 				if row.peerParagraph == "" {
-					peer.appendParagraph(t, row.peerText)
+					peer.AppendParagraph(t, row.peerText)
 				} else {
 					releasedWritePeerTail(t, peer, row.peerParagraph, row.peerText)
 				}
-				waitForLiveText(t, fixture.service, artifactID, row.peerText)
+				apitest.WaitForLiveText(t, fixture.service, artifactID, row.peerText)
 				peerOnly = fixture.state(t)
-				if peerOnly.LiveText != wantPeer || !maps.Equal(peerOnly.LiveVector, peer.doc.StateVector()) {
+				if peerOnly.LiveText != wantPeer || !maps.Equal(peerOnly.LiveVector, peer.Doc.StateVector()) {
 					t.Fatalf("room after browser commit renders %q (vector_match=%t), want only the browser's edit %q",
-						peerOnly.LiveText, maps.Equal(peerOnly.LiveVector, peer.doc.StateVector()), wantPeer)
+						peerOnly.LiveText, maps.Equal(peerOnly.LiveVector, peer.Doc.StateVector()), wantPeer)
 				}
 			}
 
-			body := map[string]any{"ops": []model.EditOp{row.second}, "actor": sessionActor()}
-			response := sessionRequest(t, fixture.handler, http.MethodPost,
+			body := map[string]any{"ops": []model.EditOp{row.second}, "actor": apitest.SessionActor()}
+			response := apitest.SessionRequest(t, fixture.handler, http.MethodPost,
 				"/api/v1/artifacts/"+artifactID+"/edits", body)
 			fixture.idle(t)
 			after := fixture.state(t)
@@ -138,7 +142,7 @@ func TestAReleasedWriteAnswersServiceUnavailable(t *testing.T) {
 			if response.Code != http.StatusServiceUnavailable {
 				t.Errorf("released request answered %d, want 503: %s", response.Code, response.Body.String())
 			}
-			refusal := decodeBody[struct {
+			refusal := apitest.DecodeBody[struct {
 				Code string `json:"code"`
 			}](t, response)
 			if refusal.Code != "DOC_SERVICE_UNAVAILABLE" {
@@ -147,7 +151,7 @@ func TestAReleasedWriteAnswersServiceUnavailable(t *testing.T) {
 			if afterVersions != versions {
 				t.Errorf("released request left %d versions, want %d", afterVersions, versions)
 			}
-			actorID := sessionActor()["id"].(string)
+			actorID := apitest.SessionActor()["id"].(string)
 			var credited int
 			if err := fixture.database.Pool.QueryRow(testwait.Context(t), `
 				select count(*) from doc_pending_authors
@@ -166,8 +170,8 @@ func TestAReleasedWriteAnswersServiceUnavailable(t *testing.T) {
 					after.LiveText, after.StoredText, bytes.Equal(after.Live, peerOnly.Live),
 					maps.Equal(after.LiveVector, peerOnly.LiveVector), maps.Equal(after.StoredVector, peerOnly.LiveVector), wantPeer)
 			}
-			peer.barrier(t)
-			if text := renderDocument(t, peer.doc); text != wantPeer {
+			peer.Barrier(t)
+			if text := apitest.RenderDocument(t, peer.Doc); text != wantPeer {
 				t.Errorf("browser after the release renders %q, want %q", text, wantPeer)
 			}
 			if t.Failed() {
@@ -175,7 +179,7 @@ func TestAReleasedWriteAnswersServiceUnavailable(t *testing.T) {
 			}
 
 			requestCtx := fixture.decorator.lastContext
-			retry := sessionRequest(t, fixture.handler, http.MethodPost,
+			retry := apitest.SessionRequest(t, fixture.handler, http.MethodPost,
 				"/api/v1/artifacts/"+artifactID+"/edits", body)
 			fixture.idle(t)
 			retried := fixture.state(t)
@@ -203,7 +207,7 @@ func TestAReleasedWriteAnswersServiceUnavailable(t *testing.T) {
 				t.Errorf("the retry left live=%q stored=%q (vector_match=%t), want both writers' text once, %q",
 					retried.LiveText, retried.StoredText, maps.Equal(retried.LiveVector, retried.StoredVector), wantRetry)
 			}
-			if version := versionMarkdown(t, fixture.handler, artifactID, versions+1); version != wantRetry {
+			if version := testserver.VersionMarkdown(t, fixture.handler, artifactID, versions+1); version != wantRetry {
 				t.Errorf("the retry's version = %q, want %q", version, wantRetry)
 			}
 			if fixture.guardCount("") != 1 {
@@ -215,13 +219,13 @@ func TestAReleasedWriteAnswersServiceUnavailable(t *testing.T) {
 	t.Run("normal-one-call-route", func(t *testing.T) {
 		t.Parallel()
 		fixture := newReleasedWriteFixture(t)
-		peer := connectBrowserPeer(t, fixture.service, fixture.artifactID)
-		testcleanup.Add(t, peer.close)
+		peer := apitest.ConnectBrowserPeer(t, fixture.service, fixture.artifactID)
+		testcleanup.Add(t, peer.Close)
 		fixture.idle(t)
 		versions := storedVersionCount(t, fixture.database, fixture.artifactID)
-		response := sessionRequest(t, fixture.handler, http.MethodPost,
+		response := apitest.SessionRequest(t, fixture.handler, http.MethodPost,
 			"/api/v1/artifacts/"+fixture.artifactID+"/edits", map[string]any{
-				"actor": sessionActor(),
+				"actor": apitest.SessionActor(),
 				"ops": []model.EditOp{
 					{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"},
 					{Op: "replace", Find: "Bravo paragraph holds", With: "Bravo paragraph now holds"},
@@ -293,20 +297,20 @@ type releasedWriteFixture struct {
 func newReleasedWriteFixture(t *testing.T) *releasedWriteFixture {
 	t.Helper()
 	fixture := &releasedWriteFixture{logged: &logtest.Recorder{}}
-	fixture.handler, fixture.database = newInteractionHandler(t, func(database *store.Store) docs.API {
+	fixture.handler, fixture.database = testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
 		fixture.service = docs.New(docs.Deps{
 			Store:           database,
-			Identity:        headerIdentity(database),
-			Settle:          pastTheRun,
-			RoomIdleTimeout: pastTheRun,
+			Identity:        apitest.HeaderIdentity(database),
+			Settle:          apitest.PastTheRun,
+			RoomIdleTimeout: apitest.PastTheRun,
 			TestHooks:       true,
 			Logger:          slog.New(fixture.logged),
 		})
-		shutDownAtEnd(t, fixture.service)
+		apitest.ShutDownAtEnd(t, fixture.service)
 		fixture.decorator = &releasedWriteDocs{API: fixture.service}
 		return fixture.decorator
 	})
-	issue := createInteractionIssue(t, fixture.handler, "TEST", "Real released write", releasedWriteProse)
+	issue := apitest.CreateInteractionIssue(t, fixture.handler, "TEST", "Real released write", releasedWriteProse)
 	fixture.artifactID = issue.PrimaryArtifactID
 	return fixture
 }
@@ -351,7 +355,7 @@ func releasedWriteStateView(t *testing.T, state []byte) (string, crdt.StateVecto
 	if err := crdt.ApplyUpdateV1(document, state, nil); err != nil {
 		t.Fatalf("decode document state: %v", err)
 	}
-	return renderDocument(t, document), document.StateVector()
+	return apitest.RenderDocument(t, document), document.StateVector()
 }
 
 func (f *releasedWriteFixture) guardCount(cause string) int {
@@ -377,9 +381,9 @@ func (f *releasedWriteFixture) guardCount(cause string) int {
 	return count
 }
 
-func releasedWritePeerTail(t *testing.T, peer *syncedPeer, paragraph, tail string) {
+func releasedWritePeerTail(t *testing.T, peer *apitest.SyncedPeer, paragraph, tail string) {
 	t.Helper()
-	peer.transact(t, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+	peer.Transact(t, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 		for _, child := range fragment.Children() {
 			element, ok := child.(*crdt.YXmlElement)
 			if !ok || element.NodeName != "paragraph" {

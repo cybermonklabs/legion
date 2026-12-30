@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1074,4 +1075,29 @@ func TestStoredOrderSoak(t *testing.T) {
 	if len(mismatches) > 0 {
 		t.Errorf("%d stored rows do not replay over %d rounds (%d counted)", len(mismatches), rounds, counted)
 	}
+}
+
+func commitAsWaitingWriter(live *crdt.Doc, update []byte, writer chan<- uint64, done chan<- error) {
+	writer <- goroutinetest.ID()
+	done <- crdt.ApplyUpdateV1(live, update, "peer")
+}
+
+func parkedInDocumentWrite(id uint64) bool {
+	header := fmt.Sprintf("goroutine %d ", id)
+	for _, stack := range goroutinetest.Traces() {
+		if !strings.HasPrefix(stack, header) {
+			continue
+		}
+		lock := strings.Index(stack, "sync.(*RWMutex).Lock(")
+		return lock >= 0 && strings.Contains(stack[lock:], "crdt.(*Doc).transactInternal(")
+	}
+	return false
+}
+
+func topBlockIDs(tree *pmdoc.Node) []string {
+	ids := make([]string, len(tree.Children))
+	for index, child := range tree.Children {
+		ids[index] = child.ID()
+	}
+	return ids
 }
