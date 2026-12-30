@@ -250,7 +250,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 		Copy:                  copyFacts,
 		Load:                  load,
 		Layout:                layout,
-		Background:            reportBackground{Start: bgStart, End: bgEnd, Prewindow: prewindow, Webhooks: windowWebhooks, CompactionSweep: logs.sweep, UpkeepRecount: logs.recounts, OneSourceSeed: oneSourceSeed},
+		Background:            reportBackground{Start: bgStart, End: bgEnd, Prewindow: prewindow, Webhooks: windowWebhooks, CIRecords: readStepCIRecords(step), CompactionSweep: logs.sweep, UpkeepRecount: logs.recounts, OneSourceSeed: oneSourceSeed},
 		Rollout:               rollout,
 		Minutes:               sum.Minutes,
 		StandIns:              standIns,
