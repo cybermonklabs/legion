@@ -1572,6 +1572,7 @@ go_test(
         "//packages/envoy/modelreplay",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/natsversion",
         "//packages/envoy/pace",
         "//packages/envoy/roleholder",

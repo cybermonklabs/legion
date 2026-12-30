@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/presence"
 )
 
@@ -146,7 +147,7 @@ type dispatchRig struct {
 func startDispatch(t *testing.T, others ...testnats.GrantedUser) *dispatchRig {
 	t.Helper()
 	seed, key := testnats.User(t)
-	grant := natsgrant.Dispatch("example-dispatch")
+	grant := natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords())
 	server := testnats.StartGranted(t, append(others, testnats.GrantedUser{Public: key, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
