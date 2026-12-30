@@ -119,7 +119,7 @@ func (s *ReadSnapshot) Commit(ctx context.Context, last *pgx.Batch) error {
 			return err
 		}
 	}
-	return s.tx.Commit(ctx)
+	return Commit(ctx, s.tx)
 }
 
 // Cancellation must not return an open transaction to the pool. pgx closes a connection
