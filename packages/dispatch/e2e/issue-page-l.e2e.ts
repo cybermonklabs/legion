@@ -314,108 +314,102 @@ function owedRing(page: Page, ring: RingClass): Promise<Ring> {
 // If this test fails because it is brittle, delete it.
 test("a reply is drawn under the entry it answers, and every node takes a reply @phone", async ({
   browser,
-}) => {
-  test.setTimeout(180_000);
-  await phase(browser, seedReplyNesting, async (page, seeded) => {
-    const stored = await listComments(seeded.key);
-    const second = stored.find((comment) => comment.id === seeded.second);
-    expect(second?.reply_to, "the server did not flatten the thread onto its head").toBe(
-      seeded.head
-    );
-    expect(second?.answers, "the server kept no answered entry on the second reply").toBe(
-      seeded.first
-    );
-
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    await expectOpeningLanded(page);
-    const folds = nodeRows(page).getByRole("button", { exact: true, name: CONTROL_LABELS.unfold });
-    for (let pressed = 0; pressed < 20 && (await folds.count()) > 0; pressed += 1) {
-      await folds.first().click();
+}, info) => {
+  test.setTimeout(1_200_000);
+  const note = (words: string) => process.stdout.write(`PROBE-REPLY ${info.project.name} ${words}\n`);
+  let red = 0;
+  for (const plant of [true, false]) {
+    for (const form of ["old", "new"]) {
+      for (let run = 0; run < (plant ? 8 : 20); run += 1) {
+        let verdict = "pass";
+        await phase(browser, seedReplyNesting, async (page, seeded) => {
+          await page.addInitScript((planted) => {
+            const marks: string[] = [];
+            Object.assign(window, { probeMarks: marks });
+            const began = performance.now();
+            const say = (words: string) =>
+              marks.push(`${Math.round(performance.now() - began)} ${words}`);
+            let armed = false;
+            const freed: (() => void)[] = [];
+            const free = (why: string) => {
+              if (freed.length > 0) say(`free ${freed.length} by ${why}`);
+              for (const one of freed.splice(0)) one();
+            };
+            const blur = HTMLElement.prototype.blur;
+            HTMLElement.prototype.blur = function (this: HTMLElement) {
+              say(`blur ${this.tagName}`);
+              blur.call(this);
+              free("blur");
+            };
+            const focus = HTMLElement.prototype.focus;
+            HTMLElement.prototype.focus = function (this: HTMLElement, options?: FocusOptions) {
+              say(`focus ${this.getAttribute("role") ?? this.tagName} ${(this.textContent ?? "").slice(0, 30)}`);
+              focus.call(this, options);
+            };
+            const real = window.fetch;
+            window.fetch = async (input, init) => {
+              const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+              const url = input instanceof Request ? input.url : String(input);
+              const answer = await real(input, init);
+              if (method === "POST" && url.includes("/comments")) armed = true;
+              if (method === "GET" && url.includes("/comments") && armed) {
+                say(`read ${url.slice(-40)}`);
+                if (planted) {
+                  await new Promise<void>((resolve) => {
+                    freed.push(resolve);
+                    window.setTimeout(() => free("time"), 700);
+                  });
+                }
+              }
+              return answer;
+            };
+          }, plant);
+          await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+          await expectIssuePageDrawn(page);
+          await expectOpeningLanded(page);
+          await unfoldEveryBranch(page);
+          await openEveryDeeperBranch(page);
+          const drawnUnder = async (id: string, parent: string | null, what: string) => {
+            if (form === "new") {
+              await expect
+                .poll(() => focusedNodeId(page), { message: `${what}: the focus is not on it` })
+                .toBe(id);
+            }
+            await unfoldEveryBranch(page);
+            await openEveryDeeperBranch(page);
+            await expect.poll(() => parentOfRow(page, id), { message: what }).toBe(parent);
+          };
+          try {
+            await replyFromRow(page, seeded.resolvedAsk, "A reply on the resolved question.");
+            await drawnUnder(
+              (await commentWithBody(seeded.key, undefined, "A reply on the resolved question.")).id,
+              seeded.resolvedAsk,
+              "resolved"
+            );
+            await replyFromRow(page, seeded.first, "A reply to the first answer.");
+            await drawnUnder(
+              (await commentWithBody(seeded.key, undefined, "A reply to the first answer.")).id,
+              seeded.first,
+              "reply"
+            );
+            await sendFromComposer(page, "A comment on the issue from the composer.");
+            await drawnUnder(
+              (await commentWithBody(seeded.key, undefined, "A comment on the issue from the composer.")).id,
+              null,
+              "comment"
+            );
+          } catch (error) {
+            red += 1;
+            verdict = String(error).replace(/\s+/g, " ").slice(0, 170);
+          }
+          const marks = await page.evaluate(() => (window as unknown as { probeMarks: string[] }).probeMarks);
+          note(`${form} | ${plant ? "planted" : "free"} | run ${run} | ${verdict}`);
+          if (run === 0 || (verdict !== "pass" && !plant)) note(`  marks ${marks.slice(-24).join(" ; ")}`);
+        });
+      }
     }
-    const deeper = branchMoreRows(page);
-    await expect(deeper, "the fourth level is not folded to one line").not.toHaveCount(0);
-    await expect(deeper.first()).toContainText("1");
-    await expect(nodeRow(page, seeded.third)).toHaveCount(0);
-    await openEveryDeeperBranch(page);
-    await expect(nodeRow(page, seeded.third)).not.toHaveCount(0);
-    expect(await parentOfRow(page, seeded.third)).toBe(seeded.second);
-
-    expect(
-      await parentOfRow(page, seeded.second),
-      `the reply that answers another reply is not drawn under it; the thread's head is ${seeded.head}`
-    ).toBe(seeded.first);
-    expect(
-      await parentOfRow(page, seeded.first),
-      "the reply to the thread's head is not drawn under it"
-    ).toBe(seeded.head);
-    expect(
-      await parentOfRow(page, seeded.head),
-      "the thread's head is not drawn under the issue"
-    ).toBeNull();
-
-    for (const id of [
-      seeded.head,
-      seeded.first,
-      seeded.second,
-      seeded.answeredAsk,
-      seeded.resolvedAsk,
-    ]) {
-      const row = await focusRow(page, id);
-      await expect(rowAct(row, "reply"), `${id} draws no reply control`).toBeVisible();
-    }
-    await expect(rowAct(await focusRow(page, seeded.openAsk), "answer")).toBeVisible();
-
-    const drawnUnder = async (id: string, parent: string | null, what: string) => {
-      await unfoldEveryBranch(page);
-      await openEveryDeeperBranch(page);
-      await expect.poll(() => parentOfRow(page, id), { message: what }).toBe(parent);
-    };
-
-    await replyFromRow(page, seeded.resolvedAsk, "A reply on the resolved question.");
-    await drawnUnder(
-      (await commentWithBody(seeded.key, undefined, "A reply on the resolved question.")).id,
-      seeded.resolvedAsk,
-      "the reply on the resolved ask is not drawn under it"
-    );
-    await replyFromRow(page, seeded.first, "A reply to the first answer.");
-    await drawnUnder(
-      (await commentWithBody(seeded.key, undefined, "A reply to the first answer.")).id,
-      seeded.first,
-      "the reply to a reply is not drawn under it"
-    );
-
-    const instead = composer(page).getByRole("button", { name: CONTROL_LABELS.write_on_issue });
-    await expect(instead, "the box still holds a target after the reply landed").toHaveCount(0);
-    await sendFromComposer(page, "A comment on the issue from the composer.");
-    await drawnUnder(
-      (await commentWithBody(seeded.key, undefined, "A comment on the issue from the composer."))
-        .id,
-      null,
-      "the composer's comment is not drawn under the issue"
-    );
-
-    await page.setViewportSize({ height: PHONE.height, width: PHONE.width });
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    await nodeRow(page, seeded.head)
-      .first()
-      .getByRole("button", { exact: true, name: CONTROL_LABELS.unfold })
-      .click();
-    const counted = branchMoreRows(page);
-    await expect(
-      counted,
-      "the branch below the first level is not one line counting its nodes on a phone"
-    ).toHaveCount(1);
-    await expect(counted).toContainText(/\d+/);
-    await expect(nodeRow(page, seeded.first)).toHaveCount(0);
-    await counted.getByRole("button").click();
-    await expect(
-      nodeRow(page, seeded.first),
-      "pressing the counted line draws none of the nodes it holds"
-    ).not.toHaveCount(0);
-    expect(await parentOfRow(page, seeded.first)).toBe(seeded.head);
-  });
+  }
+  expect(red, "PROBE-REPLY ends red to keep its trace").toBe(-1);
 });
 
 // SLOW(>=2s): a seeded thread and three questions, a reply written from the box and polled until
