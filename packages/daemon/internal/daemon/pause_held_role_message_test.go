@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +28,22 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 		t.Fatalf("record a release of %s's pod: %v", issue, err)
 	}
 	r.envoy.gone(worker)
+	answered := func() int {
+		log := r.logs.String()
+		return strings.Count(log, "a ready phase worker is given no phase task") + strings.Count(log, "with no work pending is given its phase's task")
+	}
+	var armed atomic.Bool
+	var before12 atomic.Int64
+	r.o.beforeStartTask = func(_ context.Context, row record.OutboxRow, _ record.SuperviseRequest) {
+		if !armed.Load() {
+			return
+		}
+		began, from := time.Now(), before12.Load()
+		for time.Since(began) < 10*time.Second && int64(answered()) == from {
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Logf("HOLD row %d was kept from its agent for %v", row.ID, time.Since(began).Round(time.Millisecond))
+	}
 	trace := r.traced()
 	r.boot()
 
@@ -44,6 +61,8 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 
 	attempts := heldRowAttempts(t, r, message)
 	before := len(r.rt.launches())
+	before12.Store(int64(answered()))
+	armed.Store(true)
 	r.resumeProject()
 	testwait.Eventually(t, "the held role message's first attempt after the resume", func() bool { return attempts() != 0 })
 	if attempts() == -1 {
@@ -61,6 +80,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 	testwait.WithinPolling(t, 6*time.Minute, 200*time.Millisecond, "the held role message to reach the role after its launch", func() bool {
 		return len(r.envoy.publishedTo(worker)) > 0 && attempts() == -1
 	})
+	t.Logf("LOOK rows: %v", r.outboxRows(issue))
 	noRowLeft(t, r, issue, "role_message/", "supervise/start")
 	r.settled(worker)
 
