@@ -162,7 +162,7 @@ func TestALinkOfARunningRootTellsItsParentOnce(t *testing.T) {
 	stage := func(name string) {
 		t.Helper()
 		want := before
-		want.ToldParent = parent
+		want.Parent, want.ToldParent = record.ParentOf(parent), parent
 		if got, told := r.issue(), outboxWrites(t, r.pool, xpRoot, record.OutboxKindReparentSeed); told != 1 || !reflect.DeepEqual(got, want) {
 			t.Errorf("after %s, %d reads of the new parent are queued, want 1, and the record is\n%+v\nwant\n%+v", name, told, got, want)
 		}

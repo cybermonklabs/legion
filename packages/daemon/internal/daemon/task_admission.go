@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -117,14 +116,11 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				continue
 			}
 		}
-		if fact.Parent == "" && recorded != nil {
+		if recorded != nil {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
 			recoverClose := recorded.VerifiedClosedRoot()
 			if !recoverClose && recorded.TaskRootNeedsHistory(fact.Seq) {
 				closed, err := intake.ReadUnobservedTaskClose(ctx, w.dispatch.EventsPage, fact.Key, recorded.LastDispatchSeq, fact.Seq)
-				if errors.Is(err, intake.ErrTaskRootMembershipChanged) {
-					continue
-				}
 				if err != nil {
 					w.log.Warn("could not verify the status history of the root before admitting it", "issue", fact.Key, "error", err)
 					w.taskIssues.deferRead(hint)
@@ -138,7 +134,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 						w.taskIssues.deferRead(hint)
 						continue
 					}
-					if current.Parent != nil || !current.HandedOver {
+					if !current.HandedOver {
 						continue
 					}
 					fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq}

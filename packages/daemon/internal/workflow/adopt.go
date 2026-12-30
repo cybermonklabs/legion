@@ -139,14 +139,21 @@ func (e *Engine) Ancestry(ctx context.Context, tx pgx.Tx, issue record.Issue, ch
 	return chain, nil
 }
 
-// TellReparented tells a root that ran, and the architect of its new parent's live tree, that the root
-// stays a tree of its own. It moves neither the root's recorded parent nor its place in Dispatch's log.
-func (e *Engine) TellReparented(ctx context.Context, tx pgx.Tx, key, parent string) error {
+// ReparentRoot records the parent a person gave a root, and tells a root that ran, and the architect of
+// that parent's live tree, that the root stays a tree of its own. It leaves the root's place in
+// Dispatch's log, so an event the root has not taken is still owed.
+func (e *Engine) ReparentRoot(ctx context.Context, tx pgx.Tx, key string, parent *string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return err
 	}
-	return e.tellReparented(ctx, tx, issue, intake.DispatchIssue{Key: key, Parent: parent})
+	if shown := intake.ParentKey(parent); shown != intake.ParentKey(issue.Parent) {
+		issue.Parent = record.ParentOf(shown)
+		if err := e.WriteIssue(ctx, tx, *issue); err != nil {
+			return err
+		}
+	}
+	return e.tellReparented(ctx, tx, issue, intake.DispatchIssue{Key: key, Parent: intake.ParentKey(parent)})
 }
 
 func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue) error {

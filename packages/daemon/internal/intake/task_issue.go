@@ -585,9 +585,6 @@ func TaskFailureInClosedPeriod(ctx context.Context, fact DispatchResultChanged, 
 
 var errVerifiedTaskCloseUnavailable = errors.New("the recorded verified close is unavailable in the issue history")
 
-// ErrTaskRootMembershipChanged means the closed root's stored membership changed before recovery.
-var ErrTaskRootMembershipChanged = errors.New("root membership changed after its verified close")
-
 // ReadTaskReopenRecovery reads a complete issue history from the recorded close through the roster revision.
 func ReadTaskReopenRecovery(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, cursor, through int64, closedAt time.Time) (TaskReopenRecovery, error) {
 	recovered, err := ReadTaskReopenProgress(ctx, read, issue, cursor, through, closedAt)
@@ -658,9 +655,6 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 				change, fact, err := decodeTaskIssueLifecycle(event)
 				if err != nil {
 					return TaskReopenRecovery{}, err
-				}
-				if change.ParentChanged || fact.Parent != "" {
-					return TaskReopenRecovery{}, fmt.Errorf("Dispatch history of %s at revision %d: %w", issue, event.Seq, ErrTaskRootMembershipChanged)
 				}
 				if change.Parked || change.RemovedLabel {
 					recovered.Hint, recovered.Issue, recovered.Change = IssueHint{}, DispatchIssue{}, TaskIssueLifecycle{}
@@ -796,27 +790,18 @@ func readTaskResultRetraction(ctx context.Context, read func(context.Context, st
 func ReadUnobservedTaskClose(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (TaskCloseObservation, error) {
 	var verified TaskCloseObservation
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
-		switch event.Type {
-		case "issue.updated":
-			payload, err := taskLifecyclePayloadOf(event)
-			if err != nil {
-				return err
-			}
-			if slices.Contains(payload.Changed, "parent") {
-				return ErrTaskRootMembershipChanged
-			}
-		case "issue.closed":
-			if verified.Event != 0 {
-				return fmt.Errorf("a second close of %s at revision %d supersedes an unobserved verified close", issue, event.Seq)
-			}
-			fact, err := taskCloseFactOf(event)
-			if err != nil {
-				return err
-			}
-			closed := fact.(DispatchIssue)
-			if closed.VerifiedCloseAt != nil && closed.Parent == "" {
-				verified = TaskCloseObservation{Event: event.ID, Fact: closed}
-			}
+		if event.Type != "issue.closed" {
+			return nil
+		}
+		if verified.Event != 0 {
+			return fmt.Errorf("a second close of %s at revision %d supersedes an unobserved verified close", issue, event.Seq)
+		}
+		fact, err := taskCloseFactOf(event)
+		if err != nil {
+			return err
+		}
+		if closed := fact.(DispatchIssue); closed.VerifiedCloseAt != nil {
+			verified = TaskCloseObservation{Event: event.ID, Fact: closed}
 		}
 		return nil
 	})
@@ -828,7 +813,14 @@ func ReadUnobservedTaskClose(ctx context.Context, read func(context.Context, str
 
 // TaskAdmissionSuperseded reports whether a later stored change displaced the admission event.
 func TaskAdmissionSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
-	by, err := taskAdmissionSupersededBy(ctx, read, issue, after, through, false)
+	by, err := taskAdmissionSupersededBy(ctx, read, issue, after, through, admissionStands{stopNotice: true})
+	return by != "", err
+}
+
+// TaskRootTodoSuperseded reports whether a later stored change displaced the todo of a root of its own tree,
+// which an edit of the root's parent link leaves standing.
+func TaskRootTodoSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
+	by, err := taskAdmissionSupersededBy(ctx, read, issue, after, through, admissionStands{stopNotice: true, parentEdit: true})
 	return by != "", err
 }
 
@@ -836,17 +828,19 @@ func TaskAdmissionSuperseded(ctx context.Context, read func(context.Context, str
 // of its own tree, or nothing. The daemon's own promotion and an edit of the root's parent link leave
 // the readmission standing, and a stop that reached the root ends it.
 func TaskRootStartSupersededBy(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (string, error) {
-	return taskAdmissionSupersededBy(ctx, read, issue, after, through, true)
+	return taskAdmissionSupersededBy(ctx, read, issue, after, through, admissionStands{parentEdit: true, promotion: true})
 }
 
-func taskAdmissionSupersededBy(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, rootStart bool) (string, error) {
+type admissionStands struct{ stopNotice, parentEdit, promotion bool }
+
+func taskAdmissionSupersededBy(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, stands admissionStands) (string, error) {
 	var by string
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
 		switch event.Type {
 		case "issue.closed":
 			by = fmt.Sprintf("its close at revision %d", event.Seq)
 		case StopReachedEventType:
-			if !rootStart {
+			if stands.stopNotice {
 				return nil
 			}
 			fact, err := decodeStopReached(event)
@@ -859,8 +853,8 @@ func taskAdmissionSupersededBy(ctx context.Context, read func(context.Context, s
 			if err != nil {
 				return err
 			}
-			promoted := rootStart && payload.Status == "in_progress" && event.daemonActor()
-			if statusChanged(event.Type, payload.Changed) && !promoted || !rootStart && slices.Contains(payload.Changed, "parent") ||
+			promoted := stands.promotion && payload.Status == "in_progress" && event.daemonActor()
+			if statusChanged(event.Type, payload.Changed) && !promoted || !stands.parentEdit && slices.Contains(payload.Changed, "parent") ||
 				payload.LegionLabelChange != "" {
 				by = fmt.Sprintf("the change of %s at revision %d", strings.Join(payload.Changed, " and "), event.Seq)
 			}
