@@ -414,6 +414,19 @@ export const DELIVERY_ATTEMPT_STATES = ["pending", "sent", "queued", "failed"] a
 
 export type DeliveryAttemptState = (typeof DELIVERY_ATTEMPT_STATES)[number];
 
+/**
+ * How long after a delivery attempt opens Dispatch takes a session's accept of it as fresh. A
+ * later accept is refused (409 `ACCEPT_STALE`) for a connected-only message or a session switch,
+ * and otherwise unless the session proves it was handed the message within the last minute, so a
+ * session can still take a message as its own turn after this window. `scripts/gen-go.ts` emits
+ * this as `contracts.DeliveryAcceptWindowInterval`, which the server's accept reads. In the page
+ * that sent a person's steer or aside Send, once a stored read holds it, the agent live view keeps
+ * it below the session's streamed rows while no row carries it, until this window has passed since
+ * its latest delivery attempt opened, and then draws it at its stored place, where a reload or
+ * another page draws it at once; a row that carries it, late or not, takes it to that row.
+ */
+export const DELIVERY_ACCEPT_WINDOW_MS = 60_000;
+
 /** What a delivery receipt in the event log carries: an attempt that settled, never `pending`,
  *  because the sender that appends the receipt holds the attempt's claim and settles the row in
  *  the statement that appends it. */
@@ -500,8 +513,18 @@ export const REFERENCE_TARGETS_MAX = 256;
  * answer's other members, such as its `advice`. A post named only in a text, a citation, holds no
  * part of it and ends nothing, and a stored refusal is replayed as it was. Without the header there
  * is no replay (the IETF `Idempotency-Key` draft; Google AIP-155).
+ * `/api/v2` accepts a bare key or an RFC 9651 String containing the same key alphabet.
+ * Replies echo this request's spelling; storage and fingerprints use the decoded text.
+ * `/api/v1` retains its existing quote and whitespace normalization.
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
+
+/** The invocation a write belongs to: opaque, case-sensitive text of 1 to 128 key characters. */
+export const DISPATCH_INVOCATION_ID_HEADER = "Dispatch-Invocation-Id";
+
+/** The caller's SHA-256 of the invocation's inputs, exactly 64 ASCII hex characters,
+ * preserved and compared byte-for-byte, including letter case. */
+export const DISPATCH_INVOCATION_DIGEST_HEADER = "Dispatch-Invocation-Digest";
 
 /** The response header (`?1`, a structured-field boolean) on an answer Dispatch replayed from
  *  the first request under the key rather than ran again. */
@@ -925,10 +948,10 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
  * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me`, the
  * `reference-reads` routes and the caller-introspection routes. A route that answers `as_of`
  * answers such a token as of its cut, whatever `as_of` the request sends. `GET /api/v1/whoami` and
- * `GET /api/v2/me` name the cut; caller-introspection routes, currently `GET /api/v2/openapi`,
- * answer with no cut. Of the
- * `/api/v2` routes, `GET /api/v2/me/inbox` alone answers `as_of`. Dispatch refuses the request
- * and names the cut rather than answering with the present.
+ * `GET /api/v2/me` name the cut; caller-introspection routes, currently `GET /api/v2/openapi` and
+ * `GET /api/v2/me/invocations/{id}`, answer with no cut. Of the `/api/v2` routes,
+ * `GET /api/v2/me/inbox` alone answers `as_of`. Dispatch refuses the request and names the cut
+ * rather than answering with the present.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
 

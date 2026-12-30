@@ -146,8 +146,6 @@ var RunDeliveryResumeOnForTest = runDeliveryResumeOn
 
 func ServerBroadcastResolveBudgetForTest(v *server) *time.Duration { return &v.BroadcastResolveBudget }
 
-func ServerDeploysRefusalForTest(v *server) string { return v.DeploysRefusal }
-
 var ServerFetchHolderLivenessForTest = (*server).FetchHolderLiveness
 
 var ServerQueueUndeliveredForTest = (*server).queueUndelivered
