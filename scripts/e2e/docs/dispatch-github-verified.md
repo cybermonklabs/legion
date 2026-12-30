@@ -121,6 +121,7 @@ The run reaches no production database, bus, listener or secret, and uses no cre
 
 The checks' words name their specs and the profiles they run under, and no Go test.
 The Go steps run the supporting Go tests that these checks' before-merge results ran at the change's head, each in `packages/envoy` with the selection that result ran.
+`go-store` differs in the tests of the check rows: it runs `TestTheCheckRowsAgreeWithTheirGoCode`, or, on a serving commit from before that name, `TestEveryPredicateCheckAgreesWithItsGoCode` alone.
 A Go step fails unless `go test` exits 0 and prints at least one top-level `--- PASS` line and no `--- FAIL` line, since `go test` exits 0 for a `-run` that matches nothing.
 It also fails when a package it names ran no test, printed with `[no tests to run]` or `[no test files]`, or was not built or set up, printed as `FAIL <package> [build failed]` or `[setup failed]`, as a package whose directory does not exist is.
 A skipped Go test is printed and allowed, since a package run whole holds the opt-in tests that skip without their own setting.
