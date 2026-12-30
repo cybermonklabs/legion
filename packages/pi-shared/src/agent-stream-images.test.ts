@@ -488,6 +488,7 @@ describe("an image in an Oh My Pi conversation", () => {
     ["on a card", "reports", cardRow],
     ["on a card", "commits", cardRow],
     ["on a card", "restores", cardRow],
+    ["of a command's output", "commits", (at: number, data: string) => shellEvent(at, image(data))],
   ] as const)("the ring keeps no bytes of a picture %s in a row it %s", async (_, way, rowOf) => {
     const picture = { bytes: 4_500_000, encoded: 6_000_000 };
     const rowsKept = async () => {
@@ -518,30 +519,10 @@ describe("an image in an Oh My Pi conversation", () => {
       return kept;
     };
     let least = await rowsKept();
-    for (let again = 0; again < 3 && least >= 2 * picture.encoded; again += 1) {
+    for (let again = 0; again < 3 && least >= picture.encoded / 2; again += 1) {
       least = Math.min(least, await rowsKept());
     }
-    expect(least).toBeLessThan(2 * picture.encoded);
-  });
-
-  test("the bytes of a picture outside a message are not kept with the row the ring holds", () => {
-    const { published, stream } = harness();
-    attached(stream);
-    const bytes = randomBytes(9_000_000);
-    Bun.gc(true);
-    const before = process.memoryUsage().heapUsed;
-    stream.record(
-      SUBJECT,
-      shellEvent(10, image(bytes.toString("base64"))),
-      false,
-      undefined,
-      "journal"
-    );
-
-    const [only] = listed(published);
-    expect(only).toMatchObject({ bytes: 9_000_000, mimeType: "image/png" });
-    Bun.gc(true);
-    expect(process.memoryUsage().heapUsed - before).toBeLessThan(4_000_000);
+    expect(least).toBeLessThan(picture.encoded / 2);
   });
 
   test("a row outside a message lists the first 16 pictures and counts every one past them", () => {
