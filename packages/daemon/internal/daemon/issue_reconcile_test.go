@@ -112,6 +112,61 @@ func (d *droppingDispatch) EventsAfter(_ context.Context, key string, after int6
 	return events, nil
 }
 
+// EventsPage serves the event log EventsAfter serves, in one page, as Dispatch's history read
+// answers it: the task workflow reads a begun root's history through it.
+func (d *droppingDispatch) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+	events, err := d.EventsAfter(ctx, key, after)
+	if err != nil {
+		return dispatch.EventPage{}, err
+	}
+	last := after
+	for _, raw := range events {
+		var event struct {
+			Seq int64 `json:"seq"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return dispatch.EventPage{}, err
+		}
+		last = event.Seq
+	}
+	return dispatch.EventPage{Events: events, Last: last}, nil
+}
+
+// reconcileTasks answers each issue's workflow from the stand-in Dispatch's listing, as Dispatch's
+// workflow read answers the daemon's task issue queue.
+type reconcileTasks struct {
+	dispatch.TaskIssueClient
+	client *droppingDispatch
+}
+
+func (c reconcileTasks) WorkflowSnapshot(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	c.client.mu.Lock()
+	listed := slices.Clone(c.client.listed)
+	c.client.mu.Unlock()
+	at := slices.IndexFunc(listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
+	if at < 0 {
+		return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no issue " + key}
+	}
+	summary := listed[at]
+	open := summary.Status != record.DoneStatus
+	var parent *dispatch.WorkflowTaskReference
+	if summary.Parent != nil {
+		parent = &dispatch.WorkflowTaskReference{Issue: *summary.Parent}
+	}
+	rank := summary.Rank
+	return dispatch.WorkflowSnapshot{Issue: key, Project: "CAPTURE", Revision: summary.LastSeq, Open: open, Status: summary.Status,
+		Labeled: summary.HandedOver, Parent: parent, Admission: dispatch.WorkflowAdmission{Rank: &rank,
+			Eligible: open && summary.HandedOver && !dispatch.Parked(summary.Status) && summary.Status != "triage"}}, nil
+}
+
+func (reconcileTasks) OutsideTaskGrants(context.Context, string) ([]dispatch.OutsideTaskGrant, error) {
+	return nil, nil
+}
+
+func (reconcileTasks) PutTaskPlan(_ context.Context, issue, _ string, _ dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+	return dispatch.WorkflowPlan{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "the stand-in Dispatch selects no plan for " + issue}
+}
+
 func (d *droppingDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -251,6 +306,62 @@ func (r *issueReconcileRig) refresh(t *testing.T) (stop func()) {
 	return stop
 }
 
+// onTheTaskPath wires the rig's workflow runtime as configureTaskWorkflow wires the daemon's: a task
+// issue queue over the stand-in Dispatch, with the lifecycle handlers, the retained roster of slotted
+// issues and admission's task reads. The daemon always runs with that queue, so the issue reconcile
+// takes the branch it takes there (reconcileIssues, reconcileTaskAdmission).
+func (r *issueReconcileRig) onTheTaskPath(t *testing.T) *issueReconcileRig {
+	t.Helper()
+	w := r.w
+	tasks := reconcileTasks{client: r.client}
+	life, end := context.WithCancel(context.Background())
+	t.Cleanup(end)
+	w.life = life
+	w.bootStore = openOutboxStore(t, w.pool)
+	queue, err := newTaskIssueQueue(w, tasks, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+		return w.applyTaskSnapshot(ctx, snapshot, tasks, nil)
+	})
+	if err != nil {
+		t.Fatalf("open the task issue queue: %v", err)
+	}
+	queue.lifecycleHandlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+	queue.retained = func(ctx context.Context, project string) ([]string, error) {
+		return store.ReadOnly(ctx, w.pool, "read the project's admitted task issues", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+			rows, err := tx.Query(ctx, `select s.issue from slots s join issues i on i.key = s.issue
+				where i.project = $1 order by s.index, s.issue`, project)
+			if err != nil {
+				return nil, err
+			}
+			return pgx.CollectRows(rows, pgx.RowTo[string])
+		})
+	}
+	queue.life = life
+	w.taskIssues = queue
+	w.admission.UseTaskReader(w.readAdmittedTask)
+	w.admission.UseTaskAdmission(tasks.WorkflowSnapshot, w.wakeIssueReconcile)
+	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
+	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
+	return r
+}
+
+// settle waits until the task queue has run each read offered to it, as backlogStopRig.settle does.
+func (r *issueReconcileRig) settle(t *testing.T) {
+	t.Helper()
+	q := r.w.taskIssues
+	idle := func() bool {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		return len(q.issues) == 0 && len(q.retryReads) == 0 && !q.retryRoster
+	}
+	testwait.Eventually(t, "the task queue to settle", func() bool {
+		if !idle() {
+			q.retry(t.Context())
+			return false
+		}
+		return true
+	})
+}
+
 // resumeAsTheIssueWorker is the issue worker's custody write ahead of a todo of the stopped key: it
 // clears the stop before the workflow applies the move.
 func resumeAsTheIssueWorker(t *testing.T, pool *store.Pool, key string) {
@@ -377,7 +488,7 @@ func TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent(t *testing.T)
 		t.Fatalf("the delivered backlog leaves %s at %+v, want it out of implementing with Dispatch's backlog and no slot", reconcileRunning, want)
 	}
 
-	rig := newIssueReconcileRig(t)
+	rig := newIssueReconcileRig(t).onTheTaskPath(t)
 	rig.client.move(t, reconcileRunning, "status", backlog)
 	stop := rig.refresh(t)
 	rig.w.wakeIssueReconcile(reconcileRunning)
@@ -485,7 +596,7 @@ func TestAReconcileWithNothingChangedAppliesNothing(t *testing.T) {
 
 func TestEachWakeReadsWhatItsLossOwes(t *testing.T) {
 	t.Parallel()
-	rig := newIssueReconcileRig(t)
+	rig := newIssueReconcileRig(t).onTheTaskPath(t)
 	rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
 	rig.client.move(t, reconcileWaiting, "labels", func(summary *dispatch.IssueSummary) { summary.HandedOver = false })
 	stop := rig.refresh(t)
@@ -505,7 +616,7 @@ func TestEachWakeReadsWhatItsLossOwes(t *testing.T) {
 	}
 
 	rig.w.wakeIssueRelist()
-	if err := rig.w.reconcile(t.Context()); err != nil {
+	if err := rig.w.reconcileTaskAdmissionAtBoot(t.Context()); err != nil {
 		t.Fatalf("the boot's listing: %v", err)
 	}
 	if rig.w.owesIssueReconcile() {
@@ -523,7 +634,7 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 		}
 	}
 	t.Run("the reconcile", func(t *testing.T) {
-		rig := newIssueReconcileRig(t)
+		rig := newIssueReconcileRig(t).onTheTaskPath(t)
 		rig.client.move(t, reconcileRunning, "status", todo)
 		for range 3 {
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
@@ -535,9 +646,9 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 		rig.assertRepaired(t, reconcileRunning, "status", "in_progress", "todo")
 	})
 	t.Run("the boot", func(t *testing.T) {
-		rig := newIssueReconcileRig(t)
+		rig := newIssueReconcileRig(t).onTheTaskPath(t)
 		rig.client.move(t, reconcileRunning, "status", todo)
-		if err := rig.w.reconcile(t.Context()); err != nil {
+		if err := rig.w.reconcileTaskAdmissionAtBoot(t.Context()); err != nil {
 			t.Fatalf("the boot's listing: %v", err)
 		}
 		kept(t, viewOf(t, rig.w.pool, reconcileRunning))
@@ -565,7 +676,7 @@ func TestAStoppedRootsTodoTheReconcileReadPastALaterEditResumesItOnItsEvent(t *t
 	resume := func(name string, later laterEdit, reads int, givenUp, laterFirst bool) (out outcome) {
 		t.Helper()
 		if !runOrSkip(t, name, "there is no record of "+reconcileRunning+" to hold this test to", func(t *testing.T) {
-			rig := newIssueReconcileRig(t)
+			rig := newIssueReconcileRig(t).onTheTaskPath(t)
 			rig.w.handlers = admit.Handlers(rig.w.records, "CAPTURE", rig.w.engine, rig.w.admission)
 			rig.deliver(t, "backlog", rig.client.move(t, reconcileRunning, "status", backlog))
 			out.stopped = readIssue(t, rig.w.pool, reconcileRunning)
@@ -696,7 +807,7 @@ func TestAListingOfARootWhoseAppliedTodoALaterStopHoldsRecordsDispatchsLaterStat
 func TestAControllersTodoOfAStoppedChildTheReconcileReadPastALaterStatusEditResumesItOnce(t *testing.T) {
 	t.Parallel()
 	const child = "CAPTURE-962"
-	for _, direct := range []bool{false, true} {
+	for _, direct := range []bool{true, false} {
 		how := "through the daemon"
 		if direct {
 			how = "its own"
@@ -704,7 +815,7 @@ func TestAControllersTodoOfAStoppedChildTheReconcileReadPastALaterStatusEditResu
 		resume := func(name, key string, read bool) (stopped, got *record.Issue) {
 			t.Helper()
 			if !runOrSkip(t, name, "there is no record of "+key+" to hold this test to", func(t *testing.T) {
-				rig := newIssueReconcileRig(t)
+				rig := newIssueReconcileRig(t).onTheTaskPath(t)
 				rig.w.handlers = admit.Handlers(rig.w.records, "CAPTURE", rig.w.engine, rig.w.admission)
 				putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: child, Tree: reconcileRunning, Parent: new(reconcileRunning), Project: "CAPTURE",
 					Title: child, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "C",
@@ -796,7 +907,7 @@ func TestALostSessionBacklogTakesTheIssueOutAsItsEventDoes(t *testing.T) {
 		t.Fatalf("the delivered session's backlog leaves %s at %+v, want it out of the workflow with Dispatch's backlog, as a person's backlog leaves it", reconcileRunning, want)
 	}
 
-	rig := newIssueReconcileRig(t)
+	rig := newIssueReconcileRig(t).onTheTaskPath(t)
 	rig.client.moveBy(t, reconcileRunning, "status", aSession, backlog)
 	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 	if got := viewOf(t, rig.w.pool, reconcileRunning); got != want {
@@ -810,7 +921,7 @@ func TestALostSessionBacklogTakesTheIssueOutAsItsEventDoes(t *testing.T) {
 
 func TestASlowLogReadDoesNotStarveTheReconcile(t *testing.T) {
 	t.Parallel()
-	rig := newIssueReconcileRig(t)
+	rig := newIssueReconcileRig(t).onTheTaskPath(t)
 	bounds := productionAppCalls()
 	bounds.attempt = 50 * time.Millisecond
 	rig.w.appCalls = &bounds
@@ -925,7 +1036,7 @@ func TestAnIssueTheListingLeftOutIsOwedAgain(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newIssueReconcileRig(t)
+			rig := newIssueReconcileRig(t).onTheTaskPath(t)
 			rig.client.move(t, reconcileRunning, c.change, c.move)
 			rig.client.logErrs = map[string]error{reconcileRunning: &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "internal error"}}
 
