@@ -351,6 +351,28 @@ func TestAPushsTimeoutAndLostWorkExcludeEachOther(t *testing.T) {
 		})
 	}
 }
+
+// A run's end that a pod of an earlier build stored without the run's timeout takes the timeout
+// later, and keeps its time.
+func TestRecordStagingTimeoutKeepsAnEarlierCompletion(t *testing.T) {
+	t.Parallel()
+	s, _, g := pushStaging(t)
+	if ok, err := s.RecordStagingCompletion(t.Context(), g.Repo, g.ID, 1, 101); !ok || err != nil {
+		t.Fatalf("completion = %v, %v", ok, err)
+	}
+	before, _, _, err := s.InFlightStaging(t.Context(), g.Repo)
+	if err != nil || before.Pushes[0].CompletedAt.IsZero() {
+		t.Fatalf("stored completion = %+v, %v", before.Pushes, err)
+	}
+	if ok, err := s.RecordStagingTimeout(t.Context(), g.Repo, g.ID, 1, 101, []string{"slow test"}); !ok || err != nil {
+		t.Fatalf("timeout after the completion = %v, %v", ok, err)
+	}
+	got, _, _, err := s.InFlightStaging(t.Context(), g.Repo)
+	if err != nil || !got.Pushes[0].CompletedAt.Equal(before.Pushes[0].CompletedAt) || !reflect.DeepEqual(got.Pushes[0].TimedOut, []string{"slow test"}) {
+		t.Fatalf("stored timeout = %+v, %v; want the completion's time kept", got.Pushes, err)
+	}
+}
+
 func TestEndStagingRefusesStaleStateAndRollsBackLeftFailure(t *testing.T) {
 	t.Parallel()
 	s, p, g := pushStaging(t)

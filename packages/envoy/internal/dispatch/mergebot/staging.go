@@ -398,7 +398,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 }
 
 func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
-	if len(push.Cancelled) > 0 {
+	if len(push.Cancelled) > 0 && len(push.TimedOut) == 0 {
 		return b.cancelStaging(ctx, s, push, push.Cancelled, push.CancelNamed, push.CancelReason)
 	}
 	runs, completionErr := b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
@@ -455,16 +455,13 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		}
 	}
 	if noResult && cievidence.Conclusion(pushRun.Conclusion) == cievidence.ConclusionCancelled && slices.ContainsFunc(jobs, func(job RunJob) bool { return cievidence.Conclusion(job.Conclusion).IsExactTimeout() }) {
-		noResult = false
-		if push.CompletedAt.IsZero() {
-			var timedOut []string
-			for _, job := range jobs {
-				if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
-					timedOut = append(timedOut, job.Name)
-				}
+		var timedOut []string
+		for _, job := range jobs {
+			if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
+				timedOut = append(timedOut, job.Name)
 			}
-			return stagingCAS(b.Stagings.RecordStagingTimeout(ctx, s.Repo, s.ID, push.N, push.Run, timedOut))
 		}
+		return stagingCAS(b.Stagings.RecordStagingTimeout(ctx, s.Repo, s.ID, push.N, push.Run, timedOut))
 	}
 	evidenceRun := GroupRun{ID: push.Run, Attempt: 1, HeadSHA: s.SHA, BaseSHA: s.BaseSHA}
 	var failedJobs []FailedJob
@@ -480,7 +477,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		}
 		failedJobs = failures.Jobs
 	}
-	if recovery := recoveryOf(jobs, failedJobs); recovery.Restart {
+	if recovery := recoveryOf(jobs, failedJobs); recovery.Restart && !storedTimeout {
 		return b.cancelStaging(ctx, s, push, recovery.Works, nil, PushOutsideCancel)
 	}
 	if completionErr != nil || pushRun.ID == 0 {
@@ -533,11 +530,18 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		if err != nil {
 			return false, err
 		}
+		timedOut := ""
+		if storedTimeout {
+			timedOut = push.TimedOut[0]
+		}
 		for _, job := range jobs {
 			if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
-				cause.Unknown, cause.UnknownNamesOnlyMembers = fmt.Sprintf("job %q exceeded its execution time limit", job.Name), false
+				timedOut = job.Name
 				break
 			}
+		}
+		if timedOut != "" {
+			cause.Unknown, cause.UnknownNamesOnlyMembers = fmt.Sprintf("job %q exceeded its execution time limit", timedOut), false
 		}
 	}
 	if state == RunGreen {

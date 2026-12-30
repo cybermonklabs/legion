@@ -214,6 +214,72 @@ func TestStagingPushRunKeepsATimeoutAnotherPodStored(t *testing.T) {
 	requirePushRunUnknownSplit(t, r)
 }
 
+// storeATimeoutAndDefer runs a step that stores the cancelled run's confirmed timeout and defers
+// the verdict, as the run's failure evidence is unreadable at that step.
+func storeATimeoutAndDefer(t *testing.T, r *stagingRig) {
+	t.Helper()
+	evidence := &failedTargetsRefusedOnce{StagingReads: r.g}
+	r.b.StagingGitHub = &timeoutReadOnce{StagingReads: evidence}
+	r.step(t)
+	if s := r.first(t); !evidence.refused || s.Verdict != "" || len(s.Pushes) != 1 || len(s.Pushes[0].TimedOut) != 1 || len(s.Cancels) != 0 {
+		t.Fatalf("the verdict was not deferred after the timeout was stored: refused=%t %+v", evidence.refused, s)
+	}
+}
+
+// A confirmed timeout stored with a cancelled run's end outranks lost work that a pod of an earlier
+// build stores after it: here that pod read the push before the timeout and stores the run as never
+// started. The next step reads the stored timeout and splits the group.
+func TestStagingPushRunKeepsATimeoutOverLostWorkStoredAfterIt(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	d.completed, d.conclusion = true, "cancelled"
+	r.g.jobs[100] = timedOutPushJobs()
+	storeATimeoutAndDefer(t, r)
+	if _, err := r.p.Exec(t.Context(), `insert into merge_bot_staging_cancels(repo,staging,n,run,work) values($1,$2,1,100,'start')`, stagingRepo, r.first(t).ID); err != nil {
+		t.Fatal(err)
+	}
+	r.step(t)
+	if s := r.first(t); s.Verdict != mergebot.StagingSplits || len(s.Pushes) != 1 || !reflect.DeepEqual(s.Cancels, map[string]int{"start": 1}) || !reflect.DeepEqual(s.Halves, [][]int{{1, 2}, {3, 4}}) {
+		t.Fatalf("lost work stored after the timeout outranked it: %+v; %s", s, r.logs.String())
+	}
+}
+
+// A confirmed timeout stored with a cancelled run's end is a result: a later jobs list that no
+// longer shows the timed-out job, beside a cancelled sibling, does not run the group again.
+func TestStagingPushRunKeepsATimeoutWhenALaterListLosesTheJob(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	d.completed, d.conclusion = true, "cancelled"
+	r.g.jobs[100] = timedOutPushJobs()
+	storeATimeoutAndDefer(t, r)
+	r.g.jobs[100] = []mergebot.RunJob{
+		{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+		{Name: "cancelled sibling", Status: "completed", Conclusion: "cancelled"},
+	}
+	r.step(t)
+	requirePushRunUnknownSplit(t, r)
+}
+
+// A run's end that a pod of an earlier build stored without the run's timeout does not hide the
+// timeout: the next read that confirms the timeout stores it beside that end, and the group splits.
+func TestStagingPushRunStoresATimeoutAfterAnEarlierEnd(t *testing.T) {
+	t.Parallel()
+	r, d := pushStagingRig(t)
+	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	r.step(t)
+	if s := r.first(t); len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || !s.Pushes[0].CompletedAt.IsZero() {
+		t.Fatalf("the push's run was not bound in flight: %+v", s)
+	}
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set completed_at=now()`); err != nil {
+		t.Fatal(err)
+	}
+	d.completed, d.conclusion = true, "cancelled"
+	r.g.jobs[100] = timedOutPushJobs()
+	storeATimeoutAndDefer(t, r)
+	r.step(t)
+	requirePushRunUnknownSplit(t, r)
+}
+
 type recoveryStoredFirst struct {
 	mergebot.StagingStore
 	works  []string

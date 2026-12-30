@@ -596,10 +596,14 @@ such a run `cancelled`, and the timeout stays failed work, as above. The bot sto
 the jobs that the jobs read confirmed timed out with the run's end, and every later jobs read of
 that push reads those jobs as timed out, so a later read that cannot confirm the timeout does not
 make the run a restart, even where the verdict waits for a later step. Nor does a later jobs read
-that fails, or a run listing that no longer shows the run: the bot waits for the next read. A push
-holds a stored timeout or stored lost work, never both: whichever a pod stores first, the store
+that fails or a run listing that no longer shows the run: the bot waits for the next read. Nor does
+a later jobs list that no longer shows the timed-out job: the stored timeout stays the run's cause. A
+push holds a stored timeout or stored lost work, never both: whichever a pod stores first, the store
 refuses the other, so a pod that read the push before another stored its timeout cannot restart
-it. A `stale` or `startup_failure` run stays no result even beside a timed-out job. The
+it. During a rolling release a pod of the earlier build can still store lost work after the
+timeout; the stored timeout outranks it, and the bot ends the staging from the timeout. A run end
+that such a pod stored without the timeout does not hide it: the bot stores the timeout beside that
+end. A `stale` or `startup_failure` run stays no result even beside a timed-out job. The
 push stores when its run ended and not how, so the bot stores no completion for a no-result end: it
 acts on the end in the step that sees it, and the recovery is the first record of it. A stop before
 that write leaves the push as it was, and the next step that sees the end recovers it. A stop after
