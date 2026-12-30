@@ -198,3 +198,28 @@ test("each route path that a file of the package other than code names is a path
       ),
   ]).toEqual([]);
 });
+
+test("a path is found before /{, /: or a final slash, and after host:port or %s, but not in a word or as the bare /api/ prefix", () => {
+  const { timeline } = apiRoutes;
+  const found = [
+    `Read ${timeline}/{issue} for an issue.`,
+    `Read ${timeline}/:id for one.`,
+    `Read ${timeline}/ for all, or [it](${timeline}/).`,
+    `Open localhost:8080${timeline} or 127.0.0.1:8790${timeline}.`,
+    `curl "$(printf '%s${timeline}' "$ACTIVITY_URL")"`,
+  ];
+  expect(found.map(routePaths)).toEqual([
+    [timeline],
+    [timeline],
+    [timeline, timeline],
+    [timeline, timeline],
+    [timeline],
+  ]);
+  const quiet = [
+    "Every route lives under /api/ on the server.",
+    "A route such as /api/{name} has a name.",
+    `word${timeline} or ${timeline}/./x`,
+    `localhost${timeline}x or %d${timeline}`,
+  ];
+  expect(quiet.map(routePaths)).toEqual([[], [], [], []]);
+});
