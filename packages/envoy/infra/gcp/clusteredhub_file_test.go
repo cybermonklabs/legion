@@ -230,6 +230,7 @@ type hubObjects struct {
 	file   string
 	proofs map[string]string
 	status map[string]int
+	roll   func(*appsv1.StatefulSetStatus)
 }
 
 func (h hubObjects) kubeconfig(t *testing.T) string {
@@ -252,9 +253,15 @@ func (h hubObjects) kubeconfig(t *testing.T) string {
 			{DownwardAPI: &corev1.DownwardAPIProjection{Items: []corev1.DownwardAPIVolumeFile{{Path: "nats.conf", FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['example.org/nats-conf']"}}}}},
 		}}}
 	}
+	servers := int32(3)
+	status := appsv1.StatefulSetStatus{ObservedGeneration: 4, Replicas: servers, UpdatedReplicas: servers, CurrentRevision: "envoy-nats-now", UpdateRevision: "envoy-nats-now"}
+	if h.roll != nil {
+		h.roll(&status)
+	}
 	objects["/apis/apps/v1/namespaces/envoy/statefulsets/envoy-nats"] = appsv1.StatefulSet{
-		TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "StatefulSet"}, ObjectMeta: metav1.ObjectMeta{Name: "envoy-nats", Namespace: "envoy"},
-		Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: annotations}, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: volume, VolumeSource: source}}}}},
+		TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "StatefulSet"}, ObjectMeta: metav1.ObjectMeta{Name: "envoy-nats", Namespace: "envoy", Generation: 4},
+		Spec:   appsv1.StatefulSetSpec{Replicas: &servers, Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: annotations}, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: volume, VolumeSource: source}}}}},
+		Status: status,
 	}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if status := h.status[r.URL.Path]; status != 0 {
@@ -278,7 +285,9 @@ func (h hubObjects) kubeconfig(t *testing.T) string {
 
 // The setting takes auth.conf out of the chart's own ConfigMap, where a server whose pod was made before
 // the roll still looks for it. So the deploy that takes it out needs the proof that every server runs the
-// accounts of the file of now. It is refused in a preview and in an update, and changes nothing then.
+// accounts of the file of now, and a StatefulSet whose every server has the pod template of now: a file can
+// come back, and the proof of its earlier roll with it. It is refused in a preview and in an update, and
+// changes nothing then.
 // Once the text is gone, no later deploy asks again. Where the deploy keeps the file, it needs to read only
 // objects whose names never change.
 func TestHubFileStaysInTheSharedConfigMapUntilEveryServerHasTheNewOne(t *testing.T) {
@@ -297,6 +306,18 @@ func TestHubFileStaysInTheSharedConfigMapUntilEveryServerHasTheNewOne(t *testing
 	anotherDigest, err := natslayout.DeclaredGraphDigestOf([]byte(another))
 	require.NoError(t, err)
 	require.NotEqual(t, digest, anotherDigest)
+	sameAccounts := hubWithAccounts()
+	sameAccounts.Users[1].Permissions.Publish.Allow = append(sameAccounts.Users[1].Permissions.Publish.Allow, "example.later")
+	later := resolvedAuthConf(t, sameAccounts)
+	laterName, err := hubfile.ConfigMapName("envoy-nats", []byte(later))
+	require.NoError(t, err)
+	require.NotEqual(t, name, laterName)
+	laterDigest, err := natslayout.DeclaredGraphDigestOf([]byte(later))
+	require.NoError(t, err)
+	require.Equal(t, digest, laterDigest)
+	heldAfterOne := func(status *appsv1.StatefulSetStatus) {
+		status.UpdatedReplicas, status.CurrentRevision = 1, "envoy-nats-before"
+	}
 	flat := resolvedAuthConf(t, accountLayoutArgs())
 	flatDigest, err := natslayout.DeclaredGraphDigestOf([]byte(flat))
 	require.NoError(t, err)
@@ -314,6 +335,13 @@ func TestHubFileStaysInTheSharedConfigMapUntilEveryServerHasTheNewOne(t *testing
 		{"the deploy changes the file too", hubObjects{mounts: anotherName, shared: shared, file: another, proofs: map[string]string{"layout": anotherDigest}}, ""},
 		{"the key is of the file that the deploy brings", hubObjects{mounts: anotherName, shared: shared, file: another, proofs: map[string]string{"layout": digest}}, "was with another file"},
 		{"the servers are still told to read the old place", hubObjects{mounts: "envoy-nats-config", shared: shared, proofs: map[string]string{"layout": flatDigest}}, "the StatefulSet still tells the servers to read it there"},
+		{"a file that was proven comes back and is held after one server", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, roll: heldAfterOne}, "2 of 3 servers do not have the StatefulSet's pod template of now"},
+		{"another file with the proven accounts is held after one server", hubObjects{mounts: laterName, shared: shared, file: later, proofs: map[string]string{"layout": digest}, roll: heldAfterOne}, "2 of 3 servers do not have the StatefulSet's pod template of now"},
+		{"one server still has the template of a roll that went back", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, roll: func(status *appsv1.StatefulSetStatus) { status.UpdatedReplicas = 2 }}, "1 of 3 servers do not have"},
+		{"a server beyond the declared ones still has a pod", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, roll: func(status *appsv1.StatefulSetStatus) { status.Replicas = 4 }}, "1 of 4 servers do not have"},
+		{"a server that restarts can get the template from before", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, roll: func(status *appsv1.StatefulSetStatus) { status.CurrentRevision = "envoy-nats-before" }}, "the roll of the StatefulSet has not ended"},
+		{"the controller has not observed the last change", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, roll: func(status *appsv1.StatefulSetStatus) { status.ObservedGeneration = 3 }}, "has not observed its last change"},
+		{"the StatefulSet cannot be read", hubObjects{mounts: name, shared: shared, file: text, proofs: map[string]string{"layout": digest}, status: map[string]int{"/apis/apps/v1/namespaces/envoy/statefulsets/envoy-nats": http.StatusForbidden}}, "the StatefulSet could not be read"},
 		{"the text is gone already and the key is missing", hubObjects{mounts: name, shared: map[string]string{"nats.conf": "include auth.conf;\n"}, file: text}, ""},
 		{"a new hub", hubObjects{mounts: name, file: text}, ""},
 		{"the old place cannot be read", hubObjects{mounts: name, shared: shared, file: text, status: map[string]int{"/api/v1/namespaces/envoy/configmaps/envoy-nats-config": http.StatusForbidden}}, "could not be read"},
@@ -322,7 +350,7 @@ func TestHubFileStaysInTheSharedConfigMapUntilEveryServerHasTheNewOne(t *testing
 		{"the file of now is another one, and cannot be read", hubObjects{mounts: anotherName, shared: shared, file: another, proofs: map[string]string{"layout": anotherDigest}, status: map[string]int{"/api/v1/namespaces/envoy/configmaps/" + anotherName: http.StatusForbidden}}, anotherName},
 	} {
 		for _, preview := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/preview=%t", row.name, preview), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/preview-%t", row.name, preview), func(t *testing.T) {
 				t.Parallel()
 				args := hubWithAccounts()
 				args.DropSharedAuthConf = true

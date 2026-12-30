@@ -14,6 +14,7 @@ The cluster has three workers, each in a zone of its own, since the hub puts one
 `HUB_FILE_RESTART_NATS_IMAGE` names another image of nats-server, by digest.
 
 The driver is `TestHubFileOnKubernetes` in `packages/envoy/infra/gcp/clusteredhub_file_kind_test.go`.
+No CI job runs it: its Bazel target, `//packages/envoy/infra/gcp:gcp_hubkind_test`, is tagged `manual`.
 Each deploy runs a preview first, and leaves the StatefulSet with one volume for the file.
 Each step compares what `cat` prints in each pod with what `infra/hubfile` finds, and reads the server's start time, its last reload and its accounts from `/varz` and `/accountz`.
 The first roll is the first change of the StatefulSet since its creation.
@@ -21,7 +22,7 @@ The first roll is the first change of the StatefulSet since its creation.
 | step | what it holds |
 | :--- | :--- |
 | a hub without accounts reloads a changed file | the control: the config reloader works on this cluster, and no server restarts |
-| the first roll is held after one server | the two held servers neither restart nor reload, and keep their accounts; `<release>-config` is as it was; `dropSharedAuthConf` is refused and changes nothing |
+| the first roll is held after one server | the two held servers neither restart nor reload, and keep their accounts; `<release>-config` is as it was; `dropSharedAuthConf` is refused, also with the key `layout` of the new file, and changes nothing |
 | each server that restarts in the held first roll keeps its file | the container of each server is killed, and then its pod is deleted |
 | the way back from the middle of the first roll | only the server that had the new file restarts |
 | the first roll | all three servers run the file with accounts |

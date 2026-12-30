@@ -56,6 +56,10 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   The consumer selects the patched version and its download URL on that provider, and the children inherit it.
   Provider selection comes from that explicit registration, independent of component SDK pins and child resource versions.
 
+- A component reads the live cluster only where a change could stop what runs there and none of its inputs shows it.
+  It reads in a preview too, needs no more than `get`, and refuses before it changes anything, also where it cannot read.
+  `gcp:ClusteredNatsHub` does so through `internal/kubeclient` and `hubfile` while `dropSharedAuthConf` is set, because a server that lacks the new pod template still starts with the text that the setting takes away.
+
 - The calls a `seed` store mode makes determine the secret-store permissions an operator must grant.
 
 - The `aws:Dispatch` bootstrap runs as the server's master login against a database owned by Dispatch's login.

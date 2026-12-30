@@ -2,12 +2,14 @@ package gcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
 	kubernetes "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	appsv1 "k8s.io/api/apps/v1"
 	k8scorev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -134,7 +136,11 @@ func refuseEarlyDrop(ctx context.Context, kubeconfig string, s clusteredHubSetti
 	if _, there := held.Data[clusteredHubAuthConf]; !there {
 		return nil
 	}
-	now, err := hubfile.Now(ctx, client, s.namespace, s.name, &k8scorev1.ConfigMap{
+	hub, err := client.AppsV1().StatefulSets(s.namespace).Get(ctx, s.name, metav1.GetOptions{})
+	if err != nil {
+		return refusal("the StatefulSet could not be read: %w", kubeclient.WithoutAddress(err))
+	}
+	now, err := hubfile.Of(ctx, client, hub, &k8scorev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: s.fileConfigMap}, Data: map[string]string{clusteredHubAuthConf: s.authConf},
 	})
 	if err != nil {
@@ -157,10 +163,27 @@ func refuseEarlyDrop(ctx context.Context, kubeconfig string, s clusteredHubSetti
 	}
 	switch proof {
 	case digest:
+		if err := unfinishedRoll(hub); err != nil {
+			return refusal("%w", err)
+		}
 		return nil
 	case "":
 		return refusal("the comparison of every server's accounts with the hub's file has not passed since the last roll began: the ConfigMap %s has no key %s", natslayout.ProofsConfigMap, natslayout.LayoutProofKey)
 	default:
 		return refusal("the last comparison of every server's accounts that passed was with another file than the one in the ConfigMap %s: the key %s of the ConfigMap %s is not its digest", now.ConfigMap, natslayout.LayoutProofKey, natslayout.ProofsConfigMap)
 	}
+}
+
+func unfinishedRoll(hub *appsv1.StatefulSet) error {
+	_, declared := kubeclient.DeclaredRange(hub)
+	servers := max(declared, int(hub.Status.Replicas))
+	switch without := servers - int(hub.Status.UpdatedReplicas); {
+	case hub.Status.ObservedGeneration != hub.Generation:
+		return errors.New("the controller of the StatefulSet has not observed its last change, so nothing says which servers have its pod template")
+	case without > 0:
+		return fmt.Errorf("%d of %d servers do not have the StatefulSet's pod template of now, and may still read the text there", without, servers)
+	case hub.Status.CurrentRevision != hub.Status.UpdateRevision:
+		return errors.New("the roll of the StatefulSet has not ended, so a server that restarts can get the pod template from before")
+	}
+	return nil
 }

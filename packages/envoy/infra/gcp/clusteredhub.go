@@ -94,7 +94,8 @@ func clusteredHubSelector(release string) map[string]string {
 // The servers read it there before the roll that brings the first step, so the component leaves it there
 // until this is set. It is refused, in a preview too, while a server can still need it: until the key
 // natslayout.LayoutProofKey of the ConfigMap natslayout.ProofsConfigMap is the digest of the file that
-// the StatefulSet names. Once the text is gone, nothing asks again.
+// the StatefulSet names, and the StatefulSet's status shows that every server has its pod template. Once
+// the text is gone, nothing asks again.
 type ClusteredNatsHubArgs struct {
 	Kubeconfig                pulumi.StringInput                  `pulumi:"kubeconfig" provider:"secret"`
 	Namespace                 string                              `pulumi:"namespace"`

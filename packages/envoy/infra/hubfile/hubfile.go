@@ -68,18 +68,17 @@ func SharedConfigMapName(statefulSet string) string { return statefulSet + "-con
 // Now is the file that the hub's servers are told to run: the one that the StatefulSet's pod template
 // mounts, also where some of its pods do not have it yet. An error names the object that is missing or
 // wrong, and gives no line of a file.
-//
-// Now does not get a ConfigMap that is among known. A caller that rendered a file knows the ConfigMap that
-// holds it by its hash, so it needs no right to get an object whose name changes with each file.
-func Now(ctx context.Context, client kubernetes.Interface, namespace, statefulSet string, known ...*corev1.ConfigMap) (File, error) {
+func Now(ctx context.Context, client kubernetes.Interface, namespace, statefulSet string) (File, error) {
 	hub, err := statefulSetOf(ctx, client, namespace, statefulSet)
 	if err != nil {
 		return File{}, err
 	}
-	return Of(ctx, client, hub, known...)
+	return Of(ctx, client, hub)
 }
 
-// Of is Now for a caller that has read the StatefulSet.
+// Of is Now for a caller that has read the StatefulSet. It does not get a ConfigMap that is among known: a
+// caller that rendered a file knows the ConfigMap that holds it by its hash, so it needs no right to get an
+// object whose name changes with each file.
 func Of(ctx context.Context, client kubernetes.Interface, hub *appsv1.StatefulSet, known ...*corev1.ConfigMap) (File, error) {
 	r := reader{client: client, namespace: hub.Namespace, statefulSet: hub.Name, read: map[string]*corev1.ConfigMap{}}
 	for _, held := range known {

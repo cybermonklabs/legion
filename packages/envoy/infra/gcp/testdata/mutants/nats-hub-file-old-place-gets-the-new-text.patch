@@ -3,7 +3,7 @@
 # must fail: TestHubFileLeavesTheSharedConfigMapAsItIs
 --- a/packages/envoy/infra/gcp/clusteredhub_file.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_file.go
-@@ -99,7 +99,7 @@
+@@ -110,7 +110,7 @@
  
  func sharedConfigMapOptions(s clusteredHubSettings, opts pulumi.ResourceOptions) pulumi.ResourceOptions {
  	opts.RetainOnDelete = true
@@ -12,3 +12,13 @@
  		opts.IgnoreChanges = append(slices.Clone(opts.IgnoreChanges), "data")
  	}
  	return opts
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -331,6 +331,7 @@
+ 	if s.fileConfigMap == "" {
+ 		configMap["merge"] = pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}
+ 	} else {
++		configMap["merge"] = pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}
+ 		annotations[clusteredHubNatsConfAnnotation] = pulumi.Map{"$tplYaml": pulumi.String(clusteredHubNatsConfTemplate)}
+ 		podTemplate["patch"], container["patch"] = clusteredHubFileVolume(s), clusteredHubFileMount()
+ 	}

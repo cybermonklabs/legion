@@ -258,6 +258,16 @@ func (h *kindHub) killContainer(t *testing.T, i int, before kindServer) {
 	})
 }
 
+func (h *kindHub) compared(t *testing.T, name string) {
+	t.Helper()
+	digest, err := natslayout.DeclaredGraphDigestOf([]byte(h.files[name].AuthConf))
+	require.NoError(t, err)
+	_, err = h.client.CoreV1().ConfigMaps(kindNamespace).Create(t.Context(), &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: natslayout.ProofsConfigMap}, Data: map[string]string{natslayout.LayoutProofKey: digest},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+}
+
 func kindCertificate(t *testing.T) (map[string][]byte, *tls.Config) {
 	t.Helper()
 	dir := t.TempDir()
@@ -348,6 +358,9 @@ func TestHubFileOnKubernetes(t *testing.T) {
 		require.Equal(t, old, h.shared(t), "the old place is as it was")
 		held, err := h.client.AppsV1().StatefulSets(kindNamespace).Get(t.Context(), kindHubName, metav1.GetOptions{})
 		require.NoError(t, err)
+		h.compared(t, "a")
+		h.refused(h.args(dropped(fileA())), "dropSharedAuthConf", "2 of 3 servers do not have the StatefulSet's pod template of now")
+		require.NoError(t, h.client.CoreV1().ConfigMaps(kindNamespace).Delete(t.Context(), natslayout.ProofsConfigMap, metav1.DeleteOptions{}))
 		h.refused(h.args(dropped(fileA())), "dropSharedAuthConf", "has no key layout")
 		again, err := h.client.AppsV1().StatefulSets(kindNamespace).Get(t.Context(), kindHubName, metav1.GetOptions{})
 		require.NoError(t, err)
@@ -387,12 +400,7 @@ func TestHubFileOnKubernetes(t *testing.T) {
 
 	step("the old place loses the file after the comparison", func(t *testing.T) {
 		h.refused(h.args(dropped(fileA())), "dropSharedAuthConf", "has no key layout")
-		digest, err := natslayout.DeclaredGraphDigestOf([]byte(h.files["a"].AuthConf))
-		require.NoError(t, err)
-		_, err = h.client.CoreV1().ConfigMaps(kindNamespace).Create(t.Context(), &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: natslayout.ProofsConfigMap}, Data: map[string]string{natslayout.LayoutProofKey: digest},
-		}, metav1.CreateOptions{})
-		require.NoError(t, err)
+		h.compared(t, "a")
 		h.deploy(t, "a", 0, dropped(fileA()))
 		require.Equal(t, []string{"nats.conf"}, slices.Collect(maps.Keys(h.shared(t))))
 		require.Equal(t, before, h.settled(t, "a", "a", "a"), "no server restarts for it")

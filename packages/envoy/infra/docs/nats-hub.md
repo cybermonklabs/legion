@@ -2088,10 +2088,13 @@ So `dropSharedAuthConf` is refused, in the preview too:
 
 - on a hub without a layout step;
 - while `<name>-config` holds `auth.conf` and the StatefulSet still tells the servers to read it there;
-- while `<name>-config` holds `auth.conf` and the key `layout` is missing, or is not the digest of the file that the StatefulSet names.
+- while `<name>-config` holds `auth.conf` and the key `layout` is missing, or is not the digest of the file that the StatefulSet names;
+- while `<name>-config` holds `auth.conf` and the StatefulSet's status does not show that every server has its pod template of now.
+  The key alone does not show that: a file can come back, and the key of its earlier roll with it.
 
-For this the component reads the cluster, in the preview too, while `<name>-config` holds `auth.conf`.
-So the account that runs the preview needs `get` on the StatefulSet and on the ConfigMaps `<name>-config` and `envoy-deny-proofs`.
+For this the component reads `<name>-config` in each preview and each update while the setting is on.
+While `auth.conf` is still there, it reads the StatefulSet and `envoy-deny-proofs` too.
+So the account that runs the preview needs `get` on `<name>-config` for as long as the setting is on, and on the other two until the text is gone.
 Change the file in another deploy: otherwise the account also needs `get` on the ConfigMap of the file before, whose name nobody knows in advance.
 
 Once the text is gone, no later deploy asks for the key, so leave the setting on.
@@ -2109,6 +2112,10 @@ To go back to a file without a step, unset `accountLayout` and `dropSharedAuthCo
 **Old ConfigMaps stay.** Nothing deletes a `<name>-config-<hash>`, because a server that needs it could not start.
 Delete one by hand when no pod and no ControllerRevision of the StatefulSet names it.
 Pulumi makes one that is needed again.
+
+**After a destroy,** `<name>-config` stays too, also for a hub that never had a layout step.
+The component takes over a `<name>-config-<hash>` that is there, and not `<name>-config`.
+So delete `<name>-config` by hand before you make a new hub of the same name in that namespace.
 
 **A file by hand,** in a repair: use `kubectl apply --server-side`.
 Without `--server-side`, `kubectl` writes the whole text into an annotation too, and Kubernetes refuses more than 256 KiB of annotations.

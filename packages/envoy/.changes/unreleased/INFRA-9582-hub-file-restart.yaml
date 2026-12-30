@@ -12,6 +12,9 @@ body: |-
   input `dropSharedAuthConf` to take `auth.conf` out of `<name>-config`. A program that reads
   `auth.conf` there by name must read the ConfigMap that the StatefulSet names.
 
+  A destroy of the hub now leaves `<name>-config` in the cluster, with or without `accountLayout`. Delete
+  it by hand before you make a new hub of the same name in that namespace.
+
   The component refuses, in the preview, a file that is larger than the 1 MiB that Kubernetes takes in
   one ConfigMap, and a file that declares the account `$G` with a `natsImage` that nothing vouches for:
   neither a tag from `2.15.4-legion.5` on, nor a digest that `natsversion` lists.

@@ -145,6 +145,10 @@ func (a *hubAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	metadata["uid"], metadata["resourceVersion"], metadata["generation"] = "uid-"+path.Base(at), fmt.Sprint(len(a.writes)+1), 1
 	if !dryRun {
+		if object["kind"] == "StatefulSet" {
+			servers := object["spec"].(map[string]any)["replicas"]
+			object["status"] = map[string]any{"observedGeneration": 1, "replicas": servers, "updatedReplicas": servers, "currentRevision": "envoy-nats-now", "updateRevision": "envoy-nats-now"}
+		}
 		a.writes = append(a.writes, "WRITE "+at)
 		a.objects[at], a.created[at] = object, r.Method == http.MethodPost
 	}
