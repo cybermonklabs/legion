@@ -1,7 +1,7 @@
 package issues
 
 type StateInput struct {
-	State           string  `json:"state" required:"true"`
+	State           string  `json:"state" closedset:"issue_status" required:"true"`
 	Reason          *string `json:"reason"`
 	ExpectedSeq     *int64  `json:"expected_sequence"`
 	IncludeChildren bool    `json:"include_children,omitempty"`

@@ -161,6 +161,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/brokertokens",
+        "//packages/envoy/internal/dispatch/changeplan",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
@@ -214,6 +215,7 @@ go_library(
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
@@ -481,6 +483,7 @@ _DISPATCH_TEST_PARTS = [
     dict(
         args = ["-test.parallel=1"],
         cases = [
+            "TestASearchIndexStepLetsAnAutomaticVacuumFinish",
             "TestHNSWFreezeLeavesWraparoundAutovacuumAndRetriesLater",
             "TestHNSWFreezeLetsPostgresCancelOrdinaryAutovacuum",
         ],

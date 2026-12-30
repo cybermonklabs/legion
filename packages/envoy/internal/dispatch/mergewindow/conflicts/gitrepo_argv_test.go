@@ -24,7 +24,7 @@ const (
 	planted2 = "--output=x"
 )
 
-//nolint:paralleltest // t.Setenv puts the stand-in git first on the test process's PATH, where execute's exec.CommandContext looks git up, and two rows move the process's working directory (t.Chdir).
+//nolint:paralleltest // t.Setenv puts the stand-in git first on the test process's PATH, where GitCommand.Run's exec.CommandContext looks git up, and two rows move the process's working directory (t.Chdir).
 func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 	git := newStandInGit(t)
 	sha := strings.Repeat("a", 40)
