@@ -58,6 +58,14 @@ func (p *Provider) googleTokenTimes(token map[string]any) (issued time.Time, err
 
 const serviceEndedRefused = "The operator has ended the pod or the account that this trade comes from: trade from another pod, or with a token that was made since."
 
+// refusedEndedTrade refuses a trade whose pod or account has ended, or about which nobody could read that.
+func refusedEndedTrade(err error) error {
+	if errors.Is(err, serviceends.ErrEnded) {
+		return refusedGrant(causeServiceEnded, oauth2.ErrInvalidGrant.WithHint(serviceEndedRefused).WithWrap(err).WithDebugError(err))
+	}
+	return oauth2.ErrTemporarilyUnavailable.WithHint("Whether the operator has ended the pod or the account that this trade comes from could not be read; try again.").WithWrap(err).WithDebugError(err)
+}
+
 func (p *Provider) admitTrade(ctx context.Context, subjectTokenType string, session *oauthstore.ExchangeSession) error {
 	origins := []serviceends.Origin{session.Origin.Platform()}
 	if tt, _, _ := p.exchange.Registry.TokenType(subjectTokenType); tt.Actor != "" {
@@ -69,7 +77,7 @@ func (p *Provider) admitTrade(ctx context.Context, subjectTokenType string, sess
 	}
 	err := p.store.Admit(ctx, origins...)
 	if errors.Is(err, serviceends.ErrEnded) {
-		return refusedGrant(causeServiceEnded, oauth2.ErrInvalidGrant.WithHint(serviceEndedRefused).WithWrap(err).WithDebugError(err))
+		return refusedEndedTrade(err)
 	}
 	if err != nil {
 		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
