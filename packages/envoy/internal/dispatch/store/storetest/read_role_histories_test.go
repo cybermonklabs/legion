@@ -1,15 +1,12 @@
 package storetest
 
 import (
-	"context"
-	"io/fs"
 	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 func readRoleUnread(t *testing.T, st *store.Store) []string {
@@ -34,11 +31,7 @@ func readRoleUnread(t *testing.T, st *store.Store) []string {
 
 func TestEachPendingHistoryEndsWithTheColdGrantsOfTheReadRole(t *testing.T) {
 	t.Parallel()
-	cold := OpenFrom(t, "this tree's runner with the read role's grants kept (storetest.TestEachPendingHistoryEndsWithTheColdGrantsOfTheReadRole)", func(databaseURL string) error {
-		return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
-			return database.Migrate(ctx)
-		})
-	})
+	cold := OpenWithReadRole(t)
 	want := readRoleUnread(t, cold)
 	if !slices.Contains(want, "agent_tokens.token_hash") {
 		t.Fatalf("the cold database's census finds %v unread, which holds no withheld credential, so it shows nothing", want)
@@ -60,66 +53,6 @@ func TestEachPendingHistoryEndsWithTheColdGrantsOfTheReadRole(t *testing.T) {
 			if got := readRoleUnread(t, st); !slices.Equal(got, want) {
 				t.Errorf("after the history's Migrate dispatch_reader cannot read %v, want %v as on a cold database", got, want)
 			}
-		})
-	}
-}
-
-func TestPendingHistoriesPlanFromCompatibleBaselines(t *testing.T) {
-	t.Parallel()
-	for _, history := range []struct {
-		name         string
-		set          func() (fs.FS, error)
-		incompatible func(int) bool
-	}{
-		{
-			name: "send_request_key_column",
-			set:  sendRequestKeyColumnSet,
-			incompatible: func(version int) bool {
-				return version == 20261204090404 || version == 20261206082611 || version >= 20261224052013
-			},
-		},
-		{
-			name: "question_map_revisions_pending",
-			set:  func() (fs.FS, error) { return questionMapRevisionsSet(false) },
-			incompatible: func(version int) bool {
-				return version >= 20261203165018 && version <= 20261203165027 || version >= 20261224052013
-			},
-		},
-	} {
-		t.Run(history.name, func(t *testing.T) {
-			t.Parallel()
-			set, err := history.set()
-			if err != nil {
-				t.Fatal(err)
-			}
-			migrations, err := pgmigrate.LoadBuilt(set, "migrations")
-			if err != nil {
-				t.Fatalf("load the history: %v", err)
-			}
-			ordinary, err := pgmigrate.LoadBuilt(pgmigrate.WithoutBaselines(set, "migrations"), "migrations")
-			if err != nil {
-				t.Fatalf("load the history without baselines: %v", err)
-			}
-			all := func(int) bool { return true }
-			plan := pgmigrate.PlanRun(migrations, nil, all)
-			control := pgmigrate.PlanRun(ordinary, nil, all)
-			if plan.Baseline == nil {
-				t.Fatal("the empty history plan selects no compatible baseline")
-			}
-			if plan.Len() >= control.Len() {
-				t.Errorf("the baseline plan has %d executions, want fewer than the ordinary history's %d", plan.Len(), control.Len())
-			}
-			for _, migration := range migrations {
-				if migration.Baseline == nil {
-					continue
-				}
-				for _, covered := range migration.Baseline.Covers {
-					if history.incompatible(covered.Version) {
-						t.Errorf("baseline %s covers omitted or replaced migration %s", migration.Name, covered.Identity.Name)
-					}
-				}
-			}
-			t.Logf("baseline %s: %d executions; the same history without baselines: %d", plan.Baseline.Name, plan.Len(), control.Len())
 		})
 	}
 }

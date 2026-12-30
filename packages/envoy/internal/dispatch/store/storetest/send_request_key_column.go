@@ -11,8 +11,14 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
+// sendRequestKeyColumnKey is the key of the template OpenAtSendRequestKeyColumn clones.
 const sendRequestKeyColumnKey = "this tree's runner with the first text of 20261204090404 (storetest.OpenAtSendRequestKeyColumn)"
 
+// sendRequestKeyColumnFile is the file of migration 20261204090404, and sendRequestKeyColumnText
+// its first text, which added messages.send_request_key. The runner accepts the row a database
+// records of that text only while this tree's file of the version names the text's sha256 in its
+// replaces line, so the Migrate a test calls over the clone proves these bytes: one changed here
+// fails it.
 const (
 	sendRequestKeyColumnFile = "20261204090404_message_send_request_key.up.sql"
 	sendRequestKeyColumnText = "-- A browser Send stores its request key with the message for the author's transcript.\n" +
@@ -28,6 +34,9 @@ const SendRequestKeyColumnInsert = `
 	insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at, send_request_key)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`
 
+// sendRequestKeysCarryPrefix begins the name of the one file of migration 20261206082611, its
+// .up.sql, which carries the keys of that column into message_send_request_keys, and which no
+// release that ran the first text of 20261204090404 had.
 const sendRequestKeysCarryPrefix = "20261206082611_message_send_request_keys_carry."
 
 // OpenAtSendRequestKeyColumn returns a store on a new database as a release that ran the first
@@ -55,26 +64,32 @@ func sendRequestKeyColumnSet() (fs.FS, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list the embedded migrations: %w", err)
 	}
-	omitted := map[string]bool{}
-	var covers []string
+	set := fstest.MapFS{}
 	replaced, leftOut, readRoleLeftOut := false, 0, false
+	covers := []string{
+		"-- pgmigrate:covers " + sendRequestKeyColumnFile + " ",
+		"-- pgmigrate:covers " + sendRequestKeysCarryPrefix + "up.sql ",
+	}
 	for _, entry := range entries {
 		name := entry.Name()
 		version, _, _ := strings.Cut(name, "_")
 		switch {
 		case strings.HasPrefix(name, sendRequestKeysCarryPrefix):
 			leftOut++
-			omitted[name] = true
 		case version >= readRoleColumnsVersion:
 			readRoleLeftOut = readRoleLeftOut || version == readRoleColumnsVersion
-			omitted[name] = true
 		case name == sendRequestKeyColumnFile:
+			set["migrations/"+name] = &fstest.MapFile{Data: []byte(sendRequestKeyColumnText)}
 			replaced = true
 		default:
-			continue
-		}
-		if strings.HasSuffix(name, ".up.sql") {
-			covers = append(covers, "-- pgmigrate:covers "+name+" ")
+			data, err := fs.ReadFile(embedded, "migrations/"+name)
+			if err != nil {
+				return nil, fmt.Errorf("read the embedded migration %s: %w", name, err)
+			}
+			if pgmigrate.IsBaselineText(string(data)) && coversOne(string(data), covers) {
+				continue
+			}
+			set["migrations/"+name] = &fstest.MapFile{Data: data}
 		}
 	}
 	if !replaced {
@@ -85,26 +100,6 @@ func sendRequestKeyColumnSet() (fs.FS, error) {
 	}
 	if !readRoleLeftOut {
 		return nil, fmt.Errorf("the embedded migrations hold no file of %s to leave out", readRoleColumnsVersion)
-	}
-	set := fstest.MapFS{}
-	for _, entry := range entries {
-		name := entry.Name()
-		if omitted[name] {
-			continue
-		}
-		var data []byte
-		if name == sendRequestKeyColumnFile {
-			data = []byte(sendRequestKeyColumnText)
-		} else {
-			data, err = fs.ReadFile(embedded, "migrations/"+name)
-			if err != nil {
-				return nil, fmt.Errorf("read the embedded migration %s: %w", name, err)
-			}
-		}
-		if pgmigrate.IsBaselineText(string(data)) && coversOne(string(data), covers) {
-			continue
-		}
-		set["migrations/"+name] = &fstest.MapFile{Data: data}
 	}
 	return set, nil
 }
