@@ -173,7 +173,6 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
     "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
-    "//packages/daemon/internal/workflow:all_files",  # keep
     "//packages/envoy/githubreceipts:all_files",  # keep
     "//packages/envoy/internal/dispatch/text:testdata/cases/body-parties.json",  # keep
 ] + _DAEMON_TEST_BINARIES
@@ -199,8 +198,8 @@ go_test(
     shards = 112,  # keep
     shared_inner = True,  # keep
     tags = [
-        "cpu:16",
-        "exclusive-if-local",
+        "cpu:10",
+        "resources:memory:2560",
         "x86_64",
     ],  # keep
     tools = [
