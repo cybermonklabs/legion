@@ -445,3 +445,5 @@ type TreeCursorForTest = treeCursor
 var WriteIssueSummaryJSONForTest = writeIssueSummaryJSON
 
 var ZeroPriorityStatusCountsForTest = zeroPriorityStatusCounts
+
+var ServerRepairIssueAsksOfForTest = (*server).repairIssueAsksOf
