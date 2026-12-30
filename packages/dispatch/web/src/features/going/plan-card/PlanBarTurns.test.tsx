@@ -1021,7 +1021,7 @@ test("words typed after a stop whose request never made a run say the earlier tu
     const posts = writes(bar, "POST", "/api/v2/going-runs");
     expect(Reflect.get(posts[posts.length - 1] as object, "continues")).toBeUndefined();
     expect(runView().querySelector("[data-plan-carried]")?.textContent).toBe(
-      `Not carried: “${ASKED}”. Dispatch does not have it.`
+      `Not carried: “${ASKED}”. This request does not include it.`
     );
   } finally {
     release();
@@ -1084,7 +1084,7 @@ test("Try again on a follow-up that carries nothing says the earlier turns are n
     await flush();
     await tick(300, 50);
     expect(runView().querySelector("[data-plan-carried]")?.textContent).toBe(
-      `Not carried: “${ASKED}”. Dispatch does not have it.`
+      `Not carried: “${ASKED}”. This request does not include it.`
     );
   } finally {
     release();
@@ -1231,7 +1231,7 @@ test("a follow-up stopped before Dispatch had it is named as not carried, and th
     await sendWords(bar, "and DEMO-17 too");
     expect(Reflect.get(lastStart(bar) as object, "continues")).toBe("run-1");
     expect(runView().querySelector("[data-plan-carried]")?.textContent).toBe(
-      "Not carried: “and DEMO-16 too”. Dispatch does not have it."
+      "Not carried: “and DEMO-16 too”. This request does not include it."
     );
     const heading = runView().querySelector<HTMLElement>("[data-plan-turn]")?.textContent ?? "";
     expect(heading).toContain("and DEMO-17 too");
@@ -1402,7 +1402,7 @@ test("other words after a failed request keep naming the follow-up that was not 
     await sendWords(bar, "and DEMO-18 too");
     expect(wordsOf(lastStart(bar))).toBe("and DEMO-18 too");
     expect(runView().querySelector("[data-plan-carried]")?.textContent).toBe(
-      "Not carried: “and DEMO-16 too”. Dispatch does not have it."
+      "Not carried: “and DEMO-16 too”. This request does not include it."
     );
   } finally {
     held.resolve();
@@ -1505,7 +1505,7 @@ test("a first request lost at its stop stays named after later turns, and the he
     await tick(700, 100);
     await sendWords(bar, "and DEMO-17 too");
     expect(Reflect.get(lastStart(bar) as object, "continues")).toBe("run-1");
-    expect(carriedLine()).toBe(`Not carried: “${ASKED}”. Dispatch does not have it.`);
+    expect(carriedLine()).toBe(`Not carried: “${ASKED}”. This request does not include it.`);
     expect(heard()).toEqual({
       corrections: ["and DEMO-17 too"],
       words: "set DEMO-16 to P2 as well",
@@ -1525,7 +1525,7 @@ test("a follow-up lost at its stop stays named, and out of the heading, after th
     await sendWords(bar, "and DEMO-17 too");
     await showPlan(bar, changePlan(threeRows, { run: "run-2" }), "run-2");
     await tick(700, 100);
-    const line = "Not carried: “and DEMO-16 too”. Dispatch does not have it.";
+    const line = "Not carried: “and DEMO-16 too”. This request does not include it.";
     expect(carriedLine()).toBe(line);
     bar.reopen();
     await flush();
@@ -1546,7 +1546,7 @@ test("a request carried after a lost first one leaves only the lost one named", 
     await stopHeld(bar, "set DEMO-16 to P2 as well", release);
     await sendWords(bar, "and DEMO-17 too");
     expect(Reflect.get(lastStart(bar) as object, "continues")).toBe("run-1");
-    expect(carriedLine()).toBe(`Not carried: “${ASKED}”. Dispatch does not have it.`);
+    expect(carriedLine()).toBe(`Not carried: “${ASKED}”. This request does not include it.`);
     expect(heard()).toEqual({
       corrections: ["and DEMO-17 too"],
       words: "set DEMO-16 to P2 as well",
@@ -1567,7 +1567,7 @@ test("two follow-ups lost in a row are both named", async () => {
     await sendWords(bar, "and DEMO-18 too");
     expect(Reflect.get(lastStart(bar) as object, "continues")).toBe("run-1");
     expect(carriedLine()).toBe(
-      "Not carried: “and DEMO-16 too” and “and DEMO-17 too”. Dispatch does not have them."
+      "Not carried: “and DEMO-16 too” and “and DEMO-17 too”. This request does not include them."
     );
     expect(heard()).toEqual({ corrections: ["and DEMO-18 too"], words: ASKED });
   } finally {
@@ -1657,7 +1657,7 @@ test("Start over sends the turns of the heading and keeps naming the one Dispatc
     await flush();
     expect(Reflect.get(lastStart(bar) as object, "continues")).toBeUndefined();
     expect(wordsOf(lastStart(bar))).toBe(`${ASKED}\nand DEMO-17 too`);
-    expect(carriedLine()).toBe("Not carried: “and DEMO-16 too”. Dispatch does not have it.");
+    expect(carriedLine()).toBe("Not carried: “and DEMO-16 too”. This request does not include it.");
     expect(heard()).toEqual({ corrections: ["and DEMO-17 too"], words: ASKED });
   } finally {
     release();
@@ -1680,7 +1680,7 @@ test("a request sent alone after an earlier result names that result, and only i
     });
     await sendWords(bar, "and set DEMO-16 to P2");
     expect(Reflect.get(lastStart(bar) as object, "continues")).toBeUndefined();
-    expect(carriedLine()).toBe("Not carried: the turn above. Dispatch does not have it.");
+    expect(carriedLine()).toBe("Not carried: the turn above. This request does not include it.");
     bar.runs.set("run-2", {
       ...runOf(bar, "run-2"),
       plan: changePlan(landed(threeRows), { run: "run-2", state: "done" }),
@@ -1691,7 +1691,9 @@ test("a request sent alone after an earlier result names that result, and only i
     await sendWords(bar, "and set DEMO-17 to P2");
     expect(Reflect.get(lastStart(bar) as object, "continues")).toBe("run-2");
     expect(runView().querySelectorAll("[data-plan-earlier]")).toHaveLength(2);
-    expect(carriedLine()).toBe("Not carried: the first turn above. Dispatch does not have it.");
+    expect(carriedLine()).toBe(
+      "Not carried: the first turn above. This request does not include it."
+    );
   } finally {
     bar.restore();
   }
@@ -1736,8 +1738,178 @@ test("a long request Dispatch never had is named by the start of its first line"
     await stopHeld(bar, long, release);
     await sendWords(bar, "set DEMO-16 to P2 as well");
     expect(carriedLine()).toBe(
-      `Not carried: “${long.slice(0, 60).trimEnd()}…”. Dispatch does not have it.`
+      `Not carried: “${long.slice(0, 60).trimEnd()}…”. This request does not include it.`
     );
+  } finally {
+    release();
+    bar.restore();
+  }
+});
+
+function loseSecondAnswer(bar: Bar): void {
+  const starts = bar.answers.get("POST /api/v2/going-runs");
+  if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+  let posts = 0;
+  bar.answers.set("POST /api/v2/going-runs", (body: unknown) => {
+    posts += 1;
+    if (posts === 2) {
+      starts(body);
+      throw new TypeError("Failed to fetch");
+    }
+    if (Reflect.get(body as object, "continues") === "run-1" && posts === 3) {
+      throw new ApiError(409, { code: "GOING_RUN_NOT_LATEST", error: "not the latest run" });
+    }
+    return starts(body);
+  });
+}
+
+test("Start over after an approved result says only that this request does not include it", async () => {
+  const bar = openBar();
+  try {
+    await madeThree(bar);
+    await sendWords(bar, "and set DEMO-16 to P2");
+    bar.runs.set("run-2", {
+      ...runOf(bar, "run-2"),
+      state: "failed",
+      stop_reason: "HISTORY_TOO_LARGE: the saved history is more than 2 MiB",
+    });
+    await give(bar, "run-2", "end", { offers: [], state: "failed" });
+    await bar.user.click(screen.getByRole("button", { name: "Start over" }));
+    await flush();
+    await tick(300, 50);
+    expect(Reflect.get(lastStart(bar) as object, "continues")).toBeUndefined();
+    expect(wordsOf(lastStart(bar))).toBe("and set DEMO-16 to P2");
+    expect(carriedLine()).toBe("Not carried: the turn above. This request does not include it.");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("words sent alone after a lost answer under an approved result say only that this request does not include it", async () => {
+  const bar = openBar();
+  loseSecondAnswer(bar);
+  try {
+    await madeThree(bar);
+    await sendWords(bar, "and set DEMO-16 to P2");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
+    await sendWords(bar, "and set DEMO-17 to P2");
+    expect(Reflect.get(lastStart(bar) as object, "continues")).toBeUndefined();
+    expect(wordsOf(lastStart(bar))).toBe("and set DEMO-17 to P2");
+    expect(carriedLine()).toBe("Not carried: the turn above. This request does not include it.");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("words sent alone after a lost answer to a plan not approved say only that this request does not include it", async () => {
+  const bar = openBar();
+  loseSecondAnswer(bar);
+  try {
+    await planSeen(bar);
+    await sendWords(bar, "and DEMO-16 too");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
+    await sendWords(bar, "and DEMO-17 too");
+    expect(Reflect.get(lastStart(bar) as object, "continues")).toBeUndefined();
+    expect(carriedLine()).toBe(`Not carried: “${ASKED}”. This request does not include it.`);
+    expect(heard()).toEqual({ corrections: [], words: "and DEMO-17 too" });
+  } finally {
+    bar.restore();
+  }
+});
+
+test("Try again and then Stop still says the plan you were reading is gone", async () => {
+  const bar = openBar();
+  const release = holdPosts(bar, { 2: "lose", 3: "keep" });
+  try {
+    await planSeen(bar);
+    await sendWords(bar, "and DEMO-16 too");
+    await act(async () => release());
+    await flush();
+    await tick(300, 50);
+    await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    await stopNow(bar);
+    expect(runView().querySelector("[data-plan-end]")?.textContent).toContain(
+      "The plan you were reading is gone"
+    );
+    await act(async () => release());
+    await flush();
+    await tick(300, 50);
+  } finally {
+    release();
+    bar.restore();
+  }
+});
+
+test("Undo on an earlier result keeps every turn of its heading", async () => {
+  const bar = openBar();
+  bar.answers.set("PUT /api/v2/going-runs/run-2/plan-review", () =>
+    changePlan(
+      threeRows.map((row) => ({ ...row, state: "approved" as const })),
+      { run: "run-2", state: "approved" }
+    )
+  );
+  bar.answers.set("PUT /api/v2/going-runs/run-2/reversal", () => ({ lines: [], run: "run-2" }));
+  try {
+    await planSeen(bar);
+    await sendWords(bar, "and DEMO-16 too");
+    await showPlan(bar, changePlan(threeRows, { run: "run-2" }), "run-2");
+    await tick(700, 100);
+    await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
+    await flush();
+    bar.runs.set("run-2", {
+      ...runOf(bar, "run-2"),
+      plan: changePlan(landed(threeRows), { run: "run-2", state: "done" }),
+      state: "done",
+      undoable: true,
+    });
+    await give(bar, "run-2", "end", { offers: [], state: "done" });
+    await sendWords(bar, "and DEMO-17 too");
+    const headingAbove = () => {
+      const earlier = runView().querySelector<HTMLElement>("[data-plan-earlier]");
+      if (earlier === null) throw new Error("the earlier result is not above the new turn");
+      return {
+        corrections: [...earlier.querySelectorAll("[data-plan-corrections] li")].map(
+          (one) => one.textContent ?? ""
+        ),
+        words: earlier.querySelector("h2")?.textContent,
+      };
+    };
+    expect(headingAbove()).toEqual({ corrections: ["and DEMO-16 too"], words: ASKED });
+    const earlier = runView().querySelector<HTMLElement>("[data-plan-earlier]");
+    if (earlier === null) throw new Error("the earlier result is not above the new turn");
+    await bar.user.click(within(earlier).getByRole("button", { name: "Undo" }));
+    await flush();
+    await tick(300, 50);
+    expect(writes(bar, "PUT", "/api/v2/going-runs/run-2/reversal")).toHaveLength(1);
+    expect(headingAbove()).toEqual({ corrections: ["and DEMO-16 too"], words: ASKED });
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a first request lost after two stops in a row is named, and the heading leaves it out", async () => {
+  const bar = openBar();
+  const release = holdPosts(bar, { 1: "lose" });
+  try {
+    await typeWords(bar, ASKED);
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await stopNow(bar);
+    await typeWords(bar, "set DEMO-16 to P2 as well");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await stopNow(bar);
+    await sendWords(bar, "and DEMO-17 too");
+    await act(async () => release());
+    await flush();
+    await tick(300, 50);
+    expect(Reflect.get(lastStart(bar) as object, "continues")).toBe("run-1");
+    expect(carriedLine()).toBe(`Not carried: “${ASKED}”. This request does not include it.`);
+    expect(heard()).toEqual({
+      corrections: ["and DEMO-17 too"],
+      words: "set DEMO-16 to P2 as well",
+    });
   } finally {
     release();
     bar.restore();

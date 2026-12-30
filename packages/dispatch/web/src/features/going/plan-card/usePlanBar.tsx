@@ -106,6 +106,7 @@ interface Ticket {
   ending?: Promise<string | undefined>;
   newTurn: boolean;
   sent?: { readonly id: string | undefined };
+  turns: readonly Turn[];
   unstopped?: string;
   readonly continues: string | undefined;
   readonly key: string;
@@ -191,7 +192,7 @@ function notCarriedWords(turns: readonly Turn[], lost: number, above: number): s
   const list =
     said.length === 1 ? said.join("") : `${said.slice(0, -1).join(", ")} and ${said.at(-1)}`;
   const one = said.length === 1 && lost < 2;
-  return `Not carried: ${list}. Dispatch does not have ${one ? "it" : "them"}.`;
+  return `Not carried: ${list}. This request does not include ${one ? "it" : "them"}.`;
 }
 
 function statusOf(
@@ -323,6 +324,7 @@ function EarlierTurn({
   readonly toBox: () => void;
 }): ReactNode {
   const live = useRun(id, login);
+  const [turns] = useState(() => keptRun(id)?.turns ?? []);
   const undoOpen = undoOpenOf(live);
   const pressed = useRef(false);
   const undone = live.local.undo !== undefined;
@@ -340,7 +342,6 @@ function EarlierTurn({
     onUndo();
     live.undoRun();
   };
-  const turns = keptRun(id)?.turns ?? [];
   return <TurnView model={{ ...restingModel(live, login, toBox, turns), undoRun }} turn={id} />;
 }
 
@@ -419,8 +420,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     typed,
     words,
   }: Start) => {
-    const ticket: Ticket = { cancelled: false, continues, key, line, newTurn, typed, words };
     const named = () => (from === undefined ? continues : sentBy(from));
+    const built = from !== undefined && shown?.ticket === from ? shown.turns : undefined;
     const alone = (list: readonly Turn[], held: string | undefined) => {
       const heard = heardWords(list);
       if (held !== undefined || heard.length < 2 || words === heard.join("\n")) return list;
@@ -430,6 +431,16 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     };
     const direct = after === undefined ? named() : continues;
     let listed = after === undefined ? alone(turns, direct) : turns;
+    const ticket: Ticket = {
+      cancelled: false,
+      continues,
+      key,
+      line,
+      newTurn,
+      turns: listed,
+      typed,
+      words,
+    };
     setShown({
       choices,
       context,
@@ -463,20 +474,25 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             const held = base === undefined && !carries ? undefined : (stopped ?? base);
             ticket.sent = { id: held };
             if (!carries && held !== undefined && held === stopped) ticket.newTurn = false;
+            const settled =
+              from === undefined || built === undefined || from.turns === built
+                ? turns
+                : [...from.turns, ...turns.slice(built.length)];
             const at =
-              carries && stopped === undefined && from !== undefined ? turns.length - 2 : -1;
-            const lost = turns[at];
+              carries && stopped === undefined && from !== undefined ? settled.length - 2 : -1;
+            const lost = settled[at];
             const kept =
               lost === undefined
-                ? turns
+                ? settled
                 : lost.words === words
-                  ? turns.filter((_, index) => index !== at)
+                  ? settled.filter((_, index) => index !== at)
                   : from?.newTurn === true
-                    ? turns.map((turn, index) =>
+                    ? settled.map((turn, index) =>
                         index === at ? { carried: false, words: turn.words } : turn
                       )
-                    : turns;
+                    : settled;
             const shows = alone(kept, held);
+            ticket.turns = shows;
             if (shows !== turns || held === undefined) {
               listed = shows;
               setShown((current) =>
@@ -637,6 +653,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   };
 
   const open = (kept: StoredRun) => {
+    const turns = [
+      ...(kept.notCarried ?? []).map((one) => ({ carried: false, words: one })),
+      ...(kept.turns ?? []).map((one) => ({ carried: true, words: one })),
+    ];
     setShown({
       choices: undefined,
       context: kept.context ?? input.context,
@@ -654,13 +674,11 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         key: newSendKey(),
         line: "do",
         newTurn: false,
+        turns,
         typed: kept.typed,
         words: "",
       },
-      turns: [
-        ...(kept.notCarried ?? []).map((one) => ({ carried: false, words: one })),
-        ...(kept.turns ?? []).map((one) => ({ carried: true, words: one })),
-      ],
+      turns,
     });
     setDraft(kept.draft ?? "");
     toBox();
@@ -802,6 +820,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                 key: shown.retryKey,
                 line: ticket.line,
                 lostEarlier: shown.lostEarlier,
+                lostPlan: shown.lostPlan,
                 newTurn: ticket.newTurn,
                 turns,
                 typed: ticket.typed,
