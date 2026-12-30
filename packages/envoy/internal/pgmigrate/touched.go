@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -119,19 +120,20 @@ type touch struct {
 func matchedTouches(sql string) (string, []touch) {
 	var scrubbed strings.Builder
 	out := readMigration(sql, &scrubbed, nil, false)
-	code := scrubbed.String()
+	code := keyedMatchText(scrubbed.String())
 	for _, form := range touchedTablePatterns {
 		for _, match := range matchedNames(code, form.pattern, form.skipFirst) {
 			out = append(out, touch{name: match.name, writes: form.writes, only: match.only || form.only})
 		}
 	}
-	return code, out
+	return code.code, out
 }
 
 func indexMatches(code string) []string {
+	text := keyedMatchText(code)
 	var out []string
 	for _, pattern := range touchedIndexPatterns {
-		for _, match := range matchedNames(code, pattern, nil) {
+		for _, match := range matchedNames(text, pattern, nil) {
 			out = append(out, match.name)
 		}
 	}
@@ -140,9 +142,9 @@ func indexMatches(code string) []string {
 
 var onlyBeforeName = regexp.MustCompile(`(?i)^only\s+`)
 
-func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []touch {
+func matchedNames(code matchText, pattern *regexp.Regexp, skipFirst []string) []touch {
 	var names []touch
-	for _, match := range pattern.FindAllStringSubmatch(code, -1) {
+	for _, match := range code.findAllSubmatch(pattern) {
 		raws := strings.Split(match[1], ",")
 		if len(skipFirst) != 0 && slices.Contains(skipFirst, strings.ToLower(strings.TrimSpace(raws[0]))) {
 			continue
@@ -156,6 +158,106 @@ func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []tou
 		}
 	}
 	return names
+}
+
+type matchText struct {
+	code, folded string
+	ascii        bool
+}
+
+func keyedMatchText(code string) matchText {
+	for i := 0; i < len(code); i++ {
+		if code[i] >= utf8.RuneSelf {
+			return matchText{code: code}
+		}
+	}
+	return matchText{code: code, folded: strings.ToLower(code), ascii: true}
+}
+
+type keyedPattern struct {
+	anchored *regexp.Regexp
+	keywords []string
+}
+
+var patternHead = regexp.MustCompile(`^\(\?is\)\\b(?:\(\?:([a-z]+(?:\|[a-z]+)*)\)|([a-z]+))\\s`)
+
+var keyedPatterns = func() map[*regexp.Regexp]keyedPattern {
+	keyed := map[*regexp.Regexp]keyedPattern{}
+	patterns := slices.Clone(touchedIndexPatterns)
+	for _, form := range touchedTablePatterns {
+		patterns = append(patterns, form.pattern)
+	}
+	for _, pattern := range patterns {
+		head := patternHead.FindStringSubmatch(pattern.String())
+		if head == nil {
+			continue
+		}
+		keywords := []string{head[2]}
+		if head[1] != "" {
+			keywords = strings.Split(head[1], "|")
+		}
+		keyed[pattern] = keyedPattern{anchored: regexp.MustCompile(`\A(?:` + pattern.String() + `)`), keywords: keywords}
+	}
+	return keyed
+}()
+
+func (t matchText) findAllSubmatch(pattern *regexp.Regexp) [][]string {
+	keyed, ok := keyedPatterns[pattern]
+	if !t.ascii || !ok {
+		return pattern.FindAllStringSubmatch(t.code, -1)
+	}
+	var out [][]string
+	next := make([]int, len(keyed.keywords))
+	for i := range next {
+		next[i] = t.keywordFrom(0, keyed.keywords[i])
+	}
+	for at := 0; at < len(t.code); {
+		start := -1
+		for i, keyword := range keyed.keywords {
+			if next[i] >= 0 && next[i] < at {
+				next[i] = t.keywordFrom(at, keyword)
+			}
+			if next[i] >= 0 && (start < 0 || next[i] < start) {
+				start = next[i]
+			}
+		}
+		if start < 0 {
+			break
+		}
+		loc := keyed.anchored.FindStringSubmatchIndex(t.code[start:])
+		if loc == nil {
+			at = start + 1
+			continue
+		}
+		match := make([]string, len(loc)/2)
+		for i := range match {
+			if loc[2*i] >= 0 {
+				match[i] = t.code[start+loc[2*i] : start+loc[2*i+1]]
+			}
+		}
+		out = append(out, match)
+		at = start + loc[1]
+	}
+	return out
+}
+
+func (t matchText) keywordFrom(at int, keyword string) int {
+	for at < len(t.folded) {
+		i := strings.Index(t.folded[at:], keyword)
+		if i < 0 {
+			return -1
+		}
+		i += at
+		if i == 0 || !isASCIIWordByte(t.folded[i-1]) {
+			return i
+		}
+		at = i + 1
+	}
+	return -1
+}
+
+func isASCIIWordByte(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '_'
 }
 
 func normalizeMatchedName(raw string) string {
