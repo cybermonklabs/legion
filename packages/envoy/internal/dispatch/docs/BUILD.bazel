@@ -544,6 +544,7 @@ go_test(
         "observer_test.go",
         "one_place_harness_test.go",
         "one_place_test.go",
+        "one_place_writes_test.go",
         "open_repair_hooks_test.go",
         "outlived_fork_test.go",
         "own_text_link_whole_find_test.go",

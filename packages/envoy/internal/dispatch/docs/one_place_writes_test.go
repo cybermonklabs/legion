@@ -1,0 +1,239 @@
+package docs
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func TestAnAcceptedSuggestionChangesOnlyItsOwnWords(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	const twice = "Intro.\n\nblue then , done.\n\nTail.\n"
+
+	t.Run("a delete while a copy carries its mark", func(t *testing.T) {
+		d := newOnePlaceDocument(t, service, onePlaceText, "blue", onePlaceDelete)
+		d.peerEdits(t, copyBlock(1, 0, freshBlockID))
+		if err := d.accept(bob); err != nil {
+			t.Fatalf("accept the delete: %v", err)
+		}
+		d.requireDrawn(t, "after the accept", "A blue sky. | Intro. | A  sky. | Other. | Tail.")
+	})
+	t.Run("a delete with no own place", func(t *testing.T) {
+		d := newOnePlaceDocument(t, service, twice, "blue", onePlaceDelete)
+		d.peerEdits(t, copyWords(1, "blue", 1, "then "))
+		d.requireRefusedAccept(t, bob)
+	})
+	for _, kind := range []onePlaceKind{onePlaceReplace, onePlaceDelete} {
+		t.Run(kind.name+" with unmarked words between the marked ones", func(t *testing.T) {
+			d := newOnePlaceDocument(t, service, onePlaceText, "blue sky", kind)
+			d.peerEdits(t, pasteUnmarked(1, "blue", " red"))
+			d.requireRefusedAccept(t, bob)
+			d.settle(t)
+			d.require(t, onePlaceWant{drawn: "Intro. | A [blue] red[ sky]. | Other. | Tail.", quote: "blue red sky"})
+			d.requireRefusedAccept(t, bob)
+		})
+	}
+	t.Run("the reject of a replace with no own place", func(t *testing.T) {
+		d := newOnePlaceDocument(t, service, twice, "blue", onePlaceReplace)
+		d.peerEdits(t, copyWords(1, "blue", 1, "then "))
+		if err := d.reject(bob); err != nil {
+			t.Fatalf("reject the replace: %v", err)
+		}
+		d.requireDrawn(t, "after the reject", "Intro. | blue then blue, done. | Tail.")
+	})
+}
+
+func TestAnInsertedSuggestionKeepsItsMarksUntilItsDecision(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	const (
+		parts    = "Intro. | A [blue] red[ sky]. | Other. | Tail."
+		copied   = "Intro. | A [blue sky]. | Other.[blue sky] | Tail."
+		doubtful = "Intro. | [blue] then [blue], done. | Tail."
+	)
+	inParts := func(t *testing.T) *onePlaceDocument {
+		d := newOnePlaceDocument(t, service, onePlaceText, "blue sky", onePlaceInsert)
+		d.peerEdits(t, pasteUnmarked(1, "blue", " red"))
+		d.settle(t)
+		d.requireDrawn(t, "after the settlement", parts)
+		return d
+	}
+	inTwoBlocks := func(t *testing.T) *onePlaceDocument {
+		d := newOnePlaceDocument(t, service, onePlaceText, "blue sky", onePlaceInsert)
+		d.peerEdits(t, copyWords(1, "blue sky", 2, "Other."))
+		d.settle(t)
+		d.requireDrawn(t, "after the settlement", copied)
+		return d
+	}
+	inDoubt := func(t *testing.T) *onePlaceDocument {
+		d := newOnePlaceDocument(t, service, "Intro.\n\nblue then , done.\n\nTail.\n", "blue", onePlaceInsert)
+		d.peerEdits(t, copyWords(1, "blue", 1, "then "))
+		d.settle(t)
+		d.requireDrawn(t, "after the settlement", doubtful)
+		return d
+	}
+	for _, row := range []struct {
+		name               string
+		pending            func(*testing.T) *onePlaceDocument
+		rejected, accepted string
+	}{
+		{"in two parts of one paragraph", inParts, "Intro. | A  red. | Other. | Tail.", "Intro. | A blue red sky. | Other. | Tail."},
+		{"in two blocks", inTwoBlocks, "Intro. | A . | Other. | Tail.", "Intro. | A blue sky. | Other.blue sky | Tail."},
+		{"with no own place", inDoubt, "", "Intro. | blue then blue, done. | Tail."},
+	} {
+		if row.rejected != "" {
+			t.Run(row.name+", rejected", func(t *testing.T) {
+				d := row.pending(t)
+				if err := d.reject(bob); err != nil {
+					t.Fatalf("reject the insert: %v", err)
+				}
+				d.requireDrawn(t, "after the reject", row.rejected)
+			})
+		}
+		t.Run(row.name+", accepted", func(t *testing.T) {
+			d := row.pending(t)
+			if err := d.accept(bob); err != nil {
+				t.Fatalf("accept the insert: %v", err)
+			}
+			d.requireDrawn(t, "after the accept", row.accepted)
+		})
+	}
+}
+
+func TestAnUploadKeepsTheCommentOnItsOwnPlace(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+
+	t.Run("while a copy above carries its mark", func(t *testing.T) {
+		d := newOnePlaceDocument(t, service, onePlaceText, "blue", onePlaceOpenComment)
+		d.peerEdits(t, copyWords(1, "blue", 0, "Intro."))
+		d.upload(t, "Tail.", "Tail, changed.")
+		d.requireDrawn(t, "after the upload", "Intro.blue | A [blue] sky. | Other. | Tail, changed.")
+		d.settle(t)
+		d.require(t, onePlaceWant{drawn: "Intro.blue | A [blue] sky. | Other. | Tail, changed.", quote: "blue"})
+	})
+	t.Run("with no own place", func(t *testing.T) {
+		d := newOnePlaceDocument(t, service, "Intro.\n\nblue then , done.\n\nTail.\n", "blue", onePlaceOpenComment)
+		d.peerEdits(t, copyWords(1, "blue", 1, "then "))
+		d.upload(t, "Tail.", "Tail, changed.")
+		d.requireDrawn(t, "after the upload", "Intro. | blue then blue, done. | Tail, changed.")
+		d.settle(t)
+		if row := d.row(t, d.anchors[0]); !row.orphaned || row.quote != "blue" {
+			t.Errorf("after the upload the comment is an orphan = %t with the quote %q, want an orphan with the quote %q", row.orphaned, row.quote, "blue")
+		}
+	})
+	t.Run("with unmarked words between its words", func(t *testing.T) {
+		d := newOnePlaceDocument(t, service, onePlaceText, "blue sky", onePlaceOpenComment)
+		d.peerEdits(t, pasteUnmarked(1, "blue", " red"))
+		d.settle(t)
+		d.upload(t, "Tail.", "Tail, changed.")
+		d.settle(t)
+		row, tree := d.row(t, d.anchors[0]), persistedProofTree(t, service.store, d.artifactID)
+		if row.orphaned || row.quote != "blue red sky" || namedBlock(tree, row.block) != "block 1" {
+			t.Errorf("after the upload the comment is an orphan = %t with the quote %q in %s, want it on %q in block 1; its marks stand on\n\t%s",
+				row.orphaned, row.quote, namedBlock(tree, row.block), "blue red sky", drawPlaces(tree, MarkComment, d.anchors[0].id))
+		}
+	})
+	t.Run("on the part of two that the upload does not change", func(t *testing.T) {
+		d := newOnePlaceOverTwoParagraphs(t, service, "Intro.\n\nblue sky\n\ngreen sea\n\nTail.\n", 1, onePlaceOpenComment)
+		d.peerEdits(t, writeParagraph(2, "Between."))
+		d.settle(t)
+		d.upload(t, "green sea\n\n", "")
+		d.settle(t)
+		d.require(t, onePlaceWant{drawn: "Intro. | [blue sky] | Between. | Tail.", quote: "blue sky"})
+	})
+	t.Run("on none of two parts that the upload deletes", func(t *testing.T) {
+		d := newOnePlaceOverTwoParagraphs(t, service, "Intro.\n\nblue sky\n\ngreen sea\n\nTail.\n", 1, onePlaceOpenComment)
+		d.peerEdits(t, writeParagraph(2, "Between."))
+		d.settle(t)
+		quote := d.row(t, d.anchors[0]).quote
+		d.upload(t, "blue sky\n\nBetween.\n\ngreen sea\n\n", "")
+		d.settle(t)
+		d.require(t, onePlaceWant{drawn: "Intro. | Tail.", quote: quote})
+	})
+}
+
+func TestTheAnchorBlockBackfillPinsOnlyTheCommentsOwnPlace(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	documents := map[string]*onePlaceDocument{}
+	for name, row := range map[string]struct {
+		quote string
+		edit  onePlaceEdit
+	}{
+		"two places in two blocks": {"blue", copyWords(1, "blue", 0, "Intro.")},
+		"two pieces in one block":  {"blue sky", pasteUnmarked(1, "blue", " red")},
+		"one place":                {"blue", pasteUnmarked(3, "Tail.", " More.")},
+	} {
+		d := newOnePlaceDocument(t, service, onePlaceText, row.quote, onePlaceComments...)
+		for _, anchor := range d.anchors {
+			if _, err := service.store.Pool.Exec(context.Background(), `update comments set anchor = anchor - 'block_id' where id = $1`, anchor.id); err != nil {
+				t.Fatalf("leave %s with no block id: %v", anchor.name, err)
+			}
+		}
+		d.peerEdits(t, row.edit)
+		waitForLandedAppends(t, service, d.artifactID)
+		documents[name] = d
+	}
+	backfilled, err := service.BackfillAnchorBlocks(context.Background())
+	if err != nil {
+		t.Fatalf("backfill the anchors' blocks: %v", err)
+	}
+	if want := (AnchorBlockBackfill{Comments: 4, Skipped: 2}); backfilled != want {
+		t.Errorf("the backfill reports %+v, want %+v", backfilled, want)
+	}
+	for name, want := range map[string]string{
+		"two places in two blocks": "no block of the document",
+		"two pieces in one block":  "block 1",
+		"one place":                "block 1",
+	} {
+		d := documents[name]
+		tree := persistedProofTree(t, service.store, d.artifactID)
+		for _, anchor := range d.anchors {
+			if block := namedBlock(tree, d.row(t, anchor).block); block != want {
+				t.Errorf("%s: the backfill pinned %s to %s, want %s", name, anchor.name, block, want)
+			}
+		}
+	}
+}
+
+func TestADocumentStoredWithTwoPlacesIsSettledBeforeItsNextEdit(t *testing.T) {
+	t.Parallel()
+	first := newOnePlaceService(t)
+	second := newTestServiceOn(t, storetest.SecondProcess(t, first.store))
+	second.settle = time.Hour
+	holdRoomsResident(t, second)
+	for _, row := range []struct {
+		name string
+		edit func(t *testing.T, d *onePlaceDocument)
+	}{
+		{"a peer deletes the original", func(t *testing.T, d *onePlaceDocument) {
+			var gone *pmdoc.Node
+			d.peerEdits(t, cutBlock(2, &gone))
+		}},
+		{"an agent deletes the original", func(t *testing.T, d *onePlaceDocument) {
+			if _, err := joinedApplyOps(d.service, d.artifactID, []model.EditOp{{Op: "delete", Block: d.anchors[0].block}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+				t.Fatalf("delete the original: %v", err)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d := newOnePlaceDocument(t, first, onePlaceText, "blue", onePlaceComments...)
+			d.peerEdits(t, copyBlock(1, 0, freshBlockID))
+			waitForLandedAppends(t, first, d.artifactID)
+			d.requireDrawn(t, "before the document is stored", "A [blue] sky. | Intro. | A [blue] sky. | Other. | Tail.")
+			settle(t, first.store, d.artifactID)
+			stored := &onePlaceDocument{service: second, artifactID: d.artifactID, anchors: d.anchors}
+			row.edit(t, stored)
+			stored.settle(t)
+			stored.require(t, onePlaceWant{drawn: "A blue sky. | Intro. | Other. | Tail.", quote: "blue"})
+		})
+	}
+}
