@@ -1,0 +1,647 @@
+# The engine
+
+`incremental-engine` runs a piece of work again only when something that it used changed.
+It knows no language.
+A plug-in, which is a program in any language, tells it what work there is, does the work and answers questions about it.
+
+`src/message.rs` defines every message, and `examples/toy.rs` is a whole small plug-in, which uses nothing of the engine but its messages.
+Try it:
+
+```sh
+mkdir project && printf 'one\ntwo\n' > project/lines.txt
+cargo build
+target/debug/incremental-engine run --store store --root project -- "$PWD/target/debug/toy-plugin"
+```
+
+## Write a plug-in
+
+The engine starts your program in the root of the project and talks to it over standard input and output, one line of JSON for each message.
+Your program first says which plug-in it is:
+
+```json
+{"plugin": {"speaks": 3, "name": "toy", "version": "1"}}
+```
+
+Change `version` when your program does the work in another way or names its questions in another way.
+Nothing that another version made is used, so a repaired bug in your program also needs a new version.
+Then your program answers two requests until its input ends.
+The engine waits for each answer as long as it takes.
+
+### `answer`: what is so today?
+
+```json
+{"answer": {"asker": null, "questions": [{"own": ["line", "1"]}], "values": []}}
+{"answers": ["one"]}
+```
+
+An answer is a text, `false` where nothing is there, or `null` where you do not know.
+The engine only compares it, so a digest will do.
+`null` never equals anything, so it makes the unit run.
+If the answer is a list or a set, its text must change when an item comes, goes or moves.
+Files can change between two `answer` requests, so look again each time and keep nothing that you read before, unless your program loads the project ([A program that loads the project](#a-program-that-loads-the-project)).
+
+Four questions exist for every language:
+
+- `{"units": null}`: the units of work, and what each needs from other units.
+  Give them as a value: `{"value": [{"unit": "upper"}, {"unit": "count", "needs": ["upper"]}]}`.
+  For a unit with `"makes": true` the engine asks `{"units": "<its name>"}` once it is settled.
+  A unit that needs such a one waits for all that it makes too, and does not run where one of those failed.
+  With `"needed_alone": true` beside it, such a unit waits only until those are listed, and names each of them that it needs.
+  Use this if running a unit decides which units there are or what they need.
+  A unit can say where its run, or a run of the units that it makes, can write or remove something beyond the outputs of its results, as outputs are named: `"writes": ["out/new.txt"]`.
+  Do so for a unit that never ran, and for one that makes others and removes the outputs of those that it no longer makes.
+  A unit that read there is then decided after it, unless the two wait for each other, and a status says that it waits for it; without `writes`, nobody waits for a unit that never ran.
+  A unit can also come after others without needing them: `"after": ["cut"]`. It is then decided once `cut` is settled, as with `needs`, after whatever end and what that end removed, but a failure of `cut` keeps nothing from it, a status does not say that it waits for `cut`, and an order that would close a circle is dropped with a note.
+  The engine asks for all units when it starts and again when everything ran, and not in between.
+
+  A unit whose run can take another way each time, such as a test that goes by the clock, can say `"older": 10`.
+  It then rests on what its last 10 runs with a complete record asked.
+  The record of its next run also holds each question that they asked and this run did not, with today's answer and with how many runs ago it was asked last.
+  Such a question makes the unit run when its answer changes, as a question of the run does, and it goes away after 10 runs that did not ask it.
+  An earlier record holds only if it has all these questions too, so after a step back to an earlier state the unit can run once more than without the word.
+  So use no name between the marks that is new in each run, such as a directory with a random name: that nothing was there is a question too, no earlier record has it, and then every step back runs the unit.
+  Without the word, a unit rests only on what the run of its record asked.
+
+  A record that is gone takes no question away, because each later one has what it carries.
+  If the file of a unit's last run is damaged, the engine can't know what that run asked, and each unit with the word runs that has no later record.
+  If somebody removes that file, or lets `collect --drop-refused` remove it, nothing is left of the run, and the unit is decided as if it had not been.
+  A result can hold then that did not hold before.
+  So never remove single files of `records` by hand: remove a whole store or nothing of it, and make it smaller with `collect`.
+  Say what your own questions rest on: the engine asks a carried one before and after the run, and if nobody can tell whether it changed meanwhile, the record holds for nothing.
+
+- `{"asks": "upper"}`: which questions are known to matter before this unit runs, and whether they are all: `{"value": {"asks": [{"file": "lines.txt"}], "complete": true}}`.
+
+- `{"may_keep": "upper"}`: may this unit be kept at all?
+  Give a text that stays the same, such as `"yes"`, if it may, and `null` if not.
+  The engine asks this on every attempt.
+
+- `{"own": ["<kind>", "<of what>"]}`: your own questions.
+  Name them by what they ask, not by who asks or how you came to them.
+
+The engine itself answers these questions.
+Any of them can also be `null`, and every one about a path is `false` where nothing is there, `not readable` where this user may not look, and `no directory` where the path leads through a file.
+
+- `{"file": "data.txt"}`: the SHA-256 of the content in hex, with ` x` after it if its owner may execute the file; for anything but a regular file, what it is, such as `directory`.
+- `{"link": "data.txt"}`: `link` and where the link at this path leads, or what else is there, such as `file`.
+- `{"dir": "lib"}`: a digest of the names in a directory, and of what each is, such as a file.
+- `{"dir_without": ["lib", ["made.txt"]]}`: the same without these names.
+- `{"others_in": ["lib", ["made.txt"]]}`: the same, and where nothing is at the path, the answer for an empty directory.
+- `{"tree": "lib"}`: a digest of all that is below a directory; `null` where a part of it can't be read.
+- `{"may": ["data.txt", "write"]}`: may this user `read`, `write` or `run` it? `yes`, `no`, `nobody may` (it can't be changed) or `nobody may there` (the file system is read-only).
+- `{"variable": "LANG"}`: a digest of the value of an environment variable; `false` where it is not set.
+- `{"variables": null}`: the names of all variables that your program has.
+- `{"arguments": null}`: a digest of the arguments that your program has.
+- `{"program": "cc"}`: the first file of this name in `PATH` that somebody may execute, and its content as for `file`; `null` where it can't be read.
+- `{"on_path": "cc"}`: the path of that file alone.
+- `{"host": "cpus"}`: a fact of the machine as text: `uname`, `hostname`, `terminal`, `cpus`, `processors`, `memory`, `identity`, `limits`, `nice` or `interfaces`; and `address 10.0.0.5`: `here` or `not here`.
+- `{"output": ["upper", "text"]}`: the content of an output of another unit, as it is named there.
+- `{"accepted": "host: cpus"}`: `accepted` while the client accepts this gap, else `false`; the engine puts it into a record itself.
+- `{"place": "lib"}`: where one of your `places` is, or the root with `""`; the engine puts it into a record itself.
+- `{"made": null}` and `{"load": "project"}`: all that the units of this run made, and all that your load of the project read; name them only among what an answer rests on.
+
+The answer for a file says nothing of the other rights, the owner or the times of the file.
+If a unit writes to a file that is no output of it, or makes or removes something in a directory, ask `{"may": ["data.txt", "write"]}` too: may this user do that?
+For a directory, `read` means to list it, `write` to change the names in it, and `run` to go through it.
+The kernel answers `may`, so root gets `yes` whatever the mode is.
+A plug-in that asks `may` only after its run gets what is so then.
+So where a right went or came while the unit ran, the engine takes the record as not complete, and the unit runs again.
+A plug-in that gives its own answer has to give the one from the moment of the use.
+A right to a directory that was gone for a while and is back, with a new name in the directory after that, is not seen.
+If a unit depends on the owner or the times, ask a question of your own.
+`dir_without` and `others_in` both give the names in a directory without some that you name.
+They differ where the directory is not there: `dir_without` says so, and `others_in` says that there are no other names.
+So ask `others_in` where the unit makes the directory itself.
+
+You can say more than the answer:
+
+- `{"answer": "one", "rests_on": [{"file": "lines.txt"}], "complete": true}`: the engine keeps the answer, and next time asks only what it rests on.
+  Say `complete` only if the list also names the directory or the list that you looked through, and what you looked for and did not find.
+  An answer on which others rest must change whenever something changes that can change one of them.
+  The digest of its value is enough only if the value holds all of that.
+
+- `"value"`: anything that you want back, or `"file"`: the path of a file that holds it.
+  The engine keeps it with the answer.
+
+- `"text"`: what a person reads beside the answer when it is the reason of a run.
+  The engine writes it nowhere, since it can show what you were given: of an earlier run a reason has no text.
+
+- `{"first": [{"own": ["package", "p"]}]}`: you need the values of these questions first.
+  The engine finds them and asks again, with the values in `values`.
+
+- `{"by_asker": true}`: the answer depends on who asks.
+  The engine then asks once for each `asker` that your units name.
+
+An answer that rests on another of your questions is kept only if that one says what it rests on, down to files.
+
+To share a long list, make it a question of its own.
+If 9,700 declarations rest on 63 packages, let "declaration F of package P" rest on "package P", and only "package P" on its files.
+
+If most answers depend on the asker, give each unit a `standpoint`: one question that covers all that makes the view of its asker another one, such as the ordered list of the modules that it can see.
+Beside `"by_asker": true` give the answer for all: what every module of the project says of this question, in order.
+While the standpoint and the answer for all are the same, the engine asks nothing for this asker.
+Say for both answers what they rest on, or the engine has to ask the asker each time.
+If they change only when a unit ends, that is `"rests_on": [{"made": null}], "complete": true`.
+Such an answer is asked for again after each unit that ends.
+If it is also read from something that another one than a unit can change, such as a source file, name that too, or an old answer is used after an edit.
+If you leave `made` out, the engine asks more often, and nothing is kept wrongly.
+If most of these units change nothing, let the answers for all rest on one more question of your own, which covers all that they are read from, and let only that one rest on `made`.
+A unit has ended when you have written its `ran` line, so let your answers change only after that.
+An asker is asked in the order of the record, and no further than an answer that differs, so put first in `asked` what changes most often.
+The records of units with a standpoint are written together, once a minute at the latest, so an engine that is killed can lose the results of a minute.
+
+### `run`: do this work
+
+```json
+{"run": {"id": 0, "units": [{"unit": "count", "why": "no_record"}]}}
+{"ran": {"unit": "count", "ended": "done", "outputs": {"count": {"text": "2"}}, "asked": [{"output": ["upper", "text"]}], "complete": true, "observed_by": "plug-in"}}
+{"done": 0}
+```
+
+Write one `ran` line for each unit as soon as it ends, and then `done` with the number of the request.
+A request can hold any units that are ready.
+Those with one `asker` come together where they can.
+Your program lives until the engine ends, so it can keep workers warm between requests.
+
+- `why` says what is wrong with the last record of the unit: `"no_record"`, `{"changed": …}`, `{"used": …}` or `{"output_lost": …}`, each with what it is about, or `{"excluded": …}` where the record may not be used whatever is found now.
+  That one has a `kind` for a program and the same in words: `{"excluded": {"kind": "failed", "why": "it failed"}}`.
+  The words can change with any version of the engine, so act on the kind.
+  The kinds are `failed`, `incomplete`, `unseen`, `version`, `withdrawn`, `asked`, `load`, `moved` (with `question`), `lacks`, `view` and `output`.
+  `incomplete` and `output` also have a `gap`, with what it is about beside it: `{"kind": "incomplete", "gap": "raced", "path": "r/x", "unit": "demo", "why": "…"}`.
+  `src/reason.rs` says of each kind and each gap what it means and what stands beside it. A gap that you do not know is one of a later engine.
+
+- `ended` is `done`, `failed`, `not_run` if another unit ended the process first, or `again` if another run in the project may have changed what the unit reads or makes since you got it.
+  After `again`, the engine looks at everything anew and decides the unit once more.
+  A unit that skipped itself is `done`. It is complete only if the engine watched it: then the record holds what made it skip.
+  Give it a text output with the name `word`, such as `"outputs": {"word": {"text": "skip"}}`. The engine then says that word beside the unit when it keeps it: `kept      demo/clean (skip): nothing that it used changed; …`.
+
+- `asked` holds each question that the run asked, with the answer that the run got: `[question, answer]`.
+  Give the answer that the run got wherever you can, also for a known question.
+  A question that the engine answers can also stand alone, and the engine then looks after the run.
+  Do that only if the process read it after you were asked to run the unit, and not if a warm process had read it before.
+  If the engine cannot tell that it stayed the same during the run, the record is not used and the next run starts the unit.
+  This happens on a first run with a file that was not there, in a directory where the unit writes, or with one below two directories in which it makes something.
+  If the unit makes and removes files in a directory that it lists, give the answer to `dir_without` with their names, or it runs each time.
+  It happens each time if the unit sets the times of a directory above the file, as `cp -a` and `tar` do.
+
+- A unit that ran starts again in the same run only where an output of another unit that it read is another one now: by its path, through one of your own answers, through a list that it named, or through the load of the project.
+  It does so once at most.
+  Where anything else is wrong with its record, the unit stays as it ended, also as failed.
+  Standard error then says once `<unit>: its record is not used: …` or what changed, and that the next run starts the unit.
+  What a unit wrote itself never starts it again, and neither does a directory in which another unit made something.
+
+- An answer that the run gives to one of your own questions counts until the end of the whole run.
+  Where other units ended after this one, the engine asks your program that question before the run ends, unless you said on what the answer rests.
+  Where you give another answer then, or do not know, the next run starts the unit, and this one says so.
+
+- Something can come and go again while the unit runs, and the engine then finds the same as before.
+  Where it cannot rule that out, only an answer that the run gives makes a record that is used.
+  So give `false` for a file that the run looked for and did not find, and say what each of your own questions rests on.
+
+- For an output of another unit, name that unit in `needs`.
+  Without that, the two can run at the same time, and the record is not used.
+  Name also each unit whose output one of your own questions can rest on, because the engine cannot see that for you.
+  Where a record shows that a unit read an output that it does not name, the next run decides it after the unit that makes that output.
+
+- A path in a question can lead to an output and not say so: by a link, by a directory that is a link, or by `..` after one.
+  The engine finds whose output that is, also where a unit of the run points the link elsewhere.
+  It does not find it by a second name of the same file (a hard link) or by a mount.
+  An output that is a link is that link; what it leads to belongs to no unit.
+  A path with `..` leads nowhere while a directory before the `..` is not there, and somewhere once a unit puts something into that directory.
+  Where a unit of the run got such an answer and the path leads elsewhere when the units are settled, the engine decides the units once more in the same run.
+  A unit that was kept on that answer then runs, and one that ran on it is for the next run, unless what it read is an output of another unit.
+  Where that comes again, the run ends as one that read too early: run it again.
+
+- `complete` says that nothing is missing from `asked`.
+  Give a text instead of `true` to say what is missing, and the result is never used again.
+  If you leave it out, the result counts as complete only if the known questions are all.
+
+- `observed_by` says who saw everything that the process did.
+  Say `"plug-in"` only if this unit cannot use anything that you do not see: a file that a started program reads, a raw system call, a connection.
+  If you leave it out, nobody vouches for the record and it is never used, even if the known questions are all.
+
+- `shared` names a `{"shared": {"name": "…", "asked": […]}}` line: questions that belong to no unit alone, such as those of the start-up of one process.
+  They count for each unit that names them.
+  Give each with the answer that the process got: a process that lives through several units read it before most of them were decided, and only you know when.
+  A question alone in a `shared` line makes the record of each unit that names it incomplete, and the record says which question.
+  Write the line before the `ran` lines that name it, or the results are lost if a time limit ends your program in between.
+
+- `parts` names files that the process opened and used only in part, with one list of questions that stand for them all: `[{"files": ["words.idx"], "asked": [0, 1]}]`.
+  These questions count, and the files as a whole do not.
+  A directory stands for all that is below it, such as `.my-plugin/cache`.
+
+- If a unit can use what an earlier one in its process left behind, such as a server, the questions behind that are this unit's too.
+
+A unit in the request has the outputs of its newest result, for work that can go on from there.
+Use them only if the new result is the same as one from nothing.
+
+- `sets` names questions whose answer the run itself changes.
+  For a file that the unit reads and also writes and that is no output, such as a counter, name `{"file": "path"}` there and not in `asked`.
+  The engine looks there after the unit ended, and runs the unit where the file is another one in the next run.
+  The other use is a question of your own.
+  A unit that adds to its last result needs one: which run of it was the last, such as the digest of a file that each run writes anew.
+  Ask it in `asks`, give the answer of after the run in `asked`, and name it in `sets`.
+  Then only the newest result of the unit is kept, and only while that file is there: without it, the unit begins from nothing.
+  Name the output that it reads of its last run in `parts`.
+
+- `own` names the places that are the unit's own doing, for a unit that looks at what it changed itself and does not say so in `asked`:
+  `{"changed": ["r/", "r/x"], "seen": ["r/x"], "listed": ["r"], "began": 1798608000000000000, "ended": 1798608001000000000}`.
+  `changed` has each path that the unit made, changed, renamed or removed and that is no output.
+  A directory that it only made ends with `/`; any other path stands for all below it too.
+  `/` alone stands for every place: say that for a unit that wrote where you do not know.
+  `seen` has those of them at which it looked after that, and `listed` the directories that it made and then listed.
+  A path is where the thing really is, with no link on the way to it, from the root or absolute.
+  `began` and `ended` are moments before and after all that the unit did, in nanoseconds of the system clock.
+  Without them the time counts from when the engine gave the unit out until it heard of the end, so give them where one process runs several units one after the other.
+  Where another unit that ran at the same time changed such a place, by its own `changed` or by an output, nobody knows what this one saw: its record is not used, the run says so and names the other unit and the place, and the next run starts it with nothing beside it.
+  So a unit must not wait for something that another unit does, unless it names that one in its `needs`: alone, it waits without an end. With `--jobs 1` it always did.
+  The other unit loses nothing by that, and neither do two units that only write to one place.
+
+An output that is a symbolic link is kept as the link: its text is the output, and the engine never reads through it to keep it, nor writes through it to put it back.
+A link in a directory that is an output is kept the same way.
+Where an output is itself a link, what it leads to is one more question of its unit, `file` or `tree` of the path that the link names from its own directory, as a reader of the output gets that; the unit runs when it is another one.
+Not where the link leads into another output of the same unit, which comes back with it.
+A link that leads nowhere when the unit ends is no output: the unit fails, `it says that it made <path>, which is not there`.
+Whoever reads through a link has a question of its own about the path that it read by.
+A record of an engine before this one has the content behind such a link: while the link leads to that content the unit is kept, and where it does not the unit runs, and nothing is put over the link.
+A link of somebody that stands where the record has a file or a directory looks the same, so the same happens.
+A plug-in that answers `"put"` for that place (`before_put`, below) says that what stands there may go, a link too: the output is put back in place of the link, and never through it.
+A host that puts links into its own cache in place of outputs names that cache's directories (`checkouts` in the Python module's `settle`): such a link is the host's copy of a content and no result of a unit, so a `ran` line's output that is one is kept as the content it leads to, and an output that is not in its place is put back over it.
+
+Before you write the `ran` line of a unit with a `path` output, wait until the clock of each output's file system has moved past the unit's last write.
+To do that, make a file without a name in the output's directory (`O_TMPFILE`) and wait until its change time is later than that of every output.
+Where that cannot be done, wait 10 ms, the longest tick of a kernel's clock.
+A plug-in in Rust can call `incremental::clock::settle`.
+When the line comes, the engine takes the time of each file system that holds an output, and then copies the outputs.
+An output with that time or a later one changed after the unit ended, so the record is incomplete.
+A plug-in that does not wait gets such records too, and its units are not kept; `incremental-engine check` lists them.
+An edit of an output while its own unit runs, before the line, is taken as the unit's result, and each record says so.
+Some file systems give no time to a file without a name, and the store can be on another one; on some the clock moves in steps of 10 ms or more.
+Nothing that units write on such a file system is kept, and the engine says so once in each run.
+
+An output that is put back replaces all that is at its path, so what you add to a directory that is an output is lost.
+Elsewhere the engine removes nothing.
+An output has to be below the project, and no two units can have the same one, or one inside the other.
+If an older result comes back, what a newer run made besides stays where it is, and a unit that lists the directory sees it.
+Where an output can not be put back, as in a directory that the engine may not write, its unit fails without a run, `failed    <unit>: its output <name> can not be put back: <path>: <reason>`; a unit that needs it gets `no run`, and all others go on.
+A plug-in that keeps files of people beside outputs says, before any output of a unit is put back, what happens to each one that is not in its place (the trait's `before_put`, or that of a Python host; a plug-in program has none): `"put"`; `{"refuse": "<words>"}`, where nothing of the unit is put back and it fails with `failed    <unit>: its output <name> is not put back: <words>`; or `{"leave": "<note>"}`, where what is there stays as it is, the engine says the note once in the run, and the unit is kept where it put nothing else back.
+Leave only an output that no unit reads, such as a file that the plug-in writes beside a result for itself: the next run asks again.
+A status says the same as the run, and a unit whose outputs are all in place asks nothing; a plug-in without it gets each output put back.
+
+Stop all work at once when your input ends.
+The engine is gone then, and the next one works in the same directory.
+
+`time_ms` on a unit limits its time.
+A request may take as long as its units together.
+Then the engine kills your program and starts it again, and asks for each unit that had no end alone.
+See to it that what your program started ends with it.
+Where the engine ends your program, it ends each process below it first, by the program `kill`.
+A process that forked twice and was taken in by init is no longer below it and lives on, and so does each one where `kill` is not on `PATH`.
+
+### `differs`: where do two answers differ?
+
+A unit can use a small part of something large: some names of the modules that it imports.
+If each of its names is a question, the engine asks them all again after each change.
+If the whole module is one question, the unit runs for each change in it.
+There is a third way, for which your program says which *keys* a run used, and never what it found under them.
+A key is a pair of numbers that you choose, a kind and a name, such as the hashes of `"type"` and `"Demo.helper"`.
+Two names with one number can cost a run, and never a wrong keep.
+
+- In the list of units, `sees` names what the unit uses in part, in the order in which it looks: `{"unit": "greet", "sees": [{"file": "names.txt"}]}`.
+  A question that comes again counts where it came first.
+  If the unit can see the same thing in several ways, such as with and without its private names, put the way into the question.
+- `views` gives lists a name, and `{"view": "name"}` in a list stands for all that the other list has.
+  So put together once what a module gives to all who import it: the lists of its own imports, and then itself.
+  A name counts in the whole project, for any unit.
+  An answer of yours to a known question can rest on a list too, such as `"rests_on": [{"view": "name"}]`.
+- An entry `[question, answer]` gives a question with its answer.
+  Do that only where the answer cannot change while the engine runs, as for the files of a compiler.
+- In the `ran` line, `used` says which keys the run looked for, also those that it did not find: `"used": {"keys": [[[0], [17, 23]]], "list": false}`.
+  Each group stands for every pair of one of its kinds and one of its names.
+  Say `"list": true` if the run used the list itself: how long it is, or the place of something in it.
+  If you leave `used` out, the run used all.
+
+When something that a unit sees has another answer than its run got, the engine asks under which keys the two give something else:
+
+```json
+{"differs": [{"question": 3, "then": {"answer": "b5bb…", "file": "/store/objects/b5/bb…"}, "now": {"answer": false}}]}
+{"differs": [[[[0], [17]]]]}
+```
+
+The unit runs if its run used one of these keys.
+Name each key that was added, changed **or lost**, and each whose content you cannot compare.
+A side whose `answer` is `false` gave nothing: then name every key of the other side.
+`file` is a file with the content whose digest the answer is, where the engine has it: for an output of a unit, and for a file of the project.
+Say `null` if you do not know, and every key counts.
+Your reply may depend on nothing but the two answers, because the engine keeps it for as long as `version` stays the same.
+
+- A question that joins the list or leaves it gives all its keys.
+- A question that stands on another side of others than before counts where the unit used one of its keys, and one of those others gives a used key with the same name.
+  So let the keys that a unit puts together share their name: with other names, nobody sees that their order changed.
+- If nothing vouches for the content under a key that the run used, say so in `complete`: `differs` cannot show it later, because the answer may stay the same.
+- What only several questions together can answer is no key. Make it a question of your own.
+- Only a run writes a record. If a unit is kept although something that it sees changed, the engine notes that beside the record.
+  `keeps-…` and `differs-…` in the store hold such notes and your replies. They only save time.
+
+`examples/toy.rs` has a unit that does this.
+
+### When there is much to say
+
+- `"takes": 8` in your first line lets the engine have 8 `run` requests open at once, up to its `--jobs`.
+  It may ask an `answer` between them.
+  A request is open until the engine has taken its `done` line, and the engine takes your lines in the order in which you wrote them.
+  Until then, change and delete nothing that its units used: the engine still looks at it for their records.
+  The next request alone does not show that moment, because it can have been on its way when you wrote `done`.
+  Count instead: when `run` request number R comes, the engine has taken at least the first R − `takes` of your `done` lines.
+
+- `{"names": [question, …]}` gives numbers to questions, from 0 on.
+  Later lines can say the number in place of the question.
+  With `"numbers": true` in your first line, the engine does the same.
+  Each side has its own numbers.
+
+- `{"facts": [[question, answer], …]}` gives numbers to facts, from 0 on.
+  `asked` can then hold those numbers.
+
+- With `"askers": true` in your first line, one request can hold the questions of several askers: `{"answer_many": [{"asker": "A", "questions": […]}, …]}`.
+  Give all answers in one `answers` line, those for the first asker first.
+  You can then find them side by side.
+
+- `"places": {"lib": "build/lib"}` in your first line names directories below the project whose path a setting can change.
+  Then name an output there `{"path": ["lib", "words.idx"]}`, and not by its path from the root.
+  If the directory is another one next time, the engine puts the kept output there, and the unit does not run.
+
+### A program that loads the project
+
+If your program loads the whole project before it answers, as a pipeline tool reads its pipeline file, its answers rest on all that the load read, and nobody watches your program in an ordinary run.
+Name a program that loads the project in the same way:
+
+```json
+{"plugin": {"speaks": 3, "name": "toy", "version": "1", "load": {"command": ["toy", "--load"], "leaves_out": [".toy"]}}}
+```
+
+- Then say `{"load": "project"}` among what an answer rests on, where the answer comes from your load.
+  The engine starts the load program under the [general recorder](../observer/README.md), with the variables and in the directory of your program, at the same time as your program, in each run.
+- The load program says the same first line as your program, with the same name and version, then answers `answer` requests until its input ends.
+  It runs no unit and marks nothing, and the engine gives it no `INCREMENTAL_MARK`.
+- Its standard input is the engine's line, as for your program: give a program that the project starts during the load another one, such as `/dev/null`, or it reads the requests.
+- What the load reads at a path of `leaves_out`, or below it, does not count, such as a directory that each run writes to.
+  Nor does what the recorder can't see there, such as whether another process holds a lock on a file, or how much space is free.
+  A path there that an answer names in `rests_on` counts as any other.
+- Once the units ended, the engine asks the load program, in one request, each answer of this run that rests on the load.
+  It compares the answer, or the digest of the value, and not the text or what the answer rests on.
+- What the load read is known only at the end of a run, and nothing keeps it for the next one.
+  So the engine keeps no answer that rests on the load, also not one that rests on it through another answer: each run asks your program each such answer anew.
+- A unit that is kept on an answer that rests on the load stands only where the load holds: each answer is the same, the recorder saw all that the load used, and all of it is still as the load read it, also after a unit wrote it or the engine put an output back.
+  Where the load does not hold, standard error says `load: nothing that rests on it is kept: …` with why, your program starts anew, and the engine decides the units once more: each unit that was kept on the load runs, after what it needs, and each behind it is decided again.
+  A unit that ran before that stays as it ended, unless your program now answers it otherwise because of what another unit made.
+  The load program starts once more beside it and ends before a unit runs. It answers nothing: the engine learns from it only what the load reads.
+- A unit can make a file anew that the load had read before, so what your program answers can come from the old one.
+  Then no further unit starts, the engine waits for those that run, standard error says `load: the units are decided again: …`, and your program loads the project once more in the same run, at most three times.
+  Where that isn't enough, as with a chain of units that each make what the load reads of the next one, the run ends with an error that names the unit and the file, and the code 2. It never ends as a success with a result made from the old file.
+  Only where the load program does not start or end well does nobody know what the load read: then standard error says that nobody can tell, and such a result can stay until the next run.
+  Before your program starts anew, the engine ends the old process and every process that it started, so that a worker of the old one holds no lock that the new one waits for.
+  Each start of your program has to say which plug-in it is within two minutes of its start, or within the seconds that `INCREMENTAL_GREETING_S` says. Else the engine ends that process and ends with an error that names it and which start it was. A load program that does not say it in time is a load that does not hold.
+  An answer that says it is not all, a null, a gap, or a load that fails is such a reason.
+  Where the load program does not start, no unit that rests on the load is kept in that run.
+- Your program may answer and run units from what it read at its start: it starts anew where that may be another thing now.
+  So the engine keeps an answer that does not rest on the load for the next run only where nothing that it rests on changed since that start.
+  A unit that it runs from what it read at its start gives, in `asked`, the answer that it got for each such question, never the question alone.
+  An asker of such a program may not have a standpoint that the engine answers, such as a file: the engine ends with an error that says that it does not support that pairing yet. A standpoint that is a question of your own, `own`, is fine.
+- With `INCREMENTAL_PROFILE`, the counts say how long the engine waited for the load program after the units (`load_wait_ms`) and its CPU time (`load_cpu_ms`).
+- `status` starts no load program, so it cannot know about a unit whose record rests on the load.
+  It says `unknown   <unit>: it rests on the load of the project, which only a run starts`, and a unit behind it waits.
+
+### What does not know where it is
+
+A result can be used in another checkout, and an output in another directory, because a record says what is below a place and not where the place is.
+The places are the root of the project and those that you name in `places`.
+
+This is right only for what does not know where it is.
+So the engine adds the question `{"place": "lib"}`, or `{"place": ""}` for the root, to the record of each unit that shows that it knows:
+
+- one of its questions names a path in the place, or for the root an absolute path in it, also by a symbolic link that leads there;
+- a call of the unit named a file of the place by its whole path, where the engine watched (see below): a path that it read from a file, one that it put together out of pieces, one through `/proc/self/cwd`, one that is not there, and `getcwd`, by which a program asks where it is. What the recorder does to start your program, before it runs, does not count: the path of your program is one of its arguments (below);
+- a process of the unit read `environ`, `maps`, `smaps` or `numa_maps` of itself or of another process of the work in `/proc`, where the engine watched, and the location of the place is in it: in a variable that this process was started with, or as the path of a file that it has mapped, other than its own program;
+- the unit was given a variable that holds the location of the place, where the engine watched: your program started it with one, or a process of the unit started another program with one.
+  The engine sees what each program is started with, and not who reads it, and it doesn't see a variable that a process sets for itself.
+  The variables that the engine gave your program do not count here, with the values that they had, since the next line is about them;
+- the value of a variable that it used, or an argument of your program, holds the location of the place: whoever has that can make a whole path of its own;
+- one of its outputs holds the path in its bytes.
+
+Such a unit runs again when the place is another directory.
+If you hear yourself which unit reads such a variable, by whichever way, name the variable in your first line: `"hears": ["PWD"]`.
+Then the engine doesn't count what holds it, and you name `{"place": ""}` in `asked` for each unit that read it.
+A file that you name in `parts` does not count: you say there which questions stand for it.
+An answer that the engine keeps rests on a place in the same way: where its text, each text in its value or its file holds the location, or where a question that it rests on names a path in the place.
+It is asked again when the place is another directory.
+
+A store that an engine from before this rule wrote holds records that say nothing of whole paths, and the engine cannot tell which checkout wrote one.
+So do not share such a store between two checkouts: begin a new store for that.
+A store that this engine wrote is shared as it stands.
+
+Where the engine does not watch, a whole path reaches your program and not the engine, and only your program can see it.
+A plug-in that watches by a hook of its own has to look for one itself: for a path that its tool gave the kernel, for a program that the unit started, and for code in the unit that the hook does not see.
+
+The engine knows a place by its real path, with no link in it.
+So your program starts in the root by that path, and `PWD` names it, if your program gets `PWD`, also where the engine was started by a link.
+
+The engine cannot see a path that an output holds in another form, such as compressed.
+`incremental-engine check --elsewhere ../copy --store new-store -- my-plugin` finds that.
+It runs all units in the project and in the copy, and compares each output that it would keep there with the one that a run gave.
+Give the copy the same content, and other directories for its outputs if a setting can change them.
+
+## Let the engine see what your units use
+
+With `--watch`, the engine starts your program under the [general recorder](../observer/README.md).
+Your program then says nothing of what a unit used: the engine finds the files, links, directories, absent paths, variables and facts of the machine itself, and `observed_by` is `engine`.
+
+```sh
+incremental-engine run --watch --give HOME --store store --root project -- my-plugin
+```
+
+- Mark where each unit begins and ends: look at `$INCREMENTAL_MARK/begin/<unit>` right before its work and at `$INCREMENTAL_MARK/end/<unit>` right after it, and before you write its `ran` line.
+  Nothing is there, and the look itself is what counts.
+  Write each byte of the unit's name outside `A-Z a-z 0-9 . _ -` as `%XX`.
+  What your program and all that it starts use outside the marks counts for each unit that ends later.
+
+- Do not call the known questions of a unit all (`complete`).
+  A run asks more than you know, such as the libraries of the programs that it starts, and its record would not be used.
+
+- Your program gets `PATH` and the variables that `--give` names, and no other.
+  Nobody sees which unit reads a variable, so each counts for every unit, and so do the arguments of your program.
+  With another list of `--give`, each unit runs once, except if a variable that is not set is the only difference.
+  `--give` works without `--watch` too: your program then also gets only those.
+
+- If your program reads much to find out which units there are, or hands the work to other processes, use `--accept plug-in`.
+  Then what is used outside the marks counts only for the units of the same family: a program that was started, with the processes that it forked and all that these started.
+  What one family hands to another, as an argument, a variable or over a pipe, is on you: ask a question for what matters of it.
+  The arguments of your program do not count then either.
+  `incremental-engine check --beside 20 --watch --accept plug-in …` finds where you did not.
+  It changes 20 files that only your program itself read, one at a time.
+  With each change it asks again all that the records rest on, and prints each answer that changed and does not say that it rests on that file.
+  Then it runs each unit again that was kept, and prints each that gives something else.
+  Each file is once empty and once has one more line, so your program can stop, as it does where the file no longer compiles.
+  If it stops with both, the file is not checked: the command says which files these are and ends with 2.
+  Give it a copy of your project and a store of its own.
+  If it is killed, the next command with that store puts the file back that it had changed, unless somebody edited the file since.
+
+- `parts` works as without `--watch`: a file that you name there goes out of what the engine saw.
+  Whether a link lies at that path still counts, also where nothing lay there when the unit looked and a file lies there now, as with a cache that it wrote itself: the engine is not told who put it there.
+  With `"start": true`, a part goes out only as far as the program used it to start, such as its own file: `[{"files": ["build/unit-test"], "asked": [0], "start": true}]`.
+  For that, the program looks at `$INCREMENTAL_MARK/ready/<unit>` right before the unit's own code begins.
+  A file that is used after that look or open at it, and each file where the look never comes, counts as if you had not named it.
+  Say in `"after"` which questions stand for the bytes of these files, if you can: `"after": [1]`.
+  Then such a file goes out also where the unit used it after that look, and the questions in `after` count for the unit beside those in `asked`.
+  They have to say all that the bytes depend on. If the location of the project is in them, name that too: a unit that read them can know it.
+  If your program makes the marks itself, all that it reads outside the units counts for each later one, and so does the program of another unit.
+  Then no question in `after` helps, so let a process of its own do each unit and make its marks.
+  That holds only for a file that was one and the same at each use: a file that somebody replaced or wrote to counts as if you had not named it.
+  A write of a unit that ran beside this one is one of these, whichever of the two came first.
+  If a process does several units one after another, only the first has a start.
+  If it does several at once, it looks for each, and the start is over at the first look.
+  What lies at the path of such a file goes out too.
+
+  With `"by": ["/usr/local/go/bin/go"]`, a part goes out only as far as these programs used it, such as a compiler's own cache: `[{"files": ["/home/me/.cache/go-build"], "asked": [], "by": ["/usr/local/go/bin/go"]}]`.
+  Each program is a file, and what a process uses is a use by the file that it runs at that moment. So a script is its interpreter, a process that was only forked is still the program that made it, and a program that another one starts has to be named too.
+  A file that any other program used counts as if you had not named it, and so does one that another program used after one of these made it or wrote to it.
+  The record has to have the bytes of each program. It has them if the unit started the program, and if no part leaves its file out.
+  You need `--accept plug-in` for this, and each record says for what you answer.
+  A file that one of these programs opened and handed to another one while it was open counts as its own use.
+  In a record in which something is missing, nothing goes out by its programs: what was not seen can be another program.
+
+  A tool's memory may be left out where it only makes the tool faster.
+  Where it can also hold the result of work that nobody watched, name in `unless` the file that shows it: `"unless": ["/home/me/.cache/go-build/testexpire.txt"]`.
+  `go test` looks at that file before it takes the result of a test from its cache, and the test does not run then, so nobody sees what it would have used.
+  If anything of the unit looked at one of these paths, each file of the part counts that was there when the unit looked, and so do these paths.
+  A file that was not there gave the unit nothing.
+  So the unit did what it does with an empty memory, and the engine saw what it used for that.
+  Such a file goes out if nothing was there at each look of the unit, apart from what the unit made there itself, and if only the programs in `by` looked for it.
+  It counts where a unit that ran beside this one changed anything there, whichever of the two came first.
+  A link at its path and the listing of its directory count as before.
+  Every look counts: by any process, also where nothing is there, and also where the unit made the file itself.
+  If you cannot name such a file, do not use `by` for that memory.
+  You need `--accept plug-in` for this too, and without a watched run such a part takes nothing out.
+
+- A unit for which nothing runs, such as one that only names other units, has no marks.
+  Say `"observed_by": "plug-in"` for it: then your word stands, as without `--watch`.
+  Where a unit was marked, what the engine saw counts, whatever you say.
+
+What the engine could not see is the reason in `complete`, and the record is not used.
+`--accept` accepts such a gap, or a fact of the machine that is not to be compared.
+A gap or a fact is written `<kind>: <text>`, and an accept takes it in one of three ways:
+
+- by its kind alone, such as `--accept moved`;
+- by its very text, such as `--accept "host: cpus"`;
+- by a beginning of its text that ends with `*`, such as `--accept "moved: /proc/meminfo: *"` or `--accept "file: /cache/*"`.
+
+No other beginning counts: `--accept "network: 127.0.0.1:5432"` takes neither `network: 127.0.0.1:5432: …` nor `network: 127.0.0.1:54321: …`.
+An accept that takes nothing in a run while a text begins with it is named at the end of the run, on standard error.
+Each record then has the question `{"accepted": "host: cpus"}` with the text that was taken, and it holds only for a client that still accepts that.
+
+Watching costs time, so it is a choice for each run.
+A run without `--watch` still uses the records of watched runs.
+If your program does not vouch for its units, such a run makes results and no record that can be used.
+It works on Linux with an x86-64 processor.
+
+## See what the engine sees
+
+- `incremental-engine status … -- <plug-in>` says of each unit whether it holds now, and why not.
+  It runs nothing.
+  A unit behind one that has to run only waits, because nobody knows yet if that one's outputs come out equal.
+  Of a unit whose record rests on the load of the project it says `unknown`: only a run starts the load.
+
+- `incremental-engine check … -- <plug-in>` asks your program every question that a kept answer spares it, and prints each answer that is another one now.
+  Run it after an edit, while you write a plug-in: it finds an answer that rests on too little.
+  It can only compare answers that are kept, and an answer is kept once the engine has asked for it, so on a new store run your project twice first.
+  With `--rerun 20` it also runs 20 units again that hold.
+  It prints each that gives something else, with what the new run asked and the record does not have, and withdraws the record.
+
+- `incremental-engine show --store <dir> <unit>` prints the records of a unit with all that it asked, and with what is never compared, such as the other permission bits of a file.
+
+- `--by <name>=<text>`, such as `--by directory=/work/project`, says who made a record, and is no question.
+  A unit kept on a record that was made with another text for a name given now says that text, as in `kept      demo/clean: from directory=/old/project: nothing that it used changed; …`.
+  A name that the record does not have says nothing.
+
+- With `INCREMENTAL_PROFILE=1` in its environment, the engine writes one line at its end on standard error: `{"profile": …}`.
+  It gives the wall time, the engine's CPU time, the CPU time of the plug-in and all that it started, and the largest memory.
+  It splits the time into looks at files, digests of their bytes, reading the records, reading the layers, waiting for the plug-in, and writing to the store.
+  The time that is left is the engine's own comparing.
+  It also says how long the plug-in took to start and to answer each request, with the number of questions.
+  Measure with nothing changed: run twice, and take the second run.
+  `paths_looked_at_again` counts the looks at a path that the run had looked at before: with nothing changed it is 0.
+
+## An edit while a run goes on
+
+`incremental-engine run` looks at each path once while no unit runs, and that look serves each later decision of the run until a unit starts.
+Where the engine puts an output back in its place while no unit runs, it looks again only at the path of that output, above it and below it.
+A link or a mount can lead to the output by another path.
+So before the run ends or a unit starts, the engine finds each answer once more that served on after an output was put back.
+Where one is another answer now, the engine decides all units once more, and from then on it forgets every look at each output that it puts back.
+An edit that somebody makes after the look counts in the next run at the latest: this run may keep a unit on what it saw, and the next run runs it.
+Where a unit read what another one writes and nobody declared that, the two can run in either order, and the result can be out of date as the run ends.
+Then the run ends with one line that says how many such results there are, and of the first three which path to declare and who writes it.
+A host gets all of them in `out_of_date` and can say it in its own way.
+A unit of which the engine knows that it read what is there in the end is not among them, and the exit code is the same as without.
+A file whose times changed and whose bytes, kind, permissions and target did not, as when another environment hard-links it from a shared cache, has not changed.
+A file that somebody has open for writing, such as a database that a notebook uses, does not run its units: only another content does.
+Who has a file mapped in memory can change it without another time, so each run reads such a file once for its decisions, and once more after each unit that had known it before.
+That goes on until a run finds that nobody has it open.
+Three things are not seen: what is written through memory while a unit runs and taken back before the unit ends; what is written so while a unit runs that never used the file before, where the engine does not watch; and, on a file system in memory such as `/dev/shm`, what somebody writes so who opened the file after a run had read it.
+`status` names each such file in a line that begins with `open`.
+A unit whose own output is still open for writing when it ends runs again, as nobody knows what the output will hold.
+`status` looks at each path once as well, since it runs nothing, and so do the reruns of `check`, which the engine starts itself.
+`host` looks anew for each decision: the host runs the units itself.
+
+## The result first, the record afterwards
+
+The recorder makes a run slower.
+With `run --then-record` you do not wait for it.
+The run gives its results without the recorder, and then starts itself once more with it, behind you: in a session of its own, and after all else that wants the processor or the disk.
+Only that second run makes records that are used, so nothing is kept on the word of the first one.
+The run says at its end how many results are not recorded yet, and where the second run writes what it says.
+
+- The next command in the same project ends the recording at once, with all that it started, and then does its own work.
+  What was recorded by then stays, and every other of these units runs again.
+- Where a unit ended in one way without the recorder and in another way with it, the next run says so.
+  One that failed first is not kept as good, though its record says so, and it runs again.
+  An edit between the two runs can be the reason too: the engine does not tell the two apart, and one more run is the price.
+- Your program gets `PATH` and what `--give` names in both runs, or the two would differ for that.
+
+## Running all again
+
+`incremental-engine run --force` runs each unit that it settles, whatever holds, and `status --force` says so of each.
+Where such a unit fails and an earlier result of it still holds, the same content gave a result once and none now.
+Nobody knows which of the two is right, so the engine withdraws the earlier results, says so on standard error, and the next run starts the unit.
+A result of that next run is kept as any other.
+Where something that the unit uses changed meanwhile, or the unit did not run because of another one, the earlier results stay.
+Do not answer `may_keep` with null for this: null means that the unit can never be kept, so it goes into the record of that run, and the next run cannot use that record.
+
+## If something else holds the order
+
+A build tool that decides the order itself calls `incremental-engine host` and writes the `Host` lines of `src/message.rs`.
+It asks which units hold, runs the others, and says what they did in the same `ran` lines.
+A plug-in can answer the questions, or the host gives the answers itself with `found`.
+Without a plug-in, the host has to see to it that its own known questions have the same answers after a run as before it, and in between.
+
+## What is in the store
+
+The store is a directory.
+`records`, `layers` and `stamps` start with their format and the SHA-256 of what follows, and a file with anything wrong in it is not used at all.
+An engine also reads the `records` of the version before its own, so nothing runs because the engine is newer.
+Each question of such a record keeps the meaning that it had there, and one that means something else now counts as changed.
+A unit that is kept by such a record gets one in this version, and records that are older still are not read.
+`objects` holds outputs under the SHA-256 of their content, and the keys that runs used.
+`views` holds the lists of what units saw, each once.
+`withdrawals` holds one numbered file for each time that a record was withdrawn, or that all reuse was switched off or on.
+`incremental-engine withdraw` writes them.
+`stamps` keeps the digest of each file for as long as its time, size and inode stay the same.
+It also keeps each "yes" to a `may` for as long as these, the user (with its groups and capabilities) and the mounts stay the same, so such a question costs no call.
+Another mode, owner or access list moves the time.
+One case is not seen: a link on the way that now leads to the same file by another mount, which may only be read.
+`layers` and `stamps` only save time, and can be deleted at any moment.
+`incremental-engine collect` removes the records that nobody used for 30 days, and the objects that nothing names any more.
+Other engines can use the store meanwhile, and it can be killed at any moment: on the way no result holds that did not hold before.
+It also removes `sets` and `loads`, which older engines kept and this one never reads.
+One engine at most works in a project directory at a time; another one ends with an error.
+Several can share a store.
+A program that writes a file through a memory map may leave its times as they were, and the engine then does not see the change.
+The engine compares file times, so the store and the project have to be on file systems with the same clock.
