@@ -2,6 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -69,5 +74,44 @@ func TestTheWebSearchIsBuiltFromItsSettings(t *testing.T) {
 	}
 	if kinds := websearch.Kinds(); len(kinds) < 3 {
 		t.Errorf("the build holds the kinds %v, want the services and the model's own", kinds)
+	}
+}
+
+// TestABlankSearchKeyFileSendsNoSearch holds the key file DISPATCH_WEB_SEARCH_KEY_FILE names to
+// the rule that a search goes out only with a key: a key file that is empty, holds only blank
+// lines, or is gone answers ErrUnavailable, which a run is told as no web search, and its service
+// is asked nothing. The control is the same service with a key in the file, which it is asked.
+func TestABlankSearchKeyFileSendsNoSearch(t *testing.T) {
+	t.Parallel()
+	var asked atomic.Int32
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	t.Cleanup(service.Close)
+	for name, keyFile := range map[string]string{
+		"empty": writeFile(t, "empty-key", ""),
+		"blank": writeFile(t, "blank-key", " \n\n\t\n"),
+		"gone":  filepath.Join(t.TempDir(), "no-key"),
+	} {
+		provider, err := newWebSearch(webSearchSettings{Kind: "parallel", Endpoint: service.URL, KeyFile: keyFile}, agentloop.Model{})
+		if err != nil {
+			t.Fatalf("build the search with the %s key file: %v", name, err)
+		}
+		if _, err := provider.Search(t.Context(), "the altitude an astrolabe measures"); !errors.Is(err, websearch.ErrUnavailable) {
+			t.Errorf("a search with the %s key file = %v, want ErrUnavailable", name, err)
+		}
+	}
+	if asked.Load() != 0 {
+		t.Fatalf("a search with no key asked its service %d times, want never", asked.Load())
+	}
+	provider, err := newWebSearch(webSearchSettings{Kind: "parallel", Endpoint: service.URL,
+		KeyFile: writeFile(t, "the-key", "the-key\n")}, agentloop.Model{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.Search(t.Context(), "the altitude an astrolabe measures"); err != nil || asked.Load() != 1 {
+		t.Fatalf("the control search with a key = %v, asked %d times; want one search", err, asked.Load())
 	}
 }
