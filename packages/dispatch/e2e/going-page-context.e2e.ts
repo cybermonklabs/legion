@@ -1,10 +1,12 @@
 /** @stack real What the page gives a run of the real server's planner: the issues ticked on a list,
  *  the text selected in a spec with its blocks, and the page a follow-up from the panel is sent on,
- *  with stand-ins for its two models. */
+ *  with stand-ins for its two models; and the Ctrl+K that opens the bar over a selection in an
+ *  editable spec once its address box is open, or at once at a caret. */
 import { createIssue, createProject } from "./api";
-import { blockId, openSpec, selectEditorQuote } from "./editor";
+import { blockId, openSpec, placeCaret, selectEditorQuote } from "./editor";
 import { setDecisions } from "./fake-decider-helpers";
 import { ask, bar, needsStandIns, openBar, planRow } from "./going-plan-helpers";
+import { modKey } from "./keyboard-palette";
 import { sql } from "./psql";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -100,7 +102,13 @@ test("the text selected in a spec reaches the planner with its block, and a foll
 
   await openSpec(page, timetable.key, "The ferry leaves at noon.");
   await selectEditorQuote(page, "leaves at noon");
-  await openBar(page);
+  const mod = await modKey(page);
+  const address = page.getByRole("dialog", { name: "Link address" });
+  await page.keyboard.press(`${mod}+k`);
+  await expect(address, "the address box after the first Ctrl+K over the selection").toBeVisible();
+  await page.keyboard.press(`${mod}+k`);
+  await expect(bar(page), "the bar after the second Ctrl+K").toBeVisible();
+  await expect(address, "the address box after the second Ctrl+K").toBeHidden();
   await ask(page, `close ${work}`);
   expect.soft(sent[0], "the selection and its block, sent from the spec").toMatchObject({
     blocks: [expect.stringMatching(new RegExp(`^dispatch://${timetable.key}/spec#b-${block}$`))],
@@ -139,4 +147,23 @@ test("the text selected in a spec reaches the planner with its block, and a foll
   expect
     .soft(sent[1], "the follow-up carries the page it was sent on, and no earlier selection")
     .toMatchObject({ blocks: [], issue: work, project: "FERRY", selection: "" });
+});
+
+test("with no text selected in an editable spec, one Ctrl+K opens the bar and no address box", async ({
+  page,
+}) => {
+  await createProject({ key: "QUAY", name: "Quay" });
+  const notes = await createIssue({
+    project: "QUAY",
+    spec: "The quay opens at dawn.\n",
+    title: "Quay notes",
+  });
+  await openSpec(page, notes.key, "The quay opens at dawn.");
+  await placeCaret(page, "after", "opens");
+  await page.keyboard.press(`${await modKey(page)}+k`);
+  await expect(bar(page), "the bar after one Ctrl+K at a caret").toBeVisible();
+  await expect(
+    page.getByRole("dialog", { name: "Link address" }),
+    "no address box at a caret"
+  ).toHaveCount(0);
 });
