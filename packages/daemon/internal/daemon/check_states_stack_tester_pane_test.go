@@ -10,8 +10,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const statesTesterPaneStack = "tester-pane"
@@ -79,10 +83,32 @@ func (r *statesProof) prepareStatesTesterPane(target statesPaneTarget) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	p.runtime.dispatchURL, p.runtime.dispatchTokenFile = r.cfg.DispatchURL, r.cfg.DispatchTokenFile
+	p.runtime.dispatchURL = r.dispatch.base
+	p.runtime.environment = append(p.runtime.environment, sharedScratchBroker().withDaemonIdentity([]string{"DISPATCH_TOKEN_BROKER=1"})...)
 	p.runtime.standsIn = func(token claim.Token) bool { return token != p.token }
-	p.call = p.model.arm("Phase: testing.", map[string]any{"op": "handoff_complete", "summary": "Testing is complete.", "verdict": "pass", "report": string(headBody(target.issue.key, "test", target.pull.head))}, true)
+	p.call = p.model.arm(handoffReportMarker, map[string]any{"op": "handoff_complete", "summary": "Testing is complete.", "verdict": "pass", "report": string(headBody(target.issue.key, "test", target.pull.head))}, true)
+	// The pane's harness ends a request after five minutes and sends it again; the cases before this one can take longer.
+	p.call.again = true
 	r.t.Cleanup(p.call.release)
+	if !r.row(statesTesterPaneStack, r.planStatesTester) {
+		r.t.FailNow()
+	}
+}
+
+// planStatesTester leaves the tester as the plan's one open task, so the daemon starts it.
+func (r *statesProof) planStatesTester() {
+	target := r.pane.target
+	r.approveDocuments(target.issue.key, target.issue.checks)
+	c := &statesPublishedRun{statesProof: r, client: r.statesDaemonClient("tester-plan")}
+	if _, err := c.client.PutTaskPlan(r.t.Context(), target.issue.key, workflow.PlanID(target.issue.key, 1),
+		dispatch.TaskPlanWrite{Generation: 1, Source: "default", Group: "owner", Tasks: []dispatch.WorkflowTask{
+			{ID: "work", Role: "implementer", Type: "implementation", Agent: "implementer", Needs: []string{}, Merges: new(false), Repository: target.pull.repo},
+			{ID: "check", Role: "tester", Type: "testing", Agent: "tester", Needs: []string{"work"}, Attests: []string{"work"}, Merges: new(false), Repository: target.pull.repo},
+		}}); err != nil {
+		r.fail("tester-plan", "write the plan of %s: %v", target.issue.key, err)
+	}
+	c.complete(&statesPublishedIssue{statesIssue: &statesIssue{key: target.issue.key}, team: uuid.NewString(),
+		pull: statesPull{repo: target.pull.repo, head: target.pull.head}}, "work")
 }
 
 func (r *statesProof) awaitStatesTesterPane() {
@@ -114,6 +140,9 @@ func (r *statesProof) finishStatesTesterPane() {
 		r.t.Fatal(err)
 	}
 	r.statesTesterCLI("handoff-write", "--issue", issue.key, "--phase", "test", "--body-file", path)
+	if handoffTaskReport(r.t, r.pane.call) == nil {
+		r.fail("tester-completion", "the tester's brief carries no report identity")
+	}
 	r.pane.call.release()
 	result := r.pane.call.awaitResult(r.t, 2*time.Minute)
 	if result.isError {

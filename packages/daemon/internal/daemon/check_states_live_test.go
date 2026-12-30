@@ -27,8 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const statesCasesEnv = "CHECK_STATES_E2E_CASES"
@@ -52,6 +50,7 @@ type statesIssue struct {
 	branch          string
 	links           []string
 	opened          statesPull
+	checks          string
 	tester          bool
 }
 
@@ -253,7 +252,10 @@ func (r *statesProof) setUpDispatch() {
 	t := r.t
 	t.Helper()
 	r.dispatch.user(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Check states live proof"}, http.StatusCreated, nil)
-	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": r.cases[0].Repo}, http.StatusOK, nil)
+	// Dispatch reads a repository's GitHub id when a project names it as its default; any other waits minutes for a later pass.
+	for _, c := range slices.Backward(r.cases) {
+		r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": c.Repo}, http.StatusOK, nil)
+	}
 	base, err := strconv.ParseInt(randomSuffix(t)[:5], 16, 64)
 	if err != nil {
 		t.Fatal(err)
@@ -276,11 +278,46 @@ func (r *statesProof) setUpDispatch() {
 				verification = spec.verification(issue)
 			}
 			r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
-			r.dispatch.user(http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts", map[string]any{"name": "verification.md", "content": verification}, http.StatusCreated, nil)
+			issue.checks = r.writeChecks(created.Key, verification)
 			r.issues[spec.row] = append(r.issues[spec.row], issue)
 			r.note("%s filed %s %q; its seeded pull request is #%d on %s",
 				spec.row, issue.key, issue.title, issue.number, issue.branch)
 		}
+	}
+}
+
+// fileIssue files an issue without the label legion, so the daemon leaves its tasks to the fixture's team.
+func (r *statesProof) fileIssue(title, repo string) string {
+	var created struct {
+		Key string `json:"key"`
+	}
+	r.dispatch.user(http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": r.cfg.Project, "title": title, "repo": repo, "force": true}, http.StatusCreated, &created)
+	if created.Key == "" {
+		r.t.Fatalf("Dispatch created the issue %q with no key", title)
+	}
+	return created.Key
+}
+
+func (r *statesProof) startIssue(key, checks string) {
+	r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "in_progress"}, http.StatusOK, nil)
+	r.approveDocuments(key, r.writeChecks(key, checks))
+}
+
+func (r *statesProof) writeChecks(key, checks string) (document string) {
+	var verification struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	r.dispatch.user(http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
+		map[string]any{"name": "verification.md", "content": checks}, http.StatusCreated, &verification)
+	return verification.Artifact.ID
+}
+
+func (r *statesProof) approveDocuments(key, checks string) {
+	for _, document := range []string{r.dispatch.issue(key).PrimaryArtifactID, checks} {
+		r.dispatch.user(http.MethodPost, "/api/v1/artifacts/"+document+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
 	}
 }
 
@@ -298,20 +335,19 @@ func (r *statesProof) seed() {
 			}
 		}
 	}
-	var engine *workflow.Engine
-	if slices.ContainsFunc(all, func(issue *statesIssue) bool { return issue.tester }) {
-		engine = workflow.New(r.records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
-	}
 	if err := seedTransact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range all {
 			listed := r.dispatch.issue(issue.key)
 			pull := issue.opened
-			seeded, err := seedIssueAt(ctx, tx, r.records, record.Issue{
+			at := phase.Testing
+			if issue.tester {
+				at = phase.Admitted
+			}
+			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: issue.key, Repo: pull.repo, DefaultBranch: "main", GitHubRepo: pull.repo, Tree: issue.key, Project: r.cfg.Project,
-				Title: listed.Title, Phase: phase.Testing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-				Rank: listed.Rank, LastDispatchSeq: listed.LastSeq,
-			}, phase.Testing)
-			if err != nil {
+				Title: listed.Title, Phase: at, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+				Rank: listed.Rank, LastDispatchSeq: listed.LastSeq, HandedOver: issue.tester,
+			}, at); err != nil {
 				return err
 			}
 			if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
@@ -328,11 +364,6 @@ func (r *statesProof) seed() {
 			}
 			if err := r.admit(ctx, tx, issue.key); err != nil {
 				return err
-			}
-			if issue.tester {
-				if err := startRoles(ctx, tx, r.records, engine, seeded, []claim.Role{claim.RoleTester}); err != nil {
-					return err
-				}
 			}
 		}
 		return nil
@@ -351,7 +382,7 @@ func (r *statesProof) seed() {
 			writePrompt(t, r.cfg, token)
 		}
 	}
-	r.note("seeded the daemon's record of %d issues, each in testing on its open pull request", len(all))
+	r.note("seeded the daemon's record of %d issues", len(all))
 }
 
 type statesRowFailed struct{}

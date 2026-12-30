@@ -350,6 +350,13 @@ type statesPublishedLaunch struct {
 func (r *statesProof) publishedStates() {
 	started := time.Now()
 	fmt.Printf("== %s\n", statesPublishedGroup)
+	if r.pane != nil {
+		// These rows read the daemon's starts from the fake runtime, which a daemon beside a real pane does not use.
+		r.d.stop()
+		r.pane = nil
+		rebindHeldPorts(r.t, &r.cfg)
+		r.startDaemon()
+	}
 	c := &statesPublishedRun{statesProof: r, client: r.statesDaemonClient("published-fixture")}
 	base, err := strconv.ParseInt(randomSuffix(r.t)[:5], 16, 64)
 	if err != nil {
@@ -390,29 +397,12 @@ func (r *statesProof) publishedStates() {
 }
 
 func (c *statesPublishedRun) create(title string, reviewed bool, checks string) *statesPublishedIssue {
-	var created struct {
-		Key string `json:"key"`
-	}
-	c.dispatch.user(http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": c.cfg.Project, "title": title, "repo": liveRepo, "force": true}, http.StatusCreated, &created)
-	if created.Key == "" {
-		c.t.Fatalf("Dispatch created the issue %q with no key", title)
-	}
-	c.front.plant(created.Key)
-	c.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress"}, http.StatusOK, nil)
+	key := c.fileIssue(title, liveRepo)
+	c.front.plant(key)
 	c.number++
 	issue := &statesPublishedIssue{team: uuid.NewString(), filed: time.Now(), statesIssue: &statesIssue{
-		key: created.Key, title: title, number: c.number, branch: claim.IssueBranch(created.Key)}}
-	var verification struct {
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-	}
-	c.dispatch.user(http.MethodPost, "/api/v1/issues/"+issue.key+"/artifacts",
-		map[string]any{"name": "verification.md", "content": checks}, http.StatusCreated, &verification)
-	for _, document := range []string{c.dispatch.issue(issue.key).PrimaryArtifactID, verification.Artifact.ID} {
-		c.dispatch.user(http.MethodPost, "/api/v1/artifacts/"+document+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	}
+		key: key, title: title, number: c.number, branch: claim.IssueBranch(key)}}
+	c.startIssue(key, checks)
 	issue.pull = issue.pullAt(issue.head("opened"), time.Now())
 	issue.pull.id, issue.pull.body = int64(issue.number)+10_000_000, statesClaim(issue.key)
 	c.github.pull(issue.pull)
@@ -461,7 +451,7 @@ func statesSlotOf(snapshot dispatch.WorkflowSnapshot, task string) dispatch.Work
 
 func (c *statesPublishedRun) launch(issue *statesPublishedIssue, task string) statesPublishedLaunch {
 	launched := statesPublishedLaunch{task: task, binding: report.Binding{TeamRun: issue.team, BindingID: uuid.NewString(),
-		Session: "published-" + uuid.NewString(), Repository: liveRepo, Revision: issue.pull.head, PullRequest: issue.number}}
+		Session: "published-" + uuid.NewString(), Repository: issue.pull.repository(), Revision: issue.pull.head, PullRequest: issue.number}}
 	c.appWait("published-fixture", func() (bool, string) {
 		slot := statesSlotOf(c.snapshot(issue), task)
 		var err error
@@ -487,10 +477,10 @@ func (c *statesPublishedRun) report(issue *statesPublishedIssue, launched states
 	if report.HandoffPhase(launched.binding.AgentKey) != "" {
 		facts.Body = `{}`
 	}
-	if launched.task == "work" {
-		facts.PullRequest = &report.ResultPullRequest{Repository: liveRepo, Number: issue.number}
-	} else {
+	if launched.binding.AgentKey != string(claim.RoleImplementer) {
 		facts.Verdict = "pass"
+	} else if issue.pull.number != 0 {
+		facts.PullRequest = &report.ResultPullRequest{Repository: issue.pull.repository(), Number: issue.pull.number}
 	}
 	if _, err := c.client.SubmitRunReport(c.t.Context(), issue.key, launched.attempt, report.Submission{
 		Launch: 1, BindingID: launched.binding.BindingID, Session: launched.binding.Session, Facts: facts,
