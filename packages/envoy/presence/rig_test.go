@@ -38,6 +38,8 @@ const subjectsPerPage = natsserver.JSMaxSubjectDetails
 
 const publishBatch = 2000
 
+const askedInASecond = 100
+
 type rig struct {
 	url     string
 	cluster *testnats.Cluster

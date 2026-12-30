@@ -76,7 +76,7 @@ func (kv KeyValue) valuesListed(ctx context.Context, key string) (listed, most i
 	}
 	page, err := decodeSubjectsPage(reply.Data)
 	if err == nil {
-		err = answeredByLeader(page.Cluster, page.Config.Replicas)
+		err = AnsweredByLeader(page.Cluster, page.Config.Replicas)
 	}
 	var stream struct {
 		Config jetstream.StreamConfig `json:"config"`

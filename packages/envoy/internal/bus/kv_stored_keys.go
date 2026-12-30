@@ -286,7 +286,7 @@ func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) 
 		return subjectsPage{}, err
 	}
 	return askLeader(ctx, kv, func(page subjectsPage, err error) bool {
-		return err == nil && answeredByLeader(page.Cluster, page.Config.Replicas) == nil || err != nil && !notTheLeaders(err)
+		return err == nil && AnsweredByLeader(page.Cluster, page.Config.Replicas) == nil || err != nil && !notTheLeaders(err)
 	}, func(ctx context.Context) (subjectsPage, error) {
 		answer, err := kv.requestStream(ctx, subject, request)
 		if err != nil {
@@ -363,7 +363,7 @@ func storedKeys(prefix string, through uint64, read func(offset int) (subjectsPa
 }
 
 func current(page subjectsPage, through uint64) error {
-	if err := answeredByLeader(page.Cluster, page.Config.Replicas); err != nil {
+	if err := AnsweredByLeader(page.Cluster, page.Config.Replicas); err != nil {
 		return fmt.Errorf("%w: %w", ErrKeyListBehind, err)
 	}
 	if page.State.LastSeq < through {
