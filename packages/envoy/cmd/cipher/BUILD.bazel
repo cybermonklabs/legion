@@ -52,6 +52,12 @@ RENEWER = [
 
 _POD_KEY_RETRY = "TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter"
 
+_MANAGED_PERSON_POD_TESTS = [
+    "TestManagedAirlockCommandKeepsTerminalJobControl",
+    "TestManagedAndOrdinaryCommandsUseAirlockTLS",
+    "TestManagedAirlockRelayReadsCurrentPodProof",
+]
+
 _STAMPED_TAG = "legion-envoy-v9.9.9"
 
 go_library(
@@ -487,7 +493,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(ALONE + BACKEND_COUNT + GITHUB_SESSION + LOGIN + RENEWER + [_POD_KEY_RETRY]),
+        anchored(ALONE + BACKEND_COUNT + GITHUB_SESSION + LOGIN + RENEWER + [_POD_KEY_RETRY] + _MANAGED_PERSON_POD_TESTS),
     ],  # keep
     data = _CIPHER_TEST_DATA,  # keep
     embed = [":cipher_lib"],
@@ -876,6 +882,20 @@ go_test_part(
         GITHUB_SESSION_BAZEL_FIXTURE = "1",
     ),
     tags = [],
+)
+
+# keep
+go_test_part(
+    name = "cipher_managed_person_pod_test",
+    size = "small",
+    of = "cipher_test",
+    args = [
+        "-test.run",
+        anchored(_MANAGED_PERSON_POD_TESTS),
+    ],
+    data = _CIPHER_TEST_DATA,
+    deadline = 60,
+    env = _CIPHER_TEST_ENV,
 )
 
 # keep

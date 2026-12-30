@@ -59,6 +59,8 @@ type ExchangeSession struct {
 
 	AdmittedUntil time.Time `json:"-"`
 
+	LegacyOwnerUntil time.Time `json:"-"`
+
 	DelegatingSession string `json:"-"`
 
 	VerifiedIssuer string `json:"-"`
@@ -188,6 +190,7 @@ func (s *ExchangeSession) Clone() oauth2.Session {
 		Registrar:           s.Registrar,
 		ActorPrincipal:      s.ActorPrincipal,
 		AdmittedUntil:       s.AdmittedUntil,
+		LegacyOwnerUntil:    s.LegacyOwnerUntil,
 		Fleet:               s.Fleet,
 		DelegatingSession:   s.DelegatingSession,
 		VerifiedIssuer:      s.VerifiedIssuer,

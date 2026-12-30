@@ -117,9 +117,10 @@ func (c *githubOwnerCache) keep(id int64, fullName, token string, now time.Time)
 // the call the lookup is sent for, and under the value generation's installation of the slot whose
 // token it carries (githubInstallation.valueInstallation), which the forwarded call counts by.
 type githubOwnerLookup struct {
-	s    *Server
-	line func(ownerAsk)
-	call githubCall
+	s             *Server
+	line          func(ownerAsk)
+	call          githubCall
+	verifyHandoff func() error
 }
 
 // ownerAsk records one repository lookup under an installation slot of the bound App.
@@ -159,6 +160,11 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, name
 	for _, value := range installations {
 		call := l.call
 		call.installation = value.valueInstallation
+		if l.verifyHandoff != nil {
+			if err := l.verifyHandoff(); err != nil {
+				return "", err
+			}
+		}
 		status, fullName, rate, err := l.s.askRepositoryOwner(ctx, repositoryID, value.token, call)
 		if l.line != nil {
 			asked := ownerAsk{slot: value.slot, account: value.account, installation: value.installation, repositoryID: repositoryID, status: status, rate: rate}

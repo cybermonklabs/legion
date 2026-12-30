@@ -1,15 +1,20 @@
 package podperson_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 )
 
@@ -49,13 +54,15 @@ func TestReviewTokenCreatesATokenReview(t *testing.T) {
 		_, _ = w.Write([]byte(`{"apiVersion":"authentication.k8s.io/v1","kind":"TokenReview","status":{"authenticated":true,
 			"user":{"username":"` + session + `","uid":"sa-uid","groups":["system:serviceaccounts"],
 			"extra":{"authentication.kubernetes.io/pod-name":["` + adaPodName + `"],"authentication.kubernetes.io/pod-uid":["` + adaPodUID + `"]}},
-			"audiences":["agent-secrets"]}}`))
+			"audiences":["agent-secrets","unrequested"]}}`))
 	})
 	review, err := server.ReviewToken(t.Context(), adaToken, []string{"agent-secrets", "broker-exchange"})
 	if err != nil {
 		t.Fatalf("ReviewToken: %v", err)
 	}
-	if want := (podperson.Review{Authenticated: true, Username: session, PodName: adaPodName, PodUID: adaPodUID}); review != want {
+	want := podperson.Review{Authenticated: true, Username: session, UserUID: "sa-uid",
+		PodName: adaPodName, PodUID: adaPodUID, Audiences: []string{"agent-secrets"}}
+	if !reflect.DeepEqual(review, want) {
 		t.Errorf("ReviewToken = %+v, want %+v", review, want)
 	}
 	if sent.APIVersion != "authentication.k8s.io/v1" || sent.Kind != "TokenReview" || sent.Spec.Token != adaToken ||
@@ -177,4 +184,189 @@ func TestTheAPIServersRefusalsAreUnavailable(t *testing.T) {
 	if _, err := noToken.Pod(t.Context(), "engineering", adaPodName); !errors.Is(err, podperson.ErrClusterUnavailable) {
 		t.Errorf("Pod with no token of the broker's account = %v, want ErrClusterUnavailable", err)
 	}
+}
+
+const (
+	managedTestReservation = "16f8b7b4-20a0-40e1-a729-41cda63bfd44"
+	managedTestSandboxUID  = "sandbox-uid"
+)
+
+func TestManagedPersonalExchangeAttestsTheWatchAssignment(t *testing.T) {
+	t.Parallel()
+	const recorded = "bd32d7c2-9c0c-4a78-874a-3b3f160ea760"
+	for _, row := range []struct {
+		name, podRecord, sandboxRecord, want string
+	}{
+		{"matching Watch IDs", recorded, recorded, recorded},
+		{"before Watch records", "", "", ""},
+		{"only the Pod has the record", recorded, "", ""},
+		{"only the Sandbox has the record", "", recorded, ""},
+		{"Watch records disagree", managedTestReservation, recorded, ""},
+		{"malformed Watch IDs", "invalid", "invalid", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			persons := managedPersonalFixture(t, row.podRecord, row.sandboxRecord, "", "")
+			recipient, err := persons.ManagedRecipient(t.Context(), adaToken, adaPod())
+			if err != nil || recipient == nil || recipient.Owner != "ada@example.com" || recipient.Launcher != "bob@example.com" ||
+				recipient.Session != managedTestReservation || recipient.Parent.UID != managedTestSandboxUID {
+				t.Fatalf("managed login = %+v, %v; want the original owner, launcher, reservation and Sandbox", recipient, err)
+			}
+			person, assignment, err := persons.ManagedForExchange(t.Context(), adaToken, adaPod(), "broker-exchange")
+			if err != nil || person != "ada@example.com" {
+				t.Fatalf("managed exchange = %q, %+v, %v; want the verified launch owner", person, assignment, err)
+			}
+			want := identity.SandboxAssignment{}
+			if row.want != "" {
+				want = identity.SandboxAssignment{UID: managedTestSandboxUID, Session: row.want}
+			}
+			if assignment != want || assignment.Attested(recorded) != (row.want != "") {
+				t.Errorf("managed exchange assignment = %+v; want %+v", assignment, want)
+			}
+			if assignment.Attested(managedTestReservation) {
+				t.Error("managed exchange attested the launch reservation")
+			}
+		})
+	}
+}
+
+func TestManagedPersonalRecipientRejectsAnUnconfiguredPlacementCopy(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, marker, value string
+	}{
+		{"manager UID", "agent-session/placement-manager-uid", "manager-uid"},
+		{"origin", "kueue.x-k8s.io/multikueue-origin", "theorem-multikueue"},
+		{"prebuilt Workload", "kueue.x-k8s.io/prebuilt-workload-name", "some-workload"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			persons := managedPersonalFixture(t, "", "", row.marker, row.value)
+			if recipient, err := persons.ManagedRecipient(t.Context(), adaToken, adaPod()); !errors.Is(err, podperson.ErrManagedPodUnverified) || recipient != nil {
+				t.Fatalf("managed login = %+v, %v; want refusal for a marked placement copy", recipient, err)
+			}
+		})
+	}
+}
+
+type managedFixtureDirectory struct{ *groupstest.Directory }
+
+func (d managedFixtureDirectory) MemberIdentity(group, login string) (string, bool) {
+	if listed, fresh := d.Membership(group, login); listed && fresh {
+		return "12345", true
+	}
+	return "", false
+}
+
+func (d managedFixtureDirectory) VerifyMemberIdentity(_ context.Context, group, login, subject, workspaceID string) (bool, error) {
+	id, fresh := d.MemberIdentity(group, login)
+	return fresh && id == subject && id == workspaceID, nil
+}
+
+func managedPersonalFixture(t *testing.T, podRecord, sandboxRecord, marker, value string) *podperson.Persons {
+	t.Helper()
+	const (
+		namespace    = "engineering"
+		ownerIssuer  = "https://accounts.example.com"
+		namePrefix   = "test-"
+		name         = namePrefix + "ada-16f8b7b420a040e1a72941cda63bfd44"
+		classKey     = "example.com/class"
+		ownerKey     = "example.com/owner"
+		launcherKey  = "example.com/launcher"
+		sessionLabel = "example.com/reservation"
+		admissionAPI = "admissionregistration.k8s.io/v1"
+	)
+	template := func() (map[string]string, map[string]string) {
+		return map[string]string{podperson.OwnerLabel: "ada", sessionLabel: managedTestReservation},
+			map[string]string{classKey: "personal", ownerKey: "ada@example.com", launcherKey: "bob@example.com"}
+	}
+	podLabels, podNotes := template()
+	boxLabels, boxNotes := template()
+	templateLabels, templateNotes := template()
+	if podRecord != "" {
+		podNotes["agent-session/omp-session"] = podRecord
+	}
+	if sandboxRecord != "" {
+		boxNotes[podperson.RecordedSessionAnnotation] = sandboxRecord
+	}
+	switch marker {
+	case "kueue.x-k8s.io/multikueue-origin":
+		boxLabels[marker] = value
+	case "":
+	default:
+		boxNotes[marker] = value
+	}
+	metadata := func(uid string, labels, annotations map[string]string) map[string]any {
+		return map[string]any{"name": name, "namespace": namespace, "uid": uid, "labels": labels, "annotations": annotations}
+	}
+	podMeta := metadata(adaPodUID, podLabels, podNotes)
+	podMeta["ownerReferences"] = []podperson.OwnerReference{{
+		APIVersion: podperson.SandboxAPIVersion, Kind: podperson.SandboxKind, Name: name, UID: managedTestSandboxUID, Controller: true,
+	}}
+	replies := map[string]any{
+		"GET /api/v1/namespaces/engineering/pods/" + name: map[string]any{
+			"kind": "Pod", "metadata": podMeta, "status": map[string]string{"phase": "Pending"},
+		},
+		"GET /apis/" + podperson.SandboxAPIVersion + "/namespaces/engineering/sandboxes/" + name: map[string]any{
+			"apiVersion": podperson.SandboxAPIVersion, "kind": podperson.SandboxKind, "metadata": metadata(managedTestSandboxUID, boxLabels, boxNotes),
+			"spec": map[string]any{"podTemplate": map[string]any{"metadata": map[string]any{"labels": templateLabels, "annotations": templateNotes}}},
+		},
+	}
+	var protection []podperson.ProtectionPin
+	for _, policy := range []string{"launch", "session", "stream"} {
+		binding := policy + "-binding"
+		pin := func(name string) podperson.ResourcePin { return podperson.ResourcePin{Name: name, UID: name + "-uid", Generation: 1} }
+		protection = append(protection, podperson.ProtectionPin{Policy: pin(policy), Binding: pin(binding)})
+		replies["GET /apis/"+admissionAPI+"/validatingadmissionpolicies/"+policy] = map[string]any{
+			"apiVersion": admissionAPI, "kind": "ValidatingAdmissionPolicy", "metadata": pin(policy),
+			"spec": map[string]string{"failurePolicy": "Fail"},
+		}
+		replies["GET /apis/"+admissionAPI+"/validatingadmissionpolicybindings/"+binding] = map[string]any{
+			"apiVersion": admissionAPI, "kind": "ValidatingAdmissionPolicyBinding", "metadata": pin(binding),
+			"spec": map[string]any{"policyName": policy, "validationActions": []string{"Deny"}},
+		}
+	}
+	worker := apiServer(t, func(w http.ResponseWriter, r *http.Request) {
+		key := r.Method + " " + r.URL.Path
+		if key == "POST /apis/authentication.k8s.io/v1/tokenreviews" {
+			var request struct {
+				Spec struct {
+					Token     string   `json:"token"`
+					Audiences []string `json:"audiences"`
+				} `json:"spec"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Spec.Token != adaToken || !slices.Contains(request.Spec.Audiences, "broker-exchange") {
+				t.Error("the worker received an unexpected TokenReview")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"kind":"TokenReview","status":{"authenticated":true,"audiences":["broker-exchange"],
+				"user":{"username":"` + session + `","extra":{"authentication.kubernetes.io/pod-name":["` + name + `"],
+				"authentication.kubernetes.io/pod-uid":["` + adaPodUID + `"]}}}}`))
+			return
+		}
+		if answer, ok := replies[key]; ok {
+			_ = json.NewEncoder(w).Encode(answer)
+			return
+		}
+		t.Errorf("the broker called an unexpected worker path %s", key)
+		w.WriteHeader(http.StatusBadRequest)
+	})
+	rig := newRig()
+	p := rig.persons
+	p.Groups = managedFixtureDirectory{rig.groups}
+	p.LiveVerifiedSubject = func(_ context.Context, login, issuer string) (string, error) {
+		if login == "ada@example.com" && issuer == ownerIssuer {
+			return "12345", nil
+		}
+		return "", nil
+	}
+	p.SubjectReplaced = func(context.Context, string, string, string) (bool, error) { return false, nil }
+	p.Workers = map[string]podperson.ManagedWorker{cluster: {
+		Worker: worker, Manager: worker,
+		Settings: podperson.ManagedSettings{
+			Namespaces: []string{namespace}, Audience: "broker-exchange", NamePrefix: namePrefix,
+			ClassAnnotation: classKey, ClassValue: "personal", OwnerAnnotation: ownerKey, OwnerIssuer: ownerIssuer,
+			LauncherAnnotation: launcherKey, SessionLabel: sessionLabel, Protection: protection, ManagerNamespaces: []string{namespace},
+		},
+	}}
+	return p
 }

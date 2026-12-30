@@ -68,8 +68,5 @@ func runSupervisor(path string, args []string) int {
 		select {}
 	case <-waited:
 	}
-	if status, ok := child.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-		return 128 + int(status.Signal())
-	}
-	return child.ProcessState.ExitCode()
+	return ExitCode(child.ProcessState)
 }

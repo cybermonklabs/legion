@@ -293,7 +293,7 @@ func (h *accessHeld) clear() {
 // (azureExchange.form), taking only the scope and the resource from the command's - and nothing
 // of it reaches the endpoint at all unless it is made at the token authority and as
 // secret.Azure, the application and tenant the name's document names.
-func (s *Server) exchangeToken(info connInfo, r *http.Request, chosen pair, secret requests.AirlockSecret) (document []byte, status int, code, why string) {
+func (s *Server) exchangeToken(info connInfo, r *http.Request, chosen pair, secret requests.AirlockSecret, verifyHandoff func() error) (document []byte, status int, code, why string) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxTokenRequest))
 	if err != nil {
 		return nil, http.StatusBadRequest, codeTokenRequest, "reading this token request's form: " + err.Error()
@@ -332,7 +332,10 @@ func (s *Server) exchangeToken(info connInfo, r *http.Request, chosen pair, secr
 	slot := azureAccessSlot(x)
 	held := s.values.accessFor(info.grant.GrantID, chosen.name, slot)
 	defer s.values.releaseAccess(held)
-	status, answer, err := s.exchangeAt(r.Context(), x.Endpoint, x.form(secret.Slots[requests.SlotAzureFederated]))
+	status, answer, err := s.exchangeAt(r.Context(), x.Endpoint, x.form(secret.Slots[requests.SlotAzureFederated]), verifyHandoff)
+	if errors.Is(err, errHandoffRefused) {
+		return nil, 0, "", ""
+	}
 	if err != nil {
 		return nil, http.StatusBadGateway, codeExchangeFailed, "the exchange of this grant's federated token could not be made at " + x.Endpoint + ": " + err.Error()
 	}
@@ -375,7 +378,7 @@ func (s *Server) exchangeToken(info connInfo, r *http.Request, chosen pair, secr
 // contents are for: the proxy runs in several pods, a command's connections are spread over
 // them, and a pod that could not exchange would have to refuse a placeholder the command was
 // rightly given.
-func (s *Server) azureAccess(ctx context.Context, info connInfo, chosen pair, secret requests.AirlockSecret) (string, error) {
+func (s *Server) azureAccess(ctx context.Context, info connInfo, chosen pair, secret requests.AirlockSecret, verifyHandoff func() error) (string, error) {
 	held := s.values.accessFor(info.grant.GrantID, chosen.name, chosen.slot)
 	defer s.values.releaseAccess(held)
 	held.exchange.Lock()
@@ -406,7 +409,10 @@ func (s *Server) azureAccess(ctx context.Context, info connInfo, chosen pair, se
 		return "", errors.New("the broker released no federated token for " + chosen.name + ", so no access token can be exchanged for it")
 	}
 	// The same form the exchange that minted this slot sent, built from what the slot carries.
-	status, answer, err := s.exchangeAt(ctx, x.Endpoint, x.form(federated))
+	status, answer, err := s.exchangeAt(ctx, x.Endpoint, x.form(federated), verifyHandoff)
+	if errors.Is(err, errHandoffRefused) {
+		return "", err
+	}
 	if err != nil {
 		return "", errors.New("the exchange of this grant's federated token could not be made at " + x.Endpoint + ": " + err.Error())
 	}
@@ -438,12 +444,15 @@ func (s *Server) logExchanged(info connInfo, name, slot, secretType, token strin
 // back or list the names its certificate holds, so an error is answered as upstreamReason writes
 // it, as an upstream failure's is: the refusal line and the answer the command is given repeat
 // it.
-func (s *Server) exchangeAt(ctx context.Context, endpoint string, form url.Values) (int, []byte, error) {
+func (s *Server) exchangeAt(ctx context.Context, endpoint string, form url.Values, verifyHandoff func() error) (int, []byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return 0, nil, errors.New(upstreamReason(err))
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if err := verifyHandoff(); err != nil {
+		return 0, nil, err
+	}
 	answer, err := s.upstream.RoundTrip(request)
 	if err != nil {
 		return 0, nil, errors.New(upstreamReason(err))
