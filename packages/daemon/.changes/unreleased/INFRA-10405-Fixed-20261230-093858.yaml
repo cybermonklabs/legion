@@ -1,9 +1,10 @@
 kind: Fixed
 body: |-
   The controller tick queues no notice for the controller, as INFRA-3570 specifies: the controller
-  gets only its creation, close and priority-change feeds. The tick still logs the slots reading on an
-  `admission: slots reading` line, and the daemon still logs each change of the open capabilities. A
-  tick notice queued before the upgrade is still delivered.
+  gets only its creation, close and priority-change feeds. So no notice carries the tick's held and
+  blocked lists, slots reading or open capabilities any more: `legion state` shows each of them. The
+  tick still logs the slots reading on an `admission: slots reading` line, and the daemon still logs
+  each change of the open capabilities. A tick notice queued before the upgrade is still delivered.
 time: 2026-12-30T09:38:58Z
 custom:
   Issue: INFRA-10405

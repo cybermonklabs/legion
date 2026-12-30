@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -430,13 +432,25 @@ func (r *rig) smokeController(token claim.Token) {
 		r.fails("controller-registration", "the daemon records %s's session as %s, which the listener lists, not %s, the session that held its role",
 			token, registered, session)
 	}
-	enqueueOutbox(r.t, r.st.Pool(), r.records, mustOutboxRow(r.t, r.cfg.Project+"-1", record.ControllerNotice{Kind: record.SlotFreeNotice}, time.Now()))
+	row := mustOutboxRow(r.t, r.cfg.Project+"-1", record.ControllerNotice{Kind: record.SlotFreeNotice}, time.Now())
+	var queued int64
+	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.Enqueue(ctx, tx, row); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select max(id) from outbox where kind = $1 and issue = $2`, string(row.Kind), row.Issue).Scan(&queued)
+	}); err != nil {
+		r.fails("controller-notice", "queue a slot-free wake for %s: %v", token, err)
+	}
 	var wakes []rigNotice
 	if !testwait.Holds(5*time.Minute, 5*time.Second, func() bool {
-		wakes = r.noticesFor(session, string(record.SlotFreeNotice))
+		wakes = slices.DeleteFunc(r.noticesFor(session, string(record.SlotFreeNotice)), func(wake rigNotice) bool {
+			id, _, _, ok := record.ParseOutboxKey(wake.key)
+			return !ok || id != queued
+		})
 		return len(wakes) > 0
 	}) {
-		r.fails("controller-notice", "the listener stored no %s notice for %s's session %s within 5m", record.SlotFreeNotice, token, session)
+		r.fails("controller-notice", "the listener stored no %s notice of outbox row %d for %s's session %s within 5m", record.SlotFreeNotice, queued, token, session)
 	}
 	first := rigEventID(wakes[0].data)
 	if first == "" {
