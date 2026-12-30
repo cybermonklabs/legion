@@ -331,6 +331,52 @@ test("after ArrowUp to the last row and a jump to the end, Enter brings in the f
   }
 });
 
+for (const [way, steps] of [
+  ["a jump to the end", [150]],
+  ["the wheel", [60, 120, 150]],
+] as const) {
+  test(`a scroll by ${way} that brings in a change not yet in view starts the 600 ms wait again: Enter at once approves nothing, Enter 700 ms later approves`, async () => {
+    const bar = openBar();
+    const place = placePlan([140, 140, 140]);
+    try {
+      await planSeen(bar, rowsOf(3));
+      await tick(700, 100);
+      expect(enterHint()).toBe("Enter to see the rest of the plan");
+      for (const top of steps) await scrollTo(top);
+      expect(enterHint()).toBeUndefined();
+      await enter(bar);
+      expect(writes(bar, "PUT", REVIEW)).toEqual([]);
+      expect(runView().scrollTop).toBe(150);
+      await tick(700, 100);
+      expect(enterHint()).toBe("Enter to approve");
+      await enter(bar);
+      expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
+    } finally {
+      place.restore();
+      bar.restore();
+    }
+  });
+}
+
+test("once every change was in view, a scroll back up starts no wait, and Enter at once approves", async () => {
+  const bar = openBar();
+  const place = placePlan([140, 140, 140]);
+  try {
+    await planSeen(bar, rowsOf(3));
+    await scrollTo(150);
+    await tick(700, 100);
+    expect(enterHint()).toBe("Enter to approve");
+    await scrollTo(0);
+    expect(enterHint()).toBe("Enter to approve");
+    await enter(bar);
+    expect(runView().scrollTop).toBe(0);
+    expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
+  } finally {
+    place.restore();
+    bar.restore();
+  }
+});
+
 test("a row that Dispatch changes counts as not yet in view again, and the person's own ticks change nothing of that", async () => {
   const bar = openBar();
   const place = placePlan([140, 140, 140, 140, 140]);

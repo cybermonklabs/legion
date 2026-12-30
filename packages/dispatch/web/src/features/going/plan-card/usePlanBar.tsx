@@ -328,11 +328,17 @@ function seen(marks: Marks | undefined): boolean {
   return marks?.top === true && marks.bottom;
 }
 
-function markRows(view: HTMLElement, marks: Map<number, Marks>): Read {
+interface Looked {
+  readonly fresh: boolean;
+  readonly read: Read;
+}
+
+function markRows(view: HTMLElement, marks: Map<number, Marks>): Looked {
   const place = planView(view);
-  if (place === undefined) return "none";
+  if (place === undefined) return { fresh: false, read: "none" };
   const shows = (y: number) => y >= place.top - 1 && y <= place.bottom + 1;
   let count = 0;
+  let fresh = false;
   for (const element of place.rows) {
     const at = element.getBoundingClientRect();
     const was = marks.get(rowOf(element));
@@ -342,9 +348,10 @@ function markRows(view: HTMLElement, marks: Map<number, Marks>): Read {
     };
     marks.set(rowOf(element), now);
     if (seen(now)) count += 1;
+    if (seen(now) && !seen(was)) fresh = true;
   }
-  if (count === place.rows.length) return "all";
-  return count === 0 ? "none" : "some";
+  if (count === place.rows.length) return { fresh, read: "all" };
+  return { fresh, read: count === 0 ? "none" : "some" };
 }
 
 function lineOf(element: HTMLElement): number {
@@ -353,7 +360,7 @@ function lineOf(element: HTMLElement): number {
 }
 
 function readOn(view: HTMLElement, marks: Map<number, Marks>): boolean {
-  const read = markRows(view, marks);
+  const { read } = markRows(view, marks);
   const place = planView(view);
   const next = place?.rows.find((element) => !seen(marks.get(rowOf(element))));
   if (place === undefined || next === undefined || read === "all") return false;
@@ -545,13 +552,18 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   useLayoutEffect(() => {
     const view = viewRef.current;
     if (view === null || !reviewing) return;
-    const look = () => setRead(markRows(view, marksNow()));
-    look();
-    view.addEventListener("scroll", look, { passive: true });
-    window.addEventListener("resize", look);
+    const look = (moved: boolean) => {
+      const now = markRows(view, marksNow());
+      setRead(now.read);
+      if (moved && now.fresh) live.holdRead();
+    };
+    const moved = () => look(true);
+    look(false);
+    view.addEventListener("scroll", moved, { passive: true });
+    window.addEventListener("resize", moved);
     return () => {
-      view.removeEventListener("scroll", look);
-      window.removeEventListener("resize", look);
+      view.removeEventListener("scroll", moved);
+      window.removeEventListener("resize", moved);
     };
   });
   const enterOnPlan = () => {
