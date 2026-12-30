@@ -2343,9 +2343,10 @@ const pendingRecordsQuery = `select r.id::text, cr.body, cr.created_at from requ
 // transaction beginFenced began.
 //
 // A session name stored before the broker held every writer to exchange.ReceiptSession can be a
-// name Envoy's listener refuses as a target (contracts.ServiceSendTarget). No wake is recorded for
-// it, since every send of it would be refused, and one line (unwakeableSessionMessage) says so
-// once tx has committed.
+// name Envoy's listener refuses as a target (contracts.ServiceSendTarget). No new wake is recorded
+// for it, on either of the broker's paths, and one line (unwakeableSessionMessage) says so once tx
+// has committed. A wake recorded before stays, and is sent on the path it was recorded with. A
+// broker that records no wakes (wake.Wakes.Recording) reads no owed wake and logs no such line.
 func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope, arg any, now time.Time, end requestEnd) (int, error) {
 	defer tx.Rollback(ctx)
 	ended, err := endPendingRequests(ctx, tx, scope, arg, end)
@@ -2353,7 +2354,7 @@ func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope,
 		return 0, err
 	}
 	var unwakeable []endedRequestWake
-	if m.Wakes != nil {
+	if m.Wakes != nil && m.Wakes.Recording() {
 		owed, err := endedRequestWakes(ctx, tx, ended)
 		if err != nil {
 			return 0, err

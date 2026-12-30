@@ -100,8 +100,8 @@ func TestAnExpiryRecordsTheWakeItsSessionIsOwed(t *testing.T) {
 
 // A session name stored before the broker held every writer to exchange.ReceiptSession can be a
 // name Envoy's listener refuses as the target of the broker's receipt: one holding a '.', takeover,
-// or a task subagent address. Each send of a wake to it would be refused, so the expiry records
-// none and logs one line for each such request instead, whether the name is the enrollment's or,
+// or a task subagent address. The expiry records no wake for it, on either of the broker's paths,
+// and logs one WARN line for each such request instead, whether the name is the enrollment's or,
 // for an enrollment that records none, the request's own. A session the listener takes still gets
 // its wake, which shows the read below sees a recorded wake.
 func TestAnExpiryRecordsNoWakeForAStoredSessionTheListenerRefuses(t *testing.T) {
@@ -165,13 +165,51 @@ func TestAnExpiryRecordsNoWakeForAStoredSessionTheListenerRefuses(t *testing.T) 
 			attrs[a.Key] = a.Value.String()
 			return true
 		})
+		if record.Level != slog.LevelWarn {
+			t.Errorf("the line %q for request %s is at %s, want WARN", record.Message, attrs["request"], record.Level)
+		}
 		if attrs["state"] != "expired" {
 			t.Errorf("the line %q names the state %q, want expired", record.Message, attrs["state"])
+		}
+		if _, again := logged[attrs["request"]]; again {
+			t.Errorf("the expiry logged the line %q for request %s more than once", record.Message, attrs["request"])
 		}
 		logged[attrs["request"]] = attrs["session"]
 	}
 	if !maps.Equal(logged, unwakeable) {
 		t.Fatalf("the expiry logged no wake for the requests and sessions %v; want %v", logged, unwakeable)
+	}
+}
+
+// A broker with no wake path, neither its own lane nor a listener, records no wake for any session
+// (wake.Wakes.Recording), so a stored session name the listener refuses costs it no wake either, and
+// it logs no line that says one was left out.
+func TestABrokerThatRecordsNoWakesLogsNoWakeLeftOut(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	m, enrollment, key, _ := newFixture(t)
+	capture := &logtest.Recorder{}
+	m.Log = slog.New(capture)
+	m.Wakes = &wake.Wakes{Pool: m.Store.Pool}
+	m.PendingTTL = -time.Hour
+	if _, err := m.Store.Pool.Exec(ctx, `update enrollments set session_id = 'legacy.dotted' where id = $1`, enrollment); err != nil {
+		t.Fatalf("store the session: %v", err)
+	}
+	req, err := m.Create(ctx, fixturePrincipal(t, m, enrollment), signRequest(t, m, key, "its enrollment's session is legacy.dotted", "DEEL_API_KEY"), "")
+	if err != nil || req.State != "pending" {
+		t.Fatalf("Create = %+v, %v; want it pending", req, err)
+	}
+	if n, err := m.ExpirePending(ctx, time.Now()); err != nil || n != 1 {
+		t.Fatalf("ExpirePending = %d, %v; want the request expired", n, err)
+	}
+	var owed int
+	if err := m.Store.Pool.QueryRow(ctx, `select count(*) from session_wakes`).Scan(&owed); err != nil || owed != 0 {
+		t.Fatalf("session_wakes holds %d rows (%v), want none", owed, err)
+	}
+	for _, record := range capture.Records() {
+		if record.Message == unwakeableSessionMessage {
+			t.Fatalf("a broker that records no wakes logged %q", record.Message)
+		}
 	}
 }
 
