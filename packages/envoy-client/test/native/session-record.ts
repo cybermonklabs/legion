@@ -45,6 +45,7 @@ export class SessionRecord {
     const {
       answered,
       changes: made = [],
+      followsGone,
       list,
       listWasAsked,
       listAskIsOver,
@@ -72,7 +73,7 @@ export class SessionRecord {
         : {
             savedList: {
               at: savedList.at,
-              topics: savedList.topics.filter((topic) => !isRemoved(topic)),
+              topics: savedList.topics.filter((topic) => !followsGone && !isRemoved(topic)),
             },
           }),
       ...(listWasAsked ? { listWasAsked } : {}),

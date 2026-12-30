@@ -253,7 +253,10 @@ for (const stop of ["before", "after"] as const)
 for (const hasBase of [true, false])
   test(`FO5: a quiet session reads once at once after its recovery, and that page ends the mark: ${hasBase ? "with" : "without"} a remembered list`, () => {
     const host = new SessionRecord({ changes: [], isNew: false, savedList });
-    const rig = host.start().answer("list", stored(10n)).answer("mail", page([copy(1)]));
+    const rig = host
+      .start()
+      .answer("list", stored(10n))
+      .answer("mail", page([copy(1)]));
     host.saveAll(rig);
     host.handle(rig, "m1");
     ack(rig);
@@ -283,3 +286,17 @@ for (const hasBase of [true, false])
     rig.advance(rig.now + 60_000);
     expect(rig.calls("mail")).toHaveLength(reads + 4);
   });
+
+test("FO4: a program that stops once the host has saved that its follows are gone follows none of them after the start", () => {
+  const host = new SessionRecord({ changes: [], isNew: false, savedList });
+  const first = host.start().answer("list", stored(10n)).answer("mail", page());
+  host.saveAll(first);
+  beat(first, { log_id: "l2" });
+  first.answer("list", { status: "no_list" });
+  host.saveAll(first);
+  first.event({ kind: "whole", words: "not-known" }).run();
+  expect(host.save(first).followsGone).toBe(true);
+  const rig = host.start().answer("list", { status: "no_list" });
+  host.saveAll(rig);
+  expect(rig.last("list").request).toMatchObject({ request: { whole: true, add: [] } });
+});
