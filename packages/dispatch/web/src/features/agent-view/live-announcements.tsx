@@ -54,14 +54,14 @@ function waitingQuestions({ historyMessages, messages, results }: AgentConversat
       : message.parts.flatMap((part) => {
           if (part.type !== "tool-call") return [];
           const answered = results[part.toolCallId] !== undefined;
+          const streaming = message.streaming === true;
           if (readAgentStreamToolKind(part.kind) !== "question") {
-            const streaming = message.streaming === true;
             const drawn = askQuestionOf(part.toolName, part.argsText, answered, streaming);
             return drawn === undefined ? [] : [part.toolCallId];
           }
           const status = readAgentStreamToolStatus(part.status) ?? "in_progress";
           const waits = status === "pending" || status === "in_progress";
-          return waits && !answered ? [part.toolCallId] : [];
+          return waits && !answered && !streaming ? [part.toolCallId] : [];
         })
   );
 }
@@ -69,7 +69,8 @@ function waitingQuestions({ historyMessages, messages, results }: AgentConversat
 function newsBetween(
   before: Seen,
   conversation: AgentConversation,
-  asked: ReadonlySet<string>
+  asked: ReadonlySet<string>,
+  endedTurn: string | undefined
 ): News {
   const now = seenOf(conversation);
   const ended = new Map<string, { state: EndedState; title: string }>();
@@ -92,9 +93,20 @@ function newsBetween(
     ended,
     turnEnded:
       turn?.running === true &&
+      (turn.turnId === undefined || turn.turnId !== endedTurn) &&
       now.turn !== undefined &&
       (!now.turn.running || now.turn.turnId !== turn.turnId),
   };
+}
+
+function refreshed(news: News, { subagents }: AgentConversation): News {
+  const ended = new Map(news.ended);
+  for (const { id, state, title } of subagents?.subagents ?? []) {
+    if (!ended.has(id)) continue;
+    if (state === "completed" || state === "failed") ended.set(id, { state, title });
+    else ended.delete(id);
+  }
+  return { ...news, ended };
 }
 
 function merged(earlier: News | null, later: News): News {
@@ -120,12 +132,7 @@ function wordsOf(
   if (waitingQuestions(conversation).some((id) => news.asked.has(id))) {
     words.push("The agent is waiting for your answer.");
   }
-  const states = new Map(conversation.subagents?.subagents.map(({ id, state }) => [id, state]));
-  const ended = [...news.ended].flatMap(([id, child]) => {
-    const { title } = child;
-    const state = states.get(id) ?? child.state;
-    return state === "completed" || state === "failed" ? [{ state, title }] : [];
-  });
+  const ended = [...news.ended.values()];
   if (ended.length > 2) {
     const tally = (["completed", "failed"] as const)
       .map((state) => [ended.filter((child) => child.state === state).length, state] as const)
@@ -168,6 +175,7 @@ export function useLiveAnnouncement(
     awaitsPlan: false,
     awaitsSubagents: false,
     conversation,
+    endedTurn: undefined as string | undefined,
     lastCurrent: undefined as string | undefined,
     pending: null as News | null,
     prefix,
@@ -216,7 +224,9 @@ export function useLiveAnnouncement(
       planKnown: before.planKnown && !takesPlan,
       subagentsKnown: before.subagentsKnown && !takesSubagents,
     };
-    const news = newsBetween(known, conversation, asked);
+    const news = newsBetween(known, conversation, asked, held.endedTurn);
+    if (news.turnEnded) held.endedTurn = before.turn?.turnId;
+    if (held.pending !== null) held.pending = refreshed(held.pending, conversation);
     const speak = (said: News): boolean => {
       const { current, words } = wordsOf(said, held.conversation, held.lastCurrent);
       if (words.length === 0) return false;

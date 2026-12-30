@@ -344,6 +344,36 @@ test("a subagent that finished during the pause and left the list before it ende
   expect(heard()).toEqual(["Current to-do: Write the importer.", "Subagent Child: failed."]);
 });
 
+test("a subagent whose end changed during the pause is said with its last state, though it left the list", async () => {
+  await liveView();
+  live(plan(2, "Write the parser"));
+  live(subagents(3, { Child: "running", Other: "running" }));
+  const heard = listen();
+  await onFakeClock(async () => {
+    live(plan(4, "Write the importer"));
+    live(subagents(5, { Child: "completed", Other: "completed" }));
+    live(subagents(6, { Child: "failed", Other: "incomplete" }));
+    live(subagents(7, {}));
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual(["Current to-do: Write the importer.", "Subagent Child: failed."]);
+});
+
+test("a turn's end that a replay after a reconnect brings again is said once", async () => {
+  await liveView([said("Ready.", 1_000, 1), running(2)]);
+  const heard = listen();
+  await onFakeClock(async () => {
+    live(idle(3));
+    replay([said("Ready.", 1_000, 1), running(4)]);
+    live(idle(5));
+    await tick(ANNOUNCE_GAP_MS);
+    live(running(6, "turn-2"));
+    live(idle(7));
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual([TURN_ENDED, TURN_ENDED]);
+});
+
 test("a turn that ends is said once, and a turn that keeps running says nothing", async () => {
   await liveView([said("Ready.", 1_000, 1), running(2)]);
   const heard = listen();
@@ -398,6 +428,16 @@ test("an older plugin's ask call, which has no kind, is said when the page draws
     v: 1,
   });
   await screen.findByText("Question from the agent");
+  expect(heard()).toEqual([QUESTION]);
+});
+
+test("a question that the agent still writes is said once it is whole", async () => {
+  await liveView();
+  const heard = listen();
+  const written = question(2, "ask-1", 2_000);
+  live({ ...written, message: { ...written.message, streaming: true } });
+  expect(heard()).toEqual([]);
+  live(question(3, "ask-1", 2_000));
   expect(heard()).toEqual([QUESTION]);
 });
 
