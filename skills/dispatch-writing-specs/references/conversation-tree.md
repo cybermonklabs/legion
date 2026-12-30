@@ -30,30 +30,29 @@ Give `--revision` as your last read or write printed it; on 409 `NODE_CHANGED`, 
    Outside a check's fields, write no file path, function name or test name.
 
 3. **Ask a few questions at a time.** Keep at most three of your questions open, and ask first the ones whose answers decide the most.
-   With three open, hold the next question until the person answers one, however long that takes.
+   With three open, hold the next until the person answers one.
    Propose nothing that an unanswered question decides until the person answers it, and put no vague word or step in a requirement or check in place of that answer.
    Ask each question by itself, under the answer or post that raised it.
-   A question in the tree goes to a person, so `skill://asking-well`, `skill://plain-words` and `skill://dispatch-decision-support` bind it. Do their fresh reader's work yourself, because the person waits: check that it asks one thing, also in each option, in the person's words and with no node address, defines each other term, and holds nothing the person does not need to answer it.
-   When the person's own words answer an open question of yours, close it with `dispatch resolve-ask` and the reason "Answered in <the address of their words>", and propose the requirement under those words. Ask there only what stays open; never ask the person to answer the question too.
-   Meanwhile, do work that needs no answer.
+   A question in the tree goes to a person, so `skill://asking-well`, `skill://plain-words` and `skill://dispatch-decision-support` bind it. Do their fresh reader's work yourself, because the person waits: check that it asks one thing, also in each option, in the person's words with no node address, defines each other term, and holds nothing else.
+   When the person's own words answer an open question of yours, close it with `dispatch resolve-ask` and the reason "Answered in <the address of their words>", and propose the requirement under those words. Ask there only what stays open, never the answered question.
 
 4. **Propose a requirement when an answer, or a post that plainly states an outcome, settles it.** Propose it at once, under those words.
    When an open question of yours decides a part of it, wait for that answer, then propose it under the answer and name the earlier words with `--informed-by`.
    Write one outcome in one plain sentence, with a second only to make it exact. Each other outcome, case or option is its own requirement: one command, one requirement.
-   Keep at most one of your requirements waiting under each answer or post: propose its next once the person accepts, edits or rejects that one.
+   Keep at most one of your requirements, new or changed, waiting under each answer or post: propose its next once the person accepts, edits or rejects that one.
    Write requirement and check text in `skill://asd-ste100`'s strict mode.
    A requirement is a sentence of the spec: it stands alone in the Spec view, with no word about questions, answers or this conversation, and no part still open.
    When a post's outcome rests on questions you ask under it, propose no requirement that sums it up beside them.
    When a later answer makes an accepted requirement wrong or out of date, change its text and each of its checks that the change makes wrong, and write one line under it that says what changed and that it waits for the person again.
 
-5. **Propose its checks once the person accepts it.** Propose one check at a time: in `--text` what it shows, in `--run` the command or the named tests that run it, even tests not yet written, in `--surface` where it looks (`browser`, `cli` or `api`), and in `--negative-control` (Fails when) a fault that, traced through the check, makes it fail. Give `--when` only for a check that need not pass before merge.
+5. **Propose its checks once the person accepts it.** Propose one check at a time: in `--text` what it shows, in `--run` the command or the tests that run it, also tests not yet written, in `--surface` where it looks (`browser`, `cli` or `api`), and in `--negative-control` (Fails when) a fault that, traced through the check, makes it fail. Give `--when after_merge` only for a check that cannot run before the merge.
    When one pull-request CI job runs the check, name that job in `--ci-check` in place of `--run`, never `ci-ok`.
    For each requirement, propose its next check once the person accepts or edits the one before; after a rejection, follow step 6.
    Its checks are enough when each outcome and limit it states has a check that fails without it; propose no more.
 
 6. **Take up a rejection.** Wait for the person's reason under the rejected node.
    Propose a corrected requirement or check under the reason, or ask there.
-   When the person reopens an accepted node with no reason under it, write nothing under it: it waits for them again.
+   When the person reopens an accepted node with no reason, write nothing: it waits for them again.
    If it still waits once all else is accepted, ask under it what must change.
 
 7. **Follow the person.** When the person writes at another place in the tree, go on from that place.
@@ -71,10 +70,11 @@ Once each requirement is accepted and has its accepted checks, and none of your 
 1. Have one fresh subagent read the Spec and Verification views, or the same nodes in `dispatch read --issue KEY --view conversation`, for gaps and contradictions.
    Drop each finding the tree shows false or the person's answer decides.
    Take the others to the person in the tree: a question when they must choose, else a proposal, never a report.
-   When one shows that an accepted check would pass under its `--negative-control`, or no longer fits its requirement, change its words and that field, one check at a time, and write the line of step 4 under it.
-   Go on below once the condition above holds again.
-2. Put one line in the issue's `spec.md` that links to the issue's Spec view, `<Dispatch base URL>/issues/KEY/spec`. Put no other text in `spec.md`.
+   When one shows that an accepted check would pass under its `--negative-control`, or no longer fits its requirement, change its words and that field, one check at a time as in step 5, and write the line of step 4 under it.
+   Go on once that condition holds again.
+2. Make the issue's `spec.md` one line that links to its Spec view, `<Dispatch base URL>/issues/KEY/spec`, and nothing else.
 3. Request one approval: `dispatch request-approval --issue KEY --summary S`. In S, give the number of requirements and checks, and the link to the Spec view.
 4. Register the spec step of the issue's design gate on that version of `spec.md`.
 
+When the person asks to approve sooner, ask nothing more: propose at once each check that an accepted requirement lacks, then do steps 2 to 4.
 After the approval, act on a new or changed requirement or check only once the person has accepted it.
