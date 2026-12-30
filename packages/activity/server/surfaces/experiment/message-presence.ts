@@ -394,12 +394,22 @@ const proofColumns: Record<string, readonly string[]> = {
   coverage: ["source", "host", "complete_through"],
 };
 
-function proofTablesPresent(db: Database) {
-  const column = db.query<{ name: string }, [string]>("SELECT name FROM pragma_table_info(?)");
-  return Object.entries(proofColumns).every(([table, wanted]) => {
-    const names = new Set(column.all(table).map(({ name }) => name));
-    return wanted.every((name) => names.has(name));
-  });
+/**
+ * Whether this model has the tables and columns of the message proofs below. Each item read builds
+ * all three proofs for its missing calls, so the check is one statement that a caller runs once and
+ * passes to each, not one per table and proof.
+ */
+export function proofTablesPresent(db: Database) {
+  const names = new Map<string, Set<string>>();
+  for (const { table, name } of db
+    .query<{ table: string; name: string }, [string]>(
+      "SELECT t.value AS 'table', c.name FROM json_each(?1) t JOIN pragma_table_info(t.value) c"
+    )
+    .all(JSON.stringify(Object.keys(proofColumns))))
+    names.set(table, (names.get(table) ?? new Set()).add(name));
+  return Object.entries(proofColumns).every(([table, wanted]) =>
+    wanted.every((name) => names.get(table)?.has(name))
+  );
 }
 
 function checkedAlias(alias: string) {
@@ -418,9 +428,13 @@ function checkedAlias(alias: string) {
  * window, and every `transcripts` coverage row of its host is complete through `$to`. Without
  * this model's tables, it is `0`.
  */
-export function idleModelCostSql(db: Database, alias: string): string {
+export function idleModelCostSql(
+  db: Database,
+  alias: string,
+  present = proofTablesPresent(db)
+): string {
   const a = checkedAlias(alias);
-  if (!proofTablesPresent(db)) return "0";
+  if (!present) return "0";
   return `(EXISTS (
     SELECT 1 FROM generation imc_g
     JOIN experiment_message_read imc_r ON imc_r.generation_id = imc_g.id
@@ -443,9 +457,13 @@ export function idleModelCostSql(db: Database, alias: string): string {
  * window from `$from` to `$to`, or one with no time. A session it gives 1 has messages, so a
  * cost with no model call is unknown for that cause. Without this model's tables, it is `0`.
  */
-export function messagesInWindowSql(db: Database, alias: string): string {
+export function messagesInWindowSql(
+  db: Database,
+  alias: string,
+  present = proofTablesPresent(db)
+): string {
   const a = checkedAlias(alias);
-  if (!proofTablesPresent(db)) return "0";
+  if (!present) return "0";
   return `(EXISTS (
     SELECT 1 FROM generation mw_g
     JOIN experiment_message_read mw_r ON mw_r.generation_id = mw_g.id
@@ -466,9 +484,13 @@ export function messagesInWindowSql(db: Database, alias: string): string {
  * prove them, else NULL. Such a session is in no census, so neither proof above holds for it, and
  * these words say why. Without this model's tables, it is `NULL`.
  */
-export function messagesUnprovenSql(db: Database, alias: string): string {
+export function messagesUnprovenSql(
+  db: Database,
+  alias: string,
+  present = proofTablesPresent(db)
+): string {
   const a = checkedAlias(alias);
-  if (!proofTablesPresent(db)) return "NULL";
+  if (!present) return "NULL";
   return `(SELECT mu_u.reason FROM generation mu_g
     JOIN experiment_message_read mu_r ON mu_r.generation_id = mu_g.id
     JOIN surface_preparations mu_p ON mu_p.surface = '${experimentMessageSurface}'

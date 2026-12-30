@@ -53,7 +53,12 @@ import {
 } from "./contract";
 import { readGraded } from "./graded";
 import { readMerges, time } from "./merges";
-import { idleModelCostSql, messagesInWindowSql, messagesUnprovenSql } from "./message-presence";
+import {
+  idleModelCostSql,
+  messagesInWindowSql,
+  messagesUnprovenSql,
+  proofTablesPresent,
+} from "./message-presence";
 import { experimentSurface, hourMs, readToolWindow, timedCallsThrough } from "./storage";
 import type { ExperimentRead } from "./window";
 
@@ -264,6 +269,7 @@ export function* readMissingCallGaps(
          FROM ids d JOIN (SELECT i.host, i.session_id, ${checks} FROM (${periods}) i) c
            USING (host, session_id)
          GROUP BY d.host, d.session_id`;
+  const proofs = proofTablesPresent(db);
   // A tool call can follow its model turn across the window edge. Look one hour back for it.
   // When both call records are absent, only complete message evidence of inactivity proves $0.
   for (const { host, sessionId, role, ...facts } of db
@@ -281,9 +287,9 @@ export function* readMissingCallGaps(
     >(
       `${ids}, calls AS MATERIALIZED (${calls})
        SELECT i.host, i.session_id AS sessionId, i.role, i.tools,
-         CASE WHEN NOT i.tools THEN ${idleModelCostSql(db, "i")} ELSE 0 END AS idle,
-         CASE WHEN NOT i.tools THEN ${messagesInWindowSql(db, "i")} ELSE 0 END AS messages,
-         CASE WHEN NOT i.tools THEN ${messagesUnprovenSql(db, "i")} END AS unproven
+         CASE WHEN NOT i.tools THEN ${idleModelCostSql(db, "i", proofs)} ELSE 0 END AS idle,
+         CASE WHEN NOT i.tools THEN ${messagesInWindowSql(db, "i", proofs)} ELSE 0 END AS messages,
+         CASE WHEN NOT i.tools THEN ${messagesUnprovenSql(db, "i", proofs)} END AS unproven
        FROM calls i
        WHERE (i.tools AND NOT i.modelBefore) OR (NOT i.tools AND NOT i.model)`
     )
