@@ -23,9 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -1623,5 +1625,66 @@ func TestConversationSaysWhoClosedAnAskWithNoAnswer(t *testing.T) {
 	}
 	if nodes[answered.ID].Answer == nil {
 		t.Errorf("the answered ask lost its answer")
+	}
+}
+
+func TestConversationKeepsWhenAnAnswerWasFirstGivenWhileItChanges(t *testing.T) {
+	t.Parallel()
+	c := newCVSeed(t, "CVFST", "An answer that changed")
+	ask := c.ask("Which format does the export use?", cvAt(1), "CSV", "JSON")
+	c.place(graphstore.KindAsk, ask.ID, graphstore.KindIssue, c.issue)
+	nodes := func() map[string]displaymodel.IssueTreeNode {
+		t.Helper()
+		read := map[string]displaymodel.IssueTreeNode{}
+		for _, node := range c.readAll("alice") {
+			read[node.ID] = node
+		}
+		return read
+	}
+	answerOf := func(step string) displaymodel.IssueTreeAnswer {
+		t.Helper()
+		node := nodes()[ask.ID]
+		if node.Answer == nil {
+			t.Fatalf("%s: the ask carries no answer: %+v", step, node)
+		}
+		return *node.Answer
+	}
+	change := func(from time.Time, selected string) time.Time {
+		t.Helper()
+		given := apiform.Timestamp(from)
+		return apitest.AnswerAskForChange(t, c.handler, ask.ID, "alice", selected, &given).Answer.At
+	}
+
+	first := apitest.AnswerPartAsk(t, c.handler, ask, "alice", []string{"CSV"}, "CSV, one file a day.").Answer.At
+	requirement := c.node(cvNode{kind: "requirement", parentKind: graphstore.KindAsk, parentID: ask.ID, at: time.Now().UTC(),
+		text: "Export the orders as CSV.", rank: "a0"})
+	if answer := answerOf("the first answer"); !answer.At.Equal(first) || !answer.FirstAt.Equal(first) {
+		t.Fatalf("the first answer reads at %v and first_at %v, want both %v", answer.At, answer.FirstAt, first)
+	}
+	changed := change(first, "JSON")
+	answer := answerOf("the changed answer")
+	if !answer.At.Equal(changed) || !answer.FirstAt.Equal(first) || !changed.After(first) {
+		t.Fatalf("the changed answer reads at %v and first_at %v, want at %v, the change, and first_at %v, the first answer",
+			answer.At, answer.FirstAt, changed, first)
+	}
+	if made := nodes()[requirement].MadeAt; made == nil || !made.After(answer.FirstAt) || made.After(answer.At) {
+		t.Fatalf("the requirement written under the first answer was made at %v, want after first_at %v and before at %v",
+			made, answer.FirstAt, answer.At)
+	}
+
+	reopen := asks.Reopened()
+	reopen.Who, reopen.At = model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC()
+	apitest.SettleAskAsTheCatchUp(t, c.database, ask.ID, reopen)
+	if reopened := nodes()[ask.ID]; reopened.Answer != nil {
+		t.Fatalf("the ask opened again carries an answer %+v", reopened.Answer)
+	}
+	anew := apitest.AnswerPartAsk(t, c.handler, ask, "alice", []string{"CSV"}, "CSV after all.").Answer.At
+	if answer := answerOf("the answer after the ask opened again"); !answer.At.Equal(anew) || !answer.FirstAt.Equal(anew) {
+		t.Fatalf("the answer given after the ask opened again reads at %v and first_at %v, want both %v, not the first answer %v",
+			answer.At, answer.FirstAt, anew, first)
+	}
+	last := change(anew, "JSON")
+	if answer := answerOf("the new answer changed"); !answer.At.Equal(last) || !answer.FirstAt.Equal(anew) {
+		t.Fatalf("the new answer, changed, reads at %v and first_at %v, want at %v and first_at %v", answer.At, answer.FirstAt, last, anew)
 	}
 }

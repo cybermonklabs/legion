@@ -195,11 +195,15 @@ type IssueTreeOn struct {
 }
 
 // IssueTreeAnswer is the current answer of an ask: the person who gave it, with the agent that
-// gave it for them in By's act, when, the labels of the options it chose, [] for none, and its
-// words, null for none. TextTree is the words' display tree under `Dispatch-Trees: 1`.
+// gave it for them in By's act, when (At, the time of its latest change), the labels of the options
+// it chose, [] for none, and its words, null for none. FirstAt is the time of the first answer the
+// ask holds since it last held none: equal to At where the answer never changed, and the time of
+// the new first answer where the ask opened again and was answered anew. TextTree is the words'
+// display tree under `Dispatch-Trees: 1`.
 type IssueTreeAnswer struct {
 	By       model.Actor `json:"by"`
 	At       time.Time   `json:"at"`
+	FirstAt  time.Time   `json:"first_at"`
 	Selected []string    `json:"selected" nullable:"false"`
 	Text     *string     `json:"text"`
 	TextTree DisplayTree `json:"text_tree,omitempty"`
