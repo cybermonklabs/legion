@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -111,6 +112,7 @@ func TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership(t *testing.T)
 			if tc.unlabeled {
 				labels = []string{}
 			}
+			var freshHistoryReads atomic.Int32
 			cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 				w.Header().Set("Content-Type", "application/json")
 				if cutoverSnapshot(req, key) {
@@ -125,20 +127,27 @@ func TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership(t *testing.T)
 					return true
 				}
 				if after := req.URL.Query().Get("after"); req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues/"+key+"/events" && after != "" {
-					if tc.fresh {
-						t.Errorf("fresh queued todo made an unnecessary history request: %s", req.URL)
-						_ = json.NewEncoder(w).Encode([]json.RawMessage{})
-						return true
-					}
-					revision, err := strconv.ParseInt(after, 10, 64)
+					cursor, err := strconv.ParseInt(after, 10, 64)
 					if err != nil {
 						t.Errorf("invalid event page cursor %q: %v", after, err)
 						w.WriteHeader(http.StatusBadRequest)
 						return true
 					}
+					if tc.fresh {
+						read := freshHistoryReads.Add(1)
+						want := root.LastDispatchSeq
+						if read == 2 {
+							want = revision - 1
+						}
+						if read > 2 || cursor != want {
+							t.Errorf("fresh queued todo made an unexpected history request %d at cursor %d", read, cursor)
+							w.WriteHeader(http.StatusBadRequest)
+							return true
+						}
+					}
 					page := make([]json.RawMessage, 0, len(history))
 					for _, event := range history {
-						if event.Seq > revision {
+						if event.Seq > cursor {
 							page = append(page, event.raw())
 						}
 					}
@@ -168,6 +177,9 @@ func TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership(t *testing.T)
 				}
 			} else if err != nil {
 				t.Fatal(err)
+			}
+			if tc.fresh && freshHistoryReads.Load() != 2 {
+				t.Errorf("fresh queued todo made %d history requests, want the two reads around the reload revision", freshHistoryReads.Load())
 			}
 			local := r.recorded(key)
 			if tc.ordinaryEdit != "" {
