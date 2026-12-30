@@ -63,7 +63,9 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 	}
 	project := r.PathValue("key")
 	ctx := r.Context()
+	stop := core.AuthTimeOf(ctx).Span()
 	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, s.Deps.Store.Pool, project, run.Repository)
+	stop()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
