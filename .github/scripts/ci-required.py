@@ -55,7 +55,11 @@ GAZELLE_INPUTS = (
 
 DEMOTION_EXCEPTIONS = set()
 
+ENVOY = 'packages/envoy'
 DISPATCH = 'packages/envoy/internal/dispatch'
+DEAD_CODE = ENVOY + '/checks/dead-code'
+SUBJECT_ORDER = ENVOY + '/checks/subject-order'
+IMPORT_RULE = {'subject_order_test', 'subject_order_darwin_test', 'subject_order_windows_test'}
 FENCE = DISPATCH + '/legion/fencemodel'
 OUTBOX = DISPATCH + '/outbox'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
@@ -159,6 +163,10 @@ def owners(base, head):
     return changed_inputs(base, head)[:5]
 
 
+def within(package, tree):
+    return package == tree or package.startswith(tree + '/')
+
+
 def related_targets(changed, definitions, script_tests):
     targets = {}
     if script_tests:
@@ -170,8 +178,13 @@ def related_targets(changed, definitions, script_tests):
     if 'packages/envoy/natsgrant' in changed:
         targets['packages/envoy/infra/core'] = {'core_test'}
         targets['packages/envoy/infra/gcp'] = {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'}
-    if 'tests/models' in changed or any(name == OUTBOX or name.startswith(OUTBOX + '/') for name in changed):
+    if 'tests/models' in changed or any(within(name, OUTBOX) for name in changed):
         targets[OUTBOX] = PUBLISH_ORDER
+    if any(within(name, ENVOY) and not within(name, ENVOY + '/infra') for name in changed):
+        targets[SUBJECT_ORDER] = IMPORT_RULE
+        targets[DEAD_CODE] = {'deadcode_test'}
+    if any(within(name, tree) for name in changed for tree in (ENVOY + '/cmd/dispatch', DISPATCH)):
+        targets[DEAD_CODE] = {'deadcode_test', 'unused_test'}
     for package in targets.keys() & definitions.keys():
         if definitions[package] not in ('100644', '100755'):
             sys.exit(f'No regular BUILD file for related package {package!r}')

@@ -1320,6 +1320,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The file has golangci-lint read generated files, which it otherwise skips.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
+- Dispatch's server gains no dead code: `bazel test //packages/envoy/checks/dead-code:deadcode_test //packages/envoy/checks/dead-code:unused_test` fails on it.
+  Both checks read the build with no tag and without the test files, so code that only a test or a file under `testhooks` uses counts as dead.
+  `deadcode` names each function of the server that no program of `_PROGRAMS` (`checks/dead-code/BUILD.bazel`) can reach.
+  A new program that imports the server goes into that list, unless it is itself a test, CI or seed program.
+  golangci-lint's `unused` reads each package of the server alone and names what the package itself never uses, such as an unexported constant, field or function.
+  Both leave out generated files.
+  `_PENDING` in the same file lists the packages whose dead code is still on `main`: a line goes with the last finding of its package, and none is added.
+  `bazel build //packages/envoy/checks/dead-code:deadcode //packages/envoy/checks/dead-code:unused` writes every finding, those of the pending packages too, to one file for each tool.
+
 - Dispatch's API is composed from one module list, `internal/dispatch/app/modules.go`, and each route is declared by exactly one module.
   The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
   No layer of an API route's chain that admits, hides or refuses a request chooses by the route's name: a choice made by a route's identity is a fact on its declaration, and a fact that follows from the shape of its path is derived from the path in one place.
