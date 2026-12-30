@@ -245,14 +245,15 @@ func searchAsOfMatchedTextsForWorkers(texts store.TextVersions, kinds SearchKind
 }
 
 const (
-	searchWordsPlan      = `set local enable_seqscan = off`
-	searchWordsPlanReset = `set local enable_seqscan to default`
+	searchWordsPlan      = `set local enable_seqscan = off; set local work_mem = '64MB'`
+	searchWordsPlanReset = `set local enable_seqscan to default; set local work_mem to default`
 )
 
 var searchWordsWorkersPlan, searchWordsWorkersPlanReset = func() (string, string) {
 	set, reset := []string{}, []string{}
 	for _, setting := range []struct{ name, value string }{
 		{"enable_seqscan", "off"},
+		{"work_mem", "64MB"},
 		{"max_parallel_workers_per_gather", "2"},
 		{"parallel_setup_cost", "10"},
 		{"parallel_tuple_cost", "0"},
