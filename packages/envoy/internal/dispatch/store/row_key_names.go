@@ -182,13 +182,16 @@ type itemNames struct {
 	sessions      map[string]projectSet
 	ids           map[[16]byte]projectSet
 	shared        map[[16]byte][]projectSet
+	agentFiles    map[[16]byte]bool
 	pullRequests  map[string]projectSet
 	sets          [][]string
 	numbersOfSets map[string]projectSet
 }
 
 func (n *itemNames) set(projects ...string) projectSet {
-	projects = slices.Compact(slices.Sorted(slices.Values(slices.DeleteFunc(projects, func(project string) bool { return project == "" }))))
+	projects = slices.Compact(slices.Sorted(slices.Values(slices.DeleteFunc(projects, func(project string) bool {
+		return project == "" || project == NobodyTarget || project == EveryProjectTarget
+	}))))
 	text := strings.Join(projects, "\x00")
 	if number, known := n.numbersOfSets[text]; known {
 		return number
@@ -200,7 +203,7 @@ func (n *itemNames) set(projects ...string) projectSet {
 
 func readItemNames(ctx context.Context, q Queryer, catalog map[string]namesTable, page int) (*itemNames, error) {
 	names := &itemNames{projects: map[string]projectSet{}, issues: map[string]projectSet{}, sessions: map[string]projectSet{},
-		ids: map[[16]byte]projectSet{}, shared: map[[16]byte][]projectSet{}, pullRequests: map[string]projectSet{}, numbersOfSets: map[string]projectSet{}}
+		ids: map[[16]byte]projectSet{}, shared: map[[16]byte][]projectSet{}, agentFiles: map[[16]byte]bool{}, pullRequests: map[string]projectSet{}, numbersOfSets: map[string]projectSet{}}
 	addID := func(id, project string) {
 		if key, ok := parseUUID(id); ok {
 			set := names.set(project)
@@ -218,7 +221,7 @@ func readItemNames(ctx context.Context, q Queryer, catalog map[string]namesTable
 		}
 		key := table.primary[0]
 		var add func(name, project string)
-		project := "''"
+		project, agentFile := "''", "false"
 		switch {
 		case name == "projects":
 			project, add = "t."+quoted(key), func(name, project string) { names.projects[name] = names.set(project) }
@@ -231,13 +234,21 @@ func readItemNames(ctx context.Context, q Queryer, catalog map[string]namesTable
 			}
 		case table.home != "" && table.typeOf(key) == "uuid":
 			add = addID
+			if name == "artifacts" {
+				agentFile = "t.project_key is null"
+			}
 		default:
 			continue
 		}
 		if table.home != "" && project == "''" {
 			project = "coalesce(t." + quoted(table.home) + ", '')"
 		}
-		if err := readPages(ctx, q, table, project+", '{}'::text[], false, null::text", page*4, func(row namesRow) { add(row.key[0], row.home) }); err != nil {
+		if err := readPages(ctx, q, table, project+", '{}'::text[], "+agentFile+", null::text", page*4, func(row namesRow) {
+			add(row.key[0], row.home)
+			if id, ok := parseUUID(row.key[0]); ok && row.closed {
+				names.agentFiles[id] = true
+			}
+		}); err != nil {
 			return nil, fmt.Errorf("read the items of %s: %w", name, err)
 		}
 	}
@@ -548,7 +559,11 @@ func namesIn(row []byte, names *itemNames) ([]foundName, error) {
 		for _, id := range idInText.FindAllString(value, -1) {
 			if key, ok := parseUUID(id); ok {
 				if projects, known := names.ids[key]; known {
-					add(place, "id", projects, names.shared[key]...)
+					kind := "id"
+					if names.agentFiles[key] {
+						kind = "agent file"
+					}
+					add(place, kind, projects, names.shared[key]...)
 				}
 			}
 		}
