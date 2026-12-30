@@ -24,7 +24,7 @@ import {
   askUnsnoozeRequest,
   NetworkError,
 } from "../../api/client";
-import { asksWaitingCountQuery, inboxQuery, whoAmIQuery } from "../../api/queries";
+import { inboxQuery, myInboxCountQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { AskSnooze, DispatchEvent, InboxRow } from "../../api/types";
 import { ACTION_BOUND_MS, pressLive, pressOfWrite } from "../../components/focus-place";
@@ -814,7 +814,7 @@ test("a settled snooze reads the reader's ask counts again, taken or refused, an
   );
   const hook = renderHook(
     () => ({
-      count: useQuery(asksWaitingCountQuery()).data,
+      count: useQuery(myInboxCountQuery()).data?.asks_waiting,
       many: useAskSnoozeMany(),
       one: useAskSnooze("ask-1"),
     }),

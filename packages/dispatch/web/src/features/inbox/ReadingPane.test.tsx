@@ -32,7 +32,7 @@ import {
   answerIssueComments,
 } from "../../__tests__/send-answers";
 import { ApiError, answerAskRequest, api } from "../../api/client";
-import { inboxQuery, issueDocumentAsksQuery, myAsksKey } from "../../api/queries";
+import { inboxQuery, issueDocumentAsksQuery, myAsksKey, myInboxKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
@@ -1903,6 +1903,7 @@ test("an approval of two documents answers the ask at the revision shown", async
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
     const expected = [
       myAsksKey,
+      myInboxKey,
       ["inbox"],
       ["asks", "CORE-1"],
       ["issue", "CORE-1"],
@@ -1971,6 +1972,7 @@ test("an Inbox approval refreshes the project document list and reference card",
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
     const expected = [
       myAsksKey,
+      myInboxKey,
       ["inbox"],
       ["projects"],
       projectList,

@@ -32,6 +32,7 @@ import {
 } from "./inbox-threads";
 import { chooseView, drawnIds, openField } from "./inbox-view";
 import { pressOnceTheShellListens } from "./keyboard";
+import { inboxRead } from "./pick-writes";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -622,18 +623,13 @@ test("after a refused refresh of the replies, the Project list says its rows did
   try {
     const page = await context.newPage();
     let refuse = false;
-    await page.route("**/api/v1/me/inbox/dismiss", async (route) => {
-      if (route.request().method() === "POST") refuse = true;
-      await route.fallback();
-    });
-    await page.route("**/api/v1/me/replies**", (route) =>
-      refuse && route.request().method() === "GET"
-        ? route.fulfill({ json: { code: "TEST_REFUSED" }, status: 403 })
-        : route.fallback()
+    await page.route(inboxRead, (route) =>
+      refuse ? route.fulfill({ json: { code: "TEST_REFUSED" }, status: 503 }) : route.fallback()
     );
     await page.goto("/");
     const rows = page.locator("[data-inbox-row]");
     await expect(rows).toHaveCount(2);
+    refuse = true;
     const review = await createIssue({ project: "REVD", title: "Review queue" });
     await seedCommentThread(review.key, "Who reviews next?", "Bob does.");
     await rows.last().getByRole("checkbox").check();
@@ -642,9 +638,11 @@ test("after a refused refresh of the replies, the Project list says its rows did
       .getByRole("button", { name: "Dismiss selected threads" })
       .click();
     await expect(
-      page.getByRole("alert").filter({ hasText: "Could not load your replies." })
+      page.getByRole("alert").filter({
+        hasText: "Could not refresh your inbox. Showing what was last loaded.",
+      })
     ).toHaveCount(1);
-    await expect(rows).toHaveCount(0);
+    await expect(rows).toHaveCount(1);
     const options = await openField(page, "project");
     await page.getByRole("combobox", { name: "Search project" }).fill("REVD");
     await expect(options.getByRole("option")).toHaveCount(0);
