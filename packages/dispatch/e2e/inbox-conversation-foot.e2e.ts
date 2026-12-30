@@ -1512,7 +1512,9 @@ for (const config of [
       await scrollReplies(card, opened.spare);
       await box.click();
       await page.keyboard.type("Mine: the lease goes back at once.");
-      await foot(card).getByRole("button", { exact: true, name: "Reply" }).click();
+      await foot(card)
+        .getByRole("button", { name: /^(Reply|Send)$/ })
+        .click();
       await expect(box, "the reply is sent").toHaveValue("");
       await expect
         .poll(async () => (await drawnReplies(card)).order[0], {

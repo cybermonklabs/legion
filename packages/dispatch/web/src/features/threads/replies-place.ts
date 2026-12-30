@@ -80,20 +80,22 @@ function placeToOpenAt(replies: HTMLElement, order: ThreadOrder, sent: boolean):
   };
 }
 
-function heightAbove(reply: Element | undefined, first: Element | undefined): number {
-  if (reply === undefined || first === undefined) return 0;
-  return reply.getBoundingClientRect().top - first.getBoundingClientRect().top;
+interface ReadersPlace {
+  readonly atNewest: boolean;
+  readonly reply: Element | undefined;
+  readonly top: number;
 }
 
-function showedTheStartOf(
-  replies: HTMLElement,
-  reply: Element | undefined,
-  landedAbove: number
-): boolean {
-  return (
-    reply === undefined ||
-    reply.getBoundingClientRect().top - landedAbove >= replies.getBoundingClientRect().top - 1
+function readersPlace(replies: HTMLElement): ReadersPlace {
+  const edge = replies.getBoundingClientRect().top;
+  const reply = [...replies.querySelectorAll(REPLY)].find(
+    (one) => one.getBoundingClientRect().bottom > edge
   );
+  return {
+    atNewest: replies.scrollTop <= REPLIES_TOP_ROOM,
+    reply,
+    top: reply === undefined ? 0 : reply.getBoundingClientRect().top - edge,
+  };
 }
 
 export function useRepliesPlace(
@@ -120,6 +122,10 @@ export function useRepliesPlace(
     readonly order: ThreadOrder;
   }>({ count, open: false, order });
   const held = useRef<HeldPlace | null>(null);
+  const stood = useRef<ReadersPlace | null>(null);
+  if (open && order === "newest" && count > placed.current.count && area.current !== null) {
+    stood.current = readersPlace(area.current);
+  }
   // biome-ignore lint/correctness/useExhaustiveDependencies: `unread` is a trigger: the commit that marks the unread replies can come after the conversation opens and change no size, and the effect then finds the first of them in the page
   useLayoutEffect(() => {
     const was = placed.current;
@@ -144,13 +150,15 @@ export function useRepliesPlace(
     }
     const landed = count - was.count;
     if (landed > 0 && order === "newest") {
-      const drawn = [...replies.querySelectorAll(REPLY)];
-      const above = heightAbove(drawn[landed], drawn[0]);
-      if (mine || showedTheStartOf(replies, drawn[landed], above)) {
+      const before = stood.current;
+      if (mine || before === null || before.atNewest) {
         hold(() => showNewest(replies, order));
         return;
       }
-      replies.scrollTop += above;
+      if (before.reply?.isConnected === true) {
+        const top = before.reply.getBoundingClientRect().top - replies.getBoundingClientRect().top;
+        replies.scrollTop += top - before.top;
+      }
     } else if (landed > 0) {
       const drawn = [...replies.querySelectorAll(REPLY)];
       if (mine || showsTheEndOf(replies, drawn.at(-landed - 1))) {
