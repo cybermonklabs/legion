@@ -100,7 +100,7 @@ export async function prepareJudgePacket(
     throw new Error("The Dispatch item revision moved before judgement");
   }
   if (item.kind === "questions") item.evidence_at = decisionEvidenceCut(item);
-  else if (!job.standalone) item.evidence_at = undefined;
+  job.work.arrived = item.arrived;
   const facts = await dispatchFacts(item, owner);
   const argument = await dispatchArgument(item);
   const binding = { source: item.item, id: item.id, field: "argument" };
@@ -146,7 +146,9 @@ export async function prepareJudgeInputs(
 ) {
   const { item, facts, withheld } = await readJudgeFacts(job);
   const instructionsAsOf =
-    !job.standalone && item.kind === "questions" ? undefined : item.evidence_at;
+    !job.standalone && (item.kind === "questions" || item.kind === "approvals")
+      ? undefined
+      : item.evidence_at;
   await Promise.all([
     writeFile(
       join(directory, "facts.json"),

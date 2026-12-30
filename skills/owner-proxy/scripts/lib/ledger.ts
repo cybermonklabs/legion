@@ -104,7 +104,7 @@ export function createLedger(backend: LedgerBackend): Ledger {
       const entry = parseEntry(input);
       const history = entry.item ? await readDays() : [];
       const first = history.find((record) => sameItem(record, entry));
-      const day = (entry.arrived ?? first?.arrived ?? first?.at ?? entry.at).slice(0, 10);
+      const day = (first?.arrived ?? first?.at ?? entry.arrived ?? entry.at).slice(0, 10);
       for (let attempt = 0; attempt < 5; attempt++) {
         const snapshot = await backend.read(day);
         if (options?.ifRunning && stopIsCurrent(await readDays())) {

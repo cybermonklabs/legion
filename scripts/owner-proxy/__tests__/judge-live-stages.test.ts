@@ -27,6 +27,7 @@ const hold = {
 const fixtures: {
   name: string;
   currentTitle: string;
+  createdAt?: string;
   label: string;
   lateHold: boolean;
   holdQuote?: string;
@@ -41,6 +42,7 @@ const fixtures: {
   },
   {
     name: "later issue title",
+    createdAt: "2026-01-01T23:00:00.000Z",
     currentTitle: sensitive,
     label: "Keep the existing queue",
     lateHold: false,
@@ -119,7 +121,8 @@ test.each(fixtures)(
           id: askId,
           issue_key: "TEST-42",
           kind: "question",
-          created_at: arrived,
+          created_at: fixture.createdAt ?? arrived,
+          edited_at: fixture.createdAt ? arrived : null,
           question: sensitive,
           options: [{ label: fixture.label }, { label: "Use a new queue" }],
         },
@@ -210,7 +213,8 @@ import { startJudge, judgeDirectory } from ${JSON.stringify(join(lib, "judge-run
 const config = loadConfig(${JSON.stringify(config)});
 const ledger = openLedger(config.ledger);
 const found = await ledger.append(newEntry({ type:"found", kind:"questions", item:${JSON.stringify(item)},
-  project:"TEST", revision:null, mode:"shadow", arrived:${JSON.stringify(arrived)}, state:"open",
+  project:"TEST", revision:${JSON.stringify(fixture.createdAt ? arrived : null)}, mode:"shadow",
+  arrived:${JSON.stringify(fixture.createdAt ?? arrived)}, state:"open",
   session:"fixture-session", actor:"fixture-parent" }));
 const keepAlive = setTimeout(() => { throw new Error("Judge did not return"); }, 20_000);
 try {
@@ -247,6 +251,7 @@ try {
       const [, , before, final] = rows;
       expect(before.verdict_before).toMatchObject(answer);
       expect(final.verdict_before_hash).toBe(before.verdict_before_hash);
+      expect(final.arrived).toBe(arrived);
       const firstPacket = reads.find(
         (read: { name: string }) => read.name === "owner_proxy_facts"
       ).value;

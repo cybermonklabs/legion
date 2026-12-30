@@ -1,3 +1,4 @@
+import { approvalArrival } from "./approval-arrival.ts";
 import type { Kind } from "./config.ts";
 import { type DispatchAskTarget, dispatchAskTarget, dispatchGet, readAsk } from "./dispatch-ask.ts";
 import { field, stringField } from "./json.ts";
@@ -54,31 +55,39 @@ function listedDocuments(approval: unknown): DispatchItem["documents"] {
 
 export async function describeDispatchItem(item: string, get = dispatchGet): Promise<DispatchItem> {
   const target = dispatchAskTarget(item);
-  const { ask } = await readAsk(target, get);
-  const arrived = stringField(ask, "created_at");
-  if (Number.isNaN(Date.parse(arrived))) throw new Error("The arrival time is unreadable");
-  const edited = typeof ask.edited_at === "string" ? ask.edited_at : null;
-  const evidence_at = ask.state === "answered" ? (edited ?? arrived) : undefined;
-  if (ask.kind === "question") {
-    return {
-      ...target,
-      item,
-      kind: "questions",
-      arrived,
-      revision: edited,
-      documents: [],
-      evidence_at,
+  const { ask, document } = await readAsk(target, get);
+  if (ask.kind === "approval") {
+    const documents = listedDocuments(ask.approval);
+    const revision = {
+      documents: documents
+        .map(({ artifact_id, version }) => ({ artifact_id, version }))
+        .sort((a, b) => a.artifact_id.localeCompare(b.artifact_id)),
     };
+    const scope = target.issue
+      ? `/issues/${target.issue}`
+      : `/artifacts/${stringField(document, "id")}`;
+    const arrived = await approvalArrival(`/api/v2${scope}/events`, target.id, documents, get);
+    return { ...target, item, kind: "approvals", arrived, revision, documents, evidence_at: arrived };
   }
-  if (ask.kind !== "approval")
+  if (ask.kind !== "question")
     throw new Error("Dispatch did not return a question or approval request");
-  const documents = listedDocuments(ask.approval);
-  const revision = {
-    documents: documents
-      .map(({ artifact_id, version }) => ({ artifact_id, version }))
-      .sort((a, b) => a.artifact_id.localeCompare(b.artifact_id)),
+  const created = stringField(ask, "created_at");
+  if (Number.isNaN(Date.parse(created))) throw new Error("The arrival time is unreadable");
+  const edited = typeof ask.edited_at === "string" ? ask.edited_at : null;
+  const arrived = [edited, ask.asked_of_at].reduce<string>(
+    (latest, time) =>
+      typeof time === "string" && Date.parse(time) > Date.parse(latest) ? time : latest,
+    created
+  );
+  return {
+    ...target,
+    item,
+    kind: "questions",
+    arrived,
+    revision: edited,
+    documents: [],
+    evidence_at: ask.state === "answered" ? arrived : undefined,
   };
-  return { ...target, item, kind: "approvals", arrived, revision, documents, evidence_at };
 }
 
 function readOptions(ask: Record<string, unknown>): { label: string; description: string }[] {
