@@ -35,7 +35,7 @@ var whatIsNoGate = map[string][]string{
 	"the handler goes on to use what it reads, and an access clause only bounds it": {
 		"github.(*Server).githubAccount", "api.(*server).issueChildBranch", "core.(*Server).IssueCoverage", "api.(*server).issueEventBasis",
 		"core.(*Server).readDuplicateCandidates", "core.(*Server).readEventPage", "api.(*server).readGoingRunWithPlan", "api.(*server).readIssueDetails",
-		"api.(*server).readIssueParts", "core.(*Server).ReadOwnerAskRows", "core.(*Server).ReadPersonNodes", "core.(*Server).RelatedSearch", "api.(*server).resolveCheck",
+		"api.(*server).readIssueParts", "core.(*Server).ReadOwnerAskRows", "core.(*Server).ReadPersonNodes", "core.(*Server).RelatedSearch", "api.(*server).resolveCheckRows",
 		"api.(*server).undoGoingEffects", "api.WaitingPairs", "core.ReadIssueWriteRows", "core.relatedMatchKeywords", "core.sendAskDetails",
 		"deliveryrank.(*Loaded).readInputs", "deliveryrank.(*rankExplanation).readDone", "deliveryrank.readClosure", "deliveryrank.readStackLending",
 		"goingplan.readGoingPlan", "goingrun.LockOwned", "refs.IssueDescendants", "refs.loadArtifactNodes", "refs.loadCommentNodes",
