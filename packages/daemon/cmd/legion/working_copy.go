@@ -103,8 +103,7 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 					return workspace.RunCommand(bounded, procgroup.NoReaper, budget, started, env, dir, nil, args)
 				}
 			}
-			run := runIn(ws.environ)
-			start.Environ, start.RunIn = ws.environ, runIn
+			run := workspace.RunPastUnreachedRoutes(start.Log, git, ws.environ, runIn)
 			create := func(repo, ref, commit string) (bool, error) {
 				gh, ok := lookpath.On(ws.getenv("PATH"), "gh")
 				if !ok {

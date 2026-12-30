@@ -481,20 +481,13 @@ type reviewFetch struct {
 	deadline time.Time
 }
 
-// reviewNegotiatedFetchError is a failed fetch that offered a negotiation tip. When the commits are
-// still absent, fetchAbsentCommits fetches again without the tip, unless the fetch failed in its
-// transport (transport, reviewTransportFailure): the tip does not cause that, and a failure on the
-// network already ran its retries.
 type reviewNegotiatedFetchError struct {
 	err       error
 	transport bool
 }
 
-// reviewTransportFailure says whether the fetch that finished as result failed in its transport,
-// not in its negotiation: on the network (transientCloneFailure), or at an HTTP status, which curl
-// reports in words it does not translate (statusFailure).
 func reviewTransportFailure(result Result) bool {
-	return transientCloneFailure(result) || statusFailure.MatchString(result.Stderr)
+	return transientCloneFailure(result) || statusFailure.MatchString(result.Stderr) || containsAny(result.Stderr, gitHubRefusals)
 }
 
 func (e *reviewNegotiatedFetchError) Error() string { return e.err.Error() }
