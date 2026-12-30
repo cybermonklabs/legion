@@ -57,6 +57,34 @@ const readResult = (timestamp: number, toolCallId: string, ...content: unknown[]
   toolName: "read",
 });
 
+const shellEvent = (timestamp: number, ...content: unknown[]) => ({
+  content: [{ text: "!open screen.png", type: "text" }, ...content],
+  id: `e${timestamp}`,
+  origin: "Oh My Pi shell command",
+  role: "event",
+  timestamp,
+});
+
+const generatedResult = (timestamp: number, toolCallId: string, ...images: unknown[]) => ({
+  content: [{ text: "Generated 1 image(s):\n  /tmp/picture.png", type: "text" }],
+  details: { imageCount: images.length, images, model: "image-1" },
+  isError: false,
+  role: "toolResult",
+  timestamp,
+  toolCallId,
+  toolName: "generate_image",
+});
+
+const deviceResult = (timestamp: number, toolCallId: string, ...images: unknown[]) => ({
+  content: [{ text: "Generated 1 image(s):\n  /tmp/picture.png", type: "text" }],
+  details: { xdev: { device: "generate_image", inner: { imageCount: images.length, images } } },
+  isError: false,
+  role: "toolResult",
+  timestamp,
+  toolCallId,
+  toolName: "write",
+});
+
 function listed(frames: readonly AgentStreamFrame[]): readonly AgentStreamImage[] {
   for (const frame of frames.toReversed()) {
     if (frame.kind === "message" && frame.message.images !== undefined) return frame.message.images;
@@ -371,5 +399,206 @@ describe("an image in an Oh My Pi conversation", () => {
       now.mockRestore();
       yielded.mockRestore();
     }
+  });
+
+  test("a picture of a row the session keeps outside a message is listed on that row and read from the transcript", async () => {
+    const { published, stream } = harness();
+    const data = png(400);
+    const row = shellEvent(10, image(data));
+    const transcript: unknown[] = [row];
+    stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) });
+    stream.noteViewer();
+    stream.record(SUBJECT, row, false, undefined, "journal");
+
+    const frame = published.at(-1);
+    expect(frame?.kind === "message" && frame.message.parts).toContainEqual({
+      text: PICTURE_PLACEHOLDER,
+      type: "text",
+    });
+    const [only] = listed(published);
+    expect(only).toMatchObject({ bytes: 400, mimeType: "image/png" });
+    expect((await joined(stream, only?.cursor ?? "")).data).toBe(data);
+  });
+
+  test("the bytes of a picture a tool made are read for the listing and are not kept", () => {
+    const { published, stream } = harness();
+    attached(stream);
+    const bytes = randomBytes(9_000_000);
+    let reads = 0;
+    const made = () => {
+      reads += 1;
+      return { imageCount: 1, images: [{ data: bytes.toString("base64"), mimeType: "image/png" }] };
+    };
+    Bun.gc(true);
+    const before = process.memoryUsage().heapUsed;
+    stream.record(
+      SUBJECT,
+      {
+        content: [{ text: "Generated 1 image(s):", type: "text" }],
+        get details() {
+          return made();
+        },
+        isError: false,
+        role: "toolResult",
+        timestamp: 10,
+        toolCallId: "cold-1",
+        toolName: "generate_image",
+      },
+      false
+    );
+
+    const [only] = listed(published);
+    expect(only).toMatchObject({ bytes: 9_000_000, mimeType: "image/png" });
+    expect(reads).toBe(1);
+    Bun.gc(true);
+    expect(process.memoryUsage().heapUsed - before).toBeLessThan(4_000_000);
+  });
+
+  test("the bytes of a picture outside a message are not kept with the row the ring holds", () => {
+    const { published, stream } = harness();
+    attached(stream);
+    const bytes = randomBytes(9_000_000);
+    Bun.gc(true);
+    const before = process.memoryUsage().heapUsed;
+    stream.record(
+      SUBJECT,
+      shellEvent(10, image(bytes.toString("base64"))),
+      false,
+      undefined,
+      "journal"
+    );
+
+    const [only] = listed(published);
+    expect(only).toMatchObject({ bytes: 9_000_000, mimeType: "image/png" });
+    Bun.gc(true);
+    expect(process.memoryUsage().heapUsed - before).toBeLessThan(4_000_000);
+  });
+
+  test("a row outside a message lists the first 16 pictures and counts every one past them", () => {
+    const { published, stream } = harness();
+    attached(stream);
+    const pictures = Array.from({ length: AGENT_STREAM_LIMITS.images + 1 }, () => image(png(8)));
+    stream.record(SUBJECT, shellEvent(10, ...pictures), false, undefined, "journal");
+
+    const frame = published.at(-1);
+    expect(listed(published)).toHaveLength(AGENT_STREAM_LIMITS.images);
+    expect(frame?.kind === "message" && frame.message.imagesOmitted).toBe(1);
+  });
+
+  test("a picture of a row outside a message is listed after picture parts that hold no bytes", () => {
+    const { published, stream } = harness();
+    attached(stream);
+    const empty = Array.from({ length: AGENT_STREAM_LIMITS.images }, () => ({ type: "image" }));
+    stream.record(SUBJECT, shellEvent(10, ...empty, image(png(40))), false, undefined, "journal");
+
+    const frame = published.at(-1);
+    expect(listed(published)).toHaveLength(1);
+    expect(frame?.kind === "message" && frame.message.imagesOmitted).toBeUndefined();
+  });
+
+  test("a row outside a message with background facts and a picture stays within the page budget", () => {
+    const { published, stream } = harness();
+    attached(stream);
+    const size = (frame: AgentStreamFrame) => encoder.encode(JSON.stringify(frame)).length;
+    stream.record(
+      SUBJECT,
+      {
+        content: [
+          ...Array.from({ length: 32 }, () => ({
+            text: "x".repeat(AGENT_STREAM_LIMITS.partChars),
+            type: "text",
+          })),
+          { text: "y".repeat(10_900), type: "text" },
+          image(png(600)),
+        ],
+        id: "e10",
+        origin: "Oh My Pi shell execution",
+        readBackgroundJobs: () => [
+          { durationMs: 4_739, jobId: "bg_42", status: "failed", toolName: "bash" },
+        ],
+        role: "event",
+        timestamp: 10,
+      },
+      false,
+      undefined,
+      "journal"
+    );
+
+    const replay = stream.replay(SESSION).frames;
+    const rows = (frames: readonly AgentStreamFrame[]) =>
+      frames.filter((frame) => frame.kind === "message" && frame.message.id.endsWith("e10"));
+    expect(rows(published)).toHaveLength(1);
+    expect(rows(replay)).toHaveLength(1);
+    for (const frame of [...published, ...replay]) {
+      expect(size(frame)).toBeLessThanOrEqual(AGENT_STREAM_LIMITS.historyBytes);
+    }
+  });
+
+  test("a picture of an earlier row outside a message comes back from the transcript", async () => {
+    const { stream } = harness();
+    const data = png(600_000);
+    const transcript = [shellEvent(1, image(data)), assistant(2, "seen")];
+    stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
+    stream.noteViewer();
+    stream.record(SUBJECT, assistant(3, "next"), false);
+
+    const page = await older(stream, stream.replay(SESSION).earlier);
+    const [fromTranscript] = listed(page.frames);
+    expect(fromTranscript).toMatchObject({ mimeType: "image/png" });
+    expect((await joined(stream, fromTranscript?.cursor ?? "")).data).toBe(data);
+  });
+
+  test("a tool result lists the picture its own facts carry, live and from the transcript", async () => {
+    const { published, stream } = harness();
+    const data = png(500);
+    const made = { data, mimeType: "image/png", size: "1024x1024" };
+    const transcript = [generatedResult(1, "gen-1", made), assistant(2, "seen")];
+    stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
+    stream.noteViewer();
+    stream.record(SUBJECT, generatedResult(10, "gen-2", made), false);
+
+    const live = published.at(-1);
+    expect(live?.kind).toBe("tool-result");
+    const [listedLive] = listed(published);
+    expect(listedLive).toMatchObject({ bytes: 500, mimeType: "image/png" });
+    expect((await joined(stream, listedLive?.cursor ?? "")).data).toBe(data);
+    const page = await older(stream, stream.replay(SESSION).earlier);
+    const [fromTranscript] = listed(page.frames);
+    expect((await joined(stream, fromTranscript?.cursor ?? "")).data).toBe(data);
+  });
+
+  test("an earlier page reads the body of a row outside a message once while it lists its picture", async () => {
+    const { stream } = harness();
+    const data = png(400);
+    let reads = 0;
+    const row = {
+      get content() {
+        reads += 1;
+        return [{ text: "!open screen.png", type: "text" }, image(data)];
+      },
+      id: "e1",
+      origin: "Oh My Pi shell command",
+      role: "event",
+      timestamp: 1,
+    };
+    const transcript = [row, assistant(2, "seen")];
+    stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
+    stream.noteViewer();
+    stream.record(SUBJECT, assistant(3, "next"), false);
+
+    const page = await older(stream, stream.replay(SESSION).earlier);
+    expect(listed(page.frames)).toHaveLength(1);
+    expect(reads).toBe(1);
+  });
+
+  test("a picture a tool result nests under the device that made it is listed and read back", async () => {
+    const { published, stream } = harness();
+    attached(stream);
+    const data = png(700);
+    stream.record(SUBJECT, deviceResult(10, "write-1", { data, mimeType: "image/png" }), false);
+
+    const [only] = listed(published);
+    expect(only).toMatchObject({ bytes: 700, mimeType: "image/png" });
+    expect((await joined(stream, only?.cursor ?? "")).data).toBe(data);
   });
 });
