@@ -3,18 +3,20 @@ import type { DeliveryReplyArgs, DispatchDelivery } from "../delivery";
 import {
   DISPATCH_WRITE_RETRY,
   type DispatchClientOptions,
+  DispatchNoRouteError,
   DispatchServiceError,
   DispatchWriteLandedError,
+  isNoRoute,
   refusedForGood,
   signInNotAccepted,
   writeOutcomeUnknown,
 } from "../dispatch-http";
 import { messageFor } from "../errors";
-import { unstoredAnswerNotice, waitingAnswerNotice } from "../lost-answer";
+import { type AnswerWaitCause, unstoredAnswerNotice, waitingAnswerNotice } from "../lost-answer";
 
 const FIRST_WAIT_MS = 1_000;
 const LONGEST_WAIT_MS = 60_000;
-const SIGN_IN_NOTICE_MS = 10 * 60_000;
+const WAIT_NOTICE_MS = 10 * 60_000;
 const ONE_REQUEST: DispatchClientOptions = {
   retryNoRoute: false,
   writeRetry: {
@@ -44,6 +46,11 @@ export type DispatchAnswerEnd =
   | { readonly kind: "stored" }
   | { readonly kind: "refused"; readonly error: DispatchServiceError };
 
+function waitCause(error: unknown): AnswerWaitCause | undefined {
+  if (isNoRoute(error) || error instanceof DispatchNoRouteError) return { kind: "older-build" };
+  return signInNotAccepted(error) ? { kind: "sign-in", error: messageFor(error) } : undefined;
+}
+
 export async function sendDispatchAnswer({
   delivery,
   result,
@@ -53,14 +60,14 @@ export async function sendDispatchAnswer({
   log,
 }: DispatchAnswerSend): Promise<DispatchAnswerEnd> {
   let wait = FIRST_WAIT_MS;
-  let signInLostAt: number | undefined;
+  let waitingSince: number | undefined;
   let waitTold = false;
   let unsettled: unknown;
   const { target } = delivery.replyFields;
   const answer = `${delivery.resource} ${delivery.id}`;
   const attempt = `${target === undefined ? answer : `${answer}:${target}`}:${delivery.attempt}`;
-  const tellWaiting = async (reason: string): Promise<void> => {
-    const text = waitingAnswerNotice(delivery, result, reason);
+  const tellWaiting = async (cause: AnswerWaitCause): Promise<void> => {
+    const text = waitingAnswerNotice(delivery, result, cause);
     if (text === undefined) return;
     try {
       await tell({ id: `answer-waits:${attempt}`, text, beforeRecord: false });
@@ -87,11 +94,12 @@ export async function sendDispatchAnswer({
       log?.(
         `Dispatch has not confirmed the answer to ${answer}; it is sent again: ${messageFor(error)}`
       );
-      if (signInNotAccepted(error)) {
-        signInLostAt ??= Date.now();
-        if (!waitTold && Date.now() - signInLostAt >= SIGN_IN_NOTICE_MS) {
+      const cause = waitCause(error);
+      if (cause !== undefined) {
+        waitingSince ??= Date.now();
+        if (!waitTold && Date.now() - waitingSince >= WAIT_NOTICE_MS) {
           waitTold = true;
-          void tellWaiting(messageFor(error));
+          void tellWaiting(cause);
         }
       }
     }

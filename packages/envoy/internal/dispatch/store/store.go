@@ -48,6 +48,25 @@ type Store struct {
 	locking                        pgmigrate.Locking
 	ranking                        atomic.Pointer[SearchRanking]
 	searchItemsQueueRows           atomic.Int64
+	system                         *Store
+}
+
+// RequestStore is s with pool in place of its owner-authorized pool, for the SQL that requests send.
+// It holds no copy of how keyword search ranks, so that a decision s makes later holds for it too.
+func (s *Store) RequestStore(pool *Pool) *Store {
+	return &Store{
+		Pool:                    pool,
+		TextVersionsReachMargin: s.TextVersionsReachMargin,
+		locking:                 s.locking,
+		system:                  s,
+	}
+}
+
+func (s *Store) decidedRanking() *atomic.Pointer[SearchRanking] {
+	if s.system != nil {
+		return s.system.decidedRanking()
+	}
+	return &s.ranking
 }
 
 func (s *Store) clk() clock.Clock {
@@ -172,6 +191,8 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		config.MaxConnIdleTime = options.maxConnIdleTime
 		config.HealthCheckPeriod = max(options.maxConnIdleTime/5, time.Second)
 	}
+	cancels := &poolCancels{}
+	cancels.countAs(poolTable[sharedPool].Name, config)
 	onPgError := config.ConnConfig.OnPgError
 	if options.idleSessionEnded != nil {
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(poolTable[sharedPool].Name, onPgError, options.idleSessionEnded)
@@ -194,6 +215,7 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		baseAppName:      config.ConnConfig.RuntimeParams["application_name"],
 		onPgError:        onPgError,
 		idleSessionEnded: options.idleSessionEnded,
+		cancels:          cancels,
 	}).under(options.decorators)
 	if options.leaseCallers != nil {
 		if err := wrapped.UseLeaseCallers(options.leaseCallers); err != nil {
@@ -375,13 +397,13 @@ func (s *Store) migrateDeferredIndexes(ctx context.Context, load func() ([]pgmig
 	return errors.Join(failures...)
 }
 
+var deferredIndexVersions = [...]int64{
+	20261221100612, 20261221120305, 20261221211037,
+	20261222175303, 20261222175305, 20261222175310,
+}
+
 func deferredIndexVersion(version int) bool {
-	switch version {
-	case 20261221100612, 20261221120305, 20261221211037,
-		20261222175303, 20261222175305, 20261222175310:
-		return true
-	}
-	return false
+	return slices.Contains(deferredIndexVersions[:], int64(version))
 }
 
 const deferredIndexKey int64 = 0x494e424f58494458
@@ -401,6 +423,7 @@ func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Durat
 		SearchItemsWorkerIdle:          s.SearchItemsWorkerIdle,
 		afterNonTransactionalStatement: s.afterNonTransactionalStatement,
 		beforeBaseline:                 s.beforeBaseline,
+		beforeStep:                     s.beforeStep,
 		inBaseline:                     s.inBaseline,
 		retirementHooks:                s.retirementHooks,
 		locking:                        s.locking,
@@ -879,6 +902,14 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 				return fmt.Errorf("record baseline %s: %s records no row of the versions %v it covers, so the baseline is not recorded; the next run applies them and records it", migration.Name, versionTable, missing)
 			}
 			return pgmigrate.Record(ctx, tx, versionTable, migration)
+		}
+		if migration.Name == ownerLockGateContractMigration {
+			if err := s.awaitOwnerLockGateDrain(ctx, tx); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `select pg_catalog.set_config('dispatch.owner_lock_gate_drained', 'on', true)`, pgx.QueryExecModeExec); err != nil {
+				return fmt.Errorf("attest that the owner-lock gate's old calls drained: %w", err)
+			}
 		}
 		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
 			return fmt.Errorf("take the migration's transaction id: %w", err)

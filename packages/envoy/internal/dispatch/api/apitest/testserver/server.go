@@ -63,8 +63,18 @@ import (
 // the server's, stays on the server). Each merge-window harness's origin is a copy of
 // the one built for the binary (mergewindowtest.Main). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
-// run. DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the tests
-// (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's.
+// run. Before the tests start it sets every route policy's Report to recordRoutePolicyViolation
+// (routePolicyReport). DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the
+// tests (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's. It then
+// fails the binary if any request of a test wrote a refusal code its route does not declare,
+// listing each one (leftRoutePolicyViolations): a handler a server recovers, as an httptest.Server
+// does, still fails the run. It also holds the body of each refusal a route in the problem form
+// answers (a status of 400 or more, or an application/problem+json answer) to the schema the
+// committed /api/v2 document declares for its operation at that status (heldV2Answers,
+// holdV2Answers): a request only keeps its body, and once the tests end each distinct body is
+// checked once, so no case's time pays for the check. It prints how many bodies it held and how
+// long the checks took, and fails the binary on a body that holds to none, naming its operation,
+// its status and its code (takeHeldV2Refusals).
 // listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
 func RunTests(m *testing.M) int {
 	if err := flag.Set("test.parallel", strconv.Itoa(apitest.ApiTestParallelism)); err != nil {
@@ -76,6 +86,8 @@ func RunTests(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		return 1
 	}
+	(*api.RoutePolicyReportForTest) = apitest.RecordRoutePolicyViolation
+	(*api.HeldV2AnswersForTest) = holdV2Answers
 	filled, from, err := apitest.EagerIssueListCorpora()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
@@ -84,6 +96,15 @@ func RunTests(m *testing.M) int {
 	code := listenerservertest.Run(func() int {
 		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
 	})
+	if violations := apitest.LeftRoutePolicyViolations(); len(violations) > 0 {
+		fmt.Fprint(os.Stderr, apitest.FormatRoutePolicyViolations(violations))
+		code = max(code, 1)
+	}
+	report, failed := takeHeldV2Refusals()
+	fmt.Fprint(os.Stderr, report)
+	if failed {
+		code = max(code, 1)
+	}
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
@@ -181,20 +202,21 @@ type TestServerOptions struct {
 	Notices                *pglisten.Hub
 	OutboxPublisher        outbox.Publisher
 	apitest.IssuesTestOptions
-	deploysTestOptions
+	DeploysTestOptions
 	apitest.DocumentsTestOptions
 	apitest.SearchTestOptions
 	checksTestOptions
 	apitest.DeliveryTestOptions
 	apitest.GithubTestOptions
 	apitest.DocsTestOptions
-	identityTestOptions
-	agentsTestOptions
+	IdentityTestOptions
+	AgentsTestOptions
 	postsTestOptions
 	goingTestOptions
 	GraphTestOptions
 	apitest.AsksTestOptions
-	projectsTestOptions
+	ProjectsTestOptions
+	LegionTestOptions
 }
 
 func NewTestHandler(t *testing.T) http.Handler {
@@ -275,7 +297,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	// service's Shutdown leaves the settlements it owes there (docs.Deps.ShutdownLeavesOwedSettlements).
 	// A server on a store the test passes shuts down as a production one does: a parent's database
 	// that a subtest's server ran on, or a template a Fill seeds, is read again after the server.
-	leaveOwed := database == nil
+	leaveOwed := database == nil || options.LeavesOwedSettlements
 	if database == nil {
 		database = storetest.Open(t)
 	}
@@ -285,7 +307,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	}
 	broker := events.NewBroker()
 	documentPersistence := apitest.DocsTestPersistence(options.DocsTestOptions, database)
-	brokerTokens := identityTestBrokerTokens(options.identityTestOptions, database)
+	brokerTokens := identityTestBrokerTokens(options.IdentityTestOptions, database)
 	origins := text.ServerOrigins(apitest.TestServerURL, options.ServedOrigins, options.FormerOrigins)
 	socketIdentity := apitest.DocsTestSocketIdentity(options.DocsTestOptions, database)
 	var safeDeleteHooks *safedeletehooks.Switches
@@ -297,6 +319,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Origins: origins, Logger: logs, SafeDeleteHooks: safeDeleteHooks,
 		ShutdownLeavesOwedSettlements: leaveOwed, Metrics: options.Metrics,
 	}))
+	apitest.DocsTestServiceHooks(options.DocsTestOptions, documentService)
 	atEnd(func() {
 		apitest.FinishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
 	})
@@ -306,7 +329,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		people = options.Identity
 	}
 	postsInput := postsTestInput(options.postsTestOptions)
-	identityInput := identityTestInput(t, options.identityTestOptions, brokerTokens)
+	identityInput := identityTestInput(t, options.IdentityTestOptions, brokerTokens)
 	graphInput := graphTestInput(options.GraphTestOptions)
 	deps, err := api.NewDeps(api.DepsInput{
 		Store:                  database,
@@ -337,7 +360,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		HorizonStallAfter:      horizontest.StallWarning,
 		HorizonWarnEvery:       horizontest.StallWarning,
 		IdentityDepsInput:      identityInput,
-		AgentsDepsInput:        agentsTestInput(options.agentsTestOptions),
+		AgentsDepsInput:        agentsTestInput(options.AgentsTestOptions),
 		PostsDepsInput:         postsInput,
 		SearchDepsInput:        searchTestInput(options.SearchTestOptions),
 		GoingDepsInput:         goingTestInput(options.goingTestOptions),
@@ -350,8 +373,8 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		DashboardAssets:        options.DashboardAssets,
 		Metrics:                options.Metrics,
 		Shares:                 options.Shares,
-		DeploysDepsInput:       deploysTestInput(options.deploysTestOptions),
-		ProjectsDepsInput:      projectsTestInput(options.projectsTestOptions),
+		DeploysDepsInput:       deploysTestInput(options.DeploysTestOptions),
+		ProjectsDepsInput:      projectsTestInput(options.ProjectsTestOptions),
 		ListenerRosterUncached: options.ListenerRosterUncached,
 		Clock:                  serverClock,
 		Logger:                 cmp.Or(options.Logger, logs),
@@ -389,6 +412,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	searchTestServed(options.SearchTestOptions, served)
 	issuesTestClaimWalk(options.IssuesTestOptions, served)
 	checksTestServed(options.checksTestOptions, served)
+	legionTestServed(options.LegionTestOptions, served)
 	issuesTestIssueLoad(options.IssuesTestOptions, served)
 	graphTestQuestionMaps(options.GraphTestOptions, served, logs)
 	searchTestRelatedBound(options.SearchTestOptions, served)

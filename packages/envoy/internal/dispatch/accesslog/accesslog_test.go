@@ -167,10 +167,13 @@ func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
 				timing.AddPoolWait(1250 * time.Microsecond)
 				timing.AddRosterWait(750 * time.Microsecond)
 				timing.AddHorizonWait(250 * time.Microsecond)
+				timing.AddAccessCheck(500 * time.Microsecond)
 			})
 		}
 		adds.Wait()
 		TimingOf(Detached(r.Context())).AddDatabase(time.Second, 1)
+		TimingOf(Detached(r.Context())).AddAccessCheck(time.Second)
+		TimingOf(context.Background()).AddAccessCheck(time.Second)
 		TimingOf(context.Background()).AddRosterWait(time.Second)
 		TimingOf(context.Background()).AddHorizonWait(time.Second)
 	}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
@@ -178,7 +181,7 @@ func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
 	if read, want := accesslogtest.Timings(t, got), [4]int64{12, 16, 10, 6}; read != want {
 		t.Fatalf("db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want %v", read, want)
 	}
-	carries(t, got, "horizon_wait_ms=2")
+	carries(t, got, "horizon_wait_ms=2", "access_check_ms=4", "access_check_ns=4000000")
 }
 
 type unwrapping struct{ http.ResponseWriter }
@@ -1422,6 +1425,15 @@ func TestAStreamedAnswersLineHoldsItsFirstByteAndItsHold(t *testing.T) {
 				return abortingStream(fake, func(w http.ResponseWriter, r *http.Request, stream Stream) {
 					stream.Deadline(time.Now().Add(-time.Second))
 					cancel()
+					watcher := make(chan bool, 1)
+					go func() {
+						ended := ClientEnded(r.Context())
+						MarkClientEnded(r.Context())
+						watcher <- ended
+					}()
+					if <-watcher {
+						t.Error("the statement watcher took the stream deadline for a client close")
+					}
 					if MarkClosedByClient(w) || ClosedByClient(w, fmt.Errorf("fetch the next block: %w", context.Canceled)) ||
 						ClosedByClient(w, fmt.Errorf("fetch the next block: %w", pgconn.ErrConnClosed)) || MarkedClosedByClient(r.Context()) {
 						t.Error("a cancel after the stream's deadline was taken for its client's close")
@@ -1449,6 +1461,9 @@ func TestAStreamedAnswersLineHoldsItsFirstByteAndItsHold(t *testing.T) {
 					_, _ = io.WriteString(w, `[{"key":"PA-1"}`)
 					fake.Advance(5 * time.Millisecond)
 					cancel()
+					if !ClientEnded(r.Context()) {
+						t.Error("the statement watcher missed a client close before the stream deadline")
+					}
 					if !ClosedByClient(w, fmt.Errorf("fetch the next block: %w", context.Canceled)) || !MarkedClosedByClient(r.Context()) {
 						t.Error("a cancel before the stream's deadline was not taken for its client's close")
 					}
@@ -1879,6 +1894,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		{"commit", text},
 	}
 	aborted := append(slices.Clip(every),
+		member{"access_check_ms", number}, member{"access_check_ns", number},
 		member{"read_shape", text}, member{"credential", text}, member{"message_id", text}, member{"envoy_envelope_id", text},
 		member{"envoy_stored_at", text}, member{"plugin_receipt_to_accept_ms", number},
 		member{"search_key", text}, member{"search_shape", text}, member{"search_fallback", text},
@@ -1971,6 +1987,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 				NoteCut(r.Context(), CutFromAsOf)
 				TimingOf(r.Context()).AddDatabase(3*time.Millisecond, 2)
 				NoteRefusal(w, "NOT_FOUND")
+				TimingOf(r.Context()).AddAccessCheck(4 * time.Millisecond)
 				_, _ = w.Write([]byte("partial"))
 				panic(http.ErrAbortHandler)
 			}), nil).ServeHTTP(httptest.NewRecorder(), request)

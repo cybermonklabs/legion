@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -64,6 +65,7 @@ func documentTestHooks(boot bootConfig, built *docs.Deps) {
 	}
 	built.TestHooks = true
 	built.SafeDeleteHooks = boot.SafeDeleteHooks
+	built.RoomFaults = boot.RoomFaults
 }
 
 func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
@@ -108,6 +110,21 @@ func repairTestHooks(deps *core.Deps) {
 		return
 	}
 	deps.TestHooks.Enabled = true
+}
+
+func logOutsideTurns() {
+	if testHooksOff {
+		return
+	}
+	var logged sync.Map
+	store.WatchOwnerLocksForTest(func(seen store.TurnSighting) {
+		if seen.InTurn {
+			return
+		}
+		if _, known := logged.LoadOrStore(seen.Opener, true); !known {
+			slog.Info(outsideTurnLine, "opener", seen.Opener, "what", seen.What)
+		}
+	})
 }
 
 const deferredIndexBuildDoneLine = "dispatch: deferred index migration pass ended"
