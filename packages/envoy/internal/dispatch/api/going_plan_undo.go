@@ -22,8 +22,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *server) authorizeGoingReversalKey(w http.ResponseWriter, r *http.Request) bool {
-	return s.authorizeGoingPlanKey(w, r) && requireAbsentReversalBody(w, r)
+func (s *server) authorizeGoingReversal(w http.ResponseWriter, r *http.Request) bool {
+	if _, ok := s.SignedRunGrant(w, r, core.CallerRule{Kind: core.CallerSignInPersonForAPI}); !ok {
+		return false
+	}
+	if _, ok := parseGoingRunID(w, r); !ok {
+		return false
+	}
+	return requireAbsentReversalBody(w, r)
 }
 
 func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Request, body []byte) bool {
