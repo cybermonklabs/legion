@@ -57,7 +57,7 @@ test("B1: the Edit table button is outside the table and level with the caret's 
     view.dispatch(view.state.tr);
     expect(button.closest("table, td, th, .ProseMirror")).toBeNull();
     expect(button.parentElement).toBe(container);
-    expect(Number.parseFloat(button.style.left) - 28).toBe(-32);
+    expect(button.style.left).toBe("-32px");
     expect(button.style.top).toBe("82px");
   });
 });
@@ -83,14 +83,39 @@ test("B1: without room, Edit table ends at the first cell's text", async () => {
     firstCell.style.paddingLeft = "12px";
     Object.defineProperty(button, "offsetWidth", { value: width });
     view.dispatch(view.state.tr);
-    const buttonRight = 50 + Number.parseFloat(button.style.left);
-    const buttonLeft = buttonRight - width;
+    const buttonLeft = 50 + Number.parseFloat(button.style.left);
+    const buttonRight = buttonLeft + width;
     const textLeft = 51 + 1 + 12;
     expect(buttonRight).toBe(textLeft);
     const pressX = textLeft + 5;
     expect(pressX >= buttonLeft && pressX < buttonRight).toBe(false);
   });
 });
+
+for (const [scrolled, cellLeft, buttonRight] of [
+  ["by less than its padding", 41, 54],
+  ["out of view", -300, 50],
+] as const) {
+  test(`B1: without room, Edit table stays at the table's edge in view with the first cell scrolled ${scrolled}`, async () => {
+    await inBodyCell(({ view }) => {
+      const container = view.dom.parentElement;
+      const table = view.dom.querySelector("table");
+      const firstCell = table?.rows[2].cells[0];
+      const button = tableButton(view);
+      if (!container || !table || !firstCell || !button) {
+        throw new Error("missing the table, first cell, button or container");
+      }
+      container.getBoundingClientRect = () => new window.DOMRect(50, 20, 200, 150);
+      table.getBoundingClientRect = () => new window.DOMRect(50, 35, 200, 120);
+      firstCell.getBoundingClientRect = () => new window.DOMRect(cellLeft, 87, 100, 30);
+      Object.defineProperty(firstCell, "clientLeft", { value: 1 });
+      firstCell.style.paddingLeft = "12px";
+      Object.defineProperty(button, "offsetWidth", { value: 48 });
+      view.dispatch(view.state.tr);
+      expect(50 + Number.parseFloat(button.style.left) + 48).toBe(buttonRight);
+    });
+  });
+}
 
 for (const [name, markdown, putCaret] of [
   ["Edit table", TABLE_DOCUMENT, (view: EditorView) => placeInCell(view, 2, 1)],
