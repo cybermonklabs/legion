@@ -115,6 +115,7 @@ func TestAReadOfTheListWithNoAnswerLeavesTimeForTheNextOneBeforeTheWakesStop(t *
 	reads.clock.Set(limitOf(late).Add(-time.Nanosecond))
 	close(answer)
 	awaitListFrom("the list of the late answer", listed)
+	reads.end(t, late)
 
 	relay.Arm(math.MaxInt)
 	const lost = "a read with no answer"

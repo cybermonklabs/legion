@@ -164,6 +164,7 @@ export class FakeNatsServer {
       readonly delivered?: number
       readonly storedAt?: string
       readonly streamID?: string
+      readonly scopeSubject?: string
     },
   ): void {
     const subject = `notifications.envoy.deliver.${sessionID}`
@@ -174,6 +175,7 @@ export class FakeNatsServer {
       `Envoy-Stream-Id: ${frame.streamID ?? "stream-1"}`,
       `Envoy-Delivered: ${frame.delivered ?? 1}`,
       `Envoy-Stored-At: ${frame.storedAt ?? new Date().toISOString()}`,
+      ...(frame.scopeSubject === undefined ? [] : [`Envoy-Scope-Subject: ${frame.scopeSubject}`]),
       "",
       "",
     ].join("\r\n")

@@ -47,6 +47,7 @@ type keeping struct {
 	unkept           map[string]unkeptKind
 	unkeptHeld       map[string]cachedPerson
 	unkeptProjects   map[accessKey]time.Time
+	unkeptMissing    map[string]time.Time
 	unkeptExists     map[string]time.Time
 	unkeptPrivate    map[string]time.Time
 	kindNoted        map[string]keptNote
@@ -73,6 +74,7 @@ func (c *Client) Keep(keeper Keeper, log *slog.Logger, registry *metrics.Registr
 		unkept:         map[string]unkeptKind{},
 		unkeptHeld:     map[string]cachedPerson{},
 		unkeptProjects: map[accessKey]time.Time{},
+		unkeptMissing:  map[string]time.Time{},
 		unkeptExists:   map[string]time.Time{},
 		unkeptPrivate:  map[string]time.Time{},
 		kindNoted:      map[string]keptNote{},
@@ -284,21 +286,33 @@ func (c *Client) keepProject(ctx context.Context, key accessKey, answer Answer, 
 	if missing {
 		standing.Visibility, standing.Visible = "", false
 	}
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keepTimeout)
+	write := context.WithoutCancel(ctx)
+	if mail, _ := ctx.Value(mailReadKey{}).(bool); mail {
+		write = ctx
+	}
+	writeCtx, cancel := context.WithTimeout(write, keepTimeout)
 	err := c.kept.keeper.KeepProjectStanding(writeCtx, key.person, key.project, standing)
 	cancel()
 	c.mu.Lock()
+	missingAt, missingUnkept := c.kept.unkeptMissing[key.project]
 	switch remembered, ok := c.kept.unkeptProjects[key]; {
 	case err == nil && ok && !remembered.After(asked):
 		delete(c.kept.unkeptProjects, key)
 	case err != nil && !missing && !standing.Visible && (!ok || asked.After(remembered)):
 		c.kept.unkeptProjects[key] = asked
 	}
+	existsUnkept := !missing && (err != nil || missingUnkept && !asked.Before(missingAt))
 	switch remembered, ok := c.kept.unkeptExists[key.project]; {
-	case err == nil && ok && !remembered.After(asked):
-		delete(c.kept.unkeptExists, key.project)
-	case err != nil && !missing && (!ok || asked.After(remembered)):
+	case existsUnkept && (!ok || asked.After(remembered)):
 		c.kept.unkeptExists[key.project] = asked
+	case !existsUnkept && err == nil && ok && !remembered.After(asked):
+		delete(c.kept.unkeptExists, key.project)
+	}
+	switch remembered, ok := c.kept.unkeptMissing[key.project]; {
+	case missing && err == nil && ok && !remembered.After(asked):
+		delete(c.kept.unkeptMissing, key.project)
+	case missing && err != nil && (!ok || asked.After(remembered)):
+		c.kept.unkeptMissing[key.project] = asked
 	}
 	switch remembered, ok := c.kept.unkeptPrivate[key.project]; {
 	case err == nil && ok && !remembered.After(asked) && (missing || standing.Visibility == VisibilityPrivate):
@@ -319,6 +333,7 @@ func (c *Client) keptProject(ctx context.Context, key accessKey, cause error) (A
 	cancel()
 	c.mu.Lock()
 	unkept, remembered := c.kept.unkeptProjects[key]
+	missingAt, missingUnkept := c.kept.unkeptMissing[key.project]
 	exists, existsUnkept := c.kept.unkeptExists[key.project]
 	private, privateUnkept := c.kept.unkeptPrivate[key.project]
 	c.mu.Unlock()
@@ -329,6 +344,8 @@ func (c *Client) keptProject(ctx context.Context, key accessKey, cause error) (A
 	case readErr != nil:
 		kept = keptUnreadable
 	case !found:
+		kept = keptNone
+	case standing.Visible && missingUnkept && !missingAt.Before(standing.AskedAt):
 		kept = keptNone
 	case standing.Visibility == "" && existsUnkept && !exists.Before(standing.AskedAt):
 		kept = keptNone

@@ -126,7 +126,7 @@ func startGrantedListenerWithRoutes(t *testing.T, adminURL string, cfg config.Se
 	handler.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
 	handler.consumerGrant.setRefused(delivery.grantRefused)
 	handler = wireTestRoleForwarder(t, handler)
-	deps := holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &handler, privateProjects: private})
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &handler, privateProjects: private, dispatchPrincipal: listenerListedSubject})
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, cfg.MachineID, logger)
 	relays, err := startSessionRelays(delivery, handler, nil)
@@ -189,12 +189,6 @@ func (l *grantedListener) reap(t *testing.T, sessionID string, before func()) {
 	}
 }
 
-// The listener beside envoy-dispatch serves no session, so it takes no broker token: its start
-// refuses broker authentication beside ENVOY_NO_SESSION_CONSUMER_GRANT, naming both settings, by
-// each set of settings that turns it on (resolveListenerBrokerConfig,
-// listenerBrokerConfig.configured): the broker and the listener's own origin with either identity,
-// and further proof origins. Control: the same broker settings with the setting off start, and the
-// setting with no broker settings starts.
 func TestTheNoSessionConsumerGrantSettingRefusesBrokerAuthentication(t *testing.T) {
 	t.Parallel()
 	broker := map[string]string{EnvBrokerURL: "https://broker.example", EnvPublicURL: "https://listener.example"}
@@ -225,47 +219,6 @@ func TestTheNoSessionConsumerGrantSettingRefusesBrokerAuthentication(t *testing.
 	}
 }
 
-// The listener beside envoy-dispatch connects as Dispatch's user, here with the grant that the auth
-// service answers it: Dispatch's (natsgrant.Dispatch), which holds none of the session consumers'
-// calls and no read of their selection bucket, and the calls on the private projects' bucket
-// (natsgrant.PrivateProjectsWrite), which this listener reads to send a private project's wakes on
-// that project's own subject alone. Its configuration says so of the session consumers
-// (config.Service.NoSessionConsumerGrant), and with that setting it sends no call the grant
-// refuses: the server logs no violation of its calls from its start to the row's end, where the row
-// reads the log once the listener's relays, session delivery and client have stopped. Each caller
-// is answered as a refusal answers it, and a session's delivery goes on through its own listener.
-//
-// The rows drive each caller as main.go wires it. At the start: the fixed naming mode's read of the
-// cutover marker on both connections, the private projects' first read (privateProjectsFor) and
-// the ClickHouse durable's create, which asks the grant. Each once before the refusal backoff
-// (noGrantBackoff) and again once a backoff has passed since the call before it: a takeover pass,
-// the durable's hold of a copy for a session's consumer, a registration, which leaves no filter for
-// its settle to judge, a pass of the session reaper, which still deletes the gone session's record,
-// the relays' list on regaining the durable binding, an unsubscribe's write of a session's consumer
-// filter, and a read of the private projects. Then a reconnect of both connections. Then a role
-// claim through this listener of a session that registered through its own listener: with the
-// setting the claim leaves the session's entry and its interest row on its own machine, and its own
-// listener holds a message the session has not acknowledged (its stand-in answers no frame) for the
-// session's consumer and relays it to the session. Last, a session whose entry already names this
-// listener's machine, as such a claim leaves one: with the setting this listener relays no session.
-//
-// The control is the same listener on the same server with the setting false, today's: the server
-// refuses it the consumer list of the ClickHouse durable's create, of the relays' list each time
-// and of the takeover pass's and the hold's grant probe once each backoff has passed (the 10-minute
-// re-probe), the marker read, and the reap's and the unsubscribe's consumer calls; its claim writes
-// this listener's machine on the entry and the row, the session's own listener stops relaying the
-// session and acknowledges its message as another listener's, and this listener starts a relay
-// whose read of the session's consumer the grant refuses.
-//
-// The next subtest is the control of the grant itself: a listener under a shared listener's grant
-// as the auth service answers it sends the marker read and the grant's probe,
-// the server answers each and refuses it nothing, and its reaper deletes the gone session's
-// consumer with its record.
-//
-// The last two run a pass of the expiry walk over the mail of a stopped session that has read it all,
-// and whose record holds no settled position, as a listener from before the walk leaves it. The listener
-// beside envoy-dispatch does not walk, a listener under the shared listener's grant does, and neither
-// has the session told that messages may be missing.
 func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 	t.Parallel()
 	granted, adminURL, besideURL, grantedListenerURL := grantedHub(t)
@@ -420,9 +373,58 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 			requireFrames(t, standIn.collect(t, 1, 10*time.Second), first)
 			awaitAcked(t, own.consumers, claimed, firstSeq)
 			registered := own.entry(t, claimed)
-			claim := httptest.NewRecorder()
-			l.mux.ServeHTTP(claim, httptest.NewRequest(http.MethodPost, "/v1/roles/set",
-				strings.NewReader(`{"session_id":"`+claimed+`","role":"`+role+`"}`)))
+			issuer := newClusterIssuer(t)
+			logger := l.deps.delivery.logger
+			dispatch := apiAuth(listenerAPIAuth{verifier: issuer.verifier, logger: logger}, l.mux)
+			call := func(handler http.Handler, authorization, method, path, body string) *httptest.ResponseRecorder {
+				t.Helper()
+				request := httptest.NewRequest(method, path, strings.NewReader(body))
+				request.Host = "127.0.0.1:9020"
+				request.Header.Set("Content-Type", "application/json")
+				if authorization != "" {
+					request.Header.Set("Authorization", authorization)
+				}
+				recorder := httptest.NewRecorder()
+				handler.ServeHTTP(recorder, request)
+				return recorder
+			}
+			if noGrant {
+				for _, caller := range []struct {
+					name, authorization string
+					handler             http.Handler
+				}{
+					{"the shared bearer", "Bearer " + privShared, apiAuth(listenerAPIAuth{token: privShared, logger: logger}, l.mux)},
+					{"an identity token", "Bearer " + issuer.token(t, listenerTestSubject), dispatch},
+					{"no token", "", apiAuth(listenerAPIAuth{logger: logger}, l.mux)},
+				} {
+					for _, path := range []string{
+						"/v1/sessions", "/v1/interests/",
+						"/v1/registry/" + claimed, "/v1/interests/" + claimed,
+						"/v1/roles/" + role, "/v1/roles/" + privRole,
+					} {
+						requireStatus(t, call(caller.handler, caller.authorization, http.MethodGet, path, ""), http.StatusForbidden, caller.name+": GET "+path)
+					}
+					for _, refusedRole := range []string{role, privRole} {
+						requireStatus(t, call(caller.handler, caller.authorization, http.MethodPost, "/v1/roles/set",
+							fmt.Sprintf(`{"session_id":%q,"role":%q}`, claimed, refusedRole)), http.StatusForbidden, caller.name+": claim "+refusedRole)
+						requireStatus(t, call(caller.handler, caller.authorization, http.MethodPost, publishRoute,
+							fmt.Sprintf(`{"topic":%q,"message":"withheld","source":"agent","source_session":%q}`, contracts.RoleTopicPrefix+refusedRole, claimed)), http.StatusForbidden, caller.name+": publish to "+refusedRole)
+					}
+					requireStatus(t, call(caller.handler, caller.authorization, http.MethodPost, sendRoute,
+						fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"withheld"}`, claimed, claimed)), http.StatusForbidden, caller.name+": send")
+				}
+				for _, refusedRole := range []string{role, privRole} {
+					if held, err := own.harness.registry.RoleClaim(ctx, refusedRole); err != nil || held.HolderSessionID != "" {
+						t.Errorf("the refused claims left %s held by %q (%v), want no holder", refusedRole, held.HolderSessionID, err)
+					}
+				}
+				if last, err := own.harness.client.JS().GetLastMsg(bus.Stream, agent); err != nil || last.Sequence != firstSeq {
+					t.Errorf("the refused sends left the last message on %s at %+v (%v), want sequence %d", agent, last, err, firstSeq)
+				}
+				requireStatus(t, call(dispatch, "Bearer "+issuer.token(t, listenerListedSubject), http.MethodGet, "/v1/sessions", ""), http.StatusOK, "Dispatch's session list")
+			}
+			claim := call(dispatch, "Bearer "+issuer.token(t, listenerListedSubject), http.MethodPost, "/v1/roles/set",
+				fmt.Sprintf(`{"session_id":%q,"role":%q}`, claimed, role))
 			if claim.Code != http.StatusOK {
 				t.Fatalf("the role claim of %s through the listener beside envoy-dispatch: status %d: %s", claimed, claim.Code, claim.Body.String())
 			}

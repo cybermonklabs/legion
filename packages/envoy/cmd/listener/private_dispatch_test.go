@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -65,7 +66,7 @@ func TestPrivateDependencyFramesRequireTheirTargetProjectAndExactPayload(t *test
 	rig := newPrivateRig(t)
 	for _, project := range []string{"AA", "BB"} {
 		id := "ses_private_wake_" + project
-		if err := rig.deps.sessions.Put(id, session.SessionEntry{MachineID: "test-machine", Projects: []string{project}, BrokerToken: true}); err != nil {
+		if err := rig.deps.sessions.Put(id, session.SessionEntry{MachineID: "test-machine", Projects: []string{project}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
 			t.Fatal(err)
 		}
 		body, err := json.Marshal(base)
@@ -122,7 +123,7 @@ func TestPrivateProjectAndDocumentFramesReachTheirProjectsReadersAlone(t *testin
 	const issueSubject = "private.BB.notifications.dispatch.issue.BB.BB-1.comment.created"
 	rig := newPrivateRig(t)
 	for _, key := range []string{"AA", "BB"} {
-		if err := rig.deps.sessions.Put("ses_private_event_"+key, session.SessionEntry{MachineID: "test-machine", Projects: []string{key}, BrokerToken: true}); err != nil {
+		if err := rig.deps.sessions.Put("ses_private_event_"+key, session.SessionEntry{MachineID: "test-machine", Projects: []string{key}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
 			t.Fatal(err)
 		}
 	}

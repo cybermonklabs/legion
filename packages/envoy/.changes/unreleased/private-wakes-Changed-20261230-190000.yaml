@@ -2,17 +2,19 @@ kind: Changed
 body: |-
   The listener wakes the stopped agents of a private project on that project's own subject alone,
   `private.<PROJECT>.notifications.legion.wake`, and no longer on `notifications.legion.wake` or
-  `notifications.legion.<project>.wake`. An event of a private project wakes a stopped session
-  there only where its `legion_agents` entry and its last registration both name the project, so
-  the agents of a private project must register with a token that names it. A mention is an event
-  of the project it was written in, also where its address names no project. A wake for a role
-  whose name holds that project's key goes there too, but the listener sends no wake for a role of
-  one project whose name holds the key of another project that is private. Any other event wakes a
-  private project's session on the subject of the session's own project. For such an event, the
-  wakes of public projects, and of sessions that nothing names as a private project's, do not
-  change. While a project is private, a Dispatch message whose project cannot be read wakes only an
-  agent of a private project whose last registration names every private project. The log line of a
-  stored wake of a private project names the project's subject, and no role, session or topic.
+  `notifications.legion.<project>.wake`. An event of a private project wakes a stopped session there
+  only where its `legion_agents` entry and its last registration both name the project, so the
+  agents of a private project must register with a token that names it. A project that Dispatch
+  refused the session's person at the last check does not count as named, and the age of that check
+  does not matter. A mention is an event of the project it was written in, also where its address
+  names no project. A wake for a role whose name holds that project's key goes there too, but the
+  listener sends no wake for a role of one project whose name holds the key of another project that
+  is private. Any other event wakes a private project's session on the subject of the session's own
+  project. For such an event, the wakes of public projects, and of sessions that nothing names as a
+  private project's, do not change. While a project is private, a Dispatch message whose project
+  cannot be read wakes only an agent of a private project whose last registration names every
+  private project. The log line of a stored wake of a private project names the project's subject,
+  and no role, session or topic.
 
   While a listener has no list of the private projects that it read in the last 10 seconds, it
   sends no wake, not for a public project either. It holds the wake and sends it by itself once it

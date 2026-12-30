@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
@@ -110,7 +109,8 @@ func (s wakeSession) agentOf(projects []string) (agent, unread bool) {
 			continue
 		}
 		recorded = true
-		if slices.ContainsFunc(projects, func(project string) bool { return !slices.Contains(scope.projects, project) }) {
+		receives := scope.stoppedMail().receives
+		if slices.ContainsFunc(projects, func(project string) bool { return !slices.Contains(receives, project) }) {
 			return false, false
 		}
 	}
@@ -236,14 +236,7 @@ func (s wakeStore) judgedSession(project wakeProject, sessionID string) wakeProj
 	if s.known == nil {
 		return project
 	}
-	var entry session.SessionEntry
-	if s.sessions != nil {
-		if held, err := s.sessions.Get(sessionID); err == nil {
-			entry = held
-		}
-	}
-	record, recorded := s.known.Get(sessionID)
-	scopes, _, err := stoppedScopes(s.known, entry, record, recorded)
+	scopes, _, err := lastScopes(s.sessions, s.known, sessionID)
 	project.session.scopes = scopes
 	project.session.unread = project.session.unread || err != nil
 	return project

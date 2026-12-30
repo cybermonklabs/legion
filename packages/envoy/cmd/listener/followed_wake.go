@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -203,8 +204,43 @@ func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval int64, key fol
 		!cfg.followedWakes.stored(interval, key)
 }
 
+var errFollowerMayNotRead = errors.New("the stopped session may not read the message that the wake is for")
+
+func followedWakeRefusal(cfg listenerDeliveryHandlerConfig, project wakeProject, sessionID string, published func() copyScope) error {
+	if _, unsent := wakeSubjects(project, cfg.wakeStore.privateList(wakeKindFollowed), cfg.wakeStore.sharedOnly); unsent != nil {
+		return unsent
+	}
+	if project.event.lane || cfg.private == nil {
+		return nil
+	}
+	scopes, held, unread := lastScopes(cfg.sessions, cfg.known, sessionID)
+	if !held {
+		scopes = []sessionScope{{noToken: unread == nil}}
+	}
+	for _, last := range scopes {
+		switch privateFrameVerdict(last.stoppedMail(), cfg.private.current, published()).action {
+		case framePass:
+		case frameGiveBack:
+			return errPrivateProjectsUnknown
+		default:
+			if unread != nil {
+				return unread
+			}
+			return errFollowerMayNotRead
+		}
+	}
+	return nil
+}
+
+func judgedForOneMessage(err error, canRetry bool) bool {
+	if unsent := asUnsentWake(err); unsent != nil {
+		return !unsent.waits || !canRetry
+	}
+	return errors.Is(err, errFollowerMayNotRead) || errors.Is(err, errPrivateProjectsUnknown) || errors.Is(err, errSessionUnjudged)
+}
+
 func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest, lane string) followedWakesEnd {
-	if cfg.edge != nil {
+	if cfg.edge != nil || (cfg.private == nil && cfg.consumerGrant.knownRefused()) {
 		return followedWakesSettled
 	}
 	subject, spellings := item.Topic, []string{item.Topic}
@@ -240,6 +276,13 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	}
 	var failed, held atomic.Int64
 	var withheld atomic.Pointer[unsentWake]
+	published := sync.OnceValue(func() copyScope {
+		read := bus.SessionMessage{Subject: subject, Data: message.data}
+		if message.msg != nil {
+			read.Header = message.msg.Header
+		}
+		return messageScope("", read)
+	})
 	overlapsPrivate := bus.OverlapsPrivateStreamSubject(contracts.PublicForm(subject))
 	privateCopyTopic := subject != item.Topic && bus.OverlapsPrivateStreamSubject(item.Topic)
 	wake := func(sessionID string) error {
@@ -255,10 +298,15 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 		entryUnread := project.session.unread
 		project.event = event()
 		project = cfg.wakeStore.judgedSession(project, sessionID)
-		cfg.wakeStore.countWithoutProject(cfg.wakesWithoutProject, wakeKindFollowed, project)
-		err := cfg.wakeStore.storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger,
-			wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()},
-			followedWakeID(sessionID, item.Topic, stored), project)
+		key := followedWakeID(sessionID, item.Topic, stored)
+		err := followedWakeRefusal(cfg, project, sessionID, published)
+		if err == nil {
+			cfg.wakeStore.countWithoutProject(cfg.wakesWithoutProject, wakeKindFollowed, project)
+			err = cfg.wakeStore.storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger,
+				wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()}, key, project)
+		} else if unsent := asUnsentWake(err); unsent != nil {
+			cfg.wakeStore.unsent.withheld(cfg.logger, unsent, key, now)
+		}
 		if unsent := asUnsentWake(err); entryUnread && unsent != nil && unsent.reason == unsentSessionUnread {
 			cfg.followedWakes.forgetProjectAt(sessionID, cfg.now().Add(followedUnreadKept))
 		}
@@ -282,7 +330,6 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 		}
 		reports.Go(func() error {
 			var pending *followedWakeAttempt
-			var unsent *unsentWake
 			for {
 				var publish bool
 				if pending, publish = cfg.followedWakes.begin(interval, key); pending == nil {
@@ -293,12 +340,12 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 				} else {
 					<-pending.done
 				}
-				if unsent = asUnsentWake(pending.err); publish || unsent == nil || unsent.waits && canRetry {
+				if publish || !judgedForOneMessage(pending.err, canRetry) {
 					break
 				}
 			}
-			switch {
-			case pending.err == nil || unsent != nil && !unsent.waits:
+			switch unsent := asUnsentWake(pending.err); {
+			case pending.err == nil || errors.Is(pending.err, errFollowerMayNotRead) || unsent != nil && !unsent.waits:
 			case unsent != nil:
 				held.Add(1)
 				withheld.Store(unsent)
