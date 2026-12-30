@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
@@ -306,4 +307,45 @@ func TestEachProcessReadsWhenAnyOfThemLastLooked(t *testing.T) {
 	_, since, err = s.LastLook(t.Context(), part)
 	require.NoError(t, err)
 	require.Less(t, since, time.Minute)
+}
+
+func TestAnEndOfTheBrokersDatabaseIsTakenWithItsTimeAndCutsOnlyWhatCanBeLeft(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	at := time.Now().Add(-time.Hour).Truncate(time.Microsecond)
+	end := func(kind, record string, at time.Time) serviceends.End {
+		return serviceends.End{Kind: kind, Record: record, Reason: "at " + at.UTC().Format(time.TimeOnly), By: by, At: at}
+	}
+	for _, step := range []struct {
+		name         string
+		end          serviceends.End
+		stored       time.Time
+		changed, cut bool
+	}{
+		{"a pod that had not ended", end("pod", podUID, at), at, true, true},
+		{"the same end of the pod", end("pod", podUID, at), at, false, false},
+		{"a later end of the pod", end("pod", podUID, at.Add(time.Minute)), at, false, false},
+		{"an earlier end of the pod", end("pod", podUID, at.Add(-time.Minute)), at.Add(-time.Minute), true, false},
+		{"an account that had not ended", end("service", account, at), at, true, true},
+		{"the same end of the account", end("service", account, at), at, false, false},
+		{"an earlier end of the account", end("service", account, at.Add(-time.Minute)), at, false, false},
+		{"a later end of the account", end("service", account, at.Add(time.Minute)), at.Add(time.Minute), true, true},
+	} {
+		before := len(open(t, s))
+		changed, err := s.Take(t.Context(), step.end)
+		require.NoError(t, err, step.name)
+		require.Equal(t, step.changed, changed, step.name)
+		rows := open(t, s)
+		if step.cut {
+			require.Len(t, rows, before+1, "%s: no row has its connections cut", step.name)
+			require.Equal(t, [2]string{step.end.Kind, step.end.Record}, [2]string{rows[before].Kind, rows[before].Record}, step.name)
+		} else {
+			require.Len(t, rows, before, "%s: a row cuts connections that had to go before", step.name)
+		}
+		stored, err := s.Ends(t.Context())
+		require.NoError(t, err)
+		i := slices.IndexFunc(stored, func(e serviceends.End) bool { return e.Kind == step.end.Kind })
+		require.True(t, stored[i].At.Equal(step.stored), "%s: the end counts from %s, want %s", step.name, stored[i].At, step.stored)
+		require.Equal(t, "at "+step.stored.UTC().Format(time.TimeOnly), stored[i].Reason, "%s: the reason is another end's", step.name)
+	}
 }
