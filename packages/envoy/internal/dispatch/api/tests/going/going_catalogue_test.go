@@ -188,6 +188,16 @@ func TestAGoingCallTakesTheRowItsArgumentsFill(t *testing.T) {
 			}
 		})
 	}
+	v2 := goingCatalogueAt(t, core.ApiV2ForTest)
+	for action, wanted := range map[string]string{
+		"dispatch_claim":       "DELETE /api/v2/issues/{key}/claim needs issue with release true",
+		"dispatch_resolve_ask": "PUT /api/v2/asks/{id}/state needs ask with kind resolved; PUT /api/v2/asks/{id}/state needs ask with kind retracted",
+	} {
+		entry, _ := v2.Lookup(action)
+		if reason := core.GoingNoRouteReason(entry); !strings.Contains(reason, wanted) {
+			t.Errorf("the reason of %s is %q, want it to name the value that picks each row, %q", action, reason, wanted)
+		}
+	}
 }
 
 // TestAGoingResultCallNamingAProjectFillsNoRoute: dispatch_result's project form is a CI job's

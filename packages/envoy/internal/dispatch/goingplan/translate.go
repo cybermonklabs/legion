@@ -176,7 +176,7 @@ type fieldChange struct {
 func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goingtools.Tool, args map[string]any, preview bool) (fieldChange, error) {
 	var change fieldChange
 	for _, route := range tool.Routes {
-		if route.WhenArgument == "" || args[route.WhenArgument] == route.WhenValue {
+		if route.WhenArgument == "" || goingtools.Picked(args, route.WhenArgument, route.WhenValue) {
 			change.route = route
 			break
 		}

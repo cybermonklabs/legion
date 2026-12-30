@@ -39,7 +39,7 @@ type GoingRoute struct {
 
 	Path         map[string]string            `json:"-" dispatch:"private"`
 	WhenArgument string                       `json:"-" dispatch:"private"`
-	WhenValue    any                          `json:"-" dispatch:"private"`
+	WhenValue    goingtools.Guard             `json:"-" dispatch:"private"`
 	Body         map[string]any               `json:"-" dispatch:"private"`
 	Members      map[string]goingtools.Member `json:"-" dispatch:"private"`
 }
@@ -203,11 +203,8 @@ func CheckGoingOneOf(action string, arguments map[string]any) string {
 
 func ChooseGoingRoute(entry GoingAction, arguments map[string]any, session string) (GoingRoute, string, bool) {
 	for _, route := range entry.Routes {
-		if route.WhenArgument != "" {
-			value, present := arguments[route.WhenArgument]
-			if !present || value == nil || (route.WhenValue != nil && value != route.WhenValue) {
-				continue
-			}
+		if route.WhenArgument != "" && !goingtools.Picked(arguments, route.WhenArgument, route.WhenValue) {
+			continue
 		}
 		path, filled := route.Pattern, true
 		for placeholder, argument := range route.Path {

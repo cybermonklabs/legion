@@ -17,13 +17,39 @@ type Route struct {
 	Pattern      string
 	Path         map[string]string
 	WhenArgument string
-	WhenValue    any
+	WhenValue    Guard
 	Relations    []string
 	Body         map[string]any
 	Members      map[string]Member
 	// BodyArguments maps a tool argument to a differently named JSON member.
 	BodyArguments map[string]string
 	UndoRoutes    []string
+}
+
+// Guard is the value that an argument must have to pick a route: GuardTrue, GuardResolved or
+// GuardRetracted. A nil Guard takes each value.
+type Guard interface{ takes(value any) bool }
+
+// The values of a Guard.
+const (
+	GuardTrue      = guardFlag(true)
+	GuardResolved  = guardText("resolved")
+	GuardRetracted = guardText("retracted")
+)
+
+type guardFlag bool
+
+func (guard guardFlag) takes(value any) bool { return value == bool(guard) }
+
+type guardText string
+
+func (guard guardText) takes(value any) bool { return value == string(guard) }
+
+// Picked reports whether arguments, decoded from a call's JSON, give argument a value that guard
+// takes. An absent or null argument picks no route.
+func Picked(arguments map[string]any, argument string, guard Guard) bool {
+	value := arguments[argument]
+	return value != nil && (guard == nil || guard.takes(value))
 }
 
 type Member struct {
@@ -146,12 +172,12 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	"dispatch_resolve_ask": {
 		{
 			Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state",
-			Path: map[string]string{"id": "ask"}, WhenArgument: "kind", WhenValue: "resolved",
+			Path: map[string]string{"id": "ask"}, WhenArgument: "kind", WhenValue: GuardResolved,
 			Body: map[string]any{"state": "resolved"},
 		},
 		{
 			Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state",
-			Path: map[string]string{"id": "ask"}, WhenArgument: "kind", WhenValue: "retracted",
+			Path: map[string]string{"id": "ask"}, WhenArgument: "kind", WhenValue: GuardRetracted,
 			Body: map[string]any{"state": "retracted"},
 		},
 	},
