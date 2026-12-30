@@ -45,7 +45,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The listener hands the bus the followed topics alone, and the bus adds the own subjects (`bus.SessionConsumerFilters`): the followed topics and the agent subject, each in both forms, are reduced to filters that do not overlap, and the per-session forms join them as they are, less any filter that another contains.
   So outside the four forms' lanes the consumer takes exactly what its follows take.
   A follow may overlap a form in part, such as `notifications.dispatch.*.INFRA.>` beside `notifications.dispatch.agent.*.<session id>`: nats-server delivers a message that both match once, and refuses only a filter that another contains.
-  It takes a partial overlap from v2.12.5 on, so the listener refuses to start against an older server (`natsversion.ListenerRefusal`); the release to run is v2.15.0 or later, since an earlier server can lose a message while the listener restarts, and v2.12.5 can lose consumers of a cluster.
+  It takes a partial overlap from v2.12.5 on, so the listener refuses to start against an older server (`natsversion.ListenerRefusal`); the release to run is v2.15.0 or later, since an earlier server can lose a message while a listener restarts whose build limits its durable's deliveries (a rollback can bring one back), and v2.12.5 can lose consumers of a cluster.
   While a consumer is behind, its `num_pending` can count such a message once for each filter, until the consumer reads it.
   A copy on another session's per-session form that a follow brings in is withheld at the relay and acknowledged undelivered (`another_session_form`), and the listener's own durable, whose filter is every subject, takes both envoy lanes from the capture that a deployment makes, which the stream's carried subjects leave to it.
   The session sends `done` after writing the message or deliberately skipping it.
@@ -968,7 +968,7 @@ It counts no receipt: a role forward counts `delivered` once the stream stored i
 | `delivery_status` | Outcome it counts |
 | --- | --- |
 | `delivered` | A role forward the stream acknowledged storing for its holder |
-| `skipped` | Nothing to deliver: the session's own consumer holds the message and the relay of that consumer delivers it, a message on a session's agent subject that the session's consumer took (read at the delivery after the listener's hold) or that no consumer of the session holds, the durable's subject matches no session of this machine, a role message would echo back to the session that holds the role, or a role message was published on a subject that holds a literal `*` or `>`, which the lane ends with a WARN line |
+| `skipped` | Nothing to deliver: the session's own consumer holds the message and the relay of that consumer delivers it, a message on a session's agent subject that the session's consumer took (read at the delivery after the listener's hold) or that no consumer of the session holds, a message on a followed topic that the stream stored before the session's own consumer starts, which an INFO line names with both sequences at each delivery, the durable's subject matches no session of this machine, a role message would echo back to the session that holds the role, or a role message was published on a subject that holds a literal `*` or `>`, which the lane ends with a WARN line |
 | `dedupe` | A repeat the dedupe cache recognised as already delivered, or the attempt cache as already attempted |
 | `kept` | A role message no live holder could take, kept for one hour for the next session to hold the role live, and dropped at the end of that hour if none does |
 | `failed` | The delivery, the role forward, or the delivery-mode guard before either, failed |
@@ -981,17 +981,21 @@ It counts no receipt: a role forward counts `delivered` once the stream stored i
 
 A session's `done` acknowledges the message on the session's own consumer, and never on the listener's durable, so a listener that starts again reads each copy its durable still holds, one that the session took included.
 For a message on a followed topic, the listener compares the copy with the session's record and pushes nothing itself.
-Where the record does not say that the session's consumer relays the message, the recipient counts `failed`, and the ERROR line `listener delivery failed` gives the reason in `error` (`session.Resolve`):
+Where the record does not say that the session's consumer relays the message, the listener acts on the reason (`session.Resolve`).
+
+A message below the consumer start in the record, on a topic that the deployed stream captures, is skipped for that session: the recipient counts `skipped`, and the INFO line `listener skipped a message stored before the session's consumer starts` gives both sequences.
+The record does not say why the message is below it: for example, the session took the message from an earlier consumer, its first consumer started after the message, or its consumer was made again below the recorded start and still delivers the message.
+The consumer's acknowledgement floor does not settle it either: a new consumer's floor is the sequence before its start, whatever the session took.
+
+For each other reason the recipient counts `failed`, and the ERROR line `listener delivery failed` gives the reason in `error`:
 
 | `error` begins | Meaning | Copy |
 | --- | --- | --- |
 | `no session record` | The listener holds no record of the session | Not sent back for this recipient |
 | `the session record names no consumer delivery` | The record names no consumer that relays the session's messages | Sent back |
 | `the deployed stream does not capture the topic` | No session consumer relays the topic | Sent back |
-| `the stored message is below the consumer start in the session record` | One of three, and the record does not say which: the session took the message from an earlier consumer, its first consumer started after the message, or its consumer was made again below the recorded start and still delivers the message | Sent back |
 
-A copy sent back returns after 30 s (`durableRetryDelay`), up to the durable's 20 deliveries (`consumerMaxDeliver`), and the listener compares it with the record again, since a registration can rewrite the record's start.
-The consumer's acknowledgement floor does not settle the last reason either: a new consumer's floor is the sequence before its start, whatever the session took.
+A copy sent back returns after 30 s (`durableRetryDelay`), until the handler's last try, and the listener compares it with the record again, since a registration can rewrite the record.
 
 ## Delivery and traffic series
 
@@ -4056,7 +4060,7 @@ A message to a session with no record, or with a record past the gone horizon, w
 Its first delivery is sent back for `ENVOY_UNPLACEABLE_RETRY_WINDOW` (default 60 s), counted from that delivery and not from the message's age in the stream, so a session that is only restarting registers again and gets the message from its consumer with no wake.
 A later delivery of a message younger than that wait is sent back for the rest of it, counted from when the stream stored the message: a pod that took the message over may be the first to handle it.
 The handler's last try does not wait.
-It is the server's 200th delivery (`durableMaxDeliver`), or the 20th or a later one (`consumerMaxDeliver`) in a receive term at least five minutes old (`lastTry`).
+It is the 20th delivery or a later one (`consumerMaxDeliver`), in a receive term at least five minutes old (`lastTry`). The server sets no limit of its own (`MaxDeliver` is -1).
 In a younger term a message with 20 deliveries or more that has to go back waits 30 s, because a connection that died can have spent those deliveries unseen.
 When the session still has no record at a delivery after the wait, the listener decides the message (`decideNoRecordAgentMessage`): a listener whose user holds the session consumers' calls reads the
 session's consumer first, and a message that consumer took before the session went is acknowledged
@@ -4100,7 +4104,7 @@ decided at once under a wait at or below zero, on a core delivery, and on a dura
 metadata does not parse. A read that did not answer is decided at once only on the last two; under
 a wait at or below zero its message comes back with no delay before its 20th delivery, and after
 30 s from then on, until the last try.
-A cancelled handling below the server's limit is no last try: the message goes to the next holder.
+A cancelled handling is no last try: the message goes to the next holder.
 
 A message that a stopped session's Legion daemon takes raises no wake.
 For any other message to a stopped session, one with no record, who reports the wake depends on how the message came:

@@ -47,6 +47,7 @@ go_test(
         "ci_copy_test.go",
         "ci_lane_lines_test.go",
         "ci_lane_test.go",
+        "ci_store_first_test.go",
         "config_test.go",
         "github_body_copy_test.go",
         "github_body_projection_test.go",
@@ -82,6 +83,7 @@ go_test(
     embed = [":webhook"],
     shared_inner = True,  # keep
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/fixtureenv",
