@@ -34,7 +34,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A session has no host records where its Envoy id is not its transcript's id, or where it runs beside a Legion bridge older than the plugin: the plugin asks the bridge once, at its start, and such a session works as before.
   Where the launcher saves the session, the records are required, and no answer of the bridge turns them off.
   With records the mod remembers them only in memory, since the records find each message again: a card by its mark, a person's message by its saved UUID (`writeOnce` in `hooks/mod-writer.ts`).
-  The server names the record of a card or a notice to the mod (`recordName` in `hooks/mod-protocol.ts`), and a call without that name is one of a session without records.
+  In such a session the server names the record of a card or a notice to the mod (`recordName` in `hooks/mod-protocol.ts`), and a card without that name is one of a session without records.
+  A person's message has its attribution token instead, and a status line has neither.
 
 - The shared host-record coordinator decides whether relay mail is handled; storage adapters only read, append and confirm.
   A Claude conversation receipt identifies a complete eligible transcript row, not a queued input or a mod response.
@@ -43,7 +44,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   After a restart, a row counts only where the resumed conversation still has it (`claudeConversation` in `src/claude-conversation.ts`): on the chain of parents from the newest row, or, for a note, beside that chain and below a model answer in it, since Claude Code sends such a note too.
   A takeover also counts a row that has a model answer below it on its own branch, since a request carried that row.
   Every reader asks `writtenRow` in `src/claude-rows.ts` who wrote a row and what its words are, and it goes by the writer that Claude Code names.
-  A row that begins like the output of a command is a person's message only where a saved UUID and the message's words name it.
+  A row that names no plugin as its writer and begins like the output of a command is a person's message only where a saved UUID and the message's words name it.
   Claude Code 2.1.358 stores a plugin's note once when it takes it, with its words as `heldContent`, and once more with the request that carries it: only the second line counts, since the agent has not seen the first.
   After a restart, a message whose first line the conversation has is not written again: Claude Code sends that line with its next request.
   That second line can follow the prompt that quotes the note, so `quotedNotes` in `src/claude-host-records.ts` looks both ways.
@@ -226,7 +227,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - An earlier release's delivery list names each card by its event ID, and the takeover gives the card of that ID in the transcript the dedupe key from the list.
   So an event that comes again under another envelope counts as handled.
-  Each later start also takes in the cards of the conversation that the record lacks, since an earlier release can have run in between, and it writes nothing where there are none.
+  On Claude Code, each later start also takes in the cards of the conversation that the record lacks, since an earlier release can have run in between, and it writes nothing where there are none.
   A card whose record says that a Stop took it back, or that its outcome is not known, keeps that record, though its row stands in the conversation.
   Where a key hides a message only for 72 hours, they count from the time of the card's line, as for every other card.
   In a Codex fork, the takeover also reads the `codex queue` runs of each thread that the fork comes from, since their queued posts stand in the fork's history too.
