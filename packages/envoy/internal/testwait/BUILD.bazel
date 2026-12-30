@@ -28,4 +28,5 @@ go_test(
         "receive_test.go",
     ],
     embed = [":testwait"],
+    deps = ["//packages/envoy/testwait"],
 )
