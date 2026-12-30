@@ -100,8 +100,12 @@ function settleRead(
 }
 
 /** @internal A read that has ended, and a newer one has gone out since. Until a page settles that one, only its own answer says how the lane goes on. */
-function isPast({ reads, readsFrom }: Mailbox, { moment }: ReadCall): boolean {
-  return moment < reads && moment <= readsFrom;
+function isPast(
+  { reads, readsFrom }: Mailbox,
+  { moment }: ReadCall,
+  endedFrom = readsFrom
+): boolean {
+  return moment < reads && moment <= endedFrom;
 }
 
 function attemptOf(turn: Turn, call: number): Attempt | undefined {
@@ -150,7 +154,6 @@ const isAbandoned = ({ follows: { debts } }: Session, attempt: Attempt): boolean
   );
 
 function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): void {
-  const isEnded = attempt.kind === "mail" && isPast(turn.state.mailbox, attempt.read);
   if (refusal.mailbox_id !== undefined && attempt.kind !== "list" && attempt.kind !== "end") {
     const naming = namingOf(attempt);
     if (naming === undefined || naming.store === refusal.mailbox_id) {
@@ -187,12 +190,14 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
     settle(turn, "list", Infinity);
     return;
   }
+  const { lanes, mailbox } = turn.state;
+  const endedFrom = refusal.code === "no_list" ? mailbox.endedFrom : mailbox.readsFrom;
+  const isEnded = attempt.kind === "mail" && isPast(mailbox, attempt.read, endedFrom);
   const isWait = refusal.retry_after_ms !== undefined;
   if (!isWait && (isEnded || isAbandoned(turn.state, attempt))) {
     defer(turn, attempt, paceOf(turn, attempt));
     return;
   }
-  const { lanes, mailbox } = turn.state;
   const next =
     attempt.kind === "mail" && attempt.read.moment <= mailbox.endedFrom
       ? readAtOnce(lanes.mail, turn.now)
