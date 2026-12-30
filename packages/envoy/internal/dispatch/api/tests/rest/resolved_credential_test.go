@@ -333,6 +333,8 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 	delegated := model.Actor{Kind: "session", ID: "s-delegated", Proven: true, Credential: &model.Credential{Delegated: true}}
 	proven := model.Actor{Kind: "session", ID: "s-controller", Proven: true, Credential: &model.Credential{}}
 	person, named := "grace@example.test", &model.Actor{Kind: "session", ID: "s-named"}
+	project := "ACME"
+	ofProject := model.Actor{Kind: "session", ID: "s-project", Proven: true, Project: &project, Credential: &model.Credential{Session: "s-project"}}
 	shared := model.Actor{Kind: "service", ID: "shared-agent"}
 	personsAgent := model.Actor{Kind: "service", ID: "person-agent", Owner: &person}
 	const (
@@ -396,6 +398,8 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 			delegatedV1, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
 		{"a settings write that only the project's controller may make without the scope", http.MethodPut, "/api/v1/projects/{key}/default-assignee", `{}`, proven,
 			api.ServerGateControllerRuleForTest, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
+		{"a write in a project by a broker token that names one", http.MethodPut, "/api/v1/projects/{key}/default-assignee", `{}`, ofProject,
+			api.ServerWithinProjectScopeForTest, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
 		{"a read of a message by what is no id", http.MethodGet, "/api/v2/messages/{id}", "", proven, reading("no-message"), http.StatusNotFound, "MESSAGE_NOT_FOUND"},
 		{"a read of a message by an id", http.MethodGet, "/api/v2/messages/{id}", "", proven, reading(held), http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
 		{"a read of an ask by a short id", http.MethodGet, "/api/v2/asks/{id}", "", proven,
