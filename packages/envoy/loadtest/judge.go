@@ -47,6 +47,7 @@ type judgeInput struct {
 	Window                windowSeries
 	Families              []routeClass
 	RouteDaily            map[string]int64
+	RouteChanged          []string
 	ShortEntries          []shortEntry
 	CPU                   *cloudsqlCPUFile
 	CPUFile               string
@@ -73,8 +74,11 @@ type judgeInput struct {
 	DiskStalls            *diskStallReadings
 	Entries               []replayEntryCounts
 	AnswerSizes           []routeAnswerSize
+	RouteCalls            []runRouteCalls
+	Explained             explainedRoutes
 	RequestLineP95        map[routeFamily]float64
 	IssueListDBMs         *dbMsReading
+	SearchCosts           *searchCostsReading
 	Fleet                 *reportFleet
 	GitHubFake            *githubFakeWindow
 	Measured              reportWindow
@@ -85,6 +89,7 @@ type judgeInput struct {
 	AcceptCopyAge         *acceptedCopyAge
 	Merges                *mergesRecord
 	Load                  *loadFacts
+	Plan                  *mixPlanFile
 	ProductionPeak        *productionPeak
 	Floors                string
 	ArtifactsLargestBytes *int64
@@ -105,6 +110,7 @@ type judgeInput struct {
 	Outbox                *outboxReading
 	NamedChanges          []heldChange
 	LiveClient            *liveClientFrames
+	Closes                *mixCloseRecord
 	MigrateJobs           []migrateJobRecord
 	Vectors               copyVectorsReading
 	DBReadings            *reportDBReadings
@@ -112,15 +118,27 @@ type judgeInput struct {
 	PodClocks             *podClockRecord
 }
 
+const rumDisabled = "503 RUM_DISABLED"
+
+var rumForward = mountedRoute{Method: "POST", Pattern: "/api/v2/rum/forward"}
+
 type replayEntryCounts struct {
-	Entry    string `json:"entry"`
-	Method   string `json:"method,omitempty"`
-	Route    string `json:"route,omitempty"`
-	Offered  int64  `json:"offered"`
-	Sent     int64  `json:"sent"`
-	Answered int64  `json:"answered"`
-	Dropped  int64  `json:"dropped"`
-	FiveXX   int64  `json:"5xx"`
+	Entry       string            `json:"entry"`
+	Method      string            `json:"method,omitempty"`
+	Route       string            `json:"route,omitempty"`
+	Offered     int64             `json:"offered"`
+	Sent        int64             `json:"sent"`
+	Answered    int64             `json:"answered"`
+	Dropped     int64             `json:"dropped"`
+	FiveXX      int64             `json:"5xx"`
+	RUMDisabled int64             `json:"rum_disabled,omitempty"`
+	OneProject  *replayOneProject `json:"one_project,omitempty"`
+}
+
+type replayOneProject struct {
+	Project   string         `json:"project"`
+	LatencyMs stat           `json:"latency_ms"`
+	Codes     map[string]int `json:"codes,omitempty"`
 }
 
 func percentileLimitsFor(family routeFamily, kind routeKind) (p95, p99 float64) {
@@ -143,6 +161,9 @@ func runJudgeMeasures(in judgeInput) []measure {
 	var logged map[mountedRoute]float64
 	if len(in.Entries) > 0 && !in.Window.Unmeasured {
 		logged = loggedFivesByRoute(in.Window.Delta)
+		if in.Window.RUMDisabled = in.rumDisabledIn(logged); in.Window.RUMDisabled > 0 {
+			logged[rumForward] -= in.Window.RUMDisabled
+		}
 	}
 	requestMeasures := func(idOf func(stat string) string, keep func(map[string]string) bool, p95Limit, p99Limit float64, countReplay bool) []measure {
 		reason := in.Window.Reason
@@ -169,10 +190,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 		measures = append(measures, requestMeasures(idOf, keepClass(class), p95Limit, p99Limit, true)...)
 	}
 
-	for _, route := range sortedKeys(in.RouteDaily) {
-		if in.RouteDaily[route] <= routeDailyJudged {
-			continue
-		}
+	for _, route := range in.judgedRoutes() {
 		method, pattern, _ := strings.Cut(route, " ")
 		if isArtifactsRoute(method, pattern) {
 			continue
@@ -196,6 +214,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 	measures = append(measures, deploys...)
 	measures = append(measures, hubMeasures(in)...)
 	measures = append(measures, loadMeasures(in)...)
+	measures = append(measures, in.closeMeasures()...)
 	measures = append(measures, migrateJobMeasures(in.MigrateJobs)...)
 	if in.Copy != nil {
 		measures = append(measures, checkStateChangedMeasure(in.Copy))
@@ -243,7 +262,21 @@ func runJudgeMeasures(in judgeInput) []measure {
 
 	measures = append(measures, in.Probe...)
 	measures = append(measures, in.Unwritten...)
-	return withLackedChanges(withSmallAnswers(withStandInAnswers(measures, in.StandIns), in.AnswerSizes), in.NamedChanges)
+	measures = withLackedChanges(withSmallAnswers(withStandInAnswers(measures, in.StandIns), in.AnswerSizes), in.NamedChanges)
+	return withLighterRoutes(measures, in.comparedRoutes())
+}
+
+func (in judgeInput) judgedRoutes() []string {
+	judged := map[string]bool{}
+	for route, day := range in.RouteDaily {
+		if day > routeDailyJudged {
+			judged[route] = true
+		}
+	}
+	for _, route := range in.RouteChanged {
+		judged[route] = true
+	}
+	return sortedKeys(judged)
 }
 
 func keepDeliveryPath(path events.DeliveryPath) func(map[string]string) bool {
@@ -305,10 +338,7 @@ func judgeDiagnostics(in judgeInput) []measure {
 			base := fmt.Sprintf("family.%s.%s", class.Family, class.Kind)
 			out = append(out, countP50Fives(base, in.Window.Delta, h, keepClass(class))...)
 		}
-		for _, route := range sortedKeys(in.RouteDaily) {
-			if in.RouteDaily[route] <= routeDailyJudged {
-				continue
-			}
+		for _, route := range in.judgedRoutes() {
 			method, pattern, _ := strings.Cut(route, " ")
 			h := in.Window.histogram(httpDurationMetric, keepRoute(method, pattern))
 			if h.Count <= 0 {
@@ -368,6 +398,12 @@ func judgeDiagnostics(in judgeInput) []measure {
 		}{{"offered", e.Offered}, {"sent", e.Sent}, {"answered", e.Answered}, {"dropped", e.Dropped}, {"5xx", e.FiveXX}} {
 			out = append(out, diagnostic(fmt.Sprintf("replay.%s.%s", e.Entry, c.suffix), float64(c.value), unitCount))
 		}
+		if e.RUMDisabled > 0 {
+			m := diagnostic(fmt.Sprintf("replay.%s.rum_disabled", e.Entry), float64(e.RUMDisabled), unitCount)
+			m.Reason = "answers " + rumDisabled + ", which the load test's server gives because it has no RUM settings: they are answered, and count in no share or number of 5xx answers of the replay"
+			out = append(out, m)
+		}
+		out = append(out, in.oneProjectTimes(e)...)
 	}
 	for _, family := range slices.Sorted(maps.Keys(in.RequestLineP95)) {
 		if in.Window.Unmeasured {
@@ -386,7 +422,45 @@ func judgeDiagnostics(in judgeInput) []measure {
 		}
 		out = append(out, m)
 	}
+	out = append(out, searchCostMeasures(in.SearchCosts)...)
 	return out
+}
+
+func (in judgeInput) oneProjectTimes(e replayEntryCounts) []measure {
+	one := e.OneProject
+	if one == nil {
+		return nil
+	}
+	class := classifyRoute(e.Method, e.Route)
+	p95Limit, p99Limit := percentileLimitsFor(class.Family, class.Kind)
+	idOf := func(stat string) string { return fmt.Sprintf("replay.%s.%s", e.Entry, stat) }
+	times := one.LatencyMs
+	out := []measure{
+		diagnostic(idOf("p50"), times.P50/1000, unitSeconds),
+		atMostMeasure(idOf("p95"), times.P95/1000, p95Limit, unitSeconds),
+		atMostMeasure(idOf("p99"), times.P99/1000, p99Limit, unitSeconds),
+	}
+	line := judgeInput{ShortEntries: slices.DeleteFunc(slices.Clone(in.ShortEntries), func(s shortEntry) bool { return s.Entry != e.Entry })}
+	unread := line.shortOf(func(map[string]string) bool { return true })
+	if times.N == 0 {
+		unread = joinReasons(unread, "the replay timed no request of this line")
+	}
+	for i := range out {
+		out[i].Reason = joinReasons(unread, fmt.Sprintf("%d requests to the one project %s, timed at the replay", times.N, one.Project))
+		if unread != "" {
+			out[i].Value, out[i].State = nil, measureUnmeasured
+		}
+	}
+	refused, codes := 0, []string{"the answers with a 4xx status, which count as answered and are timed, and are no 5xx answers"}
+	for _, code := range sortedKeys(one.Codes) {
+		if strings.HasPrefix(code, "4") {
+			refused += one.Codes[code]
+			codes = append(codes, fmt.Sprintf("%d of %s", one.Codes[code], code))
+		}
+	}
+	m := diagnostic(idOf("refused"), float64(refused), unitCount)
+	m.Reason = joinReasons(codes...)
+	return append(out, m)
 }
 
 func nodeDiskMeasures(d *podDiskReading) []measure {
@@ -591,7 +665,9 @@ type requestLines struct {
 	sweepUnread      string
 	sentBatches      []outboxSentBatch
 	dbMs             dbMsReading
+	searchMs         map[string][]int64
 	treeFill         []treeFillLine
+	calls            callTallies
 	windowStart      time.Time
 	windowEnd        time.Time
 }
@@ -633,8 +709,19 @@ func (rl *requestLines) read(r io.Reader) error {
 			continue
 		}
 		rl.dbMs.add(line, fields)
+		rl.calls.addReplayed(line)
 		if class := classifyRoute(line.Method, line.Route); class.Family != familyNone {
 			rl.byFamily[class.Family] = append(rl.byFamily[class.Family], line.ElapsedMS)
+			if class.Family == familySearch {
+				if rl.searchMs == nil {
+					rl.searchMs = map[string][]int64{}
+				}
+				for _, key := range []string{line.SearchShape, line.Method + " " + line.Route} {
+					if key != "" {
+						rl.searchMs[key] = append(rl.searchMs[key], line.ElapsedMS)
+					}
+				}
+			}
 		}
 		if isArtifactsRoute(line.Method, line.Route) && (rl.artifactsLargest == nil || line.Bytes > *rl.artifactsLargest) {
 			largest := line.Bytes
@@ -738,6 +825,14 @@ func loggedFivesByRoute(delta map[string]float64) map[mountedRoute]float64 {
 	return out
 }
 
+func (in judgeInput) rumDisabledIn(logged map[mountedRoute]float64) float64 {
+	var n float64
+	for _, e := range in.Entries {
+		n += float64(e.RUMDisabled)
+	}
+	return min(n, logged[rumForward])
+}
+
 func (in judgeInput) replayFailuresOf(keep func(map[string]string) bool, logged map[mountedRoute]float64) (replayFailures, bool) {
 	var r replayFailures
 	failed := map[mountedRoute]int64{}
@@ -781,11 +876,19 @@ func errorShareCounting(id string, window windowSeries, keep func(map[string]str
 	if h.guaranteedCount() <= 0 && m.Reason == "" {
 		m.Reason = "no request in the window"
 	}
+	disabled := ""
+	if window.RUMDisabled > 0 && keep(map[string]string{"method": rumForward.Method, "route": rumForward.Pattern}) {
+		fives.Count -= window.RUMDisabled
+		fives.Outside = min(fives.Count, fives.Outside)
+		disabled = fmt.Sprintf("%g answers %s of %s are no failure and are not among the server's 5xx here: this server has no RUM settings",
+			window.RUMDisabled, rumDisabled, mountPattern(rumForward))
+	}
 	var beyond float64
 	if replay != nil {
 		beyond = float64(replay.beyond)
 		m.Reason = joinReasons(m.Reason, replay.reason(fives.Count, h.Count))
 	}
+	m.Reason = joinReasons(m.Reason, disabled)
 	if h.guaranteedCount() <= 0 {
 		return m
 	}
@@ -860,6 +963,9 @@ func renderReportMarkdown(r report) string {
 			r.Run.DumpServerVersion, r.Run.CopyServerVersion)
 	}
 	fmt.Fprintf(&b, ".\n\nRun %s, image %s, commit %s.\n\n", r.Run.RunID, r.Run.ServerImageDigest, r.Run.ServerCommit)
+	for _, verdict := range slices.Concat(r.LoadPlan.verdicts(), r.Run.loadVerdicts()) {
+		fmt.Fprintf(&b, "**The run sent %s.**\n\n", verdict)
+	}
 	if r.Production != nil {
 		renderProductionMarkdown(&b, *r.Production)
 	}
@@ -891,6 +997,18 @@ func renderReportMarkdown(r report) string {
 			fmt.Fprintf(&b, " and as the copy's %d logins with an inbox (public.user_threads), in the run's seeded order: a route's person requests go evenly to the first of them, as many as its line's peers.caller_kinds.user.callers counts, since the mix records how many people call a route and not each one's share.",
 				c.People.Logins)
 		}
+		if u := r.Run.Uploads; u != nil {
+			fmt.Fprintf(&b, " Each upload takes the size of one of %d uploads of %s, dated %s to %s on the copy",
+				u.DayFiles, mixUploadsWords[u.Of], u.DayFrom.Format(time.RFC3339), u.DayTo.Format(time.RFC3339))
+			if u.Why != "" {
+				fmt.Fprintf(&b, ": %s", u.Why)
+			}
+			fmt.Fprint(&b, ".")
+			if u.Of == mixUploadsOfLastFullDay {
+				fmt.Fprint(&b, " The share of forced creates and the weights of the deploys' repositories and programs are of that day too.")
+			}
+		}
+		fmt.Fprint(&b, mixKindsText(r.Run.WriteKinds))
 		fmt.Fprintln(&b)
 		for _, project := range sortedKeys(r.Run.CreatesByProject) {
 			fmt.Fprintf(&b, "\nCreates sent to `%s`: %d.\n", project, r.Run.CreatesByProject[project])
@@ -925,7 +1043,10 @@ func renderReportMarkdown(r report) string {
 		}
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", m.ID, state, value, limit, basis, strings.ReplaceAll(m.Reason, "|", "\\|"))
 	}
+	renderLoadPlanMarkdown(&b, r.LoadPlan)
+	renderClosesMarkdown(&b, r.Closes)
 	renderAnswerSizesMarkdown(&b, r.AnswerSizes)
+	renderRouteCallsMarkdown(&b, r.RouteCalls)
 	renderGraphQLPricingMarkdown(&b, r.Run.GraphQLPricing)
 	renderFleetMarkdown(&b, r.Fleet)
 	renderCPUMarkdown(&b, r.CPU)
@@ -960,6 +1081,7 @@ type judgeInputJSON struct {
 	Window                windowSeries             `json:"window"`
 	Families              []routeClass             `json:"families"`
 	RouteDaily            map[string]int64         `json:"route_daily"`
+	RouteChanged          []string                 `json:"route_changed,omitempty"`
 	ShortEntries          []shortEntry             `json:"short_entries,omitempty"`
 	CPUMinutesExpected    int                      `json:"cpu_minutes_expected"`
 	Restarts              *podRestarts             `json:"restarts,omitempty"`
@@ -983,8 +1105,10 @@ type judgeInputJSON struct {
 	DiskStalls            *diskStallReadings       `json:"disk_stalls,omitempty"`
 	Entries               []replayEntryCounts      `json:"entries"`
 	AnswerSizes           []routeAnswerSize        `json:"answer_sizes"`
+	RouteCalls            []runRouteCalls          `json:"route_calls,omitempty"`
 	RequestLineP95        map[routeFamily]float64  `json:"request_line_p95,omitempty"`
 	IssueListDBMs         *dbMsReading             `json:"issue_list_db_ms,omitempty"`
+	SearchCosts           *searchCostsReading      `json:"search_costs,omitempty"`
 	Fleet                 *reportFleet             `json:"fleet,omitempty"`
 	GitHubFake            *githubFakeWindow        `json:"github_fake,omitempty"`
 	ResultsMix            bool                     `json:"results_mix,omitempty"`
@@ -1011,6 +1135,7 @@ type judgeInputJSON struct {
 	CILane                *ciLaneRecord            `json:"ci_lane,omitempty"`
 	Outbox                *outboxReading           `json:"outbox,omitempty"`
 	LiveClient            *liveClientFrames        `json:"live_client,omitempty"`
+	Closes                *mixCloseRecord          `json:"closes,omitempty"`
 	MigrateJobs           []migrateJobRecord       `json:"migrate_jobs,omitempty"`
 	Vectors               copyVectorsReading       `json:"vectors"`
 	Notes                 []string                 `json:"notes,omitempty"`
@@ -1030,6 +1155,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		Window:                j.Window,
 		Families:              j.Families,
 		RouteDaily:            j.RouteDaily,
+		RouteChanged:          j.RouteChanged,
 		ShortEntries:          j.ShortEntries,
 		CPUMinutesExpected:    j.CPUMinutesExpected,
 		Restarts:              j.Restarts,
@@ -1053,9 +1179,11 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		DiskStalls:            j.DiskStalls,
 		Entries:               j.Entries,
 		AnswerSizes:           j.AnswerSizes,
+		RouteCalls:            j.RouteCalls,
 		Fleet:                 j.Fleet,
 		RequestLineP95:        j.RequestLineP95,
 		IssueListDBMs:         j.IssueListDBMs,
+		SearchCosts:           j.SearchCosts,
 		GitHubFake:            j.GitHubFake,
 		Measured:              j.Run.Window,
 		ResultsMix:            j.ResultsMix,
@@ -1080,6 +1208,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		CILane:                j.CILane,
 		Outbox:                j.Outbox,
 		LiveClient:            j.LiveClient,
+		Closes:                j.Closes,
 		FixturePreparation:    j.FixturePreparation,
 		CopyFill:              j.CopyFill,
 		MigrateJobs:           j.MigrateJobs,

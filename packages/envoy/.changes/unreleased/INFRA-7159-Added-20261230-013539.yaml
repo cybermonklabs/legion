@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `loadgen judge-input` also writes `envoy-processes-window.jsonl.gz`: a record for each Dispatch
+  process with every series of its last good scrape at or before each edge of the window, its first
+  after a counter reset, its newest and its final metrics log, each with its time, and the reason
+  for each one it lacks. So any histogram's difference over the window can be taken with `jq` after
+  the pods are gone. `loadgen scrape-processes` now keeps whole the scrape at the window's end too.
+time: 2026-12-30T01:35:39Z
+custom:
+  Issue: INFRA-7159

@@ -18,7 +18,7 @@ PREWINDOW_CLOCK_QUANTUM_NS=10000000
 PREWINDOW_PROBE_SECONDS=1
 
 prewindow_check_opts() {
-  local cmd=$1 f
+  local cmd=$1 f schema
   PHASE_EMBED_FLOOR=1000 PHASE_EMBED_FLOOR_WHY="a copy of a restored dump, whose raise needs a standing backlog of 1,000 rows"
   if [ -n "${OPT[background-multiple]:-}" ]; then
     valid multiple "${OPT[background-multiple]}" || die "$cmd: --background-multiple '${OPT[background-multiple]}' is not a whole number from 1 to 100"
@@ -28,9 +28,16 @@ prewindow_check_opts() {
     [ -n "${OPT[embed-pending]:-}" ] ||
       die "$cmd: --background-multiple needs --embed-pending <n>: the pending rows step 0 brings the embedding queue down to before it reads each loop's count B"
   else
-    for f in phase-duration embed-pending background-base; do
+    for f in phase-duration embed-pending background-base phase-mix; do
       [ -z "${OPT[$f]:-}" ] || die "$cmd: --$f belongs to --background-multiple: the pre-window phase reads it"
     done
+  fi
+  if [ -n "${OPT[phase-mix]:-}" ]; then
+    [ -f "${OPT[phase-mix]}" ] || die "$cmd: --phase-mix '${OPT[phase-mix]}' is not a file"
+    schema=$(mix_schema "${OPT[phase-mix]}")
+    [ "$schema" = 1 ] || die "$cmd: --phase-mix '${OPT[phase-mix]}' has schema $schema, not 1: the pre-window phase replays a day's capture"
+  elif [ -n "${OPT[background-multiple]:-}" ] && [ "$(mix_schema "${OPT[mix]}")" = 2 ]; then
+    die "$cmd: --phase-mix <file> is required beside --background-multiple: --mix '${OPT[mix]}' is a load by agents (schema 2), and the pre-window phase replays a day's capture (schema 1)"
   fi
   if [ -n "${OPT[background-base]:-}" ]; then
     [ "${OPT[background-multiple]}" != 1 ] ||
@@ -159,13 +166,13 @@ replay_settler_log() {
 }
 
 replay_webhooks_start() {
-  local name=$1 job=$2 out=$3 hour=$4 duration=$5 secrets
-  shift 5
+  local name=$1 job=$2 out=$3 mix=$4 hour=$5 duration=$6 secrets
+  shift 6
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
   note "replay-mix $name: starting the webhook sender (loadgen webhooks $*) for $duration at the hour $hour of the named day's deliveries"
   runner_start -w "$secrets" "$job" /work/loadgen webhooks -listener "http://listener.$NS.svc:9020/webhook/github" \
     -secret-file "$secrets/github-webhook-secret" -rates "/work/steps/$name/webhook-rates.json" -heads "$COPY_DIR/seeded-heads.json" \
-    -copy "$COPY_DIR/copy.json" -mix "/work/steps/$name/${OPT[mix]##*/}" -subscribed "/work/steps/$name/$PR_SUBSCRIBERS_FILE" -hour "$hour" -duration "$duration" "$@" -out "$out"
+    -copy "$COPY_DIR/copy.json" -mix "$mix" -subscribed "/work/steps/$name/$PR_SUBSCRIBERS_FILE" -hour "$hour" -duration "$duration" "$@" -out "$out"
 }
 
 replay_pr_subscribers_start() {
@@ -464,7 +471,7 @@ prewindow_rooms_end() {
 }
 
 replay_prewindow() {
-  local name=$1 base=$2 hour=$3 source=$4 m=${OPT[background-multiple]} t=${OPT[phase-duration]}
+  local name=$1 mix=$2 hour=$3 source=$4 m=${OPT[background-multiple]} t=${OPT[phase-duration]}
   local dir=$RUN_DIR/steps/$name step=/work/steps/$name rc seconds worker phase merges=() phase_parts=()
   PREWINDOW_SINCE=$(utc_now)
   [ "$source" != seed ] || PHASE_EMBED_FLOOR=0 PHASE_EMBED_FLOOR_WHY="a seed copy, embedded before the copy"
@@ -486,12 +493,12 @@ replay_prewindow() {
   stub_legion_publishing "$name" "phase&copies=$m&for=$t"
   runner_start -C "$JOB_SECRETS" "phase-$name" \
     /work/loadgen run -source mix -allow-foreign -name "$name-phase" -out "$step/phase" -events 0 -requests 0 \
-    -mix "$step/$base" -copy "$COPY_DIR/copy.json" -mix-hour "$hour" -rate-multiple 1 -session-multiple 1 \
+    -mix "$mix" -copy "$COPY_DIR/copy.json" -mix-hour "$hour" -rate-multiple 1 -session-multiple 1 \
     "${REPLAY_CREDENTIAL_FLAGS[@]}" \
     -duration "$t" -warmup 0s -grace 20s -rng-seed 1 -phase-copies "$m" -build-commit "$(state .dispatch_commit)" -harness-commit "${LOADTEST_CLUSTER_COMMIT:-}" \
     ${phase_parts[@]+"${phase_parts[@]}"} ${merges[@]+"${merges[@]}"} "${ENDPOINTS[@]}"
   [ -z "${OPT[webhook-rates]:-}" ] ||
-    replay_webhooks_start "$name" "webhooks-phase-$name" "$step/phase/$WEBHOOKS_FILE" "$hour" "$t" -phase-copies "$m"
+    replay_webhooks_start "$name" "webhooks-phase-$name" "$step/phase/$WEBHOOKS_FILE" "$mix" "$hour" "$t" -phase-copies "$m"
   seconds=$(($(duration_seconds "$t") + 20 + RUNNER_RUN_SLACK_SECONDS))
   rc=$(runner_wait "phase-$name" "$seconds" "$dir")
   [ "$rc" = 0 ] || die "replay-mix $name: the pre-window phase stopped at step 3: its loadgen run ended with $rc (see $dir/phase-$name.log)"

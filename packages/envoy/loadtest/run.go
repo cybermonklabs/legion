@@ -1047,6 +1047,9 @@ func execute(cfg runConfig, sf seedFile) error {
 	a := newAPI(cfg.ep.dispatch, cfg.ep.token, driverIdleConns)
 	defer a.client.CloseIdleConnections()
 	if cfg.mixReplay != nil {
+		if err := st.prepareCloses(ctx, a); err != nil {
+			return err
+		}
 		if err := st.prepareMix(ctx); err != nil {
 			return err
 		}
@@ -1998,6 +2001,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 	if st.mix != nil {
 		live := mixSocketCounts{Registered: cfg.live, Open: liveSocketsOpen, Reconnected: live.sockets.reconnected.Load()}
 		sum.Mix = st.mix.record(reqs, commits, frames, live)
+		sum.Mix.Closes = st.mix.closesRecord(cfg.ep.pg)
 		if st.mix.phaseReceipts != nil {
 			ledger := st.mix.phaseReceipts.snapshot()
 			sum.Requests.PhaseReceipts = &ledger

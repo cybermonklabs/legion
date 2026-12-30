@@ -1576,6 +1576,7 @@ case $verb in
       *"rename to dispatch_replay"*) : >"$FAKE_DIR/replay-template" ;;
       *"drop database if exists dispatch_replay"*) rm -f "$FAKE_DIR/replay-template" ;;
       *"to_regclass('pg_catalog.pg_stat_checkpointer')"*) echo f ;;
+      *"to_regclass('public.priority_members') is not null"*) echo t ;;
       *pg_stat_bgwriter*) echo '{"at": "2026-10-28T12:00:00+00:00", "bgwriter": {"buffers_clean": 0, "maxwritten_clean": 0}}' ;;
       *"select version()"*) echo 'PostgreSQL 18.6 (fake)' ;;
       *"show all"*) echo 'max_connections|800|Sets the maximum number of concurrent connections.' ;;
@@ -1811,15 +1812,22 @@ case $verb in
         exit $?
         ;;
       # replay-mix: loadgen judge-input assembles the step's files in the runner. The fake records
-      # the call and succeeds in place of loadgen.
+      # the call and succeeds in place of loadgen, or fails for the step FAKE_JUDGE_INPUT_FAIL names.
       "/work/loadgen judge-input "*)
         printf '%s\n' "$c" >>"$FAKE_DIR/judge-input-runs"
+        if [ "${cmd[3]}" = "/work/steps/${FAKE_JUDGE_INPUT_FAIL:-}" ]; then
+          echo 'loadgen judge-input: the step has no meta.json' >&2
+          exit 1
+        fi
+        : >"$FAKE_DIR/runner${cmd[3]}/envoy-processes-window.jsonl.gz"
         ;;
       # replay-mix: loadgen job-files writes the step's framed files to the runner's standard output,
       # which cluster.sh forwards to the Job's log. The fake records the call and prints one framed
       # line that holds no credential, so a part can prove no Secret value reaches the Job's log.
       'sh -c cd "/work/steps/'*)
         printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/job-files-runs"
+        script=${cmd[2]//\/work\/loadgen/echo}
+        printf '%s %s\n' "${cmd[4]}" "$(sh -c "${script//\/work\//$FAKE_DIR/runner/work/}" "${cmd[@]:3}")" >>"$FAKE_DIR/job-files-names"
         printf 'loadtest-file %s judge-input.json begin 0 %s 0\nloadtest-file %s judge-input.json end\n' \
           "${cmd[5]:-run}" "$(printf '' | sha256sum | cut -d' ' -f1)" "${cmd[5]:-run}"
         ;;
@@ -1974,7 +1982,13 @@ case $verb in
       done
     fi
     ;;
-  scale | wait) ;;
+  scale)
+    if [[ "$* " =~ \ scale\ deployment\ ([^\ ]+)\  ]] && ! grep -qE "(^| )Deployment/${BASH_REMATCH[1]}( |\$)" "$FAKE_DIR/applies-ok.log" 2>/dev/null; then
+      echo "Error from server (NotFound): deployments.apps \"${BASH_REMATCH[1]}\" not found" >&2
+      exit 1
+    fi
+    ;;
+  wait) ;;
   *)
     echo "fake kubectl: unexpected call: $*" >&2
     exit 1
@@ -1988,7 +2002,7 @@ cat >"$bin/gh" <<'EOF'
 # The fake gh: the production repository's two files.
 printf '%s\n' "$*" >>"$FAKE_DIR/gh.log"
 case $* in
-  *contents/dispatch/main.go*) printf 'const (\n\tdatabaseVersion = "POSTGRES_18"\n)\n' ;;
+  *contents/dispatch/database.go*) printf 'const (\n\tdatabaseVersion = "POSTGRES_18"\n)\n' ;;
   *contents/dispatch/Pulumi.prod.yaml*) printf 'config:\n  example:listenerImage: ghcr.io/cybermonklabs/legion/envoy@sha256:%064d\n' 1 ;;
   *)
     echo "fake gh: unexpected call: $*" >&2
@@ -2049,7 +2063,7 @@ cat >"$bin/probe-envoy-dispatch" <<'EOF'
 #!/usr/bin/env bash
 # The fake envoy-dispatch a migrate probe's script runs (the fake kubectl's logs): settings writes
 # the settings JSON, indented as cmd/dispatch/settings.go writes it, of three settings, the two test
-# hooks, DISPATCH_ROLES and the eight pool sizes but each of FAKE_SETTINGS_OMIT's space-separated
+# hooks, DISPATCH_ROLES, DISPATCH_ACCESS_ACCOUNTS, DISPATCH_VERSION_PASS and the eight pool sizes but each of FAKE_SETTINGS_OMIT's space-separated
 # names and, where PROBE_LISTS_FINAL is set, DISPATCH_FINAL_METRICS_LOG; FAKE_SETTINGS=fail exits
 # 1, empty lists none, and unknown refuses settings as a build from before its settings table does.
 # migrate --help answers migrate's usage where PROBE_CARRIES is set, else refuses migrate.
@@ -2068,7 +2082,7 @@ case ${1:-} in
       *)
         printf '{\n  "settings": ['
         sep=""
-        for name in DISPATCH_LISTEN_HOST DISPATCH_PPROF_PORT DISPATCH_MIGRATE_STEP DISPATCH_TEST_ROUTE_DELAY DISPATCH_TEST_PLANT_ITEM DISPATCH_ROLES \
+        for name in DISPATCH_LISTEN_HOST DISPATCH_PPROF_PORT DISPATCH_MIGRATE_STEP DISPATCH_TEST_ROUTE_DELAY DISPATCH_TEST_PLANT_ITEM DISPATCH_ROLES DISPATCH_ACCESS_ACCOUNTS DISPATCH_VERSION_PASS \
           DISPATCH_POOL_SIZE_SHARED DISPATCH_POOL_SIZE_ROOMS DISPATCH_POOL_SIZE_ROOM_APPENDS DISPATCH_POOL_SIZE_COMPACTION \
           DISPATCH_POOL_SIZE_EVENT_HORIZON DISPATCH_POOL_SIZE_OUTBOX DISPATCH_POOL_SIZE_TEXT_TREES DISPATCH_POOL_SIZE_LEASES \
           ${PROBE_LISTS_FINAL:+DISPATCH_FINAL_METRICS_LOG}; do
@@ -2665,7 +2679,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
   FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD FAKE_SAMPLER_LOOKUP_GATE \
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
-  FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_UNTIL_TERM FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_DRIVE_LOST FAKE_DRIVE_LOST_ON FAKE_JUDGE_RC FAKE_METADATA_FAIL \
+  FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_UNTIL_TERM FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_DRIVE_LOST FAKE_DRIVE_LOST_ON FAKE_JUDGE_RC FAKE_JUDGE_INPUT_FAIL FAKE_METADATA_FAIL \
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH \
   FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_FAIL_JOBS FAKE_MIGRATE_FAIL_REASON FAKE_MIGRATE_POD_GONE FAKE_MIGRATE_KILLED FAKE_MIGRATE_LOG FAKE_NO_FINAL_METRICS_IMAGE FAKE_READYZ_MISSING FAKE_SERVER_IMAGE FAKE_RC_FAIL_JOB \
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES CLUSTER_TEST_REFUSE \
@@ -2865,6 +2879,19 @@ jq -n '{
   source: {view: "projects/example-project/locations/global/buckets/example-bucket/views/example-view", filter: "resource.type=\"k8s_container\" textPayload:\"msg=\\\"dispatch: request\\\"\" timestamp >= \"2026-11-30T22:00:00Z\" AND timestamp < \"2026-11-30T23:00:00Z\"", pages_read: 1, lines: 60, complete: true},
   counts: [range(60) | 1], total: 60, mean: 1, factors: [range(60) | 1], busiest_minute: 0
 }' >"$replay_schedule_file"
+readonly agents_mix_file=$tmp/mix-agents-2026-11-30T22.json
+jq -n --arg s "$(sha256sum "$replay_schedule_file" | cut -d' ' -f1)" '{
+  schema: 2, source: {from: "2026-11-30T04:00:00Z", to: "2026-12-01T04:00:00Z"},
+  routes: [{method: "GET", route: "/api/v1/issues"}, {method: "GET", route: "/api/v1/projects/{key}/membership"},
+    {method: "GET", route: "/api/v2/repositories/{owner}/{repo}/forward-merge"}],
+  agents: {multiple: 12.5, hour: "2026-11-30T22:00:00Z", schedule_sha256: $s}
+}' >"$agents_mix_file"
+readonly after_mix_file=$tmp/mix-agents-2026-12-02T16.json
+jq '.source = {from: "2026-12-02T00:00:00Z", to: "2026-12-03T00:00:00Z"}
+  | .agents |= (del(.schedule_sha256) | .chosen_by = "writes" | .judged_hour = .hour | .hour = "2026-12-02T16:00:00Z" | .multiple = 11)' \
+  "$agents_mix_file" >"$after_mix_file"
+readonly log_bounds='eval "real_$(declare -f runner_wait)"
+runner_wait() { printf "%s\n" "wait $1 $2" >>"$FAKE_DIR/bounds"; real_runner_wait "$@"; }'
 readonly mix_add_one='add GET /api/v1/priorities?full=true like GET /api/v1/priorities callers=user share=0.05'
 readonly mix_add_two='add GET /api/v1/priorities?summary=true like GET /api/v1/priorities callers=user share=0.05'
 
@@ -3701,7 +3728,7 @@ pass "down keeps a finished copy until its snapshot is ready to use, or --discar
     "OIDC_KEY_X=$(printf 'x%.0s' {1..43})" "OIDC_KEY_Y=$(printf 'y%.0s' {1..43})"
     "DSN_HOST=postgres.loadtest.svc" DSN_PORT=5432 DSN_LOGIN_SECRET=postgres-credentials DSN_SSLMODE=disable
     DSN_INSTANCE=postgres DSN_DBNAME=dispatch DATABASE_URL_KEY=DATABASE_URL PG_COMPUTE_CLASS=dispatch-scratch-db
-    DISPATCH_SERVICE=dispatch DISPATCH_API=true DISPATCH_ROLES= DISPATCH_LOG= DISPATCH_CPU=16 DISPATCH_REPLICAS=0 DISPATCH_MIGRATE_STEP= DISPATCH_FINAL_METRICS_LOG=1 DISPATCH_OUTBOX_LANE_WINDOW=
+    DISPATCH_SERVICE=dispatch DISPATCH_API=true DISPATCH_ROLES= DISPATCH_LOG= DISPATCH_CPU=16 DISPATCH_REPLICAS=0 DISPATCH_MIGRATE_STEP= DISPATCH_FINAL_METRICS_LOG=1 DISPATCH_OUTBOX_LANE_WINDOW= DISPATCH_ACCESS_ACCOUNTS= DISPATCH_VERSION_PASS=
     DISPATCH_LISTENER_REPLICAS=0 GRACE_SECONDS=35 PRESTOP_SECONDS=5 MIGRATE_NAME=migrate-dispatch MIGRATE_DEADLINE=1800 RUNNER_DEADLINE=43200)
   mapfile -t -O "${#values[@]}" values < <(probe_values /healthz)
   local deadlines=() dcmd
@@ -3815,6 +3842,8 @@ pass "down keeps a finished copy until its snapshot is ready to use, or --discar
   for want in '            - pg_stat_statements.track_utility=off' '            - track_functions=pl'; do
     grep -qxF -- "$want" <<<"$pg" || fail "postgres.yaml does not carry '$want': the run's statements are read under production's track_utility off, and its trigger functions' calls and time need track_functions pl"
   done
+  grep -A3 '^          readinessProbe:$' <<<"$pg" | grep -xF '              command: [pg_isready, -U, dispatch, -d, postgres, -h, 127.0.0.1]' >/dev/null ||
+    fail "postgres.yaml's readiness probe does not ask for the database postgres: while a clone copies dispatch nobody can connect to dispatch, and a probe of it takes the pod out of its Service"
   [ "$(grep -cxF '              mountPath: /ext' <<<"$pg")" = 2 ] || fail "postgres.yaml does not mount the extensions volume in the init container and the server"
   evictable=$(pod_field metadata/annotations/cluster-autoscaler.kubernetes.io/safe-to-evict "$MANIFESTS"/*.yaml "$MANIFESTS"/*.tmpl | grep -v ' "false"$' || true)
   [ "$(pod_field metadata/annotations/cluster-autoscaler.kubernetes.io/safe-to-evict "$MANIFESTS"/*.yaml "$MANIFESTS"/*.tmpl | wc -l)" -ge 12 ] ||
@@ -4654,15 +4683,19 @@ hash -r
 
 part_rollout() {
 
-local commit_roll=dddddddddddddddddddddddddddddddddddddddd
+local commit_roll=dddddddddddddddddddddddddddddddddddddddd commit_old=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee members_mix=$tmp/mix-members.json
+local access="            - {name: DISPATCH_ACCESS_ACCOUNTS, value: \"system:serviceaccount:$ns:loadgen-replay\"}" version_pass='            - {name: DISPATCH_VERSION_PASS, value: "off"}'
 
 reset_fake
 echo '400000 100000' >"$fake/cpu.max"
 export LOADTEST_CLUSTER_ROOT=$tmp/root-rollout
-run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+jq '.routes = [{method: "GET", route: "/api/v1/projects/{key}/membership"}]' "$replay_mix_file" >"$members_mix"
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --mix "$members_mix"
 ((RC == 0)) || fail "up exited $RC: $(cat "$tmp/out")"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
+grep -qxF -- "$access" <<<"$(doc_of Deployment dispatch)" ||
+  fail "up --mix, whose mix holds the membership route, did not name the replay's service account in DISPATCH_ACCESS_ACCOUNTS: $(grep -F ACCESS_ACCOUNTS "$fake/applied.yaml")"
 awk '/^    type: RollingUpdate$/ { ru = 1 } /^      maxSurge: 1$/ { ms = 1 } /^      maxUnavailable: 0$/ { mu = 1 }
   END { exit !(ru && ms && mu) }' <<<"$(doc_of Deployment dispatch)" ||
   fail "up's dispatch Deployment is not RollingUpdate maxSurge 1 maxUnavailable 0"
@@ -4676,6 +4709,8 @@ new_image=$(jq -r .images.dispatch "$run_dir/state.json")
 dep=$(doc_of Deployment dispatch)
 { grep -qxF "          image: $new_image" <<<"$dep" && grep -qx '  replicas: 1' <<<"$dep"; } ||
   fail "rollout did not apply dispatch at its one replica with the image $new_image: $dep"
+grep -qxF -- "$access" <<<"$dep" || fail "rollout dropped DISPATCH_ACCESS_ACCOUNTS: $dep"
+grep -qxF -- "$version_pass" <<<"$dep" || fail "the Deployment of a build whose settings list DISPATCH_VERSION_PASS does not set it off: $dep"
 set_at=$(awk -v b="$base" 'NR > b && / apply --server-side / { n = NR } END { print n }' "$fake/kubectl.log")
 status_at=$(awk -v s="${set_at:-0}" 'NR > s && /rollout status deployment\/dispatch / { print NR; exit }' "$fake/kubectl.log")
 [ -n "$set_at" ] && [ -n "$status_at" ] ||
@@ -4695,6 +4730,31 @@ grep -qxF "          image: $(jq -r .images.listener "$run_dir/state.json")" <<<
 grep -qF "Dispatch rolled to $new_image (commit $commit_roll)" "$tmp/out" ||
   fail "rollout did not report the roll: $(cat "$tmp/out")"
 pass "rollout keeps the replicas and the database: it applies Dispatch's render with the new image at its replicas and waits for the RollingUpdate, with no scale to zero and no reset"
+
+FAKE_MIGRATE=carries FAKE_SETTINGS_OMIT="DISPATCH_ACCESS_ACCOUNTS DISPATCH_VERSION_PASS" run_cluster rollout --namespace "$ns" --to-commit "$commit_old"
+((RC == 0)) || fail "rollout to a build with neither DISPATCH_ACCESS_ACCOUNTS nor DISPATCH_VERSION_PASS exited $RC: $(cat "$tmp/out")"
+new_image=$(jq -r .images.dispatch "$run_dir/state.json")
+for dep in "$(doc_of Job migrate-dispatch "$fake/jobs.yaml" "$new_image")" "$(doc_of Deployment dispatch "" "$new_image")"; do
+  { [ -n "$dep" ] && ! grep -qE 'DISPATCH_(ACCESS_ACCOUNTS|VERSION_PASS)' <<<"$dep"; } ||
+    fail "the migrate Job or the Deployment of $new_image, whose settings list no DISPATCH_ACCESS_ACCOUNTS and no DISPATCH_VERSION_PASS, sets one or was not applied: $dep"
+done
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  # shellcheck disable=SC2034 # the sourced cluster.sh reads them
+  CMD=replay-mix NS=$ns
+  set_run "$run"
+  # shellcheck disable=SC2329 # access_accounts_give calls it by name
+  dispatch_roll() { echo "$1" >>"$tmp/access-rolls"; }
+  state_set 'del(.access_accounts) | .stub_embed_job = "stub-embed-seed" | .settings_table = ["DISPATCH_ACCESS_ACCOUNTS"]'
+  access_accounts_give seeded "$replay_mix_file"
+  [ ! -e "$tmp/access-rolls" ] || fail "a mix with no membership route rolled Dispatch"
+  access_accounts_give seeded "$members_mix"
+  access_accounts_give seeded "$members_mix"
+  [ "$(cat "$tmp/access-rolls" 2>/dev/null)" = 0 ] ||
+    fail "a mix that holds the membership route did not roll Dispatch once beside a stub embedder that already runs: $(cat "$tmp/access-rolls" 2>/dev/null)"
+)
+pass "where a mix holds the membership route, up --mix and rollout render DISPATCH_ACCESS_ACCOUNTS with the replay's service account, a build that lists no such setting gets it in neither its migrate Job nor its Deployment, and a replay-mix that finds the stub embedder running rolls Dispatch to it once; a build gets DISPATCH_VERSION_PASS=off where its settings list it, and no such line where they do not"
 }
 
 part_runner_job() {
@@ -4913,6 +4973,9 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@
 { ((RC != 0)) && grep -qF -- '--github-fake-graphql-costs' "$tmp/out" && grep -qF -- '--github-fake sample|0' "$tmp/out"; } ||
   fail "up took --github-fake-graphql-costs without --github-fake: exit $RC: $(cat "$tmp/out")"
 no_create || fail "up created something before refusing GraphQL costs without the GitHub fake"
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" --mix "$agents_mix_file"
+{ ((RC != 0)) && grep -F -- '--github-fake' "$tmp/out" | grep -qF forward-merge && no_create; } ||
+  fail "up took a --mix that holds the forward-merge route with no --github-fake, or created something first: exit $RC: $(tail -n 3 "$tmp/out")"
 for bad_costs in "$tmp/no-such-graphql-costs.json" "$tmp" "$empty_costs" "$big_costs"; do
   reset_fake
   run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" --github-fake sample --github-fake-image "$fake_image" \
@@ -5557,7 +5620,7 @@ FAKE_COPY_READY_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ) FAKE_TREE_FILL_LINE_AT=3 run_c
   --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
 ((RC == 0)) || fail "replay-mix whose fill finishes during the wait exited $RC: $(tail -n 5 "$tmp/out")"
 rec=$run_dir/steps/line1/tree-fill-wait.json
-{ [ "$(jq -c '[.ended, .rows_left, .version, (.bound_seconds | . >= 82730 and . <= 82740)]' "$rec")" = '["finished",0,10,true]' ] &&
+{ [ "$(jq -c '[.ended, .rows_left, .version, (.bound_seconds | . >= 82440 and . <= 82740)]' "$rec")" = '["finished",0,10,true]' ] &&
   [ "$(wc -l <"$fake/tree-fill-reads")" = 3 ] && [ "$(grep -c 'has 6000 rows left at 5 rows/s' "$tmp/out")" = 2 ]; } ||
   fail "the wait did not poll until the fill's finished line appeared in the Dispatch pods' logs at the third read, logging the rows left and rate before it, under the default bound of the copy's ready time + 24 h - 1m - 3600 s (record $(cat "$rec" 2>&1), $(wc -l <"$fake/tree-fill-reads") reads, $(grep -c 'rows left at' "$tmp/out") progress notes)"
 pass "the wait polls every 30 s, logging the fill's rows left and rate from its progress line, until the fill's finished line appears in a Dispatch pod's log, under a default bound of the copy's ready_at + 24 h - --duration - 1 h"
@@ -5575,16 +5638,16 @@ rec=$run_dir/steps/bound1/tree-fill-wait.json
   fail "a wait that reached its bound did not record the rows left in the step, the runner's step and state.json and start the run anyway (record $(cat "$rec" 2>&1), state $(jq -c .tree_fill_waits.bound1 "$run_dir/state.json"))"
 
 rm -f -- "$fake/tree-fill-reads"
-FAKE_COPY_READY_AT=$(date -u -d "@$(($(date +%s) - 86400 + 60 + 3600 - 120))" +%Y-%m-%dT%H:%M:%SZ) run_cluster replay-mix --namespace "$ns" spent1 --mix "$replay_mix_file" "${embed_args[@]}" \
-  --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+FAKE_COPY_READY_AT=$(date -u -d "@$(($(date +%s) - 86400 + 60 + 270 + 3600 - 120))" +%Y-%m-%dT%H:%M:%SZ) run_cluster replay-mix --namespace "$ns" spent1 --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m --warmup 5m
 ((RC == 0)) || fail "replay-mix on a copy whose 24 hours are spent exited $RC: $(tail -n 5 "$tmp/out")"
 [ "$(jq -c '[.ended, .bound_seconds, .rows_left]' "$run_dir/steps/spent1/tree-fill-wait.json")" = '["bound",0,4321]' ] ||
-  fail "on a copy whose ready time + 24 h - --duration - 1 h has passed, the wait did not start the run at once with the rows left: $(cat "$run_dir/steps/spent1/tree-fill-wait.json" 2>&1)"
+  fail "on a copy whose ready time + 24 h - --duration - the 270 s that --warmup 5m adds - 1 h has passed, the wait did not start the run at once with the rows left: $(cat "$run_dir/steps/spent1/tree-fill-wait.json" 2>&1)"
 pass "at its bound (--tree-fill-wait, or a default the copy's 24 hours have spent) the wait starts the run anyway and records the fill's rows left in the step, the runner's step and state.json"
 }
 
 part_replay_mix() {
-local bad flags cmd problems="" case_hour case_duration case_flags expected f schedule_bad=$tmp/schedule-bad
+local bad flags cmd job problems="" case_hour case_duration case_flags expected f schedule_bad=$tmp/schedule-bad
 local peak_file=$tmp/production-peak.json peak_bad=$tmp/production-peak-bad.json
 mkdir -p "$schedule_bad"
 printf '%s\n' '{"schema":1,"busiest":{"hour":"2026-11-30T15:00:00Z","requests":1038600,"per_second":288.5},"sessions":{"peak":1650,"mean":1200}}' >"$peak_file"
@@ -5608,6 +5671,10 @@ for cmd in replay-mix tenfold; do
     "peak|1m|--schedule $replay_schedule_file --schedule-start-minute -1|--schedule-start-minute '-1' is not an integer from 0 to 59" \
     "peak|61s|--schedule $replay_schedule_file --schedule-start-minute 59|--duration '61s' from --schedule-start-minute 59 crosses the end of --schedule '$replay_schedule_file' at source minute 60" \
     "day|1m|--schedule $replay_schedule_file|--mix-hour day cannot be used with --schedule" \
+    "peak|1m|--warmup 0s|--warmup '0s' is not a whole number of s, m or h above 0 and at most 30m" \
+    "peak|1m|--warmup 31m|--warmup '31m' is not a whole number of s, m or h above 0 and at most 30m" \
+    "peak|1m|--warmup 1801s|--warmup '1801s' is not a whole number of s, m or h above 0 and at most 30m" \
+    "peak|1m|--warmup 5|--warmup '5' is not a whole number of s, m or h above 0 and at most 30m" \
     "peak|1m|--production-peak $tmp/no-production-peak.json|--production-peak '$tmp/no-production-peak.json' is not a readable file" \
     "peak|1m|--production-peak $peak_bad|--production-peak '$peak_bad' is not loadgen production-peak's file" \
     "21|1m|--schedule $replay_schedule_file|--mix-hour 21 differs from --schedule '$replay_schedule_file' hour 22"; do
@@ -5628,7 +5695,50 @@ for cmd in replay-mix tenfold; do
   done
 done
 [ -z "$problems" ] || fail "${problems%$'\n'}"
-pass "replay-mix and tenfold refuse, before any kubectl or runner call, a missing or malformed --schedule, a start minute without one or outside 0 to 59, a window past the hour's end, --mix-hour day, a numeric --mix-hour other than the schedule's, and a missing --production-peak or one with no busiest hour's rate"
+local mix rate sess wanted other_schedule=$tmp/schedule-other.json schema_3=$tmp/mix-schema-3.json no_schedule=$tmp/mix-agents-no-schedule.json
+local s="--schedule $replay_schedule_file" phase="--background-multiple 2 --phase-duration 5m --embed-pending 1500" schedule_sha256
+schedule_sha256=$(jq -r .agents.schedule_sha256 "$agents_mix_file")
+jq '.counts[0] = 2 | .total = 61' "$replay_schedule_file" >"$other_schedule"
+jq '.schema = 3' "$replay_mix_file" >"$schema_3"
+jq 'del(.agents.schedule_sha256)' "$agents_mix_file" >"$no_schedule"
+for cmd in replay-mix tenfold; do
+  for bad in \
+    "$agents_mix_file|1|12.5|peak|$s|--rate-multiple|12.5" \
+    "$agents_mix_file|12.5|12|peak|$s|--session-multiple|12.5" \
+    "$agents_mix_file|12.5|12.5|peak|$s --registered-session-multiple 1|--registered-session-multiple|1" \
+    "$agents_mix_file|12.5|12.5|peak||--schedule|$schedule_sha256" \
+    "$agents_mix_file|12.5|12.5|peak|--schedule $other_schedule|--schedule|$schedule_sha256" \
+    "$no_schedule|12.5|12.5|21||--mix-hour|22" \
+    "$after_mix_file|11|11|peak|$s|--schedule|its hour's mean rate" \
+    "$after_mix_file|12.5|11|peak||--rate-multiple|11" \
+    "$schema_3|1|1|peak||--mix|schema 3" \
+    "$replay_mix_file|1|1|peak|--share 0.5|--share|schema 1" \
+    "$agents_mix_file|12.5|12.5|peak|$s --share 0|--share|'0'" \
+    "$agents_mix_file|12.5|12.5|peak|$s --share 1.01|--share|'1.01'" \
+    "$agents_mix_file|12.5|12.5|peak|$s --share half|--share|'half'" \
+    "$replay_mix_file|1|1|peak|$phase --phase-mix $replay_mix_file|--phase-mix|schema 1" \
+    "$agents_mix_file|12.5|12.5|peak|$s --phase-mix $replay_mix_file|--phase-mix|--background-multiple" \
+    "$agents_mix_file|12.5|12.5|peak|$s $phase|--phase-mix|--background-multiple" \
+    "$agents_mix_file|12.5|12.5|peak|$s $phase --phase-mix $tmp/no-phase-mix.json|--phase-mix|$tmp/no-phase-mix.json" \
+    "$agents_mix_file|12.5|12.5|peak|$s $phase --phase-mix $agents_mix_file|--phase-mix|schema 2"; do
+    IFS='|' read -r mix rate sess case_hour case_flags expected wanted <<<"$bad"
+    reset_fake
+    rm -rf -- "$LOADTEST_CLUSTER_ROOT"
+    read -r -a flags <<<"$case_flags"
+    flags+=(--mix "$mix" "${embed_args[@]}" --rate-multiple "$rate" --session-multiple "$sess" --mix-hour "$case_hour" --duration 1m)
+    if [ "$cmd" = replay-mix ]; then
+      run_cluster replay-mix --namespace "$ns" refused "${flags[@]}"
+    else
+      run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${flags[@]}"
+    fi
+    { ((RC != 0)) && grep -F -- "$cmd: $expected " "$tmp/out" | grep -qF -- "$wanted" && [ ! -s "$fake/kubectl.log" ] &&
+      [ ! -s "$fake/runner-starts" ] && [ ! -e "$LOADTEST_CLUSTER_ROOT" ]; } ||
+      problems+="$cmd --mix ${mix##*/} --rate-multiple $rate --session-multiple $sess --mix-hour $case_hour $case_flags was not refused naming $expected and $wanted before any kubectl or runner call: exit $RC: $(tail -n 3 "$tmp/out")"$'\n'
+  done
+done
+[ -z "$problems" ] || fail "${problems%$'\n'}"
+pass "replay-mix and tenfold refuse, before any kubectl or runner call and naming the flag and what it needs, a multiple other than a schema 2 mix's own, a registered multiple beside it, no schedule or another than its own, a schedule beside a mix that names none, another hour than its own, a mix of schema 3, a --share beside a capture or outside 0 to 1, and a --phase-mix that is missing, beside a capture, without the phase or no capture"
+pass "replay-mix and tenfold refuse, before any kubectl or runner call, a missing or malformed --schedule, a start minute without one or outside 0 to 59, a window past the hour's end, --mix-hour day, a numeric --mix-hour other than the schedule's, a --warmup of 0, past 30m or with no unit, and a missing --production-peak or one with no busiest hour's rate"
 replay_mix_setup "$tmp/root-replay-mix"
 mkdir -p "$tmp/mix-mount/..data"
 cp "$replay_mix_file" "$tmp/mix-mount/..data/${replay_mix_file##*/}"
@@ -5678,7 +5788,7 @@ grep '^replay-mix-smoke ' "$fake/runner-starts" | grep -qF -- ',stand_ins,bus_st
 grep -qE 'job-files .*bus-stream.json' "$fake/kubectl.log" || fail "job-files did not ship bus-stream.json"
 start=$(grep '^replay-mix-smoke ' "$fake/runner-starts") || fail "replay-mix started no loadgen run in the runner"
 for want in "run -source mix" "-events 0 " "-requests 0 " "-mix /work/steps/smoke/mix-2026-11-30.json" \
-  "-copy /work/copy/copy.json" "-mix-hour peak" "-rate-multiple 10" "-session-multiple 1 -registered-session-multiple 0.1 -duration 2m" \
+  "-copy /work/copy/copy.json" "-mix-hour peak" "-rate-multiple 10" "-session-multiple 1 -registered-session-multiple 0.1 -duration 2m -warmup 30s " \
   "-probe both" "-pg-file /work/secrets/replay-mix-smoke."; do
   [[ $start == *"$want"* ]] || fail "replay-mix's run is missing '$want': $start"
 done
@@ -5702,6 +5812,9 @@ grep -q '/work/loadgen fleet-peers' "$fake/kubectl.log" || fail "replay-mix did 
 grep -q -- '-out /work/steps/smoke/fleet.json' "$fake/kubectl.log" || fail "fleet-peers did not write fleet.json"
 grep -qE 'job-files .*fleet.json' "$fake/kubectl.log" || fail "job-files did not ship fleet.json"
 grep -qE 'job-files .*effects-faults.json' "$fake/kubectl.log" || fail "job-files did not ship effects-faults.json"
+for want in "${replay_mix_file##*/}" envoy-processes-window.jsonl.gz; do
+  grep '^smoke ' "$fake/job-files-names" | tr ' ' '\n' | grep -xF -- "$want" >/dev/null || fail "job-files did not ship $want: $(grep '^smoke ' "$fake/job-files-names")"
+done
 grep -q -- "-targets dispatch-pods.$ns.svc:8766 " "$fake/runner-starts" || fail "the per-process sampler does not scrape port 8766: $(grep scrape-processes "$fake/runner-starts")"
 [ ! -s "$fake/pod-cpu.log" ] || fail "replay-mix on a database outside the pod ran loadgen pod-cpu: $(cat "$fake/pod-cpu.log")"
 { [ ! -e "$run_dir/steps/smoke/postgres.log" ] && [ ! -e "$run_dir/steps/smoke/postgres-window.json" ] && [ -z "$(rline ' pg-log-end /private-log/')" ]; } ||
@@ -5784,7 +5897,8 @@ for bad in first second; do
   { ((RC != 0)) && grep -qF -- "--mix-change 'add malformed' is not" "$tmp/out" && [ ! -e "$run_dir/steps/bad-changes" ]; } ||
     fail "replay-mix did not validate the $bad of two mix changes before starting: exit $RC: $(tail -n 3 "$tmp/out")"
 done
-run_cluster replay-mix --namespace "$ns" two-changes --mix "$replay_mix_file" "${embed_args[@]}" \
+cp -- "$replay_mix_file" "$tmp/saved day.json"
+run_cluster replay-mix --namespace "$ns" two-changes --mix "$tmp/saved day.json" "${embed_args[@]}" \
   --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 1m --schedule "$mounted_schedule" \
   --mix-change "$mix_add_one" --mix-change "$mix_add_two"
 ((RC == 0)) || fail "replay-mix with two mix additions exited $RC: $(tail -n 5 "$tmp/out")"
@@ -5792,9 +5906,68 @@ mix_changes_in_argv "$fake/plan-argv.jsonl" "$run_dir/tmp/replay-mix-two-changes
   fail "replay-plan did not receive both mix additions as two ordered arguments"
 mix_changes_in_argv "$fake/runner-argv.jsonl" replay-mix-two-changes ||
   fail "loadgen run did not receive both mix additions as two ordered arguments"
+grep '^two-changes ' "$fake/job-files-names" | tr ' ' '\n' | grep -xF mix-saved-day.json >/dev/null ||
+  fail "job-files did not ship the mix 'saved day.json' under a name that the judge looks for (mix-*.json): $(grep '^two-changes ' "$fake/job-files-names")"
+for bad in 'add POST /api/v1/issues like POST /api/v1/issues one-project' \
+  'add POST /api/v1/issues like POST /api/v1/issues one-project share=1 per-hour=3' \
+  'add POST /api/v1/issues like POST /api/v1/issues one-project= per-hour=3' \
+  'add GET /api/v1/issues like GET /api/v1/issues one-project per-hour=3'; do
+  run_cluster replay-mix --namespace "$ns" bad-changes --mix "$replay_mix_file" "${embed_args[@]}" \
+    --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 1m --mix-change "$bad"
+  { ((RC != 0)) && grep -F -- "--mix-change '$bad'" "$tmp/out" | grep -qF one-project && [ ! -e "$run_dir/steps/bad-changes" ]; } ||
+    fail "replay-mix did not refuse --mix-change '$bad' before starting: exit $RC: $(tail -n 3 "$tmp/out")"
+done
+local one_project=('add POST /api/v1/issues like POST /api/v1/issues one-project per-hour=2570'
+  'add PATCH /api/v1/issues/{key} like PATCH /api/v1/issues/{key} callers=user share=1.5 one-project=LGA')
+local rates=$tmp/agents-webhook-rates.json step=/work/steps/agents got
+jq -n '{from: "2026-11-30T04:00:00Z", to: "2026-12-01T04:00:00Z", source: "a test", lines: 24,
+  deliveries: [{event: "check_run", action: "completed", count: 24, hours: [range(24) | 1]}]}' >"$rates"
+: >"$fake/plan-argv.jsonl"
+! grep -q DISPATCH_ACCESS_ACCOUNTS "$fake/applied.yaml" || fail "a run whose mixes hold no membership route sets DISPATCH_ACCESS_ACCOUNTS"
+run_cluster replay-mix --namespace "$ns" agents --mix "$agents_mix_file" "${embed_args[@]}" \
+  --rate-multiple 12.5 --session-multiple 12.50 --mix-hour peak --duration 1m --warmup 5m --schedule "$mounted_schedule" --share 0.5 \
+  --background-multiple 10 --phase-duration 5m --embed-pending 1500 --phase-mix "$replay_mix_file" --webhook-rates "$rates" \
+  --mix-change "${one_project[0]}" --mix-change "${one_project[1]}"
+((RC == 0)) || fail "replay-mix of a schema 2 mix exited $RC: $(tail -n 5 "$tmp/out")"
+problems=""
+for bad in "replay-mix-agents|-mix $step/${agents_mix_file##*/}|-mix-hour peak|-duration 1m -warmup 300s|-share 0.5" \
+  "webhooks-agents|-mix $step/${agents_mix_file##*/}|-hour peak|-duration 360s|-share 0.5" \
+  "phase-agents|-mix $step/phase-mix/${replay_mix_file##*/}|-mix-hour 22|-duration 5m -warmup 0s|" \
+  "webhooks-phase-agents|-mix $step/phase-mix/${replay_mix_file##*/}|-hour 22|-duration 5m|"; do
+  IFS='|' read -r job mix case_hour case_duration wanted <<<"$bad"
+  got=$(grep "^$job " "$fake/runner-starts") || problems+="$job never started"$'\n'
+  { [[ $got == *" $mix "* ]] && [[ $got == *" $case_hour "* ]] && [[ $got == *" $case_duration "* ]]; } || problems+="$job lacks $mix, $case_hour or $case_duration: $got"$'\n'
+  if [ -n "$wanted" ]; then
+    [[ $got == *" $wanted "* ]] || problems+="$job lacks $wanted: $got"$'\n'
+  else
+    [[ $got != *" -share "* ]] || problems+="$job, of the phase before the window, has a -share: $got"$'\n'
+  fi
+done
+jq -e '.sizing | .warmup_seconds == 300 and .window_seconds == 60' "$run_dir/steps/agents/hub-store.json" >/dev/null ||
+  problems+="the hub's claims were not sized with the run's --warmup: $(jq -c .sizing "$run_dir/steps/agents/hub-store.json")"$'\n'
+jq -se --arg m "$agents_mix_file" 'length > 0 and all((index("-share") as $i | $i != null and .[$i + 1] == "0.5") and (index("-mix") as $i | .[$i + 1] == $m))' \
+  "$fake/plan-argv.jsonl" >/dev/null || problems+="loadgen replay-plan did not check the window's mix at -share 0.5: $(cat "$fake/plan-argv.jsonl")"$'\n'
+for f in "$fake/plan-argv.jsonl" "$fake/runner-argv.jsonl"; do
+  jq -se --args '[.[] | select(index("-share"))] | any(. as $a | [range(0; length - 1) | select($a[.] == "-mix-change") | $a[. + 1]] == $ARGS.positional)' "${one_project[@]}" <"$f" >/dev/null ||
+    problems+="${f##*/} holds no loadgen call with the two one-project changes in order"$'\n'
+done
+for job in dispatch dispatch-worker; do
+  grep -qxF -- "            - {name: DISPATCH_ACCESS_ACCOUNTS, value: \"system:serviceaccount:$ns:loadgen-replay\"}" <<<"$(doc_of Deployment "$job")" ||
+    problems+="replay-mix of a mix with the membership route did not roll the Deployment $job to DISPATCH_ACCESS_ACCOUNTS"$'\n'
+  grep -qxF -- '            - {name: DISPATCH_VERSION_PASS, value: "off"}' <<<"$(doc_of Deployment "$job")" ||
+    problems+="the Deployment $job of a build whose settings list DISPATCH_VERSION_PASS does not set it off"$'\n'
+done
+grep '^agents ' "$fake/job-files-names" | tr ' ' '\n' | grep -xF -- "${agents_mix_file##*/}" >/dev/null ||
+  problems+="job-files did not ship the schema 2 mix: $(grep '^agents ' "$fake/job-files-names")"$'\n'
+{ cmp -s "$replay_mix_file" "$fake/runner$step/phase-mix/${replay_mix_file##*/}" && cmp -s "$agents_mix_file" "$fake/runner$step/${agents_mix_file##*/}" &&
+  [ "$(cd "$fake/runner$step" && echo mix-*.json)" = "${agents_mix_file##*/}" ]; } ||
+  problems+="the step does not hold the run's mix alone beside its files, and the phase's under phase-mix/: $(find "$fake/runner$step" -name 'mix-*.json')"$'\n'
+[ -z "$problems" ] || fail "${problems%$'\n'}"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the scheduled replay exited $RC: $(cat "$tmp/out")"
 pass "replay-mix copies the schedule's bytes through a ConfigMap link, keeping its base name, and gives the measured run -schedule and -schedule-start-minute 59 once each, through the hour's exact end, while the pre-window phase's run gets neither; before it applies or starts anything, loadgen replay-plan -source mix on the copy's record checks the schedule, once, and its refusal stops it"
+pass "replay-mix gives --warmup to the measured run, its webhook sender and the hub claim's size, and none of it to the phase before the window"
+pass "replay-mix gives a schema 2 --mix and --share to the measured run, its webhook sender and replay-plan, and --phase-mix at the mix's own hour, with no share, to the pre-window phase's run and webhook sender; it takes a one-project --mix-change in each order with one rate and refuses it with none or two; the run's mix reaches the Job's log under a name the judge looks for"
 pass "replay-mix: the Service, the log followers, the sampler on port 8766, pg-statements, run -source mix, the SIGTERM to pg-statements before the drain, the final lines, judge-input and job-files, in that order, driving the mix with the copy's DSN; no db-cpu.json and no postgres.log for a database outside the pod; with no --db-reading, no -reading and no wait for pg-statements; malformed or unseeded merges refused by name"
 }
 
@@ -6429,7 +6602,7 @@ local mixfile=$tmp/run-job-mix.json
   printf '"}\n'
 } >"$mixfile"
 run_cluster run-job --name lt-20261203t010101-cd34 --namespace dispatch-scratch --image "$image" \
-  --active-deadline-seconds 14400 -- tenfold --mix "$mixfile" --schedule "$replay_schedule_file" --schedule-start-minute 39 --dump-bucket example-dump-bucket --dump-prefix dumps/2026-12-19T03:00:00Z/
+  --active-deadline-seconds 14400 -- tenfold --mix "$mixfile" --schedule "$replay_schedule_file" --schedule-start-minute 39 --warmup 5m --dump-bucket example-dump-bucket --dump-prefix dumps/2026-12-19T03:00:00Z/
 ((RC == 0)) || fail "run-job -- tenfold --mix exited $RC: $(cat "$tmp/out")"
 doc=$(yq "$tmp/out") || fail "run-job -- tenfold --mix did not print valid YAML: $(cat "$tmp/out")"
 local cm; cm=$(jq -c '.items[] | select(.kind == "ConfigMap")' <<<"$doc")
@@ -6444,11 +6617,20 @@ local mountdir; mountdir=$(jq -r '.spec.template.spec.containers[0].volumeMounts
 [ "$mountdir" = /etc/loadtest-run-job ] || fail "run-job mounted files outside /etc/loadtest-run-job: $mountdir"
 jq -e --arg p "$mountdir/mix/${mixfile##*/}" '.spec.template.spec.containers[0].args | index("--mix") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
   fail "the Job's --mix arg does not keep the base name in its mounted path: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
-local problems="" file_flags=(mix schedule reuse-copy identity-sample broker-sample embed-sample legion-sample file-store-sample webhook-rates background-base production-peak github-fake-graphql-costs)
+local problems="" file_flags=(reuse-copy)
+mapfile -t -O 1 file_flags < <(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  bash "$cluster" --help | grep -oE -- '--[a-z][a-z-]* FILE' | sed 's/^--//; s/ FILE$//' | sort -u |
+    grep -xF -f <(tr ' ' '\n' <<<"$UP_VALUE_FLAGS $REPLAY_MIX_VALUE_FLAGS") | grep -vx ci-backfill-check
+)
+[ "$(printf '%s\n' "${file_flags[@]}" | grep -cxE 'mix|phase-mix|schedule')" = 3 ] || fail "cluster.sh --help names not each file flag that tenfold takes as --FLAG FILE: ${file_flags[*]}"
 [ "$(jq -r '.data.schedule' <<<"$cm")" = "$(cat "$replay_schedule_file")" ] ||
   problems+="the ConfigMap does not carry the schedule's bytes"$'\n'
 jq -e --arg p "$mountdir/schedule/${replay_schedule_file##*/}" '.spec.template.spec.containers[0].args | index("--schedule") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
   problems+="the Job's schedule path loses its base name"$'\n'
+jq -e '.spec.template.spec.containers[0].args | index("--warmup") as $i | .[$i + 1] == "5m"' <<<"$job" >/dev/null ||
+  problems+="the Job's args lose --warmup 5m"$'\n'
 jq -e --arg p "schedule/${replay_schedule_file##*/}" '.spec.template.spec.volumes[0].configMap.items | any(.key == "schedule" and .path == $p)' <<<"$job" >/dev/null ||
   problems+="the schedule volume item does not map its unchanged key to its base name"$'\n'
 [ -z "$problems" ] || fail "${problems%$'\n'}"
@@ -6802,14 +6984,14 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-cloudsql
 export "${dsn_sentinel_env[@]}"
 started=$EPOCHSECONDS
 LOADTEST_JOB_DEADLINE_SECONDS=216000 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" "${fake_args[@]}" "${mix_args[@]}" \
-  --schedule "$replay_schedule_file" --schedule-start-minute 39 --migrate-deadline 3600
+  --schedule "$replay_schedule_file" --schedule-start-minute 39 --warmup 5m --migrate-deadline 3600
 ended=$EPOCHSECONDS
 ((RC == 0)) || fail "tenfold --database cloudsql exited $RC: $(cat "$tmp/out")"
 end_by=$(grep -oE -- '-end-by [0-9TZ:-]+' "$fake/runner-starts" | tail -n 1 | cut -d' ' -f2) || end_by=""
 end_s=$(date -u -d "$end_by" +%s 2>/dev/null) || end_s=0
-reserve=$((3600 + 300 + 5400 + 14400 + 5400 + 120 + 1800))
+reserve=$((3600 + 300 + 5400 + 14400 + 5400 + 120 + 270 + 1800))
 ((end_s >= started + 216000 - reserve && end_s <= ended + 216000 - reserve)) ||
-  fail "tenfold in a run-job Job of 216000 s with --migrate-deadline 3600 and a 2 min window, started at $started, did not pass the multiply -end-by $reserve s before the Job's deadline, its window among the steps after the multiply: '$end_by'"
+  fail "tenfold in a run-job Job of 216000 s with --migrate-deadline 3600, a 2 min window and --warmup 5m, started at $started, did not pass the multiply -end-by $reserve s before the Job's deadline, its window among the steps after the multiply: '$end_by'"
 scheduled_start=$(grep '^replay-mix-tf ' "$fake/runner-starts")
 [[ $scheduled_start == *" -schedule /work/steps/tf/schedule/${replay_schedule_file##*/} "* &&
   $scheduled_start == *" -schedule-start-minute 39 "* ]] ||
@@ -7526,6 +7708,7 @@ local -A classes=(
   [github_fake_start]="exempt: it renders each Deployment at 0 replicas again with the merge window, of the build state.json names, whose probe set its migrate step setting and readiness path; dispatch_start, which its callers run next, runs the migrate step before it scales any of them"
   [held_bus_up]="exempt: it renders each Deployment at 0 replicas again with the listener Dispatch calls, of the build state.json names, whose probe set its migrate step setting and readiness path; dispatch_start, which the start step runs next, runs the migrate step before it scales any of them"
   [stub_embed_up]="exempt: it rolls the run's own Deployments, of the build whose probe and migrate step ran before its servers first started, to a render that adds the stub embedder"
+  [access_accounts_give]="exempt: it rolls the run's own Deployments, of the build whose probe and migrate step ran before its servers first started, to a render that adds DISPATCH_ACCESS_ACCOUNTS"
   [replay_phase_stop_pods]="exempt: it scales the run's own api and rooms Deployments, of the build whose probe and migrate step ran before its servers first started, back to their replicas once step 4 of the pre-window phase, which runs on layout split and so beside no --fleet build, has seen their pods gone"
   [replay_prewindow]="exempt: it scales the run's own dispatch-worker, of the build whose probe and migrate step ran before its servers first started, back to its replicas at step 7 of the pre-window phase, which runs on layout split and so beside no --fleet build, after its step 2 scaled it to 0"
 )
@@ -8134,15 +8317,15 @@ rename_at=$(grep -n -m1 'alter database dispatch rename to dispatch_seed' "$fake
 { [ -n "$stub_at" ] && [ -n "$roll_at" ] && [ -n "$seed_at" ] && [ -n "$fin_at" ] && [ -n "$rename_at" ] &&
   ((stub_at < roll_at && roll_at < seed_at && seed_at < fin_at && fin_at < rename_at)); } ||
   fail "the order is not the stub embedder, Dispatch's roll to it, the seed, seed-finish, the template (kubectl.log lines: stub ${stub_at:-none}, roll ${roll_at:-none}, seed ${seed_at:-none}, seed-finish ${fin_at:-none}, template ${rename_at:-none})"
-grep '^seed-finish ' "$fake/runner-starts" | grep -qF -- ' -timeout 15m -embed-drain 3600s' ||
-  fail "the seed's seed-finish does not wait up to 1 h for the embedding queue to drain: $(grep '^seed-finish ' "$fake/runner-starts")"
+grep '^seed-finish ' "$fake/runner-starts" | grep -qF -- ' -timeout 30m -embed-drain 7200s' ||
+  fail "the seed's seed-finish does not wait up to 2 h for the embedding queue to drain: $(grep '^seed-finish ' "$fake/runner-starts")"
 ! grep -q '^stub-embed-ts ' "$fake/runner-starts" || fail "replay-mix started a second stub embedder beside the seed's"
 grep -qF "replay-mix ts: the copy's Dispatch embeds through the run's running stub embedder (runner job stub-embed-seed)" "$tmp/out" ||
   fail "replay-mix does not say it reuses the seed's stub embedder: $(grep -F 'stub embedder' "$tmp/out")"
 grep -qx 'stub-embed-seed' "$fake/runner-stops" || fail "the seed's stub embedder was not stopped at the run's end: $(cat "$fake/runner-stops" 2>/dev/null)"
 jq -e '.stub_embed_job == null and .stub_embed.latency == "250ms" and .stub_embed_documents.latency == "100ms"' "$run_dir/state.json" >/dev/null ||
   fail "state.json does not keep the seed's stub embedder's answer times with its job cleared once stopped: $(jq -c '{stub_embed, stub_embed_documents, stub_embed_job}' "$run_dir/state.json")"
-pass "tenfold --seed starts the stub embedder at the run's stated answer times and rolls Dispatch to it before the seed writes anything, waits in seed-finish up to 1 h for the embedding queue to drain before the template is taken, and its replay-mix reuses that stub embedder, starting no second one, and stops it at the run's end"
+pass "tenfold --seed starts the stub embedder at the run's stated answer times and rolls Dispatch to it before the seed writes anything, waits in seed-finish up to 2 h for the embedding queue to drain before the template is taken, and its replay-mix reuses that stub embedder, starting no second one, and stops it at the run's end"
 psql_lines=$(grep -F 'exec postgres-0 -c postgres -- ' "$fake/kubectl.log" | grep -F ' psql -X -U dispatch ' | grep -vF -- '-c set statement_timeout') || true
 { [ -n "$psql_lines" ] && ! grep -qvF -- '-- env PGOPTIONS=-c statement_timeout=0 psql -X -U dispatch ' <<<"$psql_lines"; } ||
   fail "a psql of the Postgres pod as the server's role that sets no statement_timeout of its own keeps that role's 30 s: $(grep -vF -- '-- env PGOPTIONS=-c statement_timeout=0 psql ' <<<"$psql_lines" | head -n 3)"
@@ -8334,12 +8517,12 @@ rank_output_private() {
   # shellcheck disable=SC2016 # the stand-in's own process id
   printf '#!/bin/sh\necho "PRIVATE-7d41 out $$"\necho "PRIVATE-7d41 err" >&2\nexit 3\n' >"$dir/envoy-dispatch"
   chmod +x "$dir/envoy-dispatch"
-  script=$(doc_of Deployment dispatch-rank | awk '/^        - name: / { ours = $3 == "envoy-dispatch" }
+  script=$(awk '/^        - name: / { ours = $3 == "envoy-dispatch" }
     !ours { next }
     /^          args: \["/ { sub(/^          args: \["/, ""); sub(/"\]$/, ""); print; exit }
     /^            - \|$/ { on = 1; next }
     on && !/^              / { exit }
-    on { print substr($0, 15) }')
+    on { print substr($0, 15) }' <<<"$(doc_of Deployment dispatch-rank)")
   script=${script//\/usr\/local\/bin\/envoy-dispatch/$dir/envoy-dispatch}
   sh -ec "${script//\/home\/envoy/$dir}" >"$dir/out" 2>&1 &
   pid=$!
@@ -8547,6 +8730,17 @@ EOF
   done
   [ "$said $(cat "$step/out")" = "ended 3 9 0 the input" ] || fail "a step that prints its input and exits 3 said '$said' and '$(cat "$step/out")'"
   rm -rf -- "$step"
+  step=$(sh -c "$EXEC_START_SCRIPT" loadtest-exec-start "$BASHPID-killed" 0 sleep 60 </dev/null) || fail "a step with no input did not start"
+  read -r pid _ <"$step/pid"
+  kill -s KILL -- "-$pid"
+  for ((i = 0; i < 100; i++)); do
+    said=$(sh -c "$EXEC_LOOK_SCRIPT" loadtest-exec-look look "$step")
+    [ "$said" = runs ] || break
+    sleep 0.1
+  done
+  left=$(sh -c "$EXEC_LOOK_SCRIPT" loadtest-exec-look left "$step")
+  [ "$said" = gone ] && [[ $left == "pid and start: $pid "*" err"*" out"*Available* ]] || fail "a step that was killed said '$said', and it left '$left'"
+  rm -rf -- "$step"
   [ ! -e "$STEP_INPUT_LOST" ] || fail "a step's input is deleted while nothing that gives it to the step holds it open, so a step that starts late never runs and leaves no exit status"
 )
 run_cluster down --namespace "$ns"
@@ -8579,7 +8773,7 @@ mkdir -p "$dir/home" "$dir/private-log" "$dir/bin"
 chmod +x "$dir"/bin/*
 export NATIVE_DIR=$dir NATIVE_COMMAND NATIVE_STATE PGDATA=$dir/data
 
-migrate=$(doc_of Job migrate-dispatch "$fake/jobs.yaml" | container_script)
+migrate=$(container_script <<<"$(doc_of Job migrate-dispatch "$fake/jobs.yaml")")
 # shellcheck disable=SC2016 # the Job's script line, matched as the manifest writes it
 [[ $migrate == *'/usr/local/bin/envoy-dispatch migrate >"$HOME/'* ]] || fail "the migrate Job's container does not run production's command into its volume: $migrate"
 migrate=${migrate//\/usr\/local\/bin\/envoy-dispatch/$dir/bin/envoy-dispatch}
@@ -8654,7 +8848,7 @@ pass "the migrate Job's container runs production's command with its output in t
 )
 pass "a migrate Job whose result was lost stops as result-lost, and never runs the step in --migrate-image, which the same failure with its result does"
 
-postgres=$(doc_of StatefulSet postgres | container_script)
+postgres=$(container_script <<<"$(doc_of StatefulSet postgres)")
 # shellcheck disable=SC2016 # the container's script line, matched as the manifest writes it
 [[ $postgres == *' docker-entrypoint.sh "$@" >>/private-log/startup.log 2>&1 &'* ]] || fail "the Postgres container does not run its image's entrypoint into its private volume: $postgres"
 postgres=${postgres//\/private-log/$dir/private-log}
@@ -9130,10 +9324,20 @@ jq -e '.complete == false and (.error | length > 0) and .events == []' "$run_dir
 [ ! -e "$fake/pod-clock-runtime" ] || fail "pod clock observer started without --pod-clocks on"
 jq '.database = "incluster"' "$run_dir/state.json" >"$run_dir/state.json.new" &&
   mv -- "$run_dir/state.json.new" "$run_dir/state.json"
-GOMAXPROCS= GOMEMLIMIT= LOADGEN_GOMAXPROCS= LOADGEN_MEMORY_LIMIT= FAKE_FAST_SLEEP="$replay_fast_sleep 1 70" \
-  run_cluster replay-mix --namespace "$ns" clocks --pod-clocks on --mix "$replay_mix_file" \
-    --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+mkdir -p "$tmp/bounds-bin"
+cat >"$tmp/bounds-bin/timeout" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "timeout \$*" >>"\$FAKE_DIR/bounds"
+exec $(PATH=$real_path command -v timeout) "\$@"
+EOF
+chmod +x "$tmp/bounds-bin/timeout"
+PATH=$tmp/bounds-bin:$PATH GOMAXPROCS= GOMEMLIMIT= LOADGEN_GOMAXPROCS= LOADGEN_MEMORY_LIMIT= FAKE_FAST_SLEEP="$replay_fast_sleep 1 70" \
+  run_cluster_override "$log_bounds" replay-mix --namespace "$ns" clocks --pod-clocks on --mix "$replay_mix_file" \
+    --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --warmup 5m "${embed_args[@]}"
 ((RC == 0)) || fail "replay-mix with pod clocks exited $RC: $(cat "$tmp/out")"
+for w in "wait replay-mix-clocks 3080" "timeout 3660 kubectl .* --watch-only " "timeout -k 30 1390 .* pod-clocks "; do
+  grep -qE -- "^$w" "$fake/bounds" || fail "no command of a run with --warmup 5m and --duration 1m has the bound '$w', its warm-up counted: $(cat "$fake/bounds")"
+done
 sdir=$run_dir/steps/clocks
 grep -qxF 'GOMAXPROCS=1 GOMEMLIMIT=512MiB' "$fake/pod-clock-runtime" ||
   fail "holder-local pod clock observer did not receive its defined runtime limits"
@@ -9390,15 +9594,16 @@ mkdir -p "$hub_df"
     and (.pods[2] | .size_bytes == null and .peak_used_bytes == null and .readings == 0 and .errors >= 2 and (.last_error | test("nats-2")))' \
     "$tmp/hub-store.json" >/dev/null ||
     fail "hub-store.json does not give the claims' sizing, each claim's size and peak, and the pod no read reached none: $(cat "$tmp/hub-store.json")"
-  for c in "10 10 1h 1h 26327322000 31" "10 10 3h 1h 52545402000 62" "10 10 15m 15m 6663762000 20" \
-    "1 2 5m 10m 447892200 20" "1 - - 5m 120166200 20"; do
-    read -r r m t w bytes gi <<<"$c"
+  for c in "10 10 1h 1h - 26327322000 31" "10 10 3h 1h - 52545402000 62" "10 10 15m 15m - 6663762000 20" \
+    "1 2 5m 10m - 447892200 20" "1 - - 5m - 120166200 20" "10 10 1h 1h 5m 27310500000 32"; do
+    read -r r m t w warm bytes gi <<<"$c"
     OPT=([rate-multiple]=$r [duration]=$w)
+    [ "$warm" = - ] || OPT+=([warmup]=$warm)
     [ "$m" = - ] || OPT+=([background-multiple]=$m [phase-duration]=$t)
     hub_claim_inputs
     hub_claim_size
     [ "$HUB_NEED_BYTES $HUB_NEED_GI" = "$bytes $gi" ] ||
-      fail "a run at --rate-multiple $r, --background-multiple $m, --phase-duration $t and --duration $w needs $HUB_NEED_BYTES B and a ${HUB_NEED_GI}Gi claim, not $bytes B and ${gi}Gi: $HUB_NEED_WORDS"
+      fail "a run at --rate-multiple $r, --background-multiple $m, --phase-duration $t, --duration $w and --warmup $warm needs $HUB_NEED_BYTES B and a ${HUB_NEED_GI}Gi claim, not $bytes B and ${gi}Gi: $HUB_NEED_WORDS"
   done
   OPT=()
   kill -TERM "$under"

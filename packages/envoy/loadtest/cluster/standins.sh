@@ -80,9 +80,16 @@ sample_file_ok() {
     die "$cmd: --$flag '$file' is $size bytes, over the ConfigMap's 1 MiB (1048576-byte) limit; it cannot be carried in a ConfigMap"
 }
 
+mix_after_judged_hour() { jq -e '.agents.judged_hour | strings' "$1" >/dev/null 2>&1; }
+
+# A step after the judged hour runs on that hour's copy, whose stand-ins hold the samples of that
+# hour's day alone, while its webhook sender takes the day of the step's own mix.
 named_day() {
   local file=$1 kind=$2 text from="" to="" day=""
-  if [ "$kind" = mix ]; then
+  if [ "$kind" = copy ] && mix_after_judged_hour "$file"; then
+    text=$(jq -r '(.agents.judged_hour | fromdate | . - . % 86400) | "\(todate)|\(. + 86400 | todate)"' "$file" 2>/dev/null) || return 1
+    IFS='|' read -r from to <<<"$text"
+  elif [ "$kind" != file ]; then
     text=$(jq -r '[.source.from // "", .source.to // ""] | join("|")' "$file" 2>/dev/null) || return 1
     IFS='|' read -r from to <<<"$text"
   else
@@ -98,21 +105,27 @@ named_day() {
   printf '%s %s\n' "$from" "$to"
 }
 
+named_day_words() {
+  if [ "$2" = copy ] && mix_after_judged_hour "$1"; then echo "the day of the judged hour that the mix names"; else echo "the mix's named day"; fi
+}
+
 named_day_check() {
-  local cmd=$1 mix=$2 want got flag
+  local cmd=$1 of=$2 mix=${OPT[$2]} own copy want got flag kind
   shift 2
-  want=$(named_day "$mix" mix) || die "$cmd: --mix '$mix' states no named day (source.from and source.to)"
+  own=$(named_day "$mix" mix) && copy=$(named_day "$mix" copy) || die "$cmd: --$of '$mix' states no named day (source.from and source.to)"
   for flag in "$@"; do
     [ -n "${OPT[$flag]:-}" ] || continue
+    kind=copy want=$copy
+    [ "$flag" != webhook-rates ] || kind=mix want=$own
     got=$(named_day "${OPT[$flag]}" file) || die "$cmd: --$flag '${OPT[$flag]}' states no named day (from and to, or day)"
     [ "$got" = "$want" ] ||
-      die "$cmd: --$flag '${OPT[$flag]}' is of ${got/ / to }, not of the mix's named day, ${want/ / to } (--mix '$mix'): the run replays that day, and each stand-in answers at its times; nothing was started"
+      die "$cmd: --$flag '${OPT[$flag]}' is of ${got/ / to }, not of $(named_day_words "$mix" "$kind"), ${want/ / to } (--$of '$mix'): the run replays that day, and each stand-in answers at its times; nothing was started"
   done
 }
 
 named_days_check() {
   local mix=$1 want text flag from to
-  want=$(named_day "$mix" mix) || die "replay-mix: --mix '$mix' states no named day (source.from and source.to)"
+  want=$(named_day "$mix" copy) || die "replay-mix: --mix '$mix' states no named day (source.from and source.to)"
   text=$(state 'if has("named_days") then .named_days | to_entries[] | "\(.key) \(.value)" else "none" end') ||
     die "replay-mix: reading each sample's named day from $STATE failed"
   [ "$text" != none ] ||
@@ -120,7 +133,7 @@ named_days_check() {
   while read -r flag from to; do
     [ -n "$flag" ] || continue
     [ "$from $to" = "$want" ] ||
-      die "replay-mix: up's --$flag of run $RUN is of $from to $to, not of the mix's named day, ${want/ / to } (--mix '$mix'): the run replays that day, and each stand-in answers at its times; nothing was started"
+      die "replay-mix: up's --$flag of run $RUN is of $from to $to, not of $(named_day_words "$mix" copy), ${want/ / to } (--mix '$mix'): the run replays that day, and each stand-in answers at its times; nothing was started"
   done <<<"$text"
 }
 

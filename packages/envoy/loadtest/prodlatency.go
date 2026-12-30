@@ -150,7 +150,7 @@ func prodLatencyCommand(args []string, tokenSource func(context.Context) (oauth2
 	var elapsed []int64
 	readErr := lr.read(ctx, prodLatencyRequestFilter(family, from, to), loggingPageSize, func(entries []loggingEntry) bool {
 		for _, e := range entries {
-			line, ok := parseRequestLine(e.Timestamp, e.TextPayload)
+			line, ok := parseRequestLine(e.Timestamp, e.line())
 			if !ok {
 				continue
 			}

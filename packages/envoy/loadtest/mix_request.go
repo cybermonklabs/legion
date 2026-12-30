@@ -30,10 +30,12 @@ type mixRequest struct {
 	sources            []string
 	scheduleMinute     *mixMinuteCounts
 	landed             func(context.Context) error
+	closing            *mixCloseIssue
 }
 
 type mixDrawer struct {
 	s          *mixSetup
+	entries    []*mixEntry
 	cum        []float64
 	total      float64
 	ids        []string
@@ -47,11 +49,13 @@ type mixDrawer struct {
 }
 
 func newMixDrawer(s *mixSetup, ids []string, nonce int64, marker func() int64) *mixDrawer {
-	d := &mixDrawer{s: s, ids: ids, nonce: nonce, marker: marker}
-	for _, e := range s.entries {
-		if s.drawn(e) {
-			d.total += e.total
-		}
+	return newEntryDrawer(s, false, ids, nonce, marker)
+}
+
+func newEntryDrawer(s *mixSetup, oneProject bool, ids []string, nonce int64, marker func() int64) *mixDrawer {
+	d := &mixDrawer{s: s, entries: s.drawnEntries(oneProject), ids: ids, nonce: nonce, marker: marker}
+	for _, e := range d.entries {
+		d.total += e.total
 		d.cum = append(d.cum, d.total)
 	}
 	return d
@@ -68,12 +72,20 @@ func (s *mixSetup) drawn(e *mixEntry) bool {
 	return s.opt.phaseCopies == 0 || e.Kind == kindWrite
 }
 
+func (s *mixSetup) drawnEntries(oneProject bool) []*mixEntry {
+	var out []*mixEntry
+	for _, e := range s.entries {
+		if s.drawn(e) && e.oneProject == oneProject {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 func (s *mixSetup) drawnPerSecond() float64 {
 	var t float64
-	for _, e := range s.entries {
-		if s.drawn(e) {
-			t += e.total
-		}
+	for _, e := range s.drawnEntries(false) {
+		t += e.total
 	}
 	return t
 }
@@ -98,10 +110,10 @@ func (d *mixDrawer) pick(u float64) *mixEntry {
 	x := u * d.total
 	for i, c := range d.cum {
 		if x < c {
-			return d.s.entries[i]
+			return d.entries[i]
 		}
 	}
-	return d.s.entries[len(d.s.entries)-1]
+	return d.entries[len(d.entries)-1]
 }
 
 func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
@@ -122,11 +134,25 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 			return req, false
 		}
 		req.landed = target.landed
+	case correlateWeighed:
+		if target, cvals, csrcs, crem, issueKey = d.correlateWeighed(r, e, &req); target == nil {
+			return req, false
+		}
 	case correlateVersion:
 		var held bool
 		if cvals, csrcs, crem, held = d.correlateVersion(r, e); !held {
 			return req, false
 		}
+	case correlateBoardMove:
+		moved, neighbour := s.drawBoardMove(r)
+		target, issueKey = boardMoveTarget(moved, neighbour), moved
+		cvals, csrcs = map[string]string{"key": moved}, map[string]string{"key": moved}
+	case correlateClose:
+		var held bool
+		if issueKey, held = d.drawClose(r, e, &req); !held {
+			return req, false
+		}
+		cvals, csrcs = map[string]string{"key": issueKey}, map[string]string{"key": issueKey}
 	default:
 		cvals, csrcs, crem, issueKey = d.correlate(r, e)
 		if e.correlation == correlateDoc && cvals == nil {
@@ -170,7 +196,7 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 		case resolveIssue:
 			var remapped, moved bool
 			value, remapped = s.replicaKey(src, r)
-			if value, moved = s.openKey(e, value, r); remapped || moved {
+			if value, moved = s.writeKey(e, h, value, r); remapped || moved {
 				req.remapped++
 			}
 			issueKey = value
@@ -185,7 +211,7 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 			if !pooled && h.held == mixIDReplicated {
 				value = copyReplicaID(src, s.drawReplica(r))
 			}
-		case resolveText:
+		case resolveText, resolveLogin:
 			value = src
 		case resolveNumber:
 			value = cmp.Or(src, "1")
@@ -196,18 +222,21 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 		}
 		b.WriteString(url.PathEscape(value))
 	}
-	if e.Kind == kindWrite && issueKey != "" && s.pools.visibleIssues != nil && !s.pools.visibleIssues[issueKey] {
+	if e.Kind == kindWrite && !e.closes && issueKey != "" && s.pools.visibleIssues != nil && !s.pools.visibleIssues[issueKey] {
 		return req, false
 	}
-	if mixOpenIssueWrites[e.Method+" "+e.Route] && s.pools.openIssues != nil && !s.pools.openIssues[issueKey] {
+	if mixOpenIssueWrites[e.Method+" "+e.Route] && !e.closes && s.pools.openIssues != nil && !s.pools.openIssues[issueKey] {
 		return req, false
 	}
 	query := e.Query
-	if modeled := d.modeledQuery(r, e, issueKey, cvals, req.browser); modeled != "" {
+	if modeled := d.modeledQuery(r, e, issueKey, cvals, req.reader, req.browser); modeled != "" {
 		if query != "" {
 			query += "&"
 		}
 		query += modeled
+	}
+	if build := mixWriteQueries[e.Method+" "+e.Route]; build != nil {
+		query = build(r)
 	}
 	req.path = b.String()
 	if query != "" {
@@ -216,9 +245,9 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 	mount := e.Method + " " + e.Route
 	req.trees = req.browser && mixBrowserTrees[mount] != ""
 	req.asks = req.browser && mixAsksReads[mount] && !queryNames(query, "blocks")
-	session := req.writeAs(target, e.Method+" "+e.Route, issueKey)
+	session := req.writeAs(target, e.Method+" "+e.Route, writtenKey(target, issueKey))
 	if e.Kind == kindWrite {
-		if gen := mixBodyGens[e.Method+" "+e.Route]; gen != nil {
+		if gen := e.bodyGen(); gen != nil {
 			if d.marker != nil {
 				req.marker = d.marker()
 			}
@@ -285,11 +314,11 @@ func (req *mixRequest) writeAs(t *mixTarget, mount, issueKey string) (session st
 		req.who, req.reader = who{person: t.person}, t.person
 		req.conditional = false
 	}
-	if req.caller == accesslog.KindSession && req.credential == accesslog.KindBrokerToken && mixDaemonWrites[mount] {
+	if req.caller == accesslog.KindSession && req.credential == accesslog.KindBrokerToken && sentByDaemon(mount) {
 		req.daemonProject, _, _ = strings.Cut(issueKey, "-")
 	}
 	switch {
-	case t != nil && t.session != "" && !t.refused && req.caller == accesslog.KindSession:
+	case t != nil && t.session != "" && !t.refused && req.caller == accesslog.KindSession && req.credential != accesslog.KindBrokerToken:
 		return t.session
 	case req.caller == accesslog.KindSession || req.caller == accesslog.KindSharedToken:
 		return writeSession(mount, req.reader, issueKey, req.credential)
@@ -308,13 +337,13 @@ func writeSession(mount, reader, issueKey, credential string) string {
 	switch {
 	case credential == accesslog.KindBrokerToken:
 		return ""
-	case mixDaemonWrites[mount]:
+	case sentByDaemon(mount):
 		return legionDaemonSessionOf(issueKey)
 	}
 	return reader
 }
 
-func (d *mixDrawer) modeledQuery(r *rand.Rand, e *mixEntry, issueKey string, correlated map[string]string, browser bool) string {
+func (d *mixDrawer) modeledQuery(r *rand.Rand, e *mixEntry, issueKey string, correlated map[string]string, reader string, browser bool) string {
 	s := d.s
 	q := mixReadQueries[e.Method+" "+e.Route]
 	query := q.Query
@@ -348,6 +377,12 @@ func (d *mixDrawer) modeledQuery(r *rand.Rand, e *mixEntry, issueKey string, cor
 			value = url.QueryEscape(s.deployRepo(r))
 		case drawWords:
 			value = url.QueryEscape(s.twoWords(r))
+		case drawListedSessions:
+			value = d.listedSessions(e, reader)
+		case drawSessionChunk:
+			value = d.sessionChunk(r)
+		case drawItems:
+			value = s.itemQuery(r, e)
 		default:
 			drawn, ok := correlated[string(draw)]
 			if !ok {
