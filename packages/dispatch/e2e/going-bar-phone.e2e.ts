@@ -164,6 +164,7 @@ test("on a phone no control of the outline issue page's header answers for anoth
         `the Search of ${at}`
       ).toBeVisible();
 
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
       const read = await page.evaluate(headerOverlaps);
       expect(read, `the reading of ${at}`).not.toBeNull();
       expect.soft(read?.pairs, `the controls that answer for points of another, ${at}`).toEqual([]);
