@@ -472,6 +472,17 @@ func (failed *failedCommit) step(ctx context.Context, tx pgx.Tx) error {
 type keyedServers struct {
 	tour    *testserver.RouteTour
 	callers *callerWorld
+	reads   map[*store.Store]*keyedReads
+}
+
+func (servers *keyedServers) readsOf(database *store.Store) *keyedReads {
+	if servers.reads == nil {
+		servers.reads = map[*store.Store]*keyedReads{}
+	}
+	if servers.reads[database] == nil {
+		servers.reads[database] = &keyedReads{database: database}
+	}
+	return servers.reads[database]
 }
 
 type keyedInput struct {
@@ -482,6 +493,7 @@ type keyedInput struct {
 
 type keyedCall struct {
 	tour    *testserver.RouteTour
+	reads   *keyedReads
 	status  int
 	tie     string
 	request func(t *testing.T) *http.Request
@@ -552,6 +564,7 @@ func keyedTourInput(route core.ApiRouteForTest, step testserver.TourStep) keyedI
 			}
 			return keyedCall{
 				tour: tour, status: status, tie: tour.ExpectedTie(request.As.Token),
+				reads:   servers.readsOf(tour.Database),
 				log:     keyedRewriteLogOf(t, tour, route, request.Path["id"], request.As.Login),
 				request: func(t *testing.T) *http.Request { return tour.Request(t, route, request, key) },
 			}
@@ -587,6 +600,7 @@ func keyedCallerInput(route core.ApiRouteForTest, write callerRequest, answers m
 			}
 			return keyedCall{
 				tour: world.tour, tie: tie,
+				reads:   servers.readsOf(world.tour.Database),
 				log:     keyedRewriteLogOf(t, world.tour, route, keyedPathID(built.send.target), "alice"),
 				request: func(t *testing.T) *http.Request { return caller.present(t, world, built.send, built.target) },
 			}
@@ -673,16 +687,11 @@ func (call keyedCall) State(t *testing.T) keyedState {
 	if call.tour.Github != nil {
 		counts["changes asked of GitHub"] = call.tour.Github.Writes()
 	}
-	snapshot := keyedRows(t, database)
-	tables := make(map[string]string, len(snapshot))
-	for table, rows := range snapshot {
-		tables[table] = fmt.Sprintf("%d:%x", len(rows), sha256.Sum256([]byte(strings.Join(rows, "\n"))))
-	}
-	serials, xids := keyedColumns(t, database)
+	call.reads.refresh(t)
 	return keyedState{
-		rows: snapshot, tables: tables, proofs: apitest.DpopProofRows(t, database),
+		rows: maps.Clone(call.reads.rows), tables: maps.Clone(call.reads.digests), proofs: apitest.DpopProofRows(t, database),
 		owners: apitest.SessionOwnerRows(t, database), counts: counts,
-		broker: broker, serials: serials, xids: xids,
+		broker: broker, serials: call.reads.serials, xids: call.reads.xids,
 	}
 }
 
@@ -839,11 +848,13 @@ func (before keyedState) change(t *testing.T, after keyedState) keyedChange {
 	events := slices.Concat(before.rows["events"], after.rows["events"])
 	names := keyedNames{
 		before: before, after: after, objects: map[string]string{}, places: map[keyedColumn]map[string]string{},
-		asks:  keyedAskOrderOf(t, events),
-		times: keyedVersionTimes(t, slices.Concat(before.rows["artifact_versions"], after.rows["artifact_versions"]), events),
+		asks: sync.OnceValue(func() keyedAskOrder { return keyedAskOrderOf(t, events) }),
+		times: sync.OnceValue(func() map[string]int {
+			return keyedVersionTimes(t, slices.Concat(before.rows["artifact_versions"], after.rows["artifact_versions"]), events)
+		}),
 	}
 	for table, rows := range after.rows {
-		if slices.Contains(besideKeyedWrites, table) {
+		if slices.Contains(besideKeyedWrites, table) || before.tables[table] == after.tables[table] {
 			continue
 		}
 		if removed, added := keyedRowDifference(before.rows[table], rows); len(removed)+len(added) > 0 {
@@ -952,9 +963,71 @@ func keyedColumns(t *testing.T, database *store.Store) (map[keyedColumn]keyedCol
 	return serials, xids
 }
 
-func keyedRows(t *testing.T, database *store.Store) map[string][]string {
+// keyedReads keeps what the last read of a database found, so the next one reads only the tables written since.
+type keyedReads struct {
+	database *store.Store
+	marking  string
+	marks    map[string]string
+	rows     map[string][]string
+	digests  map[string]string
+	serials  map[keyedColumn]keyedColumn
+	xids     map[keyedColumn]bool
+}
+
+func (reads *keyedReads) refresh(t *testing.T) {
 	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `
+	if reads.marking == "" {
+		reads.open(t)
+	}
+	marks := map[string]string{}
+	rows, err := reads.database.Pool.Query(t.Context(), reads.marking)
+	if err != nil {
+		t.Fatalf("mark the tables for the keyed comparison: %v", err)
+	}
+	var table, mark string
+	if _, err := pgx.ForEachRow(rows, []any{&table, &mark}, func() error {
+		marks[table] = mark
+		return nil
+	}); err != nil {
+		t.Fatalf("mark the tables for the keyed comparison: %v", err)
+	}
+	var parts []string
+	for _, table := range slices.Sorted(maps.Keys(marks)) {
+		if reads.marks[table] == marks[table] {
+			continue
+		}
+		value := "to_jsonb(t)"
+		if table == "events" || table == "message_deliveries" || table == "comment_deliveries" || table == "delivery_intents" {
+			value = "t.written"
+		}
+		parts = append(parts, "select '"+table+"'::text, coalesce(array_agg(("+value+")::text order by ("+value+")::text), '{}'::text[]) from "+apitest.DatabaseFingerprintRows(table))
+	}
+	if len(parts) == 0 {
+		return
+	}
+	rows, err = reads.database.Pool.Query(t.Context(), strings.Join(parts, " union all "))
+	if err != nil {
+		t.Fatalf("snapshot rows for the keyed comparison: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var table string
+		var values []string
+		if err := rows.Scan(&table, &values); err != nil {
+			t.Fatalf("read rows for the keyed comparison: %v", err)
+		}
+		reads.rows[table] = values
+		reads.digests[table] = fmt.Sprintf("%d:%x", len(values), sha256.Sum256([]byte(strings.Join(values, "\n"))))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read rows for the keyed comparison: %v", err)
+	}
+	reads.marks = marks
+}
+
+func (reads *keyedReads) open(t *testing.T) {
+	t.Helper()
+	rows, err := reads.database.Pool.Query(t.Context(), `
 		select tablename from pg_tables where schemaname = 'public'
 		and tablename not in ('duty_holds', 'duty_lease_generations') order by tablename`)
 	if err != nil {
@@ -966,30 +1039,13 @@ func keyedRows(t *testing.T, database *store.Store) map[string][]string {
 	}
 	parts := make([]string, len(tables))
 	for index, table := range tables {
-		value := "to_jsonb(t)"
-		if table == "events" || table == "message_deliveries" || table == "comment_deliveries" || table == "delivery_intents" {
-			value = "t.written"
-		}
-		parts[index] = "select '" + table + "'::text, coalesce(array_agg((" + value + ")::text order by (" + value + ")::text), '{}'::text[]) from " + apitest.DatabaseFingerprintRows(table)
+		// A write gives its row a new place or a new transaction, so an equal mark means equal rows.
+		parts[index] = "select '" + table + "'::text, count(*) || ' ' || coalesce(sum(hashtextextended(concat_ws(' ', t.tableoid, t.ctid, t.xmin), 0)), 0) from " +
+			pgx.Identifier{table}.Sanitize() + " t"
 	}
-	rows, err = database.Pool.Query(t.Context(), strings.Join(parts, " union all "))
-	if err != nil {
-		t.Fatalf("snapshot rows for the keyed comparison: %v", err)
-	}
-	defer rows.Close()
-	snapshot := make(map[string][]string, len(tables))
-	for rows.Next() {
-		var table string
-		var values []string
-		if err := rows.Scan(&table, &values); err != nil {
-			t.Fatalf("read rows for the keyed comparison: %v", err)
-		}
-		snapshot[table] = values
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read rows for the keyed comparison: %v", err)
-	}
-	return snapshot
+	reads.marking = strings.Join(parts, " union all ")
+	reads.rows, reads.digests = map[string][]string{}, map[string]string{}
+	reads.serials, reads.xids = keyedColumns(t, reads.database)
 }
 
 func keyedRowDifference(before, after []string) (removed, added []string) {
@@ -1164,8 +1220,8 @@ type keyedNames struct {
 	before, after keyedState
 	objects       map[string]string
 	places        map[keyedColumn]map[string]string
-	asks          keyedAskOrder
-	times         map[string]int
+	asks          func() keyedAskOrder
+	times         func() map[string]int
 }
 
 func (names *keyedNames) Rows(t *testing.T, table string, rows []string) []keyedRow {
@@ -1192,7 +1248,7 @@ func (names *keyedNames) row(t *testing.T, table, text string) keyedRow {
 	}
 	if table == "events" {
 		id := fmt.Sprint(value["id"])
-		if seqs, shared := names.asks.seqs[id]; shared {
+		if seqs, shared := names.asks().seqs[id]; shared {
 			value["seq"] = seqs
 		}
 		payload, _ := value["payload"].(map[string]any)
@@ -1202,7 +1258,7 @@ func (names *keyedNames) row(t *testing.T, table, text string) keyedRow {
 			if err != nil {
 				t.Fatalf("read the version size of event %s: %v", id, err)
 			}
-			version["size"] = json.Number(strconv.Itoa(size - names.times[id]))
+			version["size"] = json.Number(strconv.Itoa(size - names.times()[id]))
 		}
 	}
 	if inputs, held := value["inputs"].(string); held && table == "search_coverage_issues" {
@@ -1278,7 +1334,7 @@ func (names *keyedNames) Place(column keyedColumn) map[string]string {
 			continue
 		}
 		if value, err := strconv.ParseInt(string(members[column.name]), 10, 64); err == nil && value > 0 {
-			shares[value] = cmp.Or(names.asks.sharedBy(column.table, members), strconv.FormatInt(value, 10))
+			shares[value] = cmp.Or(names.asks().sharedBy(column.table, members), strconv.FormatInt(value, 10))
 		}
 	}
 	taken := map[string][]int{}
