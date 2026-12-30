@@ -177,9 +177,26 @@ func TestAnIssueNamedByItsTitleTakesItsRole(t *testing.T) {
 			choices: map[string]string{"project:$0": "DEMO", "parent:$0": "DEMO-7"},
 			want:    []string{`{"parent":"DEMO-7","project":"DEMO","title":"Check the battery"}`},
 		},
-		"no issue that the model does not match": {
-			words: "the Navigation light test issue blocks DEMO-2", yes: []string{"op:block", "titled", "wait:DEMO-2:DEMO-7"},
-			want: []string{"I found nothing to change on DEMO-2. What should be different?"},
+		"a blocker by a title that no issue has": {
+			words: "the Navigation light battery issue blocks DEMO-2", yes: []string{"op:block", "titled", "wait:DEMO-2:DEMO-7"},
+			want: []string{"I found no issue by that title. Which issue do you mean? Give its key."},
+		},
+		"a parent by a title that no issue has": {
+			words: "put DEMO-3 under the Navigation light battery issue", yes: []string{"op:parent", "titled"},
+			choices: map[string]string{"parent:DEMO-3": "DEMO-7"},
+			want:    []string{"I found no issue by that title. Which issue do you mean? Give its key."},
+		},
+		"a new issue under a title that no issue has": {
+			words: "file a follow-up under the Navigation light battery issue for the fuse check", yes: []string{"op:create", "titled"},
+			titles:  `{"issues":[{"title":"Check the fuse"}]}`,
+			choices: map[string]string{"project:$0": "DEMO", "parent:$0": "DEMO-7"},
+			want:    []string{"I found no issue by that title. Which issue do you mean? Give its key."},
+		},
+		"a new issue under a key, when the title judgment errs": {
+			words: "put the PDF export timeout under DEMO-2 as a new issue", yes: []string{"op:create", "titled"},
+			titles:  `{"issues":[{"title":"PDF export times out"}]}`,
+			choices: map[string]string{"project:$0": "DEMO", "parent:$0": "DEMO-2"},
+			want:    []string{`{"parent":"DEMO-2","project":"DEMO","title":"PDF export times out"}`},
 		},
 		"no title search for the blocker of a new issue": {
 			words: "file a docs task that waits for DEMO-2", titles: `{"issues":[{"title":"Document it"}]}`,

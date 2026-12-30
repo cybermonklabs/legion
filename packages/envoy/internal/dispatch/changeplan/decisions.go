@@ -355,9 +355,20 @@ func (p *planner) mention(asked intent) error {
 	candidates = slices.DeleteFunc(candidates, func(issue Issue) bool { return slices.Contains(p.named, issue.Key) })
 	slices.SortStableFunc(candidates, func(a, b Issue) int { return sharedWords(p.said, b.Title) - sharedWords(p.said, a.Title) })
 	candidates = candidates[:min(len(candidates), batchSize)]
-	return p.match(candidates, "titled:", "Is issue `issues.%s` an existing issue that `request` names by its title or subject, and not by its key, in one of these roles: an issue that blocks or waits for another; the parent that issues or a new issue are to go under or become sub-issues of; the issue to split? Compare its title with the words of `request`.", func(key string) {
+	found := 0
+	if err := p.match(candidates, "titled:", "Is issue `issues.%s` an existing issue that `request` names by its title or subject, and not by its key, in one of these roles: an issue that blocks or waits for another; the parent that issues or a new issue are to go under or become sub-issues of; the issue to split? Compare its title with the words of `request`.", func(key string) {
 		p.named = append(p.named, key)
-	})
+		found++
+	}); err != nil {
+		return err
+	}
+	if asked.create {
+		given++
+	}
+	if asked.titled && found == 0 && given < 2 {
+		return ask("I found no issue by that title. Which issue do you mean? Give its key.")
+	}
+	return nil
 }
 
 func (p *planner) match(candidates []Issue, prefix, question string, add func(string)) error {
