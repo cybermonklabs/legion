@@ -53,8 +53,10 @@ func (f fate) String() string {
 // fateOf decides what becomes of one failed part of an event. spent says that this delivery is the
 // last that the limit allows.
 //
-// An authority event is never kept: an old answer about who may read a repository must not stay in
-// force. A merge group event is not kept past the limit, because the group is over by then.
+// Two failures go back without a limit. An authority event is never kept: an old answer about who
+// may read a repository must not stay in force. A settlement whose older completion times were not
+// read waits for that read, and only its next delivery makes it. A merge group event is not kept
+// past the limit, because the group is over by then.
 func fateOf(f partFailure, spent bool) fate {
 	switch _, limited := githubapp.AsRateLimit(f.err); {
 	case errors.Is(f.err, errMalformedPayload), errors.Is(f.err, errWorkflowRunID), errors.Is(f.err, errMergedHeadRecordGone),

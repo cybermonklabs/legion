@@ -375,12 +375,12 @@ type stepItem struct {
 
 // ListWorkflowRunJobs lists every job of one run's latest attempt via GET
 // /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=latest, and reports whether the listing
-// is whole: every page states the total the first states, and the jobs listed hold as many
-// distinct names as that total counts. Names are what UpsertRunJobs keys a run's jobs by, so a page
-// that repeats another's jobs, one that comes back empty or short, or a last page with no link to
-// the next leaves the stored rows short of GitHub's count, and the listing not whole. A listing that
-// is not whole is taken as it stands. Unlike store.go's ListRunJobs, this reads from GitHub. Each
-// page waits between its tries on waits.
+// is whole: every page states the total the first states, and the jobs listed are as many distinct
+// ones as that total counts. A job is told from another by its check run, and by its name where
+// GitHub names no check run, because two jobs of one run can have one name. So a page that repeats
+// another's jobs, one that comes back empty or short, or a last page with no link to the next leaves
+// the listing not whole. A listing that is not whole is taken as it stands. Unlike store.go's
+// ListRunJobs, this reads from GitHub. Each page waits between its tries on waits.
 func ListWorkflowRunJobs(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64) ([]FetchedJob, bool, error) {
 	total, oneTotal := -1, true
 	decode := func(body []byte) ([]FetchedJob, int, error) {
@@ -399,11 +399,19 @@ func ListWorkflowRunJobs(ctx context.Context, waits pageClock, client *githubapp
 	if err != nil {
 		return nil, false, err
 	}
-	names := make(map[string]struct{}, len(jobs))
-	for _, job := range jobs {
-		names[job.Name] = struct{}{}
+	type identity struct {
+		checkRun int64
+		name     string
 	}
-	return jobs, oneTotal && len(names) >= total, nil
+	distinct := make(map[identity]struct{}, len(jobs))
+	for _, job := range jobs {
+		key := identity{checkRun: job.CheckRunID}
+		if key.checkRun == 0 {
+			key.name = job.Name
+		}
+		distinct[key] = struct{}{}
+	}
+	return jobs, oneTotal && len(distinct) >= total, nil
 }
 
 // ListWorkflowRunAttemptJobs lists every job of one attempt of a run, whichever attempt is the

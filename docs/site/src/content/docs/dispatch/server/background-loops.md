@@ -133,10 +133,11 @@ One rule, [`fateOf`](https://github.com/cybermonklabs/legion/blob/main/packages/
 - **Kept at once:** a part that another try within minutes does not help. GitHub answered with its rate limit, GitHub shows no such pull request or run (the App can lack access to it for a time), the App cannot read the repository or the run, the deploy repository has no App, a merge carries no label, or an event names too little for the merge window.
 - **Handed back to NATS:** a part with any other failure. After `headWriteMaxDeliveries` deliveries the part is kept, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
 
-Two parts are never kept.
+Three parts are not kept.
 A merge group event is given up after `headWriteMaxDeliveries` deliveries, because its group is over by then.
 The worker of the merge-group cancel decides on GitHub's own answers, so a missing record of an older run costs at most the cancel of that run; a missing record of the new group's own run delays the cancel of every older run, and loses it where GitHub does not list that run within `askingBound`.
 A GitHub authority event goes back without a limit, because acknowledging it would leave an outdated visibility decision in force.
+A settlement goes back without a limit while the completion times of the head's older CI runs could not be read, because only its next delivery reads them.
 
 To keep a part, the intake saves the event in `delivery_owed_envelopes` for the reconcile, or, for the merge window, a repair row for what the event names.
 It writes that repair row last, so that an event that goes back leaves none behind.

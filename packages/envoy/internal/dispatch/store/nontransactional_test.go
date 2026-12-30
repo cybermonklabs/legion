@@ -1140,6 +1140,9 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 			}
 			if older != nil {
 				testwait.Until(t, "the boot with the migration key to wait for the older transaction", func() (bool, bool) {
+					if len(boots[0].returned) == 1 && len(boots[1].returned) == 1 {
+						t.Fatalf("both boots returned before one waited for the older transaction: %v; %v", <-boots[0].returned, <-boots[1].returned)
+					}
 					drains := migrationKeyHolderDrains(t, first)
 					return drains, drains
 				})
