@@ -38,6 +38,7 @@ import {
   replyToMessageDelivery,
 } from "./api";
 import { recordClipboard } from "./clipboard";
+import { coveredPresses } from "./design-audits";
 import { holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { inboxList } from "./inbox-pane";
@@ -1797,6 +1798,48 @@ test("an agent row is one line at 1440, and at 390 puts the age and the whole pa
         clipped.client
       );
     }
+  } finally {
+    await context.close();
+    await setLiveSessions([]);
+  }
+});
+
+// SLOW(>=2s): two questions written, and one load of the Agents page on a wide touch screen.
+test("on a wide touch screen the press areas of an agent row's copy buttons cover no control on the line under them", async ({
+  browser,
+}) => {
+  await setLiveSessions([{ ...planner, roles: ["release-coordinator-for-the-nightly-pipeline"] }]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Agent row by touch" });
+  const asPlanner = {
+    actor: { id: planner.session_id, kind: "session" as const },
+    as: "agent" as const,
+  };
+  await createAsk(issue.key, { question: "First" }, asPlanner);
+  const answered = await createAsk(issue.key, { question: "Second" }, asPlanner);
+  await createComment(issue.key, { ask_id: answered.id, body: "Which release?" });
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ height: 900, width: 1280 });
+    await page.goto("/agents");
+    const row = agentRow(page, planner.session_id);
+    const under = row.getByRole("link", { name: "Waiting on agent 1" });
+    await expect(under).toBeVisible();
+    const [copy, pill] = await Promise.all([
+      row.getByRole("button", { name: `Copy session ID ${planner.session_id}` }).boundingBox(),
+      under.boundingBox(),
+    ]);
+    if (copy === null || pill === null) throw new Error("the row draws no copy button or no pill");
+    expect(
+      pill.y,
+      "Waiting on agent is not on a line under the copy button"
+    ).toBeGreaterThanOrEqual(copy.y + copy.height);
+    expect(
+      Math.min(copy.x + copy.width, pill.x + pill.width) - Math.max(copy.x, pill.x),
+      "Waiting on agent is not under the copy button"
+    ).toBeGreaterThan(0);
+    expect(await coveredPresses(page, `[data-agent-row="${planner.session_id}"]`)).toEqual([]);
   } finally {
     await context.close();
     await setLiveSessions([]);

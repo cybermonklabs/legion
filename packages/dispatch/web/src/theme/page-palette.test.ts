@@ -8,8 +8,12 @@ import { PAGE_PALETTE, rolesSetBy } from "./page-palette-fixture";
 const DESIGN_SRC = join(import.meta.dir, "../../../../design/src");
 const THEME_CSS = readFileSync(join(DESIGN_SRC, "theme.css"), "utf8");
 
-const PALETTES = ["page", "rail", "icon-rail"];
-const STAYS_THE_APPS = ["callout-danger-line", "callout-success-line", "focus", "success"];
+const STAYS_THE_APPS = ["callout-danger-line", "callout-success-line", "focus"];
+const PALETTES = [
+  { palette: "page", stays: STAYS_THE_APPS },
+  { palette: "rail", stays: [...STAYS_THE_APPS, "success"] },
+  { palette: "icon-rail", stays: [...STAYS_THE_APPS, "success"] },
+];
 
 function packageSources(): Map<string, string> {
   const files = readdirSync(join(DESIGN_SRC, "ui")).filter((file) =>
@@ -36,15 +40,15 @@ function filesOfMarkedParts(sources: ReadonlyMap<string, string>): Set<string> {
 }
 
 test.each(PALETTES)(
-  "every colour role that a part with the palette's mark reads has a colour of the %s palette, or is named here as the app's",
-  (palette) => {
+  "every colour role that a part with the palette's mark reads has a colour of the $palette palette, or is named here as the app's",
+  ({ palette, stays }) => {
     const sources = packageSources();
     const files = filesOfMarkedParts(sources);
     expect([...files]).toEqual(expect.arrayContaining(["Button.tsx", "control-size.ts"]));
     const roles = colorRoles(THEME_CSS);
     const read = new Set([...files].flatMap((file) => rolesReadIn(sources.get(file) ?? "", roles)));
     const mapped = rolesSetBy(`[data-palette="${palette}"]`);
-    expect([...read].filter((role) => !mapped.includes(role)).sort()).toEqual(STAYS_THE_APPS);
+    expect([...read].filter((role) => !mapped.includes(role)).sort()).toEqual(stays);
     expect(
       mapped.filter((role) => !read.has(role)),
       "roles mapped that no part reads"

@@ -1,6 +1,7 @@
 export { Badge } from "./Badge";
 export { Button, type ButtonProps, type ButtonVariant } from "./Button";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
+export { CHOICE, CHOICE_ROW } from "./control-size";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
 export {
   Combobox,
@@ -32,6 +33,7 @@ export {
   type ComboboxTriggerProps,
 } from "./Combobox";
 export { CopyButton, type CopyButtonProps } from "./CopyButton";
+export { CopyWordsButton, type CopyWordsButtonProps } from "./CopyWordsButton";
 export { Count } from "./Count";
 export {
   CONTROL_CLEARANCE,
@@ -90,7 +92,7 @@ export {
   ListboxSearch,
   type ListboxSearchProps,
 } from "./Listbox";
-export { usePopupLayer } from "./layers";
+export { NOTICE_LAYER, POPUP_IN_MODAL, usePopupLayer } from "./layers";
 export {
   Menu,
   MenuCheckboxItem,
@@ -117,6 +119,7 @@ export {
   MenuTrigger,
   type MenuTriggerProps,
 } from "./Menu";
+export { holdModal, innermostModal, moveAcrossModal, watchModals } from "./modals";
 export { PaletteScope, type PaletteScopeProps } from "./PaletteScope";
 export {
   Popover,
