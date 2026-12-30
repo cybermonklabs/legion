@@ -2096,7 +2096,6 @@ test("retention gap: rising floor writes two status calls with floor-scoped even
     }),
   )
   try {
-    // Gap told — notification written at tell time with floor-scoped eventId.
     await waitFor(async () => held.written.length >= 1, "first gap status written")
     expect(held.written[0]?.content).toContain("72 hours")
     expect(held.written[0]?.status).toBe(true)
@@ -2109,7 +2108,6 @@ test("retention gap: rising floor writes two status calls with floor-scoped even
     const afterTell = await readReplayState(replayStateFile(directory, SESSION))
     expect(afterTell.consumer?.gap_pending).toBe(true)
 
-    // Resolve the first gap notification so gap_floor is committed.
     held.pending[0]?.resolve()
     await waitFor(async () => {
       const s = await readReplayState(replayStateFile(directory, SESSION))
@@ -2129,7 +2127,6 @@ test("retention gap: rising floor writes two status calls with floor-scoped even
       return s.consumer?.gap_floor === 200
     }, "gap_floor updated to 200")
 
-    // turn-start calls displayPendingGap; gapAckPending fires gapDisplayed.
     session.observe({ kind: "turn-start", turnId: "turn-1" })
     await waitFor(async () => {
       const s = await readReplayState(replayStateFile(directory, SESSION))
@@ -2166,7 +2163,6 @@ test("retention gap: gap told at tell time, turn-start acks, restart retells wit
     }),
   )
   try {
-    // Notification written at tell time with stable eventId.
     await waitFor(async () => held.written.length >= 1, "gap status written")
     expect(held.written[0]?.content).toContain("72 hours")
     expect(held.written[0]?.status).toBe(true)
@@ -2178,14 +2174,12 @@ test("retention gap: gap told at tell time, turn-start acks, restart retells wit
       return s.consumer?.gap_floor === 150
     }, "gap_floor set after notification ack")
 
-    // turn-start: gapAckPending fires gapDisplayed.
     session.observe({ kind: "turn-start", turnId: "active-turn" })
     await waitFor(async () => {
       const s = await readReplayState(replayStateFile(directory, SESSION))
       return s.consumer?.gap_pending === undefined
     }, "gap_pending cleared at turn-start")
 
-    // turn-complete does not re-set gap_pending.
     session.observe({ kind: "turn-complete", turnId: "active-turn", stopReason: "answer" })
     await settled()
     const afterComplete = await readReplayState(replayStateFile(directory, SESSION))
@@ -2198,7 +2192,6 @@ test("retention gap: gap told at tell time, turn-start acks, restart retells wit
     await session.shutdown()
   }
 
-  // Restart: gap_pending cleared. No retell, no notification.
   const nats2 = new FakeNats()
   const held2 = heldNotifier()
   const { client: client2 } = listener(() => ({
@@ -2239,7 +2232,6 @@ test("retention gap: idle restart retells with floor-scoped eventId, host verifi
     delivery: { ...CONSUMER, gap: true, consumer_start: 151 },
   }))
 
-  // Session 1: gap told, notification written, no turns, idle shutdown.
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
@@ -2284,13 +2276,11 @@ test("retention gap: idle restart retells with floor-scoped eventId, host verifi
     }),
   )
   try {
-    // Retell writes with same floor-scoped eventId.
     await waitFor(async () => held2.written.length >= 1, "retold notification")
     expect(held2.written[0]?.eventId).toBe("retention-gap:stream-1:150")
 
     held2.pending[0]?.resolve()
     await settled()
-    // turn-start: gapAckPending fires gapDisplayed.
     session2.observe({ kind: "turn-start", turnId: "first-real-turn" })
     await waitFor(async () => {
       const s = await readReplayState(replayStateFile(directory, SESSION))
@@ -2303,7 +2293,6 @@ test("retention gap: idle restart retells with floor-scoped eventId, host verifi
     await session2.shutdown()
   }
 
-  // Session 3: gap_pending cleared. No retell, no notification.
   const nats3 = new FakeNats()
   const held3 = heldNotifier()
   const { client: client3 } = listener(() => ({
@@ -2356,7 +2345,6 @@ test("retention gap: typed prompt path — tell-time write visible before turn, 
     }),
   )
   try {
-    // Tell-time write: gap notification written before any user input.
     await waitFor(async () => held.written.length >= 1, "gap status written at tell time")
     expect(held.written[0]?.content).toContain("72 hours")
     expect(held.written[0]?.status).toBe(true)
@@ -2368,11 +2356,9 @@ test("retention gap: typed prompt path — tell-time write visible before turn, 
       return s.consumer?.gap_floor === 150
     }, "gap_floor set")
 
-    // Verify gap_pending is set (waiting for ack).
     const afterTell = await readReplayState(replayStateFile(directory, SESSION))
     expect(afterTell.consumer?.gap_pending).toBe(true)
 
-    // Simulate a typed prompt: no Envoy delivery, just a turn-start event.
     // The model request includes the tell-time row; turn-start acks it.
     session.observe({ kind: "turn-start", turnId: "typed-prompt-turn" })
     await waitFor(async () => {
@@ -2380,7 +2366,6 @@ test("retention gap: typed prompt path — tell-time write visible before turn, 
       return s.consumer?.gap_pending === undefined
     }, "gap_pending cleared by typed prompt turn-start")
 
-    // No second write: the tell-time write is the only one.
     expect(held.written).toHaveLength(1)
   } finally {
     for (const write of held.pending) write.resolve()
@@ -2415,11 +2400,9 @@ test("retention gap: rejected tell-time write defers to enqueue, deferredGapStat
     }),
   )
   try {
-    // Tell-time write fires.
     await waitFor(async () => held.written.length >= 1, "gap notification written")
     expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
 
-    // Reject the notification — simulates host failure.
     held.pending[0]?.reject(new Error("host refused the write"))
     await waitFor(async () => {
       const s = await readReplayState(replayStateFile(directory, SESSION))
@@ -2469,22 +2452,18 @@ test("retention gap: same floor retell uses same eventId across heartbeats", asy
     await waitFor(async () => held.written.length >= 1, "first gap status written")
     expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
 
-    // Resolve the first write so gap_floor is set.
     held.pending[0]?.resolve()
     await waitFor(async () => {
       const s = await readReplayState(replayStateFile(directory, SESSION))
       return s.consumer?.gap_floor === 150
     }, "gap_floor set")
 
-    // Heartbeat re-registration with same gap — prove it completes.
     const before = registrations.length
     session.capabilitiesChanged()
     await waitFor(async () => registrations.length > before, "heartbeat registration completed")
 
-    // No second write: the gap is already in the queue.
     expect(held.written).toHaveLength(1)
 
-    // Turn-start clears gap_pending with the single accepted write.
     await settled()
     session.observe({ kind: "turn-start", turnId: "turn-after-heartbeat" })
     await waitFor(async () => {
@@ -2532,7 +2511,6 @@ test("retention gap: restart before durable — hypothesis observation", async (
     delivery: { ...CONSUMER, gap: true, consumer_start: 151 },
   }))
 
-  // Session 1: gap told, no turns, killed.
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
@@ -2557,7 +2535,6 @@ test("retention gap: restart before durable — hypothesis observation", async (
     await session.shutdown()
   }
 
-  // Session 2: restart. Retell fires because gap_pending is true.
   const nats2 = new FakeNats()
   const held2 = heldNotifier()
   const { client: client2 } = listener(() => ({
@@ -2572,7 +2549,6 @@ test("retention gap: restart before durable — hypothesis observation", async (
     }),
   )
   try {
-    // The retell fires with the same floor-scoped eventId.
     // In the real host, writeOnce should check rowStands. If the previous
     // row vanished (hypothesis), writeOnce writes a fresh row.
     await waitFor(async () => held2.written.length >= 1, "retold notification after restart")
@@ -2580,7 +2556,6 @@ test("retention gap: restart before durable — hypothesis observation", async (
 
     held2.pending[0]?.resolve()
     await settled()
-    // turn-start: ack the retold notification.
     session2.observe({ kind: "turn-start", turnId: "first-turn-after-restart" })
     await waitFor(async () => {
       const s = await readReplayState(replayStateFile(directory, SESSION))
@@ -2623,7 +2598,6 @@ test("retention gap: stream recreation at same floor produces different eventId"
     }),
   )
   try {
-    // Gap told on stream-1 at floor 150.
     await waitFor(async () => held.written.length >= 1, "first gap status written")
     expect(held.written[0]?.content).toContain("72 hours")
     expect(held.written[0]?.eventId).toBe("retention-gap:stream-1:150")
@@ -2643,7 +2617,6 @@ test("retention gap: stream recreation at same floor produces different eventId"
     // stream_recreated goes through showNotice (no eventId).
     held.pending[1]?.resolve()
 
-    // Genuinely new known gap on the new stream, on a later registration.
     gapAnswer = { gap: true, consumer_start: 151 }
     const before = registrations.length
     session.capabilitiesChanged()

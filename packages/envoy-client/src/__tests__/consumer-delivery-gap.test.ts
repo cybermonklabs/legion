@@ -606,11 +606,9 @@ describe("keyed gaps", () => {
     delivery.answered(answer(true, FIRST));
     expect(told).toHaveLength(1);
 
-    // Snapshot before gapDisplayed: key is NOT in gap_keys.
     const snap = delivery.snapshot();
     expect(snap.gap_keys).toBeUndefined();
 
-    // Restart: the new host retries the key.
     const restarted = setup();
     restarted.delivery.restore(snap);
     restarted.delivery.registration();
@@ -618,19 +616,16 @@ describe("keyed gaps", () => {
     expect(restarted.told).toHaveLength(1);
     expect(restarted.told[0]?.key).toEqual(FIRST);
 
-    // After gapDisplayed on the new host, the key is displayed.
     restarted.delivery.gapDisplayed();
     const displayedSnap = restarted.delivery.snapshot();
     expect(displayedSnap.gap_keys).toEqual([`${STREAM}:${FIRST.sequence}`]);
 
-    // A second restart after display does NOT retry.
     const third = setup();
     third.delivery.restore(displayedSnap);
     third.delivery.registration();
     third.delivery.answered(answer(true, FIRST));
     expect(third.told).toHaveLength(0);
 
-    // The relay is also suppressed.
     third.delivery.receive(frame(200, true, FIRST));
     expect(third.told).toHaveLength(0);
   });
@@ -658,12 +653,10 @@ describe("keyed gaps", () => {
     delivery.answered(answer(true, FIRST));
     expect(told).toHaveLength(1);
 
-    // Snapshot before the Promise resolves: key is NOT in gap_keys.
     const snap = delivery.snapshot();
     expect(snap.gap_pending).toBe(true);
     expect(snap.gap_keys).toBeUndefined();
 
-    // Restart: the new host retries the key.
     const restarted = setup();
     restarted.delivery.restore(snap);
     restarted.delivery.registration();
@@ -671,12 +664,10 @@ describe("keyed gaps", () => {
     expect(restarted.told).toHaveLength(1);
     expect(restarted.told[0]?.key).toEqual(FIRST);
 
-    // After gapDisplayed on the new host, the key is displayed.
     restarted.delivery.gapDisplayed();
     const displayedSnap = restarted.delivery.snapshot();
     expect(displayedSnap.gap_keys).toEqual([`${STREAM}:${FIRST.sequence}`]);
 
-    // A second restart after display does NOT retry.
     const third = setup();
     third.delivery.restore(displayedSnap);
     third.delivery.registration();
@@ -691,21 +682,17 @@ describe("keyed gaps", () => {
     delivery.answered(answer(true, FIRST));
     expect(told).toHaveLength(1);
 
-    // Display FIRST.
     delivery.gapDisplayed();
     const afterFirst = delivery.snapshot();
     expect(afterFirst.gap_keys).toEqual([`${STREAM}:${FIRST.sequence}`]);
 
-    // A different key arrives at the same floor.
     delivery.registration();
     delivery.answered(answer(true, SECOND));
     expect(told).toHaveLength(2);
 
-    // Before displaying SECOND, the snapshot keeps FIRST displayed.
     const snap = delivery.snapshot();
     expect(snap.gap_keys).toEqual([`${STREAM}:${FIRST.sequence}`]);
 
-    // After gapDisplayed, both are displayed.
     delivery.gapDisplayed();
     const bothSnap = delivery.snapshot();
     expect(bothSnap.gap_keys).toEqual(
@@ -725,7 +712,6 @@ describe("keyed gaps", () => {
     expect(rows).toHaveLength(1);
     expect(before.registration().confirmed_gap).toEqual(FIRST);
 
-    // The durable snapshot has no gap_keys.
     const snap = before.delivery.snapshot();
     expect(snap.gap_keys).toBeUndefined();
 
@@ -734,7 +720,6 @@ describe("keyed gaps", () => {
     const afterDisplay = before.delivery.snapshot();
     expect(afterDisplay.gap_keys).toBeUndefined();
 
-    // Restart: durable confirmation still works.
     const after = setup(durableGap);
     after.delivery.restore(afterDisplay);
     after.delivery.answered(answer(true, FIRST));
