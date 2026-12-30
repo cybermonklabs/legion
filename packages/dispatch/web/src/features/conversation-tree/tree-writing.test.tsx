@@ -621,6 +621,38 @@ test("Delete in the menu takes away the reader's own question and requirement, a
   });
 });
 
+test("a line that saved itself while the caret stayed in it moves its stored row with Tab, through the server", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  await onShortPause(() =>
+    withTree(store, async ({ row, user }) => {
+      const check = row(`check/${IDS.c2}`);
+      act(() => check.focus());
+      await waitFor(() => expect(check.getAttribute("aria-selected")).toBe("true"));
+      await user.keyboard("{Enter}");
+      const line = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>("[data-tree-line]");
+        if (found === null) throw new Error("Enter opened no row");
+        return found;
+      });
+      await user.keyboard("A thought that saves itself after the pause.");
+      /** The line saves itself after the pause and keeps the caret, so it stays a line. */
+      await waitFor(() => expect(store.sent).toHaveLength(1), { timeout: SHORT_PAUSE_MS + 5_000 });
+      await waitFor(() => expect(store.nodes.some((node) => node.id === "c-new-0")).toBe(true));
+      expect(document.querySelector("[data-tree-line]")).toBe(line);
+      await user.keyboard("{Shift>}{Tab}{/Shift}");
+      await waitFor(() =>
+        expect(store.sent.at(-1)?.body.ops).toMatchObject([
+          {
+            node: `dispatch://${KEY}/comment/c-new-0`,
+            op: "move",
+            under: `dispatch://requirement/${IDS.r3}`,
+          },
+        ])
+      );
+    })
+  );
+});
+
 test("a line holding only the kind a writer is choosing waits through the pause and is stored as the kind, never as a post whose words are #", async () => {
   const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
   await onShortPause(() =>

@@ -1,6 +1,6 @@
 /** @stack real the outline's own acts at 800 px: a row zooms with its breadcrumb and comes back,
- *  the bullet opens the row's menu, and Delete takes away her own post while Ctrl+Z writes it
- *  again */
+ *  the bullet opens the row's menu, Tab and Shift+Tab move a requirement, and Delete takes away
+ *  her own post while Ctrl+Z writes it again */
 
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
 import { sessionIds } from "./session-ids";
@@ -19,6 +19,7 @@ interface ReadNode {
   readonly kind: string;
   readonly id: string;
   readonly state: string;
+  readonly parent?: { readonly kind: string; readonly id: string };
 }
 
 let made = false;
@@ -57,6 +58,25 @@ async function operate(key: string, op: object, as: "session" | string): Promise
   const [written] = ((await response.json()) as { readonly nodes: readonly Written[] }).nodes;
   if (written === undefined) throw new Error("the operation wrote no node");
   return written;
+}
+
+async function ask(key: string, under: string, question: string): Promise<string> {
+  const response = await send(
+    `/api/v2/issues/${key}/asks`,
+    { options: [{ label: "Yes" }, { label: "No" }], question, under },
+    "session"
+  );
+  expect(response.status, `a session's question: ${await response.clone().text()}`).toBe(201);
+  return ((await response.json()) as { readonly id: string }).id;
+}
+
+async function answer(id: string): Promise<void> {
+  const response = await send(
+    `/api/v1/asks/${id}/answer`,
+    { expected_edited_at: null, selected: [], text: "The first, for now." },
+    "alice"
+  );
+  expect(response.ok, `an answer: ${await response.clone().text()}`).toBe(true);
 }
 
 function propose(key: string, under: string, text: string): Promise<Written> {
@@ -181,6 +201,43 @@ test("tree-menu: a press on the bullet opens the row's menu at 800 px, Fold hide
   await ruleRow.locator("[data-tree-bullet]").click();
   await page.getByRole("menuitem", { name: /^Unfold/ }).click();
   await expect(rowOf(page, nodeRow(check.address))).toBeVisible();
+});
+
+// SLOW(>=2s): one page load; two moves through the server and a read that holds where they landed.
+test("tree-move: Shift+Tab takes a requirement out from under the question it stands in, and Tab puts it back under it, each kept by the server", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("Move a requirement");
+  const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+  const question = await ask(key, `dispatch://${key}/comment/${post}`, "Which way first?");
+  await answer(question);
+  const rule = await propose(
+    key,
+    `dispatch://${key}/ask/${question}`,
+    "Each reader reads its own lease."
+  );
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const moved = rowOf(page, nodeRow(rule.address));
+  await expect(moved).toBeVisible();
+  const level = async (): Promise<number> => Number(await moved.getAttribute("aria-level"));
+  expect(await level(), "the requirement stands inside the question").toBeGreaterThan(2);
+  const parentOf = async (): Promise<string | undefined> =>
+    (await readNodes(key)).find((node) => `dispatch://${node.kind}/${node.id}` === rule.address)
+      ?.parent?.id;
+
+  await moved.click();
+  await expect(moved).toHaveAttribute("aria-selected", "true");
+  await moved.press("Shift+Tab");
+  const said = await moved.locator("[role=status]").first().textContent();
+  await expect(moved, `the row says: ${said}`).toHaveAttribute("aria-level", "2");
+  await expect.poll(parentOf, { message: "the server keeps the way out" }).toBe(post);
+
+  await moved.press("Tab");
+  await expect
+    .poll(level, { message: "the row stands under the question again" })
+    .toBeGreaterThan(2);
+  await expect.poll(parentOf, { message: "the server keeps the way back" }).toBe(question);
 });
 
 // SLOW(>=2s): one page load; a post deleted from the menu and written again by Ctrl+Z.

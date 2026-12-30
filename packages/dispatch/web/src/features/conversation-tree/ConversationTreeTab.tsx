@@ -40,6 +40,12 @@ import { useKeepTreePlace } from "./keep-tree-place";
 import { useNodesWithSentAnswers } from "./sent-answers";
 import type { BulletAct, BulletItem } from "./TreeBulletMenu";
 
+interface MovePlaces {
+  readonly address: string;
+  readonly to: NodePlace;
+  readonly back: NodePlace;
+}
+
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { ROW_ATTRIBUTE, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
@@ -63,7 +69,7 @@ import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, zoomedItems } from "./tree-zoom";
 import { useConversationTree } from "./useConversationTree";
-import { type EditSession, useNodeActs } from "./useNodeActs";
+import { type EditSession, type NodePlace, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
 
@@ -504,6 +510,88 @@ export default function ConversationTreeTab({
     [lineOf, tree.rows]
   );
 
+  /** Where Indent or Outdent would put a row, and where it stands now, or the words that say why
+   *  it cannot go there. The server moves a requirement, a check, and a person's own post or
+   *  question; an answer is a drawing of its question and stays with it. */
+  const movePlaces = useCallback(
+    (row: TreeRow, way: "indent" | "outdent"): MovePlaces | string => {
+      const kind = row.kind;
+      const writes = kind === "requirement" || kind === "check";
+      if (!writes && kind !== "post" && kind !== "question") {
+        return TREE_WORDS.reports.writeMoveHeld;
+      }
+      const address = underAddress(issueKey, row.id, tree);
+      if (!mayWrite || isRemoved(row.state) || address === undefined) {
+        return TREE_WORDS.reports.notYours;
+      }
+      if (!writes && !wroteBy(row, reader)) return TREE_WORDS.reports.notYours;
+      /** An answer is a drawing of its question, not a node of its own, so a row drawn under an
+          answer stands under the question, and the way out leads to the question's parent. */
+      const nodeAbove = (id: string | null): string | null => {
+        const found = id === null ? null : tree.rows.get(id);
+        return found?.kind === "answer" ? found.parent : id;
+      };
+      /** The server takes a post under the issue, an ask, a comment, a requirement or a check,
+          answered or not, where it is a place and not a reply; under a message, a constraint or a
+          deleted comment it takes none. Whether the post is itself a reply the server says, and
+          the page shows its words. */
+      const takes = (parent: TreeRow | undefined): boolean => {
+        if (kind !== "post") return kindsUnder(parent).includes(kind);
+        if (parent === undefined) return true;
+        const held = parent.node.kind;
+        if (held !== "ask" && held !== "comment" && held !== "requirement" && held !== "check") {
+          return false;
+        }
+        return parent.state !== "deleted";
+      };
+      const siblingsOf = (parent: string | null): readonly string[] =>
+        parent === null ? tree.roots : (tree.rows.get(parent)?.children ?? []);
+      const placeIn = (parent: string | null, after: string | null): NodePlace | undefined => {
+        const under = underAddress(issueKey, parent, tree);
+        if (under === undefined) return undefined;
+        const over = after === null ? undefined : underAddress(issueKey, after, tree);
+        if (after !== null && over === undefined) return undefined;
+        const serves =
+          row.kind === "check" && parent !== null && tree.rows.get(parent)?.kind === "requirement"
+            ? [under]
+            : undefined;
+        return {
+          under,
+          ...(over === undefined ? {} : { after: over }),
+          ...(serves === undefined ? {} : { serves }),
+        };
+      };
+      const standing = nodeAbove(row.parent);
+      if (!takes(standing === null ? undefined : tree.rows.get(standing))) {
+        return TREE_WORDS.reports.standsNowhere;
+      }
+      const siblings = siblingsOf(row.parent);
+      const at = siblings.indexOf(row.id);
+      const above = at > 0 ? (siblings[at - 1] ?? null) : null;
+      const back = placeIn(row.parent, above);
+      if (back === undefined) return TREE_WORDS.reports.standsNowhere;
+      if (way === "indent") {
+        if (above === null) return TREE_WORDS.reports.firstUnderIt;
+        const target = tree.rows.get(above);
+        if (target === undefined || !takes(target)) return TREE_WORDS.reports.standsNowhere;
+        const last = target.children.at(-1) ?? null;
+        const to = placeIn(above, last);
+        return to === undefined ? TREE_WORDS.reports.standsNowhere : { address, back, to };
+      }
+      const held = standing;
+      if (held === null) return TREE_WORDS.reports.topLevel;
+      const parent = tree.rows.get(held);
+      if (parent === undefined) return TREE_WORDS.reports.standsNowhere;
+      const out = nodeAbove(parent.parent);
+      const over = out === null ? undefined : tree.rows.get(out);
+      if (out !== null && over === undefined) return TREE_WORDS.reports.standsNowhere;
+      if (!takes(over)) return TREE_WORDS.reports.standsNowhere;
+      const to = placeIn(out, parent.id);
+      return to === undefined ? TREE_WORDS.reports.standsNowhere : { address, back, to };
+    },
+    [issueKey, mayWrite, reader, tree]
+  );
+
   /** Where the row stands now: under this node, after the row above it. */
   const standingPlace = useCallback(
     (row: TreeRow): { readonly under: string; readonly after?: string } | undefined => {
@@ -576,6 +664,25 @@ export default function ConversationTreeTab({
     },
     [acts, issueKey, mayDelete, select, standingPlace, treeNow]
   );
+
+  const moveRow = useCallback(
+    (id: string, way: "indent" | "outdent") => {
+      const row = treeNow.current.rows.get(id);
+      if (row === undefined) return;
+      const places = movePlaces(row, way);
+      select(id, false);
+      if (typeof places === "string") {
+        acts.say(id, places);
+        return;
+      }
+      acts.say(id, undefined);
+      acts.move(row, places.address, places.to, places.back);
+    },
+    [acts, movePlaces, select, treeNow]
+  );
+  /** The line's keys are built once, so they reach this render's move through a ref. */
+  const moveNow = useRef(moveRow);
+  moveNow.current = moveRow;
 
   const openUnder = useCallback(
     (parent: string | null) => {
@@ -679,6 +786,10 @@ export default function ConversationTreeTab({
           openUnder(id);
           return;
         }
+        if (act === "indent" || act === "outdent") {
+          moveRow(id, act);
+          return;
+        }
         if (act === "delete") {
           deleteRow(id);
           return;
@@ -690,7 +801,7 @@ export default function ConversationTreeTab({
         requestAnimationFrame(() => focusRow(id, false));
       },
     }),
-    [acts, deleteRow, focusRow, openUnder, save, select, startEdit, toggleFold, zoomTo]
+    [acts, deleteRow, focusRow, moveRow, openUnder, save, select, startEdit, toggleFold, zoomTo]
   );
 
   const linesNow = useRef({ itemOf, kindsAt, lineOf, lines, shown });
@@ -747,7 +858,15 @@ export default function ConversationTreeTab({
         }
         if (event.key === "Tab") {
           event.preventDefault();
-          if (line.stored !== undefined || line.create !== undefined) return;
+          /** A line that saved itself stands in the tree as a node: it moves where its row moves,
+              through the server, and says why where it cannot. */
+          if (line.stored !== undefined) {
+            const saved = treeNow.current.rows.get(storedRowId(line.stored));
+            if (saved !== undefined)
+              moveNow.current(saved.id, event.shiftKey ? "outdent" : "indent");
+            return;
+          }
+          if (line.create !== undefined) return;
           if (event.shiftKey) {
             if (item.parent === null) return;
             const up = items.get(item.parent);
@@ -813,6 +932,7 @@ export default function ConversationTreeTab({
 
   useTreeKeys({
     acts,
+    moveRow,
     zoom,
     zoomTo,
     editing:
@@ -979,6 +1099,14 @@ export default function ConversationTreeTab({
       items.push({ act: "write", keys: "Enter", words: TREE_WORDS.menu.write });
     }
     if (mayEdit(row)) items.push({ act: "edit", keys: "e", words: TREE_WORDS.menu.edit });
+    for (const way of ["indent", "outdent"] as const) {
+      if (typeof movePlaces(row, way) === "string") continue;
+      items.push({
+        act: way,
+        keys: way === "indent" ? "Tab" : "Shift+Tab",
+        words: way === "indent" ? TREE_WORDS.menu.indent : TREE_WORDS.menu.outdent,
+      });
+    }
     if (mayDelete(row)) items.push({ act: "delete", words: TREE_WORDS.menu.delete });
     if (row.children.length > 0) {
       items.push({

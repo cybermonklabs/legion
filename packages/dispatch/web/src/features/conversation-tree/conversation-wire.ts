@@ -31,6 +31,20 @@ export type NodeOperation =
       readonly node: string;
       readonly text: string;
       readonly revision?: string;
+    }
+  | {
+      readonly op: "move";
+      readonly node: string;
+      readonly under: string;
+      readonly after?: string;
+      readonly revision?: string;
+    }
+  | {
+      readonly op: "set";
+      readonly node: string;
+      readonly serves?: readonly string[];
+      readonly fields?: Readonly<Record<string, string>>;
+      readonly revision?: string;
     };
 
 export interface CreateOperation {

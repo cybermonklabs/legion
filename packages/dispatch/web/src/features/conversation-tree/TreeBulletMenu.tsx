@@ -6,7 +6,7 @@ import { pageMenu, pagePaperBg } from "../../theme/classes";
 import { roveFocus } from "../shell/roving";
 import { TREE_WORDS } from "./tree-words";
 
-export type BulletAct = "write" | "edit" | "delete" | "fold" | "zoom";
+export type BulletAct = "write" | "edit" | "indent" | "outdent" | "delete" | "fold" | "zoom";
 
 export interface BulletItem {
   readonly act: BulletAct;
