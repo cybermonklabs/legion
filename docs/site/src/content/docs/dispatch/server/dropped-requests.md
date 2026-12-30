@@ -8,6 +8,12 @@ It keeps the database connection for the next request if Postgres takes the canc
 Otherwise, or where the cancel's own connection is refused, it closes the connection, as it does at a statement's own deadline.
 The request's [access line](/legion/dispatch/server/access-log/) reads `499`.
 
+### A socket whose client leaves
+
+When a live socket ends, the statements of its subscriptions keep their connections by the same rule.
+So does the check of whether a socket's caller may still use it, on a live socket and on a document socket.
+The socket's access line still reads `101`.
+
 ### A connection that closes while its statement runs
 
 The connection keeps its place in the pool until Postgres has ended the session, for up to 15 seconds more.
@@ -26,6 +32,6 @@ The health, room-appends, listener and lease pools give it only the time that th
 
 ### A document edit whose client leaves
 
-Where `COMMIT` was not sent, the edit is rolled back, and the document stays open for its other editors with their pending updates.
+Where `COMMIT` was not sent, or Postgres answered it with an error, the edit is rolled back, and the document stays open for its other editors with their pending updates.
 Where `COMMIT` was sent and its answer was lost, nobody knows whether the edit was stored, so the document's room closes and loads again from the database.
 A room that already showed its editors a repair which was then not stored closes too, before a waiting edit goes on, since that edit would build on the lost repair.
