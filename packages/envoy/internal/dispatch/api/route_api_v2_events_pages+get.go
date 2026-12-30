@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/events/pages", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightUntilPrivate,
-		Read:  readNoHistory,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/events/pages", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightUntilPrivateForAPI,
+		Read:  core.ReadNoHistory,
 		Description: "Read independent event pages for the repeated issue parameter, 1 to 50 distinct issue keys, " +
 			"in the request's order. issue_before=<key>:<seq>, repeatable once per requested issue, keeps that issue's " +
 			"events below the exclusive seq cursor; no cursor reads its newest events. events_limit is one integer " +
@@ -25,10 +26,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"outside 0 to 2147483647 is 400 POSITION_INVALID before any event read. Like the per-issue v2 route, " +
 			"this read admits read-only tokens without a cut, refuses as_of as 400 QUERY_KEY_UNKNOWN and refuses " +
 			"a token carrying a cut as 403 AS_OF_TOKEN_NOT_SERVED.",
-		Handler:  s.listEventPagesV2,
-		Resource: "pages", Kind: kindReport,
+		Handler:  (&server{Server: s}).listEventPagesV2,
+		Resource: "pages", Kind: core.KindReportForAPI,
 		Query:    eventPagesV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: eventPagesV2{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, positionRefusal},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: eventPagesV2{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.PositionRefusal},
 	}
 })
