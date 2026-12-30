@@ -3,7 +3,7 @@ import { renderInbound } from "@legion/envoy-client/delivery";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
 import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/identity";
 import { savedFollows } from "@legion/envoy-client/host/saved-follows";
-import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
+import { HANDLED_ATTEMPT_ENTRY, HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import {
   ConfirmedJournal,
@@ -377,6 +377,21 @@ test("a fork of a conversation begun on this build inherits its latest follows a
     },
   }).effect;
   expect(shown).toEqual([]);
+});
+
+test("a topic that was ended stays ended in a fork, where the record of its follow stands twice", async () => {
+  const journal = new ConfirmedJournal();
+  const first = await upgraded(journal);
+  await first.saveFollows({ topics: ["notifications.team.alpha"] });
+  const follow = journal.rows.find(({ customType }) => customType === HOST_RECORD_ENTRY);
+  await first.saveFollows({ topics: [], unfollowed: ["notifications.team.alpha"] });
+  journal.append("custom", { customType: HOST_RECORD_ENTRY, data: follow?.data });
+
+  const fork = await upgraded(new ConfirmedJournal(journal.reopened("all").rows, "ses_fork"));
+  expect(savedFollows(await fork.view()).state).toEqual({
+    topics: [],
+    unfollowed: ["notifications.team.alpha"],
+  });
 });
 
 test("a fork imports a legacy take and line that name that fork", async () => {

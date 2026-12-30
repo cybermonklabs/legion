@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { createDeliveryCoordinator } from "./record-delivery";
 import {
+  type CompletionPayload,
   type ConfirmedOutcome,
   createRecordProjection,
   encodeRecords,
@@ -17,9 +19,11 @@ import {
 import {
   BINDING,
   completion,
+  deterministicStore,
   EFFECT,
   found,
   HOUR,
+  immediate,
   optional,
   PERSON,
   T0,
@@ -183,12 +187,27 @@ describe("a notice that waits for its line", () => {
     expect(told.noticeIds).toEqual(new Set([notice.id, "word"]));
   });
 
-  test("a line for a notice that no record holds refuses the whole batch", () => {
-    const projection = createRecordProjection(BINDING);
+  test("a line for a notice that no record holds counts as shown and changes nothing else", () => {
     const list = news("list", { list: { topics: ["deploys"], at: AT } });
-    expect(projection.prepare([list, shown]).kind).toBe("unavailable");
-    expect(found(projection.read()).native.list).toBeUndefined();
-    expect(found(projection.append([list, saved, shown])).native.notices.size).toBe(1);
+    const told = nativeOf(list, shown);
+    expect(told).toEqual({ ...nativeOf(list), noticeIds: new Set([notice.id]) });
+    expect([...nativeOf(list, shown, saved).notices.keys()]).toEqual(["word"]);
+  });
+
+  test("a line for a notice that only a later build can read lets the session take a new message", async () => {
+    const store = deterministicStore(false);
+    const lines = [{ ...saved, format: 2 }, shown].map((record) => JSON.stringify(record));
+    store.raw.push(...lines);
+    const records = store.open();
+    expect(encodeRecords(found(await records.read(BINDING)))).toBe(`${lines.join("\n")}\n`);
+    const outcome = { kind: "passed-over", shown: false, reason: "late" } as const;
+    const work = createDeliveryCoordinator({ records, now: () => T0 }).deliver({
+      binding: BINDING,
+      identity: PERSON,
+      effect: () => immediate(outcome),
+    });
+    expect(await work.effect).toEqual(outcome);
+    expect(found(await records.read(BINDING)).completions).toMatchObject([{ identity: PERSON }]);
   });
 
   test("a notice ends one that still waits, and a line already on its way still counts", () => {
@@ -243,11 +262,10 @@ describe("the sessions that this one replaced", () => {
   const list = { topics: ["deploys"], at: AT };
   const handled = (
     id: string,
-    times: {
-      readonly logStoredAt?: number;
-      readonly oldestOpenStoredAt?: number;
-      readonly listConfirmedAt?: number;
-    },
+    times: Pick<
+      CompletionPayload,
+      "messageId" | "logStoredAt" | "oldestOpenStoredAt" | "listConfirmedAt"
+    >,
     outcome: ConfirmedOutcome = { kind: "passed-over", shown: false, reason: "late" }
   ): HostRecord<"completion"> => {
     const record = completion(
@@ -363,6 +381,32 @@ describe("the sessions that this one replaced", () => {
   ];
   test.each(times)("mail may be missing since %s", (_name, facts, since) => {
     expect(missingSince(facts)).toEqual(since);
+  });
+
+  const own = handled("own", {
+    logStoredAt: T0 + 100 * MINUTE,
+    oldestOpenStoredAt: T0 + 50 * MINUTE,
+    listConfirmedAt: T0 + 120 * MINUTE,
+  });
+
+  test("a completion of the relay leaves the oldest open message of the native path", () => {
+    const relayed = handled("relayed", {});
+    const again = news("again", { connectedAt: T0 + 130 * MINUTE });
+    for (const steps of [[own], [own, relayed], [own, relayed, again]]) {
+      const view = found(projectRecords(BINDING, steps));
+      const since = { since: T0 + 45 * MINUTE, orEarlier: false };
+      expect(missingSince(view.native)).toEqual(since);
+      expect(replacedChain(view, "native").map(missingSince)).toEqual([since]);
+    }
+  });
+
+  const refusal = { kind: "refused", shown: false, reason: "not for this session" } as const;
+  test.each([
+    ["with its message alone", handled("next", { messageId: "message-b" })],
+    ["with its time in the log alone", handled("next", { logStoredAt: T0 })],
+    ["that refuses a message", handled("next", { logStoredAt: T0 }, refusal)],
+  ])("a completion of the native path %s says that none is open", (_what, next) => {
+    expect(nativeOf(own, next).oldestOpenStoredAt).toBeUndefined();
   });
 
   test("a further replacement keeps each earlier session with its saved answer", () => {

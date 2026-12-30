@@ -200,12 +200,13 @@ export function createNativeProjection(): NativeProjection {
       notices.set(notice.id, notice);
     }
   };
-  const applyFacts = (facts: Omit<OwedPayload, "identity" | "debt">): void => {
-    const { messageId, logStoredAt } = facts;
+  const applyFacts = (facts: Omit<OwedPayload, "identity" | "debt">, isRefused: boolean): void => {
+    const { messageId, logStoredAt, oldestOpenStoredAt } = facts;
     if (messageId !== undefined) messageIds.add(messageId);
-    native.oldestOpenStoredAt = facts.oldestOpenStoredAt;
+    if ((messageId ?? logStoredAt ?? oldestOpenStoredAt) !== undefined)
+      native.oldestOpenStoredAt = oldestOpenStoredAt;
     native.listConfirmedAt = facts.listConfirmedAt ?? native.listConfirmedAt;
-    if (logStoredAt !== undefined)
+    if (logStoredAt !== undefined && !isRefused)
       native.lastHandledStoredAt = Math.max(logStoredAt, native.lastHandledStoredAt ?? logStoredAt);
   };
   return {
@@ -214,16 +215,14 @@ export function createNativeProjection(): NativeProjection {
       const news = newsOf(record);
       if (news !== undefined) applyNews(news);
       switch (record.kind) {
-        case "completion": {
-          const { payload } = record;
-          const isRefused = payload.outcome.kind === "refused";
-          applyFacts(isRefused ? { ...payload, logStoredAt: undefined } : payload);
+        case "completion":
+          applyFacts(record.payload, record.payload.outcome.kind === "refused");
           break;
-        }
         case "owed":
-          applyFacts(record.payload);
+          applyFacts(record.payload, false);
           break;
         case "notice-shown":
+          noticeIds.add(record.payload.noticeId);
           notices.delete(record.payload.noticeId);
           break;
         case "operator-replay": {
