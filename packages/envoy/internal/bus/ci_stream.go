@@ -35,7 +35,13 @@ func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
 // that was deleted and created again, and nats-server lets it answer STREAM.INFO while its group
 // has no leader, with the old creation time. So only the leader's answer gives an epoch.
 func StreamEpochFromLeader(ctx context.Context, conn *nats.Conn, stream string) (int64, error) {
-	reply, err := conn.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, nil)
+	subject := jsAPI("STREAM.INFO", stream)
+	reads := refusalReads{owner: clientOwning(conn), conn: conn}
+	reply, err := refusalCall(reads, ctx, func(reads refusalReads) (*nats.Msg, error) {
+		return refusedByContext(reads.owner, ctx, func() []string { return []string{subject} }, func(ctx context.Context) (*nats.Msg, error) {
+			return conn.RequestWithContext(ctx, subject, nil)
+		})
+	})
 	if err != nil {
 		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
 	}
