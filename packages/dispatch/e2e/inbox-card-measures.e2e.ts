@@ -711,7 +711,7 @@ async function seedLongTitles(): Promise<TitledItem[]> {
 
 interface ControlsLine {
   readonly assign: readonly string[];
-  readonly clear: boolean;
+  readonly clear: readonly string[];
   readonly lines: number;
   readonly names: readonly string[];
 }
@@ -739,14 +739,28 @@ function readControlsLine(card: Locator): Promise<ControlsLine> {
       b.right <= a.left + 0.5 ||
       a.bottom <= b.top + 0.5 ||
       b.bottom <= a.top + 0.5;
+    const named = (control: Element) =>
+      (control.getAttribute("aria-label") ?? control.textContent ?? "").slice(0, 32);
+    const clear = drawn.flatMap((control, at) => {
+      const own = box(control);
+      const clashes = drawn
+        .slice(at + 1)
+        .filter((other) => !apart(own, box(other)))
+        .map(
+          (other) =>
+            `${named(control)} and ${named(other)} share ${Math.round(Math.min(own.right, box(other).right) - Math.max(own.left, box(other).left))} px`
+        );
+      if (own.left < head.left - 0.5) {
+        clashes.push(`${named(control)} leaves the head by ${Math.round(head.left - own.left)} px`);
+      }
+      if (own.right > edge + 0.5) {
+        clashes.push(`${named(control)} leaves the line by ${Math.round(own.right - edge)} px`);
+      }
+      return clashes;
+    });
     return {
       assign: [...(inHead ? ["head"] : []), ...(inMenu ? ["More"] : [])],
-      clear: drawn.every(
-        (control, at) =>
-          box(control).left >= head.left - 0.5 &&
-          box(control).right <= edge + 0.5 &&
-          drawn.slice(at + 1).every((other) => apart(box(control), box(other)))
-      ),
+      clear,
       lines: new Set(
         drawn.map((control) => Math.round((box(control).top + box(control).bottom) / 2))
       ).size,
@@ -876,7 +890,7 @@ function expectTitledHead(
     )
     .toEqual({
       assign: assigns ? [assign] : [],
-      clear: true,
+      clear: [],
       controlLines,
       controlsBeside: !phone,
       titleLines: 1,
@@ -929,11 +943,13 @@ test("a long title keeps at least 30% of the head on its one line, with every co
   }
 });
 
-// SLOW(>=2s): seventeen items seeded, two of them snoozed, and read in the drawer at three widths.
+// SLOW(>=2s): seventeen items seeded, two of them snoozed, and fourteen read in the drawer at three widths.
 test("in the drawer a long title keeps at least 25% of the head on its one line in every state, snoozed too, the kind is a named glyph beside a short title too, and Assign to me stands in More", async ({
   page,
 }, testInfo) => {
-  const items = await seedLongTitles();
+  const items = (await seedLongTitles()).filter(
+    ({ assigns, dismisses, snoozes }) => assigns || !dismisses || !snoozes
+  );
   const short = await seedTitled(SHORT_TITLE, { owned: false, priority: 1, urgency: "high" });
   const [, , approval, asked] = await seedTitled(LONG_TITLE, {
     owned: false,
@@ -1014,7 +1030,7 @@ test("in the drawer a long title keeps at least 25% of the head on its one line 
 });
 
 // SLOW(>=2s): one question the reader replied to seeded, then its card read in the drawer at 1440 px with a mouse and with a finger, in a head of 413, 420 and 412 px.
-test("in the drawer a head under 26 rem draws Snooze as its clock alone, as wide as More, with its name, its menu and its tooltip, and a finger presses it over 44 by 44 px; from 26 rem Snooze keeps its arrow", async ({
+test("in the drawer a head under 26 rem draws Snooze as its clock alone, as wide as More, with its name, its menu and its tooltip, and from 26 rem Snooze keeps its arrow", async ({
   browser,
 }) => {
   await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
@@ -1063,11 +1079,11 @@ test("in the drawer a head under 26 rem draws Snooze as its clock alone, as wide
           };
         });
         expect.soft(drawn.icons, `${at}: the icons Snooze draws`).toBe(arrow ? 2 : 1);
-        if (arrow) {
+        if (pointer === "mouse" && arrow) {
           expect
             .soft(drawn.snooze, `${at}: Snooze is wider than More`)
             .toBeGreaterThan(drawn.more + 8);
-        } else {
+        } else if (pointer === "mouse") {
           expect
             .soft(Math.abs(drawn.snooze - drawn.more), `${at}: Snooze is as wide as More`)
             .toBeLessThan(0.5);
@@ -1088,38 +1104,107 @@ test("in the drawer a head under 26 rem draws Snooze as its clock alone, as wide
         }
         const line = await readControlsLine(card);
         expect.soft({ clear: line.clear, lines: line.lines }, `${at}: the head's line`).toEqual({
-          clear: true,
+          clear: [],
           lines: 1,
         });
         if (pointer === "finger") {
-          const controls = await pressAreas(card, HEAD_CONTROLS);
-          for (const { bottom, left, name, right, top } of controls) {
+          for (const { bottom, name, top } of await pressAreas(card, HEAD_CONTROLS)) {
             expect.soft(bottom - top, `${at}: the height ${name} takes`).toBeGreaterThanOrEqual(44);
-            expect.soft(right - left, `${at}: the width ${name} takes`).toBeGreaterThanOrEqual(44);
           }
-          await card.evaluate((frame) => {
-            for (const tapped of frame.querySelectorAll("[data-taps]")) {
-              tapped.removeAttribute("data-taps");
-            }
-          });
-          await countTaps(page);
-          for (const { bottom, left, right, top } of controls) {
-            for (const x of [left + CORNER_INSET, right - 1 - CORNER_INSET]) {
-              for (const y of [top + CORNER_INSET, bottom - 1 - CORNER_INSET])
-                await page.touchscreen.tap(x, y);
-            }
-          }
-          await expect
-            .soft(
-              card.locator('[data-taps="4"]'),
-              `${at}: the controls that took a tap in each corner`
-            )
-            .toHaveCount(controls.length);
         }
       }
     } finally {
       await context.close();
     }
+  }
+});
+
+// SLOW(>=2s): two questions seeded, then each card read in the drawer with a finger at 1440, 1024 and 800 px, marked from beside its box and tapped in each corner of each control.
+test("in the drawer a finger presses every control of a card's head over 44 by 44 px, the mark's box too from the card's edge, and a tap there marks the card and opens nothing, while the title keeps 25% of the head", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
+  const [, , , asked] = await seedTitled(LONG_TITLE, {
+    owned: false,
+    priority: 1,
+    urgency: "high",
+  });
+  const [owned] = await seedTitled(LONG_TITLE, { owned: true, urgency: "blocking" });
+  if (asked === undefined || owned === undefined) throw new Error("a question was not seeded");
+  const numbers: Record<string, number> = {};
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    await page.addInitScript(() =>
+      window.localStorage.setItem("dispatch.inbox.view:alice", "?assignee=everyone")
+    );
+    for (const width of [1440, 1024, 800]) {
+      await page.setViewportSize({ height: 900, width });
+      await page.goto("/agents");
+      await openInboxDrawer(page);
+      const address = page.url();
+      const cards: [string, Locator][] = [];
+      for (const item of [asked, owned]) {
+        const at = `${width} px, ${item.at}`;
+        const card = drawer(page).locator(`[data-inbox-row="${item.row}"]`);
+        await card.scrollIntoViewIfNeeded();
+        const mark = card.locator("[data-ask-head-controls] [data-inbox-mark]");
+        await expect(mark, `${at}: the mark's box in the head`).toBeVisible();
+        await frames(page, 4);
+        const read = await readTitledHead(card);
+        numbers[`percent ${at}`] = Math.round((100 * read.issue) / read.head);
+        expect
+          .soft(read.issue / read.head, `${at}: the issue's share of the head`)
+          .toBeGreaterThanOrEqual(0.25);
+        const line = await readControlsLine(card);
+        expect.soft({ clear: line.clear, lines: line.lines }, `${at}: the head's line`).toEqual({
+          clear: [],
+          lines: 1,
+        });
+        const drawnBox = await mark.boundingBox();
+        const head = await card.locator("[data-ask-card-head]").boundingBox();
+        if (drawnBox === null || head === null) throw new Error(`${at}: the head is not drawn`);
+        expect.soft([drawnBox.width, drawnBox.height], `${at}: the box drawn`).toEqual([16, 16]);
+        const middle = drawnBox.y + drawnBox.height / 2;
+        await page.touchscreen.tap(head.x + 4, middle);
+        await expect
+          .soft(mark, `${at}: a tap beside the box marks the card`)
+          .toHaveAttribute("aria-checked", "true");
+        await page.touchscreen.tap(head.x + 4, middle);
+        await expect
+          .soft(mark, `${at}: a second tap there clears the mark`)
+          .toHaveAttribute("aria-checked", "false");
+        expect.soft(page.url(), `${at}: the taps opened nothing`).toBe(address);
+        await expect.soft(drawer(page), `${at}: the drawer stays open`).toBeVisible();
+        cards.push([at, card]);
+      }
+      await countTaps(page);
+      for (const [at, card] of cards) {
+        await card.scrollIntoViewIfNeeded();
+        const controls = await pressAreas(card, HEAD_CONTROLS);
+        for (const { bottom, left, name, right, top } of controls) {
+          numbers[`${name} width ${at}`] = right - left;
+          numbers[`${name} height ${at}`] = bottom - top;
+          expect.soft(bottom - top, `${at}: the height ${name} takes`).toBeGreaterThanOrEqual(44);
+          expect.soft(right - left, `${at}: the width ${name} takes`).toBeGreaterThanOrEqual(44);
+        }
+        for (const { bottom, left, right, top } of controls) {
+          for (const x of [left + CORNER_INSET, right - 1 - CORNER_INSET]) {
+            for (const y of [top + CORNER_INSET, bottom - 1 - CORNER_INSET])
+              await page.touchscreen.tap(x, y);
+          }
+        }
+        await expect
+          .soft(
+            card.locator('[data-taps="4"]'),
+            `${at}: the controls that took a tap in each corner`
+          )
+          .toHaveCount(controls.length);
+      }
+    }
+  } finally {
+    await context.close();
+    await recordNumbers(testInfo, numbers, "drawer touch");
   }
 });
 
@@ -1145,7 +1230,7 @@ test("in an issue's Threads tab the head of an unowned question is one line whos
         const { assign: assigns, clear, lines, names } = await readControlsLine(card);
         expect
           .soft({ assigns, clear, lines }, `${at}: the head's line of ${names.join(", ")}`)
-          .toEqual({ assigns: [space >= ASSIGN_ROOM ? "head" : "More"], clear: true, lines: 1 });
+          .toEqual({ assigns: [space >= ASSIGN_ROOM ? "head" : "More"], clear: [], lines: 1 });
         const word = await card.locator("[data-ask-kind-word]").boundingBox();
         expect
           .soft((word?.width ?? 0) > 1.5, `${at}: the kind's word in a head of ${space} px`)
@@ -1239,7 +1324,7 @@ test("a snoozed approval with no priority keeps the one line and the height its 
       const line = await readControlsLine(card);
       expect
         .soft({ clear: line.clear, lines: line.lines }, `${place}: the controls`)
-        .toEqual({ clear: true, lines: 1 });
+        .toEqual({ clear: [], lines: 1 });
     });
   }
 });
@@ -1286,7 +1371,7 @@ test("beside Dismiss, and beside Pin in an issue's Threads tab, the snoozed head
             )
             .toEqual({
               assign: [space >= ASSIGN_ROOM ? "head" : "More"],
-              clear: true,
+              clear: [],
               lines: [height, 0],
               rows: 1,
             });

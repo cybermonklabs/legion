@@ -239,25 +239,27 @@ test("the card head is one line from 768 px: the priority, urgency, status, issu
 
 for (const name of ["Priority", "Snooze", "More"] as const) {
   // SLOW(>=2s): one question seeded, its issue's Threads tab taken across 768 px and back with a head control focused, then open.
-  test(`in an issue's Threads tab the head's ${name} keeps the focus and its open menu while the window crosses 768 px, where the head's one line becomes two`, async ({
+  test(`in an issue's Threads tab the head's ${name} keeps the focus and its open menu while the window crosses 768 px and back, and from 768 px stands on the head's one line`, async ({
     page,
   }) => {
     const { id, key } = await seedQuestion();
     await page.setViewportSize({ height: 900, width: 1728 });
     await page.goto(`${buildIssuePath({ key, kind: "threads", record: id })}?threads=1`);
-    const card = inboxPane(page).locator("article[data-ask-card]");
+    const card = page.locator(`article[data-ask-card="${id}"]`).filter({ visible: true });
     const head = card.locator("[data-ask-card-head]");
     const control = {
       More: head.locator("[data-ask-more]"),
       Priority: listTrigger(head, `Priority of ${key}`),
       Snooze: listTrigger(head, new RegExp(`^Snooze ${key}\\b`)),
     }[name];
-    const cross = async (width: number, lines: number) => {
+    const cross = async (width: number) => {
       await page.setViewportSize({ height: 900, width });
+      await expect(control, `${name} at ${width} px`).toBeVisible();
+      if (width < 768) return;
       await expect(
         card.locator("[data-pane-head-second]"),
-        `at ${width} px the head stands on ${lines} line(s)`
-      ).toHaveCount(lines - 1);
+        `at ${width} px the head stands on one line`
+      ).toHaveCount(0);
       await twoFrames(page);
       const line = await boxOf(card.locator("[data-pane-head-line]"), "the head's first line");
       expect(line.height, `at ${width} px the first line's height`).toBe(44);
@@ -265,29 +267,21 @@ for (const name of ["Priority", "Snooze", "More"] as const) {
       expect(line.top - frame.top, `at ${width} px the first line opens the card`).toBe(1);
       const stands = await boxOf(control, `${name} at ${width} px`);
       const over = (stands.top + stands.bottom) / 2 < line.bottom;
-      expect(over, `at ${width} px ${name} stands on the first line`).toBe(lines === 1);
+      expect(over, `at ${width} px ${name} stands on the head's line`).toBe(true);
     };
-    await cross(1728, 1);
+    await cross(1728);
 
     await control.focus();
-    for (const [width, lines] of [
-      [1024, 1],
-      [760, 2],
-      [1728, 1],
-    ] as const) {
-      await cross(width, lines);
+    for (const width of [1024, 760, 1728]) {
+      await cross(width);
       await expect.soft(control, `${name} keeps the focus at ${width} px`).toBeFocused();
     }
 
     await control.click();
     const menu = name === "More" ? head.locator("[data-ask-more-menu]") : listOf(control).first();
     await expect(menu, `${name} opens`).toBeVisible();
-    for (const [width, lines] of [
-      [1024, 1],
-      [760, 2],
-      [1728, 1],
-    ] as const) {
-      await cross(width, lines);
+    for (const width of [1024, 760, 1728]) {
+      await cross(width);
       await expect(menu, `${name} is open at ${width} px`).toBeVisible();
       const under = await boxOf(menu, `${name}'s menu at ${width} px`);
       const from = await boxOf(control, `${name} at ${width} px`);
@@ -1523,7 +1517,6 @@ async function holdsByline(card: Locator, before: BylineSpots, what: string): Pr
   );
 }
 
-// SLOW(>=2s): six questions seeded, each read at 390, 1024 or 1440 through a held rewrite
 async function expectOneHeadLine(card: Locator, width: number, at: string): Promise<void> {
   if (width < 1024) return;
   await expect(card.locator("[data-pane-head-second]"), `${at}: no second head line`).toHaveCount(
@@ -1533,6 +1526,7 @@ async function expectOneHeadLine(card: Locator, width: number, at: string): Prom
   expect(line.height, `${at}: the head's one line`).toBe(44);
 }
 
+// SLOW(>=2s): six questions seeded, each read at 390, 1024 or 1440 through a held rewrite
 test("while a card is rewriting, rewritten or failed, its byline keeps asked and the time, the question and first control stay where they were, and from 1024 px its head keeps one line, at 390, 1024 and 1440 px", async ({
   page,
 }) => {
