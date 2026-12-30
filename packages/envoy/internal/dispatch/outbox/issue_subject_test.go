@@ -21,7 +21,7 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
-	client, _, _ := grantedNATS(t, "notifications.dispatch.>", "private.TT.notifications.dispatch.issue.>", "_INBOX.>", "$JS.API.>", "$JS.ACK.>")
+	client, _, _ := grantedNATS(t, "notifications.dispatch.>", "private.TT.notifications.dispatch.>", "_INBOX.>", "$JS.API.>", "$JS.ACK.>")
 	broker := events.NewBroker()
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	seedIssue(t, database, "T-1", nil)
@@ -61,7 +61,7 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	const accessSubject = "notifications.dispatch.project.TT.project.access_changed"
+	const accessSubject = "private.TT.notifications.dispatch.project.TT.project.access_changed"
 	if visibility.ProjectKey == nil || *visibility.ProjectKey != "TT" {
 		t.Fatalf("SetVisibility did not append the event to TT: %+v", visibility)
 	}
@@ -91,6 +91,11 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 	if got := storedCopies(t, client, "private.TT.notifications.dispatch.issue.>"); got != 2 {
 		t.Fatalf("the private issue family holds %d copies, want one of each private issue event", got)
 	}
+	for _, family := range []string{"notifications.dispatch.project.>", "notifications.dispatch.document.>"} {
+		if got := storedCopies(t, client, family); got != 0 {
+			t.Fatalf("%s holds %d copies, want none of a private project's events", family, got)
+		}
+	}
 	if row := readEventRow(t, database, orphanID); row.publishedAt != nil || row.attempts != 1 || len(row.destinations) != 0 {
 		t.Fatalf("an orphan without stored project visibility was published: %+v", row)
 	}
@@ -109,11 +114,13 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 		}},
 		{"other-project", "notifications.dispatch.issue.QQ.>", []delivery{{"notifications.dispatch.issue.QQ.Q-1.issue.updated", other.ID}}},
 		{"other-legacy", "notifications.dispatch.issue.Q-1.>", []delivery{{"notifications.dispatch.issue.Q-1.issue.updated", other.ID}}},
-		{"project", "notifications.dispatch.project.TT.>", []delivery{
-			{"notifications.dispatch.project.TT.project.updated", project.ID},
+		{"project", "private.TT.notifications.dispatch.project.TT.>", []delivery{
+			{"private.TT.notifications.dispatch.project.TT.project.updated", project.ID},
 			{accessSubject, visibility.ID},
 		}},
-		{"unlinked-document", "notifications.dispatch.document.TT.>", []delivery{{"notifications.dispatch.document.TT.notes.artifact.version", projectDoc.ID}}},
+		{"unlinked-document", "private.TT.notifications.dispatch.document.TT.>", []delivery{
+			{"private.TT.notifications.dispatch.document.TT.notes.artifact.version", projectDoc.ID},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			js := client.JS()

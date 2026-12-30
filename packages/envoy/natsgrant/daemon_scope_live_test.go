@@ -277,6 +277,44 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, privateIssue, m.Subject())
 			require.NoError(t, m.DoubleAck(ctx))
+			const privateProject = "legion-go-ACME-private-project"
+			const ownProjectFilter = "private.ACME.notifications.dispatch.project.ACME.project.*"
+			for _, peerEvent := range []struct{ filter, subject string }{
+				{"private.PEER.notifications.dispatch.project.PEER.project.*", "private.PEER.notifications.dispatch.project.PEER.project.updated"},
+				{"private.PEER.notifications.dispatch.document.>", "private.PEER.notifications.dispatch.document.PEER.design.artifact.version"},
+				{"notifications.agent.PEER.>", "notifications.agent.PEER.ses_peer"},
+				{"notifications.role.PEER.>", "notifications.role.PEER.reviewer"},
+			} {
+				_, err = js.Publish(ctx, peerEvent.subject, []byte("peer event"))
+				require.NoError(t, err)
+				for _, durable := range []string{privateDispatch, privateProject} {
+					body := `{"stream_name":"ENVOY_NOTIFICATIONS","config":{"durable_name":"` + durable +
+						`","ack_policy":"explicit","filter_subject":"` + peerEvent.filter + `"}}`
+					publish(conn, create+durable+"."+peerEvent.filter, body)
+					refused(create + durable + "." + peerEvent.filter)
+				}
+				publish(conn, direct+peerEvent.subject, "")
+				refused(direct + peerEvent.subject)
+				_, err = conn.SubscribeSync(peerEvent.subject)
+				require.NoError(t, err)
+				require.NoError(t, conn.FlushWithContext(ctx))
+				refused(peerEvent.subject)
+			}
+			projectEvents := []string{"private.ACME.notifications.dispatch.project.ACME.project.updated", "private.ACME.notifications.dispatch.project.ACME.project.access_changed"}
+			for _, subject := range projectEvents {
+				_, err = js.Publish(ctx, subject, []byte("own project event"))
+				require.NoError(t, err)
+			}
+			projectConsumer, err := ownJS.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{
+				Durable: privateProject, FilterSubject: ownProjectFilter, AckPolicy: jetstream.AckExplicitPolicy,
+			})
+			require.NoError(t, err)
+			for _, subject := range projectEvents {
+				m, err = projectConsumer.Next(jetstream.FetchMaxWait(10 * time.Second))
+				require.NoError(t, err)
+				require.Equal(t, subject, m.Subject())
+				require.NoError(t, m.DoubleAck(ctx))
+			}
 			publish(conn, direct+own, "")
 			refused(direct + own)
 			const privateRoleExceptions = "private.ACME.notifications.envoy.exceptions.notifications.role.ACME.fixture"

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
@@ -51,6 +52,7 @@ type destination struct {
 	// the comment's thread, which the copy says (followerFrame).
 	followsThread bool
 	unappended    bool
+	lane          *ownerLane
 }
 
 const ownerTopicKey = "owner"
@@ -251,6 +253,9 @@ type chainSend struct {
 	batched       bool
 	handedOff     bool
 	published     string
+	reading       *visibilityReading
+	stamp         *access.ProjectPrivacy
+	expiries      int
 }
 
 func busHandedOff(err error) bool {
@@ -337,22 +342,23 @@ type chain struct {
 	afterLost bool
 }
 
-// sendChains runs chains through sender, one window: the first send of every chain at once, in the
-// order the chains were planned, and each chain's next send as soon as the answer to the one before
-// it came back as reached or refused, so the chains proceed side by side and each one in order. A
-// role route is forwarded to its holder with a Request (roleForward.send), or answered at once with
-// why it stays pending. A failed send holds back the rest of its chain. A send that waits for an
-// earlier event's topic send of its owner (chainSend.after) is made only once that send reached the
-// topic family or was refused for good (a refused topic send is never made again, so nothing is
-// left for the session to see first), its chain parked until then, and when the topic send failed
-// or was held back itself, the waiting send and the rest of its chain are held back by the same
-// event, as a failed send holds back the rest of its own chain. A topic send waits for no other
-// chain, so every such wait ends at an answer on the owner's topic chain, or when the batch stops.
-// A send that meets a lost connection, a reply path the fence found shut or a passed deadline
-// (bus.ErrUnavailable, which bus.ErrReplyPathShut wraps; bus.ErrWindowDeadline, the window
-// refusing a send past the publisher hold's deadline) stops the batch: no further send of any
-// chain is made, and every send already in flight, one launched ahead before the stop (below)
-// among them, is still read and settled in its chain's order.
+// sendChains runs chains through sender, the batch's window, and the windows of its visibility
+// readings (below): the first send of every chain at once, in the order the chains were planned,
+// and each chain's next send as soon as the answer to the one before it came back as reached or
+// refused, so the chains proceed side by side and each one in order. A role route is forwarded to
+// its holder with a Request (roleForward.send), or answered at once with why it stays pending. A
+// failed send holds back the rest of its chain. A send that waits for an earlier event's topic send
+// of its owner (chainSend.after) is made only once that send reached the topic family or was
+// refused for good (a refused topic send is never made again, so nothing is left for the session to
+// see first), its chain parked until then, and when the topic send failed or was held back itself,
+// the waiting send and the rest of its chain are held back by the same event, as a failed send
+// holds back the rest of its own chain. A topic send waits for no other chain, so every such wait
+// ends at an answer on the owner's topic chain, or when the batch stops. A send that meets a lost
+// connection, a reply path the fence found shut or a passed deadline (bus.ErrUnavailable, which
+// bus.ErrReplyPathShut wraps; bus.ErrWindowDeadline, the window refusing a send past the publisher
+// hold's deadline) stops the batch: no further send of any chain is made, and every send already in
+// flight, one launched ahead before the stop (below) among them, is still read and settled in its
+// chain's order.
 //
 // Each send that did not reach its destination is counted once as it settles, under the reason it
 // came to (deps.countPublishFailure), and a role forward its holder's resolution held pending under
@@ -395,6 +401,14 @@ type chain struct {
 // A chain held back may leave relays it launched ahead still running, their answers unread: the
 // batch then settles that owner at its end instead, after the read above (settleOwner).
 //
+// An owner subject's send takes the lane that its project's visibility gives it at its turn: public,
+// or the project's private lane alone, which a project whose state and newest switch disagree takes
+// too (ownerLanes.place). One reading of the visibility serves a batch's sends for
+// visibilityReadingLife, and it is made after the batch was read. Each reading has a window of its
+// own that writes nothing past that life, so a send held behind a slow connection or fast batch is
+// decided anew and not written late. A send whose readings expire visibilityReadings times waits as
+// a copy behind a mention does, with no attempt counted.
+//
 // The keeps this batch makes share one record of what their own handovers delivered to a role's
 // holder (keptHandovers, handOverKept), made here because it is this batch's: a handover writes
 // no cursor, and keptHandovers' doc holds what the record is for.
@@ -403,6 +417,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		deps.holdDeadline = hold.Deadline
 	}
 	handed := newKeptHandovers()
+	placed := newOwnerLanes(deps, sender, chains)
 	stopped := false
 	var inflight []*chain
 	// parked are the chains whose next send waits for a topic send that has no answer yet
@@ -494,6 +509,16 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			inflight = append(inflight, c)
 			launchAhead(c)
 			return
+		}
+		sender := sender
+		if send.dest.lane != nil {
+			if err := placed.place(ctx, c, window); err != nil {
+				send.answer = failedAnswer(err)
+				inflight = append(inflight, c)
+				return
+			}
+			send = c.sends[c.next]
+			sender = send.reading.window
 		}
 		if issued, outcome := issueRun(ctx, deps, sender, c, window); issued {
 			if outcome != nil {
@@ -589,7 +614,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		inflight = append(inflight[:index], inflight[index+1:]...)
 		send := c.sends[c.next]
 		send.err = err
-		send.fenced = errors.Is(err, bus.ErrWindowDeadline) || errors.Is(err, errIntentFenced)
+		expired := placed.expired(send, err)
+		send.fenced = !expired && errors.Is(err, bus.ErrWindowDeadline) || errors.Is(err, errIntentFenced)
 		if send.batched {
 			send.handedOff = busHandedOff(err)
 		}
@@ -599,8 +625,15 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		if errors.Is(err, errIntentSettledUnsent) {
 			err = nil
 		}
-		if send.batched && errors.Is(err, bus.ErrBatchStopped) {
+		again := send.batched && errors.Is(err, bus.ErrBatchStopped)
+		if expired {
+			send.expiries++
+			again = send.expiries < visibilityReadings
+		}
+		if send.batched && (again || expired) {
 			c.stopRun()
+		}
+		if again {
 			issue(c)
 			return
 		}
@@ -612,6 +645,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		windowCause := errors.Is(err, bus.ErrWindowStopped) || errors.Is(err, bus.ErrWindowDeadline) ||
 			errors.Is(err, bus.ErrUnavailable)
 		switch {
+		case expired, errors.Is(err, errWakeSourceHidden):
+			send.state = waiting
 		case !busHandedOff(err) && windowCause:
 			if unreachable {
 				deps.countPublishFailure("failed")
@@ -735,7 +770,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			continue
 		}
 		if ctx.Err() != nil {
-			stopPass(chains, inflight, sender)
+			stopPass(chains, inflight, placed.stop)
 			for len(inflight) > 0 {
 				received(0, answerAtStop(inflight[0]))
 			}
@@ -771,7 +806,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			}
 		}
 	}
-	sender.Stop()
+	placed.stop()
 	for _, outcome := range outcomes {
 		answered := <-outcome
 		deps.countWindow(answered)

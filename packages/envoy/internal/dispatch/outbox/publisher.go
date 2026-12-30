@@ -63,8 +63,9 @@ const (
 )
 
 type Publisher interface {
-	// WindowUntil starts one batch's sends: each is sent without waiting for NATS's answer, all on
-	// one connection or not at all, in no order of its own, and none written at or past deadline,
+	// WindowUntil starts one batch's sends, or those of one reading of its projects' visibility
+	// (ownerLanes.read): each is sent without waiting for NATS's answer, all on one connection or
+	// not at all, in no order of its own, and none written at or past deadline,
 	// which a send past it answers bus.ErrWindowDeadline (bus.Client.WindowUntil); sendChains keeps
 	// the order per owner and destination, and sends a chain's run of plain publishes as one fast
 	// batch of the window, which the stream stores in order and never past a missing message. A
@@ -249,6 +250,14 @@ type Deps struct {
 	mentionAttempts mentionAttempts
 	roleHolder      func(ctx context.Context, role string) (roles.Resolution, error)
 	counting        bool
+	laneClock       func() time.Time
+}
+
+func (d Deps) laneNow() time.Time {
+	if d.laneClock != nil {
+		return d.laneClock()
+	}
+	return clock.Real().Now()
 }
 
 // intentStore is the store the intent pass and the claim renewal run on: IntentStore, or Store
@@ -930,18 +939,18 @@ type refusedDestination struct {
 // could not all be resolved otherwise, or a send of which NATS answered with a failure, is backed
 // off - below ERROR when every failure behind it is a role forward its holder's resolution held
 // pending (waitForHolders), since such an event is waiting for a session, not failing. Otherwise
-// one with a destination held back, or a copy held back for a mention still being sent (sendState
-// waiting), is blocked: on its blockers (holdBack), and for mentionPendingDelay at most when a copy
-// of it waits on a mention; and one with neither is published. A destination NATS refused for good
-// (sendState refused) is neither a failure nor a hold: the outcome carries it, with its error, for
-// refused_destinations, so an event whose sends all reached their destinations or were refused is
-// published and never sent again. A copy the batch made no send to at all is neither of the two
-// either: one D4 skipped, the comment its mention's intent having delivered it (sendState skipped),
-// is recorded nowhere and the event is published with that subject in neither list; one waiting for
-// a mention still being sent blocks the event with no attempt counted and nothing logged as a
-// failure. A held-back copy so blocks the event only when no send of it failed or was lost: a
-// denied or failed send backs the event off with its attempt counted, and a lost one releases it,
-// as they would without the mention.
+// one with a destination held back, or a copy held back for a mention still being sent or for its
+// project's visibility (sendState waiting), is blocked: on its blockers (holdBack), and for
+// mentionPendingDelay at most when a copy of it waits so; and one with neither is published. A
+// destination NATS refused for good (sendState refused) is neither a failure nor a hold: the
+// outcome carries it, with its error, for refused_destinations, so an event whose sends all reached
+// their destinations or were refused is published and never sent again. A copy the batch made no
+// send to at all is neither of the two either: one D4 skipped, the comment its mention's intent
+// having delivered it (sendState skipped), is recorded nowhere and the event is published with that
+// subject in neither list; one waiting for a mention still being sent blocks the event with no
+// attempt counted and nothing logged as a failure. A held-back copy so blocks the event only when
+// no send of it failed or was lost: a denied or failed send backs the event off with its attempt
+// counted, and a lost one releases it, as they would without the mention.
 func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 	result := outcome{id: event.event.ID}
 	if event.failure != nil {
@@ -962,8 +971,9 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 	release := event.resolveLost
 	// awaitService counts the failures that are a wait for the role service.
 	awaitService := 0
-	// waits is a copy of this event that waits for a mention of its comment still being sent, or for a
-	// running controller (sendState waiting): it blocks the event and costs it no attempt.
+	// waits is a copy of this event that waits for a mention of its comment still being sent, for a
+	// running controller or for its project's visibility (sendState waiting): it blocks the event and
+	// costs it no attempt.
 	waits, waitsOn := false, "a mention's delivery"
 	blockers := slices.Clone(event.held)
 	for _, send := range event.sends {
@@ -1004,8 +1014,11 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 			// is no failure of the bus and no destination reached, so the event is blocked on it
 			// and the subject stays owed (owedKeys).
 			waits = true
-			if errors.Is(send.err, errNoRunningController) {
+			switch {
+			case errors.Is(send.err, errNoRunningController):
 				waitsOn = "a running controller"
+			case send.dest.lane != nil:
+				waitsOn = "a reading of its project's visibility"
 			}
 		default:
 			release = true
@@ -1674,7 +1687,8 @@ func taskDependentDestination(source contracts.Envelope, sourceID int64, target 
 		PayloadSummary: target.issue + " task dependency changed",
 		TraceID:        source.TraceID,
 	}
-	return destination{subject: item.Topic, label: "publish task dependency wake", id: target.issue, envelope: &item}, nil
+	return destination{subject: item.Topic, label: "publish task dependency wake", id: target.issue, envelope: &item,
+		lane: &ownerLane{project: target.project}}, nil
 }
 
 // destinations is what one event is sent to, each subject once.
@@ -1704,8 +1718,12 @@ func (d *destinations) markPostIntentCopy(dest *destination) {
 	}
 }
 
-func (d *destinations) add(subject, label, id string) {
-	d.addDestination(destination{subject: subject, label: label, id: id})
+func (d *destinations) addOwner(item *batchEvent, subject, label string) {
+	project := item.event.Project
+	if item.record != nil {
+		project = item.record.project
+	}
+	d.addDestination(destination{subject: subject, label: label, id: subject, lane: &ownerLane{project: project}})
 }
 
 func (d *destinations) addDestination(dest destination) {
@@ -1766,7 +1784,7 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	d := &destinations{seen: map[string]struct{}{}}
 	if event.Type == report.TaskDependencyChangedEvent {
 		if _, collecting := look.(*wanted); !collecting {
-			d.add(item.item.Topic, "publish target reconciliation", item.item.Topic)
+			d.addOwner(item, item.item.Topic, "publish target reconciliation")
 		}
 		return d, nil
 	}
@@ -1783,7 +1801,7 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
 	if _, collecting := look.(*wanted); !collecting {
 		for _, subject := range ownerSubjects(event, item.item) {
-			d.add(subject, "publish owner topic", subject)
+			d.addOwner(item, subject, "publish owner topic")
 		}
 	}
 	// Add one destination per pending attempt-1 delivery intent of this event that this build
@@ -2374,7 +2392,9 @@ func commentedDocument(event model.Event) string {
 // payload names and that issue's project, which its row leaves null and readBatchSQL joins, so
 // Envelope takes them off as the row holds them. A record that names no issue has no envelope, as
 // a row whose issue the join cannot find has none. visibility is the stored visibility of the
-// issue's project, which selects the public or private owner subjects for records and issue events.
+// event's project, which selects its public or private owner subjects: a private project's event has
+// one. It is empty where none was read, which gives a project or document event its public subject
+// and is an error for a record or an issue event.
 // An unsubscribe request, a subscription.remove_requested without pending: true, goes out as
 // subscription.removed, the form in which a session's program takes it.
 func Envelope(event model.Event, slug, visibility string) (contracts.Envelope, []string, error) {

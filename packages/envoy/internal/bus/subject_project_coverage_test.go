@@ -19,6 +19,8 @@ var subjectProjectCensus = map[string][]string{
 		"notifications.dispatch.agent.>",
 	},
 	contracts.PrivateDispatchIssueSubjects:                 {contracts.PrivateDispatchIssueSubjects},
+	contracts.PrivateDispatchProjectSubjects:               {contracts.PrivateDispatchProjectSubjects},
+	contracts.PrivateDispatchDocumentSubjects:              {contracts.PrivateDispatchDocumentSubjects},
 	"private.*.notifications.dispatch.record.>":            {"private.*.notifications.dispatch.record.>"},
 	"notifications.github.>":                               {"notifications.github.>"},
 	"notifications.slack.>":                                {"notifications.slack.>"},

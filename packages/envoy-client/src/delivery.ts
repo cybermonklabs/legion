@@ -58,7 +58,7 @@ import { messageFor } from "./errors";
 import { parseFrameJSON } from "./frame-json";
 import { humanEditDiffBlock, humanEditHead } from "./human-edit";
 import { isDirectPost } from "./inbound-card";
-import { privateDispatchMatches, privateIssueSubjectParts } from "./private-dispatch";
+import { privateDispatchMatches, underPrivateEventPrefix } from "./private-dispatch";
 import { sessionAnswerRelationPhrase } from "./session-answer-relations";
 
 const KNOWN_SOURCES: ReadonlySet<string> = new Set(ENVELOPE_SOURCES);
@@ -1715,9 +1715,8 @@ export function renderInbound(
   const { envelope, parseIssues } = reading;
   const physical = subject ?? envelope.topic;
   if (
-    physical?.startsWith("private.") === true &&
-    (privateIssueSubjectParts(physical) !== undefined ||
-      physical.includes(".notifications.dispatch.issue.")) &&
+    physical !== undefined &&
+    underPrivateEventPrefix(physical) &&
     !privateDispatchMatches(physical, envelope)
   ) {
     return { skip: true, content: "", envelope };

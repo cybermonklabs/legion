@@ -34,7 +34,7 @@ func (d Deps) laneWindow() int {
 // suffix replayed as single publishes cannot create another stored copy.
 func (s *chainSend) batchable() bool {
 	if s.dest.forward != nil || s.dest.intent != nil || s.dest.postIntentComment != "" ||
-		(s.after != nil && !s.after.passed()) || s.event.mayBeSent {
+		(s.after != nil && !s.after.passed()) || s.event.mayBeSent || (s.dest.lane != nil && s.reading == nil) {
 		return false
 	}
 	item := routedEnvelope(s)

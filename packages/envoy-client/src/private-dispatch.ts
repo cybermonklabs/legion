@@ -1,18 +1,22 @@
 import { dispatchRecordSubjectParts, publicForm, readDispatchPayload } from "@legion/contracts";
 import { parseFrameJSON } from "./frame-json";
 
-export function privateIssueSubjectParts(
-  subject: string
-): { readonly project: string; readonly issue: string; readonly type: string } | undefined {
-  const match =
-    /^private\.([A-Z][A-Z0-9]{1,9})\.notifications\.dispatch\.issue\.\1\.([A-Z][A-Z0-9]{1,9}-[0-9]+)\.([^\s*>]+)$/.exec(
-      subject
-    );
+const PRIVATE_EVENT_SUBJECT =
+  /^private\.([A-Z][A-Z0-9]{1,9})\.notifications\.dispatch\.(?:issue\.\1\.([A-Z][A-Z0-9]{1,9}-[0-9]+)|project\.\1|document\.\1\.([^\s*>.]+))\.([^\s*>]+)$/;
+
+export function privateEventSubjectParts(subject: string):
+  | {
+      readonly project: string;
+      readonly issue: string | undefined;
+      readonly document: string | undefined;
+      readonly type: string;
+    }
+  | undefined {
+  const match = PRIVATE_EVENT_SUBJECT.exec(subject);
   if (match === null) return undefined;
-  const [, project, issue, type] = match;
+  const [, project, issue, document, type] = match;
   if (
     project === undefined ||
-    issue === undefined ||
     type === undefined ||
     type.startsWith(".") ||
     type.endsWith(".") ||
@@ -20,7 +24,11 @@ export function privateIssueSubjectParts(
   ) {
     return undefined;
   }
-  return { project, issue, type };
+  return { project, issue, document, type };
+}
+
+export function underPrivateEventPrefix(subject: string): boolean {
+  return /^private\.(?:.*\.)?notifications\.dispatch\.(?:issue|project|document)\./.test(subject);
 }
 
 export function privateDispatchMatches(
@@ -52,15 +60,17 @@ export function privateDispatchMatches(
   if (event === null || typeof event !== "object" || Array.isArray(event)) return false;
   const fields = event as Record<string, unknown>;
   const record = dispatchRecordSubjectParts(subject);
-  const issue = privateIssueSubjectParts(subject);
-  if (record === undefined && issue === undefined) return false;
-  const project = record?.project ?? issue?.project;
-  const key = record?.issueKey ?? issue?.issue;
-  const type = record?.eventType ?? issue?.type;
+  const owned = privateEventSubjectParts(subject);
+  if (record === undefined && owned === undefined) return false;
+  const project = record?.project ?? owned?.project;
+  const key = record?.issueKey ?? owned?.issue ?? null;
+  const type = record?.eventType ?? owned?.type;
   if (fields.project !== project || fields.issue_key !== key || fields.type !== type) return false;
+  const ofDocument = typeof fields.artifact_id === "string" && fields.artifact_id !== "";
+  if (key === null && ofDocument !== (owned?.document !== undefined)) return false;
   if (type === "workflow.task.dependency_changed") {
     return (
-      issue !== undefined &&
+      owned?.issue !== undefined &&
       Object.keys(fields).length === 4 &&
       typeof fields.id === "number" &&
       Number.isSafeInteger(fields.id) &&
@@ -72,8 +82,4 @@ export function privateDispatchMatches(
     );
   }
   return readDispatchPayload(event).kind === "event";
-}
-
-export function privateIssueFollowForms(subject: string): readonly string[] | undefined {
-  return privateIssueSubjectParts(subject) === undefined ? undefined : [publicForm(subject)];
 }

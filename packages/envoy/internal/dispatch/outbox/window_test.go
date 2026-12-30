@@ -29,7 +29,7 @@ import (
 type heldPublisher struct {
 	publishOnly
 	mu       sync.Mutex
-	windows  int
+	begun    int
 	batch    int
 	topics   []string
 	answers  []heldAnswer
@@ -54,11 +54,17 @@ type heldBatch struct {
 	covered int
 }
 
+func (p *heldPublisher) ConnectionChanged() <-chan struct{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.begun++
+	return p.publishOnly.ConnectionChanged()
+}
+
 func (p *heldPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.windows++
-	return deadlineWindow{Sender: heldWindow{publisher: p, window: p.windows}, deadline: deadline}
+	return deadlineWindow{Sender: heldWindow{publisher: p, window: p.begun}, deadline: deadline}
 }
 
 func (p *heldPublisher) PublishAsync(item contracts.Envelope) <-chan error {

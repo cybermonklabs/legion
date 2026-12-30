@@ -20,6 +20,9 @@ func routedEnvelope(send *chainSend) contracts.Envelope {
 	if send.dest.followsThread {
 		routed.Payload = followerFrame(routed.Payload)
 	}
+	if send.stamp != nil {
+		routed.Payload = stampedFrame(routed.Payload, *send.stamp)
+	}
 	return routed
 }
 

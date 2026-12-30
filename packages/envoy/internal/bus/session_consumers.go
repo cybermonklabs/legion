@@ -1076,13 +1076,13 @@ func sessionConsumerTarget(sessionID string, subjects []string) (string, []strin
 
 // SessionConsumerFilters is the filter subjects of the consumer of a session whose own subjects are
 // own (SessionOwnSubjects) and that follows follows. The follows and the session's agent subject,
-// each in every form (contracts.TopicForms) and each form with its private issue filters
-// (contracts.PrivateDispatchIssueFilters), are reduced (ReduceFilterSubjects): a filter that another
-// contains goes, and two public filters that overlap in part merge into filters that cover both.
-// Two private filters that overlap in part both stay, since a merged one would take private events
-// that no follow takes. The per-session forms join them as they are, less any filter that another
-// contains. The server takes filters that overlap in part: it refuses only a filter that another
-// contains, and delivers a message two filters match once.
+// each in every form (contracts.TopicForms) and each form with its private issue, project and
+// document filters (contracts.PrivateDispatchFilters), are reduced (ReduceFilterSubjects): a filter
+// that another contains goes, and two public filters that overlap in part merge into filters that
+// cover both. Two private filters that overlap in part both stay, since a merged one would take
+// private events that no follow takes. The per-session forms join them as they are, less any filter
+// that another contains. The server takes filters that overlap in part: it refuses only a filter
+// that another contains, and delivers a message two filters match once.
 func SessionConsumerFilters(own, follows []string) []string {
 	return copiedSubjects(joinedSessionFilters(own, follows, false))
 }
@@ -1186,7 +1186,7 @@ func sessionConsumerForms(subjects []string, track bool) ([]string, []int) {
 		}
 	}
 	forms, fedBy = withDerivedForms(forms, fedBy, appendSessionTopicTwin)
-	return withDerivedForms(forms, fedBy, contracts.AppendPrivateDispatchIssueFilters)
+	return withDerivedForms(forms, fedBy, contracts.AppendPrivateDispatchFilters)
 }
 
 func appendSessionTopicTwin(dst []byte, ends []int, topic string) ([]byte, []int) {

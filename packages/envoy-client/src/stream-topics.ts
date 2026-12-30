@@ -8,7 +8,7 @@ import {
   ROLE_TOPIC_PREFIX,
   uncapturedTopicWarning,
 } from "@legion/contracts";
-import { privateIssueFollowForms } from "./private-dispatch";
+import { privateEventSubjectParts } from "./private-dispatch";
 import type { Interest } from "./transport";
 
 export const EXCEPTION_TOPIC_PREFIX = "notifications.envoy.exceptions.";
@@ -174,5 +174,5 @@ export function rememberedTopics(topics: readonly string[] | undefined): string[
 }
 
 export function interestMatchForms(subject: string): string[] {
-  return topicForms(privateIssueFollowForms(subject) === undefined ? subject : publicForm(subject));
+  return topicForms(privateEventSubjectParts(subject) === undefined ? subject : publicForm(subject));
 }

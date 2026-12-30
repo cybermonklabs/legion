@@ -774,6 +774,8 @@ var streamSubjects = []string{
 	"notifications.agent.>",
 	DispatchTopicPrefix + ">",
 	contracts.PrivateDispatchIssueSubjects,
+	contracts.PrivateDispatchProjectSubjects,
+	contracts.PrivateDispatchDocumentSubjects,
 	contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">"),
 	"notifications.github.>",
 	"notifications.slack.>",
@@ -1029,7 +1031,7 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	return info.Config.Subjects, nil
 }
 
-const streamConfigGeneration = 12
+const streamConfigGeneration = 13
 
 const streamGenerationKey = "dispatch.stream-generation"
 

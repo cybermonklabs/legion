@@ -601,6 +601,8 @@ func TestScopedDispatchDeliveryUsesTheLegacyInterests(t *testing.T) {
 				{"notifications.dispatch.project.PEER.project.updated", test.wantPeer},
 				{"notifications.dispatch.project.PEER.project.access_changed", test.wantPeer},
 				{"private.ACME.notifications.dispatch.project.ACME.project.updated", true},
+				{"private.ACME.notifications.dispatch.project.ACME.project.access_changed", true},
+				{"private.ACME.notifications.dispatch.project.ACME.project.created", false},
 				{"notifications.dispatch.project.ACME", false},
 				{"notifications.dispatch.project.ACME.project.invalid", false},
 				{"notifications.dispatch.project.PEER.project.updated.extra", false},
@@ -646,7 +648,7 @@ func TestScopedDaemonPrivateLanesStartAfterTheirLegacyFloors(t *testing.T) {
 	}
 	rows := []struct{ name, subject string }{
 		{"legion-go-CAPTURE-private-dispatch", "private.CAPTURE.notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated"},
-		{"legion-go-CAPTURE-private-project", "private.CAPTURE.notifications.dispatch.project.CAPTURE.project.updated"},
+		{"legion-go-CAPTURE-private-project", "private.CAPTURE.notifications.dispatch.project.CAPTURE.project.access_changed"},
 		{"legion-go-CAPTURE-private-wake", "private.CAPTURE.notifications.legion.wake"},
 	}
 	for _, row := range rows {

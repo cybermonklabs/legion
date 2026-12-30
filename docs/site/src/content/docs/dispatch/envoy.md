@@ -423,10 +423,13 @@ notifications.dispatch.project.<PROJECT>.<type>          project settings
 For a public project, Dispatch publishes ordinary issue events, including events for documents owned by an issue, on both issue subjects.
 Both copies carry the same event ID and dedupe key, so a host that follows both shows the event once.
 For a private project, it publishes each of these events once, on `private.<PROJECT>.notifications.dispatch.issue.<PROJECT>.<KEY>.<type>`, with no public copy.
-The outbox requires stored project visibility before it publishes an issue event.
+Unlinked project documents and project settings have one subject each, and in a private project `private.<PROJECT>.` stands before it, again with no public copy.
+The outbox reads the project's visibility just before it publishes an event, and one reading serves for 5 seconds.
+So an event can still go out on its public subject up to 5 seconds after its project turned private.
 It retries an event whose visibility it cannot read.
+An event already sent stays where it is.
 
-Unlinked project documents and project settings keep their own subjects.
+The payload of each of these messages carries `sent_visibility`, `public` or `private`, and `sent_revision`, the revision of the project's newest change of visibility, or 0 where it never had one.
 
 To print the next document event published within 30 seconds, run `go run ./cmd/natstail -subject 'notifications.dispatch.document.>' -count 1` from `packages/envoy`.
 Set `ENVOY_ALLOW_REMOTE_NATS=1` where `envoy.json` names a server on another machine.
@@ -440,7 +443,7 @@ notifications.dispatch.record.<PROJECT>.<KEY>.<type>     a Legion run's step.rec
 
 A public project's records use that subject.
 A private project's use `private.<PROJECT>.notifications.dispatch.record.<PROJECT>.<KEY>.<type>` instead, with no copy on the public subject.
-The outbox reads the project's visibility with the record, so a record it read before the visibility changed can still go out on the earlier subject, and a record already sent stays where it is.
+The same reading and the same 5 seconds apply to a record.
 A task dependency wake uses only `notifications.dispatch.issue.<PROJECT>.<KEY>.workflow.task.dependency_changed`, with `private.<PROJECT>.` at the start when the target project is private.
 Its payload has exactly `id`, `issue_key`, `project` and `type`, and a receiving daemon rereads the target's current task state.
 A private source in another project creates a separate event owned by the target issue, so the wake's ID and time belong to the target.
@@ -448,7 +451,7 @@ That event advances the target's history, `last_seq`, `last_event_at` and `updat
 The wake reveals the time of target reconciliation and carries no source issue, actor or receipt.
 Same-project and public-source wakes keep their source event identity.
 When the source project turns private before its wake is confirmed, the target can get a second wake, under its own event.
-Both the default daemon and a daemon scoped to a project consume that project's private issue family.
+Both the default daemon and a daemon scoped to a project consume that project's private issue and project events.
 The listener and client reject a private frame whose wrapper, subject and payload disagree about its target.
 
 Each write of a step record or of a run's plan that sets a field appends one `step.recorded` or `plan.recorded`; a write that sets none appends none.
@@ -1314,7 +1317,8 @@ Legion's daemon reads Dispatch events, the Envoy listener's wake reports and not
 role messages through three durable consumers per project.
 
 - `legion-go-<project>-dispatch` reads `notifications.dispatch.issue.>` and, with unscoped intake,
-  the `project.updated` and `project.access_changed` events of each project its issues' ranks depend on.
+  the `project.updated` and `project.access_changed` events of each project its issues' ranks depend on,
+  and the issue events and those two project events of its own project under `private.<project>.`.
 - `legion-go-<project>-wake` reads `notifications.legion.wake`, the listener's shared wake subject.
 - `legion-go-<project>-kept` reads `notifications.envoy.kept.daemon.<project>.>`, the
   [notices of unread role messages](#notices-of-a-role-message-envoy-did-not-deliver).

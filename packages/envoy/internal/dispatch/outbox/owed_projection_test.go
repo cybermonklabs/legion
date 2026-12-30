@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -156,7 +157,11 @@ func TestOnlyTheCountReadProjectsStoredBodies(t *testing.T) {
 		t.Fatal("the publisher sent no maximum-body envelope")
 	} else {
 		for _, published := range items {
-			if published.Payload != item.Payload || published.PayloadSummary != item.PayloadSummary || published.InReplyTo != originalID {
+			want := item.Payload
+			if destinationKey(published.Topic) == ownerTopicKey {
+				want = stampedFrame(want, access.ProjectPrivacy{})
+			}
+			if published.Payload != want || published.PayloadSummary != item.PayloadSummary || published.InReplyTo != originalID {
 				t.Fatal("the publisher changed the full envelope after the count read")
 			}
 		}

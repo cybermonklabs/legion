@@ -12,6 +12,8 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "notifications.agent.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.dispatch.>"}
       {"accounts": ["CLIENTS"], "service": "private.*.notifications.dispatch.issue.>"}
+      {"accounts": ["CLIENTS"], "service": "private.*.notifications.dispatch.project.>"}
+      {"accounts": ["CLIENTS"], "service": "private.*.notifications.dispatch.document.>"}
       {"accounts": ["CLIENTS"], "service": "private.*.notifications.dispatch.record.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.github.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.slack.>"}
@@ -105,6 +107,8 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "notifications.agent.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.dispatch.>"}}
       {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.dispatch.issue.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.dispatch.project.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.dispatch.document.>"}}
       {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.dispatch.record.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.github.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.slack.>"}}

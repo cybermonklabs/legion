@@ -11,6 +11,7 @@ depends_on:
   dispatch-lib: build
   dispatch-model: build
   dispatch-posts: build
+  dispatch-projects: build
   dispatch-store: build
   dispatch-text: build
   envoy: build
@@ -25,12 +26,17 @@ The compatibility phase mirrors changed values to `events`; the gated state-only
 In both phases settlement locks its events in id order before their state.
 The store README defines the release and rollback gates.
 
-Legion plan and step record payloads go to one record subject selected by the issue project's stored visibility.
+Each send on an owner subject and each dependency wake is placed by a reading of its project's visibility and newest switch, made after the batch was read and used for at most five seconds.
+A project whose visibility and newest switch disagree takes the private subject.
+Each reading has its own bus window, which refuses a write past the reading's life; the send is then decided again, and after three expired readings its event waits with no attempt counted.
+An issue, project or document event carries that reading as `sent_visibility` and `sent_revision`.
+
+Legion plan and step record payloads go to one record subject selected by the issue project's visibility.
 Private records use `private.<PROJECT>.notifications.dispatch.record.<PROJECT>.<KEY>.<type>`, while public records keep their public subject.
 Missing visibility leaves the record owed for retry and produces no public record.
 Each record keeps its existing independent outbox lane and message identity.
-Issue owner subjects and task dependency wakes use the target project's private lane when required by stored visibility.
-A private issue event has no public legacy or canonical copy.
+Issue, project and document owner subjects and task dependency wakes use the target project's private lane when that visibility requires it.
+A private event of these families has no public copy, and keeps the message identity of its public project-keyed subject.
 A dependency wake uses the target project's private lane when that project is private.
 Missing source or target visibility leaves the wake owed.
 

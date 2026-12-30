@@ -962,7 +962,7 @@ func TestPrivateOversizedPlanGoesOutAsItsStandInOnItsPrivateSubjectAlone(t *test
 	}
 }
 
-func TestRecordBatchSelectedBeforeVisibilityChangeMayFinishOnItsPublicSubject(t *testing.T) {
+func TestARecordBatchReadBeforeAVisibilityChangeGoesOutOnThePrivateSubjectAlone(t *testing.T) {
 	t.Parallel()
 	scene := newPrivateRecordScene(t)
 	writeRecordPair(t, newRecordAPICaller(t, scene.database, scene.broker, "TT"), "TT-1")
@@ -978,21 +978,17 @@ func TestRecordBatchSelectedBeforeVisibilityChangeMayFinishOnItsPublicSubject(t 
 	}
 	messages := privateRecordStreamMessages(t, scene.conn, "private.TT.notifications.dispatch.issue.TT.TT-1.workflow.task.dependency_changed")
 	if len(messages) != 2 {
-		t.Fatalf("the already-selected batch stored %d messages, want its two public records", len(messages))
+		t.Fatalf("the batch stored %d messages, want one of each of its two records", len(messages))
 	}
 	for _, message := range messages {
-		if !strings.HasPrefix(message.Subject, "notifications.dispatch.record.TT.TT-1.") {
-			t.Fatalf("an already-selected destination was rewritten after the read: %s", message.Subject)
+		typ, private := strings.CutPrefix(message.Subject, "private.TT.notifications.dispatch.record.TT.TT-1.")
+		if !private {
+			t.Fatalf("a record of a project that was private before the send went to %s", message.Subject)
 		}
 		id := sourceEventID(t, recordEnvelope(t, message.Data))
-		record := recordRow{typ: strings.TrimPrefix(message.Subject, "notifications.dispatch.record.TT.TT-1.")}
-		want := []string{message.Subject}
-		if record.typ == model.PlanRecordedEventType {
-			want = append(want, "private.TT.notifications.dispatch.issue.TT.TT-1.workflow.task.dependency_changed")
-		}
 		if row := readEventRow(t, scene.database, id); row.publishedAt == nil ||
-			!samePrivateRecordDestinations(row.destinations, want) {
-			t.Fatalf("record %d was not completed on its selected subject: %+v", id, row)
+			!samePrivateRecordDestinations(row.destinations, privateRecordDestinations(recordRow{typ: typ}, message.Subject, "TT", "TT-1")) {
+			t.Fatalf("record %d was not completed on its private subject: %+v", id, row)
 		}
 	}
 }

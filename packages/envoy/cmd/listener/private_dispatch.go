@@ -70,19 +70,43 @@ func privateRecordFrame(scope copyScope) (string, frameVerdict, bool) {
 	if strings.HasSuffix(private, "."+contracts.TaskDependencyChangedEvent) {
 		return "", frameDrops(withheldDispatchProjectUnread), true
 	}
-	project, issue, kind, valid := contracts.DispatchRecordSubjectParts(private)
-	if !valid {
-		project, issue, kind, valid = contracts.PrivateDispatchIssueSubjectParts(private)
-	}
+	owner, valid := privateEventOwnerOf(private)
 	if !valid {
 		return "", frameDrops(withheldProjectNotHeld), true
 	}
 	if text.EventErr != nil && !errors.Is(text.EventErr, frameprojects.ErrDispatchProjectUnread) {
 		return "", frameUnread(text.EventErr), true
 	}
-	if text.Delivery != nil || roleframe.JSONText(text.Event["project"]) != project ||
-		roleframe.JSONText(text.Event["issue_key"]) != issue || roleframe.JSONText(text.Event["type"]) != kind {
+	if text.Delivery != nil || !owner.owns(text.Event) {
 		return "", frameDrops(withheldDispatchProjectUnread), true
 	}
-	return project, framePasses(), true
+	return owner.project, framePasses(), true
+}
+
+type privateEventOwner struct {
+	project, issue, kind string
+	document             bool
+}
+
+func privateEventOwnerOf(subject string) (privateEventOwner, bool) {
+	project, issue, kind, valid := contracts.DispatchRecordSubjectParts(subject)
+	if !valid {
+		project, issue, kind, valid = contracts.PrivateDispatchIssueSubjectParts(subject)
+	}
+	if valid {
+		return privateEventOwner{project: project, issue: issue, kind: kind}, true
+	}
+	if project, kind, valid = contracts.PrivateDispatchProjectSubjectParts(subject); valid {
+		return privateEventOwner{project: project, kind: kind}, true
+	}
+	project, _, kind, valid = contracts.PrivateDispatchDocumentSubjectParts(subject)
+	return privateEventOwner{project: project, kind: kind, document: true}, valid
+}
+
+func (o privateEventOwner) owns(event map[string]json.RawMessage) bool {
+	if roleframe.JSONText(event["project"]) != o.project || roleframe.JSONText(event["type"]) != o.kind ||
+		roleframe.JSONText(event["issue_key"]) != o.issue {
+		return false
+	}
+	return o.issue != "" || (roleframe.JSONText(event["artifact_id"]) != "") == o.document
 }

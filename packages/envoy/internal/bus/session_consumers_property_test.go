@@ -139,7 +139,7 @@ func followFilters(session string, follows []string) []string {
 	forms := contracts.TopicForms(contracts.LegacyAgentSubject(session))
 	for _, follow := range follows {
 		for _, form := range contracts.TopicForms(follow) {
-			forms = append(append(forms, form), contracts.PrivateDispatchIssueFilters(form)...)
+			forms = append(append(forms, form), contracts.PrivateDispatchFilters(form)...)
 		}
 	}
 	return ReduceFilterSubjects(forms)
@@ -248,20 +248,26 @@ func TestAConsumersFiltersCoverItsFollowsReductionAndItsOwnSubjectsAlone(t *test
 	})
 }
 
-type issueEventSubjects struct {
+type privateEventSubjects struct {
 	private []string
 	public  [][]string
 }
 
-func propertyIssueEvents() []issueEventSubjects {
-	var events []issueEventSubjects
-	for _, issue := range []struct{ project, key string }{{"INFRA", "INFRA-1"}, {"INFRA", "INFRA-2"}, {"OTHER", "OTHER-1"}} {
-		for _, kind := range tokenSequences([]string{"comment", "created"}, 3) {
-			public := contracts.DispatchIssueSubject(issue.project, issue.key, kind)
-			events = append(events, issueEventSubjects{
-				private: strings.Split(contracts.PrivateSubject(issue.project, public), "."),
-				public:  splitAll([]string{public, contracts.LegacyDispatchIssueSubject(issue.key, kind)}),
-			})
+func propertyPrivateEvents() []privateEventSubjects {
+	var events []privateEventSubjects
+	add := func(project, canonical string, legacy ...string) {
+		events = append(events, privateEventSubjects{
+			private: strings.Split(contracts.PrivateSubject(project, canonical), "."),
+			public:  splitAll(append([]string{canonical}, legacy...)),
+		})
+	}
+	for _, kind := range tokenSequences([]string{"comment", "created"}, 3) {
+		for _, issue := range []struct{ project, key string }{{"INFRA", "INFRA-1"}, {"INFRA", "INFRA-2"}, {"OTHER", "OTHER-1"}} {
+			add(issue.project, contracts.DispatchIssueSubject(issue.project, issue.key, kind), contracts.LegacyDispatchIssueSubject(issue.key, kind))
+		}
+		for _, project := range []string{"INFRA", "OTHER"} {
+			add(project, "notifications.dispatch.project."+project+"."+kind)
+			add(project, "notifications.dispatch.document."+project+".INFRA-1."+kind)
 		}
 	}
 	return events
@@ -282,8 +288,9 @@ func tokenSequences(alphabet []string, most int) []string {
 }
 
 // TestAFollowsPrivateFiltersTakeAPrivateEventExactlyWhenTheFollowTakesItsPublicTwin compares each
-// follow of up to four tokens past the issue family, and each such follow with `>` after it, with
-// every event of three issues on the two subjects it has in a public project.
+// follow of up to four tokens past the issue family and three past the project and document
+// families, and each such follow with `>` after it, with every event of three issues, two projects
+// and two documents on the subjects it has in a public project.
 func TestAFollowsPrivateFiltersTakeAPrivateEventExactlyWhenTheFollowTakesItsPublicTwin(t *testing.T) {
 	t.Parallel()
 	follows := []string{
@@ -292,15 +299,24 @@ func TestAFollowsPrivateFiltersTakeAPrivateEventExactlyWhenTheFollowTakesItsPubl
 		"notifications.dispatch.issue.>",
 		"*.dispatch.*.INFRA.>",
 		"notifications.*.issue.*.comment.created",
+		"notifications.dispatch.project.>",
+		"notifications.dispatch.document.>",
+		"notifications.dispatch.*.INFRA.*.created",
 	}
-	for _, rest := range tokenSequences([]string{"*", "INFRA", "OTHER", "INFRA-1", "comment", "created"}, 4) {
+	alphabet := []string{"*", "INFRA", "OTHER", "INFRA-1", "comment", "created"}
+	for _, rest := range tokenSequences(alphabet, 4) {
 		follows = append(follows, contracts.DispatchIssueTopicPrefix+rest, contracts.DispatchIssueTopicPrefix+rest+".>")
 	}
-	events := propertyIssueEvents()
+	for _, rest := range tokenSequences(alphabet, 3) {
+		for _, family := range []string{"notifications.dispatch.project.", "notifications.dispatch.document."} {
+			follows = append(follows, family+rest, family+rest+".>")
+		}
+	}
+	events := propertyPrivateEvents()
 	taken := 0
 	for _, follow := range follows {
 		tokens := strings.Split(follow, ".")
-		filters := contracts.PrivateDispatchIssueFilters(follow)
+		filters := contracts.PrivateDispatchFilters(follow)
 		private := splitAll(filters)
 		for _, event := range events {
 			want := slices.ContainsFunc(event.public, func(twin []string) bool { return matchesTokens(tokens, twin) })

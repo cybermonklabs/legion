@@ -97,3 +97,55 @@ func TestPrivateIssueFramesRequireTheirStoredProjectOnTheProjectSubject(t *testi
 		})
 	}
 }
+
+func TestPrivateProjectAndDocumentFramesReachTheirProjectsReadersAlone(t *testing.T) {
+	t.Parallel()
+	const document = `{"id":72,"issue_key":null,"artifact_id":"a-1","project":"BB","seq":4,"type":"artifact.version","actor":{"kind":"user","id":"alice"},"notify":true,"payload":{"artifact_id":"a-1"},"sent_visibility":"private","sent_revision":3}`
+	const project = `{"id":73,"issue_key":null,"artifact_id":null,"project":"BB","seq":5,"type":"project.updated","actor":{"kind":"user","id":"alice"},"notify":false,"payload":{"key":"BB"},"sent_visibility":"private","sent_revision":3}`
+	const issue = `{"id":74,"issue_key":"BB-1","project":"BB","type":"comment.created","actor":{"kind":"user","id":"alice"},"payload":{"id":"c-1"},"sent_visibility":"private","sent_revision":3}`
+	const documentSubject = "private.BB.notifications.dispatch.document.BB.design.artifact.version"
+	const projectSubject = "private.BB.notifications.dispatch.project.BB.project.updated"
+	const issueSubject = "private.BB.notifications.dispatch.issue.BB.BB-1.comment.created"
+	rig := newPrivateRig(t)
+	for _, key := range []string{"AA", "BB"} {
+		if err := rig.deps.sessions.Put("ses_private_event_"+key, session.SessionEntry{MachineID: "test-machine", Projects: []string{key}, BrokerToken: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []struct {
+		name, subject, payload string
+		reads                  bool
+	}{
+		{"a document event", documentSubject, document, true},
+		{"a project event", projectSubject, project, true},
+		{"a stamped issue event", issueSubject, issue, true},
+		{"a document event without the stamp", documentSubject, strings.Replace(document, `,"sent_visibility":"private","sent_revision":3`, "", 1), true},
+		{"a document event of another project", documentSubject, strings.Replace(document, `"project":"BB"`, `"project":"AA"`, 1), false},
+		{"a document event of another type", documentSubject, strings.Replace(document, `"type":"artifact.version"`, `"type":"artifact.approved"`, 1), false},
+		{"a document event that names no document", documentSubject, strings.Replace(document, `"artifact_id":"a-1","project"`, `"artifact_id":null,"project"`, 1), false},
+		{"a project event on a document's subject", "private.BB.notifications.dispatch.document.BB.design.project.updated", project, false},
+		{"a document event on the project's subject", "private.BB.notifications.dispatch.project.BB.artifact.version", document, false},
+		{"an issue event on the project's subject", "private.BB.notifications.dispatch.project.BB.comment.created", issue, false},
+		{"a project event under another project's wrapper", "private.BB.notifications.dispatch.project.AA.project.updated", strings.ReplaceAll(project, `"BB"`, `"AA"`), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			data, err := json.Marshal(contracts.Envelope{EventID: "dispatch-7", Source: "dispatch", SourceEventID: "7",
+				Topic: row.subject, DedupeKey: "dispatch-7", TraceID: "dispatch-7", Payload: row.payload})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, reader := range []string{"AA", "BB"} {
+				want := row.reads && reader == "BB"
+				edge := edgeFrameVerdict(nil, []string{reader}, copyScopeOf("reader", row.subject, row.subject, data))
+				if (edge.action == framePass) != want {
+					t.Errorf("the edge's verdict for a reader of %s = %d (%s), want pass %t", reader, edge.action, edge.reason, want)
+				}
+				shared := (&sessionRelays{sessions: rig.deps.sessions}).privateWithholds("ses_private_event_"+reader,
+					bus.SessionMessage{Subject: row.subject, Data: data})
+				if (shared.action == framePass) != want {
+					t.Errorf("the listener's verdict for a session of %s = %d (%s), want pass %t", reader, shared.action, shared.reason, want)
+				}
+			}
+		})
+	}
+}

@@ -277,6 +277,7 @@ func taskWakeDestinations(ctx context.Context, deps Deps, event *batchEvent, tar
 				}
 				dest, err := taskDependentDestination(event.item, event.event.ID, target)
 				if err == nil {
+					dest.lane.source = sourceProject
 					inline = &dest
 				}
 				return err

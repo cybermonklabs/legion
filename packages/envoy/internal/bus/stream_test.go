@@ -18,6 +18,8 @@ func TestStreamCarriedSubjectsAreMainsList(t *testing.T) {
 		"notifications.agent.>",
 		"notifications.dispatch.>",
 		"private.*.notifications.dispatch.issue.>",
+		"private.*.notifications.dispatch.project.>",
+		"private.*.notifications.dispatch.document.>",
 		"private.*.notifications.dispatch.record.>",
 		"notifications.github.>",
 		"notifications.slack.>",

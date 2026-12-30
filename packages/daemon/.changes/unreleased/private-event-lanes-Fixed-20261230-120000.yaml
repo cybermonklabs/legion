@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A daemon with unscoped intake also reads the `project.updated` and `project.access_changed`
+  events of its own project while that project is private. An issue event settles that issue's
+  earlier given-up events also where the project's visibility changed between them. A daemon
+  that reads no private subject must be replaced before its project turns private.
+time: 2026-12-30T12:00:00Z
+custom:
+  Issue: private-event-lanes
