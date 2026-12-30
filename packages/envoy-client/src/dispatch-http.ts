@@ -233,6 +233,11 @@ export interface ArtifactFileVersion {
   readonly bytes: Uint8Array;
 }
 
+export interface DispatchLimitSet {
+  readonly file_bytes?: number;
+  readonly file_too_large?: string;
+}
+
 /** The members a caller reads of Dispatch's answer to `acceptCommentDelivery`. */
 export interface AcceptedCommentDelivery {
   readonly comment_id: string;
@@ -2040,6 +2045,10 @@ export class DispatchClient {
 
   async limits(): Promise<DispatchLimits> {
     return this.#json("GET", ["api", "v1", "limits"]);
+  }
+
+  async limitSet(): Promise<DispatchLimitSet> {
+    return this.#json("GET", ["api", "v2", "limit-set"]);
   }
 
   async readRoute(path: string, read: CutlessRead = {}): Promise<RouteAnswer> {
