@@ -492,6 +492,118 @@ fn while_a_unit_runs_a_path_is_looked_at_once_until_a_unit_ends() {
     assert!(again <= FILES, "{again} looks at {FILES} files that were looked at before");
 }
 
+/// A unit's record asks of each file that it read what it holds now and whether that changed since the unit looked. One look
+/// at the file serves both, so in each turn that makes records each such file is looked at once. Each unit of this chain ends
+/// in a turn of its own. (Pivot's 300 stages that each read the same 300 files looked at them 180,000 times in their first
+/// run, twice as often as this: a look that followed links for the answer, and one at the path itself for the walk.)
+#[test]
+fn for_the_records_of_a_turn_each_file_that_its_units_read_is_looked_at_once() {
+    let looks = |files: usize| {
+        let scratch = Scratch::new();
+        for file in 0..files {
+            scratch.write(&format!("lib/{file}.py"), "same");
+        }
+        later();
+        let name = |place: usize| format!("u{place}");
+        let one = |place: usize| if place == 0 { unit(&name(0)) } else { needs(&name(place), &[&name(place - 1)]) };
+        let run = |name: &str| {
+            let out = format!("out/{name}");
+            scratch.write(&out, name);
+            let asked = (0..files).map(|file| Asked::Alone(common::file(&format!("lib/{file}.py"))));
+            with_path(done(name, asked.collect()), "text", &out)
+        };
+        let mut plugin = Closures::new((0..UNITS).map(one).collect(), |_, asked| yes(asked), run);
+        let mut engine = scratch.engine(&mut plugin);
+        let ends = drive(&mut engine, &[], 4).unwrap();
+        assert!(ends.values().all(|end| matches!(end, End::Ran(..))), "{ends:?}");
+        (engine.paths_looked_at(), engine.paths_looked_at() + engine.looked_again())
+    };
+    let ((paths, all), (more_paths, more_all)) = (looks(FILES), looks(2 * FILES));
+    assert_eq!(more_paths - paths, FILES, "paths looked at, for {FILES} more files");
+    assert_eq!(more_all - all, FILES * UNITS, "looks, for {FILES} more files that each of {UNITS} units read");
+}
+
+fn remove(scratch: &Scratch, path: &str) {
+    let at = scratch.path(path);
+    match fs::symlink_metadata(&at) {
+        Ok(there) if there.is_dir() => fs::remove_dir_all(&at).unwrap(),
+        Ok(_) => fs::remove_file(&at).unwrap(),
+        Err(_) => {}
+    }
+}
+
+fn put_file(scratch: &Scratch, path: &str, text: &str) {
+    remove(scratch, path);
+    scratch.write(path, text);
+}
+
+fn put_link(scratch: &Scratch, path: &str, to: &str) {
+    remove(scratch, path);
+    std::os::unix::fs::symlink(to, scratch.path(path)).unwrap();
+}
+
+/// `a` reads `read`, and the turn after its end looks at it. Then `b`, which needs `a`, starts, and somebody makes `change`
+/// before `b` reads the path: so what is there changed between the two ends. `b`'s record has to come from a look after its
+/// own end, which sees the change, and not from the look of `a`'s turn. Once `first` puts back what was there at the start,
+/// a record made with that old look would keep `b` with what it made of the other content.
+fn changed_between_two_ends(read: &str, first: impl Fn(&Scratch), change: impl Fn(&Scratch)) {
+    let scratch = Scratch::new();
+    first(&scratch);
+    later();
+    let changes = Cell::new(true);
+    let run = |name: &str| {
+        if name == "b" && changes.replace(false) {
+            change(&scratch);
+        }
+        let to = format!("out/{name}");
+        scratch.write(&to, &scratch.read(read));
+        with_path(done(name, vec![Asked::Alone(file(read))]), "text", &to)
+    };
+    let mut plugin = Closures::new(vec![unit("a"), needs("b", &["a"])], |_, asked| yes(asked), run);
+    let ends = scratch.drive(&mut plugin);
+    assert!(ends.values().all(|end| matches!(end, End::Ran(..))), "{read}: {ends:?}");
+    assert_eq!([scratch.read("out/a"), scratch.read("out/b")], ["1", "2"], "{read}: the change came between the two");
+    first(&scratch);
+    later();
+    let ends = scratch.drive(&mut plugin);
+    assert!(matches!(ends["b"], End::Ran(..)), "{read}: `b` was kept with what it made of the other content: {ends:?}");
+    assert_eq!(scratch.read("out/b"), "1", "{read}: {ends:?}");
+}
+
+#[test]
+fn a_file_that_changed_between_the_end_before_and_the_end_of_its_unit_keeps_no_unit_by_the_old_look() {
+    changed_between_two_ends("f", |scratch| put_file(scratch, "f", "1"), |scratch| put_file(scratch, "f", "2"));
+}
+
+/// The same where the change makes a link of a file or a file of a link. Where a look at the path itself finds no link it
+/// serves one who follows links too, so the scene has both ways round, and both again where the link is one directory higher.
+#[test]
+fn a_link_that_came_or_went_between_the_end_before_and_the_end_of_its_unit_keeps_no_unit_by_the_old_look() {
+    let to_g = |text: &'static str| {
+        move |scratch: &Scratch| {
+            scratch.write("g", text);
+            put_link(scratch, "f", "g");
+        }
+    };
+    let plain = |text: &'static str| move |scratch: &Scratch| put_file(scratch, "f", text);
+    changed_between_two_ends("f", plain("1"), to_g("2"));
+    changed_between_two_ends("f", to_g("1"), plain("2"));
+    let to_e = |text: &'static str| {
+        move |scratch: &Scratch| {
+            scratch.write("e/f", text);
+            put_link(scratch, "d", "e");
+        }
+    };
+    let in_d = |text: &'static str| {
+        move |scratch: &Scratch| {
+            remove(scratch, "d");
+            scratch.write("d/f", text);
+        }
+    };
+    changed_between_two_ends("d/f", in_d("1"), to_e("2"));
+    changed_between_two_ends("d/f", to_e("1"), in_d("2"));
+}
+
 /// Every file that a result names is looked at before the first decision. A unit that runs after that can write any of them,
 /// also one of which it says nothing.
 #[test]
