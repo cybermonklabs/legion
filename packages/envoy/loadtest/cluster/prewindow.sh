@@ -517,8 +517,8 @@ replay_prewindow() {
   stub_legion_publishing "$name" "phase&copies=$m&for=$t"
   runner_start -C "$JOB_SECRETS" "phase-$name" \
     /work/loadgen run -source mix -allow-foreign -name "$name-phase" -out "$step/phase" -events 0 -requests 0 \
-    -mix "$mix" -copy "$COPY_DIR/copy.json" -mix-hour "$hour" -rate-multiple 1 -session-multiple 1 \
-    "${REPLAY_CREDENTIAL_FLAGS[@]}" \
+    -mix "$mix" -copy "$COPY_DIR/copy.json" -mix-hour "$hour" -rate-multiple 1 \
+    "${REPLAY_PHASE_SESSION_FLAGS[@]}" "${REPLAY_CREDENTIAL_FLAGS[@]}" \
     -duration "$t" -warmup 0s -grace 20s -rng-seed 1 -phase-copies "$m" -build-commit "$(state .dispatch_commit)" -harness-commit "${LOADTEST_CLUSTER_COMMIT:-}" \
     ${phase_parts[@]+"${phase_parts[@]}"} ${merges[@]+"${merges[@]}"} "${ENDPOINTS[@]}"
   [ -z "${OPT[webhook-rates]:-}" ] ||

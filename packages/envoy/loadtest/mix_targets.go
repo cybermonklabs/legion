@@ -46,6 +46,7 @@ type mixTargetSpec struct {
 	overridden     bool
 	project        bool
 	fit            func(t mixTarget) bool
+	authored       bool
 }
 
 const (
@@ -105,11 +106,11 @@ var mixTargetSpecs = map[string]mixTargetSpec{
 			and ` + mixOpenIssueDocument + ` and ` + mixPlanDocument + ` and ` + mixHasVersion},
 	"PUT /api/v1/me/documents/{id}/read": {hole: "id", what: "a document with a version", decode: decodeVersion,
 		held: `select a.id::text, '', '', ` + mixNewestVersion + ` from public.artifacts a where ` + mixLiveDocument + ` and ` + mixHasVersion},
-	"PATCH /api/v1/comments/{id}": {hole: "id", what: "a comment a person or a session wrote that the shared token reads", byKind: true,
+	"PATCH /api/v1/comments/{id}": {hole: "id", what: "a comment a person or a session wrote that the shared token reads", byKind: true, authored: true,
 		held: `select c.id::text, case when c.author->>'kind' in ('user', 'person') then c.author->>'id' else '' end,
 			case when c.author->>'kind' = 'session' then c.author->>'id' else '' end, ''
 			from public.comments c where c.deleted_at is null and c.author->>'kind' in ('user', 'person', 'session') and ` + mixSharedTokenComment},
-	"POST /api/v1/results/{id}/retract": {hole: "id", what: "a result a session recorded and nobody retracted that the shared token reads", once: true,
+	"POST /api/v1/results/{id}/retract": {hole: "id", what: "a result a session recorded and nobody retracted that the shared token reads", once: true, authored: true,
 		held: `select r.id::text, '', r.session, '' from public.check_results r where r.session <> ''
 			and not exists (select 1 from public.check_result_retractions x where x.result_id = r.id) and ` + mixSharedTokenResult,
 		refused: `select r.id::text, '', r.session, '' from public.check_results r where r.session <> ''
@@ -450,8 +451,9 @@ func (d *mixDrawer) replicate(r *rand.Rand, spec mixTargetSpec, src string) stri
 	return copyReplicaID(src, d.s.drawReplica(r))
 }
 
+func (s *mixSetup) targetSources() int { return max(1, mixPoolLimit/max(1, s.copy.Multiple)) }
+
 func loadMixTargets(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup) error {
-	sources := max(1, mixPoolLimit/max(1, s.copy.Multiple))
 	owners := map[string]string{}
 	for _, e := range s.entries {
 		mount := e.Method + " " + e.Route
@@ -459,7 +461,7 @@ func loadMixTargets(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetu
 		if !ok || p.targets[mount] != nil {
 			continue
 		}
-		pool, err := loadMixTargetPool(ctx, conn, p, s, e, spec, sources)
+		pool, err := loadMixTargetPool(ctx, conn, p, s, e, spec, s.targetSources())
 		if err != nil {
 			return fmt.Errorf("%s: %w", mount, err)
 		}

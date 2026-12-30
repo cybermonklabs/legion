@@ -88,3 +88,21 @@ func TestARunRegistersTheFirstOfTheCopysSessionsAndPollsAsAllOfThem(t *testing.T
 		t.Errorf("the polls come from %v, want all four sessions", polled)
 	}
 }
+
+func TestARunWithARosterActsAsItsSessionsAndRegistersTheRegisteredOnes(t *testing.T) {
+	t.Parallel()
+	to := time.Now().UTC().Truncate(time.Second)
+	st, err := callersStep(t, callersCopy(t, []callersEvent{{"session", "ses-a", to.Add(-time.Hour)}}, nil),
+		[]mixRoute{readRoute(http.MethodGet, "/api/v1/agents/{session_id}/answers", 86400)}, 4, callersRecord(1, to.Add(-24*time.Hour), to))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := st.mix.setup
+	s.registered, s.opt.rosterIDs = 1, []string{"ses-writer", "ses-b", "ses-c", "ses-d"}
+	if err := st.prepareMixCallers(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(st.ids, []string{"ses-writer"}) || !slices.Equal(st.mix.ids, s.opt.rosterIDs) || !s.callers.Sessions.Roster || s.callers.Sessions.RunSessions != 4 {
+		t.Fatalf("the run registers %q of its sessions %q and records %+v, want the roster's four and its first alone registered", st.ids, st.mix.ids, s.callers)
+	}
+}

@@ -31,6 +31,7 @@ import (
 const (
 	standInSample   = "sample"
 	standInFallback = "fallback"
+	standInListener = "listener"
 )
 
 const standInServedRoute = "/loadgen/served"
@@ -45,6 +46,7 @@ const (
 	stubBrokerKey         = "secrets_broker"
 	stubLegionKey         = "legion"
 	stubFileStoreKey      = "file_store"
+	rosterFrontKey        = "session_list"
 )
 
 const stubSampleLimit = 1 << 20
@@ -62,6 +64,7 @@ type standIn struct {
 	Why         string              `json:"why,omitempty"`
 	QueryDelays *standInQueryDelays `json:"query_delays,omitempty"`
 	Served      *standInServed      `json:"served,omitempty"`
+	Sessions    *rosterSessions     `json:"sessions,omitempty"`
 }
 
 type standInQueryDelays struct {
@@ -162,6 +165,13 @@ func (in *standIn) refusal() string {
 		}
 		if in.Why == "" {
 			return "is a fallback that gives no reason"
+		}
+	case standInListener:
+		if in.Sessions == nil {
+			return "proxies the listener and states no added session population"
+		}
+		if why := in.Sessions.refusal(); why != "" {
+			return why
 		}
 	default:
 		return fmt.Sprintf("has the answer time %q, neither %s nor %s", in.AnswerTime, standInSample, standInFallback)

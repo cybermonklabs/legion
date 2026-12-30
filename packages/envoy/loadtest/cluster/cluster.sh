@@ -617,9 +617,16 @@
 #       one-project[=KEY] per-hour=N|share=F' adds issue creates or board moves in one project, KEY or
 #       the one with the most creates; a run with such a line passes no load at ten times.
 #       --registered-session-multiple G, at most S, registers G times the mix's sessions with the
-#       listener, each with a consumer of its own on the bus, in place of S times. Each session
-#       that writes, or that a request names, is a registered one; polls and readers come from all
-#       S times. The judge then takes the live sessions from what Dispatch lists.
+#       listener, each with a consumer of its own on the bus, in place of S times.
+#       With G below S, and for a load by agents whose agents.registered is below its agents.target,
+#       each replay starts session-list and points only Dispatch at its Service.
+#       The driver and probes keep the real listener.
+#       A shared roster file gives both the driver and proxy the registered and added ids.
+#       Authors with the most planned writes register first, and their target pools are narrowed.
+#       Polls and readers use all ids, but session writes and addressees use registered ids.
+#       A production copy refuses added ids without events, while a seed records its shortfall.
+#       The judge reads Dispatch's own list.
+#       No up flag starts this proxy.
 #       --create-project KEY passes -mix-create-project KEY to the measured mix runner.
 #       Only issue creates move to KEY. Provision that copy project and its memberships before
 #       the window. Empty keeps the original spread. The pre-window phase is unchanged.
@@ -1423,7 +1430,9 @@
 # FILE where one was given), secrets.stub_embed_key, while it runs stub_embed_job (its runner job),
 # stub_embed_host and stub_embed_deployment (the embedder that made the copy's vectors, read at the
 # stub embedder's first start) and stub_embed_ip (the cluster IP of Service stub-embed, which each
-# Dispatch pod resolves stub_embed_host to).
+# Dispatch pod resolves stub_embed_host to), and, while Dispatch calls the session list's front,
+# session_list (its record in stand-ins.json: how many sessions are registered and how many added),
+# beside session_list_job, the runner job of the last front a replay-mix started.
 # The directory has the binaries staged in the runner (loadgen and, when built, envoy-dispatch
 # and browsertype), seed.json, and Postgres's settings and version.
 # seed.meta.json records migration (highest version), build_commit (Dispatch commit; null for a
@@ -1509,9 +1518,9 @@
 # check_runs}), which the report's ci_lane.mode line gives; ci-backfill.log, a switch's backfill
 # log, kept on the worker;
 # stand-ins.json, each stand-in's answer time and what it served in the window (replay_stand_ins:
-# merge_window, chat, model_gateway, identity, secrets_broker, embed, embed_documents, legion and
-# file_store, each {answer_time: "sample", day, source, answers, p50_seconds, p95_seconds} or
-# {answer_time: "fallback", latency, why[, query_delays: {sha256, lines}]}, with served: {alive, answered, refused, abandoned,
+# merge_window, chat, model_gateway, identity, secrets_broker, embed, embed_documents, legion,
+# file_store and session_list, each {answer_time: "sample", day, source, answers, p50_seconds, p95_seconds} or
+# {answer_time: "listener", sessions}, session_list's own, or {answer_time: "fallback", latency, why[, query_delays: {sha256, lines}]}, with served: {alive, answered, refused, abandoned,
 # failed_publishes}, a stand-in the run did not
 # start absent); hub-store.json, each hub pod's claim and its peak use (The hub's data volumes,
 # above); pods-window-start.json and pods-window-end.json, kubectl's -o json List of every pod of
@@ -2345,6 +2354,7 @@ declare -A PLACEHOLDER_KIND=(
   [GITHUB_APP_CLIENT_ID]=app_client_id [GITHUB_APP_PEM_B64]=pem_b64
   [DISPATCH_SERVICE]=pod [DISPATCH_API]=api_flag [DISPATCH_ROLES]=roles [DISPATCH_CPU]=dispatch_cpu
   [DISPATCH_REPLICAS]=replicas [DISPATCH_MIGRATE_STEP]=step_on [DISPATCH_FINAL_METRICS_LOG]=one [DISPATCH_OUTBOX_LANE_WINDOW]=lane_window [DISPATCH_ACCESS_ACCOUNTS]=service_account [DISPATCH_VERSION_PASS]=off [READY_PATH]=ready_path
+  [ENVOY_SERVICE]=pod
   [READY_DELAY]=seconds [READY_PERIOD]=seconds [READY_TIMEOUT]=seconds [DISPATCH_LISTENER_REPLICAS]=replicas
   [STARTUP_COMMAND]=probe_command [STARTUP_PERIOD]=seconds [STARTUP_TIMEOUT]=seconds [STARTUP_FAILURES]=seconds
   [GRACE_SECONDS]=seconds [PRESTOP_SECONDS]=seconds [MIGRATE_NAME]=pod [MIGRATE_DEADLINE]=migrate_deadline
@@ -2494,6 +2504,7 @@ manifest_values() {
     "DISPATCH_MIGRATE_STEP=\(if .migrate_step == true then "on" else "" end)",
     "DISPATCH_FINAL_METRICS_LOG=\(if .final_metrics_log == true then "1" else "" end)",
     "DISPATCH_OUTBOX_LANE_WINDOW=\(.outbox_lane_window // "")",
+    "ENVOY_SERVICE=\(if .session_list then "session-list" else "dispatch-listener" end)",
     "GRACE_SECONDS=\(.grace_seconds // $grace)", "PRESTOP_SECONDS=\(.prestop_seconds // $prestop)",
     "ENVOY_IMAGE=\(.images.dispatch)", "LISTENER_IMAGE=\(.images.listener)", "NATS_IMAGE=\(.images.nats)", "DISPATCH_LISTENER_REPLICAS=0",
     "PG_IMAGE=\(.images.postgres)", "PG_EXTENSIONS_IMAGE=\(.images.postgres_extensions // $pg_extensions)",
@@ -3930,6 +3941,7 @@ dispatch_stop() {
 
 dispatch_start() {
   local lines=() line text
+  session_list_drop
   text=$(dispatch_replicas) || die "reading the run's Dispatch Deployments from state.json failed"
   mapfile -t lines <<<"$text"
   if state_is '.migrate_step // false'; then
@@ -7609,6 +7621,8 @@ mix_holds() {
   jq -e --arg re "$2" 'any(.routes[]?; .method == "GET" and (.route | test($re)))' "$1" >/dev/null
 }
 
+mix_registers_fewer() { jq -e '.schema == 2 and .agents.registered < .agents.target' "$1" >/dev/null 2>&1; }
+
 mix_needs_access_accounts() { mix_holds "$1" '^/api/v[12]/(projects/\{key\}/membership|access/person)$'; }
 
 access_accounts_give() {
@@ -9215,7 +9229,7 @@ replay_tree_fill_wait() {
 
 replay_mix_run() {
   local name=$1 mix=$2 rate=$3 sess=$4 hour=$5 duration=$6 probe=$7
-  local dir=$RUN_DIR/steps/$name base phase_mix phase_hour=$hour
+  local dir=$RUN_DIR/steps/$name base phase_mix phase_hour=$hour fewer=""
   base=$(mix_step_name "$mix")
   phase_mix=/work/steps/$name/$base
   local schedule=${OPT[schedule]:-} schedule_path="" plan=${OPT[plan]:-} plan_path="" visibility=public
@@ -9308,6 +9322,8 @@ replay_mix_run() {
   replay_credentials_prepare "$name"
   delivery_settings_give "$name"
 
+  ! mix_registers_fewer "$mix" || fewer=fewer
+  session_list_start "$name" "/work/steps/$name/$base" "$sess" "$hour" "$fewer"
   access_accounts_give "$name" "$mix"
   stub_embed_start "$name"
   [ -z "${OPT[fleet]:-}" ] || replay_mix_fleet_up "$name"
@@ -9372,6 +9388,7 @@ replay_mix_run() {
   : >"$dir/pods-watch.events"
   replay_deleted_watch_start "$name" "$dir"
   replay_pod_clocks_start "$name" "$dir"
+  session_list_registry_live "$name"
   stand_in_served "$name" start
   local pg_log_since
   pg_log_since=$(utc_now)
@@ -9382,6 +9399,7 @@ replay_mix_run() {
     /work/loadgen run -source mix -allow-foreign -name "$name" -out "/work/steps/$name" -events 0 -requests 0 \
     -mix "/work/steps/$name/$base" -copy /work/copy/copy.json -mix-hour "$hour" \
     "${REPLAY_CREDENTIAL_FLAGS[@]}" \
+    ${REPLAY_SESSION_FLAGS[@]+"${REPLAY_SESSION_FLAGS[@]}"} \
     -rate-multiple "$rate" -session-multiple "$sess" ${OPT[registered-session-multiple]:+-registered-session-multiple "${OPT[registered-session-multiple]}"} -duration "$duration" -warmup "${warmup}s" -grace 20s \
     -rng-seed 1 -build-commit "$(state .dispatch_commit)" -harness-commit "${LOADTEST_CLUSTER_COMMIT:-}" -step-parts "$step_parts" \
     ${probe_args[@]+"${probe_args[@]}"} "${ENDPOINTS[@]}"

@@ -43,6 +43,8 @@ type mixReplayOptions struct {
 	mixPath, copyPath      string
 	rate, share, sessions  float64
 	registered             float64
+	rosterSessionsPath     string
+	rosterIDs              []string
 	hour                   string
 	changes                []string
 	only                   string
@@ -55,6 +57,7 @@ type mixReplayOptions struct {
 	schedule               *mixScheduleInput
 	scheduleStart          int
 	planSHA256             string
+	meanRate               bool
 }
 
 func (o mixReplayOptions) multiple() float64 { return o.rate * cmp.Or(o.share, 1) }
@@ -63,6 +66,7 @@ type mixFlags struct {
 	mix, copy, hour, only  *string
 	rate, share, sessions  *float64
 	registered             *float64
+	rosterSessionsPath     *string
 	changes                *mixChangeFlags
 	createProject          *string
 	phaseCopies            *int
@@ -85,7 +89,8 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 		sessions:      fs.Float64("session-multiple", 1, "s: the live sessions, which share the answers polls out in turn, and the browser and document sockets times s"),
 		registered: fs.Float64("registered-session-multiple", 0, "the sessions that register with the listener times this, in place of s, at most s: each has a consumer of its own on "+
 			"the bus. Every session that writes or that a request names is one of them, but the polls' and the readers are of all; 0, the default, registers all"),
-		changes: &mixChangeFlags{},
+		rosterSessionsPath: fs.String("roster-sessions", "", "roster-sessions JSON file of added ids, also given to roster-front -sessions; the driver polls and reads as these ids beyond the registered ones"),
+		changes:            &mixChangeFlags{},
 		phaseCopies: fs.Int("phase-copies", 0, "the pre-window phase's multiple M: send the mix's writes alone, each arrival M times at its offset, "+
 			"copy k to replica k of its item with a marker of its own (1 writes to replica 0 alone); 0, the default, replays a window"),
 		credentialFiles: map[string]*string{},
@@ -108,6 +113,7 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 	o := mixReplayOptions{mixPath: *f.mix, copyPath: *f.copy, rate: *f.rate, share: *f.share, sessions: *f.sessions, registered: *f.registered, hour: *f.hour,
 		changes: slices.Clone(*f.changes), only: *f.only, createProject: *f.createProject, rngSeed: rngSeed, phaseCopies: *f.phaseCopies,
 		credentialFiles: map[string]string{}, brokerKeyFile: *f.brokerKeyFile, daemonBrokerTokensFile: *f.daemonBrokerTokensFile}
+	o.rosterSessionsPath = *f.rosterSessionsPath
 	for kind, path := range f.credentialFiles {
 		o.credentialFiles[kind] = *path
 	}
@@ -136,6 +142,7 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 
 func mixFlagNames() []string {
 	names := []string{"mix", "copy", "mix-hour", "mix-only", "mix-create-project", "rate-multiple", "share", "session-multiple", "registered-session-multiple", "mix-change", "phase-copies", mixBrokerKeyFlag, mixDaemonTokensFlag}
+	names = append(names, "roster-sessions")
 	for _, c := range mixCredentialFiles {
 		names = append(names, c.flag)
 	}
@@ -416,6 +423,16 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 		if err := s.planLoad(changes); err != nil {
 			return nil, err
 		}
+	}
+	if o.rosterSessionsPath != "" {
+		rec, err := readRosterSessions(o.rosterSessionsPath)
+		if err != nil {
+			return nil, err
+		}
+		if rec.Registered != s.registered || rec.Added != s.sessions-s.registered {
+			return nil, fmt.Errorf("-roster-sessions gives %d registered and %d added ids; the replay schedules %d registered and %d added: use the file made for this step's session multiples", rec.Registered, rec.Added, s.registered, s.sessions-s.registered)
+		}
+		s.opt.rosterIDs = slices.Concat(rec.RegisteredIDs, rec.IDs)
 	}
 	s.changes = changes
 	if err := s.planRedraws(); err != nil {

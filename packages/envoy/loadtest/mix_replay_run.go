@@ -205,6 +205,23 @@ const (
 
 func (st *step) prepareMixCallers(ctx context.Context) error {
 	s := st.mix.setup
+	var asPerson []string
+	for _, e := range s.entries {
+		if s.drawn(e) && slices.Contains(e.kinds, mixPersonKind) {
+			asPerson = append(asPerson, e.Name)
+		}
+	}
+	if len(asPerson) > 0 && len(s.pools.people) == 0 {
+		return fmt.Errorf("mix: the run sends %s as a person, and the copy holds no login with an inbox (public.user_threads)", strings.Join(asPerson, ", "))
+	}
+	people := mixPeopleDrawn{Logins: len(s.pools.people)}
+	if len(s.opt.rosterIDs) > 0 {
+		st.mix.ids = s.sessionIDs()
+		st.ids = s.registeredIDs(st.mix.ids)
+		s.callers = &mixCallers{Sessions: mixSessionsDrawn{Roster: true, RunSessions: s.sessions}, People: people}
+		st.lg.Printf("mix: the run's %d sessions are those of -roster-sessions, the first %d registered; its people are %d logins with an inbox", s.sessions, len(st.ids), people.Logins)
+		return nil
+	}
 	live := s.copy.Census.LiveSessions
 	if live == nil || live.Copy.To.IsZero() {
 		return errors.New("mix: copy.json's census.live_sessions.copy names no window, so the run has no copy's sessions to act as")
@@ -217,15 +234,6 @@ func (st *step) prepareMixCallers(ctx context.Context) error {
 	if len(originals) == 0 {
 		return fmt.Errorf("mix: the copy holds no session that wrote an event from %s to %s (copy.json census.live_sessions.copy)",
 			from.Format(time.RFC3339), to.Format(time.RFC3339))
-	}
-	var asPerson []string
-	for _, e := range s.entries {
-		if s.drawn(e) && slices.Contains(e.kinds, mixPersonKind) {
-			asPerson = append(asPerson, e.Name)
-		}
-	}
-	if len(asPerson) > 0 && len(s.pools.people) == 0 {
-		return fmt.Errorf("mix: the run sends %s as a person, and the copy holds no login with an inbox (public.user_threads)", strings.Join(asPerson, ", "))
 	}
 	replicated := make([]string, 0, len(originals)*s.copy.Multiple)
 	for _, id := range originals {
@@ -243,9 +251,9 @@ func (st *step) prepareMixCallers(ctx context.Context) error {
 	}
 	st.ids = s.registeredIDs(st.mix.ids)
 	s.callers = &mixCallers{Sessions: mixSessionsDrawn{From: from, To: to, PerReplica: len(originals), Replicas: s.copy.Multiple, RunSessions: s.sessions},
-		People: mixPeopleDrawn{Logins: len(s.pools.people)}}
+		People: people}
 	st.lg.Printf("mix: the run's %d sessions cycle the copy's %d sessions that wrote an event from %s to %s at each of %d replicas; its people are %d logins with an inbox",
-		s.sessions, len(originals), from.Format(time.RFC3339), to.Format(time.RFC3339), s.copy.Multiple, len(s.pools.people))
+		s.sessions, len(originals), from.Format(time.RFC3339), to.Format(time.RFC3339), s.copy.Multiple, people.Logins)
 	return nil
 }
 
@@ -955,8 +963,9 @@ type mixCallers struct {
 }
 
 type mixSessionsDrawn struct {
-	From        time.Time `json:"from"`
-	To          time.Time `json:"to"`
+	Roster      bool      `json:"roster,omitempty"`
+	From        time.Time `json:"from,omitzero"`
+	To          time.Time `json:"to,omitzero"`
 	PerReplica  int       `json:"per_replica"`
 	Replicas    int       `json:"replicas"`
 	RunSessions int       `json:"run_sessions"`

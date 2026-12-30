@@ -270,7 +270,7 @@ func (a *mixAgents) checkReplay(o mixReplayOptions) (int, error) {
 	if err := a.checkPhase(o.phaseCopies); err != nil {
 		return 0, err
 	}
-	if o.schedule == nil && a.ScheduleSHA256 != "" {
+	if o.schedule == nil && !o.meanRate && a.ScheduleSHA256 != "" {
 		return 0, fmt.Errorf("-schedule is required: -mix holds a load by agents that the schedule of SHA-256 %s shapes", a.ScheduleSHA256)
 	}
 	if err := a.checkMultiple("-rate-multiple", o.rate); err != nil {

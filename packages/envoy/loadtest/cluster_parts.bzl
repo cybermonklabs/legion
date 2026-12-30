@@ -39,6 +39,7 @@ CLUSTER_TEST_PARTS = [
     "stand-ins-days",
     "stand-ins-refusals",
     "stand-ins-legion-file-store",
+    "session-list",
     "sign-in",
     "merge-group-cancel",
     "copy-rank-migrate",

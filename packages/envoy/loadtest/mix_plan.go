@@ -83,6 +83,9 @@ type mixPlanHole struct {
 func (s *mixSetup) registeredIDs(ids []string) []string { return ids[:min(len(ids), s.registered)] }
 
 func (s *mixSetup) sessionIDs() []string {
+	if len(s.opt.rosterIDs) > 0 {
+		return s.opt.rosterIDs
+	}
 	ids := make([]string, s.sessions)
 	for i := range ids {
 		ids[i] = sessionID(i)

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A load by agents that registers fewer sessions than it has now shows Dispatch all of them.
+  `loadgen roster-front` stands before the real listener for Dispatch alone, and adds the sessions
+  that the listener does not hold to the list that Dispatch reads. `loadgen roster-sessions` picks
+  them from the copy's own sessions and registers the sessions with the most planned writes first,
+  so each write comes from a registered session. The report gives both counts. Neither the message
+  bus nor the listener carries the added sessions.
+time: 2026-12-30T19:58:00Z
+custom:
+    Issue: INFRA-7159

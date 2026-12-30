@@ -372,6 +372,8 @@ go_library(
         "restore_finish.go",
         "results_measures.go",
         "rooms.go",
+        "roster_authors.go",
+        "roster_sessions.go",
         "rosterfront.go",
         "routecensus.go",
         "routecost.go",
@@ -518,6 +520,47 @@ go_library(
         ],
         "//conditions:default": [],
     }),
+)
+
+# gazelle:exclude roster_authors_test.go
+# gazelle:exclude roster_sessions_test.go
+# gazelle:exclude roster_source_test.go
+# gazelle:exclude rosterfront_test.go
+# keep
+go_test(
+    name = "loadtest_roster_front_test",
+    size = "small",
+    srcs = [
+        "copy_source_test.go",
+        "mix_fixture_test.go",
+        "roster_authors_test.go",
+        "roster_sessions_test.go",
+        "roster_source_test.go",
+        "rosterfront_test.go",
+        "testmain_test.go",
+    ],
+    data = [
+        "testdata/mix/copy.json",
+        "testdata/mix/mix-fixture.json",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/listseed",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
 )
 
 # gazelle:exclude polls_mix_test.go
@@ -695,7 +738,6 @@ go_test(
         "replay_record_linux_test.go",
         "replay_request_sizes_test.go",
         "report_test.go",
-        "rosterfront_test.go",
         "routecensus_test.go",
         "routecost_test.go",
         "run_minutes_test.go",
@@ -1600,6 +1642,7 @@ go_test(
 # gazelle:exclude mix_write_comments_test.go
 # gazelle:exclude mix_write_uploads_test.go
 # gazelle:exclude mix_writes_more_test.go
+# gazelle:exclude roster_authors_copy_test.go
 # gazelle:exclude sender_dispatch_test.go
 # gazelle:exclude sender_transport_test.go
 # gazelle:exclude seed_test.go
@@ -1654,6 +1697,7 @@ go_test(
         "mix_write_uploads_test.go",
         "mix_writes_more_test.go",
         "oidc_subjects_test.go",
+        "roster_authors_copy_test.go",
         "seed_test.go",
         "sender_dispatch_test.go",
         "sender_transport_test.go",

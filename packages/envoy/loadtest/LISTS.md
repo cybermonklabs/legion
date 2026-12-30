@@ -14,7 +14,7 @@ A cross-reference "(…, below)" or "(…, above)" names a section of this page 
 | `seedtokens.go` | `loadgen seed-tokens`: the people's agent tokens alone, the token half of `seed-lists`, which `stack.sh seed --corpus issue-lists` runs |
 | `tokens.go` | The people's own agent tokens: their mint through `POST /api/v1/me/agent-tokens`, `tokens.json` (mode 600), and who a route's request is sent as (`requestIdentity`), a line's one person of `person:<login>` among them |
 | `probe.go` | `loadgen probe`: a step's writes and identities tried once on the clone the step measures (The probe, below) |
-| `rosterfront.go` | `loadgen roster-front`: the front of the listener that pads its session list (The roster front, below) |
+| `rosterfront.go` | `loadgen roster-front`: the front of the listener that pads its session list, or with `-sessions` adds the ids of `loadgen roster-sessions`' file to it (The roster front, below) |
 | `accesslog.go` | `loadgen accesslog`: Dispatch's access lines read, reported by route and judged on the read limits, each line to its `first_byte_ms` where it carries one (The access-log report, below) |
 | `accesslog_issuelist.go` | The issue list's report of `loadgen accesslog`: its routes, the list of one priority, the `/api/v2` filters, the size classes beside production's shares, the forms and the streams' cost, and under `-v2-forms` the `/api/v2` forms' report, which judges each form on the read limits over the time it is judged and over that time's last 5 minutes (the whole window, or for a mix of groups the groups' judged minutes for each route and throughout form and its group's for a form of a group, each group's forms in a table of its own), with the all-visible share of `issues` at the window's start and end under `-visibility` (The access-log report, below) |
 | `issuelist.go` | The issue list's load: a route line's form (its encoding, `trees` and the User-Agent `loadgen-issue-list/<form>`), the forms' own client, the `{il_*}` placeholders from `issue-list-corpus.json`, each `changed_after` line's cursor, and each paging line's pager, which pages a form through its whole answer (Route mix, below); and `loadgen issue-list-totals`, c-v2-tenfold's comparison of each page's total with its form's count by SQL (The issue list's checks in a Job, below) |
@@ -641,9 +641,15 @@ packages/envoy/loadtest/stack.sh loadgen roster-front -listen 127.0.0.1:<port> \
   topics and tmux window renamed with it), its `last_seen` as far behind now as its row was behind
   that file's newest, less a spread of up to 90 s, one heartbeat, so a copy of the unresponsive
   row is unresponsive. The synthetic rows are encoded once, when the front starts.
+- With `ids=` that list holds the synthetic sessions asked for alone, and `dir=` and `title=` filter
+  them as the listener filters its own.
+- `GET /v1/registry/<id>` of a synthetic session answers its row where the listener answers 404.
 - An answer of the listener other than 200 (a refill's 503 with its `Retry-After`, a refused
   bearer) passes through as it came; a listener that does not answer is a 502.
 - Every other request passes through unchanged, as it streams.
+
+`-sessions FILE`, in place of `-pad`, adds each id of the file that `loadgen roster-sessions` wrote,
+live and last seen within a heartbeat, which is how `cluster/cluster.sh replay-mix` runs it.
 
 Dispatch's `ENVOY_URL` names the front through a line of `LOADTEST_DISPATCH_ENV`
 (`ENVOY_URL=http://127.0.0.1:<port>`, Environment, above); `loadgen` and the stack's own checks

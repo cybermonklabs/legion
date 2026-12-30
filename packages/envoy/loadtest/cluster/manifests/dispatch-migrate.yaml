@@ -203,7 +203,7 @@ spec:
             - name: ENVOY_NATS_REPLICAS
               value: "3"
             - name: ENVOY_URL
-              value: http://dispatch-listener.__NAMESPACE__.svc:9020
+              value: http://__ENVOY_SERVICE__.__NAMESPACE__.svc:9020
             - name: ENVOY_TOKEN
               valueFrom:
                 secretKeyRef:

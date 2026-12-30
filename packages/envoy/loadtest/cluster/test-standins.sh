@@ -517,3 +517,82 @@ run_cluster tenfold --namespace "$ns" --storage-class premium-rwo --pg-major 18 
 no_create || fail "tenfold created something before refusing a run with no --legion-sample"
 pass "up starts loadgen stub-file-store in the runner on every run before the copy's Dispatch, on its stated fallback, with a throwaway service account of the copy's own universe and its certificate in their objects, and every Dispatch render reaches it; with --legion-sample it keeps a bearer of each project, bound to the Legion stand-in alone; replay-mix rewrites the versions whose rows hold no bytes, starts loadgen stub-legion on the sample and the run's bearers at its multiple, names it in each project's Legion setting as a signed-in person (loadgen legion-settings) before the window's first count, reads what every stand-in served before and after the run into stand-ins.json (refusals counted, a stand-in not reached alive false), stops the Legion stand-in, stops on a refused setting and on a failed rewrite, and is refused on a run with no --legion-sample; up and tenfold refuse a missing or bad flag before anything is taken"
 }
+
+part_session_list() {
+local start applied_at scale_at reuse_file=$tmp/session-list-copy.json kept=$tmp/session-list-kept.json
+replay_mix_setup "$tmp/root-session-list"
+dispatch_calls() { grep -A1 -- '- name: ENVOY_URL$' <<<"$(doc_of Deployment dispatch)" | grep -qF "http://$1.$ns.svc:9020"; }
+embedder_runs() {
+  jq '.stub_embed_job = "stub-embed-seed"' "$run_dir/state.json" >"$run_dir/state.json.new" && mv -- "$run_dir/state.json.new" "$run_dir/state.json"
+}
+run_cluster replay-mix --namespace "$ns" plain --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 10 --mix-hour day --duration 1m "${embed_args[@]}"
+((RC == 0)) || fail "plain replay failed: $(cat "$tmp/out")"
+dispatch_calls dispatch-listener || fail "a replay that registers all sessions does not call Dispatch's own listener"
+! grep -q '^session-list-' "$fake/runner-starts" || fail "a replay that registers all sessions started the front"
+run_cluster replay-mix --namespace "$ns" padded --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 10 --registered-session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+((RC == 0)) || fail "padded replay failed: $(cat "$tmp/out")"
+dispatch_calls session-list || fail "Dispatch does not call session-list"
+start=$(grep '^session-list-padded ' "$fake/runner-starts") || fail "the front was not started"
+[[ $start == *" -upstream http://dispatch-listener.$ns.svc:9020 -sessions /work/steps/padded/roster-sessions.json"* && $start != *" -upstream http://listener.$ns.svc:9020 "* ]] ||
+  fail "the front does not call Dispatch's own listener with the shared ids: $start"
+start=$(grep '^replay-mix-padded ' "$fake/runner-starts") || fail "the driver was not started"
+[[ $start == *" -roster-sessions /work/steps/padded/roster-sessions.json "* && $start == *" -listener http://listener.$ns.svc:9020 "* ]] ||
+  fail "the driver does not keep the real listener and the front's id file: $start"
+jq -e '.session_list | .answer_time == "listener" and .served.alive == true and .served.answered > 0
+  and (.sessions | .registered == 2289 and .added == 20601 and .added_without_events == 20165 and .added_registry_live == true and (has("ids") | not) and (has("registered_ids") | not))' \
+  "$run_dir/steps/padded/stand-ins.json" >/dev/null ||
+  fail "stand-ins.json does not state the population, shortfall, registry lookup and what the front served: $(jq -c .session_list "$run_dir/steps/padded/stand-ins.json")"
+
+jq -n '{schema: 1, copy_id: "copy-20261201T040000Z-m10", finished_at: "2026-12-01T05:00:00Z"}' >"$reuse_file"
+base=$(wc -l <"$fake/kubectl.log")
+run_cluster start --namespace "$ns" --reuse-copy "$reuse_file" --private-projects ACME,BETA
+((RC == 0)) || fail "start after a window behind session-list exited $RC: $(cat "$tmp/out")"
+applied_at=$(awk -v b="$base" 'NR > b && / apply / { n = NR } END { print n }' "$fake/kubectl.log") scale_at=$(rline 'scale deployment dispatch --replicas 1')
+{ dispatch_calls dispatch-listener && [ -n "$applied_at" ] && [ -n "$scale_at" ] && ((applied_at < scale_at)); } ||
+  fail "a start between windows does not put Dispatch back on its own listener before it scales it up (apply ${applied_at:-none}, scale ${scale_at:-none})"
+jq -e '.session_list == null and .session_list_job == "session-list-padded"' "$run_dir/state.json" >/dev/null ||
+  fail "a start between windows does not drop the session list, or loses the job whose port the next front needs: $(jq -c '{session_list, session_list_job}' "$run_dir/state.json")"
+
+embedder_runs
+FAKE_SESSION_REGISTRY_FAIL=1 run_cluster replay-mix --namespace "$ns" again --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 10 --registered-session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+((RC == 0)) || fail "a padded replay beside a running embedder failed: $(cat "$tmp/out")"
+dispatch_calls session-list || fail "a replay whose embedder already runs did not roll Dispatch to session-list"
+grep -qxF session-list-padded "$fake/runner-stops" || fail "a second front started while the first held its port: $(cat "$fake/runner-stops")"
+jq -e '.session_list.sessions.added_registry_live == false' "$run_dir/steps/again/stand-ins.json" >/dev/null ||
+  fail "stand-ins.json does not say that no added session was read live: $(jq -c .session_list "$run_dir/steps/again/stand-ins.json")"
+embedder_runs
+run_cluster replay-mix --namespace "$ns" all --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 10 --mix-hour day --duration 1m "${embed_args[@]}"
+((RC == 0)) || fail "a replay of all sessions after a padded one failed: $(cat "$tmp/out")"
+{ dispatch_calls dispatch-listener && jq -e 'has("session_list") | not' "$run_dir/steps/all/stand-ins.json" >/dev/null; } ||
+  fail "a replay that registers all sessions keeps the front of the replay before it: $(jq -c .session_list "$run_dir/steps/all/stand-ins.json")"
+
+FAKE_STAND_IN_DOWN=session-list run_cluster replay-mix --namespace "$ns" down --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 10 --registered-session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+{ ((RC != 0)) && grep -qF 'replay-mix down: the session-list stand-in did not serve within' "$tmp/out" && ! grep -q '^replay-mix-down ' "$fake/runner-starts"; } ||
+  fail "a replay went on past a front that never served: exit $RC: $(tail -n 3 "$tmp/out")"
+jq -e '.session_list_job == "session-list-down"' "$run_dir/state.json" >/dev/null || fail "state.json does not name the front that never served, so the next one cannot stop it"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down failed: $(cat "$tmp/out")"
+
+mkdir -p "$tmp/root-session-list-kept"
+echo '{}' >"$tmp/root-session-list-kept/state.json"
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  # shellcheck disable=SC2034 # the sourced cluster.sh reads them
+  CMD=tenfold NS=$ns LOADTEST_TENFOLD_STEP=window RUN_DIR=$tmp/root-session-list-kept STATE=$tmp/root-session-list-kept/state.json OPT=() MIX_CHANGES=()
+  # shellcheck disable=SC2329 # session_list_start calls each by name
+  {
+    copy_is_ours() { :; }
+    copy_detached() { :; }
+    apply_manifest() { :; }
+    runner_start() { :; }
+    runner_exec() { echo '{"registered": 1, "added": 2, "ids": ["a", "b"]}'; }
+    run_state_keep() { cp -- "$STATE" "$kept"; }
+    stand_in_wait() { [ -s "$kept" ] || die "the kept state does not name the front before it serves"; }
+  }
+  session_list_start held /work/steps/held/mix.json 12.5 peak fewer
+) || fail "a held run's front started before the state that a take-over reads named it"
+jq -e '.session_list.sessions.added == 2 and .session_list_job == "session-list-held"' "$kept" >/dev/null ||
+  fail "the kept state of a held run does not name the front that Dispatch calls: $(cat "$kept")"
+pass "a smaller registered population puts Dispatch behind session-list, whose upstream is dispatch-listener, and keeps the driver on the sessions' listener with the same added ids, also where the embedder already runs; registering all calls dispatch-listener directly; a start between windows puts Dispatch back on dispatch-listener before it scales up; a new front first stops the one before it, one that never serves stops the replay, and a held run keeps the front's name for a take-over"
+}

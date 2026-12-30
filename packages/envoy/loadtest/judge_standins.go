@@ -46,13 +46,17 @@ func standInMeasure(key string, s standIn, in judgeInput) measure {
 		m.Reason = "it did not answer at the window's start or end"
 		return m
 	}
+	abandoned := served.Abandoned
+	if s.AnswerTime == standInListener {
+		abandoned = 0
+	}
 	var lost []string
 	for _, c := range []struct {
 		n    int64
 		what string
 	}{
 		{served.Refused, "requests it refused"},
-		{served.Abandoned, "calls whose caller left before an answer was written"},
+		{abandoned, "calls whose caller left before an answer was written"},
 		{served.FailedPublishes, "messages it failed to publish"},
 	} {
 		if c.n > 0 {
@@ -70,6 +74,9 @@ func standInMeasure(key string, s standIn, in judgeInput) measure {
 	answered := float64(served.Answered)
 	m.Value, m.State = &answered, measurePass
 	m.Reason = fmt.Sprintf("%d answers, no refusal, abandoned call or failed publish", served.Answered)
+	if s.AnswerTime == standInListener {
+		m.Reason = fmt.Sprintf("%d answers, no refusal; %d callers left while the listener worked", served.Answered, served.Abandoned)
+	}
 	return m
 }
 

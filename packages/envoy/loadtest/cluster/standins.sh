@@ -169,9 +169,10 @@ stand_in_answer_args() {
 }
 
 stand_in_wait() {
-  local kind=$1 scheme=$2 tries=$3 job=$4 who=$5 attempt
+  local kind=$1 scheme=$2 tries=$3 job=$4 who=$5 attempt command=stub-$1
+  [ "$kind" != roster-front ] || command=roster-front
   for ((attempt = 0; attempt < tries; attempt++)); do
-    if kube_read exec "$RUNNER_POD" -c runner -- grep -qF "loadgen stub-$kind: serving $scheme://" "/work/logs/$job.log" 2>/dev/null; then
+    if kube_read exec "$RUNNER_POD" -c runner -- grep -qF "loadgen $command: serving $scheme://" "/work/logs/$job.log" 2>/dev/null; then
       return 0
     fi
     sleep 3
@@ -370,7 +371,7 @@ replay_stand_ins() {
   jq --argjson start "$start" --argjson end "$end" '["answered", "refused", "abandoned", "failed_publishes"] as $counts
     | {merge_window: (if .github_fake.merge_window != null then .stub_merge_window else null end), chat: .stub_chat,
       model_gateway: .stub_model_gateway, identity: .stub_identity, secrets_broker: .stub_broker, embed: .stub_embed,
-      embed_documents: .stub_embed_documents, legion: .stub_legion, file_store: .stub_file_store}
+      embed_documents: .stub_embed_documents, legion: .stub_legion, file_store: .stub_file_store, session_list: .session_list}
     | with_entries(select(.value != null))
     | with_entries(.key as $k | $start[$k] as $s | $end[$k] as $e
         | .value.served = (if $s.alive == true and $e.alive == true
@@ -387,6 +388,7 @@ stand_in_served_rows() {
   [ -z "$(state '.stub_embed // empty | .answer_time')" ] ||
     printf 'embed https://stub-embed.%s.svc:%s\nembed_documents https://stub-embed.%s.svc:%s\n' "$NS" "$STUB_EMBED_PORT" "$NS" "$STUB_EMBED_PORT"
   [ -z "$(state '.stub_legion // empty | .answer_time')" ] || printf 'legion http://stub-legion.%s.svc:%s\n' "$NS" "$STUB_LEGION_PORT"
+  [ -z "$(state '.session_list // empty')" ] || printf 'session_list http://session-list.%s.svc:9020\n' "$NS"
 }
 
 stand_in_served() {
@@ -649,4 +651,86 @@ delivery_settings_give() {
     -token-file "$REPLAY_CREDENTIAL_DIR/personal-token" -out "$COPY_DIR/delivery-settings.json" 2>&1) ||
     die "replay-mix $name: loadgen delivery-settings gave the copy no delivery settings: $said"
   note "replay-mix $name: $said"
+}
+
+REPLAY_SESSION_FLAGS=()
+REPLAY_PHASE_SESSION_FLAGS=()
+session_list_start() {
+  local name=$1 mix=$2 multiple=$3 hour=$4 fewer=$5 registered=${OPT[registered-session-multiple]:-$3} dir=/work/steps/$1
+  local old script rec rc given change changes=""
+  REPLAY_SESSION_FLAGS=()
+  REPLAY_PHASE_SESSION_FLAGS=(-session-multiple 1)
+  given=" -registered-session-multiple $registered"
+  # A load by agents states in its file how many sessions it registers, and the replay refuses a multiple of them.
+  if [ -n "$fewer" ]; then
+    given=""
+  elif ! awk -v s="$multiple" -v g="$registered" 'BEGIN { exit !(g < s) }'; then
+    [ -n "$(state '.session_list // empty')" ] || return 0
+    state_set 'del(.session_list)'
+    session_list_roll "$name"
+    return 0
+  fi
+  copy_is_ours "the Service session-list" ||
+    die "replay-mix $name: refusing to start the session-list stand-in: the lock does not give this run the copy"
+  for change in ${MIX_CHANGES[@]+"${MIX_CHANGES[@]}"}; do changes+=" -mix-change $(printf '%q' "$change")"; done
+  # shellcheck disable=SC2016 # $f is the runner's sh variable
+  script=$(printf '%s\n/work/loadgen roster-sessions -pg-file "$f" -mix %s -copy %s -mix-hour %s -session-multiple %s%s -out %s/roster-sessions.json%s\n' \
+    "$COPY_DSN_ENV_PREFIX" "$mix" "$COPY_DIR/copy.json" "$hour" "$multiple" "$given" "$dir" "$changes")
+  copy_detached "roster-sessions-$name" 660 "loadgen roster-sessions" "$script"
+  rec=$(runner_exec cat "$dir/roster-sessions.json" | jq -c 'del(.ids, .registered_ids)') ||
+    die "replay-mix $name: could not read roster-sessions.json: no shared session population was installed"
+  old=$(state '.session_list_job // empty')
+  if [ -n "$old" ]; then
+    runner_stop "$old" TERM || die "replay-mix $name: stopping the preceding session-list failed"
+    rc=$(runner_wait "$old" 30)
+    [[ $rc =~ ^[0-9]+$ ]] || die "replay-mix $name: the preceding session-list still holds its port"
+  fi
+  apply_manifest session-list.yaml
+  runner_start "session-list-$name" /work/loadgen roster-front -listen 0.0.0.0:8783 \
+    -upstream "http://dispatch-listener.$NS.svc:9020" -sessions "$dir/roster-sessions.json"
+  # shellcheck disable=SC2016 # $s and $j are jq's variables
+  state_set '.session_list = {answer_time: "listener", sessions: $s} | .session_list_job = $j' \
+    --argjson s "$rec" --arg j "session-list-$name"
+  # A Job that takes the run over finds in the kept state that Dispatch calls the front and which window started it.
+  [ -z "${LOADTEST_TENFOLD_STEP:-}" ] || run_state_keep
+  stand_in_wait roster-front http 40 "session-list-$name" "replay-mix $name: the session-list stand-in"
+  REPLAY_SESSION_FLAGS=(-roster-sessions "$dir/roster-sessions.json")
+  # The pre-window phase of a load by agents replays a day's capture, whose sessions are another count than the roster's.
+  # shellcheck disable=SC2034 # prewindow.sh's replay_prewindow reads it
+  [ -n "$fewer" ] || REPLAY_PHASE_SESSION_FLAGS=(-session-multiple "$multiple" -registered-session-multiple "$registered" "${REPLAY_SESSION_FLAGS[@]}")
+  session_list_roll "$name"
+  note "replay-mix $name: Dispatch sees $(jq '.registered + .added' <<<"$rec") sessions, $(jq .registered <<<"$rec") registered; neither the bus nor the listener registers the added sessions"
+}
+
+# Where no embedder runs, stub_embed_start starts one next and rolls Dispatch to a render that names both.
+session_list_roll() {
+  local name=$1 order i
+  [ -n "$(state '.stub_embed_job // empty')" ] || return 0
+  order=$(dispatch_roll_order) || die "replay-mix $name: reading the order of the run's Dispatch Deployments from state.json failed"
+  for i in $order; do dispatch_roll "$i"; done
+}
+
+# The front ends with its window's runner jobs where a run is taken over, so a Dispatch that starts
+# between windows calls its own listener until the next window names a front.
+session_list_drop() {
+  [ -n "$(state '.session_list // empty')" ] || return 0
+  state_set 'del(.session_list)'
+  apply_dispatch
+}
+
+session_list_registry_live() {
+  local name=$1 file=/work/steps/$1/roster-sessions.json id pod answer live=false
+  [ -n "$(state '.session_list // empty')" ] || return 0
+  id=$(runner_exec cat "$file" | jq -er '.ids[0]') || id=""
+  pod=$(find_pod dispatch || true)
+  if [ -n "$id" ] && [ -n "$pod" ]; then
+    # shellcheck disable=SC2016 # expanded by the pod's sh
+    answer=$(kube_read exec "$pod" -c envoy-dispatch -- sh -c \
+      'printf "Authorization: Bearer %s\n" "$(cat "$ENVOY_ACCOUNT_TOKEN_FILE")" | curl -fsS --max-time 5 -H @- "$ENVOY_URL/v1/registry/$1"' sh "$id" 2>/dev/null) || answer=""
+    # shellcheck disable=SC2016 # $id is jq's variable
+    live=$(jq -Rs --arg id "$id" 'try (fromjson | .session_id == $id and .state == "live") catch false' <<<"$answer") || live=false
+  fi
+  # shellcheck disable=SC2016 # $live is jq's variable
+  state_set '.session_list.sessions.added_registry_live = $live' --argjson live "$live"
+  note "replay-mix $name: added session read live through Dispatch's session-list registry: $live"
 }

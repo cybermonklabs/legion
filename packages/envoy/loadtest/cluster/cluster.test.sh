@@ -1129,6 +1129,7 @@ case $verb in
           stub-embed) served_keys='embed embed_documents' ;;
           stub-legion) served_keys=legion ;;
           storage) served_keys=file_store ;;
+          session-list) served_keys=session_list ;;
           *) served_keys=unknown ;;
         esac
         no_abandoned=false
@@ -1376,6 +1377,11 @@ case $verb in
         if [[ $c == *"/work/loadgen mix-credentials "* ]]; then
           printf '%s\n' "$c" >>"$FAKE_DIR/mix-credentials-runs"
         fi
+        if [[ $c == *"/work/loadgen roster-sessions "* ]]; then
+          roster_dir=$FAKE_DIR/runner/work/steps/${cmd[4]#roster-sessions-}
+          mkdir -p "$roster_dir"
+          printf '{"registered":2289,"registered_ids":["registered-author"],"added":20601,"from_copy":436,"made_up":20165,"added_without_events":20165,"ids":["copy-session"]}\n' >"$roster_dir/roster-sessions.json"
+        fi
         if [[ ${cmd[2]} == *'read -r v'* ]]; then
           mkdir -p "$FAKE_DIR/runner/work"
           # The directory the start claims is in its script (runner_start -c DIR), and it is the
@@ -1494,6 +1500,10 @@ case $verb in
       "/work/loadgen replay-verify-bundle "*) echo '{"files": 28}' ;;
       # The listener's 400 answer names the role no claim can name; identity-probes records the
       # container the call names.
+      'sh -c printf "Authorization: Bearer %s\n" "$(cat "$ENVOY_ACCOUNT_TOKEN_FILE")" | curl -fsS --max-time 5 -H @- "$ENVOY_URL/v1/registry/$1"'*)
+        if [ -n "${FAKE_SESSION_REGISTRY_FAIL:-}" ]; then exit 22; fi
+        printf '{"session_id":"%s","state":"live"}\n' "${cmd[-1]}"
+        ;;
       'sh -c printf "Authorization: Bearer %s\n" "$(cat "$ENVOY_ACCOUNT_TOKEN_FILE")" |'*)
         printf '%s\n' "$ctr" >>"$FAKE_DIR/identity-probes"
         printf '%s\n%s' '{"error":"role \"-identity-probe\" is no role a claim can name","expected":["role"]}' 400
@@ -1724,6 +1734,7 @@ case $verb in
         ;;
       # The pre-window phase's lists of the copy's documents (loadgen open-docs-lists -out), one
       # artifact id a line.
+      "cat /work/steps/"*"/roster-sessions.json") cat -- "$FAKE_DIR/runner${cmd[1]}" ;;
       "cat /work/steps/"*"/phase-rooms/"*.txt) printf '%s\n' 00000000-0000-4000-a000-000000000001 00000000-0000-4000-a000-000000000002 ;;
       # The stub embedder's, the answerer's and the sign-in's stand-ins' certificates, which each
       # writes once it holds its port, and the secrets broker's stand-in's log line that it serves,
@@ -1741,7 +1752,7 @@ case $verb in
         [ "${FAKE_STAND_IN_DOWN:-}" != stub-identity ] || exit 1
         printf -- '-----BEGIN CERTIFICATE-----\naWRlbnRpdHk=\n-----END CERTIFICATE-----\n'
         ;;
-      "grep -qF loadgen stub-"*": serving "*" /work/logs/"*.log)
+      "grep -qF loadgen stub-"*": serving "*" /work/logs/"*.log | "grep -qF loadgen roster-front: serving "*" /work/logs/"*.log)
         serving_name=${cmd[-1]##*/}
         serving_name=${serving_name%.log}
         [[ $serving_name != "${FAKE_STAND_IN_DOWN:-}" && $serving_name != "${FAKE_STAND_IN_DOWN:-}"-* ]] || exit 1
@@ -2922,7 +2933,7 @@ jq -n --arg s "$(sha256sum "$replay_schedule_file" | cut -d' ' -f1)" '{
   schema: 2, source: {from: "2026-11-30T04:00:00Z", to: "2026-12-01T04:00:00Z"},
   routes: [{method: "GET", route: "/api/v1/issues"}, {method: "GET", route: "/api/v1/projects/{key}/membership"},
     {method: "GET", route: "/api/v2/repositories/{owner}/{repo}/forward-merge"}],
-  agents: {multiple: 12.5, hour: "2026-11-30T22:00:00Z", schedule_sha256: $s}
+  agents: {multiple: 12.5, registered: 2289, target: 22890, hour: "2026-11-30T22:00:00Z", schedule_sha256: $s}
 }' >"$agents_mix_file"
 readonly after_mix_file=$tmp/mix-agents-2026-12-02T16.json
 jq '.source = {from: "2026-12-02T00:00:00Z", to: "2026-12-03T00:00:00Z"}
@@ -3767,7 +3778,7 @@ pass "down keeps a finished copy until its snapshot is ready to use, or --discar
     "OIDC_KEY_X=$(printf 'x%.0s' {1..43})" "OIDC_KEY_Y=$(printf 'y%.0s' {1..43})"
     "DSN_HOST=postgres.loadtest.svc" DSN_PORT=5432 DSN_LOGIN_SECRET=postgres-credentials DSN_SSLMODE=disable
     DSN_INSTANCE=postgres DSN_DBNAME=dispatch DATABASE_URL_KEY=DATABASE_URL PG_COMPUTE_CLASS=dispatch-scratch-db
-    DISPATCH_SERVICE=dispatch DISPATCH_API=true DISPATCH_ROLES= DISPATCH_LOG= DISPATCH_CPU=16 DISPATCH_REPLICAS=0 DISPATCH_MIGRATE_STEP= DISPATCH_FINAL_METRICS_LOG=1 DISPATCH_OUTBOX_LANE_WINDOW= DISPATCH_ACCESS_ACCOUNTS= DISPATCH_VERSION_PASS=
+    DISPATCH_SERVICE=dispatch DISPATCH_API=true DISPATCH_ROLES= DISPATCH_LOG= DISPATCH_CPU=16 DISPATCH_REPLICAS=0 DISPATCH_MIGRATE_STEP= DISPATCH_FINAL_METRICS_LOG=1 DISPATCH_OUTBOX_LANE_WINDOW= DISPATCH_ACCESS_ACCOUNTS= DISPATCH_VERSION_PASS= ENVOY_SERVICE=dispatch-listener
     DISPATCH_LISTENER_REPLICAS=0 GRACE_SECONDS=35 PRESTOP_SECONDS=5 MIGRATE_NAME=migrate-dispatch MIGRATE_DEADLINE=1800 RUNNER_DEADLINE=43200)
   mapfile -t -O "${#values[@]}" values < <(probe_values /healthz)
   local deadlines=() dcmd
@@ -3783,7 +3794,7 @@ pass "down keeps a finished copy until its snapshot is ready to use, or --discar
   out=$(render_manifest "$MANIFESTS/runner.yaml" "${values[@]}" OMP_SESSION=)
   [ "$(grep -cx '              ephemeral-storage: 10Gi' <<<"$out")" = 2 ] && grep -qx '            sizeLimit: 8Gi' <<<"$out" ||
     fail "runner.yaml does not size /work at 8Gi within 10Gi of ephemeral storage: $(grep -n 'sizeLimit\|ephemeral-storage' <<<"$out")"
-  manifests=(secrets.yaml.tmpl postgres.yaml nats.yaml oidc-issuer.yaml listener.yaml dispatch-listener.yaml dispatch.yaml runner.yaml stub-identity.yaml)
+  manifests=(secrets.yaml.tmpl postgres.yaml nats.yaml oidc-issuer.yaml listener.yaml dispatch-listener.yaml dispatch.yaml runner.yaml stub-identity.yaml session-list.yaml)
   values+=("OMP_SESSION=$session_id")
   for m in "${manifests[@]}"; do
     out=$(render_manifest "$MANIFESTS/$m" "${values[@]}") || fail "$m did not render"
@@ -3847,6 +3858,11 @@ pass "down keeps a finished copy until its snapshot is ready to use, or --discar
     ! grep -qF DISPATCH_LEGION_STATE_TOKEN_URLS <<<"$out" || fail "$m renders Legion bindings for a run that binds none"
     ! (render_manifest "$MANIFESTS/$m" "LEGION_STATE_TOKEN_URLS=LGA=http://legion.legion.svc:13370" \
       "${values[@]}") >/dev/null 2>&1 || fail "$m rendered a Legion bearer bound to a URL other than the stand-in's"
+  done
+  for m in dispatch.yaml dispatch-migrate.yaml; do
+    out=$(render_manifest "$MANIFESTS/$m" ENVOY_SERVICE=session-list "${values[@]}") || fail "$m did not render with the session list's Service"
+    grep -A1 -- '- name: ENVOY_URL$' <<<"$out" | grep -qxF '              value: http://session-list.loadtest.svc:9020' ||
+      fail "$m does not call the session list's Service as its listener: $(grep -A1 ENVOY_URL <<<"$out")"
   done
   local mw_why="the test's worker has no record of the day"
   out=$(render_manifest "$MANIFESTS/stub-merge-window.yaml" "GITHUB_FAKE_IMAGE=ghcr.io/cybermonklabs/legion/loadtest@$digest" \
@@ -6064,7 +6080,22 @@ for f in "$fake/plan-argv.jsonl" "$fake/runner-argv.jsonl"; do
   jq -se --args '[.[] | select(index("-share"))] | any(. as $a | [range(0; length - 1) | select($a[.] == "-mix-change") | $a[. + 1]] == $ARGS.positional)' "${one_project[@]}" <"$f" >/dev/null ||
     problems+="${f##*/} holds no loadgen call with the two one-project changes in order"$'\n'
 done
+got=$(grep '^replay-mix-agents ' "$fake/runner-starts") || got=""
+[[ $got == *" -roster-sessions $step/roster-sessions.json "* && $got != *" -registered-session-multiple "* ]] ||
+  problems+="the measured run lacks the shared sessions of a load that registers fewer than it plans, or states a multiple of them: $got"$'\n'
+got=$(grep '^phase-agents ' "$fake/runner-starts") || got=""
+[[ $got == *" -session-multiple 1 "* && $got != *" -roster-sessions "* ]] ||
+  problems+="the phase before the window, of a day's capture, does not take the capture's own sessions: $got"$'\n'
+got=$(sed -n '/^roster-sessions-agents /,/ -out /p' "$fake/runner-starts") && [ -n "$got" ] || problems+="loadgen roster-sessions did not run for a load by agents that registers fewer sessions than it plans"$'\n'
+[[ $got == *" -mix $step/${agents_mix_file##*/} "* && $got == *" -mix-hour peak -session-multiple 12.50 -out "* && $got != *" -registered-session-multiple "* ]] ||
+  problems+="loadgen roster-sessions did not get the load by agents with no registered multiple: $got"$'\n'
+printf -v wanted ' -mix-change %q -mix-change %q' "${one_project[@]}"
+[[ $got == *"$wanted"* ]] || problems+="loadgen roster-sessions did not get the two one-project changes in order, each as one argument: $got"$'\n'
+jq -e '.session_list.sessions | .registered == 2289 and .registered + .added == 22890' "$run_dir/steps/agents/stand-ins.json" >/dev/null ||
+  problems+="stand-ins.json does not state the 22890 sessions that Dispatch sees and the 2289 registered of them: $(jq -c .session_list "$run_dir/steps/agents/stand-ins.json")"$'\n'
 for job in dispatch dispatch-worker; do
+  grep -A1 -- '- name: ENVOY_URL$' <<<"$(doc_of Deployment "$job")" | grep -qF "http://session-list.$ns.svc:9020" ||
+    problems+="the Deployment $job of a load that registers fewer sessions than it plans does not call session-list"$'\n'
   grep -qxF -- "            - {name: DISPATCH_ACCESS_ACCOUNTS, value: \"system:serviceaccount:$ns:loadgen-replay\"}" <<<"$(doc_of Deployment "$job")" ||
     problems+="replay-mix of a mix with the membership route did not roll the Deployment $job to DISPATCH_ACCESS_ACCOUNTS"$'\n'
   grep -qxF -- '            - {name: DISPATCH_VERSION_PASS, value: "off"}' <<<"$(doc_of Deployment "$job")" ||
@@ -6081,7 +6112,7 @@ run_cluster down --namespace "$ns"
 pass "replay-mix copies the schedule's bytes through a ConfigMap link, keeping its base name, and gives the measured run -schedule and -schedule-start-minute 59 once each, through the hour's exact end, while the pre-window phase's run gets neither; before it applies or starts anything, loadgen replay-plan -source mix on the copy's record checks the schedule, once, and its refusal stops it"
 pass "replay-mix has loadgen replay-plan -plan compare --plan's file on the copy's record, with and without a schedule, and its refusal stops the command before it applies, writes or starts anything; it keeps the file in the step's plan/ and gives it to the measured run alone as loadgen run -plan"
 pass "replay-mix gives --warmup to the measured run, its webhook sender and the hub claim's size, and none of it to the phase before the window"
-pass "replay-mix gives a schema 2 --mix and --share to the measured run, its webhook sender and replay-plan, and --phase-mix at the mix's own hour, with no share, to the pre-window phase's run and webhook sender; it takes a one-project --mix-change in each order with one rate and refuses it with none or two; the run's mix reaches the Job's log under a name the judge looks for"
+pass "replay-mix gives a schema 2 --mix and --share to the measured run, its webhook sender and replay-plan, and --phase-mix at the mix's own hour, with no share, to the pre-window phase's run and webhook sender; it takes a one-project --mix-change in each order with one rate and refuses it with none or two; loadgen roster-sessions gets the load's own count of registered sessions, and each Dispatch Deployment calls session-list; the run's mix reaches the Job's log under a name the judge looks for"
 pass "replay-mix: the Service, the log followers, the sampler on port 8766, pg-statements, run -source mix, the SIGTERM to pg-statements before the drain, the final lines, judge-input and job-files, in that order, driving the mix with the copy's DSN; no db-cpu.json and no postgres.log for a database outside the pod; with no --db-reading, no -reading and no wait for pg-statements; malformed or unseeded merges refused by name"
 }
 
@@ -7873,8 +7904,10 @@ local -A classes=(
   [up_run]="exempt: it renders each Deployment at 0 replicas once the probe of the build's image has set the render's migrate step setting and readiness path; dispatch_start runs the migrate step before it scales any of them"
   [redeploy_apply]="exempt: it renders each Deployment at 0 replicas once the probe of the build's image has set the render's migrate step setting and readiness path; dispatch_start runs the migrate step before it scales any of them"
   [github_fake_start]="exempt: it renders each Deployment at 0 replicas again with the merge window, of the build state.json names, whose probe set its migrate step setting and readiness path; dispatch_start, which its callers run next, runs the migrate step before it scales any of them"
+  [session_list_drop]="exempt: it renders each Deployment at 0 replicas again with the copy's own listener in place of the session list's front, of the build state.json names, whose probe set its migrate step setting and readiness path; dispatch_start, which calls it first, runs the migrate step before it scales any of them"
   [held_bus_up]="exempt: it renders each Deployment at 0 replicas again with the listener Dispatch calls, of the build state.json names, whose probe set its migrate step setting and readiness path; dispatch_start, which the start step runs next, runs the migrate step before it scales any of them"
   [stub_embed_up]="exempt: it rolls the run's own Deployments, of the build whose probe and migrate step ran before its servers first started, to a render that adds the stub embedder"
+  [session_list_roll]="exempt: it rolls the run's own Deployments, of the build whose probe and migrate step ran before its servers first started, to a render that names the session list's front, or the copy's own listener again"
   [access_accounts_give]="exempt: it rolls the run's own Deployments, of the build whose probe and migrate step ran before its servers first started, to a render that adds DISPATCH_ACCESS_ACCOUNTS"
   [replay_phase_stop_pods]="exempt: it scales the run's own api and rooms Deployments, of the build whose probe and migrate step ran before its servers first started, back to their replicas once step 4 of the pre-window phase, which runs on layout split and so beside no --fleet build, has seen their pods gone"
   [replay_prewindow]="exempt: it scales the run's own dispatch-worker, of the build whose probe and migrate step ran before its servers first started, back to its replicas at step 7 of the pre-window phase, which runs on layout split and so beside no --fleet build, after its step 2 scaled it to 0"

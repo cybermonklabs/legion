@@ -168,6 +168,9 @@ func renderStandInsMarkdown(b *strings.Builder, s *stepStandIns, measures []meas
 		answer, from := "unmeasured", "stand-ins.json: "+why
 		if why == "" {
 			answer, from = fmt.Sprintf("the fallback, %s", in.fallbackTime()), in.Why
+			if in.AnswerTime == standInListener {
+				answer, from = "the real listener's answer", in.Sessions.says()
+			}
 			if in.AnswerTime == standInSample {
 				answer = fmt.Sprintf("drawn from a sample: p50 %g s, p95 %g s", in.P50Seconds, in.P95Seconds)
 				from = fmt.Sprintf("%d answers of %s, from %s", in.Answers, in.Day, in.Source)

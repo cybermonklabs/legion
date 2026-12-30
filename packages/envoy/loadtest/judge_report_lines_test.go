@@ -534,6 +534,10 @@ func TestTheMixLineNamesWhoTheRunActsAs(t *testing.T) {
 			t.Errorf("REPORT.md's mix line does not say %q: %s", want, line)
 		}
 	}
+	roster := &mixCallers{Sessions: mixSessionsDrawn{Roster: true, RunSessions: 22890}, People: mixPeopleDrawn{Logins: 412}}
+	if _, line := judged(roster); !strings.Contains(line, "the 22890 sessions of its roster-sessions.json") || strings.Contains(line, "cycled") || !strings.Contains(line, "412 logins with an inbox") {
+		t.Errorf("for a run with a roster, REPORT.md's mix line does not name it: %s", line)
+	}
 	if rep, line := judged(nil); rep.Run.Callers != nil || strings.Contains(line, "sessions") || strings.Contains(line, "logins") {
 		t.Errorf("a summary that records no callers gives report.json's %+v and the mix line %q, want neither naming them", rep.Run.Callers, line)
 	}
