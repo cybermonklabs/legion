@@ -15,23 +15,33 @@ _PACKAGE_FILES = glob(
 )
 
 # The license and notice files at the package root, in any case, and each file under a root
-# directory so named. scripts/build.ts writes each root file named LICENSE, LICENCE, COPYING or
-# NOTICE, alone or followed by `.` or `-` and more, into THIRD_PARTY_NOTICES, and it reads the
-# names of the root entries to decide whether the package has a license file
-# (scripts/third-party-notices.ts), so every target that builds the package reads them. Prepack
-# (scripts/pack-skills.sh) sets the modes of each root entry named LICENSE* or LICENCE*, a
-# directory with every file in it, and `bun pm pack` ships the LICENSE and LICENCE files whatever
-# package.json's `files` names. _CODE, which every target takes, takes them all.
+# entry so named. Three readers read some of them. scripts/build.ts writes each root file named
+# LICENSE, LICENCE, COPYING or NOTICE, alone or followed by `.` or `-` and more, into
+# THIRD_PARTY_NOTICES, and it reads the names of the root entries to decide whether the package
+# has a license file (scripts/third-party-notices.ts). Prepack (scripts/pack-skills.sh) sets the
+# modes of each root entry named LICENSE* or LICENCE*, in any case, a directory with every file in
+# it. `bun pm pack` ships each root file named LICENSE or LICENCE, alone or followed by `.` and
+# more, whatever package.json's `files` names. _LICENSES takes more than they read, and _CODE
+# takes _LICENSES, so most targets here hold all of it, among them :built, :pack and each Bun
+# test target.
 #
-# So no `*.test.ts` file may be among them. Through _CODE, every test:main target would hold it,
-# and Bun would run it in each, not only in the one target whose `srcs` hold it. Out of _CODE, the
-# readers above would miss it, or miss its directory. Loading this package fails on such a file.
+# So no `*.test.ts` file that Bun finds may be among them: each test:main target would hold it,
+# and Bun would run it in each, not only in the one target whose `srcs` hold it. Left out of
+# _LICENSES, it would be missing for the readers. Loading this package fails on such a file. Bun
+# does not look under a directory whose name starts with a dot or is node_modules, so a file
+# there loads, and the readers keep it. Other test names, such as `x.TEST.TS` or `x.spec.ts`,
+# reach each test:main target wherever they are in the package (_TEST_MAIN_DATA).
 _LICENSES = [
-    path if not path.endswith(".test.ts") else fail(
-        ("packages/claude-envoy/%s is a test file under a root license or notice name. Every " +
-         "target holds the files there for the build and prepack, so every Bun test target " +
-         "would run it. Move it, for example under tests/.") % path,
-    )
+    fail(
+        ("packages/claude-envoy/%s is a test file under a root license or notice name. _CODE " +
+         "gives the files there to each Bun test target, so each test:main target would run " +
+         "it. Move it, for example under tests/, or, for a fixture, under a directory whose " +
+         "name starts with a dot.") % path,
+    ) if path.endswith(".test.ts") and not [
+        directory
+        for directory in path.split("/")[:-1]
+        if directory.startswith(".") or directory == "node_modules"
+    ] else path
     for path in _PACKAGE_FILES
     if path.split("/")[0].lower().startswith(("licen", "copying", "notice"))
 ]
