@@ -207,7 +207,6 @@
 ["TestAgentFileListRefusesACallerTheConversationReadRefuses"]	300
 ["TestAnAcceptRewritingATypedBlockUnderItsOwnIDIsTaken"]	300
 ["TestAnAgentEditBesideAnAnswerSupersedesTheApprovalAndItsVersionHoldsNoAnswer"]	300
-["TestAnAgentsArtifactLookupsReadTheSessionIndex"]	300
 ["TestAnAgentsConversationListsItsFilesNewestFirst"]	300
 ["TestAnAgentsConversationListsOnlyItsNewestFiles"]	300
 ["TestAnAgentsConversationOwnsTheFilesUploadedToIt"]	300

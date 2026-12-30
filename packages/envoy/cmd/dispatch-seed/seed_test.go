@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -25,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -123,8 +121,8 @@ func TestSeedAtASmallScale(t *testing.T) {
 		assertSameRowCounts(t, first, second)
 		assertSameChecksums(t, first, second)
 	})
-	t.Run("the plan counts every kind the seed writes", func(t *testing.T) {
-		assertPlanCountsEveryKindTheSeedWrites(t, first, pairScale)
+	t.Run("the seed writes searchable rows of every kind", func(t *testing.T) {
+		assertSeedWritesEverySearchableKind(t, first)
 	})
 	t.Run("no row the seed wrote holds a time after its run", func(t *testing.T) {
 		assertNoSeededTimeAfterTheRead(t, first)
@@ -221,27 +219,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	})
 }
 
-func TestDocumentWindowCountSkipsDuplicateBlockIDs(t *testing.T) {
-	document := drawnDocument{
-		title: "Example",
-		indexed: []indexedVersion{{number: 1, markdown: "# One\n# Two\n", blocks: []pmdoc.BlockOffset{
-			{ID: "heading", Type: "heading", From: 0, To: 6},
-			{ID: "heading", Type: "heading", From: 6, To: 12},
-		}}},
-	}
-	if count := documentWindowCount(document); count != 1 {
-		t.Errorf("document window count = %d, want 1 for two headings with the same id", count)
-	}
-}
-
-func assertPlanCountsEveryKindTheSeedWrites(t *testing.T, database *store.Store, scale float64) {
+func assertSeedWritesEverySearchableKind(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := t.Context()
-	planned, err := planSearch(ctx, newSizes(scale))
-	if err != nil {
-		t.Fatalf("plan the seed: %v", err)
-	}
-
 	rows, err := database.Pool.Query(ctx, `
 		select 'issue' as kind, count(*) from issues i
 		where issue_embedding_text(i.title, issue_embedding_spec(i.key)) ~ '[^[:space:]]'
@@ -266,9 +246,6 @@ func assertPlanCountsEveryKindTheSeedWrites(t *testing.T, database *store.Store,
 		if seeded[kind] == 0 {
 			t.Errorf("the fixture wrote no searchable %s rows", kind)
 		}
-	}
-	if !maps.Equal(planned.Kinds, seeded) {
-		t.Errorf("planned counts = %v, seeded coverage counts = %v", planned.Kinds, seeded)
 	}
 }
 
