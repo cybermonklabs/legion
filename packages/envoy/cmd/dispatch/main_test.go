@@ -1782,7 +1782,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(v1CompareBaseServerEnv) == "" {
 		testwait.SkipChildTests("TestEveryChangedV1IssueListFormAnswersTheBaseBytes")
 	}
-	if os.Getenv(benchtime.TimingEnv) == "" {
+	if os.Getenv(benchtime.TimingEnv) != "" {
 		testwait.SkipChildTests("TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock")
 	}
 	storetest.LetStoresSitIdle()
